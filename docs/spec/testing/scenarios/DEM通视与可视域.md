@@ -26,6 +26,8 @@
 
 **血缘等待修复的固定 Runner。** `252fc3036` 的 [Execution online CI runner](https://github.com/pampa0629/addp/actions/runs/46169257553/job/141053685349) 实际执行标准门禁，登记 160 项、两点通视专项 13 项和隔离身份 Go 测试通过。
 
+**平台一致性。** `b7f717a51` 拆开通视专用断言与其他场景测试的继承，固定[门禁](https://github.com/pampa0629/addp/actions/runs/46168648376/job/141051804032)通过，保留 `9cbe556d6` 的[原失败](https://github.com/pampa0629/addp/actions/runs/46165591527/job/141042292484)。血缘等待修复 `252fc3036` 的[门禁](https://github.com/pampa0629/addp/actions/runs/46169257553/job/141053685319)亦实际执行 `make test-platform-checks` 并通过。
+
 ## DEM 单观察点可视域独立 Hosted 验收
 
 `raster-viewshed-persistence`。16 COG链含平地／持续贴地、山脊／沿途NoData与遮挡优先、mask／透明及部分alpha、半径等号邻浮点、重合／子像元观察点／半径内无目标、两英尺、填洼及519×515矩形跨块；18类中英共36拒绝，数值极限／异构复数／注入仅Native。
