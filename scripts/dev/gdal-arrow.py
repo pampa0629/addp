@@ -18,7 +18,8 @@ from pathlib import Path
 # Arrow 22's Cython sources require the 3.1 compiler line. Build inputs, not a
 # runtime dependency; newer native releases must pass this same source build.
 BUILD_REQUIREMENTS = ("cython==3.1.8", "cmake==4.4.0", "numpy==2.2.6",
-                      "setuptools>=67", "setuptools_scm[toml]>=8", "wheel")
+                      "setuptools>=67", "setuptools_scm[toml]>=8", "wheel",
+                      "scikit-build-core>=1.0", "libcst>=1.8.6")
 ARROW_LIBRARY = re.compile(r"^lib(?:arrow(?:_dataset|_acero|_compute|_flight(?:_sql)?|_substrait)?|parquet)(?:[.\d]|\.so)")
 
 
@@ -86,6 +87,7 @@ def build_wheel(manifest, cache):
         environment = dict(os.environ, ARROW_HOME=manifest['arrow']['prefix'],
                            CMAKE_PREFIX_PATH=manifest['arrow']['prefix'],
                            PYARROW_BUNDLE_ARROW_CPP='0', PYARROW_PARALLEL='4',
+                           CMAKE_BUILD_PARALLEL_LEVEL='4',
                            PATH=str(Path(directory) / 'bin') + os.pathsep + os.environ['PATH'])
         subprocess.run([python, '-m', 'pip', 'wheel', '--no-deps', '--no-cache-dir',
                         '--no-binary=pyarrow', '--no-build-isolation', '--wheel-dir', str(cache),
