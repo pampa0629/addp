@@ -242,9 +242,9 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 		if metaCalls != before {
 			t.Fatal("proven empty source enumerated Meta")
 		}
-		for _, engineType := range []string{"mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "oracle"} {
+		for _, engineType := range []string{"mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "oracle", "highgo"} {
 			namespace, otherNamespace := plugin.EngineCatalogTermDatabase, plugin.EngineCatalogTermSchema
-			if engineType == "oracle" {
+			if engineType == "oracle" || engineType == "highgo" {
 				namespace, otherNamespace = otherNamespace, namespace
 			}
 			t.Run(engineType+" "+namespace+" paths and current Grants", func(t *testing.T) {

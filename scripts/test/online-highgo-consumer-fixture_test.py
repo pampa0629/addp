@@ -12,6 +12,23 @@ from unittest.mock import patch
 FIXTURE = import_module('business.scripts.online-highgo-consumer-fixture')
 
 
+class HighGoSourceAuditTest(unittest.TestCase):
+    def test_counts_each_business_statement_for_the_dedicated_reader(self):
+        log = (
+            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM pg_catalog.pg_class\n'
+            'pid=10 user=addp_grant_reader LOG:  statement: LOCK TABLE ONLY addp_business.addp_engine_probe IN ACCESS SHARE MODE\n'
+            'pid=10 user=addp_grant_reader LOG:  execute stmt_1: DECLARE addp_query_read_cursor NO SCROLL CURSOR FOR\n'
+            'SELECT id FROM ONLY "addp_business"."addp_engine_probe"\n'
+            'pid=10 user=addp_grant_reader LOG:  statement: FETCH FORWARD 1 FROM addp_query_read_cursor\n'
+            'pid=11 user=business LOG:  statement: SELECT id FROM addp_business.customers\n'
+            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM addp_business.customers\n'
+            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM addp_business.customers_other\n'
+        )
+        with patch.object(FIXTURE, 'owned', side_effect=[True, False]), \
+             patch.object(FIXTURE, 'command', return_value=SimpleNamespace(stderr=log)):
+            self.assertEqual(FIXTURE.source_audit(), ['10:3', '10:6'])
+
+
 class HighGoTimeoutBarrierTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

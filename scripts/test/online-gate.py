@@ -1452,10 +1452,14 @@ def run_online(
     profile = execution_profile(suite_name, environment)
     if suite_name == 'highgo-consumer-flow':
         highgo_case = environment.get('ADDP_ONLINE_HIGHGO_CASE', 'business')
-        if highgo_case not in {'business', 'sql-timeout'}:
+        if highgo_case not in {'business', 'sql-timeout', 'source-grants'}:
             raise OnlineGateError('unsupported HighGo acceptance case')
-        if highgo_case == 'sql-timeout':
-            suite = replace(suite, command=(sys.executable, '-m', 'scripts.test.highgo-sql-timeout-online'),
+        if highgo_case != 'business':
+            command = {
+                'sql-timeout': (sys.executable, '-m', 'scripts.test.highgo-sql-timeout-online'),
+                'source-grants': (sys.executable, '-m', 'scripts.test.readonly-sql-consumer-flow-online', '--engine-type', 'highgo'),
+            }[highgo_case]
+            suite = replace(suite, command=command,
                             services=tuple(service for service in suite.services if service[0] != 'transfer')
                             + (('security', 'SECURITY_URL'), ('develop', 'DEVELOP_URL')))
     if profile == "graph":

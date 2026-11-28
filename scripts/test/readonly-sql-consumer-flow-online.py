@@ -33,6 +33,7 @@ class ConsumerProfile:
     catalog_tables: tuple[str, ...]
 
 PROFILES = {
+    'highgo': ConsumerProfile('highgo', 'addp_business', 'schema', ('id','engine_name'), '', None, 'TEXT', ('addp_engine_probe','customers')),
     'oracle': ConsumerProfile('oracle', 'ADDP', 'schema', ('ID','SHAPE'), '', None, 'VARCHAR2(128)', ('CUSTOMER_LOCATIONS','ORDERS')),
     'clickhouse': ConsumerProfile('clickhouse', 'business', 'database', ('id','optional_text'), '', '', 'String', ('source','customers')),
     'doris': ConsumerProfile('doris', 'business', 'database', ('id','optional_text'), '', '', 'CHAR(128)', ('source','customers')),
@@ -47,7 +48,7 @@ def require(ok,message):
 
 
 def private_directory(profile):
-    if profile.engine_type in ('clickhouse', 'doris', 'oracle'):
+    if profile.engine_type in ('clickhouse', 'doris', 'oracle', 'highgo'):
         return Path(SUPPORT.required_environment('ADDP_ONLINE_SECRET_DIR'))
     fixture = import_module('business.scripts.online-gaussdb-consumer-fixture' if profile.engine_type == 'gaussdb' else 'business.starrocks.admission')
     return fixture.directory()
@@ -379,7 +380,13 @@ def audit_business_selects(before, after):
 
 
 def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
-    if profile.engine_type in ('clickhouse', 'doris', 'oracle'):
+    if profile.engine_type == 'highgo':
+        fixture = import_module('business.scripts.online-highgo-consumer-fixture')
+        fixture.guard()
+        def read_audit():
+            return '\n'.join(fixture.source_audit())
+        join = 'SELECT a.id FROM addp_business.addp_engine_probe a JOIN addp_business.customers b ON a.id=b.id'
+    elif profile.engine_type in ('clickhouse', 'doris', 'oracle'):
         def read_audit():
             return subprocess.check_output(
                 ['bash', f'scripts/test/common-{profile.engine_type}-decimal-gate.sh', 'online-audit'], text=True, timeout=30)
@@ -394,6 +401,8 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
     locator = f'addp://engine/{engine}/path/{profile.namespace}/{source}?type=table'
     plain = ANALYTIC_SQL_READ
     expected_checks = {'authorized', 'ungranted_join'}
+    if profile.engine_type == 'highgo':
+        plain = 'SELECT engine_name AS optional_text FROM addp_business.addp_engine_probe WHERE id = 1'
     if profile.engine_type == 'oracle':
         plain = 'SELECT TO_CHAR(ID) AS "optional_text" FROM ADDP.CUSTOMER_LOCATIONS WHERE ID = 1'
         join = 'SELECT a.ID FROM ADDP.CUSTOMER_LOCATIONS a JOIN ADDP.ORDERS b ON a.ID=b.CUSTOMER_ID'
@@ -432,12 +441,12 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
                 ids = after[len(before):].splitlines()
                 require(all(query_id == execution_id for query_id in ids),
                         'ClickHouse source query ID did not match the Develop execution')
-            elif profile.engine_type == 'oracle':
+            elif profile.engine_type in ('oracle', 'highgo'):
                 previous, current = before.split(), after.split()
-                require(current[:len(previous)] == previous, 'Oracle audit window changed')
+                require(current[:len(previous)] == previous, 'source audit window changed')
                 ids = current[len(previous):]
                 require(all(re.fullmatch(r'[0-9]+:[0-9]+', query_id) for query_id in ids),
-                        'unexpected Oracle audit statement identity')
+                        'unexpected source audit statement identity')
             else:
                 ids = audit_business_selects(before, after)
             details = result.get('error_details') or {}
@@ -453,7 +462,8 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
                 if phase == 'spatial_authorized':
                     matches = isinstance(rows, list) and len(rows) == 1 and str(rows[0].get('wkt', '')).startswith('POINT (')
                 else:
-                    matches = rows == [{'optional_text': '1' if profile.engine_type == 'oracle' else ''}]
+                    expected_text = {'oracle': '1', 'highgo': 'HighGo V4.5 Business'}.get(profile.engine_type, '')
+                    matches = rows == [{'optional_text': expected_text}]
                 require(result.get('status') == 'success' and matches, 'authorized query did not return the fixture row')
                 require(len(ids) == 1, 'expected exactly one source business SELECT')
             else:
@@ -482,14 +492,14 @@ def main():
                     and not os.environ.get('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'isolated SQL consumer required')
             client=SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'),SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'),30)
             directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
-            if profile.engine_type in ('clickhouse', 'starrocks', 'doris', 'oracle'):
+            if profile.engine_type in ('clickhouse', 'starrocks', 'doris', 'oracle', 'highgo'):
                 verify_analytic_reads(profile, client, tenant, engine, directory, revoked=True)
             else:
                 verify_gaussdb_revoked_execution(client, tenant, engine, directory)
         return 0
     client=SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'),SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'),30)
     directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
-    if profile.engine_type in ('clickhouse', 'doris', 'oracle'):
+    if profile.engine_type in ('clickhouse', 'doris', 'oracle', 'highgo'):
         report = verify_analytic_reads(profile, client, tenant, engine, directory, revoked=False)
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return 0

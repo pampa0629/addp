@@ -328,6 +328,8 @@ Meta 调用前不再重复执行一次完整用户身份投影；Meta 自身对�
 
 ##### Develop 原生查询的来源授权与执行绑定
 
+**HighGo 原生只读查询。** HighGo V4.5 的普通关系表复用 PG 协议的同一 PreparedQuery、只读事务、schema／table ReadSet 和锁表身份复核。完整来源交由 System 按原 User 的当前 Grant 裁决，再声明业务游标。续读及交付沿现有规则。
+
 **Oracle 原生只读查询。** 复用 Oracle 只读事务和 schema／table ReadSet。首批支持本地普通关系表及已核实的 MDSYS 空间函数。Provider 先核 SQL 结构与显式来源，再用 Oracle 展开的 SQL 和同一事务中的目录事实核对实际来源；完整来源一致才交给原用户当前 Grant 裁决。视图、远程对象、外部表及无法证明依赖的函数或来源拒绝，MDSYS 空间包内部字典沿源库权限。对象替换依既有受信 DBA 变更窗口。验收使用隔离源账号和数据库原生审计，按本轮执行窗口区分业务 SELECT 与目录核对。
 
 **ClickHouse 原生只读查询。** 首批接入本地普通 MergeTree 表。Provider 解析 ClickHouse 方言，保留数据库和表的原始标识，在受控只读连接核对默认库及实际表类型，按原用户当前 Grant 核对完整 database／table ReadSet。普通只读账号无需写入、锁表或查询日志权限。对象替换遵守受信 DBA 的变更窗口。无法证明完整来源的查询、含未核实列依赖的表、外部表、分布式表和视图在读前拒绝。字段保护沿现有门禁，所需投影证据缺失时按原规则拒绝。验收按源端账号、目标表和执行 ID 对齐业务 SELECT，目录及解析流量单计。

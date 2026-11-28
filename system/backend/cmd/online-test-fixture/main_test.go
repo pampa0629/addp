@@ -1582,15 +1582,14 @@ func TestHighGoFixtureUsesOrdinaryConsumerAndSeparateProvisioner(t *testing.T) {
 	}
 }
 
-func TestHighGoTimeoutCaseSeparatesPreparationAndMinimalConsumer(t *testing.T) {
-	t.Setenv("ADDP_ONLINE_HIGHGO_CASE", "sql-timeout")
-	permissions, err := suitePermissions("highgo-consumer-flow")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestHighGoSQLCasesSeparatePreparationAndMinimalConsumer(t *testing.T) {
 	expected, _ := suitePermissions("sql-pool-consumer-flow")
-	if !slices.Equal(permissions, expected) {
-		t.Fatalf("HighGo timeout consumer expanded beyond query/preview: %v", permissions)
+	for _, profile := range []string{"sql-timeout", "source-grants"} {
+		t.Setenv("ADDP_ONLINE_HIGHGO_CASE", profile)
+		permissions, err := suitePermissions("highgo-consumer-flow")
+		if err != nil || !slices.Equal(permissions, expected) {
+			t.Fatalf("HighGo %s consumer expanded beyond query/preview: %v (%v)", profile, permissions, err)
+		}
 	}
 	wantPreparation := append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
 	if !slices.Equal(suiteSourceInitializerPermissions("highgo-consumer-flow"), wantPreparation) {

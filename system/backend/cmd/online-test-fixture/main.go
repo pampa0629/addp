@@ -459,7 +459,7 @@ func suitePermissions(suite string) ([]string, error) {
 		return append(append([]string{}, catalogConsumerPermissions...), "manager.derived_artifact.create", "manager.derived_artifact.read", "manager.derived_artifact.delete", "manager.data_item.update"), nil
 	case "highgo-consumer-flow":
 		switch os.Getenv("ADDP_ONLINE_HIGHGO_CASE") {
-		case "sql-timeout":
+		case "sql-timeout", "source-grants":
 			return []string{"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read",
 				"develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}, nil
 		case "", "business":

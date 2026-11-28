@@ -45,14 +45,17 @@ class HighGoTimeoutTest(unittest.TestCase):
                 ADDP_ONLINE_ARTIFACT_DIR=str(root / 'artifacts'))
             for variable in ('GATEWAY_URL', 'SYSTEM_URL', 'META_URL', 'MANAGER_URL', 'DEVELOP_URL', 'SECURITY_URL', 'TRANSFER_URL'):
                 environment[variable] = 'http://127.0.0.1:8000'
-            for case, module in [('sql-timeout', 'highgo-sql-timeout-online'), ('business', 'highgo-consumer-flow-online')]:
+            for case, module in [('sql-timeout', 'highgo-sql-timeout-online'), ('business', 'highgo-consumer-flow-online'), ('source-grants', 'readonly-sql-consumer-flow-online')]:
                 with patch.object(GATE, 'run_stage', side_effect=[({}, 1), ({'case': case}, 1)]) as stage:
                     result = GATE.run_online('highgo-consumer-flow', repository, dict(environment,
                         ADDP_ONLINE_TEST_RUN_ID='owned-' + case, ADDP_ONLINE_HIGHGO_CASE=case), lock_root=root)
                 self.assertEqual(result['result'], 'passed')
-                self.assertEqual(stage.call_args_list[1].args[1][-1], 'scripts.test.' + module)
+                command = stage.call_args_list[1].args[1]
+                self.assertEqual(command[2], 'scripts.test.' + module)
+                if case == 'source-grants':
+                    self.assertEqual(command[3:], ('--engine-type', 'highgo'))
                 preflight = stage.call_args_list[0].args[1]
-                self.assertEqual('develop=http://127.0.0.1:8000' in preflight, case == 'sql-timeout')
+                self.assertEqual('develop=http://127.0.0.1:8000' in preflight, case != 'business')
                 self.assertEqual('transfer=http://127.0.0.1:8000' in preflight, case == 'business')
             with patch.object(GATE, 'run_stage') as stage, self.assertRaisesRegex(RuntimeError, 'unsupported HighGo'):
                 GATE.run_online('highgo-consumer-flow', repository, dict(environment, ADDP_ONLINE_HIGHGO_CASE='unknown'))

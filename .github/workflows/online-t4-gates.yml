@@ -234,6 +234,7 @@ on:
         options:
           - business
           - sql-timeout
+          - source-grants
       quality_case:
         description: Quality acceptance scope (bounded-recovery runs only its new cases)
         required: true

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -478,6 +479,72 @@ func verifyHighGoGuardedPages(t *testing.T, db *sql.DB, p *Plugin, info plugin.C
 			t.Fatal(e)
 		}
 	}
+	t.Run("Develop guarded SQL", func(t *testing.T) {
+		other := pq.QuoteIdentifier(schema) + `."guarded_join"`
+		if _, err := db.ExecContext(ctx, "CREATE TABLE "+other+" (id BIGINT PRIMARY KEY)"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := db.ExecContext(context.Background(), "DROP TABLE "+other+" RESTRICT"); err != nil {
+				t.Error(err)
+			}
+		})
+		const engineID = 987642
+		primary := plugin.TabularItemPath(engineID, "schema", schema, "guarded_page")
+		second := plugin.TabularItemPath(engineID, "schema", schema, "guarded_join")
+		plain := "SELECT label FROM " + qualified + " WHERE id=9007199254740993"
+		join := "SELECT a.label FROM " + qualified + " a JOIN " + other + " b ON a.id=b.id"
+		denied := errors.New("current source grant denied")
+		for _, tc := range []struct {
+			name, query string
+			paths       []plugin.EngineCatalogPath
+			allow       bool
+		}{
+			{"authorized", plain, []plugin.EngineCatalogPath{primary}, true},
+			{"ungranted_join", join, []plugin.EngineCatalogPath{primary, second}, false},
+			{"revoked", plain, []plugin.EngineCatalogPath{primary}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prepared, err := p.PrepareQuery(ctx, info, plugin.QueryRequest{EngineID: engineID, Language: "sql", Query: tc.query, Options: plugin.QueryOptions{ReadOnly: true}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := plugin.NewQueryReadSet(tc.paths...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls := 0
+				session, err := p.OpenGuardedQueryReadSession(ctx, prepared, func(_ context.Context, actual *plugin.QueryReadSet) error {
+					calls++
+					if !reflect.DeepEqual(actual, want) {
+						t.Errorf("actual locked sources: got %+v want %+v", actual, want)
+						return plugin.ErrQueryReadSetUnresolved
+					}
+					if !tc.allow {
+						return denied
+					}
+					return nil
+				})
+				if calls != 1 {
+					t.Errorf("source authorizer called %d times", calls)
+				}
+				if !tc.allow {
+					if session != nil || !errors.Is(err, denied) {
+						t.Fatalf("denied HighGo SQL opened a cursor: %v", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer session.Close(context.Background())
+				batch, err := session.ReadBatch(ctx, 1)
+				if err != nil || len(batch.Rows) != 1 || batch.Rows[0]["label"] != "kept " {
+					t.Fatalf("authorized HighGo SQL returned %#v, %v", batch, err)
+				}
+			})
+		}
+	})
 	path := plugin.TabularItemPath(987642, "schema", schema, "guarded_page")
 	opts := plugin.TableReadSessionOptions{Page: &plugin.CatalogTablePageOptions{Limit: 1, Offset: 1, Predicate: `"label" = $1`, Args: []any{"kept "}}}
 	checks := 0

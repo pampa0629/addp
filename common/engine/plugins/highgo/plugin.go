@@ -26,18 +26,19 @@ type Plugin struct{}
 var certifiedVersion = regexp.MustCompile(`^(?:瀚高数据库管理系统V|HighGo Database Management System )4\.5(?:\.[0-9]+)*(?:$|[ ,，])`)
 
 var (
-	_ plugin.ConnectionProbeProvider     = (*Plugin)(nil)
-	_ plugin.EnginePlugin                = (*Plugin)(nil)
-	_ plugin.ConnectionPoolPlugin        = (*Plugin)(nil)
-	_ plugin.EngineCatalogFactsProvider  = (*Plugin)(nil)
-	_ plugin.TableReadSessionProvider    = (*Plugin)(nil)
-	_ plugin.QueryReadSessionProvider    = (*Plugin)(nil)
-	_ plugin.SQLQueryRuntimeProvider     = (*Plugin)(nil)
-	_ plugin.BatchWritableProvider       = (*Plugin)(nil)
-	_ plugin.TableWritePreparer          = (*Plugin)(nil)
-	_ plugin.TableWriteSessionProvider   = (*Plugin)(nil)
-	_ plugin.TableWriteDefinitionChecker = (*Plugin)(nil)
-	_ plugin.ResourceDeleteProvider      = (*Plugin)(nil)
+	_ plugin.ConnectionProbeProvider         = (*Plugin)(nil)
+	_ plugin.EnginePlugin                    = (*Plugin)(nil)
+	_ plugin.ConnectionPoolPlugin            = (*Plugin)(nil)
+	_ plugin.EngineCatalogFactsProvider      = (*Plugin)(nil)
+	_ plugin.TableReadSessionProvider        = (*Plugin)(nil)
+	_ plugin.QueryReadSessionProvider        = (*Plugin)(nil)
+	_ plugin.GuardedQueryReadSessionProvider = (*Plugin)(nil)
+	_ plugin.SQLQueryRuntimeProvider         = (*Plugin)(nil)
+	_ plugin.BatchWritableProvider           = (*Plugin)(nil)
+	_ plugin.TableWritePreparer              = (*Plugin)(nil)
+	_ plugin.TableWriteSessionProvider       = (*Plugin)(nil)
+	_ plugin.TableWriteDefinitionChecker     = (*Plugin)(nil)
+	_ plugin.ResourceDeleteProvider          = (*Plugin)(nil)
 )
 
 func init()                            { plugin.Register(&Plugin{}) }
@@ -147,6 +148,10 @@ func (p *Plugin) ExecuteSQL(ctx context.Context, info plugin.ConnectionInfo, sta
 func (p *Plugin) OpenQueryReadSession(ctx context.Context, prepared plugin.PreparedQuery) (plugin.QueryReadSession, error) {
 	return p.protocol().OpenQueryReadSession(ctx, prepared)
 }
+func (p *Plugin) OpenGuardedQueryReadSession(ctx context.Context, prepared plugin.PreparedQuery, authorize plugin.QueryReadAuthorizer) (plugin.GuardedQueryReadSession, error) {
+	return p.protocol().OpenGuardedQueryReadSession(ctx, prepared, authorize)
+}
+
 func (p *Plugin) ListChildren(ctx context.Context, info plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
 	return p.protocol().ListChildren(ctx, info, path, opts)
 }

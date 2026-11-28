@@ -17,6 +17,8 @@ LABEL = 'highgo-consumer-flow'
 HIGHGO = 'addp-highgo-online-disposable'
 POSTGRES = 'addp-highgo-pg-online-disposable'
 TARGET = 'orders_replace_online'
+GRANT_READER = 'addp_grant_reader'
+GRANT_TABLES = ('addp_engine_probe', 'customers')
 
 
 def require(ok, message):
@@ -37,7 +39,7 @@ def guard():
         'ADDP_ONLINE_HOSTED': '1', 'ONLINE_SUITE': LABEL, 'POSTGRES_DB': 'addp_online'}.items()), 'dedicated GitHub Hosted Online is required')
     require(platform.system() == 'Linux' and platform.machine() == 'x86_64', 'Linux x86_64 required')
     require(os.environ.get('ADDP_ONLINE_OWNER_MANAGED') != '1', 'conflicting Online profile')
-    require(os.environ.get('ADDP_ONLINE_HIGHGO_CASE', 'business') in ('business', 'sql-timeout'), 'unknown HighGo case')
+    require(os.environ.get('ADDP_ONLINE_HIGHGO_CASE', 'business') in ('business', 'sql-timeout', 'source-grants'), 'unknown HighGo case')
 
 
 def secret_directory():
@@ -125,7 +127,12 @@ def descriptor(directory, name, engine_type, container, port, database, user, pw
 def start():
     directory = secret_directory()
     require(not owned(HIGHGO) and not owned(POSTGRES), 'refusing existing fixture containers')
+    case = os.environ.get('ADDP_ONLINE_HIGHGO_CASE', 'business')
     values = {key: password() for key in ('admin', 'business', 'postgres')}
+    audit_options = ()
+    if case == 'source-grants':
+        values['reader'] = password()
+        audit_options = ('-c', 'log_statement=all', '-c', 'log_line_prefix=pid=%p user=%u ')
     write_private(directory / 'highgo-fixture.json', json.dumps(values))
     envfile = directory / 'highgo-docker.env'
     write_private(envfile, '\n'.join([
@@ -136,9 +143,8 @@ def start():
             '-p', '127.0.0.1::5866', '--mount', f'type=bind,source={ROOT}/business/highgo,target=/addp/highgo,readonly',
             '--mount', f'type=bind,source={ROOT}/business/highgo/init,target=/docker-entrypoint-initdb.d,readonly',
             '--entrypoint', 'bash', highgo_image(), '/addp/highgo/entrypoint.sh',
-            'postgres', '-p', '5866', '-c', 'listen_addresses=*', '-c', 'ssl=on', '-c', 'password_encryption=sm3', timeout=600)
-    timeout_case = os.environ.get('ADDP_ONLINE_HIGHGO_CASE') == 'sql-timeout'
-    if not timeout_case:
+            'postgres', '-p', '5866', '-c', 'listen_addresses=*', '-c', 'ssl=on', '-c', 'password_encryption=sm3', *audit_options, timeout=600)
+    if case == 'business':
         env = dict(os.environ, POSTGRES_PASSWORD=values['postgres'])
         command('docker', 'run', '-d', '--name', POSTGRES, '--label', 'com.addp.online-fixture=' + LABEL,
                 '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_DB=highgo_source', '-p', '127.0.0.1::5432',
@@ -148,7 +154,7 @@ def start():
         probing = HIGHGO
         try:
             require('HighGo V4.5 Business' in sql(HIGHGO, 'SELECT engine_name FROM addp_business.addp_engine_probe WHERE id=1;', directory), 'HighGo not ready')
-            if not timeout_case:
+            if case == 'business':
                 probing = POSTGRES
                 sql(POSTGRES, 'SELECT 1;', directory)
             break
@@ -161,8 +167,16 @@ def start():
     require('HighGo Database Management System 4.5' in version, 'native HighGo V4.5 required')
     login = json.loads(sql(HIGHGO, "SELECT json_build_object('user',current_user,'ssl',s.ssl,'admin',r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls) FROM pg_stat_ssl s JOIN pg_roles r ON r.rolname=current_user WHERE s.pid=pg_backend_pid();", directory))
     require(login == {'user': 'business', 'ssl': True, 'admin': False}, 'ordinary TLS business login required')
+    if case == 'source-grants':
+        sql(HIGHGO, "\\set reader_password '" + values['reader'] + "'\n"
+            f"CREATE USER {GRANT_READER} PASSWORD :'reader_password';", directory, admin=True)
+        sql(HIGHGO, f"GRANT USAGE ON SCHEMA addp_business TO {GRANT_READER};\n"
+            f"GRANT SELECT ON {', '.join('addp_business.' + table for table in GRANT_TABLES)} TO {GRANT_READER};", directory)
+        descriptor(directory, 'highgo-engine.json', 'highgo', HIGHGO, 5866, 'highgo', GRANT_READER, values['reader'], 'require')
+        print('Disposable HighGo V4.5 grant reader ready')
+        return
     descriptor(directory, 'highgo-engine.json', 'highgo', HIGHGO, 5866, 'highgo', 'business', values['business'], 'require')
-    if timeout_case:
+    if case == 'sql-timeout':
         print('Disposable HighGo V4.5 SQL timeout probe ready')
         return
     sql(POSTGRES, 'CREATE SCHEMA addp_business;\n' + (ROOT / 'business/highgo/init/init.sql').read_text(), directory)
@@ -175,9 +189,27 @@ def start():
     print('Disposable HighGo V4.5 and PostgreSQL sources ready')
 
 
+def source_audit():
+    require(owned(HIGHGO) and not owned(POSTGRES), 'grant case owns only HighGo')
+    result = command('docker', 'logs', HIGHGO, timeout=30)
+    records = re.split(r'(?m)(?=^pid=)', result.stderr)
+    table_names = '|'.join(map(re.escape, GRANT_TABLES))
+    table = re.compile(r'\b(?:FROM|JOIN)\s+(?:ONLY\s+)?"?addp_business"?\s*\.\s*(?:"(?:' +
+                       table_names + r')"|(?:' + table_names + r')(?![\w$]))', re.I)
+    header = re.compile(r'^pid=(\d+) user=' + GRANT_READER +
+                        r' LOG:\s+(?:statement:|execute [^:]+:)\s*'
+                        r'(?:DECLARE\s+addp_query_read_cursor\s+NO\s+SCROLL\s+CURSOR\s+FOR\s+)?(?:SELECT|WITH)\b', re.I)
+    return [f'{match[1]}:{index}' for index, record in enumerate(records)
+            if (match := header.match(record)) and table.search(record)]
+
+
 def verify():
     directory = secret_directory()
-    if os.environ.get('ADDP_ONLINE_HIGHGO_CASE') == 'sql-timeout':
+    case = os.environ.get('ADDP_ONLINE_HIGHGO_CASE', 'business')
+    if case == 'source-grants':
+        require(owned(HIGHGO) and not owned(POSTGRES), 'grant case owns only HighGo')
+        return
+    if case == 'sql-timeout':
         require(owned(HIGHGO) and not owned(POSTGRES), 'timeout case owns only HighGo')
         probe = sql(HIGHGO, 'SELECT id,engine_name FROM addp_business.addp_engine_probe ORDER BY id;', directory)
         require(probe == '1|HighGo V4.5 Business', 'HighGo timeout probe changed')

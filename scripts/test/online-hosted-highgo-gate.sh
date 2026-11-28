@@ -8,13 +8,17 @@ ROOT_DIR=$(cd "$SCRIPT_DIR/../.." && pwd -P)
 ONLINE_SUITE=highgo-consumer-flow
 export ADDP_ONLINE_HIGHGO_CASE=${ADDP_ONLINE_HIGHGO_CASE:-business}
 case "$ADDP_ONLINE_HIGHGO_CASE" in
-  business|sql-timeout) ;;
+  business|sql-timeout|source-grants) ;;
   *) echo 'unknown HighGo acceptance case' >&2; exit 2 ;;
 esac
 HOSTED_FIXTURE_CONTAINERS=(addp-highgo-online-disposable addp-highgo-pg-online-disposable)
 before_online_application_stop() {
   if [ -f "$ADDP_ONLINE_SECRET_DIR/highgo-business-grants.json" ]; then
     run_logged bash -c 'source "$1"; python3 -m scripts.test.highgo-consumer-flow-online cleanup' _ "$IDENTITY_ENV" || return 1
+  fi
+  if [ -f "$ADDP_ONLINE_SECRET_DIR/readonly-sql-grants.json" ] && [ "${source_grants_cleaned:-0}" = 0 ]; then
+    run_logged bash -c 'source "$1"; python3 -m scripts.test.readonly-sql-consumer-flow-online --engine-type highgo cleanup' _ "$IDENTITY_ENV" || return 1
+    source_grants_cleaned=1
   fi
   [ ! -f "$ADDP_ONLINE_SECRET_DIR/highgo-timeout-grant.json" ] ||
     run_logged bash -c 'source "$1"; python3 -m scripts.test.highgo-sql-timeout-online cleanup' _ "$IDENTITY_ENV"
@@ -27,7 +31,7 @@ export CONSOLE_URL=http://127.0.0.1:5170 SECURITY_URL=http://127.0.0.1:8194
 export ADDP_ONLINE_TEST_RUN_ID="run-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 targets=(-system -security -meta -transfer -manager)
 identity_command=(bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite highgo-consumer-flow --output "$1" "${@:2}"' _ "$IDENTITY_ENV" --wait-protection-owners manager,transfer)
-if [ "$ADDP_ONLINE_HIGHGO_CASE" = sql-timeout ]; then
+if [ "$ADDP_ONLINE_HIGHGO_CASE" != business ]; then
   export SECURITY_URL=http://127.0.0.1:8194
   targets=(-system -security -meta -manager -develop)
   identity_command=(bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite highgo-consumer-flow --output "$1" "${@:2}"' _ "$IDENTITY_ENV" --wait-protection-owners manager,develop)
@@ -38,7 +42,9 @@ fixture_owned=1
 run_logged python3 business/scripts/online-highgo-consumer-fixture.py start
 application_owned=1
 hosted_start_native_modules "${targets[@]}"
-run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
+if [ "$ADDP_ONLINE_HIGHGO_CASE" != source-grants ]; then
+  run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
+fi
 run_logged "${identity_command[@]}"
 source "$IDENTITY_ENV"
 run_logged python3 scripts/test/online-engine-registration.py \
@@ -47,6 +53,9 @@ source "$ENGINE_RESULT_ENV"
 export ADDP_ONLINE_HIGHGO_ENGINE_ID="$ADDP_ONLINE_CONSUMER_ENGINE_ID"
 if [ "$ADDP_ONLINE_HIGHGO_CASE" = sql-timeout ]; then
   run_logged python3 -m scripts.test.highgo-sql-timeout-online prepare
+  unset ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
+elif [ "$ADDP_ONLINE_HIGHGO_CASE" = source-grants ]; then
+  run_logged python3 -m scripts.test.readonly-sql-consumer-flow-online --engine-type highgo prepare
   unset ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
 else
   run_logged python3 scripts/test/online-engine-registration.py \
@@ -58,4 +67,8 @@ else
 fi
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
+if [ "$ADDP_ONLINE_HIGHGO_CASE" = source-grants ]; then
+  before_online_application_stop
+  run_logged python3 -m scripts.test.readonly-sql-consumer-flow-online --engine-type highgo verify-revoked
+fi
 run_logged python3 business/scripts/online-highgo-consumer-fixture.py verify

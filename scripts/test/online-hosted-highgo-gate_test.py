@@ -60,7 +60,7 @@ class HostedHighGoTest(unittest.TestCase):
             [ "$ADDP_ONLINE_HIGHGO_ENGINE_ID" = 17 ] &&
               [ "$ADDP_ONLINE_TEST_USER_USERNAME" = external-online-consumer ] &&
               [ -z "${ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN:-}" ] || exit 1
-            if [ "$ADDP_ONLINE_HIGHGO_CASE" = sql-timeout ]; then
+            if [ "$ADDP_ONLINE_HIGHGO_CASE" != business ]; then
               [ -z "${ADDP_ONLINE_HIGHGO_PG_ENGINE_ID:-}" ] &&
                 [ -z "${ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN:-}" ] || exit 1
             else
@@ -88,6 +88,21 @@ class HostedHighGoTest(unittest.TestCase):
             if sys.argv[1] == 'prepare':
                 Path(os.environ['ADDP_ONLINE_SECRET_DIR'], 'highgo-business-grants.json').write_text('[]')
             if os.environ.get('ADDP_TEST_BUSINESS_FAIL') == sys.argv[1]: sys.exit(1)
+        """)
+        self.host._write_repository_script('scripts/test/readonly-sql-consumer-flow-online.py', """
+            import os, sys
+            from pathlib import Path
+            operation = sys.argv[-1]
+            assert sys.argv[1:3] == ['--engine-type', 'highgo']
+            with open(os.environ['ADDP_TEST_GATE_TRACE'], 'a') as trace:
+                trace.write('source-grants:' + operation + '\\n')
+            if operation == 'verify-revoked':
+                assert not os.environ.get('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')
+                assert not os.environ.get('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN')
+            else:
+                assert os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'] == 'source-token'
+            if operation == 'prepare':
+                Path(os.environ['ADDP_ONLINE_SECRET_DIR'], 'readonly-sql-grants.json').write_text('[]')
         """)
         self.host._executable('npm', '#!/usr/bin/env bash\necho "browser-install" >> "$ADDP_TEST_GATE_TRACE"\n')
         subprocess.run(['git', 'add', '.'], cwd=self.host.repository, check=True)
@@ -192,3 +207,23 @@ class HostedHighGoTimeoutTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+    def test_source_grants_revokes_before_replay_and_on_failure(self):
+        for failed in (False, True):
+            self.host.trace.unlink(missing_ok=True)
+            result = self.run_gate(ADDP_ONLINE_HIGHGO_CASE='source-grants', ADDP_TEST_SUITE_FAIL=str(int(failed)))
+            self.assertEqual(result.returncode, int(failed), result.stderr + result.stdout)
+            trace = self.host.trace.read_text()
+            self.assertNotIn('browser-install', trace)
+            self.assertNotIn('highgo-pg-engine.json', trace)
+            self.assertNotIn('start:-transfer', trace)
+            self.assertIn('start:-develop', trace)
+            order = ['source-grants:prepare', 'make:test-online', 'source-grants:cleanup']
+            if not failed:
+                order.append('source-grants:verify-revoked')
+            order.extend(['application-stop', 'highgo-fixture:stop', 'infra-down'])
+            self.assertEqual(sorted(map(trace.index, order)), list(map(trace.index, order)))
+            self.assertEqual(trace.count('source-grants:cleanup'), 1)
+            self.assertEqual('source-grants:verify-revoked' in trace, not failed)
+            self.assertFalse(self.host.secrets.exists())
