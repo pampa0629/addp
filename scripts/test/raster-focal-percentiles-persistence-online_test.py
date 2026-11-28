@@ -21,7 +21,7 @@ def target_item(name,identifier):
     return {'id':identifier,'full_name':'outputs/'+name,'item_type':'file','size_bytes':256,'fingerprint':name,'scanned_at':'now','attributes':{
         'item':{'format':'tiff'},'type_info':{'media':{'width':spec['width'],'height':spec['height']}},
         'format_info':{'tiff':{'profile':'cog','is_cloud_optimized':True,'cog_check_level':'heuristic','is_tiled':True,'has_overviews':bool(m.fixture.overview_count(name))}},
-        'capabilities':{'spatial':{'srid':spec['extent_srid'],'extent':spec['extent']}} if spec['extent_srid'] else {}}}
+        **({'capabilities':{'spatial':{'srid':spec['extent_srid'],'extent':spec['extent']}}} if spec['extent_srid'] else {})}}
 def expectations():return {n:[[0.]] for n in m.fixture.CASES}
 
 def physical(repository,env,action,names,timeout):
@@ -127,6 +127,20 @@ class NewHostedWorkflowTest(unittest.TestCase):
     def test_source_preparation_requires_a_separate_user(self):
         with self.assertRaisesRegex(m.SuiteError, 'requires its separate source preparation User'):
             m.hillshade.source_scan_client(self.env, Client(), {'principal_id': '33'}, lambda: 500)
+
+    def test_unlocated_target_accepts_omitted_capabilities_and_rejects_spatial_facts(self):
+        name = 'int64-unlocated.cog.tif'
+        item = target_item(name, 17)
+        expectation = m.artifact_expectation(name)
+        physical = {'cog_valid': True, 'has_overviews': True}
+        self.assertNotIn('capabilities', item['attributes'])
+        m.validate_target_item(item, expectation, physical)
+
+        for capabilities in (None, [], {'spatial': {'srid': 3857}}):
+            with self.subTest(capabilities=capabilities):
+                item['attributes']['capabilities'] = capabilities
+                with self.assertRaisesRegex(m.SuiteError, 'capabilities must be an object|fabricated missing spatial facts'):
+                    m.validate_target_item(item, expectation, physical)
 
     def test_real_prepared_metadata_rejects_unowned_or_unconfirmed_targets(self):
         metadata = object.__new__(m.PreparedMetadata)
