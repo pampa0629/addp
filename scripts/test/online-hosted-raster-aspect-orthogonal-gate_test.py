@@ -1,7 +1,7 @@
 import importlib
-base=importlib.import_module('scripts.test.online-hosted-raster-line-of-sight-gate_test')
+base=importlib.import_module('scripts.test.online-hosted-raster-surface-area-gate_test')
 
-class HostedAspectOrthogonalGateTest(base.HostedLineOfSightGateTest):
+class HostedAspectOrthogonalGateTest(base.HostedSurfaceAreaGateTest):
     prefix='aspect-orthogonal'
 
     def test_exact_preparation_suite_and_identity_failure_cleanup(self):
