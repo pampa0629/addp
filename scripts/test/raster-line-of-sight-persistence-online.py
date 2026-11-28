@@ -352,18 +352,35 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
             target_metadata[hit['id']] = item
             immutable(directory/f'target-{name}-meta-before.json', encoded(item))
             source_id = items[source_name]['id']
-            relation = raster.wait_lineage(client, source_id, hit['id'], identifier, remaining())
-            edges = active_derivations(client, hit['id'], 'upstream')
-            if len(edges) != 1 or (edges[0].get('source', {}).get('item_id'),
-                                   edges[0].get('target', {}).get('item_id'),
-                                   edges[0].get('evidence', {}).get('execution_id')) != (source_id, hit['id'], identifier):
-                raise SuiteError('Meta must expose exactly one current DEM-to-CSV derivation')
+            relation = {'source_item_id': source_id, 'target_item_id': hit['id'], 'execution_id': identifier}
             cases.append({'name': name, 'execution_id': identifier, 'target_item_id': hit['id'],
                           'target_locator': target, 'automatic_scan_execution_id': automatic_scan,
                           'scan_identity': scan_identity, 'lineage_evidence': proof, 'meta_relation': relation,
                           'physical_size_bytes': previous[name]['size_bytes'], 'meta_size_bytes': item['size_bytes']})
-            stages[-1]['status'] = 'passed'
+            stages[-1]['status'] = 'awaiting_public_lineage'
             progress('running')
+
+        # Meta collects terminal execution facts once per minute. Submit all
+        # success cases before waiting, then establish the failure baseline.
+        pending = list(zip(cases, stages, strict=True))
+        while pending:
+            waiting = []
+            for case, stage in pending:
+                relation = case['meta_relation']
+                edges = active_derivations(client, relation['target_item_id'], 'upstream')
+                if not edges:
+                    waiting.append((case, stage))
+                    continue
+                if len(edges) != 1 or (edges[0].get('source', {}).get('item_id'),
+                                       edges[0].get('target', {}).get('item_id'),
+                                       edges[0].get('evidence', {}).get('execution_id')) != (
+                                           relation['source_item_id'], relation['target_item_id'], relation['execution_id']):
+                    raise SuiteError('Meta must expose exactly one current DEM-to-CSV derivation')
+                stage['status'] = 'passed'
+                progress('running')
+            pending = waiting
+            if pending:
+                time.sleep(min(1, remaining()))
 
         expected_scans = sorted(scans)
         orthogonal.check_scan_inventory(client, initializer, scan, scans)

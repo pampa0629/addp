@@ -58,6 +58,7 @@ class Client:
         self.scans = {}
         self.executions = {}
         self.relationships = []
+        self.upstream_reads = []
         self.items = {name: {'id': i+10, 'full_name': name, 'item_type': 'file', 'size_bytes': 4096,
                              'fingerprint': name, 'scanned_at': 'now'} for i, name in enumerate(fixture.SOURCES)}
 
@@ -132,8 +133,14 @@ class Client:
         elif '/meta/lineage/graph?' in path:
             query = urllib.parse.parse_qs(path.split('?', 1)[1])
             side = 'target' if query['direction'] == ['upstream'] else 'source'
-            data = {'truncated': False, 'edges': [edge for edge in self.relationships
-                    if edge[side]['item_id'] == int(query['item_id'][0])]}
+            item_id = int(query['item_id'][0])
+            edges = [edge for edge in self.relationships if edge[side]['item_id'] == item_id]
+            if side == 'target' and self.fault == 'lineage-after-matrix':
+                assert len(self.executions) == len(fixture.TARGETS)
+                self.upstream_reads.append(item_id)
+                if self.upstream_reads.count(item_id) == 1:
+                    edges = []
+            data = {'truncated': False, 'edges': edges}
         elif path == '/api/v1/develop/executions' and method == 'POST':
             data = self.submit(body, headers)
         elif '/develop/executions/' in path or '/monitor/executions/' in path:
@@ -306,6 +313,15 @@ class LineOfSightWorkflowTest(unittest.TestCase):
                       'negative-scan', 'negative-edge', 'source-meta', 'target-meta', 'language'):
             with self.subTest(fault=fault), self.assertRaises(scene.SuiteError):
                 self.run_case(fault=fault)
+
+    def test_waits_for_one_lineage_collection_after_submitting_all_successes(self):
+        with patch.object(scene.time, 'sleep') as sleep:
+            result = self.run_case(fault='lineage-after-matrix')
+        targets = [case['target_item_id'] for case in result['cases']]
+        self.assertEqual(len(targets), 16)
+        self.assertEqual(self.client.upstream_reads, targets * 2)
+        sleep.assert_called_once_with(1)
+        self.assertEqual(len(result['failed_parameters']), 36)
 
     def test_wrong_exact_cause_and_expanded_budget_fail(self):
         def wrong(*args):
