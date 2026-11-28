@@ -13,6 +13,8 @@ import unittest
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
+import zipfile
+from io import BytesIO
 
 scenario = import_module("scripts.test.infra-object-storage-online")
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +30,45 @@ def session(owner, identity):
 
 
 class ObserverTest(unittest.TestCase):
+    def test_shapefile_zip_is_stable_and_contains_the_exact_composition(self):
+        first = scenario.etl.import_shapefile_zip()
+        self.assertEqual(first, scenario.etl.import_shapefile_zip())
+        with zipfile.ZipFile(BytesIO(first)) as archive:
+            self.assertEqual(set(archive.namelist()), {"points.shp", "points.shx", "points.dbf", "points.prj", "points.cpg"})
+            self.assertTrue(all(item.date_time == (1980, 1, 1, 0, 0, 0) for item in archive.infolist()))
+
+    def test_worker_import_receipt_binds_the_consumed_manifest_and_original_attempt(self):
+        import hashlib
+
+        upload_id = "22222222-2222-4222-8222-222222222222"
+        target = "addp://engine/5/path/public/object_import_points?type=table"
+        manifest = {"points.shp": "b" * 64, "points.dbf": "a" * 64}
+        digest = hashlib.sha256(('{"points.dbf":"' + "a" * 64 + '","points.shp":"' + "b" * 64 + '"}').encode()).hexdigest()
+        receipt = {
+            "schema_version": "transfer.target-production/v5", "tenant_id": 7, "execution_id": EXECUTION,
+            "attempt": 1, "phase": "committed", "preparation": "created", "created_and_committed": True,
+            "committed_at": "2026-11-28T00:00:00Z", "target_locator": target,
+            "manager_import": {"upload_id": upload_id, "task_id": "11", "uploader_id": "9", "manifest_sha256": digest},
+        }
+        args = (EXECUTION, 7, 11, "9", upload_id, manifest, target)
+        with patch.object(scenario, "pg", return_value=receipt) as read:
+            self.assertEqual(scenario.import_read_receipt(*args), receipt)
+            self.assertEqual(read.call_args.kwargs, {})
+            sql, = read.call_args.args
+            for field in ("metadata->>'target_production'", f"execution_id='{EXECUTION}'",
+                          "source_task_id='11'", "execution_boundary='bounded'"):
+                self.assertIn(field, sql)
+        for altered in (
+            receipt | {"phase": "prepared"},
+            receipt | {"attempt": 2},
+            receipt | {"target_locator": "unrelated"},
+            receipt | {"manager_import": receipt["manager_import"] | {"manifest_sha256": "0" * 64}},
+            receipt | {"manager_import": receipt["manager_import"] | {"upload_id": EXECUTION}},
+        ):
+            with self.subTest(altered=altered), patch.object(scenario, "pg", return_value=altered):
+                with self.assertRaises(scenario.api.SuiteError):
+                    scenario.import_read_receipt(*args)
+
     def test_imported_source_uses_the_persisted_meta_item_identity(self):
         item = {"id": 17, "full_name": "public." + scenario.TABLE, "item_type": "table"}
         client = unittest.mock.Mock()
@@ -208,25 +249,31 @@ class ObserverTest(unittest.TestCase):
         self.assertNotIn("restart.sh", host)
         self.assertNotIn("RETENTION=", host)
         self.assertIn("test-infra-object-barrier-postgres", host)
-        steps = ["modules=(-security -meta -transfer -manager -develop)",
+        steps = ["modules=(-security -meta -transfer -manager)",
                  'hosted_prepare_selected_native_database "${modules[@]}"',
                  'for target in "${modules[@]}"; do',
                  'bash scripts/dev/start.sh "$target"']
         self.assertEqual([host.index(step) for step in steps], sorted(host.index(step) for step in steps))
 
-    def test_csv_identity_patch_compiles_against_the_fixed_product(self):
+    def test_dual_provider_identity_patch_compiles_against_the_fixed_product(self):
         with tempfile.TemporaryDirectory(prefix="addp-csv-export-identity-test-") as directory:
             subprocess.run(["git", "clone", "--shared", "--no-checkout", str(ROOT), directory],
                            capture_output=True, check=True)
             subprocess.run(["git", "checkout", "--detach", "5db515160aa9e027fc187eaac43465677f70366f"],
                            cwd=directory, capture_output=True, check=True)
-            patch_file = ROOT / "scripts/test/infra-object-csv-export-identity.patch"
+            patch_file = ROOT / "scripts/test/infra-object-provider-identity.patch"
             subprocess.run(["git", "apply", "--ignore-space-change", str(patch_file)],
                            cwd=directory, capture_output=True, check=True)
             path = "system/backend/cmd/online-test-fixture/main.go"
             changed = subprocess.check_output(["git", "diff", "--name-only"], cwd=directory, text=True).splitlines()
             self.assertEqual(changed, [path])
             self.assertEqual(subprocess.check_output(["gofmt", "-l", str(Path(directory) / path)]), b"")
+            text = (Path(directory) / path).read_text()
+            for suite, permissions in (("infra-object-shapefile-import", scenario.IMPORT_PERMISSIONS),
+                                       ("infra-object-csv-export", scenario.CSV_PERMISSIONS)):
+                block = text.split(f'case "{suite}":\n\t\treturn []string{{', 1)[1].split("}, nil", 1)[0]
+                self.assertEqual(set(block.replace("\n", "").replace("\t", "").replace(" ", "")
+                                     .replace('"', "").split(",")) - {""}, permissions)
             result = subprocess.run(["go", "test", "./cmd/online-test-fixture", "-run", "^$"],
                                     cwd=Path(directory) / "system/backend", env=dict(os.environ, GOWORK="off"),
                                     capture_output=True, text=True, timeout=300)

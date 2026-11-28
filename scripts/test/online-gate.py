@@ -79,6 +79,10 @@ SUITES: Mapping[str, Suite] = {
     ),
     "infra-object-storage": INFRA_OBJECT_SUITE,
     "infra-object-csv-export": INFRA_OBJECT_SUITE,
+    "infra-object-shapefile-import": Suite(
+        command=INFRA_OBJECT_SUITE.command,
+        services=tuple(service for service in INFRA_OBJECT_SUITE.services if service[0] != "develop"),
+    ),
     "standard-document-storage": Suite(
         command=(sys.executable, str(Path(__file__).with_name("standard-document-storage-online.py").resolve())),
         services=(("system", "SYSTEM_URL"), ("gateway", "GATEWAY_URL"), ("standard", "STANDARD_URL")),
@@ -1437,6 +1441,7 @@ def run_online(
         "standard-document-storage": "standard-http-product",
         "infra-object-storage": "infra-object-product",
         "infra-object-csv-export": "infra-object-product",
+        "infra-object-shapefile-import": "infra-object-product",
         "infra-redis-core": "redis-http-product",
         "develop-notebook-storage": "notebook-http-product",
     }

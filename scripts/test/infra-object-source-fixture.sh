@@ -6,7 +6,7 @@ fail() { echo "Object T4 fixture failed: $*" >&2; exit 1; }
   [ "${ADDP_ONLINE_HOSTED:-}" = 1 ] && [ "${ADDP_ONLINE_HOST:-}" = 1 ] &&
   [ "${POSTGRES_DB:-}" = addp_online ] || fail 'isolated Hosted object suite required'
 case "${ONLINE_SUITE:-}" in
-  infra-object-storage|infra-object-csv-export) ;;
+  infra-object-storage|infra-object-csv-export|infra-object-shapefile-import) ;;
   *) fail 'isolated Hosted object suite required' ;;
 esac
 container=addp-object-online-disposable

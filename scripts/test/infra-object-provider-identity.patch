@@ -1,18 +1,23 @@
 --- a/system/backend/cmd/online-test-fixture/main.go
 +++ b/system/backend/cmd/online-test-fixture/main.go
-@@ -139,7 +139,7 @@
-             return slices.Clone(sourceInitializerPermissions)
-         }
-         return nil
+@@ -139,7 +139,7 @@ func suiteSourceInitializerPermissions(suite string) []string {
+            return slices.Clone(sourceInitializerPermissions)
+        }
+        return nil
 -	case "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow":
 +	case "infra-object-csv-export", "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow":
-         return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
+        return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
      case "raster-aspect-orthogonal-persistence", "raster-hillshade-orthogonal-persistence":
-         return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
-@@ -408,6 +408,12 @@
-         return suitePermissions("raster-workflow")
+        return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
+@@ -408,6 +408,17 @@ func suitePermissions(suite string) ([]string, error) {
+        return suitePermissions("raster-workflow")
      }
      switch suite {
++	case "infra-object-shapefile-import":
++		return []string{
++			"manager.data_item.create", "meta.catalog.read", "meta.scan_task.read", "transfer.task.create",
++			"transfer.task.read", "transfer.task.execute", "transfer.task.delete", "system.execution_authorization.create",
++		}, nil
 +	case "infra-object-csv-export":
 +		return []string{
 +			"manager.data_item.read", "manager.content.read", "manager.derived_artifact.create", "manager.derived_artifact.read",
@@ -20,30 +25,30 @@
 +			"develop.data_read.execute", "system.execution_authorization.create",
 +		}, nil
      case executionTraceLocalSuite:
-         return append([]string(nil), executionTraceLocalPermissions...), nil
+        return append([]string(nil), executionTraceLocalPermissions...), nil
      case "execution-events-pagination":
-@@ -534,7 +540,7 @@
+@@ -534,7 +545,7 @@ func needsEngineProvisioner(suite string) bool {
      if suite == "graph-protection" {
-         return true
+        return true
      }
 -	if suite == "pg-source-authorization" || suite == "sql-pool-consumer-flow" {
-+	if suite == "infra-object-csv-export" || suite == "pg-source-authorization" || suite == "sql-pool-consumer-flow" {
-         return true
++	if suite == "infra-object-shapefile-import" || suite == "infra-object-csv-export" || suite == "pg-source-authorization" || suite == "sql-pool-consumer-flow" {
+        return true
      }
      if suite == "quality-dynamic-binding" || rasterHostedSourcePreparation(suite) {
-@@ -571,6 +577,10 @@
-     if suite == "raster-workflow-capacity" || suite == "raster-nibble-capacity" || suite == "security-mysql-owner-protection" {
-         config.AccessTokenTTL = 4 * time.Hour
-         config.RefreshTokenFamilyTTL = 4 * time.Hour
-+	}
+@@ -572,6 +583,10 @@ func fixtureSessionConfig(suite string) iam.BrowserSessionConfig {
+        config.AccessTokenTTL = 4 * time.Hour
+        config.RefreshTokenFamilyTTL = 4 * time.Hour
+     }
 +	if suite == "infra-object-csv-export" {
 +		config.AccessTokenTTL = time.Hour
 +		config.RefreshTokenFamilyTTL = time.Hour
-     }
++	}
      return config
  }
-@@ -797,6 +807,27 @@
-         return err
+
+@@ -797,6 +812,27 @@ func run(args []string, environment []string) error {
+        return err
      }
      values := consumerEnvironment(*suite, tenant.ID, consumerSession.AccessToken, consumerPassword)
 +	if *suite == "infra-object-csv-export" {
@@ -68,14 +73,14 @@
 +	}
 +
      if registryPlatformToken != "" {
-         values["ADDP_ONLINE_TEST_PLATFORM_ACCESS_TOKEN"] = registryPlatformToken
+        values["ADDP_ONLINE_TEST_PLATFORM_ACCESS_TOKEN"] = registryPlatformToken
      }
-@@ -1381,7 +1412,7 @@
+@@ -1381,7 +1417,7 @@ func validateExternalEnvironment(environment []string, output, suite string) err
      if suite == "orchestrator-execution" && values[orchestratorCaseEnv] == scheduledFileCase && values["ADDP_ONLINE_HOSTED"] != "1" {
-         return errors.New("scheduled file fixture requires disposable GitHub Hosted Linux")
+        return errors.New("scheduled file fixture requires disposable GitHub Hosted Linux")
      }
 -	if (suite == "compose-public-origin" || suite == "oceanbase-consumer-flow" || suite == "tidb-consumer-flow" || rasterHostedSourcePreparation(suite)) && values["ADDP_ONLINE_HOSTED"] != "1" {
-+	if (suite == "infra-object-csv-export" || suite == "compose-public-origin" || suite == "oceanbase-consumer-flow" || suite == "tidb-consumer-flow" || rasterHostedSourcePreparation(suite)) && values["ADDP_ONLINE_HOSTED"] != "1" {
-         return fmt.Errorf("%s fixture requires disposable GitHub Hosted Linux", suite)
++	if (suite == "infra-object-shapefile-import" || suite == "infra-object-csv-export" || suite == "compose-public-origin" || suite == "oceanbase-consumer-flow" || suite == "tidb-consumer-flow" || rasterHostedSourcePreparation(suite)) && values["ADDP_ONLINE_HOSTED"] != "1" {
+        return fmt.Errorf("%s fixture requires disposable GitHub Hosted Linux", suite)
      }
      if !filepath.IsAbs(output) {

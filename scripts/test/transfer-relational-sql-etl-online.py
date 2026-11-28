@@ -609,7 +609,7 @@ def import_shapefile_zip() -> bytes:
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         for extension, content in files.items():
-            archive.writestr("points." + extension, content)
+            archive.writestr(zipfile.ZipInfo("points." + extension), content, compress_type=zipfile.ZIP_DEFLATED)
     return output.getvalue()
 
 

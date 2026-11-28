@@ -30,6 +30,12 @@ CSV_PERMISSIONS = {
     "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create",
 }
 
+IMPORT_PERMISSIONS = {
+    "manager.data_item.create", "meta.catalog.read", "meta.scan_task.read",
+    "transfer.task.create", "transfer.task.read", "transfer.task.execute", "transfer.task.delete",
+    "system.execution_authorization.create",
+}
+
 PERMISSIONS = {
     "manager.data_item.create", "manager.data_item.read", "manager.content.read",
     "manager.derived_artifact.create", "manager.derived_artifact.read", "meta.catalog.read",
@@ -226,8 +232,31 @@ def read_source_item_locator(client, engine):
     return etl.SUPPORT.build_item_locator(engine, item), item["id"]
 
 
-def import_once(client, engine, tenant, principal, report):
+def import_read_receipt(execution_id, tenant, task_id, principal, upload_id, manifest, target):
+    receipt = pg(f"""
+      SELECT (metadata->>'target_production')::jsonb - 'source_read_set' - 'source_engine_versions'
+      FROM common.task_executions
+      WHERE execution_id={quote(uuid(execution_id))} AND tenant_id={positive(tenant)}
+        AND module='transfer' AND task_type='sync' AND execution_boundary='bounded' AND status='success'
+        AND source_task_id={quote(str(positive(task_id)))}
+    """)
+    require(isinstance(receipt, dict), "Transfer execution lacks the committed private import receipt")
+    digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    require(receipt.get("manager_import") == {
+        "upload_id": upload_id, "task_id": str(task_id), "uploader_id": principal, "manifest_sha256": digest,
+    }, "Worker import receipt does not identify the exact uploaded bytes, task, and uploader")
+    require(receipt.get("schema_version") == "transfer.target-production/v5"
+            and receipt.get("execution_id") == execution_id and receipt.get("tenant_id") == tenant
+            and receipt.get("attempt") == 1 and receipt.get("retry_of_execution_id") is None
+            and receipt.get("phase") == "committed" and receipt.get("preparation") == "created"
+            and receipt.get("created_and_committed") is True and receipt.get("target_locator") == target
+            and receipt.get("committed_at"), "Worker import receipt does not identify the original committed target")
+    return receipt
+
+
+def import_once(client, engine, tenant, principal, report, *, verify_read_receipt=False):
     archive = etl.import_shapefile_zip()
+    report["upload_archive"] = {"bytes": len(archive), "sha256": hashlib.sha256(archive).hexdigest()}
     boundary = "addp-object-t4-" + uuid4().hex
     node = f"addp://engine/{engine}/path/public?type=schema"
     body = (f'--{boundary}\r\nContent-Disposition: form-data; name="target_node_locator"\r\n\r\n{node}\r\n'
@@ -242,8 +271,10 @@ def import_once(client, engine, tenant, principal, report):
         report.update(upload_uuid=uuid(submitted["upload_uuid"]), task_id=positive(submitted["transfer_task_id"]),
                       execution_id=uuid(submitted["transfer_execution_id"]))
         report["claim"] = observe_claim(report["execution_id"], tenant, report["task_id"])
+    report["phase"] = "wait_for_transfer"
     terminal = wait_execution(client, "transfer", report["execution_id"])
     require(terminal.get("records_read") == terminal.get("records_written") == 2, "import row counts differ")
+    report["counts"] = {"records_read": terminal["records_read"], "records_written": terminal["records_written"]}
     task = client.request("GET", f'/api/v1/transfer/task-definitions/{report["task_id"]}', (200,)).payload
     require(task.get("last_execution_id") == report["execution_id"] and task.get("last_execution_status") == "success",
             "import task summary does not identify its successful execution")
@@ -259,7 +290,8 @@ def import_once(client, engine, tenant, principal, report):
     require(f'/{report["upload_uuid"]}/' in key and key.startswith(f"tenant_{tenant}/import/"),
             "upload UUID not retained in physical key")
     prefix = key.rsplit("/", 1)[0] + "/"
-    files = {}
+    report.update(phase="verify_staging_bytes", source_locator=locator, source_key=key, prefix=prefix)
+    files = report["files"] = {}
     with zipfile.ZipFile(io.BytesIO(archive)) as contents:
         for name in contents.namelist():
             expected = contents.read(name)
@@ -267,14 +299,26 @@ def import_once(client, engine, tenant, principal, report):
             digest = hashlib.sha256(expected).hexdigest()
             require(physical == expected and source["files"].get(name) == digest,
                     "uploaded composition bytes or persisted digest differ")
-            files[name] = {"bytes": len(expected), "sha256": digest}
+            files[name] = {"key": prefix + name, "bytes": len(expected), "sha256": digest}
     require(set(files) == set(source["files"]), "unexpected import composition")
+    if verify_read_receipt:
+        require(list_keys(prefix) == sorted(file["key"] for file in files.values()),
+                "unexpected physical objects in the upload prefix")
+        report["phase"] = "verify_worker_read_receipt"
+        report["worker_read_receipt"] = import_read_receipt(
+            report["execution_id"], tenant, report["task_id"], principal, report["upload_uuid"],
+            {name: file["sha256"] for name, file in files.items()},
+            f"addp://engine/{engine}/path/public/{TABLE}?type=table",
+        )
+    report["phase"] = "verify_meta_scan"
     scan = terminal.get("metadata", {}).get("metadata_scan", {})
     require(scan.get("status") == "submitted", "import did not submit its metadata scan")
     child_id = uuid(scan.get("execution_id"))
     child = wait_execution(client, "meta", child_id)
     require(child.get("parent_execution_id") == report["execution_id"] and child.get("source") == "transfer",
             "write-after-scan parent identity differs")
+    report["meta_scan_execution_id"] = child_id
+    report["phase"] = "verify_target_features"
     geometry = pg(f"SELECT json_agg(attname) FROM pg_attribute WHERE attrelid='public.{TABLE}'::regclass "
                   "AND atttypid='geometry'::regtype AND attnum>0 AND NOT attisdropped", source=True)
     require(geometry and len(geometry) == 1, "imported table must retain one geometry column")
@@ -282,15 +326,28 @@ def import_once(client, engine, tenant, principal, report):
     coordinates = pg(f"SELECT json_agg(json_build_array(id,label,ST_X({column}),ST_Y({column}),ST_SRID({column})) ORDER BY id) "
                      f"FROM public.{TABLE}", source=True)
     require(coordinates == [[1, "alpha", 10, 20, 4326], [2, "beta", 30, 40, 4326]], "imported physical rows or geometry differ")
+    if verify_read_receipt:
+        shapes = pg(f"SELECT json_agg(json_build_array(id,ST_GeometryType({column}),ST_NDims({column})) ORDER BY id) "
+                    f"FROM public.{TABLE}", source=True)
+        require(shapes == [[1, "ST_Point", 2], [2, "ST_Point", 2]], "imported target did not preserve two-dimensional points")
+        report["geometry"] = {"column": geometry[0], "features": shapes}
     physical = pg(f"SELECT json_agg(row_to_json(t) ORDER BY id) FROM public.{TABLE} t", source=True)
     report.update(source_locator=locator, prefix=prefix, files=files, physical_rows=physical,
                   coordinates=coordinates, summary={"last_execution_id": task["last_execution_id"], "last_execution_status": task["last_execution_status"]},
                   meta_scan_execution_id=child_id,
                   terminal=execution_proof(report["execution_id"], tenant, principal, source="transfer", task_id=report["task_id"]))
+    report["phase"] = "wait_initial_authorization"
     wait_initial_authorization(client, report["execution_id"], report["task_id"], report)
     locator, item_id = read_source_item_locator(client, engine)
     report.update(target_item_id=item_id, target_locator=locator)
+    report["phase"] = "verified"
     return locator
+
+
+def delete_import_task(client, imported):
+    route = f'/api/v1/transfer/task-definitions/{imported["task_id"]}'
+    client.request("DELETE", route, (200,))
+    client.request("GET", route, (404,))
 
 
 def session_row(owner, session_id):
@@ -461,32 +518,49 @@ def main(report):
     root = Path.cwd()
     suite = os.environ.get("ONLINE_SUITE")
     csv_only = suite == "infra-object-csv-export"
+    import_only = suite == "infra-object-shapefile-import"
     require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("ADDP_ONLINE_HOSTED") == "1"
-            and suite in {"infra-object-storage", "infra-object-csv-export"} and sys.platform == "linux"
+            and suite in {"infra-object-storage", "infra-object-csv-export", "infra-object-shapefile-import"}
+            and sys.platform == "linux"
             and os.environ.get("POSTGRES_DB") == "addp_online"
             and root == Path(os.environ["RUNNER_TEMP"]) / "infra-object-product", "pinned Hosted product required")
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     require(sha == os.environ["INFRA_OBJECT_SOURCE_COMMIT"]
             and not subprocess.check_output(["git", "status", "--porcelain"], text=True).strip(), "product checkout differs")
     tenant = positive(int(os.environ["ADDP_ONLINE_TEST_TENANT_ID"]))
-    foreign_tenant = positive(int(os.environ["ADDP_ONLINE_EVENTS_FOREIGN_TENANT_ID"]))
-    require(tenant > 1 and foreign_tenant > 1 and tenant != foreign_tenant, "distinct disposable tenants required")
+    require(tenant > 1, "nondefault disposable tenant required")
     engine = positive(int(os.environ["ADDP_ONLINE_CONSUMER_ENGINE_ID"]))
     def client(key):
         return api.GatewayClient(os.environ["GATEWAY_URL"], os.environ[key], 30)
     owner = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    permissions = IMPORT_PERMISSIONS if import_only else CSV_PERMISSIONS if csv_only else PERMISSIONS
+    owner_identity = identity(owner, tenant, permissions)
+    principal = owner_identity["principal_id"]
+    report.update(product_sha=sha, harness_sha=os.environ["GITHUB_SHA"], run_id=os.environ["ADDP_ONLINE_TEST_RUN_ID"],
+                  tenant_id=tenant, engine_id=engine, physical_bucket="manager",
+                  objectstore_provider=os.environ["ADDP_INFRA_OBJECTSTORE_PROVIDER"], identities={"owner": owner_identity})
+    if import_only:
+        report["phase"] = "import"
+        imported = report["import"] = {"phase": "submit_once"}
+        import_once(owner, engine, tenant, principal, imported, verify_read_receipt=True)
+        report["phase"] = "delete_import_task"
+        delete_import_task(owner, imported)
+        physical = pg(f"SELECT json_agg(row_to_json(t) ORDER BY id) FROM public.{TABLE} t", source=True)
+        require(physical == imported["physical_rows"], "task deletion changed the published target")
+        report["task_cleanup"] = {"deleted": True, "task_read_http": 404, "published_target_preserved": True}
+        report.update(result="passed", phase="complete")
+        return
+
+    foreign_tenant = positive(int(os.environ["ADDP_ONLINE_EVENTS_FOREIGN_TENANT_ID"]))
+    require(foreign_tenant > 1 and tenant != foreign_tenant, "distinct disposable tenants required")
     outsider = client("ADDP_ONLINE_FIXTURE_OUTSIDER_ACCESS_TOKEN")
     foreign = client("ADDP_ONLINE_FOREIGN_USER_ACCESS_TOKEN")
-    owner_identity = identity(owner, tenant, CSV_PERMISSIONS if csv_only else PERMISSIONS)
     outsider_identity = identity(outsider, tenant, READER_PERMISSIONS)
     foreign_identity = identity(foreign, foreign_tenant, READER_PERMISSIONS)
-    principal = owner_identity["principal_id"]
     require(len({principal, outsider_identity["principal_id"], foreign_identity["principal_id"]}) == 3,
             "export identity tests require three distinct users")
-    report.update(product_sha=sha, harness_sha=os.environ["GITHUB_SHA"], run_id=os.environ["ADDP_ONLINE_TEST_RUN_ID"],
-                  tenant_id=tenant, foreign_tenant_id=foreign_tenant, engine_id=engine, physical_bucket="manager",
-                  objectstore_provider=os.environ["ADDP_INFRA_OBJECTSTORE_PROVIDER"],
-                  identities={"owner": owner_identity, "wrong_user": outsider_identity, "foreign": foreign_identity})
+    report["foreign_tenant_id"] = foreign_tenant
+    report["identities"].update(wrong_user=outsider_identity, foreign=foreign_identity)
     imported = None
     if csv_only:
         report["phase"] = "prepare_csv_source"
@@ -562,8 +636,7 @@ def verify_exports(owner, outsider, foreign, locator, engine, tenant, principal,
                     "export cleanup removed or changed import data")
         report["expiry"]["import_preserved"] = True
         report["phase"] = "task_cleanup"
-        owner.request("DELETE", f'/api/v1/transfer/task-definitions/{imported["task_id"]}', (200,))
-        owner.request("GET", f'/api/v1/transfer/task-definitions/{imported["task_id"]}', (404,))
+        delete_import_task(owner, imported)
     else:
         report["phase"] = "verify_source_unchanged"
         report["source"]["rows_after"] = csv_source_rows()

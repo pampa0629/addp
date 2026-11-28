@@ -187,6 +187,14 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 导出成功后仅把这两条已识别会话的创建和更新时间回拨 25 小时，原清理器处理过期会话。归档核对会话和前缀消失，其他前缀哨兵与源数据保留，再经正式入口撤回夹具读取授权并清理独占资源。确定性检查走 `make test-infra-object-online-runner`。
 
+<a id="infra-object-shapefile-import"></a>
+
+## Transfer Shapefile 导入对照
+
+在 `Online T4 gates` 选择 `infra-object-shapefile-import`，用 `pg_source_commit` 固定产品提交。RustFS 通过后，同一提交在新的 GitHub Hosted Runner 运行 MinIO。每轮独立部署，普通租户经 Gateway 上传一次同字节的 Shapefile ZIP，由原 Manager 导入入口触发一次 Transfer 任务。
+
+按上传 UUID、任务 ID 和执行 ID 关联真实有界 Worker 的领取、启动与提交回执。独立从 S3 读取该上传的每个组件并核对 ZIP 中的字节；同执行的目标提交回执须持有对应上传者和相同组件清单摘要。业务 PostgreSQL 须逐要素验证属性、二维 Point、坐标和 SRID，并保留写后 Meta 扫描和正常初始授权。最后经正式入口删除本轮任务，确认已发布目标保留，再销毁本轮业务库、平台库和对象存储卷并检查残留。确定性检查走 `make test-infra-object-online-runner`。
+
 ## Redis R1 固定产品隔离验收
 
 `infra-redis-core` 仅人工 Hosted Linux x86_64，固定产品 `690754af4890f493e5ec3fe560e7a5d12ba60c9d` 与验收检出分离；编排、Owner identity 补丁和观察器不得进入产品服务。详细阶段、35 秒原窗口截止、权限和拒绝谓词见[解耦设计第 4.6 节](../../next/平台数据库与对象存储解耦设计.md#r1-固定版本隔离-http-t4-编排已审核编排实施中未实跑)。

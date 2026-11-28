@@ -343,6 +343,7 @@ class OnlineGateTest(unittest.TestCase):
                 "develop-notebook-storage",
                 "infra-object-storage",
                 "infra-object-csv-export",
+                "infra-object-shapefile-import",
                 "infra-redis-core",
                 "meta-scan-claim",
                 "module-registry-recovery",
