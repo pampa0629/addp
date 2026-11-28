@@ -195,6 +195,14 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 按上传 UUID、任务 ID 和执行 ID 关联真实有界 Worker 的领取、启动与提交回执。独立从 S3 读取该上传的每个组件并核对 ZIP 中的字节；同执行的目标提交回执须持有对应上传者和相同组件清单摘要。业务 PostgreSQL 须逐要素验证属性、二维 Point、坐标和 SRID，并保留写后 Meta 扫描和正常初始授权。最后经正式入口删除本轮任务，确认已发布目标保留，再销毁本轮业务库、平台库和对象存储卷并检查残留。确定性检查走 `make test-infra-object-online-runner`。
 
+<a id="mysql-rustfs-standard-restart"></a>
+
+## MySQL 与 RustFS 普通重启
+
+在 `Online MySQL platform` 选择 `standard-rustfs-restart`，用 `product_commit` 固定完整产品提交。独占 GitHub Hosted Runner 走正式全量发布，使用独占外置 MySQL 和正式 RustFS 模型。普通租户经 Gateway 创建一份 Standard 草稿并上传一次，经 MySQL 运行账号只读冻结租户、文档、修订、逻辑文件键和摘要，再从实际配置绑定的桶读取原对象。
+
+通过正式 `stop.sh` 与不带数据库准备参数的 `start.sh` 重启。核对平台和 Runtime 容器换代、MySQL 实例及 RustFS 数据卷连续、运行身份无部署凭据、库版本和结构摘要不变。重启后由同一普通用户读回同一修订，Gateway 下载字节、MySQL 引用及同一 S3 原对象均须匹配。最后经正式接口删除草稿，确认 MySQL 文档与修订、物理对象消失，再销毁本轮独占资源。
+
 ## Redis R1 固定产品隔离验收
 
 `infra-redis-core` 仅人工 Hosted Linux x86_64，固定产品 `690754af4890f493e5ec3fe560e7a5d12ba60c9d` 与验收检出分离；编排、Owner identity 补丁和观察器不得进入产品服务。详细阶段、35 秒原窗口截止、权限和拒绝谓词见[解耦设计第 4.6 节](../../next/平台数据库与对象存储解耦设计.md#r1-固定版本隔离-http-t4-编排已审核编排实施中未实跑)。

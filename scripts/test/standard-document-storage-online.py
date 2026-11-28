@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import sys
 from functools import cache
 from io import BytesIO
@@ -10,6 +11,8 @@ from importlib import import_module
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 api = import_module("scripts.utils.online-api")
+DOCUMENT_ROOT = "/api/v1/standard/documents"
+OWNER_PERMISSIONS = {"standard.document.create", "standard.document.read", "standard.document.update", "standard.document.delete"}
 
 
 def require(condition, message):
@@ -51,18 +54,135 @@ def absent(bucket, key):
     raise api.SuiteError("expected physical object to be missing")
 
 
+def upload_document(client, path, version, content):
+    boundary = "addp-standard-http-boundary"
+    body = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="version"\r\n\r\n{version}\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="document.bin"\r\n'
+        'Content-Type: application/octet-stream\r\n\r\n'
+    ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+    return client.request("POST", path, (200,), encoded_body=body,
+                          content_type=f"multipart/form-data; boundary={boundary}").payload
+
+
+def mysql_document_snapshot(client, mysql, container, tenant, document, revision, bucket, content):
+    path = f"{DOCUMENT_ROOT}/{document}"
+    revision_path = f"{path}/revisions/{revision}"
+    aggregate = client.request("GET", path, (200,)).payload
+    actual = client.request("GET", revision_path, (200,)).payload
+    row = json.loads(mysql(container, f"""
+SELECT JSON_OBJECT('tenant_id', d.tenant_id, 'document_id', d.id, 'revision_id', r.id,
+    'code', d.code, 'version', d.version, 'revision_no', r.revision_no, 'status', r.status,
+    'file_key', r.file_key, 'file_name', r.file_name, 'file_size', r.file_size,
+    'content_sha256', r.content_sha256, 'revision_count',
+    (SELECT COUNT(*) FROM standard.document_revisions WHERE document_id = d.id))
+FROM standard.documents d JOIN standard.document_revisions r ON r.document_id = d.id
+WHERE d.tenant_id = {tenant} AND d.id = {document} AND r.id = {revision}
+  AND d.draft_revision_id = r.id;
+""") or "null")
+    expected = {key: actual[key] for key in ("revision_no", "status", "file_key", "file_name", "file_size", "content_sha256")}
+    expected.update(tenant_id=tenant, document_id=document, revision_id=revision, code=aggregate["code"],
+                    version=aggregate["version"], revision_count=1)
+    require(row == expected and actual["id"] == revision and actual["document_id"] == document,
+            "Gateway and MySQL do not identify the same Standard draft revision")
+    key = row["file_key"]
+    require(row["status"] == "draft" and row["file_name"] == "document.bin"
+            and re.fullmatch(rf"tenant_{tenant}/documents/{document}/revisions/{revision}/[a-f0-9-]+\.bin", key),
+            "MySQL logical reference escaped its draft revision")
+    digest = hashlib.sha256(content).hexdigest()
+    require(row["content_sha256"] == digest and row["file_size"] == len(content), "MySQL file facts differ from the upload")
+    downloaded = client.request("GET", revision_path + "/file", (200,), raw_response=True).payload
+    require(downloaded == object_bytes(bucket, key) == content, "Gateway and physical S3 bytes differ from the upload")
+    stat = object_store().stat_object(bucket, key)
+    require(stat.size == len(content) and stat.etag and stat.last_modified, "S3 object metadata is incomplete")
+    absent("standard", key)
+    return {"mysql_reference": row | {"logical_area": "standard"},
+            "s3_object": {"bucket": bucket, "key": key, "bytes": stat.size, "sha256": digest,
+                          "etag": stat.etag, "last_modified": stat.last_modified.isoformat()},
+            "gateway_download": {"status": 200, "bytes": len(downloaded), "sha256": digest}}
+
+
+def mysql_restart(phase, facts_path, container, report_path):
+    require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("ADDP_MYSQL_ONLINE_SUITE") == "standard-rustfs-restart"
+            and os.environ.get("ADDP_INFRA_DATABASE_PROVIDER") == "mysql"
+            and os.environ.get("ADDP_INFRA_OBJECTSTORE_PROVIDER") == "rustfs"
+            and re.fullmatch("[0-9a-f]{64}", container), "fixed Hosted MySQL and RustFS required")
+    from scripts.utils.hosted_mysql_platform import login, mysql_read
+
+    binding = os.environ["ADDP_INFRA_OBJECTSTORE_BINDINGS"]
+    require(binding.startswith("standard="), "Standard requires its explicit nondefault bucket binding")
+    bucket = binding.removeprefix("standard=")
+    require(bucket != "standard" and re.fullmatch(r"[a-z0-9-]+", bucket), "invalid Standard fixture bucket")
+    facts = json.loads(facts_path.read_text())
+    tenant, principal = facts["tenant_id"], facts["standard-restart-actor"]
+    require(type(tenant) is int and tenant > 1 and type(principal) is int and principal > 0, "invalid disposable actor")
+    client = login("standard-restart-actor", os.environ["ADDP_TEST_MYSQL_STANDARD_PASSWORD"], principal, tenant)
+    identity = api.validate_user_identity(client, tenant, OWNER_PERMISSIONS)
+    run = os.environ["GITHUB_RUN_ID"]
+    require(re.fullmatch(r"[0-9]+", run), "invalid Hosted run ID")
+    content = b"MySQL RustFS Standard restart\x00\xff\n" + run.encode()
+    source = {"schema_version": "addp.online-suite/v1", "suite": "standard-rustfs-restart", "run": run,
+              "product_sha": os.environ["ADDP_MYSQL_PRODUCT_COMMIT"], "harness_sha": os.environ["GITHUB_SHA"],
+              "owner_identity": identity, "principal_id": principal, "tenant_id": tenant, "mysql_container": container,
+              "objectstore_provider": "rustfs", "bucket_binding": binding}
+    if phase == "seed":
+        require(not report_path.exists(), "the one upload phase was already entered")
+        report = source | {"phase": "create_document", "successful_uploads": 0}
+    else:
+        report = json.loads(report_path.read_text())
+        require(phase == "verify" and report.get("phase") == "uploaded" and report.get("successful_uploads") == 1
+                and all(report.get(key) == value for key, value in source.items()), "original pre-restart evidence differs")
+    try:
+        if phase == "seed":
+            doc = client.request("POST", DOCUMENT_ROOT, (201,), {
+                "scope_type": "tenant_common", "code": "rustfs_restart_" + run,
+                "name": "RustFS restart acceptance " + run, "doc_type": "reference",
+                "effective_from": "2026-01-01T00:00:00Z",
+            }).payload
+            document, revision = doc["id"], doc["draft_revision"]["id"]
+            require(type(document) is int and document > 0 and type(revision) is int and revision > 0, "invalid document identity")
+            report.update(phase="upload", document_id=document, revision_id=revision)
+            file_path = f"{DOCUMENT_ROOT}/{document}/revisions/{revision}/file"
+            uploaded = upload_document(client, file_path, doc["version"], content)
+            report.update(phase="observe_original", successful_uploads=1)
+            before = mysql_document_snapshot(client, mysql_read, container, tenant, document, revision, bucket, content)
+            require(before["mysql_reference"]["version"] == uploaded["version"], "upload version differs from MySQL")
+            report.update(phase="uploaded", before=before)
+        else:
+            document, revision = report["document_id"], report["revision_id"]
+            report["phase"] = "verify_restarted"
+            after = mysql_document_snapshot(client, mysql_read, container, tenant, document, revision, bucket, content)
+            report["after"] = after
+            require(after == report["before"], "restart changed the revision, MySQL reference or original S3 object")
+            report["phase"] = "delete_draft"
+            path = f"{DOCUMENT_ROOT}/{document}"
+            client.request("DELETE", path, (200,))
+            client.request("GET", path, (404,))
+            client.request("GET", f"{path}/revisions/{revision}/file", (404,))
+            absent(bucket, after["s3_object"]["key"])
+            remaining = mysql_read(container, f"""
+SELECT (SELECT COUNT(*) FROM standard.documents WHERE tenant_id = {tenant} AND id = {document})
+     + (SELECT COUNT(*) FROM standard.document_revisions WHERE document_id = {document});
+""")
+            require(remaining == "0", "deleted draft still has MySQL document or revision rows")
+            report.update(phase="complete", cleanup={"document_http": 404, "file_http": 404,
+                                                      "mysql_rows_remaining": 0, "s3_object_absent": True})
+    finally:
+        report_path.write_text(json.dumps(report) + "\n")
+
+
 def main():
     tenant = int(os.environ["ADDP_ONLINE_TEST_TENANT_ID"])
     foreign_tenant = int(os.environ["ADDP_ONLINE_STANDARD_FOREIGN_TENANT_ID"])
     require(tenant != foreign_tenant and min(tenant, foreign_tenant) > 1, "distinct nondefault tenants required")
     client = api.GatewayClient(os.environ["GATEWAY_URL"], os.environ["ADDP_ONLINE_TEST_USER_ACCESS_TOKEN"], 30)
     foreign = api.GatewayClient(os.environ["GATEWAY_URL"], os.environ["ADDP_ONLINE_STANDARD_FOREIGN_TOKEN"], 30)
-    owner_identity = api.validate_user_identity(client, tenant, {
-        "standard.document.create", "standard.document.read", "standard.document.update", "standard.document.delete"})
+    owner_identity = api.validate_user_identity(client, tenant, OWNER_PERMISSIONS)
     foreign_identity = api.validate_user_identity(foreign, foreign_tenant, {"standard.document.read"})
     # The foreign reader must reach the same route with its own read permission.
     foreign.request("GET", "/api/v1/standard/documents", (200,))
-    root = "/api/v1/standard/documents"
+    root = DOCUMENT_ROOT
     doc = client.request("POST", root, (201,), {
         "scope_type": "tenant_common", "code": "http_storage_acceptance",
         "name": "HTTP storage acceptance", "doc_type": "reference",
@@ -81,14 +201,7 @@ def main():
         version = doc["version"]
         prior_key = None
         for content in (b"first\x00document\xff", b"replacement\x00document\xfe"):
-            boundary = "addp-standard-http-boundary"
-            body = (
-                f'--{boundary}\r\nContent-Disposition: form-data; name="version"\r\n\r\n{version}\r\n'
-                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="document.bin"\r\n'
-                'Content-Type: application/octet-stream\r\n\r\n'
-            ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
-            uploaded = client.request("POST", file_path, (200,), encoded_body=body,
-                                      content_type=f"multipart/form-data; boundary={boundary}").payload
+            uploaded = upload_document(client, file_path, version, content)
             version = uploaded["version"]
             revision = client.request("GET", f"{path}/revisions/{revision_id}", (200,)).payload
             key = revision["file_key"]
@@ -118,4 +231,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 5 and sys.argv[1] in {"seed", "verify"}:
+        mysql_restart(sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit("usage: standard-document-storage-online.py [seed|verify TENANT_FACTS MYSQL_CONTAINER REPORT]")

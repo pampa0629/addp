@@ -1,0 +1,18 @@
+--- a/system/backend/internal/migration/mysql_scan_identity_integration_test.go
++++ b/system/backend/internal/migration/mysql_scan_identity_integration_test.go
+@@ -204,6 +204,15 @@ func TestPrepareMySQLGatewayTenant(t *testing.T) {
+            })
+        })
+    }
++	if standardFacts := os.Getenv("ADDP_TEST_MYSQL_STANDARD_FACTS"); standardFacts != "" {
++		t.Run("StandardDocumentRestartTenant", func(t *testing.T) {
++			prepareMySQLHostedTenant(t, repo, creator, standardFacts, "standard-restart", []mysqlHostedUser{
++				{"standard-restart-actor", "ADDP_TEST_MYSQL_STANDARD_PASSWORD", "", []string{
++					"standard.document.create", "standard.document.read", "standard.document.update", "standard.document.delete",
++				}},
++			})
++		})
++	}
+    t.Run("ExecutionAuthorization", func(t *testing.T) {
+        testMySQLExecutionAuthorization(t, db, tenant.ID, admin.PrincipalID)
+    })

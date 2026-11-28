@@ -1,14 +1,18 @@
 """Check that the observer rejects missing byte and tenant-isolation evidence."""
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from email.parser import BytesParser
 from importlib import import_module
 from io import StringIO
 import os
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 scenario = import_module("scripts.test.standard-document-storage-online")
+mysql_platform = import_module("scripts.utils.hosted_mysql_platform")
 
 
 class ObserverTest(unittest.TestCase):
@@ -67,6 +71,72 @@ class ObserverTest(unittest.TestCase):
     def test_corrupt_download_fails(self):
         with self.assertRaises(scenario.api.SuiteError):
             self.exercise(corrupt=True)
+
+    def test_mysql_snapshot_requires_the_exact_revision_and_physical_bytes(self):
+        client = unittest.mock.Mock()
+        content = b"restart\x00\xff"
+        digest = scenario.hashlib.sha256(content).hexdigest()
+        revision = {"id": 12, "document_id": 11, "revision_no": 1, "status": "draft",
+                    "file_key": "tenant_2/documents/11/revisions/12/a-b.bin", "file_name": "document.bin",
+                    "file_size": len(content), "content_sha256": digest}
+        aggregate = {"code": "rustfs_restart_7", "version": 2}
+        row = {key: value for key, value in revision.items() if key != "id"} | aggregate | {
+            "tenant_id": 2, "revision_id": 12, "revision_count": 1}
+
+        def snapshot(mysql_row, s3_bytes):
+            client.request.side_effect = [scenario.api.Response(200, payload) for payload in (aggregate, revision, content)]
+            with patch.object(scenario, "object_bytes", return_value=s3_bytes), patch.object(scenario, "absent"), \
+                    patch.object(scenario, "object_store") as store:
+                store.return_value.stat_object.return_value = SimpleNamespace(
+                    size=len(content), etag="stable-etag", last_modified=datetime(2026, 11, 29, tzinfo=timezone.utc))
+                return scenario.mysql_document_snapshot(client, lambda *_: scenario.json.dumps(mysql_row),
+                                                        "mysql", 2, 11, 12, "mapped-bucket", content)
+
+        report = snapshot(row, content)
+        self.assertEqual(report["mysql_reference"]["logical_area"], "standard")
+        self.assertEqual(report["s3_object"]["bucket"], "mapped-bucket")
+        self.assertEqual(report["gateway_download"]["sha256"], digest)
+        for wrong in (row | {"tenant_id": 3}, row | {"revision_id": 13}, row | {"revision_count": 2}):
+            with self.subTest(wrong=wrong), self.assertRaises(scenario.api.SuiteError):
+                snapshot(wrong, content)
+        with self.assertRaisesRegex(scenario.api.SuiteError, "physical S3 bytes"):
+            snapshot(row, content + b"bad")
+
+    def test_restart_observer_uploads_once_and_cleans_only_after_matching_readback(self):
+        client = unittest.mock.Mock()
+        client.request.side_effect = [
+            scenario.api.Response(201, {"id": 11, "draft_revision": {"id": 12}, "version": 1}),
+            scenario.api.Response(200, {"version": 2}),
+            scenario.api.Response(200, {}), scenario.api.Response(404, {}), scenario.api.Response(404, {}),
+        ]
+        snapshot = {"mysql_reference": {"version": 2}, "s3_object": {"key": "file.bin"}}
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_RUN_ID": "7",
+               "ADDP_MYSQL_ONLINE_SUITE": "standard-rustfs-restart", "ADDP_INFRA_DATABASE_PROVIDER": "mysql",
+               "ADDP_INFRA_OBJECTSTORE_PROVIDER": "rustfs", "ADDP_INFRA_OBJECTSTORE_BINDINGS": "standard=mapped-bucket",
+               "ADDP_TEST_MYSQL_STANDARD_PASSWORD": "fixture", "ADDP_MYSQL_PRODUCT_COMMIT": "a" * 40, "GITHUB_SHA": "b" * 40}
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env), \
+                patch.object(mysql_platform, "login", return_value=client), \
+                patch.object(mysql_platform, "mysql_read", return_value="0"), \
+                patch.object(scenario.api, "validate_user_identity", return_value={}), patch.object(scenario, "absent"), \
+                patch.object(scenario, "mysql_document_snapshot", return_value=snapshot) as observe:
+            facts, report = (Path(work, name) for name in ("facts.json", "report.json"))
+            facts.write_text('{"tenant_id": 2, "standard-restart-actor": 5}')
+            args = (facts, "1" * 64, report)
+            scenario.mysql_restart("seed", *args)
+            with self.assertRaisesRegex(scenario.api.SuiteError, "one upload phase"):
+                scenario.mysql_restart("seed", *args)
+            original = report.read_text()
+            observe.return_value = snapshot | {"s3_object": {"key": "different.bin"}}
+            with self.assertRaisesRegex(scenario.api.SuiteError, "restart changed"):
+                scenario.mysql_restart("verify", *args)
+            self.assertEqual([call.args[0] for call in client.request.call_args_list], ["POST", "POST"])
+            report.write_text(original)
+            observe.return_value = snapshot
+            scenario.mysql_restart("verify", *args)
+            result = scenario.json.loads(report.read_text())
+            self.assertEqual(result["successful_uploads"], 1)
+            self.assertEqual(result["cleanup"], {"document_http": 404, "file_http": 404, "mysql_rows_remaining": 0,
+                                                  "s3_object_absent": True})
 
     def test_only_s3_missing_codes_satisfy_physical_cleanup(self):
         class S3Error(Exception):

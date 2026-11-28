@@ -7,7 +7,10 @@ on:
         description: Isolated release scenario
         type: choice
         default: gateway
-        options: [gateway, service-lineage, manager, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic]
+        options: [gateway, service-lineage, manager, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]
+      product_commit:
+        description: Full product SHA for standard-rustfs-restart
+        type: string
 
 permissions:
   contents: read
@@ -30,6 +33,19 @@ jobs:
           go-version-file: system/backend/go.mod
           cache: false
 
+      - name: Check out the fixed Standard restart product and separate identity fixture
+        if: inputs.suite == 'standard-rustfs-restart'
+        env:
+          ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
+        run: |
+          [[ "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT" "$GITHUB_SHA"
+          git clone --shared --no-checkout . "$RUNNER_TEMP/mysql-standard-product"
+          git -C "$RUNNER_TEMP/mysql-standard-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+          git clone --shared --no-checkout . "$RUNNER_TEMP/mysql-standard-identity"
+          git -C "$RUNNER_TEMP/mysql-standard-identity" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+          git -C "$RUNNER_TEMP/mysql-standard-identity" apply --ignore-space-change "$GITHUB_WORKSPACE/scripts/test/standard-document-mysql-identity.patch"
+
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -44,6 +60,7 @@ jobs:
       - name: Run Hosted MySQL Compose release
         env:
           ADDP_MYSQL_ONLINE_SUITE: ${{ inputs.suite }}
+          ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
           ADDP_ONLINE_ARTIFACT_DIR: ${{ runner.temp }}/addp-mysql-platform-evidence
         run: bash scripts/test/compose-mysql-platform-online.sh
 

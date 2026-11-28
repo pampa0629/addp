@@ -2,7 +2,8 @@
 # MySQL Compose release, on a disposable GitHub runner.
 set -euo pipefail
 umask 077
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+cd "$HARNESS"
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
    "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
 [[ $(git rev-parse HEAD) == "${GITHUB_SHA:?}" && -z $(git status --porcelain) && ! -e .env ]]
@@ -11,6 +12,9 @@ docker info >/dev/null
 
 export ADDP_DEPLOYMENT_SCOPE=system-meta-gateway ADDP_DEPLOYMENT_MODULES=
 export ADDP_MYSQL_ONLINE_SUITE="${ADDP_MYSQL_ONLINE_SUITE:-gateway}"
+export ADDP_MYSQL_PRODUCT_COMMIT="$GITHUB_SHA"
+full_restart=false
+standard_restart=false
 case "$ADDP_MYSQL_ONLINE_SUITE" in
   gateway) ;;
   service-lineage) ADDP_DEPLOYMENT_MODULES=service ;;
@@ -21,12 +25,23 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
     ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
-  full-release|full-system-diagnostic)
+  full-release|full-system-diagnostic|standard-rustfs-restart)
     export ADDP_DEPLOYMENT_SCOPE=full TZ=UTC POSTGRES_HOST=unavailable.invalid
     export ADDP_SUPERMAP_WORKFLOW_ENABLED=false INFRA_BIND_HOST=127.0.0.1
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" != full-system-diagnostic ]]; then full_restart=true; fi
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restart ]]; then
+      standard_restart=true
+      export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}"
+      [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+      cd "${RUNNER_TEMP:?}/mysql-standard-product"
+      [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
+      export ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs
+      export ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents
+    fi
     ;;
   *) echo "unknown Hosted MySQL suite" >&2; exit 2 ;;
 esac
+export ADDP_MYSQL_PRODUCT_DIR="$PWD"
 export ADDP_DEPLOYMENT_PROJECT="addp-mysql-platform-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 export ADDP_DEPLOYMENT_NETWORK="$ADDP_DEPLOYMENT_PROJECT" ADDP_INFRA_DATABASE_PROVIDER=mysql
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
@@ -64,8 +79,12 @@ develop_file_fixture() {
 fixture_compose=(docker compose --env-file /dev/null -f "$work/compose.yml")
 fixture() { "${fixture_compose[@]}" "$@"; }
 app=(docker compose --env-file .env -f scripts/prod/system-meta-gateway.yml)
+infra=(docker compose --env-file .env -f docker-compose.infra.yml)
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   app=(docker compose --env-file .env -f docker-compose.yml)
+fi
+if [[ "$standard_restart" == true ]]; then
+  infra+=(-f scripts/infra/rustfs-platform.yml)
 fi
 if [[ -n "$ADDP_DEPLOYMENT_MODULES" ]]; then
   IFS=, read -r -a extra_modules <<< "$ADDP_DEPLOYMENT_MODULES"
@@ -173,7 +192,7 @@ cleanup() {
   if [[ "$status" != 0 && "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
     case "$stage" in deploy|restart-start) full_startup_diagnostics || true ;; esac
   fi
-  if [[ "$release_started" == true && "$ADDP_MYSQL_ONLINE_SUITE" == full-release ]]; then
+  if [[ "$release_started" == true && "$full_restart" == true ]]; then
     docker compose --env-file .env -f docker-compose.runtimes.yml down --volumes --remove-orphans || cleanup_status=failed
   fi
   if [[ -n "$direct_system_id" ]]; then
@@ -205,7 +224,7 @@ for message in sorted(messages):
     fixture down --volumes --remove-orphans || cleanup_status=failed
   fi
   if [[ -n "$full_network_id" ]]; then
-    docker compose --env-file .env -f docker-compose.infra.yml down --volumes --remove-orphans || cleanup_status=failed
+    "${infra[@]}" down --volumes --remove-orphans || cleanup_status=failed
     if docker network inspect "$full_network_id" >/dev/null 2>&1; then
       docker network rm "$full_network_id" || cleanup_status=failed
     fi
@@ -227,8 +246,8 @@ for message in sorted(messages):
   rm -f -- .env || cleanup_status=failed
   local result=failed
   if [[ "$status" == 0 && "$cleanup_status" == passed ]]; then result=passed; fi
-  printf 'source_commit=%s\nprovider=mysql\nstage=%s\nresult=%s\ncleanup=%s\n' \
-    "$GITHUB_SHA" "$stage" "$result" "$cleanup_status" | tee "$artifacts/summary.txt"
+  printf 'source_commit=%s\nharness_commit=%s\nprovider=mysql\nstage=%s\nresult=%s\ncleanup=%s\n' \
+    "$ADDP_MYSQL_PRODUCT_COMMIT" "$GITHUB_SHA" "$stage" "$result" "$cleanup_status" | tee "$artifacts/summary.txt"
   [[ "$cleanup_status" == passed ]] || exit 1
   exit "$status"
 }
@@ -259,6 +278,8 @@ if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "all-modules":
     keys += ("POSTGRES_HOST",)
 if full:
     keys += ("ADDP_SUPERMAP_WORKFLOW_ENABLED", "INFRA_BIND_HOST")
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restart":
+    keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
 env_file = Path(".env")
 lines = [line for line in env_file.read_text().splitlines() if line.partition("=")[0] not in keys]
 lines.extend(f"{key}={shlex.quote(os.environ[key])}" for key in keys)
@@ -348,10 +369,10 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
     command: ["sh", "/addp/redis-authentication.sh", "infra"]
     volumes:
-      - ${GITHUB_WORKSPACE:?}/scripts/infra/redis-authentication.sh:/addp/redis-authentication.sh:ro
+      - ${ADDP_MYSQL_PRODUCT_DIR:?}/scripts/infra/redis-authentication.sh:/addp/redis-authentication.sh:ro
   minio:
     build:
-      context: ${GITHUB_WORKSPACE:?}/scripts/infra
+      context: ${ADDP_MYSQL_PRODUCT_DIR:?}/scripts/infra
       dockerfile: Dockerfile.minio
     command: [server, /data]
     environment:
@@ -377,18 +398,18 @@ services:
   manager-search-redis:
     profiles: [manager, all-modules]
     extends:
-      file: ${GITHUB_WORKSPACE:?}/scripts/infra/manager-search-redis.yml
+      file: ${ADDP_MYSQL_PRODUCT_DIR:?}/scripts/infra/manager-search-redis.yml
       service: manager-search-redis
   falkordb:
     profiles: [all-modules]
     extends:
-      file: ${GITHUB_WORKSPACE:?}/scripts/infra/falkordb.yml
+      file: ${ADDP_MYSQL_PRODUCT_DIR:?}/scripts/infra/falkordb.yml
       service: falkordb
     volumes: [graph-data:/data]
   redpanda:
     profiles: [all-modules]
     extends:
-      file: ${GITHUB_WORKSPACE:?}/docker-compose.infra.yml
+      file: ${ADDP_MYSQL_PRODUCT_DIR:?}/docker-compose.infra.yml
       service: redpanda
     container_name: !reset null
     ports: !reset []
@@ -397,7 +418,7 @@ services:
   redpanda-init:
     profiles: [all-modules-init]
     extends:
-      file: ${GITHUB_WORKSPACE:?}/docker-compose.infra.yml
+      file: ${ADDP_MYSQL_PRODUCT_DIR:?}/docker-compose.infra.yml
       service: redpanda-init
     container_name: !reset null
     networks: !override [default]
@@ -601,7 +622,7 @@ YAML
   fi
 else
   # The image builder offers option 2 to use the Runner's existing Docker configuration.
-  bash scripts/prod/deploy.sh "$GITHUB_SHA" <<<2
+  bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" <<<2
   unset ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
 fi
 inspect_runtime() {
@@ -614,11 +635,11 @@ import sys
 import time
 
 manifest = json.loads(Path("dist/compose-release/manifest.json").read_text())
-assert manifest["source_commit"] == os.environ["GITHUB_SHA"]
+assert manifest["source_commit"] == os.environ["ADDP_MYSQL_PRODUCT_COMMIT"]
 assert manifest["selection"]["ADDP_INFRA_DATABASE_PROVIDER"] == "mysql"
 assert manifest["selection"]["ADDP_DEPLOYMENT_SCOPE"] == os.environ["ADDP_DEPLOYMENT_SCOPE"]
 suite = os.environ["ADDP_MYSQL_ONLINE_SUITE"]
-full = suite == "full-release"
+full = os.environ["ADDP_DEPLOYMENT_SCOPE"] == "full"
 
 def project_containers(project, stopped=False):
     ids = subprocess.check_output(["docker", "ps", "-aq" if stopped else "-q", "--no-trunc", "--filter",
@@ -707,6 +728,26 @@ if all_modules:
                       platform_processes={name: item["Id"] for name, item in services.items()},
                       runtime_processes={name: item["Id"] for name, item in runtimes.items()},
                       mysql_container=fixture_services["mysql"]["Id"])
+        if suite == "standard-rustfs-restart":
+            assert manifest["selection"]["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs"
+            assert "rustfs" in infra and "minio" not in infra
+            standard_env = dict(value.split("=", 1) for value in services["standard-backend"]["Config"]["Env"])
+            assert "MYSQL_ROOT_PASSWORD" not in standard_env
+            assert standard_env["MINIO_ENDPOINT"] == "rustfs:9000"
+            assert standard_env["ADDP_INFRA_OBJECTSTORE_BINDINGS"] == os.environ["ADDP_INFRA_OBJECTSTORE_BINDINGS"]
+
+            def data_volume(container, path):
+                volume, = [mount["Name"] for mount in container["Mounts"]
+                           if mount["Type"] == "volume" and mount["Destination"] == path]
+                return volume
+
+            report.update(objectstore_provider="rustfs", rustfs_container=infra["rustfs"]["Id"],
+                          rustfs_data_volume=data_volume(infra["rustfs"], "/data"),
+                          mysql_data_volume=data_volume(fixture_services["mysql"], "/var/lib/mysql"),
+                          standard_runtime={"database_user": standard_env["ADDP_DATABASE_RUNTIME_USER"],
+                                            "database_deploy_credentials_present": False,
+                                            "objectstore_endpoint": standard_env["MINIO_ENDPOINT"],
+                                            "objectstore_bindings": standard_env["ADDP_INFRA_OBJECTSTORE_BINDINGS"]})
     else:
         attached = (*services.values(), *fixture_services.values())
     assert set(attachments["Containers"]) == {item["Id"] for item in attached}, "platform network has unexpected members"
@@ -751,7 +792,7 @@ verify_schema_versions() {
       grep -q 'ERROR 1142 .*CREATE command denied' "$work/ddl.err"
     done
     printf 'restricted_runtime_ddl=denied\n'
-    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules || "$ADDP_MYSQL_ONLINE_SUITE" == full-release ]]; then
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules || "$full_restart" == true ]]; then
       expected=$(printf '%s\n' "${schemas[@]}" | LC_ALL=C sort)
       actual=$(admin <<'SQL' | LC_ALL=C sort
 SELECT SCHEMA_NAME FROM information_schema.SCHEMATA
@@ -798,6 +839,24 @@ print(json.dumps(dict(instance_id=instance, executable=sys.argv[3], source_uid=o
 PYRECEIVER
 }
 
+bootstrap_mysql_iam() {
+  local mapping
+  mapping=$(fixture port mysql 3306)
+  [[ "$mapping" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+  export ADDP_TEST_MYSQL_PORT="${BASH_REMATCH[1]}"
+  make build-iam-bootstrap
+  ln -s "$PWD/dist/release-linux-amd64/addp-iam-bootstrap" "$work/iam-bootstrap"
+  ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$ADDP_TEST_MYSQL_PORT" \
+    python3 system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py "$work"
+}
+
+standard_document_restart_observe() {
+  ADDP_ONLINE_OBJECTSTORE_ENDPOINT="127.0.0.1:$(addp_infra_mapped_port addp-rustfs 9000)" \
+    env -u MYSQL_ROOT_PASSWORD "$work/standard-object-observer/bin/python" \
+    "$HARNESS/scripts/test/standard-document-storage-online.py" "$1" \
+    "$work/standard-tenant.json" "$(fixture ps -q mysql)" "$artifacts/standard-document-restart.json"
+}
+
 stage=runtime
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-system-diagnostic ]]; then
   full_startup_diagnostics
@@ -813,7 +872,7 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-system-diagnostic ]]; then
   stage=complete
   exit 0
 fi
-if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-release ]]; then
+if [[ "$full_restart" == true ]]; then
   bash scripts/prod/health-check.sh | tee "$artifacts/initial-health.txt"
   verify_system_log_receiver "$artifacts/system-log-receiver.json"
 fi
@@ -823,7 +882,7 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   stage=complete
   exit 0
 fi
-if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-release ]]; then
+if [[ "$full_restart" == true ]]; then
   schema_digests() {
     local schema digest
     for schema in "${schemas[@]}"; do
@@ -835,6 +894,24 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-release ]]; then
       printf '%s\t%s\n' "$schema" "${digest%% *}"
     done
   }
+  if [[ "$standard_restart" == true ]]; then
+    stage=standard-identity
+    export ADDP_TEST_MYSQL_MEMBER_PASSWORD ADDP_TEST_MYSQL_STANDARD_PASSWORD
+    ADDP_TEST_MYSQL_MEMBER_PASSWORD=$(openssl rand -hex 24)
+    ADDP_TEST_MYSQL_STANDARD_PASSWORD=$(openssl rand -hex 24)
+    bootstrap_mysql_iam
+    ADDP_TEST_MYSQL_USER=root ADDP_TEST_MYSQL_PASSWORD="$MYSQL_ROOT_PASSWORD" \
+      ADDP_TEST_MYSQL_TENANT_FACTS="$work/tenant.json" ADDP_TEST_MYSQL_STANDARD_FACTS="$work/standard-tenant.json" \
+      GOWORK=off go -C "$RUNNER_TEMP/mysql-standard-identity/system/backend" test ./internal/migration \
+      -run '^TestPrepareMySQLGatewayTenant$/^StandardDocumentRestartTenant$' -count=1 -v
+    [[ -s "$work/standard-tenant.json" ]]
+    source scripts/infra/ports.sh
+    addp_infra_verify_container rustfs addp-rustfs
+    python3 -m venv "$work/standard-object-observer"
+    "$work/standard-object-observer/bin/python" -m pip install "$PWD/common-python[infra-minio]"
+    stage=standard-upload
+    standard_document_restart_observe seed
+  fi
   schema_digests > "$artifacts/mysql-schema-sha256.tsv"
   stage=restart-stop
   bash scripts/prod/stop.sh
@@ -842,7 +919,8 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-release ]]; then
     [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$project") ]]
   done
   stage=restart-start
-  bash scripts/prod/start.sh
+  ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?(ADDP_DATABASE_DEPLOY_[A-Z_]+|MYSQL_ROOT_PASSWORD)=' .env
+  env -u MYSQL_ROOT_PASSWORD -u ADDP_DATABASE_DEPLOY_USER -u ADDP_DATABASE_DEPLOY_PASSWORD bash scripts/prod/start.sh
   stage=restart-verification
   bash scripts/prod/health-check.sh | tee "$artifacts/restarted-health.txt"
   verify_system_log_receiver "$artifacts/restarted-system-log-receiver.json"
@@ -865,20 +943,30 @@ for group in ("platform_processes", "runtime_processes"):
     assert set(installed[group].values()).isdisjoint(restarted[group].values()), group
 for service, worker in installed["worker_instances"].items():
     assert worker["instance_id"] != restarted["worker_instances"][service]["instance_id"], service
-(artifacts / "restart.json").write_text(json.dumps({"external_mysql_unchanged": True,
+result = {"external_mysql_unchanged": True,
     "platform_and_runtime_recreated": True, "worker_registrations_recreated": True,
-    "owner_versions_unchanged": True, "owner_schema_digests_unchanged": True}) + "\n")
+    "owner_versions_unchanged": True, "owner_schema_digests_unchanged": True,
+    "database_install_credentials_present_at_start": False}
+if installed.get("objectstore_provider") == "rustfs":
+    for key in ("rustfs_container", "rustfs_data_volume", "mysql_data_volume", "standard_runtime"):
+        assert installed[key] == restarted[key], key
+    for service in ("system-backend", "gateway", "standard-backend", "nginx"):
+        assert installed["platform_processes"][service] != restarted["platform_processes"][service], service
+    result["rustfs_container_and_volume_unchanged"] = True
+    result["mysql_volume_unchanged"] = True
+(artifacts / "restart.json").write_text(json.dumps(result) + "\n")
 PY
+  if [[ "$standard_restart" == true ]]; then
+    stage=standard-download-and-cleanup
+    standard_document_restart_observe verify
+  fi
   stage=complete
   exit 0
 fi
 
 stage=identity
-export ADDP_TEST_MYSQL_MEMBER_PASSWORD ADDP_TEST_MYSQL_PORT
+export ADDP_TEST_MYSQL_MEMBER_PASSWORD
 ADDP_TEST_MYSQL_MEMBER_PASSWORD=$(openssl rand -hex 24)
-mapping=$(fixture port mysql 3306)
-[[ "$mapping" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
-ADDP_TEST_MYSQL_PORT="${BASH_REMATCH[1]}"
 if [[ "$ADDP_DEPLOYMENT_MODULES" == service ]]; then
   export ADDP_TEST_LINEAGE_PUBLISHER_PASSWORD
   ADDP_TEST_LINEAGE_PUBLISHER_PASSWORD=$(openssl rand -hex 24)
@@ -897,10 +985,7 @@ if [[ "$ADDP_DEPLOYMENT_MODULES" == quality,monitor ]]; then
   ADDP_TEST_MYSQL_QUALITY_AUTHOR_PASSWORD=$(openssl rand -hex 24)
   ADDP_TEST_MYSQL_QUALITY_REGISTRAR_PASSWORD=$(openssl rand -hex 24)
 fi
-make build-iam-bootstrap
-ln -s "$PWD/dist/release-linux-amd64/addp-iam-bootstrap" "$work/iam-bootstrap"
-ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$ADDP_TEST_MYSQL_PORT" \
-  python3 system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py "$work"
+bootstrap_mysql_iam
 ADDP_TEST_MYSQL_USER=root ADDP_TEST_MYSQL_PASSWORD="$MYSQL_ROOT_PASSWORD" ADDP_TEST_MYSQL_TENANT_FACTS="$work/tenant.json" \
   GOWORK=off go -C system/backend test ./internal/migration -run '^TestPrepareMySQLGatewayTenant$' -count=1 -v
 [[ -s "$work/tenant.json" ]]

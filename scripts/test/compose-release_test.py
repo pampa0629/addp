@@ -34,7 +34,7 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         env = dict(os.environ, ADDP_MYSQL_FIXTURE_PROJECT="hosted-infra-test", ADDP_MYSQL_FIXTURE_NETWORK="hosted-net",
                    MYSQL_FIXTURE_IMAGE="mysql:8.0", MYSQL_ROOT_PASSWORD="fixture", REDIS_PASSWORD="fixture",
                    MINIO_ROOT_USER="fixture", MINIO_ROOT_PASSWORD="fixture", INFRA_FALKORDB_PASSWORD="fixture",
-                   GITHUB_WORKSPACE=str(ROOT))
+                   ADDP_MYSQL_PRODUCT_DIR=str(ROOT))
         env.pop("COMPOSE_PROJECT_NAME", None)
         with tempfile.TemporaryDirectory() as directory:
             compose = Path(directory, "compose.yml")
@@ -114,13 +114,20 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             self.assertEqual(sourced, "mysql 18080 redis:6379")
             self.assertIn("\nTZ=UTC\n", path.read_text())
             self.assertNotIn("ADDP_DATABASE_DEPLOY_", path.read_text())
+            env.update(ADDP_MYSQL_ONLINE_SUITE="standard-rustfs-restart", ADDP_DEPLOYMENT_SCOPE="full",
+                       ADDP_SUPERMAP_WORKFLOW_ENABLED="false", INFRA_BIND_HOST="127.0.0.1", POSTGRES_HOST="unavailable.invalid",
+                       ADDP_INFRA_OBJECTSTORE_PROVIDER="rustfs", ADDP_INFRA_OBJECTSTORE_BINDINGS="standard=standard-http-documents")
+            path.write_text("ADDP_INFRA_OBJECTSTORE_PROVIDER=minio\nADDP_INFRA_OBJECTSTORE_BINDINGS=\n")
+            subprocess.run([sys.executable, "-c", env_writer], cwd=work, env=env, check=True)
+            self.assertEqual(path.read_text().count("ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs"), 1)
+            self.assertIn("ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents", path.read_text())
 
     def test_hosted_runtime_accepts_the_normalized_multi_module_manifest(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
         check = entry.read_text().split("inspect_runtime() {\n", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         env = dict(ADDP_DEPLOYMENT_SCOPE="system-meta-gateway", ADDP_DEPLOYMENT_MODULES="quality,monitor",
                    ADDP_MYSQL_ONLINE_SUITE="quality-worker", ADDP_INFRA_DATABASE_PROVIDER="mysql",
-                   ADDP_DEPLOYMENT_PROJECT="test-scoped", ADDP_DATABASE_RUNTIME_PASSWORD="fixture", GITHUB_SHA="fixture")
+                   ADDP_DEPLOYMENT_PROJECT="test-scoped", ADDP_DATABASE_RUNTIME_PASSWORD="fixture", ADDP_MYSQL_PRODUCT_COMMIT="fixture")
         settings = ["ADDP_INFRA_DATABASE_PROVIDER=mysql", "ADDP_MYSQL_HOST=mysql", "REDIS_HOST=redis",
                     "REDIS_PORT=6379", "ADDP_DATABASE_RUNTIME_USER=platform_runtime",
                     "ADDP_DATABASE_RUNTIME_PASSWORD=fixture", "TZ=UTC"]
@@ -128,7 +135,7 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         containers = [dict(Config=dict(Labels={"com.docker.compose.service": name}, Env=settings),
                            Image=IMAGE_ID, State=dict(Running=True)) for name in names]
         inspect_results = ["\n".join(names), json.dumps(containers)]
-        manifest = dict(source_commit=env["GITHUB_SHA"], selection=release.selection(env),
+        manifest = dict(source_commit=env["ADDP_MYSQL_PRODUCT_COMMIT"], selection=release.selection(env),
                         projects={"platform": dict.fromkeys(names, REFERENCE)}, image_ids={REFERENCE: IMAGE_ID})
         with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env), \
                 patch.object(sys, "argv", [str(entry), str(Path(work, "runtime.json"))]):
@@ -145,7 +152,9 @@ class HostedMySQLReleaseTest(unittest.TestCase):
     def test_full_hosted_restart_requires_same_mysql_and_new_runtime_instances(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
         branch = entry.read_text().split("stage=restart-stop\n", 1)[1]
-        self.assertRegex(branch, r"(?m)^  bash scripts/prod/start\.sh$")
+        self.assertRegex(branch, r"(?m)^  env -u MYSQL_ROOT_PASSWORD -u ADDP_DATABASE_DEPLOY_USER -u ADDP_DATABASE_DEPLOY_PASSWORD bash scripts/prod/start\.sh$")
+        self.assertLess(entry.read_text().index("standard_document_restart_observe seed"), entry.read_text().index("stage=restart-stop"))
+        self.assertLess(branch.index('cmp "$artifacts/mysql-schema-sha256.tsv"'), branch.index("standard_document_restart_observe verify"))
         self.assertLess(branch.index('cmp "$artifacts/mysql-schema-sha256.tsv"'), branch.index("restart.json"))
         check = branch.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         initial = dict(mysql_container="owned-mysql", platform_processes={"system-backend": "system-1"},
@@ -162,6 +171,20 @@ class HostedMySQLReleaseTest(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaises(AssertionError):
                     wrong_value = "foreign-mysql" if key == "mysql_container" else initial[key]
                     second.write_text(json.dumps(restarted | {key: wrong_value}))
+                    exec(compile(check, str(entry), "exec"), {})
+            persistence = {"objectstore_provider": "rustfs", "rustfs_container": "rustfs-before",
+                           "rustfs_data_volume": "owned-rustfs-data", "mysql_data_volume": "owned-mysql-data",
+                           "standard_runtime": {"objectstore_endpoint": "rustfs:9000"}}
+            names = ("system-backend", "gateway", "standard-backend", "nginx")
+            initial.update(persistence, platform_processes={name: name + "-old" for name in names})
+            restarted.update(persistence, platform_processes={name: name + "-new" for name in names})
+            Path(work, "runtime.json").write_text(json.dumps(initial))
+            second.write_text(json.dumps(restarted))
+            exec(compile(check, str(entry), "exec"), {})
+            self.assertTrue(json.loads(Path(work, "restart.json").read_text())["rustfs_container_and_volume_unchanged"])
+            for key in ("rustfs_container", "rustfs_data_volume", "mysql_data_volume", "standard_runtime"):
+                with self.subTest(key=key), self.assertRaisesRegex(AssertionError, key):
+                    second.write_text(json.dumps(restarted | {key: "different"}))
                     exec(compile(check, str(entry), "exec"), {})
 
     def test_full_startup_archive_redacts_credentials_and_keeps_the_first_error(self):
@@ -198,9 +221,11 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("product_commit:", events)
+        self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)
         for name in ("mysql-service-lineage-online.py", "mysql-manager-search-online.py", "mysql-develop-file-online.py",
-                     "mysql-quality-worker-online.py"):
+                     "mysql-quality-worker-online.py", "standard-document-storage-online.py"):
             probe = ROOT / "scripts/test" / name
             compile(probe.read_text(), str(probe), "exec")
         self.assertIn("\npermissions:\n  contents: read\n", workflow)
@@ -528,6 +553,13 @@ class RuntimeSelectionTest(unittest.TestCase):
         overlay = "scripts/infra/rustfs-platform.yml"
         self.assertNotIn(overlay, release.input_fingerprints(env["minio"]))
         self.assertIn(overlay, release.input_fingerprints(env["rustfs"]))
+        combined = dict(env["rustfs"], ADDP_INFRA_DATABASE_PROVIDER="mysql", ADDP_MYSQL_HOST="mysql", ADDP_MYSQL_PORT="3306",
+                        ADDP_INFRA_OBJECTSTORE_BINDINGS="standard=standard-http-documents")
+        self.assertEqual(set(release.compose_model("infra", combined)), set(models["rustfs"]) - {"postgres"})
+        standard = release.compose_model("platform", combined)["standard-backend"]["environment"]
+        self.assertEqual(standard["ADDP_INFRA_DATABASE_PROVIDER"], "mysql")
+        self.assertEqual(standard["MINIO_ENDPOINT"], "rustfs:9000")
+        self.assertEqual(standard["ADDP_INFRA_OBJECTSTORE_BINDINGS"], "standard=standard-http-documents")
 
     def test_scoped_database_modules_match_installer_and_runtime_services(self):
         base = {"console", "nginx", "gateway", "system-backend", "meta-backend", "meta-worker", "meta-frontend"}
