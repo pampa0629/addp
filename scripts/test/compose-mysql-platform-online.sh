@@ -97,6 +97,13 @@ release_started=false
 full_network_id=
 direct_system_id=
 stage=fixture
+record_standard_progress() {
+  if [[ "$standard_restart" == true ]]; then
+    printf 'source_commit=%s\nharness_commit=%s\nlast_entered_stage=%s\n' \
+      "$ADDP_MYSQL_PRODUCT_COMMIT" "$GITHUB_SHA" "$stage" > "$artifacts/progress.txt"
+  fi
+}
+record_standard_progress
 startup_errors() {
   # runtime-log captures the child streams in the Runner-owned bind mount.
   # Its segments are private to the container UID and already redact secrets.
@@ -527,6 +534,7 @@ for schema in "${schemas[@]}"; do
 done
 
 stage=deploy
+record_standard_progress
 release_started=true
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-system-diagnostic ]]; then
   # Reproduce the System bootstrap command with the root Compose environment.
@@ -858,6 +866,7 @@ standard_document_restart_observe() {
 }
 
 stage=runtime
+record_standard_progress
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-system-diagnostic ]]; then
   full_startup_diagnostics
   "${app[@]}" exec -T system-backend sh -ec '
@@ -896,6 +905,7 @@ if [[ "$full_restart" == true ]]; then
   }
   if [[ "$standard_restart" == true ]]; then
     stage=standard-identity
+    record_standard_progress
     export ADDP_TEST_MYSQL_MEMBER_PASSWORD ADDP_TEST_MYSQL_STANDARD_PASSWORD
     ADDP_TEST_MYSQL_MEMBER_PASSWORD=$(openssl rand -hex 24)
     ADDP_TEST_MYSQL_STANDARD_PASSWORD=$(openssl rand -hex 24)
@@ -910,18 +920,22 @@ if [[ "$full_restart" == true ]]; then
     python3 -m venv "$work/standard-object-observer"
     "$work/standard-object-observer/bin/python" -m pip install "$PWD/common-python[infra-minio]"
     stage=standard-upload
+    record_standard_progress
     standard_document_restart_observe seed
   fi
   schema_digests > "$artifacts/mysql-schema-sha256.tsv"
   stage=restart-stop
+  record_standard_progress
   bash scripts/prod/stop.sh
   for project in addp-platform addp-runtimes; do
     [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$project") ]]
   done
   stage=restart-start
+  record_standard_progress
   ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?(ADDP_DATABASE_DEPLOY_[A-Z_]+|MYSQL_ROOT_PASSWORD)=' .env
   env -u MYSQL_ROOT_PASSWORD -u ADDP_DATABASE_DEPLOY_USER -u ADDP_DATABASE_DEPLOY_PASSWORD bash scripts/prod/start.sh
   stage=restart-verification
+  record_standard_progress
   bash scripts/prod/health-check.sh | tee "$artifacts/restarted-health.txt"
   verify_system_log_receiver "$artifacts/restarted-system-log-receiver.json"
   inspect_runtime "$artifacts/restarted-runtime.json"
@@ -958,9 +972,11 @@ if installed.get("objectstore_provider") == "rustfs":
 PY
   if [[ "$standard_restart" == true ]]; then
     stage=standard-download-and-cleanup
+    record_standard_progress
     standard_document_restart_observe verify
   fi
   stage=complete
+  record_standard_progress
   exit 0
 fi
 

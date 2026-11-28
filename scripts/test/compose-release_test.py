@@ -223,6 +223,8 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
         self.assertIn("options: [gateway, service-lineage, manager, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
+        self.assertIn("timeout-minutes: ${{ inputs.suite == 'standard-rustfs-restart' && 180 || 90 }}", workflow)
+        self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
         self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)
         for name in ("mysql-service-lineage-online.py", "mysql-manager-search-online.py", "mysql-develop-file-online.py",
                      "mysql-quality-worker-online.py", "standard-document-storage-online.py"):
