@@ -196,7 +196,7 @@ Runtime同路径bind写入与Meta真实NFS读取分别记录。所有退出路�
 
 **固定 Hosted 通过。** `abe40005e` 的唯一复验完成 8 条执行，194.269 秒，限 600 秒。蚕食中文、邻近距离英文各通过基线、计算前准确拒绝、编码前准确拒绝及同 DAG／同目标恢复。8 条冻结执行快照、4 条原始 Develop 拒绝及四项字节数均已核对。公开分类及反向语言查询通过，拒绝无新增成果、扫描或派生血缘。八个压力阶段均保持镜像逻辑 4,294,967,296 字节、实际分配 4,294,971,392 字节。 [固定 Job](https://github.com/pampa0629/addp/actions/runs/46024395857/job/140591943744) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/46024395857/artifacts/15212073539)，SHA-256 `2f23280b9b19c03ba080f26457d07e5caeb9a6c3317ff1037595134f0aa541e0`。
 
-**成果与收尾。** 4 份 COG 现场核 4,194,304 个像元及掩膜、三方大小、4 次精确自动扫描和本次执行血缘。蚕食基线／恢复均为 140,664 字节，邻近距离均为 2,086,668 字节，同算子的两份 SHA-256 一致。归档保存现场检查结果和物理大小／摘要回执。源及旧成果保持不变，5 笔限时授权到期前均撤销并复核不可见，Runtime 工作区、挂载、loop、镜像、NFS、部署和 Infra 清理通过。前三轮失败原件见本节历史证据。
+**成果与收尾。** 4 份 COG 现场核 4,194,304 个像元及掩膜、三方大小、4 次精确自动扫描和本次执行血缘。蚕食基线／恢复均为 140,664 字节，邻近距离均为 2,086,668 字节，同算子的两份 SHA-256 一致。归档保存现场检查结果和物理大小／摘要回执，未收录 COG 二进制。源及旧成果保持不变，5 笔限时授权到期前均撤销并复核不可见，Runtime 工作区、挂载、loop、镜像、NFS、部署和 Infra 清理通过。前三轮失败原件见本节历史证据。
 
 **隔离准备与撤权。** 本轮使用既有隔离准备 User 对固定 NFS 源发起唯一一次集中扫描。普通执行 User 保持原 12 项权限，由该账号完成八条业务执行，其自动扫描与准备账号的首次扫描分别核对。准备账号仅发放源及四个已核验当次成果的精确限时 `metadata_read`。先核公开结构，再经本轮隔离库只读回执核对物理大小与完整 Meta 属性，并绑定当次自动扫描和执行。八条执行都核持久快照的租户、提交人、DAG、Runtime 和语言。发放、撤销及撤后不可见逐笔归档，撤销与不可见复核须在到期前完成。预检、业务和撤权同属原 600 秒，预留 45 秒收尾。
 
@@ -222,11 +222,11 @@ Runtime同路径bind写入与Meta真实NFS读取分别记录。所有退出路�
 
 **镜像初始化修正。** 隔离 Linux 的原生 loop／ext4 复现了相同的分配下降。默认格式化留下 32 组延迟初始化的 inode 表，挂载后完成初始化时，loop 把允许释放的写零请求转换为镜像打孔。夹具通过 `nodiscard,lazy_itable_init=0` 在格式化时同步初始化，隔离 Linux 对照在挂载后持续保留实际分配。4 GiB 逻辑和分配断言、8 条执行和 600 秒预算继续适用。 [mke2fs 参数](https://man7.org/linux/man-pages/man8/mke2fs.8.html) · [Linux loop 写零行为](https://github.com/torvalds/linux/blob/v6.14/drivers/block/loop.c#L472-L485)。
 
-**夹具修正的固定 CI。** `c2933c2a7` 的[Execution Runner](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485449300)实际通过 21 项低盘专项、160 项登记、42 项共享准备及隔离身份 Go 测试。[Linux Native](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485450393)在 Ubuntu 24.04／GDAL 3.8.4 执行标准全量，22,120 项通过、141 条警告、1565.09 秒，失败、跳过和筛除均为 0；独立 NetCDF 专项另有 109 项通过。[平台一致性](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485450283)通过标准检查。真实低盘业务仍待正式 Hosted 归档。
+**夹具修正的固定 CI。** `c2933c2a7` 的[Execution Runner](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485449300)实际通过 21 项低盘专项、160 项登记、42 项共享准备及隔离身份 Go 测试。[Linux Native](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485450393)在 Ubuntu 24.04／GDAL 3.8.4 执行标准全量，22,120 项通过、141 条警告、1565.09 秒，失败、跳过和筛除均为 0；独立 NetCDF 专项另有 109 项通过。[平台一致性](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485450283)通过标准检查。该版 Hosted 复验见下一条。
 
 **同步初始化后的固定 Hosted 复验失败。** `c2933c2a7` 的唯一获准复验通过镜像检查，预分配与挂载后均为逻辑 4,294,967,296 字节、实际分配 4,294,971,392 字节。业务 36.658 秒，提交 2／8 条。蚕食基线成功，第二条在计算前实际低盘拒绝。冻结快照核对通过，Develop 原日志确认中文 `compute`／`distance transform` 拒绝，required／available／pending／safety 分别为 33,554,432／2,189,402,112／27,265,024／2,147,483,648 字节。随后公开执行详情断言失败，余下 6 条未提交。归档缺公开响应体。用已归档的中文错误及等义诊断做 Go 投影对照，两种阶段的中文分类为 `resource_exhausted`，英文为 `execution_failed`。夹具按冻结的提交语言核相应精确分类，并核反向查询一致；原文及字节数仍从同次 Develop 日志独立复核。源及基线成果两笔限时授权均在到期前逐笔撤销并核不可见，挂载、loop、镜像、NFS、部署与 Infra 清理通过。没有完整业务与成果血缘报告，保留三轮失败。 [复验 Job](https://github.com/pampa0629/addp/actions/runs/46006141932/job/140529684843) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/46006141932/artifacts/15203975088)，SHA-256 `78e36b29f2f964d1ce47ae8aab491340cd6a38e030b10e9049b27cc55f0faedc`。
 
-**分类夹具修正的固定 CI。** `abe40005e` 的[Execution Runner](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099145)实际通过 22 项低盘专项、160 项登记、42 项共享准备及隔离身份 Go 测试。[Linux Native](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099610)在 Ubuntu 24.04／GDAL 3.8.4 执行标准全量，22,120 项通过、141 条警告、1564.85 秒，失败、跳过和筛除均为 0；独立 NetCDF 专项另有 109 项通过。[平台一致性](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099409)通过标准检查。真实低盘业务仍待正式 Hosted 归档。
+**分类夹具修正的固定 CI。** `abe40005e` 的[Execution Runner](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099145)实际通过 22 项低盘专项、160 项登记、42 项共享准备及隔离身份 Go 测试。[Linux Native](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099610)在 Ubuntu 24.04／GDAL 3.8.4 执行标准全量，22,120 项通过、141 条警告、1564.85 秒，失败、跳过和筛除均为 0；独立 NetCDF 专项另有 109 项通过。[平台一致性](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099409)通过标准检查。同一源码的 Hosted 证据见本节开头。
 
 
 ## 水文与分区统计专项共同要求
