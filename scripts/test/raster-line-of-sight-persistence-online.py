@@ -22,6 +22,7 @@ obj, array, positive, SuiteError = base.obj, base.array, base.positive, base.Sui
 SubmittedLanguageClient, BudgetClient = base.SubmittedLanguageClient, base.BudgetClient
 encoded, immutable = base.encoded, base.immutable
 SUITE = fixture.SUITE
+CLEANUP_RESERVE_SECONDS = 45
 
 # Each case is an ordinary JSON request that must reach the actual sight node.
 FAILURES = {
@@ -184,8 +185,21 @@ def source_edges(client, item):
     return sorted(json.dumps(edge, sort_keys=True) for edge in active_derivations(client, item, 'downstream'))
 
 
-def item_snapshot(client, item):
-    return obj(client.request('GET', f'/api/v1/meta/items/{item}', (200,)).payload, 'Meta item')
+def prepare_metadata(env, client, engine, identity, source_scan, remaining, *, grant_remaining):
+    # The orthogonal sight suite also imports this module for its CSV assertions.
+    hillshade = importlib.import_module('scripts.test.raster-hillshade-orthogonal-persistence-online')
+    source_fixture = fixture
+
+    class LineOfSightMetadata(hillshade.ViewshedMetadata):
+        prefix = source_fixture.PREFIX
+        suite = SUITE
+        fixture = source_fixture
+
+        def file_contract(self, name):
+            return ('table', 'csv', ('single',)) if name.endswith('.csv') else ('media', 'tiff', ('single',))
+
+    return LineOfSightMetadata(env, client, engine, identity, source_scan, remaining,
+                               grant_remaining=grant_remaining)
 
 
 def current(execution, identity, identifier, dag, runtime, language, status):
@@ -198,25 +212,31 @@ def current(execution, identity, identifier, dag, runtime, language, status):
 
 
 def run_scenario(repository, env, client, physical_runner=physical, diagnostic_runner=invalid_diagnostic,
-                 lineage_reader=lineage.read_current, *, failed_reader=lineage.read_failed_execution,
+                 lineage_reader=lineage.read_current, *, hard_deadline, failed_reader=lineage.read_failed_execution,
                  inventory_reader=lineage.check_execution_inventory):
-    started = time.monotonic()
     budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
     if budget != 600:
         raise SuiteError('line-of-sight business budget must be exactly 600 seconds')
+    if not math.isfinite(hard_deadline) or not 0 < hard_deadline-time.monotonic() <= budget:
+        raise SuiteError('line-of-sight requires the current Online gate deadline')
+    started = hard_deadline-budget
+    operation_deadline = hard_deadline-CLEANUP_RESERVE_SECONDS
 
     def remaining():
-        left = budget-(time.monotonic()-started)
+        left = operation_deadline-time.monotonic()
         if left <= 0:
             raise SuiteError('line-of-sight business budget exhausted')
         return left
 
+    remaining()
     client = BudgetClient(client, remaining)
     directory = Path(env['ADDP_ONLINE_ARTIFACT_DIR'])
     directory.mkdir(parents=True, exist_ok=True)
     archive = directory/'line-of-sight-csv'
     archive.mkdir(exist_ok=False)
     stages = []
+    metadata = None
+    producer_env = {key: value for key, value in env.items() if key != 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}
 
     def progress(status):
         (directory/'line-of-sight-progress.json').write_bytes(encoded({
@@ -239,6 +259,7 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
 
     progress('running')
     try:
+        orthogonal = importlib.import_module('scripts.test.raster-sight-orthogonal-persistence-online')
         tenant = positive(env['ADDP_ONLINE_TEST_TENANT_ID'], 'tenant')
         if tenant <= 1:
             raise SuiteError('line-of-sight acceptance forbids the default tenant')
@@ -246,16 +267,18 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
         principal = int(identity['principal_id'])
         engine = positive(env['ADDP_ONLINE_LINE_OF_SIGHT_NFS_ENGINE_ID'], 'NFS engine')
         scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
-        scan = support.wait_for_meta_scan(client, engine, time.monotonic()+remaining(), scope={'targets': list(scopes.values())})
-        items = {name: support.find_fixture_item(client, engine, name, 'line-of-sight DEM source') for name in scopes}
-        sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in scopes}
-        before = {name: item_snapshot(client, item['id']) for name, item in items.items()}
-        immutable(directory/'source-meta-before.json', encoded(before))
-        scanned = raster.wait_execution(client, 'meta', scan, remaining())
-        source_scan = base.validate_scan(scanned, scan, None, tenant, principal, engine)
+        initializer, source_identity = orthogonal.source_scan_client(env, client, identity, remaining)
+        scan = support.wait_for_meta_scan(initializer, engine, operation_deadline, scope={'targets': list(scopes.values())})
+        scanned = raster.wait_execution(initializer, 'meta', scan, remaining())
+        source_scan = base.validate_scan(scanned, scan, None, tenant, int(source_identity['principal_id']), engine)
         immutable(directory/'meta-source-scan.json', encoded(scanned))
-        if base.scan_ids(client) != [scan]:
-            raise SuiteError('unexpected source initialization scan')
+        orthogonal.check_scan_inventory(client, initializer, scan, [])
+        metadata = prepare_metadata(env, client, engine, identity, scan, remaining,
+                                    grant_remaining=lambda: hard_deadline-time.monotonic())
+        items = {name: metadata.find(name) for name in scopes}
+        sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in scopes}
+        before = {name: metadata.snapshot(item['id']) for name, item in items.items()}
+        immutable(directory/'source-meta-before.json', encoded(before))
         runtimes = array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'Runtime engines')
         selected = [value for value in runtimes if value.get('engine_type') == 'geopython_workflow'
                     and value.get('connection_status') == 'online']
@@ -264,7 +287,7 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
         runtime = positive(selected[0].get('id'), 'Runtime')
         parent = f'addp://engine/{engine}/path/outputs?type=directory'
 
-        baseline = physical_runner(repository, env, 'oracle', [], remaining())
+        baseline = physical_runner(repository, producer_env, 'oracle', [], remaining())
         frozen = obj(baseline.get('expectations'), 'frozen independent reference')
         source_bytes = obj(baseline.get('sources'), 'physical sources')
         verify_sources(source_bytes)
@@ -303,7 +326,7 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
             expected = expected_lineage(source, target)
             facts, automatic_scan, result = csv_flow.validate_success(execution, [source], target)
             lineage.validate(facts, expected, public=True)
-            proof = lineage.collect(env, SUITE, identifier, name, expected, execution, tenant, principal, dag, lineage_reader)
+            proof = lineage.collect(producer_env, SUITE, identifier, name, expected, execution, tenant, principal, dag, lineage_reader)
             if obj(monitor.get('metadata'), 'Monitor metadata').get('lineage_facts') != facts:
                 raise SuiteError('Monitor current public lineage differs')
             validate_preview(result.get('final_result'), frozen[name]['preview_row'])
@@ -314,12 +337,12 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
             scan_identity = base.validate_scan(scanned, automatic_scan, identifier, tenant, principal, engine)
             immutable(directory/f'meta-{name}.json', encoded(scanned))
             names.append(name)
-            native = physical_runner(repository, env, 'verify', names, remaining())
+            native = physical_runner(repository, producer_env, 'verify', names, remaining())
             previous = check_and_archive(native, names, source_bytes, frozen, archive, previous)
             physical_calls += 1
             full_checks += len(names)
-            hit = support.find_fixture_item(client, engine, 'outputs/'+name, 'line-of-sight CSV')
-            item = item_snapshot(client, hit['id'])
+            hit = metadata.find('outputs/'+name, binding={'execution': identifier, 'scan': automatic_scan, 'locator': target})
+            item = metadata.snapshot(hit['id'])
             descriptor = obj(obj(item.get('attributes'), 'Meta attributes').get('item'), 'Meta file')
             if (item.get('id') != hit['id'] or hit['id'] in target_metadata or not item.get('scanned_at')
                     or item.get('item_type') != 'file' or item.get('full_name') != 'outputs/'+name
@@ -342,9 +365,8 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
             stages[-1]['status'] = 'passed'
             progress('running')
 
-        expected_scans = sorted([scan, *scans])
-        if base.scan_ids(client) != expected_scans:
-            raise SuiteError('unexpected successful scan inventory')
+        expected_scans = sorted(scans)
+        orthogonal.check_scan_inventory(client, initializer, scan, scans)
         edges = {name: source_edges(client, item['id']) for name, item in items.items()}
         for problem in FAILURES:
             for language in ('zh-cn', 'en'):
@@ -356,9 +378,9 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
                     readonly.no_publication(terminal)
                     if obj(terminal.get('error_details'), 'terminal error').get('category') != 'execution_failed':
                         raise SuiteError('wrong failed execution category')
-                failed_identity = failed_reader(env, identifier, tenant, principal, dag)
+                failed_identity = failed_reader(producer_env, identifier, tenant, principal, dag)
                 remaining()
-                diagnostic = diagnostic_runner(repository, env, identifier, problem, language, remaining())
+                diagnostic = diagnostic_runner(repository, producer_env, identifier, problem, language, remaining())
                 if diagnostic != diagnostic_fact(identifier, problem, language):
                     raise SuiteError('wrong exact failure node, language or cause')
                 opposite = SubmittedLanguageClient(client, 'en' if language == 'zh-cn' else 'zh-cn')
@@ -369,7 +391,7 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
                     raise SuiteError('failed execution added an automatic scan')
                 if any(source_edges(client, item['id']) != edges[n] for n, item in items.items()):
                     raise SuiteError('failed execution added derived lineage')
-                native = physical_runner(repository, env, 'verify', names, remaining())
+                native = physical_runner(repository, producer_env, 'verify', names, remaining())
                 previous = check_and_archive(native, names, source_bytes, frozen, archive, previous)
                 physical_calls += 1
                 full_checks += len(names)
@@ -378,19 +400,39 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
                 stages[-1]['status'] = 'passed'
                 progress('running')
 
-        inventory_reader(env, tenant, sorted(execution_ids))
+        inventory_reader(producer_env, tenant, sorted(execution_ids))
+        orthogonal.check_scan_inventory(client, initializer, scan, scans)
         remaining()
         if (len(cases), len(failures), full_checks, physical_calls) != (16, 36, 712, 53):
             raise SuiteError('requires 16 successful chains, 36 failures and 712 actual CSV checks')
-        final_targets = {key: item_snapshot(client, key) for key in target_metadata}
-        final_sources = {name: item_snapshot(client, item['id']) for name, item in items.items()}
+        final_targets = {key: metadata.snapshot(key) for key in target_metadata}
+        final_sources = {name: metadata.snapshot(item['id']) for name, item in items.items()}
         immutable(directory/'target-meta-after.json', encoded(final_targets))
         immutable(directory/'source-meta-after.json', encoded(final_sources))
         if final_targets != target_metadata or final_sources != before:
             raise SuiteError('source or prior target Meta snapshot changed')
-        lineage.verify_archive(env, SUITE, cases)
+        lineage.verify_archive(producer_env, SUITE, cases)
         csv_manifest = {name: {key: value for key, value in fact.items() if key != 'row'} for name, fact in previous.items()}
         manifest = immutable(directory/'line-of-sight-csv-manifest.json', encoded(csv_manifest))
+        if len(metadata.report['issued']) != len(scopes)+len(cases):
+            raise SuiteError('line-of-sight requires one exact Grant per source and current CSV')
+        remaining()
+    except BaseException as primary:
+        operation_deadline = hard_deadline-1
+        try:
+            if metadata is not None:
+                metadata.cleanup()
+        except BaseException as cleanup_error:
+            progress('failed')
+            detail = str(primary) if isinstance(primary, SuiteError) else type(primary).__name__
+            raise SuiteError('line-of-sight failed: '+detail+'; metadata Grant cleanup also failed: '
+                             +type(cleanup_error).__name__) from primary
+        progress('failed')
+        raise
+    operation_deadline = hard_deadline-1
+    try:
+        metadata.cleanup()
+        remaining()
         progress('passed')
         remaining()
     except BaseException:
@@ -399,6 +441,7 @@ def run_scenario(repository, env, client, physical_runner=physical, diagnostic_r
     return {'schema_version': 'addp.'+SUITE+'/v1', 'suite': SUITE, 'result': 'passed',
             'run_id': env['ADDP_ONLINE_TEST_RUN_ID'], 'identity': identity, 'runtime_engine_id': runtime,
             'sources': sources, 'physical_sources': source_bytes, 'source_scan_identity': source_scan,
+            'source_preparation_identity': source_identity, 'metadata_evidence': metadata.path.name,
             'cases': cases, 'failed_parameters': failures, 'archived_csvs': csv_manifest,
             'manifest': manifest, 'oracle': oracle, 'source_and_target_metadata_unchanged': True,
             'full_target_checks': full_checks, 'physical_verification_calls': physical_calls,
@@ -409,7 +452,8 @@ def main():
     env = dict(os.environ)
     client = DiagnosticClient(env['GATEWAY_URL'], env['ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'], 30,
                               env['ADDP_ONLINE_ARTIFACT_DIR'])
-    report = run_scenario(Path(__file__).resolve().parents[2], env, client)
+    report = run_scenario(Path(__file__).resolve().parents[2], env, client,
+                          hard_deadline=float(env['ADDP_ONLINE_LINE_OF_SIGHT_DEADLINE']))
     immutable(Path(env['ADDP_ONLINE_ARTIFACT_DIR'])/'line-of-sight-persistence.json', encoded(report))
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
 

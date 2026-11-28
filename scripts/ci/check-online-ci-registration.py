@@ -3981,16 +3981,19 @@ def validate_raster_line_of_sight(repository: Path, registered: set[str]) -> Non
     make = (repository/'Makefile').read_text()
     if (not source_contract_contains(make_target_commands(make, 'test-geopython-workflow'), native, repository)
             or runner+':' not in make_target_commands(make, 'test-raster-online-runner')
-            or 'scripts/test/online-raster-lineage_test.py' not in make_target_commands(make, runner)):
+            or 'scripts/test/online-raster-lineage_test.py' not in make_target_commands(make, runner)
+            or 'test-raster-line-of-sight-preparation:' not in make_target_commands(make, 'test-execution-online-ci-runner')):
         raise RegistrationError('line-of-sight Native and Runner must be in the standard aggregate gates')
     required = {
-        gate: ('start_online_geopython_runtime', '--suite raster-workflow', '--wait-protection-owners develop,manager',
+        gate: ('start_online_geopython_runtime', '--suite raster-line-of-sight-persistence', '--wait-protection-owners develop,manager',
                'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare',
                'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'online-raster-line-of-sight-fixture.py stop'),
         fixture: ('GDAL_TIFF_INTERNAL_MASK', 'GCI_AlphaBand', 'enter >= leave', 'decimal', 'double_precision=15',
                   'runtime_workspaces_removed', 'source bytes changed', 'csv_base64'),
-        scene: ('(16, 36, 712, 53)', 'failed_reader(env, identifier', 'inventory_reader(env, tenant, sorted(execution_ids))', "for language in ('zh-cn', 'en')", 'lineage.collect',
+        scene: ('(16, 36, 712, 53)', 'failed_reader(producer_env, identifier', 'inventory_reader(producer_env, tenant, sorted(execution_ids))', "for language in ('zh-cn', 'en')", 'lineage.collect',
                 'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage', 'readonly.no_publication',
+                'orthogonal.source_scan_client', 'orthogonal.check_scan_inventory', 'metadata.cleanup()', 'grant_remaining=',
+                'ADDP_ONLINE_LINE_OF_SIGHT_DEADLINE', 'len(metadata.report[\'issued\']) != len(scopes)+len(cases)',
                 'query language rewrote stored failure', 'source or prior target Meta snapshot changed',
                 'line-of-sight-csv-manifest.json', 'fixture.parse_csv', 'immutable(archive/name, payload)'),
         'engines/geopython-workflow/'+native: ('test_line_of_sight_real_sixteen_csv_chains_preview_original_bytes_and_fail_closed_archive',

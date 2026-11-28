@@ -51,8 +51,8 @@ application_owned=1
 hosted_start_native_modules -security -develop -manager -monitor
 start_online_geopython_runtime "$RUNTIME_TAG" --mount "type=bind,source=$LINE_OF_SIGHT_ROOT,target=$LINE_OF_SIGHT_ROOT"
 run_logged python3 business/scripts/online-raster-line-of-sight-fixture.py seed
-# Reuse the existing ordinary raster identity and its exact twelve permissions.
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+# Keep the ordinary User's twelve permissions and provision the separate source preparer.
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-line-of-sight-persistence --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 run_logged python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/line-of-sight-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
 source "$ENGINE_RESULT_ENV"
