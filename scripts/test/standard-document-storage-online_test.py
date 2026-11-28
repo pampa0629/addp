@@ -3,7 +3,7 @@ from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from email.parser import BytesParser
 from importlib import import_module
-from io import StringIO
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import tempfile
@@ -103,20 +103,30 @@ class ObserverTest(unittest.TestCase):
             snapshot(row, content + b"bad")
 
     def test_restart_observer_uploads_once_and_cleans_only_after_matching_readback(self):
-        client = unittest.mock.Mock()
-        client.request.side_effect = [
-            scenario.api.Response(201, {"id": 11, "draft_revision": {"id": 12}, "version": 1}),
-            scenario.api.Response(200, {"version": 2}),
-            scenario.api.Response(200, {}), scenario.api.Response(404, {}), scenario.api.Response(404, {}),
-        ]
+        original_client = mysql_platform.http.GatewayClient("http://localhost:18080", "ordinary-token", 20)
+        responses = iter([(201, {"id": 11, "draft_revision": {"id": 12}, "version": 1}),
+                          (200, {"version": 2}), (200, {}), (404, {}), (404, {})])
+        requests = []
+
+        def send(request, timeout):
+            self.assertEqual(request.get_header("Authorization"), "Bearer ordinary-token")
+            requests.append(request)
+            status, payload = next(responses)
+            response = BytesIO(scenario.json.dumps(payload).encode())
+            response.status = status
+            response.headers = {"Content-Type": "application/json"}
+            return response
+
         snapshot = {"mysql_reference": {"version": 2}, "s3_object": {"key": "file.bin"}}
         env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_RUN_ID": "7",
                "ADDP_MYSQL_ONLINE_SUITE": "standard-rustfs-restart", "ADDP_INFRA_DATABASE_PROVIDER": "mysql",
                "ADDP_INFRA_OBJECTSTORE_PROVIDER": "rustfs", "ADDP_INFRA_OBJECTSTORE_BINDINGS": "standard=mapped-bucket",
-               "ADDP_TEST_MYSQL_STANDARD_PASSWORD": "fixture", "ADDP_MYSQL_PRODUCT_COMMIT": "a" * 40, "GITHUB_SHA": "b" * 40}
+               "ADDP_PUBLIC_ORIGIN": "http://localhost:18080", "ADDP_TEST_MYSQL_STANDARD_PASSWORD": "fixture",
+               "ADDP_MYSQL_PRODUCT_COMMIT": "a" * 40, "GITHUB_SHA": "b" * 40}
         with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env), \
-                patch.object(mysql_platform, "login", return_value=client), \
+                patch.object(mysql_platform, "login", return_value=original_client), \
                 patch.object(mysql_platform, "mysql_read", return_value="0"), \
+                patch.object(scenario.api.urllib.request, "urlopen", side_effect=send), \
                 patch.object(scenario.api, "validate_user_identity", return_value={}), patch.object(scenario, "absent"), \
                 patch.object(scenario, "mysql_document_snapshot", return_value=snapshot) as observe:
             facts, report = (Path(work, name) for name in ("facts.json", "report.json"))
@@ -129,11 +139,17 @@ class ObserverTest(unittest.TestCase):
             observe.return_value = snapshot | {"s3_object": {"key": "different.bin"}}
             with self.assertRaisesRegex(scenario.api.SuiteError, "restart changed"):
                 scenario.mysql_restart("verify", *args)
-            self.assertEqual([call.args[0] for call in client.request.call_args_list], ["POST", "POST"])
+            self.assertEqual([request.get_method() for request in requests], ["POST", "POST"])
+            self.assertTrue(requests[1].full_url.endswith("/documents/11/revisions/12/file"))
+            mime = BytesParser().parsebytes(
+                f'Content-Type: {requests[1].get_header("Content-type")}\r\nMIME-Version: 1.0\r\n\r\n'.encode()
+                + requests[1].data)
+            self.assertEqual(mime.get_payload()[1].get_payload(decode=True), b"MySQL RustFS Standard restart\x00\xff\n7")
             report.write_text(original)
             observe.return_value = snapshot
             scenario.mysql_restart("verify", *args)
             result = scenario.json.loads(report.read_text())
+            self.assertEqual([request.get_method() for request in requests], ["POST", "POST", "DELETE", "GET", "GET"])
             self.assertEqual(result["successful_uploads"], 1)
             self.assertEqual(result["cleanup"], {"document_http": 404, "file_http": 404, "mysql_rows_remaining": 0,
                                                   "s3_object_absent": True})

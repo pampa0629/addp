@@ -117,7 +117,8 @@ def mysql_restart(phase, facts_path, container, report_path):
     facts = json.loads(facts_path.read_text())
     tenant, principal = facts["tenant_id"], facts["standard-restart-actor"]
     require(type(tenant) is int and tenant > 1 and type(principal) is int and principal > 0, "invalid disposable actor")
-    client = login("standard-restart-actor", os.environ["ADDP_TEST_MYSQL_STANDARD_PASSWORD"], principal, tenant)
+    session = login("standard-restart-actor", os.environ["ADDP_TEST_MYSQL_STANDARD_PASSWORD"], principal, tenant)
+    client = api.GatewayClient(os.environ["ADDP_PUBLIC_ORIGIN"], session.token, 30)
     identity = api.validate_user_identity(client, tenant, OWNER_PERMISSIONS)
     run = os.environ["GITHUB_RUN_ID"]
     require(re.fullmatch(r"[0-9]+", run), "invalid Hosted run ID")
