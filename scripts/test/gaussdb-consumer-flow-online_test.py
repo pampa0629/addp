@@ -207,8 +207,8 @@ class GaussDBConsumerTest(unittest.TestCase):
                     ddl.assert_called_once()
                     self.assertEqual((root/'gaussdb-node-read.json').exists(), expected)
 
-    def test_exact_preparation_scopes_and_private_intents_for_both_profiles(self):
-        for profile in (FLOW.PROFILES['gaussdb'], FLOW.PROFILES['starrocks']):
+    def test_exact_preparation_scopes_and_private_intents(self):
+        for profile in (FLOW.PROFILES[name] for name in ('gaussdb', 'starrocks', 'oracle')):
             for fail_after_intent in (False,True):
                 with tempfile.TemporaryDirectory() as temp:
                     root=Path(temp)
@@ -217,9 +217,9 @@ class GaussDBConsumerTest(unittest.TestCase):
                     metadata.target.side_effect=FLOW.REGISTRATION.ExactRecordGrants.target
                     def reads(authorizer,recipient,tenant,targets,**options):
                         self.assertIs(authorizer,preparer);self.assertIs(recipient,consumer)
-                        self.assertEqual(targets,[(17,profile.namespace_term,profile.namespace,'source')])
+                        self.assertEqual(targets,[(17,profile.namespace_term,profile.namespace,profile.catalog_tables[0])])
                         self.assertTrue(options['scan_preparation'])
-                        target={'engine_id':17,'segments':[{'name':'source'}]}
+                        target={'engine_id':17,'segments':[{'name':profile.catalog_tables[0]}]}
                         options['on_pending'](17,'read-source',target)
                         pending=json.loads((root/'readonly-sql-grants.json').read_text())
                         self.assertEqual(pending,[dict(engine=17,request_id='read-source',target=target,action='read')])
@@ -229,7 +229,8 @@ class GaussDBConsumerTest(unittest.TestCase):
                         self.assertTrue(options['scan_preparation'])
                         self.assertIs(args[0],preparer);self.assertIs(args[1],consumer)
                         pending=[]
-                        def grant(engine,namespace,name,term):
+                        def grant(engine,namespace,name,term,*,namespace_term):
+                            self.assertEqual((engine,namespace,term,namespace_term),(17,profile.namespace,'table',profile.namespace_term))
                             pending.append(dict(engine=engine,request_id=name,target={'name':name},action='metadata_read'))
                             options['on_change'](pending)
                         metadata.grant.side_effect=grant
@@ -250,6 +251,10 @@ class GaussDBConsumerTest(unittest.TestCase):
                     self.assertEqual(len(pending),1 if fail_after_intent else len(profile.catalog_tables))
                     self.assertEqual((root/'readonly-sql-grants.json').stat().st_mode&0o777,0o600)
                     self.assertEqual(metadata.grant.call_count,0 if fail_after_intent else len(profile.catalog_tables)-1)
+                    self.assertEqual([c.args[3] for c in consumer.request.call_args_list], [
+                        {'targets':[metadata.target.side_effect(17,profile.namespace,name,'table',profile.namespace_term)]}
+                        for name in (() if fail_after_intent else profile.catalog_tables[1:])
+                    ])
                     self.assertTrue(all(c.args[2]==(403,) for c in consumer.request.call_args_list))
         self.assertEqual(len(FLOW.PERMISSIONS),8)
         self.assertFalse(any(p.startswith('meta.scan_task.') for p in FLOW.PERMISSIONS))

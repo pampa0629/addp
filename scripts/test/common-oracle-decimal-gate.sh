@@ -9,6 +9,7 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CONTAINER_NAME=addp-oracle-decimal-disposable
 ORACLE_IMAGE='gvenzl/oracle-free:23-slim@sha256:fbbd3023d5abc33e36d3814816e6fd740e8efabeaa70cf470ddeab5874a3f6f8'
 SPATIAL_INTEGRATION=0
+reader_password=
 TEST_PATTERN='^TestIntegrationOracle(DecimalTableWriteDefinition|TypedJSONWrites|PartitionedApplyScalarTypeMatrix|ReadOnlyCatalog)$'
 ORACLE_PASSWORD='addp_oracle_sys_password'
 ORACLE_USER=addp
@@ -181,9 +182,9 @@ if [ "$SPATIAL_INTEGRATION" = 1 ]; then
         docker exec -i "$CONTAINER_NAME" sqlplus -s "$ORACLE_USER/$ORACLE_APP_PASSWORD@//localhost:1521/FREEPDB1"
     }
     seed_business_samples
-    if [ "$MODE" = online-start ]; then
-        reader_password="Addp$(openssl rand -hex 20)"
-        if ! admin_sql > "$WORK_DIR/seed-reader.log" 2>&1 <<SQL
+    # Keep the disposable credential within the length supported by the Go Oracle driver.
+    reader_password="Addp$(openssl rand -hex 12)"
+    if ! admin_sql > "$WORK_DIR/seed-reader.log" 2>&1 <<SQL
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 CREATE USER business_reader IDENTIFIED BY "$reader_password";
 GRANT CREATE SESSION TO business_reader;
@@ -193,10 +194,11 @@ CREATE AUDIT POLICY ADDP_SQL_SOURCE_READ ACTIONS SELECT ON ADDP.CUSTOMER_LOCATIO
 AUDIT POLICY ADDP_SQL_SOURCE_READ BY BUSINESS_READER;
 EXIT SUCCESS
 SQL
-        then
-            sed "s/$reader_password/[redacted]/g" "$WORK_DIR/seed-reader.log" >&2
-            exit 1
-        fi
+    then
+        sed "s/$reader_password/[redacted]/g" "$WORK_DIR/seed-reader.log" >&2
+        exit 1
+    fi
+    if [ "$MODE" = online-start ]; then
         umask 077
         ADDP_ORACLE_READER_PASSWORD="$reader_password" python3 - "$host_port" "${ADDP_ONLINE_SECRET_DIR:?}/oracle-engine.json" <<'PYTHON'
 import json
@@ -245,6 +247,7 @@ SQL
 fi
 
 cd "$ROOT_DIR/common"
+ADDP_TEST_ORACLE_READER_PASSWORD="$reader_password" \
 ADDP_ORACLE_SPATIAL_INTEGRATION="$SPATIAL_INTEGRATION" \
 ADDP_ORACLE_DECIMAL_INTEGRATION=1 \
 ADDP_ORACLE_JSON_INTEGRATION=1 \

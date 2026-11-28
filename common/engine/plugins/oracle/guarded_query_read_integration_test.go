@@ -40,26 +40,18 @@ func TestIntegrationOracleGuardedQueryRead(t *testing.T) {
 	}
 	admin, owner := open(adminInfo), open(info)
 	for _, stmt := range []string{
-		"CREATE USER ADDP_GUARD_READER IDENTIFIED BY Only_fixture331",
-		"GRANT CREATE SESSION TO ADDP_GUARD_READER",
-		fmt.Sprintf("CREATE AUDIT POLICY ADDP_GUARD_SQL ACTIONS SELECT ON %s.CUSTOMER_LOCATIONS, SELECT ON %s.ORDERS", schema, schema),
-		"AUDIT POLICY ADDP_GUARD_SQL BY ADDP_GUARD_READER",
-	} {
-		if _, err := admin.ExecContext(ctx, stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, stmt := range []string{
-		"GRANT SELECT ON CUSTOMER_LOCATIONS TO ADDP_GUARD_READER",
-		"GRANT SELECT ON ORDERS TO ADDP_GUARD_READER",
 		"CREATE VIEW ADDP_GUARD_VIEW AS SELECT ID FROM CUSTOMER_LOCATIONS",
-		"GRANT SELECT ON ADDP_GUARD_VIEW TO ADDP_GUARD_READER",
+		"GRANT SELECT ON ADDP_GUARD_VIEW TO BUSINESS_READER",
 	} {
 		if _, err := owner.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	info["user"], info["password"] = "ADDP_GUARD_READER", "Only_fixture331"
+	info["user"], info["password"] = "business_reader", os.Getenv("ADDP_TEST_ORACLE_READER_PASSWORD")
+	// Probe the same account used during Engine registration in the Hosted gate.
+	if _, err := p.ResolveCapabilities(ctx, info, p.Capabilities()); err != nil {
+		t.Fatalf("probe Oracle fixture registration capabilities: %v", err)
+	}
 	const engineID = 94023
 	locations := plugin.TabularItemPath(engineID, plugin.EngineCatalogTermSchema, schema, "CUSTOMER_LOCATIONS")
 	orders := plugin.TabularItemPath(engineID, plugin.EngineCatalogTermSchema, schema, "ORDERS")
@@ -72,7 +64,7 @@ func TestIntegrationOracleGuardedQueryRead(t *testing.T) {
 		err := admin.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM (
 				SELECT DISTINCT SESSIONID, STATEMENT_ID FROM UNIFIED_AUDIT_TRAIL
-				WHERE DBUSERNAME = 'ADDP_GUARD_READER' AND ACTION_NAME = 'SELECT'
+				WHERE DBUSERNAME = 'BUSINESS_READER' AND ACTION_NAME = 'SELECT'
 				AND OBJECT_SCHEMA = :1 AND OBJECT_NAME IN ('CUSTOMER_LOCATIONS', 'ORDERS')
 			)
 		`, schema).Scan(&count)
