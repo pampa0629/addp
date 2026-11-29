@@ -14,7 +14,8 @@ import os
 import sys
 import time
 from importlib import import_module
-from urllib.parse import urlencode
+from pathlib import Path
+from urllib.parse import quote, urlencode
 
 _API = import_module('scripts.utils.online-api')
 GatewayClient, SuiteError = _API.GatewayClient, _API.SuiteError
@@ -24,6 +25,10 @@ REQUIRED_USER_PERMISSIONS = {'catalog.entry.read', 'catalog.inventory.read', 'mo
 for _kind in ('glossary', 'element', 'code_set', 'document', 'metric'):
     REQUIRED_USER_PERMISSIONS.update(f'standard.{_kind}.{action}' for action in ('create', 'read', 'delete'))
 PREPARER_PERMISSIONS = {'standard.domain.create', 'standard.domain.read', 'standard.element.create', 'standard.element.read', 'standard.element.update', 'standard.element.publish'}
+SEARCH_AUTHOR_PERMISSIONS = {
+    'catalog.entry.read', 'catalog.inventory.read', 'standard.domain.create', 'standard.domain.read',
+    'standard.domain.delete', 'standard.glossary.create', 'standard.glossary.read', 'standard.glossary.delete',
+}
 
 
 def fixture_prefix(run_id):
@@ -213,5 +218,102 @@ def main():
         print(f'Catalog domain overview Online failed: {error}', file=sys.stderr)
         return 1
 
+
+def verify_search_visibility(author, reader, tenant, sources, backend_documents):
+    query = {'search': 'catalogscopepair', 'entry_type': 'glossary', 'page': 1, 'page_size': 20}
+    entries = '/api/v1/catalog/entries?'
+    inventory_path = entries + urlencode(query | {'view': 'inventory'})
+    deadline = time.monotonic() + 90
+    while True:
+        page = author.request('GET', inventory_path, (200,)).payload
+        rows = page['data']
+        assert all(int(row['tenant_id']) == tenant and row['source_identity'] in sources for row in rows)
+        indexed_sources = {row['source_identity'] for row in rows}
+        if indexed_sources == sources:
+            assert page['total'] == len(rows) == len(sources)
+            break
+        if time.monotonic() >= deadline:
+            raise SuiteError('Catalog search did not project both Standard sources')
+        time.sleep(1)
+    identifiers = {row['id'] for row in rows}
+    assert len(identifiers) == len(sources)
+    assert backend_documents(identifiers) == {(identifier, tenant) for identifier in identifiers}
+    denied = reader.request('GET', inventory_path, (403,)).status
+    visible = reader.request('GET', entries + urlencode(query | {'view': 'governance'}), (200,)).payload
+    assert visible['total'] == 0 and visible['data'] == [], 'inventory-only entries leaked to the ordinary Catalog reader'
+    return {'inventory_entry_ids': sorted(identifiers), 'source_ids': sorted(sources), 'index_document_ids': sorted(identifiers),
+            'reader_inventory_http_status': denied, 'reader_governance_total': visible['total']}
+
+
+def run_mysql_search(work, artifacts):
+    import scripts.utils.hosted_mysql_platform as hosted
+
+    if (os.environ.get('ADDP_MYSQL_ONLINE_SUITE') != 'catalog-search'
+            or os.environ.get('ADDP_INFRA_DATABASE_PROVIDER') != 'mysql'
+            or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'
+            or os.environ.get('ADDP_PUBLIC_ORIGIN') != 'http://127.0.0.1:18080'):
+        raise SuiteError('Catalog search requires its isolated MySQL Hosted deployment')
+    facts = json.loads((work / 'catalog-search-tenant.json').read_text())
+    tenant = facts['tenant_id']
+    author = hosted.login('catalog-search-author', os.environ['ADDP_TEST_MYSQL_CATALOG_AUTHOR_PASSWORD'],
+                          facts['catalog-search-author'], tenant)
+    reader = hosted.login('catalog-search-reader', os.environ['ADDP_TEST_MYSQL_CATALOG_READER_PASSWORD'],
+                          facts['catalog-search-reader'], tenant)
+    validate_identity(author, tenant, SEARCH_AUTHOR_PERMISSIONS)
+    validate_identity(reader, tenant, {'catalog.entry.read'})
+    assert facts['catalog-search-author'] != facts['catalog-search-reader']
+    provider = os.environ['ADDP_INFRA_SEARCH_PROVIDER']
+    index = os.environ['CATALOG_SEARCH_INDEX']
+    index_path = '/' + quote(index, safe='')
+    search_fixture = os.environ['ADDP_MYSQL_SEARCH_FIXTURE_HTTP']
+
+    def backend_documents(identifiers):
+        if provider == 'elasticsearch':
+            search = import_module('scripts.test.mysql-manager-search-online')
+            payload = search.elasticsearch_request(
+                'POST', index_path + '/_search?allow_partial_search_results=false',
+                os.environ['ADDP_ELASTICSEARCH_CATALOG_USER'], os.environ['ADDP_ELASTICSEARCH_CATALOG_PASSWORD'],
+                {'query': {'ids': {'values': sorted(identifiers)}}, 'size': 20},
+            )
+            return {(row['_id'], int(row['_source']['tenant_id'])) for row in payload['hits']['hits']}
+        assert provider == 'meilisearch'
+        native = GatewayClient(search_fixture, os.environ['ADDP_MEILISEARCH_CATALOG_KEY'], 10)
+        hits = native.request('POST', '/indexes' + index_path + '/search', (200,),
+                              {'q': 'catalogscopepair', 'filter': f'tenant_id = {tenant}', 'limit': 20}).payload['hits']
+        return {(row['id'], int(row['tenant_id'])) for row in hits}
+
+    paths = []
+    report = {'platform_provider': 'mysql', 'search_provider': provider, 'search_index': index, 'tenant_id': tenant,
+              'author_id': facts['catalog-search-author'], 'reader_id': facts['catalog-search-reader'], 'result': 'failed'}
+    try:
+        domain = author.request('POST', '/api/v1/standard/domains', (201,),
+                                {'name': 'Catalog search domain', 'code': 'catalogscopepair_domain'}).payload
+        domain_id = require_positive_int(domain, 'id')
+        paths.append(f'/api/v1/standard/domains/{domain_id}')
+        sources = set()
+        for suffix in ('orders', 'shipments'):
+            glossary = author.request('POST', '/api/v1/standard/glossaries', (201,), {
+                'scope_type': 'domain', 'owner_domain_id': domain_id, 'code': 'catalogscopepair_' + suffix,
+                'name': 'catalogscopepair ' + suffix, 'definition': 'Disposable Catalog search source', 'tags': [],
+            }).payload
+            identifier = require_positive_int(glossary, 'id')
+            paths.append(f'/api/v1/standard/glossaries/{identifier}')
+            sources.add(str(identifier))
+        assert len(sources) == 2
+        report.update(verify_search_visibility(author, reader, tenant, sources, backend_documents))
+    finally:
+        try:
+            cleanup(author, paths)
+            report['standard_cleanup'] = 'passed'
+        finally:
+            (artifacts / 'catalog-search-visibility.json').write_text(json.dumps(report, indent=2) + '\n')
+    report['result'] = 'passed'
+    (artifacts / 'catalog-search-visibility.json').write_text(json.dumps(report, indent=2) + '\n')
+    print('Catalog search: two real index documents, inventory permitted, ordinary reader cannot discover either draft')
+    return 0
+
+
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--mysql-search']:
+        raise SystemExit(run_mysql_search(Path(sys.argv[2]), Path(sys.argv[3])))
     raise SystemExit(main())

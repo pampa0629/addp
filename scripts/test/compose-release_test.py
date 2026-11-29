@@ -45,7 +45,7 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             command = ["docker", "compose", "--env-file", "/dev/null", "-f", compose]
             config = json.loads(subprocess.check_output([*command, "config", "--format", "json"], env=env))
             manager = json.loads(subprocess.check_output(
-                [*command, "--profile", "manager", "--profile", "manager-meilisearch", "config", "--format", "json"], env=env,
+                [*command, "--profile", "manager", "--profile", "search-meilisearch", "config", "--format", "json"], env=env,
             ))
             elasticsearch_override = Path(directory, "elasticsearch.yml")
             elasticsearch_override.write_text(elasticsearch)
@@ -240,10 +240,10 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
-        self.assertIn("""fromJSON(inputs.suite == 'manager-search-providers' && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
-        self.assertIn('git -C "$RUNNER_TEMP/mysql-manager-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
+        self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
+        self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn("timeout-minutes: ${{ inputs.suite == 'standard-rustfs-restart' && 180 || 90 }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
         self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)
@@ -253,6 +253,31 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             compile(probe.read_text(), str(probe), "exec")
         self.assertIn("\npermissions:\n  contents: read\n", workflow)
         self.assertIn(f"run: bash {entry.relative_to(ROOT)}", workflow)
+
+    def test_catalog_search_compares_real_index_identities_and_refuses_visibility_leaks(self):
+        catalog = importlib.import_module("scripts.test.catalog-domain-overview-online")
+        inventory = {"data": [{"id": "entry-a", "source_identity": "11", "tenant_id": "7"},
+                              {"id": "entry-b", "source_identity": "12", "tenant_id": "7"}], "total": 2}
+        denied = Mock(status=403)
+        hidden = Mock(payload={"total": 0, "data": []})
+        documents = {("entry-a", 7), ("entry-b", 7)}
+        author = Mock()
+        author.request.return_value = Mock(payload=inventory)
+        reader = Mock()
+        reader.request.side_effect = [denied, hidden]
+        native = Mock(return_value=documents)
+        report = catalog.verify_search_visibility(author, reader, 7, {"11", "12"}, native)
+        native.assert_called_once_with({"entry-a", "entry-b"})
+        self.assertEqual(report["index_document_ids"], ["entry-a", "entry-b"])
+        self.assertEqual(report["reader_inventory_http_status"], 403)
+        self.assertIn("search=catalogscopepair", reader.request.call_args_list[0].args[1])
+        self.assertEqual(reader.request.call_args_list[0].args[2], (403,))
+        self.assertIn("view=governance", reader.request.call_args_list[1].args[1])
+        reader.request.side_effect = [denied, Mock(payload=inventory)]
+        with self.assertRaisesRegex(AssertionError, "leaked"):
+            catalog.verify_search_visibility(author, reader, 7, {"11", "12"}, native)
+        with self.assertRaises(AssertionError):
+            catalog.verify_search_visibility(author, reader, 7, {"11", "12"}, Mock(return_value={("entry-a", 8)}))
 
     def test_develop_probe_uses_business_pid_and_requires_an_unleased_original_row(self):
         develop = importlib.import_module("scripts.test.mysql-develop-file-online")

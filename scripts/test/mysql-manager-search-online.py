@@ -19,7 +19,8 @@ OPERATOR_ROLES = {
     "tenant.engine_lifecycle_operator",
     "tenant.engine_access_delegation_administrator",
 }
-ELASTICSEARCH_INDEX_PRIVILEGES = ("read", "write", "create_index", "view_index_metadata", "monitor")
+ELASTICSEARCH_BASE_INDEX_PRIVILEGES = ("read", "write", "create_index", "view_index_metadata")
+ELASTICSEARCH_INDEX_PRIVILEGES = ELASTICSEARCH_BASE_INDEX_PRIVILEGES + ("monitor",)
 
 
 def elasticsearch_request(method, path, username, password, body=None, expected=200):
@@ -37,16 +38,18 @@ def elasticsearch_request(method, path, username, password, body=None, expected=
     return json.loads(raw) if raw else None
 
 
-def prepare_elasticsearch(work, artifacts):
-    index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
-    user = os.environ["ADDP_ELASTICSEARCH_MANAGER_USER"]
-    password = os.environ["ADDP_ELASTICSEARCH_MANAGER_PASSWORD"]
+def prepare_elasticsearch(work, artifacts, owner="manager"):
+    assert owner in {"catalog", "manager"}
+    index = os.environ["CATALOG_SEARCH_INDEX" if owner == "catalog" else "MANAGER_SEARCH_CONTENT_INDEX"]
+    user = os.environ[f"ADDP_ELASTICSEARCH_{owner.upper()}_USER"]
+    password = os.environ[f"ADDP_ELASTICSEARCH_{owner.upper()}_PASSWORD"]
     fixture_password = (work / "elasticsearch.env").read_text().strip().removeprefix("ELASTICSEARCH_PASSWORD=")
-    role = "addp_hosted_manager"
+    role = "addp_hosted_" + owner
+    privileges = ELASTICSEARCH_INDEX_PRIVILEGES if owner == "manager" else ELASTICSEARCH_BASE_INDEX_PRIVILEGES
     other_index = "unrelated_hosted_content_documents"
     assert user != "elastic" and index != other_index
     assert elasticsearch_request("PUT", f"/_security/role/{role}", "elastic", fixture_password, {
-        "cluster": [], "indices": [{"names": [index], "privileges": ELASTICSEARCH_INDEX_PRIVILEGES}],
+        "cluster": [], "indices": [{"names": [index], "privileges": privileges}],
     })["role"]["created"]
     assert elasticsearch_request("PUT", f"/_security/user/{quote(user, safe='')}", "elastic", fixture_password, {
         "password": password, "roles": [role],
@@ -57,17 +60,17 @@ def prepare_elasticsearch(work, artifacts):
     cluster_privileges = ("manage_security", "manage", "monitor")
     result = elasticsearch_request("POST", "/_security/user/_has_privileges", user, password, {
         "cluster": cluster_privileges,
-        "index": [{"names": [index, other_index], "privileges": ELASTICSEARCH_INDEX_PRIVILEGES}],
+        "index": [{"names": [index, other_index], "privileges": privileges}],
     })
     assert result["cluster"] == dict.fromkeys(cluster_privileges, False)
     assert result["index"] == {
-        index: dict.fromkeys(ELASTICSEARCH_INDEX_PRIVILEGES, True),
-        other_index: dict.fromkeys(ELASTICSEARCH_INDEX_PRIVILEGES, False),
+        index: dict.fromkeys(privileges, True),
+        other_index: dict.fromkeys(privileges, False),
     }
-    evidence = dict(index=index, role=role, index_privileges=ELASTICSEARCH_INDEX_PRIVILEGES,
+    evidence = dict(index=index, role=role, index_privileges=privileges,
                     cluster_privileges_denied=cluster_privileges, other_index_privileges_denied=True,
                     index_absent_before_release=True)
-    (artifacts / "manager-elasticsearch-role.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    (artifacts / f"{owner}-elasticsearch-role.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 
 def manager_elasticsearch_index(index):
@@ -262,6 +265,6 @@ def run(work, artifacts):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--prepare-elasticsearch":
-        prepare_elasticsearch(Path(sys.argv[2]), Path(sys.argv[3]))
+        prepare_elasticsearch(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     else:
         run(Path(sys.argv[1]), Path(sys.argv[2]))
