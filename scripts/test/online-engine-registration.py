@@ -371,7 +371,10 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
         role = roles.get((storage, file_format))
         if role is None:
             raise MetadataGrantError('file_facts', 'unsupported_storage_format')
-        return dict(format=file_format, refs=[dict(target=target, role=role, required=True, primary=True)])
+        composition = dict(format=file_format, refs=[dict(target=target, role=role, required=True, primary=True)])
+        if file_format == 'tiff':
+            composition['source_layout'] = 'single'
+        return composition
 
     def observe(self, target, allowed, *, phase='read_check'):
         self.phase = phase

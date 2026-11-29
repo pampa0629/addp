@@ -22,8 +22,8 @@ SPEC.loader.exec_module(REGISTRATION)
 
 class OnlineEngineRegistrationTest(unittest.TestCase):
     def test_exact_tiff_content_grant_needs_one_primary_image_and_revokes(self):
-        for sidecar in (False, True):
-            with self.subTest(sidecar=sidecar):
+        for source_layout, sidecar in (('single', False), ('multi', True), (None, False), ('multi', False)):
+            with self.subTest(source_layout=source_layout, sidecar=sidecar):
                 preparer, consumer = Mock(), Mock()
                 with patch.object(REGISTRATION, 'source_grant_participants', return_value=('8', '7')):
                     grants = REGISTRATION.ExactFileReadGrants(preparer, consumer, 2)
@@ -35,6 +35,8 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
                     refs.append(dict(primary, target=grants.target(9, 'inputs/dem.tif.aux.xml', 'nfs'),
                                      role='auxiliary_metadata', primary=False))
                 composition = dict(format='tiff', refs=refs)
+                if source_layout is not None:
+                    composition['source_layout'] = source_layout
                 facts = dict(schema_version='meta.data_item_authorization_facts/v1', engine_id='9',
                     item_fingerprint=fingerprint, item_type='file', full_name='inputs/dem.tif',
                     basis_state='complete', boundary_hash='a' * 64, observed_at='2026-11-29T00:00:00Z',
@@ -57,8 +59,8 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
 
                 preparer.request.side_effect = prepare
                 consumer.request.return_value = SimpleNamespace(payload={'observed_at': '2026-11-29T00:00:01Z'})
-                if sidecar:
-                    with self.assertRaises(REGISTRATION.MetadataGrantError):
+                if sidecar or source_layout != 'single':
+                    with self.assertRaisesRegex(REGISTRATION.MetadataGrantError, 'complete_file_boundary_required'):
                         grants.grant(9, 'inputs/dem.tif', file_format='tiff')
                     self.assertEqual(preparer.request.call_count, 1)
                     consumer.request.assert_not_called()
@@ -85,7 +87,8 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
             production_result_id='b0158391-0fb7-425a-b26a-fd024b025cef',
             operator_principal_id='7', request_id='72574811-ac87-4642-84cc-dc81efae15e3',
             revocation=None, expires_at=None, expiry_mode='until_revoked',
-            file_composition=dict(format='tiff', refs=[dict(target=target, role='image', required=True, primary=True)]))
+            file_composition=dict(format='tiff', source_layout='single',
+                refs=[dict(target=target, role='image', required=True, primary=True)]))
         preparer.request.return_value = SimpleNamespace(payload=dict(data=[produced], total=1))
         consumer.request.return_value = SimpleNamespace(payload={'observed_at': '2026-11-29T00:00:01Z'})
         self.assertEqual(grants.production_grant(9, 'outputs/result.tif', execution, file_format='tiff'), produced)
