@@ -63,7 +63,9 @@ if [ "$STATUS" != "200" ]; then
   echo -e "  ${RED}✗ Meilisearch API 不可用（HTTP ${STATUS}）${NC}"
   exit 1
 fi
-echo -e "  ${GREEN}✓ Meilisearch API 可用${NC}"
+MEILISEARCH_URL_LOCAL="$MEILI_URL" python3 "$SCRIPT_DIR/meilisearch-owner-keys.py" \
+    --output "$PROJECT_ROOT/.dev-state/meilisearch-owner-keys.env"
+echo -e "  ${GREEN}✓ Meilisearch API 可用，模块专用密钥已准备${NC}"
 echo -e "  ${BLUE}各模块在启动时创建并配置自己的 owner 索引；Infra 不预建跨模块共享索引。${NC}"
 
 echo ""

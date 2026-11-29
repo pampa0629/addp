@@ -21,6 +21,7 @@ Catalog 是企业资源目录的唯一事实源，负责稳定目录身份、来
 
 - `CatalogEntry` UUID 是企业稳定身份；Meta fingerprint 只是来源身份。
 
+- 部署前由 Common 读取全文检索选型；Catalog 独占 `CATALOG_SEARCH_INDEX`（默认 `catalog_entries`）。Meilisearch 使用仅限本索引的 `ADDP_MEILISEARCH_CATALOG_KEY`，Elasticsearch 使用 `ADDP_ELASTICSEARCH_CATALOG_USER` 和 `ADDP_ELASTICSEARCH_CATALOG_PASSWORD`。正式入口、投影写入、目录查询和就绪探针共享同一个索引。租户、部门和盘点权限仍由 Catalog 按目录事实裁决。
 - 不复制 Meta、Model、Standard、Service、Develop、System 的完整专业事实；只保存目录身份、失效解释、列表和搜索所需的最小已观察投影，完整专业详情动态读取 owner。
 
 - 不向 Meta 或 Standard 回写 Catalog ID 或关联投影。

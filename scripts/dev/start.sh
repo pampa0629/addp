@@ -1537,6 +1537,12 @@ if [ "$START_MANAGER_BACKEND" = true ] || [ "$START_META_BACKEND" = true ] || [ 
   if [ "$START_CATALOG_BACKEND" = true ]; then
     if check_service_running "catalog" "$CATALOG_BACKEND_PORT"; then
       addp_dev_prepare_database catalog || exit 1
+      if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch && -z "${ADDP_MEILISEARCH_CATALOG_KEY:-}" ]]; then
+        if [[ ! -f "$PROJECT_ROOT/.dev-state/meilisearch-owner-keys.env" ]]; then
+          ADDP_INFRA_RESOLVED=1 bash "$PROJECT_ROOT/scripts/infra/init-meilisearch.sh" || exit 1
+        fi
+        source "$PROJECT_ROOT/.dev-state/meilisearch-owner-keys.env"
+      fi
       python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" catalog catalog backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" "${PROJECT_ROOT}/.dev-bins/addp-catalog" &
       CATALOG_PID=$!
       echo $CATALOG_PID > .dev-pids/catalog.pid

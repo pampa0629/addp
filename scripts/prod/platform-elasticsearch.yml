@@ -1,0 +1,18 @@
+# Search owners use their own identity on the selected external endpoint.
+services:
+  manager-backend:
+    environment:
+      MEILISEARCH_URL: ""
+      MEILISEARCH_MASTER_KEY: ""
+      ADDP_INFRA_SEARCH_PROVIDER: elasticsearch
+      ADDP_ELASTICSEARCH_URL: ${ADDP_ELASTICSEARCH_URL:?Elasticsearch endpoint required}
+      ADDP_ELASTICSEARCH_MANAGER_USER: ${ADDP_ELASTICSEARCH_MANAGER_USER:-}
+      ADDP_ELASTICSEARCH_MANAGER_PASSWORD: ${ADDP_ELASTICSEARCH_MANAGER_PASSWORD:-}
+  catalog-backend:
+    environment:
+      MEILISEARCH_URL: ""
+      ADDP_MEILISEARCH_CATALOG_KEY: ""
+      ADDP_INFRA_SEARCH_PROVIDER: elasticsearch
+      ADDP_ELASTICSEARCH_URL: ${ADDP_ELASTICSEARCH_URL:?Elasticsearch endpoint required}
+      ADDP_ELASTICSEARCH_CATALOG_USER: ${ADDP_ELASTICSEARCH_CATALOG_USER:-}
+      ADDP_ELASTICSEARCH_CATALOG_PASSWORD: ${ADDP_ELASTICSEARCH_CATALOG_PASSWORD:-}

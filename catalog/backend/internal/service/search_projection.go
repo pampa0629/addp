@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/addp/catalog/internal/models"
+	platformsearch "github.com/addp/common/infra/search"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -47,6 +48,29 @@ type CatalogSearchProjection interface {
 
 type CatalogSearchResolver interface {
 	SearchCatalogEntries(context.Context, int64, EntryAccess, EntryListFilter) ([]uuid.UUID, int64, error)
+}
+
+type CatalogSearchIndex interface {
+	CatalogSearchProjection
+	CatalogSearchResolver
+	Health(context.Context) error
+}
+
+func OpenCatalogSearchIndex(name string) (CatalogSearchIndex, error) {
+	conn, err := platformsearch.FromEnvironment("catalog")
+	if err != nil {
+		return nil, err
+	}
+	if conn.Provider == platformsearch.Elasticsearch {
+		if conn.User == "" || conn.Secret == "" {
+			return nil, fmt.Errorf("Catalog Elasticsearch runtime credentials required")
+		}
+		return NewElasticsearchCatalogIndex(conn.Endpoint, conn.User, conn.Secret, name)
+	}
+	if conn.Secret == "" {
+		return nil, fmt.Errorf("Catalog Meilisearch runtime key required")
+	}
+	return NewMeilisearchCatalogIndex(conn.Endpoint, conn.Secret, name)
 }
 
 var catalogSearchTextFields = []string{

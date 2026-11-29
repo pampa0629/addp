@@ -27,7 +27,11 @@ func FromEnvironment(owner string) (Connection, error) {
 	case "", Meilisearch:
 		c.Provider = Meilisearch
 		c.Endpoint = os.Getenv("MEILISEARCH_URL")
-		c.Secret = os.Getenv("MEILISEARCH_MASTER_KEY")
+		if owner == "manager" {
+			c.Secret = os.Getenv("MEILISEARCH_MASTER_KEY")
+		} else {
+			c.Secret = os.Getenv("ADDP_MEILISEARCH_" + strings.ToUpper(owner) + "_KEY")
+		}
 	case Elasticsearch:
 		c.Endpoint = os.Getenv("ADDP_ELASTICSEARCH_URL")
 		prefix := "ADDP_ELASTICSEARCH_" + strings.ToUpper(owner)

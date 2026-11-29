@@ -9,32 +9,21 @@ import (
 	"github.com/google/uuid"
 )
 
-type catalogTestIndex interface {
-	CatalogSearchProjection
-	CatalogSearchResolver
-}
-
 func TestPlatformCatalogSearchProviders(t *testing.T) {
 	if os.Getenv("ADDP_PLATFORM_SEARCH_TEST") != "1" {
 		t.Skip("run make test-common-elasticsearch")
 	}
-	t.Run("elasticsearch", func(t *testing.T) {
-		indexName := "catalog_entries_test_" + uuid.NewString()
-		testCatalogSearchProvider(t, func() (catalogTestIndex, error) {
-			return NewElasticsearchCatalogIndex(os.Getenv("ELASTICSEARCH_ENDPOINT"), "elastic", os.Getenv("ELASTICSEARCH_PASSWORD"), indexName)
+	for _, provider := range []string{"elasticsearch", "meilisearch"} {
+		t.Run(provider, func(t *testing.T) {
+			t.Setenv("ADDP_INFRA_SEARCH_PROVIDER", provider)
+			testCatalogSearchProvider(t, os.Getenv("CATALOG_SEARCH_INDEX"))
 		})
-	})
-	t.Run("meilisearch", func(t *testing.T) {
-		indexName := "catalog_entries_test_" + uuid.NewString()
-		testCatalogSearchProvider(t, func() (catalogTestIndex, error) {
-			return NewMeilisearchCatalogIndex(os.Getenv("MEILISEARCH_ENDPOINT"), os.Getenv("MEILISEARCH_TEST_KEY"), indexName)
-		})
-	})
+	}
 }
 
-func testCatalogSearchProvider(t *testing.T, openIndex func() (catalogTestIndex, error)) {
+func testCatalogSearchProvider(t *testing.T, name string) {
 	t.Helper()
-	index, err := openIndex()
+	index, err := OpenCatalogSearchIndex(name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,15 +41,18 @@ func testCatalogSearchProvider(t *testing.T, openIndex func() (catalogTestIndex,
 	fixtures[5].Visibility = models.VisibilityInventory
 	ids := make([]uuid.UUID, len(fixtures))
 	for position, fixture := range fixtures {
-		ids[position] = uuid.New()
+		ids[position] = uuid.NewSHA1(uuid.NameSpaceOID, []byte{byte(position)})
 		fixture.ID = ids[position].String()
 		if err := index.Upsert(t.Context(), fixture); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A fresh process must be able to reuse the existing index.
-	index, err = openIndex()
+	index, err = OpenCatalogSearchIndex(name)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := index.Health(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	filter := EntryListFilter{

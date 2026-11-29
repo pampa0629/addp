@@ -28,3 +28,18 @@ func TestSearchConnectionSelectsOneProvider(t *testing.T) {
 		t.Fatal("unknown provider accepted")
 	}
 }
+
+func TestCatalogSearchUsesOnlyItsDeploymentCredential(t *testing.T) {
+	t.Setenv("MEILISEARCH_MASTER_KEY", "deployment-secret")
+	t.Setenv("ADDP_MEILISEARCH_CATALOG_KEY", "catalog-key")
+	t.Setenv("ADDP_INFRA_SEARCH_PROVIDER", Meilisearch)
+	c, err := FromEnvironment("catalog")
+	if err != nil || c.Secret != "catalog-key" {
+		t.Fatal("missing Catalog key")
+	}
+	t.Setenv("ADDP_MEILISEARCH_CATALOG_KEY", "")
+	c, err = FromEnvironment("catalog")
+	if err != nil || c.Secret != "" {
+		t.Fatal("empty Catalog key used another identity")
+	}
+}

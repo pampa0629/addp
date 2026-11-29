@@ -71,6 +71,13 @@ def launch(argv, environment):
         return 2
     unit, module, role, receiver, *program = argv
     child = dict(environment)
+    provider = child.get("ADDP_INFRA_SEARCH_PROVIDER") or "meilisearch"
+    for name in list(child):
+        owner_key = re.fullmatch(r"ADDP_(MEILISEARCH|ELASTICSEARCH)_([A-Z]+)_(KEY|USER|PASSWORD)", name)
+        if owner_key and (owner_key[1].lower() != provider or owner_key[2].lower() != module):
+            child.pop(name)
+    if module == "catalog" or provider == "elasticsearch":
+        child.pop("MEILISEARCH_MASTER_KEY", None)
     child.pop("ADDP_DATABASE_DEPLOY_USER", None)
     child.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)
     if child.get("ADDP_DATABASE_RUNTIME_USER") and module in ("system", "meta", "gateway", "inference", "workbench", "manager", "security", "agent", "copilot", "orchestrator", "monitor", "standard", "model", "service", "asset", "catalog", "graph", "ontology", "develop", "quality", "transfer"):

@@ -114,9 +114,21 @@ validate_production_env() {
   done
 
   if [[ "$(env_value ADDP_INFRA_SEARCH_PROVIDER)" == elasticsearch ]]; then
-    require_secret ADDP_ELASTICSEARCH_MANAGER_PASSWORD || return 1
+    local owner
+    for owner in manager catalog; do
+      if [[ "$(env_value ADDP_DEPLOYMENT_SCOPE)" == full || ",$(env_value ADDP_DEPLOYMENT_MODULES)," == *,"$owner",* ]]; then
+        local prefix="ADDP_ELASTICSEARCH_$(printf '%s' "$owner" | tr '[:lower:]' '[:upper:]')"
+        require_secret "${prefix}_PASSWORD" || return 1
+        [[ -n "$(env_value "${prefix}_USER")" ]] || { echo "$owner Elasticsearch user required" >&2; return 1; }
+      fi
+    done
   else
-    require_secret MEILISEARCH_MASTER_KEY || return 1
+    if [[ "$(env_value ADDP_DEPLOYMENT_SCOPE)" != system-meta-gateway || ",$(env_value ADDP_DEPLOYMENT_MODULES)," == *,manager,* ]]; then
+      require_secret MEILISEARCH_MASTER_KEY || return 1
+    fi
+    if [[ "$(env_value ADDP_DEPLOYMENT_SCOPE)" == system-meta-gateway && ",$(env_value ADDP_DEPLOYMENT_MODULES)," == *,catalog,* ]]; then
+      require_secret ADDP_MEILISEARCH_CATALOG_KEY || return 1
+    fi
   fi
 
   if [[ "$(env_value ADDP_DEPLOYMENT_SCOPE)" != system-meta-gateway || ",$(env_value ADDP_DEPLOYMENT_MODULES)," == *,manager,* ]]; then

@@ -92,7 +92,7 @@ func main() {
 	syncRunner.Start(runtimeContext)
 	fulfillmentClient := commonClient.NewSystemFulfillmentClient(cfg.SystemURL, tokenSource, nil)
 	service.NewSharingFulfillmentReconciliationRunner(db, syncRunner, fulfillmentClient, cfg.SourceSyncInterval).Start(runtimeContext)
-	searchIndex, err := service.NewMeilisearchCatalogIndex(cfg.MeilisearchURL, cfg.MeilisearchAPIKey, cfg.MeilisearchIndex)
+	searchIndex, err := service.OpenCatalogSearchIndex(cfg.SearchIndex)
 	if err != nil {
 		log.Fatalf("Failed to initialize Catalog search projection: %v", err)
 	}
@@ -101,7 +101,7 @@ func main() {
 
 	lifecycle := modulelifecycle.NewBusiness(
 		"catalog", commonClient.ModuleRuntimeRoleBackend,
-		databaseReadyCheck(db), meilisearchReadyCheck(searchIndex),
+		databaseReadyCheck(db), searchReadyCheck(searchIndex),
 	)
 	if cfg.KubernetesDiscovery {
 		lifecycle.UseExternalDiscovery()
@@ -157,12 +157,12 @@ func main() {
 	<-registration.Done()
 }
 
-func meilisearchReadyCheck(index *service.MeilisearchCatalogIndex) modulelifecycle.CheckFunc {
-	return func(context.Context) modulelifecycle.CheckResult {
-		if err := index.Health(); err != nil {
-			return modulelifecycle.CheckResult{Name: "catalog_meilisearch", Status: modulelifecycle.CheckNotReady, ErrorCode: "catalog_meilisearch_unavailable"}
+func searchReadyCheck(index service.CatalogSearchIndex) modulelifecycle.CheckFunc {
+	return func(ctx context.Context) modulelifecycle.CheckResult {
+		if err := index.Health(ctx); err != nil {
+			return modulelifecycle.CheckResult{Name: "catalog_search", Status: modulelifecycle.CheckNotReady, ErrorCode: "catalog_search_unavailable"}
 		}
-		return modulelifecycle.CheckResult{Name: "catalog_meilisearch", Status: modulelifecycle.CheckReady}
+		return modulelifecycle.CheckResult{Name: "catalog_search", Status: modulelifecycle.CheckReady}
 	}
 }
 

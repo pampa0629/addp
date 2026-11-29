@@ -36,6 +36,13 @@ func NewElasticsearchCatalogIndex(endpoint, username, password, indexName string
 	return &ElasticsearchCatalogIndex{client: client, path: "/" + indexName}, nil
 }
 
+func (i *ElasticsearchCatalogIndex) Health(ctx context.Context) error {
+	if err := i.ensureIndex(ctx); err != nil {
+		return err
+	}
+	return i.client.Request(ctx, http.MethodHead, i.path, nil, nil)
+}
+
 func (i *ElasticsearchCatalogIndex) Upsert(ctx context.Context, document CatalogSearchDocument) error {
 	id, err := uuid.Parse(document.ID)
 	if err != nil {

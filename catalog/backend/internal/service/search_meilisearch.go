@@ -84,18 +84,12 @@ func NewMeilisearchCatalogIndex(url, apiKey, indexName string) (*MeilisearchCata
 	}, nil
 }
 
-func (i *MeilisearchCatalogIndex) Health() error {
-	if i == nil || i.client == nil {
-		return fmt.Errorf("Catalog Meilisearch client is unavailable")
-	}
-	health, err := i.client.Health()
-	if err != nil {
+func (i *MeilisearchCatalogIndex) Health(ctx context.Context) error {
+	if err := i.ensureIndex(ctx); err != nil {
 		return err
 	}
-	if health.Status != "available" {
-		return fmt.Errorf("Catalog Meilisearch status is %s", health.Status)
-	}
-	return nil
+	_, err := i.client.GetIndexWithContext(ctx, i.indexName)
+	return err
 }
 
 func (i *MeilisearchCatalogIndex) Upsert(ctx context.Context, document CatalogSearchDocument) error {
@@ -126,9 +120,6 @@ func (i *MeilisearchCatalogIndex) ensureIndex(ctx context.Context) error {
 	defer i.mu.Unlock()
 	if i.ready {
 		return nil
-	}
-	if err := i.Health(); err != nil {
-		return err
 	}
 	existing, err := i.client.GetIndexWithContext(ctx, i.indexName)
 	if err != nil {

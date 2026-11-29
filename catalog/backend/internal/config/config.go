@@ -27,9 +27,7 @@ type Config struct {
 	SourceSyncInterval                   time.Duration
 	ProjectionInterval                   time.Duration
 	ResponsibilityReconciliationInterval time.Duration
-	MeilisearchURL                       string
-	MeilisearchAPIKey                    string
-	MeilisearchIndex                     string
+	SearchIndex                          string
 }
 
 func LoadConfig() (*Config, error) {
@@ -47,9 +45,7 @@ func LoadConfig() (*Config, error) {
 		SourceSyncInterval:                   commonConfig.GetEnvDuration("CATALOG_SOURCE_SYNC_INTERVAL", "30s"),
 		ProjectionInterval:                   commonConfig.GetEnvDuration("CATALOG_PROJECTION_INTERVAL", "2s"),
 		ResponsibilityReconciliationInterval: commonConfig.GetEnvDuration("CATALOG_RESPONSIBILITY_RECONCILIATION_INTERVAL", "5m"),
-		MeilisearchURL:                       commonConfig.GetEnv("MEILISEARCH_URL", "http://localhost:17700"),
-		MeilisearchAPIKey:                    os.Getenv("MEILISEARCH_MASTER_KEY"),
-		MeilisearchIndex:                     commonConfig.GetEnv("MEILISEARCH_CATALOG_INDEX", "catalog_entries"),
+		SearchIndex:                          commonConfig.GetEnv("CATALOG_SEARCH_INDEX", "catalog_entries"),
 	}
 	switch source := commonConfig.GetEnv("CATALOG_DISCOVERY_SOURCE", "system"); source {
 	case "system":

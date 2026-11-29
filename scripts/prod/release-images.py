@@ -93,12 +93,12 @@ def selection(env):
         configured = env.get(key, supported)
         supported_mysql = key == "ADDP_INFRA_DATABASE_PROVIDER" and configured == "mysql"
         supported_rustfs = key == "ADDP_INFRA_OBJECTSTORE_PROVIDER" and configured == "rustfs"
-        supported_manager_search = (
+        supported_search = (
             key == "ADDP_INFRA_SEARCH_PROVIDER" and configured == "elasticsearch"
-            and scope == "system-meta-gateway" and "manager" in values.get("ADDP_DEPLOYMENT_MODULES", "").split(",")
-            and not {"asset", "catalog"}.intersection(values.get("ADDP_DEPLOYMENT_MODULES", "").split(","))
+            and scope == "system-meta-gateway" and {"manager", "catalog"}.intersection(values.get("ADDP_DEPLOYMENT_MODULES", "").split(","))
+            and "asset" not in values.get("ADDP_DEPLOYMENT_MODULES", "").split(",")
         )
-        if configured != supported and not (supported_mysql or supported_rustfs or supported_manager_search):
+        if configured != supported and not (supported_mysql or supported_rustfs or supported_search):
             raise ValueError(f"{key}={configured!r} is not supported by the {scope} Compose release")
         values[key] = configured
     return values
@@ -133,7 +133,7 @@ def compose_model(project, env, override=None):
         source = "scripts/prod/system-meta-gateway.yml"
     command = ["docker", "compose", "-f", source]
     if project == "platform" and selection(env)["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
-        command += ["-f", "scripts/prod/manager-elasticsearch.yml"]
+        command += ["-f", "scripts/prod/platform-elasticsearch.yml"]
     if project == "infra" and selection(env)["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs":
         command += ["-f", "scripts/infra/rustfs-platform.yml"]
     if project == "infra" and selection(env)["ADDP_OBSERVABILITY_TRACES_ENABLED"] == "true":
@@ -178,7 +178,7 @@ def input_fingerprints(env):
     fingerprints = compose_inputs()
     capabilities = selection(env)
     if capabilities["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
-        name = "scripts/prod/manager-elasticsearch.yml"
+        name = "scripts/prod/platform-elasticsearch.yml"
         fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     if capabilities["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs" and capabilities["ADDP_DEPLOYMENT_SCOPE"] == "full":
         name = "scripts/infra/rustfs-platform.yml"

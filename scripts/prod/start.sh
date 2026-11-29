@@ -73,7 +73,7 @@ if [[ "${ADDP_DEPLOYMENT_SCOPE:-full}" == system-meta-gateway ]]; then
   PLATFORM_COMPOSE_FILES=(-f scripts/prod/system-meta-gateway.yml)
 fi
 if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == elasticsearch ]]; then
-  PLATFORM_COMPOSE_FILES+=(-f scripts/prod/manager-elasticsearch.yml)
+  PLATFORM_COMPOSE_FILES+=(-f scripts/prod/platform-elasticsearch.yml)
 fi
 PLATFORM_COMPOSE_FILES+=(-f "$ADDP_RELEASE_DIR/platform-images.yml")
 infra_result=0
@@ -84,6 +84,9 @@ if [[ "${ADDP_DEPLOYMENT_SCOPE:-full}" == full ]]; then
     addp_infra_ready core || exit 1
     infra_result=1
     echo 'Optional observability startup failed; core services are ready' >&2
+  fi
+  if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch && -f .dev-state/meilisearch-owner-keys.env ]]; then
+    source .dev-state/meilisearch-owner-keys.env
   fi
   bash scripts/prod/wait-infra.sh
   if addp_metrics_enabled; then
