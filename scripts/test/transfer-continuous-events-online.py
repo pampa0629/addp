@@ -2168,6 +2168,16 @@ def failure_diagnostic(phase, error):
                'CDC observation Connect identity mismatch': 'cdc_connect_identity_mismatch',
                'CDC native delay identity mismatch': 'cdc_delay_identity_mismatch',
                'CDC native WAL state mismatch': 'cdc_wal_state_mismatch',
+               'CDC platform checkpoint shape differs': 'cdc_platform_checkpoint_shape_mismatch',
+               'CDC target apply ledger scope differs': 'cdc_target_ledger_scope_mismatch',
+               'CDC target apply ledger unavailable': 'cdc_target_ledger_unavailable',
+               'original CDC generation binding differs': 'cdc_original_generation_mismatch',
+               'original target/Transfer position was not caught up with the broker': 'cdc_original_position_not_caught_up',
+               'native CDC group identity differs': 'cdc_broker_group_identity_mismatch',
+               'native CDC group output shape differs': 'cdc_broker_group_output_mismatch',
+               'unexpected CDC group partition assignment': 'cdc_broker_group_assignment_mismatch',
+               'native CDC group position or identity differs': 'cdc_broker_group_position_mismatch',
+               'native broker did not deliver the exact CDC transaction': 'cdc_broker_transaction_mismatch',
                'CDC paused backlog did not match the event batch': 'cdc_paused_backlog_mismatch',
                'CDC paused target changed': 'cdc_paused_target_changed',
                'CDC resume task progress mismatch': 'cdc_resume_progress_mismatch',
@@ -2258,6 +2268,18 @@ def parse_cdc_broker_group(text, group, topic):
                 member_sha256=hashlib.sha256(member.encode()).hexdigest())
 
 
+def cdc_checkpoint_offset(facts):
+    position = facts['position']
+    identity = (facts['partition'], facts['type'], facts['version'])
+    require(identity == ('0', 'kafka_offset', 'v1') and isinstance(position, dict)
+            and (position.get('partition'), position.get('type'), position.get('version')) == identity
+            and isinstance(position.get('values'), dict)
+            and isinstance(position['values'].get('next_offset'), str)
+            and re.fullmatch(r'0|[1-9][0-9]*', position['values']['next_offset']),
+            'CDC platform checkpoint shape differs')
+    return int(position['values']['next_offset'])
+
+
 def cdc_broker_command(*arguments):
     provider = os.environ['ADDP_INFRA_MESSAGE_PROVIDER']
     identifier = os.environ['ADDP_ONLINE_CDC_BROKER_ID']
@@ -2293,7 +2315,7 @@ SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
 SELECT jsonb_build_object('generation',r.generation,'topic',r.topic_name,'group',r.consumer_group,
  'connector',r.connector_name,'source',r.source_identity,'apply',t.apply_identity,
  'partition',s.partition,'type',s.position_type,'version',s.position_version,
- 'next_offset',s.position->>'next_offset','updated_execution',s.updated_execution_id,
+ 'position',s.position,'updated_execution',s.updated_execution_id,
  'active_execution',l.execution_id,'owner',l.owner_instance_id,'fencing',l.fencing_token)
 FROM transfer.transfer_tasks t
 JOIN transfer.capture_resources r ON r.task_id=t.id AND r.tenant_id=t.tenant_id
@@ -2323,9 +2345,9 @@ COMMIT;
         facts = platform_facts()
         if not facts or facts['active_execution'] != execution or facts['updated_execution'] != execution:
             return None
-        require((facts['partition'], facts['type'], facts['version']) == ('0', 'kafka_offset', 'v1')
-                and str(facts['next_offset']).isdecimal(), 'CDC platform checkpoint shape differs')
-        offset = int(facts['next_offset'])
+        offset = cdc_checkpoint_offset(facts)
+        if facts['position']['values'].get('initial_snapshot_completed') != 'true':
+            return None
         if expected_offset is not None and expected_offset != offset:
             return None
         ledger = target_offset(facts)
@@ -2370,7 +2392,7 @@ COMMIT;
         delivered = until(read_new_records)
         stopped = platform_facts()
         require(stopped and stopped['apply'] == initial_facts['apply']
-                and stopped['updated_execution'] == initial and int(stopped['next_offset']) == initial_offset
+                and stopped['updated_execution'] == initial and cdc_checkpoint_offset(stopped) == initial_offset
                 and target_offset(stopped) == initial_offset and physical('verify-cdc-initial'),
                 'target or checkpoint advanced without the Worker')
         record(delivered_while_worker_offline=delivered, offline_platform_next_offset=initial_offset,

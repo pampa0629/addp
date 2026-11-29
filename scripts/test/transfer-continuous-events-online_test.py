@@ -961,6 +961,18 @@ await run(selected,card,page,expect,{name:'owned-target'},{destination_id:9});
             with self.subTest(mutation=mutate), self.assertRaises(M.SuiteError):
                 M.assert_projection(projection, UUID, monitor=True, tenant=2)
 
+    def test_cdc_position_uses_the_persisted_versioned_values_object(self):
+        identity = {'partition': '0', 'type': 'kafka_offset', 'version': 'v1'}
+        position = {**identity, 'values': {'next_offset': '9007199254740993', 'initial_snapshot_completed': 'true'}}
+        facts = {**identity, 'position': position}
+        self.assertEqual(M.cdc_checkpoint_offset(facts), 9007199254740993)
+        for wrong in ({**identity, 'next_offset': '2'}, dict(position, partition='1'),
+                      dict(position, values={'next_offset': 2}), dict(position, values={'next_offset': '02'})):
+            with self.subTest(wrong=wrong), self.assertRaises(M.SuiteError):
+                M.cdc_checkpoint_offset(dict(facts, position=wrong))
+        self.assertEqual(M.failure_diagnostic('cdc_initial', M.SuiteError('CDC platform checkpoint shape differs')),
+                         {'phase': 'cdc_initial', 'reason': 'cdc_platform_checkpoint_shape_mismatch'})
+
     def test_native_cdc_group_requires_the_selected_assignment_and_no_broker_commit(self):
         group = '__addp_cdc_consumer.8.12.1'
         topic = '__addp_cdc.8.12.1'
