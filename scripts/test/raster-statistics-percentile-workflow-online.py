@@ -93,7 +93,8 @@ def compare(actual, expected):
         if type(target) is float:
             if type(value) not in (int, float) or not math.isfinite(value): raise SuiteError('nonfinite or nonnumeric statistic')
             if key in ('min', 'max'):
-                equal = value == target
+                # The runtime's Float64 may be written as an integral JSON number.
+                equal = float(value) == target
             else:
                 equal = math.isclose(value, target, rel_tol=1e-10, abs_tol=1e-12)
             if not equal: raise SuiteError('independent full-domain statistic differs: '+key)
@@ -109,7 +110,7 @@ def compare(actual, expected):
                 if expected_value is None:
                     if actual_value is not None: raise SuiteError('percentile null differs')
                 elif (type(actual_value) not in (int, float) or not math.isfinite(actual_value)
-                      or not (actual_value == expected_value if expected_value == 0 or expected_item['percentile'] in (0., 50., 100.)
+                      or not (float(actual_value) == expected_value if expected_value == 0 or expected_item['percentile'] in (0., 50., 100.)
                               else math.isclose(actual_value, expected_value, rel_tol=4e-15, abs_tol=0.))):
                     raise SuiteError('independent full-domain percentile differs')
         elif type(value) is not type(target) or value != target:

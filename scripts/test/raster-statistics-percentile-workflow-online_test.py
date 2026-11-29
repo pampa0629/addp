@@ -320,6 +320,26 @@ class StatisticsPercentileWorkflowTest(unittest.TestCase):
             with self.subTest(index=index),self.assertRaises(m.SuiteError):self.run_case(client)
 
 
+    def test_binary64_extrema_and_percentiles_match_their_integral_json_spelling(self):
+        actual = json.loads('''{"max":9223372036854776000,"valid_count":3,
+          "percentiles":[{"percentile":100,"value":9223372036854776000}]}''')
+        binary_value = float(2**63)
+        expected = {'max': binary_value, 'valid_count': 3,
+                    'percentiles': [{'percentile': 100., 'value': binary_value}]}
+        self.assertNotEqual(actual['max'], binary_value)
+        m.compare(actual, expected)
+        for field in ('max', 'percentile', 'count'):
+            wrong = copy.deepcopy(actual)
+            one_ulp_away = int(math.nextafter(binary_value, math.inf))
+            if field == 'max':
+                wrong['max'] = one_ulp_away
+            elif field == 'percentile':
+                wrong['percentiles'][0]['value'] = one_ulp_away
+            else:
+                wrong['valid_count'] = 3.0
+            with self.subTest(field=field), self.assertRaises(m.SuiteError):
+                m.compare(wrong, expected)
+
     def test_ordered_list_oracle_checks_every_item_and_rejects_partial_or_old_shape(self):
         expected = {'percentiles': [{'percentile': 0., 'value': 0.}, {'percentile': 50., 'value': 2.}, {'percentile': 100., 'value': None}]}
         m.compare(copy.deepcopy(expected), expected)
