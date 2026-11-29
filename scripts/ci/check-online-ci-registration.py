@@ -3687,7 +3687,7 @@ def validate_raster_slope_orthogonal(repository: Path, registered: set[str]) -> 
     required={
         'scripts/test/online-hosted-raster-slope-orthogonal-gate.sh':('ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600','--suite raster-slope-orthogonal-persistence','--wait-protection-owners develop,manager','start_online_geopython_runtime','online_raster_lineage.py prepare','online-raster-slope-orthogonal-fixture.py stop'),
         'business/scripts/online-raster-slope-orthogonal-fixture.py':('def reference','independent_horn_verified','full_check=True','def prepare_oracle','def cleanup_oracle','def archive_files','actual north-up COG contrast differs','source file changed'),
-        'scripts/test/raster-slope-orthogonal-persistence-online.py':('COUNTS=(16,36,712,53)','view.run_scenario','raster.strict_sizes','def check_and_archive','def validate_frozen','ViewshedMetadata','source_scan_client=orth.source_scan_client','check_scan_inventory=orth.check_scan_inventory'),
+        'scripts/test/raster-slope-orthogonal-persistence-online.py':('COUNTS=(16,36,712,53)','view.run_scenario','raster.strict_sizes','def check_and_archive','def validate_frozen','ViewshedMetadata','source_scan_client=orth.source_scan_client','check_scan_inventory=orth.check_scan_inventory','view.ActiveMetadataWithdrawal','ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE','collect_public_lineage = view.collect_public_lineage','CLEANUP_RESERVE_SECONDS = 45'),
         'scripts/test/raster-sight-orthogonal-persistence-online.py':('scan_preparation=True','source_scan_client = view.source_scan_client','check_scan_inventory = view.check_scan_inventory'),
         'scripts/test/raster-viewshed-persistence-online.py':('profile.COUNTS','profile.validate_persisted','profile.check_and_archive','lineage.collect','lineage.verify_archive','readonly.no_publication','BEGIN READ ONLY','ExactFileMetadataGrants','query language rewrote stored failure','source or prior target Meta snapshot changed','source_grant_participants','def source_scan_client','def check_scan_inventory'),
         'scripts/utils/online_raster_lineage.py':("'raster-slope-orthogonal-persistence': 'slope-orthogonal-lineage'",),
@@ -3757,7 +3757,9 @@ def validate_raster_aspect_orthogonal(repository: Path, registered: set[str]) ->
             'complete nearest overview differs', 'source file changed'),
         'scripts/test/raster-aspect-orthogonal-persistence-online.py': (
             'COUNTS=(16,34,680,51)', 'view.run_scenario', 'raster.strict_sizes',
-            'source_scan_client=orth.source_scan_client', 'check_scan_inventory=orth.check_scan_inventory'),
+            'source_scan_client=orth.source_scan_client', 'check_scan_inventory=orth.check_scan_inventory',
+            'view.ActiveMetadataWithdrawal','ADDP_ONLINE_ASPECT_ORTHOGONAL_DEADLINE',
+            'collect_public_lineage = view.collect_public_lineage','CLEANUP_RESERVE_SECONDS = 45'),
         'scripts/utils/online_raster_lineage.py': (f"'{suite}': 'aspect-orthogonal-lineage'",),
         'system/backend/cmd/online-test-fixture/main_test.go': (
             'TestAspectOrthogonalPreparationKeepsConsumerTwelveAndSeparateThirteen',),

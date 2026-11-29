@@ -1536,6 +1536,10 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_SIGHT_ORTHOGONAL_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-viewshed-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_VIEWSHED_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-slope-orthogonal-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-aspect-orthogonal-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_ASPECT_ORTHOGONAL_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-focal-circle-weighted-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_FOCAL_CIRCLE_WEIGHTED_DEADLINE=str(started_at + timeout))
             elif suite_name in ("raster-focal-circle-persistence", "raster-focal-circle-orthogonal-persistence",

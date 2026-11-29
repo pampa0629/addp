@@ -3,6 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
+import time
+viewshed_test = importlib.import_module('scripts.test.raster-viewshed-persistence-online_test')
 scene=importlib.import_module('scripts.test.raster-slope-orthogonal-persistence-online');fixture=scene.fixture
 FROZEN={n:{'artifact':fixture.artifact_expectation(n),'valid_pixels':0 if n.startswith('invalid')else 6,'zero_pixels':0,'unit':fixture.CASES[n][1]}for n in fixture.TARGETS}
 SOURCES={n:{'size_bytes':4096,'sha256':hashlib.sha256(n.encode()).hexdigest()}for n in fixture.SOURCES}
@@ -27,7 +29,7 @@ def physical(repository,env,action,names,timeout):
  return result
 def diagnostic(repository,env,identifier,problem,language,timeout):return scene.diagnostic_fact(identifier,problem,language)
 class Metadata:
- def __init__(self,env,client,*args):self.client=client.client
+ def __init__(self,env,client,*args,grant_remaining=None):self.client=client.client
  def find(self,name,binding=None):return copy.deepcopy(self.client.items[name])
  def snapshot(self,identifier):return copy.deepcopy(next(i for i in self.client.items.values()if i['id']==identifier))
  def execution(self,*args):return {}
@@ -176,7 +178,8 @@ class SlopeOrthogonalWorkflowTest(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         env = {'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN':'separate-source-token','GATEWAY_URL':'http://ordinary-fixture.invalid','ADDP_ONLINE_TEST_USER_ACCESS_TOKEN':'ordinary-fixture-token', 'ONLINE_SUITE': scene.SUITE, 'ADDP_ONLINE_TEST_RUN_ID': 'slope-orthogonal-123-1',
                'ADDP_ONLINE_TEST_TENANT_ID': '2', 'ADDP_ONLINE_SLOPE_ORTHOGONAL_NFS_ENGINE_ID': '3',
-               'ADDP_ONLINE_TEST_TIMEOUT_SECONDS': budget, 'ADDP_ONLINE_ARTIFACT_DIR': str(root/'evidence')}
+               'ADDP_ONLINE_TEST_TIMEOUT_SECONDS': budget, 'ADDP_ONLINE_ARTIFACT_DIR': str(root/'evidence'),
+               'ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE': str(time.monotonic()+599)}
         client = Client(fault)
         self.source_client=SourceClient(client)
         if fault=='source-token-missing':env.pop('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')
@@ -198,7 +201,8 @@ class SlopeOrthogonalWorkflowTest(unittest.TestCase):
         lifecycle=scene.view.run_scenario
         def isolated_lifecycle(repository,actual_env,actual_client,*args,**kwargs):
             self.assertIs(kwargs['profile'],scene)
-            return lifecycle(repository,actual_env,actual_client,worker,diagnostic_runner,reader,metadata_factory=Metadata,profile=scene)
+            self.assertEqual(kwargs['hard_deadline'], float(env['ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE']))
+            return lifecycle(repository,actual_env,actual_client,worker,diagnostic_runner,reader,metadata_factory=Metadata,**kwargs)
         output=io.StringIO()
         with patch.dict(os.environ,env,clear=True), patch.object(scene,'DiagnosticClient',return_value=client)as constructor, patch.object(scene.view.support,'GatewayClient',return_value=self.source_client), patch.object(scene.view,'run_scenario',side_effect=isolated_lifecycle), contextlib.redirect_stdout(output):
             scene.main()
@@ -302,14 +306,7 @@ class SlopeMetadataTest(unittest.TestCase):
             'com.docker.compose.project':'addp-infra','com.docker.compose.service':'postgres','com.docker.compose.project.working_dir':str(Path(__file__).resolve().parents[2])},'Env':['POSTGRES_DB=addp_online','POSTGRES_USER=addp','POSTGRES_PASSWORD=private']}}
         helper=importlib.import_module('scripts.test.online-engine-registration_test').OnlineEngineRegistrationTest()
         self.issuer,self.client,self.facts,self.state=helper.metadata_clients(3,'outputs/north-degree.cog.tif','nfs','media','tiff','single');self.issuer.timeout=self.client.timeout=30
-        issuer_request=self.issuer.request.side_effect
-        def authorize(method,path,expected,body=None):
-            result=issuer_request(method,path,expected,body)
-            if path.endswith('/auth/context'):
-                result=SimpleNamespace(payload=copy.deepcopy(result.payload))
-                result.payload['authorization']['role_assignments'][0]['permissions']=sorted(scene.view.importlib.import_module('scripts.test.online-engine-registration').SOURCE_INITIALIZER_PERMISSIONS|{'meta.scan_task.execute','meta.scan_task.read'})
-            return result
-        self.issuer.request.side_effect=authorize
+        viewshed_test.prepare_grant_mocks(self.issuer,self.client)
         self.public={'id':12,'tenant_id':2,'engine_id':3,'node_id':4,'name':'north-degree.cog.tif','full_name':'outputs/north-degree.cog.tif','fingerprint':self.facts['item_fingerprint'],'item_type':'file','attributes':{'item':{'format':'tiff'}}}
         original=self.client.request.side_effect
         def request(method,path,expected,body=None):
@@ -397,7 +394,8 @@ class SlopeFailureDiagnosticTest(unittest.TestCase):
         import contextlib,io,os,runpy
         error=AttributeError('private-token-must-not-leak',name='get',obj={'token':'private-token-must-not-leak'})
         stderr=io.StringIO()
-        env={'GATEWAY_URL':'http://fixture.invalid','ADDP_ONLINE_TEST_USER_ACCESS_TOKEN':'private-token-must-not-leak','ADDP_ONLINE_ARTIFACT_DIR':'unused'}
+        env={'GATEWAY_URL':'http://fixture.invalid','ADDP_ONLINE_TEST_USER_ACCESS_TOKEN':'private-token-must-not-leak','ADDP_ONLINE_ARTIFACT_DIR':'unused',
+             'ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE':str(time.monotonic()+599)}
         with patch.dict(os.environ,env,clear=True),patch.object(scene.view,'run_scenario',side_effect=error),contextlib.redirect_stderr(stderr),self.assertRaises(SystemExit)as caught:
             runpy.run_path(scene.__file__,run_name='__main__')
         self.assertEqual(caught.exception.code,1)

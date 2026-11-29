@@ -1,10 +1,10 @@
 import copy,hashlib,importlib,json,tempfile,time,uuid,urllib.parse
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
-SourceClient = importlib.import_module('scripts.test.raster-viewshed-persistence-online_test').SourceClient
+viewshed_test = importlib.import_module('scripts.test.raster-viewshed-persistence-online_test')
+SourceClient = viewshed_test.SourceClient
 scene=importlib.import_module('scripts.test.raster-sight-orthogonal-persistence-online');fixture=scene.fixture
 FROZEN={n:({'row':{'distance_m':20.,'status':'blocked'},'preview_row':{'distance_m':20.,'status':'blocked'}}if n.endswith('.csv')else{'artifact':fixture.artifact_expectation(n),'state_counts':{'0':1,'1':2,'2':3,'255':fixture.source_spec(fixture.CASES[n][0])['width']*fixture.source_spec(fixture.CASES[n][0])['height']-6}})for n in fixture.TARGETS}
 SOURCES={n:{'size_bytes':4096,'sha256':hashlib.sha256(n.encode()).hexdigest()}for n in fixture.SOURCES}
@@ -289,29 +289,12 @@ class SightMetadataTest(unittest.TestCase):
             'com.docker.compose.project':'addp-infra','com.docker.compose.service':'postgres','com.docker.compose.project.working_dir':str(Path(__file__).resolve().parents[2])},'Env':['POSTGRES_DB=addp_online','POSTGRES_USER=addp','POSTGRES_PASSWORD=private']}}
         helper=importlib.import_module('scripts.test.online-engine-registration_test').OnlineEngineRegistrationTest()
         self.issuer,self.client,self.facts,self.state=helper.metadata_clients(3,'outputs/north.csv','nfs','table','csv','single');self.issuer.timeout=self.client.timeout=30
-        issuer_request=self.issuer.request.side_effect
-        def authorize(method,path,expected,body=None):
-            result=issuer_request(method,path,expected,body)
-            if path.endswith('/auth/context'):
-                result=SimpleNamespace(payload=copy.deepcopy(result.payload))
-                result.payload['authorization']['role_assignments'][0]['permissions']=sorted(scene.view.importlib.import_module('scripts.test.online-engine-registration').SOURCE_INITIALIZER_PERMISSIONS|{'meta.scan_task.execute','meta.scan_task.read'})
-            if path.endswith('/revoke'):
-                identifier = path.split('/')[-2]
-                result = SimpleNamespace(status=200, payload={
-                    'request_id': identifier, 'revoked_request_ids': [identifier],
-                    'revoked_by_principal_id': self.owner.grants.operator, 'revoked_by_membership_id': '55',
-                    'reason': body['reason'], 'revoked_at': datetime.now(timezone.utc).isoformat(),
-                })
-            return result
-        self.issuer.request.side_effect=authorize
+        viewshed_test.prepare_grant_mocks(self.issuer,self.client)
         self.public={'id':12,'tenant_id':2,'engine_id':3,'node_id':4,'name':'north.csv','full_name':'outputs/north.csv','fingerprint':self.facts['item_fingerprint'],'item_type':'file','attributes':{'item':{'format':'csv'}}}
         original=self.client.request.side_effect
         def request(method,path,expected,body=None):
             if path=='/api/v1/meta/engines/3/items':return SimpleNamespace(payload=[copy.deepcopy(self.public)]if self.state['visible']else[])
-            result = original(method,path,expected,body)
-            if path.endswith('/metadata-checks/meta-query'):
-                result.payload['observed_at'] = datetime.now(timezone.utc).isoformat()
-            return result
+            return original(method,path,expected,body)
         self.client.request.side_effect=request
         self.enterContext(patch.dict(os.environ,self.env,clear=True));self.enterContext(patch.object(scene.lineage.BASE.HOSTED,'deployment_secret',return_value=self.secret));self.enterContext(patch.object(scene.lineage,'inspect',return_value=self.container));self.enterContext(patch.object(scene.view.support,'GatewayClient',return_value=self.issuer))
         receipt=self.secret/scene.lineage.RECEIPT;receipt.write_text(json.dumps({'schema':'addp.raster-lineage-owner/v1','suite':scene.SUITE,'run_id':self.env['ADDP_ONLINE_TEST_RUN_ID'],'container_id':self.container['Id'],'started_at':self.container['State']['StartedAt'],'postgres_user':'addp'}));receipt.chmod(0o600)

@@ -1,6 +1,7 @@
 import copy
 import importlib
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -51,12 +52,14 @@ class AspectOrthogonalScenarioTest(unittest.TestCase):
 
     def test_uses_shared_scan_metadata_lineage_and_budget_runner(self):
         with patch.object(scene.view, 'run_scenario', return_value={'result': 'passed'}) as runner:
-            report = scene.run_scenario(Path.cwd(), {}, object())
+            report = scene.run_scenario(Path.cwd(), {}, object(), hard_deadline=610.)
         self.assertEqual(report, {'result': 'passed'})
         profile = runner.call_args.kwargs['profile']
         self.assertIs(profile.source_scan_client, scene.orth.source_scan_client)
         self.assertIs(profile.check_scan_inventory, scene.orth.check_scan_inventory)
         self.assertIs(profile.ViewshedMetadata.fixture, fixture)
+        self.assertEqual(profile.CLEANUP_RESERVE_SECONDS, 45)
+        self.assertEqual(runner.call_args.kwargs['hard_deadline'],610.)
         self.assertEqual(profile.fixture.ANCHOR, 'ADDP_ONLINE_ASPECT_ORTHOGONAL_ORACLE_ANCHOR_SHA256')
 
     def test_complete_platform_matrix_and_failure_inventory(self):
@@ -103,7 +106,7 @@ class AspectOrthogonalScenarioTest(unittest.TestCase):
                 def run():
                     with patch.object(scene.view.support, 'GatewayClient', return_value=initializer):
                         return scene.run_scenario(Path.cwd(), env, client, physical, platform.diagnostic,
-                                                  lineage, platform.Metadata)
+                                                  lineage, platform.Metadata, hard_deadline=time.monotonic()+599)
 
                 if fault:
                     with self.assertRaises(scene.SuiteError):

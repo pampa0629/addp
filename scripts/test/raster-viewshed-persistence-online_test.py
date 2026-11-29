@@ -266,6 +266,37 @@ class ViewshedWorkflowTest(unittest.TestCase):
 
 
 
+def prepare_grant_mocks(issuer, consumer):
+    registration = importlib.import_module('scripts.test.online-engine-registration')
+    issuer_request = issuer.request.side_effect
+    consumer_request = consumer.request.side_effect
+
+    def authorize(method, path, expected, body=None):
+        result = issuer_request(method, path, expected, body)
+        if path.endswith('/auth/context'):
+            payload = copy.deepcopy(result.payload)
+            payload['authorization']['role_assignments'][0]['permissions'] = sorted(
+                registration.SOURCE_INITIALIZER_PERMISSIONS | {'meta.scan_task.execute', 'meta.scan_task.read'})
+            return SimpleNamespace(payload=payload)
+        if path.endswith('/revoke'):
+            identifier = path.split('/')[-2]
+            return SimpleNamespace(status=200, payload={
+                'request_id': identifier, 'revoked_request_ids': [identifier],
+                'revoked_by_principal_id': '8', 'revoked_by_membership_id': '55',
+                'reason': body['reason'], 'revoked_at': datetime.now(timezone.utc).isoformat(),
+            })
+        return result
+
+    def observe(method, path, expected, body=None):
+        result = consumer_request(method, path, expected, body)
+        if path.endswith('/metadata-checks/meta-query'):
+            result.payload['observed_at'] = datetime.now(timezone.utc).isoformat()
+        return result
+
+    issuer.request.side_effect = authorize
+    consumer.request.side_effect = observe
+
+
 class ViewshedMetadataTest(unittest.TestCase):
     def setUp(self):
         import os
@@ -280,31 +311,12 @@ class ViewshedMetadataTest(unittest.TestCase):
         helper=importlib.import_module('scripts.test.online-engine-registration_test').OnlineEngineRegistrationTest()
         self.issuer,self.client,self.facts,self.state=helper.metadata_clients(3,'flat.tif','nfs','media','tiff','single')
         self.issuer.timeout=30;self.client.timeout=30
-        registration=importlib.import_module('scripts.test.online-engine-registration')
-        issuer_request=self.issuer.request.side_effect
-        def authorize(method,path,expected,body=None):
-            result=issuer_request(method,path,expected,body)
-            if path.endswith('/auth/context'):
-                result=SimpleNamespace(payload=copy.deepcopy(result.payload))
-                result.payload['authorization']['role_assignments'][0]['permissions']=sorted(
-                    registration.SOURCE_INITIALIZER_PERMISSIONS|{'meta.scan_task.execute','meta.scan_task.read'})
-            elif path.endswith('/revoke'):
-                identifier=path.split('/')[-2]
-                result=SimpleNamespace(status=200,payload={
-                    'request_id':identifier,'revoked_request_ids':[identifier],
-                    'revoked_by_principal_id':'8','revoked_by_membership_id':'55',
-                    'reason':body['reason'],'revoked_at':datetime.now(timezone.utc).isoformat(),
-                })
-            return result
-        self.issuer.request.side_effect=authorize
+        prepare_grant_mocks(self.issuer,self.client)
         self.public={'id':12,'tenant_id':2,'engine_id':3,'node_id':4,'name':'flat.tif','full_name':'flat.tif','fingerprint':self.facts['item_fingerprint'],'item_type':'file','attributes':{'item':{'format':'tiff'}}}
         original=self.client.request.side_effect
         def request(method,path,expected,body=None):
             if path=='/api/v1/meta/engines/3/items':return SimpleNamespace(payload=[copy.deepcopy(self.public)]if self.state['visible']else[])
-            result=original(method,path,expected,body)
-            if path.endswith('/metadata-checks/meta-query'):
-                result.payload['observed_at']=datetime.now(timezone.utc).isoformat()
-            return result
+            return original(method,path,expected,body)
         self.client.request.side_effect=request
         self.enterContext(patch.dict(os.environ,self.env,clear=True))
         self.enterContext(patch.object(scene.lineage.BASE.HOSTED,'deployment_secret',return_value=self.secret))
