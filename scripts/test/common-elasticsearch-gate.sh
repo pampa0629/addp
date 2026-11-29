@@ -44,17 +44,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-search_services=(elasticsearch)
-if [ "$test_group" != platform-asset ]; then
-    search_services+=(meilisearch)
-fi
-compose up -d --wait --wait-timeout 120 "${search_services[@]}"
+compose up -d --wait --wait-timeout 120 elasticsearch meilisearch
 export ELASTICSEARCH_ENDPOINT="http://$(compose port elasticsearch 9200)"
-if [ "$test_group" != platform-asset ]; then
-    export MEILISEARCH_ENDPOINT="http://$(compose port meilisearch 7700)"
-fi
-if [ "$test_group" = all ] || [ "$test_group" = platform-catalog ]; then
-    python3 - "$ROOT_DIR" "$WORK_DIR/catalog-search.env" <<'PY'
+export MEILISEARCH_ENDPOINT="http://$(compose port meilisearch 7700)"
+if [ "$test_group" != platform-manager ]; then
+    python3 - "$ROOT_DIR" "$WORK_DIR" <<'PY'
 import base64
 import json
 import os
@@ -117,13 +111,27 @@ for owner, own_index in indexes.items():
     assert request(meili, "POST", f"/indexes/{other_index}/documents", "Bearer " + key, 403, [{"id": "scope-probe"}])["code"] == "invalid_api_key"
     assert request(meili, "GET", "/keys", "Bearer " + key, 403)["code"] == "invalid_api_key"
 
-user, password, key = credentials["catalog"]
-variables = dict(CATALOG_SEARCH_INDEX=indexes["catalog"], ADDP_ELASTICSEARCH_URL=es,
-                 ADDP_ELASTICSEARCH_CATALOG_USER=user, ADDP_ELASTICSEARCH_CATALOG_PASSWORD=password,
-                 MEILISEARCH_URL=meili, ADDP_MEILISEARCH_CATALOG_KEY=key)
-Path(sys.argv[2]).write_text("".join(f"export {name}={shlex.quote(value)}\n" for name, value in variables.items()))
+for owner, (user, password, key) in credentials.items():
+    name = owner.upper()
+    variables = {f"{name}_SEARCH_INDEX": indexes[owner], "ADDP_ELASTICSEARCH_URL": es, "MEILISEARCH_URL": meili,
+                 f"ADDP_ELASTICSEARCH_{name}_USER": user, f"ADDP_ELASTICSEARCH_{name}_PASSWORD": password,
+                 f"ADDP_MEILISEARCH_{name}_KEY": key}
+    Path(sys.argv[2], f"{owner}-search.env").write_text(
+        "".join(f"export {key}={shlex.quote(value)}\n" for key, value in variables.items())
+    )
 print("PLATFORM_SEARCH_SCOPE_PASS catalog_and_asset_indexes=isolated cluster_admin=denied key_admin=denied")
 PY
+fi
+require_provider_passes() {
+    local provider
+    for provider in elasticsearch meilisearch; do
+        if ! grep -q -- "^[[:space:]]*--- PASS: $1/$provider " "$2"; then
+            echo "$1 requires PASS for $provider" >&2
+            exit 1
+        fi
+    done
+}
+if [ "$test_group" = all ] || [ "$test_group" = platform-catalog ]; then
     (
         source "$WORK_DIR/catalog-search.env"
         unset ELASTICSEARCH_PASSWORD ELASTICSEARCH_READER_PASSWORD MEILISEARCH_TEST_KEY MEILISEARCH_MASTER_KEY
@@ -131,17 +139,17 @@ PY
         ADDP_PLATFORM_SEARCH_TEST=1 GOWORK=off go test ./internal/service \
             -run '^TestPlatformCatalogSearchProviders$' -count=1 -timeout=90s -v
     ) | tee "$WORK_DIR/platform-catalog.log"
-    for search_provider in elasticsearch meilisearch; do
-        if ! grep -q -- "^[[:space:]]*--- PASS: TestPlatformCatalogSearchProviders/$search_provider " "$WORK_DIR/platform-catalog.log"; then
-            echo "Catalog search gate requires PASS for $search_provider" >&2
-            exit 1
-        fi
-    done
+    require_provider_passes TestPlatformCatalogSearchProviders "$WORK_DIR/platform-catalog.log"
 fi
 if [ "$test_group" = all ] || [ "$test_group" = platform-asset ]; then
-    (cd "$ROOT_DIR/asset/backend" && ADDP_PLATFORM_ASSET_SEARCH_TEST=1 GOWORK=off go test ./internal/search \
-        -run '^TestPlatformAssetSearchAgainstElasticsearch$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-asset.log"
-    grep -q '^--- PASS: TestPlatformAssetSearchAgainstElasticsearch ' "$WORK_DIR/platform-asset.log"
+    (
+        source "$WORK_DIR/asset-search.env"
+        unset ELASTICSEARCH_PASSWORD ELASTICSEARCH_READER_PASSWORD MEILISEARCH_TEST_KEY MEILISEARCH_MASTER_KEY
+        cd "$ROOT_DIR/asset/backend"
+        ADDP_PLATFORM_ASSET_SEARCH_TEST=1 GOWORK=off go test ./internal/search \
+            -run '^TestPlatformAssetSearchProviders$' -count=1 -timeout=90s -v
+    ) | tee "$WORK_DIR/platform-asset.log"
+    require_provider_passes TestPlatformAssetSearchProviders "$WORK_DIR/platform-asset.log"
 fi
 if [ "$test_group" = all ] || [ "$test_group" = platform-manager ]; then
     (cd "$ROOT_DIR/manager/backend" && ADDP_PLATFORM_MANAGER_SEARCH_TEST=1 GOWORK=off go test ./internal/service \

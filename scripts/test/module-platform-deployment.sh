@@ -221,19 +221,22 @@ elif [[ $owner == standard ]]; then
 else
   grep -qi 'CREATE TABLE.*orchestrations' installed.sql
 fi
-if [[ $owner == catalog ]]; then
+if [[ $owner == catalog || $owner == asset ]]; then
   image=$(awk '/image: getmeili\/meilisearch:/ {print $2}' "$root/docker-compose.infra.yml")
-  catalog_search_admin=$(openssl rand -hex 24)
-  search_container=$(MEILI_MASTER_KEY="$catalog_search_admin" docker run -d --label addp.deployment-gate=catalog \
+  search_admin=$(openssl rand -hex 24)
+  search_container=$(MEILI_MASTER_KEY="$search_admin" docker run -d --label "addp.deployment-gate=$owner" \
     -e MEILI_MASTER_KEY -p 127.0.0.1::7700 "$image")
-  export ADDP_INFRA_SEARCH_PROVIDER=meilisearch CATALOG_SEARCH_INDEX=catalog_entries_deployment
+  search_index=catalog_entries_deployment
+  if [[ $owner == asset ]]; then search_index=asset_published_deployment; fi
+  export ADDP_INFRA_SEARCH_PROVIDER=meilisearch "${owner^^}_SEARCH_INDEX=$search_index"
   export MEILISEARCH_URL="http://$(docker port "$search_container" 7700/tcp)"
   curl --fail --silent --show-error --retry 8 --retry-connrefused --retry-max-time 20 --max-time 3 \
     "$MEILISEARCH_URL/health" >/dev/null
-  MEILISEARCH_MASTER_KEY="$catalog_search_admin" MEILISEARCH_URL_LOCAL="$MEILISEARCH_URL" \
+  MEILISEARCH_MASTER_KEY="$search_admin" MEILISEARCH_URL_LOCAL="$MEILISEARCH_URL" \
     python3 "$root/scripts/infra/meilisearch-owner-keys.py" --output "$work/meilisearch-owner-keys.env"
-  unset catalog_search_admin MEILISEARCH_MASTER_KEY ADDP_MEILISEARCH_CATALOG_KEY
+  unset search_admin MEILISEARCH_MASTER_KEY ADDP_MEILISEARCH_CATALOG_KEY ADDP_MEILISEARCH_ASSET_KEY
   source "$work/meilisearch-owner-keys.env"
+  if [[ $owner == catalog ]]; then unset ADDP_MEILISEARCH_ASSET_KEY; else unset ADDP_MEILISEARCH_CATALOG_KEY; fi
 fi
 if [[ $owner == ontology ]]; then
   export INFRA_FALKORDB_PASSWORD=$(openssl rand -hex 24)
@@ -267,6 +270,13 @@ if [[ $owner == service ]]; then
   (cd "$root/service/backend" && ADDP_TEST_SERVICE_DEPLOYMENT=1 GOWORK=off go test ./internal/repository -run '^TestInstalledServiceCatalog$' -count=1 -v)
 fi
 if [[ "$owner" == asset ]]; then
+  curl --fail --silent --show-error --header @- "$MEILISEARCH_URL/indexes/$ASSET_SEARCH_INDEX" \
+    <<<"Authorization: Bearer $ADDP_MEILISEARCH_ASSET_KEY" | python3 -c '
+import json, sys
+result = json.load(sys.stdin)
+assert result["uid"] == sys.argv[1] and result["primaryKey"] == "id"
+print("Asset search ready: meilisearch index=" + result["uid"])
+' "$ASSET_SEARCH_INDEX"
   (cd "$root/asset/backend" && ADDP_TEST_ASSET_DEPLOYMENT=1 GOWORK=off go test ./internal/service -run '^TestInstalledAssetCategories$' -count=1 -v)
 fi
 if [[ "$owner" == catalog ]]; then

@@ -19,10 +19,11 @@ env = {key: os.environ[key] for key in (
     "ADDP_MYSQL_HOST", "ADDP_MYSQL_PORT", "ADDP_MYSQL_SSLMODE", "POSTGRES_HOST", "POSTGRES_PORT",
     "POSTGRES_DB", "TZ", "MEILISEARCH_URL", "INFRA_FALKORDB_ADDRESS", "INFRA_FALKORDB_PASSWORD",
 ) if key in os.environ}
-if module == "catalog":
+if module in ("catalog", "asset"):
+    owner = module.upper()
     env.update({key: os.environ[key] for key in (
-        "ADDP_INFRA_SEARCH_PROVIDER", "CATALOG_SEARCH_INDEX", "ADDP_MEILISEARCH_CATALOG_KEY",
-        "ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_CATALOG_USER", "ADDP_ELASTICSEARCH_CATALOG_PASSWORD",
+        "ADDP_INFRA_SEARCH_PROVIDER", f"{owner}_SEARCH_INDEX", f"ADDP_MEILISEARCH_{owner}_KEY",
+        "ADDP_ELASTICSEARCH_URL", f"ADDP_ELASTICSEARCH_{owner}_USER", f"ADDP_ELASTICSEARCH_{owner}_PASSWORD",
     ) if key in os.environ})
 env[module.upper() + "_SERVICE_CLIENT_SECRET"] = secrets.token_hex(32)
 if module == "ontology":
