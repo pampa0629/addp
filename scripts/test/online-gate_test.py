@@ -259,6 +259,8 @@ class OnlineGateTest(unittest.TestCase):
             ("raster-surface-area-persistence", "ADDP_ONLINE_SURFACE_AREA_DEADLINE"),
             ("raster-flow-accumulation-area-d8-persistence", "ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_DEADLINE"),
             ("raster-hand-d8-persistence", "ADDP_ONLINE_HAND_D8_DEADLINE"),
+            ("raster-proximity-orthogonal-persistence", "ADDP_ONLINE_PROXIMITY_ORTHOGONAL_DEADLINE"),
+            ("raster-proximity-rectangular-persistence", "ADDP_ONLINE_PROXIMITY_RECTANGULAR_DEADLINE"),
             ("raster-region-group-persistence", "ADDP_ONLINE_REGION_GROUP_DEADLINE"),
             ("raster-boundary-clean-two-rounds-persistence", "ADDP_ONLINE_BOUNDARY_CLEAN_TWO_ROUNDS_DEADLINE"),
             ("raster-sieve-area-persistence", "ADDP_ONLINE_SIEVE_AREA_DEADLINE"),

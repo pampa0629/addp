@@ -38,3 +38,10 @@ class HostedProximityOrthogonalGateTest(base.HostedContourGateTest):
         with patch.object(base.HostedContourGateTest,'run_gate',side_effect=subprocess.TimeoutExpired(['bash'],60)):
             with self.assertRaisesRegex(AssertionError,'existing 60s limit; last lifecycle trace: proximity-orthogonal:start'):
                 self.run_gate()
+
+    def test_preparation_identity_is_exact_and_before_business(self):
+        result=self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stderr+result.stdout)
+        trace=self.host.trace.read_text()
+        self.assertLess(trace.index(f'--suite raster-{self.prefix}-persistence'),
+                        trace.index('make:test-online'))

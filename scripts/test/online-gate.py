@@ -1550,6 +1550,10 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-hand-d8-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_HAND_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-proximity-orthogonal-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_PROXIMITY_ORTHOGONAL_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-proximity-rectangular-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_PROXIMITY_RECTANGULAR_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-region-group-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_REGION_GROUP_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-boundary-clean-two-rounds-persistence":
