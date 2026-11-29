@@ -15,7 +15,7 @@ import tempfile
 
 SUITE = 'raster-statistics-percentile-workflow'
 RUNTIME = 'addp-raster-statistics-percentile-runtime'
-PREFIX = 'statistics-percentile'
+PREFIX = SUITE.removeprefix('raster-')
 WIDTH, HEIGHT = 1025, 513
 GRID = (100., 2., .25, 200., .125, -3.)
 CASES = {

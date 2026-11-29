@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -61,16 +62,11 @@ class Client:
     def request(self, method, path, expected, body=None, headers=None):
         self.calls.append((method, path, copy.deepcopy(body), headers))
         if path.endswith('/auth/context'):
-            data = {'principal': {'id': 33, 'type': 'user'}, 'context': {'type': 'tenant', 'tenant_id': '2'},
+            data = {'principal': {'id': '33', 'type': 'user'}, 'context': {'type': 'tenant', 'tenant_id': '2'},
                     'token': {'type': 'first_party_access_token'}, 'authorization': {'role_assignments': [
                         {'role_key': 'raster-consumer', 'permissions': sorted(m.raster.EDITOR_PERMISSIONS)}]}}
         elif path.endswith('/scan/run/manual'):
-            assert body['targets'] == ['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES]
-            self.scans.append('source-scan'); data = {'execution_id': 'source-scan'}
-        elif '/meta/executions/' in path:
-            data = {'execution_id': 'source-scan', 'parent_execution_id': None, 'module': 'meta', 'task_type': 'scan',
-                    'tenant_id': 2, 'status': 'success', 'triggered_by': 33, 'scan_context': {'engine_id': 3}}
-            if self.scan_mutation: self.scan_mutation(data)
+            raise AssertionError('ordinary statistics User must not perform initial source scan')
         elif path.endswith('/workflow-engines'):
             data = [{'id': 7, 'engine_type': 'geopython_workflow', 'connection_status': 'online'}]
         elif path.endswith('/engines/3/items'):
@@ -138,11 +134,81 @@ class StatisticsPercentileWorkflowTest(unittest.TestCase):
         self.work = tempfile.TemporaryDirectory(); self.addCleanup(self.work.cleanup)
         self.root = Path(self.work.name)
         self.env = {'ADDP_ONLINE_TEST_TENANT_ID': '2', 'ADDP_ONLINE_STATISTICS_PERCENTILE_NFS_ENGINE_ID': '3',
-                    'ADDP_ONLINE_TEST_TIMEOUT_SECONDS': '600', 'ADDP_ONLINE_TEST_RUN_ID': 'statistics-percentile-123-1',
-                    'ADDP_ONLINE_ARTIFACT_DIR': str(self.root/'evidence')}
+                    'ADDP_ONLINE_TEST_TIMEOUT_SECONDS': '600', 'ADDP_ONLINE_TEST_RUN_ID': 'statistics-percentile-workflow-123-1',
+                    'ADDP_ONLINE_STATISTICS_PERCENTILE_DEADLINE': str(time.monotonic()+599),
+                    'ADDP_ONLINE_ARTIFACT_DIR': str(self.root/'evidence'), 'GATEWAY_URL': 'http://fixture.invalid',
+                    'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN': 'preparation-only'}
 
-    def run_case(self, client=None, worker=physical, diagnostic_runner=diagnostic):
-        return m.run_scenario(self.root, self.env, client or Client(), worker, diagnostic_runner)
+    def run_case(self, client=None, worker=physical, diagnostic_runner=diagnostic, *, fail_grant=False):
+        client = client or Client()
+        registration = importlib.import_module('scripts.test.online-engine-registration')
+        self.prepared, self.issued, self.revoked = [], [], []
+        test = self
+
+        class Preparer:
+            timeout = 30
+
+            def request(self, method, path, expected, body=None, headers=None):
+                if path.endswith('/auth/context'):
+                    permissions = registration.SOURCE_INITIALIZER_PERMISSIONS | {'meta.scan_task.execute', 'meta.scan_task.read'}
+                    data = {'principal': {'id': '44', 'type': 'user'}, 'context': {'type': 'tenant', 'tenant_id': '2'},
+                            'authorization': {'role_assignments': [{'role_key': registration.SOURCE_INITIALIZER_ROLE,
+                                                                    'permissions': sorted(permissions)}]}}
+                elif path.endswith('/scan/run/manual'):
+                    test.assertEqual(body['targets'], ['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES])
+                    test.assertFalse(test.prepared)
+                    test.prepared.append('source-scan')
+                    data = {'execution_id': 'source-scan'}
+                elif '/meta/scan/runs?' in path:
+                    data = {'total': len(test.prepared), 'items': [{'execution_id': scan} for scan in test.prepared]}
+                else:
+                    test.assertTrue(path.endswith('/meta/executions/source-scan'))
+                    data = {'execution_id': 'source-scan', 'parent_execution_id': None, 'module': 'meta', 'task_type': 'scan',
+                            'tenant_id': 2, 'status': 'success', 'triggered_by': 44, 'scan_context': {'engine_id': 3}}
+                    if client.scan_mutation:
+                        client.scan_mutation(data)
+                return SimpleNamespace(payload=data, status=expected[0])
+
+        class Metadata:
+            path = Path(test.env['ADDP_ONLINE_ARTIFACT_DIR'])/'statistics-percentile-workflow-metadata.json'
+            report = {'issued': test.issued}
+
+            def find(self, name):
+                test.issued.append(name)
+                if fail_grant and len(test.issued) == 3:
+                    raise m.SuiteError('fixture metadata Grant was interrupted')
+                return client.sources[name]
+
+            def snapshot(self, identifier):
+                return client.request('GET', f'/api/v1/meta/items/{identifier}', (200,)).payload
+
+            def cleanup(self):
+                test.revoked.extend(test.issued)
+
+        def check_worker(repository, env, action, timeout):
+            test.assertNotIn('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN', env)
+            return worker(repository, env, action, timeout)
+
+        with patch.object(m.support, 'GatewayClient', return_value=Preparer()), \
+             patch.object(m, 'prepared_metadata', return_value=Metadata()):
+            return m.run_scenario(self.root, self.env, client, check_worker, diagnostic_runner)
+
+    def test_interrupted_preparation_revokes_pending_grants_before_any_workflow(self):
+        client = Client()
+        with self.assertRaisesRegex(m.SuiteError, 'metadata Grant was interrupted'):
+            self.run_case(client, fail_grant=True)
+        self.assertEqual(self.revoked, list(m.fixture.SOURCES[:3]))
+        self.assertEqual(client.executions, {})
+        self.assertEqual(client.scans, [])
+
+    def test_prepared_metadata_scope_is_readonly_for_exact_sources(self):
+        view = importlib.import_module('scripts.test.raster-viewshed-persistence-online')
+        with patch.object(view.PreparedViewshedMetadata, '__init__', return_value=None):
+            metadata = m.prepared_metadata({}, object(), 3, {}, 'source-scan', lambda: 555, grant_remaining=lambda: 600)
+        self.assertIsInstance(metadata, view.ActiveMetadataWithdrawal)
+        self.assertEqual((metadata.suite, metadata.prefix), (m.SUITE, 'statistics-percentile-workflow'))
+        self.assertEqual((metadata.fixture.SOURCES, metadata.fixture.TARGETS), (m.fixture.SOURCES, ()))
+        self.assertEqual(metadata.file_contract(m.fixture.SOURCES[0]), ('media', 'tiff', ('single',)))
 
     def test_complete_16_success_24_failures_600_seconds_and_raw_archive(self):
         client = Client(); report = self.run_case(client)
@@ -152,7 +218,10 @@ class StatisticsPercentileWorkflowTest(unittest.TestCase):
         self.assertEqual(report['budget_ms'],600000)
         self.assertEqual(len(report['identity']['permissions_verified']),12)
         self.assertTrue(report['only_source_scan_verified'] and report['no_resource_outputs_or_derive'])
-        self.assertEqual(client.scans,['source-scan'])
+        self.assertEqual(client.scans,[])
+        self.assertEqual(self.prepared,['source-scan'])
+        self.assertEqual(self.issued, list(m.fixture.SOURCES))
+        self.assertEqual(self.revoked, self.issued)
         entry = [case for case in report['failed_parameters'] if case['rejection_stage'] == 'develop_entry']
         node = [case for case in report['failed_parameters'] if case['rejection_stage'] == 'analysis_node']
         self.assertEqual((len(entry), len(node), len(client.executions)), (14, 10, 26))
@@ -213,8 +282,12 @@ class StatisticsPercentileWorkflowTest(unittest.TestCase):
             self.env['ADDP_ONLINE_TEST_TIMEOUT_SECONDS']=value
             with self.subTest(value=value),self.assertRaises(m.SuiteError):self.run_case()
         self.env['ADDP_ONLINE_TEST_TIMEOUT_SECONDS']='600'
-        with patch.object(m.time,'monotonic',side_effect=[0.,0.,601.,602.]):
-            with self.assertRaises(m.SuiteError):self.run_case()
+        self.env['ADDP_ONLINE_STATISTICS_PERCENTILE_DEADLINE'] = '700'
+        client=Client()
+        with patch.object(m.time,'monotonic',side_effect=[100., 656.]):
+            with self.assertRaisesRegex(m.SuiteError, 'business budget exhausted'):self.run_case(client)
+        self.assertEqual(client.calls,[])
+        self.assertEqual(self.prepared,[])
 
     def test_original_response_is_not_reconstructed_or_silently_repaired(self):
         value={'size':1};response=SimpleNamespace(status=200,payload=value,raw=b'{ "size": 1 }')

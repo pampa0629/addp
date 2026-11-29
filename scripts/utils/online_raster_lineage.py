@@ -22,6 +22,7 @@ SUITES = {'raster-cut-fill-persistence': 'cut-fill-lineage', 'raster-tpi-persist
     'raster-zonal-percentiles-persistence': 'zonal-percentiles-lineage', 'raster-zonal-class-frequency-persistence': 'zonal-class-frequency-lineage', 'raster-zonal-weighted-persistence': 'zonal-weighted-lineage', 'raster-zonal-weighted-stddev-persistence': 'zonal-weighted-stddev-lineage', 'vector-zonal-percentile-persistence': 'vector-zonal-percentile-lineage',
     'vector-zonal-percentiles-persistence': 'vector-zonal-percentiles-lineage', 'raster-sample-points-persistence': 'raster-sample-points-lineage', 'raster-sample-points-bilinear-persistence': 'raster-sample-points-bilinear-lineage', 'vector-zonal-class-frequency-persistence': 'vector-zonal-class-frequency-lineage', 'raster-sample-lines-persistence': 'raster-sample-lines-lineage',
     'raster-line-of-sight-persistence': 'line-of-sight-lineage',
+    'raster-statistics-percentile-workflow': 'statistics-percentile-workflow-lineage',
     'raster-statistics-percentiles-workflow': 'statistics-percentiles-workflow-lineage',
     'raster-viewshed-persistence': 'viewshed-lineage',
     'raster-slope-orthogonal-persistence': 'slope-orthogonal-lineage',

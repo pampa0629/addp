@@ -1,6 +1,7 @@
 import importlib
 
 base = importlib.import_module('scripts.test.online-hosted-raster-contour-gate_test')
+fixtures = importlib.import_module('scripts.test.online-hosted-raster-statistics-percentiles-gate_test')
 
 
 class HostedStatisticsPercentileGateTest(base.HostedContourGateTest):
@@ -8,8 +9,7 @@ class HostedStatisticsPercentileGateTest(base.HostedContourGateTest):
 
     def setUp(self):
         super().setUp()
-        docker = self.host.bin / 'docker'
-        docker.write_text(docker.read_text().replace('raster-statistics-percentile-persistence', 'raster-statistics-percentile-workflow'))
+        fixtures.install_statistics_source_preparation(self.host, self.prefix)
 
     def run_gate(self, check=False, **overrides):
         overrides.setdefault('ONLINE_SUITE_INPUT', 'raster-statistics-percentile-workflow')
@@ -19,7 +19,7 @@ class HostedStatisticsPercentileGateTest(base.HostedContourGateTest):
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         trace = self.host.trace.read_text()
-        for step in ('statistics-percentile:start', 'statistics-percentile:seed', '--wait-protection-owners develop,manager',
+        for step in ('statistics-percentile:start', 'statistics-percentile:seed', '--suite raster-statistics-percentile-workflow --wait-protection-owners develop,manager', 'lineage-owner:prepare',
                      'make:test-online ONLINE_SUITE=raster-statistics-percentile-workflow', 'statistics-percentile:stop', 'infra-down'):
             self.assertIn(step, trace)
         self.assertNotIn('make:test-online ONLINE_SUITE=raster-statistics-percentile-persistence', trace)

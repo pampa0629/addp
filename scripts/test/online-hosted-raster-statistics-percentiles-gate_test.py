@@ -3,7 +3,37 @@ from pathlib import Path
 import subprocess
 
 base = importlib.import_module('scripts.test.online-hosted-raster-contour-gate_test')
-fixture = importlib.import_module('business.scripts.online-raster-statistics-percentiles-fixture')
+
+
+def install_statistics_source_preparation(host, prefix):
+    fixture = importlib.import_module(f'business.scripts.online-raster-{prefix}-fixture')
+    stub = host.repository / f'business/scripts/online-raster-{prefix}-fixture.py'
+    original = stub.read_text()
+    guard = f'''import importlib, os, sys
+sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
+fixture = importlib.import_module('business.scripts.online-raster-{prefix}-fixture')
+def uname(args):
+    assert args == ['uname', '-sm']
+    return 'Linux x86_64'
+fixture.command = uname
+fixture.guard(os.environ)
+'''
+    stub.write_text(guard + original.replace(f'{prefix}-root', f'{fixture.PREFIX}-root')
+                    .replace(f'{prefix}-nfs-engine.json', f'{fixture.PREFIX}-nfs-engine.json'))
+    registration = host.repository / 'scripts/test/online-engine-registration.py'
+    registration.write_text(registration.read_text().replace('Path(sys.argv[-1]).write_text',
+        "assert Path(sys.argv[sys.argv.index('--descriptor')+1]).is_file()\nPath(sys.argv[-1]).write_text"))
+    docker = host.bin / 'docker'
+    docker.write_text(docker.read_text().replace(f'raster-{prefix}-persistence', f'raster-{prefix}-workflow'))
+    host._write_repository_script('scripts/utils/online_raster_lineage.py', """
+        import os,sys
+        assert sys.argv[1:] == ['prepare'] and os.environ['POSTGRES_DB'] == 'addp_online'
+        with open(os.environ['ADDP_TEST_GATE_TRACE'],'a') as stream:
+            stream.write('lineage-owner:prepare\\n')
+        if os.environ.get('ADDP_TEST_OBSERVER_FAIL') == '1': sys.exit(1)
+    """)
+    subprocess.run(['git','add','scripts/utils/online_raster_lineage.py', str(stub), str(registration)], cwd=host.repository, check=True)
+    subprocess.run(['git','commit','-qm','owned statistics observer fixture'], cwd=host.repository, check=True)
 
 
 class HostedStatisticsPercentilesGateTest(base.HostedContourGateTest):
@@ -11,24 +41,7 @@ class HostedStatisticsPercentilesGateTest(base.HostedContourGateTest):
 
     def setUp(self):
         super().setUp()
-        stub = self.host.repository / 'business/scripts/online-raster-statistics-percentiles-fixture.py'
-        original = stub.read_text()
-        guard = f'''import importlib, os, sys
-sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
-fixture = importlib.import_module('business.scripts.online-raster-statistics-percentiles-fixture')
-def uname(args):
-    assert args == ['uname', '-sm']
-    return 'Linux x86_64'
-fixture.command = uname
-fixture.guard(os.environ)
-'''
-        stub.write_text(guard + original.replace(f'{self.prefix}-root', f'{fixture.PREFIX}-root')
-                        .replace(f'{self.prefix}-nfs-engine.json', f'{fixture.PREFIX}-nfs-engine.json'))
-        registration = self.host.repository / 'scripts/test/online-engine-registration.py'
-        registration.write_text(registration.read_text().replace('Path(sys.argv[-1]).write_text',
-            "assert Path(sys.argv[sys.argv.index('--descriptor')+1]).is_file()\nPath(sys.argv[-1]).write_text"))
-        docker = self.host.bin / 'docker'
-        docker.write_text(docker.read_text().replace('raster-statistics-percentiles-persistence', 'raster-statistics-percentiles-workflow'))
+        install_statistics_source_preparation(self.host, self.prefix)
         self.host._executable('timeout', '''
             #!/usr/bin/env python3
             import os, sys, time
@@ -39,15 +52,6 @@ fixture.guard(os.environ)
                 stream.write(f'business-clock:{started}\\n')
             os.execvp(sys.argv[3], sys.argv[3:])
         ''')
-        self.host._write_repository_script('scripts/utils/online_raster_lineage.py', """
-            import os,sys
-            assert sys.argv[1:] == ['prepare'] and os.environ['POSTGRES_DB'] == 'addp_online'
-            with open(os.environ['ADDP_TEST_GATE_TRACE'],'a') as stream:
-                stream.write('lineage-owner:prepare\\n')
-            if os.environ.get('ADDP_TEST_OBSERVER_FAIL') == '1': sys.exit(1)
-        """)
-        subprocess.run(['git','add','scripts/utils/online_raster_lineage.py', str(stub), str(registration)], cwd=self.host.repository, check=True)
-        subprocess.run(['git','commit','-qm','owned statistics observer fixture'], cwd=self.host.repository, check=True)
 
     def run_gate(self, check=False, **overrides):
         overrides.setdefault('ONLINE_SUITE_INPUT', 'raster-statistics-percentiles-workflow')

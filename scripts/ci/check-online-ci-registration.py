@@ -6817,9 +6817,9 @@ def validate_vector_zonal_area_weighted_stddev(repository: Path, registered: set
 
 STATISTICS_PERCENTILE_REQUIRED = {
     'scripts/test/online-hosted-raster-statistics-percentile-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+        'start_online_geopython_runtime', '--mount', '--suite raster-statistics-percentile-workflow',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
-        'online-raster-statistics-percentile-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'),
+        'online-raster-statistics-percentile-fixture.py stop','scripts/utils/online_raster_lineage.py prepare', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'),
     'business/scripts/online-raster-statistics-percentile-fixture.py': (
         'NFSExport', 'owned_root', 'from fractions import Fraction', 'return sorted(samples)',
         'position = (count-1)*Fraction(p)/100', 'GDAL_TIFF_INTERNAL_MASK', 'np.array_equal',
@@ -6828,11 +6828,12 @@ STATISTICS_PERCENTILE_REQUIRED = {
     'scripts/test/raster-statistics-percentile-workflow-online.py': (
         'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'raster.transient_result',
         'readonly.execution_snapshot', 'readonly.no_publication', 'readonly.graph',
-        'BudgetClient', 'budget != 600', 'physical_runner(repository, env, \'oracle\', remaining())',
-        'physical_runner(repository, env, \'verify\', remaining())',
+        'BudgetClient', 'budget != 600', 'physical_runner(repository, producer_env, \'oracle\', remaining())',
+        'physical_runner(repository, producer_env, \'verify\', remaining())',
         'current_execution', 'SubmittedLanguageClient', 'invalid_diagnostic',
         'query language rewrote stored failure', 'previous execution result changed',
-        'scan_ids(client) != scans', 'statistics-responses-manifest.json', 'response.raw',
+        'if scan_ids(client):','view.check_scan_inventory(client, initializer, scan, [])',
+        'view.source_scan_client','ADDP_ONLINE_STATISTICS_PERCENTILE_DEADLINE','metadata.cleanup()', 'statistics-responses-manifest.json', 'response.raw',
         'previous original response bytes changed', 'rel_tol=4e-15, abs_tol=0.',
         'all 40 calls, 41 physical checks and 504 previous-result checks are required'),
     'engines/geopython-workflow/test_online_statistics_percentile_fixture.py': (
@@ -6842,7 +6843,8 @@ STATISTICS_PERCENTILE_REQUIRED = {
         'test_statistics_percentile_object_oracle_rejects_wrong_semantics',
         'test_statistics_percentile_worker_is_repository_independent_and_full_arrays_are_rechecked',
         'test_statistics_percentile_complex_alpha_remains_separate_native_mixed_mem_evidence'),
-    'Makefile': ('test_online_statistics_percentile_fixture.py', '@$(MAKE) test-raster-statistics-percentile-online-runner',
+    'scripts/utils/online_raster_lineage.py': ("'raster-statistics-percentile-workflow': 'statistics-percentile-workflow-lineage'",),
+    'Makefile': ('RasterHostedSourcePreparation/raster-statistics-percentile-workflow','test_online_statistics_percentile_fixture.py', '@$(MAKE) test-raster-statistics-percentile-online-runner',
         'scripts/test/raster-statistics-percentile-workflow-online_test.py',
         'scripts/test/online-raster-statistics-percentile-fixture_test.py',
         'scripts/test/online-hosted-raster-statistics-percentile-gate_test.py',
@@ -6866,6 +6868,8 @@ def validate_raster_statistics_percentile(repository: Path, registered: set[str]
     make = (repository/'Makefile').read_text()
     if 'test_online_statistics_percentile_fixture.py' not in make.split('test-geopython-workflow:',1)[1].split('\n.PHONY:',1)[0]:
         raise RegistrationError('statistics percentile Native fixture omitted from standard recipe')
+    if 'test-raster-statistics-percentile-preparation' not in make_target_commands(make, 'test-execution-online-ci-runner'):
+        raise RegistrationError('statistics percentile preparation omitted from Execution Runner')
     for relative, fragments in STATISTICS_PERCENTILE_REQUIRED.items():
         path = repository/relative
         if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):

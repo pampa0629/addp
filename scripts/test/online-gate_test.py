@@ -253,6 +253,7 @@ class OnlineGateTest(unittest.TestCase):
             ("raster-line-of-sight-persistence", "ADDP_ONLINE_LINE_OF_SIGHT_DEADLINE"),
             ("raster-sight-orthogonal-persistence", "ADDP_ONLINE_SIGHT_ORTHOGONAL_DEADLINE"),
             ("raster-viewshed-persistence", "ADDP_ONLINE_VIEWSHED_DEADLINE"),
+            ("raster-statistics-percentile-workflow", "ADDP_ONLINE_STATISTICS_PERCENTILE_DEADLINE"),
             ("raster-slope-orthogonal-persistence", "ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE"),
             ("raster-aspect-orthogonal-persistence", "ADDP_ONLINE_ASPECT_ORTHOGONAL_DEADLINE"),
         ):

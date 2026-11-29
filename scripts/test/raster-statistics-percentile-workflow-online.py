@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 raster = importlib.import_module('scripts.test.raster-workflow-online')
 rasterize = importlib.import_module('scripts.test.vector-rasterize-persistence-online')
@@ -25,6 +26,7 @@ support = raster.support
 obj, array, positive, SuiteError = raster.obj, raster.array, raster.positive, raster.SuiteError
 SUITE = fixture.SUITE
 FAILURES = fixture.FAILURES
+CLEANUP_RESERVE_SECONDS = 45
 PERCENTILE_MESSAGES = ('percentile必须为0至100之间的有限数值，且不能为布尔值',
                        'percentile must be a finite number from 0 to 100, excluding booleans')
 PERCENTILES_MESSAGES = ('percentiles必须为非空、严格递增且不重复的列表，各项为0至100之间的有限实数且不能为布尔值',
@@ -256,17 +258,42 @@ class BudgetClient:
         return response
 
 
+def prepared_metadata(env, client, engine, identity, scan, remaining, *, grant_remaining):
+    view = importlib.import_module('scripts.test.raster-viewshed-persistence-online')
+    source_fixture = fixture
+
+    class SourceMetadata(view.PreparedViewshedMetadata):
+        prefix = source_fixture.PREFIX
+        suite = SUITE
+        fixture = SimpleNamespace(SOURCES=source_fixture.SOURCES, TARGETS=())
+
+        def file_contract(self, name):
+            return 'media', 'tiff', ('single',)
+
+    return SourceMetadata(env, client, engine, identity, scan, remaining, grant_remaining=grant_remaining)
+
+
 def run_scenario(repository, env, client, physical_runner=fixture_call, diagnostic_runner=invalid_diagnostic):
     started = time.monotonic(); budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
     if not math.isfinite(budget) or budget != 600: raise SuiteError('statistics business budget must be exactly 600 seconds')
+    deadline = float(env.get('ADDP_ONLINE_STATISTICS_PERCENTILE_DEADLINE', 'nan'))
+    if not 0 < deadline-started <= budget:
+        raise SuiteError('statistics requires the current Online gate deadline')
+    operation_deadline = deadline-CLEANUP_RESERVE_SECONDS
+
     def remaining():
-        value = budget-(time.monotonic()-started)
+        value = operation_deadline-time.monotonic()
         if value <= 0: raise SuiteError('statistics business budget exhausted')
         return value
+
+    remaining()
+    view = importlib.import_module('scripts.test.raster-viewshed-persistence-online')
     client = BudgetClient(client, remaining)
     directory = Path(env['ADDP_ONLINE_ARTIFACT_DIR']); directory.mkdir(parents=True, exist_ok=True)
     responses = directory/'statistics-responses'; responses.mkdir(exist_ok=False)
     stages, receipts = [], {}
+    metadata = None
+    producer_env = {key: value for key, value in env.items() if key != 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}
     def progress(status):
         (directory/'statistics-percentile-progress.json').write_bytes(encoded({'suite': SUITE, 'result': status,
             'elapsed_ms': round((time.monotonic()-started)*1000), 'budget_ms': 600000, 'stages': stages}))
@@ -277,26 +304,32 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
         identity = raster.validate_identity(client, tenant, required_permissions=raster.EDITOR_PERMISSIONS)
         engine = positive(env['ADDP_ONLINE_STATISTICS_PERCENTILE_NFS_ENGINE_ID'], 'NFS engine')
         scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
-        scan = support.wait_for_meta_scan(client, engine, time.monotonic()+remaining(), scope={'targets': list(scopes.values())})
-        items = {name: support.find_fixture_item(client, engine, name, 'statistics source') for name in fixture.SOURCES}
+        initializer, source_identity = view.source_scan_client(env, client, identity, remaining)
+        scan = support.wait_for_meta_scan(initializer, engine, operation_deadline, scope={'targets': list(scopes.values())})
+        scanned = raster.wait_execution(initializer, 'meta', scan, remaining())
+        scan_identity = validate_scan(scanned, scan, None, tenant, int(source_identity['principal_id']), engine)
+        immutable(directory/'meta-source-scan.json', encoded(scanned))
+        view.check_scan_inventory(client, initializer, scan, [])
+        metadata = prepared_metadata(env, client, engine, identity, scan, remaining,
+                                     grant_remaining=lambda: deadline-time.monotonic())
+        items = {name: metadata.find(name) for name in fixture.SOURCES}
         sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
-        before = {name: client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload for name, item in items.items()}
-        scanned = raster.wait_execution(client, 'meta', scan, remaining())
-        scan_identity = validate_scan(scanned, scan, None, tenant, int(identity['principal_id']), engine)
+        before = {name: metadata.snapshot(item['id']) for name, item in items.items()}
+        immutable(directory/'source-meta-before.json', encoded(before))
+        if len(metadata.report['issued']) != len(scopes):
+            raise SuiteError('statistics requires exactly one timed metadata Grant per source')
         runtimes = array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'workflow engines')
         selected = [v for v in runtimes if v.get('engine_type') == 'geopython_workflow' and v.get('connection_status') == 'online']
         if len(selected) != 1: raise SuiteError('exactly one same-source product Runtime is required')
         runtime = positive(selected[0].get('id'), 'Runtime')
         graphs = {name: readonly.graph(client, item['id']) for name, item in items.items()}
-        baseline = physical_runner(repository, env, 'oracle', remaining()); remaining(); check_physical(baseline)
+        baseline = physical_runner(repository, producer_env, 'oracle', remaining()); remaining(); check_physical(baseline)
         expectations = copy.deepcopy(obj(baseline.get('expectations'), 'independent expectations'))
         if set(expectations) != set(fixture.CASES): raise SuiteError('fixed sixteen oracle objects are required')
         oracle_receipt = immutable(directory/'statistics-expectations.json', encoded(expectations))
         for name in fixture.SOURCES:
             if type(before[name].get('size_bytes')) is not int or before[name]['size_bytes'] != baseline['sources'][name]['size_bytes']:
                 raise SuiteError('positive physical/Meta source size differs')
-        scans = scan_ids(client)
-        if scans != [scan]: raise SuiteError('only the exact source initialization scan is permitted')
         cases, failures, prior = [], [], []
         physical_calls, previous_checks = 1, 0
         known_executions = []
@@ -353,8 +386,8 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                         raise SuiteError('requested percentile changed original statistics')
                     cases.append({'name': name, 'execution_id': identifier, 'source_locator': sources[fixture.CASES[name]['source']],
                                   'json_result': actual, 'complete_object_verified': True})
-            native = physical_runner(repository, env, 'verify', remaining()); remaining(); physical_calls += 1; check_physical(native, baseline)
-            if scan_ids(client) != scans: raise SuiteError('read-only statistics added a scan')
+            native = physical_runner(repository, producer_env, 'verify', remaining()); remaining(); physical_calls += 1; check_physical(native, baseline)
+            if scan_ids(client): raise SuiteError('read-only statistics added a scan')
             source_name = 'complex.tif' if problem == 'complex' else fixture.CASES[name]['source']
             if readonly.graph(client, items[source_name]['id']) != graphs[source_name]: raise SuiteError('read-only statistics changed source lineage')
             for previous_id, previous_result in prior:
@@ -378,26 +411,44 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
             raise SuiteError('exact Develop entry rejection count differs')
         if len(cases) != 16 or len(failures) != 24 or physical_calls != 41 or previous_checks != 504:
             raise SuiteError('all 40 calls, 41 physical checks and 504 previous-result checks are required')
-        for name, item in items.items():
-            if client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload != before[name] or readonly.graph(client, item['id']) != graphs[name]:
-                raise SuiteError('source metadata or lineage changed')
+        after = {name: metadata.snapshot(item['id']) for name, item in items.items()}
+        immutable(directory/'source-meta-after.json', encoded(after))
+        if after != before or any(readonly.graph(client, item['id']) != graphs[name] for name, item in items.items()):
+            raise SuiteError('source metadata or lineage changed')
+        view.check_scan_inventory(client, initializer, scan, [])
         for receipt in receipts.values():
             path = responses/receipt['path']
             if path.is_symlink() or not path.is_file() or path.stat().st_size != receipt['size_bytes'] or hashlib.sha256(path.read_bytes()).hexdigest() != receipt['sha256']:
                 raise SuiteError('previous original response bytes changed')
         immutable(directory/'statistics-responses-manifest.json', encoded(receipts))
-        remaining(); progress('passed'); remaining()
-        elapsed_ms = round((time.monotonic()-started)*1000)
-        if elapsed_ms > 600000: raise SuiteError('statistics final evidence exceeded the business budget')
-        return {'schema_version': 'addp.raster-statistics-percentile-workflow/v1', 'suite': SUITE, 'result': 'passed',
-                'identity': identity, 'cases': cases, 'failed_parameters': failures, 'sources': sources,
-                'source_scan_execution_id': scan, 'source_scan_identity': scan_identity, 'physical': native, 'oracle_receipt': oracle_receipt,
-                'raw_response_receipts': receipts, 'physical_verification_calls': physical_calls,
-                'previous_result_rechecks': previous_checks, 'elapsed_ms': elapsed_ms, 'budget_ms': 600000,
-                'no_resource_outputs_or_derive': True, 'only_source_scan_verified': True, 'source_unchanged': True}
-    except BaseException:
+        remaining()
+    except BaseException as primary:
         if stages and stages[-1]['status'] == 'running': stages[-1]['status'] = 'failed'
+        operation_deadline = deadline-1
+        try:
+            if metadata is not None:
+                metadata.cleanup()
+        except BaseException as cleanup_error:
+            progress('failed')
+            detail = str(primary) if isinstance(primary, SuiteError) else type(primary).__name__
+            raise SuiteError('statistics failed: '+detail+'; metadata Grant cleanup also failed: '
+                             +type(cleanup_error).__name__) from primary
         progress('failed'); raise
+
+    operation_deadline = deadline-1
+    try:
+        metadata.cleanup()
+        remaining(); progress('passed'); remaining()
+    except BaseException:
+        progress('failed'); raise
+    elapsed_ms = round((time.monotonic()-started)*1000)
+    return {'schema_version': 'addp.raster-statistics-percentile-workflow/v1', 'suite': SUITE, 'result': 'passed',
+            'run_id': env['ADDP_ONLINE_TEST_RUN_ID'], 'identity': identity, 'source_preparation_identity': source_identity,
+            'metadata_evidence': metadata.path.name, 'cases': cases, 'failed_parameters': failures, 'sources': sources,
+            'source_scan_execution_id': scan, 'source_scan_identity': scan_identity, 'physical': native, 'oracle_receipt': oracle_receipt,
+            'raw_response_receipts': receipts, 'physical_verification_calls': physical_calls,
+            'previous_result_rechecks': previous_checks, 'elapsed_ms': elapsed_ms, 'budget_ms': 600000,
+            'no_resource_outputs_or_derive': True, 'only_source_scan_verified': True, 'source_unchanged': True}
 
 
 def main():
