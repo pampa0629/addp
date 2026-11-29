@@ -38,6 +38,7 @@ const (
 // HybridSearchService 提供混合检索能力（全文检索 + 向量语义检索）
 type HybridSearchService struct {
 	client                meilisearch.ServiceManager
+	candidateIndex        candidateIdentityIndex
 	contentIndex          string
 	enabled               bool
 	log                   *slog.Logger
@@ -155,6 +156,7 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 	// 创建 Meilisearch 客户端
 	client := meilisearch.New(cfg.MeilisearchURL, meilisearch.WithAPIKey(cfg.MeilisearchMasterKey), meilisearch.WithCustomClient(&http.Client{Timeout: 5 * time.Second}), meilisearch.DisableRetries())
 	svc.client = client
+	svc.candidateIndex = meiliCandidateIndex{client.Index(svc.contentIndex)}
 
 	// 初始化索引配置
 	initCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

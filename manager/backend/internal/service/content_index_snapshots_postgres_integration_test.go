@@ -144,6 +144,7 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &HybridSearchService{client: client, contentIndex: index, enabled: true, deliveries: repo, protectionStore: store, epoch: epoch, endpointID: config.SearchEndpointID(endpoint), log: slog.Default()}
+	svc.candidateIndex = meiliCandidateIndex{svc.client.Index(svc.contentIndex)}
 	t.Run("concurrent_first_start_creates_and_configures_once", func(t *testing.T) {
 		cfg := &config.Config{MeilisearchURL: endpoint, MeilisearchMasterKey: key, MeilisearchManagerContentIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
 		type result struct {

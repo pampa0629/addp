@@ -6,13 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 
 	shared "github.com/addp/common/authorization"
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
-	"github.com/meilisearch/meilisearch-go"
 )
 
 func decodeSearchIdentity(value string) (searchIdentity, bool) {
@@ -61,23 +59,14 @@ func (s *searchSession) identities(ctx context.Context, ids []searchIdentity) ([
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	quoted := make([]string, len(ids))
+	names := make([]string, len(ids))
 	wanted := make(map[string]bool, len(ids))
 	for i, id := range ids {
-		encoded := searchIdentityString(id)
-		quoted[i] = fmt.Sprintf("%q", encoded)
-		wanted[encoded] = true
+		names[i] = searchIdentityString(id)
+		wanted[names[i]] = true
 	}
-	filter := buildSearchFilter(&s.tenant, s.engineFilter()) + " AND document_id IN [" + strings.Join(quoted, ",") + "]"
-	var page meilisearch.DocumentsResult
-	if err := s.service.client.Index(s.service.contentIndex).GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{Filter: filter, Limit: int64(len(ids)), Fields: []string{"id", "document_id", "locator", "engine_type", "tenant_id", "engine_id", "after_delete_operation_id"}}, &page); err != nil {
-		return nil, err
-	}
-	var indexed []struct {
-		indexedSearchIdentity
-		PrimaryID string `json:"id"`
-	}
-	if err := page.Results.DecodeInto(&indexed); err != nil {
+	indexed, err := s.service.candidateIndex.lookup(ctx, s.tenant, s.engine, names)
+	if err != nil {
 		return nil, err
 	}
 	if len(indexed) > len(ids) {
