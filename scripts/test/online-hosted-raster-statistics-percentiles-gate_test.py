@@ -1,7 +1,9 @@
 import importlib
+from pathlib import Path
 import subprocess
 
 base = importlib.import_module('scripts.test.online-hosted-raster-contour-gate_test')
+fixture = importlib.import_module('business.scripts.online-raster-statistics-percentiles-fixture')
 
 
 class HostedStatisticsPercentilesGateTest(base.HostedContourGateTest):
@@ -9,6 +11,22 @@ class HostedStatisticsPercentilesGateTest(base.HostedContourGateTest):
 
     def setUp(self):
         super().setUp()
+        stub = self.host.repository / 'business/scripts/online-raster-statistics-percentiles-fixture.py'
+        original = stub.read_text()
+        guard = f'''import importlib, os, sys
+sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
+fixture = importlib.import_module('business.scripts.online-raster-statistics-percentiles-fixture')
+def uname(args):
+    assert args == ['uname', '-sm']
+    return 'Linux x86_64'
+fixture.command = uname
+fixture.guard(os.environ)
+'''
+        stub.write_text(guard + original.replace(f'{self.prefix}-root', f'{fixture.PREFIX}-root')
+                        .replace(f'{self.prefix}-nfs-engine.json', f'{fixture.PREFIX}-nfs-engine.json'))
+        registration = self.host.repository / 'scripts/test/online-engine-registration.py'
+        registration.write_text(registration.read_text().replace('Path(sys.argv[-1]).write_text',
+            "assert Path(sys.argv[sys.argv.index('--descriptor')+1]).is_file()\nPath(sys.argv[-1]).write_text"))
         docker = self.host.bin / 'docker'
         docker.write_text(docker.read_text().replace('raster-statistics-percentiles-persistence', 'raster-statistics-percentiles-workflow'))
         self.host._executable('timeout', '''
@@ -28,7 +46,7 @@ class HostedStatisticsPercentilesGateTest(base.HostedContourGateTest):
                 stream.write('lineage-owner:prepare\\n')
             if os.environ.get('ADDP_TEST_OBSERVER_FAIL') == '1': sys.exit(1)
         """)
-        subprocess.run(['git','add','scripts/utils/online_raster_lineage.py'], cwd=self.host.repository, check=True)
+        subprocess.run(['git','add','scripts/utils/online_raster_lineage.py', str(stub), str(registration)], cwd=self.host.repository, check=True)
         subprocess.run(['git','commit','-qm','owned statistics observer fixture'], cwd=self.host.repository, check=True)
 
     def run_gate(self, check=False, **overrides):

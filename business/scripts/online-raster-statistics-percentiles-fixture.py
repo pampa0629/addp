@@ -19,7 +19,7 @@ else:
 FixtureError = source_fixture.FixtureError
 SUITE = 'raster-statistics-percentiles-workflow'
 RUNTIME = 'addp-raster-statistics-percentiles-runtime'
-PREFIX = 'statistics-percentiles'
+PREFIX = SUITE.removeprefix('raster-')
 CASES = {
     'original': {'source': 'values.tif', 'band': 2},
     'endpoints': {'source': 'values.tif', 'band': 2, 'percentiles': [0, 100]},

@@ -45,7 +45,7 @@ run_logged docker push localhost:5001/python:3.11-slim
 infra_owned=1
 hosted_start_platform_infra
 run_logged python3 business/scripts/online-raster-statistics-percentiles-fixture.py start
-STATISTICS_PERCENTILES_ROOT=$(cat "$ADDP_ONLINE_SECRET_DIR/statistics-percentiles-root")
+STATISTICS_PERCENTILES_ROOT=$(cat "$ADDP_ONLINE_SECRET_DIR/statistics-percentiles-workflow-root")
 application_owned=1
 hosted_start_native_modules -security -develop -manager -monitor
 start_online_geopython_runtime "$RUNTIME_TAG" --mount "type=bind,source=$STATISTICS_PERCENTILES_ROOT,target=$STATISTICS_PERCENTILES_ROOT"
@@ -70,7 +70,7 @@ run_business python3 business/scripts/online-raster-statistics-percentiles-fixtu
 # Keep the ordinary raster User's twelve permissions and provision the separate source preparer.
 run_business bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-statistics-percentiles-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
-run_business python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/statistics-percentiles-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
+run_business python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/statistics-percentiles-workflow-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
 source "$ENGINE_RESULT_ENV"
 export ADDP_ONLINE_STATISTICS_PERCENTILES_NFS_ENGINE_ID="$ADDP_ONLINE_CONSUMER_ENGINE_ID"
 run_business python3 scripts/utils/online_raster_lineage.py prepare
