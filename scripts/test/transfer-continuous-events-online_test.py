@@ -169,6 +169,49 @@ class ContinuousRunnerTest(unittest.TestCase):
         self.assertEqual(result['delete_status'],503)
         self.assertTrue(result['task_retained']and result['no_delete_dispatch'])
 
+    def test_cdc_cleanup_allows_formal_stop_and_preserves_timeout_as_failure(self):
+        import io
+
+        for timed_out in (False, True):
+            with self.subTest(timed_out=timed_out):
+                chosen = M.API.GatewayClient('http://127.0.0.1:8000', 'private-token', 10)
+                calls, report = [], {}
+
+                def urlopen(request, timeout):
+                    method = request.get_method()
+                    calls.append((method, request.selector, timeout, request.get_header('Authorization')))
+                    if method == 'POST':
+                        self.assertGreater(timeout, 45)
+                        self.assertEqual(json.loads(request.data), {'confirmed': True, 'confirmation_text': 'owned'})
+                        if timed_out:
+                            raise TimeoutError('private-timeout')
+                    payload = {'total': 0, 'data': []} if 'executions' in request.selector else {'desired_state': 'running'}
+                    response = io.BytesIO(json.dumps(payload).encode())
+                    response.status = 404 if len(calls) == 5 else 200
+                    return response
+
+                def mutate(actor, path, body):
+                    actor.request('POST', path, (200,), body)
+
+                with patch.object(M.API.urllib.request, 'urlopen', side_effect=urlopen):
+                    self.assertEqual(M.cleanup_owned_tasks(chosen, [(7, 'cdc', 'owned')], mutate,
+                                                          report, lambda: None), not timed_out)
+                self.assertEqual([(method, timeout) for method, _, timeout, _ in calls],
+                                 [('GET', 10), ('POST', 60)] if timed_out else
+                                 [('GET', 10), ('POST', 60), ('GET', 10), ('DELETE', 10), ('GET', 10)])
+                self.assertTrue(all(auth == 'Bearer private-token' for _, _, _, auth in calls))
+                self.assertEqual(calls[1][1], M.OWNER + '/task-definitions/7/stop')
+                outcome, = report['cleanup_tasks']
+                self.assertEqual(outcome['cdc_stop']['request_timeout_seconds'], 60)
+                self.assertGreaterEqual(outcome['cdc_stop']['elapsed_ms'], 0)
+                if timed_out:
+                    self.assertEqual(outcome['failure']['reason'], 'transport_timeout')
+                    self.assertNotIn('http_status', outcome['cdc_stop'])
+                else:
+                    self.assertEqual(outcome['cdc_stop']['http_status'], 200)
+                    self.assertEqual(outcome['step'], 'verified_absent')
+                self.assertNotIn('private-', json.dumps(report))
+
     def test_hard_exit_requires_exact_old_session_refusal_and_no_delete_intent(self):
         path = M.OWNER + '/task-definitions/7'
         before = {'task_present': True, 'sessions': 3, 'open': 1, 'selected': 1,
@@ -447,17 +490,14 @@ class ContinuousRunnerTest(unittest.TestCase):
             calls.append(args)
         actor = object()
         M.quiesce_task_for_cleanup(actor, 7, 'scheduled', 'scheduled',
-                                  {'enabled': True, 'desired_state': 'stopped'}, mutate)
+                                  {'enabled': True, 'desired_state': 'stopped'}, mutate, {})
         self.assertEqual(calls, [(actor, M.OWNER + '/task-definitions/7/pause')])
         calls.clear()
         M.quiesce_task_for_cleanup(actor, 7, 'scheduled', 'scheduled',
-                                  {'enabled': False, 'desired_state': 'stopped'}, mutate)
+                                  {'enabled': False, 'desired_state': 'stopped'}, mutate, {})
         self.assertEqual(calls, [])
-        M.quiesce_task_for_cleanup(actor, 8, 'cdc', 'owned-cdc', {'desired_state': 'paused'}, mutate)
-        self.assertEqual(calls, [(actor, M.OWNER + '/task-definitions/8/stop',
-                                 {'confirmed': True, 'confirmation_text': 'owned-cdc'})])
         with self.assertRaises(M.SuiteError):
-            M.quiesce_task_for_cleanup(actor, 9, 'unknown', 'foreign', {}, mutate)
+            M.quiesce_task_for_cleanup(actor, 9, 'unknown', 'foreign', {}, mutate, {})
 
     def scan_fixture(self):
         sibling = {'id': 5, 'engine_id': 10, 'tenant_id': 2, 'node_id': 9, 'item_type': 'table',
@@ -1582,10 +1622,14 @@ class CDCRiskAcceptanceTest(unittest.TestCase):
         self.assertEqual(replacement['transforms'][0]['fields'], [*original['transforms'][0]['fields'],
             {'source':'scan_extra','target':'scan_extra','target_type':'string','nullable':True}])
         mutate = unittest.mock.Mock()
-        actor = object()
-        M.quiesce_task_for_cleanup(actor, 9, 'cdc-rebuilt', 'owned-rebuild', {'desired_state':'paused'}, mutate)
-        mutate.assert_called_once_with(actor, M.OWNER+'/task-definitions/9/stop',
-                                       {'confirmed':True,'confirmation_text':'owned-rebuild'})
+        actor = M.API.GatewayClient('http://127.0.0.1:8000', 'private-token', 10)
+        M.quiesce_task_for_cleanup(actor, 9, 'cdc-rebuilt', 'owned-rebuild', {'desired_state':'paused'}, mutate, {})
+        self.assertEqual(mutate.call_count, 1)
+        stop_client, path, confirmation = mutate.call_args.args
+        self.assertEqual((stop_client.base_url, stop_client.token, stop_client.timeout),
+                         (actor.base_url, actor.token, 60))
+        self.assertEqual(path, M.OWNER+'/task-definitions/9/stop')
+        self.assertEqual(confirmation, {'confirmed':True,'confirmation_text':'owned-rebuild'})
 
     def performance_native_driver(self, *, restore_cpu=True, applied_cpu='3000 100000'):
         commands = []

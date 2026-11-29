@@ -2147,19 +2147,34 @@ def scheduled_task_body(name, pg):
             'auto_scan_metadata': True, 'batch_size': 100, 'config': config}
 
 
-def quiesce_task_for_cleanup(client, task_id, kind, name, current, mutate):
+def quiesce_task_for_cleanup(client, task_id, kind, name, current, mutate, outcome):
     require(kind in {'scheduled', 'kafka', 'cdc', 'cdc-rebuilt', 'kafka-graceful'}, 'unknown cleanup task kind')
     if kind == 'scheduled':
         if current.get('enabled') is True:
             mutate(client, f'{OWNER}/task-definitions/{task_id}/pause')
     elif current.get('desired_state') != 'stopped':
-        mutate(client, f'{OWNER}/task-definitions/{task_id}/stop',
-               {'confirmed': True, 'confirmation_text': name} if kind in {'cdc', 'cdc-rebuilt'} else None)
+        path = f'{OWNER}/task-definitions/{task_id}/stop'
+        if kind in {'cdc', 'cdc-rebuilt'}:
+            # The formal stop can spend 45 seconds waiting for Worker exit before capture cleanup.
+            stop = outcome['cdc_stop'] = {'request_timeout_seconds': 60}
+            started = time.monotonic()
+            try:
+                actor = API.GatewayClient(client.base_url, client.token, stop['request_timeout_seconds'])
+                mutate(actor, path, {'confirmed': True, 'confirmation_text': name})
+                stop['http_status'] = 200
+            finally:
+                stop['elapsed_ms'] = round((time.monotonic() - started) * 1000)
+        else:
+            mutate(client, path, None)
 
 
 def failure_diagnostic(phase, error):
     if isinstance(error, KafkaHardDeleteFailure):
         return {'phase': 'kafka_hard_delete', 'reason': 'kafka_hard_delete_' + error.diagnostic['reason']}
+    if phase == 'cleanup':
+        cause = error.__cause__
+        if isinstance(cause, TimeoutError) or isinstance(cause, urllib.error.URLError) and isinstance(cause.reason, TimeoutError):
+            return {'phase': phase, 'reason': 'transport_timeout'}
     # Only fixed classifications enter the public receipt, never exception text,
     # response bodies, subprocess output, source values or credentials.
     reasons = {'CDC task generation mismatch': 'cdc_generation_mismatch',
@@ -2219,7 +2234,7 @@ def cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, *, hard_task=
         try:
             current = client.request('GET', f'{OWNER}/task-definitions/{task_id}', (200,)).payload
             outcome['step'] = 'quiesce'
-            quiesce_task_for_cleanup(client, task_id, kind, name, current, mutate)
+            quiesce_task_for_cleanup(client, task_id, kind, name, current, mutate, outcome)
             outcome['step'] = 'wait_terminal_history'
             until(lambda: all(item['status'] in TERMINAL for item in history(client, task_id)))
             if verify_graceful:
