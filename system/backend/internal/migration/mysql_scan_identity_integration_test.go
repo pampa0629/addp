@@ -208,8 +208,8 @@ func TestPrepareMySQLGatewayTenant(t *testing.T) {
 		t.Run("CatalogSearchTenant", func(t *testing.T) {
 			prepareMySQLHostedTenant(t, repo, creator, catalogFacts, "catalog-search", []mysqlHostedUser{
 				{"catalog-search-author", "ADDP_TEST_MYSQL_CATALOG_AUTHOR_PASSWORD", "", []string{
-					"catalog.entry.read", "catalog.inventory.read", "standard.domain.create", "standard.domain.read",
-					"standard.domain.delete", "standard.glossary.create", "standard.glossary.read", "standard.glossary.delete",
+					"catalog.entry.read", "catalog.inventory.read", "standard.glossary.create",
+					"standard.glossary.read", "standard.glossary.delete",
 				}},
 				{"catalog-search-reader", "ADDP_TEST_MYSQL_CATALOG_READER_PASSWORD", "", []string{"catalog.entry.read"}},
 			})
@@ -219,8 +219,7 @@ func TestPrepareMySQLGatewayTenant(t *testing.T) {
 		t.Run("AssetSearchTenants", func(t *testing.T) {
 			prepareMySQLHostedTenant(t, repo, creator, assetFacts, "asset-search", []mysqlHostedUser{
 				{"asset-search-author", "ADDP_TEST_MYSQL_ASSET_AUTHOR_PASSWORD", "", []string{
-					"catalog.entry.read", "catalog.inventory.read", "catalog.entry.update", "standard.domain.create",
-					"standard.domain.read", "standard.domain.delete", "standard.glossary.create", "standard.glossary.read",
+					"catalog.entry.read", "catalog.inventory.read", "catalog.entry.update", "standard.glossary.create", "standard.glossary.read",
 					"standard.glossary.delete", "asset.management.read", "asset.entry.read", "asset.entry.update",
 					"asset.entry.publish", "asset.entry.offline", "asset.entry.delete",
 				}},

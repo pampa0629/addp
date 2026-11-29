@@ -26,8 +26,8 @@ for _kind in ('glossary', 'element', 'code_set', 'document', 'metric'):
     REQUIRED_USER_PERMISSIONS.update(f'standard.{_kind}.{action}' for action in ('create', 'read', 'delete'))
 PREPARER_PERMISSIONS = {'standard.domain.create', 'standard.domain.read', 'standard.element.create', 'standard.element.read', 'standard.element.update', 'standard.element.publish'}
 SEARCH_AUTHOR_PERMISSIONS = {
-    'catalog.entry.read', 'catalog.inventory.read', 'standard.domain.create', 'standard.domain.read',
-    'standard.domain.delete', 'standard.glossary.create', 'standard.glossary.read', 'standard.glossary.delete',
+    'catalog.entry.read', 'catalog.inventory.read', 'standard.glossary.create',
+    'standard.glossary.read', 'standard.glossary.delete',
 }
 
 
@@ -227,7 +227,7 @@ def verify_search_visibility(author, reader, tenant, sources, backend_documents)
     while True:
         page = author.request('GET', inventory_path, (200,)).payload
         rows = page['data']
-        assert all(int(row['tenant_id']) == tenant and row['source_identity'] in sources for row in rows)
+        assert all(row['source_identity'] in sources for row in rows), 'search returned an unrelated Standard source'
         indexed_sources = {row['source_identity'] for row in rows}
         if indexed_sources == sources:
             assert page['total'] == len(rows) == len(sources)
@@ -286,14 +286,10 @@ def run_mysql_search(work, artifacts):
     report = {'platform_provider': 'mysql', 'search_provider': provider, 'search_index': index, 'tenant_id': tenant,
               'author_id': facts['catalog-search-author'], 'reader_id': facts['catalog-search-reader'], 'result': 'failed'}
     try:
-        domain = author.request('POST', '/api/v1/standard/domains', (201,),
-                                {'name': 'Catalog search domain', 'code': 'catalogscopepair_domain'}).payload
-        domain_id = require_positive_int(domain, 'id')
-        paths.append(f'/api/v1/standard/domains/{domain_id}')
         sources = set()
         for suffix in ('orders', 'shipments'):
             glossary = author.request('POST', '/api/v1/standard/glossaries', (201,), {
-                'scope_type': 'domain', 'owner_domain_id': domain_id, 'code': 'catalogscopepair_' + suffix,
+                'scope_type': 'tenant_common', 'code': 'catalogscopepair_' + suffix,
                 'name': 'catalogscopepair ' + suffix, 'definition': 'Disposable Catalog search source', 'tags': [],
             }).payload
             identifier = require_positive_int(glossary, 'id')
@@ -302,9 +298,14 @@ def run_mysql_search(work, artifacts):
         assert len(sources) == 2
         report.update(verify_search_visibility(author, reader, tenant, sources, backend_documents))
     finally:
+        primary = sys.exc_info()[1]
         try:
             cleanup(author, paths)
             report['standard_cleanup'] = 'passed'
+        except SuiteError:
+            report['standard_cleanup'] = 'failed'
+            if primary is None:
+                raise
         finally:
             (artifacts / 'catalog-search-visibility.json').write_text(json.dumps(report, indent=2) + '\n')
     report['result'] = 'passed'

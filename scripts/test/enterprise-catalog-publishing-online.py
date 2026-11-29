@@ -1289,12 +1289,8 @@ def run_mysql_asset_search(work, artifacts):
         return statuses
 
     try:
-        domain = author.request("POST", "/api/v1/standard/domains", (201,),
-                                {"name": "Asset search domain", "code": "assetscopepair_domain"}).payload
-        domain_id = positive_int(domain["id"], "Standard domain")
-        standard_paths.append(f"/api/v1/standard/domains/{domain_id}")
         glossary = author.request("POST", "/api/v1/standard/glossaries", (201,), {
-            "scope_type": "domain", "owner_domain_id": domain_id, "code": "assetscopepair_component",
+            "scope_type": "tenant_common", "code": "assetscopepair_component",
             "name": "Asset search component", "definition": "Disposable Catalog source for Asset search", "tags": [],
         }).payload
         source = positive_int(glossary["id"], "Standard glossary")

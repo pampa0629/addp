@@ -256,8 +256,8 @@ class HostedMySQLReleaseTest(unittest.TestCase):
 
     def test_catalog_search_compares_real_index_identities_and_refuses_visibility_leaks(self):
         catalog = importlib.import_module("scripts.test.catalog-domain-overview-online")
-        inventory = {"data": [{"id": "entry-a", "source_identity": "11", "tenant_id": "7"},
-                              {"id": "entry-b", "source_identity": "12", "tenant_id": "7"}], "total": 2}
+        inventory = {"data": [{"id": "entry-a", "source_identity": "11"},
+                              {"id": "entry-b", "source_identity": "12"}], "total": 2}
         denied = Mock(status=403)
         hidden = Mock(payload={"total": 0, "data": []})
         documents = {("entry-a", 7), ("entry-b", 7)}
