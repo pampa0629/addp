@@ -6882,9 +6882,10 @@ def validate_raster_statistics_percentile(repository: Path, registered: set[str]
 
 STATISTICS_PERCENTILES_REQUIRED = {
     'scripts/test/online-hosted-raster-statistics-percentiles-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+        'start_online_geopython_runtime', '--mount', '--suite raster-statistics-percentiles-workflow',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
         'ADDP_ONLINE_STATISTICS_PERCENTILES_STARTED', 'timeout --kill-after=5',
+        'scripts/utils/online_raster_lineage.py prepare',
         'online-raster-statistics-percentiles-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'),
     'business/scripts/online-raster-statistics-percentiles-fixture.py': (
         'NFSExport', 'owned_root', 'source_fixture.expected_population', 'source_fixture.expected_result',
@@ -6896,11 +6897,13 @@ STATISTICS_PERCENTILES_REQUIRED = {
         'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'raster.transient_result',
         'readonly.no_publication', 'readonly.graph',
         'BudgetClient', 'budget != 600', 'ADDP_ONLINE_STATISTICS_PERCENTILES_STARTED',
-        'physical_runner(repository, env, \'oracle\', remaining())',
-        'physical_runner(repository, env, \'verify\', remaining())',
+        'physical_runner(repository, producer_env, \'oracle\', remaining())',
+        'physical_runner(repository, producer_env, \'verify\', remaining())',
+        'orthogonal.source_scan_client', 'orthogonal.check_scan_inventory', 'metadata.cleanup()',
+        'CLEANUP_RESERVE_SECONDS = 45', 'metadata.snapshot', "len(metadata.report['issued']) != len(scopes)",
         'current_execution', 'SubmittedLanguageClient', 'invalid_diagnostic',
         'query language rewrote stored failure', 'previous execution result changed',
-        'scan_ids(client) != scans', 'statistics-responses-manifest.json', 'archive_response = base.encoded, base.immutable, base.archive_response',
+        'if scan_ids(client):', 'statistics-responses-manifest.json', 'archive_response = base.encoded, base.immutable, base.archive_response',
         'previous original response bytes changed', 'current_execution, compare = base.current_execution, base.compare', 'fixture.fixture_sources()',
         'same-source singleton P50 and batch differ', 'source ordering changed the complete percentile list',
         'constant zero batch lost requested positions', 'previous_config',
@@ -6915,10 +6918,12 @@ STATISTICS_PERCENTILES_REQUIRED = {
         'test_statistics_percentiles_full_source_and_archive_tampering_fails',
         'test_statistics_percentiles_standalone_worker_binds_both_sources_and_rechecks_all_arrays'),
     'Makefile': ('test_online_statistics_percentiles_fixture.py', '@$(MAKE) test-raster-statistics-percentiles-online-runner',
+        'test-raster-statistics-percentiles-preparation:', 'RasterHostedSourcePreparation/raster-statistics-percentiles-workflow',
         'scripts/test/raster-statistics-percentiles-workflow-online_test.py',
         'scripts/test/online-raster-statistics-percentiles-fixture_test.py',
         'scripts/test/online-hosted-raster-statistics-percentiles-gate_test.py',
         'test_statistics_percentiles_requires_exact_readonly_matrix_budget_and_regressions'),
+    'scripts/utils/online_raster_lineage.py': ("'raster-statistics-percentiles-workflow': 'statistics-percentiles-workflow-lineage'",),
 }
 
 
@@ -6936,6 +6941,8 @@ def validate_raster_statistics_percentiles(repository: Path, registered: set[str
         or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('statistics percentile requires an independent manual Hosted NFS job')
     make = (repository/'Makefile').read_text()
+    if 'test-raster-statistics-percentiles-preparation:' not in make_target_commands(make, 'test-execution-online-ci-runner'):
+        raise RegistrationError('statistics percentile isolation must run in the standard execution CI gate')
     if 'test_online_statistics_percentiles_fixture.py' not in make.split('test-geopython-workflow:',1)[1].split('\n.PHONY:',1)[0]:
         raise RegistrationError('statistics percentile Native fixture omitted from standard recipe')
     for relative, fragments in STATISTICS_PERCENTILES_REQUIRED.items():

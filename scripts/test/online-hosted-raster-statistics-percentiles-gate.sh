@@ -29,7 +29,7 @@ stop_online_fixture() {
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600
-export ADDP_ONLINE_TEST_RUN_ID="statistics-percentiles-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+export ADDP_ONLINE_TEST_RUN_ID="statistics-percentiles-workflow-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 export MONITOR_URL=http://127.0.0.1:8100 SECURITY_URL=http://127.0.0.1:8194
 fixture_owned=1
 registry_owned=1
@@ -67,11 +67,12 @@ CLOCK
   run_logged timeout --kill-after=5 "$remaining" "$@"
 }
 run_business python3 business/scripts/online-raster-statistics-percentiles-fixture.py seed
-# Reuse the existing ordinary raster identity and its exact twelve permissions.
-run_business bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+# Keep the ordinary raster User's twelve permissions and provision the separate source preparer.
+run_business bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-statistics-percentiles-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 run_business python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/statistics-percentiles-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
 source "$ENGINE_RESULT_ENV"
 export ADDP_ONLINE_STATISTICS_PERCENTILES_NFS_ENGINE_ID="$ADDP_ONLINE_CONSUMER_ENGINE_ID"
+run_business python3 scripts/utils/online_raster_lineage.py prepare
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN
 run_business env -u POSTGRES_PASSWORD make test-online "ONLINE_SUITE=$ONLINE_SUITE"

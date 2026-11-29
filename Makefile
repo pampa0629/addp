@@ -1009,9 +1009,13 @@ test-raster-statistics-percentile-online-runner: test-gate-selection-unit test-o
 	@python3 -m unittest scripts/test/raster-statistics-percentile-workflow-online_test.py scripts/test/online-raster-statistics-percentile-fixture_test.py scripts/test/online-hosted-raster-statistics-percentile-gate_test.py
 
 .PHONY: test-raster-statistics-percentiles-online-runner
-test-raster-statistics-percentiles-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证整幅百分位只读16成功40失败57次物理760次结果复核及600秒隔离生命周期
+test-raster-statistics-percentiles-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-statistics-percentiles-preparation ## 验证整幅百分位只读16成功40失败57次物理760次结果复核及600秒隔离生命周期
+
+.PHONY: test-raster-statistics-percentiles-preparation
+test-raster-statistics-percentiles-preparation:
 	@bash -n scripts/test/online-hosted-raster-statistics-percentiles-gate.sh
 	@python3 -m unittest scripts/test/raster-statistics-percentiles-workflow-online_test.py scripts/test/online-raster-statistics-percentiles-fixture_test.py scripts/test/online-hosted-raster-statistics-percentiles-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-statistics-percentiles-workflow' -count=1
 
 .PHONY: test-raster-zonal-percentile-online-runner
 test-raster-zonal-percentile-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分区百分位16成功56失败1032次CSV全检及600秒隔离生命周期
@@ -1921,7 +1925,7 @@ test-graph-online-runner: test-execution-online-ci-runner ## 验证图保护和�
 test-execution-online-ci-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/cleanup-execution.spec.js
 
-test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
+test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentiles-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
 	@bash -n scripts/test/online-hosted-security-gate.sh
 	@python3 -m unittest scripts/test/online-hosted-security-gate_test.py scripts/test/online-preflight_test.py \
 		scripts.test.online-hosted-opengauss-gate_test.OnlineHostedOpenGaussGateTest.test_native_targets_follow_the_product_registry_and_isolate_installer_credentials \
