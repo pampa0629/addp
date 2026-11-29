@@ -261,6 +261,7 @@ class OnlineGateTest(unittest.TestCase):
             ("raster-stream-to-vector-d8-persistence", "ADDP_ONLINE_STREAM_TO_VECTOR_D8_DEADLINE"),
             ("raster-zonal-weighted-stddev-persistence", "ADDP_ONLINE_ZONAL_WEIGHTED_STDDEV_DEADLINE"),
             ("raster-focal-weighted-sum-persistence", "ADDP_ONLINE_FOCAL_WEIGHTED_SUM_DEADLINE"),
+            ("raster-focal-percentile-persistence", "ADDP_ONLINE_FOCAL_PERCENTILE_DEADLINE"),
             ("raster-focal-weighted-stddev-persistence", "ADDP_ONLINE_FOCAL_WEIGHTED_STDDEV_DEADLINE"),
             ("raster-focal-weighted-mean-persistence", "ADDP_ONLINE_FOCAL_WEIGHTED_MEAN_DEADLINE"),
             ("raster-focal-variety-persistence", "ADDP_ONLINE_FOCAL_VARIETY_DEADLINE"),

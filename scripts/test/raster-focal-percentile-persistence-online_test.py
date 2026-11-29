@@ -1,10 +1,13 @@
-import copy,hashlib,importlib,json,tempfile,unittest
+import copy,hashlib,importlib,json,tempfile,time,unittest
+from contextlib import contextmanager
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 m=importlib.import_module('scripts.test.raster-focal-percentile-persistence-online')
+source_preparation=importlib.import_module('scripts.test.raster-stream-shreve-d8-persistence-online_test').source_preparation
 ENV={'ONLINE_SUITE':'raster-focal-percentile-persistence','ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_FOCAL_PERCENTILE_NFS_ENGINE_ID':'3','ADDP_ONLINE_TEST_RUN_ID':'focal-percentile-123-1','ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'0.05'}
 
-def physical(repository,env,names):
+def physical(repository,env,names,*,timeout=150):
     targets={};archive={}
     for name in names:
         empty=name=='invalid.cog.tif'
@@ -18,7 +21,7 @@ def physical(repository,env,names):
         'host_timing_ms':{k:0 for k in('worker_transport_ms','source_receipt_ms','archive_ms')},'worker_total_ms':1}
 
 
-def oracle(repository,env,action,names=()):
+def oracle(repository,env,action,names=(),*,timeout=150):
     if action=='prepare-oracle':return {'scope_sha256':'a'*64,'anchor_sha256':'b'*64,'expected_array_count':16,'cache_bytes':16*(m.fixture.WIDTH*m.fixture.HEIGHT*8+128),'timing_ms':{'expected_build_ms':1,'cache_write_ms':1}}
     if action=='cleanup-oracle':return {'oracle_cache_removed':True}
     raise AssertionError(action)
@@ -43,15 +46,15 @@ class Client:
     failure_scans=False
     def __init__(self):
         self.sources={name:{'id':i+10,'item_type':'file','full_name':name,'size_bytes':1024,'fingerprint':name} for i,name in enumerate(m.fixture.SOURCES)}
-        self.targets={};self.executions={};self.scans=['source-scan'];self.calls=[];self.headers=[]
+        self.targets={};self.executions={};self.scans=[];self.calls=[];self.headers=[]
+        self.preparation_scans=[];self.revoked=[]
     def request(self,method,path,expected,body=None,headers=None):
         self.calls.append((method,path,body));self.headers.append((method,path,headers))
         if path.endswith('/auth/context'):
-            data={'principal':{'id':33,'type':'user'},'context':{'type':'tenant','tenant_id':'2'},
+            data={'principal':{'id':'33','type':'user'},'context':{'type':'tenant','tenant_id':'2'},
                 'token':{'type':'first_party_access_token'},'authorization':{'role_assignments':[{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
         elif path.endswith('/scan/run/manual'):
-            assert body['targets']==['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES]
-            data={'execution_id':'source-scan'}
+            raise AssertionError('ordinary User must not run the source scan')
         elif '/meta/executions/' in path:
             scan=path.rsplit('/',1)[-1];data={'execution_id':scan,'parent_execution_id':'exec-'+scan.removeprefix('scan-'),
                 'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':self.actor,'scan_context':{'engine_id':3}}
@@ -121,7 +124,7 @@ class Client:
                     if identifier not in (source['id'],target_id):continue
                     edges.append({'source':{'item_id':source['id']},'target':{'item_id':target_id},'status':'active','relation_kind':'derive',
                                   'evidence':{'execution_id':'exec-'+name}})
-            data={'edges':edges}
+            data={'edges':edges,'truncated':False}
         elif '/meta/scan/runs?' in path:data={'total':len(self.scans),'items':[{'execution_id':s} for s in self.scans]}
         else:raise AssertionError((method,path,body))
         result=copy.deepcopy(data)
@@ -131,10 +134,21 @@ class Client:
         return SimpleNamespace(payload=result, raw=json.dumps(result).encode(), status=expected[0])
 
 
+@contextmanager
+def prepared_scene(client,root):
+    initializer,metadata=source_preparation(m,client)
+    env={**ENV,'ADDP_ONLINE_ARTIFACT_DIR':root,'GATEWAY_URL':'http://fixture.invalid',
+         'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN':'preparation-only','ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600',
+         'ADDP_ONLINE_FOCAL_PERCENTILE_DEADLINE':str(time.monotonic()+599)}
+    with (patch.object(m.support,'GatewayClient',return_value=initializer),
+          patch.object(m,'PreparedMetadata',return_value=metadata)):
+        yield env
+
+
 class PercentilePersistenceTest(unittest.TestCase):
     def run_scene(self,client=None,physical_runner=physical):
         with tempfile.TemporaryDirectory() as root:
-            client=client or Client();env={**ENV,'ADDP_ONLINE_ARTIFACT_DIR':root}
+            client=client or Client()
             def failed_reader(env, identifier, tenant, principal, dag):
                 saved = client.executions[identifier]
                 assert tenant == 2 and principal == 33 and saved['status'] == 'failed'
@@ -145,14 +159,35 @@ class PercentilePersistenceTest(unittest.TestCase):
             def inventory_reader(env, tenant, execution_ids):
                 if tenant != 2 or sorted(execution_ids) != sorted(client.executions):
                     raise m.SuiteError('entry rejection changed the current Develop execution inventory')
-            return m.run_scenario(Path('.'),env,client,physical_runner,diagnostic,
-                                 lambda e,i,t,p,w: copy.deepcopy(client.executions[i]['metadata']['lineage_facts']),oracle,
-                                 failed_reader=failed_reader,inventory_reader=inventory_reader)
+            with prepared_scene(client,root) as env:
+                return m.run_scenario(Path('.'),env,client,physical_runner,diagnostic,
+                                     lambda e,i,t,p,w:copy.deepcopy(client.executions[i]['metadata']['lineage_facts']),oracle,
+                                     failed_reader=failed_reader,inventory_reader=inventory_reader)
 
     def test_identity_scan_sizes_and_failure_publication_remain_fail_closed(self):
         for attr,value in [('corrupt_size',True),('actor',True),('actor','33'),('actor',34),('failure_publishes',True),('failure_scans',True)]:
             client=Client();setattr(client,attr,value)
             with self.subTest(attr=attr,value=value),self.assertRaises(m.SuiteError):self.run_scene(client)
+
+    def test_expired_budget_cannot_prepare_or_submit(self):
+        client=Client()
+        with tempfile.TemporaryDirectory()as root,prepared_scene(client,root)as env:
+            with patch.object(m.time,'monotonic',return_value=10):
+                for expired,message in ((9,'fixed 600-second'),(54,'business budget exhausted')):
+                    env['ADDP_ONLINE_FOCAL_PERCENTILE_DEADLINE']=str(expired)
+                    with self.assertRaisesRegex(m.SuiteError,message):
+                        m.run_scenario(Path('.'),env,client,physical,diagnostic,
+                                       oracle_runner=oracle)
+        self.assertFalse(any(method=='POST' for method,_,_ in client.calls))
+        self.assertFalse(client.preparation_scans)
+        self.assertFalse(client.executions)
+
+    def test_worker_cap_respects_stage_remainder(self):
+        with patch.object(m.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='{}')) as run:
+            m.fixture_call(Path('.'),{},'verify',timeout=7)
+            self.assertEqual(run.call_args.kwargs['timeout'],7)
+            m.fixture_call(Path('.'),{},'prepare-oracle',timeout=700)
+            self.assertEqual(run.call_args.kwargs['timeout'],150)
 
     def test_strict_positive_equal_sizes_have_no_boolean_or_string_coercion(self):
         for position in range(3):
@@ -161,7 +196,7 @@ class PercentilePersistenceTest(unittest.TestCase):
                 with self.subTest(position=position,size=size),self.assertRaises(m.SuiteError):m.raster.strict_sizes(*entries,'p25-3.cog.tif')
 
     def test_previous_cogs_and_source_metadata_cannot_change(self):
-        def corrupt(repo,env,names):
+        def corrupt(repo,env,names,*,timeout):
             native=physical(repo,env,names)
             if len(names)>1:native['targets'][names[0]]['sha256']='changed'
             return native
@@ -179,8 +214,8 @@ class PercentilePersistenceTest(unittest.TestCase):
         def reader(env,identifier,tenant,principal,workflow):
             facts=copy.deepcopy(client.executions[identifier]['metadata']['lineage_facts']);facts['operations']=None;return facts
         with tempfile.TemporaryDirectory() as root:
-            env={**ENV,'ADDP_ONLINE_ARTIFACT_DIR':root}
-            with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),env,client,physical,diagnostic,reader,oracle)
+            with prepared_scene(client,root) as env,self.assertRaises(m.SuiteError):
+                m.run_scenario(Path('.'),env,client,physical,diagnostic,reader,oracle)
             path=Path(root)/'percentile-lineage/p0-3.cog.tif.json';value=json.loads(path.read_text())
             self.assertEqual(value['actual_internal']['operations'],{'invalid_type':'NoneType'})
             self.assertEqual(value['actual_public']['operations'],{'invalid_type':'NoneType'})
@@ -221,16 +256,17 @@ class PercentilePersistenceTest(unittest.TestCase):
     def test_oracle_failures_cleanup_and_preserve_first_failure(self):
         for fault in ('prepare','business','cleanup','both'):
             calls=[];client=Client()
-            def run_oracle(repo,env,action):
+            def run_oracle(repo,env,action,*,timeout):
                 calls.append(action)
                 if action=='prepare-oracle'and fault in ('prepare','both'):raise m.SuiteError('first preparation failure')
                 if action=='cleanup-oracle'and fault in ('cleanup','both'):raise m.SuiteError('cleanup failure')
                 return oracle(repo,env,action)
-            def run_physical(*args):
+            def run_physical(*args,**kwargs):
                 if fault=='business':raise m.SuiteError('first business failure')
-                return physical(*args)
+                return physical(*args,**kwargs)
             with tempfile.TemporaryDirectory()as directory:
-                with self.assertRaises(m.SuiteError)as caught:m.run_scenario(Path('.'),{**ENV,'ADDP_ONLINE_ARTIFACT_DIR':directory},client,run_physical,diagnostic,lambda e,i,t,p,w:client.executions[i]['metadata']['lineage_facts'],run_oracle)
+                with prepared_scene(client,directory) as env,self.assertRaises(m.SuiteError)as caught:
+                    m.run_scenario(Path('.'),env,client,run_physical,diagnostic,lambda e,i,t,p,w:client.executions[i]['metadata']['lineage_facts'],run_oracle)
                 self.assertEqual(calls,['prepare-oracle','cleanup-oracle'])
                 if fault in ('prepare','both'):self.assertIn('first preparation failure',str(caught.exception));self.assertFalse(client.executions)
                 if fault=='both':self.assertIn('cleanup also failed',str(caught.exception))
@@ -271,10 +307,18 @@ class PercentilePersistenceTest(unittest.TestCase):
         self.assertNotIn('complex_alpha',m.FAILURES)
     def test_complete_16_success_36_submitted_language_failures_712_full_checks_and_archive(self):
         client=Client();calls=[]
-        def observed(repo,env,names):calls.append(tuple(names));return physical(repo,env,names)
+        def observed(repo,env,names,*,timeout):
+            self.assertTrue(0<timeout<=555)
+            self.assertNotIn('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN',env)
+            calls.append(tuple(names))
+            return physical(repo,env,names)
         report=self.run_scene(client,observed);targets=tuple(m.fixture.TARGETS)
         self.assertEqual(calls,[targets[:i]for i in range(1,17)]+[targets]*36)
-        self.assertEqual(len(client.executions),36);self.assertEqual(len(client.scans),17)
+        self.assertEqual(len(client.executions),36);self.assertEqual(len(client.scans),16)
+        self.assertEqual(client.preparation_scans,['source-scan'])
+        expected_grants={*m.fixture.SOURCES,*('outputs/'+name for name in targets)}
+        self.assertEqual(set(client.revoked),expected_grants)
+        self.assertEqual(len(client.revoked),len(expected_grants))
         entry=[failure for failure in report['failed_parameters'] if failure['rejection_stage']=='develop_entry']
         node=[failure for failure in report['failed_parameters'] if failure['rejection_stage']=='analysis_node']
         self.assertEqual((len(entry),len(node)),(16,20))

@@ -132,7 +132,7 @@ func rasterHostedSourcePreparation(suite string) bool {
 		"raster-watershed-d8-persistence", "raster-subcatchments-d8-persistence", "raster-stream-link-d8-persistence",
 		"raster-snap-pour-points-persistence", "raster-stream-to-vector-d8-persistence",
 		"raster-zonal-percentile-persistence", "raster-zonal-percentiles-persistence", "raster-zonal-class-frequency-persistence", "raster-zonal-weighted-persistence", "raster-zonal-weighted-stddev-persistence",
-		"raster-focal-variety-persistence", "raster-focal-weighted-mean-persistence", "raster-focal-weighted-stddev-persistence", "raster-focal-weighted-sum-persistence":
+		"raster-focal-variety-persistence", "raster-focal-weighted-mean-persistence", "raster-focal-weighted-stddev-persistence", "raster-focal-weighted-sum-persistence", "raster-focal-percentile-persistence":
 		return true
 	default:
 		return false

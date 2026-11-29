@@ -1554,6 +1554,8 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_ZONAL_WEIGHTED_STDDEV_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-focal-weighted-sum-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_FOCAL_WEIGHTED_SUM_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-focal-percentile-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_FOCAL_PERCENTILE_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-focal-weighted-stddev-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_FOCAL_WEIGHTED_STDDEV_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-focal-weighted-mean-persistence":

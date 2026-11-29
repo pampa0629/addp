@@ -2,7 +2,9 @@
 """Registered raster -> raster classification percentile -> COG -> exact automatic scan and current lineage."""
 from __future__ import annotations
 from contextlib import contextmanager
+import copy
 import importlib
+import math
 import json
 import os
 import re
@@ -21,6 +23,16 @@ source_edges=importlib.import_module('scripts.test.raster-disk-pressure-online')
 support=raster.support
 obj,array,positive,SuiteError=raster.obj,raster.array,raster.positive,raster.SuiteError
 SUITE=fixture.SUITE
+view=importlib.import_module('scripts.test.raster-viewshed-persistence-online')
+CLEANUP_RESERVE_SECONDS=45
+
+
+class PreparedMetadata(view.PreparedViewshedMetadata):
+    prefix='focal-percentile'
+    suite=SUITE
+    fixture=fixture
+
+
 lineage_observer=importlib.import_module('scripts.utils.online_raster_lineage')
 class PercentileProgress(importlib.import_module('scripts.test.raster-profile-curvature-persistence-online').CurvatureProgress):
     SUITES={SUITE:'percentile-progress.json'}
@@ -190,15 +202,15 @@ def invalid_diagnostic(repository,env,identifier,problem,language,timeout):
     raise SuiteError('missing exact percentile task and submitted-language diagnostic')
 
 
-def fixture_call(repository,env,action,names=()):
+def fixture_call(repository,env,action,names=(),*,timeout):
     if action not in ('verify','prepare-oracle','cleanup-oracle'):raise SuiteError('unknown exact oracle action')
     result=subprocess.run([sys.executable,'business/scripts/online-raster-focal-percentile-fixture.py',action,*names],
-        cwd=repository,env=dict(env),text=True,capture_output=True,timeout=150)
+        cwd=repository,env=dict(env),text=True,capture_output=True,timeout=min(150,timeout))
     if result.returncode:raise SuiteError('independent raster classification percentile physical verification failed: '+result.stderr[-1000:])
     return obj(json.loads(result.stdout),'raster classification percentile physical evidence')
 
 
-def physical(repository,env,names):return fixture_call(repository,env,'verify',names)
+def physical(repository,env,names,*,timeout):return fixture_call(repository,env,'verify',names,timeout=timeout)
 
 
 def check_physical(native,previous,scope_hash):
@@ -242,22 +254,32 @@ def validate_lineage(facts,bindings,target):
     lineage_observer.validate(facts,expected_lineage(bindings,target),public=False)
 
 
-def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,physical_runner,diagnostic_runner,lineage_reader,failed_reader,inventory_reader):
-    timeout=float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS','600'))
+def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,physical_runner,diagnostic_runner,
+                  lineage_reader,failed_reader,inventory_reader,remaining,deadline,metadata_slot,producer_env):
     full_checks=0;physical_calls=0
     engine=positive(env['ADDP_ONLINE_FOCAL_PERCENTILE_NFS_ENGINE_ID'],'NFS engine')
     scopes={name:f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
     with progress.stage('source_scan'):
-        source_scan=support.wait_for_meta_scan(client,engine,time.monotonic()+timeout,scope={'targets':list(scopes.values())})
-        items={name:support.find_fixture_item(client,engine,name,'raster classification percentile source') for name in fixture.SOURCES}
+        initializer,source_identity=view.source_scan_client(env,client,identity,remaining)
+        source_scan=support.wait_for_meta_scan(initializer,engine,deadline-CLEANUP_RESERVE_SECONDS,scope={'targets':list(scopes.values())})
+        scanned=raster.wait_execution(initializer,'meta',source_scan,remaining())
+        source_scan_identity=base.validate_scan(scanned,source_scan,None,tenant,int(source_identity['principal_id']),engine)
+        artifact_dir=Path(env['ADDP_ONLINE_ARTIFACT_DIR'])
+        base.immutable(artifact_dir/'meta-source-scan.json',view.encoded(scanned))
+        view.check_scan_inventory(client,initializer,source_scan,[])
+        metadata=PreparedMetadata(env,client,engine,identity,source_scan,remaining,grant_remaining=lambda:deadline-time.monotonic())
+        metadata_slot.append(metadata)
+        items={name:metadata.find(name) for name in fixture.SOURCES}
         sources={name:scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
-        before={name:client.request('GET',f'/api/v1/meta/items/{item["id"]}',(200,)).payload for name,item in items.items()}
+        before={name:metadata.snapshot(item['id']) for name,item in items.items()}
+        base.immutable(artifact_dir/'source-meta-before.json',view.encoded(before))
     runtimes=array(client.request('GET','/api/v1/develop/workflow-engines',(200,)).payload,'workflow engines')
     selected=[r for r in runtimes if r.get('engine_type')=='geopython_workflow' and r.get('connection_status')=='online']
     if len(selected)!=1:raise SuiteError('expected exactly one online product GeoPython Runtime')
     runtime=positive(selected[0].get('id'),'Runtime engine')
     parent=f'addp://engine/{engine}/path/outputs?type=directory'
     cases,names,previous,scans=[],[],{},[]
+    target_metadata_before={}
     for name in fixture.TARGETS:
         case_index=len(cases)+1
         expectation=fixture.artifact_expectation(name)
@@ -265,18 +287,20 @@ def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,phys
         with progress.stage('execution',case_index):
             with progress.measure('submit_wait'):
                 workflow=definition(sources,parent,name)
-                identifier=raster.submit(client,runtime,workflow)
-                execution=raster.wait_execution(client,'develop',identifier,timeout)
+                identifier=raster.submit(SubmittedLanguageClient(client,'zh-cn'),runtime,workflow,
+                                         execution_timeout=min(180,max(1,int(remaining()))))
+                execution=raster.wait_execution(client,'develop',identifier,remaining())
+                view.current(execution,identity,identifier,workflow,runtime,'zh-cn','success')
             inputs=case_inputs(name)
             with progress.measure('internal_lineage'):
                 evidence=lineage_observer.collect(env,SUITE,identifier,name,expected_lineage(source_bindings(sources,name),target),execution,
                                                    tenant,int(identity['principal_id']),workflow,lineage_reader)
             facts,scan=validate_success(execution,[sources[n] for n in inputs],target,'create',expectation,resource_type='file')
             lineage_observer.validate(facts,expected_lineage(source_bindings(sources,name),target),public=True)
-            if scan in scans:raise SuiteError('automatic output scans must be distinct')
+            if scan==source_scan or scan in scans:raise SuiteError('automatic output scans must be distinct')
             scans.append(scan)
         with progress.stage('automatic_scan',case_index):
-            scanned=raster.wait_execution(client,'meta',scan,timeout)
+            scanned=raster.wait_execution(client,'meta',scan,remaining())
             scan_identity=validate_scan(scanned,scan,identifier,tenant,int(identity['principal_id']),engine)
             monitor=obj(client.request('GET',f'/api/v1/monitor/executions/by-execution-id/{identifier}',(200,)).payload,'Monitor execution')
             if monitor.get('status')!='success' or monitor.get('module')!='develop' or obj(monitor.get('metadata'),'Monitor metadata').get('lineage_facts')!=facts:
@@ -284,11 +308,12 @@ def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,phys
         with progress.stage('physical',case_index):
             names.append(name)
             with progress.measure('physical_verify_archive'):
-                native=physical_runner(repository,env,names);check_physical(native,previous,scope_hash);previous=native['targets'].copy()
+                native=physical_runner(repository,producer_env,names,timeout=remaining());remaining();check_physical(native,previous,scope_hash);previous=native['targets'].copy()
             progress.physical_profile(native);full_checks+=len(names);physical_calls+=1
             with progress.measure('metadata'):
-                target_item=support.find_fixture_item(client,engine,'outputs/'+name,'raster COG')
-                item=obj(client.request('GET',f'/api/v1/meta/items/{target_item["id"]}',(200,)).payload,'target detail')
+                target_item=metadata.find('outputs/'+name,binding={'execution':identifier,'scan':scan,'locator':target})
+                item=metadata.snapshot(target_item['id'])
+                target_metadata_before[name]=copy.deepcopy(item)
                 validate_target_item(item,expectation,native['targets'][name])
                 artifact=obj(obj(execution['metadata'].get('result'),'result').get('final_result'),'artifact')
                 sizes=raster.strict_sizes(artifact,native['targets'][name],item,name)
@@ -299,10 +324,12 @@ def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,phys
     # while the other independent success chains run, rather than one tick each.
     for case_index,case in enumerate(cases,1):
         with progress.stage('lineage',case_index):
-            case['lineage']=[raster.wait_lineage(client,items[n]['id'],case['target_item_id'],case['execution_id'],timeout)
-                             for n in case_inputs(case['name'])]
-    before_scans=scan_ids(client)
-    if before_scans!=sorted([source_scan,*scans]):raise SuiteError('unexpected source or output scan')
+            case['lineage']=[{'source_item_id':items[name]['id'],'target_item_id':case['target_item_id'],
+                             'execution_id':case['execution_id']} for name in case_inputs(case['name'])]
+            if case_index==len(cases):
+                view.collect_public_lineage(client,[edge for saved in cases for edge in saved['lineage']],remaining)
+    view.check_scan_inventory(client,initializer,source_scan,scans)
+    before_scans=sorted(scans)
     failures=[]
     known_executions=[case['execution_id'] for case in cases]
     old_edges={name:source_edges(client,item['id']) for name,item in items.items()}
@@ -315,7 +342,7 @@ def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,phys
                 if parameter is not None:
                     with progress.measure('submit_wait'):
                         raw=base.reject_workflow_parameter(client,runtime,workflow,'focal',parameter,language,
-                                                           min(180,max(1,int(timeout))))
+                                                           min(180,max(1,int(remaining()))))
                     with progress.measure('absence_checks'):
                         inventory_reader(env,tenant,known_executions)
                     receipt=base.immutable(Path(env['ADDP_ONLINE_ARTIFACT_DIR'])/f'entry-{problem}-{language}.json',raw)
@@ -323,9 +350,10 @@ def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,phys
                                    submission={**receipt,'http_status':400})
                 else:
                     with progress.measure('submit_wait'):
-                        identifier=raster.submit(SubmittedLanguageClient(client,language),runtime,workflow)
+                        identifier=raster.submit(SubmittedLanguageClient(client,language),runtime,workflow,
+                                                 execution_timeout=min(180,max(1,int(remaining()))))
                         known_executions.append(identifier)
-                        failed=raster.wait_execution(client,'develop',identifier,timeout,expected='failed')
+                        failed=raster.wait_execution(client,'develop',identifier,remaining(),expected='failed')
                     base.readonly.actor(failed,identity,'develop')
                     base.readonly.execution_snapshot(failed,workflow,runtime)
                     if ('tenant_id' in failed or failed.get('execution_id')!=identifier or failed.get('task_type')!='workflow'
@@ -335,7 +363,7 @@ def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,phys
                     with progress.measure('internal_lineage'):
                         failed_identity=failed_reader(env,identifier,tenant,int(identity['principal_id']),workflow)
                     with progress.measure('diagnostic'):
-                        diagnostic=diagnostic_runner(repository,env,identifier,problem,language,timeout)
+                        diagnostic=diagnostic_runner(repository,producer_env,identifier,problem,language,remaining())
                     if diagnostic!={'execution_id':identifier,'task':'focal','cause':'invalid_'+problem,
                                     'language':language,'source':'develop_runtime_log','exact_cause':MESSAGES[problem][language=='en']}:
                         raise SuiteError('wrong exact failure task/cause')
@@ -347,7 +375,7 @@ def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,phys
                             or obj(observed.get('error_details'),'Monitor failure').get('category')!='execution_failed'):
                             raise SuiteError('Monitor failed identity/category differs')
                         opposite=SubmittedLanguageClient(client,'en' if language=='zh-cn' else 'zh-cn')
-                        queried=raster.wait_execution(opposite,'develop',identifier,timeout,expected='failed')
+                        queried=raster.wait_execution(opposite,'develop',identifier,remaining(),expected='failed')
                         if any(queried.get(key)!=failed.get(key) for key in ('error','error_msg','error_details','execution_config')):
                             raise SuiteError('query language rewrote stored failure')
                     base.readonly.no_publication(failed)
@@ -359,20 +387,25 @@ def _run_scenario(repository,env,client,progress,scope_hash,tenant,identity,phys
                     if any(source_edges(client,item['id'])!=old_edges[name] for name,item in items.items()):
                         raise SuiteError('invalid parameter added derived lineage')
                 with progress.measure('physical_verify_archive'):
-                    native=physical_runner(repository,env,names);check_physical(native,previous,scope_hash)
+                    native=physical_runner(repository,producer_env,names,timeout=remaining());remaining();check_physical(native,previous,scope_hash)
                 progress.physical_profile(native);full_checks+=len(names);physical_calls+=1
                 failures.append(failure)
     with progress.stage('source_metadata'):
         inventory_reader(env,tenant,known_executions)
         if sum(failure['rejection_stage']=='develop_entry' for failure in failures)!=16:
             raise SuiteError('exact Develop entry rejection count differs')
-        for name,item in items.items():
-            if client.request('GET',f'/api/v1/meta/items/{item["id"]}',(200,)).payload!=before[name]:
-                raise SuiteError('source metadata changed')
+        source_metadata_after={name:metadata.snapshot(item['id']) for name,item in items.items()}
+        target_metadata_after={name:metadata.snapshot(item['id']) for name,item in target_metadata_before.items()}
+        base.immutable(artifact_dir/'source-meta-after.json',view.encoded(source_metadata_after))
+        base.immutable(artifact_dir/'target-meta-after.json',view.encoded(target_metadata_after))
+        if source_metadata_after!=before:raise SuiteError('source metadata changed')
+        if target_metadata_after!=target_metadata_before:raise SuiteError('target metadata changed')
+        view.check_scan_inventory(client,initializer,source_scan,scans)
         with progress.measure('archive_receipts'):lineage_observer.verify_archive(env,SUITE,cases)
     if full_checks!=712 or physical_calls!=52:raise SuiteError('all 52 calls and 712 full target checks are required')
     return {'schema_version':'addp.'+SUITE+'/v1','suite':SUITE,'result':'passed','run_id':env['ADDP_ONLINE_TEST_RUN_ID'],
-        'identity':identity,'sources':sources,'source_scan_execution_id':source_scan,'source_unchanged':True,
+        'identity':identity,'sources':sources,'source_scan_execution_id':source_scan,'source_scan_identity':source_scan_identity,
+        'metadata_evidence':metadata.path.name,'source_unchanged':True,
         'cases':cases,'failed_parameters':failures,'full_target_checks':full_checks,'physical_verification_calls':physical_calls,
         'physical':native,'archived_cogs':native['archived_cogs'],'cleanup_boundary':'owned NFS export/directory and disposable deployment; no business DELETE acceptance'}
 
@@ -381,14 +414,32 @@ def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runne
                  *,failed_reader=lineage_observer.read_failed_execution,
                  inventory_reader=lineage_observer.check_execution_inventory):
     # Both first construction and cleanup run inside the unchanged business child budget.
-    env=dict(env);progress=PercentileProgress(env,SUITE);primary=None;cleanup_error=None;report=None;prepared=None
+    env=dict(env)
+    budget=float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS','600'))
+    deadline=float(env.get('ADDP_ONLINE_FOCAL_PERCENTILE_DEADLINE','nan'))
+    if not math.isfinite(budget) or budget!=600 or not 0<deadline-time.monotonic()<=budget:
+        raise SuiteError('single focal percentile requires the fixed 600-second Online business deadline')
+    operation_deadline=deadline-CLEANUP_RESERVE_SECONDS
+
+    def remaining():
+        left=operation_deadline-time.monotonic()
+        if left<=0:raise SuiteError('single focal percentile business budget exhausted')
+        return left
+
+    client=view.BudgetClient(client,remaining)
+    progress=PercentileProgress(env,SUITE)
+    progress.started=deadline-budget
+    metadata_slot=[]
+    primary=cleanup_error=metadata_cleanup_error=report=prepared=None
+    producer_env={key:value for key,value in env.items() if key!='ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}
     try:
         with progress.stage('identity'):
             tenant=positive(env['ADDP_ONLINE_TEST_TENANT_ID'],'tenant')
             if tenant<=1:raise SuiteError('raster classification percentile acceptance forbids the default tenant')
             identity=raster.validate_identity(client,tenant,required_permissions=raster.EDITOR_PERMISSIONS)
         with progress.stage('oracle_prepare'):
-            prepared=obj(oracle_runner(repository,env,'prepare-oracle'),'oracle preparation')
+            prepared=obj(oracle_runner(repository,producer_env,'prepare-oracle',timeout=remaining()),'oracle preparation')
+            remaining()
             for key in ('scope_sha256','anchor_sha256'):
                 if not isinstance(prepared.get(key),str)or not re.fullmatch('[0-9a-f]{64}',prepared[key]):raise SuiteError('invalid frozen oracle identity')
             if type(prepared.get('expected_array_count'))is not int or prepared['expected_array_count']!=16:raise SuiteError('oracle requires sixteen independent arrays')
@@ -396,14 +447,24 @@ def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runne
             build=obj(prepared.get('timing_ms'),'oracle prepare timings')
             if set(build)!={'expected_build_ms','cache_write_ms'}or any(type(v)is not int or not 0<=v<=600000 for v in build.values()):raise SuiteError('oracle preparation timings differ')
             env['ADDP_ONLINE_FOCAL_PERCENTILE_ORACLE_ANCHOR_SHA256']=prepared['anchor_sha256']
-        report=_run_scenario(repository,env,client,progress,prepared['scope_sha256'],tenant,identity,physical_runner,diagnostic_runner,lineage_reader,failed_reader,inventory_reader)
+            producer_env['ADDP_ONLINE_FOCAL_PERCENTILE_ORACLE_ANCHOR_SHA256']=prepared['anchor_sha256']
+        report=_run_scenario(repository,env,client,progress,prepared['scope_sha256'],tenant,identity,physical_runner,
+                             diagnostic_runner,lineage_reader,failed_reader,inventory_reader,remaining,deadline,metadata_slot,producer_env)
     except BaseException as error:primary=error
     finally:
+        operation_deadline=deadline-1
+        if metadata_slot:
+            try:metadata_slot[0].cleanup()
+            except BaseException as error:metadata_cleanup_error=error
         try:
             with progress.stage('oracle_cleanup'):
-                removed=obj(oracle_runner(repository,env,'cleanup-oracle'),'oracle cleanup')
+                removed=obj(oracle_runner(repository,producer_env,'cleanup-oracle',timeout=remaining()),'oracle cleanup')
+                remaining()
                 if removed.get('oracle_cache_removed')is not True:raise SuiteError('oracle cleanup proof missing')
         except BaseException as error:cleanup_error=error
+    if metadata_cleanup_error is not None:
+        if cleanup_error is None:cleanup_error=metadata_cleanup_error
+        else:cleanup_error=SuiteError(f'metadata and oracle cleanup failed: {type(metadata_cleanup_error).__name__}/{type(cleanup_error).__name__}')
     if primary is not None:
         if cleanup_error is not None:
             detail=str(primary)if isinstance(primary,SuiteError)else type(primary).__name__
