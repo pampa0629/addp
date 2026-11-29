@@ -313,7 +313,7 @@ SPI拒绝矩阵：双角色波段／面积单位／坡度声明、零负面积�
 
 成功累计136次＋36×16＝712成果全检、53物理调用含首次参考，缓存清理另计。三方严格正整数大小、精确扫描身份／当前输入血缘／Monitor、源旧字节及Meta保持；归档16原COG／SHA-256大小清单／冻结参考／终态，末尾撤权／全清理。准备后固定完整业务SHA并记编排SHA／祖先，所列历史结果分别使用：
 
-两轮Hosted均缺原HTTP，首轮还缺原堆栈；根因仅认表列取证。两轮Platform均据原完整日志／标准make test-platform依赖链核45坡度组合及后续Go T1通过，只证各自固定Linux范围。
+前两轮Hosted均缺原HTTP，首轮还缺原堆栈；根因仅认表列取证。两轮Platform均据原完整日志／标准make test-platform依赖链核45坡度组合及后续Go T1通过，只证各自固定Linux范围。
 
 | 固定版本／实际运行 | 首败、修复与验收边界 |
 | --- | --- |
@@ -322,7 +322,7 @@ SPI拒绝矩阵：双角色波段／面积单位／坡度声明、零负面积�
 | `dd201c02f`／Platform42489265940／Job128757843713 | 含原3本机超时例，6.092秒／OK。本机3个60秒超时仍失败，Linux不解释宿主根因，无加时／重跑。 |
 | `55fb679016e1397045735ff8f3f4078accc42cf4`／[Platform42924607122／130207746240](https://github.com/pampa0629/addp/actions/runs/42924607122/job/130207746240) | 6.236秒／OK，后续为隔离身份Go T1；父字段修复及两回归文件与`80637f0a9`逐字节一致。 |
 
-仍无Hosted完整通过：修复／Platform不补认16／36／712业务矩阵或16原COG归档，清理不抵业务失败。本轮不运行新验收。
+**固定 Hosted 通过。** 业务 `a592b1b15274b616e1c5c42865781d672500d253`，编排 `b94d4aebf4b1ddd3d79a9a70cc1000229f5d41a3`。场景 225.328 秒，门禁 225.792／600 秒。16 条成功链、36 次中英准确节点拒绝、712 次成果全检。归档复核了 16 份原始 COG 的 539,092 个像元及掩膜，含 Horn 度数／百分比、六项仿射、CRS、布局和概览。逐条核等大、扫描、内部操作、当前执行的公开血缘和 Monitor，35 笔限时授权逐笔撤销并在到期前验证不可见，基础设施零残留。[固定 Job](https://github.com/pampa0629/addp/actions/runs/46217187902/job/141203857839) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/46217187902/artifacts/15293776367)，SHA-256 `0aa0e4df4f3ad15a59aba1d4c62bcde2650f40c95b0837097acc7f5c71f27a06`。
 
 **坡度与坡向高程单位夹具。** 固定 `b9681afea` 的[共享 Execution Runner](https://github.com/pampa0629/addp/actions/runs/45870104442/job/140083000003)实际运行 `make test-execution-online-ci-runner`，通过 160 项登记、42 项共享准备及隔离身份 Go T1。同一提交的[平台一致性](https://github.com/pampa0629/addp/actions/runs/45870104442/job/140083000201)实际运行 `make test-platform-preflight` 和 `make test-platform-checks` 并通过。[Linux Native](https://github.com/pampa0629/addp/actions/runs/45870104442/job/140083000499)在 Ubuntu 24.04／GDAL 3.8.4 实际运行 `make test-geopython-workflow`，22,120 项通过、141 条警告、1890.39 秒，失败、跳过和筛除均为 0。独立 NetCDF 另有 109 项通过。正交坡度两轮 Hosted 原始失败及坡度、坡向的独立业务矩阵仍分别按原件认定。
 
