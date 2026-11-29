@@ -56,6 +56,8 @@ def private_directory(profile):
 
 
 def prepare(profile, tenant, engine):
+    if profile.engine_type == 'opengauss':
+        calibrate_opengauss_audit()
     private = private_directory(profile)
     consumer = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), 30)
     preparer = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), 30)
@@ -384,13 +386,23 @@ def opengauss_business_audit():
     log = subprocess.check_output(
         ['bash', 'business/scripts/online-opengauss-consumer-fixture.sh', 'online-audit'],
         text=True, timeout=30)
-    header = re.compile(r'^pid=(\d+) user=addp_grant_reader LOG:\s+(?:statement:|execute [^:]+:)\s*'
+    # openGauss appends its query ID and module after the configured log_line_prefix.
+    header = re.compile(r'^pid=(\d+) user=addp_grant_reader +\d+ \[[^\]\r\n]+\] LOG:\s+'
+                        r'(?:statement:|execute [^:]+:)\s*'
                         r'(?:DECLARE\s+addp_query_read_cursor\s+NO\s+SCROLL\s+CURSOR\s+FOR\s+)?(?:SELECT|WITH)\b', re.I)
     table = re.compile(r'\b(?:FROM|JOIN)\s+(?:ONLY\s+)?"?public"?\s*\.\s*'
                        r'"?addp_online_consumer_(?:source|target)"?(?![\w$])', re.I)
     return '\n'.join(f'{match[1]}:{index}'
                      for index, record in enumerate(re.split(r'(?m)(?=^pid=)', log))
                      if (match := header.match(record)) and table.search(record))
+
+
+def calibrate_opengauss_audit():
+    ids = opengauss_business_audit().splitlines()
+    directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
+    (directory / 'opengauss-source-audit-calibration.json').write_text(json.dumps(
+        {'expected_source_selects': 1, 'source_selects': len(ids), 'native_query_ids': ids}))
+    require(len(ids) == 1, 'openGauss calibration did not observe exactly one source business SELECT')
 
 
 def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):

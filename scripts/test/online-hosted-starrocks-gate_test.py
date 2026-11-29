@@ -159,3 +159,13 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
             self.assertEqual(trace.count('readonly:cleanup'), 1)
             self.assertEqual('readonly:verify-revoked' in trace, not failed)
             self.assertFalse(self.host.secrets.exists())
+            summary = dict(line.split('=', 1) for line in (self.host.artifacts/'summary.txt').read_text().splitlines())
+            self.assertEqual(summary['result'], 'failed' if failed else 'passed')
+            self.assertEqual(summary['cleanup'], 'passed')
+            self.assertEqual(summary['infra_cleanup'], 'zero_residuals')
+
+    def test_opengauss_reports_actual_fixture_stop_failure(self):
+        result = self.run_gate(ONLINE_SUITE_INPUT='opengauss-source-grants', ADDP_TEST_FIXTURE_FAIL='stop')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Hosted cleanup failed: fixture', result.stderr)
+        self.assertIn('\ncleanup=failed\n', (self.host.artifacts/'summary.txt').read_text())

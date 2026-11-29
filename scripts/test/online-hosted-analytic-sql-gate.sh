@@ -31,8 +31,8 @@ before_online_application_stop() {
 }
 stop_online_fixture() {
   if [ "$engine_type" = opengauss ]; then
-    run_logged bash business/scripts/online-opengauss-consumer-fixture.sh stop
-    return
+    run_logged bash business/scripts/online-opengauss-consumer-fixture.sh stop || return "$?"
+    return 0
   fi
   if [ "$engine_type" != starrocks ]; then
     run_logged bash "scripts/test/common-$engine_type-decimal-gate.sh" online-stop || return 1

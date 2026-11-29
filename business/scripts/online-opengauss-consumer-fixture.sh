@@ -154,6 +154,20 @@ SQL
     if [ "$(opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c 'SHOW log_directory')" = "$SOURCE_AUDIT_DIRECTORY" ] &&
        [ "$(opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c 'SHOW log_line_prefix')" = "$SOURCE_AUDIT_PREFIX" ] &&
        [ "$(opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c 'SHOW log_statement')" = all ]; then
+      # gsql does not read PGPASSWORD. Pass the fixture secret to its container via stdin.
+      if ! opengauss_exec bash -ec 'IFS= read -r password; exec "$@" -W "$password"' _ \
+        "$OPENGAUSS_HOME/bin/gsql" -v ON_ERROR_STOP=1 -XAtq -h 127.0.0.1 \
+        -U "$DATABASE_USER" -d "$DATABASE_NAME" -p 5432 <<SQL | grep -Fx 'OG-1001' >/dev/null
+$DATABASE_PASSWORD
+BEGIN READ ONLY;
+DECLARE addp_query_read_cursor NO SCROLL CURSOR FOR
+  SELECT item_code FROM public.$SOURCE_TABLE WHERE id = 1;
+FETCH FORWARD 1 FROM addp_query_read_cursor;
+COMMIT;
+SQL
+      then
+        fail 'openGauss source audit calibration query did not return the fixture row'
+      fi
       echo 'openGauss source read logging and isolated reader ready'
       return
     fi
@@ -222,6 +236,11 @@ PY
 
 validate_container_ownership
 
+if [ "$CONSUMER_SUITE" = opengauss-source-grants ] && { [ "$action" = start ] || [ "$action" = stop ]; }; then
+  validate_engine_descriptor_path
+  image_receipt=$ADDP_ONLINE_FIXTURE_ENGINE_DESCRIPTOR_FILE.image-id
+fi
+
 case "$action" in
   start)
     validate_engine_descriptor_path
@@ -232,6 +251,11 @@ case "$action" in
       fail "refusing to reuse existing image: $OPENGAUSS_OFFICIAL_IMAGE"
     fi
     opengauss_ensure_official_image x86_64
+    if [ "$CONSUMER_SUITE" = opengauss-source-grants ]; then
+      image_id=$(docker image inspect --format '{{.Id}}' "$OPENGAUSS_OFFICIAL_IMAGE")
+      [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'cannot identify the loaded fixture image'
+      (umask 077; mkdir -p "$(dirname "$image_receipt")"; printf '%s\n' "$image_id" > "$image_receipt")
+    fi
     export GS_PASSWORD=$DATABASE_PASSWORD
     docker run --detach \
       --name "$CONTAINER_NAME" \
@@ -274,7 +298,8 @@ case "$action" in
         volumes=$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$CONTAINER_NAME")
         docker rm --force --volumes "$CONTAINER_NAME" >/dev/null
         for volume in $volumes; do
-          [ -z "$(docker volume ls -q --filter "name=^$volume$")" ] || fail "owned fixture volume remains"
+          remaining_volume=$(docker volume ls -q --filter "name=^$volume$")
+          [ -z "$remaining_volume" ] || fail "owned fixture volume remains"
         done
       else
         if container_running; then
@@ -284,6 +309,25 @@ case "$action" in
       fi
     fi
     container_exists && fail "$CONTAINER_NAME still exists after cleanup"
+    if [ "$CONSUMER_SUITE" = opengauss-source-grants ]; then
+      current_image=$(docker image ls -aq --no-trunc --filter "reference=$OPENGAUSS_OFFICIAL_IMAGE")
+      if [ -f "$image_receipt" ]; then
+        image_id=$(cat "$image_receipt")
+        [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'invalid fixture image receipt'
+        if [ -n "$current_image" ]; then
+          [ "$current_image" = "$image_id" ] || fail 'fixture image reference changed; refusing removal'
+          docker image rm "$OPENGAUSS_OFFICIAL_IMAGE" >/dev/null
+        fi
+        remaining_images=$(docker image ls -aq --no-trunc)
+        if grep -Fxq "$image_id" <<< "$remaining_images"; then
+          fail 'owned fixture image remains'
+        fi
+        rm "$image_receipt"
+      elif [ -n "$current_image" ]; then
+        fail 'fixture image ownership was not recorded; refusing removal'
+      fi
+      echo 'openGauss fixture cleanup: zero residual container, volumes and image'
+    fi
     echo "Online openGauss consumer fixture is stopped"
     ;;
   status)

@@ -21,19 +21,35 @@ class OpenGaussSourceAuditTest(unittest.TestCase):
     def test_counts_cursor_and_select_only_for_fixture_user_and_tables(self):
         flow = import_module('scripts.test.readonly-sql-consumer-flow-online')
         log = (
-            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM pg_catalog.pg_class\n'
-            'pid=10 user=addp_grant_reader LOG:  statement: LOCK TABLE ONLY public.addp_online_consumer_source IN ACCESS SHARE MODE\n'
-            'pid=10 user=addp_grant_reader LOG:  execute <unnamed>: DECLARE addp_query_read_cursor NO SCROLL CURSOR FOR\n'
+            'pid=10 user=addp_grant_reader  0 [BACKEND] LOG:  statement: SELECT id FROM pg_catalog.pg_class\n'
+            'pid=10 user=addp_grant_reader  14 [BACKEND] LOG:  statement: LOCK TABLE ONLY public.addp_online_consumer_source IN ACCESS SHARE MODE\n'
+            'pid=10 user=addp_grant_reader  15 [BACKEND] LOG:  execute <unnamed>: DECLARE addp_query_read_cursor NO SCROLL CURSOR FOR\n'
             'SELECT id FROM ONLY "public"."addp_online_consumer_source"\n'
-            'pid=10 user=addp_grant_reader LOG:  statement: FETCH FORWARD 1 FROM addp_query_read_cursor\n'
-            'pid=11 user=omm LOG:  statement: SELECT id FROM public.addp_online_consumer_target\n'
-            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM public.addp_online_consumer_target\n'
-            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM public.addp_online_consumer_target_extra\n'
+            'pid=10 user=addp_grant_reader  16 [BACKEND] LOG:  statement: FETCH FORWARD 1 FROM addp_query_read_cursor\n'
+            'pid=11 user=omm  17 [BACKEND] LOG:  statement: SELECT id FROM public.addp_online_consumer_target\n'
+            'pid=10 user=addp_grant_reader  18 [BACKEND] LOG:  statement: SELECT id FROM public.addp_online_consumer_target\n'
+            'pid=10 user=addp_grant_reader  19 [BACKEND] LOG:  statement: SELECT id FROM public.addp_online_consumer_target_extra\n'
         )
         with patch.object(flow.subprocess, 'check_output', return_value=log) as audit:
             self.assertEqual(flow.opengauss_business_audit().splitlines(), ['10:3', '10:6'])
         self.assertEqual(audit.call_args.args[0][-1], 'online-audit')
 
+    def test_requires_exactly_one_calibration_read_before_grant_preparation(self):
+        flow = import_module('scripts.test.readonly-sql-consumer-flow-online')
+        profile = flow.PROFILES['opengauss']
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'ADDP_ONLINE_ARTIFACT_DIR': directory}):
+            evidence = Path(directory) / 'opengauss-source-audit-calibration.json'
+            for ids, count in (('', 0), ('10:1\n10:2', 2)):
+                with self.subTest(count=count), patch.object(flow, 'opengauss_business_audit', return_value=ids), \
+                     patch.object(flow, 'private_directory') as preparation:
+                    with self.assertRaisesRegex(RuntimeError, 'calibration did not observe exactly one'):
+                        flow.prepare(profile, 1, 1)
+                    preparation.assert_not_called()
+                    self.assertEqual(json.loads(evidence.read_text())['source_selects'], count)
+            with patch.object(flow, 'opengauss_business_audit', return_value='10:1'):
+                flow.calibrate_opengauss_audit()
+            self.assertEqual(json.loads(evidence.read_text()), {
+                'expected_source_selects': 1, 'source_selects': 1, 'native_query_ids': ['10:1']})
 
 
 class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
@@ -137,10 +153,12 @@ class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
             printf '%s\n' "$*" >> "$ADDP_TEST_DOCKER_LOG"
             image=$ADDP_TEST_STATE/image
             container=$ADDP_TEST_STATE/container
+            volume=$ADDP_TEST_STATE/volume
+            image_id=sha256:$(printf '%064d' "${ADDP_TEST_IMAGE_ID:-1}")
             case "$1 $2" in
               "image inspect")
                 if [ "${3:-}" = "--format" ]; then
-                  printf '%s\n' amd64
+                  if [ "$4" = '{{.Id}}' ]; then printf '%s\n' "$image_id"; else printf '%s\n' amd64; fi
                 else
                   [ "${ADDP_TEST_PREEXIST_IMAGE:-0}" = "1" ] || [ -f "$image" ]
                 fi
@@ -148,23 +166,39 @@ class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
               "container inspect")
                 [ -f "$container" ]
                 ;;
+              "image ls")
+                if [ -f "$image" ]; then printf '%s\n' "$image_id"; fi
+                ;;
+              "image rm")
+                if [ "${ADDP_TEST_KEEP_IMAGE:-0}" != 1 ]; then rm -f "$image"; fi
+                ;;
+              "volume ls")
+                if [ -f "$volume" ]; then printf '%s\n' fixture-volume; fi
+                ;;
               "rm --force")
                 rm -f "$container"
+                if [ "$3" = --volumes ]; then rm -f "$volume"; fi
                 ;;
               *)
                 case "$1" in
                   load) touch "$image" ;;
-                  run) touch "$container"; printf '%s\n' fake-container ;;
+                  run) touch "$container" "$volume"; printf '%s\n' fake-container ;;
                   inspect)
                     [ -f "$container" ] || exit 1
                     case "$*" in
-                      *com.addp.online-fixture*) printf '%s\n' "${ADDP_TEST_OWNER:-opengauss-consumer-flow}" ;;
+                      *com.addp.online-fixture*) printf '%s\n' "${ADDP_TEST_OWNER:-${ONLINE_SUITE:-opengauss-consumer-flow}}" ;;
+                      *Mounts*) printf '%s\n' fixture-volume ;;
                       *) printf '%s\n' "${ADDP_TEST_RUNNING:-true}" ;;
                     esac
                     ;;
                   port) printf '%s\n' 127.0.0.1:35432 ;;
                   exec)
                     input=$(cat)
+                    if [[ "$*" == *'-U addp_grant_reader'* ]]; then
+                      input=$(printf '%s\n' "$input" | tail -n +2)
+                    elif [[ "$input" == 'CREATE USER addp_grant_reader'* ]]; then
+                      input='create isolated reader'
+                    fi
                     [ -z "$input" ] || printf 'stdin:%s\n' "$input" >> "$ADDP_TEST_DOCKER_LOG"
                     if [[ "$*" == *"cat /proc/1/comm"* ]]; then
                       readiness_state=$ADDP_TEST_STATE/readiness-state
@@ -180,6 +214,12 @@ class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
                       exit
                     fi
                     case "$* $input" in
+                      *"SHOW data_directory"*) printf '%s\n' /var/lib/opengauss/data ;;
+                      *"SHOW logging_collector"*) printf '%s\n' on ;;
+                      *"SHOW log_directory"*) printf '%s\n' /tmp/addp-source-grants-log ;;
+                      *"SHOW log_line_prefix"*) printf '%s\n' 'pid=%p user=%u ' ;;
+                      *"SHOW log_statement"*) printf '%s\n' all ;;
+                      *"DECLARE addp_query_read_cursor"*) printf '%s\n' OG-1001 ;;
                       *"updated_at >"*) printf '%s\n' 2 ;;
                       *"COUNT"*addp_online_consumer_source*) printf '%s\n' 5 ;;
                       *"COUNT"*addp_online_consumer_target*) printf '%s\n' 0 ;;
@@ -296,6 +336,37 @@ class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.state / "container").exists())
+
+    def test_source_grants_calibrates_as_reader_and_verifies_all_owned_resources_removed(self):
+        suite = 'opengauss-source-grants'
+        start = self.run_fixture('start', ONLINE_SUITE=suite)
+        self.assertEqual(start.returncode, 0, start.stderr)
+        descriptor = json.loads(self.descriptor_file.read_text())
+        self.assertEqual(descriptor['connection_info']['user'], 'addp_grant_reader')
+        receipt = self.descriptor_file.with_suffix('.json.image-id')
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+        stop = self.run_fixture('stop', ONLINE_SUITE=suite)
+        self.assertEqual(stop.returncode, 0, stop.stderr)
+        self.assertIn('zero residual container, volumes and image', stop.stdout)
+        commands = self.log.read_text()
+        self.assertIn('-U addp_grant_reader', commands)
+        self.assertEqual(commands.count('DECLARE addp_query_read_cursor'), 1)
+        self.assertNotIn(descriptor['connection_info']['password'], commands)
+        self.assertIn('image rm opengauss:6.0.6', commands)
+        self.assertFalse(receipt.exists())
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ['readiness-state'])
+
+    def test_source_grants_preserves_a_replaced_image_and_flags_a_residual_image(self):
+        suite = 'opengauss-source-grants'
+        start = self.run_fixture('start', ONLINE_SUITE=suite)
+        self.assertEqual(start.returncode, 0, start.stderr)
+        replaced = self.run_fixture('stop', ONLINE_SUITE=suite, ADDP_TEST_IMAGE_ID='2')
+        self.assertNotEqual(replaced.returncode, 0)
+        self.assertIn('image reference changed', replaced.stderr)
+        self.assertNotIn('image rm', self.log.read_text())
+        remaining = self.run_fixture('stop', ONLINE_SUITE=suite, ADDP_TEST_KEEP_IMAGE='1')
+        self.assertNotEqual(remaining.returncode, 0)
+        self.assertIn('owned fixture image remains', remaining.stderr)
 
 
 if __name__ == "__main__":
