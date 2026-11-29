@@ -40,6 +40,7 @@ class Client:
     def __init__(self):
         self.scans, self.executions, self.scan_parents, self.scan_depth = [], {}, {}, {}
         self.grants, self.approval, self.proofs = {}, {}, {}
+        self.read_checks = {}
         self.issuer = SimpleNamespace(request=self.prepare, timeout=30)
         self.observer = SimpleNamespace(request=self.observe_production, timeout=30)
         self.items = {name: {'id': i+10, 'full_name': name, 'item_type': 'file', 'size_bytes': 4096, 'fingerprint': hashlib.sha256(f'3:{name}'.encode()).hexdigest(), 'scanned_at': 'now'} for i,name in enumerate(m.fixture.SOURCES)}
@@ -119,10 +120,12 @@ class Client:
         if path.endswith('/auth/context'):
             data = {'principal': {'id':'33','type':'user'}, 'context': {'type':'tenant','tenant_id':'2'}, 'token': {'type':'first_party_access_token'},
                     'authorization': {'role_assignments': [{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
-        elif path.endswith('/read-observations/current-source'):
+        elif path == '/api/v1/system/engine-access/read-checks/develop-workflow-result':
             target, = body['targets']
             allowed = any(row['catalog_path'] == target and row['revocation'] is None for row in self.grants.values())
             assert expected == ((200,) if allowed else (403,))
+            name = '/'.join(segment['name'] for segment in target['segments'][1:])
+            self.read_checks.setdefault(name, []).append(expected[0])
             return self.reply({'observed_at': 'now'} if allowed else {'error_code': 'forbidden'}, expected[0])
         elif '/meta/executions/' in path:
             identifier = path.rsplit('/',1)[-1]
@@ -235,6 +238,10 @@ class SamplePointsWorkflowTest(unittest.TestCase):
         report=self.run_case(client,worker)
         self.assertEqual((len(report['cases']),len(report['failed_parameters']),report['full_target_checks'],report['physical_verification_calls']),(16,36,712,53))
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),712)
+        self.assertEqual(client.read_checks, {
+            **{name: [403, 200, 403] for name in m.fixture.SOURCES},
+            **{'outputs/'+name: [200, 403] for name in m.fixture.CASES},
+        })
         self.assertEqual(len(self.relations),32);self.assertTrue(report['oracle_cache_removed'])
         self.assertEqual(report['source_scan_identity']['parent_execution_id'],None)
         self.assertTrue(all(c['scan_identity']['parent_execution_id']==c['execution_id'] for c in report['cases']))

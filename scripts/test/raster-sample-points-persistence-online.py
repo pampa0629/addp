@@ -116,7 +116,7 @@ class PointFilePublication:
         self.directory = directory
         self.evidence = {'source_grants': {}, 'approvals': {}, 'productions': {}, 'revocations': [], 'pending': []}
         self.unresolved = {}
-        self.grants = registration.ExactFileReadGrants(
+        self.grants = registration.DevelopFileReadGrants(
             self.issuer, consumer, tenant, on_change=self.pending, scan_preparation=True, approval_preparation=True)
         observer, identity = online_api.system_production_observer(env, tenant)
         self.observer = BudgetClient(observer, remaining)

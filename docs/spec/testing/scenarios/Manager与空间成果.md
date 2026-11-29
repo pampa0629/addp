@@ -279,6 +279,8 @@ artifact12794083457的12 CSV与清单／hash／Runtime物理base64一致，固�
 
 **首跑失败。** 固定 `a866cbce57fca4cdc784f66a1753bcf32a325f9b` 的 Hosted 在第 10 条 Int64 链的序列化预览行比对退出。独立用固定夹具重建参考输入，复算原归档中前 9 份 CSV 的全部 8 列，核对原字节、大小和 SHA-256、前 10 条的公开及内部血缘，以及 34 笔逐笔撤权和到期前不可见。第 10 条未完成 CSV 归档，业务矩阵未通过，清理零残留。原归档未记录实际预览行。使用该样例的 Float64 参考值可复现：科学计数与普通整数形式的 JSON 解码为同一 Float64，Python 直接比较却失败。夹具按声明类型比较 Float64，仍拒绝一 ULP 差异和非有限值，计数仍要求精确整数，CSV 原件规则及 600 秒范围保持。[首跑 Job](https://github.com/pampa0629/addp/actions/runs/46250548191/job/141307569091) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/46250548191/artifacts/15305769721)，SHA-256 `9fe22be8e687536b8d483bc9b98de17b71f4179ab38b8614735e993a3035c4c6`。
 
+固定 `1aecd3e3d051c6c13611cd31a658c90dbff01eaf` 的 [自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398252) 实际运行 `make test-execution-online-ci-runner` 通过。表面积准备、Online 登记和隔离身份回归已执行。修复后的 12 条 CSV Hosted 矩阵待验。
+
 ## TWI／SPI 地形水文指数
 
 两套沿[本组边界](#本组独立专项的核验与证据边界)：519×515方格、第二波段跨512，双源独立mask/NoData/alpha；另一源无效不遮非法值，极限／异构复数alpha仅Native。

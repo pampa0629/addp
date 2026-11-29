@@ -364,6 +364,7 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
 class ExactFileReadGrants(_ExactGrantLifecycle):
     """Exact read Grants for complete single-file inputs and produced results."""
     target = staticmethod(ExactFileMetadataGrants.target)
+    read_check_path = '/api/v1/system/engine-access/read-observations/current-source'
 
     @staticmethod
     def _composition(storage, file_format, target):
@@ -378,7 +379,7 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
 
     def observe(self, target, allowed, *, phase='read_check'):
         self.phase = phase
-        response = self.consumer.request('POST', '/api/v1/system/engine-access/read-observations/current-source',
+        response = self.consumer.request('POST', self.read_check_path,
                                          (200,) if allowed else (403,), {'targets': [target]})
         if allowed and (not isinstance(response.payload, dict) or not response.payload.get('observed_at')):
             raise MetadataGrantError(phase, 'read_observation_invalid')
@@ -461,6 +462,11 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
             raise MetadataGrantError(self.phase, 'initial_grant_boundary_mismatch')
         self.observe(target, True, phase='initial_grant_readable')
         return row
+
+
+class DevelopFileReadGrants(ExactFileReadGrants):
+    """Observe the current read Grants of the ordinary Develop workflow user."""
+    read_check_path = '/api/v1/system/engine-access/read-checks/develop-workflow-result'
 
 
 def approve_geopackage_save(authorizer, execution_id, tenant_id, actor_id, target, *, on_evidence, target_index=0):
