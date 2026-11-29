@@ -190,16 +190,26 @@ def validate_public_derivation(edges, relation):
 
 
 def collect_public_lineage(client, relations, remaining):
-    pending = relations
+    pending = {}
+    for relation in relations:
+        target = relation['target_item_id']
+        expected = pending.setdefault(target, set())
+        identity = (relation['source_item_id'], relation['execution_id'])
+        if identity in expected:
+            raise SuiteError('duplicate expected Meta derivation')
+        expected.add(identity)
     while pending:
-        waiting = []
-        for relation in pending:
+        waiting = {}
+        for target, expected in pending.items():
             remaining()
-            edges = active_derivations(client, relation['target_item_id'], 'upstream')
-            if edges:
-                validate_public_derivation(edges, relation)
-            else:
-                waiting.append(relation)
+            edges = active_derivations(client, target, 'upstream')
+            actual = {(edge.get('source', {}).get('item_id'), edge.get('evidence', {}).get('execution_id'))
+                      for edge in edges}
+            if (any(edge.get('target', {}).get('item_id') != target for edge in edges)
+                or len(actual) != len(edges) or not actual <= expected):
+                raise SuiteError('public Meta derivations differ from the current execution inputs')
+            if actual != expected:
+                waiting[target] = expected
         pending = waiting
         if pending:
             time.sleep(min(1, remaining()))

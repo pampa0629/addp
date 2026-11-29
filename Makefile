@@ -968,9 +968,13 @@ test-raster-stream-order-d8-online-runner: test-gate-selection-unit test-online-
 	@python3 -m unittest scripts/test/raster-stream-order-d8-persistence-online_test.py scripts/test/online-raster-stream-order-d8-fixture_test.py scripts/test/online-hosted-raster-stream-order-d8-gate_test.py
 
 .PHONY: test-raster-stream-shreve-d8-online-runner
-test-raster-stream-shreve-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 Shreve 河流量级独立 T4、完整 COG 与隔离生命周期
+test-raster-stream-shreve-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-stream-shreve-d8-preparation ## 验证D8 Shreve 河流量级独立 T4、完整 COG 与隔离生命周期
+
+.PHONY: test-raster-stream-shreve-d8-preparation
+test-raster-stream-shreve-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-stream-shreve-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-stream-shreve-d8-persistence-online_test.py scripts/test/online-raster-stream-shreve-d8-fixture_test.py scripts/test/online-hosted-raster-stream-shreve-d8-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-stream-shreve-d8-persistence' -count=1
 
 .PHONY: test-raster-stream-to-vector-d8-online-runner
 test-raster-stream-to-vector-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 河网转矢量线独立 T4、完整 GeoPackage 与隔离生命周期
@@ -1933,7 +1937,7 @@ test-graph-online-runner: test-execution-online-ci-runner ## 验证图保护和�
 test-execution-online-ci-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/cleanup-execution.spec.js
 
-test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
+test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
 	@bash -n scripts/test/online-hosted-security-gate.sh
 	@python3 -m unittest scripts/test/online-hosted-security-gate_test.py scripts/test/online-preflight_test.py \
 		scripts.test.online-hosted-opengauss-gate_test.OnlineHostedOpenGaussGateTest.test_native_targets_follow_the_product_registry_and_isolate_installer_credentials \

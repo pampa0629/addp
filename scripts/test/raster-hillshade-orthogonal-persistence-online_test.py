@@ -82,7 +82,7 @@ class HillshadeOrthogonalScenarioTest(unittest.TestCase):
         with patch.object(scene.view, 'active_derivations', return_value=[
             {'source': {'item_id': 10}, 'target': {'item_id': 21}, 'evidence': {'execution_id': 'old-run'}}
         ]):
-            with self.assertRaisesRegex(scene.SuiteError, 'exactly one current'):
+            with self.assertRaisesRegex(scene.SuiteError, 'current execution inputs'):
                 scene.collect_public_lineage(object(), relations, lambda: 2)
 
     def test_revocation_archives_exact_receipts_and_observations_for_all_grants(self):

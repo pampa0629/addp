@@ -25,6 +25,7 @@ SUITES = {'raster-cut-fill-persistence': 'cut-fill-lineage', 'raster-tpi-persist
     'raster-statistics-percentile-workflow': 'statistics-percentile-workflow-lineage',
     'raster-statistics-percentiles-workflow': 'statistics-percentiles-workflow-lineage',
     'raster-viewshed-persistence': 'viewshed-lineage',
+    'raster-stream-shreve-d8-persistence': 'stream-shreve-d8-lineage',
     'raster-slope-orthogonal-persistence': 'slope-orthogonal-lineage',
     'raster-aspect-orthogonal-persistence': 'aspect-orthogonal-lineage',
     'raster-hillshade-orthogonal-persistence': 'hillshade-orthogonal-lineage',

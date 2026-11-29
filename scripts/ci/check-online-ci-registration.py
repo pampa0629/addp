@@ -4517,13 +4517,13 @@ def validate_raster_stream_shreve_d8_profile(repository: Path, registered: set[s
     required = {
         'scripts/test/online-hosted-raster-stream-shreve-d8-gate.sh': (
             'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount',
-            '--suite raster-workflow', '--wait-protection-owners develop,manager',
-            'online-raster-stream-shreve-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
+            '--suite raster-stream-shreve-d8-persistence', '--wait-protection-owners develop,manager',
+            'online-raster-stream-shreve-d8-fixture.py stop','scripts/utils/online_raster_lineage.py prepare', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
             'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
         'scripts/test/raster-stream-shreve-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
-            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'raster.wait_lineage', 'scan_ids(client)!=before_scans',
-            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'independent_method_oracle_verified', 'headwater_conservation_verified', 'default_strahler_equivalent_verified', 'strahler_verified', 'stream_closure_verified', 'confluence_verified', 'zero_background_verified', 'case_inputs(name)', 'stream_raster', 'stream_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
+            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage','view.source_scan_client','view.check_scan_inventory','ADDP_ONLINE_STREAM_SHREVE_D8_DEADLINE','metadata.cleanup()', 'scan_ids(client)!=before_scans',
+            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for index,name in enumerate(fixture.TARGETS)', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'independent_method_oracle_verified', 'headwater_conservation_verified', 'default_strahler_equivalent_verified', 'strahler_verified', 'stream_closure_verified', 'confluence_verified', 'zero_background_verified', 'case_inputs(name)', 'stream_raster', 'stream_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
         'business/scripts/online-raster-stream-shreve-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'headwater_walk_oracle','default-strahler.cog.tif','explicit-strahler.cog.tif','backward_oracle', 'order_evidence', 'empty-shreve.cog.tif', 'invalid-shreve.cog.tif', 'binary_values', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
             'runtime_workspaces_removed', 'source file changed', 'full_check=True'),
@@ -4531,7 +4531,8 @@ def validate_raster_stream_shreve_d8_profile(repository: Path, registered: set[s
         'engines/geopython-workflow/test_online_stream_shreve_d8_fixture.py': (
             'test_stream_shreve_d8_persistence_real_gdal_eight_cog_chains_and_complete_pixels',
             'test_stream_shreve_d8_persistence_oracle_rejects_corruption'),
-        'Makefile': ('@$(MAKE) test-raster-stream-shreve-d8-online-runner',
+        'scripts/utils/online_raster_lineage.py': ("'raster-stream-shreve-d8-persistence': 'stream-shreve-d8-lineage'",),
+        'Makefile': ('@$(MAKE) test-raster-stream-shreve-d8-online-runner','RasterHostedSourcePreparation/raster-stream-shreve-d8-persistence',
             'test_online_stream_shreve_d8_fixture.py',
             'scripts/test/raster-stream-shreve-d8-persistence-online_test.py',
             'scripts/test/online-raster-stream-shreve-d8-fixture_test.py',

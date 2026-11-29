@@ -2,14 +2,18 @@ import copy
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
+import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 m=importlib.import_module('scripts.test.raster-stream-shreve-d8-persistence-online')
 ENV={'ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_STREAM_SHREVE_D8_NFS_ENGINE_ID':'3','ADDP_ONLINE_TEST_RUN_ID':'stream-shreve-d8-123-1'}
 
 
 def physical(repository,env,names):
-    result={'runtime_workspaces_removed':True,'targets':{}}
+    result={'runtime_workspaces_removed':True,'targets':{},
+        'sources':{name:{'size_bytes':1024,'sha256':'a'*64} for name in m.fixture.SOURCES}}
     for name in names:
         method=m.fixture.CASES[name][5]
         result['targets'][name]={'size_bytes':2048,'sha256':name,'cog_valid':True,'has_overviews':True,
@@ -40,15 +44,14 @@ class Client:
     failure_scans=False
     def __init__(self):
         self.sources={name:{'id':i+10,'item_type':'file','full_name':name,'size_bytes':1024,'fingerprint':name} for i,name in enumerate(m.fixture.SOURCES)}
-        self.targets={};self.executions={};self.scans=['source-scan'];self.calls=[];self.headers=[]
+        self.targets={};self.executions={};self.scans=[];self.calls=[];self.headers=[];self.preparation_scans=[];self.revoked=[]
     def request(self,method,path,expected,body=None,headers=None):
         self.calls.append((method,path,body));self.headers.append((method,path,headers))
         if path.endswith('/auth/context'):
-            data={'principal':{'id':33,'type':'user'},'context':{'type':'tenant','tenant_id':'2'},
+            data={'principal':{'id':'33','type':'user'},'context':{'type':'tenant','tenant_id':'2'},
                 'token':{'type':'first_party_access_token'},'authorization':{'role_assignments':[{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
         elif path.endswith('/scan/run/manual'):
-            assert body['targets']==['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES]
-            data={'execution_id':'source-scan'}
+            raise AssertionError('ordinary User must not perform first scan')
         elif '/meta/executions/' in path:
             scan=path.rsplit('/',1)[-1];data={'execution_id':scan,'parent_execution_id':'exec-'+scan.removeprefix('scan-'),
                 'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':self.actor,'scan_context':{'engine_id':3}}
@@ -73,6 +76,9 @@ class Client:
                     'metadata':{'lineage_facts':facts,'result':{'final_result':artifact,'meta_scan_runs':[{'status':'submitted','target_locator':target,'execution_id':scan}]}}}
                 identifier_item=100+len(self.targets);self.targets[identifier_item]=target_item(name,identifier_item)
                 if self.corrupt_size:self.targets[identifier_item]['size_bytes']=2049
+            language=headers['Accept-Language']
+            self.executions[identifier].update(execution_id=identifier,task_type='workflow',module='develop',triggered_by=33,
+                execution_config={'engine_id':7,'display_language':language,'content':{'workflow_definition':body['content']['workflow_definition']}})
             data={'execution_id':identifier}
         elif '/develop/executions/' in path:data=self.executions[path.rsplit('/',1)[-1]]
         elif '/monitor/executions/' in path:data={'module':'develop',**self.executions[path.rsplit('/',1)[-1]]}
@@ -89,10 +95,65 @@ class Client:
                     if identifier not in (source['id'],target_id):continue
                     edges.append({'source':{'item_id':source['id']},'target':{'item_id':target_id},'status':'active','relation_kind':'derive',
                                   'evidence':{'execution_id':'exec-'+name}})
-            data={'edges':edges}
+            data={'edges':edges,'truncated':False}
         elif '/meta/scan/runs?' in path:data={'total':len(self.scans),'items':[{'execution_id':s} for s in self.scans]}
         else:raise AssertionError((method,path,body))
         return SimpleNamespace(payload=copy.deepcopy(data))
+
+
+def run_case(client, worker=physical, diagnostic_runner=diagnostic):
+    registration = importlib.import_module('scripts.test.online-engine-registration')
+    issued = []
+
+    class Initializer:
+        timeout = 30
+
+        def request(self, method, path, expected, body=None):
+            if path.endswith('/auth/context'):
+                permissions = registration.SOURCE_INITIALIZER_PERMISSIONS | {'meta.scan_task.execute', 'meta.scan_task.read'}
+                payload = {'principal': {'id': '44', 'type': 'user'}, 'context': {'type': 'tenant', 'tenant_id': '2'},
+                           'authorization': {'role_assignments': [{'role_key': registration.SOURCE_INITIALIZER_ROLE,
+                                                                   'permissions': sorted(permissions)}]}}
+            elif path.endswith('/scan/run/manual'):
+                assert method == 'POST' and not client.preparation_scans
+                assert body['targets'] == ['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES]
+                client.preparation_scans.append('source-scan')
+                payload = {'execution_id': 'source-scan'}
+            elif path.endswith('/meta/executions/source-scan'):
+                payload = {'execution_id': 'source-scan', 'parent_execution_id': None, 'module': 'meta', 'task_type': 'scan',
+                           'tenant_id': 2, 'status': 'success', 'triggered_by': 44, 'scan_context': {'engine_id': 3}}
+            else:
+                assert '/meta/scan/runs?' in path
+                payload = {'total': len(client.preparation_scans),
+                           'items': [{'execution_id': name} for name in client.preparation_scans]}
+            return SimpleNamespace(payload=payload, status=expected[0])
+
+    class Metadata:
+        path = Path('stream-shreve-d8-metadata.json')
+
+        def find(self, name, binding=None):
+            issued.append(name)
+            if name in client.sources:
+                assert binding is None
+                return copy.deepcopy(client.sources[name])
+            assert set(binding) == {'execution','scan','locator'}
+            return copy.deepcopy(next(item for item in client.targets.values() if item['full_name']==name))
+
+        def snapshot(self, item):
+            return client.request('GET', f'/api/v1/meta/items/{item}', (200,)).payload
+
+        def cleanup(self):
+            client.revoked.extend(issued)
+
+    def native(repository, env, names, budget):
+        assert 0 < budget < 600 and 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN' not in env
+        return (worker if names else physical)(repository, env, names)
+
+    with tempfile.TemporaryDirectory() as folder, patch.object(m.support, 'GatewayClient', return_value=Initializer()), \
+         patch.object(m, 'PreparedMetadata', return_value=Metadata()):
+        env = dict(ENV, ADDP_ONLINE_ARTIFACT_DIR=folder, ADDP_ONLINE_STREAM_SHREVE_D8_DEADLINE=str(time.monotonic()+599),
+                   GATEWAY_URL='http://fixture.invalid', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='preparation-only')
+        return m.run_scenario(Path('.'), env, client, native, diagnostic_runner)
 
 
 class StreamShreveD8PersistenceTest(unittest.TestCase):
@@ -128,17 +189,19 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
             with self.assertRaises(m.SuiteError):m.definition(sources,'parent',name)
 
     def test_complete_scene_preserves_twelve_permissions_eight_exact_scans_and_current_source_lineage(self):
-        client=Client();report=m.run_scenario(Path('.'),ENV,client,physical,diagnostic)
+        client=Client();report=run_case(client,physical,diagnostic)
         self.assertEqual(report['result'],'passed');self.assertEqual([len(c['lineage']) for c in report['cases']],[2,1,1,1,2,2,2,2])
-        self.assertEqual(len(client.scans),9);self.assertEqual(len(report['failed_parameters']),18)
+        self.assertEqual(len(client.scans),8);self.assertEqual(len(report['failed_parameters']),18)
         self.assertFalse({item['id'] for item in client.sources.values()} & set(client.targets))
         self.assertEqual(len(report['identity']['permissions_verified']),12)
-        self.assertEqual(len([c for c in client.calls if c[0]=='POST' and c[1].endswith('/scan/run/manual')]),1)
+        self.assertFalse(any(c[0]=='POST' and c[1].endswith('/scan/run/manual') for c in client.calls))
+        self.assertEqual(client.preparation_scans,['source-scan'])
+        self.assertEqual(len(client.revoked),len(m.fixture.SOURCES)+8)
 
     def test_strict_sizes_safe_scan_identity_and_failure_publication_are_fail_closed(self):
         for attr,value in [('corrupt_size',True),('actor',True),('actor','33'),('actor',34),('failure_publishes',True),('failure_scans',True)]:
             client=Client();setattr(client,attr,value)
-            with self.subTest(attr=attr,value=value),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,client,physical,diagnostic)
+            with self.subTest(attr=attr,value=value),self.assertRaises(m.SuiteError):run_case(client,physical,diagnostic)
 
     def test_physical_prior_file_change_missing_workspace_and_incomplete_content_are_rejected(self):
         for kind in ['prior','workspace','full_pixel_and_mask_verification','cog_valid','has_overviews','independent_method_oracle_verified','headwater_conservation_verified','stream_closure_verified','confluence_verified','zero_background_verified']:
@@ -149,7 +212,7 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                     if len(names)>1:result['targets'][names[0]]['sha256']='changed'
                 else:result['targets'][names[0]][kind]=False
                 return result
-            with self.subTest(kind=kind),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Client(),verify,diagnostic)
+            with self.subTest(kind=kind),self.assertRaises(m.SuiteError):run_case(Client(),verify,diagnostic)
 
     def test_artifact_physical_and_meta_sizes_remain_strict_positive_equal_integers(self):
         for position in range(3):
@@ -158,7 +221,7 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                 with self.subTest(position=position,size=size),self.assertRaises(m.SuiteError):m.raster.strict_sizes(*entries,'clean.tif')
 
     def test_original_object_output_contract_remains_strict(self):
-        client=Client();m.run_scenario(Path('.'),ENV,client,physical,diagnostic)
+        client=Client();run_case(client,physical,diagnostic)
         execution=client.executions['exec-shreve.cog.tif']
         target=execution['outputs']['save']['resource']['locator']
         sources=[i['locator'] for i in execution['metadata']['lineage_facts']['inputs']]
@@ -179,7 +242,7 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                         if field=='engine_id':response.payload['scan_context']['engine_id']=value
                         else:response.payload[field]=value
                     return response
-            with self.subTest(field=field,value=value),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Changed(),physical,diagnostic)
+            with self.subTest(field=field,value=value),self.assertRaises(m.SuiteError):run_case(Changed(),physical,diagnostic)
 
     def test_failed_execution_cannot_add_active_derived_lineage(self):
         class Changed(Client):
@@ -188,7 +251,7 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                 if '/meta/lineage/graph?' in path and any(e['status']=='failed' for e in self.executions.values()):
                     response.payload['edges'].append({'status':'active','relation_kind':'derive','evidence':{'execution_id':'failed'}})
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Changed(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_case(Changed(),physical,diagnostic)
 
     def test_exact_failure_diagnostic_rejects_wrong_execution_task_cause_and_owner(self):
         import json,tempfile
@@ -206,9 +269,11 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                         m.invalid_diagnostic(root,{},'exec-123','band',language,.002)
 
     def test_all_eighteen_failures_use_real_submission_language_headers_and_unique_targets(self):
-        client=Client();report=m.run_scenario(Path('.'),ENV,client,physical,diagnostic)
+        client=Client();report=run_case(client,physical,diagnostic)
         self.assertEqual({(f['problem'],f['language']) for f in report['failed_parameters']},{(p,l) for p in m.FAILURES for l in ('zh-cn','en')})
-        submitted=[h['Accept-Language'] for method,path,h in client.headers if method=='POST' and path=='/api/v1/develop/executions' and h]
+        submitted=[headers['Accept-Language'] for (method,path,body),(_,_,headers) in zip(client.calls,client.headers)
+                   if method=='POST' and path=='/api/v1/develop/executions'
+                   and body['content']['workflow_definition']['tasks'][-1]['params']['target_name'].startswith('failed-')]
         self.assertEqual(submitted,['zh-cn','en']*9)
         self.assertEqual(len(client.executions),26)
 
@@ -219,7 +284,7 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                 response=super().request(method,path,expected,body,headers)
                 if '/develop/executions/exec-failed-' in path:response.payload['error_details']={'category':'permission_denied'}
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_case(Wrong(),physical,diagnostic)
 
     def test_registered_but_unused_sources_cannot_enter_current_execution_inputs(self):
         class Wrong(Client):
@@ -228,7 +293,7 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                 if '/develop/executions/exec-shreve.cog.tif' in path:
                     response.payload['metadata']['lineage_facts']['inputs'].append({'locator':'addp://engine/3/path/code.tif?type=file&item_id=11'})
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_case(Wrong(),physical,diagnostic)
 
     def test_failed_monitor_cannot_hide_failure_or_publish_lineage(self):
         class Wrong(Client):
@@ -236,16 +301,16 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                 response=super().request(method,path,expected,body,headers)
                 if '/monitor/executions/' in path and 'failed-' in path:response.payload['status']='success'
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_case(Wrong(),physical,diagnostic)
 
     def test_opposite_query_cannot_rewrite_the_failure(self):
         class Wrong(Client):
             def request(self,method,path,expected,body=None,headers=None):
                 response=super().request(method,path,expected,body,headers)
                 if '/develop/executions/' in path and 'failed-' in path and headers:
-                    response.payload['error']='query changed old error'
+                    response.payload['error_msg']='query changed old error'
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_case(Wrong(),physical,diagnostic)
 
 
     def test_both_actual_registered_inputs_are_required_and_cannot_be_collapsed(self):
@@ -259,7 +324,20 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                         elif mutation=='duplicate_direction':inputs[1]=inputs[0]
                         else:inputs[1]={'locator':'addp://engine/3/path/code.tif?type=file&item_id=19'}
                     return response
-            with self.subTest(mutation=mutation),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+            with self.subTest(mutation=mutation),self.assertRaises(m.SuiteError):run_case(Wrong(),physical,diagnostic)
+
+    def test_public_lineage_waits_for_the_complete_two_source_set(self):
+        expected = [{'source_item_id': source, 'target_item_id': 20, 'execution_id': 'exec'} for source in (11, 12)]
+        edges = [{'source': {'item_id': source}, 'target': {'item_id': 20}, 'evidence': {'execution_id': 'exec'}}
+                 for source in (11, 12)]
+        with patch.object(m.view, 'active_derivations', side_effect=(edges[:1], edges)) as read, \
+             patch.object(m.view.time, 'sleep') as wait:
+            m.view.collect_public_lineage(object(), expected, lambda: 10)
+            self.assertEqual(read.call_count, 2)
+            wait.assert_called_once_with(1)
+        for foreign in ([edges[0], edges[0]], [edges[0], {**edges[1], 'evidence': {'execution_id': 'old'}}]):
+            with patch.object(m.view, 'active_derivations', return_value=foreign), self.assertRaisesRegex(m.SuiteError, 'current execution inputs'):
+                m.view.collect_public_lineage(object(), expected, lambda: 10)
 
 
     def test_missing_wrong_method_or_strahler_equivalence_fails_closed(self):
@@ -271,7 +349,7 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                     for name,fact in result['targets'].items():
                         if name=='default-strahler.cog.tif':fact[kind]=False
                 return result
-            with self.subTest(kind=kind),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Client(),verify,diagnostic)
+            with self.subTest(kind=kind),self.assertRaises(m.SuiteError):run_case(Client(),verify,diagnostic)
 
     def test_invalid_method_exact_case_rejected_and_default_key_is_really_omitted(self):
         sources={n:n for n in m.fixture.SOURCES}
