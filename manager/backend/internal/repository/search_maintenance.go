@@ -20,8 +20,9 @@ type SearchMaintenance struct {
 	PreviousUID    int64
 	TaskUID        *int64
 	TaskEnqueuedAt string
-	Searchable     string
-	DocumentCount  int64
+	// ProviderState holds the selected adapter's recovery checkpoint.
+	ProviderState string `gorm:"column:searchable"`
+	DocumentCount int64
 }
 
 func (SearchMaintenance) TableName() string { return "manager.search_maintenance" }

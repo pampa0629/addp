@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -194,6 +195,90 @@ func TestElasticsearchManagerDeliveryProof(t *testing.T) {
 			t.Fatal("partial operation improperly recovered", err)
 		}
 	})
+	t.Run("whole_index_maintenance", func(t *testing.T) {
+		ctx := t.Context()
+		index := elasticProofIndex{client, "manager_maintenance_" + uuid.NewString()}
+		w := elasticContentWriter{index, "epoch"}
+		if err := w.initialize(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := client.Request(context.Background(), "DELETE", index.path(), nil, nil); err != nil {
+				t.Error(err)
+			}
+		})
+		e := elasticSearchMaintenance{index}
+		physical, err := e.physicalIndex(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		payload := make(map[string]map[string]any)
+		for i := 1; i <= maintenancePageSize+1; i++ {
+			id := fmt.Sprintf("order-%03d", i)
+			ids = append(ids, id)
+			payload[id] = doc(id)
+			payload[id]["search_ordinal"] = i
+		}
+		receipt := elasticDelivery{ID: uuid.NewString(), Tenant: 7, Epoch: "epoch", Index: index.index, Kind: repository.IndexDeliveryWrite, Members: ids}
+		if err := index.submit(ctx, receipt, payload); err != nil {
+			t.Fatal(err)
+		}
+		for _, action := range []string{"rebuild", "clear"} {
+			op := &repository.SearchMaintenance{ID: uuid.NewString(), Action: action}
+			page := maintenancePage{IndexUUID: physical}
+			for done := 0; done < len(ids); {
+				members, total, err := e.nextMembers(ctx, page.After)
+				want := len(ids)
+				if action == "clear" {
+					want -= done
+				}
+				if err != nil || total != int64(want) || len(members) == 0 {
+					t.Fatalf("%s batch: count=%d err=%v", action, total, err)
+				}
+				for i, m := range members {
+					if m.ID != ids[done+i] || m.Ordinal != int64(done+i+1) {
+						t.Fatalf("wrong member %+v", m)
+					}
+				}
+				page.Members = members
+				drop.Store(true)
+				dropped.Store(false)
+				if err := e.apply(ctx, op, page); err == nil || !dropped.Load() {
+					t.Fatal("acknowledged response was not lost", err)
+				}
+				n := writes.Load()
+				if err := e.confirm(ctx, op, page); err != nil || writes.Load() != n {
+					t.Fatal("could not recover original operation read-only", err)
+				}
+				wrong := *op
+				wrong.ID = uuid.NewString()
+				if err := e.confirm(ctx, &wrong, page); !errors.Is(err, repository.ErrContentIndexIsolated) {
+					t.Fatal("unrelated proof accepted", err)
+				}
+				done += len(members)
+				page.After = members[len(members)-1].ID
+			}
+			var doc struct {
+				Source map[string]any `json:"_source"`
+			}
+			if err := client.Request(ctx, "GET", index.path()+"/_doc/"+ids[0], nil, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if action == "rebuild" {
+				if doc.Source["content"] != "original" || doc.Source["search_ordinal"] != float64(1) {
+					t.Fatal("rebuild changed original projection")
+				}
+			} else {
+				rows, total, err := e.nextMembers(ctx, "")
+				if err != nil || len(rows) != 0 || total != 0 || len(doc.Source) != 2 {
+					t.Fatal("clear retained domain data", total, err)
+				}
+			}
+		}
+
+	})
+
 }
 
 func TestManagerDeliveryRejectsInvalidScopeBeforeES(t *testing.T) {
