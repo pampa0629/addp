@@ -1,5 +1,6 @@
 from importlib import import_module
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -99,6 +100,14 @@ class HostedContinuousGateTest(unittest.TestCase):
                        **overrides}
         return subprocess.run(['bash', 'scripts/test/' + SCRIPT.name], cwd=self.host.repository,
                               env=environment, capture_output=True, text=True, timeout=45)
+
+    def test_broker_matrix_reuses_the_dispatch_case_input_within_github_limit(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/online-t4-gates.yml").read_text()
+        dispatch_inputs = workflow.split("    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
+        keys = re.findall(r"(?m)^      ([A-Za-z0-9_]+):", dispatch_inputs)
+        self.assertLessEqual(len(keys), 25)
+        self.assertIn("native_case", keys)
+        self.assertIn("inputs.native_case == 'infra-broker-providers' && '[\"redpanda\",\"kafka\"]'", workflow)
 
     def test_formal_start_identity_two_engines_gate_truth_and_cleanup(self):
         result = self.gate()

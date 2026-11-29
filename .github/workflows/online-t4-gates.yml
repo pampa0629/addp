@@ -161,13 +161,6 @@ on:
           - transfer-relational-sql-etl
           - transfer-continuous-events
           - workbench-service-consumption
-      transfer_continuous_case:
-        description: Transfer continuous acceptance scope
-        type: choice
-        default: full
-        options:
-          - full
-          - infra-broker-providers
       orchestrator_case:
         description: Orchestrator execution case (orchestrator-execution only)
         required: false
@@ -317,7 +310,7 @@ on:
         required: false
         type: string
       native_case:
-        description: Explicit cleanup-native-effects case (manager-success, manager-object-unknown, manager-index-unknown, manager-late-writer, transfer-engine, transfer-dlq-unknown, transfer-capture-unknown)
+        description: Explicit cleanup-native-effects case, or infra-broker-providers for transfer-continuous-events (blank for full)
         required: false
         type: string
       graph_case:
@@ -1493,7 +1486,7 @@ jobs:
           details-file: ${{ runner.temp }}/addp-online-${{ github.run_id }}/summary.txt
 
   continuous-hosted-t4:
-    name: Online T4 (transfer-continuous-events, Linux x86_64)${{ inputs.transfer_continuous_case == 'infra-broker-providers' && format(' / {0}', matrix.message_provider) || '' }}
+    name: Online T4 (transfer-continuous-events, Linux x86_64)${{ inputs.native_case == 'infra-broker-providers' && format(' / {0}', matrix.message_provider) || '' }}
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'transfer-continuous-events'
     concurrency:
       group: online-t4-transfer-continuous-events-${{ matrix.message_provider }}
@@ -1501,14 +1494,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        message_provider: ${{ fromJSON(inputs.transfer_continuous_case == 'infra-broker-providers' && '["redpanda","kafka"]' || '["redpanda"]') }}
+        message_provider: ${{ fromJSON(inputs.native_case == 'infra-broker-providers' && '["redpanda","kafka"]' || '["redpanda"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       ADDP_ONLINE_HOST: "1"
       ADDP_ONLINE_HOSTED: "1"
       ONLINE_SUITE_INPUT: transfer-continuous-events
-      ADDP_ONLINE_CONTINUOUS_CASE: ${{ inputs.transfer_continuous_case || 'full' }}
+      ADDP_ONLINE_CONTINUOUS_CASE: ${{ inputs.native_case || 'full' }}
       ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER: ${{ matrix.message_provider }}
     steps:
       - name: Check out repository
@@ -1551,7 +1544,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: online-t4-transfer-continuous-events-${{ github.run_id }}${{ inputs.transfer_continuous_case == 'infra-broker-providers' && format('-{0}', matrix.message_provider) || '' }}
+          name: online-t4-transfer-continuous-events-${{ github.run_id }}${{ inputs.native_case == 'infra-broker-providers' && format('-{0}', matrix.message_provider) || '' }}
           path: |
             ${{ runner.temp }}/addp-online-${{ github.run_id }}/
             logs/
