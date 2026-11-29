@@ -71,6 +71,12 @@ func (r *Repository) LockDepartment(ctx context.Context, tenantID, departmentID 
 }
 
 func (r *Repository) LockDepartmentStructure(ctx context.Context, tenantID int64) error {
+	// The tenant exists before its first department, so all MySQL tree mutations
+	// can use the same InnoDB row through the end of the caller's transaction.
+	if r.db.Dialector.Name() == "mysql" {
+		_, err := r.LockTenantForUpdate(ctx, tenantID)
+		return err
+	}
 	lockKey := "addp.system.department_structure:" + strconv.FormatInt(tenantID, 10)
 	return wrapRepositoryError(r.db.WithContext(ctx).
 		Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", lockKey).Error)
