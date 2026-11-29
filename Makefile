@@ -804,9 +804,13 @@ test-raster-cut-fill-online-runner: test-raster-lineage-observer-unit test-onlin
 	@python3 -m unittest scripts/test/raster-cut-fill-persistence-online_test.py scripts/test/online-raster-cut-fill-fixture_test.py scripts/test/online-hosted-raster-cut-fill-gate_test.py
 
 .PHONY: test-raster-surface-area-online-runner
-test-raster-surface-area-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证DEM DEM 三维表面积统计独立 T4、完整 CSV 与隔离生命周期
+test-raster-surface-area-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-surface-area-preparation ## 验证 DEM 三维表面积统计独立 T4、完整 CSV 与隔离生命周期
+
+.PHONY: test-raster-surface-area-preparation
+test-raster-surface-area-preparation:
 	@bash -n scripts/test/online-hosted-raster-surface-area-gate.sh
 	@python3 -m unittest scripts/test/raster-surface-area-persistence-online_test.py scripts/test/online-raster-surface-area-fixture_test.py scripts/test/online-hosted-raster-surface-area-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-surface-area-persistence' -count=1
 
 .PHONY: test-raster-sight-orthogonal-online-runner
 test-raster-sight-orthogonal-online-runner: test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-sight-orthogonal-scenario-unit ## 验证16成功、40双语拒绝、776次CSV/COG全检与600秒生命周期
@@ -1941,7 +1945,7 @@ test-graph-online-runner: test-execution-online-ci-runner ## 验证图保护和�
 test-execution-online-ci-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/cleanup-execution.spec.js
 
-test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
+test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
 	@bash -n scripts/test/online-hosted-security-gate.sh
 	@python3 -m unittest scripts/test/online-hosted-security-gate_test.py scripts/test/online-preflight_test.py \
 		scripts.test.online-hosted-opengauss-gate_test.OnlineHostedOpenGaussGateTest.test_native_targets_follow_the_product_registry_and_isolate_installer_credentials \

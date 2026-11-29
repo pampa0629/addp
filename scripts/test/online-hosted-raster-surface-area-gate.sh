@@ -51,8 +51,8 @@ application_owned=1
 hosted_start_native_modules -security -develop -manager -monitor
 start_online_geopython_runtime "$RUNTIME_TAG" --mount "type=bind,source=$SURFACE_AREA_ROOT,target=$SURFACE_AREA_ROOT"
 run_logged python3 business/scripts/online-raster-surface-area-fixture.py seed
-# Reuse the existing ordinary raster identity and its exact twelve permissions.
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+# Provision the ordinary User with twelve permissions and its isolated source preparer.
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-surface-area-persistence --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 run_logged python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/surface-area-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
 source "$ENGINE_RESULT_ENV"

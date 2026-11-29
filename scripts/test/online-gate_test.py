@@ -256,6 +256,7 @@ class OnlineGateTest(unittest.TestCase):
             ("raster-statistics-percentile-workflow", "ADDP_ONLINE_STATISTICS_PERCENTILE_DEADLINE"),
             ("raster-stream-shreve-d8-persistence", "ADDP_ONLINE_STREAM_SHREVE_D8_DEADLINE"),
             ("raster-spi-persistence", "ADDP_ONLINE_SPI_DEADLINE"),
+            ("raster-surface-area-persistence", "ADDP_ONLINE_SURFACE_AREA_DEADLINE"),
             ("raster-slope-orthogonal-persistence", "ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE"),
             ("raster-aspect-orthogonal-persistence", "ADDP_ONLINE_ASPECT_ORTHOGONAL_DEADLINE"),
         ):

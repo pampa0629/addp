@@ -1,20 +1,22 @@
-import base64,copy,csv,hashlib,importlib,io,json,tempfile,unittest
+import base64,copy,csv,hashlib,importlib,io,json,tempfile,time,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 m=importlib.import_module('scripts.test.raster-surface-area-persistence-online')
-ENV={'ONLINE_SUITE':'raster-surface-area-persistence','ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_SURFACE_AREA_NFS_ENGINE_ID':'3','ADDP_ONLINE_TEST_RUN_ID':'surface-area-123-1','ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'0.05'}
+source_preparation=importlib.import_module('scripts.test.raster-stream-shreve-d8-persistence-online_test').source_preparation
+ENV={'ONLINE_SUITE':'raster-surface-area-persistence','ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_SURFACE_AREA_NFS_ENGINE_ID':'3','ADDP_ONLINE_TEST_RUN_ID':'surface-area-123-1','ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600'}
 
 def preview(name):return {'type':'pandas_dataframe','schema':[{'name':n,'type':'int64' if i<3 else 'Float64'} for i,n in enumerate(m.fixture.COLUMNS)],'row_count':1,'preview_limit':50,'preview_rows':[m.fixture.expected_row(name)],'truncated':False}
 
 def payload(name):
     stream=io.StringIO(newline='');writer=csv.DictWriter(stream,fieldnames=m.fixture.COLUMNS);writer.writeheader();writer.writerow(m.fixture.expected_row(name));return stream.getvalue().encode()
 
-def physical(repository,env,names):
+def physical(repository,env,names,*,timeout=150):
     targets={}
     for name in names:
         raw=payload(name);targets[name]={'size_bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'schema':list(m.fixture.COLUMNS),'preview_serialized_row':m.fixture.expected_row(name),'row_count':1,'complete_table_verified':True,'independent_decimal_oracle_verified':True,'count_and_area_conservation_verified':True,'dual_diagonal_and_centre_domain_verified':True,'measurement_grid':list(m.fixture.source_spec(m.fixture.CASES[name][0])['grid']),'horizontal_metres':m.fixture.source_spec(m.fixture.CASES[name][0])['horizontal'],'source_measurement_geometry_verified':True,'csv_base64':base64.b64encode(raw).decode()}
-    return {'runtime_workspaces_removed':True,'targets':targets}
+    return {'runtime_workspaces_removed':True,'targets':targets,
+            'sources':{name:{'size_bytes':1024} for name in m.fixture.SOURCES}}
 
 def target_item(name,identifier):return {'id':identifier,'item_type':'file','full_name':'outputs/'+name,'size_bytes':len(payload(name)),'fingerprint':name,'scanned_at':'2026-10-27T00:00:00Z','attributes':{'item':{'format':'csv'}}}
 
@@ -27,15 +29,14 @@ class Client:
     failure_scans=False
     def __init__(self):
         self.sources={name:{'id':i+10,'item_type':'file','full_name':name,'size_bytes':1024,'fingerprint':name} for i,name in enumerate(m.fixture.SOURCES)}
-        self.targets={};self.executions={};self.scans=['source-scan'];self.calls=[];self.headers=[]
+        self.targets={};self.executions={};self.scans=[];self.preparation_scans=[];self.revoked=[];self.calls=[];self.headers=[]
     def request(self,method,path,expected,body=None,headers=None):
         self.calls.append((method,path,body));self.headers.append((method,path,headers))
         if path.endswith('/auth/context'):
-            data={'principal':{'id':33,'type':'user'},'context':{'type':'tenant','tenant_id':'2'},
+            data={'principal':{'id':'33','type':'user'},'context':{'type':'tenant','tenant_id':'2'},
                 'token':{'type':'first_party_access_token'},'authorization':{'role_assignments':[{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
         elif path.endswith('/scan/run/manual'):
-            assert body['targets']==['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES]
-            data={'execution_id':'source-scan'}
+            raise AssertionError('ordinary User must never scan the source')
         elif '/meta/executions/' in path:
             scan=path.rsplit('/',1)[-1];data={'execution_id':scan,'parent_execution_id':'exec-'+scan.removeprefix('scan-'),
                 'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':self.actor,'scan_context':{'engine_id':3}}
@@ -60,6 +61,9 @@ class Client:
                     'metadata':{'lineage_facts':facts,'result':{'final_result':artifact,'meta_scan_runs':[{'status':'submitted','target_locator':target,'execution_id':scan}]}}}
                 identifier_item=100+len(self.targets);self.targets[identifier_item]=target_item(name,identifier_item)
                 if self.corrupt_size:self.targets[identifier_item]['size_bytes']+=1
+            self.executions[identifier].update(execution_id=identifier,triggered_by=self.actor,module='develop',
+                task_type='workflow',execution_config={'engine_id':7,'content':body['content'],
+                'display_language':(headers or {}).get('Accept-Language','zh-cn')})
             data={'execution_id':identifier}
         elif '/develop/executions/' in path:data=self.executions[path.rsplit('/',1)[-1]]
         elif '/monitor/executions/' in path:data={'module':'develop',**self.executions[path.rsplit('/',1)[-1]]}
@@ -76,7 +80,7 @@ class Client:
                     if identifier not in (source['id'],target_id):continue
                     edges.append({'source':{'item_id':source['id']},'target':{'item_id':target_id},'status':'active','relation_kind':'derive',
                                   'evidence':{'execution_id':'exec-'+name}})
-            data={'edges':edges}
+            data={'edges':edges,'truncated':False}
         elif '/meta/scan/runs?' in path:data={'total':len(self.scans),'items':[{'execution_id':s} for s in self.scans]}
         else:raise AssertionError((method,path,body))
         result=copy.deepcopy(data)
@@ -86,11 +90,19 @@ class Client:
         return SimpleNamespace(payload=result)
 
 
+def run_prepared(env,client,physical_runner,lineage_reader):
+    initializer,metadata=source_preparation(m,client)
+    env=dict(env, ADDP_ONLINE_SURFACE_AREA_DEADLINE=str(time.monotonic()+599),
+             GATEWAY_URL='http://fixture.invalid', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='preparation-only')
+    with patch.object(m.support,'GatewayClient',return_value=initializer),patch.object(m,'PreparedMetadata',return_value=metadata):
+        return m.run_scenario(Path('.'),env,client,physical_runner,diagnostic,lineage_reader)
+
+
 class SurfaceAreaPersistenceTest(unittest.TestCase):
     def run_scene(self,client=None,physical_runner=physical):
         with tempfile.TemporaryDirectory() as root:
             env={**ENV,'ADDP_ONLINE_ARTIFACT_DIR':root};client=client or Client()
-            report=m.run_scenario(Path('.'),env,client,physical_runner,diagnostic,lambda e,i,t,p,w: copy.deepcopy(client.executions[i]['metadata']['lineage_facts']))
+            report=run_prepared(env,client,physical_runner,lambda e,i,t,p,w: copy.deepcopy(client.executions[i]['metadata']['lineage_facts']))
             self.assertEqual(len(list((Path(root)/'surface-area-csv').glob('*.csv'))),12)
             self.assertEqual(len(list((Path(root)/'surface-area-lineage').glob('*.json'))),12)
             return report,client
@@ -106,7 +118,10 @@ class SurfaceAreaPersistenceTest(unittest.TestCase):
             for lang in ('zh-cn','en'):self.assertEqual(m.definition(sources,'parent','mixed.csv',invalid=problem,language=lang)['tasks'][-1]['params']['target_name'],f'failed-{problem}-{lang}.csv')
 
     def test_complete_matrix_exact_current_scan_lineage_and_original_csv_archive(self):
-        report,client=self.run_scene();self.assertEqual(len(report['cases']),12);self.assertEqual(len(report['failed_parameters']),36);self.assertEqual(len(client.executions),48);self.assertEqual(len(client.scans),13)
+        report,client=self.run_scene();self.assertEqual(len(report['cases']),12);self.assertEqual(len(report['failed_parameters']),36);self.assertEqual(len(client.executions),48);self.assertEqual(len(client.scans),12)
+        self.assertEqual(client.preparation_scans,['source-scan'])
+        self.assertEqual(set(client.revoked),set(m.fixture.SOURCES)|{'outputs/'+name for name in m.fixture.TARGETS})
+        self.assertEqual(len(client.revoked),len(m.fixture.SOURCES)+12)
         self.assertEqual(len(report['archived_csv']),12);self.assertEqual(report['physical_verification_calls'],48);self.assertEqual(report['full_target_checks'],510)
         for case in report['cases']:
             self.assertEqual(len(case['lineage']),1);self.assertTrue(case['monitor_verified']);self.assertEqual(case['size_evidence']['physical_size_bytes'],case['size_evidence']['meta_size_bytes'])
@@ -115,8 +130,9 @@ class SurfaceAreaPersistenceTest(unittest.TestCase):
 
     def test_exact_48_physical_calls_reopen_all_previous_targets_510_times(self):
         calls=[]
-        def observed(repository,env,names):
-            calls.append(tuple(names));return physical(repository,env,names)
+        def observed(repository,env,names,*,timeout=150):
+            self.assertNotIn('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN',env)
+            calls.append(tuple(names));return physical(repository,env,names,timeout=timeout)
         report,_=self.run_scene(physical_runner=observed);targets=tuple(m.fixture.TARGETS)
         self.assertEqual(calls,[targets[:i]for i in range(1,13)]+[targets]*36)
         self.assertEqual(sum(map(len,calls)),510);self.assertEqual(report['physical_verification_calls'],48)
@@ -174,7 +190,7 @@ class SurfaceAreaPersistenceTest(unittest.TestCase):
                 return result
         with tempfile.TemporaryDirectory() as root:
             env={**ENV,'ADDP_ONLINE_ARTIFACT_DIR':root}
-            with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),env,Bad(),physical,diagnostic,lambda e,i,t,p,w: self.success_fixture(i.removeprefix('exec-'))[0]['metadata']['lineage_facts'])
+            with self.assertRaises(m.SuiteError):run_prepared(env,Bad(),physical,lambda e,i,t,p,w: self.success_fixture(i.removeprefix('exec-'))[0]['metadata']['lineage_facts'])
             path=Path(root)/'surface-area-lineage'/'mixed.csv.json';data=json.loads(path.read_text())
             self.assertEqual(data['execution_id'],'exec-mixed.csv');self.assertEqual(data['case'],'mixed.csv')
             self.assertEqual([v['port'] for v in data['expected_internal']['inputs']],['input.source'])
@@ -266,7 +282,7 @@ class SurfaceAreaPersistenceTest(unittest.TestCase):
         class Bad(Client):
             def request(self,method,path,expected,body=None,headers=None):
                 response=super().request(method,path,expected,body,headers)
-                if '/develop/executions/exec-failed-' in path and headers and headers.get('Accept-Language')=='en':response.payload['error']='rewritten'
+                if '/develop/executions/exec-failed-' in path and headers and headers.get('Accept-Language')=='en':response.payload['error_msg']='rewritten'
                 return response
         with self.assertRaises(m.SuiteError):self.run_scene(Bad())
 
