@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=elasticsearch,meilisearch,spark-master,spark-worker
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.elasticsearch-t2.yml
-# ADDP_T2_INPUT_FILES=business/elasticsearch/ business/docker-compose.yml engines/spark-workflow/ develop/backend/internal/service/workflow_engine_service.go develop/backend/internal/service/workflow_operator_adapter.go scripts/test/elasticsearch-spark-contract.py common/infra/search/ catalog/backend/internal/service/ asset/backend/internal/search/
+# ADDP_T2_INPUT_FILES=business/elasticsearch/ business/docker-compose.yml engines/spark-workflow/ develop/backend/internal/service/workflow_engine_service.go develop/backend/internal/service/workflow_operator_adapter.go scripts/test/common-elasticsearch-gate.sh scripts/test/elasticsearch-spark-contract.py common/infra/search/ catalog/backend/internal/service/ asset/backend/internal/search/
 # Run consumer contracts against an owned disposable Elasticsearch deployment.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 test_group=all
 if [ "$#" -ne 0 ]; then
     if [ "$#" -ne 2 ] || [ "$1" != --test ]; then
-        echo "usage: $0 [--test platform-catalog|platform-asset]" >&2
+        echo "usage: $0 [--test platform-catalog|platform-asset|platform-manager]" >&2
         exit 2
     fi
     case "$2" in
-        platform-catalog|platform-asset) test_group=$2 ;;
+        platform-catalog|platform-asset|platform-manager) test_group=$2 ;;
         *) echo "unknown Elasticsearch test group" >&2; exit 2 ;;
     esac
 fi
@@ -25,12 +25,18 @@ export ELASTICSEARCH_READER_USER=addp_business_reader
 export MEILISEARCH_TEST_KEY="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
 compose() { docker compose -p "$COMPOSE_PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.elasticsearch-t2.yml" "$@"; }
 cleanup() {
-    local status=$?
+    local status=$? remaining
     trap - EXIT INT TERM
     set +e
-    compose down --volumes --remove-orphans >/dev/null 2>&1 || status=1
-    if docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" --format '{{.ID}}' | grep -q . || docker volume ls --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" --format '{{.Name}}' | grep -q . || docker network ls --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" --format '{{.ID}}' | grep -q .; then
-        echo "Elasticsearch T2 cleanup left containers or volumes" >&2; status=1
+    if compose down --volumes --remove-orphans >/dev/null &&
+        remaining=$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" &&
+            docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" &&
+            docker network ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT") &&
+        [ -z "$remaining" ]; then
+        echo "ELASTICSEARCH_T2_CLEANUP_PASS project=$COMPOSE_PROJECT containers=0 volumes=0 networks=0"
+    else
+        echo "Could not verify Elasticsearch T2 cleanup for $COMPOSE_PROJECT" >&2
+        status=1
     fi
     rm -rf "$WORK_DIR"
     exit "$status"
@@ -46,14 +52,33 @@ compose up -d --wait --wait-timeout 120 "${search_services[@]}"
 export ELASTICSEARCH_ENDPOINT="http://$(compose port elasticsearch 9200)"
 if [ "$test_group" != platform-asset ]; then
     export MEILISEARCH_ENDPOINT="http://$(compose port meilisearch 7700)"
+fi
+if [ "$test_group" = all ] || [ "$test_group" = platform-catalog ]; then
     (cd "$ROOT_DIR/catalog/backend" && ADDP_PLATFORM_SEARCH_TEST=1 GOWORK=off go test ./internal/service \
         -run '^TestPlatformCatalogSearchProviders$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-catalog.log"
     grep -q '^--- PASS: TestPlatformCatalogSearchProviders ' "$WORK_DIR/platform-catalog.log"
 fi
-if [ "$test_group" != platform-catalog ]; then
+if [ "$test_group" = all ] || [ "$test_group" = platform-asset ]; then
     (cd "$ROOT_DIR/asset/backend" && ADDP_PLATFORM_ASSET_SEARCH_TEST=1 GOWORK=off go test ./internal/search \
         -run '^TestPlatformAssetSearchAgainstElasticsearch$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-asset.log"
     grep -q '^--- PASS: TestPlatformAssetSearchAgainstElasticsearch ' "$WORK_DIR/platform-asset.log"
+fi
+if [ "$test_group" = all ] || [ "$test_group" = platform-manager ]; then
+    (cd "$ROOT_DIR/manager/backend" && ADDP_PLATFORM_MANAGER_SEARCH_TEST=1 GOWORK=off go test ./internal/service \
+        -run '^(TestElasticsearchManagerDeliveryProof|TestPlatformManagerCandidateIdentityIndexes)$' \
+        -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-manager.log"
+    for required_test in TestElasticsearchManagerDeliveryProof/lost_response_write_purge_delete \
+        TestElasticsearchManagerDeliveryProof/partial_bulk_isolated \
+        TestPlatformManagerCandidateIdentityIndexes/elasticsearch TestPlatformManagerCandidateIdentityIndexes/meilisearch; do
+        if ! grep -q -- "^[[:space:]]*--- PASS: $required_test " "$WORK_DIR/platform-manager.log"; then
+            echo "Manager search gate requires PASS for $required_test" >&2
+            exit 1
+        fi
+    done
+    if grep -q -- '^[[:space:]]*--- SKIP:' "$WORK_DIR/platform-manager.log"; then
+        echo "Manager search gate refuses skipped tests" >&2
+        exit 1
+    fi
 fi
 if [ "$test_group" != all ]; then
     exit 0
