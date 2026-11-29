@@ -65,6 +65,7 @@ import shlex
 import sys
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 
 def request(endpoint, method, path, authorization, expected, body=None):
@@ -100,7 +101,7 @@ for owner, index in indexes.items():
         "cluster": [], "indices": [{"names": [index], "privileges": es_privileges}],
     })["role"]["created"]
     assert request(es, "PUT", f"/_security/user/{role}", es_admin, 200, {"password": password, "roles": [role]})["created"]
-    key = prepare_meili_key(meili, os.environ["MEILISEARCH_TEST_KEY"], owner, index)
+    key = prepare_meili_key(meili, os.environ["MEILISEARCH_TEST_KEY"], owner, index, str(uuid4()))
     credentials[owner] = (role, password, key)
 
 for owner, own_index in indexes.items():
