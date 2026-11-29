@@ -362,8 +362,16 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
 
 
 class ExactFileReadGrants(_ExactGrantLifecycle):
-    """Complete single-file GeoPackage or GeoJSON Grants, independent of deep inspection."""
+    """Exact read Grants for complete single-file inputs and produced results."""
     target = staticmethod(ExactFileMetadataGrants.target)
+
+    @staticmethod
+    def _composition(storage, file_format, target):
+        roles = {('nfs', 'geopackage'): 'container', ('nfs', 'tiff'): 'image', ('minio', 'geojson'): 'data'}
+        role = roles.get((storage, file_format))
+        if role is None:
+            raise MetadataGrantError('file_facts', 'unsupported_storage_format')
+        return dict(format=file_format, refs=[dict(target=target, role=role, required=True, primary=True)])
 
     def observe(self, target, allowed, *, phase='read_check'):
         self.phase = phase
@@ -371,17 +379,17 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
                                          (200,) if allowed else (403,), {'targets': [target]})
         if allowed and (not isinstance(response.payload, dict) or not response.payload.get('observed_at')):
             raise MetadataGrantError(phase, 'read_observation_invalid')
+        return response.payload
 
-    def grant(self, engine, full_name, *, storage='nfs'):
-        formats = {'nfs': ('geopackage', 'file', 'container'), 'minio': ('geojson', 'object', 'data')}
-        if storage not in formats:
-            raise MetadataGrantError('file_facts', 'unsupported_storage')
-        format_name, item_type, role = formats[storage]
+    def grant(self, engine, full_name, *, storage='nfs', file_format=None):
+        if file_format is None:
+            file_format = {'nfs': 'geopackage', 'minio': 'geojson'}.get(storage)
         target = self.target(engine, full_name, storage)
+        composition = self._composition(storage, file_format, target)
+        item_type = 'object' if storage == 'minio' else 'file'
         fingerprint = hashlib.sha256(f'{engine}:{full_name}'.encode()).hexdigest()
         self.phase = 'file_facts'
         facts = self.authorizer.request('GET', f'/api/v1/system/engines/{engine}/data-items/{fingerprint}/authorization-facts', (200,)).payload
-        composition = dict(format=format_name, refs=[dict(target=target, role=role, required=True, primary=True)])
         expected = dict(schema_version='meta.data_item_authorization_facts/v1', engine_id=str(engine),
                         item_fingerprint=fingerprint, item_type=item_type, full_name=full_name, basis_state='complete',
                         boundary=dict(layout='single', file_composition=composition))
@@ -392,7 +400,7 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
         command = str(uuid.uuid4())
         body = dict(request_id=command, catalog_path=target, item_fingerprint=fingerprint,
                     expected_boundary_hash=facts['boundary_hash'], recipient_type='user', recipient_id=self.recipient,
-                    action='read', expiry_mode='until_revoked', reason='Disposable Online exact GeoPackage source read' if storage == 'nfs' else 'Disposable Online exact GeoJSON source read')
+                    action='read', expiry_mode='until_revoked', reason=f'Disposable Online exact {file_format} source read')
         pending = dict(engine=engine, request_id=command, target=target, confirmed=False)
         self.pending.append(pending)
         self.checkpoint()
@@ -409,13 +417,14 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
         self.observe(target, True, phase='read_after_grant')
         return receipt
 
-    def cleanup(self, *, rows=None):
-        super().cleanup(rows=rows)
+    def cleanup(self, *, rows=None, on_revocation=None):
+        super().cleanup(rows=rows, on_revocation=on_revocation)
         return {'grants_revoked': True, 'content_reads_denied': True}
 
-    def production_grant(self, engine, full_name, execution_id):
+    def production_grant(self, engine, full_name, execution_id, *, file_format='geopackage'):
         """Observe the producer's existing initial Grant; never issue a substitute."""
         target = self.target(engine, full_name, 'nfs')
+        composition = self._composition('nfs', file_format, target)
         query = urllib.parse.urlencode(dict(catalog_path=json.dumps(target, separators=(',', ':')),
                         recipient_type='user', recipient_id=self.recipient, page=1, page_size=100))
         self.phase = 'initial_grant_history'
@@ -441,7 +450,6 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
             raise MetadataGrantError(self.phase, 'initial_grant_identity_invalid')
         self.pending.append(dict(engine=engine, request_id=row['request_id'], target=target, confirmed=True))
         self.checkpoint()
-        composition = dict(format='geopackage', refs=[dict(target=target, role='container', required=True, primary=True)])
         if (row.get('engine_id') != str(engine) or row.get('item_fingerprint') != hashlib.sha256(f'{engine}:{full_name}'.encode()).hexdigest()
             or not re.fullmatch('[0-9a-f]{64}', str(row.get('boundary_hash', '')))
             or row.get('file_composition') != composition or row.get('node_recursive') is not None

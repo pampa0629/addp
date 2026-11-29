@@ -304,7 +304,10 @@ func (s *ExecutionService) executePrivateFileWorkflow(ctx context.Context, item 
 			if locator == nil {
 				return errPrivatePublication
 			}
-			committed = append(committed, WorkflowProducedTarget{TaskID: target.NodeID, Locator: locator.ToURI(), Type: "file", WriteMode: "create", EngineID: target.Target.EngineID})
+			committed = append(committed, WorkflowProducedTarget{
+				TaskID: target.NodeID, EngineID: locator.EngineID, Type: "file", Path: locator.Path,
+				Locator: locator.ToURI(), WriteMode: "create",
+			})
 			if artifact != nil && len(status.TaskOrder) != 0 && status.TaskOrder[len(status.TaskOrder)-1] == target.NodeID {
 				rasterResult = artifact
 			}

@@ -21,6 +21,79 @@ SPEC.loader.exec_module(REGISTRATION)
 
 
 class OnlineEngineRegistrationTest(unittest.TestCase):
+    def test_exact_tiff_content_grant_needs_one_primary_image_and_revokes(self):
+        for sidecar in (False, True):
+            with self.subTest(sidecar=sidecar):
+                preparer, consumer = Mock(), Mock()
+                with patch.object(REGISTRATION, 'source_grant_participants', return_value=('8', '7')):
+                    grants = REGISTRATION.ExactFileReadGrants(preparer, consumer, 2)
+                target = grants.target(9, 'inputs/dem.tif', 'nfs')
+                fingerprint = hashlib.sha256(b'9:inputs/dem.tif').hexdigest()
+                primary = dict(target=target, role='image', required=True, primary=True)
+                refs = [primary]
+                if sidecar:
+                    refs.append(dict(primary, target=grants.target(9, 'inputs/dem.tif.aux.xml', 'nfs'),
+                                     role='auxiliary_metadata', primary=False))
+                composition = dict(format='tiff', refs=refs)
+                facts = dict(schema_version='meta.data_item_authorization_facts/v1', engine_id='9',
+                    item_fingerprint=fingerprint, item_type='file', full_name='inputs/dem.tif',
+                    basis_state='complete', boundary_hash='a' * 64, observed_at='2026-11-29T00:00:00Z',
+                    boundary=dict(layout='multi' if sidecar else 'single', file_composition=composition))
+
+                def prepare(method, path, statuses, body=None):
+                    if method == 'GET':
+                        self.assertTrue(path.endswith(f'/{fingerprint}/authorization-facts'))
+                        return SimpleNamespace(payload=facts)
+                    if path.endswith('/revoke'):
+                        self.assertEqual(statuses, (200,))
+                        self.assertEqual(path.split('/')[-2], grants.pending[0]['request_id'])
+                        return SimpleNamespace(payload={})
+                    self.assertEqual(statuses, (201,))
+                    self.assertEqual(body['action'], 'read')
+                    self.assertEqual(body['catalog_path'], target)
+                    return SimpleNamespace(payload=dict(body, engine_id='9', boundary_hash='a' * 64,
+                        file_composition=composition, approval_mode='independent', operator_principal_id='8',
+                        revocation=None, expires_at=None))
+
+                preparer.request.side_effect = prepare
+                consumer.request.return_value = SimpleNamespace(payload={'observed_at': '2026-11-29T00:00:01Z'})
+                if sidecar:
+                    with self.assertRaises(REGISTRATION.MetadataGrantError):
+                        grants.grant(9, 'inputs/dem.tif', file_format='tiff')
+                    self.assertEqual(preparer.request.call_count, 1)
+                    consumer.request.assert_not_called()
+                    self.assertEqual(grants.pending, [])
+                else:
+                    receipt = grants.grant(9, 'inputs/dem.tif', file_format='tiff')
+                    self.assertEqual(receipt['file_composition'], composition)
+                    revocations = Mock()
+                    self.assertEqual(grants.cleanup(on_revocation=revocations), {'grants_revoked': True, 'content_reads_denied': True})
+                    self.assertEqual([call.args[0]['request_id'] for call in revocations.call_args_list],
+                                     [receipt['request_id'], receipt['request_id']])
+                    self.assertEqual([call.args[2] for call in consumer.request.call_args_list], [(403,), (200,), (403,)])
+                    self.assertEqual(grants.pending, [])
+
+    def test_cog_observes_the_original_production_grant_without_creating_a_grant(self):
+        preparer, consumer = Mock(), Mock()
+        with patch.object(REGISTRATION, 'source_grant_participants', return_value=('8', '7')):
+            grants = REGISTRATION.ExactFileReadGrants(preparer, consumer, 2)
+        target = grants.target(9, 'outputs/result.tif', 'nfs')
+        execution = 'b93dcb8f-cb13-47c5-ad4a-e977c3e5f38a'
+        produced = dict(catalog_path=target, engine_id='9', action='read', recipient_type='user', recipient_id='7',
+            item_fingerprint=hashlib.sha256(b'9:outputs/result.tif').hexdigest(), boundary_hash='b' * 64,
+            approval_mode='task_production', production_execution_id=execution, producer_owner='develop',
+            production_result_id='b0158391-0fb7-425a-b26a-fd024b025cef',
+            operator_principal_id='7', request_id='72574811-ac87-4642-84cc-dc81efae15e3',
+            revocation=None, expires_at=None, expiry_mode='until_revoked',
+            file_composition=dict(format='tiff', refs=[dict(target=target, role='image', required=True, primary=True)]))
+        preparer.request.return_value = SimpleNamespace(payload=dict(data=[produced], total=1))
+        consumer.request.return_value = SimpleNamespace(payload={'observed_at': '2026-11-29T00:00:01Z'})
+        self.assertEqual(grants.production_grant(9, 'outputs/result.tif', execution, file_format='tiff'), produced)
+        self.assertEqual(preparer.request.call_count, 1)
+        self.assertEqual(preparer.request.call_args.args[0], 'GET')
+        self.assertEqual(consumer.request.call_args.args[2], (200,))
+        self.assertEqual(grants.pending, [dict(engine=9, request_id=produced['request_id'], target=target, confirmed=True)])
+
     def test_native_metadata_preview_uses_exact_namespace_and_cleans_up_on_failure(self):
         for namespace_term in ('schema', 'database'):
             for outcome in ('success', 'browser_failure', 'wrong_report', 'missing_item'):
