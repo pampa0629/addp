@@ -33,6 +33,7 @@ MONITOR = '/api/v1/monitor/executions/by-execution-id'
 AUTH = '/api/v1/system/auth/context'
 IAM = '/api/v1/system/tenant/role_assignments'
 TERMINAL = {'success', 'failed', 'cancelled', 'timeout'}
+CDC_STOP_REQUEST_TIMEOUT = 60
 REQUIRED = {'transfer.task.create', 'transfer.task.delete', 'transfer.task.execute', 'transfer.task.read',
             'transfer.task.update', 'monitor.execution.read', 'meta.catalog.read',
             'meta.scan_task.execute', 'meta.scan_task.read', 'system.execution_authorization.create',
@@ -1676,11 +1677,11 @@ def require_transfer_fixture(tenant, task_id):
             'Transfer observation requires the exact Hosted task scope')
 
 
-def kafka_delete_facts(tenant, task_id, execution_id):
+def runtime_cleanup_facts(tenant, task_id, execution_id):
     require_transfer_fixture(tenant, task_id)
     execution_id = canonical_uuid(execution_id)
     postgres_id = os.environ.get('ADDP_ONLINE_SCAN_POSTGRES_ID', '')
-    require(re.fullmatch(r'[0-9a-f]{64}', postgres_id), 'Kafka cleanup requires the exact Hosted PostgreSQL')
+    require(re.fullmatch(r'[0-9a-f]{64}', postgres_id), 'runtime cleanup requires the exact Hosted PostgreSQL')
     postgres = import_module('scripts.test.execution-retention-readonly-online')
     statement = """BEGIN READ ONLY;
 SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
@@ -1699,11 +1700,11 @@ COMMIT;
         facts = json.loads(postgres.sql(statement, expected_suite=SUITE, postgres_id=postgres_id,
                            variables={'tenant': tenant, 'task': task_id, 'execution': execution_id}))
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        raise SuiteError('Hosted Kafka cleanup facts unavailable') from None
+        raise SuiteError('Hosted runtime cleanup facts unavailable') from None
     require(isinstance(facts, dict) and type(facts.get('task_present')) is bool
             and all(type(facts.get(key)) is int and facts[key] >= 0
                     for key in ('sessions', 'open', 'selected', 'selected_open', 'operations')),
-            'Hosted Kafka cleanup facts are invalid')
+            'Hosted runtime cleanup facts are invalid')
     return facts
 
 
@@ -1739,7 +1740,7 @@ def verify_kafka_hard_delete(client, tenant, task_id, old_execution):
     step, delete_status = 'pre_delete_facts', None
     try:
         def stopped_except_old():
-            facts = kafka_delete_facts(tenant, task_id, old_execution)
+            facts = runtime_cleanup_facts(tenant, task_id, old_execution)
             require(facts['task_present'] and facts['operations'] == 0, 'hard-exit task is missing or already has cleanup operations')
             require(facts['selected'] == facts['selected_open'] == 1, 'original Kafka invocation must lack an exit confirmation')
             return facts if facts['sessions'] >= 2 and facts['open'] == 1 else None
@@ -1759,7 +1760,7 @@ def verify_kafka_hard_delete(client, tenant, task_id, old_execution):
                 'hard-exit deletion did not preserve the stopped task')
         API.assert_tenant(current, tenant, 'hard-exit Kafka task')
         step = 'post_delete_facts'
-        after = kafka_delete_facts(tenant, task_id, old_execution)
+        after = runtime_cleanup_facts(tenant, task_id, old_execution)
         step = 'post_delete_verify'
         require(after == before, 'hard-exit deletion changed sessions or registered an external operation')
         return {'task_id': task_id, 'execution_id': old_execution, 'delete_status': rejection.status,
@@ -2156,7 +2157,7 @@ def quiesce_task_for_cleanup(client, task_id, kind, name, current, mutate, outco
         path = f'{OWNER}/task-definitions/{task_id}/stop'
         if kind in {'cdc', 'cdc-rebuilt'}:
             # The formal stop can spend 45 seconds waiting for Worker exit before capture cleanup.
-            stop = outcome['cdc_stop'] = {'request_timeout_seconds': 60}
+            stop = outcome['cdc_stop'] = {'request_timeout_seconds': CDC_STOP_REQUEST_TIMEOUT}
             started = time.monotonic()
             try:
                 actor = API.GatewayClient(client.base_url, client.token, stop['request_timeout_seconds'])
@@ -2193,6 +2194,11 @@ def failure_diagnostic(phase, error):
                'unexpected CDC group partition assignment': 'cdc_broker_group_assignment_mismatch',
                'native CDC group position or identity differs': 'cdc_broker_group_position_mismatch',
                'native broker did not deliver the exact CDC transaction': 'cdc_broker_transaction_mismatch',
+               'CDC hard-exit runtime boundary differs before Stop': 'cdc_hard_exit_pre_stop_mismatch',
+               'CDC Stop did not report the exact runtime wait deadline': 'cdc_runtime_stop_deadline_mismatch',
+               'CDC Stop did not retain the stopped task': 'cdc_stopped_definition_mismatch',
+               'CDC hard-exit runtime boundary differs after Stop': 'cdc_hard_exit_post_stop_mismatch',
+               'CDC Stop changed owned capture resources or target rows': 'cdc_retained_resources_mismatch',
                'CDC paused backlog did not match the event batch': 'cdc_paused_backlog_mismatch',
                'CDC paused target changed': 'cdc_paused_target_changed',
                'CDC resume task progress mismatch': 'cdc_resume_progress_mismatch',
@@ -2225,7 +2231,8 @@ def cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, *, hard_task=
     for task_id, kind, name in reversed(tasks):
         outcome = {'task_id': task_id, 'kind': kind, 'step': 'read_definition', 'result': 'failed'}
         if task_id == hard_task:
-            verified = report.get('kafka_hard_exit', {}).get('task_id') == task_id
+            proof = report.get('cdc_hard_exit' if kind == 'cdc' else 'kafka_hard_exit', {})
+            verified = proof.get('task_id') == task_id
             outcome.update(step='deployment_destruction', result='retained_for_deployment' if verified else 'failed')
             report['cleanup_tasks'].append(outcome)
             checkpoint()
@@ -2240,7 +2247,7 @@ def cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, *, hard_task=
             if verify_graceful:
                 tenant, _, execution_id = graceful
                 outcome['step'] = 'verify_graceful_exit'
-                until(lambda: kafka_delete_facts(tenant, task_id, execution_id) ==
+                until(lambda: runtime_cleanup_facts(tenant, task_id, execution_id) ==
                       {'task_present': True, 'sessions': 1, 'open': 0, 'selected': 1, 'selected_open': 0, 'operations': 0})
                 require(kafka_dlq_exists(tenant, task_id), 'graceful Kafka DLQ missing before deletion')
             outcome['step'] = 'delete_definition'
@@ -2307,6 +2314,12 @@ def cdc_broker_command(*arguments):
     result = subprocess.run(command, capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, 'native CDC broker probe failed (' + arguments[0] + '/' + arguments[1] + ')')
     return result.stdout
+
+
+def cdc_broker_partition(topic):
+    topics = json.loads(cdc_broker_command('topic', 'describe', topic, '--print-partitions', '--format', 'json'))
+    require(len(topics) == 1 and len(topics[0]['partitions']) == 1, 'CDC broker topic shape differs')
+    return topics[0]['partitions'][0]
 
 
 def verify_cdc_broker_resume(client, tenant, task_id, engine_id, initial, faults, compare, phase, record):
@@ -2382,9 +2395,7 @@ COMMIT;
            initial={**before, 'platform_next_offset': initial_offset, 'target_next_offset': initial_offset})
 
     def read_new_records():
-        topics = json.loads(cdc_broker_command('topic', 'describe', topic, '--print-partitions', '--format', 'json'))
-        require(len(topics) == 1 and len(topics[0]['partitions']) == 1, 'CDC broker topic shape differs')
-        latest = topics[0]['partitions'][0]['high_watermark']
+        latest = cdc_broker_partition(topic)['high_watermark']
         if latest < initial_offset + 3:
             return None
         require(latest == initial_offset + 3, 'unexpected CDC messages after Worker exit')
@@ -2437,7 +2448,47 @@ COMMIT;
     record(recovered_execution=recovered, worker=process,
            final={**after, 'platform_next_offset': final_offset, 'target_next_offset': final_offset},
            same_capture_and_apply_identity=True, new_fenced_owner=True, physical_target_rows_verified=True)
-    return recovered, (topic, group, initial_facts['connector'])
+    return recovered, (topic, initial_facts['connector'])
+
+
+def verify_cdc_hard_exit_stop(client, mutate, tenant, task_id, engine_id, name, broker, initial, recovered):
+    topic, connector = broker
+    path = f'{OWNER}/task-definitions/{task_id}'
+    before = runtime_cleanup_facts(tenant, task_id, initial)
+    binding = cdc_capture_binding(tenant, task_id, engine_id, 1)
+    tail = cdc_broker_partition(topic)['high_watermark']
+    require(before['task_present'] and before['sessions'] >= 2 and before['open'] == 2
+            and before['selected'] == before['selected_open'] == 1 and before['operations'] == 0
+            and (binding['topic'], binding['connector']) == (topic, connector),
+            'CDC hard-exit runtime boundary differs before Stop')
+
+    actor = API.GatewayClient(client.base_url, client.token, CDC_STOP_REQUEST_TIMEOUT)
+    started = time.monotonic()
+    rejection = mutate(actor, path + '/stop', {'confirmed': True, 'confirmation_text': name}, (500,))
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    require(rejection == {'error': 'wait for database CDC target apply runtime to stop: '
+                                   f'timed out waiting for continuous runtime of task {task_id} to stop'}
+            and 45000 <= elapsed_ms < CDC_STOP_REQUEST_TIMEOUT * 1000,
+            'CDC Stop did not report the exact runtime wait deadline')
+
+    current = client.request('GET', path, (200,)).payload
+    require(current.get('id') == task_id and current.get('desired_state') == 'stopped',
+            'CDC Stop did not retain the stopped task')
+    API.assert_tenant(current, tenant, 'hard-exit CDC task')
+    wait_status(client, recovered, 'cancelled')
+    after = runtime_cleanup_facts(tenant, task_id, initial)
+    replacement = runtime_cleanup_facts(tenant, task_id, recovered)
+    require(after == {**before, 'open': 1} and replacement == {**after, 'selected_open': 0},
+            'CDC hard-exit runtime boundary differs after Stop')
+    require(cdc_capture_binding(tenant, task_id, engine_id, 1) == binding
+            and cdc_broker_partition(topic)['high_watermark'] == tail and physical('verify-cdc-mutated'),
+            'CDC Stop changed owned capture resources or target rows')
+    cdc_native_observation(binding)
+    return {'task_id': task_id, 'initial_execution': initial, 'recovered_execution': recovered,
+            'stop_http_status': 500, 'stop_reason': 'runtime_stop_deadline', 'stop_elapsed_ms': elapsed_ms,
+            'request_timeout_seconds': CDC_STOP_REQUEST_TIMEOUT, 'before': before, 'after': after,
+            'replacement': replacement, 'task_retained': True, 'capture_retained': True,
+            'target_rows_retained': True, 'no_destructive_cleanup': True}
 
 
 def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_id, pg, kafka, report, checkpoint, faults, *, preparer):
@@ -2447,7 +2498,6 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
     tasks = []
     scenario_failed = False
     provider_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'infra-broker-providers'
-    broker_binding = None
     hard_task = None
     graceful = None
 
@@ -2539,6 +2589,11 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
                 client, tenant, task_id, pg, initial, faults, compare, phase, record_broker)
             report['executions'].append(recovered)
             report['checks'].append('selected_infra_broker_cdc_native_submission_retained_offset_recovery')
+            phase('cdc_stop')
+            hard_task = task_id
+            report['cdc_hard_exit'] = verify_cdc_hard_exit_stop(
+                client, mutate, tenant, task_id, pg, tasks[-1][2], broker_binding, initial, recovered)
+            report['checks'].append('cdc_unconfirmed_original_invocation_blocks_capture_cleanup')
             phase('cleanup')
             return
         phase('kafka_initial')
@@ -2841,21 +2896,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             checkpoint()
             raise SuiteError('continuous task cleanup failed')
         if provider_case and clean and not scenario_failed:
-            topic, group, connector = broker_binding
-            require(re.fullmatch(r'[A-Za-z0-9_.-]{1,255}', connector), 'invalid CDC connector identity')
-            connect = os.environ['ADDP_ONLINE_CDC_CONNECT_ID']
-            require(re.fullmatch(r'[0-9a-f]{64}', connect), 'invalid owned Connect identity')
-            status = subprocess.check_output(['docker', 'exec', connect, 'curl', '-sS', '-o', '/dev/null',
-                                              '-w', '%{http_code}', 'http://127.0.0.1:8083/connectors/' + connector],
-                                             text=True, timeout=10)
-            require(status == '404' and topic not in {line.split()[0] for line in cdc_broker_command('topic', 'list').splitlines() if line.strip()}
-                    and not any(group in line.split() for line in cdc_broker_command('group', 'list').splitlines())
-                    and physical('verify-clean') and physical('verify-cdc-mutated'),
-                    'CDC resource cleanup or retained target data differs')
             require(not report['uncertain_mutation'], 'an uncertain mutation cannot pass')
-            report['infra_broker_cdc']['broker_topic_and_group_absent'] = True
-            report['infra_broker_cdc']['source_capture_artifacts_absent'] = True
-            report['infra_broker_cdc']['connector_absent'] = True
             report['result'] = 'passed'
             checkpoint()
     phase('deleted_history')

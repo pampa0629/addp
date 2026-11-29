@@ -161,7 +161,7 @@ class ContinuousRunnerTest(unittest.TestCase):
             response.status=200
             return response
         with patch.object(M.API.urllib.request,'urlopen',side_effect=urlopen), \
-                patch.object(M,'kafka_delete_facts',side_effect=[before,before]):
+                patch.object(M,'runtime_cleanup_facts',side_effect=[before,before]):
             result=M.verify_kafka_hard_delete(actor,2,7,UUID)
         self.assertEqual([(method,timeout)for method,timeout,_ in calls],[('DELETE',60),('GET',10)])
         self.assertTrue(all(auth=='Bearer private-token' for _,_,auth in calls))
@@ -212,6 +212,61 @@ class ContinuousRunnerTest(unittest.TestCase):
                     self.assertEqual(outcome['step'], 'verified_absent')
                 self.assertNotIn('private-', json.dumps(report))
 
+    def test_cdc_hard_exit_requires_the_exact_stop_rejection_and_no_capture_cleanup(self):
+        recovered = 'bbbbbbbb-2222-4222-8222-222222222222'
+        topic, connector = '__addp_cdc.owned', 'owned'
+        binding = {'topic': topic, 'connector': connector, 'slot': 'owned', 'publication': 'owned'}
+        before = {'task_present': True, 'sessions': 2, 'open': 2, 'selected': 1,
+                  'selected_open': 1, 'operations': 0}
+        after = {**before, 'open': 1}
+        error = {'error': 'wait for database CDC target apply runtime to stop: '
+                          'timed out waiting for continuous runtime of task 7 to stop'}
+        for change in ('none', 'other_error', 'early', 'old_also_closed', 'cleanup_dispatched', 'capture_changed'):
+            with self.subTest(change=change):
+                client = M.API.GatewayClient('http://127.0.0.1:8000', 'private-token', 10)
+                read = unittest.mock.Mock(return_value=SimpleNamespace(
+                    payload={'id': 7, 'tenant_id': 2, 'desired_state': 'stopped'}))
+                mutate = unittest.mock.Mock(return_value=error if change != 'other_error' else {'error': 'unrelated'})
+                original = {**after, 'selected_open': 0} if change == 'old_also_closed' else after
+                replacement = {**after, 'selected_open': 0, 'operations': int(change == 'cleanup_dispatched')}
+                final_binding = {**binding, 'slot': 'changed'} if change == 'capture_changed' else binding
+                with patch.object(client, 'request', read), \
+                        patch.object(M.time, 'monotonic', side_effect=[0, 44 if change == 'early' else 45.01]), \
+                        patch.object(M, 'runtime_cleanup_facts', side_effect=[before, original, replacement]) as witness, \
+                        patch.object(M, 'cdc_capture_binding', side_effect=[binding, final_binding]), \
+                        patch.object(M, 'cdc_broker_partition', return_value={'high_watermark': 9}), \
+                        patch.object(M, 'physical', return_value=True), \
+                        patch.object(M, 'cdc_native_observation') as native, patch.object(M, 'wait_status') as terminal:
+                    args = (client, mutate, 2, 7, 10, 'owned', (topic, connector), UUID, recovered)
+                    if change == 'none':
+                        proof = M.verify_cdc_hard_exit_stop(*args)
+                        self.assertEqual(proof['stop_http_status'], 500)
+                        self.assertEqual(proof['stop_elapsed_ms'], 45010)
+                        self.assertTrue(proof['no_destructive_cleanup'])
+                        self.assertEqual(proof['after']['selected_open'], 1)
+                        self.assertEqual(proof['replacement']['selected_open'], 0)
+                        self.assertEqual(witness.call_args_list, [unittest.mock.call(2, 7, execution)
+                                                                  for execution in (UUID, UUID, recovered)])
+                        native.assert_called_once_with(binding)
+                        terminal.assert_called_once_with(client, recovered, 'cancelled')
+                    else:
+                        with self.assertRaises(M.SuiteError):
+                            M.verify_cdc_hard_exit_stop(*args)
+                mutate.assert_called_once()
+                actor, path, confirmation, expected = mutate.call_args.args
+                self.assertEqual((actor.base_url, actor.token, actor.timeout), (client.base_url, client.token, 60))
+                self.assertEqual((path, confirmation, expected), (M.OWNER + '/task-definitions/7/stop',
+                    {'confirmed': True, 'confirmation_text': 'owned'}, (500,)))
+
+    def test_cdc_hard_exit_retains_resources_for_deployment_only_with_verified_proof(self):
+        tasks = [(7, 'cdc', 'owned')]
+        for verified in (False, True):
+            report = {'cdc_hard_exit': {'task_id': 7}} if verified else {}
+            actor = SimpleNamespace(request=unittest.mock.Mock())
+            self.assertEqual(M.cleanup_owned_tasks(actor, tasks, None, report, lambda: None, hard_task=7), verified)
+            self.assertEqual(report['cleanup_tasks'][0]['result'], 'retained_for_deployment' if verified else 'failed')
+            actor.request.assert_not_called()
+
     def test_hard_exit_requires_exact_old_session_refusal_and_no_delete_intent(self):
         path = M.OWNER + '/task-definitions/7'
         before = {'task_present': True, 'sessions': 3, 'open': 1, 'selected': 1,
@@ -222,7 +277,7 @@ class ContinuousRunnerTest(unittest.TestCase):
                 SimpleNamespace(payload={'id': 7, 'tenant_id': 2, 'desired_state': 'stopped'}),
             ]))
             with patch.object(M.API, 'GatewayClient', return_value=actor) as factory, \
-                    patch.object(M, 'kafka_delete_facts', side_effect=[before, before]):
+                    patch.object(M, 'runtime_cleanup_facts', side_effect=[before, before]):
                 result = M.verify_kafka_hard_delete(actor, 2, 7, UUID)
             factory.assert_called_once_with(actor.base_url, actor.token, 60)
             self.assertEqual(result, {'task_id': 7, 'execution_id': UUID, 'delete_status': status,
@@ -231,13 +286,13 @@ class ContinuousRunnerTest(unittest.TestCase):
                 unittest.mock.call('DELETE', path, (502, 503)), unittest.mock.call('GET', path, (200,)),
             ])
         actor.request.reset_mock()
-        with patch.object(M, 'kafka_delete_facts', return_value={**before, 'selected_open': 0}), self.assertRaises(M.SuiteError):
+        with patch.object(M, 'runtime_cleanup_facts', return_value={**before, 'selected_open': 0}), self.assertRaises(M.SuiteError):
             M.verify_kafka_hard_delete(actor, 2, 7, UUID)
         actor.request.assert_not_called()
         actor.request.side_effect = [SimpleNamespace(status=503, payload={}),
                                      SimpleNamespace(payload={'id': 7, 'tenant_id': 2, 'desired_state': 'stopped'})]
         with patch.object(M.API, 'GatewayClient', return_value=actor), \
-                patch.object(M, 'kafka_delete_facts', side_effect=[before, {**before, 'operations': 1}]), \
+                patch.object(M, 'runtime_cleanup_facts', side_effect=[before, {**before, 'operations': 1}]), \
                 self.assertRaises(M.KafkaHardDeleteFailure) as caught:
             M.verify_kafka_hard_delete(actor, 2, 7, UUID)
         self.assertEqual(caught.exception.diagnostic['step'], 'post_delete_verify')
@@ -257,7 +312,7 @@ class ContinuousRunnerTest(unittest.TestCase):
             if step=='delete_request':deletion.request.side_effect=M.SuiteError(private)
             if step=='definition_read':actor.request.side_effect=M.SuiteError(private)
             with self.subTest(step=step), patch.object(M.API,'GatewayClient',return_value=deletion), \
-                    patch.object(M,'kafka_delete_facts',side_effect=facts), \
+                    patch.object(M,'runtime_cleanup_facts',side_effect=facts), \
                     self.assertRaises(M.KafkaHardDeleteFailure)as caught:
                 M.verify_kafka_hard_delete(actor,2,7,UUID)
             value=caught.exception.diagnostic
@@ -291,7 +346,7 @@ class ContinuousRunnerTest(unittest.TestCase):
             actor = SimpleNamespace(request=unittest.mock.Mock(return_value=SimpleNamespace(
                 payload={'desired_state': 'stopped'})))
             with patch.object(M, 'history', return_value=[{'status': 'cancelled'}]), \
-                    patch.object(M, 'kafka_delete_facts', return_value=stopped) as facts, \
+                    patch.object(M, 'runtime_cleanup_facts', return_value=stopped) as facts, \
                     patch.object(M, 'kafka_dlq_exists', side_effect=[True, topic_after]) as dlq:
                 success = M.cleanup_owned_tasks(actor, tasks, None, report, lambda: None,
                                                hard_task=7, graceful=(2, 8, UUID))
@@ -314,12 +369,12 @@ class ContinuousRunnerTest(unittest.TestCase):
         facts = {'task_present': True, 'sessions': 1, 'open': 0, 'selected': 1,
                  'selected_open': 0, 'operations': 0}
         sql = self.mock_scan_observer(facts)
-        self.assertEqual(M.kafka_delete_facts(2, 7, UUID), facts)
+        self.assertEqual(M.runtime_cleanup_facts(2, 7, UUID), facts)
         self.assertTrue(sql.call_args.args[0].startswith('BEGIN READ ONLY;'))
         self.assertEqual(sql.call_args.kwargs['variables'], {'tenant': 2, 'task': 7, 'execution': UUID})
         sql.reset_mock()
         with self.assertRaises(M.SuiteError):
-            M.kafka_delete_facts(3, 7, UUID)
+            M.runtime_cleanup_facts(3, 7, UUID)
         sql.assert_not_called()
 
         broker_id = 'b' * 64
