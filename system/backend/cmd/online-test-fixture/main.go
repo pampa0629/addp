@@ -124,7 +124,9 @@ func rasterHostedSourcePreparation(suite string) bool {
 		"raster-focal-circle-orthogonal-persistence", "raster-focal-square-seven-persistence",
 		"raster-focal-percentiles-persistence", "raster-disk-pressure", "raster-line-of-sight-persistence",
 		"raster-statistics-percentile-workflow", "raster-statistics-percentiles-workflow", "raster-viewshed-persistence",
-		"raster-stream-shreve-d8-persistence", "raster-spi-persistence", "raster-surface-area-persistence":
+		"raster-stream-shreve-d8-persistence", "raster-spi-persistence", "raster-surface-area-persistence",
+		"raster-flow-accumulation-weighted-d8-persistence", "raster-flow-accumulation-area-d8-persistence",
+		"raster-distance-to-stream-d8-persistence", "raster-hand-d8-persistence":
 		return true
 	default:
 		return false

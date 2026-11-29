@@ -26,6 +26,10 @@ SUITES = {'raster-cut-fill-persistence': 'cut-fill-lineage', 'raster-tpi-persist
     'raster-statistics-percentiles-workflow': 'statistics-percentiles-workflow-lineage',
     'raster-viewshed-persistence': 'viewshed-lineage',
     'raster-stream-shreve-d8-persistence': 'stream-shreve-d8-lineage',
+    'raster-flow-accumulation-weighted-d8-persistence': 'flow-accumulation-weighted-d8-lineage',
+    'raster-flow-accumulation-area-d8-persistence': 'flow-accumulation-area-d8-lineage',
+    'raster-hand-d8-persistence': 'hand-d8-lineage',
+    'raster-distance-to-stream-d8-persistence': 'distance-to-stream-d8-lineage',
     'raster-slope-orthogonal-persistence': 'slope-orthogonal-lineage',
     'raster-aspect-orthogonal-persistence': 'aspect-orthogonal-lineage',
     'raster-hillshade-orthogonal-persistence': 'hillshade-orthogonal-lineage',
@@ -108,8 +112,8 @@ def boundary(env):
         'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
     ):
         prefix = prefix.removeprefix('raster-')
-    require(run == prefix + '-' + env.get('GITHUB_RUN_ID', '') + '-' + env.get('GITHUB_RUN_ATTEMPT', '')
-            and re.fullmatch(r'[a-z-]+-\d+-\d+', run), 'observer Run ID differs')
+    suffix = env.get('GITHUB_RUN_ID', '') + '-' + env.get('GITHUB_RUN_ATTEMPT', '')
+    require(run == prefix + '-' + suffix and re.fullmatch(r'[0-9]+-[0-9]+', suffix), 'observer Run ID differs')
     artifacts = Path(env['ADDP_ONLINE_ARTIFACT_DIR']).resolve(strict=True)
     require(not artifacts.is_relative_to(ROOT) and not artifacts.is_relative_to(secret)
             and not secret.is_relative_to(artifacts), 'observer private/evidence boundaries overlap')

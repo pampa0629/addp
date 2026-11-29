@@ -18,10 +18,10 @@ class HostedStreamShreveD8GateTest(base.HostedContourGateTest):
         subprocess.run(['git', 'add', 'scripts/utils/online_raster_lineage.py'], cwd=self.host.repository, check=True)
         subprocess.run(['git', 'commit', '-qm', 'Shreve observer fixture'], cwd=self.host.repository, check=True)
 
-    def test_source_preparation_uses_shreve_identity_before_business(self):
+    def test_source_preparation_uses_exact_d8_identity_before_business(self):
         outcome = self.run_gate()
         self.assertEqual(outcome.returncode, 0, outcome.stderr + outcome.stdout)
         trace = self.host.trace.read_text()
-        fixture = '--suite raster-stream-shreve-d8-persistence --wait-protection-owners develop,manager'
+        fixture = f'--suite raster-{self.prefix}-persistence --wait-protection-owners develop,manager'
         self.assertLess(trace.index(fixture), trace.index('shreve-observer:prepare'))
         self.assertLess(trace.index('shreve-observer:prepare'), trace.index('make:test-online'))

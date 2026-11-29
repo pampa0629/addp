@@ -205,6 +205,21 @@ class RasterLineageTest(unittest.TestCase):
         with patch.dict(os.environ,{},clear=True),patch.object(m,'inspect') as inspected,self.assertRaises(Exception):m.prepare()
         inspected.assert_not_called()
 
+    def test_registered_d8_prefix_is_admitted_with_exact_run_and_attempt(self):
+        for prefix in ('stream-shreve-d8', 'flow-accumulation-weighted-d8', 'flow-accumulation-area-d8',
+                       'distance-to-stream-d8', 'hand-d8'):
+            suite=f'raster-{prefix}-persistence'
+            run=f'{prefix}-123-1'
+            env={**self.env,'ONLINE_SUITE':suite,'ADDP_ONLINE_TEST_RUN_ID':run}
+            with self.subTest(suite=suite),patch.object(m.BASE.HOSTED,'deployment_secret',return_value=self.secret):
+                with patch.dict(os.environ,env,clear=True):
+                    self.assertEqual(m.boundary(os.environ),(self.secret,suite,run))
+                for changes in ({'ADDP_ONLINE_TEST_RUN_ID':f'{prefix}-123-2'},
+                                {'ADDP_ONLINE_TEST_RUN_ID':f'{prefix}-abc-1','GITHUB_RUN_ID':'abc'},
+                                {'ONLINE_SUITE':f'raster-{prefix}-foreign-persistence'}):
+                    with patch.dict(os.environ,{**env,**changes},clear=True),self.assertRaises(m.SuiteError):
+                        m.boundary(os.environ)
+
     def test_prepare_receipt_is_private_immutable_and_contains_no_credentials(self):
         self.path.unlink()
         with patch.dict(os.environ,self.env,clear=True),patch.object(m,'boundary',return_value=(self.secret,'raster-tpi-persistence','tpi-123-1')),patch.object(m,'inspect',return_value=self.container):

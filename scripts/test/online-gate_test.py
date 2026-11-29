@@ -257,6 +257,10 @@ class OnlineGateTest(unittest.TestCase):
             ("raster-stream-shreve-d8-persistence", "ADDP_ONLINE_STREAM_SHREVE_D8_DEADLINE"),
             ("raster-spi-persistence", "ADDP_ONLINE_SPI_DEADLINE"),
             ("raster-surface-area-persistence", "ADDP_ONLINE_SURFACE_AREA_DEADLINE"),
+            ("raster-flow-accumulation-area-d8-persistence", "ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_DEADLINE"),
+            ("raster-hand-d8-persistence", "ADDP_ONLINE_HAND_D8_DEADLINE"),
+            ("raster-distance-to-stream-d8-persistence", "ADDP_ONLINE_DISTANCE_TO_STREAM_D8_DEADLINE"),
+            ("raster-flow-accumulation-weighted-d8-persistence", "ADDP_ONLINE_FLOW_ACCUMULATION_WEIGHTED_D8_DEADLINE"),
             ("raster-slope-orthogonal-persistence", "ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE"),
             ("raster-aspect-orthogonal-persistence", "ADDP_ONLINE_ASPECT_ORTHOGONAL_DEADLINE"),
         ):

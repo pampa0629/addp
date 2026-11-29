@@ -1544,6 +1544,14 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_SPI_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-surface-area-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_SURFACE_AREA_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-flow-accumulation-weighted-d8-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_FLOW_ACCUMULATION_WEIGHTED_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-flow-accumulation-area-d8-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-hand-d8-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_HAND_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-distance-to-stream-d8-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_DISTANCE_TO_STREAM_D8_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-slope-orthogonal-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-aspect-orthogonal-persistence":

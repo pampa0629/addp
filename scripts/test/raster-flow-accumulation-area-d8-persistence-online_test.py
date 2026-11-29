@@ -1,15 +1,19 @@
 import copy
 import importlib
 from pathlib import Path
+import tempfile
+import time
+from unittest.mock import patch
 from types import SimpleNamespace
 import unittest
 
 m=importlib.import_module('scripts.test.raster-flow-accumulation-area-d8-persistence-online')
+source_preparation=importlib.import_module('scripts.test.raster-stream-shreve-d8-persistence-online_test').source_preparation
 ENV={'ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_NFS_ENGINE_ID':'3','ADDP_ONLINE_TEST_RUN_ID':'flow-accumulation-area-d8-123-1'}
 
 
-def physical(repository,env,names):
-    return {'runtime_workspaces_removed':True,'count_control_equivalence_verified':{'default-count.cog.tif','explicit-count.cog.tif','area.cog.tif'}<=set(names),
+def physical(repository,env,names,*,timeout=150):
+    return {'runtime_workspaces_removed':True,'sources':{name:{'size_bytes':1024} for name in m.fixture.SOURCES},'count_control_equivalence_verified':{'default-count.cog.tif','explicit-count.cog.tif','area.cog.tif'}<=set(names),
             'targets':{name:{'size_bytes':2048,'sha256':name,'cog_valid':True,'has_overviews':True,
             'full_pixel_and_mask_verification':True,'independent_measure_oracle_verified':True,
             'isolated_terminal_self_verified':True,'measure_unit_verified':True,
@@ -36,15 +40,14 @@ class Client:
     failure_scans=False
     def __init__(self):
         self.sources={name:{'id':i+10,'item_type':'file','full_name':name,'size_bytes':1024,'fingerprint':name} for i,name in enumerate(m.fixture.SOURCES)}
-        self.targets={};self.executions={};self.scans=['source-scan'];self.calls=[];self.headers=[]
+        self.targets={};self.executions={};self.scans=[];self.preparation_scans=[];self.revoked=[];self.calls=[];self.headers=[]
     def request(self,method,path,expected,body=None,headers=None):
         self.calls.append((method,path,body));self.headers.append((method,path,headers))
         if path.endswith('/auth/context'):
-            data={'principal':{'id':33,'type':'user'},'context':{'type':'tenant','tenant_id':'2'},
+            data={'principal':{'id':'33','type':'user'},'context':{'type':'tenant','tenant_id':'2'},
                 'token':{'type':'first_party_access_token'},'authorization':{'role_assignments':[{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
         elif path.endswith('/scan/run/manual'):
-            assert body['targets']==['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES]
-            data={'execution_id':'source-scan'}
+            raise AssertionError('ordinary User must never scan the source')
         elif '/meta/executions/' in path:
             scan=path.rsplit('/',1)[-1];data={'execution_id':scan,'parent_execution_id':'exec-'+scan.removeprefix('scan-'),
                 'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':self.actor,'scan_context':{'engine_id':3}}
@@ -69,6 +72,9 @@ class Client:
                     'metadata':{'lineage_facts':facts,'result':{'final_result':artifact,'meta_scan_runs':[{'status':'submitted','target_locator':target,'execution_id':scan}]}}}
                 identifier_item=100+len(self.targets);self.targets[identifier_item]=target_item(name,identifier_item)
                 if self.corrupt_size:self.targets[identifier_item]['size_bytes']=2049
+            self.executions[identifier].update(execution_id=identifier,triggered_by=self.actor,module='develop',
+                task_type='workflow',execution_config={'engine_id':7,'content':body['content'],
+                'display_language':(headers or {}).get('Accept-Language','zh-cn')})
             data={'execution_id':identifier}
         elif '/develop/executions/' in path:data=self.executions[path.rsplit('/',1)[-1]]
         elif '/monitor/executions/' in path:data={'module':'develop',**self.executions[path.rsplit('/',1)[-1]]}
@@ -85,10 +91,20 @@ class Client:
                     if identifier not in (source['id'],target_id):continue
                     edges.append({'source':{'item_id':source['id']},'target':{'item_id':target_id},'status':'active','relation_kind':'derive',
                                   'evidence':{'execution_id':'exec-'+name}})
-            data={'edges':edges}
+            data={'edges':edges,'truncated':False}
         elif '/meta/scan/runs?' in path:data={'total':len(self.scans),'items':[{'execution_id':s} for s in self.scans]}
         else:raise AssertionError((method,path,body))
         return SimpleNamespace(payload=copy.deepcopy(data))
+
+
+def run_prepared(client,physical_runner=physical,diagnostic_runner=diagnostic):
+    initializer,metadata=source_preparation(m,client)
+    with tempfile.TemporaryDirectory() as directory, patch.object(m.support,'GatewayClient',return_value=initializer), \
+         patch.object(m,'PreparedMetadata',return_value=metadata):
+        env=dict(ENV, ADDP_ONLINE_TEST_TIMEOUT_SECONDS='600', ADDP_ONLINE_ARTIFACT_DIR=directory,
+                 ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_DEADLINE=str(time.monotonic()+599),
+                 GATEWAY_URL='http://fixture.invalid', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='preparation-only')
+        return m.run_scenario(Path('.'),env,client,physical_runner,diagnostic_runner)
 
 
 class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
@@ -115,28 +131,31 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
             with self.assertRaises(m.SuiteError):m.definition(sources,'parent',name)
 
     def test_complete_scene_preserves_twelve_permissions_eight_exact_scans_and_current_source_lineage(self):
-        client=Client();report=m.run_scenario(Path('.'),ENV,client,physical,diagnostic)
+        client=Client();report=run_prepared(client,physical)
         self.assertEqual(report['result'],'passed');self.assertEqual([len(c['lineage']) for c in report['cases']],[1]*8)
-        self.assertEqual(len(client.scans),9);self.assertEqual(len(report['failed_parameters']),16)
+        self.assertEqual(len(client.scans),8);self.assertEqual(len(report['failed_parameters']),16)
         self.assertFalse({item['id'] for item in client.sources.values()} & set(client.targets))
         self.assertEqual(len(report['identity']['permissions_verified']),12)
-        self.assertEqual(len([c for c in client.calls if c[0]=='POST' and c[1].endswith('/scan/run/manual')]),1)
+        self.assertFalse([c for c in client.calls if c[0]=='POST' and c[1].endswith('/scan/run/manual')])
+        self.assertEqual(client.preparation_scans,['source-scan'])
+        self.assertEqual(set(client.revoked),set(m.fixture.SOURCES)|{'outputs/'+n for n in m.fixture.TARGETS})
+        self.assertEqual(len(client.revoked),len(m.fixture.SOURCES)+len(m.fixture.TARGETS))
 
     def test_strict_sizes_safe_scan_identity_and_failure_publication_are_fail_closed(self):
         for attr,value in [('corrupt_size',True),('actor',True),('actor','33'),('actor',34),('failure_publishes',True),('failure_scans',True)]:
             client=Client();setattr(client,attr,value)
-            with self.subTest(attr=attr,value=value),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,client,physical,diagnostic)
+            with self.subTest(attr=attr,value=value),self.assertRaises(m.SuiteError):run_prepared(client,physical)
 
     def test_physical_prior_file_change_missing_workspace_and_incomplete_content_are_rejected(self):
         for kind in ['prior','workspace','full_pixel_and_mask_verification','cog_valid','has_overviews','independent_measure_oracle_verified','isolated_terminal_self_verified','measure_unit_verified','terminal_conservation_verified','nearest_overviews_verified']:
-            def verify(repository,env,names):
-                result=physical(repository,env,names)
+            def verify(repository,env,names,*,timeout=150):
+                result=physical(repository,env,names,timeout=timeout)
                 if kind=='workspace':result.pop('runtime_workspaces_removed')
                 elif kind=='prior':
                     if len(names)>1:result['targets'][names[0]]['sha256']='changed'
                 else:result['targets'][names[0]][kind]=False
                 return result
-            with self.subTest(kind=kind),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Client(),verify,diagnostic)
+            with self.subTest(kind=kind),self.assertRaises(m.SuiteError):run_prepared(Client(),verify)
 
     def test_artifact_physical_and_meta_sizes_remain_strict_positive_equal_integers(self):
         for position in range(3):
@@ -145,7 +164,7 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
                 with self.subTest(position=position,size=size),self.assertRaises(m.SuiteError):m.raster.strict_sizes(*entries,'clean.tif')
 
     def test_original_object_output_contract_remains_strict(self):
-        client=Client();m.run_scenario(Path('.'),ENV,client,physical,diagnostic)
+        client=Client();run_prepared(client,physical)
         execution=client.executions['exec-area.cog.tif']
         target=execution['outputs']['save']['resource']['locator']
         sources=[i['locator'] for i in execution['metadata']['lineage_facts']['inputs']]
@@ -166,7 +185,7 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
                         if field=='engine_id':response.payload['scan_context']['engine_id']=value
                         else:response.payload[field]=value
                     return response
-            with self.subTest(field=field,value=value),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Changed(),physical,diagnostic)
+            with self.subTest(field=field,value=value),self.assertRaises(m.SuiteError):run_prepared(Changed(),physical)
 
     def test_failed_execution_cannot_add_active_derived_lineage(self):
         class Changed(Client):
@@ -175,7 +194,7 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
                 if '/meta/lineage/graph?' in path and any(e['status']=='failed' for e in self.executions.values()):
                     response.payload['edges'].append({'status':'active','relation_kind':'derive','evidence':{'execution_id':'failed'}})
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Changed(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_prepared(Changed(),physical)
 
     def test_exact_failure_diagnostic_rejects_wrong_execution_task_cause_and_owner(self):
         import json,tempfile
@@ -193,10 +212,11 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
                         m.invalid_diagnostic(root,{},'exec-123','band',language,.002)
 
     def test_all_sixteen_failures_use_real_submission_language_headers_and_unique_targets(self):
-        client=Client();report=m.run_scenario(Path('.'),ENV,client,physical,diagnostic)
+        client=Client();report=run_prepared(client,physical)
         self.assertEqual({(f['problem'],f['language']) for f in report['failed_parameters']},{(p,l) for p in m.FAILURES for l in ('zh-cn','en')})
         submitted=[h['Accept-Language'] for method,path,h in client.headers if method=='POST' and path=='/api/v1/develop/executions' and h]
-        self.assertEqual(submitted,['zh-cn','en']*8)
+        self.assertEqual(submitted[:8],['zh-cn','en']*4)
+        self.assertEqual(submitted[8:],['zh-cn','en']*8)
         self.assertEqual(len(client.executions),24)
 
 
@@ -206,7 +226,7 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
                 response=super().request(method,path,expected,body,headers)
                 if '/develop/executions/exec-failed-' in path:response.payload['error_details']={'category':'permission_denied'}
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_prepared(Wrong(),physical)
 
     def test_registered_but_unused_sources_cannot_enter_current_execution_inputs(self):
         class Wrong(Client):
@@ -215,7 +235,7 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
                 if '/develop/executions/exec-area.cog.tif' in path:
                     response.payload['metadata']['lineage_facts']['inputs'].append({'locator':'addp://engine/3/path/feet.tif?type=file&item_id=11'})
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_prepared(Wrong(),physical)
 
     def test_failed_monitor_cannot_hide_failure_or_publish_lineage(self):
         class Wrong(Client):
@@ -223,16 +243,16 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
                 response=super().request(method,path,expected,body,headers)
                 if '/monitor/executions/' in path and 'failed-' in path:response.payload['status']='success'
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_prepared(Wrong(),physical)
 
     def test_opposite_query_cannot_rewrite_the_failure(self):
         class Wrong(Client):
             def request(self,method,path,expected,body=None,headers=None):
                 response=super().request(method,path,expected,body,headers)
                 if '/develop/executions/' in path and 'failed-' in path and headers:
-                    response.payload['error']='query changed old error'
+                    response.payload['error_msg']='query changed old error'
                 return response
-        with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Wrong(),physical,diagnostic)
+        with self.assertRaises(m.SuiteError):run_prepared(Wrong(),physical)
 
 
     def test_measure_dags_units_and_count_controls_cannot_be_weakened(self):
@@ -242,11 +262,11 @@ class FlowAccumulationAreaD8PersistenceTest(unittest.TestCase):
             self.assertEqual('measure' in params,m.fixture.CASES[name][3] is not None)
         self.assertEqual(m.definition({n:n for n in m.fixture.SOURCES},'parent','area.cog.tif',invalid='measure')['tasks'][-2]['params']['measure'],'AREA')
         for fault in ('mode','parameter','missing_parameter','controls'):
-            def changed(repository,env,names):
+            def changed(repository,env,names,*,timeout=150):
                 result=physical(repository,env,names);fact=result['targets'][names[0]]
                 if fault=='mode':fact['measure']='count'
                 elif fault=='parameter':fact['measure_parameter']='count'
                 elif fault=='missing_parameter':fact.pop('measure_parameter')
                 else:result['count_control_equivalence_verified']=False
                 return result
-            with self.subTest(fault=fault),self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),ENV,Client(),changed,diagnostic)
+            with self.subTest(fault=fault),self.assertRaises(m.SuiteError):run_prepared(Client(),changed)

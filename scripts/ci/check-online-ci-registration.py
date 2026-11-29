@@ -3376,12 +3376,12 @@ def validate_raster_flow_accumulation_area_d8_profile(repository: Path, register
     required = {
         'scripts/test/online-hosted-raster-flow-accumulation-area-d8-gate.sh': (
             'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount',
-            '--suite raster-workflow', '--wait-protection-owners develop,manager',
+            '--suite raster-flow-accumulation-area-d8-persistence', 'online_raster_lineage.py prepare', '--wait-protection-owners develop,manager',
             'online-raster-flow-accumulation-area-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
             'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
         'scripts/test/raster-flow-accumulation-area-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
-            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'raster.wait_lineage', 'scan_ids(client)!=before_scans',
+            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.check_scan_inventory', 'view.source_scan_client', 'ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_DEADLINE', 'scan_ids(client)!=before_scans',
             'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'measure_unit_verified', 'isolated_terminal_self_verified', 'independent_measure_oracle_verified', 'count_control_equivalence_verified', 'nearest_overviews_verified', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
         'business/scripts/online-raster-flow-accumulation-area-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'measure_evidence', 'empty-area.cog.tif', 'feet-area.cog.tif', 'survey-feet-area.cog.tif', 'SOURCE_UNITS', 'default-count.cog.tif', 'explicit-count.cog.tif', 'np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
@@ -3395,6 +3395,7 @@ def validate_raster_flow_accumulation_area_d8_profile(repository: Path, register
             'scripts/test/raster-flow-accumulation-area-d8-persistence-online_test.py',
             'scripts/test/online-raster-flow-accumulation-area-d8-fixture_test.py',
             'scripts/test/online-hosted-raster-flow-accumulation-area-d8-gate_test.py',
+            'test-raster-flow-accumulation-area-d8-preparation', 'RasterHostedSourcePreparation/raster-flow-accumulation-area-d8-persistence',
             'test_flow_accumulation_area_d8_requires_manual_nfs_full_pixels_and_regressions'),
     }
     for relative, fragments in required.items():
@@ -3418,7 +3419,7 @@ def validate_raster_distance_to_stream_d8_profile(repository: Path, registered: 
             'source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
             'start_online_geopython_runtime',
             '--mount',
-            '--suite raster-workflow',
+            '--suite raster-distance-to-stream-d8-persistence', 'online_raster_lineage.py prepare',
             '--wait-protection-owners develop,manager',
             'online-raster-distance-to-stream-d8-fixture.py stop',
             'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
@@ -3432,7 +3433,7 @@ def validate_raster_distance_to_stream_d8_profile(repository: Path, registered: 
             'raster.strict_sizes',
             'raster.validate_target_item',
             'fixture.artifact_expectation(name)',
-            'raster.wait_lineage',
+            'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_DISTANCE_TO_STREAM_D8_DEADLINE',
             'scan_ids(client)!=before_scans',
             'source_edges(client',
             'rasterize.check_physical(native,previous)',
@@ -3484,7 +3485,7 @@ def validate_raster_distance_to_stream_d8_profile(repository: Path, registered: 
             'scripts/test/raster-distance-to-stream-d8-persistence-online_test.py',
             'scripts/test/online-raster-distance-to-stream-d8-fixture_test.py',
             'scripts/test/online-hosted-raster-distance-to-stream-d8-gate_test.py',
-            'test_distance_to_stream_d8_requires_manual_nfs_full_pixels_and_regressions',
+            'test-raster-distance-to-stream-d8-preparation', 'RasterHostedSourcePreparation/raster-distance-to-stream-d8-persistence', 'test_distance_to_stream_d8_requires_manual_nfs_full_pixels_and_regressions',
         ),
     }
     for relative,fragments in required.items():
@@ -4350,7 +4351,7 @@ def validate_raster_hand_d8_profile(repository: Path, registered: set[str]) -> N
                                                            '"$ROOT_DIR/scripts/utils/hosted-online.sh"',
                                                            'start_online_geopython_runtime',
                                                            '--mount',
-                                                           '--suite raster-workflow',
+                                                           '--suite raster-hand-d8-persistence', 'online_raster_lineage.py prepare',
                                                            '--wait-protection-owners develop,manager',
                                                            'online-raster-hand-d8-fixture.py stop',
                                                            'unset '
@@ -4363,7 +4364,7 @@ def validate_raster_hand_d8_profile(repository: Path, registered: set[str]) -> N
                                                            'raster.strict_sizes',
                                                            'raster.validate_target_item',
                                                            'fixture.artifact_expectation(name)',
-                                                           'raster.wait_lineage',
+                                                           'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_HAND_D8_DEADLINE',
                                                            'scan_ids(client)!=before_scans',
                                                            'source_edges(client',
                                                            'rasterize.check_physical(native,previous)',
@@ -4413,7 +4414,7 @@ def validate_raster_hand_d8_profile(repository: Path, registered: set[str]) -> N
                   'scripts/test/raster-hand-d8-persistence-online_test.py',
                   'scripts/test/online-raster-hand-d8-fixture_test.py',
                   'scripts/test/online-hosted-raster-hand-d8-gate_test.py',
-                  'test_hand_d8_requires_manual_nfs_full_pixels_and_regressions')}
+                  'test-raster-hand-d8-preparation', 'RasterHostedSourcePreparation/raster-hand-d8-persistence', 'test_hand_d8_requires_manual_nfs_full_pixels_and_regressions')}
     for relative,fragments in required.items():
         path=repository/relative
         if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
@@ -4629,12 +4630,12 @@ def validate_raster_flow_accumulation_weighted_d8_profile(repository: Path, regi
     required = {
         'scripts/test/online-hosted-raster-flow-accumulation-weighted-d8-gate.sh': (
             'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount',
-            '--suite raster-workflow', '--wait-protection-owners develop,manager',
+            '--suite raster-flow-accumulation-weighted-d8-persistence', 'online_raster_lineage.py prepare', '--wait-protection-owners develop,manager',
             'online-raster-flow-accumulation-weighted-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
             'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
         'scripts/test/raster-flow-accumulation-weighted-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
-            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'raster.wait_lineage', 'scan_ids(client)!=before_scans',
+            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.check_scan_inventory', 'view.source_scan_client', 'ADDP_ONLINE_FLOW_ACCUMULATION_WEIGHTED_D8_DEADLINE', 'scan_ids(client)!=before_scans',
             'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'weighted_sum_verified', 'self_exclusion_verified', 'mass_balance_verified', 'valid_zero_verified', 'weight_unit_verified', 'all_ones_equivalent_verified', 'case_inputs(name)', 'weights_raster', 'weights_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
         'business/scripts/online-raster-flow-accumulation-weighted-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'walk_oracle', 'weighted_evidence', 'ones.cog.tif', 'invalid-weighted.cog.tif', 'weight_values', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
@@ -4648,6 +4649,7 @@ def validate_raster_flow_accumulation_weighted_d8_profile(repository: Path, regi
             'scripts/test/raster-flow-accumulation-weighted-d8-persistence-online_test.py',
             'scripts/test/online-raster-flow-accumulation-weighted-d8-fixture_test.py',
             'scripts/test/online-hosted-raster-flow-accumulation-weighted-d8-gate_test.py',
+            'test-raster-flow-accumulation-weighted-d8-preparation', 'RasterHostedSourcePreparation/raster-flow-accumulation-weighted-d8-persistence',
             'test_flow_accumulation_weighted_d8_requires_manual_nfs_full_pixels_and_regressions'),
     }
     for relative, fragments in required.items():

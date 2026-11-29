@@ -780,14 +780,22 @@ test-raster-flow-length-d8-online-runner: test-gate-selection-unit test-online-d
 	@python3 -m unittest scripts/test/raster-flow-length-d8-persistence-online_test.py scripts/test/online-raster-flow-length-d8-fixture_test.py scripts/test/online-hosted-raster-flow-length-d8-gate_test.py
 
 .PHONY: test-raster-flow-accumulation-area-d8-online-runner
-test-raster-flow-accumulation-area-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 汇流面积独立 T4、完整 COG 与隔离生命周期
+test-raster-flow-accumulation-area-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-flow-accumulation-area-d8-preparation ## 验证D8 汇流面积独立 T4、完整 COG 与隔离生命周期
+
+.PHONY: test-raster-flow-accumulation-area-d8-preparation
+test-raster-flow-accumulation-area-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-flow-accumulation-area-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-flow-accumulation-area-d8-persistence-online_test.py scripts/test/online-raster-flow-accumulation-area-d8-fixture_test.py scripts/test/online-hosted-raster-flow-accumulation-area-d8-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-flow-accumulation-area-d8-persistence' -count=1
 
 .PHONY: test-raster-distance-to-stream-d8-online-runner
-test-raster-distance-to-stream-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 到河网沿流距离独立 T4、完整 COG 与隔离生命周期
+test-raster-distance-to-stream-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-distance-to-stream-d8-preparation ## 验证D8 到河网沿流距离独立 T4、完整 COG 与隔离生命周期
+
+.PHONY: test-raster-distance-to-stream-d8-preparation
+test-raster-distance-to-stream-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-distance-to-stream-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-distance-to-stream-d8-persistence-online_test.py scripts/test/online-raster-distance-to-stream-d8-fixture_test.py scripts/test/online-hosted-raster-distance-to-stream-d8-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-distance-to-stream-d8-persistence' -count=1
 
 .PHONY: test-raster-curvature-online-runner
 test-raster-curvature-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证DEM 平均曲率独立 T4、完整 COG 与隔离生命周期
@@ -961,9 +969,13 @@ test-raster-sieve-area-online-runner: test-raster-lineage-observer-unit test-onl
 	@python3 -m unittest scripts/test/raster-sieve-area-persistence-online_test.py scripts/test/online-raster-sieve-area-fixture_test.py scripts/test/online-hosted-raster-sieve-area-gate_test.py
 
 .PHONY: test-raster-hand-d8-online-runner
-test-raster-hand-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 到河网相对高程（HAND）独立 T4、完整 COG 与隔离生命周期
+test-raster-hand-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-hand-d8-preparation ## 验证D8 到河网相对高程（HAND）独立 T4、完整 COG 与隔离生命周期
+
+.PHONY: test-raster-hand-d8-preparation
+test-raster-hand-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-hand-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-hand-d8-persistence-online_test.py scripts/test/online-raster-hand-d8-fixture_test.py scripts/test/online-hosted-raster-hand-d8-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-hand-d8-persistence' -count=1
 
 .PHONY: test-raster-flow-length-upstream-d8-online-runner
 test-raster-flow-length-upstream-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 上游最长流长独立 T4、完整 COG 与隔离生命周期
@@ -995,9 +1007,13 @@ test-raster-stream-link-d8-online-runner: test-gate-selection-unit test-online-d
 	@python3 -m unittest scripts/test/raster-stream-link-d8-persistence-online_test.py scripts/test/online-raster-stream-link-d8-fixture_test.py scripts/test/online-hosted-raster-stream-link-d8-gate_test.py
 
 .PHONY: test-raster-flow-accumulation-weighted-d8-online-runner
-test-raster-flow-accumulation-weighted-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 加权汇流累积独立 T4、完整 COG 与隔离生命周期
+test-raster-flow-accumulation-weighted-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-flow-accumulation-weighted-d8-preparation ## 验证D8 加权汇流累积独立 T4、完整 COG 与隔离生命周期
+
+.PHONY: test-raster-flow-accumulation-weighted-d8-preparation
+test-raster-flow-accumulation-weighted-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-flow-accumulation-weighted-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-flow-accumulation-weighted-d8-persistence-online_test.py scripts/test/online-raster-flow-accumulation-weighted-d8-fixture_test.py scripts/test/online-hosted-raster-flow-accumulation-weighted-d8-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-flow-accumulation-weighted-d8-persistence' -count=1
 
 .PHONY: test-raster-watershed-d8-online-runner
 test-raster-watershed-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 指定汇水点汇水区独立 T4、完整 COG 与隔离生命周期
@@ -1945,7 +1961,7 @@ test-graph-online-runner: test-execution-online-ci-runner ## 验证图保护和�
 test-execution-online-ci-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/cleanup-execution.spec.js
 
-test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
+test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation test-raster-flow-accumulation-weighted-d8-preparation test-raster-flow-accumulation-area-d8-preparation test-raster-distance-to-stream-d8-preparation test-raster-hand-d8-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
 	@bash -n scripts/test/online-hosted-security-gate.sh
 	@python3 -m unittest scripts/test/online-hosted-security-gate_test.py scripts/test/online-preflight_test.py \
 		scripts.test.online-hosted-opengauss-gate_test.OnlineHostedOpenGaussGateTest.test_native_targets_follow_the_product_registry_and_isolate_installer_credentials \
