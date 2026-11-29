@@ -5144,7 +5144,7 @@ VECTOR_ZONAL_PERCENTILE_REQUIRED = {
 
 VARIETY_REQUIRED = {
     'scripts/test/online-hosted-raster-focal-variety-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+        'start_online_geopython_runtime', '--mount', '--suite raster-focal-variety-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
         'online_raster_lineage.py prepare', 'online-raster-focal-variety-fixture.py stop',
         'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
@@ -5160,7 +5160,7 @@ VARIETY_REQUIRED = {
     'scripts/test/raster-focal-variety-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier',
         'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'budget != 600', 'BudgetClient', 'remaining()',
         'validate_success', 'lineage.collect', 'lineage.validate(facts,wanted,public=True)',
-        'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage', 'source_edges',
+        'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_FOCAL_VARIETY_DEADLINE', 'source_edges',
         'readonly.no_publication', 'query language rewrote stored failure', 'previous original COG changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 584',
         'frozen independent array archive changed', 'archived_expectations',
@@ -5197,7 +5197,7 @@ VARIETY_REQUIRED = {
         'test_online_focal_variety_fixture.py', '@$(MAKE) test-raster-focal-variety-online-runner',
         'scripts/test/raster-focal-variety-persistence-online_test.py',
         'scripts/test/online-raster-focal-variety-fixture_test.py',
-        'scripts/test/online-hosted-raster-focal-variety-gate_test.py',
+        'scripts/test/online-hosted-raster-focal-variety-gate_test.py', 'test-raster-focal-variety-preparation', 'RasterHostedSourcePreparation/raster-focal-variety-persistence',
         'test_variety_requires_exact_cog_matrix_budget_and_regressions',
     ),
 }
@@ -5962,7 +5962,7 @@ def validate_raster_region_group(repository: Path, registered: set[str]) -> None
 
 WEIGHTED_MEAN_REQUIRED = {
     'scripts/test/online-hosted-raster-focal-weighted-mean-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+        'start_online_geopython_runtime', '--mount', '--suite raster-focal-weighted-mean-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
         'online_raster_lineage.py prepare', 'online-raster-focal-weighted-mean-fixture.py stop',
         'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
@@ -5978,7 +5978,7 @@ WEIGHTED_MEAN_REQUIRED = {
     'scripts/test/raster-focal-weighted-mean-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier',
         'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'budget != 600', 'BudgetClient', 'remaining()',
         'validate_success', 'lineage.collect', 'lineage.validate(facts,wanted,public=True)',
-        'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage', 'source_edges',
+        'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_FOCAL_WEIGHTED_MEAN_DEADLINE', 'source_edges',
         'readonly.no_publication', 'query language rewrote stored failure', 'previous original COG changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1032',
         'frozen independent array archive changed', 'archived_expectations',
@@ -6015,7 +6015,7 @@ WEIGHTED_MEAN_REQUIRED = {
         'test_online_focal_weighted_mean_fixture.py', '@$(MAKE) test-raster-focal-weighted-mean-online-runner',
         'scripts/test/raster-focal-weighted-mean-persistence-online_test.py',
         'scripts/test/online-raster-focal-weighted-mean-fixture_test.py',
-        'scripts/test/online-hosted-raster-focal-weighted-mean-gate_test.py',
+        'scripts/test/online-hosted-raster-focal-weighted-mean-gate_test.py', 'test-raster-focal-weighted-mean-preparation', 'RasterHostedSourcePreparation/raster-focal-weighted-mean-persistence',
         'test_weighted_mean_requires_exact_cog_matrix_budget_and_regressions',
     ),
 }
@@ -6053,7 +6053,7 @@ def validate_raster_focal_weighted_mean(repository: Path, registered: set[str]) 
 
 WEIGHTED_STDDEV_REQUIRED = {
     'scripts/test/online-hosted-raster-focal-weighted-stddev-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+        'start_online_geopython_runtime', '--mount', '--suite raster-focal-weighted-stddev-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
         'online_raster_lineage.py prepare', 'online-raster-focal-weighted-stddev-fixture.py stop',
         'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
@@ -6069,7 +6069,7 @@ WEIGHTED_STDDEV_REQUIRED = {
     'scripts/test/raster-focal-weighted-stddev-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier',
         'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'budget != 600', 'BudgetClient', 'remaining()',
         'validate_success', 'lineage.collect', 'lineage.validate(facts,wanted,public=True)',
-        'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage', 'source_edges',
+        'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_FOCAL_WEIGHTED_STDDEV_DEADLINE', 'source_edges',
         'readonly.no_publication', 'query language rewrote stored failure', 'previous original COG changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1032',
         'frozen independent array archive changed', 'archived_expectations',
@@ -6106,7 +6106,7 @@ WEIGHTED_STDDEV_REQUIRED = {
         'test_online_focal_weighted_stddev_fixture.py', '@$(MAKE) test-raster-focal-weighted-stddev-online-runner',
         'scripts/test/raster-focal-weighted-stddev-persistence-online_test.py',
         'scripts/test/online-raster-focal-weighted-stddev-fixture_test.py',
-        'scripts/test/online-hosted-raster-focal-weighted-stddev-gate_test.py',
+        'scripts/test/online-hosted-raster-focal-weighted-stddev-gate_test.py', 'test-raster-focal-weighted-stddev-preparation', 'RasterHostedSourcePreparation/raster-focal-weighted-stddev-persistence',
         'test_weighted_stddev_requires_exact_cog_matrix_budget_and_regressions',
     ),
 }
@@ -6144,7 +6144,7 @@ def validate_raster_focal_weighted_stddev(repository: Path, registered: set[str]
 
 WEIGHTED_SUM_REQUIRED = {
     'scripts/test/online-hosted-raster-focal-weighted-sum-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+        'start_online_geopython_runtime', '--mount', '--suite raster-focal-weighted-sum-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
         'online_raster_lineage.py prepare', 'online-raster-focal-weighted-sum-fixture.py stop',
         'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
@@ -6160,7 +6160,7 @@ WEIGHTED_SUM_REQUIRED = {
     'scripts/test/raster-focal-weighted-sum-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier',
         'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'budget != 600', 'BudgetClient', 'remaining()',
         'validate_success', 'lineage.collect', 'lineage.validate(facts,wanted,public=True)',
-        'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage', 'source_edges',
+        'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_FOCAL_WEIGHTED_SUM_DEADLINE', 'source_edges',
         'readonly.no_publication', 'query language rewrote stored failure', 'previous original COG changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1032',
         'frozen independent array archive changed', 'archived_expectations',
@@ -6199,7 +6199,7 @@ WEIGHTED_SUM_REQUIRED = {
         'test_online_focal_weighted_sum_fixture.py', '@$(MAKE) test-raster-focal-weighted-sum-online-runner',
         'scripts/test/raster-focal-weighted-sum-persistence-online_test.py',
         'scripts/test/online-raster-focal-weighted-sum-fixture_test.py',
-        'scripts/test/online-hosted-raster-focal-weighted-sum-gate_test.py',
+        'scripts/test/online-hosted-raster-focal-weighted-sum-gate_test.py', 'test-raster-focal-weighted-sum-preparation', 'RasterHostedSourcePreparation/raster-focal-weighted-sum-persistence',
         'test_weighted_sum_requires_exact_cog_matrix_budget_and_regressions',
     ),
 }
