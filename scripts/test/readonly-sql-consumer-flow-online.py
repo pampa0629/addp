@@ -33,6 +33,7 @@ class ConsumerProfile:
     catalog_tables: tuple[str, ...]
 
 PROFILES = {
+    'opengauss': ConsumerProfile('opengauss', 'public', 'schema', ('id','item_code'), '', None, 'VARCHAR(32)', ('addp_online_consumer_source','addp_online_consumer_target')),
     'highgo': ConsumerProfile('highgo', 'addp_business', 'schema', ('id','engine_name'), '', None, 'TEXT', ('addp_engine_probe','customers')),
     'oracle': ConsumerProfile('oracle', 'ADDP', 'schema', ('ID','SHAPE'), '', None, 'VARCHAR2(128)', ('CUSTOMER_LOCATIONS','ORDERS')),
     'clickhouse': ConsumerProfile('clickhouse', 'business', 'database', ('id','optional_text'), '', '', 'String', ('source','customers')),
@@ -48,7 +49,7 @@ def require(ok,message):
 
 
 def private_directory(profile):
-    if profile.engine_type in ('clickhouse', 'doris', 'oracle', 'highgo'):
+    if profile.engine_type in ('clickhouse', 'doris', 'oracle', 'highgo', 'opengauss'):
         return Path(SUPPORT.required_environment('ADDP_ONLINE_SECRET_DIR'))
     fixture = import_module('business.scripts.online-gaussdb-consumer-fixture' if profile.engine_type == 'gaussdb' else 'business.starrocks.admission')
     return fixture.directory()
@@ -379,8 +380,25 @@ def audit_business_selects(before, after):
     return ids
 
 
+def opengauss_business_audit():
+    log = subprocess.check_output(
+        ['bash', 'business/scripts/online-opengauss-consumer-fixture.sh', 'online-audit'],
+        text=True, timeout=30)
+    header = re.compile(r'^pid=(\d+) user=addp_grant_reader LOG:\s+(?:statement:|execute [^:]+:)\s*'
+                        r'(?:DECLARE\s+addp_query_read_cursor\s+NO\s+SCROLL\s+CURSOR\s+FOR\s+)?(?:SELECT|WITH)\b', re.I)
+    table = re.compile(r'\b(?:FROM|JOIN)\s+(?:ONLY\s+)?"?public"?\s*\.\s*'
+                       r'"?addp_online_consumer_(?:source|target)"?(?![\w$])', re.I)
+    return '\n'.join(f'{match[1]}:{index}'
+                     for index, record in enumerate(re.split(r'(?m)(?=^pid=)', log))
+                     if (match := header.match(record)) and table.search(record))
+
+
 def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
-    if profile.engine_type == 'highgo':
+    if profile.engine_type == 'opengauss':
+        read_audit = opengauss_business_audit
+        join = ('SELECT a.id FROM public.addp_online_consumer_source a '
+                'JOIN public.addp_online_consumer_target b ON a.id=b.id')
+    elif profile.engine_type == 'highgo':
         fixture = import_module('business.scripts.online-highgo-consumer-fixture')
         fixture.guard()
         def read_audit():
@@ -401,6 +419,8 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
     locator = f'addp://engine/{engine}/path/{profile.namespace}/{source}?type=table'
     plain = ANALYTIC_SQL_READ
     expected_checks = {'authorized', 'ungranted_join'}
+    if profile.engine_type == 'opengauss':
+        plain = 'SELECT item_code AS optional_text FROM public.addp_online_consumer_source WHERE id = 1'
     if profile.engine_type == 'highgo':
         plain = 'SELECT engine_name AS optional_text FROM addp_business.addp_engine_probe WHERE id = 1'
     if profile.engine_type == 'oracle':
@@ -441,7 +461,7 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
                 ids = after[len(before):].splitlines()
                 require(all(query_id == execution_id for query_id in ids),
                         'ClickHouse source query ID did not match the Develop execution')
-            elif profile.engine_type in ('oracle', 'highgo'):
+            elif profile.engine_type in ('oracle', 'highgo', 'opengauss'):
                 previous, current = before.split(), after.split()
                 require(current[:len(previous)] == previous, 'source audit window changed')
                 ids = current[len(previous):]
@@ -462,7 +482,7 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
                 if phase == 'spatial_authorized':
                     matches = isinstance(rows, list) and len(rows) == 1 and str(rows[0].get('wkt', '')).startswith('POINT (')
                 else:
-                    expected_text = {'oracle': '1', 'highgo': 'HighGo V4.5 Business'}.get(profile.engine_type, '')
+                    expected_text = {'oracle': '1', 'highgo': 'HighGo V4.5 Business', 'opengauss': 'OG-1001'}.get(profile.engine_type, '')
                     matches = rows == [{'optional_text': expected_text}]
                 require(result.get('status') == 'success' and matches, 'authorized query did not return the fixture row')
                 require(len(ids) == 1, 'expected exactly one source business SELECT')
@@ -492,14 +512,14 @@ def main():
                     and not os.environ.get('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'isolated SQL consumer required')
             client=SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'),SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'),30)
             directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
-            if profile.engine_type in ('clickhouse', 'starrocks', 'doris', 'oracle', 'highgo'):
+            if profile.engine_type in ('clickhouse', 'starrocks', 'doris', 'oracle', 'highgo', 'opengauss'):
                 verify_analytic_reads(profile, client, tenant, engine, directory, revoked=True)
             else:
                 verify_gaussdb_revoked_execution(client, tenant, engine, directory)
         return 0
     client=SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'),SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'),30)
     directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
-    if profile.engine_type in ('clickhouse', 'doris', 'oracle', 'highgo'):
+    if profile.engine_type in ('clickhouse', 'doris', 'oracle', 'highgo', 'opengauss'):
         report = verify_analytic_reads(profile, client, tenant, engine, directory, revoked=False)
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return 0

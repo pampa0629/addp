@@ -887,6 +887,12 @@ SUITES: Mapping[str, Suite] = {
         services=(("gateway", "GATEWAY_URL"), ("system", "SYSTEM_URL"),
                   ("meta", "META_URL"), ("manager", "MANAGER_URL"), ("transfer", "TRANSFER_URL")),
     ),
+    "opengauss-source-grants": Suite(
+        command=(sys.executable, "-m", "scripts.test.readonly-sql-consumer-flow-online", "--engine-type", "opengauss"),
+        services=(("gateway", "GATEWAY_URL"), ("system", "SYSTEM_URL"),
+                  ("meta", "META_URL"), ("manager", "MANAGER_URL"),
+                  ("security", "SECURITY_URL"), ("develop", "DEVELOP_URL")),
+    ),
     "opengauss-consumer-flow": Suite(
         command=(sys.executable, "scripts/test/relational-consumer-flow-online.py"),
         services=(

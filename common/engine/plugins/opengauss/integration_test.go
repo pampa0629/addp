@@ -3,7 +3,9 @@ package opengauss
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -101,9 +103,80 @@ func TestIntegrationOpenGaussProviderContract(t *testing.T) {
 	if writtenResult.RowsAffected != 2 || !writtenResult.FieldLineageComplete || len(writtenResult.FieldMappings) != len(fields) {
 		t.Fatalf("table result=%+v", writtenResult)
 	}
+	t.Run("guarded query actual sources", func(t *testing.T) {
+		qualified := schemaName + "." + tableName
+		plain := "SELECT name FROM " + qualified + " WHERE id=1"
+		ungranted := "SELECT p.name FROM " + qualified + " p JOIN " + schemaName + ".table_result r ON p.id=r.id"
+		for _, check := range []struct {
+			name, sql string
+			sources   []plugin.EngineCatalogPath
+			allow     bool
+		}{
+			{"authorized", plain, []plugin.EngineCatalogPath{path}, true},
+			{"ungranted join", ungranted, []plugin.EngineCatalogPath{path, resultPath}, false},
+			{"revoked", plain, []plugin.EngineCatalogPath{path}, false},
+		} {
+			t.Run(check.name, func(t *testing.T) {
+				prepared, err := p.PrepareQuery(ctx, connInfo, plugin.QueryRequest{
+					EngineID: engineID, Language: "sql", Query: check.sql, Options: plugin.QueryOptions{ReadOnly: true},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected, err := plugin.NewQueryReadSet(check.sources...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				denied := errors.New("current grant denied")
+				calls := 0
+				session, err := p.OpenGuardedQueryReadSession(ctx, prepared, func(_ context.Context, actual *plugin.QueryReadSet) error {
+					calls++
+					if !reflect.DeepEqual(actual, expected) {
+						t.Errorf("actual sources = %+v, want %+v", actual, expected)
+						return plugin.ErrQueryReadSetUnresolved
+					}
+					if !check.allow {
+						return denied
+					}
+					return nil
+				})
+				if calls != 1 {
+					t.Errorf("source authorizer calls=%d", calls)
+				}
+				if !check.allow {
+					if session != nil || !errors.Is(err, denied) {
+						t.Fatalf("denied query opened cursor: %v", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer session.Close(context.Background())
+				batch, err := session.ReadBatch(ctx, 1)
+				if err != nil || len(batch.Rows) != 1 || batch.Rows[0]["name"] != "长沙" {
+					t.Fatalf("business row = %+v, err=%v", batch, err)
+				}
+			})
+		}
+	})
 	if _, err := db.ExecContext(ctx, "ALTER TABLE "+schemaName+".table_result ENABLE ROW LEVEL SECURITY"); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("guarded query rejects row policy", func(t *testing.T) {
+		prepared, err := p.PrepareQuery(ctx, connInfo, plugin.QueryRequest{EngineID: engineID, Language: "sql",
+			Query: "SELECT id FROM " + schemaName + ".table_result", Options: plugin.QueryOptions{ReadOnly: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, err := p.OpenGuardedQueryReadSession(ctx, prepared, func(context.Context, *plugin.QueryReadSet) error {
+			t.Error("row policy passed the native source proof")
+			return plugin.ErrQueryReadSetUnresolved
+		})
+		if session != nil || !errors.Is(err, plugin.ErrQueryReadSetUnresolved) {
+			t.Fatalf("row policy was admitted: %v", err)
+		}
+	})
 	guardPlan, err := p.PrepareTableResult(ctx, connInfo, plugin.TableResultRequest{Query: plugin.QueryRequest{EngineID: engineID, Language: "sql", Query: "SELECT * FROM " + schemaName + "." + tableName, Options: plugin.QueryOptions{ReadOnly: true}}, Target: resultPath, WriteMode: "overwrite"})
 	if err != nil {
 		t.Fatal(err)

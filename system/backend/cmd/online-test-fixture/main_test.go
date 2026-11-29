@@ -1774,6 +1774,18 @@ func TestOpenGaussFixtureSeparatesExactSourceIssuerFromConsumer(t *testing.T) {
 	}
 }
 
+func TestOpenGaussSourceGrantUsesMinimalReadConsumer(t *testing.T) {
+	const suite = "opengauss-source-grants"
+	expected, _ := suitePermissions("oracle-consumer-flow")
+	actual, err := suitePermissions(suite)
+	if err != nil || !slices.Equal(actual, expected) {
+		t.Fatalf("openGauss read consumer mismatch: %v (%v)", actual, err)
+	}
+	if !slices.Equal(suiteSourceInitializerPermissions(suite), suiteSourceInitializerPermissions("oracle-consumer-flow")) {
+		t.Fatal("openGauss source preparation did not use the scoped scanner and issuer")
+	}
+}
+
 func TestDatabaseConsumerFixtureSeparatesGrantAndExecution(t *testing.T) {
 	for _, suite := range []string{"tidb-consumer-flow", "oceanbase-consumer-flow"} {
 		t.Run(suite, func(t *testing.T) {

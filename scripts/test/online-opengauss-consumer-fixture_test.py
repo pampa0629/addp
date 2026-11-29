@@ -1,3 +1,5 @@
+from importlib import import_module
+from unittest.mock import patch
 import json
 import os
 import shutil
@@ -13,6 +15,25 @@ SCRIPT = (
     / "business/scripts/online-opengauss-consumer-fixture.sh"
 )
 MEDIA_HELPER = Path(__file__).parents[1] / "lib/opengauss-official-media.sh"
+
+
+class OpenGaussSourceAuditTest(unittest.TestCase):
+    def test_counts_cursor_and_select_only_for_fixture_user_and_tables(self):
+        flow = import_module('scripts.test.readonly-sql-consumer-flow-online')
+        log = (
+            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM pg_catalog.pg_class\n'
+            'pid=10 user=addp_grant_reader LOG:  statement: LOCK TABLE ONLY public.addp_online_consumer_source IN ACCESS SHARE MODE\n'
+            'pid=10 user=addp_grant_reader LOG:  execute <unnamed>: DECLARE addp_query_read_cursor NO SCROLL CURSOR FOR\n'
+            'SELECT id FROM ONLY "public"."addp_online_consumer_source"\n'
+            'pid=10 user=addp_grant_reader LOG:  statement: FETCH FORWARD 1 FROM addp_query_read_cursor\n'
+            'pid=11 user=omm LOG:  statement: SELECT id FROM public.addp_online_consumer_target\n'
+            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM public.addp_online_consumer_target\n'
+            'pid=10 user=addp_grant_reader LOG:  statement: SELECT id FROM public.addp_online_consumer_target_extra\n'
+        )
+        with patch.object(flow.subprocess, 'check_output', return_value=log) as audit:
+            self.assertEqual(flow.opengauss_business_audit().splitlines(), ['10:3', '10:6'])
+        self.assertEqual(audit.call_args.args[0][-1], 'online-audit')
+
 
 
 class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):

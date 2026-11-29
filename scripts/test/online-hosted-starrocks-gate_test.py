@@ -43,6 +43,15 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
                 echo "{engine}-fixture:$1" >> "$ADDP_TEST_GATE_TRACE"
                 [ "${{ADDP_TEST_FIXTURE_FAIL:-}}" != "$1" ]
             """)
+        self.host._write_repository_script('scripts/lib/opengauss-official-media.sh',
+            'OPENGAUSS_OFFICIAL_IMAGE=opengauss:6.0.6')
+        self.host._write_repository_script('business/scripts/online-opengauss-consumer-fixture.sh', """
+            set -e
+            [ "$ONLINE_SUITE" = opengauss-source-grants ]
+            [ "$ADDP_ONLINE_FIXTURE_ENGINE_DESCRIPTOR_FILE" = "$ADDP_ONLINE_SECRET_DIR/opengauss-engine.json" ]
+            echo "opengauss-fixture:$1" >> "$ADDP_TEST_GATE_TRACE"
+            [ "${ADDP_TEST_FIXTURE_FAIL:-}" != "$1" ]
+        """)
         self.host._write_repository_script('scripts/test/readonly-sql-consumer-flow-online.py', """
             import os,sys
             from pathlib import Path
@@ -129,4 +138,24 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
             trace=self.host.trace.read_text()
             self.assertLess(trace.index('readonly:cleanup'),trace.index('application-stop'))
             self.assertIn('infra-down',trace)
+            self.assertFalse(self.host.secrets.exists())
+
+
+    def test_opengauss_uses_official_fixture_and_releases_its_grants_before_replay(self):
+        for failed in (False, True):
+            self.host.trace.unlink(missing_ok=True)
+            result = self.run_gate(ONLINE_SUITE_INPUT='opengauss-source-grants',
+                                   ADDP_TEST_SUITE_FAIL=str(int(failed)))
+            self.assertEqual(result.returncode, int(failed), result.stderr + result.stdout)
+            trace = self.host.trace.read_text()
+            self.assertNotIn('start:-transfer', trace)
+            order = ['opengauss-fixture:start', '--suite opengauss-source-grants',
+                     'register:opengauss-engine.json', 'readonly:prepare', 'make:test-online',
+                     'readonly:cleanup']
+            if not failed:
+                order.append('readonly:verify-revoked')
+            order.extend(['application-stop', 'opengauss-fixture:stop', 'infra-down'])
+            self.assertEqual(sorted(map(trace.index, order)), list(map(trace.index, order)))
+            self.assertEqual(trace.count('readonly:cleanup'), 1)
+            self.assertEqual('readonly:verify-revoked' in trace, not failed)
             self.assertFalse(self.host.secrets.exists())

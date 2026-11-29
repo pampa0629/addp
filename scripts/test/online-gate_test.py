@@ -384,6 +384,7 @@ class OnlineGateTest(unittest.TestCase):
                 "workflow-runtime-health-recovery",
                 "oceanbase-consumer-flow",
                 "opengauss-consumer-flow",
+                "opengauss-source-grants",
                 "quality-dynamic-binding",
                 "raster-workflow",
                 "raster-contour-persistence",

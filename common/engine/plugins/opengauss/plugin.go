@@ -42,6 +42,7 @@ var (
 	_ plugin.EngineCatalogProvider                = (*Plugin)(nil)
 	_ plugin.ParameterizedSQLQueryRuntimeProvider = (*Plugin)(nil)
 	_ plugin.QueryReadSessionProvider             = (*Plugin)(nil)
+	_ plugin.GuardedQueryReadSessionProvider      = (*Plugin)(nil)
 	_ plugin.ResourceDeleteProvider               = (*Plugin)(nil)
 	_ plugin.TableReadSessionProvider             = (*Plugin)(nil)
 	_ plugin.TableUpsertProvider                  = (*Plugin)(nil)
@@ -62,15 +63,32 @@ func (p *Plugin) protocol() *postgresql.PostgreSQLPlugin {
 	return postgresql.NewProtocolCompatiblePlugin(p.protocolIdentity())
 }
 
+const rowSecurityExpression = `EXISTS(SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS catalog_option(value)
+ WHERE CASE WHEN pg_catalog.split_part(catalog_option.value,'=',1)='enable_rowsecurity' THEN pg_catalog.split_part(catalog_option.value,'=',2)::boolean ELSE false END)`
+const generatedColumnExpression = `EXISTS(SELECT 1 FROM pg_catalog.pg_attrdef d
+ WHERE d.adrelid=a.attrelid AND d.adnum=a.attnum AND d.adgencol='s')`
+
+const guardedTableCatalogSQL = `SELECT c.relkind='r' AND c.relpersistence IN ('p','u')
+ AND c.parttype='n' AND NOT c.relhasrules
+ AND NOT (` + rowSecurityExpression + `)
+ AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rlspolicy policy WHERE policy.polrelid=c.oid)
+ AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) option(value)
+   WHERE pg_catalog.split_part(option.value,'=',1)='orientation' AND pg_catalog.split_part(option.value,'=',2)<>'row')
+ AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid)
+ AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+   WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND (` + generatedColumnExpression + `))
+ AND NOT $3::boolean
+ FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname=$1 AND c.relname=$2`
+
 func (p *Plugin) protocolIdentity() postgresql.ProtocolIdentity {
 	return postgresql.ProtocolIdentity{
-		EngineType:              p.Type(),
-		DisplayName:             p.DisplayName(),
-		AdditionalSystemSchemas: append([]string(nil), openGaussSystemSchemas...),
-		TableResultRowSecurityExpression: `EXISTS(SELECT 1 FROM unnest(c.reloptions) AS catalog_option(value)
- WHERE CASE WHEN split_part(catalog_option.value,'=',1)='enable_rowsecurity' THEN split_part(catalog_option.value,'=',2)::boolean ELSE false END)`,
-		TableResultGeneratedExpression: `EXISTS(SELECT 1 FROM pg_catalog.pg_attrdef d
- WHERE d.adrelid=a.attrelid AND d.adnum=a.attnum AND d.adgencol='s')`,
+		EngineType:                       p.Type(),
+		DisplayName:                      p.DisplayName(),
+		AdditionalSystemSchemas:          append([]string(nil), openGaussSystemSchemas...),
+		TableResultRowSecurityExpression: rowSecurityExpression,
+		TableResultGeneratedExpression:   generatedColumnExpression,
+		TableReadCatalogCheckSQL:         guardedTableCatalogSQL,
 	}
 }
 
@@ -147,6 +165,10 @@ func (p *Plugin) PrepareQuery(ctx context.Context, connInfo plugin.ConnectionInf
 
 func (p *Plugin) OpenQueryReadSession(ctx context.Context, prepared plugin.PreparedQuery) (plugin.QueryReadSession, error) {
 	return p.protocol().OpenQueryReadSession(ctx, prepared)
+}
+
+func (p *Plugin) OpenGuardedQueryReadSession(ctx context.Context, prepared plugin.PreparedQuery, authorize plugin.QueryReadAuthorizer) (plugin.GuardedQueryReadSession, error) {
+	return p.protocol().OpenGuardedQueryReadSession(ctx, prepared, authorize)
 }
 
 func (p *Plugin) SQLDialect() string                 { return commonquery.DialectPostgreSQL }

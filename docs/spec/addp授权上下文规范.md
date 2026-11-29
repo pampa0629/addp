@@ -330,6 +330,8 @@ Meta 调用前不再重复执行一次完整用户身份投影；Meta 自身对�
 
 ##### Develop 原生查询的来源授权与执行绑定
 
+**openGauss 原生只读查询。** openGauss 6.0.6 PG 兼容模式的普通行存表复用同一 PG 协议 PreparedQuery 和只读游标。锁定 schema／table 后按 openGauss 的原生目录确认表类型及依赖边界，再交原 User 的当前完整 Grant 裁决。分区、继承及未证明依赖的表形态按既有规则读前拒绝。
+
 **HighGo 原生只读查询。** HighGo V4.5 的普通关系表复用 PG 协议的同一 PreparedQuery、只读事务、schema／table ReadSet 和锁表身份复核。完整来源交由 System 按原 User 的当前 Grant 裁决，再声明业务游标。续读及交付沿现有规则。
 
 **Oracle 原生只读查询。** 复用 Oracle 只读事务和 schema／table ReadSet。首批支持本地普通关系表及已核实的 MDSYS 空间函数。Provider 先核 SQL 结构与显式来源，再用 Oracle 展开的 SQL 和同一事务中的目录事实核对实际来源；完整来源一致才交给原用户当前 Grant 裁决。视图、远程对象、外部表及无法证明依赖的函数或来源拒绝，MDSYS 空间包内部字典沿源库权限。对象替换依既有受信 DBA 变更窗口。验收使用隔离源账号和数据库原生审计，按本轮执行窗口区分业务 SELECT 与目录核对。

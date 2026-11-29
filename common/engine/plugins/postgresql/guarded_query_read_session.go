@@ -11,7 +11,7 @@ import (
 var _ plugin.GuardedQueryReadSessionProvider = (*PostgreSQLPlugin)(nil)
 
 func (p *PostgreSQLPlugin) OpenGuardedQueryReadSession(ctx context.Context, prepared plugin.PreparedQuery, authorize plugin.QueryReadAuthorizer) (plugin.GuardedQueryReadSession, error) {
-	if authorize == nil || p.Type() != "postgresql" && p.Type() != "gaussdb" && p.Type() != "highgo" {
+	if authorize == nil || p.Type() != "postgresql" && p.Type() != "gaussdb" && p.Type() != "highgo" && p.Type() != "opengauss" {
 		return nil, plugin.ErrQueryReadSetUnresolved
 	}
 	session, err := p.openQueryReadSession(ctx, prepared, authorize)

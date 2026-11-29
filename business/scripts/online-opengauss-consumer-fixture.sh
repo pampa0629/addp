@@ -14,6 +14,13 @@ DATABASE_USER=gaussdb
 DATABASE_PASSWORD='AddpGauss606@'
 SOURCE_TABLE=addp_online_consumer_source
 TARGET_TABLE=addp_online_consumer_target
+SOURCE_AUDIT_DIRECTORY=/tmp/addp-source-grants-log
+SOURCE_AUDIT_PREFIX='pid=%p user=%u '
+CONSUMER_SUITE=${ONLINE_SUITE:-opengauss-consumer-flow}
+case "$CONSUMER_SUITE" in
+  opengauss-consumer-flow|opengauss-source-grants) ;;
+  *) echo 'unsupported openGauss fixture suite' >&2; exit 1 ;;
+esac
 OPENGAUSS_HOME=/usr/local/opengauss
 OPENGAUSS_EXEC_PATH=/usr/local/opengauss/bin:/scws/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 OPENGAUSS_LIBRARY_PATH=/usr/local/opengauss/lib:/scws/lib
@@ -31,17 +38,21 @@ fail() {
 
 action=${1:-}
 case "$action" in
-  start|advance|stop|status) ;;
-  *) fail "usage: bash business/scripts/online-opengauss-consumer-fixture.sh start|advance|stop|status" ;;
+  start|advance|stop|status|online-audit) ;;
+  *) fail "usage: bash business/scripts/online-opengauss-consumer-fixture.sh start|advance|stop|status|online-audit" ;;
 esac
 [ "$#" -eq 1 ] || fail "exactly one action is required"
 
-opengauss_gsql() {
+opengauss_exec() {
   docker exec --interactive --user omm \
     --env "GAUSSHOME=$OPENGAUSS_HOME" \
     --env "PATH=$OPENGAUSS_EXEC_PATH" \
     --env "LD_LIBRARY_PATH=$OPENGAUSS_LIBRARY_PATH" \
-    "$CONTAINER_NAME" "$OPENGAUSS_HOME/bin/gsql" "$@"
+    "$CONTAINER_NAME" "$@"
+}
+
+opengauss_gsql() {
+  opengauss_exec "$OPENGAUSS_HOME/bin/gsql" -v ON_ERROR_STOP=1 "$@"
 }
 
 container_running() {
@@ -56,7 +67,7 @@ validate_container_ownership() {
   if ! docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
     return 0
   fi
-  [ "$(docker inspect --format '{{ index .Config.Labels "com.addp.online-fixture" }}' "$CONTAINER_NAME")" = "opengauss-consumer-flow" ] ||
+  [ "$(docker inspect --format '{{ index .Config.Labels "com.addp.online-fixture" }}' "$CONTAINER_NAME")" = "$CONSUMER_SUITE" ] ||
     fail "$CONTAINER_NAME is not owned by the openGauss consumer fixture"
 }
 
@@ -116,6 +127,39 @@ SQL
   opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c \
     "SELECT COUNT(*) FROM \"$SOURCE_TABLE\" WHERE updated_at > TIMESTAMP '2026-09-01 08:00:00.000005'" |
     grep -Fxq '2' || fail "openGauss fixture advance must expose exactly two watermark rows"
+}
+
+prepare_source_grants() {
+  local data_directory
+  DATABASE_USER=addp_grant_reader
+  DATABASE_PASSWORD="Aa1_$(openssl rand -hex 12)"
+  if ! opengauss_gsql -d "$DATABASE_NAME" -p 5432 >/dev/null 2>&1 <<SQL
+CREATE USER $DATABASE_USER PASSWORD '$DATABASE_PASSWORD';
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT CONNECT ON DATABASE $DATABASE_NAME TO $DATABASE_USER;
+GRANT USAGE ON SCHEMA public TO $DATABASE_USER;
+GRANT SELECT ON public.$SOURCE_TABLE, public.$TARGET_TABLE TO $DATABASE_USER;
+SQL
+  then
+    fail 'could not create the isolated SELECT-only source reader'
+  fi
+  data_directory=$(opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c 'SHOW data_directory')
+  [ "$(opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c 'SHOW logging_collector')" = on ] ||
+    fail 'native logging collector is required'
+  opengauss_exec mkdir -m 700 "$SOURCE_AUDIT_DIRECTORY"
+  opengauss_exec "$OPENGAUSS_HOME/bin/gs_guc" reload -Z datanode -D "$data_directory" \
+    -c "log_directory='$SOURCE_AUDIT_DIRECTORY'" -c "log_destination='stderr'" \
+    -c "log_line_prefix='$SOURCE_AUDIT_PREFIX'" -c "log_statement='all'" >/dev/null
+  for _ in $(seq 1 10); do
+    if [ "$(opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c 'SHOW log_directory')" = "$SOURCE_AUDIT_DIRECTORY" ] &&
+       [ "$(opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c 'SHOW log_line_prefix')" = "$SOURCE_AUDIT_PREFIX" ] &&
+       [ "$(opengauss_gsql -At -d "$DATABASE_NAME" -p 5432 -c 'SHOW log_statement')" = all ]; then
+      echo 'openGauss source read logging and isolated reader ready'
+      return
+    fi
+    sleep 1
+  done
+  fail 'openGauss source read logging did not activate'
 }
 
 validate_engine_descriptor_path() {
@@ -191,7 +235,7 @@ case "$action" in
     export GS_PASSWORD=$DATABASE_PASSWORD
     docker run --detach \
       --name "$CONTAINER_NAME" \
-      --label com.addp.online-fixture=opengauss-consumer-flow \
+      --label "com.addp.online-fixture=$CONSUMER_SUITE" \
       --privileged=true \
       --publish 127.0.0.1::5432 \
       --env GS_PASSWORD \
@@ -201,6 +245,9 @@ case "$action" in
       if container_running && opengauss_official_container_ready "$CONTAINER_NAME" opengauss_gsql; then
         opengauss_gsql -d postgres -p 5432 -c "CREATE DATABASE $DATABASE_NAME DBCOMPATIBILITY 'PG'" >/dev/null
         reset_fixture
+        if [ "$CONSUMER_SUITE" = opengauss-source-grants ]; then
+          prepare_source_grants
+        fi
         write_engine_descriptor
         echo "Online openGauss consumer fixture is ready"
         exit 0
@@ -210,17 +257,31 @@ case "$action" in
     done
     fail "openGauss disposable container did not become ready within 600 seconds"
     ;;
+  online-audit)
+    [ "$CONSUMER_SUITE" = opengauss-source-grants ] || fail 'source audit requires the source-grants suite'
+    container_running || fail "$CONTAINER_NAME is not running"
+    opengauss_exec bash -c 'set -e; LC_ALL=C; cat "$1"/*.log' _ "$SOURCE_AUDIT_DIRECTORY"
+    ;;
   advance)
+    [ "$CONSUMER_SUITE" = opengauss-consumer-flow ] || fail 'source read fixture has no write phase'
     container_running || fail "$CONTAINER_NAME is not running"
     advance_fixture
     echo "Online openGauss consumer fixture advanced by two watermark rows"
     ;;
   stop)
     if container_exists; then
-      if container_running; then
-        reset_fixture || true
+      if [ "$CONSUMER_SUITE" = opengauss-source-grants ]; then
+        volumes=$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$CONTAINER_NAME")
+        docker rm --force --volumes "$CONTAINER_NAME" >/dev/null
+        for volume in $volumes; do
+          [ -z "$(docker volume ls -q --filter "name=^$volume$")" ] || fail "owned fixture volume remains"
+        done
+      else
+        if container_running; then
+          reset_fixture || true
+        fi
+        docker rm --force "$CONTAINER_NAME" >/dev/null
       fi
-      docker rm --force "$CONTAINER_NAME" >/dev/null
     fi
     container_exists && fail "$CONTAINER_NAME still exists after cleanup"
     echo "Online openGauss consumer fixture is stopped"

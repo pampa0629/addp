@@ -3,6 +3,7 @@
 # ADDP_ONLINE_SUITES=doris-consumer-flow
 # ADDP_ONLINE_SUITES=clickhouse-consumer-flow
 # ADDP_ONLINE_SUITES=oracle-consumer-flow
+# ADDP_ONLINE_SUITES=opengauss-source-grants
 # ADDP_ONLINE_RUNNER=github-hosted-linux-x86_64
 set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -13,6 +14,12 @@ case "$ONLINE_SUITE" in
   doris-consumer-flow) engine_type=doris; HOSTED_FIXTURE_CONTAINERS=(addp-doris-source-online) ;;
   clickhouse-consumer-flow) engine_type=clickhouse; HOSTED_FIXTURE_CONTAINERS=(addp-clickhouse-source-online) ;;
   oracle-consumer-flow) engine_type=oracle; HOSTED_FIXTURE_CONTAINERS=(addp-oracle-source-online) ;;
+  opengauss-source-grants)
+    engine_type=opengauss
+    source "$ROOT_DIR/scripts/lib/opengauss-official-media.sh"
+    HOSTED_FIXTURE_CONTAINERS=(addp-opengauss-online-disposable)
+    HOSTED_FIXTURE_IMAGES=("$OPENGAUSS_OFFICIAL_IMAGE")
+    ;;
   *) exit 2 ;;
 esac
 grants_cleaned=0
@@ -23,6 +30,10 @@ before_online_application_stop() {
   fi
 }
 stop_online_fixture() {
+  if [ "$engine_type" = opengauss ]; then
+    run_logged bash business/scripts/online-opengauss-consumer-fixture.sh stop
+    return
+  fi
   if [ "$engine_type" != starrocks ]; then
     run_logged bash "scripts/test/common-$engine_type-decimal-gate.sh" online-stop || return 1
     return 0
@@ -41,7 +52,11 @@ export SECURITY_URL=http://127.0.0.1:8194
 infra_owned=1
 hosted_start_platform_infra
 fixture_owned=1
-if [ "$engine_type" != starrocks ]; then
+if [ "$engine_type" = opengauss ]; then
+  export ADDP_OPENGAUSS_MEDIA_CACHE="${RUNNER_TEMP}/addp-opengauss-media-cache"
+  export ADDP_ONLINE_FIXTURE_ENGINE_DESCRIPTOR_FILE="$ADDP_ONLINE_SECRET_DIR/opengauss-engine.json"
+  run_logged bash business/scripts/online-opengauss-consumer-fixture.sh start
+elif [ "$engine_type" != starrocks ]; then
   run_logged bash "scripts/test/common-$engine_type-decimal-gate.sh" online-start
 else
   run_logged python3 business/starrocks/admission.py start
