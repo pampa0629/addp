@@ -1,4 +1,4 @@
-import base64,copy,csv,hashlib,importlib,io,json,tempfile,time,unittest
+import base64,copy,csv,hashlib,importlib,io,json,math,tempfile,time,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -230,6 +230,30 @@ class SurfaceAreaPersistenceTest(unittest.TestCase):
             with self.subTest(field=field),self.assertRaises(m.SuiteError):m.validate_preview(value,'mixed.csv',physical(None,ENV,['mixed.csv'])['targets']['mixed.csv'])
         value=preview('mixed.csv');value['preview_rows'][0]['total_quad_count']=True
         with self.assertRaises(m.SuiteError):m.validate_preview(value,'mixed.csv',physical(None,ENV,['mixed.csv'])['targets']['mixed.csv'])
+
+    def test_preview_float64_accepts_integral_json_spelling_but_rejects_one_ulp(self):
+        for name, scientific, integral in (
+            ('int64.csv', '5.61183876195123e+19', '56118387619512300000'),
+            ('uint64.csv', '4.98830112173447e+19', '49883011217344700000'),
+        ):
+            with self.subTest(name=name):
+                value = preview(name)
+                row = value['preview_rows'][0]
+                key = 'surface_area_low_m2'
+                row[key] = json.loads(scientific)
+                geometry = {'preview_serialized_row': dict(row)}
+                row[key] = json.loads(integral)
+                self.assertEqual(float(row[key]), geometry['preview_serialized_row'][key])
+                self.assertNotEqual(row[key], geometry['preview_serialized_row'][key])
+                m.validate_preview(value, name, geometry)
+                for bad in (math.nextafter(float(row[key]), math.inf), True, integral, float('inf'), 10**400):
+                    row[key] = bad
+                    with self.assertRaises(m.SuiteError):
+                        m.validate_preview(value, name, geometry)
+                row[key] = json.loads(integral)
+                row['total_quad_count'] = float(row['total_quad_count'])
+                with self.assertRaises(m.SuiteError):
+                    m.validate_preview(value, name, geometry)
 
     def test_csv_meta_sizes_must_be_strict_positive_equal_ints(self):
         native=physical(None,ENV,['mixed.csv'])['targets']['mixed.csv']

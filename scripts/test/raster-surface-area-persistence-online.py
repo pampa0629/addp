@@ -194,13 +194,24 @@ def validate_preview(result,name,geometry=None):
         or type(preview.get('preview_limit')) is not int or preview['preview_limit']!=50 or preview.get('truncated') is not False):raise SuiteError('table preview schema or bounds differ')
     rows=array(preview.get('preview_rows'),'preview rows')
     expected=obj(geometry.get('preview_serialized_row'),'serialized preview reference')if isinstance(geometry,dict)else None
-    if expected is None or len(rows)!=1 or rows[0]!=expected:raise SuiteError('exact contracted serialized preview row differs')
-    if set(expected)!=set(fixture.COLUMNS):raise SuiteError('serialized preview reference schema differs')
+    if expected is None or set(expected)!=set(fixture.COLUMNS):raise SuiteError('serialized preview reference schema differs')
+    if len(rows)!=1 or obj(rows[0],'serialized preview row').keys()!=expected.keys():
+        raise SuiteError('exact contracted serialized preview row differs')
     for i,key in enumerate(fixture.COLUMNS):
-        value=rows[0][key]
+        value,target=rows[0][key],expected[key]
         if i<3:
-            if type(value)is not int:raise SuiteError('preview counts must be exact integers')
-        elif isinstance(value,bool)or not isinstance(value,(int,float))or not math.isfinite(value):raise SuiteError('preview values must be finite numbers')
+            if type(value)is not int or type(target)is not int:raise SuiteError('preview counts must be exact integers')
+            equal=value==target
+        else:
+            if type(value) not in (int,float) or type(target) not in (int,float):
+                raise SuiteError('preview values must be finite numbers')
+            try:
+                # A Float64 can be re-encoded as an integral JSON number.
+                decoded,reference=float(value),float(target)
+            except OverflowError as error:
+                raise SuiteError('preview values must be finite numbers') from error
+            equal=math.isfinite(decoded) and decoded==reference
+        if not equal:raise SuiteError('exact contracted serialized preview row differs: '+key)
 
 def validate_item(item,native,name):
     size=item.get('size_bytes');physical_size=native.get('size_bytes')
