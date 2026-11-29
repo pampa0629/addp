@@ -3,12 +3,14 @@ import hashlib
 import importlib
 import json
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import patch
 m = importlib.import_module('scripts.test.raster-zonal-weighted-persistence-online')
+source_preparation = importlib.import_module('scripts.test.raster-stream-shreve-d8-persistence-online_test').source_preparation
 
 def expectations():
     result={}
@@ -49,15 +51,23 @@ class Client:
     entry_fault = None
     def __init__(self):
         self.scans, self.executions, self.scan_parents = [], {}, {}
+        self.preparation_scans, self.revoked = [], []
         self.items = {name: {'id': i+10, 'full_name': name, 'item_type': 'file', 'size_bytes': 4096, 'fingerprint': name, 'scanned_at': 'now'} for i,name in enumerate(m.fixture.SOURCES)}
+    @property
+    def sources(self):
+        return {name:self.items[name] for name in m.fixture.SOURCES}
+
+    @property
+    def targets(self):
+        return {name:item for name,item in self.items.items() if name.startswith('outputs/')}
+
     def locators(self): return {n: f'addp://engine/3/path/{n}?type=file&item_id={self.items[n]["id"]}' for n in m.fixture.SOURCES}
     def request(self, method, path, expected, body=None, headers=None):
         if path.endswith('/auth/context'):
-            data = {'principal': {'id':33,'type':'user'}, 'context': {'type':'tenant','tenant_id':'2'}, 'token': {'type':'first_party_access_token'},
+            data = {'principal': {'id':'33','type':'user'}, 'context': {'type':'tenant','tenant_id':'2'}, 'token': {'type':'first_party_access_token'},
                     'authorization': {'role_assignments': [{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
         elif path.endswith('/scan/run/manual'):
-            assert body['targets'] == [f'addp://engine/3/path/{n}?type=file' for n in m.fixture.SOURCES]
-            self.scans.append('source-scan'); self.scan_parents['source-scan'] = None; data = {'execution_id':'source-scan'}
+            raise AssertionError('ordinary User must not scan the source')
         elif '/meta/executions/' in path:
             identifier = path.rsplit('/',1)[-1]
             data = {'execution_id':identifier,'parent_execution_id':self.scan_parents[identifier],'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':33,'scan_context':{'engine_id':4 if self.scan_fault else 3}}
@@ -147,11 +157,19 @@ class ZonalWeightedWorkflowTest(unittest.TestCase):
         def inventory_reader(env, tenant, execution_ids):
             if tenant != 2 or sorted(execution_ids) != sorted(client.executions):
                 raise m.SuiteError('entry rejection changed the current Develop execution inventory')
-        def relation(client, source, target, execution, timeout):
-            self.relations.append((source,target,execution));return {'source':source,'target':target,'execution_id':execution}
-        with patch.object(m.raster,'wait_lineage',side_effect=relation):
-            return m.run_scenario(self.root,self.env,client,worker,diagnostic_runner,reader,
+        def collect_relations(client,relations,remaining):
+            self.assertGreater(remaining(), 0)
+            self.relations.extend((relation['source_item_id'],relation['target_item_id'],relation['execution_id'])
+                                  for relation in relations)
+        initializer,metadata = source_preparation(m,client)
+        env = dict(self.env, ADDP_ONLINE_ZONAL_WEIGHTED_DEADLINE=str(time.monotonic()+599),
+                   GATEWAY_URL='http://fixture.invalid', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='preparation-only')
+        with (patch.object(m.view, 'collect_public_lineage', side_effect=collect_relations),
+              patch.object(m.support, 'GatewayClient', return_value=initializer),
+              patch.object(m, 'PreparedMetadata', return_value=metadata)):
+            return m.run_scenario(self.root,env,client,worker,diagnostic_runner,reader,
                                   failed_reader=failed_reader,inventory_reader=inventory_reader)
+
     def test_full_matrix_16_success_80_failures_1416_checks_and_cleanup(self):
         client=Client();calls=[]
         def worker(*args): calls.append((args[2],list(args[3]))); return physical(*args)
@@ -160,6 +178,9 @@ class ZonalWeightedWorkflowTest(unittest.TestCase):
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),1416)
         self.assertEqual(len(self.relations),46);self.assertTrue(report['oracle_cache_removed'])
         self.assertEqual(report['source_scan_identity']['parent_execution_id'],None)
+        self.assertEqual(client.preparation_scans,['source-scan'])
+        self.assertEqual(set(client.revoked),set(m.fixture.SOURCES)|{'outputs/'+name for name in m.fixture.CASES})
+        self.assertEqual(len(client.revoked),len(m.fixture.SOURCES)+len(m.fixture.CASES))
         self.assertTrue(all(c['scan_identity']['parent_execution_id']==c['execution_id'] for c in report['cases']))
         entry = [failure for failure in report['failed_parameters'] if failure['rejection_stage'] == 'develop_entry']
         node = [failure for failure in report['failed_parameters'] if failure['rejection_stage'] == 'analysis_node']

@@ -4797,7 +4797,7 @@ def validate_raster_snap_pour_points_profile(repository: Path, registered: set[s
 
 
 ZONAL_PERCENTILE_REQUIRED = {
-    'scripts/test/online-hosted-raster-zonal-percentile-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+    'scripts/test/online-hosted-raster-zonal-percentile-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-zonal-percentile-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare',
         'online-raster-zonal-percentile-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'),
     'business/scripts/online-raster-zonal-percentile-fixture.py': ('NFSExport', 'owned_root', 'from fractions import Fraction',
@@ -4807,7 +4807,7 @@ ZONAL_PERCENTILE_REQUIRED = {
         'requested percentile changed original nine columns', 'source order changed percentile', 'zonal-percentile-csvs'),
     'scripts/test/raster-zonal-percentile-persistence-online.py': ('base.reject_workflow_parameter', 'lineage.check_execution_inventory', 'lineage.read_failed_execution', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS',
         'budget != 600', 'BudgetClient', 'remaining()', 'validate_preview', 'legacy.validate_success', 'lineage.collect',
-        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage',
+        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_ZONAL_PERCENTILE_DEADLINE',
         'source_edges', 'readonly.no_publication', 'query language rewrote stored failure', 'previous complete CSV changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1032', 'physical_calls != 73',
         'len(cases) != 16', 'len(failures) != 56', 'exact_cause', 'Monitor current output lineage differs'),
@@ -4825,7 +4825,7 @@ ZONAL_PERCENTILE_REQUIRED = {
     'scripts/test/online-raster-lineage_test.py': ('test_zonal_percentile_approved_two_role_csv_facts_preserve_internal_and_public_boundaries',),
     'Makefile': ('test_online_zonal_percentile_fixture.py', '@$(MAKE) test-raster-zonal-percentile-online-runner',
         'scripts/test/raster-zonal-percentile-persistence-online_test.py', 'scripts/test/online-raster-zonal-percentile-fixture_test.py',
-        'scripts/test/online-hosted-raster-zonal-percentile-gate_test.py', 'test_zonal_percentile_requires_exact_csv_matrix_budget_and_regressions'),
+        'scripts/test/online-hosted-raster-zonal-percentile-gate_test.py', 'test-raster-zonal-percentile-preparation', 'RasterHostedSourcePreparation/raster-zonal-percentile-persistence', 'test_zonal_percentile_requires_exact_csv_matrix_budget_and_regressions'),
 }
 
 
@@ -4859,7 +4859,7 @@ def validate_raster_zonal_percentile(repository: Path, registered: set[str]) -> 
 
 
 ZONAL_PERCENTILES_REQUIRED = {
-    'scripts/test/online-hosted-raster-zonal-percentiles-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+    'scripts/test/online-hosted-raster-zonal-percentiles-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-zonal-percentiles-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare',
         'online-raster-zonal-percentiles-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'),
     'business/scripts/online-raster-zonal-percentiles-fixture.py': ('NFSExport', 'owned_root', 'from fractions import Fraction',
@@ -4869,7 +4869,7 @@ ZONAL_PERCENTILES_REQUIRED = {
         'requested percentiles changed original nine columns', 'source order changed percentiles', 'zonal-percentiles-csvs','actual batch and single percentile CSVs differ','def oracle_scope','fixture_sha256','source_files','oracle cache became writable'),
     'scripts/test/raster-zonal-percentiles-persistence-online.py': ('base.reject_workflow_parameter', 'lineage.check_execution_inventory', 'lineage.read_failed_execution', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS',
         'budget != 600', 'BudgetClient', 'remaining()', 'validate_preview', 'legacy.validate_success', 'lineage.collect',
-        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage',
+        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_ZONAL_PERCENTILES_DEADLINE',
         'source_edges', 'readonly.no_publication', 'query language rewrote stored failure', 'previous complete CSV changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1416', 'physical_calls != 97',
         'len(cases) != 16', 'len(failures) != 80', 'exact_cause', 'Monitor current output lineage differs','archive_response','archived_oracle','actual_single_controls_verified','target_metadata_after!=target_metadata_before','source_metadata_after!=before'),
@@ -4887,7 +4887,7 @@ ZONAL_PERCENTILES_REQUIRED = {
     'scripts/utils/online_raster_lineage.py': ("'raster-zonal-percentiles-persistence': 'zonal-percentiles-lineage'",),
     'Makefile': ('test_online_zonal_percentiles_fixture.py', '@$(MAKE) test-raster-zonal-percentiles-online-runner',
         'scripts/test/raster-zonal-percentiles-persistence-online_test.py', 'scripts/test/online-raster-zonal-percentiles-fixture_test.py',
-        'scripts/test/online-hosted-raster-zonal-percentiles-gate_test.py', 'test_zonal_percentiles_requires_exact_csv_matrix_budget_and_regressions'),
+        'scripts/test/online-hosted-raster-zonal-percentiles-gate_test.py', 'test-raster-zonal-percentiles-preparation', 'RasterHostedSourcePreparation/raster-zonal-percentiles-persistence', 'test_zonal_percentiles_requires_exact_csv_matrix_budget_and_regressions'),
 }
 
 
@@ -4920,7 +4920,7 @@ def validate_raster_zonal_percentiles(repository: Path, registered: set[str]) ->
         raise RegistrationError('zonal percentiles oracle must remain independent')
 
 
-ZONAL_CLASS_FREQUENCY_REQUIRED = {'business/scripts/online-raster-zonal-class-frequency-fixture.py': ('NFSExport', 'source_arrays', 'Fraction(counts[value], valid)', 'populations', 'FREQUENCY_COLUMNS', 'class_rules', 'def oracle_scope', 'source_files', 'fixture_sha256', 'GetNoDataValueAsInt64', 'GetNoDataValueAsUInt64', 'np.array_equal(band.ReadAsArray(), values, equal_nan=True)', 'archive_files', 'archived_oracle', 'oracle cache became writable', 'runtime_workspaces_removed', "with state.open('xb')"), 'scripts/test/raster-zonal-class-frequency-persistence-online.py': ('base.reject_workflow_parameter', 'lineage.check_execution_inventory', 'lineage.read_failed_execution', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'full_checks != 1160', 'len(cases) != 16', 'len(failures) != 64', 'physical_calls != 81', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'legacy.validate_success', 'validate_preview', 'target_metadata_after != target_metadata_before', 'source_metadata_after != before', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_csvs', 'frozen oracle archive differs'), 'scripts/test/online-hosted-raster-zonal-class-frequency-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', 'online_raster_lineage.py prepare', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-zonal-class-frequency-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_zonal_class_frequency_fixture.py': ('test_zonal_class_frequency_sixteen_real_csvs_complete_independent_oracle_and_raw_archive', 'test_zonal_class_frequency_sixty_four_exact_submitted_failures_and_no_output', 'test_zonal_class_frequency_real_physical_corruption_is_rejected', 'test_zonal_class_frequency_csv_archive_never_repairs_or_overwrites', 'test_zonal_class_frequency_worker_stdin_frozen_oracle_poison_and_cleanup', 'diagnostic-zero', 'denominator', 'one-ulp'), 'scripts/test/raster-zonal-class-frequency-persistence-online_test.py': ('test_full_matrix_16_success_64_failures_1160_checks_and_cleanup', 'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced', 'test_exact_thirty_two_failures_and_reclassified_original_inputs', 'test_meta_and_frozen_archive_are_not_allowed_to_change'), 'scripts/utils/online_raster_lineage.py': ("'raster-zonal-class-frequency-persistence': 'zonal-class-frequency-lineage'",), 'scripts/test/online-raster-lineage_test.py': ('test_zonal_class_frequency_approved_two_role_csv_facts_preserve_internal_and_public_boundaries',), 'Makefile': ('test_online_zonal_class_frequency_fixture.py', '@$(MAKE) test-raster-zonal-class-frequency-online-runner', 'scripts/test/raster-zonal-class-frequency-persistence-online_test.py', 'scripts/test/online-raster-zonal-class-frequency-fixture_test.py', 'scripts/test/online-hosted-raster-zonal-class-frequency-gate_test.py', 'test_zonal_class_frequency_requires_exact_csv_matrix_budget_and_regressions')}
+ZONAL_CLASS_FREQUENCY_REQUIRED = {'business/scripts/online-raster-zonal-class-frequency-fixture.py': ('NFSExport', 'source_arrays', 'Fraction(counts[value], valid)', 'populations', 'FREQUENCY_COLUMNS', 'class_rules', 'def oracle_scope', 'source_files', 'fixture_sha256', 'GetNoDataValueAsInt64', 'GetNoDataValueAsUInt64', 'np.array_equal(band.ReadAsArray(), values, equal_nan=True)', 'archive_files', 'archived_oracle', 'oracle cache became writable', 'runtime_workspaces_removed', "with state.open('xb')"), 'scripts/test/raster-zonal-class-frequency-persistence-online.py': ('base.reject_workflow_parameter', 'lineage.check_execution_inventory', 'lineage.read_failed_execution', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'full_checks != 1160', 'len(cases) != 16', 'len(failures) != 64', 'physical_calls != 81', 'current(execution', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_ZONAL_CLASS_FREQUENCY_DEADLINE', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'legacy.validate_success', 'validate_preview', 'target_metadata_after != target_metadata_before', 'source_metadata_after != before', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, producer_env, 'cleanup-oracle'", 'archived_csvs', 'frozen oracle archive differs'), 'scripts/test/online-hosted-raster-zonal-class-frequency-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', 'online_raster_lineage.py prepare', '--suite raster-zonal-class-frequency-persistence', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-zonal-class-frequency-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_zonal_class_frequency_fixture.py': ('test_zonal_class_frequency_sixteen_real_csvs_complete_independent_oracle_and_raw_archive', 'test_zonal_class_frequency_sixty_four_exact_submitted_failures_and_no_output', 'test_zonal_class_frequency_real_physical_corruption_is_rejected', 'test_zonal_class_frequency_csv_archive_never_repairs_or_overwrites', 'test_zonal_class_frequency_worker_stdin_frozen_oracle_poison_and_cleanup', 'diagnostic-zero', 'denominator', 'one-ulp'), 'scripts/test/raster-zonal-class-frequency-persistence-online_test.py': ('test_full_matrix_16_success_64_failures_1160_checks_and_cleanup', 'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced', 'test_exact_thirty_two_failures_and_reclassified_original_inputs', 'test_meta_and_frozen_archive_are_not_allowed_to_change'), 'scripts/utils/online_raster_lineage.py': ("'raster-zonal-class-frequency-persistence': 'zonal-class-frequency-lineage'",), 'scripts/test/online-raster-lineage_test.py': ('test_zonal_class_frequency_approved_two_role_csv_facts_preserve_internal_and_public_boundaries',), 'Makefile': ('test_online_zonal_class_frequency_fixture.py', '@$(MAKE) test-raster-zonal-class-frequency-online-runner', 'scripts/test/raster-zonal-class-frequency-persistence-online_test.py', 'scripts/test/online-raster-zonal-class-frequency-fixture_test.py', 'scripts/test/online-hosted-raster-zonal-class-frequency-gate_test.py', 'test-raster-zonal-class-frequency-preparation', 'RasterHostedSourcePreparation/raster-zonal-class-frequency-persistence', 'test_zonal_class_frequency_requires_exact_csv_matrix_budget_and_regressions')}
 
 def validate_raster_zonal_class_frequency(repository: Path, registered: set[str]) -> None:
     suite = 'raster-zonal-class-frequency-persistence'
@@ -4963,7 +4963,7 @@ def validate_raster_zonal_class_frequency(repository: Path, registered: set[str]
 
 
 ZONAL_WEIGHTED_REQUIRED = {
-    'scripts/test/online-hosted-raster-zonal-weighted-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+    'scripts/test/online-hosted-raster-zonal-weighted-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-zonal-weighted-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare',
         'online-raster-zonal-weighted-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'),
     'business/scripts/online-raster-zonal-weighted-fixture.py': ('NFSExport','owned_root','WIDTH, HEIGHT = 513, 513','context.prec = 2000',
@@ -4973,7 +4973,7 @@ ZONAL_WEIGHTED_REQUIRED = {
     'scripts/test/raster-zonal-weighted-persistence-online.py': ('base.reject_workflow_parameter', 'lineage.check_execution_inventory', 'lineage.read_failed_execution', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS',
         'budget != 600', 'BudgetClient', 'remaining()', 'validate_preview', 'legacy.validate_success', 'lineage.collect',
         "inputs.sort(key=lambda value:value['port'])", "[value['locator'] for value in wanted['inputs']]",
-        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage',
+        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_ZONAL_WEIGHTED_DEADLINE',
         'source_edges', 'readonly.no_publication', 'query language rewrote stored failure', 'previous complete CSV changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1416', 'physical_calls != 97',
         'len(cases) != 16', 'len(failures) != 80', 'exact_cause', 'Monitor current output lineage differs'),
@@ -4991,7 +4991,7 @@ ZONAL_WEIGHTED_REQUIRED = {
     'scripts/test/online-raster-lineage_test.py': ('test_zonal_weighted_approved_three_role_csv_facts_preserve_internal_and_public_boundaries',),
     'Makefile': ('test_online_zonal_weighted_fixture.py', '@$(MAKE) test-raster-zonal-weighted-online-runner',
         'scripts/test/raster-zonal-weighted-persistence-online_test.py', 'scripts/test/online-raster-zonal-weighted-fixture_test.py',
-        'scripts/test/online-hosted-raster-zonal-weighted-gate_test.py', 'test_zonal_weighted_requires_exact_csv_matrix_budget_and_regressions'),
+        'scripts/test/online-hosted-raster-zonal-weighted-gate_test.py', 'test-raster-zonal-weighted-preparation', 'RasterHostedSourcePreparation/raster-zonal-weighted-persistence', 'test_zonal_weighted_requires_exact_csv_matrix_budget_and_regressions'),
 }
 
 
@@ -5025,7 +5025,7 @@ def validate_raster_zonal_weighted(repository: Path, registered: set[str]) -> No
 
 
 ZONAL_WEIGHTED_STDDEV_REQUIRED = {
-    'scripts/test/online-hosted-raster-zonal-weighted-stddev-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+    'scripts/test/online-hosted-raster-zonal-weighted-stddev-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-zonal-weighted-stddev-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare',
         'online-raster-zonal-weighted-stddev-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'),
     'business/scripts/online-raster-zonal-weighted-stddev-fixture.py': ('NFSExport','owned_root','WIDTH, HEIGHT = 513, 513','context.prec = 2000',
@@ -5035,7 +5035,7 @@ ZONAL_WEIGHTED_STDDEV_REQUIRED = {
     'scripts/test/raster-zonal-weighted-stddev-persistence-online.py': ('base.reject_workflow_parameter', 'lineage.check_execution_inventory', 'lineage.read_failed_execution', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS',
         'budget != 600', 'BudgetClient', 'remaining()', 'validate_preview', 'legacy.validate_success', 'lineage.collect',
         "inputs.sort(key=lambda value:value['port'])", "[value['locator'] for value in wanted['inputs']]",
-        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage',
+        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_ZONAL_WEIGHTED_STDDEV_DEADLINE',
         'source_edges', 'readonly.no_publication', 'query language rewrote stored failure', 'previous complete CSV changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1704', 'physical_calls != 115',
         'len(cases) != 16', 'len(failures) != 98', 'exact_cause', 'Monitor current output lineage differs','include_weighted_stddev','enabled_without_weights','flag_fraction'),
@@ -5053,7 +5053,7 @@ ZONAL_WEIGHTED_STDDEV_REQUIRED = {
     'scripts/test/online-raster-lineage_test.py': ('test_zonal_weighted_stddev_approved_three_role_csv_facts_preserve_internal_and_public_boundaries',),
     'Makefile': ('test_online_zonal_weighted_stddev_fixture.py', '@$(MAKE) test-raster-zonal-weighted-stddev-online-runner',
         'scripts/test/raster-zonal-weighted-stddev-persistence-online_test.py', 'scripts/test/online-raster-zonal-weighted-stddev-fixture_test.py',
-        'scripts/test/online-hosted-raster-zonal-weighted-stddev-gate_test.py', 'test_zonal_weighted_stddev_requires_exact_csv_matrix_budget_and_regressions'),
+        'scripts/test/online-hosted-raster-zonal-weighted-stddev-gate_test.py', 'test-raster-zonal-weighted-stddev-preparation', 'RasterHostedSourcePreparation/raster-zonal-weighted-stddev-persistence', 'test_zonal_weighted_stddev_requires_exact_csv_matrix_budget_and_regressions'),
 }
 
 

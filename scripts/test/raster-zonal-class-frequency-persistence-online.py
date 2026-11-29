@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import re
 import subprocess
 import sys
@@ -25,6 +26,21 @@ def source_edges(client, identifier):
 raster, support, readonly = base.raster, base.support, base.readonly
 obj, array, positive, SuiteError = base.obj, base.array, base.positive, base.SuiteError
 SUITE, FAILURES = fixture.SUITE, fixture.FAILURES
+view = importlib.import_module('scripts.test.raster-viewshed-persistence-online')
+CLEANUP_RESERVE_SECONDS = 45
+
+
+class PreparedMetadata(view.PreparedViewshedMetadata):
+    prefix = 'zonal-class-frequency'
+    suite = SUITE
+    fixture = SimpleNamespace(SOURCES=fixture.SOURCES, TARGETS=tuple(fixture.CASES))
+
+    def file_contract(self,name):
+        if name.endswith('.csv'):
+            return 'table','csv',('single',)
+        return super().file_contract(name)
+
+
 SubmittedLanguageClient, BudgetClient = base.SubmittedLanguageClient, base.BudgetClient
 encoded, immutable, archive_response = base.encoded, base.immutable, base.archive_response
 ERRORS = {'method': ('栅格分区统计方法必须为summary或class_frequency', 'Zonal statistics method must be summary or class_frequency'), 'conflict': ('分类频数模式不能提供percentiles或外部权重，也不能启用加权标准差', 'Class frequency cannot accept percentiles or external weights, or enable weighted standard deviation'), 'flag': ('include_weighted_stddev必须是布尔值', 'include_weighted_stddev must be a boolean'), 'band': ('分类频数必须显式选择有效的一基分类波段', 'Class frequency requires an explicit valid one-based class band'), 'zones_band': ('分类频数必须显式选择有效的一基分区波段', 'Class frequency requires an explicit valid one-based zone band'), 'alpha': ('分类频数不能选择alpha作为数据波段', 'Class frequency cannot select alpha as data'), 'complex': ('分类频数不支持所选复数数据或复数alpha', 'Class frequency does not support selected complex data or complex alpha'), 'classes': ('分类频数的有效类别必须为±(2^53−1)内的精确整数', 'Valid frequency classes must be exact integers within plus or minus (2^53-1)'), 'zones': ('分类频数的有效分区须为有符号Int64，浮点编码须为精确安全整数', 'Valid frequency zones must fit signed Int64, with exact safe integers for floating codes'), 'grid': ('分类频数的两个栅格须具有相同尺寸、完整网格及明确等价CRS', 'Class frequency rasters require identical dimensions, complete grids and explicit equivalent CRS')}
@@ -173,14 +189,23 @@ def current(execution, identity, identifier, dag, runtime, language, status):
 def run_scenario(repository, env, client, physical_runner=fixture_call, diagnostic_runner=invalid_diagnostic, lineage_reader=lineage.read_current,
                  *, failed_reader=lineage.read_failed_execution,
                  inventory_reader=lineage.check_execution_inventory):
-    env = dict(env); started = time.monotonic(); budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
-    if not math.isfinite(budget) or budget != 600: raise SuiteError('zonal class frequency business budget must be exactly 600 seconds')
+    env = dict(env); budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
+    deadline = float(env.get('ADDP_ONLINE_ZONAL_CLASS_FREQUENCY_DEADLINE', 'nan'))
+    if not math.isfinite(budget) or budget != 600:
+        raise SuiteError('zonal class frequency business budget must be exactly 600 seconds')
+    if not 0 < deadline-time.monotonic() <= budget:
+        raise SuiteError('zonal statistics requires the fixed Online business deadline')
+    started = deadline-budget
+    operation_deadline = deadline-CLEANUP_RESERVE_SECONDS
+    producer_env = {key:value for key,value in env.items() if key!='ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}
+
     def remaining():
-        left = budget-(time.monotonic()-started)
+        left = operation_deadline-time.monotonic()
         if left <= 0: raise SuiteError('zonal class frequency business budget exhausted')
         return left
     client = BudgetClient(client, remaining); directory = Path(env['ADDP_ONLINE_ARTIFACT_DIR']); directory.mkdir(parents=True, exist_ok=True)
-    stages = []; primary = cleanup_error = report = None
+    stages = []; primary = cleanup_error = report = metadata = None
+    metadata_cleanup_error = None
     def progress(status):
         (directory/'zonal-class-frequency-progress.json').write_bytes(encoded({'suite': SUITE, 'result': status,
             'budget_ms': 600000, 'elapsed_ms': round((time.monotonic()-started)*1000), 'stages': stages}))
@@ -190,25 +215,30 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
         identity = raster.validate_identity(client, tenant, required_permissions=raster.EDITOR_PERMISSIONS)
         engine = positive(env['ADDP_ONLINE_ZONAL_CLASS_FREQUENCY_NFS_ENGINE_ID'], 'NFS engine')
         scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
-        scan = support.wait_for_meta_scan(client, engine, time.monotonic()+remaining(), scope={'targets': list(scopes.values())})
-        items = {name: support.find_fixture_item(client, engine, name, 'zonal source') for name in fixture.SOURCES}
+        initializer, source_identity = view.source_scan_client(env, client, identity, remaining)
+        scan = support.wait_for_meta_scan(initializer, engine, operation_deadline, scope={'targets': list(scopes.values())})
+        scanned = raster.wait_execution(initializer, 'meta', scan, remaining())
+        source_scan_identity = base.validate_scan(scanned, scan, None, tenant, int(source_identity['principal_id']), engine)
+        immutable(directory/'meta-source-scan.json', encoded(scanned))
+        view.check_scan_inventory(client, initializer, scan, [])
+        metadata = PreparedMetadata(env, client, engine, identity, scan, remaining,
+                                    grant_remaining=lambda:deadline-time.monotonic())
+        items = {name: metadata.find(name) for name in fixture.SOURCES}
         sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
-        before = {name: client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload for name, item in items.items()}
-        immutable(directory/'source-meta-before.json', encoded(before))
-        source_scan_identity = base.validate_scan(raster.wait_execution(client, 'meta', scan, remaining()), scan, None, tenant, int(identity['principal_id']), engine)
+        before = {name: metadata.snapshot(item['id']) for name,item in items.items()}
+        immutable(directory/'source-meta-before.json',encoded(before))
         selected = [v for v in array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'runtimes')
                     if v.get('engine_type') == 'geopython_workflow' and v.get('connection_status') == 'online']
         if len(selected) != 1: raise SuiteError('exactly one same-source product Runtime is required')
         runtime = positive(selected[0].get('id'), 'Runtime'); parent = f'addp://engine/{engine}/path/outputs?type=directory'
-        baseline = physical_runner(repository, env, 'oracle', [], remaining()); remaining()
+        baseline = physical_runner(repository, producer_env, 'oracle', [], remaining()); remaining()
         anchor = baseline.get('oracle_sha256'); expected = obj(baseline.get('expectations'), 'independent expectations')
         if set(expected) != set(fixture.CASES) or not isinstance(anchor, str) or not re.fullmatch('[0-9a-f]{64}', anchor): raise SuiteError('sixteen frozen independent expectations required')
-        expected = copy.deepcopy(expected); env['ADDP_ONLINE_ZONAL_CLASS_FREQUENCY_ORACLE_SHA256'] = anchor
+        expected = copy.deepcopy(expected); producer_env['ADDP_ONLINE_ZONAL_CLASS_FREQUENCY_ORACLE_SHA256'] = anchor
         immutable(directory/'zonal-class-frequency-expectations.json', encoded(expected))
         check_physical(baseline, baseline.get('sources'), {}, anchor, [])
         for name in fixture.SOURCES:
             if type(before[name].get('size_bytes')) is not int or before[name]['size_bytes'] != baseline['sources'][name]['size_bytes']: raise SuiteError('physical/Meta source size differs')
-        if base.scan_ids(client) != [scan]: raise SuiteError('unexpected source initialization scan')
         physical_calls, full_checks = 1, 0; cases, failures, names, scans, previous = [], [], [], [], {}
         for index, name in enumerate(fixture.CASES, 1):
             stages.append({'case': name, 'status': 'running'}); progress('running')
@@ -219,25 +249,27 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
             evidence = lineage.collect(env, SUITE, identifier, name, wanted, execution, tenant, int(identity['principal_id']), dag, lineage_reader); remaining()
             facts, output_scan, result = legacy.validate_success(execution, [sources[n] for n in case_inputs(name)], target)
             lineage.validate(facts, wanted, public=True); validate_preview(result.get('final_result'), expected[name], name)
-            if output_scan in scans: raise SuiteError('duplicate automatic CSV scan')
+            if output_scan == scan or output_scan in scans: raise SuiteError('duplicate automatic CSV scan')
             scans.append(output_scan)
             scan_identity = base.validate_scan(raster.wait_execution(client, 'meta', output_scan, remaining()), output_scan, identifier, tenant, int(identity['principal_id']), engine)
             monitor = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,)).payload
             readonly.actor(monitor, identity, 'develop')
             if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'success' or obj(monitor.get('metadata'), 'metadata').get('lineage_facts') != facts: raise SuiteError('Monitor current output lineage differs')
-            names.append(name); native = physical_runner(repository, env, 'verify', names, remaining()); remaining()
+            names.append(name); native = physical_runner(repository, producer_env, 'verify', names, remaining()); remaining()
             check_physical(native, baseline['sources'], previous, anchor, names); previous = copy.deepcopy(native['targets'])
             physical_calls += 1; full_checks += len(names)
-            item0 = support.find_fixture_item(client, engine, 'outputs/'+name, 'CSV')
-            item = client.request('GET', f'/api/v1/meta/items/{item0["id"]}', (200,)).payload
+            item0 = metadata.find('outputs/'+name, binding={'execution':identifier,'scan':output_scan,'locator':target})
+            item = metadata.snapshot(item0['id'])
             size = validate_item(item, native['targets'][name], name, expected[name])
             immutable(directory/('target-'+name+'-meta-before.json'), encoded(item))
             cases.append({'name': name, 'execution_id': identifier, 'target_item_id': item['id'], 'target_locator': target,
                           'automatic_scan_execution_id': output_scan, 'scan_identity': scan_identity, 'size_evidence': size, 'lineage_evidence': evidence, 'physical': native['targets'][name]})
             stages[-1]['status'] = 'passed'; progress('running')
         for case in cases:
-            case['lineage'] = [raster.wait_lineage(client, items[name]['id'], case['target_item_id'], case['execution_id'], remaining()) for name in case_inputs(case['name'])]
-        if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('unexpected automatic scan inventory')
+            case['lineage'] = [{'source_item_id':items[name]['id'],'target_item_id':case['target_item_id'],
+                                'execution_id':case['execution_id']} for name in case_inputs(case['name'])]
+        view.collect_public_lineage(client, [relation for case in cases for relation in case['lineage']], remaining)
+        view.check_scan_inventory(client, initializer, scan, scans)
         edges = {name: source_edges(client, item['id']) for name, item in items.items()}
         known_executions = [case['execution_id'] for case in cases]
         for problem in FAILURES:
@@ -262,7 +294,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                     if obj(execution.get('error_details'), 'error details').get('category') != 'execution_failed': raise SuiteError('wrong failure category')
                     failed_identity = failed_reader(env, identifier, tenant, int(identity['principal_id']), dag)
                     remaining()
-                    diagnostic = diagnostic_runner(repository, env, identifier, problem, language, remaining()); remaining()
+                    diagnostic = diagnostic_runner(repository, producer_env, identifier, problem, language, remaining()); remaining()
                     if diagnostic != {'execution_id': identifier, 'task': 'analysis', 'problem': problem, 'language': language, 'exact_cause': MESSAGES[problem][language == 'en'], 'source': 'develop_runtime_log'}: raise SuiteError('wrong exact failure task/cause')
                     readonly.no_publication(execution)
                     monitor = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,)).payload
@@ -272,9 +304,9 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                     if any(queried.get(key) != execution.get(key) for key in ('error_msg', 'error_details', 'execution_config')): raise SuiteError('query language rewrote stored failure')
                     failure.update(rejection_stage='analysis_node', execution_id=identifier,
                                    diagnostic=diagnostic, internal_execution_identity=failed_identity)
-                if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('failed execution added scan')
+                if base.scan_ids(client) != sorted(scans): raise SuiteError('failed execution added scan')
                 if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
-                native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)
+                native = physical_runner(repository, producer_env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)
                 physical_calls += 1; full_checks += len(names)
                 failures.append(failure)
                 stages[-1]['status'] = 'passed'; progress('running')
@@ -284,25 +316,35 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
             raise SuiteError('exact Develop entry rejection count differs')
         if len(cases) != 16 or len(failures) != 64 or full_checks != 1160 or physical_calls != 81: raise SuiteError('all 16 successes, 64 failures, 1160 CSV checks and 81 physical calls required')
         target_metadata_before = {case['target_item_id']: json.loads((directory/('target-'+case['name']+'-meta-before.json')).read_bytes()) for case in cases}
-        target_metadata_after = {identifier: client.request('GET', f'/api/v1/meta/items/{identifier}', (200,)).payload for identifier in target_metadata_before}
+        target_metadata_after = {identifier: metadata.snapshot(identifier) for identifier in target_metadata_before}
         immutable(directory/'target-meta-after.json', encoded(target_metadata_after))
         if target_metadata_after != target_metadata_before: raise SuiteError('target metadata changed')
-        source_metadata_after = {name: client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload for name, item in items.items()}
+        source_metadata_after = {name: metadata.snapshot(item['id']) for name, item in items.items()}
         immutable(directory/'source-meta-after.json', encoded(source_metadata_after))
         if source_metadata_after != before: raise SuiteError('source metadata changed')
+        view.check_scan_inventory(client, initializer, scan, scans)
         lineage.verify_archive(env, SUITE, cases); remaining()
         immutable(directory/'zonal-class-frequency-expectations.json', encoded(expected))
         report = {'schema_version': 'addp.'+SUITE+'/v1', 'suite': SUITE, 'result': 'passed', 'identity': identity,
                   'run_id': env['ADDP_ONLINE_TEST_RUN_ID'], 'sources': sources, 'runtime_engine_id': runtime,
-                  'source_scan_execution_id': scan, 'source_scan_identity': source_scan_identity,
+                  'source_scan_execution_id': scan, 'source_scan_identity': source_scan_identity, 'metadata_evidence': metadata.path.name,
                   'cases': cases, 'failed_parameters': failures, 'full_target_checks': full_checks, 'physical_verification_calls': physical_calls,
                   'physical': native, 'archived_csvs': native['archived_csvs'], 'archived_oracle': native['archived_oracle'], 'target_metadata_unchanged': True, 'source_unchanged': True, 'oracle_sha256': anchor}
     except BaseException as error: primary = error
     finally:
+        operation_deadline = deadline-1
+        if metadata is not None:
+            try: metadata.cleanup()
+            except BaseException as error: metadata_cleanup_error = error
         try:
-            removed = physical_runner(repository, env, 'cleanup-oracle', [], remaining()); remaining()
+            removed = physical_runner(repository, producer_env, 'cleanup-oracle', [], remaining()); remaining()
             if removed.get('oracle_cache_removed') is not True: raise SuiteError('oracle cleanup proof missing')
         except BaseException as error: cleanup_error = error
+    if metadata_cleanup_error is not None:
+        if cleanup_error is None:
+            cleanup_error = metadata_cleanup_error
+        else:
+            cleanup_error = SuiteError(f'metadata and oracle cleanup failed: {type(metadata_cleanup_error).__name__}/{type(cleanup_error).__name__}')
     if primary is not None:
         progress('failed')
         if cleanup_error is not None: raise SuiteError(str(primary)+'; oracle cleanup also failed: '+type(cleanup_error).__name__) from primary

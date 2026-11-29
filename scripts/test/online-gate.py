@@ -1550,6 +1550,16 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-stream-to-vector-d8-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_STREAM_TO_VECTOR_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-zonal-weighted-stddev-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_ZONAL_WEIGHTED_STDDEV_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-zonal-weighted-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_ZONAL_WEIGHTED_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-zonal-class-frequency-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_ZONAL_CLASS_FREQUENCY_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-zonal-percentiles-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_ZONAL_PERCENTILES_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-zonal-percentile-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_ZONAL_PERCENTILE_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-snap-pour-points-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_SNAP_POUR_POINTS_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-stream-link-d8-persistence":

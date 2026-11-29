@@ -1098,29 +1098,49 @@ test-raster-statistics-percentiles-preparation:
 	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-statistics-percentiles-workflow' -count=1
 
 .PHONY: test-raster-zonal-percentile-online-runner
-test-raster-zonal-percentile-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分区百分位16成功56失败1032次CSV全检及600秒隔离生命周期
+test-raster-zonal-percentile-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-percentile-preparation ## 验证分区百分位16成功56失败1032次CSV全检及600秒隔离生命周期
+
+.PHONY: test-raster-zonal-percentile-preparation
+test-raster-zonal-percentile-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-percentile-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-percentile-persistence-online_test.py scripts/test/online-raster-zonal-percentile-fixture_test.py scripts/test/online-hosted-raster-zonal-percentile-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-percentile-persistence' -count=1
 
 .PHONY: test-raster-zonal-percentiles-online-runner
-test-raster-zonal-percentiles-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分区多百分位16成功80失败1416次CSV全检及600秒隔离生命周期
+test-raster-zonal-percentiles-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-percentiles-preparation ## 验证分区多百分位16成功80失败1416次CSV全检及600秒隔离生命周期
+
+.PHONY: test-raster-zonal-percentiles-preparation
+test-raster-zonal-percentiles-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-percentiles-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-percentiles-persistence-online_test.py scripts/test/online-raster-zonal-percentiles-fixture_test.py scripts/test/online-hosted-raster-zonal-percentiles-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-percentiles-persistence' -count=1
 
 .PHONY: test-raster-zonal-class-frequency-online-runner
-test-raster-zonal-class-frequency-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分区分类频数16成功64失败1160次CSV全检及600秒隔离生命周期
+test-raster-zonal-class-frequency-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-class-frequency-preparation ## 验证分区分类频数16成功64失败1160次CSV全检及600秒隔离生命周期
+
+.PHONY: test-raster-zonal-class-frequency-preparation
+test-raster-zonal-class-frequency-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-class-frequency-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-class-frequency-persistence-online_test.py scripts/test/online-raster-zonal-class-frequency-fixture_test.py scripts/test/online-hosted-raster-zonal-class-frequency-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-class-frequency-persistence' -count=1
 
 .PHONY: test-raster-zonal-weighted-online-runner
-test-raster-zonal-weighted-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分区加权16成功80失败1416次CSV全检及600秒隔离生命周期
+test-raster-zonal-weighted-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-weighted-preparation ## 验证分区加权16成功80失败1416次CSV全检及600秒隔离生命周期
+
+.PHONY: test-raster-zonal-weighted-preparation
+test-raster-zonal-weighted-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-weighted-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-weighted-persistence-online_test.py scripts/test/online-raster-zonal-weighted-fixture_test.py scripts/test/online-hosted-raster-zonal-weighted-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-weighted-persistence' -count=1
 
 .PHONY: test-raster-zonal-weighted-stddev-online-runner
-test-raster-zonal-weighted-stddev-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分区加权16成功98失败1704次CSV全检及600秒隔离生命周期
+test-raster-zonal-weighted-stddev-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-weighted-stddev-preparation ## 验证分区加权16成功98失败1704次CSV全检及600秒隔离生命周期
+
+.PHONY: test-raster-zonal-weighted-stddev-preparation
+test-raster-zonal-weighted-stddev-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-weighted-stddev-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-weighted-stddev-persistence-online_test.py scripts/test/online-raster-zonal-weighted-stddev-fixture_test.py scripts/test/online-hosted-raster-zonal-weighted-stddev-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-weighted-stddev-persistence' -count=1
 
 .PHONY: test-vector-zonal-percentile-online-runner
 test-vector-zonal-percentile-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证矢量面分区百分位16成功48失败904次GeoPackage全检及600秒隔离生命周期
@@ -2005,7 +2025,7 @@ test-graph-online-runner: test-execution-online-ci-runner ## 验证图保护和�
 test-execution-online-ci-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/cleanup-execution.spec.js
 
-test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation test-raster-flow-accumulation-weighted-d8-preparation test-raster-flow-accumulation-area-d8-preparation test-raster-distance-to-stream-d8-preparation test-raster-hand-d8-preparation test-raster-sieve-protected-preparation test-raster-sieve-area-preparation test-raster-boundary-clean-two-rounds-preparation test-raster-region-group-preparation test-raster-proximity-rectangular-preparation test-raster-proximity-orthogonal-preparation test-raster-watershed-d8-preparation test-raster-subcatchments-d8-preparation test-raster-stream-link-d8-preparation test-raster-snap-pour-points-preparation test-raster-stream-to-vector-d8-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
+test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation test-raster-flow-accumulation-weighted-d8-preparation test-raster-flow-accumulation-area-d8-preparation test-raster-distance-to-stream-d8-preparation test-raster-hand-d8-preparation test-raster-sieve-protected-preparation test-raster-sieve-area-preparation test-raster-boundary-clean-two-rounds-preparation test-raster-region-group-preparation test-raster-proximity-rectangular-preparation test-raster-proximity-orthogonal-preparation test-raster-watershed-d8-preparation test-raster-subcatchments-d8-preparation test-raster-stream-link-d8-preparation test-raster-snap-pour-points-preparation test-raster-stream-to-vector-d8-preparation test-raster-zonal-percentile-preparation test-raster-zonal-percentiles-preparation test-raster-zonal-class-frequency-preparation test-raster-zonal-weighted-preparation test-raster-zonal-weighted-stddev-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
 	@bash -n scripts/test/online-hosted-security-gate.sh
 	@python3 -m unittest scripts/test/online-hosted-security-gate_test.py scripts/test/online-preflight_test.py \
 		scripts.test.online-hosted-opengauss-gate_test.OnlineHostedOpenGaussGateTest.test_native_targets_follow_the_product_registry_and_isolate_installer_credentials \

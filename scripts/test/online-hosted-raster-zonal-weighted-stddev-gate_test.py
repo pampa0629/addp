@@ -22,3 +22,10 @@ class HostedZonalWeightedStddevGateTest(base.HostedContourGateTest):
         self.assertNotEqual(result.returncode,0)
         trace=self.host.trace.read_text();self.assertIn('lineage-owner:prepare',trace)
         self.assertNotIn('make:test-online',trace);self.assertFalse(self.host.secrets.exists())
+
+    def test_preparation_identity_is_exact_and_before_business(self):
+        result=self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stderr+result.stdout)
+        trace=self.host.trace.read_text()
+        self.assertLess(trace.index(f'--suite raster-{self.prefix}-persistence'),
+                        trace.index('make:test-online'))
