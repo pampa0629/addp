@@ -2,6 +2,7 @@
 """Sixteen complete GeoPackages, 36 exact failures, 712 real GeoPackage rereads, fixed 600s."""
 from __future__ import annotations
 import copy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib
 import json
@@ -114,6 +115,9 @@ class PointFilePublication:
         self.tenant, self.principal, self.engine = tenant, principal, engine
         self.remaining, self.cleanup_remaining = remaining, cleanup_remaining
         self.directory = directory
+        self.env = env
+        self.meta_observer = None
+        self.file_fingerprints = {}
         self.evidence = {'source_grants': {}, 'approvals': {}, 'productions': {}, 'revocations': [], 'pending': []}
         self.unresolved = {}
         self.grants = registration.DevelopFileReadGrants(
@@ -138,6 +142,7 @@ class PointFilePublication:
         for name in scopes:
             self.evidence['source_grants'][name] = self.grants.grant(
                 self.engine, name, file_format='tiff' if name in fixture.RASTERS else 'geopackage')
+            self.file_fingerprints[name] = self.evidence['source_grants'][name]['item_fingerprint']
             self.write()
         return scan
 
@@ -174,9 +179,69 @@ class PointFilePublication:
             or not proof['scan_execution_id']):
             raise SuiteError('approved target / production Scan / initial Grant binding differs')
         self.evidence['productions'][identifier] = {'grant': grant, 'basic': proof}
+        self.file_fingerprints[full_name] = binding['item_fingerprint']
         self.unresolved.pop(identifier)
         self.write()
         return proof
+
+    def meta_snapshot(self, item_id, name, depth):
+        fingerprint = self.file_fingerprints.get(name)
+        if not fingerprint or type(item_id) is not int or item_id <= 0:
+            raise SuiteError('point Meta evidence target is outside the granted source or produced file scope')
+        path = f'/api/v1/meta/items/{item_id}'
+        visible = obj(self.consumer.request('GET', path, (200,)).payload, 'ordinary User Meta detail')
+        binding = {'id': item_id, 'tenant_id': self.tenant, 'engine_id': self.engine,
+                   'full_name': name, 'item_type': 'file', 'fingerprint': fingerprint,
+                   'scanned_depth': depth, 'scanned_at': visible.get('scanned_at')}
+        format_name = 'tiff' if name in fixture.RASTERS else 'geopackage'
+        descriptor = {'layout': 'single', 'format': format_name,
+                      'data_type': 'media' if format_name == 'tiff' else 'container'}
+        attrs = obj(visible.get('attributes'), 'ordinary User Meta attributes')
+        if (any(type(visible.get(k)) is not int for k in ('id', 'tenant_id', 'engine_id'))
+            or any(visible.get(k) != v for k, v in binding.items())
+            or not isinstance(binding['scanned_at'], str) or not binding['scanned_at']
+            or attrs.get('item') != descriptor or 'size_bytes' in visible or 'storage' in attrs):
+            raise SuiteError('ordinary User Meta identity, scan or protected projection differs')
+
+        now = datetime.now(timezone.utc)
+        if self.meta_observer is None or self.meta_observer[1] <= now + timedelta(seconds=30):
+            self.remaining()
+            client, identity = online_api.manager_service_client(self.env, self.tenant)
+            self.remaining()
+            roles = identity.get('authorization', {}).get('role_assignments', [])
+            if not any(role.get('role_key') == 'tenant.manager_runtime' and
+                       'meta.catalog.read' in role.get('permissions', []) for role in roles):
+                raise SuiteError('point Meta observer lacks the existing Manager catalog qualification')
+            expires = datetime.fromisoformat(identity['token']['expires_at'])
+            if expires.tzinfo is None or expires <= now:
+                raise SuiteError('point Meta observer has no valid expiry')
+            qualification = {k: identity[k] for k in ('principal', 'client', 'context')}
+            qualification.update(role='tenant.manager_runtime', permission='meta.catalog.read')
+            if self.evidence.setdefault('meta_observer', qualification) != qualification:
+                raise SuiteError('point Meta observer identity changed')
+            self.meta_observer = (BudgetClient(client, self.remaining), expires)
+            self.write()
+
+        observed = obj(self.meta_observer[0].request('GET', path, (200,)).payload, 'point Meta facts')
+        raw_attrs = obj(observed.get('attributes'), 'point Meta fact attributes')
+        raw_item = obj(raw_attrs.get('item'), 'point Meta fact file descriptor')
+        size = observed.get('size_bytes')
+        if (any(type(observed.get(k)) is not int for k in ('id', 'tenant_id', 'engine_id'))
+            or any(observed.get(k) != v for k, v in binding.items())
+            or any(raw_item.get(k) != v for k, v in descriptor.items())
+            or type(size) is not int or size <= 0):
+            raise SuiteError('point Meta facts identity, scan or size differs')
+        facts = {**binding, 'size_bytes': size, 'attributes': {'item': descriptor}}
+        if depth == 'deep':
+            types = obj(raw_attrs.get('type_info'), 'point GeoPackage type facts')
+            children = array(obj(types.get('container'), 'point container facts').get('children'), 'point container children')
+            if 'table' in types or 'spatial' in obj(raw_attrs.get('capabilities', {}), 'point file capabilities'):
+                raise SuiteError('point GeoPackage layer facts escaped their container boundary')
+            facts['attributes']['type_info'] = {'container': {'children': [
+                {'name': layer.get('name'), 'child_kind': layer.get('child_kind'),
+                 'native': {'table': obj(layer.get('native'), 'point layer native facts').get('table')}}
+                for layer in (obj(child, 'point container child') for child in children)]}}
+        return visible, facts
 
     def close(self):
         self.issuer.remaining = self.cleanup_remaining
@@ -284,9 +349,12 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         scan = publication.prepare(scopes)
         items = {name: support.find_fixture_item(client, engine, name, 'point sampling source') for name in fixture.SOURCES}
         sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
-        before = {name: client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload for name, item in items.items()}
-        immutable(directory/'source-meta-before.json',encoded(before))
         source_scan_identity = base.validate_scan(raster.wait_execution(publication.issuer, 'meta', scan, remaining()), scan, None, tenant, int(publication.grants.operator), engine)
+        source_snapshots = {name: publication.meta_snapshot(item['id'], name, 'basic') for name, item in items.items()}
+        before = {name: visible for name, (visible, _) in source_snapshots.items()}
+        source_facts_before = {name: facts for name, (_, facts) in source_snapshots.items()}
+        immutable(directory/'source-meta-before.json', encoded(before))
+        immutable(directory/'source-meta-facts-before.json', encoded(source_facts_before))
         selected = [v for v in array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'runtimes')
                     if v.get('engine_type') == 'geopython_workflow' and v.get('connection_status') == 'online']
         if len(selected) != 1: raise SuiteError('exactly one same-source product Runtime is required')
@@ -298,7 +366,8 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         immutable(directory/'raster-sample-points-expectations.json', encoded(expected))
         check_physical(baseline, baseline.get('sources'), {}, anchor, [])
         for name in fixture.SOURCES:
-            if type(before[name].get('size_bytes')) is not int or before[name]['size_bytes'] != baseline['sources'][name]['size_bytes']: raise SuiteError('physical/Meta source size differs')
+            if source_facts_before[name]['size_bytes'] != baseline['sources'][name]['size_bytes']:
+                raise SuiteError(f'physical/Meta source size differs for {name}')
         if base.scan_ids(client) != [scan]: raise SuiteError('unexpected source initialization scan')
         physical_calls, full_checks = 1, 0; cases, failures, names, scans, previous = [], [], [], [], {}
         for index, name in enumerate(fixture.CASES, 1):
@@ -326,12 +395,11 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
             check_physical(native, baseline['sources'], previous, anchor, names); previous = copy.deepcopy(native['targets'])
             physical_calls += 1; full_checks += len(names)
             item0 = support.find_fixture_item(client, engine, 'outputs/'+name, 'GeoPackage')
-            item = client.request('GET', f'/api/v1/meta/items/{item0["id"]}', (200,)).payload
-            actual_size = item.get('size_bytes')
-            if (item.get('fingerprint') != proof['binding']['item_fingerprint'] or item.get('full_name') != 'outputs/'+name
-                or type(actual_size) is not int or actual_size <= 0 or actual_size != native['targets'][name]['size_bytes']):
+            item, item_facts = publication.meta_snapshot(item0['id'], 'outputs/'+name, 'basic')
+            if item_facts['size_bytes'] != native['targets'][name]['size_bytes']:
                 raise SuiteError('formal production item or physical registered size differs')
-            immutable(directory/('target-'+name+'-basic-meta.json'),encoded(item))
+            immutable(directory/('target-'+name+'-basic-public.json'), encoded(item))
+            immutable(directory/('target-'+name+'-basic-meta.json'), encoded(item_facts))
             cases.append({'name': name, 'execution_id': identifier, 'target_item_id': item['id'], 'target_locator': target,
                           'automatic_scan_execution_id': output_scan, 'scan_identity': scan_identity, 'lineage_evidence': evidence, 'physical': native['targets'][name]})
             stages[-1]['status'] = 'passed'; progress('running')
@@ -343,13 +411,14 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         enriched_identity = base.validate_scan(
             raster.wait_execution(publication.issuer, 'meta', enriched, remaining()), enriched, None,
             tenant, int(publication.grants.operator), engine)
+        target_snapshots = {}
         for case in cases:
-            item = client.request('GET', f'/api/v1/meta/items/{case["target_item_id"]}', (200,)).payload
             name = case['name']
-            if item.get('fingerprint') != publication.evidence['productions'][case['execution_id']]['basic']['binding']['item_fingerprint']:
-                raise SuiteError('deep scan changed the registered production identity')
-            case['size_evidence'] = validate_item(item, case['physical'], name, expected[name])
-            immutable(directory/('target-'+name+'-meta-before.json'),encoded(item))
+            item, item_facts = publication.meta_snapshot(case['target_item_id'], 'outputs/'+name, 'deep')
+            target_snapshots[case['target_item_id']] = (item, item_facts)
+            case['size_evidence'] = validate_item(item_facts, case['physical'], name, expected[name])
+            immutable(directory/('target-'+name+'-public-before.json'), encoded(item))
+            immutable(directory/('target-'+name+'-meta-before.json'), encoded(item_facts))
             case['lineage'] = [raster.wait_lineage(client, items[name]['id'], case['target_item_id'], case['execution_id'], remaining()) for name in case_inputs(case['name'])]
         if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('unexpected automatic scan inventory')
         edges = {name: source_edges(client, item['id']) for name, item in items.items()}
@@ -408,13 +477,17 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         if sum(failure['rejection_stage'] == 'develop_entry' for failure in failures) != 10:
             raise SuiteError('exact Develop entry rejection count differs')
         if len(cases) != 16 or len(failures) != 36 or full_checks != 712 or physical_calls != 53: raise SuiteError('all 16 successes, 36 failures, 712 GeoPackage checks and 53 physical calls required')
-        target_metadata_before={case['target_item_id']:json.loads((directory/('target-'+case['name']+'-meta-before.json')).read_bytes())for case in cases}
-        target_metadata_after={identifier:client.request('GET',f'/api/v1/meta/items/{identifier}',(200,)).payload for identifier in target_metadata_before}
-        immutable(directory/'target-meta-after.json',encoded(target_metadata_after))
-        if target_metadata_after != target_metadata_before:raise SuiteError('target metadata changed')
-        source_metadata_after={name:client.request('GET',f'/api/v1/meta/items/{item["id"]}',(200,)).payload for name,item in items.items()}
-        immutable(directory/'source-meta-after.json',encoded(source_metadata_after))
-        if source_metadata_after != before:raise SuiteError('source metadata changed')
+        targets_after = {case['target_item_id']: publication.meta_snapshot(case['target_item_id'], 'outputs/'+case['name'], 'deep')
+                         for case in cases}
+        immutable(directory/'target-public-after.json', encoded({key: visible for key, (visible, _) in targets_after.items()}))
+        immutable(directory/'target-meta-after.json', encoded({key: facts for key, (_, facts) in targets_after.items()}))
+        if targets_after != target_snapshots:
+            raise SuiteError('target metadata changed')
+        sources_after = {name: publication.meta_snapshot(item['id'], name, 'basic') for name, item in items.items()}
+        immutable(directory/'source-meta-after.json', encoded({name: visible for name, (visible, _) in sources_after.items()}))
+        immutable(directory/'source-meta-facts-after.json', encoded({name: facts for name, (_, facts) in sources_after.items()}))
+        if sources_after != source_snapshots:
+            raise SuiteError('source metadata changed')
         lineage.verify_archive(env, SUITE, cases); remaining()
         immutable(directory/'raster-sample-points-expectations.json', encoded(expected))
         report = {'schema_version': 'addp.'+SUITE+'/v1', 'suite': SUITE, 'result': 'passed', 'identity': identity,

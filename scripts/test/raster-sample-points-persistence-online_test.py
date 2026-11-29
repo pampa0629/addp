@@ -41,13 +41,36 @@ class Client:
         self.scans, self.executions, self.scan_parents, self.scan_depth = [], {}, {}, {}
         self.grants, self.approval, self.proofs = {}, {}, {}
         self.read_checks = {}
+        self.meta_reads = []
+        self.fact_mutation = None
         self.issuer = SimpleNamespace(request=self.prepare, timeout=30)
         self.observer = SimpleNamespace(request=self.observe_production, timeout=30)
-        self.items = {name: {'id': i+10, 'full_name': name, 'item_type': 'file', 'size_bytes': 4096, 'fingerprint': hashlib.sha256(f'3:{name}'.encode()).hexdigest(), 'scanned_at': 'now'} for i,name in enumerate(m.fixture.SOURCES)}
+        self.meta = SimpleNamespace(request=self.read_facts, timeout=30)
+        self.items = {}
+        for index, name in enumerate(m.fixture.SOURCES, 10):
+            is_raster = name in m.fixture.RASTERS
+            self.items[name] = {
+                'id': index, 'full_name': name, 'item_type': 'file', 'size_bytes': 4096,
+                'tenant_id': 2, 'engine_id': 3, 'scanned_at': 'now', 'scanned_depth': 'basic',
+                'fingerprint': hashlib.sha256(f'3:{name}'.encode()).hexdigest(),
+                'attributes': {'item': {'layout': 'single', 'format': 'tiff' if is_raster else 'geopackage',
+                                        'data_type': 'media' if is_raster else 'container'}},
+            }
     def locators(self): return {n: f'addp://engine/3/path/{n}?type=file&item_id={self.items[n]["id"]}' for n in m.fixture.SOURCES}
     @staticmethod
     def reply(payload, status=200):
         return SimpleNamespace(payload=copy.deepcopy(payload), raw=json.dumps(payload).encode(), status=status)
+
+    def detail(self, path):
+        return copy.deepcopy(next(item for item in self.items.values() if item['id'] == int(path.rsplit('/',1)[-1])))
+
+    def read_facts(self, method, path, expected):
+        assert method == 'GET' and path.startswith('/api/v1/meta/items/') and expected == (200,)
+        facts = self.detail(path)
+        self.meta_reads.append((facts['full_name'], facts['scanned_depth']))
+        if self.fact_mutation:
+            self.fact_mutation(facts)
+        return self.reply(facts)
 
     def prepare(self, method, path, expected, body=None):
         if path.endswith('/auth/context'):
@@ -57,8 +80,11 @@ class Client:
                 'authorization': {'role_assignments': [{'role_key': m.registration.SOURCE_INITIALIZER_ROLE, 'permissions': sorted(permissions)}]}})
         if path.endswith('/scan/run/manual'):
             scan = 'source-scan' if body['scan_depth'] == 'basic' else 'enrichment-scan'
-            names = m.fixture.SOURCES if scan == 'source-scan' else ('outputs/'+name for name in m.fixture.CASES)
+            names = m.fixture.SOURCES if scan == 'source-scan' else tuple('outputs/'+name for name in m.fixture.CASES)
             assert body['targets'] == [f'addp://engine/3/path/{n}?type=file' for n in names]
+            if scan == 'enrichment-scan':
+                for name in names:
+                    self.items[name].update(scanned_at='enriched', scanned_depth='deep')
             self.scans.append(scan); self.scan_parents[scan] = None; self.scan_depth[scan] = body['scan_depth']
             return self.reply({'execution_id': scan}, 201)
         if path.endswith('/authorization-facts'):
@@ -133,7 +159,13 @@ class Client:
                     'scan_context':{'engine_id':4 if self.scan_fault else 3, 'scan_depth':self.scan_depth[identifier]}}
         elif path.endswith('/workflow-engines'): data = [{'id':7,'engine_type':'geopython_workflow','connection_status':'online'}]
         elif path.endswith('/engines/3/items'): data = list(self.items.values())
-        elif '/meta/items/' in path: data = next(copy.deepcopy(v) for v in self.items.values() if v['id'] == int(path.rsplit('/',1)[-1]))
+        elif '/meta/items/' in path:
+            data = self.detail(path)
+            data.pop('size_bytes')
+            attrs = data['attributes']
+            attrs.pop('storage', None)
+            for child in attrs.get('type_info', {}).get('container', {}).get('children', []):
+                child.pop('native', None)
         elif '/meta/scan/runs?' in path: data = {'total':len(self.scans), 'items':[{'execution_id':n} for n in self.scans]}
         elif '/meta/lineage/graph?' in path:
             data = {'truncated':False,'nodes':[], 'edges':[{'status':'active','relation_kind':'derive','execution_id':'bad'}] if self.added_edge and len(self.executions)>16 else []}
@@ -176,7 +208,7 @@ class Client:
                     {'task_id':'save','engine_id':3,'path':['outputs',target_name],'type':'file','locator':target,'write_mode':'create'}]}}
                 self.scans.append(scan); self.scan_parents[scan] = identifier; self.scan_depth[scan] = 'basic'
                 fingerprint = hashlib.sha256(f'3:{full_name}'.encode()).hexdigest()
-                self.items[full_name] = {'id':1000+len(self.executions),'full_name':full_name,'item_type':'file','size_bytes':256,'fingerprint':fingerprint,'scanned_at':'now','attributes':{'item':{'layout':'single','data_type':'container','format':'geopackage'},'type_info':{'container':{'children':[{'name':'result','child_kind':'layer','native':{'table':'result'}}]}},'capabilities':{}}}
+                self.items[full_name] = {'id':1000+len(self.executions),'full_name':full_name,'item_type':'file','size_bytes':256,'fingerprint':fingerprint,'scanned_at':'now','scanned_depth':'basic','tenant_id':2,'engine_id':3,'attributes':{'item':{'layout':'single','data_type':'container','format':'geopackage'},'type_info':{'container':{'children':[{'name':'result','child_kind':'layer','native':{'table':'result'}}]}},'capabilities':{}}}
                 scope = m.registration.ExactFileReadGrants.target(3, full_name, 'nfs')
                 result_id, request_id = str(uuid.uuid4()), str(uuid.uuid4())
                 binding = dict(item_fingerprint=fingerprint, boundary_hash='a'*64,
@@ -228,8 +260,13 @@ class SamplePointsWorkflowTest(unittest.TestCase):
                 raise m.SuiteError('entry rejection changed the current Develop execution inventory')
         def relation(client, source, target, execution, timeout):
             self.relations.append((source,target,execution));return {'source':source,'target':target,'execution_id':execution}
+        meta_identity = {'principal': {'id':'44','type':'service_principal'}, 'client':{'client_id':'addp-manager'},
+            'context':{'type':'tenant','tenant_id':'2'},
+            'token':{'expires_at':(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()},
+            'authorization':{'role_assignments':[{'role_key':'tenant.manager_runtime','permissions':['meta.catalog.read']}]}}
         with patch.object(m.raster,'wait_lineage',side_effect=relation), \
              patch.object(m.raster,'GatewayClient',return_value=client.issuer), \
+             patch.object(m.online_api,'manager_service_client',return_value=(client.meta, meta_identity)), \
              patch.object(m.online_api,'system_production_observer',return_value=(client.observer, {'principal': 'system'})):
             return m.run_scenario(self.root,self.env,client,worker,reader,failed_reader=failed_reader,inventory_reader=inventory_reader)
     def test_full_matrix_16_success_36_failures_712_checks_and_cleanup(self):
@@ -238,6 +275,8 @@ class SamplePointsWorkflowTest(unittest.TestCase):
         report=self.run_case(client,worker)
         self.assertEqual((len(report['cases']),len(report['failed_parameters']),report['full_target_checks'],report['physical_verification_calls']),(16,36,712,53))
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),712)
+        self.assertCountEqual(client.meta_reads, [(name, 'basic') for name in m.fixture.SOURCES]*2 +
+                              [('outputs/'+name, depth) for name in m.fixture.CASES for depth in ('basic', 'deep', 'deep')])
         self.assertEqual(client.read_checks, {
             **{name: [403, 200, 403] for name in m.fixture.SOURCES},
             **{'outputs/'+name: [200, 403] for name in m.fixture.CASES},
@@ -351,10 +390,29 @@ class SamplePointsWorkflowTest(unittest.TestCase):
                     result=original(method,path,expected,body,headers)
                     if '/meta/items/'in path and len(client.executions)>16:
                         identifier=int(path.rsplit('/',1)[-1]);hit=identifier<1000 if kind=='source'else identifier>=1000
-                        if hit:result.payload['scanned_at']='changed'
+                        if hit:
+                            result.payload['scanned_at']='changed'
+                            next(item for item in client.items.values() if item['id']==identifier)['scanned_at']='changed'
                     return result
                 client.request=request
                 with self.assertRaisesRegex(m.SuiteError,'metadata changed'):self.run_case(client)
+
+    def test_meta_facts_require_the_public_binding_and_exact_physical_size(self):
+        for field, value, error in (
+            ('tenant_id', 99, 'Meta facts identity'),
+            ('fingerprint', 'different', 'Meta facts identity'),
+            ('scanned_depth', 'deep', 'Meta facts identity'),
+            ('size_bytes', True, 'Meta facts identity'),
+            ('size_bytes', 4095, 'physical/Meta source size differs'),
+        ):
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as directory:
+                self.env['ADDP_ONLINE_ARTIFACT_DIR'] = directory
+                client = Client()
+                client.fact_mutation = lambda facts: facts.update({field: value})
+                with self.assertRaisesRegex(m.SuiteError, error):
+                    self.run_case(client)
+                self.assertFalse(client.executions)
+                self.assertTrue(all(grant['revocation'] is not None for grant in client.grants.values()))
 
     def test_exact_point_matrix_two_roles_and_preview_mutations(self):
         sources={n:n for n in m.fixture.SOURCES}

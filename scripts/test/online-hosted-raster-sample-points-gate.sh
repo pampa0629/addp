@@ -34,6 +34,7 @@ source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600
 export ADDP_ONLINE_TEST_RUN_ID="raster-sample-points-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 export MONITOR_URL=http://127.0.0.1:8100 SECURITY_URL=http://127.0.0.1:8194
+export MANAGER_SERVICE_CLIENT_SECRET="$(openssl rand -hex 32)"
 fixture_owned=1
 registry_owned=1
 run_logged docker run -d --name addp-raster-sample-points-registry --label "com.addp.online-runtime=$ONLINE_SUITE" -p 127.0.0.1:5001:5000 registry:2
