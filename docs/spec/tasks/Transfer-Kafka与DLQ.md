@@ -116,6 +116,10 @@
 
 强退场景中，旧执行缺少退出确认。两端的正式 Stop 均等待 45 秒后拒绝。只读核对确认替代执行已退出、破坏性清理操作登记为零，任务和捕获资源仍在。源库实际清单各仅含该任务的一个复制槽和一个 publication。两端的独占环境随后销毁，容器、网络和卷均无残留。
 
+正常停止的双端验收使用同一产品版本 `1d2da2395` 和编排 `bc667d37b`。每端运行两条 PostgreSQL CDC 任务，经 Gateway 停止其中一条，均返回 HTTP 200，执行终态为 `cancelled`。按同一数据库时钟，Kafka 和 Redpanda 的第一条清理记录分别晚于 Worker 退出确认 208 毫秒和 252 毫秒。连接器、源端资源、消费组、任务主题和 ACL 五项清理均成功；独立查询确认受测任务的 Connect 连接器、复制槽、publication 和主题均已删除，已同步的目标行保留。
+
+两端对照任务的四类资源都保留，停止后新增的源端标记由对照任务原执行同步到了目标表。Connect 配置、位点、状态三个共享主题仍分别为 1、25、5 个分区。两份归档保留了任务及执行 ID、退出与清理时间和物理资源清单。[Kafka 正常停止归档](https://github.com/pampa0629/addp/actions/runs/46278212311/artifacts/15317606134) · [Redpanda 正常停止归档](https://github.com/pampa0629/addp/actions/runs/46278212311/artifacts/15317515688)
+
 ### CDC 留存与容量
 
 4. 任务级 CDC topic 固定命名为 `__addp_cdc.<tenant_id>.<task_id>.<capture_generation>`，第一版 1 partition、`cleanup.policy=delete`、默认 `retention.ms=604800000`（7 天）。生产必须同时配置并校验 `retention.bytes`；time/bytes 任一先到即构成真实恢复边界。
