@@ -14,7 +14,7 @@ source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
 case "$continuous_case" in
   full) ;;
-  infra-broker-providers)
+  infra-broker-providers|infra-broker-graceful-stop)
     case "${ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER:?}" in
       redpanda|kafka) export ADDP_INFRA_MESSAGE_PROVIDER="$ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER" ;;
       *) fail 'unknown Infra broker selection' ;;
@@ -42,7 +42,7 @@ hosted_start_platform_infra
 ADDP_ONLINE_SCAN_POSTGRES_ID=$(docker inspect --format '{{.Id}}' addp-postgres)
 [[ "$ADDP_ONLINE_SCAN_POSTGRES_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted scan requires the exact Infra PostgreSQL container ID'
 export ADDP_ONLINE_SCAN_POSTGRES_ID
-if [[ "$continuous_case" == infra-broker-providers ]]; then
+if [[ "$continuous_case" != full ]]; then
   selected=$ADDP_INFRA_MESSAGE_PROVIDER
   other=redpanda
   if [[ "$selected" == redpanda ]]; then other=kafka; fi
@@ -62,7 +62,7 @@ fi
 ADDP_ONLINE_CDC_CONNECT_ID=$(docker inspect --format '{{.Id}}' addp-kafka-connect)
 [[ "$ADDP_ONLINE_CDC_CONNECT_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'CDC metrics require the exact Hosted Connect container ID'
 export ADDP_ONLINE_CDC_CONNECT_ID
-if [[ "$continuous_case" == infra-broker-providers ]]; then
+if [[ "$continuous_case" != full ]]; then
   [[ $(git rev-parse HEAD) == "${GITHUB_SHA:?}" ]] || fail 'CDC provider source identity mismatch'
   [[ $(docker inspect --format '{{.State.Health.Status}}' "$ADDP_ONLINE_CDC_BROKER_ID") == healthy ]] ||
     fail 'selected broker is unhealthy'
@@ -98,7 +98,7 @@ for kind in "${engines[@]}"; do
 done
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
-if [[ "$continuous_case" == full ]]; then
+if [[ "$continuous_case" != infra-broker-providers ]]; then
   run_logged bash business/scripts/online-continuous-fixture.sh verify-clean
 else
   # The proven hard-exit case retains its capture until the owned deployment is destroyed.

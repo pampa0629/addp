@@ -34,6 +34,7 @@ AUTH = '/api/v1/system/auth/context'
 IAM = '/api/v1/system/tenant/role_assignments'
 TERMINAL = {'success', 'failed', 'cancelled', 'timeout'}
 CDC_STOP_REQUEST_TIMEOUT = 60
+CDC_TASK_KINDS = {'cdc', 'cdc-rebuilt', 'cdc-peer'}
 REQUIRED = {'transfer.task.create', 'transfer.task.delete', 'transfer.task.execute', 'transfer.task.read',
             'transfer.task.update', 'monitor.execution.read', 'meta.catalog.read',
             'meta.scan_task.execute', 'meta.scan_task.read', 'system.execution_authorization.create',
@@ -58,6 +59,7 @@ OWNER_FIELDS = set('id execution_id task_id status start_time end_time records_r
 OWNER_METADATA = set('initial_authorization metadata_scan lineage_facts continuous stop_reason recovery_reason recovered_from_execution_id recovery_attempt '
                      'recovery_consecutive_failures recovery_backoff_seconds recovery_not_before recovery_circuit_state'.split())
 PHYSICAL_ACTIONS = {'produce-initial', 'produce-after-recovery', 'produce-invalid', 'mutate-cdc', 'alter-cdc', 'verify-cdc-altered',
+                    'insert-cdc-peer-marker', 'verify-cdc-peer-initial', 'verify-cdc-peer-marker',
                     'verify-kafka-initial', 'verify-kafka-recovered', 'verify-cdc-initial',
                     'verify-cdc-mutated', 'verify-cdc-rebuilt', 'verify-scheduled', 'verify-clean', 'risk-mutate-cdc',
                     'risk-pause-source', 'risk-unpause-source', 'performance-fill', 'performance-clear', 'performance-target-unlock'}
@@ -226,9 +228,10 @@ def lifecycle_events(items, terminal=None):
 
 
 def task_config(kind, pg, kafka):
-    require(kind in {'kafka', 'cdc', 'cdc-rebuilt', 'kafka-graceful'} and pg > 0, 'invalid physical source identity')
-    is_kafka = kind not in {'cdc', 'cdc-rebuilt'}
-    source = {'locator': f'addp://engine/{pg}/path/public/continuous_source?type=table',
+    require(kind in CDC_TASK_KINDS | {'kafka', 'kafka-graceful'} and pg > 0, 'invalid physical source identity')
+    is_kafka = kind not in CDC_TASK_KINDS
+    source_table = 'continuous_scan_sibling' if kind == 'cdc-peer' else 'continuous_source'
+    source = {'locator': f'addp://engine/{pg}/path/public/{source_table}?type=table',
               'data_type': 'table', 'representation': 'native'}
     detection = {'type': 'cdc', 'bootstrap': 'initial_snapshot'}
     if is_kafka:
@@ -1319,11 +1322,12 @@ def verify_cdc_risk_closure(client, tenant, task_id, engine_id, execution_id, na
             raise SuiteError('CDC risk acceptance cleanup failed')
 
 
-def cdc_capture_binding(tenant, task_id, engine_id, generation):
+def cdc_capture_binding(tenant, task_id, engine_id, generation, *, source_table='continuous_source'):
     require_transfer_fixture(tenant, task_id)
     postgres_id = os.environ.get('ADDP_ONLINE_SCAN_POSTGRES_ID', '')
     require(type(generation) is int and generation > 0 and type(engine_id) is int and engine_id > 0
             and os.environ.get('ADDP_ONLINE_CONTINUOUS_PG_ENGINE_ID') == str(engine_id)
+            and source_table in {'continuous_source', 'continuous_scan_sibling'}
             and re.fullmatch(r'[0-9a-f]{64}', postgres_id), 'CDC observation fixture identity mismatch')
     postgres = import_module('scripts.test.execution-retention-readonly-online')
     query = """BEGIN READ ONLY;
@@ -1334,13 +1338,14 @@ JOIN transfer.transfer_tasks t ON t.id=r.task_id AND t.tenant_id=r.tenant_id
 WHERE r.tenant_id=:'tenant'::bigint AND r.task_id=:'task'::bigint
  AND r.generation=:'generation'::bigint AND r.source_engine_id=:'engine'::bigint
  AND r.source_type='postgresql' AND r.source_database='continuous_fixture'
- AND r.source_schema='public' AND r.source_table='continuous_source' AND r.status='running'
+ AND r.source_schema='public' AND r.source_table=:'source_table' AND r.status='running'
  AND t.deleted_at IS NULL AND p.slot_owned AND p.publication_owned;
 COMMIT;
 """
     try:
         binding = json.loads(postgres.sql(query, expected_suite=SUITE, postgres_id=postgres_id,
-            variables={'tenant': tenant, 'task': task_id, 'engine': engine_id, 'generation': generation}))
+            variables={'tenant': tenant, 'task': task_id, 'engine': engine_id, 'generation': generation,
+                       'source_table': source_table}))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         raise SuiteError('CDC observation binding unavailable') from None
     require(isinstance(binding, dict) and set(binding) == {'slot', 'publication', 'connector', 'topic'}
@@ -1352,20 +1357,25 @@ COMMIT;
     return binding
 
 
-def cdc_native_observation(binding):
-    """Exact, read-only physical probes; raw names and responses never enter the report."""
+def cdc_connect_container():
     container_id = os.environ.get('ADDP_ONLINE_CDC_CONNECT_ID', '')
     require(re.fullmatch(r'[0-9a-f]{64}', container_id), 'CDC observation Connect identity mismatch')
+    inspected = subprocess.run(['docker', 'inspect', container_id], check=True,
+                               capture_output=True, text=True, timeout=10)
+    container, = json.loads(inspected.stdout)
+    labels = container['Config']['Labels']
+    require(container['Id'] == container_id and container['State']['Running'] is True
+            and labels.get('com.docker.compose.project') == 'addp-infra'
+            and labels.get('com.docker.compose.service') == 'kafka-connect'
+            and labels.get('com.docker.compose.project.working_dir') == str(ROOT),
+            'CDC observation Connect identity mismatch')
+    return container_id
+
+
+def cdc_native_observation(binding):
+    """Exact, read-only physical probes; raw names and responses never enter the report."""
     try:
-        inspected = subprocess.run(['docker', 'inspect', container_id], check=True,
-                                   capture_output=True, text=True, timeout=10)
-        container, = json.loads(inspected.stdout)
-        labels = container['Config']['Labels']
-        require(container['Id'] == container_id and container['State']['Running'] is True
-                and labels.get('com.docker.compose.project') == 'addp-infra'
-                and labels.get('com.docker.compose.service') == 'kafka-connect'
-                and labels.get('com.docker.compose.project.working_dir') == str(ROOT),
-                'CDC observation Connect identity mismatch')
+        container_id = cdc_connect_container()
         source = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh', 'observe-cdc-source',
                                  binding['slot'], binding['publication']], cwd=ROOT,
                                 check=True, capture_output=True, text=True, timeout=20)
@@ -2149,13 +2159,13 @@ def scheduled_task_body(name, pg):
 
 
 def quiesce_task_for_cleanup(client, task_id, kind, name, current, mutate, outcome):
-    require(kind in {'scheduled', 'kafka', 'cdc', 'cdc-rebuilt', 'kafka-graceful'}, 'unknown cleanup task kind')
+    require(kind in CDC_TASK_KINDS | {'scheduled', 'kafka', 'kafka-graceful'}, 'unknown cleanup task kind')
     if kind == 'scheduled':
         if current.get('enabled') is True:
             mutate(client, f'{OWNER}/task-definitions/{task_id}/pause')
     elif current.get('desired_state') != 'stopped':
         path = f'{OWNER}/task-definitions/{task_id}/stop'
-        if kind in {'cdc', 'cdc-rebuilt'}:
+        if kind in CDC_TASK_KINDS:
             # The formal stop can spend 45 seconds waiting for Worker exit before capture cleanup.
             stop = outcome['cdc_stop'] = {'request_timeout_seconds': CDC_STOP_REQUEST_TIMEOUT}
             started = time.monotonic()
@@ -2200,6 +2210,15 @@ def failure_diagnostic(phase, error):
                'CDC hard-exit runtime boundary differs after Stop': 'cdc_hard_exit_post_stop_mismatch',
                'CDC Stop changed owned capture resources or target rows': 'cdc_retained_resources_mismatch',
                'CDC Stop retained extra source slots or publications': 'cdc_source_capture_inventory_mismatch',
+               'CDC stop receipts unavailable': 'cdc_stop_receipts_unavailable',
+               'CDC Stop cases do not own distinct physical resources': 'cdc_stop_resource_identities_overlap',
+               'CDC Stop cases do not have exactly one active Worker each': 'cdc_stop_initial_workers_mismatch',
+               'CDC Stop physical resources were not present before Stop': 'cdc_stop_initial_resources_missing',
+               'CDC Stop did not reach the formal terminal state': 'cdc_stop_terminal_state_mismatch',
+               'CDC Stop did not record every cleanup operation after the Worker exit': 'cdc_stop_receipt_order_mismatch',
+               'CDC Stop removed the wrong physical resources': 'cdc_stop_resource_scope_mismatch',
+               'CDC Stop peer marker was not committed': 'cdc_stop_peer_marker_commit_failed',
+               'CDC Stop did not preserve the peer execution and both target rowsets': 'cdc_stop_peer_state_mismatch',
                'CDC paused backlog did not match the event batch': 'cdc_paused_backlog_mismatch',
                'CDC paused target changed': 'cdc_paused_target_changed',
                'CDC resume task progress mismatch': 'cdc_resume_progress_mismatch',
@@ -2323,10 +2342,7 @@ def cdc_broker_partition(topic):
     return topics[0]['partitions'][0]
 
 
-def verify_cdc_broker_resume(client, tenant, task_id, engine_id, initial, faults, compare, phase, record):
-    require_transfer_fixture(tenant, task_id)
-    platform = import_module('scripts.test.execution-retention-readonly-online')
-    pg_id = os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID']
+def cdc_selected_broker_image():
     provider, broker_id = (os.environ[name] for name in ('ADDP_INFRA_MESSAGE_PROVIDER', 'ADDP_ONLINE_CDC_BROKER_ID'))
     broker, = json.loads(subprocess.check_output(['docker', 'inspect', broker_id], text=True, timeout=10))
     labels = broker['Config']['Labels']
@@ -2336,7 +2352,14 @@ def verify_cdc_broker_resume(client, tenant, task_id, engine_id, initial, faults
             and labels.get('com.docker.compose.project.working_dir') == str(ROOT)
             and 'platform-broker' in broker['NetworkSettings']['Networks']['addp-network']['Aliases'],
             'refusing an unowned Infra broker')
-    record(broker_image=broker['Config']['Image'])
+    return broker['Config']['Image']
+
+
+def verify_cdc_broker_resume(client, tenant, task_id, engine_id, initial, faults, compare, phase, record):
+    require_transfer_fixture(tenant, task_id)
+    platform = import_module('scripts.test.execution-retention-readonly-online')
+    pg_id = os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID']
+    record(broker_image=cdc_selected_broker_image())
 
     def platform_facts():
         statement = """BEGIN READ ONLY;
@@ -2495,13 +2518,109 @@ def verify_cdc_hard_exit_stop(client, mutate, tenant, task_id, engine_id, name, 
             'target_rows_retained': True, 'no_destructive_cleanup': True}
 
 
+def cdc_stop_receipts(tenant, task_id, execution_id):
+    require_transfer_fixture(tenant, task_id)
+    postgres = import_module('scripts.test.execution-retention-readonly-online')
+    query = """BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
+SELECT jsonb_build_object('worker_exited_at', s.stopped_at, 'capture_status', r.status,
+ 'capture_stopped_at', r.stopped_at,
+ 'operations', COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', o.kind, 'status', o.status,
+  'created_at', o.created_at, 'completed_at', o.completed_at,
+  'after_worker_exit', s.stopped_at < o.created_at,
+  'exact_capture', o.capture_resource_id = r.id) ORDER BY o.kind)
+  FROM transfer.cleanup_operations o WHERE o.tenant_id=s.tenant_id AND o.task_id=s.task_id), '[]'::jsonb))
+FROM transfer.runtime_sessions s JOIN transfer.capture_resources r
+ ON r.tenant_id=s.tenant_id AND r.task_id=s.task_id AND r.generation=1
+WHERE s.tenant_id=:'tenant'::bigint AND s.task_id=:'task'::bigint AND s.execution_id=:'execution';
+COMMIT;
+"""
+    try:
+        return json.loads(postgres.sql(query, expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID'],
+                          variables={'tenant': tenant, 'task': task_id, 'execution': canonical_uuid(execution_id)}))
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        raise SuiteError('CDC stop receipts unavailable') from None
+
+
+def verify_cdc_graceful_stop(client, mutate, compare, tenant, engine, selected, peer):
+    ready = {'task_present': True, 'sessions': 1, 'open': 1, 'selected': 1, 'selected_open': 1, 'operations': 0}
+    cases = (selected, peer)
+    bindings = [cdc_capture_binding(tenant, task['id'], engine, 1, source_table=task['source']) for task in cases]
+    require(all(bindings[0][field] != bindings[1][field] for field in bindings[0]),
+            'CDC Stop cases do not own distinct physical resources')
+    require(all(runtime_cleanup_facts(tenant, task['id'], task['execution']) == ready for task in cases),
+            'CDC Stop cases do not have exactly one active Worker each')
+    shared_topics = {os.environ[f'KAFKA_CONNECT_{kind}_TOPIC'] for kind in ('CONFIG', 'OFFSET', 'STATUS')}
+    require(len(shared_topics) == 3, 'CDC Stop Connect internal topics are not distinct')
+    connect = cdc_connect_container()
+
+    def observe():
+        raw = subprocess.run(['docker', 'exec', connect, 'curl', '-fsS', '--max-time', '5',
+                              'http://127.0.0.1:8083/connectors'], capture_output=True, text=True, check=True, timeout=10)
+        connectors = set(json.loads(raw.stdout))
+        topics = {row['name']: (row['partitions'], row['replicas'])
+                  for row in json.loads(cdc_broker_command('topic', 'list', '--internal', '--format', 'json'))}
+        observed = []
+        for task, binding in zip(cases, bindings):
+            source = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh', 'observe-cdc-stop-source',
+                                     binding['slot'], binding['publication'], task['source']], cwd=ROOT,
+                                    check=True, capture_output=True, text=True, timeout=20)
+            observed.append({**json.loads(source.stdout), 'connector_present': binding['connector'] in connectors,
+                             'topic_present': binding['topic'] in topics})
+        return observed, {name: topics[name] for name in sorted(shared_topics & topics.keys())}
+
+    before, shared_before = observe()
+    present = dict.fromkeys(('slot_present', 'publication_present', 'bound', 'connector_present', 'topic_present'), True)
+    require(before == [present, present] and shared_topics == shared_before.keys(),
+            'CDC Stop physical resources were not present before Stop')
+    actor = API.GatewayClient(client.base_url, client.token, CDC_STOP_REQUEST_TIMEOUT)
+    path = f"{OWNER}/task-definitions/{selected['id']}"
+    started = time.monotonic()
+    mutate(actor, path + '/stop', {'confirmed': True, 'confirmation_text': selected['name']})
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    stopped = client.request('GET', path, (200,)).payload
+    API.assert_tenant(stopped, tenant, 'CDC Stop task')
+    require(stopped.get('id') == selected['id'] and stopped.get('desired_state') == 'stopped'
+            and (stopped.get('capture') or {}).get('status') == 'stopped', 'CDC Stop did not reach the formal terminal state')
+    wait_status(client, selected['execution'], 'cancelled')
+    compare(selected['execution'], 'cancelled')
+    receipts = cdc_stop_receipts(tenant, selected['id'], selected['execution'])
+    expected = {'capture_connector', 'capture_source', 'capture_group', 'capture_topic', 'capture_acl'}
+    operations = receipts['operations']
+    require(receipts['capture_status'] == 'stopped' and receipts['worker_exited_at'] and receipts['capture_stopped_at']
+            and len(operations) == len(expected) and {item['kind'] for item in operations} == expected
+            and all(item['status'] == 'succeeded' and item['after_worker_exit'] is True
+                    and item['exact_capture'] is True and item['completed_at'] for item in operations),
+            'CDC Stop did not record every cleanup operation after the Worker exit')
+    expected_after = [dict.fromkeys(present, False), present]
+    after, shared_after = observe()
+    require(after == expected_after and shared_after == shared_before,
+            'CDC Stop removed the wrong physical resources')
+    require(physical('insert-cdc-peer-marker'), 'CDC Stop peer marker was not committed')
+    until(lambda: physical('verify-cdc-peer-marker'))
+    require(physical('verify-cdc-initial') and runtime_cleanup_facts(tenant, peer['id'], peer['execution']) == ready
+            and cdc_capture_binding(tenant, peer['id'], engine, 1, source_table=peer['source']) == bindings[1],
+            'CDC Stop did not preserve the peer execution and both target rowsets')
+    wait_status(client, peer['execution'], 'running')
+    compare(peer['execution'])
+    return {'stop_http_status': 200, 'stop_elapsed_ms': elapsed_ms, 'stopped_execution_status': 'cancelled',
+            'worker_exit_and_cleanup': receipts, 'connect_shared_topics': shared_after,
+            'stopped': {'task_id': selected['id'], 'execution_id': selected['execution'],
+                        'before': before[0], 'after': after[0]},
+            'peer': {'task_id': peer['id'], 'execution_id': peer['execution'], 'before': before[1], 'after': after[1],
+                     'running_after_marker': True, 'marker_target_rows_verified': True},
+            'capture_identity_sha256': [
+                {key: hashlib.sha256(value.encode()).hexdigest() for key, value in binding.items()} for binding in bindings],
+            'stopped_target_rows_retained': True}
+
+
 def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_id, pg, kafka, report, checkpoint, faults, *, preparer):
     report.update(schema_version='addp.online-suite/v1', suite=SUITE, run_id=run_id, tenant_id=str(tenant),
                   result='failed', checks=[], resources=[], executions=[], cleanup='not_started',
                   history_cleanup='pending_deployment_destruction', uncertain_mutation=False)
     tasks = []
     scenario_failed = False
-    provider_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'infra-broker-providers'
+    continuous_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
     hard_task = None
     graceful = None
 
@@ -2522,7 +2641,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         name = f'online-{run_id}-{kind}'
         result = mutate(client, f'{OWNER}/task-definitions',
                         {'name': name, 'task_type': 'sync', 'enabled': False, 'auto_scan_metadata': kind != 'kafka-graceful',
-                         'batch_size': 1000 if kind in {'cdc', 'cdc-rebuilt'} else 100, 'config': task_config(kind, pg, kafka)}, (201,))
+                         'batch_size': 1000 if kind in CDC_TASK_KINDS else 100, 'config': task_config(kind, pg, kafka)}, (201,))
         task_id = API.require_positive_int(result, 'id')
         API.assert_tenant(result, tenant, 'continuous task')
         tasks.append((task_id, kind, name))
@@ -2580,7 +2699,24 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             'ancestor_nodes_verified': len(boundary['ancestors']), 'scans': [], 'target_only_verified': False}
         def target_scan(kind, fields={'id', 'label'}):
             return wait_target_scan(pg, tenant, f'continuous_{kind}_target', fields, boundary)
-        if provider_case:
+        if continuous_case == 'infra-broker-graceful-stop':
+            phase('cdc_initial')
+            cases = []
+            for kind, source, initial_probe in (('cdc', 'continuous_source', 'verify-cdc-initial'),
+                                                 ('cdc-peer', 'continuous_scan_sibling', 'verify-cdc-peer-initial')):
+                task_id = create(kind)
+                execution = launch(task_id, http_timeout=60)
+                until(lambda: physical(initial_probe))
+                cases.append({'id': task_id, 'execution': execution, 'source': source, 'name': tasks[-1][2]})
+            report['infra_broker_cdc'] = {'provider': os.environ['ADDP_INFRA_MESSAGE_PROVIDER'],
+                                          'source_commit': os.environ['GITHUB_SHA'],
+                                          'broker_image': cdc_selected_broker_image()}
+            phase('cdc_stop')
+            report['cdc_graceful_stop'] = verify_cdc_graceful_stop(client, mutate, compare, tenant, pg, *cases)
+            report['checks'].append('cdc_graceful_worker_exit_precedes_owned_capture_cleanup_and_peer_keeps_syncing')
+            phase('cleanup')
+            return
+        if continuous_case == 'infra-broker-providers':
             phase('cdc_initial')
             task_id = create('cdc')
             initial = launch(task_id)
@@ -2893,13 +3029,19 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         phase('cleanup')
     finally:
         previously_uncertain = report['uncertain_mutation']
-        clean = cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, hard_task=hard_task, graceful=graceful)
+        if continuous_case == 'infra-broker-graceful-stop' and scenario_failed:
+            # Preserve the failed observation without reissuing Stop; the outer runner destroys the owned instance.
+            report.update(cleanup='failed', cleanup_tasks=[], residual_resources=len(tasks))
+            checkpoint()
+            clean = False
+        else:
+            clean = cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, hard_task=hard_task, graceful=graceful)
         report['uncertain_mutation'] |= previously_uncertain
         if not clean and not scenario_failed:
             report['failure'] = failure_diagnostic('cleanup', SuiteError('continuous task cleanup failed'))
             checkpoint()
             raise SuiteError('continuous task cleanup failed')
-        if provider_case and clean and not scenario_failed:
+        if continuous_case != 'full' and clean and not scenario_failed:
             require(not report['uncertain_mutation'], 'an uncertain mutation cannot pass')
             report['result'] = 'passed'
             checkpoint()
@@ -2931,7 +3073,9 @@ def main():
         faults = FAULTS.HostedFaults()  # Local/shared deployments fail before any network or mutation.
         require(os.environ.get('ADDP_ONLINE_TEST') == '1', 'standard Online entrypoint required')
         tenant = int(os.environ['ADDP_ONLINE_TEST_TENANT_ID'])
-        provider_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'infra-broker-providers'
+        case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
+        require(case in {'full', 'infra-broker-providers', 'infra-broker-graceful-stop'}, 'unknown continuous acceptance case')
+        provider_case = case != 'full'
         pg = int(os.environ['ADDP_ONLINE_CONTINUOUS_PG_ENGINE_ID'])
         kafka = None if provider_case else int(os.environ['ADDP_ONLINE_CONTINUOUS_KAFKA_ENGINE_ID'])
         require(tenant > 1 and pg > 0 and (provider_case or kafka > 0 and pg != kafka),

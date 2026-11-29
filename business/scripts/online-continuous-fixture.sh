@@ -62,7 +62,8 @@ INSERT INTO public.continuous_source VALUES (1,'business-value-sentinel-initial'
 CREATE TABLE public.continuous_scan_sibling (id bigint PRIMARY KEY, label text NOT NULL);
 INSERT INTO public.continuous_scan_sibling VALUES (1,'business-value-sentinel-sibling'),(2,'business-value-sentinel-sibling');
 SQL
-    if [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-providers ]]; then
+    if [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-providers &&
+          "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-graceful-stop ]]; then
       kafka_network=(-p 127.0.0.1:29094:29094)
       export CONTINUOUS_KAFKA_BOOTSTRAP=127.0.0.1:29094
       if [ "$native_network" = 1 ]; then
@@ -87,7 +88,7 @@ root=Path(os.environ['ADDP_ONLINE_SECRET_DIR'])
 descriptors={
  'pg':{'name':'Hosted continuous PostgreSQL','description':'Disposable PostgreSQL CDC source and target','engine_type':'postgresql','engine_origin':'general','connection_info':{'host':os.environ['CONTINUOUS_PG_HOST'],'port':5432,'database':'continuous_fixture','user':'postgres','password':os.environ['POSTGRES_PASSWORD'],'sslmode':'disable'}},
 }
-if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') != 'infra-broker-providers':
+if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') not in {'infra-broker-providers', 'infra-broker-graceful-stop'}:
  descriptors['kafka']={'name':'Hosted business Kafka','description':'Disposable business Kafka continuous source','engine_type':'kafka','engine_origin':'general','connection_info':{'bootstrap_servers':os.environ['CONTINUOUS_KAFKA_BOOTSTRAP']}}
 for kind,value in descriptors.items():
  fd=os.open(root/f'continuous-{kind}.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -130,6 +131,40 @@ FROM pg_replication_slots s CROSS JOIN wal w
 JOIN pg_publication p ON p.pubname=:'publication' WHERE s.slot_name=:'slot';
 COMMIT;
 SQL
+    ;;
+  observe-cdc-stop-source)
+    [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-graceful-stop &&
+       "${2:-}" =~ ^[a-z0-9_]{1,63}$ && "${3:-}" =~ ^[a-z0-9_]{1,63}$ &&
+       ( "${4:-}" == continuous_source || "${4:-}" == continuous_scan_sibling ) ]] || fail 'exact CDC stop resources required'
+    psql_owned -q -v slot="$2" -v publication="$3" -v source="$4" <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
+SELECT json_build_object(
+ 'slot_present', EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name=:'slot'),
+ 'publication_present', EXISTS(SELECT 1 FROM pg_publication WHERE pubname=:'publication'),
+ 'bound', EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name=:'slot' AND slot_type='logical'
+                 AND plugin='pgoutput' AND database=current_database())
+  AND EXISTS(SELECT 1 FROM pg_publication WHERE pubname=:'publication' AND NOT puballtables)
+  AND (SELECT count(*) FROM pg_publication_tables WHERE pubname=:'publication')=1
+  AND EXISTS(SELECT 1 FROM pg_publication_tables
+             WHERE pubname=:'publication' AND schemaname='public' AND tablename=:'source'));
+COMMIT;
+SQL
+    ;;
+  insert-cdc-peer-marker)
+    [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-graceful-stop ]] || fail 'CDC stop case required'
+    psql_owned -c "INSERT INTO public.continuous_scan_sibling VALUES (3,'business-value-sentinel-peer-after-stop');" >/dev/null
+    ;;
+  verify-cdc-peer-initial|verify-cdc-peer-marker)
+    [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-graceful-stop ]] || fail 'CDC stop case required'
+    expected='1|business-value-sentinel-sibling
+2|business-value-sentinel-sibling'
+    if [[ "$action" == verify-cdc-peer-marker ]]; then
+      expected="$expected
+3|business-value-sentinel-peer-after-stop"
+    fi
+    actual=$(psql_owned -q -c "SET statement_timeout='3s'; SELECT id,label FROM public.continuous_cdc_peer_target ORDER BY id LIMIT 4;" 2>/dev/null) || exit 2
+    [ "$actual" = "$expected" ] || exit 3
     ;;
   alter-cdc) psql_owned -c "ALTER TABLE public.continuous_source ADD COLUMN scan_extra text; UPDATE public.continuous_source SET scan_extra='business-value-sentinel-added' WHERE id=1;" >/dev/null ;;
   risk-mutate-cdc)

@@ -115,6 +115,34 @@ elif args[0]=='exec' and 'produce' in args:
         self.assertFalse(any('addp-continuous-kafka-online-disposable' in call for call in calls if call[0] == 'run'))
         self.assertEqual(self.run_fixture('stop', ADDP_ONLINE_CONTINUOUS_CASE='infra-broker-providers').returncode, 0)
 
+    def test_graceful_stop_peer_fixtures_are_exact_and_only_available_in_that_case(self):
+        case = {'ADDP_ONLINE_CONTINUOUS_CASE': 'infra-broker-graceful-stop'}
+        result = self.run_fixture('start', **case)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.secret / 'continuous-pg.json').is_file())
+        self.assertFalse((self.secret / 'continuous-kafka.json').exists())
+        scopes = ('slot_peer', 'publication_peer', 'continuous_scan_sibling')
+        present = {'slot_present': True, 'publication_present': True, 'bound': True}
+        observed = self.run_fixture('observe-cdc-stop-source', *scopes, SOURCE_OBSERVATION=json.dumps(present), **case)
+        self.assertEqual(json.loads(observed.stdout), present)
+        query = (self.root / 'source-observation.sql').read_text()
+        for fragment in ('BEGIN READ ONLY;', "slot_name=:'slot'", "pubname=:'publication'", "tablename=:'source'"):
+            self.assertIn(fragment, query)
+        self.assertNotEqual(self.run_fixture('observe-cdc-stop-source', *scopes).returncode, 0)
+        self.assertNotEqual(self.run_fixture('observe-cdc-stop-source', *scopes[:2], 'other_table', **case).returncode, 0)
+        initial = '1|business-value-sentinel-sibling\n2|business-value-sentinel-sibling'
+        marked = initial + '\n3|business-value-sentinel-peer-after-stop'
+        self.assertEqual(self.run_fixture('verify-cdc-peer-initial', PHYSICAL_ROWS=initial, **case).returncode, 0)
+        self.assertNotEqual(self.run_fixture('verify-cdc-peer-marker', PHYSICAL_ROWS=initial, **case).returncode, 0)
+        self.assertEqual(self.run_fixture('insert-cdc-peer-marker', **case).returncode, 0)
+        self.assertEqual(self.run_fixture('verify-cdc-peer-marker', PHYSICAL_ROWS=marked, **case).returncode, 0)
+        self.assertNotEqual(self.run_fixture('verify-cdc-peer-marker', PHYSICAL_ROWS=marked + '\n4|extra', **case).returncode, 0)
+        calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        self.assertEqual(sum(any('INSERT INTO public.continuous_scan_sibling VALUES (3,' in argument for argument in call)
+                             for call in calls), 1)
+        self.assertFalse(any('addp-continuous-kafka-online-disposable' in call for call in calls if call[0] == 'run'))
+        self.assertEqual(self.run_fixture('stop', **case).returncode, 0)
+
     def test_separate_source_descriptors_have_private_credentials_and_real_host_address(self):
         result = self.run_fixture('start')
         self.assertEqual(result.returncode, 0, result.stderr)

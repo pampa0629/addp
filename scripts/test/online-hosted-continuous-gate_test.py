@@ -108,7 +108,10 @@ class HostedContinuousGateTest(unittest.TestCase):
         keys = re.findall(r"(?m)^      ([A-Za-z0-9_]+):", dispatch_inputs)
         self.assertLessEqual(len(keys), 25)
         self.assertIn("native_case", keys)
-        self.assertIn("inputs.native_case == 'infra-broker-providers' && '[\"redpanda\",\"kafka\"]'", workflow)
+        continuous = workflow.split('  continuous-hosted-t4:', 1)[1].split('\n  redis-hosted-t4:', 1)[0]
+        selected = """contains(fromJSON('["infra-broker-providers","infra-broker-graceful-stop"]'), inputs.native_case)"""
+        self.assertEqual(continuous.count(selected), 3)
+        self.assertIn(selected + """ && '["redpanda","kafka"]' || '["redpanda"]'""", continuous)
 
     def test_formal_start_identity_two_engines_gate_truth_and_cleanup(self):
         result = self.gate()

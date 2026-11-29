@@ -273,6 +273,79 @@ class ContinuousRunnerTest(unittest.TestCase):
             self.assertEqual(report['cleanup_tasks'][0]['result'], 'retained_for_deployment' if verified else 'failed')
             actor.request.assert_not_called()
 
+    def test_graceful_cdc_stop_checks_exit_order_and_isolated_physical_effects(self):
+        selected = {'id': 7, 'execution': UUID, 'name': 'owned', 'source': 'continuous_source'}
+        peer = {'id': 8, 'execution': 'bbbbbbbb-2222-4222-8222-222222222222', 'name': 'peer',
+                'source': 'continuous_scan_sibling'}
+        owned_binding, peer_binding = [
+            dict(slot=f'slot_{task}', publication=f'pub_{task}', connector=f'connect_{task}', topic=f'__addp_cdc.2.{task}.1')
+            for task in (7, 8)]
+        present = dict.fromkeys(('slot_present', 'publication_present', 'bound'), True)
+        active = {'task_present': True, 'sessions': 1, 'open': 1, 'selected': 1, 'selected_open': 1, 'operations': 0}
+        shared = {'KAFKA_CONNECT_CONFIG_TOPIC': 'configs', 'KAFKA_CONNECT_STATUS_TOPIC': 'status',
+                  'KAFKA_CONNECT_OFFSET_TOPIC': 'offsets'}
+
+        for change in ('none', 'early_cleanup', 'peer_connector_gone', 'shared_topic_gone', 'target_topic_retained'):
+            with self.subTest(change=change):
+                client = M.API.GatewayClient('http://127.0.0.1:8000', 'private-token', 10)
+                mutate, compare = unittest.mock.Mock(), unittest.mock.Mock()
+                receipts = {'capture_status': 'stopped', 'worker_exited_at': 'time-worker', 'capture_stopped_at': 'time-stop',
+                    'operations': [{'kind': 'capture_' + kind, 'status': 'succeeded',
+                                    'after_worker_exit': change != 'early_cleanup', 'exact_capture': True, 'completed_at': 'time-op'}
+                                   for kind in ('connector', 'source', 'group', 'topic', 'acl')]}
+                read = SimpleNamespace(payload={'id': 7, 'tenant_id': 2, 'desired_state': 'stopped',
+                                                'capture': {'status': 'stopped'}})
+                topics = [{'name': name, 'partitions': 1, 'replicas': 1}
+                          for name in (*shared.values(), owned_binding['topic'], peer_binding['topic'])]
+                after = [topic for topic in topics if not
+                         (topic['name'] == owned_binding['topic'] and change != 'target_topic_retained') and not
+                         (topic['name'] == 'configs' and change == 'shared_topic_gone')]
+                poll = [json.dumps(value) for value in
+                        [[owned_binding['connector'], peer_binding['connector']], present, present,
+                         [] if change == 'peer_connector_gone' else [peer_binding['connector']],
+                         dict.fromkeys(present, False), present]]
+                calls = [SimpleNamespace(stdout=value) for value in poll]
+                with patch.dict(os.environ, shared), patch.object(client, 'request', return_value=read), \
+                        patch.object(M, 'cdc_capture_binding', side_effect=[owned_binding, peer_binding, peer_binding]), \
+                        patch.object(M, 'runtime_cleanup_facts', return_value=active), \
+                        patch.object(M, 'cdc_connect_container', return_value='c' * 64), \
+                        patch.object(M, 'cdc_broker_command', side_effect=[json.dumps(topics), json.dumps(after)]), \
+                        patch.object(M.subprocess, 'run', side_effect=calls), patch.object(M, 'wait_status'), \
+                        patch.object(M, 'cdc_stop_receipts', return_value=receipts), \
+                        patch.object(M, 'physical', return_value=True) as physical:
+                    args = (client, mutate, compare, 2, 10, selected, peer)
+                    if change == 'none':
+                        proof = M.verify_cdc_graceful_stop(*args)
+                        self.assertEqual(proof['stop_http_status'], 200)
+                        self.assertTrue(proof['peer']['marker_target_rows_verified'])
+                        self.assertTrue(all(proof['stopped']['before'].values()))
+                        self.assertFalse(any(proof['stopped']['after'].values()))
+                        self.assertEqual(set(proof['connect_shared_topics']), set(shared.values()))
+                        self.assertEqual(physical.call_args_list, [unittest.mock.call(name) for name in
+                           ('insert-cdc-peer-marker', 'verify-cdc-peer-marker', 'verify-cdc-initial')])
+                    else:
+                        with self.assertRaises(M.SuiteError):
+                            M.verify_cdc_graceful_stop(*args)
+                        physical.assert_not_called()
+                mutate.assert_called_once()
+                actor, path, request = mutate.call_args.args
+                self.assertEqual(actor.timeout, 60)
+                self.assertEqual((path, request), (M.OWNER + '/task-definitions/7/stop',
+                                                  {'confirmed': True, 'confirmation_text': 'owned'}))
+
+    def test_graceful_stop_reads_receipts_only_for_the_exact_task_and_invocation(self):
+        sample = {'operations': [], 'worker_exited_at': None}
+        sql = self.mock_scan_observer(sample)
+        self.assertEqual(M.cdc_stop_receipts(2, 7, UUID), sample)
+        query, = sql.call_args.args
+        self.assertIn('BEGIN READ ONLY;', query)
+        self.assertIn('s.stopped_at < o.created_at', query)
+        self.assertIn('o.capture_resource_id = r.id', query)
+        self.assertEqual(sql.call_args.kwargs['variables'], {'tenant': 2, 'task': 7, 'execution': UUID})
+        with self.assertRaises(M.SuiteError):
+            M.cdc_stop_receipts(3, 7, UUID)
+        sql.assert_called_once()
+
     def test_hard_exit_requires_exact_old_session_refusal_and_no_delete_intent(self):
         path = M.OWNER + '/task-definitions/7'
         before = {'task_present': True, 'sessions': 3, 'open': 1, 'selected': 1,
@@ -1331,13 +1404,15 @@ class CDCTaskObservationTest(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(postgres, 'sql', return_value=json.dumps(binding)) as sql:
             self.assertEqual(M.cdc_capture_binding(2, 7, 10, 1), binding)
             self.assertEqual(sql.call_args.kwargs, {'expected_suite':M.SUITE, 'postgres_id':'a'*64,
-                'variables':{'tenant':2,'task':7,'engine':10,'generation':1}})
+                'variables':{'tenant':2,'task':7,'engine':10,'generation':1,'source_table':'continuous_source'}})
             query = sql.call_args.args[0]
-            for text in ['BEGIN READ ONLY', 'p.slot_owned AND p.publication_owned', "r.generation=:'generation'", "r.source_engine_id=:'engine'", "r.source_table='continuous_source'"]:
+            for text in ['BEGIN READ ONLY', 'p.slot_owned AND p.publication_owned', "r.generation=:'generation'", "r.source_engine_id=:'engine'", "r.source_table=:'source_table'"]:
                 self.assertIn(text, query)
             for args in [(1,7,10,1),(2,7,11,1),(2,7,10,0)]:
                 with self.assertRaises(M.SuiteError): M.cdc_capture_binding(*args)
             sql.assert_called_once()
+            self.assertEqual(M.cdc_capture_binding(2, 7, 10, 1, source_table='continuous_scan_sibling'), binding)
+            self.assertEqual(sql.call_args.kwargs['variables']['source_table'], 'continuous_scan_sibling')
 
     def test_native_probe_pins_connect_and_reads_only_exact_two_attributes(self):
         binding = {'slot':'owned_slot', 'publication':'owned_pub', 'connector':'owned-connector'}
