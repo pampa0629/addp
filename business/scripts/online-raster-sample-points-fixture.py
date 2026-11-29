@@ -305,7 +305,9 @@ def runtime_worker(action, root, names=()):
 
 def main(action):
     secret = guard()
-    if action in {'start', 'stop'}: return NFSExport(PREFIX, command).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+    if action in {'start', 'stop'}:
+        return NFSExport(PREFIX, command, publication_staging=True).lifecycle(
+            action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root = owned_root(secret); state = secret/(PREFIX+'-source.json')
     args = sys.argv[2:]; script_sha=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if action=='oracle':args=[script_sha]
