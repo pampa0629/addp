@@ -98,4 +98,17 @@ for kind in "${engines[@]}"; do
 done
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
-run_logged bash business/scripts/online-continuous-fixture.sh verify-clean
+if [[ "$continuous_case" == full ]]; then
+  run_logged bash business/scripts/online-continuous-fixture.sh verify-clean
+else
+  # The proven hard-exit case retains its capture until the owned deployment is destroyed.
+  run_logged jq -e --arg provider "$selected" --arg source "$GITHUB_SHA" '
+    .result == "passed" and .cleanup == "passed" and .uncertain_mutation == false and
+    .infra_broker_cdc.provider == $provider and .infra_broker_cdc.source_commit == $source and
+    .cdc_hard_exit.no_destructive_cleanup == true and .cdc_hard_exit.capture_retained == true and
+    .cdc_hard_exit.source_slot_count == 1 and .cdc_hard_exit.source_publication_count == 1 and
+    .expected_deployment_residuals == 1 and .residual_resources == 1 and
+    .cleanup_tasks == [{kind: "cdc", result: "retained_for_deployment",
+                       step: "deployment_destruction", task_id: .cdc_hard_exit.task_id}]
+  ' "$ADDP_ONLINE_ARTIFACT_DIR/transfer-continuous-events.json"
+fi

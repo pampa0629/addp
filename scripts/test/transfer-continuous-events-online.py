@@ -2199,6 +2199,7 @@ def failure_diagnostic(phase, error):
                'CDC Stop did not retain the stopped task': 'cdc_stopped_definition_mismatch',
                'CDC hard-exit runtime boundary differs after Stop': 'cdc_hard_exit_post_stop_mismatch',
                'CDC Stop changed owned capture resources or target rows': 'cdc_retained_resources_mismatch',
+               'CDC Stop retained extra source slots or publications': 'cdc_source_capture_inventory_mismatch',
                'CDC paused backlog did not match the event batch': 'cdc_paused_backlog_mismatch',
                'CDC paused target changed': 'cdc_paused_target_changed',
                'CDC resume task progress mismatch': 'cdc_resume_progress_mismatch',
@@ -2483,11 +2484,14 @@ def verify_cdc_hard_exit_stop(client, mutate, tenant, task_id, engine_id, name, 
     require(cdc_capture_binding(tenant, task_id, engine_id, 1) == binding
             and cdc_broker_partition(topic)['high_watermark'] == tail and physical('verify-cdc-mutated'),
             'CDC Stop changed owned capture resources or target rows')
-    cdc_native_observation(binding)
+    source, _ = cdc_native_observation(binding)
+    require(source.get('slot_count') == 1 and source.get('publication_count') == 1,
+            'CDC Stop retained extra source slots or publications')
     return {'task_id': task_id, 'initial_execution': initial, 'recovered_execution': recovered,
             'stop_http_status': 500, 'stop_reason': 'runtime_stop_deadline', 'stop_elapsed_ms': elapsed_ms,
             'request_timeout_seconds': CDC_STOP_REQUEST_TIMEOUT, 'before': before, 'after': after,
             'replacement': replacement, 'task_retained': True, 'capture_retained': True,
+            'source_slot_count': source['slot_count'], 'source_publication_count': source['publication_count'],
             'target_rows_retained': True, 'no_destructive_cleanup': True}
 
 

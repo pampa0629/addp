@@ -221,7 +221,8 @@ class ContinuousRunnerTest(unittest.TestCase):
         after = {**before, 'open': 1}
         error = {'error': 'wait for database CDC target apply runtime to stop: '
                           'timed out waiting for continuous runtime of task 7 to stop'}
-        for change in ('none', 'other_error', 'early', 'old_also_closed', 'cleanup_dispatched', 'capture_changed'):
+        for change in ('none', 'other_error', 'early', 'old_also_closed', 'cleanup_dispatched',
+                       'capture_changed', 'extra_slot', 'missing_publication_count'):
             with self.subTest(change=change):
                 client = M.API.GatewayClient('http://127.0.0.1:8000', 'private-token', 10)
                 read = unittest.mock.Mock(return_value=SimpleNamespace(
@@ -230,19 +231,24 @@ class ContinuousRunnerTest(unittest.TestCase):
                 original = {**after, 'selected_open': 0} if change == 'old_also_closed' else after
                 replacement = {**after, 'selected_open': 0, 'operations': int(change == 'cleanup_dispatched')}
                 final_binding = {**binding, 'slot': 'changed'} if change == 'capture_changed' else binding
+                inventory = {'slot_count': 2 if change == 'extra_slot' else 1}
+                if change != 'missing_publication_count':
+                    inventory['publication_count'] = 1
                 with patch.object(client, 'request', read), \
                         patch.object(M.time, 'monotonic', side_effect=[0, 44 if change == 'early' else 45.01]), \
                         patch.object(M, 'runtime_cleanup_facts', side_effect=[before, original, replacement]) as witness, \
                         patch.object(M, 'cdc_capture_binding', side_effect=[binding, final_binding]), \
                         patch.object(M, 'cdc_broker_partition', return_value={'high_watermark': 9}), \
                         patch.object(M, 'physical', return_value=True), \
-                        patch.object(M, 'cdc_native_observation') as native, patch.object(M, 'wait_status') as terminal:
+                        patch.object(M, 'cdc_native_observation', return_value=(inventory, {})) as native, \
+                        patch.object(M, 'wait_status') as terminal:
                     args = (client, mutate, 2, 7, 10, 'owned', (topic, connector), UUID, recovered)
                     if change == 'none':
                         proof = M.verify_cdc_hard_exit_stop(*args)
                         self.assertEqual(proof['stop_http_status'], 500)
                         self.assertEqual(proof['stop_elapsed_ms'], 45010)
                         self.assertTrue(proof['no_destructive_cleanup'])
+                        self.assertEqual((proof['source_slot_count'], proof['source_publication_count']), (1, 1))
                         self.assertEqual(proof['after']['selected_open'], 1)
                         self.assertEqual(proof['replacement']['selected_open'], 0)
                         self.assertEqual(witness.call_args_list, [unittest.mock.call(2, 7, execution)

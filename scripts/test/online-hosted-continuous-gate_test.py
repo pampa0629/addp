@@ -1,4 +1,5 @@
 from importlib import import_module
+import json
 import os
 import re
 from pathlib import Path
@@ -124,6 +125,32 @@ class HostedContinuousGateTest(unittest.TestCase):
         self.assertIn("docker inspect --format '{{.Id}}' addp-kafka-connect", SCRIPT.read_text())
         self.assertIn('export ADDP_ONLINE_CDC_CONNECT_ID', SCRIPT.read_text())
         self.assertIn('playwright install --with-deps chromium', trace)
+
+    def test_broker_case_requires_the_exact_retention_receipt_before_deployment_destruction(self):
+        postflight = SCRIPT.read_text().split('run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"\n', 1)[1]
+        receipt_path = self.host.artifacts / 'transfer-continuous-events.json'
+        self.host.artifacts.mkdir(exist_ok=True)
+        source = 'a' * 40
+        valid = {'result': 'passed', 'cleanup': 'passed', 'uncertain_mutation': False,
+                 'infra_broker_cdc': {'provider': 'kafka', 'source_commit': source},
+                 'cdc_hard_exit': {'task_id': 7, 'no_destructive_cleanup': True, 'capture_retained': True,
+                                   'source_slot_count': 1, 'source_publication_count': 1},
+                 'expected_deployment_residuals': 1, 'residual_resources': 1,
+                 'cleanup_tasks': [{'kind': 'cdc', 'result': 'retained_for_deployment',
+                                    'step': 'deployment_destruction', 'task_id': 7}]}
+        for altered in ({}, {'uncertain_mutation': True}, {'residual_resources': 2},
+                        {'infra_broker_cdc': {'provider': 'redpanda', 'source_commit': source}},
+                        {'cleanup_tasks': [{**valid['cleanup_tasks'][0], 'task_id': 8}]},
+                        {'cdc_hard_exit': {**valid['cdc_hard_exit'], 'source_slot_count': 2}},
+                        {'cdc_hard_exit': {**valid['cdc_hard_exit'], 'source_publication_count': None}},
+                        {'cdc_hard_exit': {**valid['cdc_hard_exit'], 'capture_retained': False}}):
+            with self.subTest(altered=altered):
+                receipt_path.write_text(json.dumps({**valid, **altered}))
+                result = subprocess.run(['bash', '-euc', 'run_logged() { "$@"; }\n' + postflight],
+                    env={**os.environ, 'continuous_case': 'infra-broker-providers', 'selected': 'kafka',
+                         'GITHUB_SHA': source, 'ADDP_ONLINE_ARTIFACT_DIR': str(self.host.artifacts)},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, int(bool(altered)), result.stdout + result.stderr)
 
     def test_suite_failure_still_destroys_owned_application_business_and_infra(self):
         result = self.gate(ADDP_TEST_SUITE_FAIL='1')

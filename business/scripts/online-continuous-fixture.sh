@@ -119,6 +119,8 @@ SELECT json_build_object(
    AND (SELECT count(*) FROM pg_publication_tables WHERE pubname=:'publication')=1
    AND EXISTS(SELECT 1 FROM pg_publication_tables WHERE pubname=:'publication'
               AND schemaname='public' AND tablename='continuous_source'),
+ 'slot_count', (SELECT count(*) FROM pg_replication_slots),
+ 'publication_count', (SELECT count(*) FROM pg_publication),
  'slot_active', s.active, 'wal_status', s.wal_status,
  'retained_wal_bytes', pg_wal_lsn_diff(w.current_lsn,s.restart_lsn)::text,
  'unacknowledged_wal_bytes', pg_wal_lsn_diff(w.current_lsn,s.confirmed_flush_lsn)::text,

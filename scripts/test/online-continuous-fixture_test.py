@@ -230,6 +230,7 @@ elif args[0]=='exec' and 'produce' in args:
     def test_source_observer_is_readonly_exact_named_and_refuses_foreign_or_wildcard(self):
         native = json.dumps({'identity_matches':True, 'slot_active':True, 'wal_status':'reserved',
                              'retained_wal_bytes':'42', 'unacknowledged_wal_bytes':'2',
+                             'slot_count':1, 'publication_count':1,
                              'safe_wal_size_bytes':None, 'wal_keep_unlimited':True})
         result = self.run_fixture('observe-cdc-source','owned_slot','owned_pub',SOURCE_OBSERVATION=native)
         self.assertEqual(result.returncode,0,result.stderr)
@@ -237,6 +238,8 @@ elif args[0]=='exec' and 'produce' in args:
         query = (self.root / 'source-observation.sql').read_text()
         for text in ['BEGIN READ ONLY', "s.slot_name=:'slot'", "p.pubname=:'publication'", "tablename='continuous_source'", "s.slot_type='logical'", "s.plugin='pgoutput'"]:
             self.assertIn(text,query)
+        self.assertIn("'slot_count', (SELECT count(*) FROM pg_replication_slots)", query)
+        self.assertIn("'publication_count', (SELECT count(*) FROM pg_publication)", query)
         calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
         self.assertTrue(any('slot=owned_slot' in call and 'publication=owned_pub' in call for call in calls))
         self.assertNotEqual(self.run_fixture('observe-cdc-source','owned_slot','owned_pub',BAD_OWNER='1').returncode,0)
