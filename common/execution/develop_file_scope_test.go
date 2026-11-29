@@ -231,3 +231,34 @@ func TestDevelopMultiFileTargetsBindOrderAndRejectRepeatedLeaves(t *testing.T) {
 		}
 	}
 }
+
+func TestDevelopMixedRasterScopeBindsBothSourcesAndExactOutput(t *testing.T) {
+	ref := developReferences()
+	ref[1].Target = plugin.FileItemPath(11, "sources/grid.tif")
+	ref[1].Format = "tiff"
+	intent := developIntentFixture(t, true)
+	intent.Sources[0].Target = ref[1].Target
+	intent.Targets[0].Target = plugin.FileItemPath(12, "outputs/result.tiff")
+	scope, err := NewDevelopBoundFileScope(*intent, ref, []string{"3"})
+	if err != nil || scope.ValidateAgainstIntent(*intent) != nil {
+		t.Fatalf("exact mixed scope was rejected: %v", err)
+	}
+	changed := scope.Clone()
+	changed.Sources = changed.Sources[:0]
+	for _, source := range scope.Sources {
+		if source.Format == "tiff" {
+			changed.Sources = append(changed.Sources, source)
+		}
+	}
+	if changed.Validate() == nil {
+		t.Fatal("raster-only protected scope was accepted")
+	}
+	changed = scope.Clone()
+	changed.Targets[0].Target = plugin.FileItemPath(12, "outputs/other.tiff")
+	if changed.ValidateAgainstIntent(*intent) == nil {
+		t.Fatal("unbound COG target was accepted")
+	}
+	if DevelopFileTargetFormat(plugin.FileItemPath(12, "outputs/result.png")) != "" {
+		t.Fatal("unadmitted result format")
+	}
+}

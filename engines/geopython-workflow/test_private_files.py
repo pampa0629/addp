@@ -332,3 +332,90 @@ def test_private_files_geojson_uses_same_transport_and_original_runner(tmp_path)
         assert status['outputs'] == []
     finally:
         assert files.cleanup(CREATOR)['cleanup'] == 'passed'
+
+
+@pytest.mark.parametrize("publish_raster", [False, True])
+def test_private_mixed_raster_and_geopackage_use_exact_local_parts(tmp_path, publish_raster):
+    import geopandas as gpd
+    import numpy as np
+    from osgeo import gdal, osr
+    from shapely.geometry import Point
+    from addp_common.workflow_runtime.admission import AdmissionLimits, ExecutionAdmission
+
+    raw, _ = _manifest(tmp_path)
+    source = tmp_path / "original.tif"
+    raster = gdal.GetDriverByName("GTiff").Create(str(source), 3, 3, 1, gdal.GDT_Int16)
+    raster.SetGeoTransform((0, 1, 0, 3, 0, -1))
+    crs = osr.SpatialReference()
+    crs.ImportFromEPSG(3857)
+    raster.SetSpatialRef(crs)
+    raster.GetRasterBand(1).WriteArray(np.arange(9, dtype=np.int16).reshape(3, 3))
+    raster = None
+    points = tmp_path / "points.gpkg"
+    gpd.GeoDataFrame({"weight": [23], "business": ["keep"]}, geometry=[Point(1.5, 1.5)], crs=3857).to_file(points)
+    contents = (points.read_bytes(), source.read_bytes())
+    raw["inputs"] = [{"node_id": node, "format": kind, "size_bytes": str(len(data)),
+                      "sha256": hashlib.sha256(data).hexdigest()}
+                     for node, kind, data in zip(("points", "raster"), ("geopackage", "tiff"), contents)]
+    tasks = [
+        {"id": "points", "operator": "load", "depends_on": [], "params": {}},
+        {"id": "raster", "operator": "raster_load", "depends_on": [], "params": {}},
+    ]
+    references = {"input_gdf": {"$ref": "points"}}
+    if publish_raster:
+        tasks.extend([
+            {"id": "compute", "operator": "raster_interpolate_idw", "depends_on": ["raster", "points"],
+             "params": {**references, "reference_raster": {"$ref": "raster"}, "field": "weight", "radius_metres": 2}},
+            {"id": "save", "operator": "raster_save", "depends_on": ["compute"],
+             "params": {"input_raster": {"$ref": "compute"}, "profile": "cog", "blocksize": 128}},
+        ])
+    else:
+        tasks.extend([
+            {"id": "compute", "operator": "raster_sample_points", "depends_on": ["raster", "points"],
+             "params": {**references, "input_raster": {"$ref": "raster"}, "band": 1}},
+            {"id": "save", "operator": "save", "depends_on": ["compute"],
+             "params": {"input_df": {"$ref": "compute"}, "mode": "fail"}},
+        ])
+    raw["workflow_json"] = json.dumps({"tasks": tasks})
+    manifest = FileManifest.parse(raw)
+    assert manifest.raster and manifest.output_formats == (("tiff",) if publish_raster else ("geopackage",))
+    bad = {**raw, "inputs": [{**raw["inputs"][0], "format": "tiff"}, raw["inputs"][1]]}
+    with pytest.raises(PrivateFileError, match="WORKFLOW_MISMATCH"):
+        FileManifest.parse(bad)
+    tasks[1]["params"]["access_plan"] = {"source": {"path": str(source)}}
+    with pytest.raises(PrivateFileError, match="WORKFLOW_MISMATCH"):
+        FileManifest.parse({**raw, "workflow_json": json.dumps({"tasks": tasks})})
+
+    bounds = AdmissionLimits(1, 1)
+    admission = ExecutionAdmission(bounds, bounds)
+    files = PrivateFiles(manifest, CREATOR, parent=tmp_path)
+    try:
+        for index, data in enumerate(contents):
+            files.put_input(CREATOR, index, io.BytesIO(data))
+        with admission.direct(2):
+            files.start(CREATOR, "en", admission=admission, cache_bytes=64 << 20)
+            assert admission.snapshot()["waiting"] == 1
+            assert files.status(CREATOR)["execution"]["status"] == "pending"
+        assert files.worker.wait(45) and files.worker.stopped()
+        receipt = files.status(CREATOR)
+        assert receipt["execution"]["status"] == "success", receipt
+        with files.open_output(CREATOR, 0) as stream:
+            result = stream.read()
+        assert receipt["outputs"][0]["sha256"] == hashlib.sha256(result).hexdigest()
+        if publish_raster:
+            physical = gdal.Open(str(files.output_path(0)))
+            assert physical.GetMetadataItem("LAYOUT", "IMAGE_STRUCTURE") == "COG"
+            np.testing.assert_array_equal(physical.ReadAsArray(), np.full((3, 3), 23))
+            assert physical.GetSpatialRef().IsSame(crs)
+            artifact = receipt["execution"]["all_results"]["save"]
+            assert artifact["profile"] == "cog" and artifact["size_bytes"] == len(result)
+            assert str(files.directory) not in json.dumps(artifact)
+        else:
+            data = gpd.read_file(files.output_path(0))
+            assert data["sample_value"].tolist() == [4] and data["sample_status"].tolist() == ["ok"] and data["business"].tolist() == ["keep"]
+            assert data.geometry.iloc[0].equals(Point(1.5, 1.5))
+            assert data.crs.to_epsg() == 3857
+        assert (points.read_bytes(), source.read_bytes()) == contents
+    finally:
+        assert files.cleanup(CREATOR) == {"cleanup": "passed"}
+        assert not files.directory.exists()

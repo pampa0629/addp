@@ -12,7 +12,7 @@ import private_execution
 from private_execution import PrivateWorkflowProcess
 
 
-def _blocked_worker(directory, workflow, language, deadline):
+def _blocked_worker(directory, workflow, language, deadline, cache_bytes=None):
     (Path(directory) / "entered").write_text("entered")
     while True:
         time.sleep(1)

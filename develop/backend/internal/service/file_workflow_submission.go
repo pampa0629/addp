@@ -70,6 +70,25 @@ func (e *DevExecutor) privateFileSource(ctx context.Context, tenant uint, node, 
 	}
 }
 
+func (e *DevExecutor) privateTIFFSource(ctx context.Context, tenant uint, node, locator string) (*execution.DevelopFileSourceIntent, error) {
+	target, err := fileWorkflowLocatorPath(locator)
+	if err != nil || e.metaClient == nil {
+		return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+	}
+	if _, err = plugin.RequireFileLeafPath(target); err != nil {
+		return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+	}
+	item, err := e.metaClient.GetItemSnapshot(ctx, tenant, target.EngineID, 0, target.StringPath())
+	if err != nil || item.ItemType != "file" {
+		return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+	}
+	descriptor := dataitem.DescriptorFromAttributes(item.Attributes)
+	if descriptor.Layout != format.LayoutSingle || descriptor.DataType != datatype.Media || descriptor.Format != string(format.FormatTIFF) {
+		return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+	}
+	return &execution.DevelopFileSourceIntent{NodeID: node, Target: target}, nil
+}
+
 func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execution.TaskExecution, sources []execution.DevelopFileSourceIntent, credential string) error {
 	tenant := item.TenantID
 	if item.ParentExecutionID == nil {
@@ -96,11 +115,12 @@ func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execu
 	tasks, _ := workflowTasksFromInterface(definition["tasks"])
 	var targets []execution.DevelopFileTargetIntent
 	for _, task := range tasks {
-		if stringParam(task, "operator") != "save" {
+		operator := stringParam(task, "operator")
+		if operator != "save" && operator != "raster_save" {
 			continue
 		}
 		params, _ := task["params"].(map[string]interface{})
-		target, err := fileWorkflowSaveTarget(stringParam(task, "id"), params)
+		target, err := fileWorkflowSaveTarget(operator, stringParam(task, "id"), params)
 		if err != nil {
 			return &ExecutionParametersError{Cause: err}
 		}
@@ -117,7 +137,7 @@ func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execu
 		return &ExecutionParametersError{Cause: errFileWorkflowInputs}
 	}
 	// The same projection proves full source/target coverage before persistence;
-	// mixed sources and caller-supplied connections never enter a pending row.
+	// unbound I/O and caller-supplied connections never enter a pending row.
 	raw, err := json.Marshal(item.ExecutionConfig)
 	if err != nil {
 		return &ExecutionParametersError{Cause: errFileWorkflowInputs}

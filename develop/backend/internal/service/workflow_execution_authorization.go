@@ -142,6 +142,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	engineEffects := make(map[uint]map[string]struct{})
 	allEffects := make(map[string]struct{})
 	var fileSources []commonExecution.DevelopFileSourceIntent
+	var rasterSources []map[string]interface{}
 	fileEffectsAllowed := true
 	for index, task := range tasks {
 		operatorName := strings.TrimSpace(stringParam(task, "operator"))
@@ -151,7 +152,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		}
 		for _, effect := range operator.Effects {
 			allEffects[effect] = struct{}{}
-			if effect != "read" && !(operator.EngineType == "geopython_workflow" && operator.ID == "save" && effect == "write") {
+			if effect != "read" && !(operator.EngineType == "geopython_workflow" && (operator.ID == "save" || operator.ID == "raster_save") && effect == "write") {
 				fileEffectsAllowed = false
 			}
 		}
@@ -164,6 +165,9 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 			if source != nil {
 				fileSources = append(fileSources, *source)
 			}
+		}
+		if operator.EngineType == "geopython_workflow" && operator.ID == "raster_load" {
+			rasterSources = append(rasterSources, task)
 		}
 		adapter, hasAdapter := workflowOperatorAdapterSpecFor(operator.EngineType, operator.ID)
 		if !hasAdapter {
@@ -228,6 +232,14 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		}
 		if _, readOnly := allEffects["read"]; !readOnly {
 			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+		}
+		for _, task := range rasterSources {
+			params, _ := task["params"].(map[string]interface{})
+			source, err := e.privateTIFFSource(ctx, tenantID, stringParam(task, "id"), stringParam(params, "locator"))
+			if err != nil {
+				return nil, err
+			}
+			fileSources = append(fileSources, *source)
 		}
 		return &workflowExecutionAuthorizationPlan{fileSources: fileSources}, nil
 	}

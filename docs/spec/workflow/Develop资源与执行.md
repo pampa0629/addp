@@ -202,6 +202,8 @@ Python 实现的 Workflow Runtime 应共享 `common-python` 中的协议执行�
 
 ### 受控文件输入与执行私有意图
 
+涉及受保护 GeoPackage 的栅矢混合 DAG 将自包含 NFS TIFF 一并冻结进原私有意图。Runtime 的 `raster_load` 从当次私有传输目录读取对应 TIFF，`raster_save` 用原 COG 编码器生成当次私有文件；正式写入由 Develop 在原精确批准及租约内完成。普通 User 的功能权限、源 read Grant、独立目标批准保持现行规则。仅支持 `raster_save` 的 `profile=cog/write_mode=create`，保留原业务诊断、产物摘要、扫描和本次执行血缘。
+
 受控文件签发的身份入口分别为 User 的 `POST /auth/execution-authorizations/develop-file-workflows` 与固定 Develop Service 的 `POST /runtime/execution-authorizations/develop-file-workflows`，各自使用现有身份与功能权限 Guard，进入同一 Intent／Scope 封存机制。不得把 User 功能权限与机器权限声明为 any-of，不保留 GeoJSON 专线。
 
 GeoPython 的 NFS 单文件 GeoPackage 与 MinIO 单文件 GeoJSON 共用执行私有文件链：公开 `load` 只保存 locator，Develop 根据 Meta 可信格式与完整单文件边界冻结来源，System 独立核验当前 read Grant 并封存格式、边界与实际来源引擎版本。数据授权不依赖 deep scan 或文件内容完整性。Develop 在源保护内取得完整字节并保存实际读取会话证据，随后经同一私有传输交给 Runtime；Runtime 仅按序号及受支持格式生成本次执行目录中的私有文件路径。删除 `load.geojson`、专用 GeoJSON 访问 API 和内存内容注入，不保留旁路或兼容入口。
@@ -210,7 +212,7 @@ GeoPython 的 NFS 单文件 GeoPackage 与 MinIO 单文件 GeoJSON 共用执行�
 
 执行详情页显式读取本人当次明细，复用共享表格和分页；仅允许用户选择实际完整表格中的有限数值列求和，不推断业务字段或单位，不将实例面积之和解释为去重面积。浏览器独立保存当次结果，最多每 5 秒通过同一专业入口复核，按服务端截止独立清空；复核失败、身份或权限变化、切换 execution／离开结果页／卸载时立即清空并丢弃在途旧响应，不把明细写回历史或浏览器持久存储。过期只提示当次明细不可用，不自动重算。下载复用正式 `POST /executions/{execution_id}/exports`、Common 导出会话及 Transfer bounded ad-hoc sync；仅接受完整、有界、只读的当次专业表格，首期格式为 CSV，不用客户端 CSV 绕过导出保护。
 
-GeoJSON 保留原 8 MiB 上限、WGS84 FeatureCollection 内容约束及读取前后 ETag／长度／修改时间一致性检查；GeoPackage 保留独立文件、事务关联文件与原生结构检查。两者都按实际读取时的当前授权、租约和来源版本校验，不将读取一致性结论作为 Grant 条件。新增 MinIO GeoJSON 输入本阶段只读；保存仍只允许原 NFS GeoPackage 来源的精确新建链，不扩展输出范围。
+GeoJSON 保留原 8 MiB 上限、WGS84 FeatureCollection 内容约束及读取前后 ETag／长度／修改时间一致性检查；GeoPackage 保留独立文件、事务关联文件与原生结构检查。两者都按实际读取时的当前授权、租约和来源版本校验，不将读取一致性结论作为 Grant 条件。MinIO GeoJSON 参与的 DAG 只读。只使用已绑定 NFS 来源的根执行可在独立批准下新建精确 GeoPackage，绑定自包含 TIFF 时也可新建 COG。
 
 沿[授权上下文 5.2.4](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)及[Runtime 私有文件协议](HTTP协议.md#工作流执行私有文件)，Develop 在同一 Owner 事务保存原 `common.task_executions` pending 及 `develop.file_executions` 私有记录。根手动执行使用当前 User 凭据签发；手动或定时 Orchestrator 子执行使用同 Tenant 固定 Develop Service 调用同一签发机制的父执行入口。定时父执行复用既有 Task Authorization Subject 与 due claim，System 依据 common 权威父子行解析本次冻结的真实 User，核验相同 Actor／成员关系／授权版本、相同 manual／scheduled 触发方式及当前权限。子执行冻结父执行 UUID、attempt 与 lease 摘要；签发、准入与每次实际读取都核验同一父执行仍运行、租约有效且未换代，并复核当前源授权与原冻结 Engine 版本，不以 Service 身份替代用户数据权限。子执行继续只读，不新增业务输出；Develop 根执行仍只允许手动，不新增本模块调度器或任务主体类型。
 

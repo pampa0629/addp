@@ -445,3 +445,33 @@ func fileSubmissionDiscovery(t *testing.T) *OperatorDiscoveryService {
 		},
 	}
 }
+
+func TestPrivateMixedRasterFreezesExactInputsAndCOGTarget(t *testing.T) {
+	raw := json.RawMessage(`{"content":{"workflow_definition":{"tasks":[
+		{"id":"points","operator":"load","params":{"locator":"addp://engine/11/path/source/points.gpkg?type=file"},"depends_on":[]},
+		{"id":"grid","operator":"raster_load","params":{"locator":"addp://engine/12/path/source/grid.tif?type=file","source_crs":"EPSG:3857"},"depends_on":[]},
+		{"id":"sample","operator":"raster_interpolate_idw","params":{"input_gdf":{"$ref":"points"},"reference_raster":{"$ref":"grid"},"field":"weight","radius_metres":10},"depends_on":["points","grid"]},
+		{"id":"save","operator":"raster_save","params":{"input_raster":{"$ref":"sample"},"profile":"cog","write_mode":"create","target_parent_locator":"addp://engine/13/path/outputs?type=directory","target_name":"result.tif","blocksize":128},"depends_on":["sample"]}
+	]}}}`)
+	facts := client.DevelopFileExecutionFacts{ConfigJSON: raw, Intent: execution.DevelopFileIntent{
+		Sources: []execution.DevelopFileSourceIntent{{NodeID: "points", Target: plugin.FileItemPath(11, "source/points.gpkg")}, {NodeID: "grid", Target: plugin.FileItemPath(12, "source/grid.tif")}},
+		Targets: []execution.DevelopFileTargetIntent{{NodeID: "save", Target: plugin.FileItemPath(13, "outputs/result.tif"), Mode: "fail"}},
+	}}
+	projected, err := fileWorkflowRuntimeDefinition(&facts)
+	if err != nil || strings.Contains(projected, "addp://") || strings.Contains(projected, "write_mode") ||
+		!strings.Contains(projected, `"source_crs":"EPSG:3857"`) || !strings.Contains(projected, `"blocksize":128`) {
+		t.Fatalf("unexpected private projection: %s; %v", projected, err)
+	}
+	for _, changed := range []string{
+		strings.Replace(string(raw), "source/grid.tif", "source/elsewhere.tif", 1),
+		strings.Replace(string(raw), `"profile":"cog"`, `"profile":"geotiff"`, 1),
+		strings.Replace(string(raw), `"write_mode":"create"`, `"write_mode":"replace"`, 1),
+		strings.Replace(string(raw), `"source_crs":"EPSG:3857"`, `"access_plan":{}`, 1),
+		strings.Replace(string(raw), "result.tif", "existing.tif", 1),
+	} {
+		facts.ConfigJSON = json.RawMessage(changed)
+		if _, err := fileWorkflowRuntimeDefinition(&facts); err == nil {
+			t.Fatal("changed or unbound I/O was accepted")
+		}
+	}
+}

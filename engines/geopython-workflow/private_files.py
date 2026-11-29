@@ -32,7 +32,7 @@ class InputFile:
 
     @property
     def suffix(self):
-        return {"geopackage": "gpkg", "geojson": "geojson"}[self.format]
+        return {"geopackage": "gpkg", "geojson": "geojson", "tiff": "tif"}[self.format]
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,8 @@ class FileManifest:
     workflow_json: str
     inputs: tuple[InputFile, ...]
     outputs: tuple[str, ...]
+    output_formats: tuple[str, ...]
+    raster: bool
 
     @classmethod
     def parse(cls, value: dict) -> FileManifest:
@@ -83,7 +85,7 @@ class FileManifest:
         for item in value["inputs"]:
             if not isinstance(item, dict) or set(item) != {"node_id", "format", "size_bytes", "sha256"}:
                 raise PrivateFileError("PRIVATE_FILES_INVALID", 400)
-            if (item["format"] not in ("geopackage", "geojson") or not isinstance(item["node_id"], str) or not item["node_id"] or
+            if (item["format"] not in ("geopackage", "geojson", "tiff") or not isinstance(item["node_id"], str) or not item["node_id"] or
                     not isinstance(item["size_bytes"], str) or re.fullmatch(r"0|[1-9][0-9]*", item["size_bytes"]) is None or
                     not isinstance(item["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) is None):
                 raise PrivateFileError("PRIVATE_FILES_INVALID", 400)
@@ -97,7 +99,10 @@ class FileManifest:
             raise PrivateFileError("PRIVATE_FILES_INVALID", 400)
         from operators import OPERATORS
 
-        input_ids, output_ids = {item.node_id for item in inputs}, set(outputs)
+        input_formats = {item.node_id: item.format for item in inputs}
+        output_ids = set(outputs)
+        output_formats = {}
+        raster = False
         seen = set()
         for task in workflow["tasks"]:
             if not isinstance(task, dict):
@@ -110,24 +115,36 @@ class FileManifest:
             if "workflow" not in metadata["execution_modes"]:
                 raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
             seen.add(node)
+            raster |= "raster" in (metadata.get("attributes") or {}).get("resource_groups", [])
             if operator == "load":
-                allowed = node in input_ids and set(params) <= {"geom_column"}
+                allowed = input_formats.get(node) in ("geopackage", "geojson") and node not in output_ids and set(params) <= {"geom_column"}
+            elif operator == "raster_load":
+                allowed = input_formats.get(node) == "tiff" and set(params) <= {"source_crs"}
             elif operator == "save":
-                allowed = node in output_ids and set(params) <= {"input_df", "mode"} and params.get("mode") == "fail"
+                allowed = node in output_ids and set(params) == {"input_df", "mode"} and params["mode"] == "fail"
+                output_formats[node] = "geopackage"
+            elif operator == "raster_save":
+                allowed = (node in output_ids and {"input_raster", "profile"} <= set(params) <=
+                           {"input_raster", "profile", "compression", "blocksize", "overview_resampling"}
+                           and params["profile"] == "cog")
+                output_formats[node] = "tiff"
             else:
-                # read also covers external readers. They are not admitted by
-                # this private in-memory step merely because they lack writes.
-                storage_params = {"connection_info", "path", "access_plan"}
-                allowed = (set(metadata["effects"]) == {"read"} and
-                           "raster" not in (metadata.get("attributes") or {}).get("resource_groups", []) and
-                           not storage_params.intersection(p["name"] for p in metadata["param_schema"]) and
-                           not storage_params.intersection(params))
-            if not allowed or (node in input_ids and operator != "load") or (node in output_ids and operator != "save"):
+                # Read effects also cover external readers. Only local operators
+                # and the explicitly bound I/O above may run in this workflow.
+                storage_params = {"connection_info", "path", "access_plan", "locator", "source_resource",
+                                  "target_resource", "target_parent_locator", "target_name", "engine_id", "schema", "table"}
+                allowed = (node not in input_formats and node not in output_ids and set(metadata["effects"]) == {"read"}
+                           and not storage_params.intersection(p["name"] for p in metadata["param_schema"])
+                           and not storage_params.intersection(params))
+            if not allowed:
                 raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
-        if not input_ids.union(output_ids) <= seen:
+        if not input_formats.keys() <= seen or output_formats.keys() != output_ids:
+            raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
+        if raster and (not set(input_formats.values()) >= {"geopackage", "tiff"} or "geojson" in input_formats.values()):
             raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
         return cls(value["tenant_id"], value["execution_id"], value["attempt"], value["authorization_id"],
-                   value["scope_digest"], deadline.timestamp(), value["workflow_json"], tuple(inputs), tuple(outputs))
+                   value["scope_digest"], deadline.timestamp(), value["workflow_json"], tuple(inputs), tuple(outputs),
+                   tuple(output_formats[node] for node in outputs), raster)
 
 
 class PrivateFiles:
@@ -194,7 +211,11 @@ class PrivateFiles:
             with self._lock:
                 self._active_transfers -= 1
 
-    def start(self, creator, language: str):
+    def output_path(self, index):
+        suffix = {"geopackage": "gpkg", "tiff": "tif"}[self.manifest.output_formats[index]]
+        return self.directory / f"output-{index}.{suffix}"
+
+    def start(self, creator, language: str, *, admission=None, cache_bytes=None):
         with self._lock:
             self._admit(creator)
             if self.worker is not None:
@@ -209,12 +230,29 @@ class PrivateFiles:
                 if operator == "load":
                     params = {**params, "path": f"input-{inputs[node]}.{self.manifest.inputs[inputs[node]].suffix}"}
                 elif operator == "save":
-                    params = {**params, "path": f"output-{outputs[node]}.gpkg"}
+                    params = {**params, "path": self.output_path(outputs[node]).name}
+                elif operator == "raster_load":
+                    source = self.directory / f"input-{inputs[node]}.tif"
+                    task["params"] = {**params, "access_plan": {"schema_version": "addp.workflow.access-plan/v1",
+                        "source": {"kind": "file", "format": "tiff", "access": {"method": "mounted_path", "path": str(source)}}}}
+                    continue
+                elif operator == "raster_save":
+                    target = self.output_path(outputs[node])
+                    task["params"] = {**params, "access_plan": {"schema_version": "addp.workflow.access-plan/v1",
+                        "target": {"kind": "file", "format": "tiff", "write_mode": "create", "name": target.name,
+                                   "access": {"method": "mounted_path", "path": str(target)}}}}
+                    continue
                 else:
                     continue
                 task["params"] = {**params, "connection_info": {"mount_path": str(self.directory)}}
-            self.worker = PrivateWorkflowProcess(self.directory, workflow, language, self.manifest.deadline)
-            self.worker.start()
+            worker = PrivateWorkflowProcess(self.directory, workflow, language, self.manifest.deadline, cache_bytes=cache_bytes)
+            if self.manifest.raster:
+                if admission is None or cache_bytes is None:
+                    raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
+                worker.submit(admission, int(self.manifest.tenant_id))
+            else:
+                worker.start()
+            self.worker = worker
 
     def status(self, creator):
         with self._lock:
@@ -224,7 +262,7 @@ class PrivateFiles:
                 receipts = []
                 for index, node in enumerate(self.manifest.outputs):
                     digest = hashlib.sha256()
-                    with (self.directory / f"output-{index}.gpkg").open("rb") as stream:
+                    with self.output_path(index).open("rb") as stream:
                         for data in iter(lambda: stream.read(64 * 1024), b""):
                             digest.update(data)
                         size = stream.tell()
@@ -243,7 +281,7 @@ class PrivateFiles:
                 raise PrivateFileError("PRIVATE_FILES_NOT_FOUND", 404)
             if self.status(creator)["execution"]["status"] != "success":
                 raise PrivateFileError("PRIVATE_FILES_OUTPUT_UNAVAILABLE")
-            stream = (self.directory / f"output-{index}.gpkg").open("rb")
+            stream = self.output_path(index).open("rb")
             self._active_transfers += 1
         try:
             yield stream

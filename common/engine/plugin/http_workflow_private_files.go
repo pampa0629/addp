@@ -74,11 +74,12 @@ func (p *HTTPWorkflowRuntimeProvider) PrivateFilesExchange(conn ConnectionInfo, 
 }
 
 type WorkflowPrivateFilesClient struct {
-	connection ConnectionInfo
-	baseURL    string
-	runtimeID  string
-	manifest   WorkflowPrivateFileManifest
-	credential WorkflowRuntimeCredential
+	connection    ConnectionInfo
+	baseURL       string
+	runtimeID     string
+	manifest      WorkflowPrivateFileManifest
+	outputFormats []string
+	credential    WorkflowRuntimeCredential
 }
 
 func workflowPrivateUUID(value string) bool {
@@ -101,7 +102,7 @@ func NewWorkflowPrivateFilesClient(conn ConnectionInfo, runtimeID string, manife
 	}
 	seen := map[string]bool{}
 	for _, input := range manifest.Inputs {
-		if (input.Format != "geopackage" && input.Format != "geojson") || strings.TrimSpace(input.NodeID) == "" || seen[input.NodeID] || input.Size < 0 || !workflowPrivateDigest(input.SHA256) {
+		if (input.Format != "geopackage" && input.Format != "geojson" && input.Format != "tiff") || strings.TrimSpace(input.NodeID) == "" || seen[input.NodeID] || input.Size < 0 || !workflowPrivateDigest(input.SHA256) {
 			return nil, errors.New("invalid workflow private-file input")
 		}
 		seen[input.NodeID] = true
@@ -112,11 +113,36 @@ func NewWorkflowPrivateFilesClient(conn ConnectionInfo, runtimeID string, manife
 		}
 		seen[output] = true
 	}
+	var workflow struct {
+		Tasks []struct {
+			ID       string `json:"id"`
+			Operator string `json:"operator"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(manifest.WorkflowJSON), &workflow); err != nil {
+		return nil, errors.New("invalid workflow private-file output graph")
+	}
+	codecs := make(map[string]string, len(manifest.Outputs))
+	for _, task := range workflow.Tasks {
+		switch task.Operator {
+		case "save":
+			codecs[task.ID] = "geopackage"
+		case "raster_save":
+			codecs[task.ID] = "tiff"
+		}
+	}
+	outputFormats := make([]string, 0, len(manifest.Outputs))
+	for _, node := range manifest.Outputs {
+		if codecs[node] == "" {
+			return nil, errors.New("unbound workflow private-file output codec")
+		}
+		outputFormats = append(outputFormats, codecs[node])
+	}
 	manifest.Inputs = append([]WorkflowPrivateFile(nil), manifest.Inputs...)
 	manifest.Outputs = append([]string{}, manifest.Outputs...)
 	// Only endpoint identity is retained, never a business storage connection.
 	endpoint := ConnectionInfo{"host": GetString(conn, "host"), "port": GetInt(conn, "port"), "protocol": GetString(conn, "protocol")}
-	return &WorkflowPrivateFilesClient{endpoint, base, runtimeID, manifest, credential}, nil
+	return &WorkflowPrivateFilesClient{connection: endpoint, baseURL: base, runtimeID: runtimeID, manifest: manifest, outputFormats: outputFormats, credential: credential}, nil
 }
 
 type workflowPrivateCredentialKey struct{}
@@ -358,6 +384,14 @@ func (c *WorkflowPrivateFilesClient) ProfessionalResult(ctx context.Context) (*W
 	return result, nil
 }
 
+// OutputFormat is derived once from the original, frozen output node.
+func (c *WorkflowPrivateFilesClient) OutputFormat(index int) string {
+	if index < 0 || index >= len(c.outputFormats) {
+		return ""
+	}
+	return c.outputFormats[index]
+}
+
 func (c *WorkflowPrivateFilesClient) CopyOutput(ctx context.Context, index int, receipt WorkflowPrivateFile, target io.Writer) error {
 	if index < 0 || index >= len(c.manifest.Outputs) || target == nil || receipt.NodeID != c.manifest.Outputs[index] || receipt.Size <= 0 || !workflowPrivateDigest(receipt.SHA256) {
 		return errors.New("invalid workflow private-file output binding")
@@ -380,7 +414,8 @@ func (c *WorkflowPrivateFilesClient) CopyOutput(ctx context.Context, index int, 
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/geopackage+sqlite3" {
+	contentType := map[string]string{"geopackage": "application/geopackage+sqlite3", "tiff": "image/tiff"}[c.outputFormats[index]]
+	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != contentType {
 		return errors.New("workflow private-file output unavailable")
 	}
 	digest := sha256.New()

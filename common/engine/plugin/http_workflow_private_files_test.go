@@ -392,3 +392,33 @@ func TestWorkflowProfessionalTableBoundToOriginalExecutionAndCompleteRows(t *tes
 		})
 	}
 }
+
+func TestWorkflowPrivateFilesCopiesOnlyTheFrozenTIFFCodec(t *testing.T) {
+	manifest := privateTestManifest()
+	manifest.WorkflowJSON = `{"tasks":[{"id":"load","operator":"load"},{"id":"grid","operator":"raster_load"},{"id":"save","operator":"raster_save"}]}`
+	manifest.Inputs = append(manifest.Inputs, WorkflowPrivateFile{NodeID: "grid", Format: "tiff", Size: 4, SHA256: privateTestDigest([]byte("grid"))})
+	payload := []byte("actual digest-bound output")
+	receipt := WorkflowPrivateFile{NodeID: "save", Size: int64(len(payload)), SHA256: privateTestDigest(payload)}
+	for _, mediaType := range []string{"image/tiff", "application/geopackage+sqlite3"} {
+		t.Run(mediaType, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/private-files/"+privateRuntimeID+"/outputs/0" {
+					t.Errorf("unexpected output scope: %s", r.URL.Path)
+				}
+				w.Header().Set("Content-Type", mediaType)
+				_, _ = w.Write(payload)
+			}))
+			defer server.Close()
+			client := privateTestClient(t, server, manifest, func(context.Context) (string, error) { return "test-current-credential", nil })
+			var copied bytes.Buffer
+			err := client.CopyOutput(t.Context(), 0, receipt, &copied)
+			if mediaType == "image/tiff" {
+				if err != nil || client.OutputFormat(0) != "tiff" || !bytes.Equal(copied.Bytes(), payload) {
+					t.Fatal("complete TIFF bytes were rejected", err)
+				}
+			} else if err == nil || copied.Len() != 0 {
+				t.Fatal("a different codec was accepted")
+			}
+		})
+	}
+}

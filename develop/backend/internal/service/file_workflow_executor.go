@@ -269,13 +269,30 @@ func (s *ExecutionService) executePrivateFileWorkflow(ctx context.Context, item 
 		}
 	}
 	var committed []WorkflowProducedTarget
+	var rasterResult map[string]interface{}
 	publishing := err == nil && status != nil && status.Status == "success" && len(facts.Intent.Targets) > 0
 	if publishing {
 		for index, target := range facts.Intent.Targets {
+			targetFormat := execution.DevelopFileTargetFormat(target.Target)
+			if targetFormat == "" || b.runtime.OutputFormat(index) != targetFormat {
+				err = errPrivatePublication
+				break
+			}
 			file, receipt, downloadErr := b.downloadOutput(runCtx, index)
 			if downloadErr != nil {
 				err = downloadErr
 				break
+			}
+			var artifact map[string]interface{}
+			if targetFormat == "tiff" {
+				artifact, _ = status.AllResults[target.NodeID].(map[string]interface{})
+				size, _ := artifact["size_bytes"].(float64)
+				if artifact["artifact_type"] != "raster" || artifact["format"] != "tiff" || artifact["profile"] != "cog" ||
+					receipt.Size > 1<<53 || size != float64(receipt.Size) {
+					_ = file.Close()
+					err = errPrivatePublication
+					break
+				}
 			}
 			published, publishErr := f.publishPrivateFile(runCtx, lease, b.runtimeID, receipt, file)
 			_ = file.Close()
@@ -287,7 +304,10 @@ func (s *ExecutionService) executePrivateFileWorkflow(ctx context.Context, item 
 			if locator == nil {
 				return errPrivatePublication
 			}
-			committed = append(committed, WorkflowProducedTarget{TaskID: target.NodeID, Locator: locator.ToURI(), Type: "file", WriteMode: "create"})
+			committed = append(committed, WorkflowProducedTarget{TaskID: target.NodeID, Locator: locator.ToURI(), Type: "file", WriteMode: "create", EngineID: target.Target.EngineID})
+			if artifact != nil && len(status.TaskOrder) != 0 && status.TaskOrder[len(status.TaskOrder)-1] == target.NodeID {
+				rasterResult = artifact
+			}
 			if errors.Is(publishErr, errPrivatePublicationResolved) && index+1 < len(facts.Intent.Targets) {
 				err = publishErr
 				break
@@ -306,6 +326,12 @@ func (s *ExecutionService) executePrivateFileWorkflow(ctx context.Context, item 
 			raw["diagnostic"] = diagnostic
 		}
 		result["runtime_status"] = raw
+		if rasterResult != nil {
+			result["final_result"] = rasterResult
+		}
+		if len(committed) > 0 {
+			result["produced_targets"] = committed
+		}
 		if status.Status == "success" && status.Result != nil && len(facts.Intent.Targets) == 0 {
 			data, marshalErr := json.Marshal(status.Result)
 			if marshalErr == nil {

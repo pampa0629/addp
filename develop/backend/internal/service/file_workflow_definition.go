@@ -41,9 +41,13 @@ func fileWorkflowRuntimeDefinition(facts *client.DevelopFileExecutionFacts) (str
 		params := task["params"].(map[string]interface{})
 		projected := params
 		switch operator {
-		case "load":
+		case "load", "raster_load":
 			source, known := sources[id]
-			if !known || read[id] || !fileWorkflowOnlyKeys(params, "locator", "source_resource", "geom_column") {
+			option := "geom_column"
+			if operator == "raster_load" {
+				option = "source_crs"
+			}
+			if !known || read[id] || !fileWorkflowOnlyKeys(params, "locator", "source_resource", option) {
 				return "", errFileWorkflowInputs
 			}
 			locator, ok := params["locator"].(string)
@@ -56,25 +60,31 @@ func fileWorkflowRuntimeDefinition(facts *client.DevelopFileExecutionFacts) (str
 			}
 			read[id] = true
 			projected = map[string]interface{}{}
-			if geometry, present := params["geom_column"]; present {
-				projected["geom_column"] = geometry
+			if value, present := params[option]; present {
+				projected[option] = value
 			}
-		case "save":
-			if saved >= len(facts.Intent.Targets) || id != facts.Intent.Targets[saved].NodeID || !fileWorkflowOnlyKeys(params, "input_df", "mode", "target_parent_locator", "target_name", "target_resource") {
+		case "save", "raster_save":
+			if saved >= len(facts.Intent.Targets) || id != facts.Intent.Targets[saved].NodeID {
 				return "", errFileWorkflowInputs
 			}
-			_, hasInput := params["input_df"]
-			target, err := fileWorkflowSaveTarget(id, params)
-			if err != nil || !hasInput || !reflect.DeepEqual(*target, facts.Intent.Targets[saved]) {
+			target, err := fileWorkflowSaveTarget(operator, id, params)
+			if err != nil || !reflect.DeepEqual(*target, facts.Intent.Targets[saved]) {
 				return "", errFileWorkflowInputs
 			}
 			saved++
-			projected = map[string]interface{}{"input_df": params["input_df"], "mode": target.Mode}
+			projected = make(map[string]interface{})
+			for key, value := range params {
+				switch key {
+				case "target_parent_locator", "target_name", "target_resource", "write_mode":
+				default:
+					projected[key] = value
+				}
+			}
 		default:
 			if _, boundSource := sources[id]; boundSource {
 				return "", errFileWorkflowInputs
 			}
-			// Runtime additionally admits only its own pure vector operator metadata.
+			// Runtime additionally admits only registered in-memory operators.
 			for _, key := range []string{"connection_info", "path", "access_plan", "locator", "source_resource", "target_resource", "target_parent_locator", "target_name", "engine_id", "schema", "table"} {
 				if _, present := params[key]; present {
 					return "", errFileWorkflowInputs
@@ -95,11 +105,27 @@ func fileWorkflowRuntimeDefinition(facts *client.DevelopFileExecutionFacts) (str
 
 // Submission and frozen Runtime projection use one exact file-target parser.
 // It declares a target; System alone seals its Engine version and approves I/O.
-func fileWorkflowSaveTarget(id string, params map[string]interface{}) (*execution.DevelopFileTargetIntent, error) {
+func fileWorkflowSaveTarget(operator, id string, params map[string]interface{}) (*execution.DevelopFileTargetIntent, error) {
 	parent, parentOK := params["target_parent_locator"].(string)
 	name, nameOK := params["target_name"].(string)
-	mode, modeOK := params["mode"].(string)
-	if !parentOK || !nameOK || !modeOK || mode != "fail" || !strings.EqualFold(path.Ext(name), ".gpkg") || strings.ContainsAny(name, "/\\\x00") {
+	if !parentOK || !nameOK || strings.ContainsAny(name, "/\\\x00") {
+		return nil, errFileWorkflowInputs
+	}
+	extension := strings.ToLower(path.Ext(name))
+	switch operator {
+	case "save":
+		if _, ok := params["input_df"]; !ok || params["mode"] != "fail" || extension != ".gpkg" ||
+			!fileWorkflowOnlyKeys(params, "input_df", "mode", "target_parent_locator", "target_name", "target_resource") {
+			return nil, errFileWorkflowInputs
+		}
+	case "raster_save":
+		if _, ok := params["input_raster"]; !ok || params["write_mode"] != "create" || params["profile"] != "cog" ||
+			(extension != ".tif" && extension != ".tiff") ||
+			!fileWorkflowOnlyKeys(params, "input_raster", "write_mode", "profile", "compression", "blocksize", "overview_resampling",
+				"target_parent_locator", "target_name", "target_resource") {
+			return nil, errFileWorkflowInputs
+		}
+	default:
 		return nil, errFileWorkflowInputs
 	}
 	loc, err := resourcetree.ParseURI(parent)
@@ -111,7 +137,7 @@ func fileWorkflowSaveTarget(id string, params map[string]interface{}) (*executio
 	if err != nil {
 		return nil, errFileWorkflowInputs
 	}
-	return &execution.DevelopFileTargetIntent{NodeID: id, Target: target, Mode: mode}, nil
+	return &execution.DevelopFileTargetIntent{NodeID: id, Target: target, Mode: "fail"}, nil
 }
 
 func fileWorkflowOnlyKeys(params map[string]interface{}, keys ...string) bool {

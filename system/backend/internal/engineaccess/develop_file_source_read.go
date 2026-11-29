@@ -19,7 +19,7 @@ import (
 )
 
 // PrepareDevelopFileRead never promotes metadata_target to content access.
-// Meta must independently prove the complete single-file GeoPackage boundary.
+// Meta must independently prove the complete single-file boundary.
 func (s *Service) PrepareDevelopFileRead(ctx context.Context, auth *iam.ExecutionAuthorization, intent execution.DevelopFileIntent) (*iam.DevelopFileReadPreparation, error) {
 	if s == nil || s.repository == nil || auth == nil || auth.Audience != execution.AudienceDevelop || auth.SourceType != "user" || auth.TenantID <= 0 || intent.Validate() != nil {
 		return nil, commonapi.ErrForbidden
@@ -154,20 +154,17 @@ func developSingleFile(binding authorizationfacts.Binding, target plugin.EngineC
 		return false
 	}
 	c := binding.FileComposition
-	role := "container"
-	if c.Format == "geojson" {
-		role = "data"
-	} else if c.Format != "geopackage" {
+	if c.Format != "geopackage" && c.Format != "geojson" && c.Format != "tiff" {
 		return false
 	}
-	return c.Layout() == "single" && len(c.Refs) == 1 && c.Refs[0].Role == role && c.Refs[0].Required && c.Refs[0].Primary && reflect.DeepEqual(c.Refs[0].Target, target)
+	return c.Layout() == "single" && len(c.Refs) == 1 && c.Refs[0].Role == c.PrimaryRole() && c.Refs[0].Required && c.Refs[0].Primary && reflect.DeepEqual(c.Refs[0].Target, target)
 }
 
 func developSourceVersion(engine *models.Engine, tenant, version int64, format string) bool {
 	kind := "nfs"
 	if format == "geojson" {
 		kind = "minio"
-	} else if format != "geopackage" {
+	} else if format != "geopackage" && format != "tiff" {
 		return false
 	}
 	return engine != nil && engine.EngineType == kind && engine.ID > 0 && engine.TenantID != nil && int64(*engine.TenantID) == tenant && engine.LifecycleState == "active" && engine.DeletedAt == nil && engine.Version > 0 && (version == 0 || engine.Version == version)

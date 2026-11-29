@@ -99,7 +99,7 @@ metrics_started_at = datetime.now(timezone.utc).isoformat()
 # 内存存储（生产环境应使用数据库）
 executions = ExecutionRegistry()
 raster_resources = RasterResources()
-private_file_api = PrivateFileAPI(app)
+private_file_api = PrivateFileAPI(app, raster_resources=raster_resources)
 
 _RASTER_MESSAGES = {
     'zh-cn': {'RUNTIME_BUSY': '栅格运行时容量已满，请稍后重试',

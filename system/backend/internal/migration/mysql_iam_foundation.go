@@ -120,7 +120,7 @@ func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 }
 
 const mysqlExecutionAuthorizationOwner = "system_execution_authorization"
-const mysqlExecutionAuthorizationVersion = 5
+const mysqlExecutionAuthorizationVersion = 6
 
 //go:embed mysql_execution_authorization_update_v1.sql
 var executionAuthorizationUpdateV1 string
@@ -130,6 +130,9 @@ var developFileSourcesV3 string
 
 //go:embed mysql_develop_file_paths.sql
 var developFilePaths string
+
+//go:embed mysql_develop_file_raster_paths.sql
+var developFileRasterPaths string
 
 //go:embed mysql_develop_file_root_deadline.sql
 var developFileRootDeadline string
@@ -277,7 +280,14 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 		}
 		triggers = append(triggers, sql.String())
 	}
-	triggers = append(triggers, developFilePaths, developFileRootDeadline, notebookExecutionInsert, notebookExecutionUpdate)
+	var oldFilePaths bool
+	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='develop_file_validate_paths')").Row().Scan(&oldFilePaths); err != nil {
+		return err
+	}
+	if oldFilePaths {
+		triggers = append(triggers, developFilePaths)
+	}
+	triggers = append(triggers, developFileRootDeadline, notebookExecutionInsert, notebookExecutionUpdate, developFileRasterPaths)
 	var old bool
 	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='execution_authorization_validate_update')").Row().Scan(&old); err != nil {
 		return err
@@ -295,6 +305,11 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 	}
 	if oldSources {
 		if err := retireExecutionTrigger(conn, "DROP TRIGGER develop_file_validate_sources"); err != nil {
+			return err
+		}
+	}
+	if oldFilePaths {
+		if err := retireExecutionTrigger(conn, "DROP TRIGGER develop_file_validate_paths"); err != nil {
 			return err
 		}
 	}

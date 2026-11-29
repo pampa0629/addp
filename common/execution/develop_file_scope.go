@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"path"
 	"reflect"
 	"sort"
 	"strconv"
@@ -104,7 +105,7 @@ func (s *DevelopFileIntent) Validate() error {
 	paths := make(map[string]bool, len(s.Targets))
 	for _, target := range s.Targets {
 		key := developFilePathKey(target.Target)
-		if !developFileNodeID(target.NodeID) || nodes[target.NodeID] || paths[key] || target.Mode != "fail" || !developFileLeaf(target.Target) || developObjectLeaf(target.Target) {
+		if !developFileNodeID(target.NodeID) || nodes[target.NodeID] || paths[key] || target.Mode != "fail" || DevelopFileTargetFormat(target.Target) == "" {
 			return errDevelopFileScope
 		}
 		nodes[target.NodeID], paths[key] = true, true
@@ -215,7 +216,7 @@ func (s *DevelopBoundFileScope) Validate() error {
 	paths := make([]plugin.EngineCatalogPath, 0, len(s.Sources))
 	seen := make(map[string]bool, len(s.Sources))
 	for _, source := range s.Sources {
-		if !validDevelopFileSourceReference(source) || seen[source.ItemFingerprint] || (len(s.Targets) != 0 && source.Format != "geopackage") {
+		if !validDevelopFileSourceReference(source) || seen[source.ItemFingerprint] || (len(s.Targets) != 0 && source.Format == "geojson") {
 			return errDevelopFileScope
 		}
 		seen[source.ItemFingerprint] = true
@@ -225,10 +226,21 @@ func (s *DevelopBoundFileScope) Validate() error {
 	if err != nil || !reflect.DeepEqual(canonical.Paths, paths) {
 		return errDevelopFileScope
 	}
+	hasGeoPackage, hasTIFF, hasGeoJSON := false, false, false
+	for _, source := range s.Sources {
+		hasGeoPackage = hasGeoPackage || source.Format == "geopackage"
+		hasTIFF = hasTIFF || source.Format == "tiff"
+		hasGeoJSON = hasGeoJSON || source.Format == "geojson"
+	}
+	if hasTIFF && (!hasGeoPackage || hasGeoJSON) {
+		return errDevelopFileScope
+	}
 	targetPaths := make(map[string]bool, len(s.Targets))
 	for _, target := range s.Targets {
 		key := developFilePathKey(target.Target)
-		if targetPaths[key] || !developFileLeaf(target.Target) || developObjectLeaf(target.Target) || target.Mode != "fail" || !developFileVersion(target.EngineVersion) {
+		targetFormat := DevelopFileTargetFormat(target.Target)
+		if targetPaths[key] || targetFormat == "" ||
+			(targetFormat == "tiff" && !hasTIFF) || target.Mode != "fail" || !developFileVersion(target.EngineVersion) {
 			return errDevelopFileScope
 		}
 		targetPaths[key] = true
@@ -307,8 +319,24 @@ func (s *DevelopBoundFileScope) Clone() *DevelopBoundFileScope {
 	return &result
 }
 
+// DevelopFileTargetFormat maps a sealed exact NFS leaf to its declared
+// codec. It grants no permission and does not inspect the file contents.
+func DevelopFileTargetFormat(target plugin.EngineCatalogPath) string {
+	if !developFileLeaf(target) || developObjectLeaf(target) {
+		return ""
+	}
+	switch strings.ToLower(path.Ext(target.StringPath())) {
+	case ".gpkg":
+		return "geopackage"
+	case ".tif", ".tiff":
+		return "tiff"
+	default:
+		return ""
+	}
+}
+
 func validDevelopFileSourceReference(source DevelopFileSourceReference) bool {
-	return ((source.Format == "geopackage" && !developObjectLeaf(source.Target)) || (source.Format == "geojson" && developObjectLeaf(source.Target))) && developFileLeaf(source.Target) && authorizationfacts.ValidItemFingerprint(source.ItemFingerprint) &&
+	return (((source.Format == "geopackage" || source.Format == "tiff") && !developObjectLeaf(source.Target)) || (source.Format == "geojson" && developObjectLeaf(source.Target))) && developFileLeaf(source.Target) && authorizationfacts.ValidItemFingerprint(source.ItemFingerprint) &&
 		authorizationfacts.ValidItemFingerprint(source.BoundaryHash) && developFileVersion(source.EngineVersion)
 }
 

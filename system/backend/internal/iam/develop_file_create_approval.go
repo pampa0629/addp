@@ -3,10 +3,8 @@ package iam
 import (
 	"context"
 	"errors"
-	"path"
 	"reflect"
 	"strconv"
-	"strings"
 	"time"
 
 	commonapi "github.com/addp/common/api"
@@ -83,7 +81,7 @@ func (s *DevelopFileAuthorizationService) ReadCreateApprovalContext(ctx context.
 	if err != nil {
 		return nil, err
 	}
-	if sealed.TenantID != approver.TenantID || sealed.ActorPrincipalID == approver.ActorPrincipalID || sealed.DevelopFileScope == nil || input.TargetIndex >= len(sealed.DevelopFileScope.Targets) || !strings.EqualFold(path.Ext(sealed.DevelopFileScope.Targets[input.TargetIndex].Target.StringPath()), ".gpkg") {
+	if sealed.TenantID != approver.TenantID || sealed.ActorPrincipalID == approver.ActorPrincipalID || sealed.DevelopFileScope == nil || input.TargetIndex >= len(sealed.DevelopFileScope.Targets) || execution.DevelopFileTargetFormat(sealed.DevelopFileScope.Targets[input.TargetIndex].Target) == "" {
 		return nil, ErrExecutionAuthorizationPermissionDenied
 	}
 	digest, err := sealed.DevelopFileScope.Digest()
@@ -281,7 +279,7 @@ func (s *DevelopFileAuthorizationService) ApproveCreate(ctx context.Context, inp
 	}
 	if sealed.TenantID != approver.TenantID || sealed.ActorPrincipalID == approver.ActorPrincipalID ||
 		sealed.DevelopFileScope == nil || input.TargetIndex >= len(sealed.DevelopFileScope.Targets) ||
-		!strings.EqualFold(path.Ext(sealed.DevelopFileScope.Targets[input.TargetIndex].Target.StringPath()), ".gpkg") {
+		execution.DevelopFileTargetFormat(sealed.DevelopFileScope.Targets[input.TargetIndex].Target) == "" {
 		return nil, ErrExecutionAuthorizationPermissionDenied
 	}
 	binding := CheckDevelopFileInput{AuthorizationID: sealed.ID, ExecutionID: sealed.ExecutionID, TenantID: approver.TenantID,

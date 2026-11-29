@@ -133,3 +133,35 @@ func exerciseDevelopGeoJSONFileSource(t *testing.T, db *gorm.DB, service *Servic
 		t.Fatal(err)
 	}
 }
+
+func TestDevelopFileReadRequiresSelfContainedTIFF(t *testing.T) {
+	target := plugin.FileItemPath(11, "sources/grid.tif")
+	for _, multi := range []bool{false, true} {
+		refs := []authorizationfacts.FileCompositionRef{{Target: target, Role: "image", Required: true, Primary: true}}
+		layout := "single"
+		if multi {
+			refs = append(refs, authorizationfacts.FileCompositionRef{Target: plugin.FileItemPath(11, "sources/grid.tif.aux.xml"), Role: "auxiliary_metadata"})
+			layout = "multi"
+		}
+		composition, err := authorizationfacts.NewScannedFileCompositionBoundary("tiff", layout, refs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts := &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: 11,
+			ItemFingerprint: commonmodels.GenerateItemFingerprint(11, target.StringPath()), ItemType: "file",
+			FullName: target.StringPath(), BasisState: authorizationfacts.AuthorizationBasisComplete, ObservedAt: time.Now(),
+			Boundary: &authorizationfacts.AuthorizationBoundary{Layout: layout, FileComposition: composition}}
+		hash, err := facts.ComputeBoundaryHash()
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts.BoundaryHash = &hash
+		binding, err := facts.ApprovedBinding()
+		if err != nil || developSingleFile(binding, target) == multi {
+			t.Fatalf("unsafe or incorrect TIFF admission, multi=%v, err=%v", multi, err)
+		}
+		if developSingleFile(binding, plugin.FileItemPath(11, "sources/sibling.tif")) {
+			t.Fatal("unbound sibling accepted")
+		}
+	}
+}

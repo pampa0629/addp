@@ -140,7 +140,7 @@ func validFileSourceObservation(issued client.IssuedDevelopFileAuthorization, re
 	}
 	for _, source := range issued.Scope.Sources {
 		if reflect.DeepEqual(source.Target, request.Source) {
-			return strconv.FormatInt(engine.Version, 10) == source.EngineVersion && ((source.Format == "geopackage" && engine.EngineType == "nfs") || (source.Format == "geojson" && engine.EngineType == "minio"))
+			return strconv.FormatInt(engine.Version, 10) == source.EngineVersion && (((source.Format == "geopackage" || source.Format == "tiff") && engine.EngineType == "nfs") || (source.Format == "geojson" && engine.EngineType == "minio"))
 		}
 	}
 	return false
@@ -232,7 +232,7 @@ func (s *fileSourceReader) observeContent(conn plugin.ConnectionInfo) (any, int6
 		return facts, facts.SizeBytes, nil
 	}
 	facts, err := s.provider.DescribeEngineCatalogFacts(s.ctx, conn, s.request.Source, plugin.EngineCatalogFactsOptions{})
-	if err != nil || facts == nil || facts.Storage == nil || facts.Storage.SizeBytes == nil || *facts.Storage.SizeBytes <= 0 || *facts.Storage.SizeBytes > maxWorkflowGeoJSONBytes || facts.Storage.ETag == "" || facts.UpdatedAt == nil {
+	if err != nil || facts == nil || facts.Storage == nil || facts.Storage.SizeBytes == nil || *facts.Storage.SizeBytes <= 0 || facts.UpdatedAt == nil || (s.format == "geojson" && (*facts.Storage.SizeBytes > maxWorkflowGeoJSONBytes || facts.Storage.ETag == "")) {
 		return nil, 0, errFileSourceComposition
 	}
 	return facts, *facts.Storage.SizeBytes, nil

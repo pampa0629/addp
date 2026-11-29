@@ -532,6 +532,12 @@
                   "type": "string",
                   "format": "binary"
                 }
+              },
+              "image/tiff": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
@@ -955,7 +961,8 @@
             "type": "string",
             "enum": [
               "geopackage",
-              "geojson"
+              "geojson",
+              "tiff"
             ]
           }
         },

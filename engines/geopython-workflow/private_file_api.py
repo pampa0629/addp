@@ -17,8 +17,9 @@ from private_files import FileManifest, PrivateFileError, PrivateFiles
 
 
 class PrivateFileAPI:
-    def __init__(self, app, *, parent=None):
+    def __init__(self, app, *, parent=None, raster_resources=None):
         self._parent = parent
+        self._raster_resources = raster_resources
         self._lock = threading.RLock()
         self._files = {}
         app.register_error_handler(PrivateFileError, self.error)
@@ -123,7 +124,8 @@ class PrivateFileAPI:
             for data in iter(lambda: stream.read(64 * 1024), b""):
                 yield data
 
-        response = Response(stream_with_context(chunks()), mimetype="application/geopackage+sqlite3")
+        media_type = {"geopackage": "application/geopackage+sqlite3", "tiff": "image/tiff"}[files.manifest.output_formats[index]]
+        response = Response(stream_with_context(chunks()), mimetype=media_type)
         response.content_length = int(receipt["size_bytes"])
         response.call_on_close(lambda: transfer.__exit__(None, None, None))
         return response
@@ -154,7 +156,7 @@ class PrivateFileAPI:
         from operators import OPERATORS
         try:
             validate_execution_authorization(workflow, operator_effects={
-                key: ["read"] if key in {"load", "save"} else op["effects"] for key, op in OPERATORS.items()},
+                key: ["read"] if key in {"load", "save", "raster_load", "raster_save"} else op["effects"] for key, op in OPERATORS.items()},
                                              runtime=runtime)
         except WorkflowValidationError:
             raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400) from None
@@ -164,7 +166,12 @@ class PrivateFileAPI:
                 set(authorization["effects"]) != {"read"}):
             raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
         try:
-            files.start(creator, language)
+            if files.manifest.raster:
+                from osgeo import gdal
+                admission = self._raster_resources.refresh()
+                files.start(creator, language, admission=admission, cache_bytes=gdal.GetCacheMax())
+            else:
+                files.start(creator, language)
         except OSError:
             raise PrivateFileError("PRIVATE_FILES_IO_FAILED", 500) from None
         return jsonify(self.execution_snapshot(runtime_id, creator)), 202

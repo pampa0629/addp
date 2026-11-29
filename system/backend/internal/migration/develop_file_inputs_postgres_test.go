@@ -170,6 +170,53 @@ func TestDevelopControlledFileInputsForwardMigrationAgainstPostgres(t *testing.T
 		})
 	})
 
+	t.Run("exact mixed TIFF and GeoPackage scope", func(t *testing.T) {
+		testAuthorizationFactsMigration(t, "000319_develop_mixed_raster_file_scope.up.sql", 319, 0, func(db *sql.DB) func() {
+			return func() {
+				path := func(engine uint, name string) plugin.EngineCatalogPath { return plugin.FileItemPath(engine, name) }
+				ref := func(target plugin.EngineCatalogPath, format string) map[string]any {
+					return map[string]any{"target": target, "format": format, "item_fingerprint": commonmodels.GenerateItemFingerprint(target.EngineID, target.StringPath()),
+						"boundary_hash": strings.Repeat("b", 64), "engine_version": "1"}
+				}
+				gpkg := ref(path(11, "sources/points.gpkg"), "geopackage")
+				tiff := ref(path(11, "sources/reference.tif"), "tiff")
+				object, err := plugin.ObjectItemPathFromRefPath(12, "bucket/foreign.tif")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tc := range []struct {
+					name    string
+					sources []any
+					output  string
+					valid   bool
+				}{
+					{"mixed COG", []any{gpkg, tiff}, "output/result.tiff", true},
+					{"mixed GeoPackage", []any{gpkg, tiff}, "output/result.gpkg", true},
+					{"TIFF without protected vector source", []any{tiff}, "", false},
+					{"undeclared codec", []any{gpkg, tiff}, "output/result.png", false},
+					{"COG without TIFF", []any{gpkg}, "output/result.tif", false},
+					{"TIFF object", []any{gpkg, ref(object, "tiff")}, "", false},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						value := map[string]any{"schema_version": execution.DevelopBoundFileScopeSchema, "intent_digest": strings.Repeat("d", 64),
+							"expected_attempt": 1, "timeout_seconds": 45, "sources": tc.sources}
+						if tc.output != "" {
+							value["targets"] = []any{map[string]any{"target": path(11, tc.output), "mode": "fail", "engine_version": "1"}}
+						}
+						raw, err := json.Marshal(value)
+						if err != nil {
+							t.Fatal(err)
+						}
+						var accepted bool
+						if err := db.QueryRow("SELECT system.valid_develop_file_scope($1::jsonb)", string(raw)).Scan(&accepted); err != nil || accepted != tc.valid {
+							t.Fatalf("mixed scope validation = %v, want %v: %v", accepted, tc.valid, err)
+						}
+					})
+				}
+			}
+		})
+	})
+
 	t.Run("scheduled parent forward upgrade", func(t *testing.T) {
 		testAuthorizationFactsMigration(t, "000302_develop_scheduled_file_inputs.up.sql", 302, 0, func(db *sql.DB) func() {
 			user, tenant := seedInitializedMigrationTenant(t, db, "scheduled-file-migration", "Scheduled File Migration")

@@ -35,6 +35,18 @@ func TestPrivateWorkflowOutputDownload(t *testing.T) {
 			receipts := []plugin.WorkflowPrivateFile{receipt}
 			if fault == "valid" {
 				b.manifest.Outputs = append(b.manifest.Outputs, "save_members")
+				var frozen struct {
+					Tasks []json.RawMessage `json:"tasks"`
+				}
+				if err := json.Unmarshal([]byte(b.manifest.WorkflowJSON), &frozen); err != nil {
+					t.Fatal(err)
+				}
+				frozen.Tasks = append(frozen.Tasks, json.RawMessage(`{"id":"save_members","operator":"save","params":{"input_df":{"$ref":"load"},"mode":"fail"},"depends_on":["load"]}`))
+				raw, err := json.Marshal(frozen)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.manifest.WorkflowJSON = string(raw)
 				second := receipt
 				second.NodeID = "save_members"
 				receipts = append(receipts, second)

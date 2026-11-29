@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
+	"github.com/addp/common/format"
 	"github.com/addp/common/format/plugins/sqlite"
 	"github.com/addp/develop/backend/internal/repository"
 	"github.com/google/uuid"
@@ -159,7 +160,7 @@ func prepareFileWorkflowInputs(ctx context.Context, instanceID string, authority
 }
 
 func privateFileSourceProvider(format string, nfs fileSourceProvider) (fileSourceProvider, error) {
-	if format == "geopackage" {
+	if format == "geopackage" || format == "tiff" {
 		return nfs, nil
 	}
 	if format != "geojson" {
@@ -176,9 +177,24 @@ func privateFileSourceProvider(format string, nfs fileSourceProvider) (fileSourc
 	return provider, nil
 }
 
-func validatePrivateFileContent(ctx context.Context, format, path string) error {
-	if format == "geopackage" {
+func validatePrivateFileContent(ctx context.Context, fileFormat, path string) error {
+	if fileFormat == "geopackage" {
 		return sqlite.ValidateStandaloneGeoPackage(ctx, path)
+	}
+	if fileFormat == "tiff" {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		var header [16]byte
+		if _, err := io.ReadFull(file, header[:]); err != nil || format.DetectFormat("", header[:]) != format.FormatTIFF {
+			return errFileSourceComposition
+		}
+		return ctx.Err()
+	}
+	if fileFormat != "geojson" {
+		return errFileSourceComposition
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -196,10 +212,7 @@ func validatePrivateFileContent(ctx context.Context, format, path string) error 
 }
 
 func (b *fileWorkflowInputs) inputPath(index int) string {
-	suffix := "gpkg"
-	if b.sources[index].format == "geojson" {
-		suffix = "geojson"
-	}
+	suffix := map[string]string{"geopackage": "gpkg", "geojson": "geojson", "tiff": "tif"}[b.sources[index].format]
 	return filepath.Join(b.directory, fmt.Sprintf("input-%d.%s", index, suffix))
 }
 

@@ -17,6 +17,10 @@ def _project_private_result(value):
     if isinstance(value, pd.DataFrame):
         return {"runtime_type": "geodataframe" if isinstance(value, gpd.GeoDataFrame) else "dataframe",
                 "row_count": len(value)}
+    if type(value) is dict and value.get("artifact_type") == "raster" and value.get("profile") == "cog":
+        keys = ("artifact_type", "format", "profile", "size_bytes", "uploaded_files", "width", "height", "band_count",
+                "bands", "crs", "source_crs", "extent_srid", "transform", "extent")
+        return {key: value[key] for key in keys}
     return {"runtime_type": "value"}
 
 
@@ -37,7 +41,7 @@ def _professional_table(value):
     return encoded if len(encoded) <= 64 * 1024 else None
 
 
-def _run_private_dag(directory: str, workflow: dict, language: str, deadline: float) -> None:
+def _run_private_dag(directory: str, workflow: dict, language: str, deadline: float, cache_bytes=None) -> None:
     # Only private local files are passed in. Source access and final publication
     # belong to Develop, and neither is performed by this worker.
     # The POSIX child also owns its deadline: loss of the HTTP parent must not
@@ -49,6 +53,10 @@ def _run_private_dag(directory: str, workflow: dict, language: str, deadline: fl
     signal.setitimer(signal.ITIMER_REAL, remaining)
     from addp_common.workflow_runtime import WorkflowExecutionError, WorkflowValidationError, append_execution_log
     from workflow_engine import GeoPythonWorkflowRunner
+
+    if cache_bytes is not None:
+        from osgeo import gdal
+        gdal.SetCacheMax(cache_bytes)
 
     os.umask(0o077)
     logs = []
@@ -66,7 +74,7 @@ def _run_private_dag(directory: str, workflow: dict, language: str, deadline: fl
                 logs, "task_progress", task_id=task, progress=percent))
         report = {"status": "success", "result": result.final_result,
                   "all_results": result.all_results, "task_order": result.task_order}
-        if not any(task["operator"] == "save" for task in workflow["tasks"]):
+        if not any(task["operator"] in ("save", "raster_save") for task in workflow["tasks"]):
             table = _professional_table(final_value)
             if table is not None:
                 with (Path(directory) / "professional-result.json").open("xb") as stream:
@@ -98,11 +106,12 @@ class PrivateWorkflowProcess:
     Its caller owns the private directory until this process has actually exited.
     """
 
-    def __init__(self, directory: Path, workflow: dict, language: str, deadline: float):
+    def __init__(self, directory: Path, workflow: dict, language: str, deadline: float, *, cache_bytes=None):
         self.directory = directory
         self.workflow = workflow
         self.language = language
         self.deadline = deadline
+        self.cache_bytes = cache_bytes
         self._lock = threading.RLock()
         self._process = None
         self._monitor = None
@@ -120,7 +129,7 @@ class PrivateWorkflowProcess:
                 return
             process = multiprocessing.get_context("spawn").Process(
                 target=_run_private_dag,
-                args=(str(self.directory), self.workflow, self.language, self.deadline),
+                args=(str(self.directory), self.workflow, self.language, self.deadline, self.cache_bytes),
             )
             self._process = process
             try:
@@ -135,6 +144,24 @@ class PrivateWorkflowProcess:
                 self._terminal.set()
                 raise
             self._report = {"status": "running"}
+
+    def submit(self, admission, tenant):
+        def run():
+            with self._lock:
+                if self._terminal.is_set():
+                    return
+                self.start()
+            self.wait()
+            process = self._process
+            if process is not None:
+                process.join()
+
+        def failed(_error):
+            with self._lock:
+                self._report = {"status": "failed", "error_code": "EXECUTION_FAILED"}
+                self._terminal.set()
+
+        admission.submit(tenant, run, on_start_failure=failed)
 
     def _observe(self) -> None:
         process = self._process

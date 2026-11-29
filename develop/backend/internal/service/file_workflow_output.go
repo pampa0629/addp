@@ -9,7 +9,6 @@ import (
 	"strconv"
 
 	"github.com/addp/common/engine/plugin"
-	"github.com/addp/common/format/plugins/sqlite"
 )
 
 func (b *fileWorkflowInputs) downloadOutput(ctx context.Context, index int) (*os.File, plugin.WorkflowPrivateFile, error) {
@@ -32,14 +31,19 @@ func (b *fileWorkflowInputs) downloadOutput(ctx context.Context, index int) (*os
 		return nil, receipt, errPrivatePublication
 	}
 	receipt = status.Outputs[index]
-	file, err := os.OpenFile(filepath.Join(b.directory, "output-"+strconv.Itoa(index)+".gpkg"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	fileFormat := b.runtime.OutputFormat(index)
+	suffix := map[string]string{"geopackage": ".gpkg", "tiff": ".tif"}[fileFormat]
+	if suffix == "" {
+		return nil, receipt, errPrivatePublication
+	}
+	file, err := os.OpenFile(filepath.Join(b.directory, "output-"+strconv.Itoa(index)+suffix), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, receipt, errPrivatePublication
 	}
 	copyErr := b.runtime.CopyOutput(bounded, index, receipt, file)
 	syncErr := file.Sync()
 	if err = errors.Join(copyErr, syncErr); err == nil {
-		err = sqlite.ValidateStandaloneGeoPackage(bounded, file.Name())
+		err = validatePrivateFileContent(bounded, fileFormat, file.Name())
 	}
 	if err == nil {
 		err = b.live()
