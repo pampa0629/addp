@@ -1,4 +1,5 @@
-import copy,hashlib,importlib,json,tempfile,uuid,urllib.parse
+import copy,hashlib,importlib,json,tempfile,time,uuid,urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -33,7 +34,7 @@ def physical(repository,env,action,names,timeout):
  return result
 def diagnostic(repository,env,identifier,problem,language,timeout):return scene.diagnostic_fact(identifier,problem,language)
 class Metadata:
- def __init__(self,env,client,*args):self.client=client.client
+ def __init__(self,env,client,*args,grant_remaining):self.client=client.client
  def find(self,name,binding=None):return copy.deepcopy(self.client.items[name])
  def snapshot(self,identifier):return copy.deepcopy(next(i for i in self.client.items.values()if i['id']==identifier))
  def execution(self,*args):return {}
@@ -47,6 +48,7 @@ class Client:
         self.scans = {}
         self.executions = {}
         self.relationships = []
+        self.upstream_reads = []
         self.items = {name: {'id': i+10, 'full_name': name, 'item_type': 'file', 'size_bytes': 4096,
                              'fingerprint': name, 'scanned_at': 'now'} for i, name in enumerate(fixture.SOURCES)}
 
@@ -124,8 +126,14 @@ class Client:
         elif '/meta/lineage/graph?' in path:
             query = urllib.parse.parse_qs(path.split('?', 1)[1])
             side = 'target' if query['direction'] == ['upstream'] else 'source'
-            data = {'truncated': False, 'edges': [edge for edge in self.relationships
-                    if edge[side]['item_id'] == int(query['item_id'][0])]}
+            item_id = int(query['item_id'][0])
+            edges = [edge for edge in self.relationships if edge[side]['item_id'] == item_id]
+            if side == 'target' and self.fault == 'lineage-after-matrix':
+                assert len(self.executions) == len(fixture.TARGETS)
+                self.upstream_reads.append(item_id)
+                if self.upstream_reads.count(item_id) == 1:
+                    edges = []
+            data = {'truncated': False, 'edges': edges}
         elif path == '/api/v1/develop/executions' and method == 'POST':
             data = self.submit(body, headers)
         elif '/develop/executions/' in path or '/monitor/executions/' in path:
@@ -180,8 +188,10 @@ class SightOrthogonalWorkflowTest(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         env = {'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN':'separate-source-token','GATEWAY_URL':'http://ordinary-fixture.invalid','ADDP_ONLINE_TEST_USER_ACCESS_TOKEN':'ordinary-fixture-token', 'ONLINE_SUITE': scene.SUITE, 'ADDP_ONLINE_TEST_RUN_ID': 'sight-orthogonal-123-1',
                'ADDP_ONLINE_TEST_TENANT_ID': '2', 'ADDP_ONLINE_SIGHT_ORTHOGONAL_NFS_ENGINE_ID': '3',
-               'ADDP_ONLINE_TEST_TIMEOUT_SECONDS': budget, 'ADDP_ONLINE_ARTIFACT_DIR': str(root/'evidence')}
+               'ADDP_ONLINE_TEST_TIMEOUT_SECONDS': budget, 'ADDP_ONLINE_ARTIFACT_DIR': str(root/'evidence'),
+               'ADDP_ONLINE_SIGHT_ORTHOGONAL_DEADLINE': str(time.monotonic()+599)}
         client = Client(fault)
+        self.client = client
         self.source_client=SourceClient(client)
         if fault=='source-token-missing':env.pop('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')
         self.evidence = root/'evidence'
@@ -202,7 +212,8 @@ class SightOrthogonalWorkflowTest(unittest.TestCase):
         lifecycle=scene.view.run_scenario
         def isolated_lifecycle(repository,actual_env,actual_client,*args,**kwargs):
             self.assertIs(kwargs['profile'],scene)
-            return lifecycle(repository,actual_env,actual_client,worker,diagnostic_runner,reader,metadata_factory=Metadata,profile=scene)
+            self.assertEqual(kwargs['hard_deadline'], float(env['ADDP_ONLINE_SIGHT_ORTHOGONAL_DEADLINE']))
+            return lifecycle(repository,actual_env,actual_client,worker,diagnostic_runner,reader,metadata_factory=Metadata,**kwargs)
         output=io.StringIO()
         with patch.dict(os.environ,env,clear=True), patch.object(scene,'DiagnosticClient',return_value=client)as constructor, patch.object(scene.view.support,'GatewayClient',return_value=self.source_client), patch.object(scene.view,'run_scenario',side_effect=isolated_lifecycle), contextlib.redirect_stdout(output):
             scene.main()
@@ -210,6 +221,15 @@ class SightOrthogonalWorkflowTest(unittest.TestCase):
         report=json.loads((self.evidence/(scene.PREFIX+'-persistence.json')).read_bytes())
         self.assertEqual(json.loads(output.getvalue()),report)
         return report
+
+    def test_waits_for_batch_public_lineage_inside_the_original_budget(self):
+        with patch.object(scene.time, 'sleep') as sleep:
+            report = self.run_case(fault='lineage-after-matrix')
+        targets = [case['target_item_id'] for case in report['cases']]
+        self.assertEqual(self.client.upstream_reads, targets * 2)
+        sleep.assert_called_once_with(1)
+        progress = json.loads((self.evidence/'sight-orthogonal-progress.json').read_bytes())
+        self.assertEqual((progress['cleanup_reserve_ms'], progress['budget_ms'], progress['result']), (45000, 600000, 'passed'))
 
     def test_complete_fixed_matrix_rereads_and_original_manifest(self):
         calls = []
@@ -307,13 +327,23 @@ class SightMetadataTest(unittest.TestCase):
             if path.endswith('/auth/context'):
                 result=SimpleNamespace(payload=copy.deepcopy(result.payload))
                 result.payload['authorization']['role_assignments'][0]['permissions']=sorted(scene.view.importlib.import_module('scripts.test.online-engine-registration').SOURCE_INITIALIZER_PERMISSIONS|{'meta.scan_task.execute','meta.scan_task.read'})
+            if path.endswith('/revoke'):
+                identifier = path.split('/')[-2]
+                result = SimpleNamespace(status=200, payload={
+                    'request_id': identifier, 'revoked_request_ids': [identifier],
+                    'revoked_by_principal_id': self.owner.grants.operator, 'revoked_by_membership_id': '55',
+                    'reason': body['reason'], 'revoked_at': datetime.now(timezone.utc).isoformat(),
+                })
             return result
         self.issuer.request.side_effect=authorize
         self.public={'id':12,'tenant_id':2,'engine_id':3,'node_id':4,'name':'north.csv','full_name':'outputs/north.csv','fingerprint':self.facts['item_fingerprint'],'item_type':'file','attributes':{'item':{'format':'csv'}}}
         original=self.client.request.side_effect
         def request(method,path,expected,body=None):
             if path=='/api/v1/meta/engines/3/items':return SimpleNamespace(payload=[copy.deepcopy(self.public)]if self.state['visible']else[])
-            return original(method,path,expected,body)
+            result = original(method,path,expected,body)
+            if path.endswith('/metadata-checks/meta-query'):
+                result.payload['observed_at'] = datetime.now(timezone.utc).isoformat()
+            return result
         self.client.request.side_effect=request
         self.enterContext(patch.dict(os.environ,self.env,clear=True));self.enterContext(patch.object(scene.lineage.BASE.HOSTED,'deployment_secret',return_value=self.secret));self.enterContext(patch.object(scene.lineage,'inspect',return_value=self.container));self.enterContext(patch.object(scene.view.support,'GatewayClient',return_value=self.issuer))
         receipt=self.secret/scene.lineage.RECEIPT;receipt.write_text(json.dumps({'schema':'addp.raster-lineage-owner/v1','suite':scene.SUITE,'run_id':self.env['ADDP_ONLINE_TEST_RUN_ID'],'container_id':self.container['Id'],'started_at':self.container['State']['StartedAt'],'postgres_user':'addp'}));receipt.chmod(0o600)
@@ -326,6 +356,9 @@ class SightMetadataTest(unittest.TestCase):
         receipt,=self.owner.report['issued'];self.assertEqual((receipt['action'],receipt['expiry_mode'],receipt['recipient_id']),('metadata_read','at_time','7'))
         self.assertEqual(self.owner.file_contract('outputs/north.csv'),('table','csv',('single',)))
         self.owner.cleanup();self.assertFalse(self.state['visible']);self.assertFalse(self.owner.report['pending']);self.assertNotIn('private-issuer',self.owner.path.read_text())
+        revocation = self.owner.report['revocations'][receipt['request_id']]
+        self.assertEqual(revocation['receipt']['request_id'], receipt['request_id'])
+        self.assertEqual(revocation['visibility']['targets'], [{'target': revocation['target'], 'visible': False}])
 
     def test_csv_private_snapshot_is_pinned_to_current_execution_scan_and_tenant(self):
         self.owner.find('outputs/north.csv',binding=self.binding)

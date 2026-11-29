@@ -11,6 +11,8 @@ SUITE=fixture.SUITE
 ARCHIVE_NAME='sight-orthogonal-files'
 MANIFEST_KEY='archived_files'
 COUNTS=(16,40,776,57)
+CLEANUP_RESERVE_SECONDS = 45
+collect_public_lineage = view.collect_public_lineage
 SuiteError=view.SuiteError
 raster,lineage,base=view.raster,view.lineage,view.base
 encoded,obj=view.encoded,view.obj
@@ -103,7 +105,7 @@ def check_scan_inventory(client, initializer, scan, scans):
         raise SuiteError('orthogonal sight preparation or business scan inventory differs')
 
 
-class ViewshedMetadata(view.ViewshedMetadata):
+class ViewshedMetadata(view.ActiveMetadataWithdrawal, view.ViewshedMetadata):
     prefix=PREFIX
     suite=SUITE
     fixture=fixture
@@ -173,13 +175,18 @@ def check_and_archive(report,names,sources,frozen,archive,previous,scope_hash):
     return result
 
 
-def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runner=invalid_diagnostic,lineage_reader=lineage.read_current,metadata_factory=None):
-    return view.run_scenario(repository,env,client,physical_runner,diagnostic_runner,lineage_reader,metadata_factory,profile=sys.modules[__name__])
+def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runner=invalid_diagnostic,
+                 lineage_reader=lineage.read_current,metadata_factory=None,*,hard_deadline):
+    return view.run_scenario(repository,env,client,physical_runner,diagnostic_runner,lineage_reader,metadata_factory,
+                             profile=sys.modules[__name__],hard_deadline=hard_deadline)
 
 
 def main():
     env=dict(os.environ);client=DiagnosticClient(env['GATEWAY_URL'],env['ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'],30,env['ADDP_ONLINE_ARTIFACT_DIR'])
-    report=run_scenario(Path(__file__).resolve().parents[2],env,client)
+    hard_deadline = float(env.get('ADDP_ONLINE_SIGHT_ORTHOGONAL_DEADLINE', 'nan'))
+    if not 0 < hard_deadline-time.monotonic() <= 600:
+        raise SuiteError('orthogonal sight requires the current Online gate deadline')
+    report=run_scenario(Path(__file__).resolve().parents[2],env,client,hard_deadline=hard_deadline)
     view.immutable(Path(env['ADDP_ONLINE_ARTIFACT_DIR'])/(PREFIX+'-persistence.json'),encoded(report));print(json.dumps(report,sort_keys=True))
 if __name__=='__main__':
     try:main()

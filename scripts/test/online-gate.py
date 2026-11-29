@@ -1532,6 +1532,8 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_DISK_PRESSURE_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-line-of-sight-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_LINE_OF_SIGHT_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-sight-orthogonal-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_SIGHT_ORTHOGONAL_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-focal-circle-weighted-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_FOCAL_CIRCLE_WEIGHTED_DEADLINE=str(started_at + timeout))
             elif suite_name in ("raster-focal-circle-persistence", "raster-focal-circle-orthogonal-persistence",
