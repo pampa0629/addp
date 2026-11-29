@@ -218,7 +218,7 @@ func consumerSearchTestIndexer(t *testing.T, assets []*models.Asset) *search.Ind
 		}
 	}))
 	t.Cleanup(server.Close)
-	indexer, err := search.NewIndexer(server.URL, "", "assets")
+	indexer, err := search.NewMeilisearchIndexer(server.URL, "", "assets")
 	if err != nil {
 		t.Fatal(err)
 	}

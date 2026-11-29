@@ -10,7 +10,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-OWNERS = {"catalog": ("CATALOG_SEARCH_INDEX", "catalog_entries", "c24355b5-cf3f-494a-9168-a8e074653c17")}
+OWNERS = {
+    "catalog": ("CATALOG_SEARCH_INDEX", "catalog_entries", "c24355b5-cf3f-494a-9168-a8e074653c17"),
+    "asset": ("ASSET_SEARCH_INDEX", "asset_published", "5d40d3fa-a58e-4cd2-acff-c6a832b378fc"),
+}
 ACTIONS = {"search", "indexes.get", "indexes.create", "settings.update", "tasks.get",
            "documents.add", "documents.delete"}
 
@@ -57,13 +60,20 @@ def main():
     if not master:
         parser.error("Meilisearch deployment secret is required")
     lines = []
+    indices = {os.environ.get("MANAGER_SEARCH_CONTENT_INDEX") or "manager_content_documents"}
+    configured = []
     for owner, (var, default, uid) in OWNERS.items():
         index = os.environ.get(var) or default
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", index):
             parser.error(f"invalid {owner} Meilisearch index")
+        if index in indices:
+            parser.error("search owners must use distinct physical indices")
+        indices.add(index)
+        configured.append((owner, index, uid))
+    for owner, index, uid in configured:
         key = prepare(endpoint, master, owner, index, uid)
         var = f"ADDP_MEILISEARCH_{owner.upper()}_KEY"
-        lines.append(f'export {var}="${{{var}:-{key}}}"\n')
+        lines.append(f"export {var}={key}\n")
     args.output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=args.output.parent, delete=False) as out:
         try:

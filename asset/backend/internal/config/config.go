@@ -24,10 +24,7 @@ type Config struct {
 	CatalogURL   string
 	WorkbenchURL string
 
-	// Meilisearch（用于资产全文搜索，可选）
-	MeilisearchURL                 string
-	MeilisearchMasterKey           string
-	MeilisearchPublishedAssetIndex string
+	SearchIndex string
 }
 
 func LoadConfig() (*Config, error) {
@@ -47,9 +44,7 @@ func LoadConfig() (*Config, error) {
 		CatalogURL:   commonConfig.GetEnv("CATALOG_URL", "http://localhost:8192"),
 		WorkbenchURL: commonConfig.GetEnv("WORKBENCH_URL", "http://localhost:8193"),
 
-		MeilisearchURL:                 os.Getenv("MEILISEARCH_URL"),
-		MeilisearchMasterKey:           os.Getenv("MEILISEARCH_MASTER_KEY"),
-		MeilisearchPublishedAssetIndex: commonConfig.GetEnv("MEILISEARCH_PUBLISHED_ASSET_INDEX", "asset_published"),
+		SearchIndex: commonConfig.GetEnv("ASSET_SEARCH_INDEX", "asset_published"),
 	}
 
 	commonConfig.LoadDeploymentConfig(&cfg.BaseConfig)

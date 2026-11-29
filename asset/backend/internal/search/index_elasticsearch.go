@@ -39,7 +39,7 @@ func NewElasticsearchIndexer(endpoint, username, password, indexName string) (*I
 	if err := index.ensureIndex(ctx); err != nil {
 		return nil, err
 	}
-	return &Indexer{elastic: index, index: indexName, enabled: true}, nil
+	return &Indexer{backend: index}, nil
 }
 
 type object = map[string]any
@@ -181,4 +181,16 @@ func (i *elasticsearchAssetIndex) search(ctx context.Context, tenantID int64, ke
 		ids = append(ids, id)
 	}
 	return &SearchResult{IDs: ids, Total: result.Hits.Total.Value}, nil
+}
+
+func (i *elasticsearchAssetIndex) upsert(ctx context.Context, docs []AssetIndexDoc) error {
+	return i.write(ctx, "index", docs, nil, "")
+}
+
+func (i *elasticsearchAssetIndex) updateStatus(ctx context.Context, ids []int64, status string) error {
+	return i.write(ctx, "update", nil, ids, status)
+}
+
+func (i *elasticsearchAssetIndex) delete(ctx context.Context, id int64) error {
+	return i.write(ctx, "delete", nil, []int64{id}, "")
 }

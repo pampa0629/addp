@@ -86,9 +86,9 @@ func main() {
 	systemClient := commonClient.NewSystemServiceClient(cfg.SystemURL, serviceTokenSource, nil)
 	catalogClient := commonClient.NewCatalogClient(cfg.CatalogURL, serviceTokenSource, nil)
 	workbenchGrantClient := commonClient.NewWorkbenchResourceGrantClient(cfg.WorkbenchURL, serviceTokenSource, nil)
-	indexer, err := search.NewIndexer(cfg.MeilisearchURL, cfg.MeilisearchMasterKey, cfg.MeilisearchPublishedAssetIndex)
+	indexer, err := search.OpenAssetSearchIndex(cfg.SearchIndex)
 	if err != nil {
-		log.Printf("⚠️  Meilisearch 初始化失败，资产关键词搜索不可用: %v", err)
+		log.Printf("⚠️  全文检索客户端初始化失败，资产关键词搜索不可用: %v", err)
 		indexer = nil
 	}
 	assetSvc := service.NewAssetService(db, catalogClient, indexer)

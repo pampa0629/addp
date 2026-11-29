@@ -375,7 +375,7 @@ func (s *AssetService) Publish(ctx context.Context, tenantID uint, id int64) err
 	if err := s.db.Save(&asset).Error; err != nil {
 		return err
 	}
-	// 异步同步 Meilisearch 索引
+	// 同步已上架资产的检索投影
 	go s.indexer.UpsertAsset(s.toIndexDoc(&asset))
 	return nil
 }
@@ -478,7 +478,7 @@ func (s *AssetService) BatchOffline(tenantID uint, ids []int64) (int, error) {
 	return int(result.RowsAffected), nil
 }
 
-// toIndexDoc 将 Asset 模型转换为 Meilisearch 索引文档
+// toIndexDoc 将 Asset 模型转换为已上架资产的检索文档
 // 注意：会查询数据库获取类型名和资产分类名，适合在 goroutine 中调用
 func (s *AssetService) toIndexDoc(asset *models.Asset) *search.AssetIndexDoc {
 	doc := &search.AssetIndexDoc{
@@ -488,7 +488,7 @@ func (s *AssetService) toIndexDoc(asset *models.Asset) *search.AssetIndexDoc {
 		Description: asset.Description,
 		Tags:        []string(asset.Tags),
 		Status:      asset.Status,
-		PublishedAt: search.MeilisearchPublishedAt(asset.PublishedAt),
+		PublishedAt: search.IndexPublishedAt(asset.PublishedAt),
 	}
 
 	var td models.TypeDefinition

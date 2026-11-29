@@ -76,7 +76,7 @@ def launch(argv, environment):
         owner_key = re.fullmatch(r"ADDP_(MEILISEARCH|ELASTICSEARCH)_([A-Z]+)_(KEY|USER|PASSWORD)", name)
         if owner_key and (owner_key[1].lower() != provider or owner_key[2].lower() != module):
             child.pop(name)
-    if module == "catalog" or provider == "elasticsearch":
+    if module in ("catalog", "asset") or provider == "elasticsearch":
         child.pop("MEILISEARCH_MASTER_KEY", None)
     child.pop("ADDP_DATABASE_DEPLOY_USER", None)
     child.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)

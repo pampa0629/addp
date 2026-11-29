@@ -80,7 +80,7 @@ func TestAssetIndexInitializationRequiresTerminalTasks(t *testing.T) {
 				w.WriteHeader(500)
 			}))
 			defer server.Close()
-			_, err := NewIndexer(server.URL, "", "assets")
+			_, err := NewMeilisearchIndexer(server.URL, "", "assets")
 			mu.Lock()
 			defer mu.Unlock()
 			if (err != nil) != test.wantError || submissions != test.wantSubmissions {
@@ -105,7 +105,7 @@ func TestAssetIndexTaskWaitIsBoundedAndDoesNotResubmit(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	index := &Indexer{client: meilisearch.New(server.URL, meilisearch.DisableRetries()), index: "assets", enabled: true}
+	index := &meilisearchAssetIndex{client: meilisearch.New(server.URL, meilisearch.DisableRetries()), index: "assets"}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
 	if err := index.ensureIndex(ctx); err == nil {
@@ -165,7 +165,7 @@ func TestAssetProjectionRebuildWaitsForTerminalTasks(t *testing.T) {
 				submissions++
 			}))
 			defer server.Close()
-			index := &Indexer{client: meilisearch.New(server.URL, meilisearch.DisableRetries()), index: "assets", enabled: true}
+			index := &Indexer{backend: &meilisearchAssetIndex{client: meilisearch.New(server.URL, meilisearch.DisableRetries()), index: "assets"}}
 			err := index.ReplaceAssets(test.docs)
 			mu.Lock()
 			defer mu.Unlock()
@@ -207,7 +207,7 @@ func TestAssetSDKSearchPreservesInt64AndTenantFilters(t *testing.T) {
 		_, _ = w.Write([]byte(`{"hits":[{"id":9007199254740993}],"estimatedTotalHits":1}`))
 	}))
 	defer server.Close()
-	index := &Indexer{client: meilisearch.New(server.URL, meilisearch.DisableRetries()), index: "assets", enabled: true}
+	index := &Indexer{backend: &meilisearchAssetIndex{client: meilisearch.New(server.URL, meilisearch.DisableRetries()), index: "assets"}}
 	result, err := index.Search(7, "persons", "", nil, 10, 0)
 	if err != nil || result.Total != 1 || len(result.IDs) != 1 || result.IDs[0] != 9007199254740993 {
 		t.Fatalf("SDK hit decoding lost identity: %#v %v", result, err)
@@ -219,7 +219,7 @@ func TestAssetSDKSubmissionDoesNotRetryServerFailure(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); w.WriteHeader(503) }))
 	defer server.Close()
 	// A real constructor must also disable retries, before initialization succeeds.
-	if _, err := NewIndexer(server.URL, "", "assets"); err == nil {
+	if _, err := NewMeilisearchIndexer(server.URL, "", "assets"); err == nil {
 		t.Fatal("failed index setup accepted")
 	}
 	if requests.Load() != 1 {

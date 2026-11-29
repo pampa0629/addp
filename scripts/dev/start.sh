@@ -117,6 +117,19 @@ export ONTOLOGY_BACKEND_PORT="${ONTOLOGY_BACKEND_PORT:-8195}"
 export ONTOLOGY_FE_PORT="${ONTOLOGY_FE_PORT:-5192}"
 
 # 自动生成服务 URL（基于 SERVICE_HOST + XXX_BACKEND_PORT）
+addp_dev_load_search_key() {
+    local variable=$1 file="$PROJECT_ROOT/.dev-state/meilisearch-owner-keys.env" value=""
+    [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch && -z "${!variable:-}" ]] || return 0
+    if [[ -f "$file" ]]; then
+        value=$(source "$file" && printf '%s' "${!variable:-}") || return 1
+    fi
+    if [[ -z "$value" ]]; then
+        ADDP_INFRA_RESOLVED=1 bash "$PROJECT_ROOT/scripts/infra/init-meilisearch.sh" || return 1
+        value=$(source "$file" && printf '%s' "${!variable:-}") || return 1
+    fi
+    [[ -n "$value" ]] && export "$variable=$value"
+}
+
 generate_service_urls() {
     local services=(system manager meta transfer orchestrator develop service copilot monitor standard model quality security asset ontology catalog workbench portal agent graph inference)
     for svc in "${services[@]}"; do
@@ -1524,6 +1537,7 @@ if [ "$START_MANAGER_BACKEND" = true ] || [ "$START_META_BACKEND" = true ] || [ 
   if [ "$START_ASSET_BACKEND" = true ]; then
     if check_service_running "asset" "$ASSET_BACKEND_PORT"; then
       addp_dev_prepare_database asset || exit 1
+      addp_dev_load_search_key ADDP_MEILISEARCH_ASSET_KEY || echo "Asset search credentials unavailable; starting Asset with keyword search disabled" >&2
       python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" asset asset backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" "${PROJECT_ROOT}/.dev-bins/addp-asset" &
       ASSET_PID=$!
       echo $ASSET_PID > .dev-pids/asset.pid
@@ -1537,12 +1551,7 @@ if [ "$START_MANAGER_BACKEND" = true ] || [ "$START_META_BACKEND" = true ] || [ 
   if [ "$START_CATALOG_BACKEND" = true ]; then
     if check_service_running "catalog" "$CATALOG_BACKEND_PORT"; then
       addp_dev_prepare_database catalog || exit 1
-      if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch && -z "${ADDP_MEILISEARCH_CATALOG_KEY:-}" ]]; then
-        if [[ ! -f "$PROJECT_ROOT/.dev-state/meilisearch-owner-keys.env" ]]; then
-          ADDP_INFRA_RESOLVED=1 bash "$PROJECT_ROOT/scripts/infra/init-meilisearch.sh" || exit 1
-        fi
-        source "$PROJECT_ROOT/.dev-state/meilisearch-owner-keys.env"
-      fi
+      addp_dev_load_search_key ADDP_MEILISEARCH_CATALOG_KEY || exit 1
       python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" catalog catalog backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" "${PROJECT_ROOT}/.dev-bins/addp-catalog" &
       CATALOG_PID=$!
       echo $CATALOG_PID > .dev-pids/catalog.pid

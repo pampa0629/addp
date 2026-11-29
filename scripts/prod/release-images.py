@@ -95,8 +95,7 @@ def selection(env):
         supported_rustfs = key == "ADDP_INFRA_OBJECTSTORE_PROVIDER" and configured == "rustfs"
         supported_search = (
             key == "ADDP_INFRA_SEARCH_PROVIDER" and configured == "elasticsearch"
-            and scope == "system-meta-gateway" and {"manager", "catalog"}.intersection(values.get("ADDP_DEPLOYMENT_MODULES", "").split(","))
-            and "asset" not in values.get("ADDP_DEPLOYMENT_MODULES", "").split(",")
+            and scope == "system-meta-gateway" and {"manager", "catalog", "asset"}.intersection(values.get("ADDP_DEPLOYMENT_MODULES", "").split(","))
         )
         if configured != supported and not (supported_mysql or supported_rustfs or supported_search):
             raise ValueError(f"{key}={configured!r} is not supported by the {scope} Compose release")

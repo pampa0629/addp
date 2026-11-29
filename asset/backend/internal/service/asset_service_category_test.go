@@ -110,7 +110,7 @@ func testAssetKeywordSearchRechecksCurrentFacts(t *testing.T, db *gorm.DB) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	indexer, err := search.NewIndexer(server.URL, "", "assets")
+	indexer, err := search.NewMeilisearchIndexer(server.URL, "", "assets")
 	if err != nil {
 		t.Fatal(err)
 	}
