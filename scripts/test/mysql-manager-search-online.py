@@ -1,20 +1,119 @@
 """Verify current Gateway search authorization on an isolated MySQL platform."""
+import base64
 import json
 import os
 from pathlib import Path
 import runpy
 import sys
 import time
-from urllib.parse import urlencode
+from urllib.error import HTTPError
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 
 TABLES = ("hostedcursor_orders", "hostedcursor_shipments")
+WITHDRAWN_TABLE = "hostedcursor_shipments"
 OPERATOR_ROLES = {
     "tenant.data_steward",
     "tenant.engine_lifecycle_operator",
     "tenant.engine_access_delegation_administrator",
 }
+ELASTICSEARCH_INDEX_PRIVILEGES = ("read", "write", "create_index", "view_index_metadata", "monitor")
+
+
+def elasticsearch_request(method, path, username, password, body=None, expected=200):
+    endpoint = os.environ["ADDP_MYSQL_SEARCH_FIXTURE_HTTP"]
+    credential = base64.b64encode(f"{username}:{password}".encode()).decode()
+    request = Request(endpoint + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                      headers={"Authorization": f"Basic {credential}", "Content-Type": "application/json"})
+    try:
+        response = urlopen(request, timeout=10)
+    except HTTPError as error:
+        response = error
+    with response:
+        assert response.code == expected, f"Elasticsearch fixture {method} {path}: HTTP {response.code}, expected {expected}"
+        raw = response.read()
+    return json.loads(raw) if raw else None
+
+
+def prepare_elasticsearch(work, artifacts):
+    index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
+    user = os.environ["ADDP_ELASTICSEARCH_MANAGER_USER"]
+    password = os.environ["ADDP_ELASTICSEARCH_MANAGER_PASSWORD"]
+    fixture_password = (work / "elasticsearch.env").read_text().strip().removeprefix("ELASTICSEARCH_PASSWORD=")
+    role = "addp_hosted_manager"
+    other_index = "unrelated_hosted_content_documents"
+    assert user != "elastic" and index != other_index
+    assert elasticsearch_request("PUT", f"/_security/role/{role}", "elastic", fixture_password, {
+        "cluster": [], "indices": [{"names": [index], "privileges": ELASTICSEARCH_INDEX_PRIVILEGES}],
+    })["role"]["created"]
+    assert elasticsearch_request("PUT", f"/_security/user/{quote(user, safe='')}", "elastic", fixture_password, {
+        "password": password, "roles": [role],
+    })["created"]
+    elasticsearch_request("HEAD", "/" + quote(index, safe=""), "elastic", fixture_password, expected=404)
+    identity = elasticsearch_request("GET", "/_security/_authenticate", user, password)
+    assert identity["username"] == user and identity["roles"] == [role]
+    cluster_privileges = ("manage_security", "manage", "monitor")
+    result = elasticsearch_request("POST", "/_security/user/_has_privileges", user, password, {
+        "cluster": cluster_privileges,
+        "index": [{"names": [index, other_index], "privileges": ELASTICSEARCH_INDEX_PRIVILEGES}],
+    })
+    assert result["cluster"] == dict.fromkeys(cluster_privileges, False)
+    assert result["index"] == {
+        index: dict.fromkeys(ELASTICSEARCH_INDEX_PRIVILEGES, True),
+        other_index: dict.fromkeys(ELASTICSEARCH_INDEX_PRIVILEGES, False),
+    }
+    evidence = dict(index=index, role=role, index_privileges=ELASTICSEARCH_INDEX_PRIVILEGES,
+                    cluster_privileges_denied=cluster_privileges, other_index_privileges_denied=True,
+                    index_absent_before_release=True)
+    (artifacts / "manager-elasticsearch-role.json").write_text(json.dumps(evidence, indent=2) + "\n")
+
+
+def manager_elasticsearch_index(index):
+    result = elasticsearch_request("GET", "/" + quote(index, safe="") + "/_mapping",
+                                   os.environ["ADDP_ELASTICSEARCH_MANAGER_USER"],
+                                   os.environ["ADDP_ELASTICSEARCH_MANAGER_PASSWORD"])
+    assert result.keys() == {index}, "Manager Elasticsearch mapping must resolve to the configured index"
+    metadata = result[index]["mappings"]["_meta"]
+    assert metadata == {"owner": "manager", "schema": "content-v1"}
+    return metadata
+
+
+def keyword_hits(page, documents, engine_id):
+    ids = []
+    for hit in page["results"]:
+        document = hit["document_id"]
+        assert document in documents and document not in ids, "unexpected or duplicate search document"
+        assert hit["engine_id"] == engine_id and hit["data_item_type"] == "table"
+        assert hit["full_name"] == f"public.{documents[document]}" and hit["match_methods"] == ["keyword"]
+        ids.append(document)
+    return ids
+
+
+def verify_keyword_cursor(search, documents, engine_id, revoke, record):
+    assert sorted(documents.values()) == sorted(TABLES), "search fixtures must expose two distinct exact documents"
+    first_page = search(1)
+    first = keyword_hits(first_page, documents, engine_id)
+    cursor = first_page.get("next_cursor")
+    assert first_page["page_size"] == 1 and len(first) == 1 and cursor and not first_page["exhausted"]
+    second_page = search(1, cursor)
+    second = keyword_hits(second_page, documents, engine_id)
+    assert second_page["page_size"] == 1 and len(second) == 1 and set(first + second) == documents.keys()
+    record(first_page=first, second_page=second, cursor_verified=True, page_size=1,
+           paged_tables=[documents[doc] for doc in first + second])
+
+    # Each provider must withdraw the same logical document even if its ranking differs.
+    withdrawn, = (document for document, table in documents.items() if table == WITHDRAWN_TABLE)
+    retained, = documents.keys() - {withdrawn}
+    revoke(withdrawn)
+    record(revoked_document=withdrawn, revoked_table=documents[withdrawn], revoke_http_status=200)
+    old = search(1, cursor, expected=409)
+    assert old["error_code"] == "search_context_changed" and "data" not in old
+    record(old_cursor_http_status=409, old_cursor_error_code=old["error_code"])
+    fresh = search(4)
+    assert keyword_hits(fresh, documents, engine_id) == [retained] and fresh["exhausted"] and not fresh.get("next_cursor")
+    record(fresh_search_http_status=200, fresh_documents=[retained], fresh_tables=[documents[retained]])
 
 
 def run(work, artifacts):
@@ -24,6 +123,8 @@ def run(work, artifacts):
     exact_target = registration["ExactRecordGrants"].target
     authorization_facts = registration["read_exact_record_authorization_facts"]
     facts = json.loads((work / "tenant.json").read_text())
+    search_provider = os.environ["ADDP_INFRA_SEARCH_PROVIDER"]
+    search_index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
     reader_file = work / "manager-reader.token"
     origin = os.environ["ADDP_PUBLIC_ORIGIN"]
     reader = client(origin, reader_file.read_text(), 15)
@@ -46,8 +147,10 @@ def run(work, artifacts):
             operator_id = principal
 
     evidence = {"platform_provider": "mysql", "source_provider": "postgresql",
+                "search_provider": search_provider, "search_index": search_index,
                 "tenant_id": facts["tenant_id"], "reader_principal_id": facts["principal_id"],
-                "operator_principal_id": operator_id}
+                "operator_principal_id": operator_id,
+                "reader_roles": ["tenant.data_steward"], "operator_roles": sorted(OPERATOR_ROLES)}
 
     def record(**observations):
         evidence.update(observations)
@@ -101,21 +204,13 @@ def run(work, artifacts):
             raise RuntimeError(str(error).replace(cursor, "<cursor>") if cursor else str(error)) from None
         return response.payload if expected != 200 else response.payload["data"]
 
-    def hits(page):
-        ids = []
-        for hit in page["results"]:
-            document = hit["document_id"]
-            assert document in documents and document not in ids, "unexpected or duplicate search document"
-            assert hit["engine_id"] == engine_id and hit["data_item_type"] == "table"
-            assert hit["full_name"] == f"public.{documents[document]}" and hit["match_methods"] == ["keyword"]
-            ids.append(document)
-        return ids
-
     try:
+        source_documents = {}
         for table in TABLES:
             target = exact_target(engine_id, "public", table, "table", namespace_term="schema")
             source = authorization_facts(operator, target)
             document = source["item_fingerprint"]
+            assert document not in documents, "distinct fixture tables resolved to the same document"
             documents[document] = table
             grant_id = str(uuid4())
             grants[document] = (grant_id, False)
@@ -129,36 +224,28 @@ def run(work, artifacts):
             grants[document] = (grant_id, True)
             assert all(receipt[key] == payload[key] for key in (
                 "request_id", "catalog_path", "item_fingerprint", "recipient_type", "recipient_id", "action",
-            )) and receipt["revocation"] is None
-        record(grant_ids={documents[doc]: grant[0] for doc, grant in grants.items()})
+            )) and receipt["revocation"] is None and receipt["approval_mode"] == "independent"
+            assert receipt["boundary_hash"] == source["boundary_hash"] and int(receipt["operator_principal_id"]) == operator_id
+            source_documents[table] = {
+                "document_id": document, "catalog_path": target, "boundary_hash": source["boundary_hash"],
+                "grant_id": grant_id, "action": receipt["action"], "recipient_type": receipt["recipient_type"],
+                "approval_mode": receipt["approval_mode"],
+            }
+        record(grant_ids={documents[doc]: grant[0] for doc, grant in grants.items()}, source_documents=source_documents)
 
         deadline = time.monotonic() + 30
         while True:
             page = search(4)
-            found = hits(page)
+            found = keyword_hits(page, documents, engine_id)
             assert page["exhausted"] and not page.get("next_cursor")
             if set(found) == documents.keys():
                 break
             if time.monotonic() >= deadline:
                 raise RuntimeError("Manager index did not return the two scanned source documents")
             time.sleep(1)
-        first_page = search(1)
-        first = hits(first_page)
-        cursor = first_page.get("next_cursor")
-        assert len(first) == 1 and cursor and not first_page["exhausted"]
-        second = hits(search(1, cursor))
-        assert len(second) == 1 and set(first + second) == documents.keys()
-        record(first_page=first, second_page=second, cursor_verified=True)
-
-        withdrawn, retained = second[0], first[0]
-        revoke(withdrawn)
-        record(revoked_document=withdrawn, revoke_http_status=200)
-        old = search(1, cursor, expected=409)
-        assert old["error_code"] == "search_context_changed" and "data" not in old
-        record(old_cursor_http_status=409, old_cursor_error_code=old["error_code"])
-        fresh = search(4)
-        assert hits(fresh) == [retained] and fresh["exhausted"] and not fresh.get("next_cursor")
-        record(fresh_search_http_status=200, fresh_documents=[retained])
+        verify_keyword_cursor(search, documents, engine_id, revoke, record)
+        if search_provider == "elasticsearch":
+            record(elasticsearch_mapping=manager_elasticsearch_index(search_index))
     finally:
         primary = sys.exc_info()[1]
         failed_cleanup = []
@@ -174,4 +261,7 @@ def run(work, artifacts):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), Path(sys.argv[2]))
+    if sys.argv[1] == "--prepare-elasticsearch":
+        prepare_elasticsearch(Path(sys.argv[2]), Path(sys.argv[3]))
+    else:
+        run(Path(sys.argv[1]), Path(sys.argv[2]))

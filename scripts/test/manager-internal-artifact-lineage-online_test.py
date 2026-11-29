@@ -2178,7 +2178,7 @@ class ManagerAcceptanceCaseTest(unittest.TestCase):
             environment = scenario_environment(directory)
             environment.update(ADDP_ONLINE_TEST_RUN_ID='manager-42-1', ADDP_ONLINE_MANAGER_MINIO_BUCKET=bucket,
                 ADDP_ONLINE_HOSTED='1', POSTGRES_DB='addp_online', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='fixture',
-                ADDP_ONLINE_MANAGER_MEILI_PORT='17700', MEILISEARCH_MANAGER_CONTENT_INDEX='fixture-content', MEILISEARCH_MASTER_KEY='fixture')
+                ADDP_ONLINE_MANAGER_MEILI_PORT='17700', MANAGER_SEARCH_CONTENT_INDEX='fixture-content', MEILISEARCH_MASTER_KEY='fixture')
             report = SUITE.run_minio_node_rescan(Path('/repository'), environment)
             self.assertEqual(json.loads((Path(directory) / 'minio-node-rescan.json').read_text()), report)
             self.assertEqual(report['result'], 'passed')

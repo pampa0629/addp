@@ -30,19 +30,30 @@ IMAGE_ID = "sha256:" + "c" * 64
 class HostedMySQLReleaseTest(unittest.TestCase):
     def test_fixture_file_carries_the_project_used_by_minio_initialization(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
-        fixture = entry.read_text().split("<<'YAML'\n", 1)[1].split("\nYAML\n", 1)[0]
+        source = entry.read_text()
+        fixture = source.split("<<'YAML'\n", 1)[1].split("\nYAML\n", 1)[0]
+        elasticsearch = source.split('cat > "$work/elasticsearch.yml" <<\'YAML\'\n', 1)[1].split("\nYAML\n", 1)[0]
         env = dict(os.environ, ADDP_MYSQL_FIXTURE_PROJECT="hosted-infra-test", ADDP_MYSQL_FIXTURE_NETWORK="hosted-net",
                    MYSQL_FIXTURE_IMAGE="mysql:8.0", MYSQL_ROOT_PASSWORD="fixture", REDIS_PASSWORD="fixture",
                    MINIO_ROOT_USER="fixture", MINIO_ROOT_PASSWORD="fixture", INFRA_FALKORDB_PASSWORD="fixture",
                    ADDP_MYSQL_PRODUCT_DIR=str(ROOT))
         env.pop("COMPOSE_PROJECT_NAME", None)
+        env.pop("ELASTICSEARCH_PASSWORD", None)
         with tempfile.TemporaryDirectory() as directory:
             compose = Path(directory, "compose.yml")
             compose.write_text(fixture)
             command = ["docker", "compose", "--env-file", "/dev/null", "-f", compose]
             config = json.loads(subprocess.check_output([*command, "config", "--format", "json"], env=env))
             manager = json.loads(subprocess.check_output(
-                [*command, "--profile", "manager", "config", "--format", "json"], env=env,
+                [*command, "--profile", "manager", "--profile", "manager-meilisearch", "config", "--format", "json"], env=env,
+            ))
+            elasticsearch_override = Path(directory, "elasticsearch.yml")
+            elasticsearch_override.write_text(elasticsearch)
+            elasticsearch_credentials = Path(directory, "elasticsearch.env")
+            elasticsearch_credentials.write_text("ELASTICSEARCH_PASSWORD=bootstrap-fixture\n")
+            manager_elasticsearch = json.loads(subprocess.check_output(
+                [*command, "--profile", "manager", "--env-file", elasticsearch_credentials, "-f", elasticsearch_override,
+                 "config", "--format", "json"], env=env,
             ))
             develop = json.loads(subprocess.check_output(
                 [*command, "--profile", "develop-file", "config", "--format", "json"], env=env,
@@ -72,7 +83,15 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         self.assertEqual(runtime["environment"]["SYSTEM_URL"], "http://system-backend:8180")
         self.assertFalse(runtime.get("ports"))
         self.assertFalse(runtime.get("volumes"))
-        self.assertIn("meilisearch", manager["services"])
+        manager_base = {"mysql", "redis", "minio", "registry", "manager-search-redis", "search-source"}
+        self.assertEqual(set(manager["services"]), manager_base | {"meilisearch"})
+        self.assertEqual(set(manager_elasticsearch["services"]), manager_base | {"elasticsearch"})
+        search = manager_elasticsearch["services"]["elasticsearch"]
+        self.assertEqual(search["ports"], [{"mode": "ingress", "host_ip": "127.0.0.1", "target": 9200, "protocol": "tcp"}])
+        self.assertEqual(search["environment"]["ELASTIC_PASSWORD"], "bootstrap-fixture")
+        self.assertEqual(set(search["networks"]), {"default"})
+        self.assertNotIn("container_name", search)
+        self.assertIn("@sha256:", search["image"])
         infra = all_modules["services"]
         self.assertEqual(set(infra), {"mysql", "redis", "minio", "registry", "meilisearch", "manager-search-redis", "falkordb", "redpanda"})
         for service in ("falkordb", "redpanda"):
@@ -221,8 +240,10 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
+        self.assertIn("""fromJSON(inputs.suite == 'manager-search-providers' && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
+        self.assertIn('git -C "$RUNNER_TEMP/mysql-manager-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn("timeout-minutes: ${{ inputs.suite == 'standard-rustfs-restart' && 180 || 90 }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
         self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)
@@ -251,6 +272,79 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         for value in (dict(attempt=1), dict(lease_absent=False), dict(admission_approval_ids=["a"]), dict(authorization_id="8")):
             with self.subTest(value=value), self.assertRaises(develop.SuiteError):
                 develop.verify_pending(waiting | value, "7")
+
+    def test_manager_keyword_cursor_checks_the_same_withdrawn_document_for_both_rankings(self):
+        hosted = importlib.import_module("scripts.test.mysql-manager-search-online")
+        documents = {"orders-doc": hosted.TABLES[0], "shipments-doc": hosted.TABLES[1]}
+        cursor = "opaque-first-page-cursor"
+
+        def page(size, *ids, continuation=None):
+            return {"page_size": size, "exhausted": continuation is None, "next_cursor": continuation,
+                    "results": [{"document_id": key, "engine_id": 8, "data_item_type": "table",
+                                 "full_name": "public." + documents[key], "match_methods": ["keyword"]} for key in ids]}
+
+        denied = {"error_code": "search_context_changed"}
+        for first, second in (tuple(documents), tuple(reversed(documents))):
+            with self.subTest(first=first):
+                search = Mock(side_effect=[page(1, first, continuation=cursor), page(1, second), denied, page(4, "orders-doc")])
+                revoke = Mock()
+                evidence = {}
+                hosted.verify_keyword_cursor(search, documents, 8, revoke, lambda **facts: evidence.update(facts))
+                revoke.assert_called_once_with("shipments-doc")
+                self.assertEqual([call.args for call in search.call_args_list], [(1,), (1, cursor), (1, cursor), (4,)])
+                self.assertEqual(search.call_args_list[2].kwargs, {"expected": 409})
+                self.assertEqual(evidence["paged_tables"], [documents[first], documents[second]])
+                self.assertEqual(evidence["fresh_tables"], [hosted.TABLES[0]])
+                self.assertNotIn(cursor, json.dumps(evidence))
+
+        first_page = page(1, "orders-doc", continuation=cursor)
+        second_page = page(1, "shipments-doc")
+        for sequence in (
+            [first_page, page(1, "orders-doc")],
+            [first_page, second_page, denied | {"data": {"results": []}}],
+            [first_page, second_page, denied, page(4, "orders-doc", "shipments-doc")],
+        ):
+            with self.subTest(sequence=sequence), self.assertRaises(AssertionError):
+                hosted.verify_keyword_cursor(Mock(side_effect=sequence), documents, 8, Mock(), Mock())
+
+    def test_hosted_manager_elasticsearch_bootstrap_uses_an_exact_index_role(self):
+        hosted = importlib.import_module("scripts.test.mysql-manager-search-online")
+        index = "manager-hosted-index"
+        user = "manager_runtime"
+        role = "addp_hosted_manager"
+        other_index = "unrelated_hosted_content_documents"
+        privileges = hosted.ELASTICSEARCH_INDEX_PRIVILEGES
+        response = {
+            "cluster": dict.fromkeys(("manage_security", "manage", "monitor"), False),
+            "index": {index: dict.fromkeys(privileges, True), other_index: dict.fromkeys(privileges, False)},
+        }
+        env = dict(MANAGER_SEARCH_CONTENT_INDEX=index, ADDP_ELASTICSEARCH_MANAGER_USER=user,
+                   ADDP_ELASTICSEARCH_MANAGER_PASSWORD="runtime-only")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, env):
+            work = Path(directory)
+            (work / "elasticsearch.env").write_text("ELASTICSEARCH_PASSWORD=bootstrap-only\n")
+            provisioned = [{"role": {"created": True}}, {"created": True}, None, {"username": user, "roles": [role]}]
+            with patch.object(hosted, "elasticsearch_request", side_effect=provisioned + [response]) as request:
+                hosted.prepare_elasticsearch(work, work)
+                role_request, user_request, absent, identity, privilege_check = [call.args for call in request.call_args_list]
+                self.assertEqual(role_request, ("PUT", f"/_security/role/{role}", "elastic", "bootstrap-only",
+                    {"cluster": [], "indices": [{"names": [index], "privileges": privileges}]}))
+                self.assertEqual(user_request, ("PUT", f"/_security/user/{user}", "elastic", "bootstrap-only",
+                    {"password": "runtime-only", "roles": [role]}))
+                self.assertEqual(absent, ("HEAD", "/" + index, "elastic", "bootstrap-only"))
+                self.assertEqual(request.call_args_list[2].kwargs, {"expected": 404})
+                self.assertEqual(identity[2:], (user, "runtime-only"))
+                self.assertEqual(privilege_check[2:4], (user, "runtime-only"))
+            report = (work / "manager-elasticsearch-role.json").read_text()
+            self.assertTrue(json.loads(report)["index_absent_before_release"])
+            self.assertTrue(json.loads(report)["other_index_privileges_denied"])
+            self.assertNotIn("bootstrap-only", report)
+            self.assertNotIn("runtime-only", report)
+            wrong = response | {"index": response["index"] | {other_index: dict.fromkeys(privileges, True)}}
+            with patch.object(hosted, "elasticsearch_request", side_effect=provisioned + [wrong]), self.assertRaises(AssertionError):
+                hosted.prepare_elasticsearch(work, work)
+            with patch.object(hosted, "elasticsearch_request", return_value={index: {"mappings": {"_meta": {"owner": "manager", "schema": "content-v1"}}}}):
+                self.assertEqual(hosted.manager_elasticsearch_index(index), {"owner": "manager", "schema": "content-v1"})
 
     def test_develop_fixture_guard_does_not_select_native_mode_for_production(self):
         entry = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()

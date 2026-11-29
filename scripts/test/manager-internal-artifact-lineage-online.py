@@ -2446,7 +2446,7 @@ def run_minio_node_rescan(repository, environment):
     root = f'/api/v1/meta/resource-tree/{engine}'
     search = '/api/v1/manager/search?' + urllib.parse.urlencode({'q': 'rescan', 'engine_id': engine, 'page_size': 10})
     index_port = positive_int(int(environment['ADDP_ONLINE_MANAGER_MEILI_PORT']), 'Meilisearch port')
-    index_name = urllib.parse.quote(environment['MEILISEARCH_MANAGER_CONTENT_INDEX'], safe='')
+    index_name = urllib.parse.quote(environment['MANAGER_SEARCH_CONTENT_INDEX'], safe='')
     native_index = f'http://127.0.0.1:{index_port}/indexes/{index_name}/documents/fetch'
     first, last, outside = 'selected/rescanfirst.txt', 'selected/rescanlast.txt', 'sibling/rescanoutside.txt'
     deadline = time.monotonic() + 180

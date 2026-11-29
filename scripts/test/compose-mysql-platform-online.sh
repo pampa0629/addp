@@ -41,6 +41,26 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
     ;;
   *) echo "unknown Hosted MySQL suite" >&2; exit 2 ;;
 esac
+search_provider=${ADDP_MYSQL_SEARCH_PROVIDER_INPUT:-meilisearch}
+case "$search_provider" in
+  meilisearch) ;;
+  elasticsearch) [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager ]] ;;
+  *) echo "unknown Hosted Manager search provider" >&2; exit 2 ;;
+esac
+if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager ]]; then
+  if [[ -n "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:-}" ]]; then
+    export ADDP_MYSQL_PRODUCT_COMMIT="$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+    [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+    cd "${RUNNER_TEMP:?}/mysql-manager-product"
+    [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
+  fi
+  export ADDP_INFRA_SEARCH_PROVIDER="$search_provider" MANAGER_SEARCH_CONTENT_INDEX=manager_hosted_content_documents
+  if [[ "$search_provider" == elasticsearch ]]; then
+    export ADDP_ELASTICSEARCH_URL=http://elasticsearch:9200 ADDP_ELASTICSEARCH_MANAGER_USER=manager_runtime
+    ADDP_ELASTICSEARCH_MANAGER_PASSWORD=$(openssl rand -hex 24)
+    export ADDP_ELASTICSEARCH_MANAGER_PASSWORD
+  fi
+fi
 export ADDP_MYSQL_PRODUCT_DIR="$PWD"
 export ADDP_DEPLOYMENT_PROJECT="addp-mysql-platform-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 export ADDP_DEPLOYMENT_NETWORK="$ADDP_DEPLOYMENT_PROJECT" ADDP_INFRA_DATABASE_PROVIDER=mysql
@@ -79,6 +99,9 @@ develop_file_fixture() {
 fixture_compose=(docker compose --env-file /dev/null -f "$work/compose.yml")
 fixture() { "${fixture_compose[@]}" "$@"; }
 app=(docker compose --env-file .env -f scripts/prod/system-meta-gateway.yml)
+if [[ "$search_provider" == elasticsearch ]]; then
+  app+=(-f scripts/prod/manager-elasticsearch.yml)
+fi
 infra=(docker compose --env-file .env -f docker-compose.infra.yml)
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   app=(docker compose --env-file .env -f docker-compose.yml)
@@ -287,6 +310,10 @@ if full:
     keys += ("ADDP_SUPERMAP_WORKFLOW_ENABLED", "INFRA_BIND_HOST")
 if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restart":
     keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "manager":
+    keys += ("ADDP_INFRA_SEARCH_PROVIDER", "MANAGER_SEARCH_CONTENT_INDEX")
+    if os.environ["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
+        keys += ("ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_MANAGER_USER", "ADDP_ELASTICSEARCH_MANAGER_PASSWORD")
 env_file = Path(".env")
 lines = [line for line in env_file.read_text().splitlines() if line.partition("=")[0] not in keys]
 lines.extend(f"{key}={shlex.quote(os.environ[key])}" for key in keys)
@@ -328,7 +355,7 @@ if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security || "$ADDP_DEPLOYMENT_MODULE
   POSTGRES_FIXTURE_IMAGE=$(ADDP_INFRA_GATE_PASSWORD=fixture ADDP_INFRA_GATE_MANAGER_PASSWORD=fixture \
     docker compose --env-file /dev/null -f scripts/test/docker-compose.system-infra-configuration-t2.yml config --images postgres)
 fi
-if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager || "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
+if [[ ( "$ADDP_MYSQL_ONLINE_SUITE" == manager && "$search_provider" == meilisearch ) || "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   MEILISEARCH_FIXTURE_IMAGE=$(docker compose --env-file .env -f docker-compose.infra.yml config --images meilisearch)
 fi
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager ]]; then
@@ -337,6 +364,9 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager ]]; then
   ADDP_TEST_MYSQL_SEARCH_OPERATOR_PASSWORD=$(openssl rand -hex 24)
   SEARCH_SOURCE_READER_PASSWORD=$(openssl rand -hex 24)
   fixture_compose+=(--profile manager)
+  if [[ "$search_provider" == meilisearch ]]; then
+    fixture_compose+=(--profile manager-meilisearch)
+  fi
 fi
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   for key in INFRA_KAFKA_ADMIN_PASSWORD INFRA_KAFKA_CONNECT_PASSWORD INFRA_KAFKA_TRANSFER_PASSWORD; do
@@ -391,7 +421,7 @@ services:
       timeout: 4s
       retries: 30
   meilisearch:
-    profiles: [manager, all-modules]
+    profiles: [manager-meilisearch, all-modules]
     image: ${MEILISEARCH_FIXTURE_IMAGE:-getmeili/meilisearch}
     environment:
       MEILI_ENV: production
@@ -477,6 +507,25 @@ networks:
   default:
     name: ${ADDP_MYSQL_FIXTURE_NETWORK:?}
 YAML
+if [[ "$search_provider" == elasticsearch ]]; then
+  printf 'ELASTICSEARCH_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$work/elasticsearch.env"
+  cat > "$work/elasticsearch.yml" <<'YAML'
+services:
+  elasticsearch:
+    extends:
+      file: ${ADDP_MYSQL_PRODUCT_DIR:?}/business/docker-compose.yml
+      service: elasticsearch
+    container_name: !reset null
+    ports: !override ["127.0.0.1::9200"]
+    networks: !override [default]
+    restart: "no"
+    environment:
+      ELASTIC_PASSWORD: ${ELASTICSEARCH_PASSWORD:?Hosted search bootstrap password required}
+volumes:
+  elasticsearch_data:
+YAML
+  fixture_compose+=(--env-file "$work/elasticsearch.env" -f "$work/elasticsearch.yml")
+fi
 
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   for project in addp-platform addp-infra addp-runtimes; do
@@ -500,6 +549,12 @@ if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   docker network connect --alias "$ADDP_MYSQL_HOST" "$full_network_id" "$(fixture ps -q mysql)"
 else
   fixture up -d --build --wait --wait-timeout 180
+fi
+if [[ "$search_provider" == elasticsearch ]]; then
+  stage=manager-search-bootstrap
+  export ADDP_MYSQL_SEARCH_FIXTURE_HTTP="http://$(fixture port elasticsearch 9200)"
+  python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" --prepare-elasticsearch "$work" "$artifacts"
+  stage=fixture
 fi
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   fixture run --rm --no-deps -T redpanda-init
@@ -698,6 +753,29 @@ for name in (*backends, *workers):
         assert not settings.get("POSTGRES_PASSWORD"), name
         assert settings["ADDP_MYSQL_PORT"] == "3306", name
 report = {"provider": "mysql", "verified_services": sorted(services)}
+if suite == "manager":
+    search_provider = os.environ["ADDP_INFRA_SEARCH_PROVIDER"]
+    index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
+    assert manifest["selection"]["ADDP_INFRA_SEARCH_PROVIDER"] == search_provider
+    search_fixtures = project_containers(os.environ["ADDP_MYSQL_FIXTURE_PROJECT"])
+    assert set(search_fixtures) == {"mysql", "registry", "redis", "minio", "manager-search-redis", "search-source", search_provider}
+    search = search_fixtures[search_provider]
+    assert search["State"]["Health"]["Status"] == "healthy"
+    manager_env = dict(value.split("=", 1) for value in services["manager-backend"]["Config"]["Env"])
+    assert manager_env["MANAGER_SEARCH_CONTENT_INDEX"] == index
+    assert manager_env.get("ADDP_INFRA_SEARCH_PROVIDER", "meilisearch") == search_provider
+    if search_provider == "elasticsearch":
+        assert not manager_env.get("MEILISEARCH_URL") and not manager_env.get("MEILISEARCH_MASTER_KEY")
+        for key in ("ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_MANAGER_USER", "ADDP_ELASTICSEARCH_MANAGER_PASSWORD"):
+            assert manager_env[key] == os.environ[key], key
+        assert manager_env["ADDP_ELASTICSEARCH_MANAGER_USER"] != "elastic"
+        elastic_env = dict(value.split("=", 1) for value in search["Config"]["Env"])
+        assert elastic_env["ELASTIC_PASSWORD"] not in manager_env.values(), "bootstrap password reached Manager"
+    else:
+        assert manager_env["MEILISEARCH_URL"] == "http://meilisearch:7700"
+        assert manager_env["MEILISEARCH_MASTER_KEY"] == os.environ["MEILISEARCH_MASTER_KEY"]
+        assert not any(manager_env.get(key) for key in ("ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_MANAGER_PASSWORD"))
+    report.update(search_provider=search_provider, search_index=index, search_fixture_image=search["Config"]["Image"])
 if all_modules:
     from scripts.utils.hosted_mysql_platform import mysql_read
 
@@ -1114,7 +1192,7 @@ if [[ "$ADDP_DEPLOYMENT_MODULES" == service ]]; then
 fi
 if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security ]]; then
   stage=manager-search-cursor
-  python3 scripts/test/mysql-manager-search-online.py "$work" "$artifacts"
+  python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" "$work" "$artifacts"
 fi
 if [[ "$ADDP_DEPLOYMENT_MODULES" == develop,security ]]; then
   stage=develop-runtime

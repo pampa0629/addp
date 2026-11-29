@@ -178,7 +178,7 @@ class Lifecycle:
                                 access_key=os.environ['MINIO_ROOT_USER'], secret_key=os.environ['MINIO_ROOT_PASSWORD']),
                       meili=dict(url='http://' + published(config, 'meilisearch', 7700),
                                  key=os.environ['MEILISEARCH_MASTER_KEY'],
-                                 index=os.environ.get('MEILISEARCH_MANAGER_CONTENT_INDEX', 'manager_content_documents')),
+                                 index=os.environ.get('MANAGER_SEARCH_CONTENT_INDEX', 'manager_content_documents')),
                       connect=dict(url='http://' + published(config, 'kafka-connect', 8083),
                                    username=os.environ.get('KAFKA_CONNECT_USERNAME', ''),
                                    password=os.environ.get('KAFKA_CONNECT_PASSWORD', '')),

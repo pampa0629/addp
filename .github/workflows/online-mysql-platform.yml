@@ -7,9 +7,9 @@ on:
         description: Isolated release scenario
         type: choice
         default: gateway
-        options: [gateway, service-lineage, manager, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]
+        options: [gateway, service-lineage, manager, manager-search-providers, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]
       product_commit:
-        description: Full product SHA for standard-rustfs-restart
+        description: Full product SHA for standard-rustfs-restart or manager-search-providers
         type: string
 
 permissions:
@@ -17,8 +17,12 @@ permissions:
 
 jobs:
   mysql-platform:
-    name: Online MySQL Compose release (Linux x86_64)
+    name: Online MySQL Compose release (Linux x86_64)${{ inputs.suite == 'manager-search-providers' && format(' / {0}', matrix.search_provider) || '' }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        search_provider: ${{ fromJSON(inputs.suite == 'manager-search-providers' && '["meilisearch","elasticsearch"]' || '["meilisearch"]') }}
     timeout-minutes: ${{ inputs.suite == 'standard-rustfs-restart' && 180 || 90 }}
     steps:
       - name: Check out repository
@@ -46,6 +50,16 @@ jobs:
           git -C "$RUNNER_TEMP/mysql-standard-identity" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
           git -C "$RUNNER_TEMP/mysql-standard-identity" apply --ignore-space-change "$GITHUB_WORKSPACE/scripts/test/standard-document-mysql-identity.patch"
 
+      - name: Check out the fixed Manager search product
+        if: inputs.suite == 'manager-search-providers'
+        env:
+          ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
+        run: |
+          [[ "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT" "$GITHUB_SHA"
+          git clone --shared --no-checkout . "$RUNNER_TEMP/mysql-manager-product"
+          git -C "$RUNNER_TEMP/mysql-manager-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -59,7 +73,8 @@ jobs:
 
       - name: Run Hosted MySQL Compose release
         env:
-          ADDP_MYSQL_ONLINE_SUITE: ${{ inputs.suite }}
+          ADDP_MYSQL_ONLINE_SUITE: ${{ inputs.suite == 'manager-search-providers' && 'manager' || inputs.suite }}
+          ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ matrix.search_provider }}
           ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
           ADDP_ONLINE_ARTIFACT_DIR: ${{ runner.temp }}/addp-mysql-platform-evidence
         run: bash scripts/test/compose-mysql-platform-online.sh
@@ -68,7 +83,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: online-mysql-platform-${{ github.run_id }}-${{ github.run_attempt }}
+          name: online-mysql-platform-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.suite == 'manager-search-providers' && format('-{0}', matrix.search_provider) || '' }}
           path: ${{ runner.temp }}/addp-mysql-platform-evidence/
           if-no-files-found: error
           retention-days: 14
