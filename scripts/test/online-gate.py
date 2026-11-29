@@ -1540,6 +1540,8 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_STATISTICS_PERCENTILE_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-stream-shreve-d8-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_STREAM_SHREVE_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-spi-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_SPI_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-slope-orthogonal-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_SLOPE_ORTHOGONAL_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-aspect-orthogonal-persistence":

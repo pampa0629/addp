@@ -101,7 +101,7 @@ class Client:
         return SimpleNamespace(payload=copy.deepcopy(data))
 
 
-def run_case(client, worker=physical, diagnostic_runner=diagnostic):
+def source_preparation(scene, client):
     registration = importlib.import_module('scripts.test.online-engine-registration')
     issued = []
 
@@ -116,7 +116,7 @@ def run_case(client, worker=physical, diagnostic_runner=diagnostic):
                                                                    'permissions': sorted(permissions)}]}}
             elif path.endswith('/scan/run/manual'):
                 assert method == 'POST' and not client.preparation_scans
-                assert body['targets'] == ['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES]
+                assert body['targets'] == ['addp://engine/3/path/'+name+'?type=file' for name in scene.fixture.SOURCES]
                 client.preparation_scans.append('source-scan')
                 payload = {'execution_id': 'source-scan'}
             elif path.endswith('/meta/executions/source-scan'):
@@ -129,7 +129,7 @@ def run_case(client, worker=physical, diagnostic_runner=diagnostic):
             return SimpleNamespace(payload=payload, status=expected[0])
 
     class Metadata:
-        path = Path('stream-shreve-d8-metadata.json')
+        path = Path(scene.PreparedMetadata.prefix+'-metadata.json')
 
         def find(self, name, binding=None):
             issued.append(name)
@@ -145,12 +145,17 @@ def run_case(client, worker=physical, diagnostic_runner=diagnostic):
         def cleanup(self):
             client.revoked.extend(issued)
 
+    return Initializer(), Metadata()
+
+
+def run_case(client, worker=physical, diagnostic_runner=diagnostic):
+    initializer, metadata = source_preparation(m, client)
     def native(repository, env, names, budget):
         assert 0 < budget < 600 and 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN' not in env
         return (worker if names else physical)(repository, env, names)
 
-    with tempfile.TemporaryDirectory() as folder, patch.object(m.support, 'GatewayClient', return_value=Initializer()), \
-         patch.object(m, 'PreparedMetadata', return_value=Metadata()):
+    with tempfile.TemporaryDirectory() as folder, patch.object(m.support, 'GatewayClient', return_value=initializer), \
+         patch.object(m, 'PreparedMetadata', return_value=metadata):
         env = dict(ENV, ADDP_ONLINE_ARTIFACT_DIR=folder, ADDP_ONLINE_STREAM_SHREVE_D8_DEADLINE=str(time.monotonic()+599),
                    GATEWAY_URL='http://fixture.invalid', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='preparation-only')
         return m.run_scenario(Path('.'), env, client, native, diagnostic_runner)
