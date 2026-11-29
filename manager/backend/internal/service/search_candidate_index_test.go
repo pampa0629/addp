@@ -67,7 +67,7 @@ func TestElasticCandidateLookupForAuthorization(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := searchSession{tenant: 7, engine: 3, service: &HybridSearchService{candidateIndex: elasticCandidateIndex{client, "manager-test"}}}
+			s := searchSession{tenant: 7, engine: 3, service: &HybridSearchService{keywordIndex: elasticKeywordIndex{client, "manager-test"}}}
 			rows, err := s.identities(t.Context(), []searchIdentity{identity})
 			if test.reject {
 				if !errors.Is(err, ErrSearchVisibilityUnavailable) || len(rows) != 0 {

@@ -57,7 +57,7 @@ func TestMetadataOnlyKeywordSearchReturnsOnlyActualFieldNames(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			svc := &HybridSearchService{client: meilisearch.New(server.URL, meilisearch.DisableRetries()), contentIndex: "content"}
+			svc := &HybridSearchService{keywordIndex: meiliKeywordIndex{meilisearch.New(server.URL, meilisearch.DisableRetries()).Index("content")}}
 			id, _ := decodeSearchIdentity(identity.ID)
 			session := &searchSession{service: svc, tenant: 7, query: "phone"}
 			projected, err := session.keywordProjection(context.Background(), []searchIdentity{id}, searchKeywordMetadata)

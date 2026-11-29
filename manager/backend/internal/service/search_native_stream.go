@@ -1,19 +1,14 @@
 package service
 
 import (
-	"bytes"
 	"container/heap"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
-	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"unsafe"
 
 	"github.com/addp/manager/internal/repository"
-	"github.com/meilisearch/meilisearch-go"
 )
 
 type searchLeaf struct {
@@ -61,57 +56,21 @@ func (s *searchNativeKeyword) fetch(ctx context.Context, step *searchStep, segme
 		return nil, false, err
 	}
 	session := s.session
-	filter := buildSearchFilter(&session.tenant, session.engineFilter())
-	if segment >= 0 {
-		filter += fmt.Sprintf(" AND search_ordinal > %d AND search_ordinal <= %d", segment*session.segmentSize, (segment+1)*session.segmentSize)
-	}
-	page, limit := int64(1), session.segmentSize+1
-	request := &meilisearch.SearchRequest{Filter: filter, Page: page, HitsPerPage: &limit, ShowRankingScore: true, ShowRankingScoreDetails: true, AttributesToRetrieve: []string{"document_id", "search_ordinal"}}
-	if s.kind == searchKeywordMetadata {
-		request.AttributesToSearchOn = []string{"name", "full_name", "fields.name"}
-	}
-	response, err := session.service.client.Index(session.service.contentIndex).SearchWithContext(ctx, session.query, request)
+	page, err := session.service.keywordIndex.ranked(ctx, keywordIndexQuery{tenant: session.tenant, engine: session.engine, text: session.query, kind: s.kind, segment: segment, segmentSize: session.segmentSize})
 	if err != nil {
 		return nil, false, err
 	}
-	if response == nil || response.Page != 1 || response.HitsPerPage != limit || response.Query != session.query {
-		return nil, false, ErrSearchVisibilityUnavailable
-	}
-	var hits []struct {
-		ID      string          `json:"document_id"`
-		Ordinal int64           `json:"search_ordinal"`
-		Score   *float64        `json:"_rankingScore"`
-		Details json.RawMessage `json:"_rankingScoreDetails"`
-	}
-	if err := response.Hits.DecodeInto(&hits); err != nil {
-		return nil, false, err
-	}
-	if len(hits) > int(limit) || response.TotalHits < int64(len(hits)) {
-		return nil, false, ErrSearchVisibilityUnavailable
-	}
-	skipped := false
-	for _, hit := range hits {
-		if hit.Score == nil || math.IsNaN(*hit.Score) || math.IsInf(*hit.Score, 0) || *hit.Score < 0 || *hit.Score > 1 || len(hit.Details) == 0 {
-			return nil, false, ErrSearchVisibilityUnavailable
-		}
-		if bytes.Contains(hit.Details, []byte(`"skipped"`)) {
-			skipped = true
-		}
-		if hit.Ordinal <= 0 {
-			return nil, false, ErrSearchContextChanged
-		}
-	}
-	complete := !skipped && response.TotalHits == int64(len(hits)) && response.TotalHits <= session.segmentSize
+	complete := !page.partial && page.total == int64(len(page.hits)) && page.total <= session.segmentSize
 	if segment >= 0 && !complete {
 		return nil, false, ErrSearchVisibilityUnavailable
 	}
 	if segment < 0 && !complete {
 		return nil, false, nil
 	}
-	result := make([]searchSourceCandidate, 0, len(hits))
-	for _, hit := range hits {
+	result := make([]searchSourceCandidate, 0, len(page.hits))
+	for _, hit := range page.hits {
 		if id, ok := decodeSearchIdentity(hit.ID); ok {
-			result = append(result, searchSourceCandidate{ID: id, Score: *hit.Score, Ordinal: hit.Ordinal})
+			result = append(result, searchSourceCandidate{ID: id, Score: hit.Score, Ordinal: hit.Ordinal})
 		}
 	}
 	sort.Slice(result, func(i, j int) bool {

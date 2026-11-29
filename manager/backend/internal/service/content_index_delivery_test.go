@@ -59,7 +59,7 @@ func contentDeliveryServiceFixture(t *testing.T, handler http.Handler) (*HybridS
 		t.Fatal(err)
 	}
 	svc := &HybridSearchService{client: meilisearch.New(server.URL, meilisearch.WithCustomClient(&http.Client{Timeout: time.Second}), meilisearch.DisableRetries()), contentIndex: "content", enabled: true, deliveries: repo, protectionStore: store, epoch: epoch, endpointID: config.SearchEndpointID(server.URL), log: slog.Default()}
-	svc.candidateIndex = meiliCandidateIndex{svc.client.Index(svc.contentIndex)}
+	svc.keywordIndex = meiliKeywordIndex{svc.client.Index(svc.contentIndex)}
 	svc.initialized.Store(true)
 	svc.ordinalReady.Store(true)
 	cache := miniredis.RunT(t)

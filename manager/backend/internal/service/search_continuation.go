@@ -153,14 +153,14 @@ func (s *HybridSearchService) searchPage(ctx context.Context, current shared.Aut
 	if initial {
 		session.material = material
 		session.high = high
-		pagination, err := s.client.Index(s.contentIndex).GetPaginationWithContext(ctx)
-		if err != nil || pagination == nil || pagination.MaxTotalHits < 2 {
-			if err == nil {
-				err = ErrSearchVisibilityUnavailable
-			}
+		window, err := s.keywordIndex.window(ctx)
+		if err != nil {
 			return nil, err
 		}
-		session.segmentSize = pagination.MaxTotalHits - 1
+		if window < 2 {
+			return nil, ErrSearchVisibilityUnavailable
+		}
+		session.segmentSize = window - 1
 		if session.segmentSize > 512 {
 			session.segmentSize = 512
 		}

@@ -38,7 +38,7 @@ const (
 // HybridSearchService 提供混合检索能力（全文检索 + 向量语义检索）
 type HybridSearchService struct {
 	client                meilisearch.ServiceManager
-	candidateIndex        candidateIdentityIndex
+	keywordIndex        keywordIndex
 	contentIndex          string
 	enabled               bool
 	log                   *slog.Logger
@@ -156,7 +156,7 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 	// 创建 Meilisearch 客户端
 	client := meilisearch.New(cfg.MeilisearchURL, meilisearch.WithAPIKey(cfg.MeilisearchMasterKey), meilisearch.WithCustomClient(&http.Client{Timeout: 5 * time.Second}), meilisearch.DisableRetries())
 	svc.client = client
-	svc.candidateIndex = meiliCandidateIndex{client.Index(svc.contentIndex)}
+	svc.keywordIndex = meiliKeywordIndex{client.Index(svc.contentIndex)}
 
 	// 初始化索引配置
 	initCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -224,7 +224,7 @@ func (s *HybridSearchService) initIndexes(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read sortable attributes: %w", err)
 	}
-	wantSearch := []string{"name", "title", "full_name", "content_preview", "description", "tags", "content", "fields.name", "fields.data_type", "fields.comment", "keywords", "author"}
+	wantSearch := managerContentSearchFields
 	wantFilter := []string{"bucket", "data_item_type", "document_id", "document_type", "engine_id", "engine_type", "locator", "schema", "search_ordinal", "table_kind", "tenant_id"}
 	wantSort := []string{"data_updated_at", "page_count", "row_count", "size_bytes", "word_count"}
 	patch := &meilisearch.Settings{}
@@ -536,6 +536,23 @@ func mapMeilisearchHit(hit interface{}) SearchDocument {
 		return SearchDocument{}
 	}
 
+	doc := indexedDocumentFacts(hitMap)
+	// 高亮结果 (_formatted 字段)
+	if formatted, ok := hitMap["_formatted"].(map[string]interface{}); ok {
+		highlights := make(map[string][]string)
+		for key, val := range formatted {
+			if strVal, ok := val.(string); ok && strings.Contains(strVal, "<mark>") {
+				highlights[key] = []string{strVal}
+			}
+		}
+		doc.Highlights = highlights
+		doc.FieldMatches = matchedSearchFields(hitMap["fields"], formatted["fields"])
+	}
+
+	return doc
+}
+
+func indexedDocumentFacts(hitMap map[string]any) SearchDocument {
 	doc := SearchDocument{}
 
 	// 基础字段
@@ -626,18 +643,6 @@ func mapMeilisearchHit(hit interface{}) SearchDocument {
 	// metadata 对象
 	if val, ok := hitMap["metadata"].(map[string]interface{}); ok {
 		doc.Metadata = val
-	}
-
-	// 高亮结果 (_formatted 字段)
-	if formatted, ok := hitMap["_formatted"].(map[string]interface{}); ok {
-		highlights := make(map[string][]string)
-		for key, val := range formatted {
-			if strVal, ok := val.(string); ok && strings.Contains(strVal, "<mark>") {
-				highlights[key] = []string{strVal}
-			}
-		}
-		doc.Highlights = highlights
-		doc.FieldMatches = matchedSearchFields(hitMap["fields"], formatted["fields"])
 	}
 
 	return doc

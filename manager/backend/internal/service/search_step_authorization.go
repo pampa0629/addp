@@ -65,7 +65,7 @@ func (s *searchSession) identities(ctx context.Context, ids []searchIdentity) ([
 		names[i] = searchIdentityString(id)
 		wanted[names[i]] = true
 	}
-	indexed, err := s.service.candidateIndex.lookup(ctx, s.tenant, s.engine, names)
+	indexed, err := s.service.keywordIndex.lookup(ctx, s.tenant, s.engine, names)
 	if err != nil {
 		return nil, err
 	}

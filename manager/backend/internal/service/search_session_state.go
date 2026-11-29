@@ -291,12 +291,9 @@ func (s *HybridSearchService) searchMaterial(ctx context.Context, tenant uint) (
 	if err != nil {
 		return empty, 0, err
 	}
-	remote, err := s.client.GetIndexWithContext(ctx, s.contentIndex)
+	remote, err := s.keywordIndex.revision(ctx, s.contentIndex)
 	if err != nil {
 		return empty, 0, err
-	}
-	if remote == nil || remote.UID != s.contentIndex || remote.PrimaryKey != "id" || remote.CreatedAt.IsZero() || remote.UpdatedAt.IsZero() {
-		return empty, 0, ErrSearchIsolated
 	}
 	local, err := s.deliveries.SearchMaterial(ctx, s.epoch, tenant)
 	if err != nil {
@@ -306,11 +303,10 @@ func (s *HybridSearchService) searchMaterial(ctx context.Context, tenant uint) (
 		return empty, 0, err
 	}
 	encoded, _ := json.Marshal(struct {
-		Local            repository.SearchMaterialRevision
-		UID              string
-		Created, Updated time.Time
-		Protection       string
-	}{local, remote.UID, remote.CreatedAt, remote.UpdatedAt, checkpoint})
+		Local         repository.SearchMaterialRevision
+		IndexRevision []byte
+		Protection    string
+	}{local, remote, checkpoint})
 	return sha256.Sum256(encoded), local.NextSearchOrdinal, nil
 }
 

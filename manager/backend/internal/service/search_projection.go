@@ -1,17 +1,12 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/manager/internal/repository"
 	"github.com/google/uuid"
-	"github.com/meilisearch/meilisearch-go"
 )
 
 func (s *searchSession) render(ctx context.Context, step *searchStep, rows []searchRankedIdentity, next uuid.UUID, exhausted bool) (*SearchContinuationResult, error) {
@@ -171,34 +166,22 @@ func (s *searchSession) render(ctx context.Context, step *searchStep, rows []sea
 }
 
 func (s *searchSession) keywordProjection(ctx context.Context, ids []searchIdentity, kind uint8) (map[searchIdentity]SearchDocument, error) {
-	quoted := make([]string, len(ids))
+	names := make([]string, len(ids))
 	wanted := make(map[string]bool, len(ids))
 	for i, id := range ids {
-		value := searchIdentityString(id)
-		quoted[i] = fmt.Sprintf("%q", value)
-		wanted[value] = true
+		names[i] = searchIdentityString(id)
+		wanted[names[i]] = true
 	}
-	request := &meilisearch.SearchRequest{Filter: buildSearchFilter(&s.tenant, s.engineFilter()) + " AND document_id IN [" + strings.Join(quoted, ",") + "]", Limit: int64(len(ids)), ShowRankingScoreDetails: true, HighlightPreTag: "<mark>", HighlightPostTag: "</mark>", AttributesToHighlight: []string{"name", "title", "full_name", "content_preview", "description", "tags", "keywords", "author", "fields.name", "fields.data_type", "fields.comment"}, AttributesToRetrieve: []string{"document_id", "locator", "engine_id", "engine_name", "engine_type", "data_item_type", "name", "full_name", "schema", "bucket", "path", "fields", "title", "author", "keywords", "content_preview", "content_type", "document_type", "size_bytes", "word_count", "page_count", "created_date", "modified_date", "data_updated_at", "metadata"}}
-	if kind == searchKeywordMetadata {
-		request.AttributesToSearchOn = []string{"name", "full_name", "fields.name"}
-		request.AttributesToHighlight = request.AttributesToSearchOn
-		request.AttributesToRetrieve = []string{"document_id", "locator", "engine_id", "engine_name", "engine_type", "data_item_type", "name", "full_name", "schema", "bucket", "path", "fields.name"}
-	}
-	response, err := s.service.client.Index(s.service.contentIndex).SearchWithContext(ctx, s.query, request)
+	q := keywordIndexQuery{tenant: s.tenant, engine: s.engine, text: s.query, kind: kind, segment: -1}
+	hits, err := s.service.keywordIndex.project(ctx, q, names)
 	if err != nil {
 		return nil, err
 	}
-	var hits []map[string]any
-	if response == nil || response.Hits.DecodeInto(&hits) != nil || len(hits) != len(ids) {
+	if len(hits) != len(ids) {
 		return nil, ErrSearchContextChanged
 	}
 	result := make(map[searchIdentity]SearchDocument, len(hits))
-	for _, hit := range hits {
-		encoded, _ := json.Marshal(hit["_rankingScoreDetails"])
-		if bytes.Contains(encoded, []byte(`"skipped"`)) {
-			return nil, ErrSearchVisibilityUnavailable
-		}
-		document := mapMeilisearchHit(hit)
+	for _, document := range hits {
 		if !wanted[document.DocumentID] {
 			return nil, ErrSearchContextChanged
 		}

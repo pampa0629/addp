@@ -18,17 +18,21 @@ type candidateIdentityRow struct {
 	PrimaryID string `json:"id"`
 }
 
-type candidateIdentityIndex interface {
+type keywordIndex interface {
+	window(context.Context) (int64, error)
+	revision(context.Context, string) ([]byte, error)
+	project(context.Context, keywordIndexQuery, []string) ([]SearchDocument, error)
+	ranked(context.Context, keywordIndexQuery) (keywordCandidatePage, error)
 	lookup(ctx context.Context, tenant, engine uint, ids []string) ([]candidateIdentityRow, error)
 }
 
 var candidateIdentityFields = []string{"id", "document_id", "locator", "engine_type", "tenant_id", "engine_id", "after_delete_operation_id"}
 
-type meiliCandidateIndex struct {
+type meiliKeywordIndex struct {
 	index meilisearch.IndexManager
 }
 
-func (m meiliCandidateIndex) lookup(ctx context.Context, tenant, engine uint, ids []string) ([]candidateIdentityRow, error) {
+func (m meiliKeywordIndex) lookup(ctx context.Context, tenant, engine uint, ids []string) ([]candidateIdentityRow, error) {
 	quoted := make([]string, len(ids))
 	for i, id := range ids {
 		quoted[i] = strconv.Quote(id)
@@ -46,12 +50,12 @@ func (m meiliCandidateIndex) lookup(ctx context.Context, tenant, engine uint, id
 	return rows, err
 }
 
-type elasticCandidateIndex struct {
+type elasticKeywordIndex struct {
 	client *elasticsearch.Client
 	index  string
 }
 
-func (e elasticCandidateIndex) lookup(ctx context.Context, tenant, engine uint, ids []string) ([]candidateIdentityRow, error) {
+func (e elasticKeywordIndex) lookup(ctx context.Context, tenant, engine uint, ids []string) ([]candidateIdentityRow, error) {
 	filters := []map[string]any{
 		{"ids": map[string]any{"values": ids}},
 		{"term": map[string]uint{"tenant_id": tenant}},

@@ -25,12 +25,12 @@ func TestPlatformManagerCandidateIdentityIndexes(t *testing.T) {
 		id[0] = byte(n + 1)
 		ids = append(ids, id)
 		name := searchIdentityString(id)
-		docs = append(docs, map[string]any{"id": name, "document_id": name, "tenant_id": scope[0], "engine_id": scope[1]})
+		docs = append(docs, map[string]any{"id": name, "document_id": name, "tenant_id": scope[0], "engine_id": scope[1], "search_ordinal": n + 1, "name": "catalog entry", "content": "privatebody"})
 	}
-	check := func(t *testing.T, reader candidateIdentityIndex) {
+	check := func(t *testing.T, reader keywordIndex) {
 		t.Helper()
 		for _, engine := range []uint{0, 3} {
-			session := searchSession{tenant: 7, engine: engine, service: &HybridSearchService{candidateIndex: reader}}
+			session := searchSession{tenant: 7, engine: engine, service: &HybridSearchService{keywordIndex: reader}}
 			rows, err := session.identities(t.Context(), ids[:3])
 			if err != nil {
 				t.Fatal(err)
@@ -48,6 +48,49 @@ func TestPlatformManagerCandidateIdentityIndexes(t *testing.T) {
 				t.Fatalf("engine %d: got %v, want %v", engine, got, want)
 			}
 		}
+		q := keywordIndexQuery{tenant: 7, engine: 3, kind: searchKeywordMetadata, text: "catalog", segment: -1, segmentSize: 2}
+		page, err := reader.ranked(t.Context(), q)
+		if err != nil || page.total != 2 || len(page.hits) != 2 {
+			t.Fatalf("expected two candidate rows: %+v %v", page, err)
+		}
+		var got []string
+		for _, hit := range page.hits {
+			got = append(got, hit.ID)
+		}
+		slices.Sort(got)
+		expected := []string{searchIdentityString(ids[0]), searchIdentityString(ids[3])}
+		if !slices.Equal(got, expected) {
+			t.Fatalf("wrong candidate scope: %v", got)
+		}
+		q.segment = 1
+		page, err = reader.ranked(t.Context(), q)
+		if err != nil || page.total != 1 || len(page.hits) != 1 || page.hits[0].Ordinal != 4 {
+			t.Fatalf("wrong segment: %+v %v", page, err)
+		}
+		q.segment = -1
+		q.text = "privatebody"
+		page, err = reader.ranked(t.Context(), q)
+		if err != nil || page.total != 0 {
+			t.Fatalf("metadata query matched the content: %+v %v", page, err)
+		}
+		q.kind = searchKeywordContent
+		page, err = reader.ranked(t.Context(), q)
+		if err != nil || page.total != 2 {
+			t.Fatalf("content query missing rows: %+v %v", page, err)
+		}
+		projected, err := reader.project(t.Context(), q, expected[:1])
+		if err != nil || len(projected) != 1 || projected[0].DocumentID != expected[0] {
+			t.Fatalf("projected wrong identity: %+v %v", projected, err)
+		}
+		window, err := reader.window(t.Context())
+		if err != nil || window < 2 {
+			t.Fatalf("invalid index pagination: %d %v", window, err)
+		}
+		revision, err := reader.revision(t.Context(), index)
+		if err != nil || len(revision) == 0 {
+			t.Fatalf("missing index revision: %q %v", revision, err)
+		}
+
 	}
 	t.Run("elasticsearch", func(t *testing.T) {
 		client, err := elasticsearch.New(os.Getenv("ELASTICSEARCH_ENDPOINT"), "elastic", os.Getenv("ELASTICSEARCH_PASSWORD"))
@@ -73,7 +116,7 @@ func TestPlatformManagerCandidateIdentityIndexes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		check(t, elasticCandidateIndex{client, index})
+		check(t, elasticKeywordIndex{client, index})
 	})
 	t.Run("meilisearch", func(t *testing.T) {
 		client := meilisearch.New(os.Getenv("MEILISEARCH_ENDPOINT"), meilisearch.WithAPIKey(os.Getenv("MEILISEARCH_TEST_KEY")), meilisearch.DisableRetries())
@@ -92,9 +135,11 @@ func TestPlatformManagerCandidateIdentityIndexes(t *testing.T) {
 		wait(client.CreateIndexWithContext(t.Context(), &meilisearch.IndexConfig{Uid: index, PrimaryKey: "id"}))
 		t.Cleanup(func() { wait(client.DeleteIndexWithContext(context.Background(), index)) })
 		idx := client.Index(index)
-		fields := []any{"tenant_id", "engine_id", "document_id"}
+		fields := []any{"tenant_id", "engine_id", "document_id", "search_ordinal"}
 		wait(idx.UpdateFilterableAttributes(&fields))
+		searchable := managerContentSearchFields
+		wait(idx.UpdateSearchableAttributes(&searchable))
 		wait(idx.AddDocuments(docs, nil))
-		check(t, meiliCandidateIndex{idx})
+		check(t, meiliKeywordIndex{idx})
 	})
 }
