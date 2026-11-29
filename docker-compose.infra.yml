@@ -180,7 +180,8 @@ services:
     ports:
       - "${INFRA_BIND_HOST:-0.0.0.0}:${INFRA_KAFKA_PORT:-19092}:9092"
     networks:
-      - addp-network
+      addp-network:
+        aliases: [platform-broker]
     restart: unless-stopped
     healthcheck:
       test:
@@ -208,7 +209,7 @@ services:
       INFRA_KAFKA_ADMIN_PASSWORD: ${INFRA_KAFKA_ADMIN_PASSWORD:-addp_kafka_admin}
       INFRA_KAFKA_CONNECT_PASSWORD: ${INFRA_KAFKA_CONNECT_PASSWORD:-addp_kafka_connect}
       INFRA_KAFKA_TRANSFER_PASSWORD: ${INFRA_KAFKA_TRANSFER_PASSWORD:-addp_kafka_transfer}
-      INFRA_KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
+      INFRA_KAFKA_BOOTSTRAP_SERVERS: platform-broker:29092
       REDPANDA_ADMIN_HOSTS: redpanda:9644
       INFRA_KAFKA_SASL_MECHANISM: SCRAM-SHA-256
       INFRA_KAFKA_SECURITY_PROTOCOL: ${INFRA_KAFKA_SECURITY_PROTOCOL:-SASL_PLAINTEXT}
@@ -235,7 +236,7 @@ services:
       redpanda-init:
         condition: service_completed_successfully
     environment:
-      BOOTSTRAP_SERVERS: redpanda:29092
+      BOOTSTRAP_SERVERS: platform-broker:29092
       GROUP_ID: ${KAFKA_CONNECT_GROUP_ID:-addp-connect-cluster}
       CONFIG_STORAGE_TOPIC: ${KAFKA_CONNECT_CONFIG_TOPIC:-__addp_connect_configs}
       OFFSET_STORAGE_TOPIC: ${KAFKA_CONNECT_OFFSET_TOPIC:-__addp_connect_offsets}

@@ -10,7 +10,7 @@
 - **数据库**: PostgreSQL 15（所有持久化业务模块使用各自 owner schema 隔离，例如 `system`、`manager`、`meta`、`catalog`、`security`、`transfer`、`orchestrator`、`develop`）
 - **缓存/事件**: Redis 7
 - **对象存储**: MinIO (兼容 S3)
-- **Infra Kafka**: Redpanda v24.3.18，唯一 Kafka API broker 实现
+- **Infra Kafka**: 在部署时选择 Redpanda v24.3.18 或 Apache Kafka 4.4.0，平台消息流统一使用 Kafka 协议
 - **指标控制面 TLS 入口**: Gateway Go 进程内可选 mTLS 监听，复用模块路由与认证授权，仅开放两个固定接口。
 - **Linux 主机指标来源**: node_exporter v1.12.1，正式部署与独占 T2 共用 `scripts/infra/node-metrics.yml` 固定多架构 digest 和 exporter-toolkit 原生 mTLS；仅部署方明确选择的节点取得宿主只读资源权限，Docker Desktop T2 不计为物理宿主纳管。
 - **PostgreSQL 固定指标来源**: SQL Exporter 0.24.11，`scripts/infra/postgres-metrics.yml` 锁定 Linux ARM64/amd64 镜像摘要，固定单查询与单连接；复用 Nginx 受控 mTLS，仅开放指标读取。当前模板与独占 T2 已接入，标准来源生命周期和 Monitor 专业读取尚待实施，未默认部署。

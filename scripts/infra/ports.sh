@@ -36,10 +36,11 @@ addp_infra_port_specs() {
   local store="${ADDP_INFRA_OBJECTSTORE_PROVIDER:-minio}"
   printf '%s MINIO_API_PORT 9000 19000 addp-%s\n' "$store" "$store"
   printf '%s MINIO_CONSOLE_PORT 9001 19001 addp-%s\n' "$store" "$store"
+  local broker="${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}"
+  printf '%s INFRA_KAFKA_PORT 9092 19092 addp-%s\n' "$broker" "$broker"
   cat <<'EOF'
 redis REDIS_PORT 6379 16379 addp-redis
 falkordb FALKORDB_PORT 6379 16479 addp-falkordb
-redpanda INFRA_KAFKA_PORT 9092 19092 addp-redpanda
 kafka-connect KAFKA_CONNECT_PORT 8083 18083 addp-kafka-connect
 kafka-connect KAFKA_CONNECT_JOLOKIA_PORT 8778 18778 addp-kafka-connect
 EOF

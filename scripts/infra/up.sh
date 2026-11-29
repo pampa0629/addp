@@ -18,7 +18,7 @@ cd "${PROJECT_ROOT}"
 COMPOSE_FILES=(-f docker-compose.infra.yml)
 TRACE_CONFIG_READY=false
 BUILD_REPOSITORY_POSTGRES_IMAGE=false
-CORE_SERVICES=(redis falkordb redpanda redpanda-init kafka-connect)
+CORE_SERVICES=(redis falkordb kafka-connect)
 METRICS_ONLY=false
 case "$#:${1-}" in
   0:) ;;
@@ -120,7 +120,8 @@ fi
 source "$SCRIPT_DIR/platform-objectstore.sh"
 addp_select_objectstore
 addp_infra_compose_files
-CORE_SERVICES+=("$objectstore_service")
+broker="${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}"
+CORE_SERVICES+=("$objectstore_service" "$broker" "$broker-init")
 if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
   CORE_SERVICES+=(meilisearch)
 fi
@@ -164,6 +165,14 @@ if sys.argv[3] != f'{owner.st_uid}:{owner.st_gid}':
 PYLOGDIR
 
 require_docker
+other_broker=kafka
+if [[ "$broker" == kafka ]]; then other_broker=redpanda; fi
+other_volume=$(docker volume ls -q --filter label=com.docker.compose.project=addp-infra \
+  --filter "label=com.docker.compose.volume=${other_broker}_data")
+if [[ -n "$other_volume" ]]; then
+  echo "部署中已有 $other_broker 数据卷，请核对消息流选型 $broker。" >&2
+  exit 1
+fi
 # Reopening an installation with a different provider would attach an empty volume.
 other_store=minio
 if [[ "$objectstore_service" == minio ]]; then other_store=rustfs; fi
@@ -318,7 +327,7 @@ RUNNING_SERVICES=$(compose ps --status running --format "{{.Service}}" 2>/dev/nu
 if echo "$RUNNING_SERVICES" | grep -qE "postgres|redis|falkordb|minio|rustfs|meilisearch|redpanda|kafka-connect"; then
   echo -e "  ${GREEN}检测到部分服务已在运行${NC}"
   echo "  运行中的服务:"
-  for svc in postgres redis manager-search-redis falkordb "$objectstore_service" meilisearch redpanda kafka-connect loki alloy runtime-log-api runtime-log-pruner runtime-log-observer; do
+  for svc in postgres redis manager-search-redis falkordb "$objectstore_service" meilisearch "$broker" kafka-connect loki alloy runtime-log-api runtime-log-pruner runtime-log-observer; do
     if echo "$RUNNING_SERVICES" | grep -q "^${svc}$"; then
       echo -e "    ${GREEN}✓ $svc${NC}"
     fi
@@ -435,7 +444,7 @@ fi
 # Infra Kafka
 printf "%s" "- Infra Kafka "
 for i in $(seq 1 ${max_wait}); do
-  kafka_health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' addp-redpanda 2>/dev/null || true)
+  kafka_health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "addp-$broker" 2>/dev/null || true)
   if [ "$kafka_health" = "healthy" ]; then
     echo -e "${GREEN}✓${NC}"
     break
@@ -443,28 +452,28 @@ for i in $(seq 1 ${max_wait}); do
   sleep 1; printf "%s" "."
   if [ "$i" -eq "$max_wait" ]; then
     echo -e "\n${RED}✗ Infra Kafka 等待超时${NC}"
-    compose logs --tail=100 redpanda || true
+    compose logs --tail=100 "$broker" || true
     exit 1
   fi
 done
 
 # Kafka internal topics and ACLs
-printf "%s" "- Redpanda Init "
+printf "%s" "- $broker Init "
 for i in $(seq 1 ${max_wait}); do
-  init_status=$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' addp-redpanda-init 2>/dev/null || true)
+  init_status=$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "addp-$broker-init" 2>/dev/null || true)
   if [ "$init_status" = "exited:0" ]; then
     echo -e "${GREEN}✓${NC}"
     break
   fi
   if [[ "$init_status" == exited:* && "$init_status" != "exited:0" ]]; then
     echo -e "${RED}✗${NC}"
-    compose logs --tail=150 redpanda-init || true
+    compose logs --tail=150 "$broker-init" || true
     exit 1
   fi
   sleep 1; printf "%s" "."
   if [ "$i" -eq "$max_wait" ]; then
-    echo -e "\n${RED}✗ Redpanda Init 等待超时${NC}"
-    compose logs --tail=150 redpanda-init || true
+    echo -e "\n${RED}✗ $broker Init 等待超时${NC}"
+    compose logs --tail=150 "$broker-init" || true
     exit 1
   fi
 done
@@ -502,7 +511,7 @@ if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
 else
   echo "  - Elasticsearch: external"
 fi
-echo "  - Infra Kafka: localhost:${INFRA_KAFKA_PORT}  Redpanda / SASL_PLAINTEXT/SCRAM-SHA-256"
+echo "  - Infra Kafka: localhost:${INFRA_KAFKA_PORT}  $broker / SASL_PLAINTEXT/SCRAM-SHA-256"
 echo "  - Kafka Connect:http://localhost:${KAFKA_CONNECT_PORT}  内部控制面"
 echo ""
 echo -e "${YELLOW}提示：修改默认密码可通过根目录 .env 覆盖相应变量。${NC}"

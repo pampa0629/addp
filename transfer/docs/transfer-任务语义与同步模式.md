@@ -348,7 +348,7 @@ Meta 提交失败不回滚已经提交的数据或 schema。Transfer 只触发�
 | Infra Kafka | ADDP 部署配置；不注册为 System Engine，不进入资源树 | topic、ACL 和 CDC capture 资源由 Transfer/Infra owner 管理 |
 | 业务 Kafka | 用户注册的 System Engine；topic 可被选择为 Transfer source | 连接和 topic 生命周期由用户或外部系统管理 |
 
-小型部署可以物理共用兼容 Kafka API 的集群，但必须保持不同 principal、凭据、ACL、topic namespace 和生命周期。当前唯一 Infra Kafka 实现是 Redpanda，数据库日志解析由独立 Debezium Connect distributed 集群承担；Transfer 不在 Go 进程内嵌入 Debezium。
+小型部署可以物理共用兼容 Kafka API 的集群，但必须保持不同 principal、凭据、ACL、topic namespace 和生命周期。Infra 消息流在部署时选择 Redpanda 或 Apache Kafka，数据库日志解析由独立 Debezium Connect distributed 集群承担；Transfer 不在 Go 进程内嵌入 Debezium。
 
 ## 十、当前架构取舍
 

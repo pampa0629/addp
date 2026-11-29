@@ -61,6 +61,9 @@ done
 if [[ -z "${ADDP_INFRA_OBJECTSTORE_PROVIDER+x}" && -f .env ]]; then
   ADDP_INFRA_OBJECTSTORE_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_OBJECTSTORE_PROVIDER:-minio}")
 fi
+if [[ -z "${ADDP_INFRA_MESSAGE_PROVIDER+x}" && -f .env ]]; then
+  ADDP_INFRA_MESSAGE_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}")
+fi
 if [[ -z "${ADDP_INFRA_SEARCH_PROVIDER+x}" && -f .env ]]; then
   ADDP_INFRA_SEARCH_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}")
 fi

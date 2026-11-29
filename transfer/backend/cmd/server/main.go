@@ -213,13 +213,7 @@ func main() {
 
 	// 数据库 CDC capture control plane；数据面由独立 continuous worker 消费登记的 Infra Kafka generation。
 	if systemClient != nil {
-		topicAdmin, err := capture.NewKafkaTopicAdmin(capture.KafkaAdminConfig{
-			BootstrapServers: cfg.InfraKafkaBootstrapServers,
-			Username:         cfg.InfraKafkaAdminUsername, Password: cfg.InfraKafkaAdminPassword,
-			SecurityProtocol: cfg.InfraKafkaSecurityProtocol,
-			SASLMechanism:    cfg.InfraKafkaSASLMechanism,
-			TLSCACertFile:    cfg.InfraKafkaTLSCACertFile, TLSInsecure: cfg.InfraKafkaTLSInsecure,
-		})
+		topicAdmin, err := capture.NewKafkaTopicAdmin(cfg.MessageAdmin)
 		if err != nil {
 			log.Fatalf("初始化 Infra Kafka capture admin 失败: %v", err)
 		}

@@ -97,11 +97,14 @@ def selection(env):
             key == "ADDP_INFRA_SEARCH_PROVIDER" and configured == "elasticsearch"
             and (scope == "full" or {"manager", "catalog", "asset"}.intersection(values.get("ADDP_DEPLOYMENT_MODULES", "").split(",")))
         )
-        if configured != supported and not (supported_mysql or supported_rustfs or supported_search):
+        supported_message = key == "ADDP_INFRA_MESSAGE_PROVIDER" and configured == "kafka"
+        if configured != supported and not (supported_mysql or supported_rustfs or supported_search or supported_message):
             raise ValueError(f"{key}={configured!r} is not supported by the {scope} Compose release")
         values[key] = configured
     if values["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch" and values["ADDP_MEILISEARCH_METRICS_ENABLED"] == "true":
         raise ValueError("Meilisearch metrics require the Meilisearch search provider")
+    if values["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka" and values["ADDP_REDPANDA_METRICS_ENABLED"] == "true":
+        raise ValueError("Redpanda metrics require the Redpanda message provider")
     owners = {
         "manager": ("MANAGER_SEARCH_CONTENT_INDEX", "manager_content_documents"),
         "catalog": ("CATALOG_SEARCH_INDEX", "catalog_entries"),
@@ -151,6 +154,8 @@ def compose_model(project, env, override=None):
         command += ["-f", "scripts/prod/platform-elasticsearch.yml"]
     if project == "infra" and selection(env)["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
         command += ["-f", "scripts/infra/external-elasticsearch.yml"]
+    if project == "infra" and selection(env)["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka":
+        command += ["-f", "scripts/infra/apache-kafka.yml"]
     if project == "infra" and selection(env)["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs":
         command += ["-f", "scripts/infra/rustfs-platform.yml"]
     if project == "infra" and selection(env)["ADDP_OBSERVABILITY_TRACES_ENABLED"] == "true":
@@ -199,6 +204,9 @@ def input_fingerprints(env):
         fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
         if capabilities["ADDP_DEPLOYMENT_SCOPE"] == "full":
             name = "scripts/infra/external-elasticsearch.yml"
+            fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+    if capabilities["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka" and capabilities["ADDP_DEPLOYMENT_SCOPE"] == "full":
+        for name in ("scripts/infra/apache-kafka.yml", "scripts/infra/apache-kafka.sh"):
             fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     if capabilities["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs" and capabilities["ADDP_DEPLOYMENT_SCOPE"] == "full":
         name = "scripts/infra/rustfs-platform.yml"

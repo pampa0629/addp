@@ -3,12 +3,12 @@ package capture
 import (
 	"context"
 	"fmt"
-	"os"
+
 	"strconv"
 	"strings"
 
-	engineplugin "github.com/addp/common/engine/plugin"
 	kafkaplugin "github.com/addp/common/engine/plugins/kafka"
+	"github.com/addp/common/infra/message"
 	"github.com/addp/transfer/internal/kafkacleanup"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -36,18 +36,6 @@ type TopicControl interface {
 	Close()
 }
 
-type KafkaAdminConfig struct {
-	BootstrapServers  string
-	Username          string
-	Password          string
-	SecurityProtocol  string
-	SASLMechanism     string
-	TLSCACertFile     string
-	TLSInsecure       bool
-	ConnectPrincipal  string
-	TransferPrincipal string
-}
-
 type KafkaTopicAdmin struct {
 	client            *kgo.Client
 	admin             *kadm.Client
@@ -55,52 +43,18 @@ type KafkaTopicAdmin struct {
 	transferPrincipal string
 }
 
-func NewKafkaTopicAdmin(config KafkaAdminConfig) (*KafkaTopicAdmin, error) {
-	brokers := splitNonEmpty(config.BootstrapServers)
-	if len(brokers) == 0 {
-		return nil, fmt.Errorf("Infra Kafka bootstrap servers are required")
-	}
-	info := engineplugin.ConnectionInfo{
-		"bootstrap_servers": strings.Join(brokers, ","),
-		"security_protocol": config.SecurityProtocol,
-		"username":          config.Username,
-		"password":          config.Password,
-		"sasl_mechanism":    config.SASLMechanism,
-		"client_id":         "addp-transfer-capture-control",
-	}
-	protocol := strings.ToLower(strings.TrimSpace(config.SecurityProtocol))
-	if protocol == "" {
-		protocol = "sasl_plaintext"
-		info["security_protocol"] = protocol
-	}
-	if (protocol == "sasl_plaintext" || protocol == "sasl_ssl") && strings.TrimSpace(config.SASLMechanism) == "" {
-		info["sasl_mechanism"] = "scram-sha-256"
-	}
-	if protocol == "ssl" || protocol == "sasl_ssl" {
-		if strings.TrimSpace(config.TLSCACertFile) != "" {
-			pem, err := os.ReadFile(config.TLSCACertFile)
-			if err != nil {
-				return nil, fmt.Errorf("read Infra Kafka CA certificate: %w", err)
-			}
-			info["tls_ca_cert"] = string(pem)
-		}
-		info["tls_insecure_skip_verify"] = config.TLSInsecure
+func NewKafkaTopicAdmin(connection message.Connection) (*KafkaTopicAdmin, error) {
+	info, err := connection.ClientInfo("addp-transfer-capture-control")
+	if err != nil {
+		return nil, err
 	}
 	client, err := kafkaplugin.NewClient(info)
 	if err != nil {
 		return nil, err
 	}
-	connectPrincipal := strings.TrimSpace(config.ConnectPrincipal)
-	if connectPrincipal == "" {
-		connectPrincipal = "connect"
-	}
-	transferPrincipal := strings.TrimSpace(config.TransferPrincipal)
-	if transferPrincipal == "" {
-		transferPrincipal = "transfer"
-	}
 	return &KafkaTopicAdmin{
 		client: client, admin: kadm.NewClient(client),
-		connectPrincipal: connectPrincipal, transferPrincipal: transferPrincipal,
+		connectPrincipal: "connect", transferPrincipal: "transfer",
 	}, nil
 }
 
@@ -275,16 +229,6 @@ func (a *KafkaTopicAdmin) Close() {
 	if a != nil && a.client != nil {
 		a.client.Close()
 	}
-}
-
-func splitNonEmpty(value string) []string {
-	var result []string
-	for _, item := range strings.Split(value, ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			result = append(result, item)
-		}
-	}
-	return result
 }
 
 func stringPtr(value string) *string { return &value }

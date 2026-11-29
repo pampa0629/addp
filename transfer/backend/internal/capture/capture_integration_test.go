@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/addp/common/infra/message"
 	"os"
 	"strconv"
 	"strings"
@@ -93,7 +94,7 @@ func TestIntegrationPostgreSQLCaptureControlLifecycle(t *testing.T) {
 		_ = infraDB.Unscoped().Delete(&models.TransferTask{}, task.ID).Error
 	}()
 
-	topicAdmin, err := NewKafkaTopicAdmin(KafkaAdminConfig{
+	topicAdmin, err := NewKafkaTopicAdmin(message.Connection{
 		BootstrapServers: integrationEnv("ADDP_TEST_INFRA_KAFKA_BOOTSTRAP_SERVERS", "localhost:19092"),
 		Username:         integrationEnv("ADDP_TEST_INFRA_KAFKA_ADMIN_USERNAME", "admin"),
 		Password:         integrationEnv("ADDP_TEST_INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin"),

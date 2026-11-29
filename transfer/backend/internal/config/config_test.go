@@ -84,12 +84,8 @@ func TestValidateContinuousRuntime(t *testing.T) {
 }
 
 func TestInfraKafkaTransferConnectionInfoUsesDedicatedPrincipal(t *testing.T) {
-	cfg := Config{
-		InfraKafkaBootstrapServers: "localhost:19092",
-		InfraKafkaSecurityProtocol: "sasl_plaintext",
-		InfraKafkaSASLMechanism:    "scram-sha-256",
-		InfraKafkaTransferPassword: "secret",
-	}
+	t.Setenv("INFRA_KAFKA_TRANSFER_PASSWORD", "secret")
+	cfg := Load()
 	info, err := cfg.InfraKafkaTransferConnectionInfo()
 	if err != nil {
 		t.Fatal(err)
@@ -100,12 +96,9 @@ func TestInfraKafkaTransferConnectionInfoUsesDedicatedPrincipal(t *testing.T) {
 }
 
 func TestInfraKafkaAdminConnectionInfoUsesConfiguredPrincipal(t *testing.T) {
-	cfg := Config{
-		InfraKafkaBootstrapServers: "localhost:19092",
-		InfraKafkaSecurityProtocol: "sasl_plaintext",
-		InfraKafkaAdminUsername:    "admin-user",
-		InfraKafkaAdminPassword:    "admin-secret",
-	}
+	t.Setenv("INFRA_KAFKA_ADMIN_USERNAME", "admin-user")
+	t.Setenv("INFRA_KAFKA_ADMIN_PASSWORD", "admin-secret")
+	cfg := Load()
 	info, err := cfg.InfraKafkaAdminConnectionInfo()
 	if err != nil {
 		t.Fatal(err)
@@ -116,12 +109,8 @@ func TestInfraKafkaAdminConnectionInfoUsesConfiguredPrincipal(t *testing.T) {
 }
 
 func TestInfraKafkaConnectionInfoUsesConfiguredSCRAMMechanism(t *testing.T) {
-	cfg := Config{
-		InfraKafkaBootstrapServers: "localhost:19092",
-		InfraKafkaSecurityProtocol: "sasl_plaintext",
-		InfraKafkaSASLMechanism:    "scram-sha-256",
-		InfraKafkaTransferPassword: "secret",
-	}
+	t.Setenv("INFRA_KAFKA_TRANSFER_PASSWORD", "secret")
+	cfg := Load()
 	info, err := cfg.InfraKafkaTransferConnectionInfo()
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +119,7 @@ func TestInfraKafkaConnectionInfoUsesConfiguredSCRAMMechanism(t *testing.T) {
 		t.Fatalf("connection info = %#v", info)
 	}
 
-	cfg.InfraKafkaSASLMechanism = "unknown"
+	cfg.MessageConsumer.SASLMechanism = "unknown"
 	if _, err := cfg.InfraKafkaTransferConnectionInfo(); err == nil {
 		t.Fatal("unsupported Infra Kafka SASL mechanism was accepted")
 	}

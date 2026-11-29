@@ -3,14 +3,13 @@ package config
 import (
 	"fmt"
 	"math"
-	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	commonConfig "github.com/addp/common/config"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database"
+	"github.com/addp/common/infra/message"
 )
 
 type Config struct {
@@ -45,14 +44,8 @@ type Config struct {
 	ContinuousRecoveryMaxFailures      int
 	ContinuousRecoveryCircuitOpenTime  time.Duration
 	ContinuousRecoveryStabilityWindow  time.Duration
-	InfraKafkaBootstrapServers         string
-	InfraKafkaAdminUsername            string
-	InfraKafkaAdminPassword            string
-	InfraKafkaTransferPassword         string
-	InfraKafkaSecurityProtocol         string
-	InfraKafkaSASLMechanism            string
-	InfraKafkaTLSCACertFile            string
-	InfraKafkaTLSInsecure              bool
+	MessageAdmin                       message.Connection
+	MessageConsumer                    message.Connection
 	CaptureTopicRetention              time.Duration
 	CaptureTopicRetentionBytes         int64
 	CaptureTopicReplicationFactor      int
@@ -150,14 +143,8 @@ func Load() *Config {
 		ContinuousRecoveryMaxFailures:      5,
 		ContinuousRecoveryCircuitOpenTime:  5 * time.Minute,
 		ContinuousRecoveryStabilityWindow:  5 * time.Minute,
-		InfraKafkaBootstrapServers:         commonConfig.GetEnv("INFRA_KAFKA_BOOTSTRAP_SERVERS", "localhost:19092"),
-		InfraKafkaAdminUsername:            commonConfig.GetEnv("INFRA_KAFKA_ADMIN_USERNAME", "admin"),
-		InfraKafkaAdminPassword:            commonConfig.GetEnv("INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin"),
-		InfraKafkaTransferPassword:         commonConfig.GetEnv("INFRA_KAFKA_TRANSFER_PASSWORD", "addp_kafka_transfer"),
-		InfraKafkaSecurityProtocol:         commonConfig.GetEnv("INFRA_KAFKA_SECURITY_PROTOCOL", "sasl_plaintext"),
-		InfraKafkaSASLMechanism:            commonConfig.GetEnv("INFRA_KAFKA_SASL_MECHANISM", "scram-sha-256"),
-		InfraKafkaTLSCACertFile:            commonConfig.GetEnv("INFRA_KAFKA_TLS_CA_CERT_FILE", ""),
-		InfraKafkaTLSInsecure:              commonConfig.GetEnvBool("INFRA_KAFKA_TLS_INSECURE_SKIP_VERIFY", false),
+		MessageAdmin:                       message.FromEnvironment(commonConfig.GetEnv("INFRA_KAFKA_ADMIN_USERNAME", "admin"), commonConfig.GetEnv("INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin")),
+		MessageConsumer:                    message.FromEnvironment("transfer", commonConfig.GetEnv("INFRA_KAFKA_TRANSFER_PASSWORD", "addp_kafka_transfer")),
 		CaptureTopicRetention:              commonConfig.GetEnvDuration("INFRA_KAFKA_CDC_RETENTION", "168h"),
 		CaptureTopicRetentionBytes:         getEnvInt64("INFRA_KAFKA_CDC_RETENTION_BYTES", 0),
 		CaptureTopicReplicationFactor:      commonConfig.GetEnvInt("INFRA_KAFKA_CDC_REPLICATION_FACTOR", 1),
@@ -174,7 +161,7 @@ func Load() *Config {
 		KafkaConnectPassword:               commonConfig.GetEnv("KAFKA_CONNECT_PASSWORD", ""),
 		KafkaConnectTimeout:                commonConfig.GetEnvDuration("KAFKA_CONNECT_TIMEOUT", "15s"),
 		KafkaConnectLoopbackHost:           commonConfig.GetEnv("KAFKA_CONNECT_LOOPBACK_HOST", "host.docker.internal"),
-		KafkaConnectBootstrapServers:       commonConfig.GetEnv("KAFKA_CONNECT_BOOTSTRAP_SERVERS", "redpanda:29092"),
+		KafkaConnectBootstrapServers:       commonConfig.GetEnv("KAFKA_CONNECT_BOOTSTRAP_SERVERS", "platform-broker:29092"),
 		KafkaConnectKafkaUsername:          commonConfig.GetEnv("KAFKA_CONNECT_KAFKA_USERNAME", "connect"),
 		KafkaConnectKafkaPassword:          commonConfig.GetEnv("INFRA_KAFKA_CONNECT_PASSWORD", "addp_kafka_connect"),
 		KafkaConnectKafkaSecurityProtocol:  commonConfig.GetEnv("KAFKA_CONNECT_KAFKA_SECURITY_PROTOCOL", "sasl_plaintext"),
@@ -197,55 +184,11 @@ func Load() *Config {
 }
 
 func (c Config) InfraKafkaTransferConnectionInfo() (engineplugin.ConnectionInfo, error) {
-	return c.infraKafkaConnectionInfo("transfer", c.InfraKafkaTransferPassword, "addp-transfer-continuous-worker")
+	return c.MessageConsumer.ClientInfo("addp-transfer-continuous-worker")
 }
 
 func (c Config) InfraKafkaAdminConnectionInfo() (engineplugin.ConnectionInfo, error) {
-	return c.infraKafkaConnectionInfo(c.InfraKafkaAdminUsername, c.InfraKafkaAdminPassword, "addp-transfer-dlq-cleanup")
-}
-
-func (c Config) infraKafkaConnectionInfo(username, password, clientID string) (engineplugin.ConnectionInfo, error) {
-	if strings.TrimSpace(c.InfraKafkaBootstrapServers) == "" {
-		return nil, fmt.Errorf("Infra Kafka bootstrap servers are required")
-	}
-	protocol := strings.ToLower(strings.TrimSpace(c.InfraKafkaSecurityProtocol))
-	if protocol == "" {
-		protocol = "sasl_plaintext"
-	}
-	if protocol != "plaintext" && protocol != "ssl" && protocol != "sasl_plaintext" && protocol != "sasl_ssl" {
-		return nil, fmt.Errorf("unsupported Infra Kafka security protocol %q", protocol)
-	}
-	info := engineplugin.ConnectionInfo{
-		"bootstrap_servers": c.InfraKafkaBootstrapServers,
-		"security_protocol": protocol,
-		"client_id":         clientID,
-	}
-	if protocol == "sasl_plaintext" || protocol == "sasl_ssl" {
-		if strings.TrimSpace(username) == "" || password == "" {
-			return nil, fmt.Errorf("Infra Kafka SASL username and password are required")
-		}
-		info["username"] = strings.TrimSpace(username)
-		info["password"] = password
-		mechanism := strings.ToLower(strings.TrimSpace(c.InfraKafkaSASLMechanism))
-		if mechanism == "" {
-			mechanism = "scram-sha-256"
-		}
-		if mechanism != "scram-sha-256" {
-			return nil, fmt.Errorf("Infra Kafka SASL mechanism must be scram-sha-256, got %q", mechanism)
-		}
-		info["sasl_mechanism"] = mechanism
-	}
-	if protocol == "ssl" || protocol == "sasl_ssl" {
-		if strings.TrimSpace(c.InfraKafkaTLSCACertFile) != "" {
-			pem, err := os.ReadFile(c.InfraKafkaTLSCACertFile)
-			if err != nil {
-				return nil, fmt.Errorf("read Infra Kafka CA certificate: %w", err)
-			}
-			info["tls_ca_cert"] = string(pem)
-		}
-		info["tls_insecure_skip_verify"] = c.InfraKafkaTLSInsecure
-	}
-	return info, nil
+	return c.MessageAdmin.ClientInfo("addp-transfer-dlq-cleanup")
 }
 
 func getEnvInt64(key string, fallback int64) int64 {

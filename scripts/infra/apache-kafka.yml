@@ -1,0 +1,61 @@
+# Single-node KRaft profile. Kafka Connect keeps the same protocol and DNS endpoint.
+x-kafka-image: &image apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+x-admin: &admin
+  INFRA_KAFKA_ADMIN_USERNAME: ${INFRA_KAFKA_ADMIN_USERNAME:-admin}
+  INFRA_KAFKA_ADMIN_PASSWORD: ${INFRA_KAFKA_ADMIN_PASSWORD:-addp_kafka_admin}
+  INFRA_KAFKA_SECURITY_PROTOCOL: ${INFRA_KAFKA_SECURITY_PROTOCOL:-sasl_plaintext}
+  INFRA_KAFKA_SASL_MECHANISM: ${INFRA_KAFKA_SASL_MECHANISM:-scram-sha-256}
+
+services:
+  redpanda: !reset null
+  redpanda-init: !reset null
+  kafka:
+    image: *image
+    container_name: addp-kafka
+    hostname: kafka
+    entrypoint: [/bin/bash, /opt/addp/apache-kafka.sh, start]
+    environment:
+      <<: *admin
+      INFRA_KAFKA_PORT: ${INFRA_KAFKA_PORT:-19092}
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+      - ./scripts/infra/apache-kafka.sh:/opt/addp/apache-kafka.sh:ro
+    ports:
+      - "${INFRA_BIND_HOST:-0.0.0.0}:${INFRA_KAFKA_PORT:-19092}:9092"
+    networks:
+      addp-network:
+        aliases: [platform-broker]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/bin/bash", "/opt/addp/apache-kafka.sh", "health"]
+      interval: 10s
+      timeout: 12s
+      retries: 15
+      start_period: 20s
+  kafka-init:
+    image: *image
+    container_name: addp-kafka-init
+    depends_on:
+      kafka: {condition: service_healthy}
+    entrypoint: [/bin/bash, /opt/addp/apache-kafka.sh, init]
+    environment:
+      <<: *admin
+      INFRA_KAFKA_CONNECT_PASSWORD: ${INFRA_KAFKA_CONNECT_PASSWORD:-addp_kafka_connect}
+      INFRA_KAFKA_TRANSFER_PASSWORD: ${INFRA_KAFKA_TRANSFER_PASSWORD:-addp_kafka_transfer}
+      KAFKA_CONNECT_GROUP_ID: ${KAFKA_CONNECT_GROUP_ID:-addp-connect-cluster}
+      KAFKA_CONNECT_CONFIG_TOPIC: ${KAFKA_CONNECT_CONFIG_TOPIC:-__addp_connect_configs}
+      KAFKA_CONNECT_OFFSET_TOPIC: ${KAFKA_CONNECT_OFFSET_TOPIC:-__addp_connect_offsets}
+      KAFKA_CONNECT_STATUS_TOPIC: ${KAFKA_CONNECT_STATUS_TOPIC:-__addp_connect_status}
+      INFRA_KAFKA_CDC_TOPIC_PREFIX: ${INFRA_KAFKA_CDC_TOPIC_PREFIX:-__addp_cdc.}
+      INFRA_KAFKA_CDC_CONSUMER_GROUP_PREFIX: ${INFRA_KAFKA_CDC_CONSUMER_GROUP_PREFIX:-__addp_cdc_consumer.}
+      INFRA_KAFKA_INTERNAL_REPLICATION_FACTOR: ${INFRA_KAFKA_INTERNAL_REPLICATION_FACTOR:-1}
+    volumes:
+      - ./scripts/infra/apache-kafka.sh:/opt/addp/apache-kafka.sh:ro
+    networks: [addp-network]
+    restart: "no"
+  kafka-connect:
+    depends_on: !override
+      kafka-init: {condition: service_completed_successfully}
+volumes:
+  redpanda_data: !reset null
+  kafka_data: {}

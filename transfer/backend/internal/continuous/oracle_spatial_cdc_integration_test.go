@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/addp/common/infra/message"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -152,7 +153,7 @@ func TestIntegrationOracleSpatialCDCSchemaDriftBlocksAndStops(t *testing.T) {
 		target.EngineID: {Type: target.Type, EngineID: target.EngineID, ConnInfo: target.ConnInfo, Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities())},
 	}
 	captureRepo := repository.NewCaptureRepository(infraDB)
-	topicAdmin, err := capture.NewKafkaTopicAdmin(capture.KafkaAdminConfig{
+	topicAdmin, err := capture.NewKafkaTopicAdmin(message.Connection{
 		BootstrapServers: cdcDataEnv("ADDP_TEST_INFRA_KAFKA_BOOTSTRAP_SERVERS", "localhost:19092"),
 		Username:         cdcDataEnv("ADDP_TEST_INFRA_KAFKA_ADMIN_USERNAME", "admin"), Password: cdcDataEnv("ADDP_TEST_INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin"),
 		SecurityProtocol: cdcDataEnv("ADDP_TEST_INFRA_KAFKA_SECURITY_PROTOCOL", "sasl_plaintext"), SASLMechanism: cdcDataEnv("ADDP_TEST_INFRA_KAFKA_SASL_MECHANISM", "scram-sha-256"),
@@ -362,7 +363,7 @@ func runIntegrationOracleCDCNativeTypeMatrix(t *testing.T, targetType string) {
 		target.EngineID: {Type: target.Type, EngineID: target.EngineID, ConnInfo: target.ConnInfo, Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities())},
 	}
 	captureRepo := repository.NewCaptureRepository(infraDB)
-	topicAdmin, err := capture.NewKafkaTopicAdmin(capture.KafkaAdminConfig{
+	topicAdmin, err := capture.NewKafkaTopicAdmin(message.Connection{
 		BootstrapServers: cdcDataEnv("ADDP_TEST_INFRA_KAFKA_BOOTSTRAP_SERVERS", "localhost:19092"),
 		Username:         cdcDataEnv("ADDP_TEST_INFRA_KAFKA_ADMIN_USERNAME", "admin"),
 		Password:         cdcDataEnv("ADDP_TEST_INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin"),
@@ -568,7 +569,7 @@ func runIntegrationOracleSpatialCDCGeometryCase(t *testing.T, geometryCase oracl
 		},
 	}
 	captureRepo := repository.NewCaptureRepository(infraDB)
-	topicAdmin, err := capture.NewKafkaTopicAdmin(capture.KafkaAdminConfig{
+	topicAdmin, err := capture.NewKafkaTopicAdmin(message.Connection{
 		BootstrapServers: cdcDataEnv("ADDP_TEST_INFRA_KAFKA_BOOTSTRAP_SERVERS", "localhost:19092"),
 		Username:         cdcDataEnv("ADDP_TEST_INFRA_KAFKA_ADMIN_USERNAME", "admin"),
 		Password:         cdcDataEnv("ADDP_TEST_INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin"),

@@ -47,7 +47,8 @@ get_port() {
 REDIS_PORT=$(get_port redis 6379 || true)
 MINIO_API_PORT=$(get_port "$objectstore_service" 9000 || true)
 MINIO_CONSOLE_PORT=$(get_port "$objectstore_service" 9001 || true)
-KAFKA_PORT=$(get_port redpanda 9092 || true)
+broker="${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}"
+KAFKA_PORT=$(get_port "$broker" 9092 || true)
 KAFKA_CONNECT_PORT=$(get_port kafka-connect 8083 || true)
 FALKORDB_PORT=$(get_port falkordb 6379 || true)
 
@@ -102,8 +103,8 @@ else
 fi
 
 # Infra Kafka
-printf "%s" "- Infra Kafka / Redpanda (localhost:${KAFKA_PORT}):  "
-KAFKA_HEALTH=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' addp-redpanda 2>/dev/null || true)
+printf "%s" "- Infra Kafka / $broker (localhost:${KAFKA_PORT}):  "
+KAFKA_HEALTH=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "addp-$broker" 2>/dev/null || true)
 if [ "$KAFKA_HEALTH" = "healthy" ]; then
   echo -e "${GREEN}Healthy${NC}"
 else
@@ -111,7 +112,9 @@ else
 fi
 
 if [ "$KAFKA_HEALTH" = "healthy" ]; then
-  KAFKA_DISK_PERCENT=$(docker exec addp-redpanda df -P /var/lib/redpanda/data 2>/dev/null | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+  data_dir=/var/lib/redpanda/data
+  if [[ "$broker" == kafka ]]; then data_dir=/var/lib/kafka/data; fi
+  KAFKA_DISK_PERCENT=$(docker exec "addp-$broker" df -P "$data_dir" 2>/dev/null | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
   KAFKA_DISK_DEGRADED=${INFRA_KAFKA_DISK_DEGRADED_PERCENT:-75}
   KAFKA_DISK_CRITICAL=${INFRA_KAFKA_DISK_CRITICAL_PERCENT:-85}
   if [ -n "$KAFKA_DISK_PERCENT" ] && [ "$KAFKA_DISK_PERCENT" -ge "$KAFKA_DISK_CRITICAL" ]; then

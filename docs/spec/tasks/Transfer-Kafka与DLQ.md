@@ -106,7 +106,9 @@
 
 ### 发行版、拓扑与内部 Topic
 
-1. 版本固定为 Redpanda v24.3.18 和 Debezium Connect 3.6.0.Final；该 Connect 镜像内置 Kafka Connect 4.3.0。不得同时维护 Apache Kafka 或另一 Kafka 发行版作为 CDC 部署主线，任务/API/数据库也不得出现发行版选择。
+1. 每套部署在新装前用 `ADDP_INFRA_MESSAGE_PROVIDER` 选择 `redpanda`（默认，v24.3.18）或 `kafka`（Apache Kafka 4.4.0）。单节点 Compose 只准备选中的 broker、其专属数据卷和一次性初始化服务，Kafka Connect 共用 Debezium 3.6.0.Final。容器使用 `platform-broker:29092`，本机进程使用实际映射端口。已有 broker 卷的站点沿用原选型。Redpanda 的三节点 HA 认证范围独立。
+
+   Common 负责平台 Kafka 协议连接与认证配置。Transfer 控制 CDC 主题、Connect 配置、死信和消费身份，按既有事务写目标账本与分区 checkpoint；接管执行从已提交的 `next_offset` 续读。Broker 的 consumer group 负责分区分配。业务 Kafka 引擎仍由 System 登记，任务、API 和平台库不保存平台发行版。
 2. 开发环境使用 1 broker 和 1 Connect worker，replication factor 为 `1`；生产参考使用 3 broker 和至少 2 Connect worker，replication factor 为 `3`，producer `acks=all`，由 Raft majority 提供确认 quorum=2。
 3. Kafka Connect shared internal topics 固定为 `__addp_connect_configs`（1 partition）、`__addp_connect_offsets`（25 partitions）和 `__addp_connect_status`（5 partitions），均使用 `cleanup.policy=compact`；复制因子按开发 `1`、生产 `3`。
 

@@ -8,6 +8,9 @@ failed=0
 if [[ -z "${ADDP_INFRA_OBJECTSTORE_PROVIDER+x}" && -f .env ]]; then
   ADDP_INFRA_OBJECTSTORE_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_OBJECTSTORE_PROVIDER:-minio}")
 fi
+if [[ -z "${ADDP_INFRA_MESSAGE_PROVIDER+x}" && -f .env ]]; then
+  ADDP_INFRA_MESSAGE_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}")
+fi
 if [[ -z "${ADDP_INFRA_SEARCH_PROVIDER+x}" && -f .env ]]; then
   ADDP_INFRA_SEARCH_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}")
 fi
@@ -42,7 +45,7 @@ check_service() {
     return
   fi
   status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container_id")"
-  if [ "$compose_file" = docker-compose.infra.yml ] && [ "$service" = redpanda-init ] && [ "$status" = exited ]; then
+  if [ "$compose_file" = docker-compose.infra.yml ] && [ "$service" = "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}-init" ] && [ "$status" = exited ]; then
     exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$container_id")"
     if [ "$exit_code" = 0 ]; then
       echo "✓ $service: 初始化完成"
