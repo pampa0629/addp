@@ -68,6 +68,10 @@
 13. 第一阶段列表与详情只返回安全控制事实：identity、source topic/partition/offset/timestamp、首次/最近 execution、稳定错误 code/category/safe message、payload availability、首次/最近观测时间和 occurrence count。不得公开 Infra Kafka payload topic/partition/offset、原始 key/value/headers、`apply_identity` 或租户内部字段；也不提供删除、编辑、重新分类、伪回放状态或以 DLQ 行直接创建 replay 的 API。
 14. `payload_available` 只表达控制索引已确认的 payload 可用状态，不承诺无限保存。管理 API 不因读取列表或详情而扫描、消费或改写 Infra Kafka；payload retention/compaction 的可用性收敛由 Transfer-owned 独立治理流程负责，不能在请求链路中引入昂贵的逐条 Kafka 探测。
 
+业务 Kafka 死信双端验收固定产品 `2d92e454d`、编排 `57194c534`，两轮使用相同的业务源输入，分别选用 Apache Kafka 和 Redpanda 作为平台 broker。分区 0、位点 0 的记录因字段类型不符进入本任务的死信主题。按控制索引引用读回的物理消息与原始 key、66 字节 value 和 header 逐项吻合。目标表没有写入异常行；位点 1 的正常记录随后写入目标表（ID 72）。处理异常记录后，目标账本和 Transfer 检查点的 `next_offset` 同为 1；正常行写入后，两者同为 2。
+
+两端经 Gateway 读取本任务的列表和详情均返回安全控制字段。同租户另一任务的列表为空，使用原死信标识读取详情返回 404；跨租户列表和详情也均返回 404。正常停止保留死信，删除任务后主题和控制索引清除，已写入的正常目标行保留。[Apache Kafka 验收归档](https://github.com/pampa0629/addp/actions/runs/46281712301/artifacts/15318089189) · [Redpanda 验收归档](https://github.com/pampa0629/addp/actions/runs/46281712301/artifacts/15317819561)
+
 ### DLQ payload availability 治理
 
 15. payload availability 治理必须由 Transfer continuous worker 内的独立低频 reconciler 承担，不进入 HTTP 请求链路，也不建立 consumer group、提交 offset 或创建第二套 replay source。reconciler 只扫描当前 `payload_available=true` 的控制索引，并按 identity 游标分批轮转，允许多实例重复核验但结果必须幂等。
