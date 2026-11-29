@@ -11,8 +11,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/addp/common/infra/search/elasticsearch"
+	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/repository"
 	"github.com/google/uuid"
 )
@@ -48,7 +50,8 @@ func TestElasticsearchManagerDeliveryProof(t *testing.T) {
 	}
 	idx := elasticProofIndex{client: client, index: "manager_proof_" + uuid.NewString()}
 	ctx := t.Context()
-	if err := client.Request(ctx, "PUT", idx.path(), map[string]any{"mappings": map[string]any{"properties": map[string]any{"search_ordinal": map[string]string{"type": "long"}}}}, nil); err != nil {
+	writer := elasticContentWriter{idx, "generation-1"}
+	if err := writer.initialize(ctx); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -132,6 +135,48 @@ func TestElasticsearchManagerDeliveryProof(t *testing.T) {
 			if len(r) != 1 || r["addp_delivery"] == nil {
 				t.Fatal("delete retained projection", id)
 			}
+		}
+	})
+	t.Run("filtered_delete_recovers_original_members", func(t *testing.T) {
+		put := op(repository.IndexDeliveryWrite, "keep", "remove")
+		keep, remove := doc("keep"), doc("remove")
+		keep["schema"], remove["schema"] = "other", "requested"
+		keep["search_ordinal"], remove["search_ordinal"] = 1, 2
+		if err := idx.submit(ctx, put, map[string]map[string]any{"keep": keep, "remove": remove}); err != nil {
+			t.Fatal(err)
+		}
+		scope := ContentDocumentDeleteScope{EngineID: 3, Schema: "requested"}
+		selector, err := writer.deleteSelector(7, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.NewString()
+		d := &models.ContentIndexDelivery{ID: id, TaskCorrelation: id, IndexName: idx.index, Kind: repository.IndexDeliveryDelete, TenantID: 7, Filter: selector}
+		drop.Store(true)
+		dropped.Store(false)
+		if _, err := writer.dispatch(ctx, d, nil); err == nil || !dropped.Load() {
+			t.Fatal("acknowledged delete response should have been lost", err)
+		}
+		n := writes.Load()
+		receipt, err := writer.find(ctx, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.TaskUID = &receipt.uid
+		d.TaskEnqueuedAt = receipt.at.UTC().Format(time.RFC3339Nano)
+		status, err := writer.status(ctx, d)
+		if err != nil || status != repository.IndexDeliverySucceeded || writes.Load() != n {
+			t.Fatalf("read-only recovery %q %v", status, err)
+		}
+		if read("keep")["content"] != "original" || len(read("remove")) != 1 {
+			t.Fatal("filter deleted the wrong members")
+		}
+		d.Filter, err = writer.deleteSelector(7, ContentDocumentDeleteScope{EngineID: 3, Schema: "other"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.find(ctx, d); !errors.Is(err, repository.ErrContentIndexIsolated) {
+			t.Fatal("changed deletion scope accepted", err)
 		}
 	})
 	t.Run("partial_bulk_isolated", func(t *testing.T) {

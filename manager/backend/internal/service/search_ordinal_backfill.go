@@ -8,7 +8,6 @@ import (
 
 	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/repository"
-	"github.com/meilisearch/meilisearch-go"
 	"gorm.io/gorm"
 )
 
@@ -22,23 +21,12 @@ func (s *HybridSearchService) prepareSearchOrdinalBatch(ctx context.Context) err
 	if err := s.deliveries.RequireActive(ctx, s.epoch); err != nil {
 		return err
 	}
-	var page meilisearch.DocumentsResult
-	if err := s.client.Index(s.contentIndex).GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{
-		Limit: 100, Filter: "search_ordinal NOT EXISTS OR search_ordinal <= 0", Fields: []string{"id", "document_id", "tenant_id", "engine_id"},
-	}, &page); err != nil {
-		return err
-	}
-	var documents []struct {
-		ID         string `json:"id"`
-		DocumentID string `json:"document_id"`
-		Tenant     uint   `json:"tenant_id"`
-		Engine     uint   `json:"engine_id"`
-	}
-	if err := page.Results.DecodeInto(&documents); err != nil {
+	documents, total, err := s.keywordIndex.missingOrdinals(ctx)
+	if err != nil {
 		return err
 	}
 	if len(documents) == 0 {
-		if page.Total != 0 {
+		if total != 0 {
 			return ErrSearchIsolated
 		}
 		s.ordinalReady.Store(true)
@@ -71,9 +59,7 @@ func (s *HybridSearchService) prepareSearchOrdinalBatch(ctx context.Context) err
 	}); err != nil {
 		return err
 	}
-	primary := "id"
-	task, submitErr := s.client.Index(s.contentIndex).UpdateDocumentsWithContext(ctx, payload, &meilisearch.DocumentOptions{PrimaryKey: &primary, TaskCustomMetadata: op.TaskCorrelation})
-	if err := s.recordContentReceipt(ctx, op, task, submitErr); err != nil {
+	if err := s.dispatchDelivery(ctx, op, payload); err != nil {
 		return err
 	}
 	if err := s.waitContentDelivery(ctx, op); err != nil {

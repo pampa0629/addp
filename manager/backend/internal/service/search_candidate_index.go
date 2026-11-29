@@ -19,6 +19,9 @@ type candidateIdentityRow struct {
 }
 
 type keywordIndex interface {
+	technical(context.Context, string, []string, *technicalIndexDocument) (bool, error)
+	missingOrdinals(context.Context) ([]indexDocumentIdentity, int64, error)
+	inventory(context.Context, uint, int64, int64, string) (keywordDocumentPage, error)
 	window(context.Context) (int64, error)
 	revision(context.Context, string) ([]byte, error)
 	project(context.Context, keywordIndexQuery, []string) ([]SearchDocument, error)

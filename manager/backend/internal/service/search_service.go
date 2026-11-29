@@ -2,14 +2,14 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	commonClient "github.com/addp/common/client"
+	platformsearch "github.com/addp/common/infra/search"
+	"github.com/addp/common/infra/search/elasticsearch"
 	"github.com/redis/go-redis/v9"
 	"net"
 	"net/http"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -37,8 +37,8 @@ const (
 
 // HybridSearchService 提供混合检索能力（全文检索 + 向量语义检索）
 type HybridSearchService struct {
-	client                meilisearch.ServiceManager
-	keywordIndex        keywordIndex
+	keywordIndex          keywordIndex
+	writer                contentIndexWriter
 	contentIndex          string
 	enabled               bool
 	log                   *slog.Logger
@@ -123,9 +123,9 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 		return nil, errors.New("content index requires durable delivery and protection stores")
 	}
 	svc := &HybridSearchService{
-		contentIndex:          strings.TrimSpace(cfg.MeilisearchManagerContentIndex),
+		contentIndex:          strings.TrimSpace(cfg.SearchIndex),
 		searchSessions:        newSearchSessionRegistry(),
-		enabled:               strings.TrimSpace(cfg.MeilisearchURL) != "",
+		enabled:               strings.TrimSpace(cfg.Search.Endpoint) != "",
 		log:                   logger.With("component", "manager_hybrid_search"),
 		vectorRepo:            vectorRepo,
 		configurationProvider: configurationProvider,
@@ -133,7 +133,7 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 		inferenceClient:       inferenceClient,
 		deliveries:            deliveries,
 		protectionStore:       protectionStore,
-		endpointID:            config.SearchEndpointID(cfg.MeilisearchURL),
+		endpointID:            config.SearchEndpointID(cfg.Search.BindingTarget()),
 	}
 	epoch, err := deliveries.JoinConfiguredIndex(context.Background(), svc.contentIndex, svc.endpointID, svc.enabled)
 	if errors.Is(err, repository.ErrContentIndexIsolated) {
@@ -146,22 +146,35 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 	svc.epoch = epoch
 
 	if !svc.enabled {
-		svc.log.Info("Meilisearch 未配置，混合检索功能已禁用")
+		svc.log.Info("未配置全文检索端点")
 		return svc, nil
 	}
 
 	if cfg.SearchRedisPassword != "" {
 		svc.checkpoints = redis.NewClient(&redis.Options{Addr: net.JoinHostPort(cfg.SearchRedisHost, cfg.SearchRedisPort), Username: "manager_search", Password: cfg.SearchRedisPassword, MaxRetries: -1})
 	}
-	// 创建 Meilisearch 客户端
-	client := meilisearch.New(cfg.MeilisearchURL, meilisearch.WithAPIKey(cfg.MeilisearchMasterKey), meilisearch.WithCustomClient(&http.Client{Timeout: 5 * time.Second}), meilisearch.DisableRetries())
-	svc.client = client
-	svc.keywordIndex = meiliKeywordIndex{client.Index(svc.contentIndex)}
-
+	switch cfg.Search.Provider {
+	case platformsearch.Elasticsearch:
+		if cfg.Search.User == "" || cfg.Search.Secret == "" {
+			return nil, errors.New("Manager Elasticsearch runtime credentials required")
+		}
+		client, err := elasticsearch.New(cfg.Search.Endpoint, cfg.Search.User, cfg.Search.Secret)
+		if err != nil {
+			return nil, err
+		}
+		svc.keywordIndex = elasticKeywordIndex{client, svc.contentIndex}
+		svc.writer = elasticContentWriter{elasticProofIndex{client, svc.contentIndex}, svc.epoch}
+	case platformsearch.Meilisearch:
+		client := meilisearch.New(cfg.Search.Endpoint, meilisearch.WithAPIKey(cfg.Search.Secret), meilisearch.WithCustomClient(&http.Client{Timeout: 5 * time.Second}), meilisearch.DisableRetries())
+		svc.keywordIndex = meiliKeywordIndex{client.Index(svc.contentIndex)}
+		svc.writer = meiliContentWriter{client, svc.contentIndex}
+	default:
+		return nil, fmt.Errorf("unsupported Manager search provider %q", cfg.Search.Provider)
+	}
 	// 初始化索引配置
 	initCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := deliveries.InitializeIndex(initCtx, epoch, svc.initIndexes); err != nil {
+	if err := deliveries.InitializeIndex(initCtx, epoch, svc.writer.initialize); err != nil {
 		svc.log.Warn("搜索出口保持隔离，等待索引恢复")
 		return svc, nil
 	}
@@ -176,117 +189,15 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 
 	svc.log.Info("混合检索配置已载入",
 		"content_index", svc.contentIndex,
-		"url", cfg.MeilisearchURL,
+		"url", cfg.Search.Endpoint,
 	)
 
 	return svc, nil
 }
 
-// initIndexes 初始化 Meilisearch 索引配置
-func (s *HybridSearchService) initIndexes(ctx context.Context) error {
-	version, err := s.client.VersionWithContext(ctx)
-	if err != nil {
-		return err
-	}
-	// No fallback submission without correlation to older servers.
-	if version == nil || !supportsContentTaskCorrelation(version.PkgVersion) {
-		return errors.New("Meilisearch task correlation requires version 1.26 or later")
-	}
-	// Manager 创建并独占技术内容索引。
-	existing, err := s.client.GetIndexWithContext(ctx, s.contentIndex)
-	if err != nil {
-		if !strings.Contains(err.Error(), "index_not_found") {
-			return fmt.Errorf("failed to inspect Manager content index: %w", err)
-		}
-		task, createErr := s.client.CreateIndexWithContext(ctx, &meilisearch.IndexConfig{Uid: s.contentIndex, PrimaryKey: "id"})
-		if createErr != nil {
-			return fmt.Errorf("failed to create Manager content index: %w", createErr)
-		}
-		if err := s.waitMeilisearchTask(ctx, task.TaskUID); err != nil {
-			return fmt.Errorf("failed to create Manager content index: %w", err)
-		}
-	} else if existing.PrimaryKey != "id" {
-		return fmt.Errorf("Manager content index primary key is %q, expected id", existing.PrimaryKey)
-	}
-
-	// Searchable field order affects ranking. Filterable and sortable fields
-	// are sets; Meilisearch may return them in a different order.
-	idx := s.client.Index(s.contentIndex)
-	searchable, err := idx.GetSearchableAttributesWithContext(ctx)
-	if err != nil {
-		return fmt.Errorf("read searchable attributes: %w", err)
-	}
-	filterable, err := idx.GetFilterableAttributesWithContext(ctx)
-	if err != nil {
-		return fmt.Errorf("read filterable attributes: %w", err)
-	}
-	sortable, err := idx.GetSortableAttributesWithContext(ctx)
-	if err != nil {
-		return fmt.Errorf("read sortable attributes: %w", err)
-	}
-	wantSearch := managerContentSearchFields
-	wantFilter := []string{"bucket", "data_item_type", "document_id", "document_type", "engine_id", "engine_type", "locator", "schema", "search_ordinal", "table_kind", "tenant_id"}
-	wantSort := []string{"data_updated_at", "page_count", "row_count", "size_bytes", "word_count"}
-	patch := &meilisearch.Settings{}
-	if !slices.Equal(*searchable, wantSearch) {
-		patch.SearchableAttributes = wantSearch
-	}
-	// The SDK can also return structured filter rules. Manager owns this
-	// index and requires the plain attribute form for all of its filters.
-	currentFilters := make([]string, 0, len(*filterable))
-	for _, value := range *filterable {
-		if name, ok := value.(string); ok {
-			currentFilters = append(currentFilters, name)
-		}
-	}
-	slices.Sort(currentFilters)
-	if len(currentFilters) != len(*filterable) || !slices.Equal(currentFilters, wantFilter) {
-		patch.FilterableAttributes = wantFilter
-	}
-	slices.Sort(*sortable)
-	if !slices.Equal(*sortable, wantSort) {
-		patch.SortableAttributes = wantSort
-	}
-	if patch.SearchableAttributes == nil && patch.FilterableAttributes == nil && patch.SortableAttributes == nil {
-		return nil
-	}
-	task, err := idx.UpdateSettingsWithContext(ctx, patch)
-	if err != nil {
-		return fmt.Errorf("update Manager content index settings: %w", err)
-	}
-	if err := s.waitMeilisearchTask(ctx, task.TaskUID); err != nil {
-		return fmt.Errorf("update Manager content index settings: %w", err)
-	}
-	s.log.Info("索引配置已更新", "index", s.contentIndex)
-	return nil
-}
-
-func (s *HybridSearchService) waitMeilisearchTask(ctx context.Context, taskID int64) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-	}
-	completed, err := s.client.WaitForTaskWithContext(ctx, taskID, 50*time.Millisecond)
-	if err != nil {
-		return err
-	}
-	if completed == nil || completed.Status != meilisearch.TaskStatusSucceeded {
-		status := meilisearch.TaskStatusUnknown
-		if completed != nil {
-			status = completed.Status
-		}
-		return fmt.Errorf("Meilisearch task %d finished with status %s", taskID, status)
-	}
-	return nil
-}
-
 // Enabled 返回混合检索是否可用
 func (s *HybridSearchService) Enabled() bool {
-	return s != nil && s.enabled && s.client != nil && s.contentIndex != ""
+	return s != nil && s.enabled && s.keywordIndex != nil && s.contentIndex != ""
 }
 
 func mergeVectorSearchFacts(target *SearchDocument, vector SearchDocument) {
@@ -335,27 +246,10 @@ func (s *HybridSearchService) DeleteContentDocuments(ctx context.Context, tenant
 	if tenantID == 0 || scope.Validate() != nil {
 		return errors.New("invalid Manager content document deletion scope")
 	}
-	filters := []string{fmt.Sprintf("tenant_id = %d", tenantID), fmt.Sprintf("engine_id = %d", scope.EngineID)}
-	for field, value := range map[string]string{
-		"data_item_type": scope.DataItemType, "schema": scope.Schema, "bucket": scope.Bucket,
-	} {
-		if value = strings.TrimSpace(value); value != "" {
-			filters = append(filters, fmt.Sprintf("%s = '%s'", field, strings.ReplaceAll(value, "'", "\\'")))
-		}
+	filter, err := s.writer.deleteSelector(tenantID, scope)
+	if err != nil {
+		return err
 	}
-	if value := strings.TrimSpace(scope.PathPrefix); value != "" {
-		filters = append(filters, fmt.Sprintf("path ^= '%s'", strings.ReplaceAll(value, "'", "\\'")))
-	}
-	if len(scope.DocumentIDs) > 0 {
-		ids := slices.Clone(scope.DocumentIDs)
-		slices.Sort(ids)
-		encoded, err := json.Marshal(ids)
-		if err != nil {
-			return err
-		}
-		filters = append(filters, "document_id IN "+string(encoded))
-	}
-	filter := strings.Join(filters, " AND ")
 	op, err := s.deliveries.QueueDelete(ctx, s.epoch, int64(tenantID), filter, scope)
 	if err != nil {
 		return err

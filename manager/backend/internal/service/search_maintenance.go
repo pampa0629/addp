@@ -23,13 +23,16 @@ func MaintainSearch(ctx context.Context, db *gorm.DB, cfg *config.Config, action
 	if err != nil || parsed.String() != id || parsed == uuid.Nil || (action != "clear" && action != "rebuild") {
 		return errors.New("expected clear or rebuild and a canonical operation UUID")
 	}
-	if cfg.MeilisearchURL == "" || cfg.MeilisearchManagerContentIndex == "" {
+	if cfg.Search.Endpoint == "" || cfg.SearchIndex == "" {
 		return ErrSearchDisabled
 	}
-	index := cfg.MeilisearchManagerContentIndex
+	index := cfg.SearchIndex
 	repo := repository.NewContentIndexDeliveryRepository(db, index)
-	client := ms.New(cfg.MeilisearchURL, ms.WithAPIKey(cfg.MeilisearchMasterKey), ms.WithCustomClient(&http.Client{Timeout: 15 * time.Second}), ms.DisableRetries())
-	endpoint := config.SearchEndpointID(cfg.MeilisearchURL)
+	if cfg.Search.Provider != "meilisearch" {
+		return fmt.Errorf("maintenance for search provider %q requires its own adapter", cfg.Search.Provider)
+	}
+	client := ms.New(cfg.Search.Endpoint, ms.WithAPIKey(cfg.Search.Secret), ms.WithCustomClient(&http.Client{Timeout: 15 * time.Second}), ms.DisableRetries())
+	endpoint := config.SearchEndpointID(cfg.Search.BindingTarget())
 	for {
 		op, err := repo.BeginSearchMaintenance(ctx, id, endpoint, action)
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/addp/common/dataprotection"
+	platformsearch "github.com/addp/common/infra/search"
 	"github.com/addp/manager/internal/config"
 	"github.com/redis/go-redis/v9"
 	"log/slog"
@@ -143,10 +144,11 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 	if err := repo.ActivateIfSettled(ctx, epoch); err != nil {
 		t.Fatal(err)
 	}
-	svc := &HybridSearchService{client: client, contentIndex: index, enabled: true, deliveries: repo, protectionStore: store, epoch: epoch, endpointID: config.SearchEndpointID(endpoint), log: slog.Default()}
-	svc.keywordIndex = meiliKeywordIndex{svc.client.Index(svc.contentIndex)}
+	svc := &HybridSearchService{contentIndex: index, enabled: true, deliveries: repo, protectionStore: store, epoch: epoch, endpointID: config.SearchEndpointID(endpoint), log: slog.Default()}
+	svc.writer = meiliContentWriter{client, svc.contentIndex}
+	svc.keywordIndex = meiliKeywordIndex{client.Index(svc.contentIndex)}
 	t.Run("concurrent_first_start_creates_and_configures_once", func(t *testing.T) {
-		cfg := &config.Config{MeilisearchURL: endpoint, MeilisearchMasterKey: key, MeilisearchManagerContentIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
+		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
 		type result struct {
 			svc *HybridSearchService
 			err error
@@ -178,15 +180,15 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 		}
 	})
 	t.Run("replica_rechecks_settings_without_invalidating_search_material", func(t *testing.T) {
-		if err := svc.initIndexes(ctx); err != nil {
+		if err := svc.writer.initialize(ctx); err != nil {
 			t.Fatal(err)
 		}
 		before, err := client.GetIndexWithContext(ctx, index)
 		if err != nil {
 			t.Fatal(err)
 		}
-		peer := &HybridSearchService{client: client, contentIndex: index, log: slog.Default()}
-		if err := peer.initIndexes(ctx); err != nil {
+		peer := &HybridSearchService{writer: meiliContentWriter{client, index}, contentIndex: index, log: slog.Default()}
+		if err := peer.writer.initialize(ctx); err != nil {
 			t.Fatal(err)
 		}
 		after, err := client.GetIndexWithContext(ctx, index)
@@ -203,7 +205,7 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 	svc.checkpoints = redis.NewClient(&redis.Options{Addr: net.JoinHostPort(os.Getenv("MANAGER_SEARCH_REDIS_HOST"), os.Getenv("MANAGER_SEARCH_REDIS_PORT")), Username: "manager_search", Password: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD"), MaxRetries: -1})
 	t.Cleanup(svc.Close)
 	t.Run("two_backends_join_deployed_target", func(t *testing.T) {
-		cfg := &config.Config{MeilisearchURL: endpoint, MeilisearchMasterKey: key, MeilisearchManagerContentIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
+		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
 		start := func(cfg *config.Config) *HybridSearchService {
 			t.Helper()
 			reader, err := NewHybridSearchService(cfg, nil, nil, nil, nil, repo, store)
@@ -233,12 +235,12 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 			}
 		}
 		other := *cfg
-		other.MeilisearchURL = "http://127.0.0.1:1"
+		other.Search.Endpoint = "http://127.0.0.1:1"
 		if start(&other).Enabled() {
 			t.Fatal("unconfirmed physical target enabled")
 		}
 		other = *cfg
-		other.MeilisearchManagerContentIndex = index + "-other"
+		other.SearchIndex = index + "-other"
 		if start(&other).Enabled() {
 			t.Fatal("unconfirmed logical index enabled")
 		}
@@ -793,7 +795,7 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 		if err := db.Model(&models.ContentIndexDelivery{}).Where("index_name=?", index).Count(&before).Error; err != nil {
 			t.Fatal(err)
 		}
-		cfg := &config.Config{MeilisearchURL: endpoint, MeilisearchMasterKey: key, MeilisearchManagerContentIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
+		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
 		startReader := func() *HybridSearchService {
 			peer, err := NewHybridSearchService(cfg, nil, nil, nil, nil, repo, store)
 			if err != nil {

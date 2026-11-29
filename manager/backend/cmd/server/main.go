@@ -62,8 +62,11 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "prepare-database" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		index, endpoint := config.SearchTarget()
-		if err := repository.PrepareDatabase(ctx, config.PlatformDatabase(), index, endpoint, service.ReconcileDeployedSearchProtection); err != nil {
+		index, target, err := config.SearchTarget()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := repository.PrepareDatabase(ctx, config.PlatformDatabase(), index, target.BindingTarget(), service.ReconcileDeployedSearchProtection); err != nil {
 			var pending *schema.PendingMySQLTriggers
 			if errors.As(err, &pending) {
 				fmt.Fprintln(os.Stderr, err)

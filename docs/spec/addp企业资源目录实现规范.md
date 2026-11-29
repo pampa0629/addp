@@ -926,7 +926,7 @@ Manager 是技术内容全文/向量检索投影的唯一 owner。Meta 在完成
 
 Manager 用户搜索沿既有 System 检索授权观察，从当前 Meta 事实取得该操作 ID，并与候选技术快照中的操作 ID 一致后才纳入结果。对象恢复、旧索引文档尚待删除时，目录可以先展示当前技术事实，用户搜索排除旧文档。
 
-Manager 内容索引固定使用独立配置 `MEILISEARCH_MANAGER_CONTENT_INDEX`，不得继续读取 `MEILISEARCH_ASSET_INDEX`。内容检索返回 `document_id`、`data_item_type` 和 Locator 等技术资源字段，不暴露 `asset_id` / `asset_type` 旧词族。
+Manager 内容索引固定使用独立配置 `MANAGER_SEARCH_CONTENT_INDEX`，不得继续读取 `MEILISEARCH_ASSET_INDEX`。内容检索返回 `document_id`、`data_item_type` 和 Locator 等技术资源字段，不暴露 `asset_id` / `asset_type` 旧词族。
 
 ## 十、运行、配置与基础设施
 

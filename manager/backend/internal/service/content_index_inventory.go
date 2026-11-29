@@ -6,12 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"time"
 
 	"github.com/addp/manager/internal/repository"
-	"github.com/meilisearch/meilisearch-go"
 )
 
 var ErrContentInventoryIncomplete = errors.New("content index inventory could not be verified")
@@ -71,8 +69,11 @@ func (s *HybridSearchService) readContentIndexIdentities(ctx context.Context, te
 	seen := map[string]bool{}
 	total := int64(-1)
 	for offset := int64(0); ; {
-		var page meilisearch.DocumentsResult
-		err := s.client.Index(s.contentIndex).GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{Offset: offset, Limit: pageSize, Fields: []string{"id", "document_id", "tenant_id", "engine_id"}, Filter: fmt.Sprintf("tenant_id = %d", tenantID)}, &page)
+		after := ""
+		if len(result.Documents) > 0 {
+			after = result.Documents[len(result.Documents)-1].DocumentID
+		}
+		page, err := s.keywordIndex.inventory(ctx, tenantID, offset, pageSize, after)
 		if err != nil {
 			return nil, ErrContentInventoryIncomplete
 		}

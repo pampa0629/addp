@@ -13,7 +13,6 @@ import (
 	"github.com/addp/manager/internal/models"
 	managerprotection "github.com/addp/manager/internal/protection"
 	"github.com/addp/manager/internal/repository"
-	"github.com/meilisearch/meilisearch-go"
 	"gorm.io/gorm"
 )
 
@@ -70,29 +69,27 @@ func (s *HybridSearchService) UpsertContentDocuments(ctx context.Context, tenant
 	if err != nil {
 		return err
 	}
-	// No PostgreSQL transaction is held while calling Meilisearch.
-	// Preserve Manager's canonical document identity if the index is recreated.
-	primaryKey := "id"
-	task, err := s.client.Index(s.contentIndex).UpdateDocumentsWithContext(ctx, payload, &meilisearch.DocumentOptions{PrimaryKey: &primaryKey, TaskCustomMetadata: op.TaskCorrelation})
-	if err := s.recordContentReceipt(ctx, op, task, err); err != nil {
+	if err := s.dispatchDelivery(ctx, op, payload); err != nil {
 		return err
 	}
 	return s.waitContentDelivery(ctx, op)
 }
 
-func (s *HybridSearchService) recordContentReceipt(ctx context.Context, op *models.ContentIndexDelivery, task *meilisearch.TaskInfo, submitErr error) error {
-	// A disconnected caller must not prevent persisting a receipt we received.
+func (s *HybridSearchService) dispatchDelivery(ctx context.Context, op *models.ContentIndexDelivery, docs []map[string]any) error {
+	receipt, err := s.writer.dispatch(ctx, op, docs)
+	return s.recordContentReceipt(ctx, op, receipt, err)
+}
+
+func (s *HybridSearchService) recordContentReceipt(ctx context.Context, op *models.ContentIndexDelivery, receipt deliveryReceipt, submitErr error) error {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	expected := meilisearch.TaskTypeDocumentAdditionOrUpdate
-	if op.Kind == repository.IndexDeliveryDelete {
-		expected = meilisearch.TaskTypeDocumentDeletion
-	}
-	if submitErr != nil || task == nil || task.IndexUID != s.contentIndex || task.Type != expected || task.TaskUID < 0 || task.EnqueuedAt.IsZero() {
-		_ = s.deliveries.Unknown(persistCtx, op)
+	if submitErr != nil {
+		if err := s.deliveries.Unknown(persistCtx, op); err != nil {
+			return err
+		}
 		return repository.ErrContentIndexIsolated
 	}
-	return s.deliveries.Receipt(persistCtx, op, task.TaskUID, task.EnqueuedAt)
+	return s.deliveries.Receipt(persistCtx, op, receipt.uid, receipt.at)
 }
 
 func (s *HybridSearchService) pollContentDelivery(ctx context.Context, op *models.ContentIndexDelivery) error {
@@ -102,25 +99,14 @@ func (s *HybridSearchService) pollContentDelivery(ctx context.Context, op *model
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	task, err := s.client.GetTaskWithContext(ctx, *op.TaskUID)
+	status, err := s.writer.status(ctx, op)
 	if err != nil {
 		return s.fenceContentIndex(ctx)
 	}
-	expected := meilisearch.TaskTypeDocumentAdditionOrUpdate
-	if op.Kind == repository.IndexDeliveryDelete {
-		expected = meilisearch.TaskTypeDocumentDeletion
-	}
-	if task == nil || task.UID != *op.TaskUID || task.IndexUID != s.contentIndex || task.Type != expected || task.EnqueuedAt.UTC().Format(time.RFC3339Nano) != op.TaskEnqueuedAt || (op.TaskCorrelation != "" && task.CustomMetadata != op.TaskCorrelation) {
-		return s.fenceContentIndex(ctx)
-	}
-	switch task.Status {
-	case meilisearch.TaskStatusSucceeded, meilisearch.TaskStatusFailed, meilisearch.TaskStatusCanceled:
-		return s.deliveries.Finish(ctx, op, string(task.Status))
-	case meilisearch.TaskStatusEnqueued, meilisearch.TaskStatusProcessing:
+	if status == "" {
 		return nil
-	default:
-		return s.fenceContentIndex(ctx)
 	}
+	return s.deliveries.Finish(ctx, op, status)
 }
 
 func (s *HybridSearchService) fenceContentIndex(ctx context.Context) error {
@@ -138,9 +124,8 @@ func (s *HybridSearchService) processContentDelivery(ctx context.Context, op *mo
 		if err != nil || !claimed {
 			return err
 		}
-		var task *meilisearch.TaskInfo
+		var batch []map[string]any
 		if op.Kind == repository.IndexDeliveryPurge {
-			var batch []map[string]interface{}
 			batch, err = s.readContentTechnicalSnapshot(ctx, op)
 			if err != nil {
 				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -150,12 +135,8 @@ func (s *HybridSearchService) processContentDelivery(ctx context.Context, op *mo
 				}
 				return repository.ErrContentIndexIsolated
 			}
-			primaryKey := "id"
-			task, err = s.client.Index(s.contentIndex).AddDocumentsWithContext(ctx, batch, &meilisearch.DocumentOptions{PrimaryKey: &primaryKey, TaskCustomMetadata: op.TaskCorrelation})
-		} else {
-			task, err = s.client.Index(s.contentIndex).DeleteDocumentsByFilterWithContext(ctx, op.Filter, &meilisearch.DocumentOptions{TaskCustomMetadata: op.TaskCorrelation})
 		}
-		if err := s.recordContentReceipt(ctx, op, task, err); err != nil {
+		if err := s.dispatchDelivery(ctx, op, batch); err != nil {
 			return err
 		}
 	}
@@ -237,7 +218,7 @@ func (s *HybridSearchService) reconcileContentDeliveries(ctx context.Context) er
 		return err
 	}
 	if !s.initialized.Load() {
-		if err := s.deliveries.InitializeIndex(ctx, s.epoch, s.initIndexes); err != nil {
+		if err := s.deliveries.InitializeIndex(ctx, s.epoch, s.writer.initialize); err != nil {
 			return err
 		}
 		s.initialized.Store(true)
@@ -291,76 +272,11 @@ func (s *HybridSearchService) recoverContentReceipt(ctx context.Context, op *mod
 	if op == nil || op.TaskCorrelation == "" || op.TaskCorrelation != op.ID || op.EndpointID != s.endpointID || op.IndexName != s.contentIndex {
 		return repository.ErrContentIndexIsolated
 	}
-	const budget = int64(10000)
-	query := &meilisearch.TasksQuery{Limit: 100}
-	var match *meilisearch.Task
-	var total, seen int64
-	last := int64(-1)
-	expected := meilisearch.TaskTypeDocumentAdditionOrUpdate
-	if op.Kind == repository.IndexDeliveryDelete {
-		expected = meilisearch.TaskTypeDocumentDeletion
+	receipt, err := s.writer.find(ctx, op)
+	if err != nil {
+		return err
 	}
-	check := func(task meilisearch.Task) error {
-		if task.UID < 0 || (seen > 0 && task.UID >= last) {
-			return repository.ErrContentIndexIsolated
-		}
-		seen++
-		last = task.UID
-		if task.CustomMetadata != op.TaskCorrelation {
-			return nil
-		}
-		if match != nil || task.IndexUID != s.contentIndex || task.Type != expected || task.EnqueuedAt.IsZero() {
-			return repository.ErrContentIndexIsolated
-		}
-		copy := task
-		match = &copy
-		return nil
-	}
-	for {
-		page, err := s.client.GetTasksWithContext(ctx, query)
-		if err != nil || page == nil || page.Total < 0 || page.Total > budget || len(page.Results) > 100 {
-			return repository.ErrContentIndexIsolated
-		}
-		if seen == 0 {
-			total = page.Total
-		} else if page.Total != total {
-			return repository.ErrContentIndexIsolated
-		}
-		for _, task := range page.Results {
-			if err := check(task); err != nil {
-				return err
-			}
-		}
-		if seen == total {
-			if page.Next != 0 {
-				return repository.ErrContentIndexIsolated
-			}
-			break
-		}
-		if seen > total || len(page.Results) == 0 || page.Next < 0 || page.Next >= last {
-			return repository.ErrContentIndexIsolated
-		}
-		// The SDK omits from=0, and represents JSON null as 0. When the
-		// retained total proves one remaining task, read UID 0 explicitly.
-		if page.Next == 0 {
-			if seen+1 != total {
-				return repository.ErrContentIndexIsolated
-			}
-			task, err := s.client.GetTaskWithContext(ctx, 0)
-			if err != nil || task == nil || task.UID != 0 {
-				return repository.ErrContentIndexIsolated
-			}
-			if err := check(*task); err != nil {
-				return err
-			}
-			break
-		}
-		query.From = page.Next
-	}
-	if match == nil {
-		return repository.ErrContentIndexIsolated
-	}
-	return s.deliveries.Receipt(ctx, op, match.UID, match.EnqueuedAt)
+	return s.deliveries.Receipt(ctx, op, receipt.uid, receipt.at)
 }
 
 // ReadyToAcknowledge proves the outlet is fenced or fully settled; it does not

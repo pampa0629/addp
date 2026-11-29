@@ -20,12 +20,13 @@ import (
 
 // The outlet freezes this scope before dispatch. No source content is kept in the receipt.
 type elasticDelivery struct {
-	ID      string   `json:"operation"`
-	Tenant  int64    `json:"tenant"`
-	Epoch   string   `json:"epoch"`
-	Index   string   `json:"index"`
-	Kind    string   `json:"kind"`
-	Members []string `json:"members"`
+	ID       string   `json:"operation"`
+	Tenant   int64    `json:"tenant"`
+	Epoch    string   `json:"epoch"`
+	Index    string   `json:"index"`
+	Kind     string   `json:"kind"`
+	Selector string   `json:"selector,omitempty"`
+	Members  []string `json:"members"`
 }
 
 const elasticReceiptPrefix = "addp:delivery:"
@@ -45,6 +46,9 @@ func (d elasticDelivery) digest() (string, error) {
 		if id == "" || strings.HasPrefix(id, elasticReceiptPrefix) || n > 0 && d.Members[n-1] == id {
 			return "", repository.ErrContentIndexIsolated
 		}
+	}
+	if len(d.Members) == 0 {
+		d.Members = nil
 	}
 	raw, err := json.Marshal(d)
 	if err != nil {
@@ -81,6 +85,7 @@ func (e elasticProofIndex) receiptPath(d elasticDelivery, method string) string 
 type elasticSubmissionReceipt struct {
 	Digest  string    `json:"digest"`
 	Created time.Time `json:"created"`
+	Members []string  `json:"members,omitempty"`
 }
 
 func (e elasticProofIndex) submit(ctx context.Context, d elasticDelivery, payload map[string]map[string]any) error {
@@ -111,7 +116,11 @@ func (e elasticProofIndex) submit(ctx context.Context, d elasticDelivery, payloa
 		}
 	}
 	// A duplicate submission must not sample a new sequence number and overwrite a later operation.
-	header := map[string]any{"addp_receipt": elasticSubmissionReceipt{Digest: digest, Created: time.Now().UTC()}}
+	receipt := elasticSubmissionReceipt{Digest: digest, Created: time.Now().UTC()}
+	if d.Kind == repository.IndexDeliveryDelete {
+		receipt.Members = d.Members
+	}
+	header := map[string]any{"addp_receipt": receipt}
 	if err := e.client.Request(ctx, http.MethodPut, e.receiptPath(d, "_create"), header, nil); err != nil {
 		return err
 	}
@@ -219,6 +228,13 @@ func (e elasticProofIndex) recover(ctx context.Context, d elasticDelivery) (int6
 		return 0, time.Time{}, err
 	}
 	receipt := header.Source.Receipt
+	if d.Kind == repository.IndexDeliveryDelete && d.Members == nil {
+		d.Members = receipt.Members
+		digest, err = d.digest()
+		if err != nil {
+			return failed()
+		}
+	}
 	if !header.Found || header.ID != elasticReceiptPrefix+d.ID || header.Index != e.index || header.Seq == nil || receipt.Digest != digest || receipt.Created.IsZero() {
 		return failed()
 	}

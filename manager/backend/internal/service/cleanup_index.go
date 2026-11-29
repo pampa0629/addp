@@ -13,7 +13,6 @@ import (
 	"github.com/addp/common/engine/selection"
 	"github.com/addp/common/events"
 	"github.com/addp/manager/internal/models"
-	"github.com/meilisearch/meilisearch-go"
 	"gorm.io/gorm"
 )
 
@@ -135,8 +134,7 @@ func (s *CleanupService) executeCleanupIndex(ctx context.Context, run *cleanup.R
 		if err != nil {
 			return operation, err
 		}
-		task, submitErr := s.search.client.Index(s.search.contentIndex).DeleteDocumentsByFilterWithContext(effectCtx, delivery.Filter, &meilisearch.DocumentOptions{TaskCustomMetadata: delivery.TaskCorrelation})
-		err = s.search.recordContentReceipt(effectCtx, delivery, task, submitErr)
+		err = s.search.dispatchDelivery(effectCtx, delivery, nil)
 		cancel()
 		if err != nil {
 			return operation, err

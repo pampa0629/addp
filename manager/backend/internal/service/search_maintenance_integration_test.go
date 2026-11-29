@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	platformsearch "github.com/addp/common/infra/search"
 	"github.com/jackc/pgx/v5"
 	"io"
 	"net/http"
@@ -68,17 +69,17 @@ func verifyIndexMaintenance(t *testing.T, dialect gorm.Dialector) {
 			t.Fatal(err)
 		}
 	}
-	cfg := &config.Config{MeilisearchURL: os.Getenv("MANAGER_MEILISEARCH_TEST_URL"), MeilisearchMasterKey: os.Getenv("MANAGER_MEILISEARCH_TEST_KEY"), MeilisearchManagerContentIndex: "maintenance-" + uuid.NewString()}
+	cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: os.Getenv("MANAGER_MEILISEARCH_TEST_URL"), Secret: os.Getenv("MANAGER_MEILISEARCH_TEST_KEY")}, SearchIndex: "maintenance-" + uuid.NewString()}
 	// Return a gateway error after the real engine has accepted the clear.
 	// Resuming must recover that exact task without dispatching it twice.
-	upstream, err := url.Parse(cfg.MeilisearchURL)
+	upstream, err := url.Parse(cfg.Search.Endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var loseClear atomic.Bool
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	proxy.ModifyResponse = func(res *http.Response) error {
-		if res.StatusCode == http.StatusAccepted && res.Request.Method == http.MethodDelete && res.Request.URL.Path == "/indexes/"+cfg.MeilisearchManagerContentIndex+"/documents" && loseClear.CompareAndSwap(true, false) {
+		if res.StatusCode == http.StatusAccepted && res.Request.Method == http.MethodDelete && res.Request.URL.Path == "/indexes/"+cfg.SearchIndex+"/documents" && loseClear.CompareAndSwap(true, false) {
 			res.Body.Close()
 			res.StatusCode = http.StatusBadGateway
 			res.Status = "502 Bad Gateway"
@@ -90,8 +91,8 @@ func verifyIndexMaintenance(t *testing.T, dialect gorm.Dialector) {
 	}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
-	cfg.MeilisearchURL = server.URL
-	c := ms.New(cfg.MeilisearchURL, ms.WithAPIKey(cfg.MeilisearchMasterKey), ms.DisableRetries())
+	cfg.Search.Endpoint = server.URL
+	c := ms.New(cfg.Search.Endpoint, ms.WithAPIKey(cfg.Search.Secret), ms.DisableRetries())
 	wait := func(info *ms.TaskInfo, err error) {
 		t.Helper()
 		if err != nil {
@@ -102,7 +103,7 @@ func verifyIndexMaintenance(t *testing.T, dialect gorm.Dialector) {
 			t.Fatalf("fixture task: %+v %v", task, err)
 		}
 	}
-	index := cfg.MeilisearchManagerContentIndex
+	index := cfg.SearchIndex
 	sentinel := "neighbor-" + uuid.NewString()
 	for _, name := range []string{index, sentinel} {
 		wait(c.CreateIndexWithContext(ctx, &ms.IndexConfig{Uid: name, PrimaryKey: "id"}))
@@ -121,7 +122,7 @@ func verifyIndexMaintenance(t *testing.T, dialect gorm.Dialector) {
 		})
 	}
 	repo := repository.NewContentIndexDeliveryRepository(db, index)
-	endpoint := config.SearchEndpointID(cfg.MeilisearchURL)
+	endpoint := config.SearchEndpointID(cfg.Search.Endpoint)
 	epoch, err := repo.ConfirmTarget(ctx, endpoint, true)
 	if err != nil {
 		t.Fatal(err)
@@ -147,8 +148,8 @@ func verifyIndexMaintenance(t *testing.T, dialect gorm.Dialector) {
 	run := func(action, id string, wantSuccess bool) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, os.Getenv("MANAGER_MAINTENANCE_TEST_BINARY"), "maintain-search", action, id)
-		cmd.Env = append(os.Environ(), "ADDP_INFRA_DATABASE_PROVIDER="+dialect.Name(), "MEILISEARCH_URL="+cfg.MeilisearchURL,
-			"MEILISEARCH_MASTER_KEY="+cfg.MeilisearchMasterKey, "MEILISEARCH_MANAGER_CONTENT_INDEX="+index)
+		cmd.Env = append(os.Environ(), "ADDP_INFRA_DATABASE_PROVIDER="+dialect.Name(), "MEILISEARCH_URL="+cfg.Search.Endpoint,
+			"MEILISEARCH_MASTER_KEY="+cfg.Search.Secret, "MANAGER_SEARCH_CONTENT_INDEX="+index)
 		if dialect.Name() == "mysql" {
 			cmd.Env = append(cmd.Env, "ADDP_MYSQL_HOST="+os.Getenv("ADDP_TEST_MYSQL_HOST"), "ADDP_MYSQL_PORT="+os.Getenv("ADDP_TEST_MYSQL_PORT"),
 				"ADDP_DATABASE_DEPLOY_USER="+os.Getenv("ADDP_TEST_MYSQL_USER"), "ADDP_DATABASE_DEPLOY_PASSWORD="+os.Getenv("ADDP_TEST_MYSQL_PASSWORD"))

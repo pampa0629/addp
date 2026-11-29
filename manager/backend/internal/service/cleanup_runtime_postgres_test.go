@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	platformsearch "github.com/addp/common/infra/search"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -152,7 +153,8 @@ func TestIntegrationPostgresManagerCleanupRuntimeAtomicity(t *testing.T) {
 			if err := deliveries.ActivateIfSettled(t.Context(), epoch); err != nil {
 				t.Fatal(err)
 			}
-			search := &HybridSearchService{client: meilisearch.New(server.URL, meilisearch.WithCustomClient(server.Client()), meilisearch.DisableRetries()), contentIndex: "content", enabled: true, deliveries: deliveries, epoch: epoch, endpointID: endpoint, log: slog.Default()}
+			indexClient := meilisearch.New(server.URL, meilisearch.WithCustomClient(server.Client()), meilisearch.DisableRetries())
+			search := &HybridSearchService{keywordIndex: meiliKeywordIndex{indexClient.Index("content")}, writer: meiliContentWriter{indexClient, "content"}, contentIndex: "content", enabled: true, deliveries: deliveries, epoch: epoch, endpointID: endpoint, log: slog.Default()}
 			search.initialized.Store(true)
 			system := client.NewSystemServiceClient(server.URL, cleanupIndexToken{}, server.Client())
 			svc := &CleanupService{db: tx, search: search, systemClient: system, previewStateRepo: repository.NewPreviewStateRepository(tx)}
@@ -375,7 +377,7 @@ func TestIntegrationPostgresManagerCleanupProductionRepositories(t *testing.T) {
 	if err != nil || target.User == nil {
 		t.Fatal("test DSN required")
 	}
-	cfg := &config.Config{DBSchema: "manager", MeilisearchURL: endpoint, MeilisearchMasterKey: key, MeilisearchManagerContentIndex: "cleanup-production-" + uuid.NewString()}
+	cfg := &config.Config{DBSchema: "manager", Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: "cleanup-production-" + uuid.NewString()}
 	cfg.DBHost, cfg.DBPort, cfg.DBName = target.Hostname(), target.Port(), strings.TrimPrefix(target.Path, "/")
 	cfg.DBUser = target.User.Username()
 	cfg.DBPassword, _ = target.User.Password()
@@ -420,8 +422,8 @@ func TestIntegrationPostgresManagerCleanupProductionRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deliveries := repository.NewContentIndexDeliveryRepository(tx, cfg.MeilisearchManagerContentIndex)
-	if _, err := deliveries.ConfirmTarget(ctx, config.SearchEndpointID(cfg.MeilisearchURL), true); err != nil {
+	deliveries := repository.NewContentIndexDeliveryRepository(tx, cfg.SearchIndex)
+	if _, err := deliveries.ConfirmTarget(ctx, config.SearchEndpointID(cfg.Search.Endpoint), true); err != nil {
 		t.Fatal(err)
 	}
 	search, err := NewHybridSearchService(cfg, repository.NewEmbeddingRepository(tx), nil, nil, nil, deliveries, store)
@@ -431,12 +433,12 @@ func TestIntegrationPostgresManagerCleanupProductionRepositories(t *testing.T) {
 	defer func() {
 		cleanupCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
-		task, e := search.client.DeleteIndexWithContext(cleanupCtx, cfg.MeilisearchManagerContentIndex)
+		task, e := search.writer.(meiliContentWriter).client.DeleteIndexWithContext(cleanupCtx, cfg.SearchIndex)
 		if e != nil {
 			t.Error("owned index cleanup", e)
 			return
 		}
-		final, e := search.client.WaitForTaskWithContext(cleanupCtx, task.TaskUID, 20*time.Millisecond)
+		final, e := search.writer.(meiliContentWriter).client.WaitForTaskWithContext(cleanupCtx, task.TaskUID, 20*time.Millisecond)
 		if e != nil || final.Status != meilisearch.TaskStatusSucceeded {
 			t.Error("owned index cleanup incomplete", e)
 		}

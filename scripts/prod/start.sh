@@ -72,6 +72,9 @@ export ADDP_RELEASE_DIR="$(dirname "$ADDP_RELEASE_MANIFEST")"
 if [[ "${ADDP_DEPLOYMENT_SCOPE:-full}" == system-meta-gateway ]]; then
   PLATFORM_COMPOSE_FILES=(-f scripts/prod/system-meta-gateway.yml)
 fi
+if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == elasticsearch ]]; then
+  PLATFORM_COMPOSE_FILES+=(-f scripts/prod/manager-elasticsearch.yml)
+fi
 PLATFORM_COMPOSE_FILES+=(-f "$ADDP_RELEASE_DIR/platform-images.yml")
 infra_result=0
 export ADDP_DEPLOYMENT_DISCOVERY_DIR="${ADDP_DEPLOYMENT_DISCOVERY_DIR:-$PROJECT_ROOT/.dev-state/deployment-discovery}"

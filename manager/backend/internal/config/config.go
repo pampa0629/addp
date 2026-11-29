@@ -4,13 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
 	commonConfig "github.com/addp/common/config"
 	"github.com/addp/common/infra/database"
+	platformsearch "github.com/addp/common/infra/search"
 )
 
 type Config struct {
@@ -26,10 +29,8 @@ type Config struct {
 	SecurityServiceURL  string
 	ServiceClientSecret string
 
-	// Meilisearch 配置
-	MeilisearchURL                 string
-	MeilisearchMasterKey           string
-	MeilisearchManagerContentIndex string
+	Search      platformsearch.Connection
+	SearchIndex string
 
 	VectorConfig struct {
 		Dimension int // 固定向量维度，仅供数据库结构初始化
@@ -109,8 +110,15 @@ func SearchEndpointID(endpoint string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func SearchTarget() (index, endpoint string) {
-	return strings.TrimSpace(commonConfig.GetEnv("MEILISEARCH_MANAGER_CONTENT_INDEX", "manager_content_documents")), strings.TrimSpace(commonConfig.GetEnv("MEILISEARCH_URL", ""))
+var elasticIndexName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,127}$`)
+
+func SearchTarget() (string, platformsearch.Connection, error) {
+	search, err := platformsearch.FromEnvironment("manager")
+	index := strings.TrimSpace(commonConfig.GetEnv("MANAGER_SEARCH_CONTENT_INDEX", "manager_content_documents"))
+	if search.Provider == platformsearch.Elasticsearch && !elasticIndexName.MatchString(index) {
+		return "", search, fmt.Errorf("invalid Manager Elasticsearch index name")
+	}
+	return index, search, err
 }
 
 // PlatformDatabase reads the connection target without loading runtime services.
@@ -140,8 +148,11 @@ func Load() *Config {
 		ServiceClientSecret: commonConfig.GetEnv("MANAGER_SERVICE_CLIENT_SECRET", ""),
 	}
 
-	cfg.MeilisearchManagerContentIndex, cfg.MeilisearchURL = SearchTarget()
-	cfg.MeilisearchMasterKey = commonConfig.GetEnv("MEILISEARCH_MASTER_KEY", "")
+	var searchErr error
+	cfg.SearchIndex, cfg.Search, searchErr = SearchTarget()
+	if searchErr != nil {
+		log.Fatal(searchErr)
+	}
 
 	// 设置 BaseConfig 字段
 	cfg.SystemServiceURL = systemURL

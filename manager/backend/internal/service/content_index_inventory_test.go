@@ -89,7 +89,8 @@ func TestContentIndexInventoryNativeProxyTransport(t *testing.T) {
 		t.Fatalf("direct real SDK inventory baseline: %v", err)
 	}
 	proxy := nativeContentIndexProxy(t, <-origin)
-	svc.client = meilisearch.New(proxy, meilisearch.WithCustomClient(&http.Client{Timeout: 2 * time.Second}), meilisearch.DisableRetries())
+	client := meilisearch.New(proxy, meilisearch.WithCustomClient(&http.Client{Timeout: 2 * time.Second}), meilisearch.DisableRetries())
+	svc.keywordIndex = meiliKeywordIndex{client.Index(svc.contentIndex)}
 	svc.endpointID = config.SearchEndpointID(proxy)
 	var err error
 	svc.epoch, err = svc.deliveries.ConfirmTarget(t.Context(), svc.endpointID, true)

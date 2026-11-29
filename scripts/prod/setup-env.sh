@@ -107,11 +107,17 @@ validate_production_env() {
 
   local key value previous
   for key in \
-    POSTGRES_PASSWORD REDIS_PASSWORD INFRA_FALKORDB_PASSWORD MINIO_ROOT_PASSWORD MEILISEARCH_MASTER_KEY \
+    POSTGRES_PASSWORD REDIS_PASSWORD INFRA_FALKORDB_PASSWORD MINIO_ROOT_PASSWORD \
     INFRA_KAFKA_ADMIN_PASSWORD INFRA_KAFKA_CONNECT_PASSWORD \
     INFRA_KAFKA_TRANSFER_PASSWORD; do
     require_secret "$key" || return 1
   done
+
+  if [[ "$(env_value ADDP_INFRA_SEARCH_PROVIDER)" == elasticsearch ]]; then
+    require_secret ADDP_ELASTICSEARCH_MANAGER_PASSWORD || return 1
+  else
+    require_secret MEILISEARCH_MASTER_KEY || return 1
+  fi
 
   if [[ "$(env_value ADDP_DEPLOYMENT_SCOPE)" != system-meta-gateway || ",$(env_value ADDP_DEPLOYMENT_MODULES)," == *,manager,* ]]; then
     require_b64_key MANAGER_TABLE_CURSOR_KEY || return 1

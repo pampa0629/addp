@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/addp/common/dataprotection"
+	platformsearch "github.com/addp/common/infra/search"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"log/slog"
@@ -58,8 +59,10 @@ func contentDeliveryServiceFixture(t *testing.T, handler http.Handler) (*HybridS
 	if err := repo.ActivateIfSettled(t.Context(), epoch); err != nil {
 		t.Fatal(err)
 	}
-	svc := &HybridSearchService{client: meilisearch.New(server.URL, meilisearch.WithCustomClient(&http.Client{Timeout: time.Second}), meilisearch.DisableRetries()), contentIndex: "content", enabled: true, deliveries: repo, protectionStore: store, epoch: epoch, endpointID: config.SearchEndpointID(server.URL), log: slog.Default()}
-	svc.keywordIndex = meiliKeywordIndex{svc.client.Index(svc.contentIndex)}
+	client := meilisearch.New(server.URL, meilisearch.WithCustomClient(&http.Client{Timeout: time.Second}), meilisearch.DisableRetries())
+	svc := &HybridSearchService{contentIndex: "content", enabled: true, deliveries: repo, protectionStore: store, epoch: epoch, endpointID: config.SearchEndpointID(server.URL), log: slog.Default()}
+	svc.writer = meiliContentWriter{client, svc.contentIndex}
+	svc.keywordIndex = meiliKeywordIndex{client.Index(svc.contentIndex)}
 	svc.initialized.Store(true)
 	svc.ordinalReady.Store(true)
 	cache := miniredis.RunT(t)
@@ -278,7 +281,7 @@ func TestContentDeliveryCanceledCallerStillPersistsReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	if err := svc.recordContentReceipt(ctx, op, &meilisearch.TaskInfo{TaskUID: 5, IndexUID: "content", Type: meilisearch.TaskTypeDocumentAdditionOrUpdate, EnqueuedAt: time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)}, nil); err != nil {
+	if err := svc.recordContentReceipt(ctx, op, deliveryReceipt{5, time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.First(op).Error; err != nil {
@@ -366,7 +369,7 @@ func TestContentDeliveryOptionalAndUnavailableIndexDoesNotFailManagerConstructio
 	if _, err := svc.deliveries.ConfirmTarget(t.Context(), "", false); err != nil {
 		t.Fatal(err)
 	}
-	disabled, err := NewHybridSearchService(&config.Config{MeilisearchManagerContentIndex: "content"}, nil, nil, nil, nil, svc.deliveries, svc.protectionStore)
+	disabled, err := NewHybridSearchService(&config.Config{SearchIndex: "content"}, nil, nil, nil, nil, svc.deliveries, svc.protectionStore)
 	if err != nil || disabled.Enabled() {
 		t.Fatalf("optional index: %v", err)
 	}
@@ -380,7 +383,7 @@ func TestContentDeliveryOptionalAndUnavailableIndexDoesNotFailManagerConstructio
 	if _, err := svc.deliveries.ConfirmTarget(t.Context(), config.SearchEndpointID(unavailable.URL), true); err != nil {
 		t.Fatal(err)
 	}
-	configured, err := NewHybridSearchService(&config.Config{MeilisearchManagerContentIndex: "content", MeilisearchURL: unavailable.URL}, nil, nil, nil, nil, svc.deliveries, svc.protectionStore)
+	configured, err := NewHybridSearchService(&config.Config{SearchIndex: "content", Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: unavailable.URL}}, nil, nil, nil, nil, svc.deliveries, svc.protectionStore)
 	if err != nil || configured.initialized.Load() {
 		t.Fatalf("unavailable index construction: %v", err)
 	}
@@ -633,7 +636,7 @@ func TestContentDeliveryOldServerIsolatedWithoutSubmitting(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprintf(w, `{"pkgVersion":%q}`, version)
 			}))
-			if err := svc.initIndexes(t.Context()); err == nil {
+			if err := svc.writer.initialize(t.Context()); err == nil {
 				t.Fatal("unsupported version accepted")
 			}
 		})

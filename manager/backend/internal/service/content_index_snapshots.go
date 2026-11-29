@@ -2,13 +2,11 @@ package service
 
 import (
 	"context"
-	"errors"
 	"sort"
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/repository"
-	"github.com/meilisearch/meilisearch-go"
 )
 
 // Each request is a complete snapshot of its owned fields. Explicit empty
@@ -54,19 +52,13 @@ func (s *HybridSearchService) readContentTechnicalSnapshot(ctx context.Context, 
 		fields = append(fields, key)
 	}
 	sort.Strings(fields)
-	var indexed struct {
-		commonClient.ManagerContentDocument
-		SearchOrdinal int64  `json:"search_ordinal"`
-		ID            string `json:"id"`
-		TenantID      int64  `json:"tenant_id"`
-	}
-	err := s.client.Index(s.contentIndex).GetDocumentWithContext(ctx, op.DocumentID, &meilisearch.DocumentQuery{Fields: fields}, &indexed)
+	var indexed technicalIndexDocument
+	exists, err := s.keywordIndex.technical(ctx, op.DocumentID, fields, &indexed)
 	if err != nil {
-		var apiErr *meilisearch.Error
-		if errors.As(err, &apiErr) && apiErr.StatusCode == 404 && (apiErr.MeilisearchApiError.Code == "document_not_found" || apiErr.MeilisearchApiError.Code == "index_not_found") {
-			return []map[string]interface{}{}, nil
-		}
 		return nil, repository.ErrContentIndexIsolated
+	}
+	if !exists {
+		return []map[string]any{}, nil
 	}
 	if indexed.ID != op.DocumentID || indexed.DocumentID != op.DocumentID || indexed.TenantID != op.TenantID || indexed.EngineID == 0 {
 		return nil, repository.ErrContentIndexIsolated
