@@ -112,6 +112,10 @@
 2. 开发环境使用 1 broker 和 1 Connect worker，replication factor 为 `1`；生产参考使用 3 broker 和至少 2 Connect worker，replication factor 为 `3`，producer `acks=all`，由 Raft majority 提供确认 quorum=2。
 3. Kafka Connect shared internal topics 固定为 `__addp_connect_configs`（1 partition）、`__addp_connect_offsets`（25 partitions）和 `__addp_connect_status`（5 partitions），均使用 `cleanup.policy=compact`；复制因子按开发 `1`、生产 `3`。
 
+[Kafka 实机归档](https://github.com/pampa0629/addp/actions/runs/46275376869/artifacts/15316616623)和 [Redpanda 实机归档](https://github.com/pampa0629/addp/actions/runs/46275376869/artifacts/15315679248)记录了同一任务定义在两个独占环境的结果，消息流产品代码对应 `d5735f191`。两端均经 Gateway 提交 PostgreSQL CDC 任务。旧 Worker 被强制终止后，同一源事务的更新、删除、新增落到分区 0 的位点 6、7、8。此时 Transfer 与目标账本的 `next_offset` 均为 6。替代 Worker 在同一捕获代次接管后，两份账本均推进到 9，目标行与变更一致。
+
+强退场景中，旧执行缺少退出确认。两端的正式 Stop 均等待 45 秒后拒绝。只读核对确认替代执行已退出、破坏性清理操作登记为零，任务和捕获资源仍在。源库实际清单各仅含该任务的一个复制槽和一个 publication。两端的独占环境随后销毁，容器、网络和卷均无残留。
+
 ### CDC 留存与容量
 
 4. 任务级 CDC topic 固定命名为 `__addp_cdc.<tenant_id>.<task_id>.<capture_generation>`，第一版 1 partition、`cleanup.policy=delete`、默认 `retention.ms=604800000`（7 天）。生产必须同时配置并校验 `retention.bytes`；time/bytes 任一先到即构成真实恢复边界。
