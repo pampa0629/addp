@@ -22,11 +22,13 @@
 
 **固定证据。** `9cbe556d6` 的 [Linux 全量](https://github.com/pampa0629/addp/actions/runs/46165591527/job/141042292714) 22,120 通过、141 警告、1,466.99 秒，Ubuntu 24.04／GDAL 3.8.4。[执行 Runner](https://github.com/pampa0629/addp/actions/runs/46165591527/job/141042292538) 通过。旧 `a3ed731dd` 未派发，独立 Hosted 首跑为 `9cbe556d6` 的 [Run 46165826733 / attempt 1](https://github.com/pampa0629/addp/actions/runs/46165826733/job/141043011918)，原始 [ZIP 15272259582](https://github.com/pampa0629/addp/actions/runs/46165826733/artifacts/15272259582) SHA-256 为 `906ae3d2387a290e9875afb44c4cbdac268200cd48cab0dc9d243cb767ff8175`。
 
-**首跑未完成。** 9 条链通过。第 10 条 `vertical-edge.csv` 已保存并自动扫描，等候 Meta 的公开派生血缘时耗尽业务时段，失败进度记为 556.616 秒（含撤权）；其余 6 条成功用例和 36 次双语拒绝未执行。原件复核了 10 份 CSV 的原字节、逐格参考值、物理与 Meta 大小及相应扫描、Develop／Monitor 和内部执行血缘。30 笔实际授权均逐笔撤销并复核不可见，基础设施零残留。夹具改为在全部成功执行后集中等待 Meta 的分钟级汇集，仍逐条校验唯一派生关系，齐备后才建立拒绝基线。完整矩阵继续待独立 Hosted 复验。
+**首跑未完成。** 9 条链通过。第 10 条 `vertical-edge.csv` 已保存并自动扫描，等候 Meta 的公开派生血缘时耗尽业务时段，失败进度记为 556.616 秒（含撤权）；其余 6 条成功用例和 36 次双语拒绝未执行。原件复核了 10 份 CSV 的原字节、逐格参考值、物理与 Meta 大小及相应扫描、Develop／Monitor 和内部执行血缘。30 笔实际授权均逐笔撤销并复核不可见，基础设施零残留。夹具改为在全部成功执行后集中等待 Meta 的分钟级汇集，仍逐条校验唯一派生关系，齐备后才建立拒绝基线。
 
 **血缘等待修复的固定 Runner。** `252fc3036` 的 [Execution online CI runner](https://github.com/pampa0629/addp/actions/runs/46169257553/job/141053685349) 实际执行标准门禁，登记 160 项、两点通视专项 13 项和隔离身份 Go 测试通过。
 
 **平台一致性。** `b7f717a51` 拆开通视专用断言与其他场景测试的继承，固定[门禁](https://github.com/pampa0629/addp/actions/runs/46168648376/job/141051804032)通过，保留 `9cbe556d6` 的[原失败](https://github.com/pampa0629/addp/actions/runs/46165591527/job/141042292484)。血缘等待修复 `252fc3036` 的[门禁](https://github.com/pampa0629/addp/actions/runs/46169257553/job/141053685319)亦实际执行 `make test-platform-checks` 并通过。
+
+**固定 Hosted 复验通过。** `252fc3036` 的唯一复验用时 229.483 秒（预算 600 秒），完成 16 条 CSV 保存链、36 次双语准确节点拒绝和 712 次成果全检。归档 16 份原始 CSV，已独立核对原字节大小、SHA-256、米制距离、三态及 Meta 大小，逐条绑定 Develop／Monitor、自动扫描与本次执行血缘。36 次拒绝均从 Develop 原始日志核对执行 ID、节点、提交语言与诊断。36 笔限时授权逐笔撤销并在到期前复核不可见，基础设施零残留。 [固定 Hosted Job](https://github.com/pampa0629/addp/actions/runs/46208292931/job/141175955432) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/46208292931/artifacts/15289565498)，SHA-256 `aabe4b1d7809cc0ece02ffcbd89be7d3abbb9deb8d70f12ebb822dbb28261787`。
 
 ## DEM 单观察点可视域独立 Hosted 验收
 
