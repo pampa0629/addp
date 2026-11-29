@@ -230,7 +230,7 @@ if [[ $owner == catalog || $owner == asset ]]; then
   if [[ $owner == asset ]]; then search_index=asset_published_deployment; fi
   export ADDP_INFRA_SEARCH_PROVIDER=meilisearch "${owner^^}_SEARCH_INDEX=$search_index"
   export MEILISEARCH_URL="http://$(docker port "$search_container" 7700/tcp)"
-  curl --fail --silent --show-error --retry 8 --retry-connrefused --retry-max-time 20 --max-time 3 \
+  curl --fail --silent --show-error --retry 8 --retry-all-errors --retry-max-time 20 --max-time 3 \
     "$MEILISEARCH_URL/health" >/dev/null
   MEILISEARCH_MASTER_KEY="$search_admin" MEILISEARCH_URL_LOCAL="$MEILISEARCH_URL" \
     python3 "$root/scripts/infra/meilisearch-owner-keys.py" --output "$work/meilisearch-owner-keys.env"
