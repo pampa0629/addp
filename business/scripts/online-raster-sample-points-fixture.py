@@ -46,10 +46,10 @@ class FixtureError(RuntimeError):pass
 def command(args,**kwargs):return subprocess.run(args,check=True,capture_output=True,text=True,timeout=120,**kwargs).stdout.strip()
 if sys.argv[1:2]!=['--worker']:
  sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
- from scripts.utils.online_nfs_fixture import NFSExport,FixtureError,run_runtime_worker
+ from scripts.utils.online_nfs_fixture import NFSExport,FixtureError
  archive_files=importlib.import_module('business.scripts.online-raster-zonal-percentile-fixture').archive_files
-def guard(env=os.environ):return NFSExport(PREFIX,command).guard(env)
-def owned_root(secret):return NFSExport(PREFIX,command).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+def guard(env=os.environ):return NFSExport(PREFIX,command,publication_staging=True).guard(env)
+def owned_root(secret):return NFSExport(PREFIX,command,publication_staging=True).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
 def encoded(value):return (json.dumps(value,allow_nan=False,sort_keys=True)+'\n').encode()
 def digest(path):
  if path.is_symlink() or not path.is_file() or path.stat().st_size<=0:raise FixtureError('expected a positive ordinary file')
@@ -215,7 +215,13 @@ def verify(root,names,expectations):
  import numpy as np
  from osgeo import gdal,osr
  if len(set(names))!=len(names)or any(n not in CASES for n in names):raise FixtureError('unexpected target names')
- if set(p.name for p in root.iterdir())!={*SOURCES,'outputs','.addp-online-owner',ORACLE}:raise FixtureError('unexpected source sidecar/private file')
+ allowed={*SOURCES,'outputs','.addp-online-owner',ORACLE}
+ stage=root/'.addp-publication'
+ if stage.is_dir():
+  allowed.add(stage.name)
+  if stage.is_symlink() or stage.stat().st_uid!=root.stat().st_uid or stage.stat().st_mode & 0o7777 != 0o700 or any(stage.iterdir()):
+   raise FixtureError('publication staging must be owned, private and empty')
+ if set(p.name for p in root.iterdir())!=allowed:raise FixtureError('unexpected source sidecar/private file')
  if set(p.name for p in(root/'outputs').iterdir())!=set(names):raise FixtureError('unexpected output or failed target')
  result={'sources':{},'targets':{},'full_gpkg_checks':len(names),'full_source_pixels_verified':True,'full_source_vectors_verified':True}
  for name in RASTERS:
@@ -266,7 +272,35 @@ def worker(action, root, names):
     if action == 'oracle': result['expectations'] = expectations
     return result
 
-def runtime_worker(action, root, names=()): return run_runtime_worker(command, RUNTIME, SUITE, Path(__file__), action, root, names)
+def runtime_worker(action, root, names=()):
+    run = os.environ['ADDP_ONLINE_TEST_RUN_ID']
+    info, = json.loads(command(['docker', 'inspect', RUNTIME]))
+    labels = info['Config']['Labels']
+    if (labels.get('com.addp.online-runtime') != SUITE or labels.get('com.addp.online-run-id') != run
+        or info['Config']['Cmd'] != ['sh', 'container_entrypoint.sh'] or not info['State']['Running']
+        or info.get('Mounts') or not re.fullmatch(r'sha256:[0-9a-f]{64}', info['Image'])):
+        raise FixtureError('point sampling requires the owned default-entry Runtime without business mounts')
+    stage = root / '.addp-publication'
+    if stage.is_symlink() or not stage.is_dir() or stage.stat().st_uid != os.getuid() or stage.stat().st_mode & 0o7777 != 0o700:
+        raise FixtureError('owned private publication staging missing')
+    if action in ('oracle', 'verify'):
+        if any(stage.iterdir()):
+            raise FixtureError('file publication staging leaked a private entry')
+        workspace_check = ('from pathlib import Path; import tempfile,sys; '
+                           'root=Path(tempfile.gettempdir()); '
+                           'sys.exit(any(p.name.startswith(("addp-raster-", "addp-workflow-")) for p in root.iterdir()))')
+        command(['docker', 'exec', RUNTIME, 'python', '-c', workspace_check])
+    # The independent oracle has the only bind mount. It cannot contact the application.
+    worker_args = ['docker', 'run', '--rm', '-i', '--network', 'none',
+                   '--name', RUNTIME+'-oracle', '--label', f'com.addp.online-run-id={run}',
+                   '--user', f'{os.getuid()}:{os.getgid()}', '--entrypoint', 'python',
+                   '--mount', f'type=bind,source={root},target={root}',
+                   info['Image'], '-', '--worker', action, str(root), *names]
+    result = json.loads(command(worker_args, input=Path(__file__).read_text()))
+    if action in ('oracle', 'verify'):
+        result['publication_staging_empty'] = True
+        result['runtime_business_mounts'] = 0
+    return result
 
 
 def main(action):

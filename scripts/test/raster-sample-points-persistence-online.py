@@ -14,7 +14,8 @@ import sys
 import time
 
 base = importlib.import_module('scripts.test.raster-statistics-percentile-workflow-online')
-legacy = importlib.import_module('scripts.test.raster-zonal-statistics-persistence-online')
+registration = importlib.import_module('scripts.test.online-engine-registration')
+online_api = importlib.import_module('scripts.utils.online-api')
 fixture = importlib.import_module('business.scripts.online-raster-sample-points-fixture')
 lineage = importlib.import_module('scripts.utils.online_raster_lineage')
 def source_edges(client, identifier):
@@ -68,16 +69,152 @@ def expected_lineage(sources,name,target):
  return {'schema_version':'addp.lineage-facts/v1','inputs':inputs,'outputs':[{'port':'output.save','locator':target,'write_mode':'create'}],
  'operations':[{'kind':'derive','operator':'save','input_ports':[v['port']for v in inputs],'output_ports':['output.save']}]}
 
-def validate_preview(preview,expected,name):
- if not isinstance(preview,dict)or preview.get('type')!='FeatureCollection'or len(array(preview.get('features'),'features'))!=len(expected):raise SuiteError('complete point projection differs')
- for feature,wanted in zip(preview['features'],expected):
-  geometry=obj(feature.get('geometry'),'geometry')
-  if feature.get('type')!='Feature'or geometry.get('type')!='Point'or geometry.get('coordinates')!=wanted['geometry_coordinates']:raise SuiteError('exact point projection/order differs')
-  try:fixture.validate_properties(obj(feature.get('properties'),'properties'),wanted['properties'],name)
-  except fixture.FixtureError as error:raise SuiteError(str(error))from error
+def validate_publication(execution, engine, name, target):
+    resource = {'locator': target, 'type': 'file', 'write_mode': 'create'}
+    if execution.get('outputs') != {'save': {'resource': resource}}:
+        raise SuiteError('expected the exact approved GeoPackage output')
+    metadata = obj(execution.get('metadata'), 'execution metadata')
+    result = obj(metadata.get('result'), 'protected execution result')
+    if (result.get('produced_targets') != [{'task_id': 'save', 'engine_id': engine, 'type': 'file',
+            'path': ['outputs', name], 'locator': target, 'write_mode': 'create'}]
+        or 'final_result' in result or 'meta_scan_runs' in result):
+        raise SuiteError('protected GeoPackage result or no-preview projection differs')
+    return obj(metadata.get('lineage_facts'), 'lineage facts')
+
+
+PARAMETER_RULES = {
+    'band': 'band', 'geometry': 'input_gdf', 'columns': 'input_gdf', 'crs': '',
+    'grid': 'input_raster', 'alpha': 'band', 'numeric': 'input_raster',
+}
+
+
+def node_diagnostic(problem, dag):
+    if problem.startswith('band_'):
+        cause = 'band'
+    elif problem in ('multipoint', 'line', 'polygon'):
+        cause = 'geometry'
+    elif problem in ('collision_value', 'collision_status'):
+        cause = 'columns'
+    else:
+        cause = {'different_crs': 'crs', 'missing_grid': 'grid', 'alpha': 'alpha',
+                 'inexact_int64': 'numeric', 'inexact_uint64': 'numeric'}[problem]
+    node_index, = (index for index, task in enumerate(dag['tasks'], 1) if task['id'] == 'sample')
+    operator = {'operator_id': 'raster_sample_points', 'node_index': node_index}
+    if parameter := PARAMETER_RULES[cause]:
+        operator['parameter'] = parameter
+    return {'schema_version': 'addp.execution-failure/v3', 'stage': 'execution',
+            'reason': 'operator_raster_sample_' + cause, 'operator': operator}
+
+
+class PointFilePublication:
+    def __init__(self, env, consumer, tenant, principal, engine, directory, remaining, cleanup_remaining):
+        issuer = raster.GatewayClient(env['GATEWAY_URL'], env['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'], 30)
+        self.issuer = BudgetClient(issuer, remaining)
+        self.consumer = consumer
+        self.tenant, self.principal, self.engine = tenant, principal, engine
+        self.remaining, self.cleanup_remaining = remaining, cleanup_remaining
+        self.directory = directory
+        self.evidence = {'source_grants': {}, 'approvals': {}, 'productions': {}, 'revocations': [], 'pending': []}
+        self.unresolved = {}
+        self.grants = registration.ExactFileReadGrants(
+            self.issuer, consumer, tenant, on_change=self.pending, scan_preparation=True, approval_preparation=True)
+        observer, identity = online_api.system_production_observer(env, tenant)
+        self.observer = BudgetClient(observer, remaining)
+        self.evidence['production_observer'] = identity
+        self.write()
+
+    def write(self):
+        (self.directory/'raster-sample-points-publication.json').write_bytes(encoded(self.evidence))
+
+    def pending(self, rows):
+        self.evidence['pending'] = rows
+        self.write()
+
+    def prepare(self, scopes):
+        scan = support.wait_for_meta_scan(self.issuer, self.engine, time.monotonic()+self.remaining(),
+                                          depth='basic', scope={'targets': list(scopes.values())})
+        self.evidence['source_scan'] = scan
+        self.write()
+        for name in scopes:
+            self.evidence['source_grants'][name] = self.grants.grant(
+                self.engine, name, file_format='tiff' if name in fixture.RASTERS else 'geopackage')
+            self.write()
+        return scan
+
+    def approve(self, identifier, full_name):
+        events = []
+        self.evidence['approvals'][identifier] = events
+        self.unresolved[identifier] = full_name
+        def record(event):
+            events.append(event)
+            self.write()
+        target = self.grants.target(self.engine, full_name, 'nfs')
+        registration.approve_geopackage_save(self.issuer, identifier, self.tenant, self.principal,
+                                             target, on_evidence=record)
+
+    def produced(self, identifier, full_name):
+        while True:
+            self.remaining()
+            grant = self.grants.production_grant(self.engine, full_name, identifier)
+            if grant is not None:
+                break
+            time.sleep(min(0.25, self.remaining()))
+        reference = {'owner': 'develop', 'execution_id': identifier, 'result_id': grant['production_result_id']}
+        result_id = reference['result_id']
+        if not isinstance(result_id,str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', result_id):
+            raise SuiteError('production result ID invalid')
+        proof = obj(self.observer.request('GET', f'/api/v1/meta/runtime/productions/develop/{identifier}/{result_id}/basic-scan',
+                                          (200,)).payload, 'formal production scan binding')
+        approved = self.evidence['approvals'][identifier][0]['context']
+        binding = {key: grant[key] for key in ('item_fingerprint', 'boundary_hash', 'file_composition')}
+        if (proof.get('reference') != reference or proof.get('tenant_id') != str(self.tenant)
+            or proof.get('engine_version') != approved['target']['engine_version']
+            or proof.get('status') != 'success' or proof.get('logical_item_state') != 'new'
+            or proof.get('binding') != binding or not isinstance(proof.get('scan_execution_id'), str)
+            or not proof['scan_execution_id']):
+            raise SuiteError('approved target / production Scan / initial Grant binding differs')
+        self.evidence['productions'][identifier] = {'grant': grant, 'basic': proof}
+        self.unresolved.pop(identifier)
+        self.write()
+        return proof
+
+    def close(self):
+        self.issuer.remaining = self.cleanup_remaining
+        self.consumer.remaining = self.cleanup_remaining
+        unconfirmed = []
+        for identifier, full_name in self.unresolved.items():
+            # A failed receipt check can leave a completed publication outside
+            # the verified inventory. Revoke its original Grant if observable.
+            if not any(entry['target'] == self.grants.target(self.engine, full_name, 'nfs')
+                       for entry in self.grants.pending):
+                try:
+                    self.grants.production_grant(self.engine, full_name, identifier)
+                except Exception:
+                    unconfirmed.append(identifier)
+        self.evidence['unresolved_executions'] = sorted(self.unresolved)
+        self.write()
+        def evidence(row, receipt, visibility):
+            self.evidence['revocations'].append({'request_id': row['request_id'], 'target': row['target'],
+                'revocation_status': receipt.status, 'stage': 'revocation' if visibility is None else 'read_denied',
+                **({'denial': visibility} if visibility is not None else {'receipt': receipt.payload})})
+            self.write()
+        self.grants.cleanup(on_revocation=evidence)
+        if self.grants.pending:
+            raise SuiteError('precise read Grant cleanup has residuals')
+        confirmed = {entry['request_id'] for entry in self.evidence['revocations'] if entry['stage'] == 'read_denied'}
+        expected = {row['request_id'] for row in self.evidence['source_grants'].values()} | {
+            entry['grant']['request_id'] for entry in self.evidence['productions'].values()}
+        if not expected <= confirmed:
+            raise SuiteError('not all observed Grants were checked after revocation')
+        if unconfirmed:
+            raise SuiteError('unverified publication cleanup observation')
+        self.evidence['cleanup'] = 'passed'
+        self.write()
+
 
 def check_physical(value, sources, previous, anchor, names):
-    if (value.get('runtime_workspaces_removed') is not True or value.get('full_source_pixels_verified') is not True or value.get('full_source_vectors_verified') is not True
+    if (value.get('runtime_workspaces_removed') is not True or value.get('publication_staging_empty') is not True
+        or type(value.get('runtime_business_mounts')) is not int or value['runtime_business_mounts'] != 0 or value.get('full_source_pixels_verified') is not True or value.get('full_source_vectors_verified') is not True
         or type(value.get('full_gpkg_checks')) is not int or value['full_gpkg_checks'] != len(names)
         or value.get('oracle_sha256') != anchor or value.get('sources') != sources
         or set(obj(value.get('targets'), 'physical targets')) != set(names)):
@@ -103,23 +240,6 @@ def validate_item(item,fact,name,expected_rows):
     if fact['feature_count']!=len(expected_rows):raise SuiteError('GeoPackage feature count differs')
     return sizes
 
-def invalid_diagnostic(repository, env, identifier, problem, language, timeout):
-    cause = MESSAGES[problem][language == 'en']; root = Path(env.get('ADDP_RUNTIME_LOG_ROOT', repository/'logs/runtime'))
-    if not root.is_absolute(): root = repository/root
-    deadline = time.monotonic()+timeout
-    while time.monotonic() < deadline:
-        for path in (root/'develop').glob('*/*.jsonl'):
-            for line in path.read_text().splitlines():
-                try: event = json.loads(line)
-                except json.JSONDecodeError: continue
-                message = event.get('message', '')
-                if (event.get('module_name') == 'develop' and event.get('role') == 'backend'
-                    and f'[DevExecutor] 工作流引擎调用失败: execution_id={identifier} err=' in message
-                    and message.endswith('任务 sample 执行失败: '+cause)):
-                    return {'execution_id': identifier, 'task': 'sample', 'problem': problem, 'language': language, 'exact_cause': cause, 'source': 'develop_runtime_log'}
-        time.sleep(min(1, max(0, deadline-time.monotonic())))
-    raise SuiteError('missing exact point sampling task and cause')
-
 def fixture_call(repository, env, action, names, timeout):
     if action not in ('oracle', 'verify', 'cleanup-oracle'): raise SuiteError('unknown oracle action')
     result = subprocess.run([sys.executable, 'business/scripts/online-raster-sample-points-fixture.py', action, *names],
@@ -135,17 +255,21 @@ def current(execution, identity, identifier, dag, runtime, language, status):
         or execution.get('status') != status or execution['execution_config'].get('display_language') != language):
         raise SuiteError('current execution identity/status/language differs')
 
-def run_scenario(repository, env, client, physical_runner=fixture_call, diagnostic_runner=invalid_diagnostic, lineage_reader=lineage.read_current,
+def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_reader=lineage.read_current,
                  *, failed_reader=lineage.read_failed_execution,
                  inventory_reader=lineage.check_execution_inventory):
     env = dict(env); started = time.monotonic(); budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
     if not math.isfinite(budget) or budget != 600: raise SuiteError('point sampling business budget must be exactly 600 seconds')
-    def remaining():
+    def cleanup_remaining():
         left = budget-(time.monotonic()-started)
         if left <= 0: raise SuiteError('point sampling business budget exhausted')
         return left
+    def remaining():
+        left = cleanup_remaining()-50
+        if left <= 0: raise SuiteError('point sampling business budget exhausted')
+        return left
     client = BudgetClient(client, remaining); directory = Path(env['ADDP_ONLINE_ARTIFACT_DIR']); directory.mkdir(parents=True, exist_ok=True)
-    stages = []; primary = cleanup_error = report = None
+    stages = []; primary = cleanup_error = report = publication = None
     def progress(status):
         (directory/'raster-sample-points-progress.json').write_bytes(encoded({'suite': SUITE, 'result': status,
             'budget_ms': 600000, 'elapsed_ms': round((time.monotonic()-started)*1000), 'stages': stages}))
@@ -155,12 +279,14 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
         identity = raster.validate_identity(client, tenant, required_permissions=raster.EDITOR_PERMISSIONS)
         engine = positive(env['ADDP_ONLINE_RASTER_SAMPLE_POINTS_NFS_ENGINE_ID'], 'NFS engine')
         scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
-        scan = support.wait_for_meta_scan(client, engine, time.monotonic()+remaining(), scope={'targets': list(scopes.values())})
+        principal = int(identity['principal_id'])
+        publication = PointFilePublication(env, client, tenant, principal, engine, directory, remaining, cleanup_remaining)
+        scan = publication.prepare(scopes)
         items = {name: support.find_fixture_item(client, engine, name, 'point sampling source') for name in fixture.SOURCES}
         sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
         before = {name: client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload for name, item in items.items()}
         immutable(directory/'source-meta-before.json',encoded(before))
-        source_scan_identity = base.validate_scan(raster.wait_execution(client, 'meta', scan, remaining()), scan, None, tenant, int(identity['principal_id']), engine)
+        source_scan_identity = base.validate_scan(raster.wait_execution(publication.issuer, 'meta', scan, remaining()), scan, None, tenant, int(publication.grants.operator), engine)
         selected = [v for v in array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'runtimes')
                     if v.get('engine_type') == 'geopython_workflow' and v.get('connection_status') == 'online']
         if len(selected) != 1: raise SuiteError('exactly one same-source product Runtime is required')
@@ -179,14 +305,20 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
             stages.append({'case': name, 'status': 'running'}); progress('running')
             language = 'zh-cn' if index % 2 else 'en'; dag = definition(sources, parent, name); target = parent.replace('/outputs?type=directory', '/outputs/'+name+'?type=file')
             identifier = raster.submit(SubmittedLanguageClient(client, language), runtime, dag, execution_timeout=min(180, max(1, int(remaining()))))
+            publication.approve(identifier, 'outputs/'+name)
             execution = raster.wait_execution(client, 'develop', identifier, remaining()); current(execution, identity, identifier, dag, runtime, language, 'success')
             wanted = expected_lineage(sources, name, target)
             evidence = lineage.collect(env, SUITE, identifier, name, wanted, execution, tenant, int(identity['principal_id']), dag, lineage_reader); remaining()
-            facts, output_scan, result = legacy.validate_success(execution, [sources[n] for n in case_inputs(name)], target)
-            lineage.validate(facts, wanted, public=True); validate_preview(result.get('final_result'), expected[name], name)
+            facts = validate_publication(execution, engine, name, target)
+            lineage.validate(facts, wanted, public=True)
+            proof = publication.produced(identifier, 'outputs/'+name)
+            output_scan = proof['scan_execution_id']
             if output_scan in scans: raise SuiteError('duplicate automatic GeoPackage scan')
             scans.append(output_scan)
-            scan_identity = base.validate_scan(raster.wait_execution(client, 'meta', output_scan, remaining()), output_scan, identifier, tenant, int(identity['principal_id']), engine)
+            scanned = raster.wait_execution(client, 'meta', output_scan, remaining())
+            scan_identity = base.validate_scan(scanned, output_scan, identifier, tenant, principal, engine)
+            if scanned.get('source') != 'develop' or scanned['scan_context'].get('scan_depth') != 'basic':
+                raise SuiteError('output identification did not use the formal production basic scan')
             monitor = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,)).payload
             readonly.actor(monitor, identity, 'develop')
             if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'success' or obj(monitor.get('metadata'), 'metadata').get('lineage_facts') != facts: raise SuiteError('Monitor current output lineage differs')
@@ -195,12 +327,29 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
             physical_calls += 1; full_checks += len(names)
             item0 = support.find_fixture_item(client, engine, 'outputs/'+name, 'GeoPackage')
             item = client.request('GET', f'/api/v1/meta/items/{item0["id"]}', (200,)).payload
-            size = validate_item(item, native['targets'][name], name, expected[name])
-            immutable(directory/('target-'+name+'-meta-before.json'),encoded(item))
+            actual_size = item.get('size_bytes')
+            if (item.get('fingerprint') != proof['binding']['item_fingerprint'] or item.get('full_name') != 'outputs/'+name
+                or type(actual_size) is not int or actual_size <= 0 or actual_size != native['targets'][name]['size_bytes']):
+                raise SuiteError('formal production item or physical registered size differs')
+            immutable(directory/('target-'+name+'-basic-meta.json'),encoded(item))
             cases.append({'name': name, 'execution_id': identifier, 'target_item_id': item['id'], 'target_locator': target,
-                          'automatic_scan_execution_id': output_scan, 'scan_identity': scan_identity, 'size_evidence': size, 'lineage_evidence': evidence, 'physical': native['targets'][name]})
+                          'automatic_scan_execution_id': output_scan, 'scan_identity': scan_identity, 'lineage_evidence': evidence, 'physical': native['targets'][name]})
             stages[-1]['status'] = 'passed'; progress('running')
+        # The production scan binds the exact DataItem. One separate scoped
+        # enrichment checks the original layer/native field metadata for all 16.
+        enriched = support.wait_for_meta_scan(publication.issuer, engine, time.monotonic()+remaining(),
+            depth='deep', scope={'targets': [case['target_locator'] for case in cases]})
+        scans.append(enriched)
+        enriched_identity = base.validate_scan(
+            raster.wait_execution(publication.issuer, 'meta', enriched, remaining()), enriched, None,
+            tenant, int(publication.grants.operator), engine)
         for case in cases:
+            item = client.request('GET', f'/api/v1/meta/items/{case["target_item_id"]}', (200,)).payload
+            name = case['name']
+            if item.get('fingerprint') != publication.evidence['productions'][case['execution_id']]['basic']['binding']['item_fingerprint']:
+                raise SuiteError('deep scan changed the registered production identity')
+            case['size_evidence'] = validate_item(item, case['physical'], name, expected[name])
+            immutable(directory/('target-'+name+'-meta-before.json'),encoded(item))
             case['lineage'] = [raster.wait_lineage(client, items[name]['id'], case['target_item_id'], case['execution_id'], remaining()) for name in case_inputs(case['name'])]
         if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('unexpected automatic scan inventory')
         edges = {name: source_edges(client, item['id']) for name, item in items.items()}
@@ -223,24 +372,35 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                 else:
                     identifier = raster.submit(SubmittedLanguageClient(client, language), runtime, dag, execution_timeout=min(180, max(1, int(remaining()))))
                     known_executions.append(identifier)
+                    publication.approve(identifier, 'outputs/'+dag['tasks'][-1]['params']['target_name'])
                     execution = raster.wait_execution(client, 'develop', identifier, remaining(), expected='failed'); current(execution, identity, identifier, dag, runtime, language, 'failed')
-                    if obj(execution.get('error_details'), 'error details').get('category') != 'execution_failed': raise SuiteError('wrong failure category')
-                    failed_identity = failed_reader(env, identifier, tenant, int(identity['principal_id']), dag)
+                    details = obj(execution.get('error_details'), 'Develop error details')
+                    diagnostic = node_diagnostic(problem, dag)
+                    if (details.get('category') != 'execution_failed' or details.get('code') != 'develop.workflow.invalid_params'
+                        or details.get('diagnostic') != diagnostic):
+                        raise SuiteError('wrong exact failure task/cause')
+                    cause = MESSAGES[problem][language == 'en']
+                    failed_identity = failed_reader(env, identifier, tenant, principal, dag, expected_message=cause)
+                    if failed_identity.get('localized_message_matches') is not True:
+                        raise SuiteError('stored sample node message differs from its submitted language')
                     remaining()
-                    diagnostic = diagnostic_runner(repository, env, identifier, problem, language, remaining()); remaining()
-                    if diagnostic != {'execution_id': identifier, 'task': 'sample', 'problem': problem, 'language': language, 'exact_cause': MESSAGES[problem][language == 'en'], 'source': 'develop_runtime_log'}: raise SuiteError('wrong exact failure task/cause')
                     readonly.no_publication(execution)
                     monitor = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,)).payload
                     readonly.actor(monitor, identity, 'develop'); readonly.no_publication(monitor)
-                    if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or obj(monitor.get('error_details'), 'Monitor error').get('category') != 'execution_failed': raise SuiteError('Monitor failed identity/category differs')
+                    if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or obj(monitor.get('error_details'), 'Monitor error') != details: raise SuiteError('Monitor failed identity/category differs')
                     queried = SubmittedLanguageClient(client, 'en' if language == 'zh-cn' else 'zh-cn').request('GET', '/api/v1/develop/executions/'+identifier, (200,)).payload
                     if any(queried.get(key) != execution.get(key) for key in ('error_msg', 'error_details', 'execution_config')): raise SuiteError('query language rewrote stored failure')
                     failure.update(rejection_stage='sample_node', execution_id=identifier,
-                                   diagnostic=diagnostic, internal_execution_identity=failed_identity)
+                                   diagnostic=diagnostic, exact_cause=cause, internal_execution_identity=failed_identity)
                 if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('failed execution added scan')
                 if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
                 native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)
                 physical_calls += 1; full_checks += len(names)
+                if parameter is None:
+                    full_name = publication.unresolved[identifier]
+                    if publication.grants.production_grant(engine, full_name, identifier) is not None:
+                        raise SuiteError('failed execution produced an initial read Grant')
+                    publication.unresolved.pop(identifier)
                 failures.append(failure)
                 stages[-1]['status'] = 'passed'; progress('running')
         inventory_reader(env, tenant, known_executions)
@@ -259,21 +419,27 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
         immutable(directory/'raster-sample-points-expectations.json', encoded(expected))
         report = {'schema_version': 'addp.'+SUITE+'/v1', 'suite': SUITE, 'result': 'passed', 'identity': identity,
                   'run_id': env['ADDP_ONLINE_TEST_RUN_ID'], 'sources': sources, 'runtime_engine_id': runtime,
-                  'source_scan_execution_id': scan, 'source_scan_identity': source_scan_identity,
+                  'source_scan_execution_id': scan, 'source_scan_identity': source_scan_identity, 'target_enrichment_scan': enriched_identity,
                   'cases': cases, 'failed_parameters': failures, 'full_target_checks': full_checks, 'physical_verification_calls': physical_calls,
                   'physical': native, 'archived_gpkgs': native['archived_gpkgs'], 'source_unchanged': True,'source_meta_unchanged':True,'target_meta_unchanged':True,'oracle_sha256': anchor}
     except BaseException as error: primary = error
     finally:
         try:
-            removed = physical_runner(repository, env, 'cleanup-oracle', [], remaining()); remaining()
-            if removed.get('oracle_cache_removed') is not True: raise SuiteError('oracle cleanup proof missing')
+            if publication is not None:
+                publication.close()
         except BaseException as error: cleanup_error = error
+        try:
+            removed = physical_runner(repository, env, 'cleanup-oracle', [], cleanup_remaining()); cleanup_remaining()
+            if removed.get('oracle_cache_removed') is not True: raise SuiteError('oracle cleanup proof missing')
+        except BaseException as error:
+            if cleanup_error is None: cleanup_error = error
     if primary is not None:
         progress('failed')
-        if cleanup_error is not None: raise SuiteError(str(primary)+'; oracle cleanup also failed: '+type(cleanup_error).__name__) from primary
+        if cleanup_error is not None: raise SuiteError(str(primary)+'; grant or oracle cleanup also failed: '+type(cleanup_error).__name__) from primary
         raise primary
     if cleanup_error is not None: progress('failed'); raise cleanup_error
-    report['oracle_cache_removed'] = True; remaining(); progress('passed'); remaining()
+    report['oracle_cache_removed'] = True; report['grant_cleanup'] = publication.evidence['cleanup']
+    cleanup_remaining(); progress('passed'); cleanup_remaining()
     report.update(elapsed_ms=round((time.monotonic()-started)*1000), business_budget_ms=600000)
     if report['elapsed_ms'] > 600000: raise SuiteError('business budget exceeded')
     return report
@@ -286,4 +452,5 @@ def main():
 if __name__ == '__main__':
     try: main()
     except Exception as error:
-        print(f'Point sampling persistence acceptance failed: {error if isinstance(error, SuiteError) else type(error).__name__}', file=sys.stderr); raise SystemExit(1)
+        detail = str(error) if isinstance(error, (SuiteError, registration.MetadataGrantError)) else type(error).__name__
+        print(f'Point sampling persistence acceptance failed: {detail}', file=sys.stderr); raise SystemExit(1)

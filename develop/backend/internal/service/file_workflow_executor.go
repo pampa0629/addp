@@ -383,7 +383,12 @@ func (s *ExecutionService) executePrivateFileWorkflow(ctx context.Context, item 
 			terminal = execution.ExecutionStatusTimeout
 			suffix = "execution_timeout"
 		}
-		fields["error_details"] = executionFailureDetails(item.TaskType, suffix, message, result, definition)
+		details := executionFailureDetails(item.TaskType, suffix, message, result, definition)
+		if diagnostic, ok := details["diagnostic"].(*execution.FailureDiagnostic); ok &&
+			diagnostic.Operator != nil && diagnostic.Operator.OperatorID == "raster_sample_points" {
+			details["message"] = commoni18n.ForLanguage(language, "develop.workflow."+diagnostic.Reason)
+		}
+		fields["error_details"] = details
 	}
 	if terminal == execution.ExecutionStatusSuccess {
 		finalCtx, stop := b.bounded(runCtx)

@@ -394,6 +394,27 @@ other = "Private file workflow execution is unavailable."
 [develop.workflow.private_file_failed]
 other = "The private file workflow execution failed."
 
+[develop.workflow.operator_raster_sample_band]
+other = "Raster point sampling requires an explicit valid one-based data band"
+
+[develop.workflow.operator_raster_sample_geometry]
+other = "Raster point sampling requires non-empty valid finite XY two-dimensional Points"
+
+[develop.workflow.operator_raster_sample_columns]
+other = "Raster point sampling forbids duplicate columns or overwriting sample_value/sample_status"
+
+[develop.workflow.operator_raster_sample_crs]
+other = "Points and raster must have the same explicit CRS"
+
+[develop.workflow.operator_raster_sample_grid]
+other = "Raster point sampling requires a complete finite invertible affine grid"
+
+[develop.workflow.operator_raster_sample_alpha]
+other = "Raster point sampling cannot select alpha as data"
+
+[develop.workflow.operator_raster_sample_numeric]
+other = "A valid sampled value cannot be represented exactly as Float64"
+
 [develop.workflow.result_unavailable]
 other = "The current workflow result is unavailable or expired; execute again before reading"
 

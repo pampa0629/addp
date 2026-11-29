@@ -32,7 +32,7 @@ from addp_common.workflow_access import (
     require_access_plan, require_source_plan, require_target_plan,
     stage_source_file, publish_target_file, WorkflowSourceChangedError,
 )
-from addp_common.workflow_runtime import WorkflowExecutionError
+from addp_common.workflow_runtime import OperatorInputError, WorkflowExecutionError
 from addp_common.workflow_access import require_empty_target_directory, target_child_file_plan
 from .base import OperatorMetadata, OperatorParam, OperatorType, OperatorCategory, OutputPort, register_operator
 from .raster_image_export import encode_image, image_export_error
@@ -1130,7 +1130,10 @@ _SAMPLE_POINTS_MESSAGES = {
 
 
 def _sample_points_error(code):
-    return ValueError(_SAMPLE_POINTS_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
+    message = _SAMPLE_POINTS_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0]
+    if code in ("band", "geometry", "columns", "crs", "grid", "alpha", "numeric"):
+        return OperatorInputError("operator_raster_sample_" + code, message)
+    return ValueError(message)
 
 
 def _sample_point_groups(geometries, width, height, transform, method):

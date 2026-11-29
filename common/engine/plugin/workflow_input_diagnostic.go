@@ -328,6 +328,24 @@ func (o *WorkflowOperatorFailure) Valid(reason string) bool {
 			ok = true
 		}
 
+	case "raster_sample_points":
+		switch reason {
+		case "operator_raster_sample_band":
+			parameter, ok = "band", true
+		case "operator_raster_sample_geometry":
+			parameter, ok = "input_gdf", true
+		case "operator_raster_sample_columns":
+			parameter, ok = "input_gdf", true
+		case "operator_raster_sample_crs":
+			parameter, ok = "", true
+		case "operator_raster_sample_grid":
+			parameter, ok = "input_raster", true
+		case "operator_raster_sample_alpha":
+			parameter, ok = "band", true
+		case "operator_raster_sample_numeric":
+			parameter, ok = "input_raster", true
+		}
+
 	case "extract_polygon_rings":
 		parameter = "input_gdf"
 		switch reason {

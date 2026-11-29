@@ -14,6 +14,14 @@ from addp_common.workflow_runtime.errors import WorkflowExecutionError
 f=importlib.import_module('business.scripts.online-raster-sample-points-fixture')
 m=importlib.import_module('scripts.test.raster-sample-points-persistence-online')
 
+def validate_preview(preview,expected,name):
+ if not isinstance(preview,dict)or preview.get('type')!='FeatureCollection'or len(m.array(preview.get('features'),'features'))!=len(expected):raise f.FixtureError('complete point projection differs')
+ for feature,wanted in zip(preview['features'],expected):
+  geometry=m.obj(feature.get('geometry'),'geometry')
+  if feature.get('type')!='Feature'or geometry.get('type')!='Point'or geometry.get('coordinates')!=wanted['geometry_coordinates']:raise f.FixtureError('exact point projection/order differs')
+  try:f.validate_properties(m.obj(feature.get('properties'),'properties'),wanted['properties'],name)
+  except f.FixtureError as error:raise f.FixtureError(str(error))from error
+
 def localize(dag,root,target):
     for task in dag['tasks']:
         p=task['params']
@@ -39,7 +47,7 @@ def test_sample_hosted_sixteen_complete_gpkgs_and_raw_archive(sample_sources,tmp
  assert report['sources']==initial['sources']and report['full_gpkg_checks']==16
  archive=f.archive_files(root/'outputs',tmp_path,list(f.CASES),{},'raster-sample-points-gpkgs')
  for name in f.CASES:
-  m.validate_preview(previews[name],expected[name],name)
+  validate_preview(previews[name],expected[name],name)
   assert(tmp_path/archive[name]['path']).read_bytes()==(root/'outputs'/name).read_bytes()
  assert expected['empty.gpkg']==[]
  assert{row['properties']['sample_status']for row in expected['base.gpkg']}=={'ok','outside','nodata'}
@@ -61,9 +69,65 @@ def test_sample_hosted_thirty_six_exact_failures_no_output_or_workspace(sample_s
   return original(name,params)
  monkeypatch.setattr(workflow_engine,'_execute_operator',track)
  with pytest.raises(WorkflowExecutionError)as error:GeoPythonWorkflowRunner(language=language).execute(dag)
- assert error.value.error_code=='EXECUTION_FAILED'and str(error.value)=='任务 sample 执行失败: '+m.MESSAGES[problem][language=='en']
+ assert error.value.error_code=='INVALID_PARAMS' and error.value.diagnostic==m.node_diagnostic(problem,dag)
+ assert str(error.value)=='任务 sample 执行失败: '+m.MESSAGES[problem][language=='en']
  assert workspaces and all(not p.exists()for p in workspaces)and not target.exists()
  assert f.verify(root,list(f.CASES),expected)['sources']==initial['sources']
+
+@pytest.mark.parametrize(('name', 'language', 'invalid'),
+                         [(name, 'zh-cn', None) for name in f.CASES] +
+                         [('base.gpkg', language, 'alpha') for language in ('zh-cn', 'en')])
+def test_sample_hosted_private_files_match_independent_oracle(sample_sources, tmp_path, name, language, invalid):
+    import hashlib
+    import io
+    from datetime import datetime, timedelta, timezone
+    from addp_common.workflow_runtime.admission import AdmissionLimits, ExecutionAdmission
+    from private_files import FileManifest, PrivateFiles
+    from test_private_files import CREATOR, _manifest
+
+    root, initial, expected, _ = sample_sources
+    dag = m.definition({source: source for source in f.SOURCES}, 'parent', name, invalid=invalid, language=language)
+    sources = []
+    for task, file_format in zip(dag['tasks'], ('tiff', 'geopackage')):
+        data = (root/task['params'].pop('locator')).read_bytes()
+        sources.append((task['id'], file_format, data))
+    save = dag['tasks'][-1]['params']
+    for key in ('target_parent_locator', 'target_name'):
+        save.pop(key)
+    raw, _ = _manifest(tmp_path)
+    raw.update(deadline=(datetime.now(timezone.utc)+timedelta(seconds=45)).isoformat(),
+               workflow_json=json.dumps(dag), outputs=['save'],
+               inputs=[{'node_id': node, 'format': fmt, 'size_bytes': str(len(data)),
+                        'sha256': hashlib.sha256(data).hexdigest()} for node, fmt, data in sources])
+    manifest = FileManifest.parse(raw)
+    files = PrivateFiles(manifest, CREATOR, parent=tmp_path)
+    bounds = AdmissionLimits(1, 1)
+    try:
+        for index, (_, _, data) in enumerate(sources):
+            files.put_input(CREATOR, index, io.BytesIO(data))
+        files.start(CREATOR, language, admission=ExecutionAdmission(bounds, bounds), cache_bytes=64 << 20)
+        assert files.worker.wait(30) and files.worker.stopped()
+        status = files.status(CREATOR)
+        execution = status['execution']
+        assert 'error' not in execution and str(tmp_path) not in json.dumps(execution)
+        if invalid:
+            assert execution['status'] == 'failed' and execution['error_code'] == 'INVALID_PARAMS'
+            assert execution['diagnostic'] == m.node_diagnostic(invalid, dag)
+            assert execution['task_order'][-1] == 'sample' and 'save' not in execution['all_results']
+            assert status['outputs'] == [] and not files.output_path(0).exists()
+        else:
+            assert execution['status'] == 'success' and len(status['outputs']) == 1
+            assert execution['all_results']['sample'] == {'runtime_type': 'geodataframe', 'row_count': len(expected[name])}
+            with files.open_output(CREATOR, 0) as stream:
+                data = stream.read()
+            assert status['outputs'][0] == {'node_id': 'save', 'size_bytes': str(len(data)),
+                                            'sha256': hashlib.sha256(data).hexdigest()}
+            observed = f.verify_vector(files.output_path(0), expected[name], f.schema(name), f.vector_crs(f.CASES[name][1]))
+            assert observed['feature_count'] == len(expected[name])
+        assert {source: f.digest(root/source) for source in f.SOURCES} == initial['sources']
+    finally:
+        assert files.cleanup(CREATOR) == {'cleanup': 'passed'}
+        assert not files.directory.exists()
 
 @pytest.mark.parametrize('fault',['value','one-ulp','status','geometry','null','property','schema','source-mask','sidecar','deleted'])
 def test_sample_hosted_real_corruption_rejected(sample_sources,tmp_path,fault):

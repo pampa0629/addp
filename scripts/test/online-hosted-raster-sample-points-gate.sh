@@ -9,11 +9,14 @@ ONLINE_SUITE=raster-sample-points-persistence
 RUNTIME_CONTAINER=addp-raster-sample-points-runtime
 RUNTIME_TAG=raster-sample-points
 RUNTIME_IMAGE=localhost:5001/addp-geopython-workflow-engine:$RUNTIME_TAG
-HOSTED_FIXTURE_CONTAINERS=(addp-raster-sample-points-registry "$RUNTIME_CONTAINER")
+HOSTED_FIXTURE_CONTAINERS=(addp-raster-sample-points-registry "$RUNTIME_CONTAINER" "$RUNTIME_CONTAINER-oracle")
 HOSTED_FIXTURE_IMAGES=("$RUNTIME_IMAGE" localhost:5001/python:3.11-slim)
 registry_owned=0
 stop_online_fixture() {
   local status=0 image
+  if docker container inspect "$RUNTIME_CONTAINER-oracle" >/dev/null 2>&1; then
+    run_logged docker rm -fv "$RUNTIME_CONTAINER-oracle" || status=1
+  fi
   run_logged python3 business/scripts/online-raster-sample-points-fixture.py stop || status=1
   if [ "$registry_owned" -eq 1 ]; then
     run_logged docker rm -fv addp-raster-sample-points-registry || status=1
@@ -45,13 +48,12 @@ run_logged docker push localhost:5001/python:3.11-slim
 infra_owned=1
 hosted_start_platform_infra
 run_logged python3 business/scripts/online-raster-sample-points-fixture.py start
-RASTER_SAMPLE_POINTS_ROOT=$(cat "$ADDP_ONLINE_SECRET_DIR/raster-sample-points-root")
 application_owned=1
 hosted_start_native_modules -security -develop -manager -monitor
-start_online_geopython_runtime "$RUNTIME_TAG" --mount "type=bind,source=$RASTER_SAMPLE_POINTS_ROOT,target=$RASTER_SAMPLE_POINTS_ROOT"
+start_online_geopython_runtime "$RUNTIME_TAG"
 run_logged python3 business/scripts/online-raster-sample-points-fixture.py seed
 # Reuse the existing ordinary raster identity and its exact twelve permissions.
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-sample-points-persistence --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 run_logged python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/raster-sample-points-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
 source "$ENGINE_RESULT_ENV"

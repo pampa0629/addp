@@ -13,6 +13,7 @@ export const failureReasons = Object.freeze([
   'operator_input_invalid', 'operator_mask_invalid', 'operator_reference_invalid', 'operator_field_conflict', 'operator_geometry_field_conflict',
   'operator_enum_invalid', 'operator_number_invalid', 'operator_nonnegative_number_required', 'operator_boolean_required', 'operator_number_array_invalid', 'operator_positive_integer_required', 'operator_positive_number_required',
   'operator_projected_crs_required', 'operator_crs_mismatch', 'operator_crs_invalid', 'operator_geometry_invalid',
+  'operator_raster_sample_band', 'operator_raster_sample_geometry', 'operator_raster_sample_columns', 'operator_raster_sample_crs', 'operator_raster_sample_grid', 'operator_raster_sample_alpha', 'operator_raster_sample_numeric',
   'timeout', 'cancelled', 'resource_exhausted', 'query_failed', 'result_invalid', 'database_required', 'data_protection_required', 'local_read_unsupported',
   'protection_computed_output_unsupported', 'protection_lineage_unverified', 'protection_role_choice_unavailable', 'protection_not_ready',
   'protection_expired', 'protection_not_yet_valid', 'protection_schema_mismatch', 'protection_operation_unsupported'
@@ -282,6 +283,13 @@ export const operatorInputRules = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ 
   ["extract_polygon_rings", "operator_field_conflict", "input_gdf", "ring_id"],
   ["extract_polygon_rings", "operator_field_conflict", "input_gdf", "is_hole"],
   ["extract_polygon_rings", "operator_geometry_invalid", "input_gdf", ""],
+  ["raster_sample_points", "operator_raster_sample_band", "band", ""],
+  ["raster_sample_points", "operator_raster_sample_geometry", "input_gdf", ""],
+  ["raster_sample_points", "operator_raster_sample_columns", "input_gdf", ""],
+  ["raster_sample_points", "operator_raster_sample_crs", "", ""],
+  ["raster_sample_points", "operator_raster_sample_grid", "input_raster", ""],
+  ["raster_sample_points", "operator_raster_sample_alpha", "band", ""],
+  ["raster_sample_points", "operator_raster_sample_numeric", "input_raster", ""],
 ].map(Object.freeze))
 
 function validOperatorContext(diagnostic) {

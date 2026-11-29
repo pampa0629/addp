@@ -154,10 +154,14 @@ def read_current(env, identifier, tenant, principal, workflow):
     return _read_execution(env, identifier, tenant, principal, workflow, 'success')['facts']
 
 
-def read_failed_execution(env, identifier, tenant, principal, workflow):
+def read_failed_execution(env, identifier, tenant, principal, workflow, *, expected_message=None):
     require(env.get('ONLINE_SUITE') in EXECUTION_INVENTORY_LIMITS,
             'failed execution observation requires an approved Hosted suite')
-    evidence = _read_execution(env, identifier, tenant, principal, workflow, 'failed')
+    if expected_message is not None:
+        require(env.get('ONLINE_SUITE') == 'raster-sample-points-persistence'
+                and isinstance(expected_message, str) and 0 < len(expected_message.encode()) <= 512,
+                'localized failure comparison requires the scoped point sampling fixture')
+    evidence = _read_execution(env, identifier, tenant, principal, workflow, 'failed', expected_message)
     facts = evidence.pop('facts')
     require(facts is None or (isinstance(facts, dict) and set(facts) <= FIELDS
                               and not facts.get('outputs') and not facts.get('operations')),
@@ -201,7 +205,7 @@ COMMIT;
             'entry rejection changed the current Develop execution inventory')
 
 
-def _read_execution(env, identifier, tenant, principal, workflow, status):
+def _read_execution(env, identifier, tenant, principal, workflow, status, expected_message=None):
     require(type(tenant) is int and tenant > 1 and type(principal) is int and principal > 0
             and isinstance(identifier, str) and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', identifier),
             'observer requires current User/Tenant/execution identities')
@@ -223,8 +227,16 @@ FROM common.task_executions WHERE execution_id=:'execution_id'
  AND status=:'status' AND created_at>=:'started_at'::timestamptz LIMIT 1;
 COMMIT;
 """
-    value = _query(owner, statement, {'execution_id': identifier, 'tenant_id': tenant, 'principal_id': principal,
-                                      'status': status, 'workflow': json.dumps(workflow, sort_keys=True)})
+    variables = {'execution_id': identifier, 'tenant_id': tenant, 'principal_id': principal,
+                 'status': status, 'workflow': json.dumps(workflow, sort_keys=True)}
+    if expected_message is not None:
+        # Compare the fixed bilingual expectation in SQL. The stored message
+        # never leaves the disposable database, even on a mismatch.
+        statement = statement.replace(" 'facts',CASE", " 'message_matches', error_details->>'message' = :'message',\n 'facts',CASE")
+        variables['message'] = expected_message
+    value = _query(owner, statement, variables)
+    if expected_message is not None:
+        require(value.pop('message_matches', None) is True, 'stored sample node message differs from its submitted language')
     require(set(value) == {'execution_id', 'tenant_id', 'principal_id', 'triggered_by', 'module',
                            'task_type', 'status', 'workflow_matches', 'facts'}, 'internal evidence envelope differs')
     expected = {'execution_id': identifier, 'tenant_id': tenant, 'principal_id': principal,
@@ -232,6 +244,8 @@ COMMIT;
                 'status': status, 'workflow_matches': True}
     require(all(value.get(k) == v and type(value.get(k)) is type(v) for k, v in expected.items()),
             'internal evidence is not the current workflow/User/Tenant')
+    if expected_message is not None:
+        value['localized_message_matches'] = True
     return value
 
 

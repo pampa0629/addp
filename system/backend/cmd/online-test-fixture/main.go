@@ -120,7 +120,7 @@ var sourceInitializerPermissions = []string{
 
 func rasterHostedSourcePreparation(suite string) bool {
 	switch suite {
-	case "raster-focal-circle-weighted-persistence", "raster-focal-circle-persistence",
+	case "raster-sample-points-persistence", "raster-focal-circle-weighted-persistence", "raster-focal-circle-persistence",
 		"raster-focal-circle-orthogonal-persistence", "raster-focal-square-seven-persistence",
 		"raster-focal-percentiles-persistence", "raster-disk-pressure", "raster-line-of-sight-persistence",
 		"raster-statistics-percentile-workflow", "raster-statistics-percentiles-workflow", "raster-viewshed-persistence",
@@ -140,6 +140,9 @@ func rasterHostedSourcePreparation(suite string) bool {
 }
 
 func suiteSourceInitializerPermissions(suite string) []string {
+	if suite == "raster-sample-points-persistence" {
+		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read", "system.develop_file_create_approval.create")
+	}
 	if scheduledFileSelected(suite) || rasterHostedSourcePreparation(suite) {
 		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
 	}

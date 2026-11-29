@@ -67,7 +67,8 @@ def test_sample_bilinear_hosted_fifty_two_exact_failures_no_output_or_workspace(
   return original(name,params)
  monkeypatch.setattr(workflow_engine,'_execute_operator',track)
  with pytest.raises(WorkflowExecutionError)as error:GeoPythonWorkflowRunner(language=language).execute(dag)
- assert error.value.error_code=='EXECUTION_FAILED'and str(error.value)=='任务 sample 执行失败: '+m.MESSAGES[problem][language=='en']
+ assert error.value.error_code==('EXECUTION_FAILED' if problem.startswith('method_') else 'INVALID_PARAMS')
+ assert str(error.value)=='任务 sample 执行失败: '+m.MESSAGES[problem][language=='en']
  assert workspaces and all(not p.exists()for p in workspaces)and not target.exists()
  assert f.verify(root,list(f.CASES),expected)['sources']==initial['sources']
 

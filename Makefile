@@ -1176,6 +1176,7 @@ test-vector-zonal-percentiles-online-runner: test-gate-selection-unit test-raste
 test-raster-sample-points-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证点位栅格采样16成功36失败712次GeoPackage全检及600秒隔离生命周期
 	@bash -n scripts/test/online-hosted-raster-sample-points-gate.sh
 	@python3 -m unittest scripts/test/raster-sample-points-persistence-online_test.py scripts/test/online-raster-sample-points-fixture_test.py scripts/test/online-hosted-raster-sample-points-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterSamplePointsHostedApprover' -count=1
 
 .PHONY: test-vector-zonal-class-frequency-online-runner
 test-vector-zonal-class-frequency-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证独立16条GeoPackage成功链、双语拒绝、原字节归档与600秒生命周期

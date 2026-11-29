@@ -221,6 +221,13 @@ OPERATOR_INPUT_RULES = {
     ('extract_polygon_rings', 'operator_field_conflict', 'ring_id'): 'input_gdf',
     ('extract_polygon_rings', 'operator_field_conflict', 'is_hole'): 'input_gdf',
     ('extract_polygon_rings', 'operator_geometry_invalid', ''): 'input_gdf',
+    ('raster_sample_points', 'operator_raster_sample_band', ''): 'band',
+    ('raster_sample_points', 'operator_raster_sample_geometry', ''): 'input_gdf',
+    ('raster_sample_points', 'operator_raster_sample_columns', ''): 'input_gdf',
+    ('raster_sample_points', 'operator_raster_sample_crs', ''): '',
+    ('raster_sample_points', 'operator_raster_sample_grid', ''): 'input_raster',
+    ('raster_sample_points', 'operator_raster_sample_alpha', ''): 'band',
+    ('raster_sample_points', 'operator_raster_sample_numeric', ''): 'input_raster',
 }
 
 

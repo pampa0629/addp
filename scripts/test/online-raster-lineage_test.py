@@ -26,6 +26,26 @@ class RasterLineageTest(unittest.TestCase):
     def collect(self,raw=EXPECTED,public=PUBLIC,reader=None,name='tpi.cog.tif'):
         return m.collect(self.env,'raster-tpi-persistence',IDENTIFIER,name,EXPECTED,{'metadata':{'lineage_facts':copy.deepcopy(public)}},2,33,{'tasks':[]},reader or (lambda *args:copy.deepcopy(raw)))
 
+    def test_point_sampling_checks_the_localized_message_only_as_a_boolean(self):
+        env = dict(self.env, ONLINE_SUITE='raster-sample-points-persistence')
+        message = '点位栅格采样不能选择alpha作为数据波段'
+        result = {**self.value, 'status': 'failed', 'facts': None}
+        for matches in (True, False):
+            with self.subTest(matches=matches), patch.object(m, '_owned_execution_observer', return_value=self.owner), \
+                 patch.object(m, '_query', return_value={**result, 'message_matches': matches}) as read:
+                if matches:
+                    receipt = m.read_failed_execution(env, IDENTIFIER, 2, 33, {'tasks': []}, expected_message=message)
+                    self.assertIs(receipt['localized_message_matches'], True)
+                    self.assertNotIn(message, json.dumps(receipt, ensure_ascii=False))
+                else:
+                    with self.assertRaisesRegex(m.SuiteError, 'stored sample node message differs'):
+                        m.read_failed_execution(env, IDENTIFIER, 2, 33, {'tasks': []}, expected_message=message)
+                self.assertIn("error_details->>'message' = :'message'", read.call_args.args[1])
+                self.assertEqual(read.call_args.args[2]['message'], message)
+        with self.assertRaisesRegex(m.SuiteError, 'scoped point sampling fixture'):
+            m.read_failed_execution({**env, 'ONLINE_SUITE': 'raster-sample-lines-persistence'},
+                                    IDENTIFIER, 2, 33, {'tasks': []}, expected_message=message)
+
     def test_spi_approved_suite_keeps_two_source_internal_and_public_boundaries(self):
         self.assertEqual(m.SUITES['raster-spi-persistence'],'spi-lineage')
         expected=copy.deepcopy(EXPECTED)

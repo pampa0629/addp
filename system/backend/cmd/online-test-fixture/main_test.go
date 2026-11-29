@@ -2234,6 +2234,27 @@ func TestHillshadeOrthogonalPreparationKeepsConsumerTwelveAndSeparateThirteen(t 
 	}
 }
 
+func TestRasterSamplePointsHostedApproverKeepsConsumerTwelve(t *testing.T) {
+	const suite = "raster-sample-points-persistence"
+	ordinary, err := suitePermissions("raster-workflow")
+	consumer, consumerErr := suitePermissions(suite)
+	if err != nil || consumerErr != nil || len(ordinary) != 12 || !slices.Equal(consumer, ordinary) {
+		t.Fatal("point sampling must use the twelve ordinary permissions")
+	}
+	want := append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read", "system.develop_file_create_approval.create")
+	if !slices.Equal(suiteSourceInitializerPermissions(suite), want) || !needsEngineProvisioner(suite) || rasterBranchLineage(suite) {
+		t.Fatal("point sampling requires a separate formal source initializer and approver")
+	}
+	output := filepath.Join(t.TempDir(), "identity.env")
+	env := []string{"GITHUB_ACTIONS=true", "RUNNER_OS=Linux"}
+	if validateExternalEnvironment(append(slices.Clone(env), "ADDP_ONLINE_OWNER_MANAGED=1"), output, suite) == nil {
+		t.Fatal("point sampling preparation must be Hosted only")
+	}
+	if err := validateExternalEnvironment(append(slices.Clone(env), "ADDP_ONLINE_HOSTED=1"), output, suite); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRasterHostedSourcePreparationKeepsConsumerTwelveAndSeparateThirteen(t *testing.T) {
 	ordinary, err := suitePermissions("raster-workflow")
 	if err != nil || len(ordinary) != 12 {

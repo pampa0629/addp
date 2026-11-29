@@ -1,6 +1,8 @@
 import importlib
+import json
 import os
 from pathlib import Path
+import tempfile
 from unittest.mock import patch
 
 base = importlib.import_module('scripts.test.online-raster-polygonize-fixture_test')
@@ -9,6 +11,35 @@ fixture = importlib.import_module('business.scripts.online-raster-sample-points-
 
 class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
     fixture = fixture
+
+    def test_runtime_ownership_and_product_entry_are_mandatory(self):
+        run_id = 'raster-sample-points-123-1'
+        runtime = {'Config': {'Labels': {'com.addp.online-runtime': fixture.SUITE, 'com.addp.online-run-id': run_id},
+                              'Cmd': ['sh', 'container_entrypoint.sh']},
+                   'State': {'Running': True}, 'Mounts': [], 'Image': 'sha256:'+'a'*64}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_TEST_RUN_ID=run_id):
+            root = Path(directory)
+            (root/'.addp-publication').mkdir(mode=0o700)
+            with patch.object(fixture,'command',side_effect=[json.dumps([runtime]),'','{"verified":true}']) as command:
+                result = fixture.runtime_worker('verify',root)
+                self.assertEqual(result, {'verified':True,'publication_staging_empty':True,'runtime_business_mounts':0})
+                oracle = command.call_args.args[0]
+                self.assertIn('--mount',oracle)
+                self.assertIn('--worker',oracle)
+                self.assertEqual(oracle[oracle.index('--network')+1],'none')
+                self.assertIn(runtime['Image'],oracle)
+                self.assertIn('addp-workflow-',command.call_args_list[1].args[0][-1])
+            for broken in ({**runtime,'Mounts':[{'Source':str(root)}]}, {**runtime,'State':{'Running':False}},
+                           {**runtime,'Config':{**runtime['Config'],'Cmd':['python','api_server.py']}}):
+                with patch.object(fixture,'command',return_value=json.dumps([broken])) as command:
+                    with self.assertRaisesRegex(fixture.FixtureError,'without business mounts'):
+                        fixture.runtime_worker('seed',root)
+                    self.assertEqual(command.call_count,1)
+            (root/'.addp-publication/leftover').write_text('unexpected')
+            with patch.object(fixture,'command',return_value=json.dumps([runtime])) as command:
+                with self.assertRaisesRegex(fixture.FixtureError,'staging leaked'):
+                    fixture.runtime_worker('verify',root)
+                self.assertEqual(command.call_count,1)
 
     def test_worker_rejects_unknown_actions_and_missing_frozen_anchor(self):
         for action, names in [('verify', ['output.tif']), ('save', [])]:
