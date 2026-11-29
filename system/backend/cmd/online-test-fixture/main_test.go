@@ -2235,7 +2235,8 @@ func TestRasterHostedSourcePreparationKeepsConsumerTwelveAndSeparateThirteen(t *
 		"raster-statistics-percentile-workflow", "raster-statistics-percentiles-workflow", "raster-viewshed-persistence",
 		"raster-stream-shreve-d8-persistence", "raster-spi-persistence", "raster-surface-area-persistence",
 		"raster-flow-accumulation-weighted-d8-persistence", "raster-flow-accumulation-area-d8-persistence",
-		"raster-distance-to-stream-d8-persistence", "raster-hand-d8-persistence"} {
+		"raster-distance-to-stream-d8-persistence", "raster-hand-d8-persistence",
+		"raster-sieve-protected-persistence", "raster-sieve-area-persistence", "raster-boundary-clean-two-rounds-persistence", "raster-region-group-persistence"} {
 		t.Run(suite, func(t *testing.T) {
 			consumer, err := suitePermissions(suite)
 			if err != nil || !slices.Equal(consumer, ordinary) {

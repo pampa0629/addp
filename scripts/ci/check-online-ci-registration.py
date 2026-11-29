@@ -5708,7 +5708,7 @@ def validate_raster_focal_circle_weighted(repository: Path, registered: set[str]
 
 TWO_ROUND_BOUNDARY_REQUIRED = {'scripts/test/online-hosted-raster-boundary-clean-two-rounds-gate.sh': ('start_online_geopython_runtime',
                                                                          '--mount',
-                                                                         '--suite raster-workflow',
+                                                                         '--suite raster-boundary-clean-two-rounds-persistence',
                                                                          '--wait-protection-owners develop,manager',
                                                                          'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
                                                                          'online_raster_lineage.py prepare',
@@ -5770,7 +5770,7 @@ TWO_ROUND_BOUNDARY_REQUIRED = {'scripts/test/online-hosted-raster-boundary-clean
                                                                          'lineage.validate(facts,wanted,public=True)',
                                                                          'lineage.verify_archive',
                                                                          'base.validate_scan',
-                                                                         'raster.wait_lineage',
+                                                                         'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_BOUNDARY_CLEAN_TWO_ROUNDS_DEADLINE',
                                                                          'source_edges',
                                                                          'readonly.no_publication',
                                                                          'query language rewrote stored failure',
@@ -5840,7 +5840,7 @@ TWO_ROUND_BOUNDARY_REQUIRED = {'scripts/test/online-hosted-raster-boundary-clean
               '@$(MAKE) test-raster-boundary-clean-two-rounds-online-runner',
               'scripts/test/raster-boundary-clean-two-rounds-persistence-online_test.py',
               'scripts/test/online-raster-boundary-clean-two-rounds-fixture_test.py',
-              'scripts/test/online-hosted-raster-boundary-clean-two-rounds-gate_test.py',
+              'scripts/test/online-hosted-raster-boundary-clean-two-rounds-gate_test.py', 'test-raster-boundary-clean-two-rounds-preparation', 'RasterHostedSourcePreparation/raster-boundary-clean-two-rounds-persistence',
               'test_boundary_two_rounds_requires_exact_cog_matrix_budget_and_regressions')}
 
 
@@ -5927,7 +5927,7 @@ def validate_raster_boundary_clean_two_rounds(repository: Path, registered: set[
         raise RegistrationError('two-round boundary cleaning oracle must remain independent')
 
 
-REGION_REQUIRED = {'business/scripts/online-raster-region-group-fixture.py': ('NFSExport', 'source_arrays', 'from collections import deque', 'answer[row,col]=number', 'values[yy,xx]==values[row,col]', 'np.array_equal(actual,expected,equal_nan=True)', 'verify_csv', 'validate_records', 'pixel_conservation_verified', 'full_check=True', 'nearest_overviews(ds,actual)', 'def prepare_oracle', 'def cleanup_oracle', 'allow_pickle=False', 'private_control', 'archive_files', 'archive_expectations', 'validate_expected_export', 'full_source_pixels_verified', 'GetNoDataValueAsUInt64'), 'scripts/test/raster-region-group-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier', 'internal_execution_identity', 'no_execution_created=True', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'full_checks != 819', 'len(cases) != 18', 'len(failures) != 36', 'physical_calls != 55', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'raster.strict_sizes', 'validate_table_preview', 'validate_item(item', 'target_metadata_after != target_metadata_before', 'source_metadata_after != before', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_outputs'), 'scripts/test/online-hosted-raster-region-group-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', 'online_raster_lineage.py prepare', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-region-group-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_region_group_fixture.py': ('test_region_hosted_eighteen_mixed_results_complete_oracle_and_original_bytes', 'test_region_hosted_thirty_six_exact_submitted_failures_no_output_and_clean_workspace', 'test_region_hosted_independent_semantic_mutations_cannot_pass', 'test_region_hosted_oracle_never_calls_product_kernel_or_reducer', 'test_region_hosted_csv_corruption_cannot_pass'), 'scripts/test/raster-region-group-persistence-online_test.py': ('test_entry_rejection_requires_original_response_and_no_execution_or_scan', 'test_full_matrix_18_success_36_failures_819_checks_and_cleanup', 'test_exact_18_18_matrix_region_parameters_and_csv_routes', 'test_all_source_and_target_meta_snapshots_archived_and_mutation_rejected'), 'Makefile': ('test_online_region_group_fixture.py', 'test-raster-region-group-online-runner', 'scripts/test/raster-region-group-persistence-online_test.py', 'test_region_requires_exact_cog_matrix_budget_and_regressions')}
+REGION_REQUIRED = {'business/scripts/online-raster-region-group-fixture.py': ('NFSExport', 'source_arrays', 'from collections import deque', 'answer[row,col]=number', 'values[yy,xx]==values[row,col]', 'np.array_equal(actual,expected,equal_nan=True)', 'verify_csv', 'validate_records', 'pixel_conservation_verified', 'full_check=True', 'nearest_overviews(ds,actual)', 'def prepare_oracle', 'def cleanup_oracle', 'allow_pickle=False', 'private_control', 'archive_files', 'archive_expectations', 'validate_expected_export', 'full_source_pixels_verified', 'GetNoDataValueAsUInt64'), 'scripts/test/raster-region-group-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier', 'internal_execution_identity', 'no_execution_created=True', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'full_checks != 819', 'len(cases) != 18', 'len(failures) != 36', 'physical_calls != 55', 'current(execution', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_REGION_GROUP_DEADLINE', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'raster.strict_sizes', 'validate_table_preview', 'validate_item(item', 'target_metadata_after != target_metadata_before', 'source_metadata_after != before', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, producer_env, 'cleanup-oracle'", 'archived_outputs'), 'scripts/test/online-hosted-raster-region-group-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', 'online_raster_lineage.py prepare', '--suite raster-region-group-persistence', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-region-group-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_region_group_fixture.py': ('test_region_hosted_eighteen_mixed_results_complete_oracle_and_original_bytes', 'test_region_hosted_thirty_six_exact_submitted_failures_no_output_and_clean_workspace', 'test_region_hosted_independent_semantic_mutations_cannot_pass', 'test_region_hosted_oracle_never_calls_product_kernel_or_reducer', 'test_region_hosted_csv_corruption_cannot_pass'), 'scripts/test/raster-region-group-persistence-online_test.py': ('test_entry_rejection_requires_original_response_and_no_execution_or_scan', 'test_full_matrix_18_success_36_failures_819_checks_and_cleanup', 'test_exact_18_18_matrix_region_parameters_and_csv_routes', 'test_all_source_and_target_meta_snapshots_archived_and_mutation_rejected'), 'Makefile': ('test_online_region_group_fixture.py', 'test-raster-region-group-online-runner', 'test-raster-region-group-preparation', 'RasterHostedSourcePreparation/raster-region-group-persistence', 'scripts/test/raster-region-group-persistence-online_test.py', 'test_region_requires_exact_cog_matrix_budget_and_regressions')}
 
 def validate_raster_region_group(repository: Path, registered: set[str]) -> None:
     suite = 'raster-region-group-persistence'
@@ -6302,7 +6302,7 @@ def validate_raster_proximity_orthogonal(repository: Path, registered: set[str])
 
 PROTECTED_SIEVE_REQUIRED = {
     'scripts/test/online-hosted-raster-sieve-protected-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+        'start_online_geopython_runtime', '--mount', '--suite raster-sieve-protected-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
         'online_raster_lineage.py prepare', 'online-raster-sieve-protected-fixture.py stop',
         'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
@@ -6318,7 +6318,7 @@ PROTECTED_SIEVE_REQUIRED = {
     'scripts/test/raster-sieve-protected-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier', 'internal_execution_identity', 'no_execution_created=True',
         'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'budget != 600', 'BudgetClient', 'remaining()',
         'validate_success', 'lineage.collect', 'lineage.validate(facts,wanted,public=True)',
-        'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage', 'source_edges',
+        'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_SIEVE_PROTECTED_DEADLINE', 'source_edges',
         'readonly.no_publication', 'query language rewrote stored failure', 'previous original COG changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 968',
         'frozen independent array archive changed', 'archived_expectations',
@@ -6357,7 +6357,7 @@ PROTECTED_SIEVE_REQUIRED = {
         'test_online_sieve_protected_fixture.py', '@$(MAKE) test-raster-sieve-protected-online-runner',
         'scripts/test/raster-sieve-protected-persistence-online_test.py',
         'scripts/test/online-raster-sieve-protected-fixture_test.py',
-        'scripts/test/online-hosted-raster-sieve-protected-gate_test.py',
+        'scripts/test/online-hosted-raster-sieve-protected-gate_test.py', 'test-raster-sieve-protected-preparation', 'RasterHostedSourcePreparation/raster-sieve-protected-persistence',
         'test_protected_sieve_requires_exact_cog_matrix_budget_and_regressions',
     ),
 }
@@ -6392,7 +6392,7 @@ def validate_raster_sieve_protected(repository: Path, registered: set[str]) -> N
 
 AREA_SIEVE_REQUIRED = {
     'scripts/test/online-hosted-raster-sieve-area-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
+        'start_online_geopython_runtime', '--mount', '--suite raster-sieve-area-persistence',
         '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
         'online_raster_lineage.py prepare', 'online-raster-sieve-area-fixture.py stop',
         'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
@@ -6408,7 +6408,7 @@ AREA_SIEVE_REQUIRED = {
     'scripts/test/raster-sieve-area-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier', 'internal_execution_identity', 'no_execution_created=True',
         'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'budget != 600', 'BudgetClient', 'remaining()',
         'validate_success', 'lineage.collect', 'lineage.validate(facts,wanted,public=True)',
-        'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage', 'source_edges',
+        'lineage.verify_archive', 'base.validate_scan', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_SIEVE_AREA_DEADLINE', 'source_edges',
         'readonly.no_publication', 'query language rewrote stored failure', 'previous original COG changed',
         'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1160',
         'frozen independent array archive changed', 'archived_expectations',
@@ -6447,7 +6447,7 @@ AREA_SIEVE_REQUIRED = {
         'test_online_sieve_area_fixture.py', '@$(MAKE) test-raster-sieve-area-online-runner',
         'scripts/test/raster-sieve-area-persistence-online_test.py',
         'scripts/test/online-raster-sieve-area-fixture_test.py',
-        'scripts/test/online-hosted-raster-sieve-area-gate_test.py',
+        'scripts/test/online-hosted-raster-sieve-area-gate_test.py', 'test-raster-sieve-area-preparation', 'RasterHostedSourcePreparation/raster-sieve-area-persistence',
         'test_area_sieve_requires_exact_cog_matrix_budget_and_regressions',
     ),
 }

@@ -924,14 +924,22 @@ test-raster-focal-circle-weighted-online-runner: test-raster-lineage-observer-un
 	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation' -count=1
 
 .PHONY: test-raster-boundary-clean-two-rounds-online-runner
-test-raster-boundary-clean-two-rounds-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证边界清理两轮12成功32失败462全检及600秒隔离生命周期
+test-raster-boundary-clean-two-rounds-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-boundary-clean-two-rounds-preparation ## 验证边界清理两轮12成功32失败462全检及600秒隔离生命周期
+
+.PHONY: test-raster-boundary-clean-two-rounds-preparation
+test-raster-boundary-clean-two-rounds-preparation:
 	@bash -n scripts/test/online-hosted-raster-boundary-clean-two-rounds-gate.sh
 	@python3 -m unittest scripts/test/raster-boundary-clean-two-rounds-persistence-online_test.py scripts/test/online-raster-boundary-clean-two-rounds-fixture_test.py scripts/test/online-hosted-raster-boundary-clean-two-rounds-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-boundary-clean-two-rounds-persistence' -count=1
 
 .PHONY: test-raster-region-group-online-runner
-test-raster-region-group-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证连通斑块编号18成功36失败819全检及600秒隔离生命周期
+test-raster-region-group-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-region-group-preparation ## 验证连通斑块编号18成功36失败819全检及600秒隔离生命周期
+
+.PHONY: test-raster-region-group-preparation
+test-raster-region-group-preparation:
 	@bash -n scripts/test/online-hosted-raster-region-group-gate.sh
 	@python3 -m unittest scripts/test/raster-region-group-persistence-online_test.py scripts/test/online-raster-region-group-fixture_test.py scripts/test/online-hosted-raster-region-group-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-region-group-persistence' -count=1
 
 .PHONY: test-raster-focal-weighted-mean-online-runner
 test-raster-focal-weighted-mean-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证邻域加权均值16成功56失败1032全检及600秒隔离生命周期
@@ -959,14 +967,22 @@ test-raster-proximity-orthogonal-online-runner: test-raster-lineage-observer-uni
 	@python3 -m unittest scripts/test/raster-proximity-orthogonal-persistence-online_test.py scripts/test/online-raster-proximity-orthogonal-fixture_test.py scripts/test/online-hosted-raster-proximity-orthogonal-gate_test.py
 
 .PHONY: test-raster-sieve-protected-online-runner
-test-raster-sieve-protected-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证分类保护16成功52失败968全检及600秒隔离生命周期
+test-raster-sieve-protected-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-sieve-protected-preparation ## 验证分类保护16成功52失败968全检及600秒隔离生命周期
+
+.PHONY: test-raster-sieve-protected-preparation
+test-raster-sieve-protected-preparation:
 	@bash -n scripts/test/online-hosted-raster-sieve-protected-gate.sh
 	@python3 -m unittest scripts/test/raster-sieve-protected-persistence-online_test.py scripts/test/online-raster-sieve-protected-fixture_test.py scripts/test/online-hosted-raster-sieve-protected-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-sieve-protected-persistence' -count=1
 
 .PHONY: test-raster-sieve-area-online-runner
-test-raster-sieve-area-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证分类保护16成功64失败1160全检及600秒隔离生命周期
+test-raster-sieve-area-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-sieve-area-preparation ## 验证分类保护16成功64失败1160全检及600秒隔离生命周期
+
+.PHONY: test-raster-sieve-area-preparation
+test-raster-sieve-area-preparation:
 	@bash -n scripts/test/online-hosted-raster-sieve-area-gate.sh
 	@python3 -m unittest scripts/test/raster-sieve-area-persistence-online_test.py scripts/test/online-raster-sieve-area-fixture_test.py scripts/test/online-hosted-raster-sieve-area-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-sieve-area-persistence' -count=1
 
 .PHONY: test-raster-hand-d8-online-runner
 test-raster-hand-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-hand-d8-preparation ## 验证D8 到河网相对高程（HAND）独立 T4、完整 COG 与隔离生命周期
@@ -1961,7 +1977,7 @@ test-graph-online-runner: test-execution-online-ci-runner ## 验证图保护和�
 test-execution-online-ci-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/cleanup-execution.spec.js
 
-test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation test-raster-flow-accumulation-weighted-d8-preparation test-raster-flow-accumulation-area-d8-preparation test-raster-distance-to-stream-d8-preparation test-raster-hand-d8-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
+test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation test-raster-flow-accumulation-weighted-d8-preparation test-raster-flow-accumulation-area-d8-preparation test-raster-distance-to-stream-d8-preparation test-raster-hand-d8-preparation test-raster-sieve-protected-preparation test-raster-sieve-area-preparation test-raster-boundary-clean-two-rounds-preparation test-raster-region-group-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
 	@bash -n scripts/test/online-hosted-security-gate.sh
 	@python3 -m unittest scripts/test/online-hosted-security-gate_test.py scripts/test/online-preflight_test.py \
 		scripts.test.online-hosted-opengauss-gate_test.OnlineHostedOpenGaussGateTest.test_native_targets_follow_the_product_registry_and_isolate_installer_credentials \
