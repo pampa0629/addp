@@ -17,8 +17,13 @@ route = {"orchestrator": "orchestrations", "monitor": "executions", "standard": 
 env = {key: os.environ[key] for key in (
     "ADDP_INFRA_DATABASE_PROVIDER", "ADDP_DATABASE_RUNTIME_USER", "ADDP_DATABASE_RUNTIME_PASSWORD",
     "ADDP_MYSQL_HOST", "ADDP_MYSQL_PORT", "ADDP_MYSQL_SSLMODE", "POSTGRES_HOST", "POSTGRES_PORT",
-    "POSTGRES_DB", "TZ", "MEILISEARCH_URL", "MEILISEARCH_MASTER_KEY", "INFRA_FALKORDB_ADDRESS", "INFRA_FALKORDB_PASSWORD",
+    "POSTGRES_DB", "TZ", "MEILISEARCH_URL", "INFRA_FALKORDB_ADDRESS", "INFRA_FALKORDB_PASSWORD",
 ) if key in os.environ}
+if module == "catalog":
+    env.update({key: os.environ[key] for key in (
+        "ADDP_INFRA_SEARCH_PROVIDER", "CATALOG_SEARCH_INDEX", "ADDP_MEILISEARCH_CATALOG_KEY",
+        "ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_CATALOG_USER", "ADDP_ELASTICSEARCH_CATALOG_PASSWORD",
+    ) if key in os.environ})
 env[module.upper() + "_SERVICE_CLIENT_SECRET"] = secrets.token_hex(32)
 if module == "ontology":
     env.setdefault("INFRA_FALKORDB_PASSWORD", secrets.token_hex(24))
@@ -84,8 +89,11 @@ def request(port, path):
 
 def check_http(port):
     status, body = request(port, "/health/ready")
-    if status != 200 or json.loads(body)["module"] != module:
+    health = json.loads(body)
+    if status != 200 or health["module"] != module:
         raise RuntimeError(f"{module} did not report Ready")
+    if module == "catalog" and {"name": "catalog_search", "status": "ready"} not in health["checks"]:
+        raise RuntimeError("Catalog did not report readiness for its configured search index")
     if request(port, f"/api/v1/{module}/{route}")[0] != 401:
         raise RuntimeError(f"protected {module} route did not return 401")
 
@@ -145,4 +153,6 @@ with ExitStack() as replicas:
         elapsed = await_monitor_election(second_log)
         check_http(second)
         print(f"Monitor dual HTTP Ready 200/protected route 401; standby acquired evaluation {elapsed:.2f}s after primary exit")
+if module == "catalog":
+    print(f"Catalog search ready: {env['ADDP_INFRA_SEARCH_PROVIDER']} index={env['CATALOG_SEARCH_INDEX']}")
 print(f"{module} runtime: Ready 200, protected route 401, SIGTERM exit=0")

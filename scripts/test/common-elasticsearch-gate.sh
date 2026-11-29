@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=elasticsearch,meilisearch,spark-master,spark-worker
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.elasticsearch-t2.yml
-# ADDP_T2_INPUT_FILES=business/elasticsearch/ business/docker-compose.yml engines/spark-workflow/ develop/backend/internal/service/workflow_engine_service.go develop/backend/internal/service/workflow_operator_adapter.go scripts/test/common-elasticsearch-gate.sh scripts/test/elasticsearch-spark-contract.py common/infra/search/ catalog/backend/internal/service/ asset/backend/internal/search/
+# ADDP_T2_INPUT_FILES=business/elasticsearch/ business/docker-compose.yml engines/spark-workflow/ develop/backend/internal/service/workflow_engine_service.go develop/backend/internal/service/workflow_operator_adapter.go scripts/infra/meilisearch-owner-keys.py scripts/test/common-elasticsearch-gate.sh scripts/test/elasticsearch-spark-contract.py common/infra/search/ catalog/backend/internal/service/ asset/backend/internal/search/
 # Run consumer contracts against an owned disposable Elasticsearch deployment.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -54,9 +54,88 @@ if [ "$test_group" != platform-asset ]; then
     export MEILISEARCH_ENDPOINT="http://$(compose port meilisearch 7700)"
 fi
 if [ "$test_group" = all ] || [ "$test_group" = platform-catalog ]; then
-    (cd "$ROOT_DIR/catalog/backend" && ADDP_PLATFORM_SEARCH_TEST=1 GOWORK=off go test ./internal/service \
-        -run '^TestPlatformCatalogSearchProviders$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-catalog.log"
-    grep -q '^--- PASS: TestPlatformCatalogSearchProviders ' "$WORK_DIR/platform-catalog.log"
+    python3 - "$ROOT_DIR" "$WORK_DIR/catalog-search.env" <<'PY'
+import base64
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import shlex
+import sys
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+def request(endpoint, method, path, authorization, expected, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    query = Request(endpoint + path, method=method, data=data,
+                    headers={"Authorization": authorization, "Content-Type": "application/json"})
+    try:
+        response = urlopen(query, timeout=10)
+    except HTTPError as error:
+        response = error
+    with response:
+        assert response.code == expected, f"{method} {path}: HTTP {response.code}, expected {expected}"
+        payload = response.read()
+    return json.loads(payload) if payload else {}
+
+
+def basic(username, password):
+    return "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+
+
+es = os.environ["ELASTICSEARCH_ENDPOINT"]
+meili = os.environ["MEILISEARCH_ENDPOINT"]
+es_admin = basic("elastic", os.environ["ELASTICSEARCH_PASSWORD"])
+prepare_meili_key = runpy.run_path(str(Path(sys.argv[1], "scripts/infra/meilisearch-owner-keys.py")))["prepare"]
+es_privileges = ("read", "write", "create_index", "view_index_metadata")
+cluster_privileges = ("manage_security", "manage", "monitor")
+indexes = {"catalog": "catalog_entries_t2", "asset": "asset_published_t2"}
+credentials = {}
+for owner, index in indexes.items():
+    role = f"addp_t2_{owner}"
+    password = secrets.token_urlsafe(24)
+    assert request(es, "PUT", f"/_security/role/{role}", es_admin, 200, {
+        "cluster": [], "indices": [{"names": [index], "privileges": es_privileges}],
+    })["role"]["created"]
+    assert request(es, "PUT", f"/_security/user/{role}", es_admin, 200, {"password": password, "roles": [role]})["created"]
+    key = prepare_meili_key(meili, os.environ["MEILISEARCH_TEST_KEY"], owner, index)
+    credentials[owner] = (role, password, key)
+
+for owner, own_index in indexes.items():
+    other_index, = set(indexes.values()) - {own_index}
+    user, password, key = credentials[owner]
+    privilege = request(es, "POST", "/_security/user/_has_privileges", basic(user, password), 200, {
+        "cluster": cluster_privileges, "index": [{"names": [own_index, other_index], "privileges": es_privileges}],
+    })
+    assert privilege["username"] == user and privilege["cluster"] == dict.fromkeys(cluster_privileges, False)
+    assert privilege["index"] == {own_index: dict.fromkeys(es_privileges, True), other_index: dict.fromkeys(es_privileges, False)}
+    assert request(meili, "GET", f"/indexes/{own_index}", "Bearer " + key, 404)["code"] == "index_not_found"
+    assert request(meili, "POST", f"/indexes/{other_index}/search", "Bearer " + key, 403, {"q": ""})["code"] == "invalid_api_key"
+    assert request(meili, "POST", f"/indexes/{other_index}/documents", "Bearer " + key, 403, [{"id": "scope-probe"}])["code"] == "invalid_api_key"
+    assert request(meili, "GET", "/keys", "Bearer " + key, 403)["code"] == "invalid_api_key"
+
+user, password, key = credentials["catalog"]
+variables = dict(CATALOG_SEARCH_INDEX=indexes["catalog"], ADDP_ELASTICSEARCH_URL=es,
+                 ADDP_ELASTICSEARCH_CATALOG_USER=user, ADDP_ELASTICSEARCH_CATALOG_PASSWORD=password,
+                 MEILISEARCH_URL=meili, ADDP_MEILISEARCH_CATALOG_KEY=key)
+Path(sys.argv[2]).write_text("".join(f"export {name}={shlex.quote(value)}\n" for name, value in variables.items()))
+print("PLATFORM_SEARCH_SCOPE_PASS catalog_and_asset_indexes=isolated cluster_admin=denied key_admin=denied")
+PY
+    (
+        source "$WORK_DIR/catalog-search.env"
+        unset ELASTICSEARCH_PASSWORD ELASTICSEARCH_READER_PASSWORD MEILISEARCH_TEST_KEY MEILISEARCH_MASTER_KEY
+        cd "$ROOT_DIR/catalog/backend"
+        ADDP_PLATFORM_SEARCH_TEST=1 GOWORK=off go test ./internal/service \
+            -run '^TestPlatformCatalogSearchProviders$' -count=1 -timeout=90s -v
+    ) | tee "$WORK_DIR/platform-catalog.log"
+    for search_provider in elasticsearch meilisearch; do
+        if ! grep -q -- "^[[:space:]]*--- PASS: TestPlatformCatalogSearchProviders/$search_provider " "$WORK_DIR/platform-catalog.log"; then
+            echo "Catalog search gate requires PASS for $search_provider" >&2
+            exit 1
+        fi
+    done
 fi
 if [ "$test_group" = all ] || [ "$test_group" = platform-asset ]; then
     (cd "$ROOT_DIR/asset/backend" && ADDP_PLATFORM_ASSET_SEARCH_TEST=1 GOWORK=off go test ./internal/search \
