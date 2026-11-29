@@ -270,12 +270,12 @@ func prepareMySQLHostedTenant(t *testing.T, repo *iam.Repository, creator int64,
 	if scenario == "asset-search" {
 		contextType, principalType, requestID := iam.ContextTypeTenant, iam.PrincipalTypeUser, uuid.NewString()
 		department, err := iam.NewOrganizationService(repo, nil).CreateDepartment(ctx, iam.CreateDepartmentInput{
-			TenantID: tenant.ID, ActorPrincipalID: admin.PrincipalID, Code: "asset-search", Name: "Asset search fixture",
+			TenantID: tenant.ID, ActorPrincipalID: admin.PrincipalID, Code: "asset_search", Name: "Asset search fixture",
 			Audit: iam.AuditMetadata{TenantID: &tenant.ID, PrincipalID: &admin.PrincipalID, PrincipalType: &principalType,
 				ContextType: &contextType, RequestID: &requestID},
 		})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("prepare Asset search department: %v", err)
 		}
 		facts["department_id"] = department.ID
 	}
