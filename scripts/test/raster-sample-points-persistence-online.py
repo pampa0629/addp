@@ -134,6 +134,13 @@ class PointFilePublication:
         self.evidence['pending'] = rows
         self.write()
 
+    def check_scan_inventory(self, preparation, production, message):
+        observed = {'preparation': base.scan_ids(self.issuer), 'production': base.scan_ids(self.consumer)}
+        self.evidence['scan_inventory'] = observed
+        self.write()
+        if observed != {'preparation': sorted(preparation), 'production': sorted(production)}:
+            raise SuiteError(message)
+
     def prepare(self, scopes):
         scan = support.wait_for_meta_scan(self.issuer, self.engine, time.monotonic()+self.remaining(),
                                           depth='basic', scope={'targets': list(scopes.values())})
@@ -368,7 +375,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         for name in fixture.SOURCES:
             if source_facts_before[name]['size_bytes'] != baseline['sources'][name]['size_bytes']:
                 raise SuiteError(f'physical/Meta source size differs for {name}')
-        if base.scan_ids(client) != [scan]: raise SuiteError('unexpected source initialization scan')
+        publication.check_scan_inventory([scan], [], 'unexpected source initialization scan')
         physical_calls, full_checks = 1, 0; cases, failures, names, scans, previous = [], [], [], [], {}
         for index, name in enumerate(fixture.CASES, 1):
             stages.append({'case': name, 'status': 'running'}); progress('running')
@@ -407,7 +414,6 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         # enrichment checks the original layer/native field metadata for all 16.
         enriched = support.wait_for_meta_scan(publication.issuer, engine, time.monotonic()+remaining(),
             depth='deep', scope={'targets': [case['target_locator'] for case in cases]})
-        scans.append(enriched)
         enriched_identity = base.validate_scan(
             raster.wait_execution(publication.issuer, 'meta', enriched, remaining()), enriched, None,
             tenant, int(publication.grants.operator), engine)
@@ -420,7 +426,8 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
             immutable(directory/('target-'+name+'-public-before.json'), encoded(item))
             immutable(directory/('target-'+name+'-meta-before.json'), encoded(item_facts))
             case['lineage'] = [raster.wait_lineage(client, items[name]['id'], case['target_item_id'], case['execution_id'], remaining()) for name in case_inputs(case['name'])]
-        if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('unexpected automatic scan inventory')
+        preparation_scans = [scan, enriched]
+        publication.check_scan_inventory(preparation_scans, scans, 'unexpected automatic scan inventory')
         edges = {name: source_edges(client, item['id']) for name, item in items.items()}
         known_executions = [case['execution_id'] for case in cases]
         for problem in FAILURES:
@@ -461,7 +468,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
                     if any(queried.get(key) != execution.get(key) for key in ('error_msg', 'error_details', 'execution_config')): raise SuiteError('query language rewrote stored failure')
                     failure.update(rejection_stage='sample_node', execution_id=identifier,
                                    diagnostic=diagnostic, exact_cause=cause, internal_execution_identity=failed_identity)
-                if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('failed execution added scan')
+                publication.check_scan_inventory(preparation_scans, scans, 'failed execution added scan')
                 if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
                 native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)
                 physical_calls += 1; full_checks += len(names)

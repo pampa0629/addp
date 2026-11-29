@@ -39,6 +39,7 @@ class Client:
     publication_fault = None
     def __init__(self):
         self.scans, self.executions, self.scan_parents, self.scan_depth = [], {}, {}, {}
+        self.preparation_scans = []
         self.grants, self.approval, self.proofs = {}, {}, {}
         self.read_checks = {}
         self.meta_reads = []
@@ -86,7 +87,11 @@ class Client:
                 for name in names:
                     self.items[name].update(scanned_at='enriched', scanned_depth='deep')
             self.scans.append(scan); self.scan_parents[scan] = None; self.scan_depth[scan] = body['scan_depth']
+            self.preparation_scans.append(scan)
             return self.reply({'execution_id': scan}, 201)
+        if '/meta/scan/runs?' in path:
+            return self.reply({'total':len(self.preparation_scans),
+                               'items':[{'execution_id':name} for name in self.preparation_scans]})
         if path.endswith('/authorization-facts'):
             fingerprint = path.split('/')[-2]
             name, = (n for n,i in self.items.items() if i['fingerprint'] == fingerprint)
@@ -166,7 +171,9 @@ class Client:
             attrs.pop('storage', None)
             for child in attrs.get('type_info', {}).get('container', {}).get('children', []):
                 child.pop('native', None)
-        elif '/meta/scan/runs?' in path: data = {'total':len(self.scans), 'items':[{'execution_id':n} for n in self.scans]}
+        elif '/meta/scan/runs?' in path:
+            visible = [name for name in self.scans if name not in self.preparation_scans]
+            data = {'total':len(visible), 'items':[{'execution_id':name} for name in visible]}
         elif '/meta/lineage/graph?' in path:
             data = {'truncated':False,'nodes':[], 'edges':[{'status':'active','relation_kind':'derive','execution_id':'bad'}] if self.added_edge and len(self.executions)>16 else []}
         elif path == '/api/v1/develop/executions' and method == 'POST':
@@ -284,6 +291,11 @@ class SamplePointsWorkflowTest(unittest.TestCase):
         self.assertEqual(len(self.relations),32);self.assertTrue(report['oracle_cache_removed'])
         self.assertEqual(report['source_scan_identity']['parent_execution_id'],None)
         self.assertTrue(all(c['scan_identity']['parent_execution_id']==c['execution_id'] for c in report['cases']))
+        publication = json.loads((self.root/'evidence/raster-sample-points-publication.json').read_bytes())
+        self.assertEqual(publication['scan_inventory'], {
+            'preparation': sorted(['source-scan', 'enrichment-scan']),
+            'production': sorted(case['automatic_scan_execution_id'] for case in report['cases']),
+        })
         entry = [failure for failure in report['failed_parameters'] if failure['rejection_stage'] == 'develop_entry']
         node = [failure for failure in report['failed_parameters'] if failure['rejection_stage'] == 'sample_node']
         self.assertEqual((len(entry), len(node), len(client.executions)), (10, 26, 42))
@@ -413,6 +425,20 @@ class SamplePointsWorkflowTest(unittest.TestCase):
                     self.run_case(client)
                 self.assertFalse(client.executions)
                 self.assertTrue(all(grant['revocation'] is not None for grant in client.grants.values()))
+
+    def test_initial_scan_inventory_rejects_extra_scans_for_either_actor(self):
+        for inventory in ('preparation_scans', 'scans'):
+            with self.subTest(inventory=inventory), tempfile.TemporaryDirectory() as directory:
+                self.env['ADDP_ONLINE_ARTIFACT_DIR'] = directory
+                client = Client()
+                getattr(client, inventory).append('unexpected-scan')
+                with self.assertRaisesRegex(m.SuiteError, 'unexpected source initialization scan'):
+                    self.run_case(client)
+                self.assertFalse(client.executions)
+                evidence = json.loads((Path(directory) / 'raster-sample-points-publication.json').read_bytes())
+                owner = 'preparation' if inventory == 'preparation_scans' else 'production'
+                self.assertIn('unexpected-scan', evidence['scan_inventory'][owner])
+                self.assertEqual(evidence['cleanup'], 'passed')
 
     def test_exact_point_matrix_two_roles_and_preview_mutations(self):
         sources={n:n for n in m.fixture.SOURCES}
