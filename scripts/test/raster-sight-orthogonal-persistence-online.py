@@ -105,7 +105,7 @@ def check_scan_inventory(client, initializer, scan, scans):
         raise SuiteError('orthogonal sight preparation or business scan inventory differs')
 
 
-class ViewshedMetadata(view.ActiveMetadataWithdrawal, view.ViewshedMetadata):
+class ViewshedMetadata(view.ViewshedMetadata):
     prefix=PREFIX
     suite=SUITE
     fixture=fixture
@@ -115,6 +115,10 @@ class ViewshedMetadata(view.ActiveMetadataWithdrawal, view.ViewshedMetadata):
         return self.grants.operator
     def file_contract(self,name):
         return ('table','csv',('single',))if name.endswith('.csv')else super().file_contract(name)
+
+
+class SightMetadata(view.ActiveMetadataWithdrawal, ViewshedMetadata):
+    pass
 
 
 def success_language(index):
@@ -176,7 +180,7 @@ def check_and_archive(report,names,sources,frozen,archive,previous,scope_hash):
 
 
 def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runner=invalid_diagnostic,
-                 lineage_reader=lineage.read_current,metadata_factory=None,*,hard_deadline):
+                 lineage_reader=lineage.read_current,metadata_factory=SightMetadata,*,hard_deadline):
     return view.run_scenario(repository,env,client,physical_runner,diagnostic_runner,lineage_reader,metadata_factory,
                              profile=sys.modules[__name__],hard_deadline=hard_deadline)
 

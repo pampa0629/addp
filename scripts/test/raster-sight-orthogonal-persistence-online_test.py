@@ -347,7 +347,7 @@ class SightMetadataTest(unittest.TestCase):
         self.client.request.side_effect=request
         self.enterContext(patch.dict(os.environ,self.env,clear=True));self.enterContext(patch.object(scene.lineage.BASE.HOSTED,'deployment_secret',return_value=self.secret));self.enterContext(patch.object(scene.lineage,'inspect',return_value=self.container));self.enterContext(patch.object(scene.view.support,'GatewayClient',return_value=self.issuer))
         receipt=self.secret/scene.lineage.RECEIPT;receipt.write_text(json.dumps({'schema':'addp.raster-lineage-owner/v1','suite':scene.SUITE,'run_id':self.env['ADDP_ONLINE_TEST_RUN_ID'],'container_id':self.container['Id'],'started_at':self.container['State']['StartedAt'],'postgres_user':'addp'}));receipt.chmod(0o600)
-        self.owner=scene.ViewshedMetadata(self.env,self.client,3,{'tenant_id':'2','principal_id':'7'},str(uuid.UUID(int=9)),lambda:599)
+        self.owner=scene.SightMetadata(self.env,self.client,3,{'tenant_id':'2','principal_id':'7'},str(uuid.UUID(int=9)),lambda:599)
         self.binding={'execution':str(uuid.UUID(int=11)),'scan':str(uuid.UUID(int=12)),'locator':'addp://engine/3/path/outputs/north.csv?type=file'}
 
     def test_csv_exact_grant_current_binding_and_revocation(self):

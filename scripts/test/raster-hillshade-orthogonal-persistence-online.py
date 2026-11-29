@@ -40,7 +40,7 @@ class DiagnosticClient(base.DiagnosticClient):
     diagnostic_name=PREFIX+'-submission-error.json'
     diagnostic_schema='addp.'+PREFIX+'-submission-diagnostic/v1'
 
-class ViewshedMetadata(orth.ViewshedMetadata):
+class ViewshedMetadata(view.ActiveMetadataWithdrawal, orth.ViewshedMetadata):
     prefix=PREFIX
     suite=SUITE
     fixture=fixture
