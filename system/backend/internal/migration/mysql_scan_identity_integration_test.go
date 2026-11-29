@@ -215,6 +215,22 @@ func TestPrepareMySQLGatewayTenant(t *testing.T) {
 			})
 		})
 	}
+	if assetFacts := os.Getenv("ADDP_TEST_MYSQL_ASSET_SEARCH_FACTS"); assetFacts != "" {
+		t.Run("AssetSearchTenants", func(t *testing.T) {
+			prepareMySQLHostedTenant(t, repo, creator, assetFacts, "asset-search", []mysqlHostedUser{
+				{"asset-search-author", "ADDP_TEST_MYSQL_ASSET_AUTHOR_PASSWORD", "", []string{
+					"catalog.entry.read", "catalog.inventory.read", "catalog.entry.update", "standard.domain.create",
+					"standard.domain.read", "standard.domain.delete", "standard.glossary.create", "standard.glossary.read",
+					"standard.glossary.delete", "asset.management.read", "asset.entry.read", "asset.entry.update",
+					"asset.entry.publish", "asset.entry.offline", "asset.entry.delete",
+				}},
+				{"asset-search-reader", "ADDP_TEST_MYSQL_ASSET_READER_PASSWORD", "", []string{"asset.entry.read"}},
+			})
+			prepareMySQLHostedTenant(t, repo, creator, assetFacts+".foreign", "asset-outsider", []mysqlHostedUser{
+				{"asset-search-outsider", "ADDP_TEST_MYSQL_ASSET_OUTSIDER_PASSWORD", "", []string{"asset.entry.read"}},
+			})
+		})
+	}
 	t.Run("ExecutionAuthorization", func(t *testing.T) {
 		testMySQLExecutionAuthorization(t, db, tenant.ID, admin.PrincipalID)
 	})
@@ -252,6 +268,18 @@ func prepareMySQLHostedTenant(t *testing.T, repo *iam.Repository, creator int64,
 		t.Fatal("Hosted acceptance requires a nondefault fixture tenant")
 	}
 	facts := map[string]int64{"tenant_id": tenant.ID}
+	if scenario == "asset-search" {
+		contextType, principalType, requestID := iam.ContextTypeTenant, iam.PrincipalTypeUser, uuid.NewString()
+		department, err := iam.NewOrganizationService(repo, nil).CreateDepartment(ctx, iam.CreateDepartmentInput{
+			TenantID: tenant.ID, ActorPrincipalID: admin.PrincipalID, Code: "asset-search", Name: "Asset search fixture",
+			Audit: iam.AuditMetadata{TenantID: &tenant.ID, PrincipalID: &admin.PrincipalID, PrincipalType: &principalType,
+				ContextType: &contextType, RequestID: &requestID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts["department_id"] = department.ID
+	}
 	members := iam.NewTenantMembershipService(repo, nil)
 	roles := iam.NewTenantRoleService(repo, nil)
 	for _, fixture := range users {

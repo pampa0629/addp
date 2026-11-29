@@ -240,7 +240,7 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
         self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
@@ -278,6 +278,23 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             catalog.verify_search_visibility(author, reader, 7, {"11", "12"}, native)
         with self.assertRaises(AssertionError):
             catalog.verify_search_visibility(author, reader, 7, {"11", "12"}, Mock(return_value={("entry-a", 8)}))
+
+    def test_asset_search_requires_published_scope_and_current_physical_status(self):
+        asset = importlib.import_module("scripts.test.enterprise-catalog-publishing-online")
+        reader = Mock()
+        reader.request.return_value.payload = {"total": 1, "data": [{"id": 5}]}
+        outsider = Mock()
+        outsider.request.return_value.payload = {"total": 0, "data": []}
+        query = "/api/v1/portal/search?keyword=assetscopepair"
+        statuses = {5: "published", 7: "offline"}
+        report = asset.check_portal_search(reader, outsider, Mock(return_value=statuses), query, statuses, {5})
+        self.assertEqual(report, {"visible_ids": [5], "index_statuses": statuses, "other_tenant_hits": 0})
+        outsider.request.assert_called_once_with("GET", query, (200,))
+        outsider.request.return_value.payload = {"total": 1, "data": [{"id": 5}]}
+        with self.assertRaisesRegex(AssertionError, "another tenant"):
+            asset.check_portal_search(reader, outsider, Mock(return_value=statuses), query, statuses, {5})
+        with self.assertRaisesRegex(AssertionError, "draft or unknown"):
+            asset.check_portal_search(reader, outsider, Mock(return_value=statuses | {8: "draft"}), query, statuses, {5})
 
     def test_develop_probe_uses_business_pid_and_requires_an_unleased_original_row(self):
         develop = importlib.import_module("scripts.test.mysql-develop-file-online")

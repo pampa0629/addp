@@ -21,6 +21,7 @@ OPERATOR_ROLES = {
 }
 ELASTICSEARCH_BASE_INDEX_PRIVILEGES = ("read", "write", "create_index", "view_index_metadata")
 ELASTICSEARCH_INDEX_PRIVILEGES = ELASTICSEARCH_BASE_INDEX_PRIVILEGES + ("monitor",)
+SEARCH_INDEX_ENV = {"manager": "MANAGER_SEARCH_CONTENT_INDEX", "catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX"}
 
 
 def elasticsearch_request(method, path, username, password, body=None, expected=200):
@@ -39,14 +40,15 @@ def elasticsearch_request(method, path, username, password, body=None, expected=
 
 
 def prepare_elasticsearch(work, artifacts, owner="manager"):
-    assert owner in {"catalog", "manager"}
-    index = os.environ["CATALOG_SEARCH_INDEX" if owner == "catalog" else "MANAGER_SEARCH_CONTENT_INDEX"]
+    index = os.environ[SEARCH_INDEX_ENV[owner]]
     user = os.environ[f"ADDP_ELASTICSEARCH_{owner.upper()}_USER"]
     password = os.environ[f"ADDP_ELASTICSEARCH_{owner.upper()}_PASSWORD"]
     fixture_password = (work / "elasticsearch.env").read_text().strip().removeprefix("ELASTICSEARCH_PASSWORD=")
     role = "addp_hosted_" + owner
     privileges = ELASTICSEARCH_INDEX_PRIVILEGES if owner == "manager" else ELASTICSEARCH_BASE_INDEX_PRIVILEGES
     other_index = "unrelated_hosted_content_documents"
+    if os.environ.get("ADDP_MYSQL_SEARCH_OWNER") == "asset":
+        other_index = os.environ[SEARCH_INDEX_ENV["catalog" if owner == "asset" else "asset"]]
     assert user != "elastic" and index != other_index
     assert elasticsearch_request("PUT", f"/_security/role/{role}", "elastic", fixture_password, {
         "cluster": [], "indices": [{"names": [index], "privileges": privileges}],

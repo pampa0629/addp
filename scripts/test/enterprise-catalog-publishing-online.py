@@ -14,6 +14,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -1213,5 +1214,145 @@ def main() -> int:
     return 0
 
 
+def check_portal_search(reader, outsider, backend, query, expected_index, visible):
+    deadline = time.monotonic() + 90
+    while True:
+        page = reader.request("GET", query, (200,)).payload
+        ids = [positive_int(row["id"], "Portal asset ID") for row in page["data"]]
+        assert len(set(ids)) == len(ids) and set(ids) <= expected_index.keys(), "unexpected Asset search result"
+        physical = backend()
+        assert physical.keys() <= expected_index.keys(), "draft or unknown Asset entered the index"
+        if set(ids) == visible and page["total"] == len(visible) and physical == expected_index:
+            break
+        if time.monotonic() >= deadline:
+            raise SuiteError(f"Asset search did not converge to published IDs {sorted(visible)} and expected index statuses")
+        time.sleep(1)
+    outside = outsider.request("GET", query, (200,)).payload
+    assert outside["total"] == 0 and outside["data"] == [], "Asset search leaked another tenant's published rows"
+    return {"visible_ids": sorted(ids), "index_statuses": physical, "other_tenant_hits": 0}
+
+
+def run_mysql_asset_search(work, artifacts):
+    from scripts.utils import hosted_mysql_platform as hosted
+
+    if (os.environ.get("ADDP_MYSQL_ONLINE_SUITE") != "asset-search"
+            or os.environ.get("ADDP_INFRA_DATABASE_PROVIDER") != "mysql"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or os.environ.get("ADDP_PUBLIC_ORIGIN") != "http://127.0.0.1:18080"):
+        raise SuiteError("Asset search requires its isolated MySQL Hosted deployment")
+    catalog = import_module("scripts.test.catalog-domain-overview-online")
+    facts = json.loads((work / "asset-search-tenant.json").read_text())
+    foreign = json.loads((work / "asset-search-tenant.json.foreign").read_text())
+    tenant = facts["tenant_id"]
+    assert foreign["tenant_id"] != tenant
+
+    def actor(name, fixture, permissions):
+        client = hosted.login("asset-search-" + name, os.environ[f"ADDP_TEST_MYSQL_ASSET_{name.upper()}_PASSWORD"],
+                              fixture["asset-search-" + name], fixture["tenant_id"])
+        catalog.validate_identity(client, fixture["tenant_id"], permissions)
+        return client
+
+    author = actor("author", facts, catalog.SEARCH_AUTHOR_PERMISSIONS | {
+        "catalog.entry.update", "asset.management.read", "asset.entry.read", "asset.entry.update",
+        "asset.entry.publish", "asset.entry.offline", "asset.entry.delete",
+    })
+    reader = actor("reader", facts, {"asset.entry.read"})
+    outsider = actor("outsider", foreign, {"asset.entry.read"})
+    provider = os.environ["ADDP_INFRA_SEARCH_PROVIDER"]
+    index = os.environ["ASSET_SEARCH_INDEX"]
+    index_path = "/" + urllib.parse.quote(index, safe="")
+    term = "assetscopepair"
+    query = "/api/v1/portal/search?" + urllib.parse.urlencode({"keyword": term, "page": 1, "page_size": 20})
+    assets_path = "/api/v1/asset/assets"
+    assert reader.request("GET", assets_path, (403,)).status == 403
+    standard_paths, assets = [], []
+    report = {"platform_provider": "mysql", "search_provider": provider, "search_index": index, "tenant_id": tenant,
+              "outsider_tenant_id": foreign["tenant_id"], "result": "failed"}
+
+    def backend():
+        if provider == "elasticsearch":
+            search = import_module("scripts.test.mysql-manager-search-online")
+            payload = search.elasticsearch_request(
+                "POST", index_path + "/_search?allow_partial_search_results=false",
+                os.environ["ADDP_ELASTICSEARCH_ASSET_USER"], os.environ["ADDP_ELASTICSEARCH_ASSET_PASSWORD"],
+                {"query": {"term": {"tenant_id": tenant}}, "size": 20},
+            )
+            rows = [row["_source"] for row in payload["hits"]["hits"]]
+        else:
+            assert provider == "meilisearch"
+            client = catalog.GatewayClient(os.environ["ADDP_MYSQL_SEARCH_FIXTURE_HTTP"], os.environ["ADDP_MEILISEARCH_ASSET_KEY"], 10)
+            rows = client.request("POST", "/indexes" + index_path + "/search", (200,),
+                                  {"q": "", "filter": f"tenant_id = {tenant}", "limit": 20}).payload["hits"]
+        assert all(int(row["tenant_id"]) == tenant and row["name"].startswith(term + " ") for row in rows)
+        statuses = {positive_int(row["id"], "Asset index document ID"): row["status"] for row in rows}
+        assert len(statuses) == len(rows)
+        return statuses
+
+    try:
+        domain = author.request("POST", "/api/v1/standard/domains", (201,),
+                                {"name": "Asset search domain", "code": "assetscopepair_domain"}).payload
+        domain_id = positive_int(domain["id"], "Standard domain")
+        standard_paths.append(f"/api/v1/standard/domains/{domain_id}")
+        glossary = author.request("POST", "/api/v1/standard/glossaries", (201,), {
+            "scope_type": "domain", "owner_domain_id": domain_id, "code": "assetscopepair_component",
+            "name": "Asset search component", "definition": "Disposable Catalog source for Asset search", "tags": [],
+        }).payload
+        source = positive_int(glossary["id"], "Standard glossary")
+        standard_paths.append(f"/api/v1/standard/glossaries/{source}")
+        entry = wait_for_catalog_entry(author, str(source), time.monotonic() + 90)
+        assert entry["entry_type"] == "glossary" and entry["source"]["source_module"] == "standard"
+        author_id = str(facts["asset-search-author"])
+        curated = author.request("PUT", f"/api/v1/catalog/entries/{entry['id']}", (200,), {
+            "version": positive_int(entry["version"], "CatalogEntry revision"), "governance_status": "curated",
+            "visibility": "tenant", "domains": [], "glossary_ids": [], "responsibilities": [
+                {"role": "accountable_department", "subject_type": "department", "subject_id": str(facts["department_id"])},
+                {"role": "business_owner", "subject_type": "user", "subject_id": author_id},
+                {"role": "data_steward", "subject_type": "user", "subject_id": author_id},
+            ],
+        }).payload
+        assert curated["id"] == entry["id"] and curated["governance_status"] == "curated"
+        report.update(catalog_entry_id=entry["id"], standard_source_id=source)
+        types = author.request("GET", "/api/v1/asset/type-definitions", (200,)).payload
+        dataset, = [row for row in types if row["code"] == "dataset" and row["enabled"] is True]
+        for suffix in ("orders", "shipments", "draft"):
+            asset = author.request("POST", assets_path, (201,), {
+                "name": f"{term} {suffix}", "type_id": positive_int(dataset["id"], "Dataset type"),
+                "description": "Disposable Asset search fixture", "tags": [],
+                "components": [{"catalog_entry_id": entry["id"], "role": "primary", "sort_order": 0}],
+            }).payload
+            assert asset["status"] == "draft"
+            assets.append(positive_int(asset["id"], "created Asset"))
+        kept, withdrawn, draft = assets
+        report.update(retained_asset_id=kept, withdrawn_asset_id=withdrawn, draft_asset_id=draft)
+        for asset_id in (kept, withdrawn):
+            author.request("POST", f"{assets_path}/{asset_id}/publish", (200,))
+        report["published"] = check_portal_search(reader, outsider, backend, query, {kept: "published", withdrawn: "published"}, {kept, withdrawn})
+        author.request("POST", f"{assets_path}/{withdrawn}/offline", (200,))
+        report["after_offline"] = check_portal_search(reader, outsider, backend, query, {kept: "published", withdrawn: "offline"}, {kept})
+        report["result"] = "passed"
+    finally:
+        primary = sys.exc_info()[1]
+        try:
+            for asset_id in reversed(assets):
+                path = f"{assets_path}/{asset_id}"
+                current = author.request("GET", path, (200,)).payload
+                if current["status"] == "published":
+                    author.request("POST", path + "/offline", (200,))
+                author.request("DELETE", path, (200,))
+                author.request("GET", path, (404,))
+            catalog.cleanup(author, standard_paths)
+            report["business_cleanup"] = "passed"
+        except (RuntimeError, KeyError, ValueError):
+            report.update(business_cleanup="failed", result="failed")
+            if primary is None:
+                raise
+        finally:
+            (artifacts / "asset-search-visibility.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("Asset search: two published documents, one retained after offline, absent draft and cross-tenant results")
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--mysql-asset-search"]:
+        raise SystemExit(run_mysql_asset_search(Path(sys.argv[2]), Path(sys.argv[3])))
     raise SystemExit(main())
