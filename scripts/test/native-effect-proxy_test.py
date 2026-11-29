@@ -115,6 +115,28 @@ class NativeEffectProxyTest(unittest.TestCase):
         self.assertEqual(fault.state()['forwarded'], 1)
         self.assertEqual(fault.state()['blocked_replays'], 1)
 
+    def test_manager_elastic_bulk_fault_requires_the_exact_index_and_operation_digest(self):
+        digest = "a" * 64
+        path = "/manager_hosted_content_documents/_bulk?refresh=wait_for"
+        action = {"update": {"_id": "one", "if_seq_no": 0, "if_primary_term": 1}}
+        update = {"script": {"source": "scoped write", "params": {"digest": digest}}}
+
+        def body(*rows):
+            return ("\n".join(json.dumps(row) for row in rows) + "\n").encode()
+
+        fault = M.Fault("native-1")
+        binding = dict(key=str(uuid.uuid4()), run_id="native-1", protocol="elastic-maintenance", path=path, digest=digest)
+        with self.assertRaises(ValueError):
+            fault.arm(dict(binding, path="/_bulk?refresh=wait_for"))
+        fault.arm(binding)
+        self.assertTrue(M.matches_elastic_maintenance(body(action, update), "manager_hosted_content_documents", digest))
+        self.assertFalse(M.matches_elastic_maintenance(body(action, update), "manager_hosted_content_documents", "b" * 64))
+        self.assertFalse(M.matches_elastic_maintenance(body({"update": dict(action["update"], _index="neighbor")}, update),
+                                                       "manager_hosted_content_documents", digest))
+        self.assertFalse(M.matches_elastic_maintenance(body(action, update, action), "manager_hosted_content_documents", digest))
+        self.assertEqual(fault.take("elastic-maintenance", path=path, digest=digest), "drop")
+        self.assertEqual(fault.take("elastic-maintenance", path=path, digest=digest), "block")
+
     def test_delete_topics_decodes_all_pinned_versions_and_rejects_truncation(self):
         for version in range(7):
             packet = request(version, ['__addp_dlq.2.3'])

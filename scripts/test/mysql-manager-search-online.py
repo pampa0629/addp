@@ -1,9 +1,12 @@
 """Verify current Gateway search authorization on an isolated MySQL platform."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
+import subprocess
 import sys
 import time
 from urllib.error import HTTPError
@@ -140,6 +143,239 @@ def verify_keyword_cursor(search, documents, engine_id, revoke, record):
     record(fresh_search_http_status=200, fresh_documents=[retained], fresh_tables=[documents[retained]])
 
 
+def verify_search_maintenance(work, search, documents, engine_id, revoke, record):
+    from scripts.utils.hosted_mysql_platform import mysql_read, owned_container
+
+    provider = os.environ["ADDP_INFRA_SEARCH_PROVIDER"]
+    index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
+    assert re.fullmatch(r"[a-z0-9_-]+", index)
+    mysql = os.environ["ADDP_MANAGER_MAINTENANCE_MYSQL"]
+    proxy = os.environ["ADDP_MANAGER_MAINTENANCE_PROXY"]
+    network = os.environ["ADDP_MYSQL_FIXTURE_NETWORK"]
+    fixture_project = os.environ["ADDP_MYSQL_FIXTURE_PROJECT"]
+    owned_container(mysql, fixture_project, "mysql", network)
+    fault = owned_container(proxy, fixture_project, "search-maintenance-fault", network)
+    ip = fault["NetworkSettings"]["Networks"][network]["IPAddress"]
+    assert ip
+    override = work / "manager-maintenance-only.json"
+    override.write_text(json.dumps({"services": {"manager-backend": {"extra_hosts": {provider: ip}}}}))
+    app = ["docker", "compose", "--env-file", ".env", "-f", "scripts/prod/system-meta-gateway.yml"]
+    if provider == "elasticsearch":
+        app += ["-f", "scripts/prod/platform-elasticsearch.yml"]
+    app += ["-f", "dist/compose-release/platform-images.yml", "--profile", "module-manager"]
+
+    account = (work / "search-deployment-account").read_text().splitlines()
+    env = dict(os.environ, ADDP_DATABASE_DEPLOY_USER=account[0], ADDP_DATABASE_DEPLOY_PASSWORD=account[1])
+
+    def maintain(action, operation, expect_success, faulted=False):
+        files = ["-f", str(override)] if faulted else []
+        command = [*app, *files, "run", "--rm", "--no-deps", "-T", "--pull", "never",
+                   "--entrypoint", "/app/server", "-e", "ADDP_DATABASE_DEPLOY_USER",
+                   "-e", "ADDP_DATABASE_DEPLOY_PASSWORD", "manager-backend", "maintain-search", action, operation]
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=120)
+        output = result.stdout + result.stderr
+        for credential in (account[1], os.environ.get("MEILISEARCH_MASTER_KEY"),
+                           os.environ.get("ADDP_ELASTICSEARCH_MANAGER_PASSWORD")):
+            if credential:
+                output = output.replace(credential, "<credential>")
+        if (result.returncode == 0) != expect_success:
+            raise RuntimeError(f"Manager {action} {operation} exited {result.returncode}: {output[-1800:]}")
+        if expect_success:
+            assert f"Manager index maintenance {operation} completed" in output
+        return result.returncode
+
+    def control(action, value):
+        client = (
+            "import sys,urllib.request; "
+            "request=urllib.request.Request('http://127.0.0.1:18087/'+sys.argv[1],"
+            "data=sys.argv[2].encode(),headers={'Content-Type':'application/json'}); "
+            "print(urllib.request.urlopen(request,timeout=5).read().decode())"
+        )
+        payload = dict(value, run_id=os.environ["ADDP_ONLINE_TEST_RUN_ID"])
+        return json.loads(subprocess.check_output(["docker", "exec", proxy, "python", "-c", client,
+                                                   action, json.dumps(payload)], text=True, timeout=10))
+
+    def outlet():
+        sql = ("SELECT search_revision,next_search_ordinal,isolated,COALESCE(NULLIF(cleanup_hold_id,''),'-') "
+               f"FROM manager.content_index_outlets WHERE index_name='{index}'")
+        revision, highest, isolated, hold = mysql_read(mysql, sql).split("\t")
+        return dict(revision=int(revision), high_water=int(highest), isolated=bool(int(isolated)),
+                    hold="" if hold == "-" else hold)
+
+    def receipt(operation, expected_action, phase, count):
+        sql = ("SELECT action,phase,document_count,COALESCE(task_uid,-1) "
+               f"FROM manager.search_maintenance WHERE id='{operation}' AND index_name='{index}'")
+        action, actual, length, uid = mysql_read(mysql, sql).split("\t")
+        assert (action, actual, int(length)) == (expected_action, phase, count), (action, actual, length)
+        return int(uid)
+
+    endpoint = os.environ["ADDP_MYSQL_SEARCH_FIXTURE_HTTP"]
+    sentinel = "unrelated_hosted_content_documents"
+    sentinel_doc = {"id": "neighbor-proof", "name": "outside Manager maintenance"}
+    if provider == "elasticsearch":
+        user = os.environ["ADDP_ELASTICSEARCH_MANAGER_USER"]
+        password = os.environ["ADDP_ELASTICSEARCH_MANAGER_PASSWORD"]
+        root = (work / "elasticsearch.env").read_text().strip().removeprefix("ELASTICSEARCH_PASSWORD=")
+
+        def native(method, path, body=None, expected=200, admin=False):
+            return elasticsearch_request(method, path, "elastic" if admin else user, root if admin else password, body, expected)
+
+        def read_original():
+            result = native("POST", f"/{index}/_mget?realtime=false", {"ids": sorted(documents)})
+            assert len(result["docs"]) == len(documents)
+            assert all(row["found"] and row["_index"] == index for row in result["docs"])
+            return {row["_id"]: row["_source"] for row in result["docs"]}
+
+        def sentinel_snapshot():
+            result = native("GET", f"/{sentinel}/_doc/neighbor-proof", admin=True)
+            return result["_source"]
+
+        def index_uuid():
+            result = native("GET", f"/{index}/_settings/index.uuid?flat_settings=true")
+            return result[index]["settings"]["index.uuid"]
+
+        native("PUT", f"/{sentinel}", admin=True)
+        native("PUT", f"/{sentinel}/_doc/neighbor-proof?refresh=wait_for", sentinel_doc, 201, admin=True)
+    else:
+        client = runpy.run_path(str(Path(__file__).resolve().parent / "manager-hybrid-search-online.py"))["GatewayClient"]
+        meili = client(endpoint, os.environ["MEILISEARCH_MASTER_KEY"], 10)
+
+        def native(method, path, body=None, expected=200):
+            return meili.request(method, path, (expected,), body).payload
+
+        def wait_task(uid):
+            deadline = time.monotonic() + 30
+            while True:
+                task = native("GET", f"/tasks/{uid}")
+                if task["status"] == "succeeded":
+                    return task
+                assert task["status"] in {"enqueued", "processing"} and time.monotonic() < deadline, task["status"]
+                time.sleep(0.25)
+
+        def read_original():
+            page = native("GET", f"/indexes/{index}/documents?limit=32")
+            assert page["total"] == len(page["results"])
+            return {row["id"]: row for row in page["results"]}
+
+        def sentinel_snapshot():
+            return native("GET", f"/indexes/{sentinel}/documents/neighbor-proof")
+
+        wait_task(native("POST", f"/indexes/{sentinel}/documents?primaryKey=id", [sentinel_doc], 202)["taskUid"])
+
+    # The scan has finished. Park the only content producer in this fixture,
+    # while the existing Manager / Gateway stay up to observe admission.
+    subprocess.run([*app, "stop", "meta-worker"], check=True, timeout=60)
+    assert not subprocess.check_output([*app, "ps", "--status", "running", "-q", "meta-worker"],
+                                       timeout=10, text=True).strip()
+    record(producer_stopped=True)
+    before = read_original()
+    assert set(before) == documents.keys() and sentinel_snapshot() == sentinel_doc
+    ordinals = {doc: fields["search_ordinal"] for doc, fields in before.items()}
+    assert len(set(ordinals.values())) == len(documents) and all(value > 0 for value in ordinals.values())
+    ordinal_sql = ("SELECT document_id,search_ordinal FROM manager.search_document_ordinals "
+                   f"WHERE index_name='{index}' ORDER BY document_id")
+
+    def assert_ordinals():
+        db_ordinals = dict(row.split("\t") for row in mysql_read(mysql, ordinal_sql).splitlines())
+        assert {doc: int(value) for doc, value in db_ordinals.items()} == ordinals
+
+    assert_ordinals()
+    original_state = outlet()
+    assert not original_state["isolated"] and original_state["high_water"] >= max(ordinals.values())
+    first = search(1)
+    first_ids = keyword_hits(first, documents, engine_id)
+    cursor = first["next_cursor"]
+    assert len(first_ids) == 1 and cursor and not first["exhausted"]
+    second = keyword_hits(search(1, cursor), documents, engine_id)
+    assert len(second) == 1 and set(first_ids + second) == documents.keys()
+    native_index = index_uuid() if provider == "elasticsearch" else index
+    record(initial_ordinals=ordinals, initial_high_water=original_state["high_water"],
+           native_index=native_index, neighbor_sha256=hashlib.sha256(json.dumps(sentinel_doc, sort_keys=True).encode()).hexdigest())
+
+    rebuild = str(uuid4())
+    maintain("rebuild", rebuild, True)
+    receipt(rebuild, "rebuild", "done", len(documents))
+    rebuilt = read_original()
+    if provider == "elasticsearch":
+        marker = hashlib.sha256(f"{native_index}/rebuild/{rebuild}".encode()).hexdigest()
+        for fields in rebuilt.values():
+            assert fields.pop("addp_maintenance") == marker
+    assert rebuilt == before and sentinel_snapshot() == sentinel_doc
+    after_rebuild = outlet()
+    assert after_rebuild["revision"] == original_state["revision"] + 1
+    assert after_rebuild["high_water"] == original_state["high_water"] and not after_rebuild["isolated"]
+    assert_ordinals()
+    assert (stale := search(1, cursor, expected=409))["error_code"] == "search_context_changed" and "data" not in stale
+    assert set(keyword_hits(search(4), documents, engine_id)) == documents.keys()
+    maintain("rebuild", rebuild, True)
+    assert outlet() == after_rebuild, "completed rebuild UUID replay advanced the outlet"
+    withdrawn, = (doc for doc, table in documents.items() if table == WITHDRAWN_TABLE)
+    retained, = documents.keys() - {withdrawn}
+    revoke(withdrawn)
+    assert keyword_hits(search(4), documents, engine_id) == [retained]
+    assert set(read_original()) == documents.keys()
+    record(rebuild_operation=rebuild, old_cursor_status=409, old_cursor_error="search_context_changed",
+           rebuilt_ordinals=ordinals, post_revoke_visible=retained)
+
+    clear = str(uuid4())
+    start_clear = outlet()
+    operation = {"key": clear}
+    if provider == "elasticsearch":
+        marker = hashlib.sha256(f"{native_index}/clear/{clear}".encode()).hexdigest()
+        operation.update(protocol="elastic-maintenance", path=f"/{index}/_bulk?refresh=wait_for", digest=marker)
+    else:
+        operation.update(protocol="http", method="DELETE", path=f"/indexes/{index}/documents?customMetadata={clear}",
+                         body_sha256=hashlib.sha256(b"").hexdigest(), correlated=False)
+    control("arm", operation)
+    rc = maintain("clear", clear, False, faulted=True)
+    transport = control("state", {})
+    assert transport["key"] == clear and transport["forwarded"] == 1
+    assert transport["upstream_response"] and transport["blocked_replays"] == 0
+    assert receipt(clear, "clear", "dispatching", len(documents)) == -1
+    held = outlet()
+    assert held["isolated"] and held["hold"] == f"maintenance/{clear}"
+    assert (isolated := search(4, expected=503))["error_code"] == "manager_search_isolated" and "data" not in isolated
+    record(clear_operation=clear, interrupted_clear_exit=rc, clear_pending_phase="dispatching",
+           isolated_http_status=503, isolated_error="manager_search_isolated", fault=transport)
+
+    clear_task = None
+    if provider == "elasticsearch":
+        tombstones = read_original()
+        assert set(tombstones) == documents.keys()
+        for document, fields in tombstones.items():
+            assert fields == {"addp_delivery": {"tenant": before[document]["tenant_id"], "digest": marker},
+                              "addp_maintenance": marker}
+        business = native("POST", f"/{index}/_search?allow_partial_search_results=false",
+                          {"size": 0, "track_total_hits": True, "query": {"exists": {"field": "document_id"}}})
+        assert business["hits"]["total"] == {"value": 0, "relation": "eq"}
+        assert index_uuid() == native_index
+    else:
+        def clear_tasks():
+            query = urlencode({"indexUids": index, "types": "documentDeletion", "limit": 10})
+            return [row for row in native("GET", f"/tasks?{query}")["results"] if row.get("customMetadata") == clear]
+
+        task, = clear_tasks()
+        clear_task = task["uid"]
+        assert wait_task(clear_task)["customMetadata"] == clear and read_original() == {}
+    assert sentinel_snapshot() == sentinel_doc
+
+    maintain("clear", clear, True, faulted=True)
+    after_clear = outlet()
+    assert after_clear["revision"] == start_clear["revision"] + 1
+    assert not after_clear["isolated"] and after_clear["hold"] == ""
+    assert after_clear["high_water"] == original_state["high_water"]
+    assert_ordinals()
+    assert receipt(clear, "clear", "done", len(documents)) == (-1 if clear_task is None else clear_task)
+    maintain("clear", clear, True, faulted=True)
+    assert outlet() == after_clear and control("state", {}) == transport
+    if clear_task is not None:
+        assert [task["uid"] for task in clear_tasks()] == [clear_task]
+    assert keyword_hits(search(4), documents, engine_id) == [] and sentinel_snapshot() == sentinel_doc
+    record(clear_task_uid=clear_task, cleared_business_documents=0, neighbor_unchanged=True,
+           recovered_same_uuid=True, completed_uuid_replay_unchanged=True, maintained_ordinals=ordinals,
+           final_high_water=after_clear["high_water"], result="passed")
+
+
 def run(work, artifacts):
     directory = Path(__file__).resolve().parent
     client = runpy.run_path(str(directory / "manager-hybrid-search-online.py"))["GatewayClient"]
@@ -149,6 +385,7 @@ def run(work, artifacts):
     facts = json.loads((work / "tenant.json").read_text())
     search_provider = os.environ["ADDP_INFRA_SEARCH_PROVIDER"]
     search_index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
+    maintenance = os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "manager-maintenance"
     reader_file = work / "manager-reader.token"
     origin = os.environ["ADDP_PUBLIC_ORIGIN"]
     reader = client(origin, reader_file.read_text(), 15)
@@ -175,10 +412,13 @@ def run(work, artifacts):
                 "tenant_id": facts["tenant_id"], "reader_principal_id": facts["principal_id"],
                 "operator_principal_id": operator_id,
                 "reader_roles": ["tenant.data_steward"], "operator_roles": sorted(OPERATOR_ROLES)}
+    if maintenance:
+        evidence["result"] = "failed"
 
     def record(**observations):
         evidence.update(observations)
-        (artifacts / "manager-search-cursor.json").write_text(json.dumps(evidence, indent=2) + "\n")
+        filename = "manager-search-maintenance.json" if maintenance else "manager-search-cursor.json"
+        (artifacts / filename).write_text(json.dumps(evidence, indent=2) + "\n")
 
     engine = operator.request("POST", "/api/v1/system/engines", (201,), {
         "name": "Hosted cursor source", "engine_type": "postgresql", "engine_origin": "general",
@@ -267,7 +507,11 @@ def run(work, artifacts):
             if time.monotonic() >= deadline:
                 raise RuntimeError("Manager index did not return the two scanned source documents")
             time.sleep(1)
-        verify_keyword_cursor(search, documents, engine_id, revoke, record)
+        if maintenance:
+            sys.path.insert(0, str(directory.parents[1]))
+            verify_search_maintenance(work, search, documents, engine_id, revoke, record)
+        else:
+            verify_keyword_cursor(search, documents, engine_id, revoke, record)
         if search_provider == "elasticsearch":
             record(elasticsearch_mapping=manager_elasticsearch_index(search_index))
     finally:
@@ -278,10 +522,15 @@ def run(work, artifacts):
                 revoke(document)
             except Exception as error:
                 failed_cleanup.append(type(error).__name__)
+        if maintenance and failed_cleanup:
+            evidence["result"] = "failed"
         record(grant_cleanup="failed" if failed_cleanup else "passed")
         if failed_cleanup and primary is None:
             raise RuntimeError(f"failed to clean {len(failed_cleanup)} exact search grants")
-    print("Manager keyword search: two documents, real next page, stale cursor 409, one visible document after revocation")
+    if maintenance:
+        print("Manager search maintenance: original ordinals, stale cursor 409, isolated clear recovered under one UUID")
+    else:
+        print("Manager keyword search: two documents, real next page, stale cursor 409, one visible document after revocation")
 
 
 if __name__ == "__main__":

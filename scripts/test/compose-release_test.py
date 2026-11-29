@@ -240,7 +240,7 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
         self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
@@ -254,6 +254,27 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             compile(probe.read_text(), str(probe), "exec")
         self.assertIn("\npermissions:\n  contents: read\n", workflow)
         self.assertIn(f"run: bash {entry.relative_to(ROOT)}", workflow)
+
+    def test_manager_maintenance_fault_sidecar_has_no_published_or_host_network_port(self):
+        entry = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()
+        start = 'cat > "$work/manager-search-fault.yml" <<\'YAML\'\n'
+        overlay = entry.split(start, 1)[1].split("\nYAML\n", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config, proxy = root / "search-fault.json", root / "proxy.py"
+            source = root / "manager-search-fault.yml"
+            source.write_text(overlay)
+            project = subprocess.check_output(
+                ["docker", "compose", "--env-file", "/dev/null", "-f", str(source), "config", "--format", "json"],
+                env=dict(os.environ, ADDP_ONLINE_TEST_RUN_ID="manager-maintenance-model",
+                         ADDP_MANAGER_FAULT_CONFIG=str(config), ADDP_MANAGER_FAULT_SCRIPT=str(proxy)), text=True,
+            )
+        service = json.loads(project)["services"]["search-maintenance-fault"]
+        self.assertNotIn("ports", service)
+        self.assertNotIn("network_mode", service)
+        self.assertEqual(set(service["networks"]), {"default"})
+        self.assertEqual({mount["target"] for mount in service["volumes"]}, {"/fixture/config.json", "/fixture/proxy.py"})
+        self.assertTrue(all(mount["read_only"] for mount in service["volumes"]))
 
     def test_catalog_search_compares_real_index_identities_and_refuses_visibility_leaks(self):
         catalog = importlib.import_module("scripts.test.catalog-domain-overview-online")

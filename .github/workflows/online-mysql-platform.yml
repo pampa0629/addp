@@ -7,7 +7,7 @@ on:
         description: Isolated release scenario
         type: choice
         default: gateway
-        options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-system-diagnostic, standard-rustfs-restart]
+        options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-system-diagnostic, standard-rustfs-restart]
       product_commit:
         description: Full product SHA for standard-rustfs-restart, full-elasticsearch-release or the search provider suites
         type: string
@@ -73,7 +73,7 @@ jobs:
 
       - name: Run Hosted MySQL Compose release
         env:
-          ADDP_MYSQL_ONLINE_SUITE: ${{ inputs.suite == 'manager-search-providers' && 'manager' || inputs.suite == 'catalog-search-providers' && 'catalog-search' || inputs.suite == 'asset-search-providers' && 'asset-search' || inputs.suite }}
+          ADDP_MYSQL_ONLINE_SUITE: ${{ inputs.suite == 'manager-search-providers' && 'manager' || inputs.suite == 'manager-maintenance-search-providers' && 'manager-maintenance' || inputs.suite == 'catalog-search-providers' && 'catalog-search' || inputs.suite == 'asset-search-providers' && 'asset-search' || inputs.suite }}
           ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ inputs.suite == 'full-elasticsearch-release' && 'elasticsearch' || matrix.search_provider }}
           ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
           ADDP_ONLINE_ARTIFACT_DIR: ${{ runner.temp }}/addp-mysql-platform-evidence

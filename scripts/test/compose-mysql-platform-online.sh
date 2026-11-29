@@ -20,7 +20,7 @@ search_owner=
 case "$ADDP_MYSQL_ONLINE_SUITE" in
   gateway) ;;
   service-lineage) ADDP_DEPLOYMENT_MODULES=service ;;
-  manager) ADDP_DEPLOYMENT_MODULES=manager,security; search_owner=manager ;;
+  manager|manager-maintenance) ADDP_DEPLOYMENT_MODULES=manager,security; search_owner=manager ;;
   catalog-search) ADDP_DEPLOYMENT_MODULES=catalog,standard; search_owner=catalog ;;
   asset-search) ADDP_DEPLOYMENT_MODULES=asset,catalog,portal,standard; search_owner=asset ;;
   develop-file) ADDP_DEPLOYMENT_MODULES=develop,security ;;
@@ -397,7 +397,7 @@ fi
 if [[ -n "$search_owner" && "$search_provider" == meilisearch ]]; then
   fixture_compose+=(--profile search-meilisearch)
 fi
-if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager ]]; then
+if [[ "$search_owner" == manager ]]; then
   SEARCH_SOURCE_ADMIN_PASSWORD=$(openssl rand -hex 24)
   export ADDP_TEST_MYSQL_SEARCH_OPERATOR_PASSWORD SEARCH_SOURCE_READER_PASSWORD
   ADDP_TEST_MYSQL_SEARCH_OPERATOR_PASSWORD=$(openssl rand -hex 24)
@@ -561,13 +561,50 @@ volumes:
   elasticsearch_data:
 YAML
   fixture_compose+=(--env-file "$work/elasticsearch.env" -f "$work/elasticsearch.yml")
-elif [[ "$search_owner" == catalog || "$search_owner" == asset ]]; then
-  cat > "$work/catalog-meilisearch.yml" <<'YAML'
+elif [[ "$search_owner" == catalog || "$search_owner" == asset || "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
+  cat > "$work/search-observer.yml" <<'YAML'
 services:
   meilisearch:
     ports: ["127.0.0.1::7700"]
 YAML
-  fixture_compose+=(-f "$work/catalog-meilisearch.yml")
+  fixture_compose+=(-f "$work/search-observer.yml")
+fi
+
+if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
+  export ADDP_ONLINE_TEST_RUN_ID="manager-maintenance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+  export ADDP_MANAGER_FAULT_CONFIG="$work/search-fault.json" ADDP_MANAGER_FAULT_SCRIPT="$HARNESS/scripts/test/native-effect-proxy.py"
+  python3 - <<'PYFAULT'
+import json
+import os
+from pathlib import Path
+
+upstream = os.environ["ADDP_INFRA_SEARCH_PROVIDER"]
+port = {"elasticsearch": 9200, "meilisearch": 7700}[upstream]
+value = dict(run_id=os.environ["ADDP_ONLINE_TEST_RUN_ID"], protocol="http",
+             listen_port=port, upstream_host=upstream, upstream_port=port)
+Path(os.environ["ADDP_MANAGER_FAULT_CONFIG"]).write_text(json.dumps(value))
+PYFAULT
+  cat > "$work/manager-search-fault.yml" <<'YAML'
+services:
+  search-maintenance-fault:
+    image: python:3.12-alpine
+    command: [python, -B, /fixture/proxy.py, --config, /fixture/config.json]
+    environment:
+      ADDP_ONLINE_HOSTED: "1"
+      ADDP_ONLINE_TEST: "1"
+      ADDP_ONLINE_TEST_RUN_ID: ${ADDP_ONLINE_TEST_RUN_ID:?}
+      GITHUB_ACTIONS: "true"
+      RUNNER_OS: Linux
+    volumes:
+      - ${ADDP_MANAGER_FAULT_CONFIG:?}:/fixture/config.json:ro
+      - ${ADDP_MANAGER_FAULT_SCRIPT:?}:/fixture/proxy.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 18087), 2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+YAML
+  fixture_compose+=(-f "$work/manager-search-fault.yml")
 fi
 
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
@@ -619,6 +656,8 @@ elif [[ "$search_owner" == catalog || "$search_owner" == asset ]]; then
   done
   unset key
   stage=fixture
+elif [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
+  export ADDP_MYSQL_SEARCH_FIXTURE_HTTP="http://$(fixture port meilisearch 7700)"
 fi
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   fixture run --rm --no-deps -T redpanda-init
@@ -750,6 +789,9 @@ YAML
 else
   # The image builder offers option 2 to use the Runner's existing Docker configuration.
   bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" <<<2
+  if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
+    printf '%s\n' "$ADDP_DATABASE_DEPLOY_USER" "$ADDP_DATABASE_DEPLOY_PASSWORD" > "$work/search-deployment-account"
+  fi
   unset ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
 fi
 inspect_runtime() {
@@ -827,6 +869,8 @@ if search_owner := os.environ.get("ADDP_MYSQL_SEARCH_OWNER"):
     expected = {"mysql", "registry", "redis", "minio", search_provider}
     if search_owner == "manager":
         expected.update({"manager-search-redis", "search-source"})
+    if suite == "manager-maintenance":
+        expected.add("search-maintenance-fault")
     assert set(search_fixtures) == expected
     search = search_fixtures[search_provider]
     assert search["State"]["Health"]["Status"] == "healthy"
@@ -1332,6 +1376,11 @@ if [[ "$ADDP_DEPLOYMENT_MODULES" == service ]]; then
 fi
 if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security ]]; then
   stage=manager-search-cursor
+  if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
+    stage=manager-search-maintenance
+    export ADDP_MANAGER_MAINTENANCE_MYSQL="$(fixture ps -q mysql)"
+    export ADDP_MANAGER_MAINTENANCE_PROXY="$(fixture ps -q search-maintenance-fault)"
+  fi
   python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" "$work" "$artifacts"
 fi
 if [[ "$search_owner" == catalog ]]; then

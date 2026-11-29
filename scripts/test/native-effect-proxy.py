@@ -48,6 +48,11 @@ class Fault:
                         or value['correlated'] and (value['method'] != 'POST' or not re.fullmatch(r'/indexes/[A-Za-z0-9_-]+/documents/delete', value['path']))
                         or not re.fullmatch(r'[0-9a-f]{64}', value['body_sha256'])):
                     raise ValueError('invalid exact HTTP target')
+            elif value.get('protocol') == 'elastic-maintenance':
+                if (set(value) != {'key', 'run_id', 'protocol', 'path', 'digest'}
+                        or not re.fullmatch(r'/[a-z0-9_-]+/_bulk\?refresh=wait_for', value['path'])
+                        or not re.fullmatch(r'[0-9a-f]{64}', value['digest'])):
+                    raise ValueError('invalid Manager Elasticsearch maintenance request')
             elif value.get('protocol') == 'http-write':
                 if (set(value) != {'key', 'run_id', 'protocol', 'path'}
                         or not isinstance(value['path'], str)
@@ -182,6 +187,26 @@ def read_http_body(handler):
         handler.connection.settimeout(previous_timeout)
 
 
+def matches_elastic_maintenance(body, index, digest):
+    lines = body.splitlines()
+    if not (2 <= len(lines) <= 32 and len(lines) % 2 == 0):
+        return False
+    try:
+        for action, update in zip(lines[::2], lines[1::2]):
+            metadata = json.loads(action)
+            changes = json.loads(update)
+            if set(metadata) != {'update'} or set(changes) != {'script'}:
+                return False
+            document = metadata['update']
+            if (document.get('_index', index) != index or not document['_id']
+                    or int(document['if_seq_no']) < 0 or int(document['if_primary_term']) < 1
+                    or changes['script']['params']['digest'] != digest):
+                return False
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
 class HTTPProxy(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *_): pass
@@ -203,6 +228,10 @@ class HTTPProxy(BaseHTTPRequestHandler):
             if action == 'pass':
                 action = self.server.fault.take('http', method=self.command, path=path, correlated=correlated,
                                                body_sha256=hashlib.sha256(body).hexdigest())
+            if (action == 'pass' and binding and binding['protocol'] == 'elastic-maintenance'
+                    and self.command == 'POST' and self.path == binding['path']
+                    and matches_elastic_maintenance(body, self.path.split('/')[1], binding['digest'])):
+                action = self.server.fault.take('elastic-maintenance', path=self.path, digest=binding['digest'])
             if action == 'block':
                 self.send_error(503, 'owned mutation remains isolated'); return
             if action == 'defer' and not self.server.fault.await_write():

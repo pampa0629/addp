@@ -156,7 +156,7 @@ if [ "$test_group" = all ] || [ "$test_group" = platform-manager ]; then
         -run '^(TestElasticsearchManagerDeliveryProof|TestPlatformManagerCandidateIdentityIndexes)$' \
         -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-manager.log"
     for required_test in TestElasticsearchManagerDeliveryProof/lost_response_write_purge_delete \
-        TestElasticsearchManagerDeliveryProof/partial_bulk_isolated \
+        TestElasticsearchManagerDeliveryProof/partial_bulk_isolated TestElasticsearchManagerDeliveryProof/whole_index_maintenance \
         TestPlatformManagerCandidateIdentityIndexes/elasticsearch TestPlatformManagerCandidateIdentityIndexes/meilisearch; do
         if ! grep -q -- "^[[:space:]]*--- PASS: $required_test " "$WORK_DIR/platform-manager.log"; then
             echo "Manager search gate requires PASS for $required_test" >&2
