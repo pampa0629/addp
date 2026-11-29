@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
 from importlib import import_module
+import base64
 import json
 import hashlib
 import hmac
@@ -13,6 +14,7 @@ from pathlib import Path
 import re
 import signal
 import select
+import struct
 import subprocess
 import sys
 import tempfile
@@ -59,6 +61,7 @@ OWNER_FIELDS = set('id execution_id task_id status start_time end_time records_r
 OWNER_METADATA = set('initial_authorization metadata_scan lineage_facts continuous stop_reason recovery_reason recovered_from_execution_id recovery_attempt '
                      'recovery_consecutive_failures recovery_backoff_seconds recovery_not_before recovery_circuit_state'.split())
 PHYSICAL_ACTIONS = {'produce-initial', 'produce-after-recovery', 'produce-invalid', 'mutate-cdc', 'alter-cdc', 'verify-cdc-altered',
+                    'produce-dlq-invalid', 'produce-dlq-valid', 'verify-dlq-target-empty', 'verify-dlq-target-valid',
                     'insert-cdc-peer-marker', 'verify-cdc-peer-initial', 'verify-cdc-peer-marker',
                     'verify-kafka-initial', 'verify-kafka-recovered', 'verify-cdc-initial',
                     'verify-cdc-mutated', 'verify-cdc-rebuilt', 'verify-scheduled', 'verify-clean', 'risk-mutate-cdc',
@@ -1721,6 +1724,10 @@ COMMIT;
 def kafka_dlq_exists(tenant, task_id):
     require_transfer_fixture(tenant, task_id)
     FAULTS.SUPPORT.deployment_secret()
+    name = f'__addp_dlq.{tenant}.{task_id}'
+    if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'infra-broker-dlq':
+        topics = json.loads(infra_broker_command('topic', 'list', '--format', 'json', as_transfer=True))
+        return any(topic['name'] == name for topic in topics)
     broker_id = os.environ.get('ADDP_ONLINE_DLQ_REDPANDA_ID', '')
     require(re.fullmatch(r'[0-9a-f]{64}', broker_id) and bool(os.environ.get('INFRA_KAFKA_TRANSFER_PASSWORD')),
             'Kafka DLQ observation requires the exact Hosted broker and Transfer identity')
@@ -1742,7 +1749,7 @@ def kafka_dlq_exists(tenant, task_id):
     require(type(topics) is list and len(topics) < 1000
             and all(type(item) is dict and isinstance(item.get('name'), str) for item in topics),
             'Hosted DLQ listing is invalid')
-    return f'__addp_dlq.{tenant}.{task_id}' in {item['name'] for item in topics}
+    return name in {item['name'] for item in topics}
 
 
 def verify_kafka_hard_delete(client, tenant, task_id, old_execution):
@@ -2195,8 +2202,8 @@ def failure_diagnostic(phase, error):
                'CDC native delay identity mismatch': 'cdc_delay_identity_mismatch',
                'CDC native WAL state mismatch': 'cdc_wal_state_mismatch',
                'CDC platform checkpoint shape differs': 'cdc_platform_checkpoint_shape_mismatch',
-               'CDC target apply ledger scope differs': 'cdc_target_ledger_scope_mismatch',
-               'CDC target apply ledger unavailable': 'cdc_target_ledger_unavailable',
+               'Kafka target apply ledger scope differs': 'kafka_target_ledger_scope_mismatch',
+               'Kafka target apply ledger unavailable': 'kafka_target_ledger_unavailable',
                'original CDC generation binding differs': 'cdc_original_generation_mismatch',
                'original target/Transfer position was not caught up with the broker': 'cdc_original_position_not_caught_up',
                'native CDC group identity differs': 'cdc_broker_group_identity_mismatch',
@@ -2219,6 +2226,25 @@ def failure_diagnostic(phase, error):
                'CDC Stop removed the wrong physical resources': 'cdc_stop_resource_scope_mismatch',
                'CDC Stop peer marker was not committed': 'cdc_stop_peer_marker_commit_failed',
                'CDC Stop did not preserve the peer execution and both target rowsets': 'cdc_stop_peer_state_mismatch',
+               'DLQ control index or checkpoint unavailable': 'dlq_index_or_checkpoint_unavailable',
+               'DLQ source record position differs': 'dlq_source_position_mismatch',
+               'DLQ control row does not bind the exact execution or its record error': 'dlq_control_binding_mismatch',
+               'DLQ physical payload reference or record identity differs': 'dlq_broker_reference_mismatch',
+               'DLQ payload envelope does not bind the expected source and execution': 'dlq_envelope_binding_mismatch',
+               'DLQ source timestamp or error identity differs': 'dlq_source_timestamp_or_error_mismatch',
+               'DLQ payload changed source key, value or header bytes': 'dlq_payload_bytes_mismatch',
+               'DLQ invalid source input was not published': 'dlq_invalid_publish_failed',
+               'DLQ source record does not match the fixed invalid fixture': 'dlq_invalid_fixture_mismatch',
+               'DLQ needs exactly one control row for the invalid input': 'dlq_control_count_mismatch',
+               'DLQ control index names an unexpected physical topic or partition': 'dlq_topic_scope_mismatch',
+               'DLQ following source input was not published': 'dlq_following_publish_failed',
+               'DLQ following record did not match the source fixture': 'dlq_following_fixture_mismatch',
+               'DLQ forward progress changed the control or apply identity': 'dlq_forward_progress_identity_mismatch',
+               'Gateway DLQ list and detail do not match the safe control view': 'dlq_gateway_projection_mismatch',
+               'Gateway DLQ list exposed another task identity': 'dlq_other_task_exposed',
+               'Gateway DLQ rejection exposed a control row': 'dlq_scope_rejection_exposed_row',
+               'ordinary Stop changed the retained DLQ or its target rows': 'dlq_stop_retention_mismatch',
+               'deleted task left DLQ index or changed target rows': 'dlq_delete_cleanup_mismatch',
                'CDC paused backlog did not match the event batch': 'cdc_paused_backlog_mismatch',
                'CDC paused target changed': 'cdc_paused_target_changed',
                'CDC resume task progress mismatch': 'cdc_resume_progress_mismatch',
@@ -2310,7 +2336,7 @@ def parse_cdc_broker_group(text, group, topic):
                 member_sha256=hashlib.sha256(member.encode()).hexdigest())
 
 
-def cdc_checkpoint_offset(facts):
+def kafka_checkpoint_offset(facts):
     position = facts['position']
     identity = (facts['partition'], facts['type'], facts['version'])
     require(identity == ('0', 'kafka_offset', 'v1') and isinstance(position, dict)
@@ -2322,28 +2348,42 @@ def cdc_checkpoint_offset(facts):
     return int(position['values']['next_offset'])
 
 
-def cdc_broker_command(*arguments):
+def kafka_target_offset(facts, target_identity):
+    result = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh',
+                             'observe-kafka-target-position', canonical_uuid(facts['apply'])],
+                            cwd=ROOT, capture_output=True, text=True, timeout=20)
+    require(result.returncode == 0, 'Kafka target apply ledger unavailable')
+    row = json.loads(result.stdout)
+    require((row['partition'], row['type'], row['version'], row['source_identity'], row['target_identity'])
+            == ('0', 'kafka_offset', 'v1', facts['source'], target_identity),
+            'Kafka target apply ledger scope differs')
+    return row['next_offset']
+
+
+def infra_broker_command(*arguments, as_transfer=False):
     provider = os.environ['ADDP_INFRA_MESSAGE_PROVIDER']
-    identifier = os.environ['ADDP_ONLINE_CDC_BROKER_ID']
+    identifier = os.environ['ADDP_ONLINE_SELECTED_BROKER_ID']
     require(provider in {'redpanda', 'kafka'} and re.fullmatch(r'[0-9a-f]{64}', identifier),
             'selected Infra broker is unavailable')
+    user = 'transfer' if as_transfer else os.environ['INFRA_KAFKA_ADMIN_USERNAME']
+    password = os.environ['INFRA_KAFKA_TRANSFER_PASSWORD' if as_transfer else 'INFRA_KAFKA_ADMIN_PASSWORD']
     command = ['docker', 'run', '--rm', '--network', 'addp-network', '--entrypoint', '/usr/bin/rpk',
                os.environ['REDPANDA_IMAGE'], *arguments, '-X', 'brokers=platform-broker:29092',
-               '-X', 'user=' + os.environ['INFRA_KAFKA_ADMIN_USERNAME'], '-X', 'pass=' + os.environ['INFRA_KAFKA_ADMIN_PASSWORD'],
+               '-X', 'user=' + user, '-X', 'pass=' + password,
                '-X', 'sasl.mechanism=SCRAM-SHA-256']
     result = subprocess.run(command, capture_output=True, text=True, timeout=20)
-    require(result.returncode == 0, 'native CDC broker probe failed (' + arguments[0] + '/' + arguments[1] + ')')
+    require(result.returncode == 0, 'selected Infra broker read failed (' + arguments[0] + '/' + arguments[1] + ')')
     return result.stdout
 
 
 def cdc_broker_partition(topic):
-    topics = json.loads(cdc_broker_command('topic', 'describe', topic, '--print-partitions', '--format', 'json'))
+    topics = json.loads(infra_broker_command('topic', 'describe', topic, '--print-partitions', '--format', 'json'))
     require(len(topics) == 1 and len(topics[0]['partitions']) == 1, 'CDC broker topic shape differs')
     return topics[0]['partitions'][0]
 
 
-def cdc_selected_broker_image():
-    provider, broker_id = (os.environ[name] for name in ('ADDP_INFRA_MESSAGE_PROVIDER', 'ADDP_ONLINE_CDC_BROKER_ID'))
+def selected_infra_broker_image():
+    provider, broker_id = (os.environ[name] for name in ('ADDP_INFRA_MESSAGE_PROVIDER', 'ADDP_ONLINE_SELECTED_BROKER_ID'))
     broker, = json.loads(subprocess.check_output(['docker', 'inspect', broker_id], text=True, timeout=10))
     labels = broker['Config']['Labels']
     require(broker['Id'] == broker_id and broker['State']['Health']['Status'] == 'healthy'
@@ -2359,7 +2399,7 @@ def verify_cdc_broker_resume(client, tenant, task_id, engine_id, initial, faults
     require_transfer_fixture(tenant, task_id)
     platform = import_module('scripts.test.execution-retention-readonly-online')
     pg_id = os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID']
-    record(broker_image=cdc_selected_broker_image())
+    record(broker_image=selected_infra_broker_image())
 
     def platform_facts():
         statement = """BEGIN READ ONLY;
@@ -2382,27 +2422,16 @@ COMMIT;
                            variables={'tenant': tenant, 'task': task_id, 'engine': engine_id})
         return json.loads(raw) if raw else None
 
-    def target_offset(facts):
-        result = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh',
-                                 'observe-cdc-target-position', canonical_uuid(facts['apply'])],
-                                cwd=ROOT, capture_output=True, text=True, timeout=20)
-        require(result.returncode == 0, 'CDC target apply ledger unavailable')
-        row = json.loads(result.stdout)
-        require((row['partition'], row['type'], row['version'], row['source_identity'], row['target_identity'])
-                == ('0', 'kafka_offset', 'v1', facts['source'], 'public.continuous_cdc_target'),
-                'CDC target apply ledger scope differs')
-        return row['next_offset']
-
     def completed(execution, expected_offset=None):
         facts = platform_facts()
         if not facts or facts['active_execution'] != execution or facts['updated_execution'] != execution:
             return None
-        offset = cdc_checkpoint_offset(facts)
+        offset = kafka_checkpoint_offset(facts)
         if facts['position']['values'].get('initial_snapshot_completed') != 'true':
             return None
         if expected_offset is not None and expected_offset != offset:
             return None
-        ledger = target_offset(facts)
+        ledger = kafka_target_offset(facts, 'public.continuous_cdc_target')
         return (facts, offset) if ledger == offset else None
 
     initial_facts, initial_offset = until(lambda: completed(initial))
@@ -2411,7 +2440,7 @@ COMMIT;
             and re.fullmatch(r'__addp_cdc_consumer\.[A-Za-z0-9_.-]{1,230}', group)
             and initial_facts['generation'] == 1 and initial_facts['fencing'] > 0
             and initial_offset >= 2, 'original CDC generation binding differs')
-    before = until(lambda: parse_cdc_broker_group(cdc_broker_command('group', 'describe', group), group, topic))
+    before = until(lambda: parse_cdc_broker_group(infra_broker_command('group', 'describe', group), group, topic))
     require(before['latest'] == initial_offset and 0 <= before['earliest'] < initial_offset,
             'original target/Transfer position was not caught up with the broker')
     record(task_id=task_id, initial_execution=initial, capture_generation=initial_facts['generation'],
@@ -2423,7 +2452,7 @@ COMMIT;
         if latest < initial_offset + 3:
             return None
         require(latest == initial_offset + 3, 'unexpected CDC messages after Worker exit')
-        raw = cdc_broker_command('topic', 'consume', topic, '--partitions', '0', '--offset', str(initial_offset),
+        raw = infra_broker_command('topic', 'consume', topic, '--partitions', '0', '--offset', str(initial_offset),
                                  '--num', '3', '--format', '%p\\t%o\\t%v\\n')
         events = []
         for line in raw.splitlines():
@@ -2442,8 +2471,9 @@ COMMIT;
         delivered = until(read_new_records)
         stopped = platform_facts()
         require(stopped and stopped['apply'] == initial_facts['apply']
-                and stopped['updated_execution'] == initial and cdc_checkpoint_offset(stopped) == initial_offset
-                and target_offset(stopped) == initial_offset and physical('verify-cdc-initial'),
+                and stopped['updated_execution'] == initial and kafka_checkpoint_offset(stopped) == initial_offset
+                and kafka_target_offset(stopped, 'public.continuous_cdc_target') == initial_offset
+                and physical('verify-cdc-initial'),
                 'target or checkpoint advanced without the Worker')
         record(delivered_while_worker_offline=delivered, offline_platform_next_offset=initial_offset,
                offline_target_next_offset=initial_offset)
@@ -2464,7 +2494,7 @@ COMMIT;
         require(new_facts[field] == initial_facts[field], 'replacement changed CDC ' + field)
     require(new_facts['owner'] != initial_facts['owner'] and new_facts['fencing'] > initial_facts['fencing'],
             'replacement did not acquire a new fenced ownership')
-    after = until(lambda: parse_cdc_broker_group(cdc_broker_command('group', 'describe', group), group, topic))
+    after = until(lambda: parse_cdc_broker_group(infra_broker_command('group', 'describe', group), group, topic))
     require(after['latest'] == final_offset and after['member_sha256'] != before['member_sha256'],
             'replacement did not rejoin the exact consumer group and partition')
     require(events(client, f'{OWNER}/executions', initial) == old_events, 'expired execution accepted new events')
@@ -2559,7 +2589,7 @@ def verify_cdc_graceful_stop(client, mutate, compare, tenant, engine, selected, 
                               'http://127.0.0.1:8083/connectors'], capture_output=True, text=True, check=True, timeout=10)
         connectors = set(json.loads(raw.stdout))
         topics = {row['name']: (row['partitions'], row['replicas'])
-                  for row in json.loads(cdc_broker_command('topic', 'list', '--internal', '--format', 'json'))}
+                  for row in json.loads(infra_broker_command('topic', 'list', '--internal', '--format', 'json'))}
         observed = []
         for task, binding in zip(cases, bindings):
             source = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh', 'observe-cdc-stop-source',
@@ -2612,6 +2642,157 @@ def verify_cdc_graceful_stop(client, mutate, compare, tenant, engine, selected, 
             'capture_identity_sha256': [
                 {key: hashlib.sha256(value.encode()).hexdigest() for key, value in binding.items()} for binding in bindings],
             'stopped_target_rows_retained': True}
+
+
+def kafka_dlq_state(tenant, task_id):
+    require_transfer_fixture(tenant, task_id)
+    platform = import_module('scripts.test.execution-retention-readonly-online')
+    query = """BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
+SELECT jsonb_build_object(
+ 'checkpoint', (SELECT jsonb_build_object('apply', t.apply_identity, 'source', s.source_identity,
+  'partition', s.partition, 'type', s.position_type, 'version', s.position_version,
+  'position', s.position, 'updated_execution', s.updated_execution_id)
+  FROM transfer.transfer_tasks t JOIN transfer.sync_states s ON s.task_id=t.id
+  WHERE t.id=:'task'::bigint AND t.tenant_id=:'tenant'::bigint AND t.deleted_at IS NULL AND s.partition='0'),
+ 'letters', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+  'identity', d.identity, 'apply', d.apply_identity, 'source', d.source_identity,
+  'source_topic', d.source_topic, 'source_partition', d.source_partition, 'source_offset', d.source_offset,
+  'source_timestamp', d.source_timestamp, 'payload_topic', d.payload_topic, 'payload_partition', d.payload_partition,
+  'payload_offset', d.payload_offset, 'payload_available', d.payload_available, 'error_code', d.error_code,
+  'error_category', d.error_category, 'first_execution_id', d.first_execution_id,
+  'last_execution_id', d.last_execution_id, 'occurrence_count', d.occurrence_count))
+  FROM transfer.dead_letters d WHERE d.tenant_id=:'tenant'::bigint AND d.task_id=:'task'::bigint), '[]'::jsonb));
+COMMIT;
+"""
+    try:
+        return json.loads(platform.sql(query, expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID'],
+                                        variables={'tenant': tenant, 'task': task_id}))
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        raise SuiteError('DLQ control index or checkpoint unavailable') from None
+
+
+def verify_kafka_dlq_payload(tenant, task_id, execution_id, checkpoint, letter, source, payload):
+    schema = 'transfer.dead_letter/v1'
+    identity = canonical_uuid(letter['identity'])
+    require(checkpoint['apply'] == letter['apply'] and checkpoint['source'] == letter['source']
+            and letter['first_execution_id'] == letter['last_execution_id'] == execution_id
+            and letter['occurrence_count'] == 1 and letter['payload_available'] is True
+            and letter['error_code'] == 'incompatible_field_type' and letter['error_category'] == 'type_conversion',
+            'DLQ control row does not bind the exact execution or its record error')
+    source_topic, partition, offset = letter['source_topic'], letter['source_partition'], letter['source_offset']
+    require((source_topic, partition, offset) == ('continuous_events', '0', 0)
+            and (source['topic'], source['partition'], source['offset']) == (source_topic, int(partition), offset),
+            'DLQ source record position differs')
+    identity_input = uuid.UUID(letter['apply']).bytes
+    for field in (letter['source'], partition):
+        encoded = field.encode()
+        identity_input += struct.pack('>Q', len(encoded)) + encoded
+    identity_input += struct.pack('>q', offset)
+    computed = str(uuid.UUID(bytes=hashlib.sha1(identity_input, usedforsecurity=False).digest()[:16], version=5))
+    require(identity == computed and payload['key'] == identity
+            and (payload['topic'], payload['partition'], payload['offset'])
+            == (letter['payload_topic'], letter['payload_partition'], letter['payload_offset'])
+            and payload['headers'] == [{'key': 'addp-schema', 'value': schema}],
+            'DLQ physical payload reference or record identity differs')
+    envelope = json.loads(payload['value'])
+    expected_source = {'identity': letter['source'], 'topic': source_topic, 'partition': partition, 'offset': offset}
+    require(envelope['schema'] == schema and envelope['identity'] == identity
+            and (envelope['tenant_id'], envelope['task_id'], envelope['execution_id'], envelope['apply_identity'])
+            == (tenant, task_id, execution_id, letter['apply'])
+            and {key: envelope['source'].get(key) for key in expected_source} == expected_source,
+            'DLQ payload envelope does not bind the expected source and execution')
+    stamp = datetime.fromisoformat(letter['source_timestamp'])
+    require(datetime.fromisoformat(envelope['source']['timestamp']) == stamp
+            and datetime.fromtimestamp(source['timestamp'] / 1000, tz=timezone.utc) == stamp
+            and envelope['error']['code'] == letter['error_code'] and envelope['error']['category'] == letter['error_category'],
+            'DLQ source timestamp or error identity differs')
+    record = envelope['record']
+    key = source['key'].encode()
+    value = source['value'].encode()
+    headers = [(row['key'], row['value'].encode()) for row in source['headers']]
+    require(key == base64.b64decode(record['key_base64'], validate=True)
+            and value == base64.b64decode(record['value_base64'], validate=True)
+            and headers == [(row['key'], base64.b64decode(row['value_base64'], validate=True)) for row in record['headers']],
+            'DLQ payload changed source key, value or header bytes')
+    return {'identity_sha256': hashlib.sha256(identity.encode()).hexdigest(),
+            'record_schema': schema, 'source_partition': int(partition), 'source_offset': offset,
+            'payload_partition': payload['partition'], 'payload_offset': payload['offset'],
+            'key_sha256': hashlib.sha256(key).hexdigest(), 'value_sha256': hashlib.sha256(value).hexdigest(),
+            'value_bytes': len(value), 'headers_sha256': [hashlib.sha256(len(k.encode()).to_bytes(8, 'big') + k.encode() + v).hexdigest()
+                                                          for k, v in headers],
+            'error_code': letter['error_code'], 'error_category': letter['error_category']}
+
+
+def verify_kafka_dlq_online(client, foreign, tenant, task_id, other_task_id, execution_id):
+    topic = f'__addp_dlq.{tenant}.{task_id}'
+    target = 'public.continuous_kafka_graceful_target'
+
+    def committed(offset, target_check):
+        def observe():
+            state = kafka_dlq_state(tenant, task_id)
+            point = state['checkpoint']
+            if not point or point['updated_execution'] != execution_id or kafka_checkpoint_offset(point) != offset:
+                return None
+            ledger = kafka_target_offset(point, target)
+            return state if ledger == offset and physical(target_check) else None
+        return until(observe)
+
+    def source_record(offset):
+        result = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh', 'observe-dlq-source', str(offset)],
+                                cwd=ROOT, capture_output=True, text=True, timeout=20, check=True)
+        return json.loads(result.stdout)
+
+    require(physical('produce-dlq-invalid'), 'DLQ invalid source input was not published')
+    invalid = source_record(0)
+    require(invalid['key'] == 'fixture-invalid-key' and json.loads(invalid['value']).get('id') == 71
+            and len(invalid.get('headers', [])) == 1 and invalid['headers'][0]['key'] == 'fixture',
+            'DLQ source record does not match the fixed invalid fixture')
+    first = committed(1, 'verify-dlq-target-empty')
+    require(len(first['letters']) == 1, 'DLQ needs exactly one control row for the invalid input')
+    letter, = first['letters']
+    require((letter['payload_topic'], letter['payload_partition']) == (topic, 0)
+            and type(letter['payload_offset']) is int and letter['payload_offset'] >= 0,
+            'DLQ control index names an unexpected physical topic or partition')
+    observed = infra_broker_command('topic', 'consume', topic, '--partitions', '0', '--offset', str(letter['payload_offset']),
+                                    '--num', '1', '--format', 'json', as_transfer=True)
+    payload = verify_kafka_dlq_payload(tenant, task_id, execution_id, first['checkpoint'], letter, invalid, json.loads(observed))
+
+    require(physical('produce-dlq-valid'), 'DLQ following source input was not published')
+    valid = source_record(1)
+    require((valid['topic'], valid['partition'], valid['offset'], valid['key']) == ('continuous_events', 0, 1, 'fixture-valid-key')
+            and json.loads(valid['value']).get('id') == 72, 'DLQ following record did not match the source fixture')
+    last = committed(2, 'verify-dlq-target-valid')
+    require(last['letters'] == first['letters'] and (last['checkpoint']['apply'], last['checkpoint']['source'])
+            == (letter['apply'], letter['source']), 'DLQ forward progress changed the control or apply identity')
+
+    identity = letter['identity']
+    path = f'{OWNER}/task-definitions/{task_id}/dead-letters'
+    other = f'{OWNER}/task-definitions/{other_task_id}/dead-letters'
+    page = client.request('GET', path, (200,)).payload
+    detail_view = client.request('GET', path + '/' + identity, (200,)).payload
+    projected = {key: letter[key] for key in ('identity', 'first_execution_id', 'last_execution_id', 'source_topic',
+        'source_partition', 'source_offset', 'error_code', 'error_category', 'payload_available', 'occurrence_count')}
+    require(page == {'data': [detail_view], 'total': 1, 'page': 1, 'page_size': 20, 'total_pages': 1}
+            and set(detail_view) == projected.keys() | {'source_timestamp', 'first_observed_at', 'last_observed_at', 'error_message'}
+            and {key: detail_view[key] for key in projected} == projected
+            and datetime.fromisoformat(detail_view['source_timestamp']) == datetime.fromisoformat(letter['source_timestamp']),
+            'Gateway DLQ list and detail do not match the safe control view')
+    assert_safe(detail_view)
+    require(bool(detail_view['error_message']) and topic not in json.dumps(detail_view)
+            and invalid['key'] not in json.dumps(detail_view), 'Gateway DLQ view exposed private payload facts')
+    other_page = client.request('GET', other, (200,)).payload
+    require(other_page['total'] == 0 and other_page['data'] == [], 'Gateway DLQ list exposed another task identity')
+    for actor, hidden in ((client, other + '/' + identity), (foreign, path), (foreign, path + '/' + identity)):
+        rejected = actor.request('GET', hidden, (404,)).payload
+        assert_safe(rejected)
+        require('identity' not in rejected and 'data' not in rejected and identity not in json.dumps(rejected),
+                'Gateway DLQ rejection exposed a control row')
+
+    return {'task_id': task_id, 'other_task_id': other_task_id, 'execution_id': execution_id, **payload,
+            'transfer_next_offsets': [1, 2], 'target_next_offsets': [1, 2], 'invalid_absent_from_target': True,
+            'following_record_written': True, 'safe_gateway_list_and_detail': True,
+            'other_task_list_empty_and_detail_denied': True, 'foreign_list_and_detail_denied': True}
 
 
 def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_id, pg, kafka, report, checkpoint, faults, *, preparer):
@@ -2699,6 +2880,30 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             'ancestor_nodes_verified': len(boundary['ancestors']), 'scans': [], 'target_only_verified': False}
         def target_scan(kind, fields={'id', 'label'}):
             return wait_target_scan(pg, tenant, f'continuous_{kind}_target', fields, boundary)
+        if continuous_case == 'infra-broker-dlq':
+            report['infra_broker_dlq'] = {'provider': os.environ['ADDP_INFRA_MESSAGE_PROVIDER'],
+                                          'source_commit': os.environ['GITHUB_SHA'],
+                                          'broker_image': selected_infra_broker_image()}
+            phase('kafka_initial')
+            task_id = create('kafka-graceful')
+            other_task_id = create('kafka')
+            execution = launch(task_id)
+            phase('kafka_record_failure')
+            report['infra_broker_dlq'].update(verify_kafka_dlq_online(
+                client, foreign, tenant, task_id, other_task_id, execution))
+            compare(execution)
+            report['checks'].append('real_dlq_exact_payload_safe_projection_and_contiguous_progress')
+            phase('kafka_graceful')
+            mutate(client, f'{OWNER}/task-definitions/{task_id}/stop')
+            wait_status(client, execution, 'cancelled')
+            compare(execution, 'cancelled')
+            require(len(kafka_dlq_state(tenant, task_id)['letters']) == 1 and kafka_dlq_exists(tenant, task_id)
+                    and physical('verify-dlq-target-valid'),
+                    'ordinary Stop changed the retained DLQ or its target rows')
+            report['infra_broker_dlq']['retained_after_stop'] = True
+            graceful = (tenant, task_id, execution)
+            phase('cleanup')
+            return
         if continuous_case == 'infra-broker-graceful-stop':
             phase('cdc_initial')
             cases = []
@@ -2710,7 +2915,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
                 cases.append({'id': task_id, 'execution': execution, 'source': source, 'name': tasks[-1][2]})
             report['infra_broker_cdc'] = {'provider': os.environ['ADDP_INFRA_MESSAGE_PROVIDER'],
                                           'source_commit': os.environ['GITHUB_SHA'],
-                                          'broker_image': cdc_selected_broker_image()}
+                                          'broker_image': selected_infra_broker_image()}
             phase('cdc_stop')
             report['cdc_graceful_stop'] = verify_cdc_graceful_stop(client, mutate, compare, tenant, pg, *cases)
             report['checks'].append('cdc_graceful_worker_exit_precedes_owned_capture_cleanup_and_peer_keeps_syncing')
@@ -3029,7 +3234,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         phase('cleanup')
     finally:
         previously_uncertain = report['uncertain_mutation']
-        if continuous_case == 'infra-broker-graceful-stop' and scenario_failed:
+        if continuous_case in {'infra-broker-graceful-stop', 'infra-broker-dlq'} and scenario_failed:
             # Preserve the failed observation without reissuing Stop; the outer runner destroys the owned instance.
             report.update(cleanup='failed', cleanup_tasks=[], residual_resources=len(tasks))
             checkpoint()
@@ -3043,6 +3248,11 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             raise SuiteError('continuous task cleanup failed')
         if continuous_case != 'full' and clean and not scenario_failed:
             require(not report['uncertain_mutation'], 'an uncertain mutation cannot pass')
+            if continuous_case == 'infra-broker-dlq':
+                require(kafka_dlq_state(tenant, task_id) == {'checkpoint': None, 'letters': []}
+                        and physical('verify-dlq-target-valid'), 'deleted task left DLQ index or changed target rows')
+                report['infra_broker_dlq']['deleted_index_and_topic_target_retained'] = True
+                report['checks'].append('ordinary_stop_retains_dlq_then_delete_cleans_only_owned_state')
             report['result'] = 'passed'
             checkpoint()
     phase('deleted_history')
@@ -3074,11 +3284,12 @@ def main():
         require(os.environ.get('ADDP_ONLINE_TEST') == '1', 'standard Online entrypoint required')
         tenant = int(os.environ['ADDP_ONLINE_TEST_TENANT_ID'])
         case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
-        require(case in {'full', 'infra-broker-providers', 'infra-broker-graceful-stop'}, 'unknown continuous acceptance case')
-        provider_case = case != 'full'
+        require(case in {'full', 'infra-broker-providers', 'infra-broker-graceful-stop', 'infra-broker-dlq'},
+                'unknown continuous acceptance case')
+        needs_business_kafka = case in {'full', 'infra-broker-dlq'}
         pg = int(os.environ['ADDP_ONLINE_CONTINUOUS_PG_ENGINE_ID'])
-        kafka = None if provider_case else int(os.environ['ADDP_ONLINE_CONTINUOUS_KAFKA_ENGINE_ID'])
-        require(tenant > 1 and pg > 0 and (provider_case or kafka > 0 and pg != kafka),
+        kafka = int(os.environ['ADDP_ONLINE_CONTINUOUS_KAFKA_ENGINE_ID']) if needs_business_kafka else None
+        require(tenant > 1 and pg > 0 and (not needs_business_kafka or kafka > 0 and pg != kafka),
                 'dedicated Tenant and Engines required')
         run_id = os.environ['ADDP_ONLINE_TEST_RUN_ID']
         require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', run_id), 'invalid Run ID')

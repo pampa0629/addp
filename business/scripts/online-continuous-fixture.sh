@@ -106,6 +106,32 @@ PY
     esac
     printf '%s\n' "$records" | docker exec -i "$kafka" rpk topic produce continuous_events -X brokers=127.0.0.1:29094 >/dev/null
     ;;
+  produce-dlq-invalid|produce-dlq-valid|observe-dlq-source)
+    [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-dlq ]] || fail 'DLQ comparison case required'
+    owned "$kafka"
+    if [[ "$action" == observe-dlq-source ]]; then
+      [[ "${2:-}" == 0 || "${2:-}" == 1 ]] || fail 'exact fixture source offset required'
+      docker exec "$kafka" rpk topic consume continuous_events --partitions 0 --offset "$2" --num 1 \
+        --format json --pretty-print=false -X brokers=127.0.0.1:29094
+    else
+      if [[ "$action" == produce-dlq-invalid ]]; then
+        key=fixture-invalid-key
+        record='{"id":71,"label":{"canary":"business-value-sentinel-dlq-invalid"}}'
+      else
+        key=fixture-valid-key
+        record='{"id":72,"label":"business-value-sentinel-dlq-valid"}'
+      fi
+      printf '%s\n' "$record" | docker exec -i "$kafka" rpk topic produce continuous_events --partition 0 \
+        --key "$key" --header 'fixture:business-value-sentinel-dlq-header' -X brokers=127.0.0.1:29094 >/dev/null
+    fi
+    ;;
+  verify-dlq-target-empty|verify-dlq-target-valid)
+    [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-dlq ]] || fail 'DLQ comparison case required'
+    actual=$(psql_owned -q -c "SET statement_timeout='3s'; SELECT id,label FROM public.continuous_kafka_graceful_target ORDER BY id LIMIT 2;" 2>/dev/null) || exit 2
+    expected=''
+    if [[ "$action" == verify-dlq-target-valid ]]; then expected='72|business-value-sentinel-dlq-valid'; fi
+    [ "$actual" = "$expected" ] || exit 3
+    ;;
   mutate-cdc) psql_owned -c "UPDATE public.continuous_source SET label='business-value-sentinel-updated' WHERE id=1; DELETE FROM public.continuous_source WHERE id=2; INSERT INTO public.continuous_source VALUES (3,'business-value-sentinel-inserted');" >/dev/null ;;
   observe-cdc-source)
     # Private names originate in the exact Hosted task generation, never in a user query.
@@ -243,9 +269,10 @@ FROM (SELECT id,label,scan_extra FROM public.$table ORDER BY id LIMIT 3) AS actu
     [ "$actual" = '1|business-value-sentinel-sibling
 2|business-value-sentinel-sibling' ] || exit 1
     ;;
-  observe-cdc-target-position)
-    [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-providers &&
-       "${2:-}" =~ ^[0-9a-f-]{36}$ ]] || fail 'exact CDC target apply identity required'
+  observe-kafka-target-position)
+    [[ ( "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-providers ||
+       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-dlq ) &&
+       "${2:-}" =~ ^[0-9a-f-]{36}$ ]] || fail 'exact Kafka target apply identity required'
     psql_owned -q -v apply="$2" <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';

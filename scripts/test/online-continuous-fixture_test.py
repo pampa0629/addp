@@ -143,6 +143,31 @@ elif args[0]=='exec' and 'produce' in args:
         self.assertFalse(any('addp-continuous-kafka-online-disposable' in call for call in calls if call[0] == 'run'))
         self.assertEqual(self.run_fixture('stop', **case).returncode, 0)
 
+    def test_dlq_case_uses_independent_business_kafka_and_exact_source_and_target_probes(self):
+        case = {'ADDP_ONLINE_CONTINUOUS_CASE': 'infra-broker-dlq'}
+        result = self.run_fixture('start', **case)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kafka = json.loads((self.secret / 'continuous-kafka.json').read_text())
+        self.assertEqual(kafka['connection_info']['bootstrap_servers'], '127.0.0.1:29094')
+        self.assertNotEqual(self.run_fixture('produce-dlq-invalid').returncode, 0)
+        self.assertEqual(self.run_fixture('produce-dlq-invalid', **case).returncode, 0)
+        self.assertEqual(self.run_fixture('produce-dlq-valid', **case).returncode, 0)
+        self.assertEqual(self.run_fixture('observe-dlq-source', '0', **case).returncode, 0)
+        self.assertNotEqual(self.run_fixture('observe-dlq-source', '2', **case).returncode, 0)
+        self.assertEqual(self.run_fixture('verify-dlq-target-empty', PHYSICAL_ROWS='', **case).returncode, 0)
+        row = '72|business-value-sentinel-dlq-valid'
+        self.assertEqual(self.run_fixture('verify-dlq-target-valid', PHYSICAL_ROWS=row, **case).returncode, 0)
+        self.assertNotEqual(self.run_fixture('verify-dlq-target-valid', PHYSICAL_ROWS='71|invalid\n' + row, **case).returncode, 0)
+        calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        writes = [call for call in calls if 'produce' in call]
+        self.assertEqual(len(writes), 2)
+        self.assertEqual([call[call.index('--key') + 1] for call in writes], ['fixture-invalid-key', 'fixture-valid-key'])
+        self.assertTrue(all(call[call.index('--partition') + 1] == '0' for call in writes))
+        reads = [call for call in calls if 'consume' in call]
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(reads[0][reads[0].index('--offset') + 1], '0')
+        self.assertEqual(self.run_fixture('stop', **case).returncode, 0)
+
     def test_separate_source_descriptors_have_private_credentials_and_real_host_address(self):
         result = self.run_fixture('start')
         self.assertEqual(result.returncode, 0, result.stderr)

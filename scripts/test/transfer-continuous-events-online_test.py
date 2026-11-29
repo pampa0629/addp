@@ -1,4 +1,5 @@
 from datetime import timedelta
+import base64
 from copy import deepcopy
 from importlib import import_module
 import unittest
@@ -309,7 +310,7 @@ class ContinuousRunnerTest(unittest.TestCase):
                         patch.object(M, 'cdc_capture_binding', side_effect=[owned_binding, peer_binding, peer_binding]), \
                         patch.object(M, 'runtime_cleanup_facts', return_value=active), \
                         patch.object(M, 'cdc_connect_container', return_value='c' * 64), \
-                        patch.object(M, 'cdc_broker_command', side_effect=[json.dumps(topics), json.dumps(after)]), \
+                        patch.object(M, 'infra_broker_command', side_effect=[json.dumps(topics), json.dumps(after)]), \
                         patch.object(M.subprocess, 'run', side_effect=calls), patch.object(M, 'wait_status'), \
                         patch.object(M, 'cdc_stop_receipts', return_value=receipts), \
                         patch.object(M, 'physical', return_value=True) as physical:
@@ -344,6 +345,54 @@ class ContinuousRunnerTest(unittest.TestCase):
         self.assertEqual(sql.call_args.kwargs['variables'], {'tenant': 2, 'task': 7, 'execution': UUID})
         with self.assertRaises(M.SuiteError):
             M.cdc_stop_receipts(3, 7, UUID)
+        sql.assert_called_once()
+
+    def test_dlq_exact_reference_and_original_bytes_never_enter_the_summary(self):
+        source_identity = 'addp://engine/10/path/continuous_events?type=topic'
+        identity = '557ff775-8c07-5d85-81c3-e2559a11ab46'
+        stamp = '2026-11-29T00:00:00.123Z'
+        source = {'topic': 'continuous_events', 'partition': 0, 'offset': 0,
+                  'timestamp': 1795910400123, 'key': 'private-key', 'value': 'private-value',
+                  'headers': [{'key': 'header', 'value': 'private-header'}]}
+        facts = {'apply': UUID, 'source': source_identity}
+        letter = {**facts, 'identity': identity, 'first_execution_id': UUID, 'last_execution_id': UUID,
+                  'source_topic': source['topic'], 'source_partition': '0', 'source_offset': 0, 'source_timestamp': stamp,
+                  'payload_topic': '__addp_dlq.2.7', 'payload_partition': 0, 'payload_offset': 8, 'payload_available': True,
+                  'error_code': 'incompatible_field_type', 'error_category': 'type_conversion', 'occurrence_count': 1}
+        schema = 'transfer.dead_letter/v1'
+        record = {'key_base64': base64.b64encode(source['key'].encode()).decode(),
+                  'value_base64': base64.b64encode(source['value'].encode()).decode(),
+                  'headers': [{'key': 'header', 'value_base64': base64.b64encode(b'private-header').decode()}]}
+        envelope = {'schema': schema, 'identity': identity, 'tenant_id': 2, 'task_id': 7, 'execution_id': UUID,
+                    'apply_identity': UUID, 'source': {'identity': source_identity, 'topic': source['topic'],
+                        'partition': '0', 'offset': 0, 'timestamp': stamp}, 'record': record,
+                    'error': {'code': letter['error_code'], 'category': letter['error_category']}}
+        payload = {'topic': letter['payload_topic'], 'partition': 0, 'offset': 8, 'key': identity,
+                   'headers': [{'key': 'addp-schema', 'value': schema}], 'value': json.dumps(envelope)}
+        proof = M.verify_kafka_dlq_payload(2, 7, UUID, facts, letter, source, payload)
+        self.assertEqual((proof['source_offset'], proof['payload_offset'], proof['value_bytes']), (0, 8, 13))
+        self.assertEqual(len(proof['identity_sha256']), 64)
+        serialized = json.dumps(proof)
+        for private in (identity, source_identity, 'private-key', 'private-value', 'private-header', '__addp_dlq'):
+            self.assertNotIn(private, serialized)
+        for changed in ({'key': UUID}, {'offset': 9},
+                        {'value': json.dumps({**envelope, 'record': {**record, 'headers': []}})},
+                        {'value': json.dumps({**envelope, 'source': {**envelope['source'], 'offset': 1}})},
+                        {'value': json.dumps({**envelope, 'record': {**record, 'value_base64': 'eA=='}})}):
+            with self.subTest(changed=list(changed)), self.assertRaises(M.SuiteError):
+                M.verify_kafka_dlq_payload(2, 7, UUID, facts, letter, source, {**payload, **changed})
+
+    def test_dlq_observer_reads_control_reference_and_checkpoint_in_exact_scope(self):
+        sample = {'letters': [], 'checkpoint': None}
+        sql = self.mock_scan_observer(sample)
+        self.assertEqual(M.kafka_dlq_state(2, 7), sample)
+        query, = sql.call_args.args
+        self.assertTrue(query.startswith('BEGIN READ ONLY;'))
+        self.assertIn("d.tenant_id=:'tenant'::bigint AND d.task_id=:'task'::bigint", query)
+        self.assertIn("'payload_offset', d.payload_offset", query)
+        self.assertEqual(sql.call_args.kwargs['variables'], {'tenant': 2, 'task': 7})
+        with self.assertRaises(M.SuiteError):
+            M.kafka_dlq_state(3, 7)
         sql.assert_called_once()
 
     def test_hard_exit_requires_exact_old_session_refusal_and_no_delete_intent(self):
@@ -1139,11 +1188,11 @@ await run(selected,card,page,expect,{name:'owned-target'},{destination_id:9});
         identity = {'partition': '0', 'type': 'kafka_offset', 'version': 'v1'}
         position = {**identity, 'values': {'next_offset': '9007199254740993', 'initial_snapshot_completed': 'true'}}
         facts = {**identity, 'position': position}
-        self.assertEqual(M.cdc_checkpoint_offset(facts), 9007199254740993)
+        self.assertEqual(M.kafka_checkpoint_offset(facts), 9007199254740993)
         for wrong in ({**identity, 'next_offset': '2'}, dict(position, partition='1'),
                       dict(position, values={'next_offset': 2}), dict(position, values={'next_offset': '02'})):
             with self.subTest(wrong=wrong), self.assertRaises(M.SuiteError):
-                M.cdc_checkpoint_offset(dict(facts, position=wrong))
+                M.kafka_checkpoint_offset(dict(facts, position=wrong))
         self.assertEqual(M.failure_diagnostic('cdc_initial', M.SuiteError('CDC platform checkpoint shape differs')),
                          {'phase': 'cdc_initial', 'reason': 'cdc_platform_checkpoint_shape_mismatch'})
 

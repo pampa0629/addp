@@ -14,7 +14,7 @@ source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
 case "$continuous_case" in
   full) ;;
-  infra-broker-providers|infra-broker-graceful-stop)
+  infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
     case "${ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER:?}" in
       redpanda|kafka) export ADDP_INFRA_MESSAGE_PROVIDER="$ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER" ;;
       *) fail 'unknown Infra broker selection' ;;
@@ -49,11 +49,11 @@ if [[ "$continuous_case" != full ]]; then
   for service in "$other" "$other-init"; do
     ! docker container inspect "addp-$service" >/dev/null 2>&1 || fail 'unselected Infra broker service exists'
   done
-  ADDP_ONLINE_CDC_BROKER_ID=$(docker inspect --format '{{.Id}}' "addp-$selected")
-  [[ "$ADDP_ONLINE_CDC_BROKER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted CDC requires the exact selected broker'
+  ADDP_ONLINE_SELECTED_BROKER_ID=$(docker inspect --format '{{.Id}}' "addp-$selected")
+  [[ "$ADDP_ONLINE_SELECTED_BROKER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted requires the exact selected broker'
   [[ $(docker inspect --format '{{.State.ExitCode}}/{{.State.Status}}' "addp-$selected-init") == 0/exited ]] ||
     fail 'selected broker initializer did not succeed'
-  export ADDP_ONLINE_CDC_BROKER_ID
+  export ADDP_ONLINE_SELECTED_BROKER_ID
 else
   ADDP_ONLINE_DLQ_REDPANDA_ID=$(docker inspect --format '{{.Id}}' addp-redpanda)
   [[ "$ADDP_ONLINE_DLQ_REDPANDA_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted DLQ requires the exact Infra Kafka container ID'
@@ -64,7 +64,7 @@ ADDP_ONLINE_CDC_CONNECT_ID=$(docker inspect --format '{{.Id}}' addp-kafka-connec
 export ADDP_ONLINE_CDC_CONNECT_ID
 if [[ "$continuous_case" != full ]]; then
   [[ $(git rev-parse HEAD) == "${GITHUB_SHA:?}" ]] || fail 'CDC provider source identity mismatch'
-  [[ $(docker inspect --format '{{.State.Health.Status}}' "$ADDP_ONLINE_CDC_BROKER_ID") == healthy ]] ||
+  [[ $(docker inspect --format '{{.State.Health.Status}}' "$ADDP_ONLINE_SELECTED_BROKER_ID") == healthy ]] ||
     fail 'selected broker is unhealthy'
   docker run --rm --network addp-network --entrypoint /usr/bin/rpk "$REDPANDA_IMAGE"     topic describe "$KAFKA_CONNECT_CONFIG_TOPIC" --print-partitions --format json     -X brokers=platform-broker:29092 -X "user=$INFRA_KAFKA_ADMIN_USERNAME"     -X "pass=$INFRA_KAFKA_ADMIN_PASSWORD" -X sasl.mechanism=SCRAM-SHA-256 |
     jq -e 'length == 1 and .[0].partitions[0].high_watermark >= 0' >/dev/null
@@ -76,7 +76,7 @@ fixture_owned=1
 run_logged bash business/scripts/online-continuous-fixture.sh start
 # Reject invalid private descriptors before spending time on application builds.
 engines=(pg)
-if [[ "$continuous_case" == full ]]; then engines+=(kafka); fi
+if [[ "$continuous_case" == full || "$continuous_case" == infra-broker-dlq ]]; then engines+=(kafka); fi
 run_logged python3 -c 'import importlib,sys; from pathlib import Path; module=importlib.import_module("scripts.test.online-engine-registration"); [module.load_descriptor(Path(sys.argv[1])/f"continuous-{kind}.json") for kind in sys.argv[2:]]' "$ADDP_ONLINE_SECRET_DIR" "${engines[@]}"
 application_owned=1
 hosted_start_native_modules -security -transfer -monitor

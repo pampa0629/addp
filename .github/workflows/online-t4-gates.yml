@@ -310,7 +310,7 @@ on:
         required: false
         type: string
       native_case:
-        description: Explicit cleanup-native-effects case, or infra-broker-providers / infra-broker-graceful-stop for transfer-continuous-events
+        description: Explicit cleanup-native-effects case, or infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events
         required: false
         type: string
       graph_case:
@@ -1486,7 +1486,7 @@ jobs:
           details-file: ${{ runner.temp }}/addp-online-${{ github.run_id }}/summary.txt
 
   continuous-hosted-t4:
-    name: Online T4 (transfer-continuous-events, Linux x86_64)${{ contains(fromJSON('["infra-broker-providers","infra-broker-graceful-stop"]'), inputs.native_case) && format(' / {0}', matrix.message_provider) || '' }}
+    name: Online T4 (transfer-continuous-events, Linux x86_64)${{ contains(fromJSON('["infra-broker-providers","infra-broker-graceful-stop","infra-broker-dlq"]'), inputs.native_case) && format(' / {0}', matrix.message_provider) || '' }}
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'transfer-continuous-events'
     concurrency:
       group: online-t4-transfer-continuous-events-${{ matrix.message_provider }}
@@ -1494,7 +1494,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        message_provider: ${{ fromJSON(contains(fromJSON('["infra-broker-providers","infra-broker-graceful-stop"]'), inputs.native_case) && '["redpanda","kafka"]' || '["redpanda"]') }}
+        message_provider: ${{ fromJSON(contains(fromJSON('["infra-broker-providers","infra-broker-graceful-stop","infra-broker-dlq"]'), inputs.native_case) && '["redpanda","kafka"]' || '["redpanda"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -1544,7 +1544,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: online-t4-transfer-continuous-events-${{ github.run_id }}${{ contains(fromJSON('["infra-broker-providers","infra-broker-graceful-stop"]'), inputs.native_case) && format('-{0}', matrix.message_provider) || '' }}
+          name: online-t4-transfer-continuous-events-${{ github.run_id }}${{ contains(fromJSON('["infra-broker-providers","infra-broker-graceful-stop","infra-broker-dlq"]'), inputs.native_case) && format('-{0}', matrix.message_provider) || '' }}
           path: |
             ${{ runner.temp }}/addp-online-${{ github.run_id }}/
             logs/
