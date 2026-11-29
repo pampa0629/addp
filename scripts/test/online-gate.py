@@ -1548,6 +1548,16 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_FLOW_ACCUMULATION_WEIGHTED_D8_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-flow-accumulation-area-d8-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_FLOW_ACCUMULATION_AREA_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-stream-to-vector-d8-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_STREAM_TO_VECTOR_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-snap-pour-points-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_SNAP_POUR_POINTS_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-stream-link-d8-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_STREAM_LINK_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-subcatchments-d8-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_SUBCATCHMENTS_D8_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-watershed-d8-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_WATERSHED_D8_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-hand-d8-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_HAND_D8_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-proximity-orthogonal-persistence":

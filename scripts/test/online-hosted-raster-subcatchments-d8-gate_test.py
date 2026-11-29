@@ -1,6 +1,6 @@
 import importlib
-base=importlib.import_module('scripts.test.online-hosted-raster-contour-gate_test')
+base=importlib.import_module('scripts.test.online-hosted-raster-stream-shreve-d8-gate_test')
 
 
-class HostedSubcatchmentsD8GateTest(base.HostedContourGateTest):
+class HostedSubcatchmentsD8GateTest(base.HostedStreamShreveD8GateTest):
     prefix='subcatchments-d8'

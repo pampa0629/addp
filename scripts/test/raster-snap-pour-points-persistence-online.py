@@ -19,6 +19,15 @@ source_edges=importlib.import_module('scripts.test.raster-disk-pressure-online')
 support=raster.support
 obj,array,positive,SuiteError=raster.obj,raster.array,raster.positive,raster.SuiteError
 SUITE=fixture.SUITE
+view=importlib.import_module('scripts.test.raster-viewshed-persistence-online')
+CLEANUP_RESERVE_SECONDS=45
+
+
+class PreparedMetadata(view.PreparedViewshedMetadata):
+    prefix='snap-pour-points'
+    suite=SUITE
+    fixture=fixture
+
 
 
 class DiagnosticClient(rasterize.DiagnosticClient):
@@ -132,9 +141,9 @@ def invalid_diagnostic(repository,env,identifier,problem,language,timeout):
     raise SuiteError('missing exact snapping task and submitted-language diagnostic')
 
 
-def physical(repository,env,names):
+def physical(repository,env,names,*,timeout=150):
     result=subprocess.run([sys.executable,'business/scripts/online-raster-snap-pour-points-fixture.py','verify',*names],
-        cwd=repository,env=dict(env),text=True,capture_output=True,timeout=150)
+        cwd=repository,env=dict(env),text=True,capture_output=True,timeout=min(150,timeout))
     if result.returncode:raise SuiteError('independent raster pour-point snapping physical verification failed: '+result.stderr[-1000:])
     return obj(json.loads(result.stdout),'raster pour-point snapping physical evidence')
 
@@ -146,66 +155,87 @@ def check_physical(native,previous):
             if fact.get(key) is not True:raise SuiteError('missing strict D8 physical evidence: '+key)
 
 
-def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runner=invalid_diagnostic):
-    timeout=float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS','600'))
-    tenant=positive(env['ADDP_ONLINE_TEST_TENANT_ID'],'tenant')
-    if tenant<=1:raise SuiteError('raster pour-point snapping acceptance forbids the default tenant')
-    identity=raster.validate_identity(client,tenant,required_permissions=raster.EDITOR_PERMISSIONS)
+def _run_scenario(repository,env,client,identity,tenant,physical_runner,diagnostic_runner,
+                  prepare_metadata,operation_deadline,remaining):
+    producer_env={key:value for key,value in env.items() if key!='ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}
     engine=positive(env['ADDP_ONLINE_SNAP_POUR_POINTS_NFS_ENGINE_ID'],'NFS engine')
     scopes={name:f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
-    source_scan=support.wait_for_meta_scan(client,engine,time.monotonic()+timeout,scope={'targets':list(scopes.values())})
-    items={name:support.find_fixture_item(client,engine,name,'raster pour-point snapping source') for name in fixture.SOURCES}
+    initializer,source_identity=view.source_scan_client(env,client,identity,remaining)
+    source_scan=support.wait_for_meta_scan(initializer,engine,operation_deadline,scope={'targets':list(scopes.values())})
+    scanned=raster.wait_execution(initializer,'meta',source_scan,remaining())
+    source_scan_identity=validate_scan(scanned,source_scan,None,tenant,int(source_identity['principal_id']),engine)
+    directory=Path(env['ADDP_ONLINE_ARTIFACT_DIR'])
+    view.immutable(directory/'meta-source-scan.json',view.encoded(scanned))
+    view.check_scan_inventory(client,initializer,source_scan,[])
+    metadata=prepare_metadata(engine,source_scan)
+    items={name:metadata.find(name) for name in fixture.SOURCES}
     sources={name:scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
-    before={name:client.request('GET',f'/api/v1/meta/items/{item["id"]}',(200,)).payload for name,item in items.items()}
+    before={name:metadata.snapshot(item['id']) for name,item in items.items()}
+    view.immutable(directory/'source-meta-before.json',view.encoded(before))
     runtimes=array(client.request('GET','/api/v1/develop/workflow-engines',(200,)).payload,'workflow engines')
     selected=[r for r in runtimes if r.get('engine_type')=='geopython_workflow' and r.get('connection_status')=='online']
     if len(selected)!=1:raise SuiteError('expected exactly one online product GeoPython Runtime')
     runtime=positive(selected[0].get('id'),'Runtime engine')
     parent=f'addp://engine/{engine}/path/outputs?type=directory'
-    cases,names,previous,scans=[],[],{},[]
+    cases,names,previous,scans,target_meta=[],[],{},[],{}
     for name in fixture.TARGETS:
         expectation=fixture.artifact_expectation(name)
         target=f'addp://engine/{engine}/path/outputs/{name}?type=file'
-        identifier=raster.submit(client,runtime,definition(sources,parent,name))
-        execution=raster.wait_execution(client,'develop',identifier,timeout)
+        workflow=definition(sources,parent,name)
+        language='zh-cn' if len(cases)%2==0 else 'en'
+        identifier=raster.submit(SubmittedLanguageClient(client,language),runtime,workflow,
+                                 execution_timeout=min(180,max(1,int(remaining()))))
+        execution=raster.wait_execution(client,'develop',identifier,remaining())
+        view.current(execution,identity,identifier,workflow,runtime,language,'success')
         inputs=case_inputs(name)
         facts,scan=raster.validate_success(execution,[sources[n] for n in inputs],target,'create',expectation,resource_type='file')
-        if scan in scans:raise SuiteError('automatic output scans must be distinct')
+        if scan==source_scan or scan in scans:raise SuiteError('automatic output scans must be distinct')
         scans.append(scan)
-        scanned=raster.wait_execution(client,'meta',scan,timeout)
+        scanned=raster.wait_execution(client,'meta',scan,remaining())
         scan_identity=validate_scan(scanned,scan,identifier,tenant,int(identity['principal_id']),engine)
         monitor=obj(client.request('GET',f'/api/v1/monitor/executions/by-execution-id/{identifier}',(200,)).payload,'Monitor execution')
-        if monitor.get('status')!='success' or monitor.get('module')!='develop' or obj(monitor.get('metadata'),'Monitor metadata').get('lineage_facts')!=facts:
+        view.readonly.actor(monitor,identity,'develop')
+        if monitor.get('execution_id')!=identifier or monitor.get('status')!='success' or monitor.get('module')!='develop' or obj(monitor.get('metadata'),'Monitor metadata').get('lineage_facts')!=facts:
             raise SuiteError('Monitor status, owner or lineage differs')
-        names.append(name);native=physical_runner(repository,env,names);check_physical(native,previous);previous=native['targets'].copy()
-        target_item=support.find_fixture_item(client,engine,'outputs/'+name,'raster COG')
-        item=obj(client.request('GET',f'/api/v1/meta/items/{target_item["id"]}',(200,)).payload,'target detail')
+        names.append(name);native=physical_runner(repository,producer_env,names,timeout=remaining());check_physical(native,previous);previous=native['targets'].copy()
+        target_item=metadata.find('outputs/'+name,binding={'execution':identifier,'scan':scan,'locator':target})
+        item=metadata.snapshot(target_item['id'])
+        target_meta[item['id']]=item
+        if not cases and (set(native['sources'])!=set(before) or any(
+            type(before[n].get('size_bytes'))is not int or before[n]['size_bytes']!=fact['size_bytes']
+            for n,fact in native['sources'].items())):
+            raise SuiteError('D8 source physical and exact Meta sizes differ')
         raster.validate_target_item(item,expectation,native['targets'][name])
         artifact=obj(obj(execution['metadata'].get('result'),'result').get('final_result'),'artifact')
         sizes=raster.strict_sizes(artifact,native['targets'][name],item,name)
-        lineage=[raster.wait_lineage(client,items[n]['id'],item['id'],identifier,timeout) for n in inputs]
+        lineage=[{'source_item_id':items[n]['id'],'target_item_id':item['id'],'execution_id':identifier} for n in inputs]
         cases.append({'name':name,'execution_id':identifier,'automatic_scan_execution_id':scan,'target_locator':target,
             'target_item_id':item['id'],'size_evidence':sizes,'physical':native['targets'][name],
             'lineage':lineage,'scan_identity':scan_identity,'monitor_verified':True})
+    view.collect_public_lineage(client,[edge for case in cases for edge in case['lineage']],remaining)
+    view.check_scan_inventory(client,initializer,source_scan,scans)
     before_scans=scan_ids(client)
-    if before_scans!=sorted([source_scan,*scans]):raise SuiteError('unexpected source or output scan')
     failures=[]
     old_edges={name:source_edges(client,item['id']) for name,item in items.items()}
     for problem in FAILURES:
         for language in ('zh-cn','en'):
-            identifier=raster.submit(SubmittedLanguageClient(client,language),runtime,definition(sources,parent,'snap.cog.tif',invalid=problem,language=language))
-            failed=raster.wait_execution(client,'develop',identifier,timeout,expected='failed')
+            workflow=definition(sources,parent,'snap.cog.tif',invalid=problem,language=language)
+            identifier=raster.submit(SubmittedLanguageClient(client,language),runtime,workflow,
+                                     execution_timeout=min(180,max(1,int(remaining()))))
+            failed=raster.wait_execution(client,'develop',identifier,remaining(),expected='failed')
+            view.current(failed,identity,identifier,workflow,runtime,language,'failed')
             if obj(failed.get('error_details'),'failed error').get('category')!='execution_failed':
                 raise SuiteError('pour-point snapping failure has the wrong error category')
-            diagnostic=diagnostic_runner(repository,env,identifier,problem,language,timeout)
+            diagnostic=diagnostic_runner(repository,producer_env,identifier,problem,language,remaining())
             observed=obj(client.request('GET',f'/api/v1/monitor/executions/by-execution-id/{identifier}',(200,)).payload,'failed Monitor execution')
-            if (observed.get('status')!='failed' or observed.get('module')!='develop'
+            view.readonly.actor(observed,identity,'develop')
+            if (observed.get('execution_id')!=identifier or observed.get('status')!='failed' or observed.get('module')!='develop'
                 or obj(observed.get('error_details'),'Monitor failure').get('category')!='execution_failed'
                 or obj(observed.get('metadata'),'failed Monitor metadata').get('lineage_facts',{}).get('outputs')):
                 raise SuiteError('Monitor failed status/category or absence of output lineage differs')
             opposite=SubmittedLanguageClient(client,'en' if language=='zh-cn' else 'zh-cn')
-            queried=raster.wait_execution(opposite,'develop',identifier,timeout,expected='failed')
-            if queried.get('error')!=failed.get('error') or queried.get('error_details')!=failed.get('error_details'):
+            queried=raster.wait_execution(opposite,'develop',identifier,remaining(),expected='failed')
+            if any(queried.get(key)!=failed.get(key) for key in ('error_msg','error_details','execution_config')):
                 raise SuiteError('query language rewrote stored failure')
             failed_result=obj(failed.get('metadata'),'failed metadata').get('result')
             if failed_result is not None:failed_result=obj(failed_result,'failed result')
@@ -216,15 +246,64 @@ def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runne
                 raise SuiteError('invalid parameter added derived lineage')
             if failed.get('metadata',{}).get('lineage_facts',{}).get('outputs'):
                 raise SuiteError('invalid parameter published output lineage')
-            native=physical_runner(repository,env,names);check_physical(native,previous)
+            native=physical_runner(repository,producer_env,names,timeout=remaining());check_physical(native,previous)
             failures.append({'problem':problem,'language':language,'execution_id':identifier,'status':'failed','no_publication_or_scan_or_lineage':True,'monitor_verified':True,'query_language_did_not_rewrite_failure':True,'diagnostic':diagnostic})
-    for name,item in items.items():
-        if client.request('GET',f'/api/v1/meta/items/{item["id"]}',(200,)).payload!=before[name]:
-            raise SuiteError('source metadata changed')
+    after={name:metadata.snapshot(item['id']) for name,item in items.items()}
+    view.immutable(directory/'source-meta-after.json',view.encoded(after))
+    if before!=after or {key:metadata.snapshot(key) for key in target_meta}!=target_meta:
+        raise SuiteError('source or prior target metadata changed')
+    view.check_scan_inventory(client,initializer,source_scan,scans)
+    if (len(cases),len(failures))!=(8,26):
+        raise SuiteError('exact D8 accumulation success and bilingual refusal counts differ')
     return {'schema_version':'addp.'+SUITE+'/v1','suite':SUITE,'result':'passed','run_id':env['ADDP_ONLINE_TEST_RUN_ID'],
-        'identity':identity,'sources':sources,'source_scan_execution_id':source_scan,'source_unchanged':True,
+        'identity':identity,'sources':sources,'source_scan_execution_id':source_scan,'source_scan_identity':source_scan_identity,
+        'source_unchanged':True,'metadata_evidence':metadata.path.name,
         'cases':cases,'failed_parameters':failures,
         'physical':native,'cleanup_boundary':'owned NFS export/directory and disposable deployment; no business DELETE acceptance'}
+
+
+def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runner=invalid_diagnostic):
+    deadline=float(env.get('ADDP_ONLINE_SNAP_POUR_POINTS_DEADLINE','nan'))
+    if env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS','600')!='600' or not 0<deadline-time.monotonic()<=600:
+        raise SuiteError('D8 watershed and stream topology require the fixed 600-second Online gate deadline')
+    operation_deadline=deadline-CLEANUP_RESERVE_SECONDS
+
+    def remaining():
+        left=operation_deadline-time.monotonic()
+        if left<=0:raise SuiteError('D8 watershed or stream phase budget exhausted')
+        return left
+
+    client=view.BudgetClient(client,remaining)
+    tenant=positive(env['ADDP_ONLINE_TEST_TENANT_ID'],'tenant')
+    if tenant<=1:raise SuiteError('raster pour-point snapping acceptance forbids the default tenant')
+    identity=raster.validate_identity(client,tenant,required_permissions=raster.EDITOR_PERMISSIONS)
+    metadata=None
+    primary=None
+
+    def prepare_metadata(engine,scan):
+        nonlocal metadata
+        metadata=PreparedMetadata(env,client,engine,identity,scan,remaining,grant_remaining=lambda:deadline-time.monotonic())
+        return metadata
+
+    try:
+        report=_run_scenario(repository,env,client,identity,tenant,physical_runner,diagnostic_runner,
+                             prepare_metadata,operation_deadline,remaining)
+    except BaseException as failure:
+        primary=failure
+        raise
+    finally:
+        operation_deadline=deadline-1
+        if metadata is not None:
+            try:
+                metadata.cleanup()
+            except BaseException as failure:
+                if primary is None:raise
+                detail=str(primary) if isinstance(primary,SuiteError) else type(primary).__name__
+                raise SuiteError(detail+'; metadata cleanup also failed: '+type(failure).__name__) from primary
+    remaining()
+    report['business_budget_ms']=600000
+    report['elapsed_ms']=round((time.monotonic()-(deadline-600))*1000)
+    return report
 
 
 def main():

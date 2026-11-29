@@ -4559,12 +4559,12 @@ def validate_raster_stream_to_vector_d8_profile(repository: Path, registered: se
         or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('D8 stream vectorization requires a manual isolated Hosted NFS job')
     required = {
-        'scripts/test/online-hosted-raster-stream-to-vector-d8-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'online-raster-stream-to-vector-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
-        'scripts/test/raster-stream-to-vector-d8-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'validate_success(execution', 'vector_persistence.validate_item', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'scan_ids(client)!=before_scans', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'case_inputs(name)', 'stream_raster', 'stream_band', 'elevation_unit', 'complete_geometry_attributes_verified', 'independent_edge_coverage_verified', 'terminal_confluence_verified', 'metre_lengths_verified', 'empty_schema_crs_verified', 'skipped_terminal_link_ids', 'RasterArtifact'),
+        'scripts/test/online-hosted-raster-stream-to-vector-d8-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-stream-to-vector-d8-persistence', 'online_raster_lineage.py prepare', '--wait-protection-owners develop,manager', 'online-raster-stream-to-vector-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
+        'scripts/test/raster-stream-to-vector-d8-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'validate_success(execution', 'vector_persistence.validate_item', 'validate_scan(scanned,scan,identifier', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_STREAM_TO_VECTOR_D8_DEADLINE', 'source_edges(client', 'scan_ids(client)!=before_scans', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'case_inputs(name)', 'stream_raster', 'stream_band', 'elevation_unit', 'complete_geometry_attributes_verified', 'independent_edge_coverage_verified', 'terminal_confluence_verified', 'metre_lengths_verified', 'empty_schema_crs_verified', 'skipped_terminal_link_ids', 'RasterArtifact'),
         'business/scripts/online-raster-stream-to-vector-d8-fixture.py': ('NFSExport', 'owned_root', 'expected_lines', 'Counter(edges.items())', 'complete centre coordinates', 'Integer64', 'GetSpatialRef', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'isolated-streams.tif', 'mixed-streams.tif', 'foot.gpkg', 'survey.gpkg', 'empty.gpkg', 'invalid.gpkg'),
         'scripts/utils/online_nfs_fixture.py': ('root_squash', 'nfs_export_removed', 'owned_root'),
         'engines/geopython-workflow/test_online_stream_to_vector_d8_fixture.py': ('test_stream_to_vector_d8_persistence_real_gdal_eight_gpkg_chains_and_complete_edges', 'test_stream_to_vector_d8_persistence_oracle_rejects_corruption', 'test_stream_to_vector_d8_persistence_twenty_precise_failures_no_publication'),
-        'Makefile': ('@$(MAKE) test-raster-stream-to-vector-d8-online-runner', 'test_online_stream_to_vector_d8_fixture.py', 'scripts/test/raster-stream-to-vector-d8-persistence-online_test.py', 'scripts/test/online-raster-stream-to-vector-d8-fixture_test.py', 'scripts/test/online-hosted-raster-stream-to-vector-d8-gate_test.py', 'test_stream_to_vector_d8_requires_manual_nfs_complete_edges_and_regressions'),
+        'Makefile': ('@$(MAKE) test-raster-stream-to-vector-d8-online-runner', 'test_online_stream_to_vector_d8_fixture.py', 'scripts/test/raster-stream-to-vector-d8-persistence-online_test.py', 'scripts/test/online-raster-stream-to-vector-d8-fixture_test.py', 'scripts/test/online-hosted-raster-stream-to-vector-d8-gate_test.py', 'test-raster-stream-to-vector-d8-preparation', 'RasterHostedSourcePreparation/raster-stream-to-vector-d8-persistence', 'test_stream_to_vector_d8_requires_manual_nfs_complete_edges_and_regressions'),
     }
     for relative, fragments in required.items():
         path = repository / relative
@@ -4587,12 +4587,12 @@ def validate_raster_stream_link_d8_profile(repository: Path, registered: set[str
     required = {
         'scripts/test/online-hosted-raster-stream-link-d8-gate.sh': (
             'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount',
-            '--suite raster-workflow', '--wait-protection-owners develop,manager',
+            '--suite raster-stream-link-d8-persistence', 'online_raster_lineage.py prepare', '--wait-protection-owners develop,manager',
             'online-raster-stream-link-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
             'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
         'scripts/test/raster-stream-link-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
-            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'raster.wait_lineage', 'scan_ids(client)!=before_scans',
+            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_STREAM_LINK_D8_DEADLINE', 'scan_ids(client)!=before_scans',
             'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'stream_links_verified','start_order_verified','unique_coverage_verified', 'stream_closure_verified', 'confluence_verified', 'zero_background_verified', 'case_inputs(name)', 'stream_raster', 'stream_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
         'business/scripts/online-raster-stream-link-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'backward_oracle','walk_oracle','DIRECT_STARTS', 'link_evidence', 'empty-links.cog.tif', 'invalid-links.cog.tif', 'binary_values', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
@@ -4606,7 +4606,7 @@ def validate_raster_stream_link_d8_profile(repository: Path, registered: set[str
             'scripts/test/raster-stream-link-d8-persistence-online_test.py',
             'scripts/test/online-raster-stream-link-d8-fixture_test.py',
             'scripts/test/online-hosted-raster-stream-link-d8-gate_test.py',
-            'test_stream_link_d8_requires_manual_nfs_full_pixels_and_regressions'),
+            'test-raster-stream-link-d8-preparation', 'RasterHostedSourcePreparation/raster-stream-link-d8-persistence', 'test_stream_link_d8_requires_manual_nfs_full_pixels_and_regressions'),
     }
     for relative, fragments in required.items():
         path = repository / relative
@@ -4674,12 +4674,12 @@ def validate_raster_watershed_d8_profile(repository: Path, registered: set[str])
     required = {
         'scripts/test/online-hosted-raster-watershed-d8-gate.sh': (
             'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount',
-            '--suite raster-workflow', '--wait-protection-owners develop,manager',
+            '--suite raster-watershed-d8-persistence', 'online_raster_lineage.py prepare', '--wait-protection-owners develop,manager',
             'online-raster-watershed-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
             'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
         'scripts/test/raster-watershed-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
-            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'raster.wait_lineage', 'scan_ids(client)!=before_scans',
+            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_WATERSHED_D8_DEADLINE', 'scan_ids(client)!=before_scans',
             'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'watershed_verified', 'point_self_verified', 'point_ids_verified', 'unselected_zero_verified', 'unit_cleared_verified', 'nonnested_verified', 'case_inputs(name)', 'points_raster', 'points_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
         'business/scripts/online-raster-watershed-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'walk_oracle', 'watershed_evidence', 'reclass.cog.tif', 'dem-watershed.cog.tif', 'point_values', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
@@ -4693,7 +4693,7 @@ def validate_raster_watershed_d8_profile(repository: Path, registered: set[str])
             'scripts/test/raster-watershed-d8-persistence-online_test.py',
             'scripts/test/online-raster-watershed-d8-fixture_test.py',
             'scripts/test/online-hosted-raster-watershed-d8-gate_test.py',
-            'test_watershed_d8_requires_manual_nfs_full_pixels_and_regressions'),
+            'test-raster-watershed-d8-preparation', 'RasterHostedSourcePreparation/raster-watershed-d8-persistence', 'test_watershed_d8_requires_manual_nfs_full_pixels_and_regressions'),
     }
     for relative, fragments in required.items():
         path = repository / relative
@@ -4719,12 +4719,12 @@ def validate_raster_subcatchments_d8_profile(repository: Path, registered: set[s
     required = {
         'scripts/test/online-hosted-raster-subcatchments-d8-gate.sh': (
             'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount',
-            '--suite raster-workflow', '--wait-protection-owners develop,manager',
+            '--suite raster-subcatchments-d8-persistence', 'online_raster_lineage.py prepare', '--wait-protection-owners develop,manager',
             'online-raster-subcatchments-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
             'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
         'scripts/test/raster-subcatchments-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
-            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'raster.wait_lineage', 'scan_ids(client)!=before_scans',
+            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_SUBCATCHMENTS_D8_DEADLINE', 'scan_ids(client)!=before_scans',
             'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'subcatchments_verified', 'point_self_verified', 'point_ids_verified', 'unselected_zero_verified', 'unit_cleared_verified', 'first_downstream_point_verified', 'disjoint_verified', 'partition_conservation_verified', 'nested_supported_verified', 'nonnested_reference_equal', 'full_nested', 'failure_task', 'raster_watershed_d8', 'raster_snap_pour_points', 'case_inputs(name)', 'points_raster', 'points_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
         'business/scripts/online-raster-subcatchments-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'walk_oracle', 'subcatchments_evidence', 'reclass.cog.tif', 'dem-subcatchments.cog.tif', 'point_values', 'snap_oracle', 'SNAP_RADIUS', 'full-reference.cog.tif', 'nested.cog.tif', 'snapped.cog.tif', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
@@ -4739,7 +4739,7 @@ def validate_raster_subcatchments_d8_profile(repository: Path, registered: set[s
             'scripts/test/raster-subcatchments-d8-persistence-online_test.py',
             'scripts/test/online-raster-subcatchments-d8-fixture_test.py',
             'scripts/test/online-hosted-raster-subcatchments-d8-gate_test.py',
-            'test_subcatchments_d8_requires_manual_nfs_full_pixels_and_regressions'),
+            'test-raster-subcatchments-d8-preparation', 'RasterHostedSourcePreparation/raster-subcatchments-d8-persistence', 'test_subcatchments_d8_requires_manual_nfs_full_pixels_and_regressions'),
     }
     for relative, fragments in required.items():
         path = repository / relative
@@ -4765,12 +4765,12 @@ def validate_raster_snap_pour_points_profile(repository: Path, registered: set[s
     required = {
         'scripts/test/online-hosted-raster-snap-pour-points-gate.sh': (
             'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount',
-            '--suite raster-workflow', '--wait-protection-owners develop,manager',
+            '--suite raster-snap-pour-points-persistence', 'online_raster_lineage.py prepare', '--wait-protection-owners develop,manager',
             'online-raster-snap-pour-points-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
             'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
         'scripts/test/raster-snap-pour-points-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
-            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'raster.wait_lineage', 'scan_ids(client)!=before_scans',
+            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_SNAP_POUR_POINTS_DEADLINE', 'scan_ids(client)!=before_scans',
             'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'snap_verified', 'radius_and_tie_verified', 'point_ids_verified', 'unselected_zero_verified', 'unit_cleared_verified', 'case_inputs(name)', 'points_raster', 'points_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
         'business/scripts/online-raster-snap-pour-points-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'snap_oracle', 'snap_evidence', 'reclass.cog.tif', 'dem-snap.cog.tif', 'point_values', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
@@ -4785,7 +4785,7 @@ def validate_raster_snap_pour_points_profile(repository: Path, registered: set[s
             'scripts/test/raster-snap-pour-points-persistence-online_test.py',
             'scripts/test/online-raster-snap-pour-points-fixture_test.py',
             'scripts/test/online-hosted-raster-snap-pour-points-gate_test.py',
-            'test_snap_pour_points_requires_manual_nfs_full_pixels_and_regressions'),
+            'test-raster-snap-pour-points-preparation', 'RasterHostedSourcePreparation/raster-snap-pour-points-persistence', 'test_snap_pour_points_requires_manual_nfs_full_pixels_and_regressions'),
     }
     for relative, fragments in required.items():
         path = repository / relative

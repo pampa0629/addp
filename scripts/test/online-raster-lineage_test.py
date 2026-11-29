@@ -207,7 +207,8 @@ class RasterLineageTest(unittest.TestCase):
 
     def test_registered_d8_prefix_is_admitted_with_exact_run_and_attempt(self):
         for prefix in ('stream-shreve-d8', 'flow-accumulation-weighted-d8', 'flow-accumulation-area-d8',
-                       'distance-to-stream-d8', 'hand-d8'):
+                       'distance-to-stream-d8', 'hand-d8', 'watershed-d8', 'subcatchments-d8',
+                       'stream-link-d8', 'snap-pour-points', 'stream-to-vector-d8'):
             suite=f'raster-{prefix}-persistence'
             run=f'{prefix}-123-1'
             env={**self.env,'ONLINE_SUITE':suite,'ADDP_ONLINE_TEST_RUN_ID':run}
