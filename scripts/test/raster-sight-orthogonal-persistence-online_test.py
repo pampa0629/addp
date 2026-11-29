@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
+SourceClient = importlib.import_module('scripts.test.raster-viewshed-persistence-online_test').SourceClient
 scene=importlib.import_module('scripts.test.raster-sight-orthogonal-persistence-online');fixture=scene.fixture
 FROZEN={n:({'row':{'distance_m':20.,'status':'blocked'},'preview_row':{'distance_m':20.,'status':'blocked'}}if n.endswith('.csv')else{'artifact':fixture.artifact_expectation(n),'state_counts':{'0':1,'1':2,'2':3,'255':fixture.source_spec(fixture.CASES[n][0])['width']*fixture.source_spec(fixture.CASES[n][0])['height']-6}})for n in fixture.TARGETS}
 SOURCES={n:{'size_bytes':4096,'sha256':hashlib.sha256(n.encode()).hexdigest()}for n in fixture.SOURCES}
@@ -150,39 +151,6 @@ class Client:
         return SimpleNamespace(payload=copy.deepcopy(data), raw=json.dumps(data).encode(), status=expected[0])
 
 
-class SourceClient:
-    timeout=30
-    def __init__(self,business):
-        self.business=business
-        self.calls=[]
-    def request(self,method,path,expected,body=None,headers=None):
-        self.calls.append((method,path))
-        fault=self.business.fault
-        if path.endswith('/auth/context'):
-            registration=importlib.import_module('scripts.test.online-engine-registration')
-            permissions=registration.SOURCE_INITIALIZER_PERMISSIONS|{'meta.scan_task.execute','meta.scan_task.read'}
-            if fault=='source-extra-permission':permissions=permissions|{'develop.task.execute'}
-            if fault=='source-missing-permission':permissions=permissions-{'meta.scan_task.execute'}
-            data={'principal':{'id':'33'if fault=='source-same-principal'else'44','type':'user'},
-                'context':{'type':'tenant','tenant_id':'3'if fault=='source-tenant'else'2'},
-                'authorization':{'role_assignments':[{'role_key':'wrong'if fault=='source-role'else registration.SOURCE_INITIALIZER_ROLE,'permissions':sorted(permissions)}]}}
-        elif path.endswith('/scan/run/manual'):
-            assert body['targets']==[f'addp://engine/3/path/{n}?type=file'for n in fixture.SOURCES]
-            self.business.scans['source-scan']=None
-            data={'execution_id':'source-scan'}
-        elif path.endswith('/meta/executions/source-scan'):
-            data={'execution_id':'source-scan','parent_execution_id':'wrong'if fault=='source-parent'else None,
-                'module':'meta','task_type':'scan','status':'success','tenant_id':2,
-                'triggered_by':33 if fault=='source-actor'else 44,
-                'scan_context':{'engine_id':4 if fault=='source-engine'else 3}}
-        elif '/meta/scan/runs?'in path:
-            ids=[n for n,parent in self.business.scans.items()if parent is None]
-            if fault=='source-extra-scan':ids.append('unexpected')
-            data={'total':len(ids),'items':[{'execution_id':n}for n in ids]}
-        else:raise AssertionError(('preparer must never submit/read business execution',method,path))
-        return SimpleNamespace(payload=copy.deepcopy(data),raw=json.dumps(data).encode(),status=expected[0])
-
-
 class SightOrthogonalWorkflowTest(unittest.TestCase):
     def run_case(self, fault=None, worker=physical, diagnostic_runner=diagnostic, budget='600'):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -192,7 +160,7 @@ class SightOrthogonalWorkflowTest(unittest.TestCase):
                'ADDP_ONLINE_SIGHT_ORTHOGONAL_DEADLINE': str(time.monotonic()+599)}
         client = Client(fault)
         self.client = client
-        self.source_client=SourceClient(client)
+        self.source_client=SourceClient(client,fixture.SOURCES)
         if fault=='source-token-missing':env.pop('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')
         self.evidence = root/'evidence'
 

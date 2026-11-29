@@ -27,6 +27,7 @@ PREFIX='viewshed'
 ARCHIVE_NAME='viewshed-cogs'
 MANIFEST_KEY='archived_cogs'
 COUNTS=(16, 36, 712, 53)
+CLEANUP_RESERVE_SECONDS = 45
 
 
 # Each case is an ordinary JSON request that must reach the actual sight node.
@@ -444,12 +445,35 @@ def validate_persisted(result,native,item,name):
 
 
 def source_scan_client(env, client, identity, remaining):
-    return client, identity
+    registration = importlib.import_module('scripts.test.online-engine-registration')
+    token = env.get('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')
+    if not isinstance(token, str) or not token:
+        raise SuiteError('raster source scan requires its separate source preparation User')
+    initializer = BudgetClient(support.GatewayClient(env['GATEWAY_URL'], token, 30), remaining)
+    try:
+        principal, recipient = registration.source_grant_participants(
+            initializer, client, int(identity['tenant_id']), scan_preparation=True)
+    except registration.RegistrationError as error:
+        raise SuiteError('raster source preparation identity differs') from error
+    if recipient != identity['principal_id']:
+        raise SuiteError('raster preparation recipient differs from business User')
+    source_identity = {'principal_id': principal, 'tenant_id': identity['tenant_id'], 'principal_type': 'user',
+        'permissions_verified': sorted(registration.SOURCE_INITIALIZER_PERMISSIONS |
+                                       {'meta.scan_task.execute', 'meta.scan_task.read'})}
+    immutable(Path(env['ADDP_ONLINE_ARTIFACT_DIR'])/'source-preparation-identity.json', encoded(source_identity))
+    return initializer, source_identity
 
 
 def check_scan_inventory(client, initializer, scan, scans):
-    if base.scan_ids(client) != sorted([scan, *scans]):
-        raise SuiteError('unexpected source or business scan inventory')
+    if initializer is client or base.scan_ids(initializer) != [scan] or base.scan_ids(client) != sorted(scans):
+        raise SuiteError('raster preparation or business scan inventory differs')
+
+
+class PreparedViewshedMetadata(ActiveMetadataWithdrawal, ViewshedMetadata):
+    scan_preparation = True
+
+    def source_scan_principal(self):
+        return self.grants.operator
 
 
 def run_scenario(repository, env, client, physical_runner=physical, diagnostic_runner=invalid_diagnostic,
@@ -710,7 +734,11 @@ def main():
     env = dict(os.environ)
     client = DiagnosticClient(env['GATEWAY_URL'], env['ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'], 30,
                               env['ADDP_ONLINE_ARTIFACT_DIR'])
-    report = run_scenario(Path(__file__).resolve().parents[2], env, client)
+    hard_deadline = float(env.get('ADDP_ONLINE_VIEWSHED_DEADLINE', 'nan'))
+    if not 0 < hard_deadline-time.monotonic() <= 600:
+        raise SuiteError('viewshed requires the current Online gate deadline')
+    report = run_scenario(Path(__file__).resolve().parents[2], env, client,
+                          metadata_factory=PreparedViewshedMetadata, hard_deadline=hard_deadline)
     immutable(Path(env['ADDP_ONLINE_ARTIFACT_DIR'])/'viewshed-persistence.json', encoded(report))
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
 

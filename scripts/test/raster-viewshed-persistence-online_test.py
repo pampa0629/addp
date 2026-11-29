@@ -1,4 +1,6 @@
 import copy,hashlib,importlib,json,tempfile,uuid,urllib.parse
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -29,7 +31,7 @@ def physical(repository,env,action,names,timeout):
  return result
 def diagnostic(repository,env,identifier,problem,language,timeout):return scene.diagnostic_fact(identifier,problem,language)
 class Metadata:
- def __init__(self,env,client,*args):self.client=client.client
+ def __init__(self,env,client,*args,grant_remaining):self.client=client.client
  def find(self,name,binding=None):return copy.deepcopy(self.client.items[name])
  def snapshot(self,identifier):return copy.deepcopy(next(i for i in self.client.items.values()if i['id']==identifier))
  def execution(self,*args):return {}
@@ -96,13 +98,11 @@ class Client:
 
     def request(self, method, path, expected, body=None, headers=None):
         if path.endswith('/auth/context'):
-            data = {'principal': {'id': 33, 'type': 'user'}, 'context': {'type': 'tenant', 'tenant_id': '2'},
+            data = {'principal': {'id': '33', 'type': 'user'}, 'context': {'type': 'tenant', 'tenant_id': '2'},
                     'token': {'type': 'first_party_access_token'}, 'authorization': {'role_assignments': [
                         {'role_key': 'raster-consumer', 'permissions': sorted(scene.raster.EDITOR_PERMISSIONS)}]}}
         elif path.endswith('/scan/run/manual'):
-            assert body['targets'] == [f'addp://engine/3/path/{n}?type=file' for n in fixture.SOURCES]
-            self.scans['source-scan'] = None
-            data = {'execution_id': 'source-scan'}
+            raise scene.SuiteError('ordinary business source initialization returned HTTP 403')
         elif '/meta/executions/' in path:
             identifier = path.rsplit('/', 1)[-1]
             parent = self.scans[identifier]
@@ -116,7 +116,8 @@ class Client:
         elif '/meta/items/' in path:
             data = next(v for v in self.items.values() if v['id'] == int(path.rsplit('/', 1)[-1]))
         elif '/meta/scan/runs?' in path:
-            data = {'total': len(self.scans), 'items': [{'execution_id': n} for n in self.scans]}
+            ids = [name for name, parent in self.scans.items() if parent is not None]
+            data = {'total': len(ids), 'items': [{'execution_id': name} for name in ids]}
         elif '/meta/lineage/graph?' in path:
             query = urllib.parse.parse_qs(path.split('?', 1)[1])
             side = 'target' if query['direction'] == ['upstream'] else 'source'
@@ -138,13 +139,48 @@ class Client:
         return SimpleNamespace(payload=copy.deepcopy(data), raw=json.dumps(data).encode(), status=expected[0])
 
 
+class SourceClient:
+    timeout=30
+    def __init__(self,business,sources):
+        self.business,self.sources=business,sources
+        self.calls=[]
+    def request(self,method,path,expected,body=None,headers=None):
+        self.calls.append((method,path))
+        fault=self.business.fault
+        if path.endswith('/auth/context'):
+            registration=importlib.import_module('scripts.test.online-engine-registration')
+            permissions=registration.SOURCE_INITIALIZER_PERMISSIONS|{'meta.scan_task.execute','meta.scan_task.read'}
+            if fault=='source-extra-permission':permissions=permissions|{'develop.task.execute'}
+            if fault=='source-missing-permission':permissions=permissions-{'meta.scan_task.execute'}
+            data={'principal':{'id':'33'if fault=='source-same-principal'else'44','type':'user'},
+                'context':{'type':'tenant','tenant_id':'3'if fault=='source-tenant'else'2'},
+                'authorization':{'role_assignments':[{'role_key':'wrong'if fault=='source-role'else registration.SOURCE_INITIALIZER_ROLE,'permissions':sorted(permissions)}]}}
+        elif path.endswith('/scan/run/manual'):
+            assert body['targets']==[f'addp://engine/3/path/{n}?type=file'for n in self.sources]
+            self.business.scans['source-scan']=None
+            data={'execution_id':'source-scan'}
+        elif path.endswith('/meta/executions/source-scan'):
+            data={'execution_id':'source-scan','parent_execution_id':'wrong'if fault=='source-parent'else None,
+                'module':'meta','task_type':'scan','status':'success','tenant_id':2,
+                'triggered_by':33 if fault=='source-actor'else 44,
+                'scan_context':{'engine_id':4 if fault=='source-engine'else 3}}
+        elif '/meta/scan/runs?'in path:
+            ids=[n for n,parent in self.business.scans.items()if parent is None]
+            if fault=='source-extra-scan':ids.append('unexpected')
+            data={'total':len(ids),'items':[{'execution_id':n}for n in ids]}
+        else:raise AssertionError(('preparer must never submit/read business execution',method,path))
+        return SimpleNamespace(payload=copy.deepcopy(data),raw=json.dumps(data).encode(),status=expected[0])
+
+
 class ViewshedWorkflowTest(unittest.TestCase):
     def run_case(self, fault=None, worker=physical, diagnostic_runner=diagnostic, budget='600'):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         env = {'ONLINE_SUITE': scene.SUITE, 'ADDP_ONLINE_TEST_RUN_ID': 'viewshed-123-1',
                'ADDP_ONLINE_TEST_TENANT_ID': '2', 'ADDP_ONLINE_VIEWSHED_NFS_ENGINE_ID': '3',
                'ADDP_ONLINE_TEST_TIMEOUT_SECONDS': budget, 'ADDP_ONLINE_ARTIFACT_DIR': str(root/'evidence')}
+        env.update(GATEWAY_URL='http://fixture.invalid', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='separate-source-token')
         client = Client(fault)
+        self.initializer = SourceClient(client, fixture.SOURCES)
         self.evidence = root/'evidence'
 
         def reader(env, identifier, tenant, principal, dag):
@@ -158,7 +194,10 @@ class ViewshedWorkflowTest(unittest.TestCase):
                 expected['operations'] = []
             return expected
 
-        return scene.run_scenario(root, env, client, worker, diagnostic_runner, reader,metadata_factory=Metadata)
+        with patch.object(scene.support, 'GatewayClient', return_value=self.initializer):
+            result = scene.run_scenario(root, env, client, worker, diagnostic_runner, reader,
+                                        metadata_factory=Metadata, hard_deadline=time.monotonic()+599)
+        return result
 
     def test_complete_fixed_matrix_rereads_and_original_manifest(self):
         calls = []
@@ -175,6 +214,10 @@ class ViewshedWorkflowTest(unittest.TestCase):
                          {(problem, language) for problem in scene.FAILURES for language in ('zh-cn', 'en')})
         self.assertEqual(len({case['execution_id'] for case in result['cases']+result['failed_parameters']}), 52)
         self.assertEqual(len(result['archived_cogs']), 16)
+        prepared = json.loads((self.evidence/'source-preparation-identity.json').read_bytes())
+        self.assertEqual((prepared['principal_id'], result['identity']['principal_id']), ('44', '33'))
+        self.assertEqual(len(prepared['permissions_verified']), 13)
+        self.assertEqual(sum(path.endswith('/scan/run/manual') for _, path in self.initializer.calls), 1)
         manifest = json.loads((self.evidence/'viewshed-cogs-manifest.json').read_bytes())
         self.assertEqual(manifest, result['archived_cogs'])
         for name, value in manifest.items():
@@ -188,7 +231,8 @@ class ViewshedWorkflowTest(unittest.TestCase):
 
     def test_identity_language_lineage_scan_size_and_metadata_fail_closed(self):
         for fault in ('size', 'public-lineage', 'internal-lineage', 'extra-meta-relationship', 'scan-engine', 'monitor',
-                      'negative-scan', 'negative-edge', 'source-meta', 'target-meta', 'language'):
+                      'negative-scan', 'negative-edge', 'source-meta', 'target-meta', 'language',
+                      'source-same-principal', 'source-missing-permission', 'source-actor', 'source-extra-scan'):
             with self.subTest(fault=fault), self.assertRaises(scene.SuiteError):
                 self.run_case(fault=fault)
 
@@ -236,11 +280,31 @@ class ViewshedMetadataTest(unittest.TestCase):
         helper=importlib.import_module('scripts.test.online-engine-registration_test').OnlineEngineRegistrationTest()
         self.issuer,self.client,self.facts,self.state=helper.metadata_clients(3,'flat.tif','nfs','media','tiff','single')
         self.issuer.timeout=30;self.client.timeout=30
+        registration=importlib.import_module('scripts.test.online-engine-registration')
+        issuer_request=self.issuer.request.side_effect
+        def authorize(method,path,expected,body=None):
+            result=issuer_request(method,path,expected,body)
+            if path.endswith('/auth/context'):
+                result=SimpleNamespace(payload=copy.deepcopy(result.payload))
+                result.payload['authorization']['role_assignments'][0]['permissions']=sorted(
+                    registration.SOURCE_INITIALIZER_PERMISSIONS|{'meta.scan_task.execute','meta.scan_task.read'})
+            elif path.endswith('/revoke'):
+                identifier=path.split('/')[-2]
+                result=SimpleNamespace(status=200,payload={
+                    'request_id':identifier,'revoked_request_ids':[identifier],
+                    'revoked_by_principal_id':'8','revoked_by_membership_id':'55',
+                    'reason':body['reason'],'revoked_at':datetime.now(timezone.utc).isoformat(),
+                })
+            return result
+        self.issuer.request.side_effect=authorize
         self.public={'id':12,'tenant_id':2,'engine_id':3,'node_id':4,'name':'flat.tif','full_name':'flat.tif','fingerprint':self.facts['item_fingerprint'],'item_type':'file','attributes':{'item':{'format':'tiff'}}}
         original=self.client.request.side_effect
         def request(method,path,expected,body=None):
             if path=='/api/v1/meta/engines/3/items':return SimpleNamespace(payload=[copy.deepcopy(self.public)]if self.state['visible']else[])
-            return original(method,path,expected,body)
+            result=original(method,path,expected,body)
+            if path.endswith('/metadata-checks/meta-query'):
+                result.payload['observed_at']=datetime.now(timezone.utc).isoformat()
+            return result
         self.client.request.side_effect=request
         self.enterContext(patch.dict(os.environ,self.env,clear=True))
         self.enterContext(patch.object(scene.lineage.BASE.HOSTED,'deployment_secret',return_value=self.secret))
@@ -249,12 +313,12 @@ class ViewshedMetadataTest(unittest.TestCase):
         receipt=self.secret/scene.lineage.RECEIPT
         receipt.write_text(json.dumps({'schema':'addp.raster-lineage-owner/v1','suite':scene.SUITE,'run_id':'viewshed-123-1',
             'container_id':self.container['Id'],'started_at':self.container['State']['StartedAt'],'postgres_user':'addp'}));receipt.chmod(0o600)
-        self.owner=scene.ViewshedMetadata(self.env,self.client,3,{'tenant_id':'2','principal_id':'7'},str(uuid.UUID(int=9)),lambda:599)
+        self.owner=scene.PreparedViewshedMetadata(self.env,self.client,3,{'tenant_id':'2','principal_id':'7'},str(uuid.UUID(int=9)),lambda:599)
 
     def test_owner_receipt_must_match_initial_isolated_postgres(self):
         path=self.secret/scene.lineage.RECEIPT;value=json.loads(path.read_text())
         value['container_id']='b'*64;path.write_text(json.dumps(value))
-        with self.assertRaises(scene.SuiteError):scene.ViewshedMetadata(self.env,self.client,3,{'tenant_id':'2','principal_id':'7'},str(uuid.UUID(int=9)),lambda:599)
+        with self.assertRaises(scene.SuiteError):scene.PreparedViewshedMetadata(self.env,self.client,3,{'tenant_id':'2','principal_id':'7'},str(uuid.UUID(int=9)),lambda:599)
 
     def test_exact_nfs_grant_precedes_ordinary_listing_and_is_revoked(self):
         self.assertEqual(self.owner.find('flat.tif'),self.public)
@@ -263,6 +327,9 @@ class ViewshedMetadataTest(unittest.TestCase):
         for name in('other.tif','../flat.tif','outputs/flat.cog.tif'):
             with self.subTest(name=name),self.assertRaises(scene.SuiteError):self.owner.find(name)
         self.owner.cleanup();self.assertFalse(self.state['visible']);self.assertFalse(self.owner.report['pending'])
+        withdrawn=self.owner.report['revocations'][receipt['request_id']]
+        self.assertEqual(withdrawn['receipt']['revoked_by_principal_id'],'8')
+        self.assertEqual(withdrawn['visibility']['targets'],[{'target':withdrawn['target'],'visible':False}])
         self.assertNotIn('private-issuer',self.owner.path.read_text())
 
     def test_readonly_source_snapshot_is_fresh_and_pinned_to_scan_user_container(self):
@@ -273,6 +340,7 @@ class ViewshedMetadataTest(unittest.TestCase):
             stored['size_bytes']=2048;query.return_value.stdout=json.dumps(stored)
             self.assertEqual(self.owner.snapshot(12)['size_bytes'],2048)
         statement=query.call_args.kwargs['input']
+        self.assertIn('principal=8',query.call_args.args[0])
         for text in('BEGIN READ ONLY',"s.actor_principal_id=:'principal'","i.fingerprint=:'fingerprint'",'s.parent_execution_id IS NULL',"i.created_at>=:'started_at'"):
             self.assertIn(text,statement)
         self.assertIn('addp_online',query.call_args.args[0]);self.owner.cleanup()

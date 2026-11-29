@@ -753,8 +753,9 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             (paths[1],"printf 'Orthogonal sight source commit=%s; dispatch commit=%s"),
             (paths[3],'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
             (paths[3],'--suite raster-sight-orthogonal-persistence'),
-            (paths[5],'scan_preparation=True'),(paths[5],'source_grant_participants'),
-            (paths[5],'def source_scan_client'),(paths[5],'def check_scan_inventory'),
+            (paths[5],'scan_preparation=True'),(paths[6],'source_grant_participants'),
+            (paths[5],'source_scan_client = view.source_scan_client'),(paths[5],'check_scan_inventory = view.check_scan_inventory'),
+            (paths[6],'def source_scan_client'),(paths[6],'def check_scan_inventory'),
             (paths[4],"'north.csv':('north.tif','sight'),"),
             (paths[5],'COUNTS=(16,40,776,57)'),(paths[5],'raster.strict_sizes'),
             (paths[6],'profile.validate_persisted'),(paths[6],'lineage.verify_archive'),
@@ -775,7 +776,8 @@ class OnlineCIRegistrationTest(unittest.TestCase):
                  'scripts/test/raster-viewshed-persistence-online.py',
                  'scripts/test/raster-viewshed-persistence-online_test.py',
                  'scripts/utils/online_raster_lineage.py',
-                 'engines/geopython-workflow/test_online_viewshed_fixture.py')
+                 'engines/geopython-workflow/test_online_viewshed_fixture.py',
+                 'system/backend/cmd/online-test-fixture/main_test.go')
         for relative in paths:
             target = self.repository/relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -789,6 +791,7 @@ class OnlineCIRegistrationTest(unittest.TestCase):
                    (paths[5], '(16, 36, 712, 53)'),
                    (paths[5], 'lineage.verify_archive'),
                    (paths[5], 'raster.strict_sizes'),
+                   (paths[5], 'metadata_factory=PreparedViewshedMetadata'),
                    (paths[7], "'raster-viewshed-persistence': 'viewshed-lineage'"),
                    (paths[8], 'test_viewshed_real_exact_failure_node_language_and_zero_publication'))
         for relative, fragment in changes:

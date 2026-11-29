@@ -818,9 +818,13 @@ test-raster-sight-orthogonal-scenario-unit:
 	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-raster-viewshed-online-runner
-test-raster-viewshed-online-runner: test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证16条三态COG、36次双语拒绝、712次全检与600秒生命周期
+test-raster-viewshed-online-runner: test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-viewshed-preparation ## 验证16条三态COG、36次双语拒绝、712次全检与600秒生命周期
+
+.PHONY: test-raster-viewshed-preparation
+test-raster-viewshed-preparation:
 	@bash -n scripts/test/online-hosted-raster-viewshed-gate.sh
 	@python3 -m unittest scripts/test/raster-viewshed-persistence-online_test.py scripts/test/online-raster-viewshed-fixture_test.py scripts/test/online-hosted-raster-viewshed-gate_test.py
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-viewshed-persistence' -count=1
 
 .PHONY: test-raster-line-of-sight-online-runner
 test-raster-line-of-sight-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-line-of-sight-preparation ## 验证 DEM 两点通视独立 Hosted Runner
@@ -1925,7 +1929,7 @@ test-graph-online-runner: test-execution-online-ci-runner ## 验证图保护和�
 test-execution-online-ci-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/cleanup-execution.spec.js
 
-test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentiles-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
+test-execution-online-ci-runner: test-execution-online-ci-syntax test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
 	@bash -n scripts/test/online-hosted-security-gate.sh
 	@python3 -m unittest scripts/test/online-hosted-security-gate_test.py scripts/test/online-preflight_test.py \
 		scripts.test.online-hosted-opengauss-gate_test.OnlineHostedOpenGaussGateTest.test_native_targets_follow_the_product_registry_and_isolate_installer_credentials \

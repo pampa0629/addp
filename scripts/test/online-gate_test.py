@@ -252,6 +252,7 @@ class OnlineGateTest(unittest.TestCase):
             ("raster-disk-pressure", "ADDP_ONLINE_DISK_PRESSURE_DEADLINE"),
             ("raster-line-of-sight-persistence", "ADDP_ONLINE_LINE_OF_SIGHT_DEADLINE"),
             ("raster-sight-orthogonal-persistence", "ADDP_ONLINE_SIGHT_ORTHOGONAL_DEADLINE"),
+            ("raster-viewshed-persistence", "ADDP_ONLINE_VIEWSHED_DEADLINE"),
         ):
             self.environment["ADDP_ONLINE_TEST_RUN_ID"] = name
             stages = (
