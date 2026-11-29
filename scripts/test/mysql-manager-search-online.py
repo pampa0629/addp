@@ -46,10 +46,12 @@ def prepare_elasticsearch(work, artifacts, owner="manager"):
     fixture_password = (work / "elasticsearch.env").read_text().strip().removeprefix("ELASTICSEARCH_PASSWORD=")
     role = "addp_hosted_" + owner
     privileges = ELASTICSEARCH_INDEX_PRIVILEGES if owner == "manager" else ELASTICSEARCH_BASE_INDEX_PRIVILEGES
-    other_index = "unrelated_hosted_content_documents"
-    if os.environ.get("ADDP_MYSQL_SEARCH_OWNER") == "asset":
-        other_index = os.environ[SEARCH_INDEX_ENV["catalog" if owner == "asset" else "asset"]]
-    assert user != "elastic" and index != other_index
+    other_indexes = ["unrelated_hosted_content_documents"]
+    if os.environ.get("ADDP_MYSQL_ONLINE_SUITE") == "full-elasticsearch-release":
+        other_indexes.extend(os.environ[variable] for peer, variable in SEARCH_INDEX_ENV.items() if peer != owner)
+    elif os.environ.get("ADDP_MYSQL_SEARCH_OWNER") == "asset":
+        other_indexes = [os.environ[SEARCH_INDEX_ENV["catalog" if owner == "asset" else "asset"]]]
+    assert user != "elastic" and index not in other_indexes
     assert elasticsearch_request("PUT", f"/_security/role/{role}", "elastic", fixture_password, {
         "cluster": [], "indices": [{"names": [index], "privileges": privileges}],
     })["role"]["created"]
@@ -62,16 +64,16 @@ def prepare_elasticsearch(work, artifacts, owner="manager"):
     cluster_privileges = ("manage_security", "manage", "monitor")
     result = elasticsearch_request("POST", "/_security/user/_has_privileges", user, password, {
         "cluster": cluster_privileges,
-        "index": [{"names": [index, other_index], "privileges": privileges}],
+        "index": [{"names": [index, *other_indexes], "privileges": privileges}],
     })
     assert result["cluster"] == dict.fromkeys(cluster_privileges, False)
     assert result["index"] == {
         index: dict.fromkeys(privileges, True),
-        other_index: dict.fromkeys(privileges, False),
+        **{other: dict.fromkeys(privileges, False) for other in other_indexes},
     }
     evidence = dict(index=index, role=role, index_privileges=privileges,
                     cluster_privileges_denied=cluster_privileges, other_index_privileges_denied=True,
-                    index_absent_before_release=True)
+                    index_absent_before_release=True, denied_indexes=other_indexes)
     (artifacts / f"{owner}-elasticsearch-role.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 
@@ -83,6 +85,23 @@ def manager_elasticsearch_index(index):
     metadata = result[index]["mappings"]["_meta"]
     assert metadata == {"owner": "manager", "schema": "content-v1"}
     return metadata
+
+
+def verify_full_search_indexes(destination):
+    indexes = {}
+    for owner, variable in SEARCH_INDEX_ENV.items():
+        index = os.environ[variable]
+        prefix = f"ADDP_ELASTICSEARCH_{owner.upper()}"
+        user = os.environ[prefix + "_USER"]
+        result = elasticsearch_request("GET", f"/{quote(index, safe='')}/_settings/index.uuid?flat_settings=true",
+                                       user, os.environ[prefix + "_PASSWORD"])
+        assert result.keys() == {index}, f"{owner} did not resolve the configured Elasticsearch index"
+        identifier = result[index]["settings"]["index.uuid"]
+        assert identifier, f"{owner} index UUID is empty"
+        indexes[owner] = {"index": index, "uuid": identifier, "runtime_identity": user}
+    for field in ("index", "uuid", "runtime_identity"):
+        assert len({row[field] for row in indexes.values()}) == len(indexes), field
+    destination.write_text(json.dumps(indexes, indent=2) + "\n")
 
 
 def keyword_hits(page, documents, engine_id):
@@ -268,5 +287,7 @@ def run(work, artifacts):
 if __name__ == "__main__":
     if sys.argv[1] == "--prepare-elasticsearch":
         prepare_elasticsearch(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+    elif sys.argv[1] == "--verify-full-search-indexes":
+        verify_full_search_indexes(Path(sys.argv[2]))
     else:
         run(Path(sys.argv[1]), Path(sys.argv[2]))

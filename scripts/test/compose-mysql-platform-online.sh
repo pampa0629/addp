@@ -14,6 +14,7 @@ export ADDP_DEPLOYMENT_SCOPE=system-meta-gateway ADDP_DEPLOYMENT_MODULES=
 export ADDP_MYSQL_ONLINE_SUITE="${ADDP_MYSQL_ONLINE_SUITE:-gateway}"
 export ADDP_MYSQL_PRODUCT_COMMIT="$GITHUB_SHA"
 full_restart=false
+full_elasticsearch=false
 standard_restart=false
 search_owner=
 case "$ADDP_MYSQL_ONLINE_SUITE" in
@@ -28,10 +29,11 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
     ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
-  full-release|full-system-diagnostic|standard-rustfs-restart)
+  full-release|full-elasticsearch-release|full-system-diagnostic|standard-rustfs-restart)
     export ADDP_DEPLOYMENT_SCOPE=full TZ=UTC POSTGRES_HOST=unavailable.invalid
     export ADDP_SUPERMAP_WORKFLOW_ENABLED=false INFRA_BIND_HOST=127.0.0.1
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" != full-system-diagnostic ]]; then full_restart=true; fi
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-elasticsearch-release ]]; then full_elasticsearch=true; fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restart ]]; then
       standard_restart=true
       export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}"
@@ -47,35 +49,41 @@ esac
 search_provider=${ADDP_MYSQL_SEARCH_PROVIDER_INPUT:-meilisearch}
 case "$search_provider" in
   meilisearch) ;;
-  elasticsearch) [[ -n "$search_owner" ]] ;;
+  elasticsearch) [[ -n "$search_owner" || "$full_elasticsearch" == true ]] ;;
   *) echo "unknown Hosted search provider" >&2; exit 2 ;;
 esac
-search_runtime_owners=()
-if [[ -n "$search_owner" ]]; then
+if [[ "$full_elasticsearch" == true ]]; then
+  [[ "$search_provider" == elasticsearch && -n "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:-}" ]]
+fi
+if [[ -n "$search_owner" || "$full_elasticsearch" == true ]]; then
   if [[ -n "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:-}" ]]; then
     export ADDP_MYSQL_PRODUCT_COMMIT="$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
     [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
     cd "${RUNNER_TEMP:?}/mysql-search-product"
     [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
   fi
-  export ADDP_INFRA_SEARCH_PROVIDER="$search_provider" ADDP_MYSQL_SEARCH_OWNER="$search_owner"
-  search_runtime_owners=("$search_owner")
-  case "$search_owner" in
-    catalog) export CATALOG_SEARCH_INDEX=catalog_entries_hosted_search ;;
-    asset)
-      search_runtime_owners+=(catalog)
-      export ASSET_SEARCH_INDEX=asset_published_hosted_search CATALOG_SEARCH_INDEX=catalog_entries_hosted_search
-      ;;
+  export ADDP_INFRA_SEARCH_PROVIDER="$search_provider"
+fi
+search_runtime_owners=()
+case "$search_owner" in
+  catalog) search_runtime_owners=(catalog) ;;
+  asset) search_runtime_owners=(asset catalog) ;;
+  manager) search_runtime_owners=(manager) ;;
+esac
+if [[ -n "$search_owner" ]]; then export ADDP_MYSQL_SEARCH_OWNER="$search_owner"; fi
+if [[ "$full_elasticsearch" == true ]]; then search_runtime_owners=(manager catalog asset); fi
+for owner in "${search_runtime_owners[@]}"; do
+  case "$owner" in
     manager) export MANAGER_SEARCH_CONTENT_INDEX=manager_hosted_content_documents ;;
+    catalog) export CATALOG_SEARCH_INDEX=catalog_entries_hosted_search ;;
+    asset) export ASSET_SEARCH_INDEX=asset_published_hosted_search ;;
   esac
   if [[ "$search_provider" == elasticsearch ]]; then
     export ADDP_ELASTICSEARCH_URL=http://elasticsearch:9200
-    for owner in "${search_runtime_owners[@]}"; do
-      export "ADDP_ELASTICSEARCH_${owner^^}_USER=${owner}_runtime"
-      export "ADDP_ELASTICSEARCH_${owner^^}_PASSWORD=$(openssl rand -hex 24)"
-    done
+    export "ADDP_ELASTICSEARCH_${owner^^}_USER=${owner}_runtime"
+    export "ADDP_ELASTICSEARCH_${owner^^}_PASSWORD=$(openssl rand -hex 24)"
   fi
-fi
+done
 export ADDP_MYSQL_PRODUCT_DIR="$PWD"
 export ADDP_DEPLOYMENT_PROJECT="addp-mysql-platform-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 export ADDP_DEPLOYMENT_NETWORK="$ADDP_DEPLOYMENT_PROJECT" ADDP_INFRA_DATABASE_PROVIDER=mysql
@@ -114,12 +122,15 @@ develop_file_fixture() {
 fixture_compose=(docker compose --env-file /dev/null -f "$work/compose.yml")
 fixture() { "${fixture_compose[@]}" "$@"; }
 app=(docker compose --env-file .env -f scripts/prod/system-meta-gateway.yml)
-if [[ "$search_provider" == elasticsearch ]]; then
-  app+=(-f scripts/prod/platform-elasticsearch.yml)
-fi
 infra=(docker compose --env-file .env -f docker-compose.infra.yml)
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   app=(docker compose --env-file .env -f docker-compose.yml)
+fi
+if [[ "$search_provider" == elasticsearch ]]; then
+  app+=(-f scripts/prod/platform-elasticsearch.yml)
+fi
+if [[ "$full_elasticsearch" == true ]]; then
+  infra+=(-f scripts/infra/external-elasticsearch.yml)
 fi
 if [[ "$standard_restart" == true ]]; then
   infra+=(-f scripts/infra/rustfs-platform.yml)
@@ -325,11 +336,17 @@ if full:
     keys += ("ADDP_SUPERMAP_WORKFLOW_ENABLED", "INFRA_BIND_HOST")
 if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restart":
     keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
-if owner := os.environ.get("ADDP_MYSQL_SEARCH_OWNER"):
-    indexes = {"catalog": ("CATALOG_SEARCH_INDEX",), "asset": ("ASSET_SEARCH_INDEX", "CATALOG_SEARCH_INDEX"),
-               "manager": ("MANAGER_SEARCH_CONTENT_INDEX",)}
-    owners = (owner, "catalog") if owner == "asset" else (owner,)
-    keys += ("ADDP_INFRA_SEARCH_PROVIDER", *indexes[owner])
+search_owner = os.environ.get("ADDP_MYSQL_SEARCH_OWNER")
+if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-elasticsearch-release":
+    indexes = {"catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX",
+               "manager": "MANAGER_SEARCH_CONTENT_INDEX"}
+    if search_owner == "asset":
+        owners = ("asset", "catalog")
+    elif search_owner:
+        owners = (search_owner,)
+    else:
+        owners = tuple(indexes)
+    keys += ("ADDP_INFRA_SEARCH_PROVIDER", *(indexes[owner] for owner in owners))
     if os.environ["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
         keys += ("ADDP_ELASTICSEARCH_URL",)
         keys += tuple(f"ADDP_ELASTICSEARCH_{name.upper()}_{part}" for name in owners for part in ("USER", "PASSWORD"))
@@ -571,8 +588,13 @@ if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
 fi
 infra_started=true
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
-  fixture up -d --wait --wait-timeout 180 mysql registry
+  external_services=(mysql registry)
+  if [[ "$full_elasticsearch" == true ]]; then external_services+=(elasticsearch); fi
+  fixture up -d --wait --wait-timeout 180 "${external_services[@]}"
   docker network connect --alias "$ADDP_MYSQL_HOST" "$full_network_id" "$(fixture ps -q mysql)"
+  if [[ "$full_elasticsearch" == true ]]; then
+    docker network connect --alias elasticsearch "$full_network_id" "$(fixture ps -q elasticsearch)"
+  fi
 else
   fixture up -d --build --wait --wait-timeout 180
 fi
@@ -849,6 +871,9 @@ if all_modules:
     assert attachments["Labels"]["com.docker.compose.project"] == ("addp-infra" if full else fixture_project)
     fixture_services = project_containers(fixture_project)
     expected_fixtures = {"mysql", "registry"}
+    full_search = suite == "full-elasticsearch-release"
+    if full_search:
+        expected_fixtures.add("elasticsearch")
     if not full:
         expected_fixtures.update({"redis", "minio", "meilisearch", "manager-search-redis", "falkordb", "redpanda"})
     assert set(fixture_services) == expected_fixtures
@@ -875,6 +900,38 @@ if all_modules:
                       platform_processes={name: item["Id"] for name, item in services.items()},
                       runtime_processes={name: item["Id"] for name, item in runtimes.items()},
                       mysql_container=fixture_services["mysql"]["Id"])
+        if full_search:
+            assert manifest["selection"]["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch"
+            assert "meilisearch" not in infra
+            volumes = subprocess.check_output(
+                ["docker", "volume", "ls", "--filter", "label=com.docker.compose.project=addp-infra",
+                 "--format", "{{.Labels}}"], text=True)
+            assert "com.docker.compose.volume=meilisearch_" not in volumes
+            elastic = fixture_services["elasticsearch"]
+            assert elastic["State"]["Health"]["Status"] == "healthy"
+            elastic_env = dict(value.split("=", 1) for value in elastic["Config"]["Env"])
+            owner_facts = {}
+            for owner, variable in (("manager", "MANAGER_SEARCH_CONTENT_INDEX"), ("catalog", "CATALOG_SEARCH_INDEX"),
+                                    ("asset", "ASSET_SEARCH_INDEX")):
+                settings = dict(value.split("=", 1) for value in services[f"{owner}-backend"]["Config"]["Env"])
+                prefix = f"ADDP_ELASTICSEARCH_{owner.upper()}"
+                assert settings[variable] == os.environ[variable]
+                assert settings["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch"
+                assert settings["ADDP_ELASTICSEARCH_URL"] == os.environ["ADDP_ELASTICSEARCH_URL"]
+                assert settings[prefix + "_USER"] == os.environ[prefix + "_USER"] != "elastic"
+                assert settings[prefix + "_PASSWORD"] == os.environ[prefix + "_PASSWORD"]
+                assert not any(settings.get(key) for key in ("MEILISEARCH_URL", "MEILISEARCH_MASTER_KEY",
+                           "ADDP_MEILISEARCH_CATALOG_KEY", "ADDP_MEILISEARCH_ASSET_KEY"))
+                owner_facts[owner] = {"index": settings[variable], "runtime_identity": settings[prefix + "_USER"]}
+            for name, item in (*services.items(), *infra.items(), *runtimes.items()):
+                settings = dict(value.split("=", 1) for value in item["Config"]["Env"])
+                assert elastic_env["ELASTIC_PASSWORD"] not in settings.values(), name
+                for owner in ("manager", "catalog", "asset"):
+                    prefix = f"ADDP_ELASTICSEARCH_{owner.upper()}"
+                    assert (os.environ[prefix + "_PASSWORD"] in settings.values()) == (name == f"{owner}-backend"), name
+                    assert (os.environ[prefix + "_USER"] in settings.values()) == (name == f"{owner}-backend"), name
+            attached = (*attached, elastic)
+            report.update(search_provider="elasticsearch", external_search_container=elastic["Id"], search_owners=owner_facts)
         if suite == "standard-rustfs-restart":
             assert manifest["selection"]["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs"
             assert "rustfs" in infra and "minio" not in infra
@@ -1025,6 +1082,9 @@ if [[ "$full_restart" == true ]]; then
   verify_system_log_receiver "$artifacts/system-log-receiver.json"
 fi
 inspect_runtime "$artifacts/runtime.json"
+if [[ "$full_elasticsearch" == true ]]; then
+  python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" --verify-full-search-indexes "$artifacts/search-indexes.json"
+fi
 verify_schema_versions "$artifacts/mysql-versions.txt"
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   stage=complete
@@ -1078,6 +1138,10 @@ if [[ "$full_restart" == true ]]; then
   bash scripts/prod/health-check.sh | tee "$artifacts/restarted-health.txt"
   verify_system_log_receiver "$artifacts/restarted-system-log-receiver.json"
   inspect_runtime "$artifacts/restarted-runtime.json"
+  if [[ "$full_elasticsearch" == true ]]; then
+    python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" --verify-full-search-indexes "$artifacts/restarted-search-indexes.json"
+    cmp "$artifacts/search-indexes.json" "$artifacts/restarted-search-indexes.json"
+  fi
   verify_schema_versions "$artifacts/restarted-mysql-versions.txt"
   schema_digests > "$artifacts/restarted-mysql-schema-sha256.tsv"
   cmp "$artifacts/mysql-versions.txt" "$artifacts/restarted-mysql-versions.txt"
@@ -1100,6 +1164,10 @@ result = {"external_mysql_unchanged": True,
     "platform_and_runtime_recreated": True, "worker_registrations_recreated": True,
     "owner_versions_unchanged": True, "owner_schema_digests_unchanged": True,
     "database_install_credentials_present_at_start": False}
+if installed.get("search_provider") == "elasticsearch":
+    for key in ("external_search_container", "search_owners"):
+        assert installed[key] == restarted[key], key
+    result.update(external_elasticsearch_unchanged=True, owner_search_indexes_unchanged=True)
 if installed.get("objectstore_provider") == "rustfs":
     for key in ("rustfs_container", "rustfs_data_volume", "mysql_data_volume", "standard_runtime"):
         assert installed[key] == restarted[key], key

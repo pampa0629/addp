@@ -240,11 +240,12 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
         self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
-        self.assertIn("timeout-minutes: ${{ inputs.suite == 'standard-rustfs-restart' && 180 || 90 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'full-elasticsearch-release') && 180 || 90 }}", workflow)
+        self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ inputs.suite == 'full-elasticsearch-release' && 'elasticsearch' || matrix.search_provider }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
         self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)
         for name in ("mysql-service-lineage-online.py", "mysql-manager-search-online.py", "mysql-develop-file-online.py",
@@ -295,6 +296,35 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             asset.check_portal_search(reader, outsider, Mock(return_value=statuses), query, statuses, {5})
         with self.assertRaisesRegex(AssertionError, "draft or unknown"):
             asset.check_portal_search(reader, outsider, Mock(return_value=statuses | {8: "draft"}), query, statuses, {5})
+
+    def test_full_search_indexes_use_three_independent_runtime_identities(self):
+        hosted = importlib.import_module("scripts.test.mysql-manager-search-online")
+        settings = {}
+        for owner, variable in hosted.SEARCH_INDEX_ENV.items():
+            prefix = f"ADDP_ELASTICSEARCH_{owner.upper()}"
+            settings.update({variable: f"{owner}_index", prefix + "_USER": f"{owner}_runtime",
+                             prefix + "_PASSWORD": f"{owner}_fixture_credential"})
+
+        def response(method, path, user, password):
+            index = path.split("/")[1]
+            owner = index.removesuffix("_index")
+            self.assertEqual(method, "GET")
+            self.assertTrue(path.endswith("/_settings/index.uuid?flat_settings=true"))
+            self.assertEqual((user, password), (f"{owner}_runtime", f"{owner}_fixture_credential"))
+            return {index: {"settings": {"index.uuid": index}}}
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, settings):
+            path = Path(directory, "search-indexes.json")
+            with patch.object(hosted, "elasticsearch_request", side_effect=response):
+                hosted.verify_full_search_indexes(path)
+            observed = json.loads(path.read_text())
+            self.assertEqual(set(observed), {"manager", "catalog", "asset"})
+            self.assertEqual(observed["asset"], {"index": "asset_index", "uuid": "asset_index", "runtime_identity": "asset_runtime"})
+            self.assertNotIn("fixture_credential", path.read_text())
+            with patch.object(hosted, "elasticsearch_request", side_effect=lambda method, path, user, password: {
+                path.split("/")[1]: {"settings": {"index.uuid": "duplicate"}},
+            }), self.assertRaises(AssertionError):
+                hosted.verify_full_search_indexes(path)
 
     def test_develop_probe_uses_business_pid_and_requires_an_unleased_original_row(self):
         develop = importlib.import_module("scripts.test.mysql-develop-file-online")
@@ -675,6 +705,47 @@ class RuntimeSelectionTest(unittest.TestCase):
         self.assertEqual(set(mysql["runtimes"]), set(postgres["runtimes"]))
         self.assertIn("spark-workflow-engine", mysql["runtimes"])
         self.assertIn("jupyter-launcher", mysql["runtimes"])
+
+    def test_full_elasticsearch_replaces_only_internal_search_and_scopes_runtime_credentials(self):
+        inherited = dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full", ADDP_DEPLOYMENT_MODULES="",
+                         ADDP_SUPERMAP_WORKFLOW_ENABLED="false", ADDP_OBSERVABILITY_LOGS_ENABLED="false",
+                         ADDP_MEILISEARCH_METRICS_ENABLED="false", ADDP_MYSQL_HOST="mysql", ADDP_MYSQL_PORT="3306",
+                         REDIS_PASSWORD="fixture", INFRA_FALKORDB_PASSWORD="fixture",
+                         MINIO_ROOT_USER="fixture", MINIO_ROOT_PASSWORD="fixture-password",
+                         ADDP_ELASTICSEARCH_URL="http://elasticsearch:9200", MEILISEARCH_MASTER_KEY="meili-fixture-only")
+        search_owners = {"manager": "MANAGER_SEARCH_CONTENT_INDEX", "catalog": "CATALOG_SEARCH_INDEX",
+                         "asset": "ASSET_SEARCH_INDEX"}
+        for owner, variable in search_owners.items():
+            prefix = f"ADDP_ELASTICSEARCH_{owner.upper()}"
+            inherited.update({variable: owner + "_fixture_index", prefix + "_USER": owner + "_fixture_user",
+                              prefix + "_PASSWORD": owner + "_fixture_password"})
+        for database in ("mysql", "postgres"):
+            with self.subTest(database=database):
+                environments = {
+                    provider: release.release_environment(
+                        dict(inherited, ADDP_INFRA_DATABASE_PROVIDER=database, ADDP_INFRA_SEARCH_PROVIDER=provider),
+                        "fixture", "registry.invalid", "linux/amd64",
+                    )
+                    for provider in ("meilisearch", "elasticsearch")
+                }
+                models = {provider: {project: release.compose_model(project, env) for project in release.COMPOSE_FILES}
+                          for provider, env in environments.items()}
+                meili, elasticsearch = (models[provider] for provider in ("meilisearch", "elasticsearch"))
+                self.assertEqual(set(elasticsearch["infra"]), set(meili["infra"]) - {"meilisearch"})
+                self.assertEqual(elasticsearch["runtimes"], meili["runtimes"])
+                self.assertEqual(set(elasticsearch["platform"]), set(meili["platform"]))
+                for name, service in elasticsearch["platform"].items():
+                    settings = service.get("environment", {})
+                    for owner, variable in search_owners.items():
+                        active = name == owner + "-backend"
+                        prefix = f"ADDP_ELASTICSEARCH_{owner.upper()}"
+                        for key in (prefix + "_USER", prefix + "_PASSWORD"):
+                            self.assertEqual(settings.get(key), inherited[key] if active else None, (name, key))
+                        if active:
+                            self.assertEqual(settings[variable], inherited[variable])
+                            self.assertEqual(settings["ADDP_ELASTICSEARCH_URL"], inherited["ADDP_ELASTICSEARCH_URL"])
+                            self.assertFalse(settings["MEILISEARCH_URL"])
+                            self.assertNotIn(inherited["MEILISEARCH_MASTER_KEY"], settings.values())
 
     def test_full_rustfs_release_replaces_minio_and_tracks_its_deployment_input(self):
         common_env = dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full", ADDP_DEPLOYMENT_MODULES="",

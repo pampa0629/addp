@@ -7,9 +7,9 @@ on:
         description: Isolated release scenario
         type: choice
         default: gateway
-        options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-system-diagnostic, standard-rustfs-restart]
+        options: [gateway, service-lineage, manager, manager-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-system-diagnostic, standard-rustfs-restart]
       product_commit:
-        description: Full product SHA for standard-rustfs-restart or the search provider suites
+        description: Full product SHA for standard-rustfs-restart, full-elasticsearch-release or the search provider suites
         type: string
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         search_provider: ${{ fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]') }}
-    timeout-minutes: ${{ inputs.suite == 'standard-rustfs-restart' && 180 || 90 }}
+    timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'full-elasticsearch-release') && 180 || 90 }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -51,7 +51,7 @@ jobs:
           git -C "$RUNNER_TEMP/mysql-standard-identity" apply --ignore-space-change "$GITHUB_WORKSPACE/scripts/test/standard-document-mysql-identity.patch"
 
       - name: Check out the fixed search product
-        if: endsWith(inputs.suite, '-search-providers')
+        if: endsWith(inputs.suite, '-search-providers') || inputs.suite == 'full-elasticsearch-release'
         env:
           ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
         run: |
@@ -74,7 +74,7 @@ jobs:
       - name: Run Hosted MySQL Compose release
         env:
           ADDP_MYSQL_ONLINE_SUITE: ${{ inputs.suite == 'manager-search-providers' && 'manager' || inputs.suite == 'catalog-search-providers' && 'catalog-search' || inputs.suite == 'asset-search-providers' && 'asset-search' || inputs.suite }}
-          ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ matrix.search_provider }}
+          ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ inputs.suite == 'full-elasticsearch-release' && 'elasticsearch' || matrix.search_provider }}
           ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
           ADDP_ONLINE_ARTIFACT_DIR: ${{ runner.temp }}/addp-mysql-platform-evidence
         run: bash scripts/test/compose-mysql-platform-online.sh
