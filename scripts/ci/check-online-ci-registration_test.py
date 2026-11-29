@@ -2942,13 +2942,19 @@ class OnlineCIRegistrationTest(unittest.TestCase):
         self.workflow.write_text(actual, encoding="utf-8")
         registered = {"metric-service-revision-lifecycle"}
         CHECK.validate_metric_engine_variant(self.repository, registered)
+        before_job, metric_job, job_body = actual.partition("  metric-hosted-t4:\n")
         for missing in ("        default: postgresql\n", "          - tidb\n",
                         "      fail-fast: false\n",
                         "        metric_engine: ${{ fromJSON(github.event_name == 'schedule' && '[\"postgresql\",\"tidb\"]' || format('[\"{0}\"]', inputs.metric_engine)) }}\n",
                         "      group: online-t4-metric-service-revision-lifecycle-${{ matrix.metric_engine }}\n",
                         "      ADDP_ONLINE_METRIC_ENGINE_TYPE: ${{ matrix.metric_engine }}\n"):
             with self.subTest(missing=missing):
-                self.workflow.write_text(actual.replace(missing, "", 1), encoding="utf-8")
+                if missing in ("        default: postgresql\n", "          - tidb\n"):
+                    mutated = before_job.replace(missing, "", 1) + metric_job + job_body
+                else:
+                    mutated = before_job + metric_job + job_body.replace(missing, "", 1)
+                self.assertNotEqual(mutated, actual)
+                self.workflow.write_text(mutated, encoding="utf-8")
                 with self.assertRaises(CHECK.RegistrationError):
                     CHECK.validate_metric_engine_variant(self.repository, registered)
 
