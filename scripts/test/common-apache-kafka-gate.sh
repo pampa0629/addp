@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_HOSTED_ONLY=apache-kafka
 # ADDP_T2_NATIVE_LIFECYCLE=scripts/test/apache-kafka-fixture.sh
-# ADDP_T2_INPUT_FILES=scripts/test/apache-kafka-fixture.sh common/engine/plugins/kafka/ transfer/backend/internal/deadletter/
+# ADDP_T2_INPUT_FILES=scripts/test/apache-kafka-fixture.sh common/engine/plugins/kafka/ transfer/backend/internal/deadletter/ common/infra/message/ scripts/infra/apache-kafka.sh scripts/infra/apache-kafka.yml
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [[ ${1:-} == --verify ]]; then

@@ -225,12 +225,13 @@ def lifecycle_events(items, terminal=None):
 
 
 def task_config(kind, pg, kafka):
-    require(kind in {'kafka', 'cdc', 'cdc-rebuilt', 'kafka-graceful'} and pg > 0 and kafka > 0, 'invalid physical source identity')
+    require(kind in {'kafka', 'cdc', 'cdc-rebuilt', 'kafka-graceful'} and pg > 0, 'invalid physical source identity')
     is_kafka = kind not in {'cdc', 'cdc-rebuilt'}
     source = {'locator': f'addp://engine/{pg}/path/public/continuous_source?type=table',
               'data_type': 'table', 'representation': 'native'}
     detection = {'type': 'cdc', 'bootstrap': 'initial_snapshot'}
     if is_kafka:
+        require(type(kafka) is int and kafka > 0, 'invalid business Kafka Engine identity')
         source = {'locator': f'addp://engine/{kafka}/path/continuous_events?type=topic', 'representation': 'native',
                   'change_stream': {'envelope': 'record', 'encoding': 'json',
                                     'key': {'source': 'value', 'fields': ['id']},
@@ -2239,12 +2240,177 @@ def cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, *, hard_task=
     return count == 0
 
 
+def parse_cdc_broker_group(text, group, topic):
+    summary = dict(line.split(None, 1) for line in text.splitlines()
+                   if line.split() and line.split()[0] in {'GROUP', 'STATE', 'MEMBERS', 'ERROR'} and len(line.split()) > 1)
+    require(summary.get('GROUP') == group and not summary.get('ERROR'), 'native CDC group identity differs')
+    if summary.get('STATE') != 'Stable' or summary.get('MEMBERS') != '1':
+        return None
+    header = ('TOPIC PARTITION CURRENT-OFFSET LOG-START-OFFSET LOG-END-OFFSET LAG MEMBER-ID CLIENT-ID HOST').split()
+    lines = [line.split() for line in text.splitlines() if line.strip()]
+    require(header in lines, 'native CDC group output shape differs')
+    rows = lines[lines.index(header) + 1:]
+    require(len(rows) == 1 and len(rows[0]) == len(header), 'unexpected CDC group partition assignment')
+    name, partition, broker_commit, earliest, latest, _, member, _, _ = rows[0]
+    require(name == topic and partition == '0' and broker_commit == '-' and bool(member)
+            and earliest.isdecimal() and latest.isdecimal(), 'native CDC group position or identity differs')
+    return dict(partition=int(partition), broker_commit=None, earliest=int(earliest), latest=int(latest),
+                member_sha256=hashlib.sha256(member.encode()).hexdigest())
+
+
+def cdc_broker_command(*arguments):
+    provider = os.environ['ADDP_INFRA_MESSAGE_PROVIDER']
+    identifier = os.environ['ADDP_ONLINE_CDC_BROKER_ID']
+    require(provider in {'redpanda', 'kafka'} and re.fullmatch(r'[0-9a-f]{64}', identifier),
+            'selected Infra broker is unavailable')
+    command = ['docker', 'run', '--rm', '--network', 'addp-network', '--entrypoint', '/usr/bin/rpk',
+               os.environ['REDPANDA_IMAGE'], *arguments, '-X', 'brokers=platform-broker:29092',
+               '-X', 'user=' + os.environ['INFRA_KAFKA_ADMIN_USERNAME'], '-X', 'pass=' + os.environ['INFRA_KAFKA_ADMIN_PASSWORD'],
+               '-X', 'sasl.mechanism=SCRAM-SHA-256']
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    require(result.returncode == 0, 'native CDC broker probe failed (' + arguments[0] + '/' + arguments[1] + ')')
+    return result.stdout
+
+
+def verify_cdc_broker_resume(client, tenant, task_id, engine_id, initial, faults, compare, phase, record):
+    require_transfer_fixture(tenant, task_id)
+    platform = import_module('scripts.test.execution-retention-readonly-online')
+    pg_id = os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID']
+    provider, broker_id = (os.environ[name] for name in ('ADDP_INFRA_MESSAGE_PROVIDER', 'ADDP_ONLINE_CDC_BROKER_ID'))
+    broker, = json.loads(subprocess.check_output(['docker', 'inspect', broker_id], text=True, timeout=10))
+    labels = broker['Config']['Labels']
+    require(broker['Id'] == broker_id and broker['State']['Health']['Status'] == 'healthy'
+            and labels.get('com.docker.compose.project') == 'addp-infra'
+            and labels.get('com.docker.compose.service') == provider
+            and labels.get('com.docker.compose.project.working_dir') == str(ROOT)
+            and 'platform-broker' in broker['NetworkSettings']['Networks']['addp-network']['Aliases'],
+            'refusing an unowned Infra broker')
+    record(broker_image=broker['Config']['Image'])
+
+    def platform_facts():
+        statement = """BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
+SELECT jsonb_build_object('generation',r.generation,'topic',r.topic_name,'group',r.consumer_group,
+ 'connector',r.connector_name,'source',r.source_identity,'apply',t.apply_identity,
+ 'partition',s.partition,'type',s.position_type,'version',s.position_version,
+ 'next_offset',s.position->>'next_offset','updated_execution',s.updated_execution_id,
+ 'active_execution',l.execution_id,'owner',l.owner_instance_id,'fencing',l.fencing_token)
+FROM transfer.transfer_tasks t
+JOIN transfer.capture_resources r ON r.task_id=t.id AND r.tenant_id=t.tenant_id
+JOIN transfer.sync_states s ON s.task_id=t.id AND s.source_identity=r.source_identity
+LEFT JOIN transfer.runtime_leases l ON l.task_id=t.id AND l.lease_until>clock_timestamp()
+WHERE t.id=:'task'::bigint AND t.tenant_id=:'tenant'::bigint AND t.deleted_at IS NULL
+  AND r.status='running' AND r.source_type='postgresql' AND r.source_engine_id=:'engine'::bigint
+  AND r.source_database='continuous_fixture' AND r.source_schema='public' AND r.source_table='continuous_source';
+COMMIT;
+"""
+        raw = platform.sql(statement, expected_suite=SUITE, postgres_id=pg_id,
+                           variables={'tenant': tenant, 'task': task_id, 'engine': engine_id})
+        return json.loads(raw) if raw else None
+
+    def target_offset(facts):
+        result = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh',
+                                 'observe-cdc-target-position', canonical_uuid(facts['apply'])],
+                                cwd=ROOT, capture_output=True, text=True, timeout=20)
+        require(result.returncode == 0, 'CDC target apply ledger unavailable')
+        row = json.loads(result.stdout)
+        require((row['partition'], row['type'], row['version'], row['source_identity'], row['target_identity'])
+                == ('0', 'kafka_offset', 'v1', facts['source'], 'public.continuous_cdc_target'),
+                'CDC target apply ledger scope differs')
+        return row['next_offset']
+
+    def completed(execution, expected_offset=None):
+        facts = platform_facts()
+        if not facts or facts['active_execution'] != execution or facts['updated_execution'] != execution:
+            return None
+        require((facts['partition'], facts['type'], facts['version']) == ('0', 'kafka_offset', 'v1')
+                and str(facts['next_offset']).isdecimal(), 'CDC platform checkpoint shape differs')
+        offset = int(facts['next_offset'])
+        if expected_offset is not None and expected_offset != offset:
+            return None
+        ledger = target_offset(facts)
+        return (facts, offset) if ledger == offset else None
+
+    initial_facts, initial_offset = until(lambda: completed(initial))
+    topic, group = initial_facts['topic'], initial_facts['group']
+    require(re.fullmatch(r'__addp_cdc\.[A-Za-z0-9_.-]{1,240}', topic)
+            and re.fullmatch(r'__addp_cdc_consumer\.[A-Za-z0-9_.-]{1,230}', group)
+            and initial_facts['generation'] == 1 and initial_facts['fencing'] > 0
+            and initial_offset >= 2, 'original CDC generation binding differs')
+    before = until(lambda: parse_cdc_broker_group(cdc_broker_command('group', 'describe', group), group, topic))
+    require(before['latest'] == initial_offset and 0 <= before['earliest'] < initial_offset,
+            'original target/Transfer position was not caught up with the broker')
+    record(task_id=task_id, initial_execution=initial, capture_generation=initial_facts['generation'],
+           topic_sha256=hashlib.sha256(topic.encode()).hexdigest(), group_sha256=hashlib.sha256(group.encode()).hexdigest(),
+           initial={**before, 'platform_next_offset': initial_offset, 'target_next_offset': initial_offset})
+
+    def read_new_records():
+        topics = json.loads(cdc_broker_command('topic', 'describe', topic, '--print-partitions', '--format', 'json'))
+        require(len(topics) == 1 and len(topics[0]['partitions']) == 1, 'CDC broker topic shape differs')
+        latest = topics[0]['partitions'][0]['high_watermark']
+        if latest < initial_offset + 3:
+            return None
+        require(latest == initial_offset + 3, 'unexpected CDC messages after Worker exit')
+        raw = cdc_broker_command('topic', 'consume', topic, '--partitions', '0', '--offset', str(initial_offset),
+                                 '--num', '3', '--format', '%p\\t%o\\t%v\\n')
+        events = []
+        for line in raw.splitlines():
+            partition, offset, payload = line.split('\t', 2)
+            decoded = json.loads(payload)
+            operation = decoded['op']
+            record_value = decoded['before'] if operation == 'd' else decoded['after']
+            events.append(dict(partition=int(partition), offset=int(offset), op=operation, key=record_value['id']))
+        require(events == [dict(partition=0, offset=initial_offset + n, op=op, key=key)
+                           for n, (op, key) in enumerate([('u', 1), ('d', 2), ('c', 3)])],
+                'native broker did not deliver the exact CDC transaction')
+        return events
+
+    def commit_while_offline():
+        require(physical('mutate-cdc'), 'exclusive PostgreSQL mutation failed')
+        delivered = until(read_new_records)
+        stopped = platform_facts()
+        require(stopped and stopped['apply'] == initial_facts['apply']
+                and stopped['updated_execution'] == initial and int(stopped['next_offset']) == initial_offset
+                and target_offset(stopped) == initial_offset and physical('verify-cdc-initial'),
+                'target or checkpoint advanced without the Worker')
+        record(delivered_while_worker_offline=delivered, offline_platform_next_offset=initial_offset,
+               offline_target_next_offset=initial_offset)
+
+    phase('worker_recovery')
+    process = faults.kill_worker_and_replace(after_exit=commit_while_offline)
+    expired = wait_status(client, initial, 'failed')
+    require(expired.get('error_details', {}).get('code') == 'lease_expired', 'original CDC execution did not lose its lease')
+    old_events = compare(initial, 'failed')
+    recovery = until(lambda: next((item for item in history(client, task_id) if item['status'] == 'running'
+                                   and item['metadata'].get('recovered_from_execution_id') == initial), None))
+    recovered = canonical_uuid(recovery['execution_id'])
+    require(recovered != initial and recovery['metadata'].get('recovery_reason') == 'lease_expired',
+            'replacement Worker did not recover the original CDC task')
+    until(lambda: physical('verify-cdc-mutated'))
+    new_facts, final_offset = until(lambda: completed(recovered, initial_offset + 3))
+    for field in ('generation', 'topic', 'group', 'apply', 'source', 'connector'):
+        require(new_facts[field] == initial_facts[field], 'replacement changed CDC ' + field)
+    require(new_facts['owner'] != initial_facts['owner'] and new_facts['fencing'] > initial_facts['fencing'],
+            'replacement did not acquire a new fenced ownership')
+    after = until(lambda: parse_cdc_broker_group(cdc_broker_command('group', 'describe', group), group, topic))
+    require(after['latest'] == final_offset and after['member_sha256'] != before['member_sha256'],
+            'replacement did not rejoin the exact consumer group and partition')
+    require(events(client, f'{OWNER}/executions', initial) == old_events, 'expired execution accepted new events')
+    compare(recovered)
+    record(recovered_execution=recovered, worker=process,
+           final={**after, 'platform_next_offset': final_offset, 'target_next_offset': final_offset},
+           same_capture_and_apply_identity=True, new_fenced_owner=True, physical_target_rows_verified=True)
+    return recovered, (topic, group, initial_facts['connector'])
+
+
 def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_id, pg, kafka, report, checkpoint, faults, *, preparer):
     report.update(schema_version='addp.online-suite/v1', suite=SUITE, run_id=run_id, tenant_id=str(tenant),
                   result='failed', checks=[], resources=[], executions=[], cleanup='not_started',
                   history_cleanup='pending_deployment_destruction', uncertain_mutation=False)
     tasks = []
     scenario_failed = False
+    provider_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'infra-broker-providers'
+    broker_binding = None
     hard_task = None
     graceful = None
 
@@ -2323,6 +2489,21 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             'ancestor_nodes_verified': len(boundary['ancestors']), 'scans': [], 'target_only_verified': False}
         def target_scan(kind, fields={'id', 'label'}):
             return wait_target_scan(pg, tenant, f'continuous_{kind}_target', fields, boundary)
+        if provider_case:
+            phase('cdc_initial')
+            task_id = create('cdc')
+            initial = launch(task_id)
+            until(lambda: physical('verify-cdc-initial'))
+            def record_broker(**facts):
+                report.setdefault('infra_broker_cdc', {'provider': os.environ['ADDP_INFRA_MESSAGE_PROVIDER'],
+                                                       'source_commit': os.environ['GITHUB_SHA']}).update(facts)
+                checkpoint()
+            recovered, broker_binding = verify_cdc_broker_resume(
+                client, tenant, task_id, pg, initial, faults, compare, phase, record_broker)
+            report['executions'].append(recovered)
+            report['checks'].append('selected_infra_broker_cdc_native_submission_retained_offset_recovery')
+            phase('cleanup')
+            return
         phase('kafka_initial')
         kafka_task = create('kafka')
         initial = launch(kafka_task)
@@ -2622,6 +2803,24 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             report['failure'] = failure_diagnostic('cleanup', SuiteError('continuous task cleanup failed'))
             checkpoint()
             raise SuiteError('continuous task cleanup failed')
+        if provider_case and clean and not scenario_failed:
+            topic, group, connector = broker_binding
+            require(re.fullmatch(r'[A-Za-z0-9_.-]{1,255}', connector), 'invalid CDC connector identity')
+            connect = os.environ['ADDP_ONLINE_CDC_CONNECT_ID']
+            require(re.fullmatch(r'[0-9a-f]{64}', connect), 'invalid owned Connect identity')
+            status = subprocess.check_output(['docker', 'exec', connect, 'curl', '-sS', '-o', '/dev/null',
+                                              '-w', '%{http_code}', 'http://127.0.0.1:8083/connectors/' + connector],
+                                             text=True, timeout=10)
+            require(status == '404' and topic not in {line.split()[0] for line in cdc_broker_command('topic', 'list').splitlines() if line.strip()}
+                    and not any(group in line.split() for line in cdc_broker_command('group', 'list').splitlines())
+                    and physical('verify-clean') and physical('verify-cdc-mutated'),
+                    'CDC resource cleanup or retained target data differs')
+            require(not report['uncertain_mutation'], 'an uncertain mutation cannot pass')
+            report['infra_broker_cdc']['broker_topic_and_group_absent'] = True
+            report['infra_broker_cdc']['source_capture_artifacts_absent'] = True
+            report['infra_broker_cdc']['connector_absent'] = True
+            report['result'] = 'passed'
+            checkpoint()
     phase('deleted_history')
     compare(initial, 'failed')
     graceful_execution = graceful[2]
@@ -2650,8 +2849,11 @@ def main():
         faults = FAULTS.HostedFaults()  # Local/shared deployments fail before any network or mutation.
         require(os.environ.get('ADDP_ONLINE_TEST') == '1', 'standard Online entrypoint required')
         tenant = int(os.environ['ADDP_ONLINE_TEST_TENANT_ID'])
-        pg, kafka = [int(os.environ[f'ADDP_ONLINE_CONTINUOUS_{kind}_ENGINE_ID']) for kind in ('PG', 'KAFKA')]
-        require(tenant > 1 and pg > 0 and kafka > 0 and pg != kafka, 'dedicated Tenant and Engines required')
+        provider_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'infra-broker-providers'
+        pg = int(os.environ['ADDP_ONLINE_CONTINUOUS_PG_ENGINE_ID'])
+        kafka = None if provider_case else int(os.environ['ADDP_ONLINE_CONTINUOUS_KAFKA_ENGINE_ID'])
+        require(tenant > 1 and pg > 0 and (provider_case or kafka > 0 and pg != kafka),
+                'dedicated Tenant and Engines required')
         run_id = os.environ['ADDP_ONLINE_TEST_RUN_ID']
         require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', run_id), 'invalid Run ID')
         directory = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR']).resolve()

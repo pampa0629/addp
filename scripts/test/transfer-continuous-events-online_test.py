@@ -961,9 +961,26 @@ await run(selected,card,page,expect,{name:'owned-target'},{destination_id:9});
             with self.subTest(mutation=mutate), self.assertRaises(M.SuiteError):
                 M.assert_projection(projection, UUID, monitor=True, tenant=2)
 
+    def test_native_cdc_group_requires_the_selected_assignment_and_no_broker_commit(self):
+        group = '__addp_cdc_consumer.8.12.1'
+        topic = '__addp_cdc.8.12.1'
+        rows = (
+            f'GROUP {group}\nCOORDINATOR 0\nSTATE Stable\nBALANCER range\nMEMBERS 1\nTOTAL-LAG 4\n\n'
+            'TOPIC PARTITION CURRENT-OFFSET LOG-START-OFFSET LOG-END-OFFSET LAG MEMBER-ID CLIENT-ID HOST\n'
+            f'{topic} 0 - 0 4 4 actual-member kgo /127.0.0.1\n'
+        )
+        report = M.parse_cdc_broker_group(rows, group, topic)
+        self.assertEqual({key: report[key] for key in ('partition', 'broker_commit', 'earliest', 'latest')},
+                         {'partition': 0, 'broker_commit': None, 'earliest': 0, 'latest': 4})
+        self.assertIsNone(M.parse_cdc_broker_group(rows.replace('STATE Stable', 'STATE PreparingRebalance'), group, topic))
+        for changed in [rows.replace(group, 'someone-else'), rows.replace('0 - 0 4', '0 2 0 4'),
+                        rows.replace(topic, 'another-topic'), rows.replace('0 - 0 4', '1 - 0 4')]:
+            with self.subTest(changed=changed), self.assertRaises(M.SuiteError):
+                M.parse_cdc_broker_group(changed, group, topic)
+
     def test_source_configs_preserve_distinct_business_kafka_and_cdc_contracts(self):
         kafka = M.task_config('kafka', 10, 11)
-        cdc = M.task_config('cdc', 10, 11)
+        cdc = M.task_config('cdc', 10, None)
         normal = M.task_config('kafka-graceful', 10, 11)
         self.assertEqual(normal['source'], kafka['source'])
         self.assertEqual(normal['target']['name'], 'continuous_kafka_graceful_target')

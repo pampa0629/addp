@@ -62,20 +62,22 @@ INSERT INTO public.continuous_source VALUES (1,'business-value-sentinel-initial'
 CREATE TABLE public.continuous_scan_sibling (id bigint PRIMARY KEY, label text NOT NULL);
 INSERT INTO public.continuous_scan_sibling VALUES (1,'business-value-sentinel-sibling'),(2,'business-value-sentinel-sibling');
 SQL
-    kafka_network=(-p 127.0.0.1:29094:29094)
-    export CONTINUOUS_KAFKA_BOOTSTRAP=127.0.0.1:29094
-    if [ "$native_network" = 1 ]; then
-      kafka_network=(--network addp-network)
-      CONTINUOUS_KAFKA_BOOTSTRAP="$kafka:29094"
+    if [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-providers ]]; then
+      kafka_network=(-p 127.0.0.1:29094:29094)
+      export CONTINUOUS_KAFKA_BOOTSTRAP=127.0.0.1:29094
+      if [ "$native_network" = 1 ]; then
+        kafka_network=(--network addp-network)
+        CONTINUOUS_KAFKA_BOOTSTRAP="$kafka:29094"
+      fi
+      docker run -d --name "$kafka" --label com.addp.online-fixture=continuous --label "com.addp.online-run=$owner" \
+        "${kafka_network[@]}" "${REDPANDA_IMAGE:?}" redpanda start --overprovisioned \
+        --smp 1 --memory 512M --reserve-memory 0M --node-id 0 --check=false \
+        --kafka-addr 0.0.0.0:29094 --advertise-kafka-addr "$CONTINUOUS_KAFKA_BOOTSTRAP" >/dev/null
+      ready=0
+      for _ in $(seq 1 60); do if docker exec "$kafka" rpk cluster info -X brokers=127.0.0.1:29094 >/dev/null 2>&1; then ready=1; break; fi; sleep 1; done
+      [ "$ready" = 1 ] || fail 'business Kafka did not become ready'
+      docker exec "$kafka" rpk topic create continuous_events -p 2 -r 1 -X brokers=127.0.0.1:29094 >/dev/null
     fi
-    docker run -d --name "$kafka" --label com.addp.online-fixture=continuous --label "com.addp.online-run=$owner" \
-      "${kafka_network[@]}" "${REDPANDA_IMAGE:?}" redpanda start --overprovisioned \
-      --smp 1 --memory 512M --reserve-memory 0M --node-id 0 --check=false \
-      --kafka-addr 0.0.0.0:29094 --advertise-kafka-addr "$CONTINUOUS_KAFKA_BOOTSTRAP" >/dev/null
-    ready=0
-    for _ in $(seq 1 60); do if docker exec "$kafka" rpk cluster info -X brokers=127.0.0.1:29094 >/dev/null 2>&1; then ready=1; break; fi; sleep 1; done
-    [ "$ready" = 1 ] || fail 'business Kafka did not become ready'
-    docker exec "$kafka" rpk topic create continuous_events -p 2 -r 1 -X brokers=127.0.0.1:29094 >/dev/null
     export CONTINUOUS_PG_HOST
     CONTINUOUS_PG_HOST=$(docker inspect -f '{{(index .NetworkSettings.Networks "addp-network").IPAddress}}' "$pg")
     python3 - <<'PY'
@@ -84,8 +86,9 @@ from pathlib import Path
 root=Path(os.environ['ADDP_ONLINE_SECRET_DIR'])
 descriptors={
  'pg':{'name':'Hosted continuous PostgreSQL','description':'Disposable PostgreSQL CDC source and target','engine_type':'postgresql','engine_origin':'general','connection_info':{'host':os.environ['CONTINUOUS_PG_HOST'],'port':5432,'database':'continuous_fixture','user':'postgres','password':os.environ['POSTGRES_PASSWORD'],'sslmode':'disable'}},
- 'kafka':{'name':'Hosted business Kafka','description':'Disposable business Kafka continuous source','engine_type':'kafka','engine_origin':'general','connection_info':{'bootstrap_servers':os.environ['CONTINUOUS_KAFKA_BOOTSTRAP']}},
 }
+if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') != 'infra-broker-providers':
+ descriptors['kafka']={'name':'Hosted business Kafka','description':'Disposable business Kafka continuous source','engine_type':'kafka','engine_origin':'general','connection_info':{'bootstrap_servers':os.environ['CONTINUOUS_KAFKA_BOOTSTRAP']}}
 for kind,value in descriptors.items():
  fd=os.open(root/f'continuous-{kind}.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
  with os.fdopen(fd,'w') as output: json.dump(value,output)
@@ -202,6 +205,19 @@ FROM (SELECT id,label,scan_extra FROM public.$table ORDER BY id LIMIT 3) AS actu
     actual=$(psql_owned -c "SELECT id,label FROM public.continuous_scheduled_target ORDER BY id" 2>/dev/null) || exit 1
     [ "$actual" = '1|business-value-sentinel-sibling
 2|business-value-sentinel-sibling' ] || exit 1
+    ;;
+  observe-cdc-target-position)
+    [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-providers &&
+       "${2:-}" =~ ^[0-9a-f-]{36}$ ]] || fail 'exact CDC target apply identity required'
+    psql_owned -q -v apply="$2" <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
+SELECT json_build_object('partition', partition, 'type', position_type, 'version', position_version,
+                         'next_offset', next_offset, 'source_identity', source_identity, 'target_identity', target_identity)
+FROM addp_transfer.apply_positions
+WHERE apply_identity=:'apply'::uuid;
+COMMIT;
+SQL
     ;;
   verify-clean)
     remaining=$(psql_owned -c "SELECT (SELECT count(*) FROM pg_replication_slots)+(SELECT count(*) FROM pg_publication WHERE pubname <> '');")

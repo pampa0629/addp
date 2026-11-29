@@ -12,6 +12,22 @@ M = import_module('scripts.test.continuous-execution-faults')
 
 
 class ContinuousFaultsTest(unittest.TestCase):
+    def test_continuous_callback_observes_verified_exit_before_formal_replacement(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory):
+            faults = object.__new__(M.HostedFaults)
+            faults.root = Path(directory)
+            binary = faults.root / '.dev-bins/addp-transfer-continuous-worker'
+            binary.parent.mkdir()
+            binary.write_text('fixed binary')
+            stages = []
+            faults.pin = unittest.mock.Mock(side_effect=[(42, 7), (43, 8)])
+            with patch.object(M.signal, 'pidfd_send_signal', create=True), patch.object(M.os, 'close'), \
+                    patch.object(M.select, 'select', side_effect=lambda *a: (stages.append('exit') or [7], [], [])), \
+                    patch.object(M.subprocess, 'run', side_effect=lambda *a, **kw: stages.append('launch')):
+                result = faults.kill_worker_and_replace(after_exit=lambda: stages.append('offline_observation'))
+            self.assertEqual(stages, ['exit', 'offline_observation', 'launch'])
+            self.assertEqual((result['old_pid'], result['replacement_pid']), (42, 43))
+
     def test_bounded_pause_requires_the_admitted_case_and_single_worker(self):
         faults = object.__new__(M.HostedFaults)
         faults.pin = unittest.mock.Mock()

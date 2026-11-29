@@ -11,6 +11,23 @@ stop_online_fixture() {
   run_logged bash business/scripts/online-continuous-fixture.sh stop
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
+continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
+case "$continuous_case" in
+  full) ;;
+  infra-broker-providers)
+    case "${ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER:?}" in
+      redpanda|kafka) export ADDP_INFRA_MESSAGE_PROVIDER="$ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER" ;;
+      *) fail 'unknown Infra broker selection' ;;
+    esac
+    export INFRA_KAFKA_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+    export INFRA_KAFKA_CONNECT_PASSWORD="$(openssl rand -hex 24)"
+    export INFRA_KAFKA_TRANSFER_PASSWORD="$(openssl rand -hex 24)"
+    for key in INFRA_KAFKA_ADMIN_PASSWORD INFRA_KAFKA_CONNECT_PASSWORD INFRA_KAFKA_TRANSFER_PASSWORD; do
+      printf '::add-mask::%s\n' "${!key}"
+    done
+    ;;
+  *) fail 'unknown continuous acceptance case' ;;
+esac
 # Real windows may reset after missed samples; include evaluator reconstruction and the full CDC closure.
 export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=1700
 export MONITOR_URL=http://127.0.0.1:8100
@@ -24,24 +41,53 @@ infra_owned=1
 hosted_start_platform_infra
 ADDP_ONLINE_SCAN_POSTGRES_ID=$(docker inspect --format '{{.Id}}' addp-postgres)
 [[ "$ADDP_ONLINE_SCAN_POSTGRES_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted scan requires the exact Infra PostgreSQL container ID'
-ADDP_ONLINE_DLQ_REDPANDA_ID=$(docker inspect --format '{{.Id}}' addp-redpanda)
-[[ "$ADDP_ONLINE_DLQ_REDPANDA_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted DLQ requires the exact Infra Kafka container ID'
-export ADDP_ONLINE_SCAN_POSTGRES_ID ADDP_ONLINE_DLQ_REDPANDA_ID
+export ADDP_ONLINE_SCAN_POSTGRES_ID
+if [[ "$continuous_case" == infra-broker-providers ]]; then
+  selected=$ADDP_INFRA_MESSAGE_PROVIDER
+  other=redpanda
+  if [[ "$selected" == redpanda ]]; then other=kafka; fi
+  for service in "$other" "$other-init"; do
+    ! docker container inspect "addp-$service" >/dev/null 2>&1 || fail 'unselected Infra broker service exists'
+  done
+  ADDP_ONLINE_CDC_BROKER_ID=$(docker inspect --format '{{.Id}}' "addp-$selected")
+  [[ "$ADDP_ONLINE_CDC_BROKER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted CDC requires the exact selected broker'
+  [[ $(docker inspect --format '{{.State.ExitCode}}/{{.State.Status}}' "addp-$selected-init") == 0/exited ]] ||
+    fail 'selected broker initializer did not succeed'
+  export ADDP_ONLINE_CDC_BROKER_ID
+else
+  ADDP_ONLINE_DLQ_REDPANDA_ID=$(docker inspect --format '{{.Id}}' addp-redpanda)
+  [[ "$ADDP_ONLINE_DLQ_REDPANDA_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted DLQ requires the exact Infra Kafka container ID'
+  export ADDP_ONLINE_DLQ_REDPANDA_ID
+fi
 ADDP_ONLINE_CDC_CONNECT_ID=$(docker inspect --format '{{.Id}}' addp-kafka-connect)
 [[ "$ADDP_ONLINE_CDC_CONNECT_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'CDC metrics require the exact Hosted Connect container ID'
 export ADDP_ONLINE_CDC_CONNECT_ID
+if [[ "$continuous_case" == infra-broker-providers ]]; then
+  [[ $(git rev-parse HEAD) == "${GITHUB_SHA:?}" ]] || fail 'CDC provider source identity mismatch'
+  [[ $(docker inspect --format '{{.State.Health.Status}}' "$ADDP_ONLINE_CDC_BROKER_ID") == healthy ]] ||
+    fail 'selected broker is unhealthy'
+  docker run --rm --network addp-network --entrypoint /usr/bin/rpk "$REDPANDA_IMAGE"     topic describe "$KAFKA_CONNECT_CONFIG_TOPIC" --print-partitions --format json     -X brokers=platform-broker:29092 -X "user=$INFRA_KAFKA_ADMIN_USERNAME"     -X "pass=$INFRA_KAFKA_ADMIN_PASSWORD" -X sasl.mechanism=SCRAM-SHA-256 |
+    jq -e 'length == 1 and .[0].partitions[0].high_watermark >= 0' >/dev/null
+  docker exec "$ADDP_ONLINE_CDC_CONNECT_ID" curl -fsS --max-time 10 http://127.0.0.1:8083/ |
+    jq -e '.version | type == "string"' >/dev/null
+  printf 'provider=%s\nfixed_source=%s\ninitializer=passed\nscram_broker_metadata=passed\nconnect_http=passed\n'     "$selected" "$GITHUB_SHA" | tee "$ADDP_ONLINE_ARTIFACT_DIR/infra-broker-ready.txt"
+fi
 fixture_owned=1
 run_logged bash business/scripts/online-continuous-fixture.sh start
 # Reject invalid private descriptors before spending time on application builds.
-run_logged python3 -c 'import importlib,sys; from pathlib import Path; module=importlib.import_module("scripts.test.online-engine-registration"); [module.load_descriptor(Path(sys.argv[1])/f"continuous-{kind}.json") for kind in ("pg","kafka")]' "$ADDP_ONLINE_SECRET_DIR"
+engines=(pg)
+if [[ "$continuous_case" == full ]]; then engines+=(kafka); fi
+run_logged python3 -c 'import importlib,sys; from pathlib import Path; module=importlib.import_module("scripts.test.online-engine-registration"); [module.load_descriptor(Path(sys.argv[1])/f"continuous-{kind}.json") for kind in sys.argv[2:]]' "$ADDP_ONLINE_SECRET_DIR" "${engines[@]}"
 application_owned=1
 hosted_start_native_modules -security -transfer -monitor
-run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
+if [[ "$continuous_case" == full ]]; then
+  run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
+fi
 run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite transfer-continuous-events --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 : "${ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN:?independent preparing User required}"
 [ "$ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN" != "$ADDP_ONLINE_TEST_USER_ACCESS_TOKEN" ] || fail 'preparing User must differ from the log consumer'
-for kind in pg kafka; do
+for kind in "${engines[@]}"; do
   result="$ADDP_ONLINE_SECRET_DIR/continuous-$kind.env"
   run_logged python3 scripts/test/online-engine-registration.py \
     --descriptor "$ADDP_ONLINE_SECRET_DIR/continuous-$kind.json" --output "$result"

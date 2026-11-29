@@ -93,7 +93,7 @@ class HostedFaults:
                 raise ValueError('Owner initial protection synchronization did not become ready')
             time.sleep(.5)
 
-    def kill_worker_and_replace(self):
+    def kill_worker_and_replace(self, *, after_exit=None):
         pid, descriptor = self.pin('transfer-continuous-worker-1')
         try:
             signal.pidfd_send_signal(descriptor, signal.SIGKILL)
@@ -101,6 +101,8 @@ class HostedFaults:
                 raise ValueError('owned Worker did not exit after SIGKILL')
         finally:
             os.close(descriptor)
+        if after_exit is not None:
+            after_exit()
         # Keep human tokens/passwords in the acceptance process, never the product runtime.
         env = {**runtime_environment(os.environ), 'SKIP_MODTIDY': '1'}
         path = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR']) / 'continuous-worker-replacement.log'

@@ -14,6 +14,14 @@ if [ -f ./.env ]; then
   set +a
 fi
 
+if [[ "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}" != redpanda ]]; then
+  echo "This certificate requires the selected Redpanda deployment" >&2
+  exit 1
+fi
+source scripts/infra/platform-objectstore.sh
+addp_select_objectstore
+addp_infra_compose_files
+
 # Business 凭据只从独立部署配置读取；在子进程内加载，避免覆盖 Infra Compose 的同名变量。
 with_business_pg() (
   [ -f ./business/.env ] || { echo 'missing business/.env' >&2; return 1; }
@@ -48,7 +56,7 @@ BUSINESS_PG_PORT=$(
   addp_business_mapped_port business-postgres 5432
 )
 
-COMPOSE=(docker compose -f docker-compose.infra.yml)
+COMPOSE=(docker compose "${COMPOSE_FILES[@]}")
 RPK_IMAGE="${REDPANDA_IMAGE:-docker.redpanda.com/redpandadata/redpanda:v24.3.18}"
 ADMIN_USERNAME="${INFRA_KAFKA_ADMIN_USERNAME:-admin}"
 ADMIN_PASSWORD="${INFRA_KAFKA_ADMIN_PASSWORD:-addp_kafka_admin}"
@@ -74,12 +82,12 @@ rpk_as() {
   shift 2
   if [ "${RPK_ATTACH_STDIN:-0}" = 1 ]; then
     docker run --rm -i --network addp-network --entrypoint /usr/bin/rpk "${RPK_IMAGE}" \
-      "$@" -X brokers=redpanda:29092 -X "user=${username}" -X "pass=${password}" \
+      "$@" -X brokers=platform-broker:29092 -X "user=${username}" -X "pass=${password}" \
       -X sasl.mechanism=SCRAM-SHA-256
     return
   fi
   docker run --rm --network addp-network --entrypoint /usr/bin/rpk "${RPK_IMAGE}" \
-    "$@" -X brokers=redpanda:29092 -X "user=${username}" -X "pass=${password}" \
+    "$@" -X brokers=platform-broker:29092 -X "user=${username}" -X "pass=${password}" \
     -X sasl.mechanism=SCRAM-SHA-256 </dev/null
 }
 
@@ -158,16 +166,17 @@ if [ "$(jq 'length' <<<"${existing_connectors}")" -ne 0 ]; then
 fi
 
 echo "[RP-01] static single-data-plane gate"
-"${COMPOSE[@]}" config >"${REPORT_DIR}/compose-redpanda.yml"
-[ "$("${COMPOSE[@]}" config --services | grep -cx redpanda)" -eq 1 ]
-[ "$("${COMPOSE[@]}" config --services | grep -cx redpanda-init)" -eq 1 ]
-rg -q 'image: docker.redpanda.com/redpandadata/redpanda:v24.3.18' "${REPORT_DIR}/compose-redpanda.yml"
-rg -q 'image: quay.io/debezium/connect:3.6.0.Final' "${REPORT_DIR}/compose-redpanda.yml"
-if rg -n 'image: apache/kafka|container_name: addp-kafka$|^[[:space:]]+kafka:$|kafka-init' \
-  "${REPORT_DIR}/compose-redpanda.yml"; then
-  echo "obsolete Apache Kafka deployment path remains" >&2
-  exit 1
-fi
+services=$("${COMPOSE[@]}" config --services | jq -Rn '[inputs]')
+"${COMPOSE[@]}" config --format json | jq -e --argjson active "$services" '
+  .services as $s
+  | ($active | map(select(test("^(redpanda(-init)?|kafka(-init|-connect)?)$"))) | sort)
+      == ["kafka-connect","redpanda","redpanda-init"]
+    and $s.redpanda.labels["org.addp.infra.kafka.profile"] == "redpanda"
+    and ($s.redpanda.image | startswith("docker.redpanda.com/redpandadata/redpanda:v24.3.18"))
+    and ($s["kafka-connect"].image | startswith("quay.io/debezium/connect:3.6.0.Final"))
+    and $s["kafka-connect"].depends_on["redpanda-init"].condition == "service_completed_successfully"
+    and $s["kafka-connect"].environment.BOOTSTRAP_SERVERS == "platform-broker:29092"
+' >/dev/null
 
 echo "[RP-02/RP-03] start formal profile, initialize SCRAM/ACL with rpk, wait for Connect"
 INFRA_KAFKA_VERIFY_ACL=1 "${COMPOSE[@]}" up -d --force-recreate redpanda redpanda-init kafka-connect
@@ -276,11 +285,6 @@ if rg -i redpanda common transfer gateway system \
   --glob '!**/*.md' --glob '!**/*test.go' \
   --glob '!transfer/backend/internal/config/config.go' --glob '!**/node_modules/**'; then
   echo "Redpanda runtime branch leaked outside deployment configuration" >&2
-  exit 1
-fi
-if rg -n 'apache/kafka|addp-kafka-init|addp-kafka$|^[[:space:]]+kafka:$|kafka:29092|INFRA_KAFKA_CLI_IMAGE' \
-  docker-compose.infra.yml docker-compose.infra.ha.yml scripts/infra .env.example; then
-  echo "obsolete Apache Kafka deployment path remains" >&2
   exit 1
 fi
 

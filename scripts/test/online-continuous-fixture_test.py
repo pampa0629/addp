@@ -106,6 +106,15 @@ elif args[0]=='exec' and 'produce' in args:
         self.assertNotEqual(self.run_fixture('verify-scheduled', PHYSICAL_ROWS='').returncode, 0)
         self.assertNotEqual(self.run_fixture('verify-scheduled', PHYSICAL_ROWS=correct + '\n3|extra').returncode, 0)
 
+    def test_infra_broker_comparison_uses_only_the_postgres_business_fixture(self):
+        result = self.run_fixture('start', ADDP_ONLINE_CONTINUOUS_CASE='infra-broker-providers')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.secret / 'continuous-pg.json').is_file())
+        self.assertFalse((self.secret / 'continuous-kafka.json').exists())
+        calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        self.assertFalse(any('addp-continuous-kafka-online-disposable' in call for call in calls if call[0] == 'run'))
+        self.assertEqual(self.run_fixture('stop', ADDP_ONLINE_CONTINUOUS_CASE='infra-broker-providers').returncode, 0)
+
     def test_separate_source_descriptors_have_private_credentials_and_real_host_address(self):
         result = self.run_fixture('start')
         self.assertEqual(result.returncode, 0, result.stderr)

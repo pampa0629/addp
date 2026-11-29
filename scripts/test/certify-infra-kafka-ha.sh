@@ -16,6 +16,14 @@ if [ -f ./.env ]; then
   set +a
 fi
 
+if [[ "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}" != redpanda ]]; then
+  echo "This certificate requires the selected Redpanda deployment" >&2
+  exit 1
+fi
+source scripts/infra/platform-objectstore.sh
+addp_select_objectstore
+addp_infra_compose_files
+
 # Business 凭据只从独立部署配置读取；在子进程内加载，避免覆盖 Infra Compose 的同名变量。
 with_business_pg() (
   [ -f ./business/.env ] || { echo 'missing business/.env' >&2; return 1; }
@@ -56,8 +64,8 @@ CERT_DIR="$(mktemp -d)"
 mkdir -p "${REPORT_DIR}"
 export REDPANDA_CERT_DIR="${CERT_DIR}"
 
-COMPOSE=(docker compose -f docker-compose.infra.yml -f docker-compose.infra.ha.yml)
-DEFAULT_COMPOSE=(docker compose -f docker-compose.infra.yml)
+DEFAULT_COMPOSE=(docker compose "${COMPOSE_FILES[@]}")
+COMPOSE=("${DEFAULT_COMPOSE[@]}" -f docker-compose.infra.ha.yml)
 RPK_IMAGE="${REDPANDA_IMAGE:-docker.redpanda.com/redpandadata/redpanda:v24.3.18}"
 PERF_CLIENT_IMAGE="${KAFKA_CONNECT_IMAGE:-quay.io/debezium/connect:3.6.0.Final}"
 ADMIN_USERNAME="${INFRA_KAFKA_ADMIN_USERNAME:-admin}"
@@ -389,15 +397,17 @@ generate_certificates
 write_perf_client_config
 
 echo "[RP-HA-01] static 3 broker / 2 Connect topology"
-"${COMPOSE[@]}" config >"${REPORT_DIR}/compose-redpanda-ha.yml"
-[ "$("${COMPOSE[@]}" config --services | grep -Ec '^redpanda(-2|-3)?$')" -eq 3 ]
-[ "$("${COMPOSE[@]}" config --services | grep -Ec '^kafka-connect(-2)?$')" -eq 2 ]
+services=$("${COMPOSE[@]}" config --services | jq -Rn '[inputs]')
+"${COMPOSE[@]}" config --format json | jq -e --argjson active "$services" '
+  .services as $s
+  | ($active | map(select(test("^(redpanda(-2|-3|-init)?|kafka(-init|-connect(-2)?)?)$"))) | sort)
+      == ["kafka-connect","kafka-connect-2","redpanda","redpanda-2","redpanda-3","redpanda-init"]
+    and (["redpanda","redpanda-2","redpanda-3"] | all(. as $name |
+      $s[$name].labels["org.addp.infra.kafka.profile"] == "redpanda-ha"))
+    and (["kafka-connect","kafka-connect-2"] | all(. as $name |
+      $s[$name].environment.CONNECT_SECURITY_PROTOCOL == "SASL_SSL"))
+' >/dev/null
 rg -q 'REDPANDA_CERT_DIR is required' docker-compose.infra.ha.yml
-if rg -n 'image: apache/kafka|container_name: addp-kafka$|^[[:space:]]+kafka:$|kafka-init' \
-  "${REPORT_DIR}/compose-redpanda-ha.yml"; then
-  echo "obsolete Apache Kafka deployment path remains" >&2
-  exit 1
-fi
 
 echo "[RP-HA-01/RP-HA-02] start HA/SASL_SSL profile"
 remove_ha_volumes
@@ -656,11 +666,6 @@ if rg -i 'redpanda|kafka-connect-2' common transfer gateway system \
 fi
 rg -n 'Infra Kafka.*Redpanda v24.3.18|Redpanda v24.3.18.*Infra Kafka' \
   docs/spec/addp技术栈规约.md docs/spec/addp配置介绍.md >"${REPORT_DIR}/formal-support-scope.txt"
-if rg -n 'apache/kafka|addp-kafka-init|addp-kafka$|^[[:space:]]+kafka:$|kafka:29092|INFRA_KAFKA_CLI_IMAGE' \
-  docker-compose.infra.yml docker-compose.infra.ha.yml scripts/infra .env.example; then
-  echo "obsolete Apache Kafka deployment path remains" >&2
-  exit 1
-fi
 
 cat >"${REPORT_DIR}/result.txt" <<EOF
 result=passed
