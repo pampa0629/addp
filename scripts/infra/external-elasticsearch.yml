@@ -1,0 +1,5 @@
+# The deployment owns the external Elasticsearch endpoint and credentials.
+services:
+  meilisearch: !reset null
+volumes:
+  meilisearch_data_v1543: !reset null

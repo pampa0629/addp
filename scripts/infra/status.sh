@@ -89,12 +89,16 @@ else
 fi
 
 # Meilisearch
-MEILI_PORT=$(get_port meilisearch 7700 || true)
-printf "%s" "- Meilisearch (localhost:${MEILI_PORT}):  "
-if curl -sf "http://localhost:${MEILI_PORT}/health" >/dev/null 2>&1; then
-  echo -e "${GREEN}Healthy${NC}"
+if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
+  MEILI_PORT=$(get_port meilisearch 7700 || true)
+  printf "%s" "- Meilisearch (localhost:${MEILI_PORT}):  "
+  if curl -sf "http://localhost:${MEILI_PORT}/health" >/dev/null 2>&1; then
+    echo -e "${GREEN}Healthy${NC}"
+  else
+    echo -e "${RED}Unhealthy${NC}"
+  fi
 else
-  echo -e "${RED}Unhealthy${NC}"
+  echo "Elasticsearch 由部署方提供，索引连接通过模块运行身份核验"
 fi
 
 # Infra Kafka

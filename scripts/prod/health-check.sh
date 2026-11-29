@@ -8,9 +8,12 @@ failed=0
 if [[ -z "${ADDP_INFRA_OBJECTSTORE_PROVIDER+x}" && -f .env ]]; then
   ADDP_INFRA_OBJECTSTORE_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_OBJECTSTORE_PROVIDER:-minio}")
 fi
+if [[ -z "${ADDP_INFRA_SEARCH_PROVIDER+x}" && -f .env ]]; then
+  ADDP_INFRA_SEARCH_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}")
+fi
 source scripts/infra/platform-objectstore.sh
 addp_select_objectstore
-addp_objectstore_compose_files
+addp_infra_compose_files
 
 compose() {
   local compose_file="$1"
@@ -22,7 +25,11 @@ compose() {
     docker-compose.runtimes.yml) images=runtimes ;;
   esac
   local files=(-f "$compose_file")
-  if [[ "$images" == infra ]]; then files=("${COMPOSE_FILES[@]}"); fi
+  if [[ "$images" == infra ]]; then
+    files=("${COMPOSE_FILES[@]}")
+  elif [[ "$images" == platform && "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == elasticsearch ]]; then
+    files+=(-f scripts/prod/platform-elasticsearch.yml)
+  fi
   docker compose "${files[@]}" -f "dist/compose-release/$images-images.yml" "$@"
 }
 

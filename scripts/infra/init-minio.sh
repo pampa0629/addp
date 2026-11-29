@@ -49,7 +49,7 @@ MINIO_SECRET_KEY="${MINIO_ROOT_PASSWORD:-minioadmin}"
 source "$SCRIPT_DIR/platform-objectstore.sh"
 addp_select_objectstore
 if [[ "$COMPOSE_FILE" == docker-compose.infra.yml ]]; then
-  addp_objectstore_compose_files
+  addp_infra_compose_files
 else
   COMPOSE_FILES=(-f "$COMPOSE_FILE")
 fi

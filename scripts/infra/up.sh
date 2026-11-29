@@ -18,7 +18,7 @@ cd "${PROJECT_ROOT}"
 COMPOSE_FILES=(-f docker-compose.infra.yml)
 TRACE_CONFIG_READY=false
 BUILD_REPOSITORY_POSTGRES_IMAGE=false
-CORE_SERVICES=(redis falkordb meilisearch redpanda redpanda-init kafka-connect)
+CORE_SERVICES=(redis falkordb redpanda redpanda-init kafka-connect)
 METRICS_ONLY=false
 case "$#:${1-}" in
   0:) ;;
@@ -119,8 +119,11 @@ fi
 
 source "$SCRIPT_DIR/platform-objectstore.sh"
 addp_select_objectstore
-addp_objectstore_compose_files
+addp_infra_compose_files
 CORE_SERVICES+=("$objectstore_service")
+if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
+  CORE_SERVICES+=(meilisearch)
+fi
 
 if [[ "$METRICS_ONLY" == true ]]; then
   if addp_metrics_enabled; then
@@ -256,7 +259,7 @@ if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" == postgres ]]; then
   echo "  PostgreSQL: ${POSTGRES_PORT}"
 fi
 echo "  Redis: ${REDIS_PORT}  FalkorDB: ${FALKORDB_PORT}"
-echo "  ${objectstore_service}: ${MINIO_API_PORT}/${MINIO_CONSOLE_PORT}  Meilisearch: ${MEILISEARCH_PORT}"
+echo "  ${objectstore_service}: ${MINIO_API_PORT}/${MINIO_CONSOLE_PORT}  Search: ${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}"
 echo "  Infra Kafka: ${INFRA_KAFKA_PORT}  Kafka Connect: ${KAFKA_CONNECT_PORT}"
 echo ""
 
@@ -264,22 +267,24 @@ echo -e "${YELLOW}▶ 检查 Docker 镜像...${NC}"
 
 # Compose reconciliation is not a database migration. Keep the old container
 # and its volume untouched until an explicit, separately verified cutover.
-existing_meilisearch=$(docker ps -aq --filter 'name=^/addp-meilisearch$')
-if [ -n "$existing_meilisearch" ]; then
-  addp_infra_verify_container meilisearch addp-meilisearch
-  selected_meilisearch=$(compose config --images meilisearch)
-  selected_meilisearch_id=$(docker image inspect --format '{{.Id}}' "$selected_meilisearch" 2>/dev/null) || {
-    echo '✗ 无法核实 Meilisearch 镜像身份；已有数据库禁止自动拉取并替换镜像，请先完成显式迁移。' >&2
-    exit 1
-  }
-  existing_meilisearch_id=$(docker inspect --format '{{.Image}}' addp-meilisearch)
-  if ! [[ "$selected_meilisearch_id" =~ ^sha256:[0-9a-f]{64}$ && "$existing_meilisearch_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo '✗ 无法核实 Meilisearch 镜像身份；保留原容器与旧卷，请先完成显式迁移。' >&2
-    exit 1
-  fi
-  if [ "$existing_meilisearch_id" != "$selected_meilisearch_id" ]; then
-    echo '✗ Meilisearch 镜像身份不一致；拒绝普通启动替换已有数据库。请先按 scripts/infra/README.md 完成独立新卷迁移与切换，原容器和旧卷保持不动。' >&2
-    exit 1
+if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
+  existing_meilisearch=$(docker ps -aq --filter 'name=^/addp-meilisearch$')
+  if [ -n "$existing_meilisearch" ]; then
+    addp_infra_verify_container meilisearch addp-meilisearch
+    selected_meilisearch=$(compose config --images meilisearch)
+    selected_meilisearch_id=$(docker image inspect --format '{{.Id}}' "$selected_meilisearch" 2>/dev/null) || {
+      echo '✗ 无法核实 Meilisearch 镜像身份；已有数据库禁止自动拉取并替换镜像，请先完成显式迁移。' >&2
+      exit 1
+    }
+    existing_meilisearch_id=$(docker inspect --format '{{.Image}}' addp-meilisearch)
+    if ! [[ "$selected_meilisearch_id" =~ ^sha256:[0-9a-f]{64}$ && "$existing_meilisearch_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      echo '✗ 无法核实 Meilisearch 镜像身份；保留原容器与旧卷，请先完成显式迁移。' >&2
+      exit 1
+    fi
+    if [ "$existing_meilisearch_id" != "$selected_meilisearch_id" ]; then
+      echo '✗ Meilisearch 镜像身份不一致；拒绝普通启动替换已有数据库。请先按 scripts/infra/README.md 完成独立新卷迁移与切换，原容器和旧卷保持不动。' >&2
+      exit 1
+    fi
   fi
 fi
 
@@ -407,22 +412,24 @@ else
   echo -e "${YELLOW}▶ 跳过 ${objectstore_service} 桶初始化（SKIP_MINIO_INIT=1）${NC}"
 fi
 
-# Meilisearch
-printf "%s" "- Meilisearch "
-for i in $(seq 1 ${max_wait}); do
-  if curl -sf "http://localhost:${MEILISEARCH_PORT}/health" >/dev/null 2>&1; then
-    echo -e "${GREEN}✓${NC}"
-    break
-  fi
-  sleep 1; printf "%s" "."
-  if [ "$i" -eq "$max_wait" ]; then echo -e "\n${RED}✗ Meilisearch 等待超时${NC}"; exit 1; fi
-done
+if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
+  # Meilisearch
+  printf "%s" "- Meilisearch "
+  for i in $(seq 1 ${max_wait}); do
+    if curl -sf "http://localhost:${MEILISEARCH_PORT}/health" >/dev/null 2>&1; then
+      echo -e "${GREEN}✓${NC}"
+      break
+    fi
+    sleep 1; printf "%s" "."
+    if [ "$i" -eq "$max_wait" ]; then echo -e "\n${RED}✗ Meilisearch 等待超时${NC}"; exit 1; fi
+  done
 
-# Initialize Meilisearch indexes
-if [[ "${SKIP_MEILISEARCH_INIT:-0}" != "1" ]]; then
-  bash "${SCRIPT_DIR}/init-meilisearch.sh"
-else
-  echo -e "${YELLOW}▶ 跳过 Meilisearch 索引初始化（SKIP_MEILISEARCH_INIT=1）${NC}"
+  # Initialize Meilisearch indexes
+  if [[ "${SKIP_MEILISEARCH_INIT:-0}" != "1" ]]; then
+    bash "${SCRIPT_DIR}/init-meilisearch.sh"
+  else
+    echo -e "${YELLOW}▶ 跳过 Meilisearch 索引初始化（SKIP_MEILISEARCH_INIT=1）${NC}"
+  fi
 fi
 
 # Infra Kafka
@@ -490,7 +497,11 @@ echo "  - Redis:       localhost:${REDIS_PORT}"
 echo "  - FalkorDB:    127.0.0.1:${FALKORDB_PORT}  Ontology 私有 Infra"
 echo "  - ${objectstore_service} API:   http://localhost:${MINIO_API_PORT}"
 echo "  - ${objectstore_service} Console:http://localhost:${MINIO_CONSOLE_PORT}"
-echo "  - Meilisearch: http://localhost:${MEILISEARCH_PORT}"
+if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
+  echo "  - Meilisearch: http://localhost:${MEILISEARCH_PORT}"
+else
+  echo "  - Elasticsearch: external"
+fi
 echo "  - Infra Kafka: localhost:${INFRA_KAFKA_PORT}  Redpanda / SASL_PLAINTEXT/SCRAM-SHA-256"
 echo "  - Kafka Connect:http://localhost:${KAFKA_CONNECT_PORT}  内部控制面"
 echo ""

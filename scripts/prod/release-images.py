@@ -95,11 +95,27 @@ def selection(env):
         supported_rustfs = key == "ADDP_INFRA_OBJECTSTORE_PROVIDER" and configured == "rustfs"
         supported_search = (
             key == "ADDP_INFRA_SEARCH_PROVIDER" and configured == "elasticsearch"
-            and scope == "system-meta-gateway" and {"manager", "catalog", "asset"}.intersection(values.get("ADDP_DEPLOYMENT_MODULES", "").split(","))
+            and (scope == "full" or {"manager", "catalog", "asset"}.intersection(values.get("ADDP_DEPLOYMENT_MODULES", "").split(",")))
         )
         if configured != supported and not (supported_mysql or supported_rustfs or supported_search):
             raise ValueError(f"{key}={configured!r} is not supported by the {scope} Compose release")
         values[key] = configured
+    if values["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch" and values["ADDP_MEILISEARCH_METRICS_ENABLED"] == "true":
+        raise ValueError("Meilisearch metrics require the Meilisearch search provider")
+    owners = {
+        "manager": ("MANAGER_SEARCH_CONTENT_INDEX", "manager_content_documents"),
+        "catalog": ("CATALOG_SEARCH_INDEX", "catalog_entries"),
+        "asset": ("ASSET_SEARCH_INDEX", "asset_published"),
+    }
+    selected_owners = set(owners) if scope == "full" else set(values.get("ADDP_DEPLOYMENT_MODULES", "").split(",")) & owners.keys()
+    names = [env.get(owners[o][0], "").strip() or owners[o][1] for o in selected_owners]
+    if len(set(names)) != len(names):
+        raise ValueError("search owners must use different physical indexes")
+    if values["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
+        users = [env[f"ADDP_ELASTICSEARCH_{o.upper()}_USER"] for o in selected_owners
+                 if env.get(f"ADDP_ELASTICSEARCH_{o.upper()}_USER")]
+        if len(set(users)) != len(users):
+            raise ValueError("search owners must use different Elasticsearch users")
     return values
 
 
@@ -133,6 +149,8 @@ def compose_model(project, env, override=None):
     command = ["docker", "compose", "-f", source]
     if project == "platform" and selection(env)["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
         command += ["-f", "scripts/prod/platform-elasticsearch.yml"]
+    if project == "infra" and selection(env)["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
+        command += ["-f", "scripts/infra/external-elasticsearch.yml"]
     if project == "infra" and selection(env)["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs":
         command += ["-f", "scripts/infra/rustfs-platform.yml"]
     if project == "infra" and selection(env)["ADDP_OBSERVABILITY_TRACES_ENABLED"] == "true":
@@ -179,6 +197,9 @@ def input_fingerprints(env):
     if capabilities["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
         name = "scripts/prod/platform-elasticsearch.yml"
         fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+        if capabilities["ADDP_DEPLOYMENT_SCOPE"] == "full":
+            name = "scripts/infra/external-elasticsearch.yml"
+            fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     if capabilities["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs" and capabilities["ADDP_DEPLOYMENT_SCOPE"] == "full":
         name = "scripts/infra/rustfs-platform.yml"
         fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()

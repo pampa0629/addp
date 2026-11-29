@@ -9,8 +9,13 @@ addp_select_objectstore() {
   esac
 }
 
-addp_objectstore_compose_files() {
+addp_infra_compose_files() {
   COMPOSE_FILES=(-f docker-compose.infra.yml)
+  case "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" in
+    meilisearch) ;;
+    elasticsearch) COMPOSE_FILES+=(-f scripts/infra/external-elasticsearch.yml) ;;
+    *) echo "Unsupported platform search provider: $ADDP_INFRA_SEARCH_PROVIDER" >&2; return 1 ;;
+  esac
   if [[ "$objectstore_service" == rustfs ]]; then
     COMPOSE_FILES+=(-f scripts/infra/rustfs-platform.yml)
   fi

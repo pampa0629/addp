@@ -30,13 +30,15 @@ addp_infra_port_specs() {
   if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" != mysql ]]; then
     echo 'postgres POSTGRES_PORT 5432 15432 addp-postgres'
   fi
+  if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
+    echo 'meilisearch MEILISEARCH_PORT 7700 17700 addp-meilisearch'
+  fi
   local store="${ADDP_INFRA_OBJECTSTORE_PROVIDER:-minio}"
   printf '%s MINIO_API_PORT 9000 19000 addp-%s\n' "$store" "$store"
   printf '%s MINIO_CONSOLE_PORT 9001 19001 addp-%s\n' "$store" "$store"
   cat <<'EOF'
 redis REDIS_PORT 6379 16379 addp-redis
 falkordb FALKORDB_PORT 6379 16479 addp-falkordb
-meilisearch MEILISEARCH_PORT 7700 17700 addp-meilisearch
 redpanda INFRA_KAFKA_PORT 9092 19092 addp-redpanda
 kafka-connect KAFKA_CONNECT_PORT 8083 18083 addp-kafka-connect
 kafka-connect KAFKA_CONNECT_JOLOKIA_PORT 8778 18778 addp-kafka-connect
@@ -216,8 +218,12 @@ addp_infra_apply_endpoints() {
   [[ "${ADDP_INFRA_PORT_SCOPE:-all}" == logs || "${ADDP_INFRA_PORT_SCOPE:-all}" == traces ]] && return 0
   local host="${SERVICE_HOST:-localhost}"
   export INFRA_FALKORDB_ADDRESS="127.0.0.1:${FALKORDB_PORT}"
-  export MEILISEARCH_URL="http://${host}:${MEILISEARCH_PORT}"
-  export MEILISEARCH_URL_LOCAL="$MEILISEARCH_URL"
+  if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
+    export MEILISEARCH_URL="http://${host}:${MEILISEARCH_PORT}"
+    export MEILISEARCH_URL_LOCAL="$MEILISEARCH_URL"
+  else
+    unset MEILISEARCH_URL MEILISEARCH_URL_LOCAL
+  fi
   export INFRA_KAFKA_BOOTSTRAP_SERVERS="${host}:${INFRA_KAFKA_PORT}"
   export KAFKA_CONNECT_URL="http://${host}:${KAFKA_CONNECT_PORT}"
   export KAFKA_CONNECT_METRICS_URL="http://127.0.0.1:${KAFKA_CONNECT_JOLOKIA_PORT}"

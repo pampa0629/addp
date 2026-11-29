@@ -74,17 +74,21 @@ until curl -f "http://localhost:${MINIO_API_PORT}${objectstore_health_path}" > /
 done
 echo "✓ ${objectstore_service} 已就绪"
 
-echo "等待 Meilisearch 就绪..."
-counter=0
-until curl -f "http://localhost:${MEILISEARCH_PORT}/health" > /dev/null 2>&1; do
-  sleep 2
-  counter=$((counter + 2))
-  if [ $counter -ge $timeout ]; then
-    echo "错误: Meilisearch 启动超时"
-    exit 1
-  fi
-done
-echo "✓ Meilisearch 已就绪"
+if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
+  echo "等待 Meilisearch 就绪..."
+  counter=0
+  until curl -f "http://localhost:${MEILISEARCH_PORT}/health" > /dev/null 2>&1; do
+    sleep 2
+    counter=$((counter + 2))
+    if [ $counter -ge $timeout ]; then
+      echo "错误: Meilisearch 启动超时"
+      exit 1
+    fi
+  done
+  echo "✓ Meilisearch 已就绪"
+else
+  echo "Elasticsearch 由部署方提供，索引连接通过模块运行身份核验"
+fi
 
 echo "业务基础设施服务已就绪。"
 if [[ "${ADDP_OBSERVABILITY_LOGS_ENABLED-true}" != true ]]; then
