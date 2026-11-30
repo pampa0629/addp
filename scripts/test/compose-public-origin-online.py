@@ -140,7 +140,7 @@ def assert_platform_ports() -> None:
         if name == "transfer-backend":
             if container["State"].get("Health", {}).get("Status") != "healthy":
                 raise AcceptanceError("Transfer Backend is not healthy")
-            for key, value in {"SERVICE_HOST": "transfer-backend", "SYSTEM_URL": "http://system-backend:8180", "META_URL": "http://meta-backend:8082", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "REDIS_HOST": "redis", "INFRA_KAFKA_BOOTSTRAP_SERVERS": "redpanda:29092", "KAFKA_CONNECT_URL": "http://kafka-connect:8083"}.items():
+            for key, value in {"SERVICE_HOST": "transfer-backend", "SYSTEM_URL": "http://system-backend:8180", "META_URL": "http://meta-backend:8082", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "REDIS_HOST": "redis", "INFRA_KAFKA_BOOTSTRAP_SERVERS": "platform-broker:29092", "KAFKA_CONNECT_URL": "http://kafka-connect:8083"}.items():
                 if env.get(key) != value:
                     raise AcceptanceError(f"Transfer {key} differs from the internal topology")
         if name == "orchestrator-backend":

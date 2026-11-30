@@ -299,7 +299,7 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
             "manager-backend": container("manager-backend", env=["SERVICE_HOST=manager-backend", "SYSTEM_URL=http://system-backend:8180", "META_URL=http://meta-backend:8082", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online", "REDIS_HOST=redis", "MINIO_ENDPOINT=minio:9000", "SECURITY_URL=http://security-backend:8194"]),
             "manager-frontend": container("manager-frontend"),
             "security-backend": container("security-backend", env=["SERVICE_HOST=security-backend", "SYSTEM_URL=http://system-backend:8180", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online"]),
-            "transfer-backend": container("transfer-backend", env=["SERVICE_HOST=transfer-backend", "SYSTEM_URL=http://system-backend:8180", "META_URL=http://meta-backend:8082", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online", "REDIS_HOST=redis", "INFRA_KAFKA_BOOTSTRAP_SERVERS=redpanda:29092", "KAFKA_CONNECT_URL=http://kafka-connect:8083", "SECURITY_URL=http://security-backend:8194"]),
+            "transfer-backend": container("transfer-backend", env=["SERVICE_HOST=transfer-backend", "SYSTEM_URL=http://system-backend:8180", "META_URL=http://meta-backend:8082", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online", "REDIS_HOST=redis", "INFRA_KAFKA_BOOTSTRAP_SERVERS=platform-broker:29092", "KAFKA_CONNECT_URL=http://kafka-connect:8083", "SECURITY_URL=http://security-backend:8194"]),
             "transfer-frontend": container("transfer-frontend"),
             "orchestrator-backend": container("orchestrator-backend", env=["SERVICE_HOST=orchestrator-backend", "SYSTEM_URL=http://system-backend:8180", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online", "REDIS_HOST=redis"]),
             "orchestrator-frontend": container("orchestrator-frontend"),
@@ -345,10 +345,13 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
         with self.assertRaises(MODULE.AcceptanceError):
             MODULE.assert_platform_ports()
         fixtures["transfer-backend"][0]["State"]["Health"]["Status"] = "healthy"
-        fixtures["transfer-backend"][0]["Config"]["Env"][6] = "INFRA_KAFKA_BOOTSTRAP_SERVERS=localhost:19092"
-        with self.assertRaises(MODULE.AcceptanceError):
-            MODULE.assert_platform_ports()
-        fixtures["transfer-backend"][0]["Config"]["Env"][6] = "INFRA_KAFKA_BOOTSTRAP_SERVERS=redpanda:29092"
+        transfer_env = fixtures["transfer-backend"][0]["Config"]["Env"]
+        for wrong_broker in ("localhost:19092", "redpanda:29092", "platform-broker:19092"):
+            with self.subTest(broker=wrong_broker):
+                transfer_env[6] = f"INFRA_KAFKA_BOOTSTRAP_SERVERS={wrong_broker}"
+                with self.assertRaisesRegex(MODULE.AcceptanceError, "Transfer INFRA_KAFKA_BOOTSTRAP_SERVERS"):
+                    MODULE.assert_platform_ports()
+        transfer_env[6] = "INFRA_KAFKA_BOOTSTRAP_SERVERS=platform-broker:29092"
         fixtures["manager-backend"][0]["State"]["Health"]["Status"] = "unhealthy"
         with self.assertRaises(MODULE.AcceptanceError):
             MODULE.assert_platform_ports()
