@@ -2,7 +2,7 @@ import { expect, request, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { browserAPIFromNavigation, browserAPIFromResponse, identity, json, login, selectSearchResult } from './transfer-browser-support.js'
+import { browserAPIFromResponse, identity, json, login, selectSearchResult } from './transfer-browser-support.js'
 
 const root = resolve(process.cwd(), '../..')
 const setChineseLocale = () => localStorage.setItem('addp-lang', 'zh-cn')
@@ -35,12 +35,21 @@ async function checkIdentity(token, tenantID, permissions, role) {
   } finally { await api.dispose() }
 }
 
-function currentSystemAPI(page, operator) {
-  // Each System phase uses the active Console session. The intentional waits
-  // between phases can outlive the credential from the initial login.
-  return browserAPIFromNavigation(page, process.env.GATEWAY_URL, operator,
-    () => page.reload(), response => response.ok() && response.request().method() === 'GET'
-      && new URL(response.url()).pathname === '/api/v1/system/engines')
+async function readSystemEngine(page, sample, operation) {
+  // The details page performs the authenticated read and owns session refresh.
+  const path = `/api/v1/system/engines/${sample.engine_id}`
+  const frame = frameOf(page)
+  const loaded = page.waitForResponse(response => response.ok() && response.request().method() === 'GET'
+    && new URL(response.url()).pathname === path, { timeout: responseTimeout })
+  loaded.catch(() => {})
+  await frame.getByRole('row').filter({ hasText: sample.name }).getByRole('button', { name: '详情', exact: true }).click()
+  const engine = await json(await loaded, operation)
+  expect(engine.id).toBe(sample.engine_id)
+  const dialog = frame.getByRole('dialog', { name: `引擎详情 - ${sample.name}`, exact: true })
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/system/engines')
+  await expect(dialog).toBeHidden()
+  return engine
 }
 
 async function managerPreview(page, sample, navigate) {
@@ -110,11 +119,10 @@ async function developQuery(page, sample, phase, consumer, observeFailure) {
   return execution.execution_id
 }
 
-async function saveChange(page, sample, operator, phase, credentials) {
+async function saveChange(page, sample, phase, credentials) {
   const frame = frameOf(page)
   const path = `/api/v1/system/engines/${sample.engine_id}`
   const row = frame.getByRole('row').filter({ hasText: sample.name })
-  const api = await currentSystemAPI(page, operator)
   const patch = {
     address: { host: 'localhost' },
     account: { user: readers[1], password: credentials.account },
@@ -124,74 +132,70 @@ async function saveChange(page, sample, operator, phase, credentials) {
     saturation: { [openKey]: 1 },
     idle_expiry: { [idleSecondsKey]: idleSeconds },
   }[phase]
-  try {
-    const before = await json(await api.get(path), 'System config before edit')
-    expect(before.id).toBe(sample.engine_id)
-    const open = phase === 'idle_expiry' ? 1 : 2
-    expect(before.connection_info).toMatchObject({ database: 'pool_fixture', [openKey]: open, [idleKey]: phase === 'concurrent' ? 0 : 1 })
-    if (phase === 'idle_expiry') expect(before.connection_info[idleSecondsKey]).toBe(0)
-    await row.getByRole('button', { name: '编辑', exact: true }).click({ timeout: responseTimeout })
-    const dialog = frame.getByRole('dialog', { name: '编辑引擎', exact: true })
-    for (const [key, value] of Object.entries(patch)) {
-      const label = { host: '主机地址', user: '用户名', password: '密码', [idleKey]: '最大空闲连接数',
-        [openKey]: '最大连接数', [idleSecondsKey]: '最长空闲时间（秒）' }[key]
-      const item = dialog.locator('.el-form-item').filter({ hasText: label })
-      const input = [idleKey, openKey, idleSecondsKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
-      if (key === 'password') {
-        try { await input.fill(value) } catch { throw new Error('System sensitive input was unavailable') }
-      } else {
-        await input.fill(String(value))
-      }
-      await input.press('Tab')
+  const before = await readSystemEngine(page, sample, 'System config before edit')
+  const open = phase === 'idle_expiry' ? 1 : 2
+  expect(before.connection_info).toMatchObject({ database: 'pool_fixture', [openKey]: open, [idleKey]: phase === 'concurrent' ? 0 : 1 })
+  if (phase === 'idle_expiry') expect(before.connection_info[idleSecondsKey]).toBe(0)
+  await row.getByRole('button', { name: '编辑', exact: true }).click({ timeout: responseTimeout })
+  const dialog = frame.getByRole('dialog', { name: '编辑引擎', exact: true })
+  for (const [key, value] of Object.entries(patch)) {
+    const label = { host: '主机地址', user: '用户名', password: '密码', [idleKey]: '最大空闲连接数',
+      [openKey]: '最大连接数', [idleSecondsKey]: '最长空闲时间（秒）' }[key]
+    const item = dialog.locator('.el-form-item').filter({ hasText: label })
+    const input = [idleKey, openKey, idleSecondsKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
+    if (key === 'password') {
+      try { await input.fill(value) } catch { throw new Error('System sensitive input was unavailable') }
+    } else {
+      await input.fill(String(value))
     }
-    const saved = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'PUT',
-      { timeout: responseTimeout })
-    await dialog.getByRole('button', { name: '保存', exact: true }).click()
-    if (phase === 'address') {
-      const confirmation = frame.locator('.el-message-box').filter({ hasText: '确认引擎地址变更' })
-      await expect(confirmation).toBeVisible()
-      await confirmation.getByRole('button', { name: '保存', exact: true }).click()
-    }
-    const response = await saved
-    const body = response.request().postDataJSON()
-    expect(body.version).toBe(before.version)
-    expect(Boolean(body.confirm_same_engine)).toBe(phase === 'address')
-    for (const [key, value] of Object.entries(patch)) {
-      // A failing assertion must never print a database password.
-      expect(body.connection_info[key] === value, `System submitted ${phase} field ${key}`).toBe(true)
-    }
-    const receipt = await json(response, 'System config save')
-    expect(receipt.version).toBeGreaterThan(before.version)
-    await expect(dialog).toBeHidden()
-    const after = await json(await api.get(path), 'System config readback')
-    expect(after.id).toBe(sample.engine_id)
-    expect(after.version).toBe(receipt.version)
-    expect(after.connection_info.database).toBe('pool_fixture')
-    expect(after.connection_info.port).toBe(before.connection_info.port)
-    expect(after.connection_info[openKey]).toBe(phase === 'saturation' ? 1 : open)
-    for (const [key, value] of Object.entries(patch)) {
-      expect(key === 'password' ? after.connection_info[key] !== value : after.connection_info[key] === value,
-        `System readback ${phase} field ${key}`).toBe(true)
-    }
-    const online = await connectionObservation(page, sample, api, true, credentials)
-    expect(online.engine_version).toBe(after.version)
-    if (phase === 'idle_expiry') {
-      const { [idleSecondsKey]: previous, ...previousSettings } = before.connection_info
-      const { [idleSecondsKey]: configured, ...configuredSettings } = after.connection_info
-      const keys = [...new Set([...Object.keys(previousSettings), ...Object.keys(configuredSettings)])]
-      expect(keys.every(key => JSON.stringify(previousSettings[key]) === JSON.stringify(configuredSettings[key])),
-        'Only the maximum idle duration may change').toBe(true)
-      return { before_version: before.version, after_version: after.version, before_idle_seconds: previous,
-        idle_seconds: configured, max_open: after.connection_info[openKey], max_idle: after.connection_info[idleKey] }
-    }
-    return {
-      before_version: before.version, after_version: after.version, phase,
-      changed_fields: Object.keys(patch).sort(), same_engine_confirmed: phase === 'address',
-      host: after.connection_info.host, database: after.connection_info.database,
-      reader: after.connection_info.user, max_open: after.connection_info[openKey],
-      max_idle: after.connection_info[idleKey], connection_online: true,
-    }
-  } finally { await api.dispose() }
+    await input.press('Tab')
+  }
+  const saved = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'PUT',
+    { timeout: responseTimeout })
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  if (phase === 'address') {
+    const confirmation = frame.locator('.el-message-box').filter({ hasText: '确认引擎地址变更' })
+    await expect(confirmation).toBeVisible()
+    await confirmation.getByRole('button', { name: '保存', exact: true }).click()
+  }
+  const response = await saved
+  const body = response.request().postDataJSON()
+  expect(body.version).toBe(before.version)
+  expect(Boolean(body.confirm_same_engine)).toBe(phase === 'address')
+  for (const [key, value] of Object.entries(patch)) {
+    // A failing assertion must never print a database password.
+    expect(body.connection_info[key] === value, `System submitted ${phase} field ${key}`).toBe(true)
+  }
+  const receipt = await json(response, 'System config save')
+  expect(receipt.version).toBeGreaterThan(before.version)
+  await expect(dialog).toBeHidden()
+  const after = await readSystemEngine(page, sample, 'System config readback')
+  expect(after.version).toBe(receipt.version)
+  expect(after.connection_info.database).toBe('pool_fixture')
+  expect(after.connection_info.port).toBe(before.connection_info.port)
+  expect(after.connection_info[openKey]).toBe(phase === 'saturation' ? 1 : open)
+  for (const [key, value] of Object.entries(patch)) {
+    expect(key === 'password' ? after.connection_info[key] !== value : after.connection_info[key] === value,
+      `System readback ${phase} field ${key}`).toBe(true)
+  }
+  const online = await connectionObservation(page, sample, true, credentials)
+  expect(online.engine_version).toBe(after.version)
+  if (phase === 'idle_expiry') {
+    const { [idleSecondsKey]: previous, ...previousSettings } = before.connection_info
+    const { [idleSecondsKey]: configured, ...configuredSettings } = after.connection_info
+    const keys = [...new Set([...Object.keys(previousSettings), ...Object.keys(configuredSettings)])]
+    expect(keys.every(key => JSON.stringify(previousSettings[key]) === JSON.stringify(configuredSettings[key])),
+      'Only the maximum idle duration may change').toBe(true)
+    return { before_version: before.version, after_version: after.version, before_idle_seconds: previous,
+      idle_seconds: configured, max_open: after.connection_info[openKey], max_idle: after.connection_info[idleKey] }
+  }
+  return {
+    before_version: before.version, after_version: after.version, phase,
+    changed_fields: Object.keys(patch).sort(), same_engine_confirmed: phase === 'address',
+    host: after.connection_info.host, database: after.connection_info.database,
+    reader: after.connection_info.user, max_open: after.connection_info[openKey],
+    max_idle: after.connection_info[idleKey], connection_online: true,
+  }
 }
 
 function baseline(engine, reader, start, source) {
@@ -218,10 +222,10 @@ async function replacement(engine, reader, start, oldReader, oldIDs, idle, sourc
   return proof
 }
 
-async function connectionObservation(page, sample, api, available, credentials) {
+async function connectionObservation(page, sample, available, credentials) {
   const frame = frameOf(page)
   const path = `/api/v1/system/engines/${sample.engine_id}`
-  const before = await json(await api.get(path), 'System observation baseline')
+  const before = await readSystemEngine(page, sample, 'System observation baseline')
   const tested = page.waitForResponse(response => new URL(response.url()).pathname === `${path}/test`
     && response.request().method() === 'POST', { timeout: responseTimeout })
   await frame.getByRole('row').filter({ hasText: sample.name }).getByRole('button', { name: '测试', exact: true }).click()
@@ -230,7 +234,7 @@ async function connectionObservation(page, sample, api, available, credentials) 
   for (const secret of Object.values(credentials)) {
     expect(JSON.stringify(result).includes(secret), 'connection observation must not expose credentials').toBe(false)
   }
-  const after = await json(await api.get(path), 'System observation readback')
+  const after = await readSystemEngine(page, sample, 'System observation readback')
   expect(after.connection_status).toBe(available ? 'online' : 'offline')
   expect(after.version).toBe(before.version)
   return { engine_version: after.version, connection_status: after.connection_status, probe_success: result.success }
@@ -242,7 +246,7 @@ function faultAction(engine, restore) {
   { cwd: root, encoding: 'utf8', timeout: 30_000 }))
 }
 
-async function credentialRecovery(page, operatorPage, sample, operator, consumer, credentials, lastChange) {
+async function credentialRecovery(page, operatorPage, sample, consumer, credentials, lastChange) {
   const engine = sample.engine_type
   const reader = readers[1]
   const source = sample.source_identity
@@ -250,7 +254,6 @@ async function credentialRecovery(page, operatorPage, sample, operator, consumer
   await managerPreview(page, sample, () => page.goto(previewRoute(sample)))
   const warm = await replacement(engine, reader, before, reader, lastChange.consumers.manager.new_ids, 0, source)
   const beforeFailure = observe(engine, reader)
-  const system = await currentSystemAPI(operatorPage, operator)
   const requests = { preview: 0, execution: 0 }
   const watchRequest = outgoing => {
     const path = new URL(outgoing.url()).pathname
@@ -263,7 +266,7 @@ async function credentialRecovery(page, operatorPage, sample, operator, consumer
     const invalidated = faultAction(engine, false)
     expect(invalidated.source_identity).toEqual(source)
     expect(invalidated.configured_password_accepted).toBe(false)
-    const offline = await connectionObservation(operatorPage, sample, system, false, credentials)
+    const offline = await connectionObservation(operatorPage, sample, false, credentials)
     expect(offline.engine_version).toBe(lastChange.after_version)
     const frame = frameOf(page)
     const notice = frame.locator('.engine-unavailable-panel')
@@ -303,7 +306,7 @@ async function credentialRecovery(page, operatorPage, sample, operator, consumer
     const restored = faultAction(engine, true)
     expect(restored.source_identity).toEqual(source)
     expect(restored.configured_password_accepted).toBe(true)
-    const online = await connectionObservation(operatorPage, sample, system, true, credentials)
+    const online = await connectionObservation(operatorPage, sample, true, credentials)
     expect(online.engine_version).toBe(offline.engine_version)
     const restoredRead = await api.post('/api/v1/system/engine-access/read-observations/current-source', { data: { targets: [sample.read_target] } })
     expect(restoredRead.status()).toBe(200)
@@ -325,7 +328,6 @@ async function credentialRecovery(page, operatorPage, sample, operator, consumer
   } finally {
     page.off('request', watchRequest)
     if (api) await api.dispose()
-    await system.dispose()
   }
 }
 
@@ -335,7 +337,7 @@ function barrierAction(engine, operation, purpose = 'concurrency') {
   { cwd: root, encoding: 'utf8', timeout: 30_000 }))
 }
 
-async function concurrentUpdate(page, operatorPage, sample, operator, consumer, credentials) {
+async function concurrentUpdate(page, operatorPage, sample, consumer, credentials) {
   const engine = sample.engine_type
   const before = observe(engine, readers[1])
   const secondPage = await page.context().newPage()
@@ -350,7 +352,7 @@ async function concurrentUpdate(page, operatorPage, sample, operator, consumer, 
       oldBlocked = barrierAction(engine, 'observe')
       return oldBlocked.held && oldBlocked.waiters.length === 1 && oldBlocked.waiters[0].phase === 'old'
     }, { timeout: 15_000 }).toBe(true)
-    const version = await saveChange(operatorPage, sample, operator, 'concurrent', credentials)
+    const version = await saveChange(operatorPage, sample, 'concurrent', credentials)
     pending.push(developQuery(secondPage, sample, 'concurrent_new', consumer))
     pending.at(-1).catch(() => {})
     await expect.poll(() => {
@@ -550,8 +552,8 @@ async function saturationProbe(page, sample, consumer, credentials, configuratio
 
 const localRun = process.env.ADDP_SQL_POOL_LOCAL_RUN_ID
 
-async function idleExpiry(page, operatorPage, sample, operator, consumer, credentials) {
-  const configuration = await saveChange(operatorPage, sample, operator, 'idle_expiry', credentials)
+async function idleExpiry(page, operatorPage, sample, consumer, credentials) {
+  const configuration = await saveChange(operatorPage, sample, 'idle_expiry', credentials)
   const consumers = {}
   for (const owner of ['manager', 'develop']) {
     const executions = []
@@ -607,14 +609,10 @@ async function idleExpiry(page, operatorPage, sample, operator, consumer, creden
     consumers[owner] = { old_id: oldID, new_id: newID, reuse_ms: reuseMs, expired_ms: expiredMs,
       before, first, repeated, expired, recovered, executions }
   }
-  const path = `/api/v1/system/engines/${sample.engine_id}`
-  const api = await currentSystemAPI(operatorPage, operator)
-  try {
-    const engine = await json(await api.get(path), 'System settings after idle eviction')
-    expect(engine.version).toBe(configuration.after_version)
-    expect(engine.connection_info).toMatchObject({ [openKey]: 1, [idleKey]: 1, [idleSecondsKey]: idleSeconds })
-    return { configuration, final_version: engine.version, consumers }
-  } finally { await api.dispose() }
+  const engine = await readSystemEngine(operatorPage, sample, 'System settings after idle eviction')
+  expect(engine.version).toBe(configuration.after_version)
+  expect(engine.connection_info).toMatchObject({ [openKey]: 1, [idleKey]: 1, [idleSecondsKey]: idleSeconds })
+  return { configuration, final_version: engine.version, consumers }
 }
 
 test(localRun ? 'Local MySQL pool timeout and recovery' :
@@ -649,15 +647,10 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
       expect(expected.cases).toHaveLength(1)
       const [sample] = expected.cases
       expect(sample.engine_type).toBe('mysql')
-      const settings = await browserAPIFromResponse(engineListResponse, process.env.GATEWAY_URL, operator)
-      try {
-        const engine = await json(await settings.get(`/api/v1/system/engines/${sample.engine_id}`), 'Local MySQL pool settings')
-        expect(engine.connection_info).toMatchObject({
-          host: `${localRun}-mysql`, database: 'pool_fixture', user: readers[1], [openKey]: 1, [idleKey]: 1,
-        })
-      } finally {
-        await settings.dispose()
-      }
+      const engine = await readSystemEngine(operatorPage, sample, 'Local MySQL pool settings')
+      expect(engine.connection_info).toMatchObject({
+        host: `${localRun}-mysql`, database: 'pool_fixture', user: readers[1], [openKey]: 1, [idleKey]: 1,
+      })
       const token = await managerPreview(page, sample, () =>
         login(page, process.env.ADDP_ONLINE_TEST_USER_USERNAME, process.env.ADDP_ONLINE_TEST_USER_PASSWORD, previewRoute(sample)))
       consumer = await checkIdentity(token, expected.tenant_id, expected.permissions)
@@ -701,7 +694,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
           expect(passwordProof.new_password_accepted).toBe(true)
           expect(passwordProof.source_identity).toEqual(source)
         }
-        const version = await test.step(`${engine} System ${phase} save`, () => saveChange(operatorPage, sample, operator, phase, credentials))
+        const version = await test.step(`${engine} System ${phase} save`, () => saveChange(operatorPage, sample, phase, credentials))
         const afterSave = observe(engine, nextReader)
         await test.step(`${engine} Manager ${phase}`, () => managerPreview(page, sample, () => page.goto(previewRoute(sample))))
         const manager = await replacement(engine, nextReader, afterSave, reader, managerBefore.ids, version.max_idle, source)
@@ -719,15 +712,15 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         originalExecution = nextExecution
       }
       const recovery = await test.step(`${engine} credential failure and recovery`, () =>
-        credentialRecovery(page, operatorPage, sample, operator, consumer, credentials, changes.at(-1)))
+        credentialRecovery(page, operatorPage, sample, consumer, credentials, changes.at(-1)))
       const concurrency = await test.step(`${engine} active query during System pool update`, () =>
-        concurrentUpdate(page, operatorPage, sample, operator, consumer, credentials))
+        concurrentUpdate(page, operatorPage, sample, consumer, credentials))
       const saturation = await test.step(`${engine} pool wait and native SQL timeout`, async () => {
-        const configuration = await saveChange(operatorPage, sample, operator, 'saturation', credentials)
+        const configuration = await saveChange(operatorPage, sample, 'saturation', credentials)
         return saturationProbe(page, sample, consumer, credentials, configuration)
       })
       const idle = await test.step(`${engine} physical idle connection expiry`, () =>
-        idleExpiry(page, operatorPage, sample, operator, consumer, credentials))
+        idleExpiry(page, operatorPage, sample, consumer, credentials))
       cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency, saturation, idle })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
