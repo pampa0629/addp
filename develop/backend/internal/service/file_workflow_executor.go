@@ -142,9 +142,6 @@ func (s *ExecutionService) RecoverPrivateFiles(ctx context.Context) error {
 	if err := f.recoverPrivatePublications(ctx); err != nil {
 		failures = append(failures, err)
 	}
-	if err := f.continueProductionAuthorization(ctx); err != nil {
-		failures = append(failures, err)
-	}
 	if err := s.refreshPrivateFileAdmissions(ctx); err != nil {
 		failures = append(failures, err)
 	}

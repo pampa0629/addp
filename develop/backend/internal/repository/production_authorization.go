@@ -20,8 +20,9 @@ type ProductionAuthorizationClaim struct {
 
 // Claim delivery independently of the business lease/parent status. No lock is
 // held while calling System or Meta. Attempts fence delayed duplicate replies.
-func (r *FileExecutionRepository) ClaimProductionAuthorization(ctx context.Context, now time.Time) (*ProductionAuthorizationClaim, error) {
+func (r *FileExecutionRepository) ClaimProductionAuthorization(ctx context.Context, now time.Time) (*ProductionAuthorizationClaim, time.Time, error) {
 	var claim *ProductionAuthorizationClaim
+	var next time.Time
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row models.FileExecution
 		// Select the earliest due independent result, retaining the execution row
@@ -38,7 +39,7 @@ func (r *FileExecutionRepository) ClaimProductionAuthorization(ctx context.Conte
 				state VARCHAR(16) PATH '$.initial_authorization.status', next_attempt BIGINT PATH '$.initial_authorization.next_attempt_unix')) p
 				WHERE JSON_TYPE(publication_json)='ARRAY' AND p.state='pending')`
 		}
-		query := tx.Where(due+"<=?", now.Unix()).Order(due + ",execution_id")
+		query := tx.Where(due + " IS NOT NULL").Order(due + ",execution_id")
 		if err := query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Take(&row).Error; err != nil {
 			return err
 		}
@@ -49,7 +50,7 @@ func (r *FileExecutionRepository) ClaimProductionAuthorization(ctx context.Conte
 		var record *privatePublicationRecord
 		for i := range records {
 			state := records[i].InitialAuthorization
-			if state != nil && state.Status == "pending" && state.NextAttemptUnix <= now.Unix() &&
+			if state != nil && state.Status == "pending" &&
 				(record == nil || state.NextAttemptUnix < record.InitialAuthorization.NextAttemptUnix) {
 				record = &records[i]
 			}
@@ -58,6 +59,10 @@ func (r *FileExecutionRepository) ClaimProductionAuthorization(ctx context.Conte
 			return production.ErrEvidence
 		}
 		state := record.InitialAuthorization
+		if state.NextAttemptUnix > now.Unix() {
+			next = time.Unix(state.NextAttemptUnix, 0)
+			return nil
+		}
 		state.Claim(now)
 		body, err := json.Marshal(records)
 		if err != nil {
@@ -70,9 +75,9 @@ func (r *FileExecutionRepository) ClaimProductionAuthorization(ctx context.Conte
 		return nil
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
-	return claim, err
+	return claim, next, err
 }
 
 func (r *FileExecutionRepository) RecordProductionAuthorization(ctx context.Context, claim ProductionAuthorizationClaim, state production.DeliveryState) error {
@@ -96,8 +101,13 @@ func (r *FileExecutionRepository) RecordProductionAuthorization(ctx context.Cont
 		if claim.Reference.Owner != "develop" || record.Facts.Request.OperationID != claim.Reference.ResultID {
 			return production.ErrEvidence
 		}
-		if prior == nil || prior.Status != "pending" || prior.Attempts != claim.State.Attempts {
+		if prior == nil || prior.Status != "pending" || prior.Attempts != claim.State.Attempts || prior.NextAttemptUnix != claim.State.NextAttemptUnix {
 			return nil
+		}
+		// Only a completed, fenced RPC may shorten the in-flight claim. The
+		// common client sets scan_pending after validating the exact Basic receipt.
+		if state.Status == "pending" && state.Code == "scan_pending" && state.Attempts <= 2 {
+			state.NextAttemptUnix = tx.NowFunc().Add(time.Duration(state.Attempts) * 2 * time.Second).Unix()
 		}
 		record.InitialAuthorization = &state
 		body, err := json.Marshal(records)

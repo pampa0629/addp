@@ -255,11 +255,20 @@ func runPrivatePublicationCase(t *testing.T, db *gorm.DB, repo *FileExecutionRep
 		t.Fatal("first outcome lost its persisted observation time", observed, err)
 	}
 	firstObserved := *observed.OutcomeObservedAt
-	claim, err := repo.ClaimProductionAuthorization(ctx, time.Now().Add(time.Second))
+	claim, _, err := repo.ClaimProductionAuthorization(ctx, time.Now().Add(time.Second))
 	if err != nil || claim == nil || claim.Reference.ResultID != op || claim.State.Attempts != 1 {
 		t.Fatal("published result did not atomically create delivery", claim, err)
 	}
-	newer, err := repo.ClaimProductionAuthorization(ctx, time.Unix(claim.State.NextAttemptUnix, 0))
+	unavailable := claim.State
+	unavailable.Code = "system_unavailable"
+	if err := repo.RecordProductionAuthorization(ctx, *claim, unavailable); err != nil {
+		t.Fatal(err)
+	}
+	due := time.Unix(claim.State.NextAttemptUnix, 0)
+	if early, next, err := repo.ClaimProductionAuthorization(ctx, due.Add(-time.Millisecond)); err != nil || early != nil || !next.Equal(due) {
+		t.Fatal("dependency failure shortened the original backoff", early, next, err)
+	}
+	newer, _, err := repo.ClaimProductionAuthorization(ctx, due)
 	if err != nil || newer == nil || newer.State.Attempts != 2 {
 		t.Fatal("continuation did not use bounded retry", newer, err)
 	}
@@ -267,6 +276,14 @@ func runPrivatePublicationCase(t *testing.T, db *gorm.DB, repo *FileExecutionRep
 	lateState.Status, lateState.GrantRequestID = "issued", uuid.NewString()
 	if err := repo.RecordProductionAuthorization(ctx, *claim, lateState); err != nil {
 		t.Fatal(err)
+	}
+	lateWait := claim.State
+	lateWait.Code = "scan_pending"
+	if err := repo.RecordProductionAuthorization(ctx, *claim, lateWait); err != nil {
+		t.Fatal(err)
+	}
+	if stolen, next, err := repo.ClaimProductionAuthorization(ctx, due.Add(5*time.Second)); err != nil || stolen != nil || next.Unix() != newer.State.NextAttemptUnix {
+		t.Fatal("old Basic receipt shortened another replica's claim", stolen, next, err)
 	}
 	terminalDelivery := newer.State
 	terminalDelivery.Status, terminalDelivery.Code = "denied", "source_access_denied"
@@ -276,7 +293,7 @@ func runPrivatePublicationCase(t *testing.T, db *gorm.DB, repo *FileExecutionRep
 	if err := repo.RecordProductionAuthorization(ctx, *claim, lateState); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := repo.ClaimProductionAuthorization(ctx, time.Now().Add(time.Hour)); err != nil || next != nil {
+	if next, _, err := repo.ClaimProductionAuthorization(ctx, time.Now().Add(time.Hour)); err != nil || next != nil {
 		t.Fatal("stale delivery revived a terminal result", next, err)
 	}
 	production, err := repo.ReadPrivateProduction(ctx, 7, item.ExecutionID, op)
@@ -432,6 +449,11 @@ func TestMySQLFileProductionDelivery(t *testing.T) {
 	runOriginalFileCutover(t, db)
 }
 
+func TestFileProductionDeliveryDeadlines(t *testing.T) {
+	db, _, _, _ := filePendingFixture(t)
+	runFileProductionDelivery(t, db)
+}
+
 // Two pending results share one row. After the earliest is claimed and
 // finalized, the next claim selects the other without reviving the first.
 func runFileProductionDelivery(t *testing.T, db *gorm.DB) {
@@ -469,11 +491,23 @@ func runFileProductionDelivery(t *testing.T, db *gorm.DB) {
 			t.Error(err)
 		}
 	}()
-	repo := NewFileExecutionRepository(db)
-	for _, record := range records {
-		claim, err := repo.ClaimProductionAuthorization(t.Context(), now)
+	clock := now
+	restart := func() *FileExecutionRepository {
+		return NewFileExecutionRepository(db.Session(&gorm.Session{NowFunc: func() time.Time { return clock }}))
+	}
+	repo := restart()
+	for i, record := range records {
+		claim, _, err := repo.ClaimProductionAuthorization(t.Context(), now)
 		if err != nil || claim == nil || claim.Reference.ExecutionID != row.ExecutionID || claim.Reference.ResultID != record.Facts.Request.OperationID {
 			t.Fatal("wrong per-file claim", claim, err)
+		}
+		if i == 0 {
+			waiting := claim.State
+			waiting.Code = "scan_pending"
+			if err := repo.RecordProductionAuthorization(t.Context(), *claim, waiting); err != nil {
+				t.Fatal(err)
+			}
+			continue
 		}
 		state := claim.State
 		state.Status, state.GrantRequestID = "issued", uuid.NewString()
@@ -481,7 +515,28 @@ func runFileProductionDelivery(t *testing.T, db *gorm.DB) {
 			t.Fatal(err)
 		}
 	}
-	if claim, err := repo.ClaimProductionAuthorization(t.Context(), now.Add(time.Hour)); err != nil || claim != nil {
+	// Recreate the reader between claims. Neither a notification nor a live
+	// process owns the deadline. Keep the original row and operation throughout.
+	repo = restart()
+	for i, delay := range []time.Duration{2 * time.Second, 4 * time.Second, 120 * time.Second} {
+		due := clock.Add(delay)
+		if early, next, err := repo.ClaimProductionAuthorization(t.Context(), due.Add(-time.Millisecond)); err != nil || early != nil || !next.Equal(due) {
+			t.Fatalf("before +%v: claim=%v next=%v err=%v", delay, early, next, err)
+		}
+		clock = due
+		claim, _, err := repo.ClaimProductionAuthorization(t.Context(), clock)
+		if err != nil || claim == nil || claim.Reference.ResultID != records[0].Facts.Request.OperationID || claim.State.Attempts != i+2 {
+			t.Fatalf("original Basic wait not claimable at +%v: claim=%v err=%v", delay, claim, err)
+		}
+		state := claim.State
+		if i == 2 {
+			state.Status, state.GrantRequestID = "issued", uuid.NewString()
+		}
+		if err := repo.RecordProductionAuthorization(t.Context(), *claim, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if claim, _, err := repo.ClaimProductionAuthorization(t.Context(), now.Add(time.Hour)); err != nil || claim != nil {
 		t.Fatal("completed file requeued", claim, err)
 	}
 }

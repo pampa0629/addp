@@ -17,7 +17,9 @@ import (
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	commonmodels "github.com/addp/common/models"
+	"github.com/addp/common/production"
 	"github.com/addp/develop/backend/internal/repository"
+	"gorm.io/gorm"
 )
 
 type publicationAuthorityFunc func(context.Context, client.IssuedDevelopFileAuthorization, client.DevelopFilePublicationRequest) (*client.DevelopFilePublicationObservation, error)
@@ -207,17 +209,27 @@ func TestPrivateFilePublicationProviderSequence(t *testing.T) {
 				if err := repository.NewExecutionRepository(db).CompleteWithLease(ctx, item, *lease, "failed", time.Now(), nil); err != nil {
 					t.Fatal(err)
 				}
-				runtime := &fileProductionRuntime{t: t}
+				s := &ExecutionService{privateFiles: f}
+				runtime := &fastBasicDelivery{t: t, ref: production.Reference{Owner: "develop", ExecutionID: item.ExecutionID, ResultID: operationID}}
 				f.productionRuntime = func(uint) client.ProductionGrantRuntime { return runtime }
 				f.productionScanner = runtime
-				if err := f.continueProductionAuthorization(ctx); err != nil {
+				now := time.Now().UTC().Truncate(time.Second)
+				f.repository = repository.NewFileExecutionRepository(db.Session(&gorm.Session{NowFunc: func() time.Time { return now }}))
+				if _, err := s.ContinueProductionAuthorization(ctx, now); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.continueProductionAuthorization(ctx); err != nil {
+				next, err := s.ContinueProductionAuthorization(ctx, now)
+				if err != nil || !next.Equal(now.Add(2*time.Second)) || runtime.scans != 1 || runtime.issues != 0 {
+					t.Fatal("verified Basic receipt did not schedule a short wait", next, err)
+				}
+				if _, err := s.ContinueProductionAuthorization(ctx, next); err != nil {
 					t.Fatal(err)
 				}
-				if runtime.calls != 1 || strings.Join(calls, " ") != tc.calls {
-					t.Fatal("delivery replayed publication or terminal history", runtime.calls, calls)
+				if pending, err := s.ContinueProductionAuthorization(ctx, next.Add(time.Hour)); err != nil || !pending.IsZero() {
+					t.Fatal("terminal delivery has a deadline", pending, err)
+				}
+				if runtime.scans != 1 || runtime.issues != 1 || strings.Join(calls, " ") != tc.calls {
+					t.Fatal("delivery replayed publication or terminal history", runtime.scans, runtime.issues, calls)
 				}
 			}
 			if tc.name == "unknown prepare" && (record.PreparationDigest != "" || !reflect.DeepEqual(record.Prepared, original)) {

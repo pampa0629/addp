@@ -21,32 +21,32 @@ type ExecutionSupervisorConfig struct {
 	ClaimInterval      time.Duration
 }
 
+type supervisedExecutionService interface {
+	Execute(context.Context, *commonExecution.TaskExecution, commonExecution.Lease) error
+	PrivateFilesUnstopped(map[string]struct{}) int
+	RecoverPrivateFiles(context.Context) error
+	ContinueProductionAuthorization(context.Context, time.Time) (time.Time, error)
+}
+
 type ExecutionSupervisor struct {
-	queue   *repository.ExecutionRepository
-	service interface {
-		Execute(context.Context, *commonExecution.TaskExecution, commonExecution.Lease) error
-		PrivateFilesUnstopped(map[string]struct{}) int
-		RecoverPrivateFiles(context.Context) error
-	}
-	config          ExecutionSupervisorConfig
-	logger          *slog.Logger
-	active          map[string]*atomic.Int64
-	capacity        map[string]*atomic.Int64
-	nextOwner       uint64
-	wake            chan struct{}
-	recoveryWake    chan struct{}
-	activeMu        sync.Mutex
-	activeEngines   map[uint]int
-	activeWorkflows map[string]struct{}
+	queue             *repository.ExecutionRepository
+	service           supervisedExecutionService
+	config            ExecutionSupervisorConfig
+	logger            *slog.Logger
+	active            map[string]*atomic.Int64
+	capacity          map[string]*atomic.Int64
+	nextOwner         uint64
+	wake              chan struct{}
+	recoveryWake      chan struct{}
+	authorizationWake chan struct{}
+	activeMu          sync.Mutex
+	activeEngines     map[uint]int
+	activeWorkflows   map[string]struct{}
 }
 
 func NewExecutionSupervisor(
 	queue *repository.ExecutionRepository,
-	executor interface {
-		Execute(context.Context, *commonExecution.TaskExecution, commonExecution.Lease) error
-		PrivateFilesUnstopped(map[string]struct{}) int
-		RecoverPrivateFiles(context.Context) error
-	},
+	executor supervisedExecutionService,
 	config ExecutionSupervisorConfig,
 	logger *slog.Logger,
 ) (*ExecutionSupervisor, error) {
@@ -63,7 +63,8 @@ func NewExecutionSupervisor(
 	}
 	return &ExecutionSupervisor{
 		queue: queue, service: executor, config: config, logger: logger,
-		wake: make(chan struct{}, 1), recoveryWake: make(chan struct{}, 1), activeEngines: make(map[uint]int), activeWorkflows: map[string]struct{}{},
+		wake: make(chan struct{}, 1), recoveryWake: make(chan struct{}, 1), authorizationWake: make(chan struct{}, 1),
+		activeEngines: make(map[uint]int), activeWorkflows: map[string]struct{}{},
 		active: executionCounters(), capacity: executionCounters(),
 	}, nil
 }
@@ -106,7 +107,11 @@ func (s *ExecutionSupervisor) Notify() {
 
 func (s *ExecutionSupervisor) Run(ctx context.Context, canClaim func() bool) {
 	var group sync.WaitGroup
-	group.Add(1)
+	group.Add(2)
+	go func() {
+		defer group.Done()
+		s.authorizationLoop(ctx, canClaim)
+	}()
 	go func() {
 		defer group.Done()
 		s.recoveryLoop(ctx, canClaim)
@@ -292,6 +297,11 @@ func (s *ExecutionSupervisor) recoveryLoop(ctx context.Context, canRecover func(
 			if err := s.service.RecoverPrivateFiles(ctx); err != nil && ctx.Err() == nil {
 				s.logger.Error("recover original Develop private files failed", "error", err)
 			}
+			// Recheck the journal after recovery can record a committed result.
+			select {
+			case s.authorizationWake <- struct{}{}:
+			default:
+			}
 			// A fresh admission may make a pending row claimable. Wake only
 			// scheduling; notifying recovery here would create a feedback loop.
 			select {
@@ -319,6 +329,34 @@ func (s *ExecutionSupervisor) recoveryLoop(ctx context.Context, canRecover func(
 			return
 		case <-s.recoveryWake:
 		case <-ticker.C:
+		}
+	}
+}
+
+// Known deadlines wake only delivery. Ordinary recovery discovers newly
+// committed work across instances and retries after a database error.
+func (s *ExecutionSupervisor) authorizationLoop(ctx context.Context, canRecover func() bool) {
+	for ctx.Err() == nil {
+		var deadline <-chan time.Time
+		var timer *time.Timer
+		if canRecover == nil || canRecover() {
+			next, err := s.service.ContinueProductionAuthorization(ctx, time.Now().UTC())
+			if err != nil {
+				if ctx.Err() == nil {
+					s.logger.Error("continue Develop production authorization failed", "error", err)
+				}
+			} else if !next.IsZero() {
+				timer = time.NewTimer(time.Until(next))
+				deadline = timer.C
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-s.authorizationWake:
+		case <-deadline:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 }

@@ -310,3 +310,38 @@ func TestExecutionSupervisorPrivateBatchHandoffCountsSameUUIDOnce(t *testing.T) 
 		t.Fatal("confirmed stop retained a slot")
 	}
 }
+
+func TestSupervisorWakesProductionDeliveryAtDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var initial time.Time
+	calls := make(chan time.Time, 2)
+	service := &blockedQueryService{continueAuthorization: func(now time.Time) (time.Time, error) {
+		if initial.IsZero() {
+			initial = now.Add(25 * time.Millisecond)
+		}
+		calls <- now
+		if now.Before(initial) {
+			return initial, nil
+		}
+		return time.Time{}, nil
+	}}
+	s := &ExecutionSupervisor{service: service}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.authorizationLoop(ctx, nil)
+	}()
+	for i := 0; i < 2; i++ {
+		select {
+		case got := <-calls:
+			if (i == 0) != got.Before(initial) {
+				t.Fatal("incorrect delivery deadline", i, got, initial)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("delivery stalled without a general recovery notification")
+		}
+	}
+	cancel()
+	<-done
+}

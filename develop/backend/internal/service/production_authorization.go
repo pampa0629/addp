@@ -7,17 +7,18 @@ import (
 	"github.com/addp/common/client"
 )
 
-// One bounded delivery step joins the existing Supervisor recovery cycle.
-// It cannot dispatch Runtime work or invoke a publication Provider.
-func (f *privateFileWorkflowExecutor) continueProductionAuthorization(ctx context.Context) error {
+// ContinueProductionAuthorization returns the next persisted deadline, or zero
+// when idle. After a delivery, immediately check for other due results.
+func (s *ExecutionService) ContinueProductionAuthorization(ctx context.Context, now time.Time) (time.Time, error) {
+	f := s.privateFiles
 	if f.productionRuntime == nil {
-		return nil
+		return time.Time{}, nil
 	}
 	step, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	claim, err := f.repository.ClaimProductionAuthorization(step, time.Now().UTC())
+	claim, next, err := f.repository.ClaimProductionAuthorization(step, now)
 	if err != nil || claim == nil {
-		return err
+		return next, err
 	}
 	state := claim.State
 	result, code, deliveryErr := client.ContinueInitialProduction(step, claim.TenantID, claim.Reference, f.productionRuntime(claim.TenantID), f.productionScanner)
@@ -29,5 +30,5 @@ func (f *privateFileWorkflowExecutor) continueProductionAuthorization(ctx contex
 	} else {
 		state.Code = code
 	}
-	return f.repository.RecordProductionAuthorization(step, *claim, state)
+	return now, f.repository.RecordProductionAuthorization(step, *claim, state)
 }

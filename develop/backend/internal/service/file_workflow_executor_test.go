@@ -385,7 +385,7 @@ func TestPrivateFileWorkerDispatchRecoveryAndCapacity(t *testing.T) {
 				delivery := &fileProductionRuntime{t: t}
 				f.productionRuntime = func(uint) client.ProductionGrantRuntime { return delivery }
 				f.productionScanner = delivery
-				if err := f.continueProductionAuthorization(t.Context()); err != nil || delivery.calls != 1 {
+				if _, err := s.ContinueProductionAuthorization(t.Context(), time.Now()); err != nil || delivery.calls != 1 {
 					t.Fatal("first committed output did not reach continuation", err)
 				}
 				if scenario == "second-late-unknown" {
@@ -394,7 +394,7 @@ func TestPrivateFileWorkerDispatchRecoveryAndCapacity(t *testing.T) {
 					if receipt, err := NewProductionReceiptService(repo).ReadCommittedProduction(t.Context(), 3, ref); err == nil || receipt != nil {
 						t.Fatal("unknown publication produced a receipt before recovery")
 					}
-					if err := f.continueProductionAuthorization(t.Context()); err != nil || delivery.calls != 1 {
+					if _, err := s.ContinueProductionAuthorization(t.Context(), time.Now()); err != nil || delivery.calls != 1 {
 						t.Fatal("unknown publication queued initial authorization", err)
 					}
 					record, err := repo.ReadPrivatePublication(t.Context(), 3, item.ExecutionID, original.OperationID)
@@ -422,10 +422,10 @@ func TestPrivateFileWorkerDispatchRecoveryAndCapacity(t *testing.T) {
 						t.Fatal("late result rewrote the failed execution", err)
 					}
 				}
-				if err := f.continueProductionAuthorization(t.Context()); err != nil {
+				if _, err := s.ContinueProductionAuthorization(t.Context(), time.Now()); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.continueProductionAuthorization(t.Context()); err != nil {
+				if _, err := s.ContinueProductionAuthorization(t.Context(), time.Now()); err != nil {
 					t.Fatal(err)
 				}
 				wantDelivered := 2

@@ -109,12 +109,13 @@ func TestExecutionSupervisorTracksSaturatedEngines(t *testing.T) {
 }
 
 type blockedQueryService struct {
-	unstopped            atomic.Int64
-	unstoppedExecutionID string
-	recoverPrivate       func(context.Context) error
-	queries              *repository.ExecutionRepository
-	releases             map[string]chan struct{}
-	started              chan string
+	continueAuthorization func(time.Time) (time.Time, error)
+	unstopped             atomic.Int64
+	unstoppedExecutionID  string
+	recoverPrivate        func(context.Context) error
+	queries               *repository.ExecutionRepository
+	releases              map[string]chan struct{}
+	started               chan string
 }
 
 func (b *blockedQueryService) Execute(ctx context.Context, execution *commonExecution.TaskExecution, lease commonExecution.Lease) error {
@@ -262,4 +263,11 @@ func (b *blockedQueryService) RecoverPrivateFiles(ctx context.Context) error {
 		return b.recoverPrivate(ctx)
 	}
 	return nil
+}
+
+func (b *blockedQueryService) ContinueProductionAuthorization(_ context.Context, now time.Time) (time.Time, error) {
+	if b.continueAuthorization != nil {
+		return b.continueAuthorization(now)
+	}
+	return time.Time{}, nil
 }
