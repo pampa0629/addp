@@ -15,6 +15,7 @@ export ADDP_MYSQL_ONLINE_SUITE="${ADDP_MYSQL_ONLINE_SUITE:-gateway}"
 export ADDP_MYSQL_PRODUCT_COMMIT="$GITHUB_SHA"
 full_restart=false
 full_elasticsearch=false
+full_kafka=false
 standard_restart=false
 search_owner=
 case "$ADDP_MYSQL_ONLINE_SUITE" in
@@ -29,11 +30,18 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
     ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
-  full-release|full-elasticsearch-release|full-system-diagnostic|standard-rustfs-restart)
+  full-release|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart)
     export ADDP_DEPLOYMENT_SCOPE=full TZ=UTC POSTGRES_HOST=unavailable.invalid
     export ADDP_SUPERMAP_WORKFLOW_ENABLED=false INFRA_BIND_HOST=127.0.0.1
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" != full-system-diagnostic ]]; then full_restart=true; fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-elasticsearch-release ]]; then full_elasticsearch=true; fi
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-kafka-cdc-restart ]]; then
+      full_kafka=true
+      export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}" ADDP_INFRA_MESSAGE_PROVIDER=kafka
+      [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+      cd "${RUNNER_TEMP:?}/mysql-kafka-product"
+      [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
+    fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restart ]]; then
       standard_restart=true
       export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}"
@@ -131,6 +139,9 @@ if [[ "$search_provider" == elasticsearch ]]; then
 fi
 if [[ "$full_elasticsearch" == true ]]; then
   infra+=(-f scripts/infra/external-elasticsearch.yml)
+fi
+if [[ "$full_kafka" == true ]]; then
+  infra+=(-f scripts/infra/apache-kafka.yml)
 fi
 if [[ "$standard_restart" == true ]]; then
   infra+=(-f scripts/infra/rustfs-platform.yml)
@@ -336,6 +347,8 @@ if full:
     keys += ("ADDP_SUPERMAP_WORKFLOW_ENABLED", "INFRA_BIND_HOST")
 if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restart":
     keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-kafka-cdc-restart":
+    keys += ("ADDP_INFRA_MESSAGE_PROVIDER",)
 search_owner = os.environ.get("ADDP_MYSQL_SEARCH_OWNER")
 if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-elasticsearch-release":
     indexes = {"catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX",
@@ -387,7 +400,7 @@ done
 unset value
 export MYSQL_FIXTURE_IMAGE MEILISEARCH_FIXTURE_IMAGE POSTGRES_FIXTURE_IMAGE SEARCH_SOURCE_ADMIN_PASSWORD
 MYSQL_FIXTURE_IMAGE=$(docker compose -f scripts/test/docker-compose.local-macos-ci.yml config --images mysql)
-if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security || "$ADDP_DEPLOYMENT_MODULES" == quality,monitor ]]; then
+if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security || "$ADDP_DEPLOYMENT_MODULES" == quality,monitor || "$full_kafka" == true ]]; then
   POSTGRES_FIXTURE_IMAGE=$(ADDP_INFRA_GATE_PASSWORD=fixture ADDP_INFRA_GATE_MANAGER_PASSWORD=fixture \
     docker compose --env-file /dev/null -f scripts/test/docker-compose.system-infra-configuration-t2.yml config --images postgres)
 fi
@@ -418,6 +431,12 @@ if [[ "$ADDP_DEPLOYMENT_MODULES" == quality,monitor ]]; then
   QUALITY_SOURCE_ADMIN_PASSWORD=$(openssl rand -hex 24)
   ADDP_TEST_QUALITY_SOURCE_PASSWORD=$(openssl rand -hex 24)
   fixture_compose+=(--profile quality-worker)
+fi
+if [[ "$full_kafka" == true ]]; then
+  export ADDP_TEST_CDC_SOURCE_PASSWORD
+  ADDP_TEST_CDC_SOURCE_PASSWORD=$(openssl rand -hex 24)
+  printf '::add-mask::%s\n' "$ADDP_TEST_CDC_SOURCE_PASSWORD"
+  fixture_compose+=(--profile kafka-cdc)
 fi
 cat > "$work/compose.yml" <<'YAML'
 name: ${ADDP_MYSQL_FIXTURE_PROJECT:?}
@@ -518,6 +537,19 @@ services:
       interval: 3s
       timeout: 4s
       retries: 30
+  cdc-source:
+    profiles: [kafka-cdc]
+    image: ${POSTGRES_FIXTURE_IMAGE:-postgres:15}
+    command: [postgres, -c, wal_level=logical, -c, max_replication_slots=10, -c, max_wal_senders=10]
+    environment:
+      POSTGRES_DB: continuous_fixture
+      POSTGRES_PASSWORD: ${ADDP_TEST_CDC_SOURCE_PASSWORD:-}
+    volumes: [cdc-source-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "continuous_fixture"]
+      interval: 3s
+      timeout: 4s
+      retries: 30
   geopython-workflow-engine:
     profiles: [develop-file]
     image: localhost:5001/addp-geopython-workflow-engine:${GEOPYTHON_FIXTURE_TAG:-unused}
@@ -539,6 +571,7 @@ volumes:
   graph-data:
   redpanda-data:
   quality-source-data:
+  cdc-source-data:
 networks:
   default:
     name: ${ADDP_MYSQL_FIXTURE_NETWORK:?}
@@ -627,10 +660,14 @@ infra_started=true
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   external_services=(mysql registry)
   if [[ "$full_elasticsearch" == true ]]; then external_services+=(elasticsearch); fi
+  if [[ "$full_kafka" == true ]]; then external_services+=(cdc-source); fi
   fixture up -d --wait --wait-timeout 180 "${external_services[@]}"
   docker network connect --alias "$ADDP_MYSQL_HOST" "$full_network_id" "$(fixture ps -q mysql)"
   if [[ "$full_elasticsearch" == true ]]; then
     docker network connect --alias elasticsearch "$full_network_id" "$(fixture ps -q elasticsearch)"
+  fi
+  if [[ "$full_kafka" == true ]]; then
+    docker network connect --alias cdc-source "$full_network_id" "$(fixture ps -q cdc-source)"
   fi
 else
   fixture up -d --build --wait --wait-timeout 180
@@ -918,6 +955,8 @@ if all_modules:
     full_search = suite == "full-elasticsearch-release"
     if full_search:
         expected_fixtures.add("elasticsearch")
+    if suite == "full-kafka-cdc-restart":
+        expected_fixtures.add("cdc-source")
     if not full:
         expected_fixtures.update({"redis", "minio", "meilisearch", "manager-search-redis", "falkordb", "redpanda"})
     assert set(fixture_services) == expected_fixtures
@@ -944,6 +983,11 @@ if all_modules:
                       platform_processes={name: item["Id"] for name, item in services.items()},
                       runtime_processes={name: item["Id"] for name, item in runtimes.items()},
                       mysql_container=fixture_services["mysql"]["Id"])
+        if suite == "full-kafka-cdc-restart":
+            assert manifest["selection"]["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka"
+            assert {"kafka", "kafka-init", "kafka-connect"} <= infra.keys()
+            assert not {"redpanda", "redpanda-init"} & infra.keys()
+            attached = (*attached, fixture_services["cdc-source"])
         if full_search:
             assert manifest["selection"]["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch"
             assert "meilisearch" not in infra
@@ -1105,6 +1149,17 @@ standard_document_restart_observe() {
     "$work/standard-tenant.json" "$(fixture ps -q mysql)" "$artifacts/standard-document-restart.json"
 }
 
+kafka_cdc_observe() (
+  set -a
+  source .env
+  set +a
+  export ADDP_TEST_FULL_KAFKA_DISPOSABLE=1 PYTHONPATH="$HARNESS${PYTHONPATH:+:$PYTHONPATH}"
+  python3 -m scripts.test.mysql-transfer-cdc-restart-online "$1" \
+    --product-dir "$PWD" --product-commit "$ADDP_MYSQL_PRODUCT_COMMIT" \
+    --fixture-project "$ADDP_MYSQL_FIXTURE_PROJECT" --mysql "$(fixture ps -q mysql)" --source "$(fixture ps -q cdc-source)" \
+    --facts "$ADDP_TEST_MYSQL_CDC_FACTS" --state "$work/kafka-cdc-private.json" --report "$artifacts/kafka-cdc-restart.json"
+)
+
 stage=runtime
 record_standard_progress
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-system-diagnostic ]]; then
@@ -1166,17 +1221,41 @@ if [[ "$full_restart" == true ]]; then
     record_standard_progress
     standard_document_restart_observe seed
   fi
+  if [[ "$full_kafka" == true ]]; then
+    stage=kafka-cdc-identity
+    export ADDP_TEST_MYSQL_MEMBER_PASSWORD ADDP_TEST_MYSQL_CDC_FACTS="$work/kafka-cdc-tenant.json"
+    ADDP_TEST_MYSQL_MEMBER_PASSWORD=$(openssl rand -hex 24)
+    for role in ACTOR PREPARER REGISTRAR; do
+      name="ADDP_TEST_MYSQL_CDC_${role}_PASSWORD"
+      value=$(openssl rand -hex 24)
+      export "$name=$value"
+      printf '::add-mask::%s\n' "$value"
+    done
+    unset value name role
+    bootstrap_mysql_iam
+    ADDP_TEST_MYSQL_USER=root ADDP_TEST_MYSQL_PASSWORD="$MYSQL_ROOT_PASSWORD" ADDP_TEST_MYSQL_TENANT_FACTS="$work/tenant.json" \
+      GOWORK=off go -C "$HARNESS/system/backend" test ./internal/migration \
+      -run '^TestPrepareMySQLGatewayTenant$/^KafkaCDCRestartTenant$' -count=1 -v
+    [[ -s "$ADDP_TEST_MYSQL_CDC_FACTS" ]]
+    stage=kafka-cdc-seed
+    kafka_cdc_observe seed
+  fi
   schema_digests > "$artifacts/mysql-schema-sha256.tsv"
   stage=restart-stop
   record_standard_progress
-  bash scripts/prod/stop.sh
-  for project in addp-platform addp-runtimes; do
-    [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$project") ]]
-  done
-  stage=restart-start
-  record_standard_progress
   ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?(ADDP_DATABASE_DEPLOY_[A-Z_]+|MYSQL_ROOT_PASSWORD)=' .env
-  env -u MYSQL_ROOT_PASSWORD -u ADDP_DATABASE_DEPLOY_USER -u ADDP_DATABASE_DEPLOY_PASSWORD bash scripts/prod/start.sh
+  if [[ "$full_kafka" == true ]]; then
+    stage=kafka-cdc-cycle
+    kafka_cdc_observe cycle
+  else
+    bash scripts/prod/stop.sh
+    for project in addp-platform addp-runtimes; do
+      [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$project") ]]
+    done
+    stage=restart-start
+    record_standard_progress
+    env -u MYSQL_ROOT_PASSWORD -u ADDP_DATABASE_DEPLOY_USER -u ADDP_DATABASE_DEPLOY_PASSWORD bash scripts/prod/start.sh
+  fi
   stage=restart-verification
   record_standard_progress
   bash scripts/prod/health-check.sh | tee "$artifacts/restarted-health.txt"

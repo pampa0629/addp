@@ -28,6 +28,51 @@ IMAGE_ID = "sha256:" + "c" * 64
 
 
 class HostedMySQLReleaseTest(unittest.TestCase):
+    def test_full_kafka_cycle_keeps_original_task_and_rejects_an_offline_checkpoint_change(self):
+        cdc = importlib.import_module("scripts.test.mysql-transfer-cdc-restart-online")
+        initial = "bc7f2f45-9c03-41f9-add9-6fc59a3d6fea"
+        replacement = "bd6366cb-07a0-45f8-88e1-a26ce5d27b76"
+        point = {"generation": 1, "topic": "__addp_cdc.2.1.1", "group": "owned-group",
+                 "connector": "owned-connector", "source": "owned-source", "apply": initial,
+                 "slot": "owned_slot", "publication": "owned_publication", "desired": "running",
+                 "partition": "0", "type": "kafka_offset", "version": "v1",
+                 "position": {"partition": "0", "type": "kafka_offset", "version": "v1", "values": {"next_offset": "2"}},
+                 "owner": "old", "fencing": 4, "active_execution": initial}
+        stopped = {**point, "owner": None, "fencing": None, "active_execution": None}
+        opened = {**point, "owner": "new", "fencing": 5, "active_execution": replacement, "position_execution": replacement,
+                  "position": {**point["position"], "values": {"next_offset": "3"}}}
+        marker = json.dumps({"topic": point["topic"], "partition": 0, "offset": 2,
+                             "value": json.dumps({"op": "c", "after": {"id": 2, "label": cdc.FINAL[1][1]}})})
+        for unexpected_advance in (False, True):
+            with self.subTest(unexpected_advance=unexpected_advance), tempfile.TemporaryDirectory() as work:
+                probe = object.__new__(cdc.RestartProbe)
+                probe.tenant, probe.mysql = 2, "owned-mysql"
+                probe.state = Path(work) / "state.json"
+                probe.state.write_text(json.dumps(dict(task=1, engine=3, initial=initial, point=point, offset=2, resources={})))
+                probe.lifecycle, probe.record, probe.pg_sql = Mock(), Mock(), Mock()
+                probe.actor = Mock()
+                probe.actor.return_value.request.return_value.payload = {"status": "running", "metadata": {
+                    "recovery_reason": "worker_shutdown", "recovered_from_execution_id": initial}}
+                probe.checkpoint = Mock(side_effect=[stopped, opened if unexpected_advance else stopped, opened])
+                probe.target_offset = Mock(side_effect=[2, 2, 3])
+                probe.rows = Mock(side_effect=[cdc.SEED, cdc.SEED, cdc.FINAL])
+                probe.resources = Mock(return_value={})
+                probe.tail = Mock(return_value=3)
+                probe.broker_command = Mock(return_value=marker)
+                with patch.object(cdc, "command", return_value=""), patch.object(cdc, "mysql_read", return_value=json.dumps({
+                    "status": "cancelled", "reason": "worker_shutdown", "confirmed": 1})):
+                    if unexpected_advance:
+                        with self.assertRaisesRegex(Exception, "advanced while application containers were absent"):
+                            probe.cycle()
+                        probe.lifecycle.assert_called_once_with("stop.sh")
+                    else:
+                        probe.cycle()
+                        self.assertEqual([item.args[0] for item in probe.lifecycle.call_args_list],
+                                         ["stop.sh", "start.sh", "health-check.sh"])
+                        self.assertEqual(probe.record.call_args.kwargs["resumed_execution"], replacement)
+                        self.assertEqual(probe.record.call_args.kwargs["unique_target_marker_count"], 1)
+                probe.pg_sql.assert_called_once()
+
     def test_fixture_file_carries_the_project_used_by_minio_initialization(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
         source = entry.read_text()
@@ -171,7 +216,9 @@ class HostedMySQLReleaseTest(unittest.TestCase):
     def test_full_hosted_restart_requires_same_mysql_and_new_runtime_instances(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
         branch = entry.read_text().split("stage=restart-stop\n", 1)[1]
-        self.assertRegex(branch, r"(?m)^  env -u MYSQL_ROOT_PASSWORD -u ADDP_DATABASE_DEPLOY_USER -u ADDP_DATABASE_DEPLOY_PASSWORD bash scripts/prod/start\.sh$")
+        self.assertRegex(branch, r"(?m)^    env -u MYSQL_ROOT_PASSWORD -u ADDP_DATABASE_DEPLOY_USER -u ADDP_DATABASE_DEPLOY_PASSWORD bash scripts/prod/start\.sh$")
+        self.assertLess(entry.read_text().index("kafka_cdc_observe seed"), entry.read_text().index("stage=restart-stop"))
+        self.assertLess(branch.index("kafka_cdc_observe cycle"), branch.index("restarted-health.txt"))
         self.assertLess(entry.read_text().index("standard_document_restart_observe seed"), entry.read_text().index("stage=restart-stop"))
         self.assertLess(branch.index('cmp "$artifacts/mysql-schema-sha256.tsv"'), branch.index("standard_document_restart_observe verify"))
         self.assertLess(branch.index('cmp "$artifacts/mysql-schema-sha256.tsv"'), branch.index("restart.json"))
@@ -240,16 +287,17 @@ class HostedMySQLReleaseTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
         self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
-        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'full-elasticsearch-release') && 180 || 90 }}", workflow)
+        self.assertIn('git -C "$RUNNER_TEMP/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
+        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart') && 180 || 90 }}", workflow)
         self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ inputs.suite == 'full-elasticsearch-release' && 'elasticsearch' || matrix.search_provider }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
         self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)
         for name in ("mysql-service-lineage-online.py", "mysql-manager-search-online.py", "mysql-develop-file-online.py",
-                     "mysql-quality-worker-online.py", "standard-document-storage-online.py"):
+                     "mysql-quality-worker-online.py", "mysql-transfer-cdc-restart-online.py", "standard-document-storage-online.py"):
             probe = ROOT / "scripts/test" / name
             compile(probe.read_text(), str(probe), "exec")
         self.assertIn("\npermissions:\n  contents: read\n", workflow)

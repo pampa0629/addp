@@ -204,6 +204,20 @@ func TestPrepareMySQLGatewayTenant(t *testing.T) {
 			})
 		})
 	}
+	if cdcFacts := os.Getenv("ADDP_TEST_MYSQL_CDC_FACTS"); cdcFacts != "" {
+		t.Run("KafkaCDCRestartTenant", func(t *testing.T) {
+			prepareMySQLHostedTenant(t, repo, creator, cdcFacts, "kafka-cdc-restart", []mysqlHostedUser{
+				{"kafka-cdc-actor", "ADDP_TEST_MYSQL_CDC_ACTOR_PASSWORD", "", []string{
+					"transfer.task.create", "transfer.task.delete", "transfer.task.execute", "transfer.task.read", "transfer.task.update",
+					"monitor.execution.read", "meta.catalog.read", "system.execution_authorization.create",
+				}},
+				{"kafka-cdc-preparer", "ADDP_TEST_MYSQL_CDC_PREPARER_PASSWORD", "tenant.engine_access_delegation_administrator", []string{
+					"meta.scan_task.execute", "meta.scan_task.read",
+				}},
+				{"kafka-cdc-registrar", "ADDP_TEST_MYSQL_CDC_REGISTRAR_PASSWORD", "tenant.infrastructure_administrator", nil},
+			})
+		})
+	}
 	if catalogFacts := os.Getenv("ADDP_TEST_MYSQL_CATALOG_SEARCH_FACTS"); catalogFacts != "" {
 		t.Run("CatalogSearchTenant", func(t *testing.T) {
 			prepareMySQLHostedTenant(t, repo, creator, catalogFacts, "catalog-search", []mysqlHostedUser{
