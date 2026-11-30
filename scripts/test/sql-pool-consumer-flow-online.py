@@ -2,6 +2,7 @@
 """Isolated PostgreSQL/MySQL physical sessions for the real Console pool flow."""
 
 import argparse
+from collections import Counter
 from importlib import import_module
 import json
 import os
@@ -313,17 +314,17 @@ def cleanup(private, artifacts, run_id):
     (artifacts / "sql-pool-grant-cleanup.json").write_text(json.dumps({"run_id": run_id, "grants": revoked}))
 
 
-def pg_statement_ids(log, reader=READER):
+def pg_statement_counts(log, reader=READER):
     require(reader in READERS, "unknown SQL pool fixture reader")
     entries = re.split(r"(?m)(?=^pid=)", log)
     table = r'\bFROM\s+(?:ONLY\s+)?(?:"?public"?\.)?"?pool_source"?(?![a-z_0-9])'
     cursor = r'(?:DECLARE\s+addp_(?:query|transfer)_read_cursor\s+NO\s+SCROLL\s+CURSOR\s+FOR\s+)?'
     header = re.compile(r'^pid=(\d+) user=' + re.escape(reader) + r' LOG:\s+(?:statement:|execute [^:]+:)\s*' + cursor + r'(?:SELECT|WITH)\b', re.I)
-    return sorted({
+    return dict(Counter(
         int(match.group(1)) for entry in entries
         if (match := header.match(entry))
         and re.search(table, entry, re.I)
-    })
+    ))
 
 
 def fixture_identity(engine, run_id):
@@ -509,17 +510,18 @@ def observe(engine, run_id, reader=READER):
     if engine == "postgresql":
         result = docker("logs", container(engine))
         native_log = result.stdout + "\n" + result.stderr
-        statements = pg_statement_ids(native_log, reader)
+        counts = pg_statement_counts(native_log, reader)
         reader_ids = sorted({int(match[1]) for match in re.finditer(r"(?m)^pid=(\d+) user=" + re.escape(reader) + r"(?=\s|$)", native_log)})
         active = sql(engine, f"SELECT pid FROM pg_stat_activity WHERE usename='{reader}';").stdout
     else:
         log_contract = mysql_log_contract()
-        logged = sql(engine, f"""SELECT DISTINCT thread_id FROM mysql.general_log
+        logged = sql(engine, f"""SELECT thread_id, COUNT(*) FROM mysql.general_log
             WHERE SUBSTRING_INDEX(user_host, '[', 1) = '{reader}' AND command_type IN ('Query','Execute')
             AND BINARY argument <> BINARY 'SELECT 1 FROM `{DATABASE}`.`{TABLE}` LIMIT 0'
             AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '^[[:space:]]*(select|with)[[:space:]]'
-            AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '[[:space:]]from[[:space:]]+(`?{DATABASE}`?[.])?`?{TABLE}`?([^a-z_0-9]|$)';""").stdout
-        statements = sorted(int(value) for value in logged.split())
+            AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '[[:space:]]from[[:space:]]+(`?{DATABASE}`?[.])?`?{TABLE}`?([^a-z_0-9]|$)'
+            GROUP BY thread_id;""").stdout
+        counts = dict(tuple(map(int, line.split())) for line in logged.splitlines())
         active = sql(engine, f"SELECT ID FROM information_schema.PROCESSLIST WHERE USER='{reader}';").stdout
         reader_log = sql(engine, f"""SELECT JSON_OBJECT('thread_id', thread_id, 'command_type', command_type,
             'reader', SUBSTRING_INDEX(user_host, '[', 1) = '{reader}',
@@ -528,7 +530,8 @@ def observe(engine, run_id, reader=READER):
             FROM mysql.general_log WHERE command_type IN ('Query','Execute');""").stdout
         log_entries = [json.loads(line) for line in reader_log.splitlines()]
         reader_ids = sorted({entry["thread_id"] for entry in log_entries if entry["reader"]})
-    observation = {"reader": reader, "source_identity": source, "statement_ids": statements, "active_ids": sorted(int(value) for value in active.split()),
+    observation = {"reader": reader, "source_identity": source, "statement_ids": sorted(counts),
+                   "statement_counts": counts, "active_ids": sorted(int(value) for value in active.split()),
                    "reader_ids": reader_ids}
     if engine == "mysql":
         observation["native_log_filters"] = log_entries
@@ -684,10 +687,50 @@ def validate_saturation(case, run_id, executions, *, local=False):
         executions.add(execution)
 
 
+def validate_idle_expiry(case, executions):
+    proof = case["idle"]
+    before_version = case["saturation"]["configuration"]["after_version"]
+    config = proof["configuration"]
+    require(set(proof) == {"configuration", "final_version", "consumers"} and config == {
+        "before_version": before_version, "after_version": before_version + 1,
+        "before_idle_seconds": 0, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
+    } and proof["final_version"] == config["after_version"], "idle expiry must keep the saved pool version")
+    require(set(proof["consumers"]) == {"manager", "develop"}, "missing idle expiry consumer")
+    sessions = set()
+    for owner, observed in proof["consumers"].items():
+        old, new = observed["old_id"], observed["new_id"]
+        require(type(old) is int and type(new) is int and min(old, new) > 0
+                and old != new and not ({old, new} & sessions), "invalid or reused idle expiry session")
+        sessions.update((old, new))
+        require(type(observed["reuse_ms"]) is int and 0 <= observed["reuse_ms"] < 20_000
+                and type(observed["expired_ms"]) is int and 15_000 <= observed["expired_ms"] <= 42_000,
+                "idle expiry did not follow the configured time window")
+        snapshots = [observed[key] for key in ("before", "first", "repeated", "expired", "recovered")]
+        for snapshot in snapshots:
+            require(set(snapshot) == {"active_ids", "counts"}
+                    and all(type(pid) is int and pid > 0 for pid in snapshot["active_ids"])
+                    and all(re.fullmatch(r"[1-9][0-9]*", pid) and type(count) is int and count > 0
+                            for pid, count in snapshot["counts"].items()), "invalid idle source observation")
+        for start, end, read in zip(snapshots[:-1], snapshots[1:], (old, old, None, new), strict=True):
+            previous, current = start["counts"], end["counts"]
+            require(all(current.get(pid, 0) >= count for pid, count in previous.items()), "native counts went backwards")
+            changed = {int(pid) for pid, count in current.items() if count > previous.get(pid, 0)}
+            require(changed == ({read} if read else set()), "native read was missing, reached another session, or occurred during idle")
+        _, first, repeated, expired, recovered = snapshots
+        require(old in first["active_ids"] and old in repeated["active_ids"]
+                and old not in expired["active_ids"] and old not in recovered["active_ids"]
+                and new not in expired["active_ids"] and new in recovered["active_ids"], "idle connection was not retired and replaced")
+        history = observed["executions"]
+        require(len(history) == (3 if owner == "develop" else 0), "missing idle page execution evidence")
+        for execution in history:
+            require(isinstance(execution, str) and execution and execution not in executions, "reused idle page execution")
+            executions.add(execution)
+
+
 def validate_browser(evidence, expected):
     require(set(evidence) == {"schema_version", "run_id", "consumer_principal_id", "operator_principal_id", "cases"},
             "unexpected Console report fields")
-    require(evidence.get("schema_version") == "addp.sql-pool-console/v8"
+    require(evidence.get("schema_version") == "addp.sql-pool-console/v9"
             and evidence.get("run_id") == expected["run_id"], "wrong Console evidence identity")
     require(evidence.get("consumer_principal_id") == expected["principal_id"], "wrong Console consumer")
     require(evidence.get("operator_principal_id") == expected["operator_principal_id"]
@@ -697,7 +740,7 @@ def validate_browser(evidence, expected):
     require([case["engine_id"] for case in cases] == [case["engine_id"] for case in expected["cases"]], "missing or reordered Console cases")
     executions = set()
     for case, sample in zip(cases, expected["cases"], strict=True):
-        require(set(case) == {"engine_id", "engine_type", "source_identity", "changes", "recovery", "concurrency", "saturation"}, "unexpected Console case fields")
+        require(set(case) == {"engine_id", "engine_type", "source_identity", "changes", "recovery", "concurrency", "saturation", "idle"}, "unexpected Console case fields")
         require(case["engine_type"] == sample["engine_type"] and case["source_identity"] == sample["source_identity"],
                 "Console source identity changed")
         require(set(case["source_identity"]) == {"container_id", "database", "native_id"}, "unexpected source identity fields")
@@ -766,6 +809,7 @@ def validate_browser(evidence, expected):
         validate_recovery(case, expected["run_id"], executions)
         validate_concurrency(case, expected["run_id"], executions)
         validate_saturation(case, expected["run_id"], executions)
+        validate_idle_expiry(case, executions)
 
 
 def process_identity():

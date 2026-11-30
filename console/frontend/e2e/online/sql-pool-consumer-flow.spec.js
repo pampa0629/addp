@@ -10,6 +10,8 @@ const frameOf = page => page.frameLocator('iframe[data-testid="module-iframe"]')
 const previewRoute = sample => `/manager/data-explorer?locator=${encodeURIComponent(sample.locator)}`
 const openKey = 'pool_max_open_conns'
 const idleKey = 'pool_max_idle_conns'
+const idleSecondsKey = 'pool_max_idle_seconds'
+const idleSeconds = 20
 const responseTimeout = 30_000
 const readers = ['pool_reader', 'pool_reader_next']
 const phases = ['address', 'account', 'password', 'pool']
@@ -112,17 +114,21 @@ async function saveChange(page, sample, operator, phase, credentials) {
     pool: { [idleKey]: 0 },
     concurrent: { [idleKey]: 1 },
     saturation: { [openKey]: 1 },
+    idle_expiry: { [idleSecondsKey]: idleSeconds },
   }[phase]
   try {
     const before = await json(await api.get(path), 'System config before edit')
     expect(before.id).toBe(sample.engine_id)
-    expect(before.connection_info).toMatchObject({ database: 'pool_fixture', [openKey]: 2, [idleKey]: phase === 'concurrent' ? 0 : 1 })
+    const open = phase === 'idle_expiry' ? 1 : 2
+    expect(before.connection_info).toMatchObject({ database: 'pool_fixture', [openKey]: open, [idleKey]: phase === 'concurrent' ? 0 : 1 })
+    if (phase === 'idle_expiry') expect(before.connection_info[idleSecondsKey]).toBe(0)
     await row.getByRole('button', { name: '编辑', exact: true }).click({ timeout: responseTimeout })
     const dialog = frame.getByRole('dialog', { name: '编辑引擎', exact: true })
     for (const [key, value] of Object.entries(patch)) {
-      const label = { host: '主机地址', user: '用户名', password: '密码', [idleKey]: '最大空闲连接数', [openKey]: '最大连接数' }[key]
+      const label = { host: '主机地址', user: '用户名', password: '密码', [idleKey]: '最大空闲连接数',
+        [openKey]: '最大连接数', [idleSecondsKey]: '最长空闲时间（秒）' }[key]
       const item = dialog.locator('.el-form-item').filter({ hasText: label })
-      const input = key === idleKey || key === openKey ? item.getByRole('spinbutton') : item.locator('input')
+      const input = [idleKey, openKey, idleSecondsKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
       if (key === 'password') {
         try { await input.fill(value) } catch { throw new Error('System sensitive input was unavailable') }
       } else {
@@ -154,13 +160,22 @@ async function saveChange(page, sample, operator, phase, credentials) {
     expect(after.version).toBe(receipt.version)
     expect(after.connection_info.database).toBe('pool_fixture')
     expect(after.connection_info.port).toBe(before.connection_info.port)
-    expect(after.connection_info[openKey]).toBe(phase === 'saturation' ? 1 : 2)
+    expect(after.connection_info[openKey]).toBe(phase === 'saturation' ? 1 : open)
     for (const [key, value] of Object.entries(patch)) {
       expect(key === 'password' ? after.connection_info[key] !== value : after.connection_info[key] === value,
         `System readback ${phase} field ${key}`).toBe(true)
     }
     const online = await connectionObservation(page, sample, operator, true, credentials)
     expect(online.engine_version).toBe(after.version)
+    if (phase === 'idle_expiry') {
+      const { [idleSecondsKey]: previous, ...previousSettings } = before.connection_info
+      const { [idleSecondsKey]: configured, ...configuredSettings } = after.connection_info
+      const keys = [...new Set([...Object.keys(previousSettings), ...Object.keys(configuredSettings)])]
+      expect(keys.every(key => JSON.stringify(previousSettings[key]) === JSON.stringify(configuredSettings[key])),
+        'Only the maximum idle duration may change').toBe(true)
+      return { before_version: before.version, after_version: after.version, before_idle_seconds: previous,
+        idle_seconds: configured, max_open: after.connection_info[openKey], max_idle: after.connection_info[idleKey] }
+    }
     return {
       before_version: before.version, after_version: after.version, phase,
       changed_fields: Object.keys(patch).sort(), same_engine_confirmed: phase === 'address',
@@ -528,9 +543,76 @@ async function saturationProbe(page, sample, consumer, credentials, configuratio
 
 const localRun = process.env.ADDP_SQL_POOL_LOCAL_RUN_ID
 
+async function idleExpiry(page, operatorPage, sample, operator, consumer, credentials) {
+  const configuration = await saveChange(operatorPage, sample, operator, 'idle_expiry', credentials)
+  const consumers = {}
+  for (const owner of ['manager', 'develop']) {
+    const executions = []
+    const readSample = async step => {
+      if (owner === 'manager') {
+        await managerPreview(page, sample, () => page.goto(previewRoute(sample)))
+      } else {
+        executions.push(await developQuery(page, sample, `idle_${step}`, consumer))
+      }
+    }
+    const snapshot = () => {
+      const state = observe(sample.engine_type, readers[1])
+      expect(state.source_identity).toEqual(sample.source_identity)
+      return { active_ids: state.active_ids, counts: state.statement_counts }
+    }
+    const increased = (before, after) => Object.keys(after.counts)
+      .filter(id => after.counts[id] > (before.counts[id] ?? 0)).map(Number)
+    const before = snapshot()
+    await readSample('first')
+    const first = snapshot()
+    const firstIDs = increased(before, first)
+    expect(firstIDs).toHaveLength(1)
+    const [oldID] = firstIDs
+    expect(first.active_ids).toContain(oldID)
+    const reuseStart = performance.now()
+    await readSample('repeat')
+    const repeated = snapshot()
+    const reuseMs = Math.round(performance.now() - reuseStart)
+    expect(increased(first, repeated)).toEqual([oldID])
+    expect(repeated.active_ids).toContain(oldID)
+    expect(reuseMs).toBeLessThan(idleSeconds * 1000)
+
+    const idleStart = performance.now()
+    let expired, expiredMs
+    await expect.poll(() => {
+      expired = snapshot()
+      expiredMs = Math.round(performance.now() - idleStart)
+      expect(expired.counts).toEqual(repeated.counts)
+      return expired.active_ids.includes(oldID)
+    }, { timeout: 40_000, intervals: [1000] }).toBe(false)
+    // The browser response and first observation follow the native release.
+    expect(expiredMs).toBeGreaterThanOrEqual((idleSeconds - 5) * 1000)
+
+    await readSample('recovered')
+    const recovered = snapshot()
+    const newIDs = increased(expired, recovered)
+    expect(newIDs).toHaveLength(1)
+    const [newID] = newIDs
+    expect(newID).not.toBe(oldID)
+    expect(recovered.active_ids).toContain(newID)
+    expect(recovered.active_ids).not.toContain(oldID)
+    await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${sample.engine_type}-idle-${owner}-recovered.png`) })
+    consumers[owner] = { old_id: oldID, new_id: newID, reuse_ms: reuseMs, expired_ms: expiredMs,
+      before, first, repeated, expired, recovered, executions }
+  }
+  const path = `/api/v1/system/engines/${sample.engine_id}`
+  const api = await request.newContext({ baseURL: process.env.GATEWAY_URL, extraHTTPHeaders: { Authorization: `Bearer ${operator}` } })
+  try {
+    const engine = await json(await api.get(path), 'System settings after idle eviction')
+    expect(engine.version).toBe(configuration.after_version)
+    expect(engine.connection_info).toMatchObject({ [openKey]: 1, [idleKey]: 1, [idleSecondsKey]: idleSeconds })
+    return { configuration, final_version: engine.version, consumers }
+  } finally { await api.dispose() }
+}
+
 test(localRun ? 'Local MySQL pool timeout and recovery' :
   'System pool edit replaces physical sessions in Manager and Develop for both engines', async ({ browser, page }) => {
-  test.setTimeout(810_000)
+  test.setTimeout(1_020_000)
   const expected = JSON.parse(readFileSync(process.env.ADDP_ONLINE_POOL_EXPECTATIONS, 'utf8'))
   const operatorContext = await browser.newContext()
   const operatorPage = await operatorContext.newPage()
@@ -637,10 +719,12 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         const configuration = await saveChange(operatorPage, sample, operator, 'saturation', credentials)
         return saturationProbe(page, sample, consumer, credentials, configuration)
       })
-      cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency, saturation })
+      const idle = await test.step(`${engine} physical idle connection expiry`, () =>
+        idleExpiry(page, operatorPage, sample, operator, consumer, credentials))
+      cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency, saturation, idle })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v8', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: configIdentity.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v9', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: configIdentity.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()

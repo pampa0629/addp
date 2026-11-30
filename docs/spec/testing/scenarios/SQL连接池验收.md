@@ -18,6 +18,7 @@ PG TCP 含回环 `scram-sha-256`、socket 仅初始化；MySQL 原生密码。�
 | 在途改池 v4 | 夹具锁原表，旧页面查询须源端锁等待／借出实连接；System 只空闲 0→1、version5→6、最大 2，其余不变，新页同 User 查询。解锁前两不同连接同时等原表；只释放自有锁，旧／新 execution 各读一行、旧关闭／新闲置，Manager 也读一行。不以 pending／sleep 代真实重叠。`addp.sql-pool-console/v4`含原四步／16execution／密与连接替换链。 |
 | 排队与 SQL v5 | 两引擎各最大 1，长预算 API Manager／Develop 分别占各进程唯一连接；源端两者都锁等待后才页面同源请求。超时须排队者未入源读取／引擎在线，解锁恢复；另空闲池 Develop 页面证真实 SQL 锁等待。`addp.sql-pool-console/v5`保原矩阵，缺源端反证不认池饱和。 |
 | v6 历史与 v7 边界 | Provider 预览 55 秒早于浏览器 60 秒；连接获取／SQL HTTP504 安全码、未知阶段 deadline 通用，页面持久失败；Develop 按终态。v6 Manager504 后曾仍有原源端等待，不能推 SQL 即停。v7 排队终态原 Manager 等待须结束，两库仅原 Develop 长预算占池者；保旧事实、不充新通过。Develop 排队时无新增源端等待，SQL 执行超时另验；Manager 获取连接超时由实库 Provider／HTTP 映射／页面合约分层覆盖。 |
+| 空闲时间 v9 | 两库在 System 仅把最长空闲时间从不限设为 20 秒，最大连接数和最大空闲连接数均为 1。Manager／Develop 分别取证：首次读取后保留一个物理连接，短间隔复读须在同一源端会话新增样例表读取。停止业务请求，通过独立源库会话观察旧连接退出，再从页面读回同一行并核验新连接。记录等待时长、源端 ID 和计数、引擎版本以及 Develop 三次执行 ID。 |
 
 停服前原身份撤两 read／验拒绝，自有环境销毁。迟到版本拒绝沿 T2；`make test-sql-pool-online-runner`、原 CI 发现／`sql-pool-hosted-t4`，各报告版本／本地与 Hosted 单独认定，不新 suite／服务／端口。
 

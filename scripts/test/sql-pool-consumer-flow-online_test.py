@@ -117,7 +117,7 @@ run_daemon_launcher_logged() (
                 ("--exact-process -manager", 49999), ("-manager", 8082), ("-develop", 8082))])
 
     def test_verified_browser_output_is_returned_to_online_dispatcher(self):
-        evidence = {"schema_version": "addp.sql-pool-console/v8", "run_id": "run-pool", "cases": []}
+        evidence = {"schema_version": "addp.sql-pool-console/v9", "run_id": "run-pool", "cases": []}
         processes = {"system": [19, "9"]}
         with tempfile.TemporaryDirectory() as tmp:
             private = Path(tmp)
@@ -138,6 +138,7 @@ run_daemon_launcher_logged() (
     def test_native_postgres_evidence_requires_reader_and_sample_table_select(self):
         lines = """
 pid=27 user=pool_reader LOG:  statement: SELECT * FROM "public"."pool_source" LIMIT 1
+pid=27 user=pool_reader LOG:  statement: SELECT id FROM public.pool_source
 pid=28 user=pool_reader LOG:  execute stmtcache_1: SELECT id, label
     FROM public.pool_source
 pid=29 user=pool_reader LOG:  statement: SELECT 'pool_source' FROM pg_class
@@ -152,7 +153,7 @@ pid=36 user=pool_reader LOG:  statement: LOCK TABLE ONLY public.pool_source IN A
 pid=37 user=pool_reader LOG:  statement: FETCH FORWARD 0 FROM addp_query_read_cursor
 pid=38 user=pool_reader LOG:  statement: DECLARE addp_query_read_cursor NO SCROLL CURSOR FOR SELECT id FROM ONLY public.pool_source_other
 """
-        self.assertEqual(POOL.pg_statement_ids(lines), [27, 28, 34, 35])
+        self.assertEqual(POOL.pg_statement_counts(lines), {27: 2, 28: 1, 34: 1, 35: 1})
 
     def test_native_postgres_evidence_separates_credential_changes(self):
         lines = """
@@ -161,14 +162,14 @@ pid=42 user=pool_reader_next LOG:  execute stmt_1: SELECT id FROM public.pool_so
 pid=43 user=pool_reader_next_extra LOG:  statement: SELECT id FROM public.pool_source
 pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_other
 """
-        self.assertEqual(POOL.pg_statement_ids(lines, "pool_reader"), [41])
-        self.assertEqual(POOL.pg_statement_ids(lines, "pool_reader_next"), [42])
+        self.assertEqual(POOL.pg_statement_counts(lines, "pool_reader"), {41: 1})
+        self.assertEqual(POOL.pg_statement_counts(lines, "pool_reader_next"), {42: 1})
         with self.assertRaisesRegex(POOL.SUPPORT.SuiteError, "unknown SQL pool fixture reader"):
-            POOL.pg_statement_ids(lines, "fixture_admin")
+            POOL.pg_statement_counts(lines, "fixture_admin")
 
     def connection_evidence(self):
         expected = {"run_id": "run-pool", "principal_id": "4", "operator_principal_id": "6", "cases": []}
-        evidence = {"schema_version": "addp.sql-pool-console/v8", "run_id": "run-pool",
+        evidence = {"schema_version": "addp.sql-pool-console/v9", "run_id": "run-pool",
                     "consumer_principal_id": "4", "operator_principal_id": "6", "cases": []}
         for engine_id, engine in ((5, "postgresql"), (8, "mysql")):
             source = {"container_id": engine, "database": "pool_fixture", "native_id": "native-" + engine}
@@ -250,8 +251,44 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 "holder_execution_id": f"{engine}-holder", "recovered_execution_id": f"{engine}-recovered",
                 "recovered_manager_rows": 1,
             }
+            case["idle"] = {"configuration": {
+                "before_version": 7, "after_version": 8, "before_idle_seconds": 0, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
+            }, "final_version": 8, "consumers": {}}
+            for owner, old, new in (("manager", 106, 107), ("develop", 108, 109)):
+                case["idle"]["consumers"][owner] = {
+                    "old_id": old, "new_id": new, "reuse_ms": 1200, "expired_ms": 20_500,
+                    "before": {"active_ids": [], "counts": {}},
+                    "first": {"active_ids": [old], "counts": {str(old): 1}},
+                    "repeated": {"active_ids": [old], "counts": {str(old): 2}},
+                    "expired": {"active_ids": [], "counts": {str(old): 2}},
+                    "recovered": {"active_ids": [new], "counts": {str(old): 2, str(new): 1}},
+                    "executions": [f"{engine}-idle-{index}" for index in range(3)] if owner == "develop" else [],
+                }
             evidence["cases"].append(case)
         return evidence, expected
+
+    def test_idle_expiry_requires_same_session_reuse_quiet_retirement_and_new_read(self):
+        evidence, expected = self.connection_evidence()
+        POOL.validate_browser(evidence, expected)
+        for fault in ("version", "reuse", "busy_idle", "early_close", "still_active", "no_recovery"):
+            with self.subTest(fault=fault):
+                bad = deepcopy(evidence)
+                idle = bad["cases"][0]["idle"]
+                manager = idle["consumers"]["manager"]
+                if fault == "version":
+                    idle["final_version"] += 1
+                elif fault == "reuse":
+                    manager["repeated"]["counts"]["106"] = 1
+                elif fault == "busy_idle":
+                    manager["expired"]["counts"]["106"] += 1
+                elif fault == "early_close":
+                    manager["expired_ms"] = 3_000
+                elif fault == "still_active":
+                    manager["expired"]["active_ids"].append(106)
+                else:
+                    del manager["recovered"]["counts"]["107"]
+                with self.assertRaises(POOL.SUPPORT.SuiteError):
+                    POOL.validate_browser(bad, expected)
 
     def test_browser_evidence_rejects_source_drift_and_unproven_configuration_phases(self):
         evidence, expected = self.connection_evidence()
