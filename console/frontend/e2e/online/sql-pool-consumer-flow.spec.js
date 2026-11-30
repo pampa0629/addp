@@ -2,7 +2,7 @@ import { expect, request, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { browserAPIFromResponse, identity, json, login, selectSearchResult } from './transfer-browser-support.js'
+import { browserAPIFromNavigation, browserAPIFromResponse, identity, json, login, selectSearchResult } from './transfer-browser-support.js'
 
 const root = resolve(process.cwd(), '../..')
 const setChineseLocale = () => localStorage.setItem('addp-lang', 'zh-cn')
@@ -543,7 +543,7 @@ async function saturationProbe(page, sample, consumer, credentials, configuratio
 
 const localRun = process.env.ADDP_SQL_POOL_LOCAL_RUN_ID
 
-async function idleExpiry(page, operatorPage, sample, operator, consumer, credentials) {
+async function idleExpiry(page, operatorPage, sample, operator, configIdentity, consumer, credentials) {
   const configuration = await saveChange(operatorPage, sample, operator, 'idle_expiry', credentials)
   const consumers = {}
   for (const owner of ['manager', 'develop']) {
@@ -601,7 +601,9 @@ async function idleExpiry(page, operatorPage, sample, operator, consumer, creden
       before, first, repeated, expired, recovered, executions }
   }
   const path = `/api/v1/system/engines/${sample.engine_id}`
-  const api = await request.newContext({ baseURL: process.env.GATEWAY_URL, extraHTTPHeaders: { Authorization: `Bearer ${operator}` } })
+  const api = await browserAPIFromNavigation(operatorPage, process.env.GATEWAY_URL, configIdentity,
+    () => operatorPage.reload(), response => response.ok() && response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/v1/system/engines')
   try {
     const engine = await json(await api.get(path), 'System settings after idle eviction')
     expect(engine.version).toBe(configuration.after_version)
@@ -720,7 +722,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         return saturationProbe(page, sample, consumer, credentials, configuration)
       })
       const idle = await test.step(`${engine} physical idle connection expiry`, () =>
-        idleExpiry(page, operatorPage, sample, operator, consumer, credentials))
+        idleExpiry(page, operatorPage, sample, operator, configIdentity, consumer, credentials))
       cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency, saturation, idle })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
