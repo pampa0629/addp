@@ -215,14 +215,17 @@ def verify_noaa_refresh(client, issuer, owner, physical, map_report, urls, item,
         require(len(allowed.raw) == 64, 'NOAA old COG was not available before source update')
         refresh['old_ranges'][message] = dict(url=url, before=allowed.status)
     require(physical('map-refresh', storage_case=storage) == {'sha256':spec['sha256']}, 'updated NOAA fixture mismatch')
-    scope = {'catalog_paths': [item['full_name']]}
+    # NFS catalog paths are directories. Reuse the same fixture-only
+    # directory authorized for the initial scan. MinIO accepts an object key.
+    scope = map_report['source']['scan_scope'] if storage == 'nfs' else {'catalog_paths': [item['full_name']]}
+    expected_items = len(FIXTURE.MAP_SOURCES) if storage == 'nfs' else 1
+    refresh['scan_scope'] = scope
     refresh['scan_execution'] = owner.wait_for_meta_scan(issuer, engine, time.monotonic()+180,
                                                        depth='deep', scope=scope)
     execution = issuer.request('GET', f"/api/v1/meta/executions/{refresh['scan_execution']}", (200,)).payload
     require(execution.get('scan_context') == {'engine_id': engine, 'scan_depth': 'deep'} and
-            execution.get('metadata', {}).get('items_scanned') == 1,
-            'NOAA source refresh requires a deep scan of exactly one DataItem')
-    refresh['scan_scope'] = scope
+            execution.get('metadata', {}).get('items_scanned') == expected_items,
+            'NOAA source refresh deep scan did not match the owned fixture scope')
     current = owner.find_fixture_item(client, engine, item['full_name'], f'GRIB updated {storage} source')
     require((current['id'], current['fingerprint'], owner.build_item_locator(engine, current)) ==
             (item['id'], item['fingerprint'], locator), 'NOAA refresh changed the DataItem identity')
