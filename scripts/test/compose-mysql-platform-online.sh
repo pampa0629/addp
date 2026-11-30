@@ -56,8 +56,12 @@ else
   linux_session=$(mktemp -d)
   trap 'rm -rf -- "$linux_session"' EXIT
   work_root=$linux_session
-  git clone --shared --no-checkout "$HARNESS" "$work_root/mysql-kafka-product"
-  git -C "$work_root/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+  (
+    # Bind-mounted product files must be readable by container UIDs.
+    umask 022
+    git clone --shared --no-checkout "$HARNESS" "$work_root/mysql-kafka-product"
+    git -C "$work_root/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+  )
 fi
 
 mask_hosted_secrets() {

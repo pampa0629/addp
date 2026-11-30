@@ -28,6 +28,84 @@ IMAGE_ID = "sha256:" + "c" * 64
 
 
 class HostedMySQLReleaseTest(unittest.TestCase):
+    def test_full_kafka_disposable_checkout_preserves_mount_and_private_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            harness, commands = root / "harness", root / "commands"
+            commands.mkdir()
+            entry = harness / "scripts/test/compose-mysql-platform-online.sh"
+            entry.parent.mkdir(parents=True)
+            entry_source = (ROOT / entry.relative_to(harness)).read_text()
+            # Run the real Linux preflight and Git checkout without provisioning services.
+            entry.write_text(entry_source.split("\nmask_hosted_secrets() {", 1)[0] + f"""
+cd "$work_root/mysql-kafka-product"
+bash scripts/prod/setup-env.sh >/dev/null
+: > "$work_root/credential"
+: > "$ADDP_ONLINE_ARTIFACT_DIR/facts.json"
+{shlex.quote(sys.executable)} - "$work_root" "$ADDP_ONLINE_ARTIFACT_DIR" <<'PY'
+import json
+from pathlib import Path
+import stat
+import sys
+
+session, evidence = map(Path, sys.argv[1:])
+paths = {{"session": session, "mysql-kafka-product": Path.cwd(), "infra": Path("scripts/infra"),
+         "apache-kafka.sh": Path("scripts/infra/apache-kafka.sh"), "setup-env.sh": Path("scripts/prod/setup-env.sh"),
+         ".env": Path(".env"), "credential": session / "credential", "evidence": evidence, "facts.json": evidence / "facts.json"}}
+print(json.dumps({{name: [path.stat().st_uid, stat.S_IMODE(path.stat().st_mode)] for name, path in paths.items()}}))
+PY
+""")
+            kafka = harness / "scripts/infra/apache-kafka.sh"
+            kafka.parent.mkdir()
+            kafka.write_text("# fixture for the read-only bind mount\n")
+            kafka.chmod(0o644)
+            setup = harness / "scripts/prod/setup-env.sh"
+            setup.parent.mkdir()
+            shutil.copyfile(ROOT / setup.relative_to(harness), setup)
+            setup.chmod(0o755)
+            shutil.copyfile(ROOT / ".env.example", harness / ".env.example")
+            stubs = {
+                "uname": "echo Linux x86_64",
+                "id": "echo 501",
+                "sudo": 'test "$*" = "-n true"',
+                "realpath": 'test "$1 $2" = "-m --" && printf "%s\\n" "$3"',
+                "docker": """case "$*" in
+  'info --format {{.OSType}}/{{.Architecture}}') echo linux/x86_64 ;;
+  'ps -aq'|'volume ls -q') ;;
+  'network ls --format {{.Name}}') printf 'bridge\nhost\nnone\n' ;;
+  *) exit 97 ;;
+esac""",
+            }
+            for name, source in stubs.items():
+                path = commands / name
+                path.write_text("#!/bin/sh\n" + source + "\n")
+                path.chmod(0o700)
+            env = {"PATH": f"{commands}:{os.environ['PATH']}", "GIT_CONFIG_NOSYSTEM": "1",
+                   "GIT_CONFIG_GLOBAL": os.devnull, "ADDP_TEST_FULL_KAFKA_DISPOSABLE": "1"}
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", harness, *args], env=env, text=True).strip()
+
+            git("init", "-q")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+            result = subprocess.run(
+                ["bash", "-c", 'umask 077; exec bash "$@"', "fixture", entry,
+                 "--disposable-linux-kafka-cdc", git("rev-parse", "HEAD"), root / "evidence"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            modes = json.loads(result.stdout)
+            foreign_uid = os.getuid() + 1
+            for path, mode in (("apache-kafka.sh", 0o644), ("setup-env.sh", 0o755),
+                               ("mysql-kafka-product", 0o755), ("infra", 0o755)):
+                with self.subTest(path=path):
+                    self.assertNotEqual(modes[path][0], foreign_uid)
+                    self.assertEqual(modes[path][1], mode, "bind-mounted product must be accessible to a different UID")
+            for path, mode in ((".env", 0o600), ("credential", 0o600), ("evidence", 0o700), ("facts.json", 0o600),
+                               ("session", 0o700)):
+                self.assertEqual(modes[path][1], mode, path)
+
     def test_full_kafka_disposable_linux_rejects_shared_docker_and_keeps_hosted_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
