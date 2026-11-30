@@ -158,14 +158,19 @@ class GaussDBConsumerTest(unittest.TestCase):
             'LOG: statement: SELECT id FROM addp_acceptance.node_future_archive',
             'LOG: statement: SELECT id FROM other.node_future',
             'LOG: statement: SELECT c.oid FROM pg_class c WHERE c.relname = node_future',
+            'LOG: execute <unnamed>: DECLARE addp_query_read_cursor NO SCROLL CURSOR FOR SELECT f.id FROM ONLY addp_acceptance.node_future f JOIN ONLY "node_control"."outside_source" o ON f.id < o.id',
+            'LOG: statement: SELECT f.id FROM other.node_future f JOIN node_control.outside_source_archive o ON f.id < o.id',
         ]
-        self.assertEqual(FIXTURE.count_table_reads('\n'.join(lines), 'node_future'), 3)
-        self.assertEqual(FIXTURE.count_table_reads('\n'.join(lines), 'node_future', 'other'), 1)
+        self.assertEqual(FIXTURE.count_table_reads('\n'.join(lines), 'node_future'), 4)
+        self.assertEqual(FIXTURE.count_table_reads('\n'.join(lines), 'node_future', 'other'), 2)
+        self.assertEqual(FIXTURE.count_table_reads('\n'.join(lines), 'outside_source', 'node_control'), 1)
 
     def test_future_table_requires_source_activity_only_while_granted(self):
         for counters, expected in (
-                ([1,2,4,5,0,0,2], True), ([1,1], False), ([1,2,4,4], False),
-                ([1,2,4,5,0,1], False), ([1,2,4,5,0,0,3], False)):
+                ([1,2,4,5,0,0,2,2,0,2], True), ([1,1], False), ([1,3], False),
+                ([1,2,4,4], False), ([1,2,4,5,0,1], False),
+                ([1,2,4,5,0,0,2,3,0], False), ([1,2,4,5,0,0,2,2,1], False),
+                ([1,2,4,5,0,0,2,2,0,3], False)):
             with self.subTest(counters=counters), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 (root/'gaussdb-state.json').write_text('{}')
@@ -194,12 +199,17 @@ class GaussDBConsumerTest(unittest.TestCase):
                 with patch.object(FIXTURE, 'sql') as ddl, patch.object(FIXTURE, 'table_read_count', side_effect=counters), \
                      patch.object(FLOW.SUPPORT, 'wait_for_scan', return_value='scan'), \
                      patch.object(FLOW.SUPPORT, 'required_environment', return_value=temp), \
-                     patch.object(FLOW, 'sql_execution', side_effect=[allowed, existing, dict(denied, execution_id='outside'), denied]) as execute:
+                     patch.object(FLOW, 'sql_execution', side_effect=[allowed, existing, dict(denied, execution_id='outside'),
+                                                                     dict(denied, execution_id='joined'), denied]) as execute:
                     if expected:
                         FLOW.verify_gaussdb_future_table(issuer, consumer, 17, root, ('41','33'), journal)
                         self.assertEqual(json.loads(journal.read_text()), [])
-                        self.assertEqual(execute.call_args_list[0], execute.call_args_list[3])
+                        self.assertEqual(execute.call_args_list[0], execute.call_args_list[4])
                         self.assertIn('node_control.outside_source', execute.call_args_list[2].args[2])
+                        self.assertIn('JOIN node_control.outside_source', execute.call_args_list[3].args[2])
+                        evidence = json.loads((root/'gaussdb-node-read.json').read_text())
+                        self.assertEqual(evidence['join_denied_execution'], 'joined')
+                        self.assertEqual(evidence['join_source_selects'], {'node_future':0, 'outside_source':0})
                     else:
                         with self.assertRaises(FLOW.API.SuiteError):
                             FLOW.verify_gaussdb_future_table(issuer, consumer, 17, root, ('41','33'), journal)

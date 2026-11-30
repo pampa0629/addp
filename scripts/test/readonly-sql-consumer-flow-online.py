@@ -135,7 +135,7 @@ COMMIT;""")
             allowed.get('metadata', {}).get('result', {}).get('summary', {}).get('preview_rows') == [{'id':37}],
             'schema Grant did not return the new table row')
     after = fixture.table_read_count(state, 'node_future')
-    require(after > before, 'allowed query was absent from the owned source execution log')
+    require(after - before == 1, 'allowed GaussDB query must issue exactly one business SELECT')
     existing, = [item for item in items if item.get('full_name') == 'addp_acceptance.source']
     current_before = fixture.table_read_count(state, 'source')
     existing_result = sql_execution(consumer, engine,
@@ -149,19 +149,30 @@ COMMIT;""")
     outside_result = sql_execution(consumer, engine, 'SELECT id FROM node_control.outside_source ORDER BY id',
                                       f'addp://engine/{engine}/path/node_control/outside_source?type=table')
     assert_source_read_denied(outside_result)
-    outside_reads = fixture.table_read_count(state, 'outside_source', 'node_control') - outside_before
+    outside_after = fixture.table_read_count(state, 'outside_source', 'node_control')
+    outside_reads = outside_after - outside_before
     require(outside_reads == 0, 'schema Grant allowed a source read outside its namespace')
+    join_before = fixture.table_read_count(state, 'node_future')
+    joined = sql_execution(consumer, engine,
+        'SELECT f.id FROM addp_acceptance.node_future f JOIN node_control.outside_source o ON f.id < o.id', locator)
+    assert_source_read_denied(joined)
+    join_after = fixture.table_read_count(state, 'node_future')
+    join_reads = dict(node_future=join_after-join_before,
+                      outside_source=fixture.table_read_count(state, 'outside_source', 'node_control')-outside_after)
+    require(all(count == 0 for count in join_reads.values()), 'denied GaussDB JOIN issued a business SELECT')
     preparer.request('POST', base + '/' + command + '/revoke', (200,), {'reason':'End future-table read'})
     denied = sql_execution(consumer, engine, query, locator)
-    require(denied['execution_id'] != allowed['execution_id'], 'replayed the previous execution')
+    require(len({result['execution_id'] for result in (allowed, existing_result, outside_result, joined, denied)}) == 5,
+            'GaussDB cases must have distinct execution IDs')
     assert_source_read_denied(denied)
     final = fixture.table_read_count(state, 'node_future')
-    require(final == after, 'withdrawn execution issued a new source SELECT')
+    require(final == join_after, 'withdrawn execution issued a new source SELECT')
     evidence = dict(engine_id=engine, principal_id=recipient, scope=scope, grant=command, scan=scan,
                     allowed_execution=allowed['execution_id'], denied_execution=denied['execution_id'],
-                    allowed_source_selects=after-before, denied_source_selects=final-after,
+                    allowed_source_selects=after-before, denied_source_selects=final-join_after,
                     existing_execution=existing_result['execution_id'], existing_source_selects=current_reads,
-                    outside_denied_execution=outside_result['execution_id'], outside_source_selects=outside_reads)
+                    outside_denied_execution=outside_result['execution_id'], outside_source_selects=outside_reads,
+                    join_denied_execution=joined['execution_id'], join_source_selects=join_reads)
     Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'), 'gaussdb-node-read.json').write_text(json.dumps(evidence))
     journal.write_text('[]')
 
