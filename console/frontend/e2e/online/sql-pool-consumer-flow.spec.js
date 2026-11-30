@@ -35,6 +35,14 @@ async function checkIdentity(token, tenantID, permissions, role) {
   } finally { await api.dispose() }
 }
 
+function currentSystemAPI(page, operator) {
+  // Each System phase uses the active Console session. The intentional waits
+  // between phases can outlive the credential from the initial login.
+  return browserAPIFromNavigation(page, process.env.GATEWAY_URL, operator,
+    () => page.reload(), response => response.ok() && response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/v1/system/engines')
+}
+
 async function managerPreview(page, sample, navigate) {
   const loaded = page.waitForResponse(response => {
     const url = new URL(response.url())
@@ -106,7 +114,7 @@ async function saveChange(page, sample, operator, phase, credentials) {
   const frame = frameOf(page)
   const path = `/api/v1/system/engines/${sample.engine_id}`
   const row = frame.getByRole('row').filter({ hasText: sample.name })
-  const api = await request.newContext({ baseURL: process.env.GATEWAY_URL, extraHTTPHeaders: { Authorization: `Bearer ${operator}` } })
+  const api = await currentSystemAPI(page, operator)
   const patch = {
     address: { host: 'localhost' },
     account: { user: readers[1], password: credentials.account },
@@ -165,7 +173,7 @@ async function saveChange(page, sample, operator, phase, credentials) {
       expect(key === 'password' ? after.connection_info[key] !== value : after.connection_info[key] === value,
         `System readback ${phase} field ${key}`).toBe(true)
     }
-    const online = await connectionObservation(page, sample, operator, true, credentials)
+    const online = await connectionObservation(page, sample, api, true, credentials)
     expect(online.engine_version).toBe(after.version)
     if (phase === 'idle_expiry') {
       const { [idleSecondsKey]: previous, ...previousSettings } = before.connection_info
@@ -210,25 +218,22 @@ async function replacement(engine, reader, start, oldReader, oldIDs, idle, sourc
   return proof
 }
 
-async function connectionObservation(page, sample, operator, available, credentials) {
+async function connectionObservation(page, sample, api, available, credentials) {
   const frame = frameOf(page)
   const path = `/api/v1/system/engines/${sample.engine_id}`
-  const api = await request.newContext({ baseURL: process.env.GATEWAY_URL, extraHTTPHeaders: { Authorization: `Bearer ${operator}` } })
-  try {
-    const before = await json(await api.get(path), 'System observation baseline')
-    const tested = page.waitForResponse(response => new URL(response.url()).pathname === `${path}/test`
-      && response.request().method() === 'POST', { timeout: responseTimeout })
-    await frame.getByRole('row').filter({ hasText: sample.name }).getByRole('button', { name: '测试', exact: true }).click()
-    const result = await json(await tested, 'System current connection observation')
-    expect(result.success).toBe(available)
-    for (const secret of Object.values(credentials)) {
-      expect(JSON.stringify(result).includes(secret), 'connection observation must not expose credentials').toBe(false)
-    }
-    const after = await json(await api.get(path), 'System observation readback')
-    expect(after.connection_status).toBe(available ? 'online' : 'offline')
-    expect(after.version).toBe(before.version)
-    return { engine_version: after.version, connection_status: after.connection_status, probe_success: result.success }
-  } finally { await api.dispose() }
+  const before = await json(await api.get(path), 'System observation baseline')
+  const tested = page.waitForResponse(response => new URL(response.url()).pathname === `${path}/test`
+    && response.request().method() === 'POST', { timeout: responseTimeout })
+  await frame.getByRole('row').filter({ hasText: sample.name }).getByRole('button', { name: '测试', exact: true }).click()
+  const result = await json(await tested, 'System current connection observation')
+  expect(result.success).toBe(available)
+  for (const secret of Object.values(credentials)) {
+    expect(JSON.stringify(result).includes(secret), 'connection observation must not expose credentials').toBe(false)
+  }
+  const after = await json(await api.get(path), 'System observation readback')
+  expect(after.connection_status).toBe(available ? 'online' : 'offline')
+  expect(after.version).toBe(before.version)
+  return { engine_version: after.version, connection_status: after.connection_status, probe_success: result.success }
 }
 
 function faultAction(engine, restore) {
@@ -245,6 +250,7 @@ async function credentialRecovery(page, operatorPage, sample, operator, consumer
   await managerPreview(page, sample, () => page.goto(previewRoute(sample)))
   const warm = await replacement(engine, reader, before, reader, lastChange.consumers.manager.new_ids, 0, source)
   const beforeFailure = observe(engine, reader)
+  const system = await currentSystemAPI(operatorPage, operator)
   const requests = { preview: 0, execution: 0 }
   const watchRequest = outgoing => {
     const path = new URL(outgoing.url()).pathname
@@ -257,7 +263,7 @@ async function credentialRecovery(page, operatorPage, sample, operator, consumer
     const invalidated = faultAction(engine, false)
     expect(invalidated.source_identity).toEqual(source)
     expect(invalidated.configured_password_accepted).toBe(false)
-    const offline = await connectionObservation(operatorPage, sample, operator, false, credentials)
+    const offline = await connectionObservation(operatorPage, sample, system, false, credentials)
     expect(offline.engine_version).toBe(lastChange.after_version)
     const frame = frameOf(page)
     const notice = frame.locator('.engine-unavailable-panel')
@@ -297,7 +303,7 @@ async function credentialRecovery(page, operatorPage, sample, operator, consumer
     const restored = faultAction(engine, true)
     expect(restored.source_identity).toEqual(source)
     expect(restored.configured_password_accepted).toBe(true)
-    const online = await connectionObservation(operatorPage, sample, operator, true, credentials)
+    const online = await connectionObservation(operatorPage, sample, system, true, credentials)
     expect(online.engine_version).toBe(offline.engine_version)
     const restoredRead = await api.post('/api/v1/system/engine-access/read-observations/current-source', { data: { targets: [sample.read_target] } })
     expect(restoredRead.status()).toBe(200)
@@ -319,6 +325,7 @@ async function credentialRecovery(page, operatorPage, sample, operator, consumer
   } finally {
     page.off('request', watchRequest)
     if (api) await api.dispose()
+    await system.dispose()
   }
 }
 
@@ -543,7 +550,7 @@ async function saturationProbe(page, sample, consumer, credentials, configuratio
 
 const localRun = process.env.ADDP_SQL_POOL_LOCAL_RUN_ID
 
-async function idleExpiry(page, operatorPage, sample, operator, configIdentity, consumer, credentials) {
+async function idleExpiry(page, operatorPage, sample, operator, consumer, credentials) {
   const configuration = await saveChange(operatorPage, sample, operator, 'idle_expiry', credentials)
   const consumers = {}
   for (const owner of ['manager', 'develop']) {
@@ -601,9 +608,7 @@ async function idleExpiry(page, operatorPage, sample, operator, configIdentity, 
       before, first, repeated, expired, recovered, executions }
   }
   const path = `/api/v1/system/engines/${sample.engine_id}`
-  const api = await browserAPIFromNavigation(operatorPage, process.env.GATEWAY_URL, configIdentity,
-    () => operatorPage.reload(), response => response.ok() && response.request().method() === 'GET'
-      && new URL(response.url()).pathname === '/api/v1/system/engines')
+  const api = await currentSystemAPI(operatorPage, operator)
   try {
     const engine = await json(await api.get(path), 'System settings after idle eviction')
     expect(engine.version).toBe(configuration.after_version)
@@ -620,7 +625,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
   const operatorPage = await operatorContext.newPage()
   await operatorContext.addInitScript(setChineseLocale)
   await page.context().addInitScript(setChineseLocale)
-  const [operator, engineListResponse] = await Promise.all([
+  const [operatorToken, engineListResponse] = await Promise.all([
     login(operatorPage, process.env.ADDP_ONLINE_POOL_OPERATOR_USERNAME,
       process.env.ADDP_ONLINE_POOL_OPERATOR_PASSWORD, '/system/engines'),
     operatorPage.waitForResponse(response =>
@@ -632,8 +637,8 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
     expect(engineList.some(engine => engine.id === sample.engine_id && engine.name === sample.name)).toBe(true)
     await expect(frameOf(operatorPage).getByRole('row').filter({ hasText: sample.name })).toBeVisible()
   }
-  const configIdentity = await checkIdentity(operator, expected.tenant_id, expected.operator_permissions, expected.operator_role)
-  expect(configIdentity.principalID).toBe(expected.operator_principal_id)
+  const operator = await checkIdentity(operatorToken, expected.tenant_id, expected.operator_permissions, expected.operator_role)
+  expect(operator.principalID).toBe(expected.operator_principal_id)
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
 
   const cases = []
@@ -644,7 +649,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
       expect(expected.cases).toHaveLength(1)
       const [sample] = expected.cases
       expect(sample.engine_type).toBe('mysql')
-      const settings = await request.newContext({ baseURL: process.env.GATEWAY_URL, extraHTTPHeaders: { Authorization: `Bearer ${operator}` } })
+      const settings = await browserAPIFromResponse(engineListResponse, process.env.GATEWAY_URL, operator)
       try {
         const engine = await json(await settings.get(`/api/v1/system/engines/${sample.engine_id}`), 'Local MySQL pool settings')
         expect(engine.connection_info).toMatchObject({
@@ -661,7 +666,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
       const saturation = await saturationProbe(page, sample, consumer, credentials, null)
       writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
         schema_version: 'addp.sql-pool-console-local/v1', run_id: localRun, consumer_principal_id: consumer.principalID,
-        operator_principal_id: configIdentity.principalID, cases: [{ ...sample, saturation }],
+        operator_principal_id: operator.principalID, cases: [{ ...sample, saturation }],
       }))
       return
     }
@@ -722,11 +727,11 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         return saturationProbe(page, sample, consumer, credentials, configuration)
       })
       const idle = await test.step(`${engine} physical idle connection expiry`, () =>
-        idleExpiry(page, operatorPage, sample, operator, configIdentity, consumer, credentials))
+        idleExpiry(page, operatorPage, sample, operator, consumer, credentials))
       cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency, saturation, idle })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v9', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: configIdentity.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v9', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()
