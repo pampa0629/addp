@@ -16,7 +16,7 @@ IMG 与 JPEG2000 复用同一 COG 任务与地图显示链路：仅接受 Meta �
 
 ### GRIB 气象场地图预览
 
-`GET /quick-view/capability` 查询与 `POST /quick-view/actions` 请求体通过 `raster_message` 选择当前消息。GRIB COG 的内容 URL 另绑定 `source_version`，旧链接在源变更后拒绝。地图入口附在科学容器当前选中的消息上。只接 NFS／MinIO 自包含 GRIB2 中经 GeoPython 确认的 全球规则网格中的 ECMWF IFS 0.1° 2 米瞬时气温、ECMWF IFS 0.1° 地表累计总降水及 NOAA GFS 0.25° 地表累计总降水。源身份是 Meta 的完整单文件 DataItem，消息编号是预览选项。未知网格、其他要素、其他存储及缺失源版本不开放地图入口。有界数值切片保留原纬经度、原单位和原分辨率。
+`GET /quick-view/capability` 查询与 `POST /quick-view/actions` 请求体通过 `raster_message` 选择当前消息。GRIB COG 的内容 URL 另绑定 `source_version`，旧链接在源变更后拒绝。地图入口附在科学容器当前选中的消息上。只接 NFS／MinIO 自包含 GRIB2 中经 GeoPython 确认的全球规则网格中的 ECMWF IFS 0.1° 2 米瞬时气温、ECMWF IFS 0.1° 地表累计总降水及 NOAA GFS 0.25° 地表累计总降水。源身份是 Meta 的完整单文件 DataItem，消息编号是预览选项。未知网格、其他要素、其他存储及缺失源版本不开放地图入口。有界数值切片保留原纬经度、原单位和原分辨率。
 
 生成复用 `raster_cog_generation`、单文件精确执行授权、现有 GeoPython direct `raster_to_cog` 与 Infra MinIO。 Manager 按 COG 用途暂存唯一的 `container` 主文件，经精确对象地址交给 GeoPython，执行结束后清理暂存对象。冻结整份源文件 SHA256、消息编号和显示配置；转换前重新验证源字节及所选消息。每个消息独立使用同类型任务和当前 COG，复用还须匹配源版本与显示配置。每次读取派生内容均重新核准当前用户对完整 DataItem 的精确访问权限；无有效授权、源版本变化或消息不匹配均不得返回旧内容。
 
@@ -274,3 +274,5 @@ Raster COG 管理页的 canonical URL 为：
 同时用真实 ECMWF 0.1° 0h／6h 降水原件，在两个存储分别验收原单位 COG、累计区间、零值显示、跨时刻和跨来源缓存隔离、撤权以及清理。真实报文全部有效，本地前端回归另用带缺测的 COG 核对缺测透明和零值着色。
 
 NOAA 扩展沿用相同 Hosted case、两种存储和身份。用同一起报且同在 09:00 UTC 结束的 00:00–09:00、06:00–09:00 两条原始报文，按 9h／3h／9h／3h 切换。四次均核对完整累计区间、实际毫米颜色档及原单位切片，验证只生成两个独立任务和成果，回切各自复用，继续核对受保护 Range、撤权和全量清理。
+
+同一 NOAA 文件更新验收在原 NFS 路径和 MinIO 对象键分别换入同日 06 UTC 起报的两条原始报文。刷新 Meta 后 DataItem 标识和路径保持一致，旧 COG 链接的 Range 请求必须在生成新成果前拒绝。通过原页面覆盖各消息的当前成果后，核对源版本、像元、区间和反复切回复用。旧链接仍须拒绝，旧物理成果须随覆盖清理。

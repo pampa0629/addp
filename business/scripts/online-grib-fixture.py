@@ -392,6 +392,21 @@ MAP_SOURCES = {
 }
 
 
+NOAA_REFRESH = dict(MAP_SOURCES['noaa-precipitation'],
+    size_bytes=716973, sha256='e2037090589ef870431122d01187b0a58118216ccc8b3f4b4b54fb8acfbcd1b1',
+    intervals=[
+        ['2026-11-17T06:00:00+00:00', '2026-11-17T15:00:00+00:00', 9],
+        ['2026-11-17T12:00:00+00:00', '2026-11-17T15:00:00+00:00', 3]])
+
+
+def noaa_refresh_source(repository):
+    # NOAA GFS t06z f009 index messages 597 and 596, in that order.
+    raw = (Path(repository) / 'business/fixtures/manager/noaa-gfs-20261117-06z-apcp-intervals.grib2').read_bytes()
+    if len(raw) != NOAA_REFRESH['size_bytes'] or hashlib.sha256(raw).hexdigest() != NOAA_REFRESH['sha256']:
+        raise ValueError('updated NOAA GRIB fixture differs from its pinned originals')
+    return raw
+
+
 def map_source(repository, kind):
     directory = Path(repository) / 'business/fixtures/manager'
     if kind == 'temperature':
@@ -408,7 +423,7 @@ def map_source(repository, kind):
     return raw
 
 
-def inspect_map_pixels(raw, message, kind):
+def inspect_map_pixels(raw, message, kind, updated=False):
     from osgeo import gdal
     import numpy as np
 
@@ -448,6 +463,11 @@ def inspect_map_pixels(raw, message, kind):
                 'message-1': ('b59d8e11d461a2b5299f013a7f78287d4d1afa6942b54e52e8e46aaa3881c87e', 3506812, 292.0, 369.125),
                 'message-2': ('021de7503a7a7865354737e10a82ab3dd1b17f3dc01a2af9e7c7d8263a66f977', 4858331, 134.5, 134.5),
             }
+            if updated:
+                expected = {
+                    'message-1': ('6097881e0fb4ae1bd5e4e0f2f68eb25780f7d8976e93b7d9f5bdf008603228c5', 3460795, 319.0625, 319.0625),
+                    'message-2': ('1ad7b36d3ba996d001117663fb0e0a1d7dce3f89627f9e59b193c65645501a12', 4781786, 22.1875, 146.0625),
+                }
             zero_pixels = int(np.count_nonzero(values == 0))
             sample = float(values[876, 3024])
             assert (digest, zero_pixels, sample, float(values.max())) == expected[message]
@@ -497,8 +517,37 @@ def worker(request):
             path.chmod(0o644)
             client.put_object(bucket, key, io.BytesIO(raw), len(raw), content_type='application/x-grib')
         return dict(sources=MAP_SOURCES)
+    if action == 'map-refresh':
+        key = NOAA_REFRESH['key']
+        raw = bytes.fromhex(request['updated_source'])
+        initial_sha = MAP_SOURCES['noaa-precipitation']['sha256']
+        assert len(raw) == NOAA_REFRESH['size_bytes'] and hashlib.sha256(raw).hexdigest() == NOAA_REFRESH['sha256']
+        if request['storage_case'] == 'nfs':
+            path = root / key
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == initial_sha
+            path.write_bytes(raw)
+        else:
+            assert request['storage_case'] == 'minio'
+            response = client.get_object(bucket, key)
+            try:
+                assert hashlib.sha256(response.read()).hexdigest() == initial_sha
+            finally:
+                response.close()
+                response.release_conn()
+            client.put_object(bucket, key, io.BytesIO(raw), len(raw), content_type='application/x-grib')
+        return dict(sha256=NOAA_REFRESH['sha256'])
     if action == 'map-inspect':
-        return inspect_map_pixels(bytes.fromhex(request['cog_bytes']), request['message'], request['kind'])
+        return inspect_map_pixels(bytes.fromhex(request['cog_bytes']), request['message'], request['kind'], request['updated'])
+    if action == 'map-result-inventory':
+        infra = request['infra']
+        managed = Minio(infra['endpoint'], access_key=infra['access_key'], secret_key=infra['secret_key'], secure=False)
+        tenant, fingerprint = request['tenant_id'], request['fingerprint']
+        assert type(tenant) is int and tenant > 1 and re.fullmatch(r'[a-f0-9]{64}', fingerprint)
+        prefix = f'tenant_{tenant}/cog/{fingerprint}/'
+        keys = {obj.object_name.removeprefix(prefix) for obj in managed.list_objects('manager', prefix=prefix, recursive=True)}
+        expected = {f'message-{i}-{NOAA_REFRESH["sha256"]}.tif' for i in (1, 2)}
+        assert keys == expected, 'NOAA COG inventory differs from the updated source'
+        return dict(old_objects=0, new_objects=len(keys))
     if action == 'map-delete':
         for spec in MAP_SOURCES.values():
             key = spec['key']
@@ -547,8 +596,8 @@ def worker(request):
     raise ValueError('unknown GRIB physical action')
 
 
-def physical(action,repository,environment,*,kind=None,message=None,cog=None):
-    if action not in {'seed','verify','drift','restore','delete','map-seed','map-inspect','map-delete'}:raise ValueError('unknown fixture action')
+def physical(action,repository,environment,*,kind=None,message=None,cog=None,updated=False,storage_case=None,fingerprint=None):
+    if action not in {'seed','verify','drift','restore','delete','map-seed','map-refresh','map-inspect','map-result-inventory','map-delete'}:raise ValueError('unknown fixture action')
     for key,value in {'ADDP_ONLINE_HOSTED':'1','GITHUB_ACTIONS':'true','RUNNER_OS':'Linux','ADDP_ONLINE_MANAGER_CASE':'native-grib'}.items():
         if environment.get(key)!=value:raise ValueError('GRIB requires exclusive Hosted case')
     state=Path(environment['ADDP_ONLINE_SECRET_DIR'])/'nfs-root'
@@ -560,10 +609,12 @@ def physical(action,repository,environment,*,kind=None,message=None,cog=None):
     config={'action':action,'nfs_root':str(root),'sources':specs,'source_bytes':{spec['name']:source_bytes(spec).hex() for spec in specs},'storage':{'endpoint':'127.0.0.1:'+environment['ADDP_ONLINE_MANAGER_MINIO_PORT'],'access_key':environment['ADDP_ONLINE_MANAGER_MINIO_ACCESS_KEY'],'secret_key':environment['ADDP_ONLINE_MANAGER_MINIO_SECRET_KEY'],'bucket':environment['ADDP_ONLINE_MANAGER_MINIO_BUCKET']}}
     if action == 'map-seed':
         config['map_sources'] = {kind: map_source(repository, kind).hex() for kind in MAP_SOURCES}
+    elif action == 'map-refresh':
+        config.update(updated_source=noaa_refresh_source(repository).hex(), storage_case=storage_case)
     elif action == 'map-inspect':
-        config.update(kind=kind, message=message, cog_bytes=cog.hex())
-    elif action == 'map-delete':
-        config.update(tenant_id=int(environment['ADDP_ONLINE_TEST_TENANT_ID']),
+        config.update(kind=kind, message=message, cog_bytes=cog.hex(), updated=updated)
+    elif action in ('map-result-inventory', 'map-delete'):
+        config.update(fingerprint=fingerprint, tenant_id=int(environment['ADDP_ONLINE_TEST_TENANT_ID']),
                       infra=dict(endpoint='127.0.0.1:'+environment['MINIO_API_PORT'],
                                  access_key=environment['MINIO_ROOT_USER'], secret_key=environment['MINIO_ROOT_PASSWORD']))
     script=Path(repository)/'business/scripts/online-grib-fixture.py'

@@ -1,4 +1,5 @@
 import copy
+import io
 import struct
 import importlib
 from pathlib import Path
@@ -49,6 +50,11 @@ class GRIBOracleTest(unittest.TestCase):
             def put_object(self, bucket, name, stream, size, **kwargs):
                 objects[bucket, name] = stream.read(size)
 
+            def get_object(self, bucket, name):
+                stream = io.BytesIO(objects[bucket, name])
+                stream.release_conn = lambda: None
+                return stream
+
             def remove_object(self, bucket, name):
                 objects.pop((bucket, name), None)
 
@@ -68,6 +74,17 @@ class GRIBOracleTest(unittest.TestCase):
                 for kind, spec in FIXTURE.MAP_SOURCES.items():
                     self.assertEqual((root / spec['key']).read_bytes(), raws[kind])
                     self.assertEqual(objects['test', spec['key']], raws[kind])
+                updated = FIXTURE.noaa_refresh_source(Path(__file__).resolve().parents[2])
+                key = FIXTURE.NOAA_REFRESH['key']
+                refresh = dict(request, action='map-refresh', updated_source=updated.hex())
+                self.assertEqual(FIXTURE.worker(dict(refresh, storage_case='nfs')), {'sha256':FIXTURE.NOAA_REFRESH['sha256']})
+                self.assertEqual((root / key).read_bytes(), updated)
+                self.assertEqual(objects['test', key], raws['noaa-precipitation'])
+                with self.assertRaises(AssertionError):
+                    FIXTURE.worker(dict(refresh, storage_case='nfs'))
+                self.assertEqual(FIXTURE.worker(dict(refresh, storage_case='minio')), {'sha256':FIXTURE.NOAA_REFRESH['sha256']})
+                self.assertEqual(objects['test', key], updated)
+                self.assertEqual((root / FIXTURE.MAP_SOURCES['temperature']['key']).read_bytes(), raws['temperature'])
                 result = FIXTURE.worker(dict(request, action='map-delete'))
             self.assertEqual(result, dict(nfs_source_removed=True, minio_source_removed=True,
                                           cog_objects_removed=True, temporary_inputs_removed=True))

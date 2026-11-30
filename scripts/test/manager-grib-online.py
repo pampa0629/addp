@@ -192,6 +192,74 @@ def map_browser_artifacts(proof, run_id, locator, directory, case, spec):
     return dict(zip(messages, urls[:2]))
 
 
+def run_map_browser(repository, environment, context, *selection):
+    browser_environment = {k:v for k,v in environment.items() if k not in {
+        'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}}
+    subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/manager-grib.spec.js',
+                    '--config=playwright.online.config.js', *selection],
+                   cwd=Path(repository)/'console/frontend',
+                   env=dict(browser_environment, ADDP_ONLINE_MANAGER_GRIB_JSON=json.dumps(context)), check=True)
+
+
+def verify_noaa_refresh(client, issuer, owner, physical, map_report, urls, item, locator,
+                        artifact, run_id, launch_browser):
+    old_spec = FIXTURE.MAP_SOURCES['noaa-precipitation']
+    spec = FIXTURE.NOAA_REFRESH
+    storage = map_report['source']['storage']
+    engine = map_report['source']['engine_id']
+    headers = {'Range': 'bytes=0-63'}
+    refresh = map_report['source_refresh'] = dict(item_id=item['id'], fingerprint=item['fingerprint'],
+        old_version='sha256:'+old_spec['sha256'], new_version='sha256:'+spec['sha256'], old_ranges={})
+    for message, url in urls.items():
+        allowed = client.request('GET', url, (206,), headers=headers)
+        require(len(allowed.raw) == 64, 'NOAA old COG was not available before source update')
+        refresh['old_ranges'][message] = dict(url=url, before=allowed.status)
+    require(physical('map-refresh', storage_case=storage) == {'sha256':spec['sha256']}, 'updated NOAA fixture mismatch')
+    refresh['scan_execution'] = owner.wait_for_meta_scan(issuer, engine, time.monotonic()+180, depth='basic',
+                                                      scope={'catalog_paths':[item['full_name']]})
+    current = owner.find_fixture_item(client, engine, item['full_name'], f'GRIB updated {storage} source')
+    require((current['id'], current['fingerprint'], owner.build_item_locator(engine, current)) ==
+            (item['id'], item['fingerprint'], locator), 'NOAA refresh changed the DataItem identity')
+    response = client.request('GET','/api/v1/manager/preview?'+urlencode({'locator':locator}),(200,)).payload
+    attrs = response['data']['object']['attributes']
+    require(attrs['format_info']['grib']['source_version'] == refresh['new_version'], 'NOAA refresh did not commit new source version')
+
+    def reject_old(phase):
+        for entry in refresh['old_ranges'].values():
+            denied = client.request('GET', entry['url'], (403,), headers=headers)
+            header_names = {name.lower() for name in denied.headers}
+            require('content-range' not in header_names and isinstance(denied.payload, dict) and denied.payload.get('error'),
+                    'old NOAA Range denial disclosed COG content')
+            entry[phase] = denied.status
+
+    reject_old('before_regeneration')
+    case = storage + '-noaa-precipitation-updated'
+    launch_browser(dict(run_id=run_id, maps={case:dict(locator=locator, version=refresh['new_version'],
+                         profile=spec['profile'], intervals=spec['intervals'])}), storage)
+    proof = json.loads((artifact / f'manager-grib-{case}-map-browser.json').read_text())
+    updated = map_browser_artifacts(proof, run_id, locator, artifact, case, spec)
+    require(all(visit.get('precipitation_style_verified') is True for visit in proof['visits']),
+            'updated NOAA map did not render the original values on the millimetre legend')
+    original_tasks = map_report['browser']['generations']
+    require([(g['message'],g['task_id']) for g in original_tasks] ==
+            [(g['message'],g['task_id']) for g in proof['generations']] and
+            {g['execution_id'] for g in original_tasks}.isdisjoint(g['execution_id'] for g in proof['generations']),
+            'NOAA refresh must run new executions on the original message tasks')
+    pixels = {}
+    for message, url in updated.items():
+        require(url != urls[message], 'updated NOAA map reused a previous-version URL')
+        cog = client.request('GET', url, (200,)).raw
+        pixels[message] = physical('map-inspect', kind='noaa-precipitation', message=message, cog=cog, updated=True)
+        require(pixels[message]['sha256'] == hashlib.sha256(cog).hexdigest() and
+                pixels[message]['pixels_sha256'] != map_report['pixels'][message]['pixels_sha256'],
+                'updated NOAA COG pixel evidence must differ from the previous forecast')
+    reject_old('after_regeneration')
+    inventory = physical('map-result-inventory', fingerprint=item['fingerprint'])
+    require(inventory == {'old_objects': 0, 'new_objects': 2}, 'NOAA source update left old COGs or missed new COGs')
+    refresh.update(browser=proof, pixels=pixels, objects=inventory)
+    return updated, pixels
+
+
 def run(repository,environment,owner,*,physical_runner=None,browser_runner=None):
     require(environment.get('ADDP_ONLINE_MANAGER_CASE')=='native-grib','GRIB requires its independent case')
     artifact=Path(environment['ADDP_ONLINE_ARTIFACT_DIR']);physical=physical_runner or (lambda action, **kwargs:FIXTURE.physical(action,repository,environment,**kwargs))
@@ -317,8 +385,7 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
         stage = 'browser'
         if browser_runner:browser=browser_runner(context)
         else:
-            browser_environment={k:v for k,v in environment.items() if k not in {'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN','ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}}
-            subprocess.run(['npm','exec','--','playwright','test','e2e/online/manager-grib.spec.js','--config=playwright.online.config.js'],cwd=Path(repository)/'console/frontend',env=dict(browser_environment,ADDP_ONLINE_MANAGER_GRIB_JSON=json.dumps(context)),check=True)
+            run_map_browser(repository, environment, context, '--grep-invert', 'regenerates updated NOAA')
             browser=json.loads((artifact/'manager-grib-browser.json').read_text())
         require(browser.get('schema_version')=='addp.manager-grib-browser/v2' and browser.get('result')=='passed' and browser.get('run_id')==report['run_id'] and len(browser.get('cases',[]))==2*len(FIXTURE.sources()),'GRIB browser report incomplete')
         for case,observed in zip(report['cases'],browser['cases']):
@@ -332,6 +399,13 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                     screenshot = artifact / (prefix + suffix)
                     require(screenshot.is_file() and screenshot.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'),
                             'GRIB visible slice screenshot missing')
+        def launch_refresh_browser(refresh_context, storage):
+            if browser_runner:
+                browser_runner(refresh_context)
+            else:
+                run_map_browser(repository, environment, refresh_context,
+                                '--grep', f'regenerates updated NOAA maps and reuses both from {storage}$')
+
         content_paths = set()
         for case, map_report in maps.items():
             stage = f'grib_map_pixels_{case}'
@@ -365,6 +439,11 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                 require(isinstance(denied.payload,dict) and bool(denied.payload.get('error')), 'stale map Range denial missing')
             map_report['stale_version_range_denied'] = True
             map_report['browser'] = proof
+
+            if kind == 'noaa-precipitation':
+                stage = f'grib_map_source_refresh_{case}'
+                urls, pixels = verify_noaa_refresh(client, issuer, owner, physical, map_report, urls, map_item,
+                                                  locator, artifact, report['run_id'], launch_refresh_browser)
 
             stage = f'grib_map_revocation_{case}'
             range_header = {'Range': 'bytes=0-63'}
@@ -416,15 +495,23 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                     try:
                         partial = json.loads(map_proof_path.read_text())
                         require(partial['run_id'] == report['run_id'] and partial['case'] == case and partial['locator'] == locator, 'foreign task evidence')
-                        for task in partial['generations']:
+                        tasks = {task['task_id']: (task, partial) for task in partial['generations']}
+                        refreshed_path = artifact / f'manager-grib-{case}-updated-map-browser.json'
+                        if refreshed_path.exists():
+                            refreshed = json.loads(refreshed_path.read_text())
+                            require(refreshed['run_id'] == report['run_id'] and refreshed['case'] == case+'-updated'
+                                    and refreshed['locator'] == locator, 'foreign refreshed task evidence')
+                            for task in refreshed['generations']:
+                                tasks[task['task_id']] = (task, refreshed)
+                        for task, evidence in tasks.values():
                             try:
                                 fixture = owner.ArtifactFixture('grib', map_item, locator,
                                     owner.positive_int(task['task_id'], 'map task'), task['execution_id'])
                                 removed = owner.cleanup_managed_artifact(client, fixture, 180, 'raster_cog', owner.RASTER_TASK_TYPE)
-                                if partial.get('result') == 'passed':
+                                if evidence.get('result') == 'passed':
                                     require(len(removed) == 1 and
                                         any(v['message'] == task['message'] and urlsplit(v['preview_url']).path ==
-                                            f"/api/v1/manager/raster_cog/{removed[0]['id']}/content" for v in partial['visits']), 'map cleanup result mismatch')
+                                            f"/api/v1/manager/raster_cog/{removed[0]['id']}/content" for v in evidence['visits']), 'map cleanup result mismatch')
                                 cleanup['tasks'].append(dict(task_id=fixture.task_id, **fixture.cleanup))
                             except Exception as error:
                                 cleanup_errors.append(f"{case} map task {task.get('task_id')}: {type(error).__name__}")

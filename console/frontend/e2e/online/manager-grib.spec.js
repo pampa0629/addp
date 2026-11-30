@@ -220,13 +220,13 @@ async function displayedWorld(page, viewport) {
   }, png.toString('base64'))
 }
 
-async function verifyGRIBMaps(page, storage, kind) {
+async function verifyGRIBMaps(page, storage, kind, updated = false) {
   const env = process.env
   const context = JSON.parse(env.ADDP_ONLINE_MANAGER_GRIB_JSON)
   expect(context.run_id).toBe(env.ADDP_ONLINE_TEST_RUN_ID)
   await login(page, env.ADDP_ONLINE_TEST_USER_USERNAME, env.ADDP_ONLINE_TEST_USER_PASSWORD, '/')
 
-  const caseName = `${storage}-${kind}`
+  const caseName = `${storage}-${kind}${updated ? '-updated' : ''}`
   const source = context.maps[caseName]
   const precipitation = kind !== 'temperature'
   const path = resolve(env.ADDP_ONLINE_ARTIFACT_DIR, `manager-grib-${caseName}-map-browser.json`)
@@ -294,7 +294,18 @@ async function verifyGRIBMaps(page, storage, kind) {
           response.request().method() === 'POST')
         action.catch(() => {})
         await map.getByTestId('generate-grib-map').click()
-        const response = await action
+        let response = await action
+        if (updated) {
+          expect(response.status()).toBe(409)
+          expect((await response.json()).code).toBe('existing_result_action_required')
+          await expect(canvas).toHaveCount(0)
+          const submitted = page.waitForResponse(response => new URL(response.url()).pathname === actions &&
+            response.request().method() === 'POST')
+          submitted.catch(() => {})
+          await frame.getByRole('button', { name: /^(确认覆盖|Overwrite)$/ }).click()
+          response = await submitted
+          expect(response.request().postDataJSON().existing_result_action).toBe('overwrite')
+        }
         expect(response.status()).toBe(202)
         const execution = await response.json()
         proof.generations.push({ message, task_id: execution.task_id, execution_id: execution.execution_id })
@@ -364,7 +375,9 @@ async function verifyGRIBMaps(page, storage, kind) {
       save()
     }
     expect(new Set(byMessage.values()).size).toBe(2)
-    expect(posts.map(body => body.raster_message)).toEqual(['message-1', 'message-2'])
+    expect(posts.map(body => [body.raster_message, body.existing_result_action ?? null])).toEqual(updated
+      ? [['message-1', null], ['message-1', 'overwrite'], ['message-2', null], ['message-2', 'overwrite']]
+      : [['message-1', null], ['message-2', null]])
     proof.result = 'passed'
   } finally { save() }
 }
@@ -376,4 +389,8 @@ for (const storage of ['minio', 'nfs']) {
       await verifyGRIBMaps(page, storage, kind)
     })
   }
+  test(`ordinary user regenerates updated NOAA maps and reuses both from ${storage}`, async ({ page }) => {
+    test.setTimeout(240000)
+    await verifyGRIBMaps(page, storage, 'noaa-precipitation', true)
+  })
 }

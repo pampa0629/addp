@@ -209,11 +209,12 @@ def test_grib_precipitation_map_keeps_original_metres_and_valid_zero(tmp_path):
         FIXTURE.inspect_map_pixels(target.read_bytes(), child['name'], 'precipitation')
 
 
-def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path):
+@pytest.mark.parametrize("updated", [False, True])
+def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, updated):
     from operators.raster_compute import raster_to_cog
 
     kind = 'noaa-precipitation'
-    raw = FIXTURE.map_source(ROOT, kind)
+    raw = FIXTURE.noaa_refresh_source(ROOT) if updated else FIXTURE.map_source(ROOT, kind)
     source = tmp_path / 'gfs.grib2'
     source.write_bytes(raw)
     version = 'sha256:' + sha256(raw).hexdigest()
@@ -221,7 +222,7 @@ def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path):
         'kind': 'file', 'format': 'grib', 'access': {'method': 'mounted_path', 'path': str(source)},
     }}
     children = grib.OPERATORS['grib.inspect']['function'](access_plan=plan)['container']['children']
-    spec = FIXTURE.MAP_SOURCES[kind]
+    spec = FIXTURE.NOAA_REFRESH if updated else FIXTURE.MAP_SOURCES[kind]
     assert len(children) == len(spec['intervals']) == 2
     for child, (start, end, hours) in zip(children, spec['intervals']):
         assert child['native']['map_profile'] == spec['profile']
@@ -235,10 +236,17 @@ def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path):
         result = raster_to_cog(access, {'grib_map_selection': selection})
         assert result['map_profile'] == spec['profile'] and result['grib_map_selection'] == selection
         payload = target.read_bytes()
-        assert FIXTURE.inspect_map_pixels(payload, message, kind)['verified_pixels'] == 4096 * 2048
+        assert FIXTURE.inspect_map_pixels(payload, message, kind, updated)['verified_pixels'] == 4096 * 2048
         other = 'message-2' if message == 'message-1' else 'message-1'
         with pytest.raises(AssertionError):
-            FIXTURE.inspect_map_pixels(payload, other, kind)
+            FIXTURE.inspect_map_pixels(payload, other, kind, updated)
+
+    if updated:
+        with pytest.raises(ValueError, match='GRIB map'):
+            raster_to_cog(access, {'grib_map_selection': {
+                'source_version': 'sha256:' + FIXTURE.MAP_SOURCES[kind]['sha256'], 'message': 'message-2'}})
+        assert target.read_bytes() == payload
+        return
 
     # A different NCEP process continues to qualify for the existing read-only
     # slice, but cannot use the GFS map admission.
