@@ -34,11 +34,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_service.go",
       "anchor": "Status:       models.TaskStatusIdle,",
-      "commit": "a42f28aabfeb869ec2ca4088b85229a3f6bd53a3",
-      "sha256": "b632f796d593b77dff972f8c2b3c94bd12d18051b913910e85049dd51498276f",
+      "commit": "96a3c559a517575f4e68929660bed59a8a857209",
+      "sha256": "db2da79c84acee3a9509d4360c1bc23cdba57918b927dbf03f9920dbefc3e89c",
       "use": {
-        "zh-cn": "普通任务定义拒绝提交服务端专用 object_source。手动执行阶段按精确 RustFS 对象办理授权；仍先保存 idle 原生表任务。查询来源和数据库 CDC 配置校验只读租户引擎描述。CDC 新增字段审批区分源结构复核与目标连接使用。",
-        "en": "Ordinary definitions reject submitted server-owned object_source. The manual start stage obtains exact RustFS object authorization; native task creation still persists idle definitions. Query-source and database CDC validation reads only tenant engine descriptors. CDC additive field approval separates source schema inspection from target connection use."
+        "zh-cn": "普通任务拒绝服务端专用 object_source，按 idle 保存。原生表快照创建规则沿用。CDC 保存时核验引擎描述，逐表写入批准在首次启动时检查。",
+        "en": "Normal task creation rejects server-only object_source and saves an idle task. Bounded native table snapshot creation retains its existing contract. CDC save uses engine descriptors. Per-table write approval is checked on first CDC start."
       }
     },
     {

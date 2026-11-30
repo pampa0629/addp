@@ -47,11 +47,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/repository/task_repository.go",
       "anchor": "func (r *TaskRepository) ClaimExecutionWithReview(",
-      "commit": "b873f41cb8f7f880dfeee18e34723b2ea4207639",
-      "sha256": "081a5066c00facdc9d181be710167d154f1b5bd3e53fd082b6bfc4d6c49b8674",
+      "commit": "96a3c559a517575f4e68929660bed59a8a857209",
+      "sha256": "da800c154b984c3c5a227834ffc43f801362ba03f70c2ec95bd0370d41f77c1d",
       "use": {
-        "zh-cn": "调度领取复用任务定义摘要，原摘要字段与编码保持一致。手动启动仍在同一事务中锁定任务、消费审批并登记执行。",
-        "en": "Scheduled claims use the shared task definition hash with the same fields and encoding. Manual start locks the task, consumes approval and records execution in one transaction."
+        "zh-cn": "手动有界启动仍在同一事务中锁定任务、消费运行审批并登记执行。持续 CDC 登记首次执行时另行核验逐表批准和启动人身份。",
+        "en": "Bounded manual start locks the task, consumes the run approval and records execution in one transaction. Continuous CDC checks the separate target-table approval and starter identity when recording the first execution."
       }
     },
     {
