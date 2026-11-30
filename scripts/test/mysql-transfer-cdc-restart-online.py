@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from scripts.utils.hosted_mysql_platform import command, login, mysql_read, require
+from scripts.utils.hosted_mysql_platform import SuiteError, command, login, mysql_read, require
 
 cdc = import_module("scripts.test.transfer-continuous-events-online")
 registration = import_module("scripts.test.online-engine-registration")
@@ -119,11 +119,14 @@ FROM addp_transfer.apply_positions WHERE apply_identity='{apply}'::uuid AND part
     def broker_command(self, *args):
         user = os.environ["INFRA_KAFKA_ADMIN_USERNAME"]
         password = os.environ["INFRA_KAFKA_ADMIN_PASSWORD"]
-        result = subprocess.run(["docker", "run", "--rm", "--network", "addp-network",
-                                 "--entrypoint", "/usr/bin/rpk", os.environ["REDPANDA_IMAGE"], *args,
-                                 "-X", "brokers=platform-broker:29092", "-X", "user=" + user,
-                                 "-X", "pass=" + password, "-X", "sasl.mechanism=SCRAM-SHA-256"],
-                                capture_output=True, text=True, timeout=25)
+        argv = ["docker", "run", "--rm", "--network", "addp-network",
+                "--entrypoint", "/usr/bin/rpk", os.environ["REDPANDA_IMAGE"], *args,
+                "-X", "brokers=platform-broker:29092", "-X", "user=" + user,
+                "-X", "pass=" + password, "-X", "sasl.mechanism=SCRAM-SHA-256"]
+        try:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=25)
+        except subprocess.TimeoutExpired as error:
+            raise SuiteError(f"broker read timed out after {error.timeout:g}s: {args[0]}/{args[1]}") from None
         require(result.returncode == 0, f"broker read failed: {args[0]}/{args[1]}")
         return result.stdout
 

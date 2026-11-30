@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from unittest.mock import Mock, patch
 
@@ -165,6 +166,27 @@ esac""",
                 endpoint_query, "info --format {{.OSType}}/{{.Architecture}}", "ps -aq",
                 "volume ls -q", "network ls --format {{.Name}}",
             ])
+
+    def test_full_kafka_broker_timeout_does_not_include_credentials(self):
+        cdc = importlib.import_module("scripts.test.mysql-transfer-cdc-restart-online")
+        shared = importlib.import_module("scripts.utils.hosted_mysql_platform")
+        probe = object.__new__(cdc.RestartProbe)
+        user, password = "fixture-scram-user", "fixture-scram-password"
+        topic = "__addp_cdc.2.1.1"
+
+        def time_out(argv, *, capture_output, text, timeout):
+            self.assertIn("user=" + user, argv)
+            self.assertIn("pass=" + password, argv)
+            self.assertEqual(timeout, 25)
+            raise subprocess.TimeoutExpired(argv, timeout, output=b"private stdout", stderr=b"private stderr")
+
+        with patch.dict(os.environ, REDPANDA_IMAGE="fixture-rpk:fixed", INFRA_KAFKA_ADMIN_USERNAME=user,
+                        INFRA_KAFKA_ADMIN_PASSWORD=password), patch.object(cdc.subprocess, "run", side_effect=time_out):
+            with self.assertRaisesRegex(shared.SuiteError, "broker read timed out after 25s: topic/describe") as caught:
+                probe.broker_command("topic", "describe", topic)
+        diagnostic = "".join(traceback.format_exception(caught.exception))
+        for private in (user, password, topic, "private stdout", "private stderr", "TimeoutExpired"):
+            self.assertNotIn(private, diagnostic)
 
     def test_full_kafka_cycle_keeps_original_task_and_rejects_an_offline_checkpoint_change(self):
         cdc = importlib.import_module("scripts.test.mysql-transfer-cdc-restart-online")
