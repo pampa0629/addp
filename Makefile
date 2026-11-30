@@ -1409,6 +1409,10 @@ test-pg-authorization-online-runner: test-online-registration-unit test-online-d
 	@python3 -m unittest scripts/test/pg-source-authorization-online_test.py scripts/test/online-hosted-pg-authorization-gate_test.py scripts/test/online-engine-registration_test.py
 	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
+.PHONY: test-dameng-source-grants-runner
+test-dameng-source-grants-runner: ## 离线验证 DM8 源端 SQL 取证与逐表授权验收
+	@python3 -m unittest -v scripts/test/dameng-source-grants-online_test.py
+
 .PHONY: test-opengauss-online-runner
 .PHONY: test-oceanbase-consumer-source test-oceanbase-online-runner
 test-oceanbase-consumer-source: ## 在隔离 OceanBase 实例核对源端计数和消费夹具
@@ -1444,7 +1448,7 @@ test-online-registration-unit:
 
 .NOTPARALLEL: test-catalog-domain-online-runner test-execution-online-ci-runner test-graph-online-runner test-manager-online-runner test-online-runner test-raster-online-runner test-security-online-runner test-vector-pmtiles-online-runner test-vector-topology-online-runner test-node-metrics-online-runner test-transfer-online-runner test-highgo-online-runner test-platform-administrator-online-runner test-dev-lifecycle test-infra-runtime-log-lifecycle
 
-test-online-runner: test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-meta-scan-claim-online-runner test-ontology-online-runner test-opengauss-online-runner test-execution-retention-online-runner test-execution-events-pagination-runner test-catalog-domain-online-runner test-workflow-runtime-health-online-runner test-sql-pool-online-runner test-starrocks-online-runner test-ftp-online-runner test-common-gaussdb-unit test-security-online-runner test-highgo-online-runner test-pg-authorization-online-runner test-transfer-continuous-online-runner test-transfer-online-runner test-node-metrics-online-runner test-platform-administrator-online-runner test-hdfs-online-runner test-raster-online-runner test-vector-pmtiles-online-runner test-vector-topology-online-runner test-elasticsearch-online-runner test-orchestrator-online-runner test-manager-online-runner test-quality-online-runner test-online-dispatcher-unit test-online-registration-unit ## 运行 Online 分发器和预检器的确定性测试
+test-online-runner: test-dameng-source-grants-runner test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-meta-scan-claim-online-runner test-ontology-online-runner test-opengauss-online-runner test-execution-retention-online-runner test-execution-events-pagination-runner test-catalog-domain-online-runner test-workflow-runtime-health-online-runner test-sql-pool-online-runner test-starrocks-online-runner test-ftp-online-runner test-common-gaussdb-unit test-security-online-runner test-highgo-online-runner test-pg-authorization-online-runner test-transfer-continuous-online-runner test-transfer-online-runner test-node-metrics-online-runner test-platform-administrator-online-runner test-hdfs-online-runner test-raster-online-runner test-vector-pmtiles-online-runner test-vector-topology-online-runner test-elasticsearch-online-runner test-orchestrator-online-runner test-manager-online-runner test-quality-online-runner test-online-dispatcher-unit test-online-registration-unit ## 运行 Online 分发器和预检器的确定性测试
 	@python3 -m unittest scripts/test/redis-consumer-flow-online_test.py scripts/test/online-hosted-redis-gate_test.py scripts/test/online-redis-consumer-fixture_test.py
 	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 	@python3 -m unittest scripts/test/compose-public-origin-online_test.py scripts/test/online-hosted-public-origin-gate_test.py

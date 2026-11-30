@@ -42,6 +42,10 @@ PROFILES = {
     'starrocks': ConsumerProfile('starrocks', 'business', 'database', ('name','id','amount','optional_text'), '正式接入中文', '', 'CHAR(128)', ('source','customers','products','orders')),
 }
 
+# DM8 uses this flow from an eligible isolated local fixture, not the Hosted CLI.
+DM8_PROFILE = ConsumerProfile('dameng', 'ADDP_BUSINESS', 'schema', ('ID','ITEM_CODE'),
+    'DM8-001', None, 'VARCHAR(64)', ('ADDP_RELATIONAL_SAMPLE','ADDP_ENGINE_PROBE'))
+
 
 def require(ok,message):
     if not ok:
@@ -61,13 +65,22 @@ def prepare(profile, tenant, engine):
     private = private_directory(profile)
     consumer = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), 30)
     preparer = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), 30)
+    journal = create_grant_journal(private)
+    prepare_exact_read_grants(profile, tenant, engine, private, journal, preparer, consumer)
+
+
+def create_grant_journal(private):
+    journal = private / 'readonly-sql-grants.json'
+    with open(journal, 'x', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+        json.dump([], output)
+    return journal
+
+
+def prepare_exact_read_grants(profile, tenant, engine, private, journal, preparer, consumer):
     API.validate_user_identity(consumer, tenant, PERMISSIONS)
     participants = REGISTRATION.source_grant_participants(preparer, consumer, tenant, scan_preparation=True)
     scan = SUPPORT.wait_for_scan(preparer, engine, time.monotonic()+180, scan_depth='deep', targets=[
         f'addp://engine/{engine}/path/{profile.namespace}/{name}?type=table' for name in profile.catalog_tables])
-    journal = private / 'readonly-sql-grants.json'
-    with open(journal, 'x', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
-        json.dump([], output)
     reads, metadata = [], []
     def checkpoint():
         journal.write_text(json.dumps(reads+metadata))
@@ -86,6 +99,7 @@ def prepare(profile, tenant, engine):
         grants.grant(engine, profile.namespace, name, 'table', namespace_term=profile.namespace_term)
         consumer.request('POST', '/api/v1/system/engine-access/read-observations/current-source', (403,), {'targets':[grants.target(engine,profile.namespace,name,'table',profile.namespace_term)]})
     (private / 'readonly-sql-scan.json').write_text(json.dumps(scan))
+    return participants
 
 
 def verify_gaussdb_future_table(preparer, consumer, engine, private, participants, journal):
@@ -178,9 +192,15 @@ COMMIT;""")
 
 
 def cleanup(profile):
-    pending = json.loads((private_directory(profile) / 'readonly-sql-grants.json').read_text())
+    journal = private_directory(profile) / 'readonly-sql-grants.json'
     preparer = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), 30)
     consumer = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), 30)
+    directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
+    cleanup_exact_read_grants(profile, journal, directory, preparer, consumer)
+
+
+def cleanup_exact_read_grants(profile, journal, directory, preparer, consumer):
+    pending = json.loads(journal.read_text())
     revoked, errors = [], []
     for row in pending:
         try:
@@ -191,7 +211,7 @@ def cleanup(profile):
             revoked.append(row)
         except (RuntimeError,OSError,ValueError):
             errors.append(row['request_id'])
-    Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'), profile.engine_type+'-grant-cleanup.json').write_text(json.dumps(dict(grants=revoked,failed_requests=errors,metadata_hidden=not errors,read_denied=not errors)))
+    (directory / f'{profile.engine_type}-grant-cleanup.json').write_text(json.dumps(dict(grants=revoked,failed_requests=errors,metadata_hidden=not errors,read_denied=not errors)))
     require(not errors,'read-only SQL exact Grant cleanup incomplete')
 
 
@@ -310,13 +330,15 @@ def run(client,tenant,engine,timeout,profile):
     return report
 
 
-def sql_execution(client, engine, query, locator):
+def sql_execution(client, engine, query, locator, *, on_submitted=None):
     submitted = client.request('POST', '/api/v1/develop/executions', (200,), {
         'dev_type': 'query', 'trigger_type': 'manual', 'execution_config': {'engine_id': engine},
         'content': {'query_type': 'sql', 'query': query, 'target_locator': locator},
         'timeout': 120,
     }).payload['execution_id']
     require(isinstance(submitted, str) and submitted, 'missing Develop execution ID')
+    if on_submitted is not None:
+        on_submitted(submitted)
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         result = client.request('GET', f'/api/v1/develop/executions/{submitted}/result', (200,)).payload
@@ -337,6 +359,72 @@ def assert_source_read_denied(result):
             'execution did not fail during source authorization')
     require((result.get('metadata') or {}).get('result') is None and not result.get('rows_affected'),
             'unauthorized execution returned a result')
+
+
+def run_dameng_source_grants(consumer, preparer, tenant, engine, private, directory, *,
+                             reader, read_audit, calibrate, close_audit):
+    """Run with an isolated fixture's collector and native DM8 probe callbacks.
+
+    calibrate(sql) runs a one-row read as the reader. close_audit(sql) runs
+    the closing probe on a separate reader connection, waits for its log
+    to be flushed, then returns the complete snapshot of the same stream.
+    """
+    audit = import_module('scripts.test.dameng-source-audit')
+    require(re.fullmatch(r'ADDP_READ_[A-Z0-9]+', reader), 'expected a dedicated DM8 fixture reader')
+    profile = DM8_PROFILE
+    source, control = profile.catalog_tables
+    locator = f'addp://engine/{engine}/path/{profile.namespace}/{source}?type=table'
+    plain = ('SELECT a.ITEM_CODE AS "fixture_code" FROM ADDP_BUSINESS.ADDP_RELATIONAL_SAMPLE a '
+             'WHERE a.ID = 1')
+    join = ('SELECT a.ITEM_CODE AS "fixture_code" FROM ADDP_BUSINESS.ADDP_RELATIONAL_SAMPLE a '
+            'JOIN ADDP_BUSINESS.ADDP_ENGINE_PROBE b ON a.ID = b.ID WHERE a.ID = 1')
+    evidence = dict(tenant_id=tenant, engine_id=engine, checks={})
+    checks = evidence['checks']
+
+    def run_case(window_start, phase, query, locked_tables, expected_selects):
+        prior_ids = {other.get('execution_id') for other in checks.values()}
+        check = checks[phase] = {}
+
+        def record_submission(execution_id):
+            check['execution_id'] = execution_id
+            require(execution_id not in prior_ids, 'expected a new Develop execution ID')
+
+        result = sql_execution(consumer, engine, query, locator, on_submitted=record_submission)
+        details = result.get('error_details') or {}
+        diagnostic = details.get('diagnostic') or {}
+        check.update(status=result.get('status'), code=details.get('code'),
+                     stage=diagnostic.get('stage'), reason=diagnostic.get('reason'))
+        try:
+            window_end = close_audit(audit.END)
+            check.update(audit.verify_window(window_start, window_end, reader, expected_selects, locked_tables))
+        except ValueError as error:
+            check['source_audit_failed'] = True
+            raise API.SuiteError(f'DM8 audit for {phase} ({check["execution_id"]}): {error}') from error
+        if expected_selects:
+            summary = result.get('metadata', {}).get('result', {}).get('summary', {})
+            require(result.get('status') == 'success' and summary.get('preview_rows') == [
+                {'fixture_code': profile.sample_name}], 'authorized DM8 query did not return the fixture row')
+        else:
+            assert_source_read_denied(result)
+        return window_end
+
+    journal = create_grant_journal(private)
+    try:
+        try:
+            _, evidence['principal_id'] = prepare_exact_read_grants(
+                profile, tenant, engine, private, journal, preparer, consumer)
+            window_start = read_audit()
+            calibrate(plain)
+            baseline = close_audit(audit.END)
+            evidence['calibration'] = audit.verify_window(window_start, baseline, reader, 1)
+            authorized = run_case(baseline, 'authorized', plain, (source,), 1)
+            denied = run_case(authorized, 'ungranted_join', join, (source, control), 0)
+        finally:
+            cleanup_exact_read_grants(profile, journal, directory, preparer, consumer)
+        run_case(denied, 'revoked', plain, (source,), 0)
+    finally:
+        (directory / 'dameng-develop-source-reads.json').write_text(json.dumps(evidence, indent=2))
+    return evidence
 
 
 def verify_gaussdb_revoked_execution(client, tenant, engine, directory):
