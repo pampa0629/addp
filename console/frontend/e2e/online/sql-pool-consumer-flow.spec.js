@@ -684,7 +684,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         if (!consumer) {
           consumer = await checkIdentity(token, expected.tenant_id, expected.permissions)
           expect(consumer.principalID).toBe(expected.principal_id)
-          expect(configIdentity.principalID).not.toBe(consumer.principalID)
+          expect(operator.principalID).not.toBe(consumer.principalID)
         }
       })
       let managerBefore = baseline(engine, reader, start, source)
