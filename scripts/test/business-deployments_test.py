@@ -952,7 +952,10 @@ class ObserverLifecycleTests(unittest.TestCase):
         (self.bin/'docker').unlink()
         (self.bin/'docker').write_text(
             '#!'+sys.executable+'\nimport os, time\nfrom pathlib import Path\n'
-            f'Path({str(marker)!r}).write_text(str(os.getpid()))\n'
+            f'pid_file = Path({str(marker)!r})\n'
+            'pending = pid_file.with_suffix(".tmp")\n'
+            'pending.write_text(str(os.getpid()))\n'
+            'pending.replace(pid_file)\n'
             f'while not Path({str(release)!r}).exists(): time.sleep(0.02)\n')
         (self.bin/'docker').chmod(0o755)
         with patch.dict(os.environ, self.environment, clear=True):
