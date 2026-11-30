@@ -47,9 +47,9 @@ location /api/ {
 }
 ```
 
-仓库当前配置只将 `/api/` 转发 Gateway；Gateway 已挂载的 `/ogc/features`、`/wmts`、`/tiles`、`/ogc/tiles` 尚未在根 Nginx 转发，会落入指向 Console 的 `/`。Features 的地址来源和入口核对统一见[Service 协议测试专题](../service/docs/testing/查询与要素协议.md#元数据链接与公开入口核对)，瓦片沿[瓦片入口专题](../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)。给协议 URL 添加 `/api` 不是已挂载的入口。
+瓦片消费使用独立监听。Compose 将 Nginx 瓦片监听映射到 `NGINX_TILE_BIND_HOST:NGINX_TILE_PORT`，默认 `127.0.0.1:8046`，转发到 Gateway 瓦片监听。若上级代理提供公开 HTTPS，分别将平台域名和瓦片域名代理到对应端口，配置 `ADDP_PUBLIC_ORIGIN` 与 `ADDP_TILE_PUBLIC_ORIGIN` 为客户端实际使用的 origin。瓦片入口仅提供 WMTS、XYZ 和 OGC Tiles，平台入口对其返回 404。Features 的路径转发仍待接通。
 
-直连 Service 或 Gateway 与经根 Nginx、上级 HTTPS 代理访问须分别验收。配置语法、健康检查或 HTTP 200 不证明协议响应正确，返回内容可能是 Console 页面；集合发现或改写链接后成功也不证明原始链接可达。证书、实际代理路径、原始元数据链接及要素/瓦片读取按上述 Features 专题和[瓦片公开入口核对](../service/docs/testing/瓦片协议.md#元数据链接与公开入口核对)分别验证；配置公开 origin 或启用 HTTPS 不会补齐协议转发，未接通、失败和未运行项分别记录。
+验收应经真实 TLS 入口读取协议元数据，再使用原始链接取数，参见 [瓦片公开入口核对](../service/docs/testing/瓦片协议.md#元数据链接与公开入口核对)。
 
 ## 验证配置
 

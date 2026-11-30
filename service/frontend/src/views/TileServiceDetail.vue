@@ -424,27 +424,15 @@ const metaApiBaseUrl = computed(() => {
   return '/api/v1/meta'
 })
 
-// 计算服务端点
-const baseURL = computed(() => {
-  if (import.meta.env.DEV) {
-    return `${window.location.protocol}//${window.location.hostname}:${import.meta.env.VITE_ADDP_GATEWAY_PORT || 8000}`
-  } else {
-    return window.location.origin
-  }
-})
-
-const xyzTilesEndpoint = computed(() => {
-  if (!service.value) return ''
-  return `${baseURL.value}/tiles/${service.value.service_name}/{layerName}/{z}/{x}/{y}.mvt`
-})
+const xyzTilesEndpoint = computed(() => service.value?.endpoints?.xyz_tiles?.replace('{format}', 'mvt') || '')
 
 const previewLayers = computed(() =>
-  (service.value?.layers || []).filter(layer => tileReadTemplate(service.value, layer, baseURL.value))
+  (service.value?.layers || []).filter(layer => tileReadTemplate(service.value, layer))
 )
 const selectedPreviewLayer = computed(() =>
   previewLayers.value.find(layer => layer.layer_name === selectedLayerForPreview.value)
 )
-const previewTileUrl = computed(() => tileReadTemplate(service.value, selectedPreviewLayer.value, baseURL.value))
+const previewTileUrl = computed(() => tileReadTemplate(service.value, selectedPreviewLayer.value))
 const previewMapConfig = computed(() => tilePreviewConfig(selectedPreviewLayer.value))
 
 const xyzTilesExample = computed(() => {
@@ -453,20 +441,9 @@ const xyzTilesExample = computed(() => {
   return previewTileUrl.value.replace('{z}', z).replace('{x}', x).replace('{y}', y)
 })
 
-const wmtsEndpoint = computed(() => {
-  if (!service.value) return ''
-  return `${baseURL.value}/wmts/${service.value.service_name}?request=GetCapabilities`
-})
-
-const ogcTilesLandingPage = computed(() => {
-  if (!service.value) return ''
-  return `${baseURL.value}/ogc/tiles/${service.value.service_name}`
-})
-
-const ogcTileMatrixSets = computed(() => {
-  if (!service.value) return ''
-  return `${baseURL.value}/ogc/tiles/${service.value.service_name}/tileMatrixSets`
-})
+const wmtsEndpoint = computed(() => service.value?.endpoints?.wmts || '')
+const ogcTilesLandingPage = computed(() => service.value?.endpoints?.ogc_tiles || '')
+const ogcTileMatrixSets = computed(() => ogcTilesLandingPage.value ? `${ogcTilesLandingPage.value}/tileMatrixSets` : '')
 
 // 集成示例代码
 const openLayersExample = computed(() => {

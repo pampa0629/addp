@@ -17,16 +17,19 @@ import (
 type OGCTilesHandler struct {
 	tileServiceService  tileServiceLookup
 	tileEndpointHandler *TileEndpointHandler
+	tileOrigin          string
 }
 
 // NewOGCTilesHandler 创建 OGC Tiles API 处理器
 func NewOGCTilesHandler(
 	tileServiceService tileServiceLookup,
 	tileEndpointHandler *TileEndpointHandler,
+	tileOrigin string,
 ) *OGCTilesHandler {
 	return &OGCTilesHandler{
 		tileServiceService:  tileServiceService,
 		tileEndpointHandler: tileEndpointHandler,
+		tileOrigin:          tileOrigin,
 	}
 }
 
@@ -49,7 +52,6 @@ func NewOGCTilesHandler(
 // @Router /ogc/tiles/{serviceName} [get]
 func (h *OGCTilesHandler) GetLandingPage(c *gin.Context) {
 	serviceName := c.Param("serviceName")
-	host := c.Request.Host
 
 	tileService, ok := publishedTileService(c, h.tileServiceService, tileOGC)
 	if !ok {
@@ -62,25 +64,25 @@ func (h *OGCTilesHandler) GetLandingPage(c *gin.Context) {
 		"description": tileService.Description,
 		"links": []map[string]string{
 			{
-				"href":  fmt.Sprintf("http://%s/ogc/tiles/%s", host, serviceName),
+				"href":  fmt.Sprintf("%s/ogc/tiles/%s", h.tileOrigin, serviceName),
 				"rel":   "self",
 				"type":  "application/json",
 				"title": "This document",
 			},
 			{
-				"href":  fmt.Sprintf("http://%s/ogc/tiles/%s/conformance", host, serviceName),
+				"href":  fmt.Sprintf("%s/ogc/tiles/%s/conformance", h.tileOrigin, serviceName),
 				"rel":   "conformance",
 				"type":  "application/json",
 				"title": "OGC API conformance classes",
 			},
 			{
-				"href":  fmt.Sprintf("http://%s/ogc/tiles/%s/tileMatrixSets", host, serviceName),
+				"href":  fmt.Sprintf("%s/ogc/tiles/%s/tileMatrixSets", h.tileOrigin, serviceName),
 				"rel":   "http://www.opengis.net/def/rel/ogc/1.0/tiling-schemes",
 				"type":  "application/json",
 				"title": "Tile Matrix Sets",
 			},
 			{
-				"href":  fmt.Sprintf("http://%s/ogc/tiles/%s/tiles", host, serviceName),
+				"href":  fmt.Sprintf("%s/ogc/tiles/%s/tiles", h.tileOrigin, serviceName),
 				"rel":   "http://www.opengis.net/def/rel/ogc/1.0/tilesets-vector",
 				"type":  "application/json",
 				"title": "Tilesets",
@@ -150,7 +152,6 @@ func (h *OGCTilesHandler) GetConformance(c *gin.Context) {
 // @x-addp-auth-mode "public"
 // @Router /ogc/tiles/{serviceName}/tileMatrixSets [get]
 func (h *OGCTilesHandler) GetTileMatrixSets(c *gin.Context) {
-	host := c.Request.Host
 	serviceName := c.Param("serviceName")
 	if _, ok := publishedTileService(c, h.tileServiceService, tileOGC); !ok {
 		return
@@ -165,8 +166,8 @@ func (h *OGCTilesHandler) GetTileMatrixSets(c *gin.Context) {
 				"crs":   "http://www.opengis.net/def/crs/EPSG/0/3857",
 				"links": []map[string]string{
 					{
-						"href": fmt.Sprintf("http://%s/ogc/tiles/%s/tileMatrixSets/WebMercatorQuad",
-							host, serviceName),
+						"href": fmt.Sprintf("%s/ogc/tiles/%s/tileMatrixSets/WebMercatorQuad",
+							h.tileOrigin, serviceName),
 						"rel":  "http://www.opengis.net/def/rel/ogc/1.0/tiling-scheme",
 						"type": "application/json",
 					},
@@ -258,7 +259,6 @@ func (h *OGCTilesHandler) GetTileMatrixSet(c *gin.Context) {
 // @Router /ogc/tiles/{serviceName}/tiles [get]
 func (h *OGCTilesHandler) GetTilesets(c *gin.Context) {
 	serviceName := c.Param("serviceName")
-	host := c.Request.Host
 
 	tileService, ok := publishedTileService(c, h.tileServiceService, tileOGC)
 	if !ok {
@@ -280,8 +280,8 @@ func (h *OGCTilesHandler) GetTilesets(c *gin.Context) {
 			},
 			"links": []map[string]string{
 				{
-					"href": fmt.Sprintf("http://%s/ogc/tiles/%s/tiles/%s/WebMercatorQuad/{tileMatrix}/{tileRow}/{tileCol}",
-						host, serviceName, layer.LayerName),
+					"href": fmt.Sprintf("%s/ogc/tiles/%s/tiles/%s/WebMercatorQuad/{tileMatrix}/{tileRow}/{tileCol}",
+						h.tileOrigin, serviceName, layer.LayerName),
 					"rel":       "item",
 					"type":      "application/vnd.mapbox-vector-tile",
 					"templated": "true",

@@ -91,8 +91,8 @@ func tileProtocolRouter(t *testing.T, lookup tileServiceLookup, reader staticTil
 	systemServer := newProtocolAuthSystemServer(t)
 	t.Cleanup(systemServer.Close)
 	tileEndpointHandler := NewTileEndpointHandler(lookup, reader, nil, nil)
-	wmtsHandler := NewWMTSHandler(lookup)
-	ogcTilesHandler := NewOGCTilesHandler(lookup, tileEndpointHandler)
+	wmtsHandler := NewWMTSHandler(lookup, "https://tiles.example.test")
+	ogcTilesHandler := NewOGCTilesHandler(lookup, tileEndpointHandler, "https://tiles.example.test")
 	cfg := &config.Config{}
 	cfg.SystemServiceURL = systemServer.URL
 	return SetupRouter(
@@ -158,7 +158,9 @@ func TestTilePublicationLifecycle(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		before := len(reader.reads)
-		router.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		req := httptest.NewRequest("GET", "http://internal-proxy"+path, nil)
+		req.Header.Set("X-Forwarded-Host", "different-proxy")
+		router.ServeHTTP(w, req)
 		if w.Code != want {
 			t.Fatalf("%s status = %d, want %d: %s", path, w.Code, want, w.Body)
 		}
@@ -179,6 +181,12 @@ func TestTilePublicationLifecycle(t *testing.T) {
 	}
 	get(xyz, 200)
 	get(ogc, 200)
+	if body := get(wmts, 200); !strings.Contains(body, "https://tiles.example.test/tiles/map/layer/") || strings.Contains(body, "internal-proxy") {
+		t.Fatalf("WMTS did not publish the configured origin: %s", body)
+	}
+	if body := get(sets, 200); !strings.Contains(body, "https://tiles.example.test/ogc/tiles/map/tiles/layer/") || strings.Contains(body, "internal-proxy") {
+		t.Fatalf("OGC Tiles did not publish the configured origin: %s", body)
+	}
 	changeService(`{"status":"inactive"}`)
 	for _, path := range []string{xyz, ogc, wmts, sets, "/ogc/tiles/map", "/ogc/tiles/map/conformance", "/ogc/tiles/map/tileMatrixSets", "/ogc/tiles/map/tileMatrixSets/WebMercatorQuad"} {
 		get(path, 503)

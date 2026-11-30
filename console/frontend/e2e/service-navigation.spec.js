@@ -292,6 +292,7 @@ test('tile preview requests OGC tiles when XYZ is off and skips disabled layers'
   const tile = {
     id: 64, service_name: 'fixture', title: 'Fixture tiles', status: 'active',
     protocols: { xyz: { enabled: false }, ogc_tiles: { enabled: true } },
+    endpoints: { ogc_tiles_tilesets: 'https://tiles.example.test/ogc/tiles/fixture/tiles' },
     layers: [
       { id: 1, layer_name: 'hidden', title: 'Hidden layer', enabled: false },
       { id: 2, layer_name: 'roads', title: 'Roads', enabled: true }
@@ -301,14 +302,14 @@ test('tile preview requests OGC tiles when XYZ is off and skips disabled layers'
   await page.route('**/api/v1/service/tile/64', route => route.fulfill({ json: tile }))
   await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ status: 204 }))
   await page.route(url => /^\/(ogc\/tiles|tiles)\/fixture\//.test(url.pathname), route => {
-    tileRequests.push(new URL(route.request().url()).pathname)
-    return route.fulfill({ status: 200, contentType: 'application/vnd.mapbox-vector-tile', body: '' })
+    tileRequests.push(route.request().url())
+    return route.fulfill({ status: 200, contentType: 'application/vnd.mapbox-vector-tile', headers: { 'Access-Control-Allow-Origin': '*' }, body: '' })
   })
   await page.goto(`${standaloneURL}#/tile/64`)
   await expect(page.locator('pre.code-example').first()).toContainText('/ogc/tiles/fixture/tiles/roads/WebMercatorQuad/{z}/{y}/{x}')
   await page.locator('.preview-controls').scrollIntoViewIfNeeded()
   await expect.poll(() => tileRequests.length).toBeGreaterThan(0)
-  expect(tileRequests.every(path => path.startsWith('/ogc/tiles/fixture/tiles/roads/WebMercatorQuad/'))).toBe(true)
+  expect(tileRequests.every(path => path.startsWith('https://tiles.example.test/ogc/tiles/fixture/tiles/roads/WebMercatorQuad/'))).toBe(true)
   tile.status = 'inactive'
   await page.reload()
   await expect(page.getByText('当前服务没有可预览的已发布图层')).toBeVisible()

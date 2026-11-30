@@ -208,3 +208,31 @@ func TestCatalogReadSwitchesOnlyBeforeDispatch(t *testing.T) {
 		t.Fatalf("requests delivered to accepting primary = %d", received.Load())
 	}
 }
+
+func TestTileListenerRoutesOnlyPublishedTileProtocols(t *testing.T) {
+	read := func(c *gin.Context) {
+		c.String(http.StatusOK, c.Param("serviceName"))
+	}
+	r := newTileRouter(read, func(c *gin.Context) { c.Next() })
+	for _, path := range []string{"/wmts/example", "/tiles/example/roads/0/0/0.mvt", "/ogc/tiles/example/tiles/roads/WebMercatorQuad/0/0/0"} {
+		response := httptest.NewRecorder()
+		r.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || response.Body.String() != "example" {
+			t.Fatalf("%s: status %d, body %q", path, response.Code, response.Body.String())
+		}
+		response = httptest.NewRecorder()
+		r.ServeHTTP(response, httptest.NewRequest(http.MethodOptions, path, nil))
+		if response.Code != http.StatusNoContent || response.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatalf("%s: preflight status %d, headers %v", path, response.Code, response.Header())
+		}
+	}
+	for _, path := range []string{"/", "/api/v1/system/auth/context", "/api/v1/service/tile/1", "/api/query/example/query", "/ogc/features/example"} {
+		for _, method := range []string{http.MethodGet, http.MethodOptions, http.MethodPost} {
+			response := httptest.NewRecorder()
+			r.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("%s %s: status %d", method, path, response.Code)
+			}
+		}
+	}
+}

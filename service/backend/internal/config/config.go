@@ -1,6 +1,12 @@
 package config
 
-import commonConfig "github.com/addp/common/config"
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	commonConfig "github.com/addp/common/config"
+)
 
 type Config struct {
 	commonConfig.BaseConfig
@@ -9,7 +15,8 @@ type Config struct {
 	Port string
 
 	// Gateway URL (用于生成对外服务端点)
-	GatewayURL string
+	GatewayURL       string
+	TilePublicOrigin string
 
 	// 模块集成配置
 	ManagerServiceURL   string
@@ -43,6 +50,7 @@ func Load() *Config {
 	cfg := &Config{
 		Port:                commonConfig.GetEnv("SERVICE_BACKEND_PORT", "8086"),
 		GatewayURL:          commonConfig.GetEnv("GATEWAY_URL", "http://localhost:8000"),
+		TilePublicOrigin:    commonConfig.GetEnv("ADDP_TILE_PUBLIC_ORIGIN", "http://localhost:8046"),
 		ManagerServiceURL:   managerURL,
 		MetaServiceURL:      metaURL,
 		ModelServiceURL:     commonConfig.GetEnv("MODEL_URL", "http://localhost:8181"),
@@ -72,4 +80,15 @@ func Load() *Config {
 	cfg.MetadataRefreshCron = "0 2 * * *"
 
 	return cfg
+}
+
+// NormalizeTilePublicOrigin validates the deployment value once at startup.
+func NormalizeTilePublicOrigin(value string) (string, error) {
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || (u.EscapedPath() != "" && u.EscapedPath() != "/") ||
+		strings.ContainsAny(value, "?#") {
+		return "", fmt.Errorf("ADDP_TILE_PUBLIC_ORIGIN must be an HTTP or HTTPS origin")
+	}
+	return u.Scheme + "://" + u.Host, nil
 }

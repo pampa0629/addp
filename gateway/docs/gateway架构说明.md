@@ -15,11 +15,12 @@ Gateway 是统一入口和路由边界，不是业务资源授权 owner。它负
 | --- | --- | --- | --- |
 | 控制面 | `/api/v1/:module/*` | 各 owner 声明的 Bearer Credential | 目标模块 |
 | Query 数据面 | `/api/query/:serviceName/query` | 公开、User Bearer 或 `X-API-Key: addp_api_*` | Service |
-| 其他公开协议 | `/ogc/*`、`/wmts/*`、`/tiles/*` | 由 Service 协议实现决定 | Service |
+| OGC Features | `/ogc/features/*` | 由 Service 协议实现决定 | Service |
+| 瓦片数据面 | 独立监听上的 `/wmts/*`、`/tiles/*`、`/ogc/tiles/*` | 公开或 User Bearer | Service |
 
-表中协议路径为路由组概览，实际挂载以 [Router](../internal/router/router.go) 为准，不代表任意 `/ogc/*` 都可访问。Gateway 已挂载 Features 与瓦片协议路由；仓库根 Nginx 仅将 `/api/` 转发 Gateway，尚未转发 `/ogc/features`、`/wmts`、`/tiles`、`/ogc/tiles`。这些路径在根 Nginx 会落入 Console 的 `/`，HTTP 200 可能是前端页面；加 `/api` 不是已挂载的协议入口。
+瓦片数据面监听只注册以上明确的瓦片协议路由，管理 API 和未登记的路径返回 404。平台监听不注册瓦片消费路由。Compose 根 Nginx 分别通过独立端口转发平台与瓦片流量，Service Backend 保持内部可达。部署可在上级 HTTPS 代理使用独立域名并分别指向两个入口。
 
-Features 的具体路由、元数据链接地址来源及公开入口核对统一见[Service 协议测试专题](../../service/docs/testing/查询与要素协议.md#元数据链接与公开入口核对)，瓦片沿[瓦片入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)。Service/Gateway 直连成功、集合发现或改写链接后取数成功，不证明公开 HTTPS 入口与原始返回链接可用；实际部署仍须逐项验证代理转发、响应内容、身份权限及客户端取数，未接通、失败和未运行项分别记录。
+Features 尚未从仓库根 Nginx 转发。Features 的路由与验证见 [Service 协议测试专题](../../service/docs/testing/查询与要素协议.md#元数据链接与公开入口核对)。瓦片 HTTP 原始链接和验收见 [瓦片入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)。
 
 API Consumer Credential 仅进入 Query 数据面。任何 `/api/v1/*` 请求只要携带 `X-API-Key` 就返回 `api_consumer_control_plane_denied`，不得把机器消费凭据解释为 Principal 或 AuthContext。
 

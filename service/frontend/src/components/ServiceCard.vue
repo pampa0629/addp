@@ -145,11 +145,7 @@ const getServiceDescription = (service) => {
 
 const getServiceUrl = (service) => {
   if (props.source === 'query') {
-    const serviceName = service.service_name
-    const protocols = getEnabledProtocols(service)
-    if (protocols.some(p => p.key === 'rest_api')) return `/api/query/${serviceName}/query`
-    if (protocols.some(p => p.key === 'ogc_features')) return `/ogc/features/${serviceName}`
-    return t('service.common.notConfigured')
+    return service.endpoints?.xyz_tiles?.replace('{format}', 'mvt') || service.endpoints?.ogc_tiles || t('service.common.notConfigured')
   } else if (props.source === 'tile') {
     const serviceName = service.service_name
     if (service.protocols?.xyz?.enabled) return `/tiles/${serviceName}/{layerName}/{z}/{x}/{y}.mvt`

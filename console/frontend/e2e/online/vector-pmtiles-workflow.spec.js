@@ -18,11 +18,12 @@ async function verifyTileService(page, api, evidence) {
   expect(published.status).toBe('active')
   expect(published.layers[0].layer_name).toBe(evidence.layer)
   const gateway = process.env.GATEWAY_URL
+  const tileOrigin = process.env.ADDP_TILE_PUBLIC_ORIGIN
   const tileURLs = {
-    xyz: new URL(`/tiles/${serviceName}/${evidence.layer}/5/26/13.mvt`, gateway).href,
-    ogc_tiles: new URL(`/ogc/tiles/${serviceName}/tiles/${evidence.layer}/WebMercatorQuad/5/13/26`, gateway).href
+    xyz: new URL(`/tiles/${serviceName}/${evidence.layer}/5/26/13.mvt`, tileOrigin).href,
+    ogc_tiles: new URL(`/ogc/tiles/${serviceName}/tiles/${evidence.layer}/WebMercatorQuad/5/13/26`, tileOrigin).href
   }
-  const capabilitiesURL = new URL(`/wmts/${serviceName}`, gateway).href
+  const capabilitiesURL = new URL(`/wmts/${serviceName}`, tileOrigin).href
   const report = { run_id: evidence.run_id, principal_id: evidence.principal_id, tenant_id: evidence.tenant_id,
     service_id: published.id, item_locator: locator, urls: { ...tileURLs, wmts_capabilities: capabilitiesURL }, archive_tile_sha256: evidence.tile_sha256, phases: [] }
   const reportPath = resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'pmtiles-service-lifecycle.json')
@@ -73,7 +74,7 @@ async function verifyTileService(page, api, evidence) {
     }
     // The advertised WMTS tile URL is the XYZ URL. Keep requesting it when Capabilities is unavailable.
     for (const protocol of Object.keys(tileURLs)) {
-      const url = protocol === 'xyz' ? report.urls.wmts_tile : tileURLs.ogc_tiles
+      const url = protocol === 'xyz' ? report.urls.wmts_tile : report.urls.ogc_tiles
       expect(service.protocols[protocol]).toEqual({ ...published.protocols[protocol], enabled: enabled[protocol] })
       const expectedStatus = status === 'inactive' ? 503 : enabled[protocol] ? 200 : 404
       const response = await session.get(url, readOptions)
@@ -101,6 +102,41 @@ async function verifyTileService(page, api, evidence) {
   const editButton = frame.locator('.page-header').getByRole('button', { name: '编辑', exact: true })
   const expectedUser = { principalID: evidence.principal_id, tenantID: evidence.tenant_id, permissions: evidence.permissions_verified }
   const both = { xyz: true, ogc_tiles: true }
+  expect(published.endpoints.wmts).toBe(capabilitiesURL + '?request=GetCapabilities')
+  expect(published.endpoints.xyz_tiles).toBe(`${tileOrigin}/tiles/${serviceName}/{layerName}/{z}/{x}/{y}.{format}`)
+  expect(published.endpoints.ogc_tiles).toBe(`${tileOrigin}/ogc/tiles/${serviceName}`)
+  const managementPath = `/api/v1/service/tile/${published.id}`
+  const platform = process.env.ADDP_ONLINE_PMTILES_PLATFORM_ORIGIN
+  const platformService = await json(await api.get(new URL(managementPath, platform).href, readOptions), 'platform tile service details')
+  expect(platformService.id).toBe(published.id)
+  report.isolation = {
+    management_on_tile: (await api.get(new URL(managementPath, tileOrigin).href, readOptions)).status(),
+    system_on_tile: (await api.get(new URL('/api/v1/system/auth/context', tileOrigin).href, readOptions)).status(),
+    wmts_on_platform: (await api.get(new URL(new URL(capabilitiesURL).pathname, platform).href, readOptions)).status(),
+    xyz_on_platform: (await api.get(new URL(new URL(tileURLs.xyz).pathname, platform).href, readOptions)).status(),
+    ogc_tiles_on_platform: (await api.get(new URL(new URL(tileURLs.ogc_tiles).pathname, platform).href, readOptions)).status()
+  }
+  const machine = await request.newContext({ baseURL: platform, extraHTTPHeaders: { 'X-API-Key': 'addp_api_scope_check' } })
+  try {
+    const denied = await machine.get(managementPath, readOptions)
+    report.isolation.api_key_on_platform = denied.status()
+    report.isolation.api_key_error = (await denied.json()).error_code
+  } finally {
+    await machine.dispose()
+  }
+  writeFileSync(reportPath, JSON.stringify(report, null, 2))
+  expect(report.isolation).toEqual({
+    management_on_tile: 404, system_on_tile: 404, wmts_on_platform: 404, xyz_on_platform: 404,
+    ogc_tiles_on_platform: 404, api_key_on_platform: 401, api_key_error: 'api_consumer_control_plane_denied'
+  })
+  const landing = await json(await api.get(published.endpoints.ogc_tiles, readOptions), 'OGC Tiles landing page')
+  const tilesetsURL = landing.links.find(link => link.rel.endsWith('/tilesets-vector')).href
+  expect(tilesetsURL).toBe(published.endpoints.ogc_tiles_tilesets)
+  const tilesets = await json(await api.get(tilesetsURL, readOptions), 'OGC Tiles tilesets')
+  const ogcTemplate = tilesets.tilesets.find(tileset => tileset.title === published.layers[0].title)?.links.find(link => link.rel === 'item')?.href
+  report.urls.ogc_tiles = ogcTemplate?.replace('{tileMatrix}', '5').replace('{tileRow}', '13').replace('{tileCol}', '26')
+  expect(report.urls.ogc_tiles).toBe(tileURLs.ogc_tiles)
+  report.ogc_tile_template = ogcTemplate
   await verifyPhase(api, 'published', published, 'active', both)
   await page.goto(`/service/tile/${published.id}`)
   const edits = [

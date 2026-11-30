@@ -68,6 +68,10 @@ func main() {
 
 	// 加载配置
 	cfg := config.Load()
+	tileOrigin, err := config.NormalizeTilePublicOrigin(cfg.TilePublicOrigin)
+	if err != nil {
+		log.Fatal(err)
+	}
 	commonConfig.InitLogger(&commonConfig.LoggerOptions{
 		Level:     cfg.LogLevel,
 		AddSource: &cfg.LogAddSource,
@@ -162,7 +166,7 @@ func main() {
 	registeredServiceService := serviceInternal.NewRegisteredServiceService(registeredServiceRepo, cfg.GatewayURL)
 
 	// 瓦片服务使用 Gateway URL 作为服务端点的基础地址
-	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, cfg.GatewayURL)
+	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, tileOrigin)
 
 	// 初始化 MinIO 客户端（用于瓦片存储）
 	minioClient, err := minio.New(cfg.MinioEndpoint, &minio.Options{
@@ -200,8 +204,8 @@ func main() {
 	registeredServiceHandler := api.NewRegisteredServiceHandler(registeredServiceService)
 	tileServiceHandler := api.NewTileServiceHandler(tileServiceService)
 	tileEndpointHandler := api.NewTileEndpointHandler(tileServiceService, staticTileService, dynamicTileService, tileCacheService)
-	wmtsHandler := api.NewWMTSHandler(tileServiceService)
-	ogcTilesHandler := api.NewOGCTilesHandler(tileServiceService, tileEndpointHandler)
+	wmtsHandler := api.NewWMTSHandler(tileServiceService, tileOrigin)
+	ogcTilesHandler := api.NewOGCTilesHandler(tileServiceService, tileEndpointHandler, tileOrigin)
 	dataServiceHandler := api.NewDataServiceHandler(queryService)
 	resourceCapabilityHandler := api.NewResourceCapabilityHandler(systemClient, metaClient)
 	resourceCapabilityHandler.SetQuerySampleService(querySampleService)

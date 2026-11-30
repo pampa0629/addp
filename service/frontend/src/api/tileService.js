@@ -50,47 +50,6 @@ export default {
     return client.delete(`/service/tile-layers/${serviceId}/${layerId}`)
   },
 
-  // 瓦片端点测试 API
-
-  // 测试 XYZ Tiles 端点
-  testXYZTile(serviceName, layerName, z, x, y, format = 'mvt') {
-    return client.get(`/tiles/${serviceName}/${layerName}/${z}/${x}/${y}.${format}`, {
-      responseType: 'arraybuffer'
-    })
-  },
-
-  // 测试 WMTS GetCapabilities
-  testWMTSCapabilities(serviceName) {
-    return client.get(`/wmts/${serviceName}`)
-  },
-
-  // 测试 OGC Tiles Landing Page
-  testOGCTilesLanding(serviceName) {
-    return client.get(`/ogc/tiles/${serviceName}`)
-  },
-
-  // 测试 OGC Tiles Conformance
-  testOGCTilesConformance(serviceName) {
-    return client.get(`/ogc/tiles/${serviceName}/conformance`)
-  },
-
-  // 测试 OGC Tiles TileMatrixSets
-  testOGCTilesTileMatrixSets(serviceName) {
-    return client.get(`/ogc/tiles/${serviceName}/tileMatrixSets`)
-  },
-
-  // 测试 OGC Tiles Tilesets
-  testOGCTilesTilesets(serviceName) {
-    return client.get(`/ogc/tiles/${serviceName}/tiles`)
-  },
-
-  // 测试 OGC Tiles GetTile
-  testOGCTile(serviceName, layerName, tileMatrixSetId, z, row, col) {
-    return client.get(`/ogc/tiles/${serviceName}/tiles/${layerName}/${tileMatrixSetId}/${z}/${row}/${col}`, {
-      responseType: 'arraybuffer'
-    })
-  },
-
   // 跨模块 API: 获取存储引擎列表（来自 System 模块）
   getStorageEngines() {
     return client.get('/system/engine-catalog/engines')

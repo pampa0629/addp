@@ -72,10 +72,15 @@ test('falls back to the published center when the spatial extent is invalid', ()
 test('preview follows the enabled protocol, service and layer at the same coordinate', () => {
   const service = { service_name: 'map', status: 'active', protocols: { xyz: { enabled: true }, ogc_tiles: { enabled: true } } }
   const layer = { layer_name: 'roads', enabled: true }
-  const url = () => tileReadTemplate(service, layer, 'https://data.example')
+  service.endpoints = {
+    xyz_tiles: 'https://data.example/tiles/map/{layerName}/{z}/{x}/{y}.{format}',
+    ogc_tiles_tilesets: 'https://data.example/ogc/tiles/map/tiles'
+  }
+  const url = () => tileReadTemplate(service, layer)
   assert.deepEqual(getTileProtocolTypes(service), ['xyz', 'wmts', 'ogc_api'])
   assert.equal(url(), 'https://data.example/tiles/map/roads/{z}/{x}/{y}.mvt')
   service.protocols.xyz.enabled = false
+  delete service.endpoints.xyz_tiles
   assert.deepEqual(getTileProtocolTypes(service), ['ogc_api'])
   assert.equal(url(), 'https://data.example/ogc/tiles/map/tiles/roads/WebMercatorQuad/{z}/{y}/{x}')
   layer.enabled = false
@@ -85,6 +90,7 @@ test('preview follows the enabled protocol, service and layer at the same coordi
   assert.equal(url(), '')
   service.status = 'active'
   service.protocols.ogc_tiles.enabled = false
+  delete service.endpoints.ogc_tiles_tilesets
   assert.deepEqual(getTileProtocolTypes(service), [])
   assert.equal(url(), '')
 })

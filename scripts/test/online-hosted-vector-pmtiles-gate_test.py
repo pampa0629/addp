@@ -26,6 +26,8 @@ class HostedPMTilesGateTest(unittest.TestCase):
             echo infra-up >> "$ADDP_TEST_GATE_TRACE"
         ''')
         shutil.copy2(SCRIPT, self.host.repository / 'scripts/test/online-hosted-vector-pmtiles-gate.sh')
+        self.host._write_repository_script('scripts/infra/traces.yml', '    image: nginx:fixture\n')
+        self.host._write_repository_script('nginx/nginx.conf', (SCRIPT.resolve().parents[2] / 'nginx/nginx.conf').read_text())
         self.host._write_repository_script('business/scripts/online-vector-pmtiles-fixture.py', '''
             #!/usr/bin/env python3
             import os, sys
@@ -74,6 +76,8 @@ class HostedPMTilesGateTest(unittest.TestCase):
             [ -z "${POSTGRES_PASSWORD:-}" ]
             [ "$ADDP_ONLINE_TEST_TIMEOUT_SECONDS" = 1740 ] || exit 1
             [ "${SECURITY_URL:-}" = http://127.0.0.1:8194 ] || exit 1
+            [ "$ADDP_TILE_PUBLIC_ORIGIN" = https://127.0.0.1:18446 ] || exit 1
+            [ -s "$NODE_EXTRA_CA_CERTS" ] || exit 1
             if [ "${ADDP_ONLINE_PMTILES_CASE:-workflow}" = service-lifecycle ]; then
               [ -z "${ADDP_ONLINE_PMTILES_SOURCE_ENGINE_ID:-}" ] || exit 1
             else
@@ -103,7 +107,8 @@ class HostedPMTilesGateTest(unittest.TestCase):
     def test_admission_rejects_personal_or_occupied_environment_without_mutation(self):
         for changes in ({'RUNNER_OS': 'macOS'}, {'GITHUB_ACTIONS': 'false'},
                         {'ADDP_TEST_PREEXIST_CONTAINER': 'addp-pmtiles-source'},
-                        {'ADDP_TEST_PREEXIST_CONTAINER': 'addp-pmtiles-target'}, {'ONLINE_SUITE_INPUT': 'other'}):
+                        {'ADDP_TEST_PREEXIST_CONTAINER': 'addp-pmtiles-target'},
+                        {'ADDP_TEST_PREEXIST_CONTAINER': 'addp-pmtiles-nginx'}, {'ONLINE_SUITE_INPUT': 'other'}):
             result = self.run_gate(check=True, **changes)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(self.host.trace.exists())

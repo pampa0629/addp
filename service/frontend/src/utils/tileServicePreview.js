@@ -43,11 +43,10 @@ export function tilePreviewCoordinate(layer) {
   }
 }
 
-export function tileReadTemplate(service, layer, baseURL) {
+export function tileReadTemplate(service, layer) {
   if (service?.status !== 'active' || !layer?.enabled) return ''
-  const name = encodeURIComponent(service.service_name)
   const layerName = encodeURIComponent(layer.layer_name)
-  if (service.protocols?.xyz?.enabled) return `${baseURL}/tiles/${name}/${layerName}/{z}/{x}/{y}.mvt`
-  if (service.protocols?.ogc_tiles?.enabled) return `${baseURL}/ogc/tiles/${name}/tiles/${layerName}/WebMercatorQuad/{z}/{y}/{x}`
+  if (service.endpoints?.xyz_tiles) return service.endpoints.xyz_tiles.replace('{layerName}', layerName).replace('{format}', 'mvt')
+  if (service.endpoints?.ogc_tiles_tilesets) return `${service.endpoints.ogc_tiles_tilesets}/${layerName}/WebMercatorQuad/{z}/{y}/{x}`
   return ''
 }

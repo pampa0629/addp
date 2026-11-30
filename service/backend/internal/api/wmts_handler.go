@@ -17,12 +17,14 @@ import (
 // WMTSHandler 处理 WMTS 请求
 type WMTSHandler struct {
 	tileServiceService tileServiceLookup
+	tileOrigin         string
 }
 
 // NewWMTSHandler 创建 WMTS 处理器
-func NewWMTSHandler(tileServiceService tileServiceLookup) *WMTSHandler {
+func NewWMTSHandler(tileServiceService tileServiceLookup, tileOrigin string) *WMTSHandler {
 	return &WMTSHandler{
 		tileServiceService: tileServiceService,
+		tileOrigin:         tileOrigin,
 	}
 }
 
@@ -49,7 +51,7 @@ func (h *WMTSHandler) GetCapabilities(c *gin.Context) {
 	}
 
 	// 构建 Capabilities XML
-	capabilities := buildWMTSCapabilities(tileService, c.Request.Host)
+	capabilities := buildWMTSCapabilities(tileService, h.tileOrigin)
 
 	c.Header("Content-Type", "application/xml")
 	c.XML(http.StatusOK, capabilities)
@@ -194,7 +196,7 @@ type Exception struct {
 // ============================================================================
 
 // buildWMTSCapabilities 构建 WMTS Capabilities
-func buildWMTSCapabilities(tileService *models.TileService, host string) *Capabilities {
+func buildWMTSCapabilities(tileService *models.TileService, tileOrigin string) *Capabilities {
 	return &Capabilities{
 		Version: "1.0.0",
 		XMLNS:   "http://www.opengis.net/wmts/1.0",
@@ -215,7 +217,7 @@ func buildWMTSCapabilities(tileService *models.TileService, host string) *Capabi
 					DCP: DCP{
 						HTTP: HTTP{
 							Get: Get{
-								Href: fmt.Sprintf("http://%s/wmts/%s", host, tileService.ServiceName),
+								Href: fmt.Sprintf("%s/wmts/%s", tileOrigin, tileService.ServiceName),
 							},
 						},
 					},
@@ -225,7 +227,7 @@ func buildWMTSCapabilities(tileService *models.TileService, host string) *Capabi
 					DCP: DCP{
 						HTTP: HTTP{
 							Get: Get{
-								Href: fmt.Sprintf("http://%s/tiles/%s/", host, tileService.ServiceName),
+								Href: fmt.Sprintf("%s/tiles/%s/", tileOrigin, tileService.ServiceName),
 							},
 						},
 					},
@@ -233,14 +235,14 @@ func buildWMTSCapabilities(tileService *models.TileService, host string) *Capabi
 			},
 		},
 		Contents: Contents{
-			Layers:         buildWMTSLayers(tileService, host),
+			Layers:         buildWMTSLayers(tileService, tileOrigin),
 			TileMatrixSets: []TileMatrixSet{buildWebMercatorQuad()},
 		},
 	}
 }
 
 // buildWMTSLayers 构建 WMTS 图层列表
-func buildWMTSLayers(tileService *models.TileService, host string) []Layer {
+func buildWMTSLayers(tileService *models.TileService, tileOrigin string) []Layer {
 	layers := make([]Layer, len(tileService.Layers))
 
 	for i, layer := range tileService.Layers {
@@ -259,8 +261,8 @@ func buildWMTSLayers(tileService *models.TileService, host string) []Layer {
 			ResourceURL: ResourceURL{
 				Format:       "application/vnd.mapbox-vector-tile",
 				ResourceType: "tile",
-				Template: fmt.Sprintf("http://%s/tiles/%s/%s/{TileMatrix}/{TileCol}/{TileRow}.mvt",
-					host, tileService.ServiceName, layer.LayerName),
+				Template: fmt.Sprintf("%s/tiles/%s/%s/{TileMatrix}/{TileCol}/{TileRow}.mvt",
+					tileOrigin, tileService.ServiceName, layer.LayerName),
 			},
 			WGS84BoundingBox: &WGS84BoundingBox{
 				LowerCorner: "-180 -90",

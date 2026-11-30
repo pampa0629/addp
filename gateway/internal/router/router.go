@@ -25,7 +25,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *commonClient.SystemServiceClient) {
+func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *gin.Engine, *commonClient.SystemServiceClient) {
 	httptrace.MarkIngressBoundary()
 	router := modulelifecycle.NewRouter()
 
@@ -103,30 +103,6 @@ func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *c
 		ogc.GET("/features/:serviceName/collections/:collectionId/items/:featureId", serviceHandler)
 	}
 
-	// WMTS 公开路由（认证由 Service 模块内部判断）
-	wmts := router.Group("/wmts")
-	{
-		wmts.GET("/:serviceName", serviceHandler)
-	}
-
-	// OGC Tiles API 公开路由（添加到 ogc 组之外，避免路径冲突）
-	ogcTiles := router.Group("/ogc/tiles")
-	{
-		ogcTiles.GET("/:serviceName", serviceHandler)
-		ogcTiles.GET("/:serviceName/conformance", serviceHandler)
-		ogcTiles.GET("/:serviceName/tileMatrixSets", serviceHandler)
-		ogcTiles.GET("/:serviceName/tileMatrixSets/:tileMatrixSetId", serviceHandler)
-		ogcTiles.GET("/:serviceName/tiles", serviceHandler)
-		ogcTiles.GET("/:serviceName/tiles/:layer/:tileMatrixSetId/:tileMatrix/:tileRow/:tileCol", serviceHandler)
-	}
-
-	// XYZ Tiles 公开路由（认证由 Service 模块内部判断）
-	// 注意：Gin 不支持 :y.:format 语法，使用 /*yformat 通配符，由 Service 后端解析
-	tiles := router.Group("/tiles")
-	{
-		tiles.GET("/:serviceName/:layerName/:z/:x/*yformat", serviceHandler)
-	}
-
 	// 控制面只接受各 owner 路由声明的 Bearer Credential，显式拒绝 API Consumer Credential。
 	api := router.Group("/api/v1")
 	api.Use(middleware.RejectAPIConsumerCredentialOnControlPlane())
@@ -134,7 +110,27 @@ func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *c
 		registerModuleRoutes(api, systemProxy, moduleDiscovery)
 	}
 
-	return router, systemServiceClient
+	return router, newTileRouter(serviceHandler, lifecycle.RequireReady()), systemServiceClient
+}
+
+// newTileRouter registers the published tile protocols on a separate listener.
+func newTileRouter(serviceHandler gin.HandlerFunc, ready gin.HandlerFunc) *gin.Engine {
+	router := modulelifecycle.NewRouter()
+	routes := router.Group("", cors.CORS(), i18nmiddleware.I18nMiddleware(), ready)
+	methods := []string{http.MethodGet, http.MethodOptions}
+	routes.Match(methods, "/wmts/:serviceName", serviceHandler)
+
+	ogcTiles := routes.Group("/ogc/tiles")
+	ogcTiles.Match(methods, "/:serviceName", serviceHandler)
+	ogcTiles.Match(methods, "/:serviceName/conformance", serviceHandler)
+	ogcTiles.Match(methods, "/:serviceName/tileMatrixSets", serviceHandler)
+	ogcTiles.Match(methods, "/:serviceName/tileMatrixSets/:tileMatrixSetId", serviceHandler)
+	ogcTiles.Match(methods, "/:serviceName/tiles", serviceHandler)
+	ogcTiles.Match(methods, "/:serviceName/tiles/:layer/:tileMatrixSetId/:tileMatrix/:tileRow/:tileCol", serviceHandler)
+
+	// Gin captures y.format as a wildcard. The Service handler parses it.
+	routes.Match(methods, "/tiles/:serviceName/:layerName/:z/:x/*yformat", serviceHandler)
+	return router
 }
 
 type moduleProxyLookup interface {
