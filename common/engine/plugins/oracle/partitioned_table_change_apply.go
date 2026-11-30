@@ -61,7 +61,11 @@ func (p *OraclePlugin) PreparePartitionedTableChangeApply(ctx context.Context, c
 	if opts.RequireTargetAbsent && exists {
 		return fmt.Errorf("oracle replay target %s.%s already exists", schema, table)
 	}
-	if err := ensureOracleTransferApplyLedger(ctx, db, schema); err != nil {
+	if opts.RequireExistingLedger {
+		if err := checkOracleCDCApplyLedger(ctx, db, schema); err != nil {
+			return err
+		}
+	} else if err := ensureOracleTransferApplyLedger(ctx, db, schema); err != nil {
 		return fmt.Errorf("prepare Oracle transfer apply ledger: %w", err)
 	}
 	fields := oracleApplyFields(opts.Fields, keys, !exists)
@@ -833,6 +837,26 @@ func deleteOracleApplyRow(ctx context.Context, tx *sql.Tx, schema, table string,
 	statement := "DELETE FROM " + dialect.QualifiedTable(schema, table) + " WHERE " + strings.Join(predicates, " AND ")
 	if _, err := tx.ExecContext(ctx, statement, args...); err != nil {
 		return fmt.Errorf("execute Oracle CDC target delete: %w", err)
+	}
+	return nil
+}
+
+func (p *OraclePlugin) CheckCDCApplyLedger(ctx context.Context, conn plugin.ConnectionInfo, schema string) error {
+	dsn, err := p.BuildDSN(conn)
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("oracle", dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return checkOracleCDCApplyLedger(ctx, db, schema)
+}
+
+func checkOracleCDCApplyLedger(ctx context.Context, db *sql.DB, schema string) error {
+	if err := validateOracleTransferApplyLedger(ctx, db, schema); err != nil {
+		return fmt.Errorf("verify required Oracle CDC table %s.%s: %w", schema, oracleTransferApplyLedgerTable, err)
 	}
 	return nil
 }

@@ -197,7 +197,8 @@ func (s *TaskService) ApproveSchemaChange(ctx context.Context, taskID, tenantID,
 			return fmt.Errorf("%w: target engine changed since inspection", ErrSchemaChangeApprovalConflict)
 		}
 		if err := preparer.PreparePartitionedTableChangeApply(ctx, target.ConnInfo, continuousPlan.Target.Path, engineplugin.PartitionedTableChangeApplyOptions{
-			ApplyIdentity: task.ApplyIdentity, SourceIdentity: resource.SourceIdentity,
+			RequireExistingLedger: true,
+			ApplyIdentity:         task.ApplyIdentity, SourceIdentity: resource.SourceIdentity,
 			Fields: continuousPlan.Target.Fields, SpatialInfo: continuousPlan.Target.SpatialInfo,
 			Keys: continuousPlan.Target.Keys, RequireTargetAbsent: false,
 		}); err != nil {

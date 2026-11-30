@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/addp/common/buildinfo"
+	"github.com/addp/transfer/internal/models"
 	"log"
 	"os"
 	"os/signal"
@@ -113,7 +114,21 @@ func main() {
 		Store: leaseRepo, Client: metaClient, ClaimTTL: cfg.MetaScanClaimTTL,
 		Logger: logger.With("component", "continuous_target_metadata_scan"),
 	}
+	taskRepository := repository.NewTaskRepository(db)
+	lookupTarget := transferprotection.EngineDescriptorLookup(systemRuntimeClient)
 	runner := &continuous.DataSessionRunner{
+		WithCDCTargetWrite: func(ctx context.Context, task *models.TransferTask, engineID uint, operation func(context.Context, int64) error) error {
+			return taskRepository.WithCDCTargetWrite(ctx, task, engineID, func(writeCtx context.Context, approvedVersion int64) error {
+				engine, err := lookupTarget(writeCtx, task.TenantID, engineID)
+				if err != nil {
+					return err
+				}
+				if engine == nil || engine.ID != engineID || engine.Version != approvedVersion {
+					return fmt.Errorf("CDC target engine revision has changed")
+				}
+				return operation(writeCtx, approvedVersion)
+			})
+		},
 		CheckCDCSource: func(ctx context.Context, tenant, engine uint, expected commonClient.CDCSourceCheck) error {
 			return systemRuntimeClient.WithTenantID(tenant).CheckCDCSource(ctx, engine, expected)
 		},

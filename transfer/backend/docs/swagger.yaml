@@ -624,6 +624,81 @@ definitions:
     required:
     - fields
     type: object
+  github_com_addp_transfer_internal_models.CDCTargetApproval:
+    properties:
+      apply_identity:
+        type: string
+      approved_at:
+        type: string
+      approver_id:
+        type: integer
+      definition_hash:
+        type: string
+      engine_id:
+        type: integer
+      engine_version:
+        type: integer
+      expires_at:
+        type: string
+      first_started_at:
+        type: string
+      parent_locator:
+        type: string
+      revision:
+        type: integer
+      revoked_at:
+        type: string
+      table_name:
+        type: string
+      task_id:
+        type: integer
+      tenant_id:
+        type: integer
+    type: object
+  github_com_addp_transfer_internal_models.CDCTargetBinding:
+    properties:
+      apply_identity:
+        type: string
+      definition_hash:
+        type: string
+      engine_id:
+        type: integer
+      engine_version:
+        type: integer
+      parent_locator:
+        type: string
+      table_name:
+        type: string
+      task_id:
+        type: integer
+      tenant_id:
+        type: integer
+    type: object
+  github_com_addp_transfer_internal_models.CDCTargetDecision:
+    properties:
+      decision:
+        enum:
+        - approve
+        - revoke
+        type: string
+      expires_at:
+        type: string
+      reviewed_revision:
+        description: Compare the record displayed for replacement or revocation.
+        type: integer
+      target:
+        $ref: '#/definitions/github_com_addp_transfer_internal_models.CDCTargetBinding'
+    required:
+    - decision
+    - target
+    type: object
+  github_com_addp_transfer_internal_models.CDCTargetReview:
+    properties:
+      approval:
+        $ref: '#/definitions/github_com_addp_transfer_internal_models.CDCTargetApproval'
+      target:
+        $ref: '#/definitions/github_com_addp_transfer_internal_models.CDCTargetBinding'
+    type: object
   github_com_addp_transfer_internal_models.CaptureBufferObservation:
     properties:
       committed_offset:
@@ -4105,6 +4180,142 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - transfer.task.read
+  /task-definitions/{id}/cdc-target-approval:
+    get:
+      description: 读取当前任务目标与对应审批记录 | Reads the current task target and its approval
+        record
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_transfer_internal_models.CDCTargetReview'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 查看 CDC 目标业务表审批内容 | Review the CDC target business table
+      tags:
+      - Task Approval
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - transfer.cdc_target.approve
+    post:
+      consumes:
+      - application/json
+      description: 以展示给用户的任务、目标和引擎版本核对当前定义，按表记录决定 | Checks the reviewed task, target
+        and engine revision against the current definition and records the decision
+        for one table
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 逐表审批决定 | Per-table approval decision
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_transfer_internal_models.CDCTargetDecision'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_transfer_internal_models.CDCTargetReview'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 批准或撤销 CDC 目标业务表写入 | Approve or revoke CDC business table writes
+      tags:
+      - Task Approval
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - transfer.cdc_target.approve
   /task-definitions/{id}/dead-letters:
     get:
       description: 分页查询当前租户 owner task 的安全 DLQ 控制索引。只返回源位置、稳定错误、execution 与观测审计事实，不返回

@@ -66,6 +66,22 @@ definitions:
           $ref: '#/definitions/authorization.RoleAssignment'
         type: array
     type: object
+  authorization.CDCTargetApprovalScope:
+    properties:
+      engine_id:
+        example: ""
+        type: string
+      engine_version:
+        example: ""
+        type: string
+      operator:
+        $ref: '#/definitions/authorization.SharingFulfillmentOperator'
+      tenant_id:
+        example: ""
+        type: string
+      verified_at:
+        type: string
+    type: object
   authorization.ClientConstraints:
     properties:
       audiences:
@@ -10193,6 +10209,51 @@ paths:
         No native file enumeration, content reads or issuance.
       parameters:
       - description: 引擎 ID | Engine ID
+  /engines/{id}/cdc_target_approval_scope:
+    get:
+      description: 按当前用户及目标引擎核验权限与管理范围，返回引擎版本 | Checks current user permission and
+        management scope for the target engine and returns its revision
+      parameters:
+      - description: 引擎 ID | Engine ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/authorization.CDCTargetApprovalScope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核验 CDC 目标表审批资格 | Check CDC target approval qualification
+      tags:
+      - 引擎管理 | Engine Management
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - transfer.cdc_target.approve
         in: path
         name: id
         required: true

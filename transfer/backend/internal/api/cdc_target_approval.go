@@ -1,0 +1,71 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+
+	commonAPI "github.com/addp/common/api"
+	commonAuth "github.com/addp/common/middleware/auth"
+	i18n "github.com/addp/common/middleware/i18n"
+	"github.com/addp/transfer/internal/models"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// ReviewCDCTarget godoc
+// @Summary 查看 CDC 目标业务表审批内容 | Review the CDC target business table
+// @Description 读取当前任务目标与对应审批记录 | Reads the current task target and its approval record
+// @Tags Task Approval
+// @Produce json
+// @Param id path int true "任务 ID | Task ID"
+// @Success 200 {object} models.CDCTargetReview
+// @Failure 400,401,403,404,500,503 {object} map[string]string
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["transfer.cdc_target.approve"]
+// @Router /task-definitions/{id}/cdc-target-approval [get]
+func (h *TaskHandler) ReviewCDCTarget(c *gin.Context) { h.cdcTargetDecision(c, nil) }
+
+// DecideCDCTarget godoc
+// @Summary 批准或撤销 CDC 目标业务表写入 | Approve or revoke CDC business table writes
+// @Description 以展示给用户的任务、目标和引擎版本核对当前定义，按表记录决定 | Checks the reviewed task, target and engine revision against the current definition and records the decision for one table
+// @Tags Task Approval
+// @Accept json
+// @Produce json
+// @Param id path int true "任务 ID | Task ID"
+// @Param request body models.CDCTargetDecision true "逐表审批决定 | Per-table approval decision"
+// @Success 200 {object} models.CDCTargetReview
+// @Failure 400,401,403,404,409,500,503 {object} map[string]string
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["transfer.cdc_target.approve"]
+// @Router /task-definitions/{id}/cdc-target-approval [post]
+func (h *TaskHandler) DecideCDCTarget(c *gin.Context) {
+	var decision models.CDCTargetDecision
+	if err := commonAPI.BindOptionalJSONStrict(c, &decision); err != nil {
+		commonAPI.BadRequestError(c, i18n.T(c, i18n.MsgInvalidParams))
+		return
+	}
+	h.cdcTargetDecision(c, &decision)
+}
+
+func (h *TaskHandler) cdcTargetDecision(c *gin.Context, decision *models.CDCTargetDecision) {
+	id, ok := commonAPI.ParseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	review, err := h.taskService.ReviewCDCTarget(transferTaskAuthorizationContext(c), id, commonAuth.GetTenantID(c), decision)
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		commonAPI.NotFoundError(c, i18n.T(c, "transfer.task.not_found"))
+	case errors.Is(err, commonAPI.ErrBadRequest):
+		commonAPI.BadRequestError(c, i18n.T(c, i18n.MsgInvalidParams))
+	case errors.Is(err, commonAPI.ErrConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": i18n.T(c, "transfer.cdc_target_review_changed")})
+	case err != nil:
+		respondTaskServiceError(c, err)
+	default:
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, review)
+	}
+}

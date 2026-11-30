@@ -1,3 +1,20 @@
+CREATE TABLE IF NOT EXISTS cdc_target_approvals (
+    task_id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    apply_identity CHAR(36) NOT NULL,
+    definition_hash CHAR(64) NOT NULL,
+    engine_id BIGINT NOT NULL,
+    engine_version BIGINT NOT NULL,
+    parent_locator TEXT NOT NULL,
+    table_name TEXT NOT NULL,
+    revision BIGINT NOT NULL,
+    approver_id BIGINT NOT NULL,
+    approved_at DATETIME(6) NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+    revoked_at DATETIME(6),
+    first_started_at DATETIME(6)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS capture_metric_history (
     `id` bigint NOT NULL AUTO_INCREMENT,
     `tenant_id` bigint NOT NULL,

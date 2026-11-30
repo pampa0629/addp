@@ -81,6 +81,7 @@ func transferSchemaModels() []interface{} {
 	return []interface{}{
 		&models.TransferTask{},
 		&models.RunApproval{},
+		&models.CDCTargetApproval{},
 		&models.SyncState{},
 		&models.RuntimeLease{},
 		&models.RuntimeSession{},

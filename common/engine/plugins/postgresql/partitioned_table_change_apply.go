@@ -3,6 +3,7 @@ package postgresql
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,9 @@ import (
 	commonquery "github.com/addp/common/query"
 	"github.com/google/uuid"
 )
+
+//go:embed cdc_target_init.sql
+var cdcTargetInitSQL string
 
 const postgresTransferLedgerSchema = "addp_transfer"
 const postgresTransferLedgerTable = "apply_positions"
@@ -27,11 +31,6 @@ func (p *PostgreSQLPlugin) PreparePartitionedTableChangeApply(ctx context.Contex
 	if err := validatePartitionedTableChangeApplyOptions(opts); err != nil {
 		return err
 	}
-	if err := p.prepareTableUpsert(ctx, connInfo, path, plugin.TableUpsertOptions{
-		Fields: opts.Fields, SpatialInfo: opts.SpatialInfo, Keys: opts.Keys,
-	}, opts.RequireTargetAbsent); err != nil {
-		return err
-	}
 	connStr, err := p.BuildDSN(connInfo)
 	if err != nil {
 		return err
@@ -41,8 +40,20 @@ func (p *PostgreSQLPlugin) PreparePartitionedTableChangeApply(ctx context.Contex
 		return err
 	}
 	defer db.Close()
-	if err := ensurePostgresTransferApplyLedger(ctx, db); err != nil {
-		return fmt.Errorf("prepare postgresql transfer apply ledger: %w", err)
+	if opts.RequireExistingLedger {
+		if err := checkPostgresCDCApplyLedger(ctx, db); err != nil {
+			return err
+		}
+	}
+	if err := p.prepareTableUpsert(ctx, connInfo, path, plugin.TableUpsertOptions{
+		Fields: opts.Fields, SpatialInfo: opts.SpatialInfo, Keys: opts.Keys,
+	}, opts.RequireTargetAbsent); err != nil {
+		return err
+	}
+	if !opts.RequireExistingLedger {
+		if err := ensurePostgresTransferApplyLedger(ctx, db); err != nil {
+			return fmt.Errorf("prepare postgresql transfer apply ledger: %w", err)
+		}
 	}
 	return nil
 }
@@ -173,23 +184,8 @@ func validatePartitionedTableChangeApplyBatch(batch *plugin.PartitionedTableChan
 }
 
 func ensurePostgresTransferApplyLedger(ctx context.Context, db *sql.DB) error {
-	statements := []string{
-		`CREATE SCHEMA IF NOT EXISTS addp_transfer`,
-		`CREATE TABLE IF NOT EXISTS addp_transfer.apply_positions (
-			apply_identity uuid NOT NULL,
-			source_identity text NOT NULL,
-			target_identity text NOT NULL,
-			partition text NOT NULL,
-			position_type varchar(50) NOT NULL,
-			position_version varchar(20) NOT NULL,
-			next_offset bigint NOT NULL CHECK (next_offset >= 0),
-			created_at timestamptz NOT NULL DEFAULT now(),
-			updated_at timestamptz NOT NULL DEFAULT now(),
-			PRIMARY KEY (apply_identity, partition)
-		)`,
-	}
-	for _, statement := range statements {
-		if _, err := db.ExecContext(ctx, statement); err != nil {
+	for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(cdcTargetInitSQL), ";"), ";") {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
 	}

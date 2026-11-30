@@ -60,12 +60,13 @@ type DatabaseCDCStreamBinding struct {
 }
 
 type ContinuousTargetPlan struct {
-	EngineID    uint
-	ConnInfo    engineplugin.ConnectionInfo
-	Path        engineplugin.EngineCatalogPath
-	Fields      []datatype.FieldInfo
-	SpatialInfo *datatype.SpatialInfo
-	Keys        []string
+	EngineVersion int64
+	EngineID      uint
+	ConnInfo      engineplugin.ConnectionInfo
+	Path          engineplugin.EngineCatalogPath
+	Fields        []datatype.FieldInfo
+	SpatialInfo   *datatype.SpatialInfo
+	Keys          []string
 }
 
 type ContinuousPlan struct {
@@ -262,7 +263,7 @@ func (bindings DatabaseCDCBindings) BuildContinuousPlan(spec DatabaseCDCTaskSpec
 			ConsumerGroup: stream.ConsumerGroup, InitialPosition: engineplugin.ChangeStreamInitialEarliest,
 			PollBatchSize: pollBatchSize,
 		},
-		Target:   ContinuousTargetPlan{EngineID: targetRef.ID, ConnInfo: bindings.Target.ConnInfo, Path: targetPath, Fields: fields, SpatialInfo: targetSpatialInfo, Keys: targetKeys},
+		Target:   ContinuousTargetPlan{EngineID: targetRef.ID, EngineVersion: bindings.Target.EngineVersion, ConnInfo: bindings.Target.ConnInfo, Path: targetPath, Fields: fields, SpatialInfo: targetSpatialInfo, Keys: targetKeys},
 		Mappings: mappings, SourceKeys: sourceKeys, SourceType: "kafka", TargetType: bindings.TargetType,
 		Envelope: envelope, RecordFailureMode: RecordFailureModeBlock,
 		CDC: &DatabaseCDCSourcePlan{Provider: bindings.SourceType, ConnectorName: strings.TrimSpace(stream.ConnectorName), Database: stream.Database, Schema: stream.Schema, Table: stream.Table, CaptureTable: captureTable, SpatialInfo: stream.SpatialInfo.Clone()},

@@ -120,7 +120,8 @@ func (r *BoundedReplayRunner) Run(
 		return nil, err
 	}
 	applyOptions := engineplugin.PartitionedTableChangeApplyOptions{
-		ApplyIdentity: executionApplyIdentity, SourceIdentity: plan.Source.SourceIdentity,
+		RequireExistingLedger: plan.CDC != nil,
+		ApplyIdentity:         executionApplyIdentity, SourceIdentity: plan.Source.SourceIdentity,
 		Fields: plan.Target.Fields, SpatialInfo: plan.Target.SpatialInfo, Keys: plan.Target.Keys,
 		RequireTargetAbsent: true,
 	}

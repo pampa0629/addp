@@ -128,7 +128,9 @@ func SetupRouter(
 		taskDefinitions.POST("/:id/pause", permission(transferauthorization.PermissionTransferTaskUpdate), taskHandler.PauseTask)                           // 暂停任务
 		taskDefinitions.POST("/:id/resume", permission(transferauthorization.PermissionTransferTaskUpdate), taskHandler.ResumeTask)                         // 恢复任务
 		taskDefinitions.POST("/:id/stop", permission(transferauthorization.PermissionTransferTaskUpdate), taskHandler.StopTask)                             // 停止 continuous runtime
-		taskDefinitions.GET("/:id/executions", permission(transferauthorization.PermissionTransferTaskRead), executionHandler.GetTaskExecutions)            // 获取任务的执行记录
+		taskDefinitions.GET("/:id/cdc-target-approval", permission(transferauthorization.PermissionTransferCdcTargetApprove), taskHandler.ReviewCDCTarget)
+		taskDefinitions.POST("/:id/cdc-target-approval", permission(transferauthorization.PermissionTransferCdcTargetApprove), taskHandler.DecideCDCTarget)
+		taskDefinitions.GET("/:id/executions", permission(transferauthorization.PermissionTransferTaskRead), executionHandler.GetTaskExecutions) // 获取任务的执行记录
 	}
 
 	// 执行记录路由

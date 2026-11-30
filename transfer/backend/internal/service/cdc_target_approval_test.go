@@ -1,0 +1,101 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/authorization"
+	"github.com/addp/common/authorization/authtest"
+	"github.com/addp/common/execution"
+	"github.com/addp/transfer/internal/models"
+	"github.com/addp/transfer/internal/repository"
+)
+
+type cdcApprovalScopeFixture struct {
+	observation authorization.CDCTargetApprovalScope
+}
+
+func (f *cdcApprovalScopeFixture) GetCDCTargetApprovalScope(_ context.Context, engine uint, token string) (*authorization.CDCTargetApprovalScope, error) {
+	if engine != 20 || token != "addp_at_fixture" {
+		return nil, errors.New("unexpected engine or bearer")
+	}
+	return &f.observation, nil
+}
+
+func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
+	db := newTransferTaskServiceTestDB(t)
+	if err := db.AutoMigrate(&models.CDCTargetApproval{}); err != nil {
+		t.Fatal(err)
+	}
+	creator := uint(9)
+	task := models.TransferTask{TenantID: 7, CreatedBy: &creator, Name: "CDC", TaskType: execution.TaskTypeSync, Config: validPostgreSQLCDCTaskConfig()}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := NewTaskService(db, nil, nil)
+	f := &cdcApprovalScopeFixture{authorization.CDCTargetApprovalScope{EngineAccessHandlingScope: authorization.EngineAccessHandlingScope{TenantID: 7, EngineID: 20, Operator: authorization.SharingFulfillmentOperator{PrincipalID: 9, MembershipID: 1, AuthorizationVersion: 1}}, EngineVersion: 2}}
+	s.SetCDCTargetApprovalScope(f)
+	facts := authtest.NewTenantUserAuthContext("7", "9", []string{"transfer.cdc_target.approve"})
+	ctx := WithTaskAuthorizationToken(WithProtectionAuthContext(context.Background(), facts), "addp_at_fixture")
+	review, err := s.ReviewCDCTarget(ctx, task.ID, 7, nil)
+	if err != nil || review.Approval != nil || review.Target.TableName != "orders_cdc" || review.Target.EngineVersion != 2 {
+		t.Fatalf("review=%+v err=%v", review, err)
+	}
+	until := time.Now().UTC().Add(time.Hour)
+	decision := models.CDCTargetDecision{Target: review.Target, Decision: "approve", ExpiresAt: &until}
+	f.observation.Operator.PrincipalID = 8
+	if _, err := s.ReviewCDCTarget(ctx, task.ID, 7, &decision); !errors.Is(err, commonapi.ErrForbidden) {
+		t.Fatalf("different actor: %v", err)
+	}
+	f.observation.Operator.PrincipalID = 9
+	decision.Target.TableName = "another"
+	if _, err := s.ReviewCDCTarget(ctx, task.ID, 7, &decision); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("different target: %v", err)
+	}
+	decision.Target = review.Target
+	review, err = s.ReviewCDCTarget(ctx, task.ID, 7, &decision)
+	if err != nil || review.Approval == nil || review.Approval.ApproverID != 9 {
+		t.Fatalf("creator approval: %+v %v", review, err)
+	}
+	if _, err = s.ReviewCDCTarget(ctx, task.ID, 7, &decision); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("stale approval: %v", err)
+	}
+	repo := repository.NewTaskRepository(db)
+	calls := 0
+	write := func(ctx context.Context, version int64) error {
+		if _, ok := ctx.Deadline(); !ok || version != 2 {
+			t.Fatalf("unbounded or unbound write: %v %d", ctx, version)
+		}
+		calls++
+		return nil
+	}
+	if err := repo.WithCDCTargetWrite(ctx, &task, 20, write); !errors.Is(err, commonapi.ErrForbidden) {
+		t.Fatalf("before first start: %v", err)
+	}
+	started := time.Now().UTC()
+	if err := db.Model(review.Approval).Update("first_started_at", started).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.WithCDCTargetWrite(ctx, &task, 20, write); err != nil || calls != 1 {
+		t.Fatalf("approved batch: %v calls=%d", err, calls)
+	}
+	decision.Decision = "revoke"
+	decision.ExpiresAt = nil
+	decision.ReviewedRevision = review.Approval.Revision
+	review, err = s.ReviewCDCTarget(ctx, task.ID, 7, &decision)
+	if err != nil || review.Approval.RevokedAt == nil {
+		t.Fatalf("revoke: %+v %v", review, err)
+	}
+	if err := repo.WithCDCTargetWrite(ctx, &task, 20, write); !errors.Is(err, commonapi.ErrForbidden) || calls != 1 {
+		t.Fatalf("after revocation: %v writes=%d", err, calls)
+	}
+	if err := db.Model(review.Approval).Updates(map[string]any{"revoked_at": nil, "expires_at": started}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.WithCDCTargetWrite(ctx, &task, 20, write); !errors.Is(err, commonapi.ErrForbidden) || calls != 1 {
+		t.Fatalf("expired: %v writes=%d", err, calls)
+	}
+}

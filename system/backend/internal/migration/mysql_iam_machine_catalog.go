@@ -100,6 +100,12 @@ func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
 			return err
 		}
 	}
+	if from < 29 {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+VALUES ('transfer.cdc_target.approve','transfer','approve','high',JSON_ARRAY('tenant'),true,false,'active','permissions.transfer.cdc_target.approve.name','permissions.transfer.cdc_target.approve.description')`).Error; err != nil {
+			return err
+		}
+	}
 	if from < 24 {
 		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
 VALUES ('system.transfer_field_connection.read','system','read','high',JSON_ARRAY('tenant'),false,false,'active','permissions.system.transfer_field_connection.read.name','permissions.system.transfer_field_connection.read.description')`).Error; err != nil {

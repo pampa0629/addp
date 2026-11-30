@@ -139,7 +139,7 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: states, Progress: progress,
-		CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
+		WithCDCTargetWrite: allowTestCDCTarget, CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
 			TaskID: 42, TenantID: 7, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning,
 			TopicName: "__addp_cdc.7.42.1", ConsumerGroup: "__addp_cdc_consumer.7.42.1",
 			SourceIdentity: "addp://engine/12/path/public/orders?type=table",
@@ -206,8 +206,8 @@ func TestDataSessionRunnerPersistsSnapshotPhaseAcrossBatchesAndSessions(t *testi
 				progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 2)}
 				scanner := &fakePreparedTargetMetadataScanner{}
 				runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, States: states, Progress: progress, MetadataScanner: scanner,
-					Resolver:       planner.StaticEngineResolver{12: {Type: "postgresql", ConnInfo: plugin.ConnectionInfo{"database": "business"}}, 20: {Type: "postgresql", Capabilities: &caps}},
-					CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{TaskID: 42, TenantID: 7, Generation: 1, ConnectorName: "owned", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning, TopicName: "owned", ConsumerGroup: "owned", SourceIdentity: "addp://engine/12/path/public/orders?type=table", SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders", TopicCreated: true, ConnectorCreated: true}},
+					Resolver:           planner.StaticEngineResolver{12: {Type: "postgresql", ConnInfo: plugin.ConnectionInfo{"database": "business"}}, 20: {Type: "postgresql", Capabilities: &caps}},
+					WithCDCTargetWrite: allowTestCDCTarget, CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{TaskID: 42, TenantID: 7, Generation: 1, ConnectorName: "owned", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning, TopicName: "owned", ConsumerGroup: "owned", SourceIdentity: "addp://engine/12/path/public/orders?type=table", SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders", TopicCreated: true, ConnectorCreated: true}},
 					InfraKafkaConnection: plugin.ConnectionInfo{"bootstrap_servers": "infra"},
 					GetPlugin: func(kind string) (plugin.EnginePlugin, error) {
 						if kind == "kafka" {
@@ -272,7 +272,7 @@ func TestDataSessionRunnerConsumesRegisteredMySQLCDCGeneration(t *testing.T) {
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: &fakeContinuousStateStore{target: target}, Progress: progress,
-		CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
+		WithCDCTargetWrite: allowTestCDCTarget, CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
 			TaskID: 42, TenantID: 7, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourceMySQL, Status: models.CaptureStatusRunning,
 			TopicName: "__addp_cdc.7.42.1", ConsumerGroup: "__addp_cdc_consumer.7.42.1",
 			SourceIdentity: "addp://engine/12/path/business/orders?type=table",
@@ -327,7 +327,7 @@ func TestDataSessionRunnerRecordsIncompatiblePostgreSQLCDCSchemaField(t *testing
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: &fakeContinuousStateStore{target: target}, Progress: progress,
-		CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
+		WithCDCTargetWrite: allowTestCDCTarget, CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
 			TaskID: 42, TenantID: 7, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning,
 			TopicName: "__addp_cdc.7.42.1", ConsumerGroup: "__addp_cdc_consumer.7.42.1",
 			SourceIdentity: "addp://engine/12/path/public/orders?type=table",
@@ -949,6 +949,11 @@ func (r *diagnosticsChangeStreamReader) PositionRanges(context.Context) ([]plugi
 	return r.ranges, r.err
 }
 
+// Data-plane translator fixtures use a static resolver. Admission and revocation
+// against persisted approvals are exercised by the Transfer authorization tests.
+func allowTestCDCTarget(ctx context.Context, _ *models.TransferTask, _ uint, operation func(context.Context, int64) error) error {
+	return operation(ctx, 0)
+}
 func acceptTestCDCSource(context.Context, uint, uint, client.CDCSourceCheck) error { return nil }
 
 func checkIntegrationCDCSource(engines planner.StaticEngineResolver) func(context.Context, uint, uint, client.CDCSourceCheck) error {
@@ -970,7 +975,7 @@ func TestCDCSourceMismatchStopsBeforeResolvingTarget(t *testing.T) {
 	runner := DataSessionRunner{
 		InfraKafkaConnection: plugin.ConnectionInfo{"bootstrap_servers": "infra"},
 		Captures:             &fakeCaptureStore{resource: &models.CaptureResource{Status: models.CaptureStatusRunning, TopicCreated: true, ConnectorCreated: true, SourceType: models.CaptureSourcePostgreSQL, SourceEngineID: 12, SourceDatabase: "business", SourceConnectionFingerprint: "frozen", SourceIdentity: "addp://engine/12/path/public/orders?type=table"}},
-		CheckCDCSource: func(_ context.Context, tenant, engine uint, expected client.CDCSourceCheck) error {
+		WithCDCTargetWrite:   allowTestCDCTarget, CheckCDCSource: func(_ context.Context, tenant, engine uint, expected client.CDCSourceCheck) error {
 			if tenant != 7 || engine != 12 || expected.Database != "business" || expected.Fingerprint != "frozen" || expected.Provider != "postgresql" {
 				t.Fatal("wrong capture identity")
 			}

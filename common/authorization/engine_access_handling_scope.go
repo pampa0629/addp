@@ -10,3 +10,9 @@ type EngineAccessHandlingScope struct {
 	Operator   SharingFulfillmentOperator `json:"operator"`
 	VerifiedAt time.Time                  `json:"verified_at"`
 }
+
+// CDCTargetApprovalScope binds the human approval qualification to one engine revision.
+type CDCTargetApprovalScope struct {
+	EngineAccessHandlingScope
+	EngineVersion int64 `json:"engine_version,string" swaggertype:"string"`
+}

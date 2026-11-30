@@ -147,6 +147,11 @@ func (r *TaskRepository) StartContinuousExecution(ctx context.Context, taskID, t
 		if task.DesiredState == models.TaskDesiredStateRunning || task.Status == models.TaskStatusRunning {
 			return ErrContinuousTaskAlreadyRunning
 		}
+		if admission, ok := CDCStartAdmissionFromContext(ctx); ok {
+			if err := admission.Check(tx, &task, true); err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(execution).Error; err != nil {
 			return err
 		}

@@ -1,0 +1,147 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/authorization"
+	"github.com/addp/common/client"
+	"github.com/addp/common/execution"
+	"github.com/addp/transfer/internal/models"
+	"github.com/addp/transfer/internal/planner"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type CDCTargetScopeReader interface {
+	GetCDCTargetApprovalScope(context.Context, uint, string) (*authorization.CDCTargetApprovalScope, error)
+}
+
+func (s *TaskService) SetCDCTargetApprovalScope(reader CDCTargetScopeReader) {
+	s.cdcApprovalScope = reader
+}
+
+func cdcTargetBinding(task *models.TransferTask) (models.CDCTargetBinding, error) {
+	spec, err := planner.ParseDatabaseCDCTaskSpec(task.Config)
+	if err != nil {
+		return models.CDCTargetBinding{}, ErrInvalidTaskConfig
+	}
+	parent, err := spec.Target.ParentResourceLocator()
+	if err != nil {
+		return models.CDCTargetBinding{}, err
+	}
+	digest, err := task.DefinitionAuthorizationHash()
+	if err != nil {
+		return models.CDCTargetBinding{}, err
+	}
+	return models.CDCTargetBinding{TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: digest, EngineID: parent.EngineID, ParentLocator: spec.Target.ParentLocator, TableName: spec.Target.Name}, nil
+}
+
+// ReviewCDCTarget derives the table from the persisted task. A decision is valid only
+// for the revision the user reviewed, with System checking the present User token.
+func (s *TaskService) ReviewCDCTarget(ctx context.Context, id, tenant uint, decision *models.CDCTargetDecision) (*models.CDCTargetReview, error) {
+	facts, ok := ctx.Value(protectionAuthContextKey{}).(authorization.AuthContext)
+	token, _ := ctx.Value(taskAuthorizationTokenKey{}).(string)
+	if !ok || facts.Principal.Type != "user" || facts.Context.Type != "tenant" || facts.Context.TenantID == nil || *facts.Context.TenantID != strconv.FormatUint(uint64(tenant), 10) || facts.Context.TenantMembershipID == nil || !authorization.HasContextPermissions(facts, "transfer.cdc_target.approve") {
+		return nil, commonapi.ErrForbidden
+	}
+	if s.cdcApprovalScope == nil {
+		return nil, ErrTaskAuthorizationUnavailable
+	}
+	var task models.TransferTask
+	db := s.db.WithContext(ctx)
+	if err := db.Where("tenant_id = ? AND id = ?", tenant, id).First(&task).Error; err != nil {
+		return nil, err
+	}
+	target, err := cdcTargetBinding(&task)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := s.cdcApprovalScope.GetCDCTargetApprovalScope(ctx, target.EngineID, token)
+	if err != nil {
+		status, _ := client.SystemAPIStatusCode(err)
+		switch status {
+		case 401:
+			return nil, commonapi.ErrUnauthorized
+		case 403, 404:
+			return nil, commonapi.ErrForbidden
+		}
+		return nil, ErrTaskAuthorizationUnavailable
+	}
+	if scope == nil || scope.EngineVersion <= 0 || scope.EngineID != int64(target.EngineID) || scope.TenantID != int64(tenant) || facts.Principal.ID != strconv.FormatInt(scope.Operator.PrincipalID, 10) || *facts.Context.TenantMembershipID != strconv.FormatInt(scope.Operator.MembershipID, 10) || facts.Authorization.AuthorizationVersion != strconv.FormatInt(scope.Operator.AuthorizationVersion, 10) {
+		return nil, commonapi.ErrForbidden
+	}
+	target.EngineVersion = scope.EngineVersion
+	review := models.CDCTargetReview{Target: target}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if decision != nil {
+			var locked models.TransferTask
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", tenant, id).First(&locked).Error; err != nil {
+				return err
+			}
+			current, err := cdcTargetBinding(&locked)
+			if err != nil {
+				return err
+			}
+			current.EngineVersion = scope.EngineVersion
+			if current != target || decision.Target != target {
+				return commonapi.ErrConflict
+			}
+		}
+		var row models.CDCTargetApproval
+		err := tx.Where("tenant_id = ? AND task_id = ?", tenant, id).Take(&row).Error
+		exists := err == nil
+		if !exists && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		matchesEngine := exists && row.EngineID == target.EngineID
+		if matchesEngine {
+			review.Approval = &row
+		}
+		if decision == nil {
+			return nil
+		}
+		var reviewedRevision uint64
+		if matchesEngine {
+			reviewedRevision = row.Revision
+		}
+		if decision.ReviewedRevision != reviewedRevision {
+			return commonapi.ErrConflict
+		}
+		now, err := execution.DatabaseNow(tx)
+		if err != nil {
+			return err
+		}
+		switch decision.Decision {
+		case "approve":
+			if decision.ExpiresAt == nil || !decision.ExpiresAt.After(now) {
+				return commonapi.ErrBadRequest
+			}
+			if row.CDCTargetBinding != target {
+				row.FirstStartedAt = nil
+			}
+			row.CDCTargetBinding = target
+			row.ApproverID = scope.Operator.PrincipalID
+			row.ApprovedAt = now.UTC().Truncate(time.Microsecond)
+			row.ExpiresAt = decision.ExpiresAt.UTC().Truncate(time.Microsecond)
+			row.RevokedAt = nil
+		case "revoke":
+			if !exists || row.CDCTargetBinding != target || decision.ExpiresAt != nil {
+				return commonapi.ErrConflict
+			}
+			row.RevokedAt = &now
+		default:
+			return commonapi.ErrBadRequest
+		}
+		row.Revision++
+		review.Approval = &row
+		if !exists {
+			return tx.Create(&row).Error
+		}
+		return tx.Save(&row).Error
+	})
+	return &review, err
+}

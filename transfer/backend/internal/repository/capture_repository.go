@@ -62,6 +62,11 @@ func (r *CaptureRepository) BeginGeneration(ctx context.Context, identity Captur
 		if identity.ApplyIdentity != task.ApplyIdentity || identity.DefinitionHash != definitionHash {
 			return fmt.Errorf("CDC task identity or definition changed before capture registration")
 		}
+		if admission, ok := CDCStartAdmissionFromContext(ctx); ok {
+			if err := admission.Check(tx, &task, false); err != nil {
+				return err
+			}
+		}
 		if err := RequireNoCleanupOperations(ctx, tx, identity.TenantID, identity.TaskID); err != nil {
 			return err
 		}

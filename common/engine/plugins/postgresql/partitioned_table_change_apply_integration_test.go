@@ -22,9 +22,13 @@ func TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic(t *testing.T)
 	table := fmt.Sprintf("partitioned_apply_%d", time.Now().UnixNano())
 	path := postgresPrepareTablePath(schema, table)
 	applyIdentity := uuid.NewString()
+	if _, err := db.ExecContext(ctx, cdcTargetInitSQL); err != nil {
+		t.Fatalf("provision target apply ledger: %v", err)
+	}
 	opts := plugin.PartitionedTableChangeApplyOptions{
-		ApplyIdentity:  applyIdentity,
-		SourceIdentity: "addp://engine/30/path/orders.events?type=topic",
+		RequireExistingLedger: true,
+		ApplyIdentity:         applyIdentity,
+		SourceIdentity:        "addp://engine/30/path/orders.events?type=topic",
 		Fields: []datatype.FieldInfo{
 			{Name: "id", Type: datatype.FieldTypeBigInt, Nullable: false},
 			{Name: "name", Type: datatype.FieldTypeString, Nullable: false},

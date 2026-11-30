@@ -209,6 +209,9 @@ func (s *Supervisor) Resume(ctx context.Context, task *models.TransferTask) erro
 	if err != nil {
 		return err
 	}
+	if err := s.plans.CheckResumeTarget(ctx, task); err != nil {
+		return err
+	}
 	status, err := s.connect.Status(ctx, resource.ConnectorName)
 	if err != nil {
 		return err

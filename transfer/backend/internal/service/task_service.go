@@ -60,6 +60,7 @@ type TaskExecutionEngine interface {
 
 // TaskService 任务服务
 type TaskService struct {
+	cdcApprovalScope    CDCTargetScopeReader
 	objectAuthorization transferObjectAuthorizationIssuer
 	roleProtection      *RoleProtectionService
 	taskAuthorizer      TaskSubjectAuthorizer
@@ -840,6 +841,30 @@ func (s *TaskService) startTaskWithContext(
 			return nil, fmt.Errorf("continuous tasks do not support task-owned schedules")
 		}
 		if isDatabaseCDC {
+			target, err := cdcTargetBinding(task)
+			if err != nil {
+				return nil, err
+			}
+			if s.engineDescriptor == nil {
+				return nil, ErrTaskAuthorizationUnavailable
+			}
+			engine, err := s.engineDescriptor(ctx, tenantID, target.EngineID)
+			if err != nil {
+				return nil, err
+			}
+			if engine == nil || engine.ID != target.EngineID || engine.Version <= 0 {
+				return nil, commonAPI.ErrForbidden
+			}
+			target.EngineVersion = engine.Version
+			facts, _ := ctx.Value(protectionAuthContextKey{}).(commonAuthorization.AuthContext)
+			admission := repository.CDCStartAdmission{Target: target, CanExecute: commonAuthorization.HasContextPermissions(facts, "transfer.task.execute")}
+			if executionRecord.ActorPrincipalID != nil {
+				admission.StarterID = *executionRecord.ActorPrincipalID
+			}
+			if err := admission.Check(s.db.WithContext(ctx), task, false); err != nil {
+				return nil, err
+			}
+			ctx = repository.WithCDCStartAdmission(ctx, admission)
 			if err := s.ensureDatabaseCDCCapture(ctx, task); err != nil {
 				return nil, err
 			}

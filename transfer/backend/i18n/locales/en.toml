@@ -171,3 +171,6 @@ other = "This run approval was consumed; check the original execution instead of
 
 [transfer.draft.invalid]
 other = "Cannot build a draft from the selected resources and fields. Check the input and diagnostic path."
+
+[transfer.cdc_target_review_changed]
+other = "The task, target or approval changed. Review it again."

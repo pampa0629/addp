@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,9 @@ import (
 	pluginshared "github.com/addp/common/engine/plugins/shared"
 	"github.com/google/uuid"
 )
+
+//go:embed cdc_target_init.sql
+var cdcTargetInitSQL string
 
 const mysqlTransferApplyLedgerTable = "_addp_transfer_apply_positions"
 
@@ -48,7 +52,11 @@ func (p *MySQLPlugin) PreparePartitionedTableChangeApply(ctx context.Context, co
 	if opts.RequireTargetAbsent && exists {
 		return fmt.Errorf("mysql replay target %s.%s already exists", database, table)
 	}
-	if err := ensureMySQLTransferApplyLedger(ctx, db, database); err != nil {
+	if opts.RequireExistingLedger {
+		if err := checkMySQLCDCApplyLedger(ctx, db, database); err != nil {
+			return err
+		}
+	} else if err := ensureMySQLTransferApplyLedger(ctx, db, database); err != nil {
 		return fmt.Errorf("prepare mysql transfer apply ledger: %w", err)
 	}
 	if err := p.prepareTableUpsert(ctx, connInfo, path, plugin.TableUpsertOptions{
@@ -188,18 +196,7 @@ func validateMySQLPartitionedTableChangeApplyBatch(batch *plugin.PartitionedTabl
 func ensureMySQLTransferApplyLedger(ctx context.Context, db *sql.DB, database string) error {
 	dialect := mysqlDialect()
 	qualified := dialect.QualifiedTable(database, mysqlTransferApplyLedgerTable)
-	statement := `CREATE TABLE IF NOT EXISTS ` + qualified + ` (
-		apply_identity CHAR(36) NOT NULL,
-		source_identity TEXT NOT NULL,
-		target_identity TEXT NOT NULL,
-		partition_key VARCHAR(255) NOT NULL,
-		position_type VARCHAR(50) NOT NULL,
-		position_version VARCHAR(20) NOT NULL,
-		next_offset BIGINT UNSIGNED NOT NULL,
-		created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-		updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-		PRIMARY KEY (apply_identity, partition_key)
-	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+	statement := strings.Replace(cdcTargetInitSQL, mysqlTransferApplyLedgerTable, qualified, 1)
 	if _, err := db.ExecContext(ctx, statement); err != nil {
 		return err
 	}
@@ -346,6 +343,26 @@ func deleteMySQLRowsTx(ctx context.Context, tx *sql.Tx, database, table string, 
 		if _, err := tx.ExecContext(ctx, statement, args...); err != nil {
 			return fmt.Errorf("execute mysql delete rows %d-%d: %w", start, end, err)
 		}
+	}
+	return nil
+}
+
+func (p *MySQLPlugin) CheckCDCApplyLedger(ctx context.Context, conn plugin.ConnectionInfo, database string) error {
+	dsn, err := p.serverDSN(conn)
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return checkMySQLCDCApplyLedger(ctx, db, database)
+}
+
+func checkMySQLCDCApplyLedger(ctx context.Context, db *sql.DB, database string) error {
+	if err := validateMySQLTransferApplyLedger(ctx, db, database); err != nil {
+		return fmt.Errorf("verify required MySQL CDC table %s.%s: %w", database, mysqlTransferApplyLedgerTable, err)
 	}
 	return nil
 }

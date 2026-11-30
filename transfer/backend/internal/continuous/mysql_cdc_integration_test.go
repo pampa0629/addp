@@ -69,7 +69,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 		t.Fatalf("migrate capture resources: %v", err)
 	}
 	if err := infraDB.AutoMigrate(
-		&models.TransferTask{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
+		&models.TransferTask{}, &models.CDCTargetApproval{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
 		&models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{}, &models.SchemaChangeRequest{},
 	); err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	resolver := planner.StaticEngineResolver{
 		12: {Type: "mysql", EngineID: 12, ConnInfo: sourceInfo},
 		target.EngineID: {
-			Type: target.Type, EngineID: target.EngineID, ConnInfo: target.ConnInfo,
+			Type: target.Type, EngineID: target.EngineID, EngineVersion: 1, ConnInfo: target.ConnInfo,
 			Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities()),
 		},
 	}
@@ -205,7 +205,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	task.ApplyIdentity = claim.Task.ApplyIdentity
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
-		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
+		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, WithCDCTargetWrite: repository.NewTaskRepository(infraDB).WithCDCTargetWrite, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
 		InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond,
 		DiagnosticsInterval: time.Second,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {
@@ -415,8 +415,20 @@ func openCDCDataE2ETarget(
 	targetType, namespace, table string,
 	mysqlRootInfo engineplugin.ConnectionInfo,
 	mysqlRootDB *sql.DB,
-) *cdcDataE2ETarget {
+) (target *cdcDataE2ETarget) {
 	t.Helper()
+	defer func() {
+		if target == nil {
+			return
+		}
+		script, err := os.ReadFile("../../../../common/engine/plugins/" + target.Type + "/cdc_target_init.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := target.DB.ExecContext(ctx, strings.TrimSuffix(strings.TrimSpace(string(script)), "/")); err != nil {
+			t.Fatalf("prepare %s target test fixture: %v", target.Type, err)
+		}
+	}()
 	switch targetType {
 	case "postgresql":
 		connInfo := cdcDataBusinessPostgresConnInfo()
@@ -803,6 +815,7 @@ func mysqlCDCPauseTaskViaAPI(t *testing.T, router http.Handler, taskID uint) {
 
 func mysqlCDCResumeTaskViaAPI(t *testing.T, router http.Handler, taskID uint) models.TaskExecution {
 	t.Helper()
+	approveIntegrationCDCTarget(t, router, taskID)
 	response := cdcDataAPIRequest(t, router, "POST", fmt.Sprintf("/api/v1/transfer/task-definitions/%d/resume", taskID), nil)
 	if response.Code != 200 {
 		t.Fatalf("resume MySQL CDC task status=%d body=%s", response.Code, response.Body.String())

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization"
 	"github.com/addp/common/authorization/authtest"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/kafka"
@@ -75,7 +76,7 @@ func runIntegrationPostgreSQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T,
 		t.Fatalf("migrate legacy capture resources: %v", err)
 	}
 	if err := infraDB.AutoMigrate(
-		&models.TransferTask{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
+		&models.TransferTask{}, &models.CDCTargetApproval{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
 		&models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{}, &models.SchemaChangeRequest{},
 	); err != nil {
 		t.Fatal(err)
@@ -143,7 +144,7 @@ func runIntegrationPostgreSQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T,
 	resolver := planner.StaticEngineResolver{
 		12: {Type: "postgresql", EngineID: 12, ConnInfo: businessInfo},
 		target.EngineID: {
-			Type: target.Type, EngineID: target.EngineID, ConnInfo: target.ConnInfo,
+			Type: target.Type, EngineID: target.EngineID, EngineVersion: 1, ConnInfo: target.ConnInfo,
 			Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities()),
 		},
 	}
@@ -252,7 +253,7 @@ func runIntegrationPostgreSQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T,
 	task.ApplyIdentity = claim.Task.ApplyIdentity
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
-		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
+		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, WithCDCTargetWrite: repository.NewTaskRepository(infraDB).WithCDCTargetWrite, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
 		InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond,
 		DiagnosticsInterval: time.Second,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {
@@ -601,6 +602,14 @@ func runIntegrationPostgreSQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T,
 	assertCDCDataCaptureCleanup(t, ctx, businessDB, captureRepo, connectClient, task, resource)
 }
 
+type integrationCDCScope struct{ tenant, principal uint }
+
+func (s integrationCDCScope) GetCDCTargetApprovalScope(_ context.Context, engine uint, token string) (*authorization.CDCTargetApprovalScope, error) {
+	if token != "addp_at_test_approver" {
+		return nil, fmt.Errorf("unexpected approval bearer")
+	}
+	return &authorization.CDCTargetApprovalScope{EngineAccessHandlingScope: authorization.EngineAccessHandlingScope{TenantID: int64(s.tenant), EngineID: int64(engine), Operator: authorization.SharingFulfillmentOperator{PrincipalID: int64(s.principal), MembershipID: 1, AuthorizationVersion: 1}, VerifiedAt: time.Now().UTC()}, EngineVersion: 1}, nil
+}
 func cdcDataAPIRouter(t *testing.T, taskService *service.TaskService, tenantID, userID uint) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -608,15 +617,23 @@ func cdcDataAPIRouter(t *testing.T, taskService *service.TaskService, tenantID, 
 	authContext := authtest.NewTenantUserAuthContext(
 		strconv.FormatUint(uint64(tenantID), 10),
 		strconv.FormatUint(uint64(userID), 10),
-		[]string{"transfer.task.read"},
+		[]string{"transfer.task.read", "transfer.task.execute"},
 	)
+	approver := authtest.NewTenantUserAuthContext(strconv.FormatUint(uint64(tenantID), 10), strconv.FormatUint(uint64(userID+1), 10), []string{"transfer.cdc_target.approve"})
+	taskService.SetCDCTargetApprovalScope(integrationCDCScope{tenantID, userID + 1})
 	router.Use(func(c *gin.Context) {
-		if err := commonAuth.SetAuthContextForGin(c, authContext); err != nil {
+		current := authContext
+		if c.GetHeader("Authorization") == "Bearer addp_at_test_approver" {
+			current = approver
+		}
+		if err := commonAuth.SetAuthContextForGin(c, current); err != nil {
 			t.Fatalf("set canonical AuthContext: %v", err)
 		}
 		c.Next()
 	})
 	handler := transferapi.NewTaskHandler(taskService)
+	router.GET("/api/v1/transfer/task-definitions/:id/cdc-target-approval", handler.ReviewCDCTarget)
+	router.POST("/api/v1/transfer/task-definitions/:id/cdc-target-approval", handler.DecideCDCTarget)
 	router.POST("/api/v1/transfer/task-definitions", handler.CreateTask)
 	router.POST("/api/v1/transfer/task-definitions/:id/start", handler.StartTask)
 	router.POST("/api/v1/transfer/task-definitions/:id/pause", handler.PauseTask)
@@ -690,8 +707,30 @@ func cdcDataCreateTaskViaAPI(t *testing.T, router http.Handler, config models.JS
 	return task
 }
 
+func approveIntegrationCDCTarget(t *testing.T, router http.Handler, id uint) {
+	t.Helper()
+	path := fmt.Sprintf("/api/v1/transfer/task-definitions/%d/cdc-target-approval", id)
+	response := cdcDataAPIRequest(t, router, http.MethodGet, path, nil)
+	var review models.CDCTargetReview
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &review) != nil {
+		t.Fatalf("CDC review %d %s", response.Code, response.Body.String())
+	}
+	if review.Approval != nil && review.Approval.CDCTargetBinding == review.Target {
+		return
+	}
+	expires := time.Now().UTC().Add(time.Hour)
+	decision := models.CDCTargetDecision{Decision: "approve", Target: review.Target, ExpiresAt: &expires}
+	if review.Approval != nil {
+		decision.ReviewedRevision = review.Approval.Revision
+	}
+	response = cdcDataAPIRequest(t, router, http.MethodPost, path, decision)
+	if response.Code != 200 {
+		t.Fatalf("CDC approve %d %s", response.Code, response.Body.String())
+	}
+}
 func cdcDataStartTaskViaAPI(t *testing.T, router http.Handler, taskID uint) models.TaskExecution {
 	t.Helper()
+	approveIntegrationCDCTarget(t, router, taskID)
 	response := cdcDataAPIRequest(t, router, http.MethodPost, fmt.Sprintf("/api/v1/transfer/task-definitions/%d/start", taskID), nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("start CDC task API status=%d body=%s", response.Code, response.Body.String())
@@ -729,6 +768,9 @@ func cdcDataAPIRequest(t *testing.T, router http.Handler, method, path string, b
 		payload = bytes.NewReader(encoded)
 	}
 	request := httptest.NewRequest(method, path, payload)
+	if strings.HasSuffix(path, "/cdc-target-approval") {
+		request.Header.Set("Authorization", "Bearer addp_at_test_approver")
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

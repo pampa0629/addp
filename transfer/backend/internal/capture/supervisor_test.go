@@ -517,10 +517,16 @@ func (f *fakeCaptureStore) HasStopInitiatedGeneration(context.Context, uint, uin
 	return f.terminal, nil
 }
 
-type fakePlanResolver struct{ plan *CapturePlan }
+type fakePlanResolver struct {
+	plan      *CapturePlan
+	ledgerErr error
+}
 
+func (f fakePlanResolver) CheckResumeTarget(context.Context, *models.TransferTask) error {
+	return f.ledgerErr
+}
 func (f fakePlanResolver) Resolve(context.Context, *models.TransferTask) (*CapturePlan, error) {
-	return f.plan, nil
+	return f.plan, f.ledgerErr
 }
 func (f fakePlanResolver) ResolveForCleanup(context.Context, *models.TransferTask) (*CapturePlan, error) {
 	return f.plan, nil
@@ -721,5 +727,23 @@ func TestCaptureHistoryIsBackgroundOnlyAndFailureDoesNotStopSampling(t *testing.
 	}
 	if store.resource.Status != models.CaptureStatusRunning {
 		t.Fatal("history failure changed capture health")
+	}
+}
+
+func TestMissingTargetLedgerStopsCaptureAndResumeBeforeExternalChanges(t *testing.T) {
+	missing := errors.New("target ledger not provisioned")
+	plans := fakePlanResolver{ledgerErr: missing}
+	store, topics, source, connect := &fakeCaptureStore{}, &fakeTopicControl{}, &fakeSourceResources{}, &fakeConnectControl{state: "PAUSED"}
+	s, err := NewSupervisor(store, plans, connect, topics, source, SupervisorConfig{TopicRetention: time.Hour, TopicReplication: 1, ProvisioningTimeout: time.Second, StatusPollInterval: time.Millisecond, MonitorInterval: time.Second}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &models.TransferTask{ID: 3, TenantID: 2, Name: "cdc"}
+	if _, err := s.Start(context.Background(), task); !errors.Is(err, missing) || store.resource != nil || topics.created || topics.accessCreated || source.ensureCalls != 0 || connect.putConfig != nil {
+		t.Fatalf("start: %v resource=%+v", err, store.resource)
+	}
+	store.resource = &models.CaptureResource{TaskID: task.ID, TenantID: task.TenantID, Status: models.CaptureStatusRunning}
+	if err := s.Resume(context.Background(), task); !errors.Is(err, missing) || connect.resumeCalls != 0 {
+		t.Fatalf("resume: %v calls=%d", err, connect.resumeCalls)
 	}
 }

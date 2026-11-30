@@ -60,9 +60,11 @@ Oracle 单表 -> Debezium Oracle Connector -> Infra Kafka
 
 保存尚未启动的 CDC 任务不要求创建人具备目标表写权限。保存任务定义不签发建表或写入批准。
 
-首次启动前按目标业务表逐表批准。审批人须同时具备当前租户独立的 CDC 建表审批权限和目标引擎的管理资格。每份批准绑定同租户的任务、不可变的 `apply_identity`、任务定义摘要、目标引擎及版本、目标父路径（schema，MySQL 为 database）、表名和有效期。
+首次启动前按目标业务表逐表批准。审批人须同时具备当前租户独立的 CDC 建表审批权限和目标引擎的管理资格。具备这两项资格的创建人可以审批自己的任务。首次启动须由另一名具备任务执行权限的租户用户发起，按实际用户的 Principal ID 比对；仅保存任务或一次失败的启动尝试均不算完成首次启动。每份批准绑定同租户的任务、不可变的 `apply_identity`、任务定义摘要、目标引擎及版本、目标父路径（schema，MySQL 为 database）、表名和有效期。
 
-在批准有效期内，该任务可以创建指定业务表，并持续向该表插入、更新和按映射后的主键删除记录。批准缺失、已撤销、已到期或绑定的目标发生变化时，首次启动须在源端配置捕获、创建 topic 和目标写入前拒绝。首次建表遇到同名对象须拒绝；恢复已有捕获代次须能证明目标表由本任务创建。运行中批准失效时，须停止后续业务写入，不推进未提交批次的位点。共用位点表及其所在 schema 的创建权限另行确定。以上为已确认的业务表授权要求，实际门禁以对应实现与验证记录为准。
+在批准有效期内，该任务可以创建指定业务表，并持续向该表插入、更新和按映射后的主键删除记录。批准缺失、已撤销、已到期或绑定的目标发生变化时，首次启动须在源端配置捕获、创建 topic 和目标写入前拒绝。首次建表遇到同名对象须拒绝；恢复已有捕获代次须能证明目标表由本任务创建。运行中批准失效时，须停止后续业务写入，不推进未提交批次的位点。目标库管理员在明确启用该库作为 CDC 目标时一次性预建共用位点表。PostgreSQL 以 database 为单位预建 addp_transfer schema 和 apply_positions 表；MySQL 以 database、Oracle 以 schema 为单位预建位点表。首次启动先核验设施，业务表批准不包含共用设施的 DDL。Worker 准备目标及恢复时只核验并使用现有位点表，缺失、结构不符或无法核验时返回错误。以上为已确认的业务表授权要求，实际门禁以对应实现与验证记录为准。
+
+管理员在确认的目标 database/schema 内使用原生 SQL 客户端执行对应的初始化脚本：[PostgreSQL](../../../common/engine/plugins/postgresql/cdc_target_init.sql)、[MySQL](../../../common/engine/plugins/mysql/cdc_target_init.sql)、[Oracle](../../../common/engine/plugins/oracle/cdc_target_init.sql)。Oracle 使用 SQL*Plus 或 SQLcl 脚本模式。已确定用途的目标可在部署时执行；以后接入的目标在启用时执行。运行账号需要位点表 SELECT、INSERT、UPDATE（PostgreSQL 还需要 schema USAGE）。存量表在运行时核验，初始化脚本保留历史位点。
 
 CDC 数据 Worker 从已登记的捕获代次取得源引擎、数据库、源表和连接身份指纹。在取得写目标连接前，以同租户 `addp-transfer` 和 `system.engine_descriptor.read` 请求 System 将该代次的源身份与当前引擎登记比对。System 只返回是否匹配。端口、主机、数据库或 Oracle 服务发生变化时停止，口令轮换不改变身份。MySQL 以源 locator 指定的数据库为准。Worker 从 Infra Kafka 消费事件，源表结构、主键和实际捕获连接仍由捕获端负责。
 

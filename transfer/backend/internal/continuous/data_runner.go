@@ -51,6 +51,7 @@ type ContinuousDeadLetterRecorder interface {
 type PluginGetter func(engineType string) (engineplugin.EnginePlugin, error)
 
 type DataSessionRunner struct {
+	WithCDCTargetWrite       func(context.Context, *models.TransferTask, uint, func(context.Context, int64) error) error
 	CheckCDCSource           func(context.Context, uint, uint, client.CDCSourceCheck) error
 	Resolver                 planner.EngineResolver
 	States                   ContinuousStateStore
@@ -122,10 +123,24 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 		return fmt.Errorf("target engine %q does not implement PartitionedTableChangeApplyProvider", plan.TargetType)
 	}
 	applyOptions := engineplugin.PartitionedTableChangeApplyOptions{
-		ApplyIdentity: claim.Task.ApplyIdentity, SourceIdentity: plan.Source.SourceIdentity,
+		RequireExistingLedger: plan.CDC != nil,
+		ApplyIdentity:         claim.Task.ApplyIdentity, SourceIdentity: plan.Source.SourceIdentity,
 		Fields: plan.Target.Fields, SpatialInfo: plan.Target.SpatialInfo, Keys: plan.Target.Keys,
 	}
-	if err := target.PreparePartitionedTableChangeApply(ctx, plan.Target.ConnInfo, plan.Target.Path, applyOptions); err != nil {
+	applyTarget := func(operation func(context.Context) error) error {
+		if plan.CDC == nil {
+			return operation(ctx)
+		}
+		return r.WithCDCTargetWrite(ctx, &claim.Task, plan.Target.EngineID, func(writeCtx context.Context, approvedVersion int64) error {
+			if approvedVersion != plan.Target.EngineVersion {
+				return fmt.Errorf("target connection no longer matches the approved engine")
+			}
+			return operation(writeCtx)
+		})
+	}
+	if err := applyTarget(func(writeCtx context.Context) error {
+		return target.PreparePartitionedTableChangeApply(writeCtx, plan.Target.ConnInfo, plan.Target.Path, applyOptions)
+	}); err != nil {
 		return fmt.Errorf("prepare continuous target: %w", err)
 	}
 	metadataScanPending := claim.Task.AutoScanMetadata && plan.CDC != nil
@@ -286,7 +301,12 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 				Partition: group.partition, StartPosition: start,
 				EndPosition: changes[len(changes)-1].Position, Changes: changes,
 			}
-			result, err := target.ApplyPartitionedTableChanges(ctx, plan.Target.ConnInfo, plan.Target.Path, changeBatch, applyOptions)
+			var result *engineplugin.PartitionedTableChangeApplyResult
+			err = applyTarget(func(writeCtx context.Context) error {
+				var applyErr error
+				result, applyErr = target.ApplyPartitionedTableChanges(writeCtx, plan.Target.ConnInfo, plan.Target.Path, changeBatch, applyOptions)
+				return applyErr
+			})
 			if err != nil {
 				return fmt.Errorf("apply continuous partition %q: %w", group.partition, err)
 			}
@@ -464,7 +484,25 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 			return nil, fmt.Errorf("verify database CDC capture source: %w", err)
 		}
 		source := planner.StaticEngineResolver{ref.ID: {EngineID: ref.ID, Type: expected.Provider}}
-		bindings, err := planner.ResolveDatabaseCDCEndpoints(spec, source, resolver)
+		targetRef, err := spec.Target.EngineRef()
+		if err != nil {
+			return nil, err
+		}
+		if r.WithCDCTargetWrite == nil {
+			return nil, fmt.Errorf("database CDC target approval gate is required")
+		}
+		var bindings planner.DatabaseCDCBindings
+		err = r.WithCDCTargetWrite(ctx, &claim.Task, targetRef.ID, func(writeCtx context.Context, approvedVersion int64) error {
+			var resolveErr error
+			bindings, resolveErr = planner.ResolveDatabaseCDCEndpoints(spec, source, resolver)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			if bindings.Target.EngineVersion != approvedVersion {
+				return fmt.Errorf("CDC target connection does not match approved engine revision")
+			}
+			return writeCtx.Err()
+		})
 		if err != nil {
 			return nil, err
 		}

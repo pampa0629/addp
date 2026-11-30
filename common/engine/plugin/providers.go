@@ -347,6 +347,8 @@ type PartitionedTableChangeApplyOptions struct {
 	SpatialInfo         *datatype.SpatialInfo
 	Keys                []string
 	RequireTargetAbsent bool
+	// CDC uses a target ledger provisioned by the database administrator.
+	RequireExistingLedger bool
 }
 
 type PartitionedTableChangeApplyResult struct {
@@ -361,6 +363,11 @@ type PartitionedTableChangeApplyProvider interface {
 	StoreProvider
 	PreparePartitionedTableChangeApply(ctx context.Context, connInfo ConnectionInfo, path EngineCatalogPath, opts PartitionedTableChangeApplyOptions) error
 	ApplyPartitionedTableChanges(ctx context.Context, connInfo ConnectionInfo, path EngineCatalogPath, batch *PartitionedTableChangeBatch, opts PartitionedTableChangeApplyOptions) (*PartitionedTableChangeApplyResult, error)
+}
+
+// CDCApplyLedgerChecker verifies the target namespace without modifying it.
+type CDCApplyLedgerChecker interface {
+	CheckCDCApplyLedger(context.Context, ConnectionInfo, string) error
 }
 
 type QueryRuntimeProvider interface {

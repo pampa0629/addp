@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/addp/transfer/internal/repository"
 	"os"
 	"reflect"
 	"regexp"
@@ -44,6 +45,7 @@ type CapturePlan struct {
 }
 
 type PlanResolver interface {
+	CheckResumeTarget(context.Context, *models.TransferTask) error
 	Resolve(ctx context.Context, task *models.TransferTask) (*CapturePlan, error)
 	ResolveForCleanup(ctx context.Context, task *models.TransferTask) (*CapturePlan, error)
 	ResolveForObservation(ctx context.Context, resource *models.CaptureResource) (*CapturePlan, error)
@@ -71,6 +73,9 @@ func (r *DatabasePlanResolver) Resolve(ctx context.Context, task *models.Transfe
 	bindings, err := planner.ResolveDatabaseCDCEndpoints(spec, resolver, targetDescriptor)
 	if err != nil {
 		return nil, err
+	}
+	if admission, ok := repository.CDCStartAdmissionFromContext(ctx); ok && admission.Target.EngineVersion != bindings.Target.EngineVersion {
+		return nil, fmt.Errorf("CDC target engine revision changed after approval")
 	}
 	plan, err := databaseCapturePlan(spec, bindings)
 	if err != nil {
@@ -107,7 +112,7 @@ func (r *DatabasePlanResolver) Resolve(ctx context.Context, task *models.Transfe
 	default:
 		return nil, fmt.Errorf("unsupported database CDC source type %q", plan.SourceType)
 	}
-	if err := validateTargetDoesNotExist(ctx, spec.Target, bindings.Target, resolver); err != nil {
+	if err := checkCDCTarget(ctx, spec.Target, bindings.Target, resolver, true); err != nil {
 		return nil, err
 	}
 	return plan, nil
@@ -595,7 +600,27 @@ func validateMySQLSourcePrimaryKey(ctx context.Context, plan *CapturePlan) error
 	return nil
 }
 
-func validateTargetDoesNotExist(ctx context.Context, target planner.EndpointSpec, descriptor planner.EngineBinding, resolver planner.EngineResolver) error {
+func (r *DatabasePlanResolver) CheckResumeTarget(ctx context.Context, task *models.TransferTask) error {
+	spec, err := planner.ParseDatabaseCDCTaskSpec(task.Config)
+	if err != nil {
+		return err
+	}
+	ref, err := spec.Target.EngineRef()
+	if err != nil {
+		return err
+	}
+	lookup := planner.DescriptorEngineResolver{Context: ctx, TenantID: task.TenantID, Lookup: r.descriptor}
+	target, err := lookup.ResolveEngine(ref)
+	if err != nil {
+		return err
+	}
+	if a, ok := repository.CDCStartAdmissionFromContext(ctx); ok && target.EngineVersion != a.Target.EngineVersion {
+		return fmt.Errorf("CDC target engine revision changed after approval")
+	}
+	return checkCDCTarget(ctx, spec.Target, target, planner.BindEngineResolver(r.engines, task.TenantID), false)
+}
+
+func checkCDCTarget(ctx context.Context, target planner.EndpointSpec, descriptor planner.EngineBinding, resolver planner.EngineResolver, requireAbsent bool) error {
 	targetPlugin, err := engineplugin.Get(descriptor.Type)
 	if err != nil {
 		return fmt.Errorf("load database CDC target plugin %q: %w", descriptor.Type, err)
@@ -623,6 +648,16 @@ func validateTargetDoesNotExist(ctx context.Context, target planner.EndpointSpec
 		return fmt.Errorf("database CDC target engine changed before catalog check")
 	}
 	catalogCtx := engineplugin.WithPoolEngineVersion(ctx, connection.EngineID, connection.EngineVersion)
+	ledger, ok := targetPlugin.(engineplugin.CDCApplyLedgerChecker)
+	if !ok {
+		return fmt.Errorf("CDC target %q cannot verify the apply ledger", descriptor.Type)
+	}
+	if err := ledger.CheckCDCApplyLedger(catalogCtx, connection.ConnInfo, namespace); err != nil {
+		return err
+	}
+	if !requireAbsent {
+		return nil
+	}
 	children, err := catalog.ListChildren(catalogCtx, connection.ConnInfo, parent, engineplugin.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("list database CDC target namespace %q: %w", namespace, err)

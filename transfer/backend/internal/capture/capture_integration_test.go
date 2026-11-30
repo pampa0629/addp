@@ -62,6 +62,13 @@ func TestIntegrationPostgreSQLCaptureControlLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer businessDB.Close()
+	ledgerSQL, err := os.ReadFile("../../../../common/engine/plugins/postgresql/cdc_target_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := businessDB.ExecContext(ctx, string(ledgerSQL)); err != nil {
+		t.Fatal(err)
+	}
 	if err := businessDB.PingContext(ctx); err != nil {
 		t.Fatalf("business PostgreSQL is unavailable: %v", err)
 	}

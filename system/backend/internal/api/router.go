@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	commonClient "github.com/addp/common/client"
+	sharedauth "github.com/addp/common/middleware/auth"
 	"time"
 
 	i18nmiddleware "github.com/addp/common/middleware/i18n"
@@ -208,6 +209,7 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 	if err := RegisterEngineAccessInitialGrantRoutes(api, runtime, &EngineAccessInitialGrantHandler{service: fulfillmentService}); err != nil {
 		panic(err)
 	}
+	api.GET("/engines/:id/cdc_target_approval_scope", runtime.Authentication, runtime.UserAccessCredential, sharedauth.MustNewContextGuard("tenant"), sharedauth.MustNewPermissionGuard("transfer.cdc_target.approve"), (&cdcTargetApprovalScopeHandler{fulfillmentService}).Get)
 	if err := RegisterMetaScanManagementScopeRoute(api, runtime, &MetaScanManagementScopeHandler{service: fulfillmentService}); err != nil {
 		panic(err)
 	}

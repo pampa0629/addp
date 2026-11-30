@@ -4602,6 +4602,74 @@ const docTemplate = `{
                 ]
             }
         },
+        "/engines/{id}/cdc_target_approval_scope": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按当前用户及目标引擎核验权限与管理范围，返回引擎版本 | Checks current user permission and management scope for the target engine and returns its revision",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "引擎管理 | Engine Management"
+                ],
+                "summary": "核验 CDC 目标表审批资格 | Check CDC target approval qualification",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "引擎 ID | Engine ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/authorization.CDCTargetApprovalScope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "transfer.cdc_target.approve"
+                ]
+            }
+        },
         "/engines/{id}/data-items": {
             "get": {
                 "security": [
@@ -18907,6 +18975,29 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/authorization.RoleAssignment"
                     }
+                }
+            }
+        },
+        "authorization.CDCTargetApprovalScope": {
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "string",
+                    "example": ""
+                },
+                "engine_version": {
+                    "type": "string",
+                    "example": ""
+                },
+                "operator": {
+                    "$ref": "#/definitions/authorization.SharingFulfillmentOperator"
+                },
+                "tenant_id": {
+                    "type": "string",
+                    "example": ""
+                },
+                "verified_at": {
+                    "type": "string"
                 }
             }
         },

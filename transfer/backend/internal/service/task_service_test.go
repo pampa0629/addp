@@ -653,7 +653,7 @@ func TestPostgreSQLCDCTaskStartsCaptureBeforeRuntimeAndResumesGeneration(t *test
 	taskSvc := NewTaskService(db, nil, nil)
 	taskSvc.SetEngineDescriptorLookup(enginetest.Descriptors(planner.StaticEngineResolver{
 		12: {Type: "postgresql", EngineID: 12},
-		20: {Type: "postgresql", EngineID: 20},
+		20: {Type: "postgresql", EngineID: 20, EngineVersion: 1},
 	}))
 	taskSvc.SetCaptureControl(control)
 	taskSvc.SetExecutionService(NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db)))
@@ -663,7 +663,58 @@ func TestPostgreSQLCDCTaskStartsCaptureBeforeRuntimeAndResumesGeneration(t *test
 	if err != nil {
 		t.Fatalf("CreateTask() error = %v", err)
 	}
-	first, err := taskSvc.StartTask(transferTestUserOrigin(), task.ID, 7, 9)
+	starter := authtest.NewTenantUserAuthContext("7", "9", []string{"transfer.task.execute"})
+	startCtx := WithProtectionAuthContext(commonExecution.WithUserOrigin(context.Background(), starter), starter)
+	if err := db.AutoMigrate(&models.CDCTargetApproval{}); err != nil {
+		t.Fatal(err)
+	}
+	target, err := cdcTargetBinding(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.EngineVersion = 1
+	denied := func(label string) {
+		t.Helper()
+		if _, err := taskSvc.StartTask(startCtx, task.ID, 7, 9); !errors.Is(err, commonAPI.ErrForbidden) || control.startCalls != 0 || control.resumeCalls != 0 {
+			t.Fatalf("%s start error=%v control=%+v", label, err, control)
+		}
+	}
+	denied("missing approval")
+	approval := models.CDCTargetApproval{CDCTargetBinding: target, ApproverID: 9, ApprovedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(time.Hour)}
+	if err := db.Create(&approval).Error; err != nil {
+		t.Fatal(err)
+	}
+	denied("same principal")
+	approval.ApproverID = 10
+	approval.EngineVersion = 2
+	if err := db.Save(&approval).Error; err != nil {
+		t.Fatal(err)
+	}
+	denied("engine revision changed")
+	approval.EngineVersion = 1
+	approval.DefinitionHash = "changed"
+	if err := db.Save(&approval).Error; err != nil {
+		t.Fatal(err)
+	}
+	denied("definition changed")
+	approval.DefinitionHash = target.DefinitionHash
+	now := time.Now().UTC()
+	approval.RevokedAt = &now
+	if err := db.Save(&approval).Error; err != nil {
+		t.Fatal(err)
+	}
+	denied("revoked")
+	approval.RevokedAt = nil
+	approval.ExpiresAt = now
+	if err := db.Save(&approval).Error; err != nil {
+		t.Fatal(err)
+	}
+	denied("expired")
+	approval.ExpiresAt = now.Add(time.Hour)
+	if err := db.Save(&approval).Error; err != nil {
+		t.Fatal(err)
+	}
+	first, err := taskSvc.StartTask(startCtx, task.ID, 7, 9)
 	if err != nil {
 		t.Fatalf("StartTask() error = %v", err)
 	}

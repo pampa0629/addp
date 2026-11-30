@@ -129,7 +129,7 @@ func TestIntegrationOracleSpatialCDCSchemaDriftBlocksAndStops(t *testing.T) {
 		t.Fatalf("migrate capture resources: %v", err)
 	}
 	if err := infraDB.AutoMigrate(
-		&models.TransferTask{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
+		&models.TransferTask{}, &models.CDCTargetApproval{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
 		&models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{}, &models.SchemaChangeRequest{},
 	); err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestIntegrationOracleSpatialCDCSchemaDriftBlocksAndStops(t *testing.T) {
 
 	resolver := planner.StaticEngineResolver{
 		22:              {Type: "oracle", EngineID: 22, ConnInfo: sourceInfo},
-		target.EngineID: {Type: target.Type, EngineID: target.EngineID, ConnInfo: target.ConnInfo, Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities())},
+		target.EngineID: {Type: target.Type, EngineID: target.EngineID, EngineVersion: 1, ConnInfo: target.ConnInfo, Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities())},
 	}
 	captureRepo := repository.NewCaptureRepository(infraDB)
 	topicAdmin, err := capture.NewKafkaTopicAdmin(message.Connection{
@@ -209,7 +209,7 @@ func TestIntegrationOracleSpatialCDCSchemaDriftBlocksAndStops(t *testing.T) {
 		t.Fatalf("Oracle schema drift claim=%#v err=%v", claim, err)
 	}
 	task.ApplyIdentity = claim.Task.ApplyIdentity
-	runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo, InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond, DiagnosticsInterval: time.Second,
+	runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: stateRepo, Progress: leaseRepo, WithCDCTargetWrite: repository.NewTaskRepository(infraDB).WithCDCTargetWrite, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo, InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond, DiagnosticsInterval: time.Second,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {
 			switch engineType {
 			case "kafka":
@@ -329,7 +329,7 @@ func runIntegrationOracleCDCNativeTypeMatrix(t *testing.T, targetType string) {
 		t.Fatalf("migrate capture resources: %v", err)
 	}
 	if err := infraDB.AutoMigrate(
-		&models.TransferTask{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
+		&models.TransferTask{}, &models.CDCTargetApproval{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
 		&models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{}, &models.SchemaChangeRequest{},
 	); err != nil {
 		t.Fatal(err)
@@ -360,7 +360,7 @@ func runIntegrationOracleCDCNativeTypeMatrix(t *testing.T, targetType string) {
 
 	resolver := planner.StaticEngineResolver{
 		22:              {Type: "oracle", EngineID: 22, ConnInfo: sourceInfo},
-		target.EngineID: {Type: target.Type, EngineID: target.EngineID, ConnInfo: target.ConnInfo, Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities())},
+		target.EngineID: {Type: target.Type, EngineID: target.EngineID, EngineVersion: 1, ConnInfo: target.ConnInfo, Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities())},
 	}
 	captureRepo := repository.NewCaptureRepository(infraDB)
 	topicAdmin, err := capture.NewKafkaTopicAdmin(message.Connection{
@@ -425,7 +425,7 @@ func runIntegrationOracleCDCNativeTypeMatrix(t *testing.T, targetType string) {
 		t.Fatalf("ordinary Oracle claim=%#v err=%v", claim, err)
 	}
 	task.ApplyIdentity = claim.Task.ApplyIdentity
-	runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo, InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond, DiagnosticsInterval: time.Second,
+	runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: stateRepo, Progress: leaseRepo, WithCDCTargetWrite: repository.NewTaskRepository(infraDB).WithCDCTargetWrite, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo, InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond, DiagnosticsInterval: time.Second,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {
 			switch engineType {
 			case "kafka":
@@ -531,7 +531,7 @@ func runIntegrationOracleSpatialCDCGeometryCase(t *testing.T, geometryCase oracl
 		t.Fatalf("migrate capture resources: %v", err)
 	}
 	if err := infraDB.AutoMigrate(
-		&models.TransferTask{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
+		&models.TransferTask{}, &models.CDCTargetApproval{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
 		&models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{}, &models.SchemaChangeRequest{},
 	); err != nil {
 		t.Fatal(err)
@@ -564,7 +564,7 @@ func runIntegrationOracleSpatialCDCGeometryCase(t *testing.T, geometryCase oracl
 	resolver := planner.StaticEngineResolver{
 		22: {Type: "oracle", EngineID: 22, ConnInfo: sourceInfo},
 		target.EngineID: {
-			Type: target.Type, EngineID: target.EngineID, ConnInfo: target.ConnInfo,
+			Type: target.Type, EngineID: target.EngineID, EngineVersion: 1, ConnInfo: target.ConnInfo,
 			Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities()),
 		},
 	}
@@ -664,7 +664,7 @@ func runIntegrationOracleSpatialCDCGeometryCase(t *testing.T, geometryCase oracl
 	}
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
-		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
+		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, WithCDCTargetWrite: repository.NewTaskRepository(infraDB).WithCDCTargetWrite, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
 		InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond,
 		DiagnosticsInterval: time.Second, MetadataScanner: metadataScanner,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {
