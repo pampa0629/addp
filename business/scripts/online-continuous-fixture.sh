@@ -56,6 +56,9 @@ case "$action" in
       sleep 1
     done
     [ "$ready" = 1 ] || fail 'source PostgreSQL did not become ready'
+    if [[ "${ONLINE_SUITE:-}" = transfer-continuous-events || "${ADDP_ONLINE_NATIVE_CASE:-}" = transfer-engine || "${ADDP_ONLINE_NATIVE_CASE:-}" = transfer-capture-unknown ]]; then
+      psql_owned < "$(dirname "${BASH_SOURCE[0]}")/../../common/engine/plugins/postgresql/cdc_target_init.sql" >/dev/null
+    fi
     psql_owned >/dev/null <<'SQL'
 CREATE TABLE public.continuous_source (id bigint PRIMARY KEY, label text NOT NULL);
 INSERT INTO public.continuous_source VALUES (1,'business-value-sentinel-initial'),(2,'business-value-sentinel-delete');

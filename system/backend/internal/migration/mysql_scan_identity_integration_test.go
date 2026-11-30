@@ -212,7 +212,7 @@ func TestPrepareMySQLGatewayTenant(t *testing.T) {
 					"monitor.execution.read", "meta.catalog.read", "system.execution_authorization.create",
 				}},
 				{"kafka-cdc-preparer", "ADDP_TEST_MYSQL_CDC_PREPARER_PASSWORD", "tenant.engine_access_delegation_administrator", []string{
-					"meta.scan_task.execute", "meta.scan_task.read",
+					"meta.scan_task.execute", "meta.scan_task.read", "transfer.cdc_target.approve",
 				}},
 				{"kafka-cdc-registrar", "ADDP_TEST_MYSQL_CDC_REGISTRAR_PASSWORD", "tenant.infrastructure_administrator", nil},
 			})

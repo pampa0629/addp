@@ -1542,9 +1542,10 @@ func TestContinuousEventFixtureUsesMinimalTenantPermissions(t *testing.T) {
 		t.Fatalf("expanded continuous permissions=%v", permissions)
 	}
 	preparer := suiteSourceInitializerPermissions("transfer-continuous-events")
-	wantPreparation := append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
-	if !slices.Equal(preparer, wantPreparation) || !slices.Equal(sourceInitializerSupplement(preparer), []string{"meta.scan_task.execute", "meta.scan_task.read"}) {
-		t.Fatalf("continuous preparing User must use the existing preparation role and two scan functions: %v", preparer)
+	extra := []string{"meta.scan_task.execute", "meta.scan_task.read", "transfer.cdc_target.approve"}
+	wantPreparation := append(slices.Clone(sourceInitializerPermissions), extra...)
+	if !slices.Equal(preparer, wantPreparation) || !slices.Equal(sourceInitializerSupplement(preparer), extra) {
+		t.Fatalf("continuous preparing User must use the preparation role, scan permissions and CDC target approval: %v", preparer)
 	}
 	preparer[0] = "mutated"
 	if !slices.Equal(suiteSourceInitializerPermissions("transfer-continuous-events"), wantPreparation) {

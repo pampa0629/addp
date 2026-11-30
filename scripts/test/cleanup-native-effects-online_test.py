@@ -1564,7 +1564,16 @@ class NativeCleanupRunnerTest(unittest.TestCase):
                 if case != 'transfer-capture-unknown' and mutation == 'created_enabled_true': continue
                 calls, deleted, snapshots = [], [], []
                 definitions = {}
+                class Approver:
+                    def request(self, method, path, expected, body=None):
+                        target = {'tenant_id': 2, 'task_id': 7, 'engine_id': 9,
+                                  'parent_locator': 'addp://engine/9/path/public?type=schema',
+                                  'table_name': 'continuous_cdc_target'}
+                        if path != M.TASKS + '/7/cdc-target-approval':
+                            raise AssertionError(path)
+                        return SimpleNamespace(payload={'target': target, 'approval': None if method == 'GET' else {'revision': 1}})
                 class User:
+                    base_url = 'http://localhost'
                     def request(self, method, path, expected, body=None):
                         calls.append((method, path))
                         if method == 'POST' and path == M.TASKS:
@@ -1622,7 +1631,9 @@ class NativeCleanupRunnerTest(unittest.TestCase):
                 def professional(*_):
                     if mutation == 'professional_http400': raise S.SuiteError('GET /private returned HTTP 400 (secret)')
                     return {}
-                with patch.object(M.MANAGER, 'wait_for_meta_scan'), patch.object(M.REGISTRATION, 'initialize_exact_record_read_grants'), \
+                with patch.dict(M.os.environ, ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='fixture-only'), \
+                     patch.object(M.S, 'local_client', return_value=Approver()), \
+                     patch.object(M.MANAGER, 'wait_for_meta_scan'), patch.object(M.REGISTRATION, 'initialize_exact_record_read_grants'), \
                      patch.object(M, 'prepare_task', side_effect=prepare), patch.object(M, 'professional', side_effect=professional), \
                      patch.object(M, 'wait_transfer_runtime'), patch.object(M, 'wait_initial_records'), patch.object(M, 'wait_paused'):
                     report = dict(checks=[], tasks=[], executions=[])

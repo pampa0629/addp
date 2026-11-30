@@ -34,6 +34,19 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_cdc_approval_checks_target_before_posting_and_uses_review_revision(self):
+        target = {'tenant_id': 2, 'task_id': 3, 'engine_id': 4,
+                  'parent_locator': 'addp://engine/4/path/public?type=schema', 'table_name': 'orders'}
+        review = {'target': target, 'approval': {'revision': 7}}
+        wrong = Client([review])
+        with self.assertRaises(M.SuiteError):
+            M.approve_cdc_target(wrong, 2, 3, 4, 'customers')
+        self.assertEqual([call[0] for call in wrong.calls], ['GET'])
+        client = Client([review, {'target': target, 'approval': {'revision': 8}}])
+        M.approve_cdc_target(client, 2, 3, 4, 'orders')
+        self.assertEqual(client.calls[1][3]['reviewed_revision'], 7)
+        self.assertEqual(client.calls[1][3]['target'], target)
+
     def mock_scan_observer(self, snapshot):
         self.enterContext(patch.dict(os.environ, {
             'ONLINE_SUITE': M.SUITE, 'ADDP_ONLINE_TEST_TENANT_ID': '2',

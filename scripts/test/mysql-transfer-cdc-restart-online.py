@@ -164,6 +164,7 @@ FROM addp_transfer.apply_positions WHERE apply_identity='{apply}'::uuid AND part
     def seed(self):
         self.record("source_prepare")
         require(self.pg_sql("SHOW wal_level;") == "logical", "business PostgreSQL lacks logical WAL")
+        self.pg_sql((self.root / "common/engine/plugins/postgresql/cdc_target_init.sql").read_text())
         self.pg_sql("CREATE TABLE public.continuous_source (id bigint PRIMARY KEY, label text NOT NULL);"
                     "INSERT INTO public.continuous_source VALUES (1,'full-kafka-cdc-initial');")
         actor, preparer, registrar = (self.actor(role) for role in ("actor", "preparer", "registrar"))
@@ -191,6 +192,7 @@ FROM addp_transfer.apply_positions WHERE apply_identity='{apply}'::uuid AND part
             "name": name, "task_type": "sync", "enabled": False, "auto_scan_metadata": False,
             "batch_size": 1000, "config": cdc.task_config("cdc", engine, None),
         }).payload["id"]
+        cdc.approve_cdc_target(preparer, self.tenant, task, engine, "continuous_cdc_target")
         self.record("task_start", task_id=task)
         actor.timeout = 60
         initial = cdc.canonical_uuid(actor.request("POST", f"{OWNER}/task-definitions/{task}/start", (200,)).payload["execution_id"])

@@ -126,7 +126,7 @@ def read_exact_record_authorization_facts(authorizer, path):
     return facts
 
 
-def source_grant_participants(authorizer, consumer, tenant_id, *, scan_preparation=False, approval_preparation=False):
+def source_grant_participants(authorizer, consumer, tenant_id, *, scan_preparation=False, approval_preparation=False, cdc_target_approval=False):
     """Verify separate tenant Users; preparation confers no consumer authority."""
     if type(tenant_id) is not int or tenant_id <= 1:
         raise RegistrationError('source Grant preparation requires a disposable nondefault Tenant')
@@ -150,7 +150,9 @@ def source_grant_participants(authorizer, consumer, tenant_id, *, scan_preparati
         expected_permissions = expected_permissions | {'meta.scan_task.execute', 'meta.scan_task.read'}
     if approval_preparation:
         expected_permissions = expected_permissions | {'system.develop_file_create_approval.create'}
-    if (type(scan_preparation) is not bool or type(approval_preparation) is not bool or initializer_id == recipient_id or permissions != expected_permissions
+    if cdc_target_approval:
+        expected_permissions = expected_permissions | {'transfer.cdc_target.approve'}
+    if (type(scan_preparation) is not bool or type(approval_preparation) is not bool or type(cdc_target_approval) is not bool or initializer_id == recipient_id or permissions != expected_permissions
         or not any(role.get('role_key') == SOURCE_INITIALIZER_ROLE for role in roles)):
         raise RegistrationError('source initializer must be separate and have the exact formal engine authorization administrator permissions')
     return initializer_id, recipient_id

@@ -140,6 +140,9 @@ func rasterHostedSourcePreparation(suite string) bool {
 }
 
 func suiteSourceInitializerPermissions(suite string) []string {
+	if suite == "cleanup-native-effects" && slices.Contains([]string{"transfer-engine", "transfer-capture-unknown"}, os.Getenv("ADDP_ONLINE_NATIVE_CASE")) {
+		return append(slices.Clone(sourceInitializerPermissions), "transfer.cdc_target.approve")
+	}
 	if suite == "raster-sample-points-persistence" {
 		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read", "system.develop_file_create_approval.create")
 	}
@@ -157,7 +160,11 @@ func suiteSourceInitializerPermissions(suite string) []string {
 	case "raster-aspect-orthogonal-persistence", "raster-hillshade-orthogonal-persistence":
 		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
 	case "raster-slope-orthogonal-persistence", "raster-sight-orthogonal-persistence", "sql-pool-consumer-flow", "transfer-continuous-events", "metric-service-revision-lifecycle":
-		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
+		permissions := append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
+		if suite == "transfer-continuous-events" {
+			permissions = append(permissions, "transfer.cdc_target.approve")
+		}
+		return permissions
 	case "vector-topology-persistence":
 		if topologyLineagePermissions(suite) {
 			return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")

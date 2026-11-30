@@ -230,6 +230,21 @@ def lifecycle_events(items, terminal=None):
         require(kinds[-1] == terminal, 'events appeared after the terminal fact')
 
 
+def approve_cdc_target(approver, tenant, task_id, engine, target_name):
+    path = f'{OWNER}/task-definitions/{task_id}/cdc-target-approval'
+    review = approver.request('GET', path, (200,)).payload
+    target = review['target']
+    expected = {'tenant_id': tenant, 'task_id': task_id, 'engine_id': engine,
+                'parent_locator': f'addp://engine/{engine}/path/public?type=schema', 'table_name': target_name}
+    require(all(target.get(k) == v for k, v in expected.items()), 'unexpected CDC approval target')
+    revision = (review.get('approval') or {}).get('revision', 0)
+    decision = {'target': target, 'decision': 'approve', 'reviewed_revision': revision,
+                'expires_at': (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+    result = approver.request('POST', path, (200,), decision).payload
+    require(result['target'] == target and result['approval']['revision'] == revision + 1,
+            'CDC approval did not bind the reviewed target revision')
+
+
 def task_config(kind, pg, kafka):
     require(kind in CDC_TASK_KINDS | {'kafka', 'kafka-graceful'} and pg > 0, 'invalid physical source identity')
     is_kafka = kind not in CDC_TASK_KINDS
@@ -2828,6 +2843,8 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         tasks.append((task_id, kind, name))
         report['resources'].append(f'{OWNER}/task-definitions/{task_id}')
         checkpoint()
+        if kind in CDC_TASK_KINDS:
+            approve_cdc_target(preparer, tenant, task_id, pg, task_config(kind, pg, kafka)['target']['name'])
         return task_id
 
     def launch(task_id, action='start', *, http_timeout=None):
@@ -2855,7 +2872,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
     try:
         phase('source_scan')
         # Scan physical PostgreSQL facts through Meta; no fabricated catalog/task/runtime rows.
-        preparing_principal, _ = REGISTRATION.source_grant_participants(preparer, client, tenant, scan_preparation=True)
+        preparing_principal, _ = REGISTRATION.source_grant_participants(preparer, client, tenant, scan_preparation=True, cdc_target_approval=True)
         scan = mutate(preparer, '/api/v1/meta/scan/run/manual',
                       {'engine_id': pg, 'scan_depth': 'deep', 'trigger_type': 'manual', 'force': True}, (201,))
         formal_source_scan_id = canonical_uuid(scan.get('execution_id'))
@@ -3122,6 +3139,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             'repeat_by_initiator_preserves_approver': True}
         report['checks'].append('cdc_distinct_approver_scan_origin_and_bidirectional_read_isolation')
         phase('cdc_resume')
+        approve_cdc_target(preparer, tenant, cdc_task, pg, 'continuous_cdc_target')
         cdc_resumed = launch(cdc_task, 'resume')
         require(cdc_resumed != cdc and detail(client, cdc_resumed).get('trigger_by') == int(initiating_user),
                 'schema approval resume reused execution identity or changed its User')

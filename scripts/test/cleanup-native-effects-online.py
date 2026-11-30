@@ -542,6 +542,9 @@ def prepare_task(user, controls, pg, kafka, kind, run_id, report, checkpoint):
     require_continuous_task_definition(created, task_id, controls.tenant)
     report['tasks'].append(task_id); checkpoint()
     report['stage'] = 'transfer_task_start'; checkpoint()
+    if kind == 'cdc':
+        approver = S.local_client(user.base_url, os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'], 30)
+        TRANSFER.approve_cdc_target(approver, controls.tenant, task_id, pg, config['target']['name'])
     started = user.request('POST', f'{TASKS}/{task_id}/start', (200,)).payload
     execution_id = S.identifier(started['execution_id'])
     report['executions'].append(execution_id); checkpoint()
