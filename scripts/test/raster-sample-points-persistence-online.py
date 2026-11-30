@@ -117,14 +117,12 @@ class PointFilePublication:
         self.directory = directory
         self.env = env
         self.meta_observer = None
+        self.production_observer = None
         self.file_fingerprints = {}
         self.evidence = {'source_grants': {}, 'approvals': {}, 'productions': {}, 'revocations': [], 'pending': []}
         self.unresolved = {}
         self.grants = registration.DevelopFileReadGrants(
             self.issuer, consumer, tenant, on_change=self.pending, scan_preparation=True, approval_preparation=True)
-        observer, identity = online_api.system_production_observer(env, tenant)
-        self.observer = BudgetClient(observer, remaining)
-        self.evidence['production_observer'] = identity
         self.write()
 
     def write(self):
@@ -175,7 +173,25 @@ class PointFilePublication:
         result_id = reference['result_id']
         if not isinstance(result_id,str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', result_id):
             raise SuiteError('production result ID invalid')
-        proof = obj(self.observer.request('GET', f'/api/v1/meta/runtime/productions/develop/{identifier}/{result_id}/basic-scan',
+        # Waiting for the initial Grant can outlast a service access token.
+        # Obtain the same qualified observer only when needed for the read.
+        now = datetime.now(timezone.utc)
+        if self.production_observer is None or self.production_observer[1] <= now + timedelta(seconds=30):
+            self.remaining()
+            observer, identity = online_api.system_production_observer(self.env, self.tenant)
+            self.remaining()
+            try:
+                expires = datetime.fromisoformat(identity['token']['expires_at'])
+                if expires.tzinfo is None or expires <= datetime.now(timezone.utc):
+                    raise ValueError()
+            except (KeyError, TypeError, ValueError):
+                raise SuiteError('production observer expiry is invalid') from None
+            qualification = {key: identity[key] for key in ('principal', 'client', 'context', 'authorization')}
+            if self.evidence.setdefault('production_observer', qualification) != qualification:
+                raise SuiteError('production observer identity or qualification changed')
+            self.production_observer = (BudgetClient(observer, self.remaining), expires)
+            self.write()
+        proof = obj(self.production_observer[0].request('GET', f'/api/v1/meta/runtime/productions/develop/{identifier}/{result_id}/basic-scan',
                                           (200,)).payload, 'formal production scan binding')
         approved = self.evidence['approvals'][identifier][0]['context']
         binding = {key: grant[key] for key in ('item_fingerprint', 'boundary_hash', 'file_composition')}

@@ -246,7 +246,7 @@ class SamplePointsWorkflowTest(unittest.TestCase):
                   'GATEWAY_URL':'mock','ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN':'test-issuer',
                   'ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600','ADDP_ONLINE_TEST_RUN_ID':'raster-sample-points-123-1','ADDP_ONLINE_ARTIFACT_DIR':str(self.root/'evidence')}
         self.relations=[]
-    def run_case(self, client=None, worker=physical):
+    def run_case(self, client=None, worker=physical, observer_factory=None):
         client=client or Client()
         def reader(env, identifier, tenant, principal, dag):
             assert tenant==2 and principal==33 and identifier in client.executions
@@ -271,11 +271,57 @@ class SamplePointsWorkflowTest(unittest.TestCase):
             'context':{'type':'tenant','tenant_id':'2'},
             'token':{'expires_at':(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()},
             'authorization':{'role_assignments':[{'role_key':'tenant.manager_runtime','permissions':['meta.catalog.read']}]}}
+        if observer_factory is None:
+            observer_factory = lambda env, tenant: (client.observer, {
+                **meta_identity, 'client': {'client_id': 'addp-system'},
+                'authorization': {'role_assignments': [
+                    {'role_key': 'tenant.system_runtime', 'permissions': ['meta.task_provider.read']}]},
+            })
         with patch.object(m.raster,'wait_lineage',side_effect=relation), \
              patch.object(m.raster,'GatewayClient',return_value=client.issuer), \
              patch.object(m.online_api,'manager_service_client',return_value=(client.meta, meta_identity)), \
-             patch.object(m.online_api,'system_production_observer',return_value=(client.observer, {'principal': 'system'})):
+             patch.object(m.online_api,'system_production_observer',side_effect=observer_factory):
             return m.run_scenario(self.root,self.env,client,worker,reader,failed_reader=failed_reader,inventory_reader=inventory_reader)
+    def test_production_observer_renews_before_expiry_without_reissuing_approvals(self):
+        client = Client()
+        issued = []
+        observed = []
+        now = [datetime(2026, 11, 30, tzinfo=timezone.utc)]
+
+        def issue(env, tenant):
+            self.assertEqual(env.get('ADDP_ONLINE_TEST_RUN_ID'), self.env['ADDP_ONLINE_TEST_RUN_ID'])
+            self.assertEqual(tenant, 2)
+            expiry = now[0] + timedelta(minutes=5)
+
+            def observe(*args):
+                if now[0] >= expiry:
+                    raise m.SuiteError('expired production observer')
+                observed.append(expiry)
+                response = client.observe_production(*args)
+                if len(observed) == 1:
+                    now[0] += timedelta(minutes=5)
+                return response
+
+            issued.append(expiry)
+            return SimpleNamespace(request=observe, timeout=30), {
+                'principal': {'id': '45', 'type': 'service_principal'},
+                'client': {'client_id': 'addp-system'},
+                'context': {'type': 'tenant', 'tenant_id': '2'},
+                'token': {'expires_at': expiry.isoformat()},
+                'authorization': {'role_assignments': [
+                    {'role_key': 'tenant.system_runtime', 'permissions': ['meta.task_provider.read']}]},
+            }
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now[0]
+
+        with patch.object(m, 'datetime', Clock):
+            report = self.run_case(client, observer_factory=issue)
+        self.assertEqual(len(issued), 2)
+        self.assertEqual(observed, [issued[0]] + [issued[1]] * 15)
+        self.assertEqual((len(client.approval), len(report['cases']), report['full_target_checks']), (42, 16, 712))
     def test_full_matrix_16_success_36_failures_712_checks_and_cleanup(self):
         client=Client();calls=[]
         def worker(*args): calls.append((args[2],list(args[3]))); return physical(*args)
