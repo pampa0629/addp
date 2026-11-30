@@ -1,18 +1,72 @@
 #!/usr/bin/env bash
-# MySQL Compose release, on a disposable GitHub runner.
+# MySQL Compose acceptance on a disposable GitHub runner or Linux VM.
 set -euo pipefail
 umask 077
 HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$HARNESS"
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
-   "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
-[[ $(git rev-parse HEAD) == "${GITHUB_SHA:?}" && -z $(git status --porcelain) && ! -e .env ]]
-[[ "${GITHUB_RUN_ID:?}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:?}" =~ ^[0-9]+$ ]]
-docker info >/dev/null
+hosted=true
+linux_session=
+if (( $# == 0 )); then
+  [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
+     "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
+  [[ $(git rev-parse HEAD) == "${GITHUB_SHA:?}" && -z $(git status --porcelain) && ! -e .env ]]
+  [[ "${GITHUB_RUN_ID:?}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:?}" =~ ^[0-9]+$ ]]
+  docker info >/dev/null
+  harness_commit=$GITHUB_SHA
+  run_id=$GITHUB_RUN_ID run_attempt=$GITHUB_RUN_ATTEMPT
+  work_root=${RUNNER_TEMP:?}
+else
+  if [[ $# != 3 || "$1" != --disposable-linux-kafka-cdc || ! "$2" =~ ^[0-9a-f]{40}$ || "$3" != /* ]]; then
+    echo "usage: $0 --disposable-linux-kafka-cdc PRODUCT_SHA /absolute/new-evidence-dir" >&2
+    exit 2
+  fi
+  if [[ "${ADDP_TEST_FULL_KAFKA_DISPOSABLE:-}" != 1 || "${GITHUB_ACTIONS:-}" == true ||
+        $(uname -sm) != 'Linux x86_64' || $(id -u) == 0 ]]; then
+    echo "full Kafka CDC requires an explicitly selected disposable x86_64 Linux VM and a non-root operator" >&2
+    exit 2
+  fi
+  hosted=false
+  harness_commit=$(git rev-parse HEAD)
+  [[ -z $(git status --porcelain) && ! -e .env ]]
+  git merge-base --is-ancestor "$2" "$harness_commit"
+  # The full release uses fixed project names and loopback ports on this VM.
+  unset DOCKER_CONTEXT
+  export DOCKER_HOST=unix:///var/run/docker.sock
+  daemon=$(docker info --format '{{.OSType}}/{{.Architecture}}')
+  containers=$(docker ps -aq)
+  volumes=$(docker volume ls -q)
+  networks=$(docker network ls --format '{{.Name}}' | LC_ALL=C sort)
+  if [[ "$daemon" != linux/x86_64 && "$daemon" != linux/amd64 ||
+        -n "$containers" || -n "$volumes" || "$networks" != $'bridge\nhost\nnone' ]]; then
+    echo "full Kafka CDC requires an empty local Docker engine (no containers, volumes or custom networks)" >&2
+    exit 2
+  fi
+  sudo -n true
+  evidence=$(realpath -m -- "$3")
+  if [[ "$evidence" == "$HARNESS" || "$evidence" == "$HARNESS/"* ]]; then
+    echo "the evidence directory must be outside the harness checkout" >&2
+    exit 2
+  fi
+  mkdir -m 700 -- "$evidence"
+  export ADDP_ONLINE_ARTIFACT_DIR="$evidence" ADDP_MYSQL_ONLINE_SUITE=full-kafka-cdc-restart
+  export ADDP_MYSQL_PRODUCT_COMMIT_INPUT="$2" ADDP_MYSQL_SEARCH_PROVIDER_INPUT=meilisearch
+  export REGISTRY=localhost:5001
+  run_id=$(date +%s)
+  run_attempt=$$
+  linux_session=$(mktemp -d)
+  trap 'rm -rf -- "$linux_session"' EXIT
+  work_root=$linux_session
+  git clone --shared --no-checkout "$HARNESS" "$work_root/mysql-kafka-product"
+  git -C "$work_root/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+fi
+
+mask_hosted_secrets() {
+  if [[ "$hosted" == true ]]; then printf '::add-mask::%s\n' "$@"; fi
+}
 
 export ADDP_DEPLOYMENT_SCOPE=system-meta-gateway ADDP_DEPLOYMENT_MODULES=
 export ADDP_MYSQL_ONLINE_SUITE="${ADDP_MYSQL_ONLINE_SUITE:-gateway}"
-export ADDP_MYSQL_PRODUCT_COMMIT="$GITHUB_SHA"
+export ADDP_MYSQL_PRODUCT_COMMIT="$harness_commit"
 full_restart=false
 full_elasticsearch=false
 full_kafka=false
@@ -39,7 +93,7 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
       full_kafka=true
       export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}" ADDP_INFRA_MESSAGE_PROVIDER=kafka
       [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-      cd "${RUNNER_TEMP:?}/mysql-kafka-product"
+      cd "$work_root/mysql-kafka-product"
       [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
     fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restart ]]; then
@@ -93,7 +147,7 @@ for owner in "${search_runtime_owners[@]}"; do
   fi
 done
 export ADDP_MYSQL_PRODUCT_DIR="$PWD"
-export ADDP_DEPLOYMENT_PROJECT="addp-mysql-platform-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+export ADDP_DEPLOYMENT_PROJECT="addp-mysql-platform-${run_id}-${run_attempt}"
 export ADDP_DEPLOYMENT_NETWORK="$ADDP_DEPLOYMENT_PROJECT" ADDP_INFRA_DATABASE_PROVIDER=mysql
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   export ADDP_DEPLOYMENT_PROJECT=addp-platform ADDP_DEPLOYMENT_NETWORK=addp-network
@@ -111,16 +165,16 @@ export ADDP_OBSERVABILITY_LOGS_ENABLED=false
 
 artifacts="${ADDP_ONLINE_ARTIFACT_DIR:?}"
 mkdir -p "$artifacts"
-work=$(mktemp -d "${RUNNER_TEMP:?}/addp-mysql-platform.XXXXXXXX")
+work=$(mktemp -d "$work_root/addp-mysql-platform.XXXXXXXX")
 export ADDP_ONLINE_SECRET_DIR="$work"
-export ADDP_MYSQL_FIXTURE_PROJECT="addp-mysql-platform-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-infra"
+export ADDP_MYSQL_FIXTURE_PROJECT="addp-mysql-platform-${run_id}-${run_attempt}-infra"
 export ADDP_MYSQL_FIXTURE_NETWORK="$ADDP_DEPLOYMENT_NETWORK"
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   export ADDP_MYSQL_FIXTURE_NETWORK="$ADDP_MYSQL_FIXTURE_PROJECT"
 fi
 if [[ "$ADDP_DEPLOYMENT_MODULES" == develop,security ]]; then
-  export ADDP_ONLINE_TEST_RUN_ID="develop-file-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-  export GEOPYTHON_FIXTURE_TAG="hosted-${GITHUB_SHA}"
+  export ADDP_ONLINE_TEST_RUN_ID="develop-file-${run_id}-${run_attempt}"
+  export GEOPYTHON_FIXTURE_TAG="hosted-${harness_commit}"
 fi
 develop_file_fixture() {
   # These flags select the fixture's Hosted guard. The limited release uses
@@ -160,7 +214,7 @@ stage=fixture
 record_standard_progress() {
   if [[ "$standard_restart" == true ]]; then
     printf 'source_commit=%s\nharness_commit=%s\nlast_entered_stage=%s\n' \
-      "$ADDP_MYSQL_PRODUCT_COMMIT" "$GITHUB_SHA" "$stage" > "$artifacts/progress.txt"
+      "$ADDP_MYSQL_PRODUCT_COMMIT" "$harness_commit" "$stage" > "$artifacts/progress.txt"
   fi
 }
 record_standard_progress
@@ -311,10 +365,14 @@ for message in sorted(messages):
   done
   rm -rf -- "$work" || cleanup_status=failed
   rm -f -- .env || cleanup_status=failed
+  if [[ -n "$linux_session" ]]; then
+    cd "$HARNESS"
+    sudo -n rm -rf -- "$linux_session" || cleanup_status=failed
+  fi
   local result=failed
   if [[ "$status" == 0 && "$cleanup_status" == passed ]]; then result=passed; fi
   printf 'source_commit=%s\nharness_commit=%s\nprovider=mysql\nstage=%s\nresult=%s\ncleanup=%s\n' \
-    "$ADDP_MYSQL_PRODUCT_COMMIT" "$GITHUB_SHA" "$stage" "$result" "$cleanup_status" | tee "$artifacts/summary.txt"
+    "$ADDP_MYSQL_PRODUCT_COMMIT" "$harness_commit" "$stage" "$result" "$cleanup_status" | tee "$artifacts/summary.txt"
   [[ "$cleanup_status" == passed ]] || exit 1
   exit "$status"
 }
@@ -368,7 +426,7 @@ lines = [line for line in env_file.read_text().splitlines() if line.partition("=
 lines.extend(f"{key}={shlex.quote(os.environ[key])}" for key in keys)
 env_file.write_text("\n".join(lines) + "\n")
 PY
-if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
+if [[ "$ADDP_DEPLOYMENT_SCOPE" == full && "$hosted" == true ]]; then
   (
     source .env
     while IFS='=' read -r key _; do
@@ -435,7 +493,7 @@ fi
 if [[ "$full_kafka" == true ]]; then
   export ADDP_TEST_CDC_SOURCE_PASSWORD
   ADDP_TEST_CDC_SOURCE_PASSWORD=$(openssl rand -hex 24)
-  printf '::add-mask::%s\n' "$ADDP_TEST_CDC_SOURCE_PASSWORD"
+  mask_hosted_secrets "$ADDP_TEST_CDC_SOURCE_PASSWORD"
   fixture_compose+=(--profile kafka-cdc)
 fi
 cat > "$work/compose.yml" <<'YAML'
@@ -604,7 +662,7 @@ YAML
 fi
 
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
-  export ADDP_ONLINE_TEST_RUN_ID="manager-maintenance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+  export ADDP_ONLINE_TEST_RUN_ID="manager-maintenance-${run_id}-${run_attempt}"
   export ADDP_MANAGER_FAULT_CONFIG="$work/search-fault.json" ADDP_MANAGER_FAULT_SCRIPT="$HARNESS/scripts/test/native-effect-proxy.py"
   python3 - <<'PYFAULT'
 import json
@@ -734,13 +792,13 @@ release_started=true
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-system-diagnostic ]]; then
   # Reproduce the System bootstrap command with the root Compose environment.
   # The full manifest is required by prod/start.sh and includes every Runtime.
-  export IMAGE_TAG="$GITHUB_SHA" REGISTRY=localhost:5001
+  export IMAGE_TAG="$harness_commit" REGISTRY=localhost:5001
   make build BUILD_ARGS='--services system-backend'
   make build-images IMAGE_BUILD_ARGS="--force --services system-backend,runtime-log --tag $IMAGE_TAG --registry $REGISTRY" <<<2
   PROJECT_ROOT="$PWD"
   source scripts/utils/observability-env.sh
   addp_prepare_observability_env "$PWD/.env"
-  export IMAGE_TAG="$GITHUB_SHA"
+  export IMAGE_TAG="$harness_commit"
   system_image=$(docker image inspect --format '{{.Id}}' "$REGISTRY/addp-system-backend:$IMAGE_TAG")
   pruner_image=$(docker image inspect --format '{{.Id}}' "$REGISTRY/addp-runtime-log:$IMAGE_TAG")
   python3 -c '
@@ -1229,7 +1287,7 @@ if [[ "$full_restart" == true ]]; then
       name="ADDP_TEST_MYSQL_CDC_${role}_PASSWORD"
       value=$(openssl rand -hex 24)
       export "$name=$value"
-      printf '::add-mask::%s\n' "$value"
+      mask_hosted_secrets "$value"
     done
     unset value name role
     bootstrap_mysql_iam

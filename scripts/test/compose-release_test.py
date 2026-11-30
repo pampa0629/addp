@@ -28,6 +28,50 @@ IMAGE_ID = "sha256:" + "c" * 64
 
 
 class HostedMySQLReleaseTest(unittest.TestCase):
+    def test_full_kafka_disposable_linux_rejects_shared_docker_and_keeps_hosted_guard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            entry = root / "scripts/test/compose-mysql-platform-online.sh"
+            entry.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / entry.relative_to(root), entry)
+            commands = root / "commands"
+            commands.mkdir()
+            commit = "a" * 40
+            stubs = {
+                "git": f'case "$1" in rev-parse) echo {commit} ;; status|merge-base) ;; *) exit 97 ;; esac',
+                "uname": "echo Linux x86_64",
+                "id": "echo 1000",
+                "docker": """printf '%s\n' "$*" >> "$DOCKER_CALLS"
+case "$*" in
+  'info --format {{.OSType}}/{{.Architecture}}') echo linux/x86_64 ;;
+  'ps -aq') echo existing-container ;;
+  'volume ls -q') ;;
+  'network ls --format {{.Name}}') printf 'bridge\nhost\nnone\n' ;;
+  *) exit 97 ;;
+esac""",
+            }
+            for name, source in stubs.items():
+                path = commands / name
+                path.write_text("#!/bin/sh\n" + source + "\n")
+                path.chmod(0o700)
+            evidence, calls = root / "evidence", root / "docker-calls"
+            env = {"PATH": f"{commands}:{os.environ['PATH']}", "DOCKER_CALLS": str(calls),
+                   "ADDP_TEST_FULL_KAFKA_DISPOSABLE": "1"}
+            hosted = subprocess.run(["bash", entry], env=env, capture_output=True, text=True)
+            self.assertNotEqual(hosted.returncode, 0)
+            self.assertFalse(calls.exists())
+            shared = subprocess.run(
+                ["bash", entry, "--disposable-linux-kafka-cdc", commit, evidence],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(shared.returncode, 2)
+            self.assertIn("requires an empty local Docker engine", shared.stderr)
+            self.assertFalse(evidence.exists())
+            self.assertEqual(calls.read_text().splitlines(), [
+                "info --format {{.OSType}}/{{.Architecture}}", "ps -aq",
+                "volume ls -q", "network ls --format {{.Name}}",
+            ])
+
     def test_full_kafka_cycle_keeps_original_task_and_rejects_an_offline_checkpoint_change(self):
         cdc = importlib.import_module("scripts.test.mysql-transfer-cdc-restart-online")
         initial = "bc7f2f45-9c03-41f9-add9-6fc59a3d6fea"
