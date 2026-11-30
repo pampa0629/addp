@@ -124,6 +124,8 @@
 
 两端对照任务的四类资源都保留，停止后新增的源端标记由对照任务原执行同步到了目标表。Connect 配置、位点、状态三个共享主题仍分别为 1、25、5 个分区。两份归档保留了任务及执行 ID、退出与清理时间和物理资源清单。[Kafka 正常停止归档](https://github.com/pampa0629/addp/actions/runs/46278212311/artifacts/15317606134) · [Redpanda 正常停止归档](https://github.com/pampa0629/addp/actions/runs/46278212311/artifacts/15317515688)
 
+平台整套停启时，正式 `scripts/prod/stop.sh` 停止应用和 Runtime，Kafka 和 Connect 继续运行。在产品 `3fdbe9a1c` 的 GitHub 独占 full 部署中，首行同步后，旧执行以 `worker_shutdown` 主动确认退出。停机期间源表新增的标记已进入原主题分区 0 的位点 5，此时目标表中标记为 0 条，Transfer 与目标账本的 `next_offset` 都为 5。普通 `scripts/prod/start.sh` 后，新执行关联原执行，沿用任务 1 的捕获代次 1、原主题和 Connect 配置。两份账本均推进至 6，目标表中该标记恰有 1 条。[Apache Kafka 全量部署停启归档](https://github.com/pampa0629/addp/actions/runs/46345836054/artifacts/15347727479)
+
 ### CDC 留存与容量
 
 4. 任务级 CDC topic 固定命名为 `__addp_cdc.<tenant_id>.<task_id>.<capture_generation>`，第一版 1 partition、`cleanup.policy=delete`、默认 `retention.ms=604800000`（7 天）。生产必须同时配置并校验 `retention.bytes`；time/bytes 任一先到即构成真实恢复边界。
