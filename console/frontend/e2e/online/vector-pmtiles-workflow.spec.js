@@ -18,22 +18,65 @@ async function verifyTileService(page, api, evidence) {
   expect(published.status).toBe('active')
   expect(published.layers[0].layer_name).toBe(evidence.layer)
   const gateway = process.env.GATEWAY_URL
-  const urls = {
+  const tileURLs = {
     xyz: new URL(`/tiles/${serviceName}/${evidence.layer}/5/26/13.mvt`, gateway).href,
     ogc_tiles: new URL(`/ogc/tiles/${serviceName}/tiles/${evidence.layer}/WebMercatorQuad/5/13/26`, gateway).href
   }
+  const capabilitiesURL = new URL(`/wmts/${serviceName}`, gateway).href
   const report = { run_id: evidence.run_id, principal_id: evidence.principal_id, tenant_id: evidence.tenant_id,
-    service_id: published.id, item_locator: locator, urls, archive_tile_sha256: evidence.tile_sha256, phases: [] }
+    service_id: published.id, item_locator: locator, urls: { ...tileURLs, wmts_capabilities: capabilitiesURL }, archive_tile_sha256: evidence.tile_sha256, phases: [] }
   const reportPath = resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'pmtiles-service-lifecycle.json')
+  const tileContentType = 'application/vnd.mapbox-vector-tile'
+  const readOptions = { maxRedirects: 0, headers: { 'Cache-Control': 'no-cache' } }
   const verifyPhase = async (session, name, service, status, enabled) => {
     expect(service.id).toBe(published.id)
     expect(service.status).toBe(status)
     const phase = { name, service_status: service.status, reads: {} }
     report.phases.push(phase)
-    for (const [protocol, url] of Object.entries(urls)) {
+    const capabilities = await session.get(capabilitiesURL, readOptions)
+    const xml = await capabilities.text()
+    const metadata = await page.evaluate(({ xml, layerName }) => {
+      const document = new DOMParser().parseFromString(xml, 'application/xml')
+      const root = document.documentElement
+      const child = (parent, name) => [...(parent?.children ?? [])].find(element => element.localName === name)
+      const layer = [...(child(root, 'Contents')?.children ?? [])]
+        .find(element => element.localName === 'Layer' && child(element, 'Identifier')?.textContent === layerName)
+      const resource = child(layer, 'ResourceURL')
+      return {
+        root: root.localName,
+        namespace: root.namespaceURI,
+        version: root.getAttribute('version'),
+        exception: child(root, 'Exception')?.getAttribute('exceptionCode'),
+        matrix_set: child(child(layer, 'TileMatrixSetLink'), 'TileMatrixSet')?.textContent,
+        resource_type: resource?.getAttribute('resourceType'),
+        format: resource?.getAttribute('format'),
+        template: resource?.getAttribute('template')
+      }
+    }, { xml, layerName: evidence.layer })
+    const wmtsStatus = status === 'inactive' ? 503 : enabled.xyz ? 200 : 404
+    const contentType = capabilities.headers()['content-type']
+    phase.reads.wmts_capabilities = { status: capabilities.status(), content_type: contentType, ...metadata }
+    writeFileSync(reportPath, JSON.stringify(report, null, 2))
+    expect(capabilities.url()).toBe(capabilitiesURL)
+    expect(capabilities.status(), `${name} WMTS Capabilities`).toBe(wmtsStatus)
+    expect(contentType).toContain('application/xml')
+    if (wmtsStatus === 200) {
+      expect(metadata).toMatchObject({ root: 'Capabilities', namespace: 'http://www.opengis.net/wmts/1.0',
+        version: '1.0.0', matrix_set: 'WebMercatorQuad', resource_type: 'tile', format: tileContentType })
+      expect(metadata.template).toContain('{TileMatrix}/{TileCol}/{TileRow}.mvt')
+      const tileURL = metadata.template.replace('{TileMatrix}', '5').replace('{TileCol}', '26').replace('{TileRow}', '13')
+      expect(tileURL).toBe(tileURLs.xyz)
+      report.urls.wmts_tile = tileURL
+    } else {
+      expect(metadata.root).toBe('ExceptionReport')
+      expect(metadata.exception).toBe(wmtsStatus === 503 ? 'ServiceUnavailable' : 'ServiceNotFound')
+    }
+    // The advertised WMTS tile URL is the XYZ URL. Keep requesting it when Capabilities is unavailable.
+    for (const protocol of Object.keys(tileURLs)) {
+      const url = protocol === 'xyz' ? report.urls.wmts_tile : tileURLs.ogc_tiles
       expect(service.protocols[protocol]).toEqual({ ...published.protocols[protocol], enabled: enabled[protocol] })
       const expectedStatus = status === 'inactive' ? 503 : enabled[protocol] ? 200 : 404
-      const response = await session.get(url, { maxRedirects: 0, headers: { 'Cache-Control': 'no-cache' } })
+      const response = await session.get(url, readOptions)
       const read = { enabled: service.protocols[protocol].enabled, status: response.status(), content_type: response.headers()['content-type'] }
       if (read.status === 200) {
         const body = await response.body()
@@ -45,7 +88,7 @@ async function verifyTileService(page, api, evidence) {
       expect(response.url()).toBe(url)
       expect(read.status, `${name} ${protocol}`).toBe(expectedStatus)
       if (expectedStatus === 200) {
-        expect(read.content_type).toContain('application/vnd.mapbox-vector-tile')
+        expect(read.content_type).toContain(tileContentType)
         expect(read.bytes).toBeGreaterThan(0)
         expect(read.sha256).toBe(evidence.tile_sha256)
       } else {
