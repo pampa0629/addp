@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/addp/common/datatype"
@@ -13,15 +14,7 @@ import (
 
 func (p *Plugin) ListChildren(ctx context.Context, connInfo plugin.ConnectionInfo, parent plugin.EngineCatalogPath, _ plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
 	if plugin.IsEngineCatalogRootPath(parent) {
-		schema, err := p.currentSchema(ctx, connInfo)
-		if err != nil {
-			return nil, err
-		}
-		count, err := p.tableCount(ctx, connInfo, schema)
-		if err != nil {
-			return nil, err
-		}
-		return []plugin.EngineCatalogEntry{plugin.TabularNamespaceCatalogEntry(parent, plugin.EngineCatalogTermSchema, schema, count)}, nil
+		return p.listCatalogSchemas(ctx, connInfo, parent)
 	}
 	segments := plugin.EngineCatalogPathWithoutRoot(parent).Segments
 	if len(segments) != 1 || segments[0].Term != plugin.EngineCatalogTermSchema {
@@ -36,13 +29,7 @@ func (p *Plugin) ResolvePath(ctx context.Context, connInfo plugin.ConnectionInfo
 	}
 	segments := plugin.EngineCatalogPathWithoutRoot(path).Segments
 	if len(segments) == 1 {
-		schema, err := p.currentSchema(ctx, connInfo)
-		if err != nil {
-			return nil, err
-		}
-		if schema != segments[0].Name {
-			return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorNotFound, fmt.Errorf("DM8 schema %q is not visible", segments[0].Name))
-		}
+		schema := segments[0].Name
 		count, err := p.tableCount(ctx, connInfo, schema)
 		if err != nil {
 			return nil, err
@@ -113,7 +100,7 @@ func (p *Plugin) currentSchema(ctx context.Context, connInfo plugin.ConnectionIn
 	}
 	defer db.Close()
 	var schema string
-	if err := db.QueryRowContext(ctx, "SELECT USER FROM DUAL").Scan(&schema); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT USER").Scan(&schema); err != nil {
 		return "", fmt.Errorf("query DM8 current schema: %w", err)
 	}
 	return strings.TrimSpace(schema), nil
@@ -130,18 +117,59 @@ func (p *Plugin) requireCurrentSchema(ctx context.Context, connInfo plugin.Conne
 	return nil
 }
 
-func (p *Plugin) tableCount(ctx context.Context, connInfo plugin.ConnectionInfo, schema string) (int, error) {
-	if err := p.requireCurrentSchema(ctx, connInfo, schema); err != nil {
-		return 0, err
+// The SYSDBA histogram table and objects in SYS belong to the native dictionary.
+const dm8VisibleCatalogObjects = `objects.object_type IN ('TABLE', 'VIEW')
+	AND objects.owner <> 'SYS' AND (objects.owner <> 'SYSDBA' OR objects.object_name <> '##HISTOGRAMS_TABLE')`
+
+func (p *Plugin) listCatalogSchemas(ctx context.Context, connInfo plugin.ConnectionInfo, root plugin.EngineCatalogPath) ([]plugin.EngineCatalogEntry, error) {
+	db, err := p.openDB(connInfo)
+	if err != nil {
+		return nil, err
 	}
+	defer db.Close()
+	var owned string
+	if err := db.QueryRowContext(ctx, "SELECT USER").Scan(&owned); err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, "SELECT objects.owner, COUNT(*) FROM SYS.ALL_OBJECTS objects WHERE "+dm8VisibleCatalogObjects+" GROUP BY objects.owner")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []plugin.EngineCatalogEntry
+	ownedVisible := false
+	for rows.Next() {
+		var schema string
+		var count int
+		if err := rows.Scan(&schema, &count); err != nil {
+			return nil, err
+		}
+		ownedVisible = ownedVisible || schema == owned
+		entries = append(entries, plugin.TabularNamespaceCatalogEntry(root, plugin.EngineCatalogTermSchema, schema, count))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !ownedVisible {
+		entries = append(entries, plugin.TabularNamespaceCatalogEntry(root, plugin.EngineCatalogTermSchema, owned, 0))
+	}
+	slices.SortFunc(entries, func(a, b plugin.EngineCatalogEntry) int { return strings.Compare(a.Name, b.Name) })
+	return entries, nil
+}
+
+func (p *Plugin) tableCount(ctx context.Context, connInfo plugin.ConnectionInfo, schema string) (int, error) {
 	db, err := p.openDB(connInfo)
 	if err != nil {
 		return 0, err
 	}
 	defer db.Close()
 	var count int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM USER_OBJECTS WHERE OBJECT_TYPE IN ('TABLE', 'VIEW')").Scan(&count); err != nil {
+	var owned string
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*), USER FROM SYS.ALL_OBJECTS objects WHERE "+dm8VisibleCatalogObjects+" AND objects.owner = ?", schema).Scan(&count, &owned); err != nil {
 		return 0, fmt.Errorf("count DM8 catalog tables: %w", err)
+	}
+	if count == 0 && schema != owned {
+		return 0, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorNotFound, fmt.Errorf("DM8 schema %q is not visible", schema))
 	}
 	return count, nil
 }
@@ -159,10 +187,10 @@ const damengTableCatalogSelect = `
 		SELECT objects.object_name,
 		       CASE objects.object_type WHEN 'TABLE' THEN 'table' ELSE 'view' END,
 		       comments_view.comments, tables_view.num_rows, objects.created, objects.last_ddl_time
-		  FROM user_objects objects
-		  LEFT JOIN user_tab_comments comments_view ON comments_view.table_name = objects.object_name
-		  LEFT JOIN user_tables tables_view ON tables_view.table_name = objects.object_name
-		 WHERE objects.object_type IN ('TABLE', 'VIEW')`
+		  FROM SYS.ALL_OBJECTS objects
+		  LEFT JOIN SYS.ALL_TAB_COMMENTS comments_view ON comments_view.owner = objects.owner AND comments_view.table_name = objects.object_name
+		  LEFT JOIN SYS.ALL_TABLES tables_view ON tables_view.owner = objects.owner AND tables_view.table_name = objects.object_name
+		 WHERE ` + dm8VisibleCatalogObjects + ` AND objects.owner = ?`
 
 func (row tableRow) tableInfo() *datatype.TableInfo {
 	info := &datatype.TableInfo{Name: row.name, Kind: row.kind, Comment: row.comment.String}
@@ -182,15 +210,12 @@ func (row tableRow) tableInfo() *datatype.TableInfo {
 }
 
 func (p *Plugin) listTables(ctx context.Context, connInfo plugin.ConnectionInfo, schema string) ([]tableRow, error) {
-	if err := p.requireCurrentSchema(ctx, connInfo, schema); err != nil {
-		return nil, err
-	}
 	db, err := p.openDB(connInfo)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.QueryContext(ctx, damengTableCatalogSelect+" ORDER BY objects.object_name")
+	rows, err := db.QueryContext(ctx, damengTableCatalogSelect+" ORDER BY objects.object_name", schema)
 	if err != nil {
 		return nil, fmt.Errorf("list DM8 tables: %w", err)
 	}
@@ -223,22 +248,19 @@ func (p *Plugin) listTableEntries(ctx context.Context, connInfo plugin.Connectio
 }
 
 func (p *Plugin) tableInfo(ctx context.Context, connInfo plugin.ConnectionInfo, schema, table string) (*datatype.TableInfo, error) {
-	if err := p.requireCurrentSchema(ctx, connInfo, schema); err != nil {
-		return nil, err
-	}
 	db, err := p.openDB(connInfo)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	return getTableInfo(ctx, db, table)
+	return getTableInfo(ctx, db, schema, table)
 }
 
-func getTableInfo(ctx context.Context, db *sql.DB, table string) (*datatype.TableInfo, error) {
+func getTableInfo(ctx context.Context, db *sql.DB, schema, table string) (*datatype.TableInfo, error) {
 	var row tableRow
-	err := db.QueryRowContext(ctx, damengTableCatalogSelect+" AND objects.object_name = ?", table).Scan(&row.name, &row.kind, &row.comment, &row.numRows, &row.createdAt, &row.updatedAt)
+	err := db.QueryRowContext(ctx, damengTableCatalogSelect+" AND objects.object_name = ?", schema, table).Scan(&row.name, &row.kind, &row.comment, &row.numRows, &row.createdAt, &row.updatedAt)
 	if err == sql.ErrNoRows {
-		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorNotFound, fmt.Errorf("DM8 table %q not found in authenticated schema", table))
+		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorNotFound, fmt.Errorf("DM8 table %q not found in the requested schema", table))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get DM8 table: %w", err)
@@ -247,9 +269,6 @@ func getTableInfo(ctx context.Context, db *sql.DB, table string) (*datatype.Tabl
 }
 
 func (p *Plugin) listColumns(ctx context.Context, connInfo plugin.ConnectionInfo, schema, table string) ([]datatype.FieldInfo, error) {
-	if err := p.requireCurrentSchema(ctx, connInfo, schema); err != nil {
-		return nil, err
-	}
 	db, err := p.openDB(connInfo)
 	if err != nil {
 		return nil, err
@@ -260,21 +279,24 @@ func (p *Plugin) listColumns(ctx context.Context, connInfo plugin.ConnectionInfo
 		       columns_view.data_precision, columns_view.data_scale, columns_view.nullable,
 		       columns_view.column_id, columns_view.data_default, comments_view.comments,
 		       CASE WHEN primary_keys.column_name IS NULL THEN 0 ELSE 1 END
-		  FROM user_tab_columns columns_view
-		  LEFT JOIN user_col_comments comments_view
-		    ON comments_view.table_name = columns_view.table_name
+		  FROM SYS.ALL_TAB_COLUMNS columns_view
+		  LEFT JOIN SYS.ALL_COL_COMMENTS comments_view
+		    ON comments_view.owner = columns_view.owner
+		   AND comments_view.table_name = columns_view.table_name
 		   AND comments_view.column_name = columns_view.column_name
 		  LEFT JOIN (
-		       SELECT constraint_columns.table_name, constraint_columns.column_name
-		         FROM user_constraints constraints_view
-		         JOIN user_cons_columns constraint_columns
-		           ON constraint_columns.constraint_name = constraints_view.constraint_name
+		       SELECT constraint_columns.owner, constraint_columns.table_name, constraint_columns.column_name
+		         FROM SYS.ALL_CONSTRAINTS constraints_view
+		         JOIN SYS.ALL_CONS_COLUMNS constraint_columns
+		           ON constraint_columns.owner = constraints_view.owner
+		           AND constraint_columns.constraint_name = constraints_view.constraint_name
 		        WHERE constraints_view.constraint_type = 'P'
 		  ) primary_keys
-		    ON primary_keys.table_name = columns_view.table_name
+		    ON primary_keys.owner = columns_view.owner
+		   AND primary_keys.table_name = columns_view.table_name
 		   AND primary_keys.column_name = columns_view.column_name
-		 WHERE columns_view.table_name = ?
-		 ORDER BY columns_view.column_id`, table)
+		 WHERE columns_view.owner = ? AND columns_view.table_name = ?
+		 ORDER BY columns_view.column_id`, schema, table)
 	if err != nil {
 		return nil, fmt.Errorf("list DM8 columns: %w", err)
 	}
@@ -340,9 +362,6 @@ func commonFieldType(native string) datatype.FieldType {
 }
 
 func (p *Plugin) listConstraints(ctx context.Context, connInfo plugin.ConnectionInfo, schema, table string) ([]plugin.ConstraintFacts, error) {
-	if err := p.requireCurrentSchema(ctx, connInfo, schema); err != nil {
-		return nil, err
-	}
 	db, err := p.openDB(connInfo)
 	if err != nil {
 		return nil, err
@@ -350,12 +369,13 @@ func (p *Plugin) listConstraints(ctx context.Context, connInfo plugin.Connection
 	defer db.Close()
 	rows, err := db.QueryContext(ctx, `
 		SELECT constraints_view.constraint_name, constraints_view.constraint_type, constraint_columns.column_name
-		  FROM user_constraints constraints_view
-		  JOIN user_cons_columns constraint_columns
-		    ON constraint_columns.constraint_name = constraints_view.constraint_name
-		 WHERE constraints_view.table_name = ?
+		  FROM SYS.ALL_CONSTRAINTS constraints_view
+		  JOIN SYS.ALL_CONS_COLUMNS constraint_columns
+		    ON constraint_columns.owner = constraints_view.owner
+		           AND constraint_columns.constraint_name = constraints_view.constraint_name
+		 WHERE constraints_view.owner = ? AND constraints_view.table_name = ?
 		   AND constraints_view.constraint_type IN ('P', 'U')
-		 ORDER BY constraints_view.constraint_name, constraint_columns.position`, table)
+		 ORDER BY constraints_view.constraint_name, constraint_columns.position`, schema, table)
 	if err != nil {
 		return nil, fmt.Errorf("list DM8 constraints: %w", err)
 	}

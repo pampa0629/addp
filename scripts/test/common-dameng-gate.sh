@@ -14,6 +14,8 @@ WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-common-dameng.XXXXXX")
 DRIVER_ZIP=$WORK_DIR/dm-go-driver.zip
 DRIVER_DIR=$WORK_DIR/driver
 TEST_CONTAINER_OWNED=false
+READER_OWNED=false
+READER_USER=
 
 fail() {
     echo "Common DM8 gate failed: $*" >&2
@@ -29,6 +31,15 @@ cleanup() {
             docker rm --force "$TEST_CONTAINER" >/dev/null 2>&1 || status=1
         fi
         docker container inspect "$TEST_CONTAINER" >/dev/null 2>&1 && status=1
+    fi
+    if [ "$READER_OWNED" = true ]; then
+        reader_cleanup=$(printf 'DROP USER "%s";\nSELECT COUNT(*) AS READER_REMAINING FROM SYS.DBA_USERS WHERE USERNAME=\x27%s\x27;\nEXIT\n' "$READER_USER" "$READER_USER" | dameng_disql "$DATABASE_CONTAINER" 2>&1)
+        if grep -Eq '\[-[0-9]+\]' <<< "$reader_cleanup" || ! grep -Eq '^[[:space:]]*1[[:space:]]+0[[:space:]]*$' <<< "$reader_cleanup"; then
+            echo "Common DM8 gate failed: isolated reader cleanup was not proven" >&2
+            status=1
+        else
+            echo "DM8 isolated source reader cleanup passed; remaining=0"
+        fi
     fi
     chmod -R u+rwX "$WORK_DIR" >/dev/null 2>&1 || true
     rm -rf "$WORK_DIR"
@@ -49,7 +60,7 @@ if [ "$#" -gt 0 ]; then
     done
 fi
 
-for command in docker unzip; do
+for command in docker unzip openssl; do
     command -v "$command" >/dev/null 2>&1 || fail "$command is required"
 done
 
@@ -75,6 +86,20 @@ mkdir -p "$DRIVER_DIR"
 unzip -q "$DRIVER_ZIP" -d "$DRIVER_DIR"
 [ -f "$DRIVER_DIR/dm/go.mod" ] || fail "official Go driver module is missing"
 
+READER_USER="ADDP_READ_$(openssl rand -hex 10 | tr '[:lower:]' '[:upper:]')"
+READER_PASSWORD="Ab9_$(openssl rand -hex 16)"
+reader_creation=$(printf 'CREATE USER "%s" IDENTIFIED BY "%s";\nEXIT\n' "$READER_USER" "$READER_PASSWORD" | dameng_disql "$DATABASE_CONTAINER" 2>&1) || fail 'cannot create the isolated source reader'
+if grep -Eq '\[-[0-9]+\]' <<< "$reader_creation" || ! grep -Fq 'executed successfully' <<< "$reader_creation"; then
+    fail 'cannot create the isolated source reader'
+fi
+READER_OWNED=true
+unset reader_creation
+reader_grants=$(printf 'GRANT CREATE SESSION TO "%s";\nGRANT SELECT ON ADDP_BUSINESS.ADDP_RELATIONAL_SAMPLE TO "%s";\nGRANT SELECT ON ADDP_BUSINESS.ADDP_ENGINE_PROBE TO "%s";\nEXIT\n' "$READER_USER" "$READER_USER" "$READER_USER" | dameng_disql "$DATABASE_CONTAINER" 2>&1) || fail 'cannot grant the isolated source reader access'
+if grep -Eq '\[-[0-9]+\]' <<< "$reader_grants" || [ "$(grep -c 'executed successfully' <<< "$reader_grants")" -ne 3 ]; then
+    fail 'cannot grant the isolated source reader access'
+fi
+unset reader_grants
+
 TEST_CONTAINER_OWNED=true
 docker run --rm \
     --name "$TEST_CONTAINER" \
@@ -87,6 +112,8 @@ docker run --rm \
     --env ADDP_TEST_DAMENG_PORT="$DAMENG_DATABASE_PORT" \
     --env ADDP_TEST_DAMENG_USER="$DAMENG_BUSINESS_USER" \
     --env ADDP_TEST_DAMENG_PASSWORD="$DAMENG_BUSINESS_PASSWORD" \
+    --env ADDP_TEST_DAMENG_READER_USER="$READER_USER" \
+    --env ADDP_TEST_DAMENG_READER_PASSWORD="$READER_PASSWORD" \
     --env GOTOOLCHAIN=local \
     --workdir /workspace/common \
     "$GO_TEST_IMAGE" \
@@ -95,7 +122,7 @@ docker run --rm \
         cd /tmp/common
         go mod edit -require=dm@v0.0.0 -replace=dm=/opt/dm-driver
         go test -tags dameng_official ./engine/plugins/dameng ./engine/plugins/builtin/general \
-            -run "^TestIntegrationDM8(ProviderContract|TypedJSONWrites)$|^TestGeneralBuiltinPluginsRegistered$" \
+            -run "^TestIntegrationDM8(ProviderContract|TypedJSONWrites|GuardedQueryRead)$|^TestGeneralBuiltinPluginsRegistered$|^TestDM8(SelectReadSets|ExactTableSummaryQuery)$" \
             -count=1 -v
     ' 2>&1 | tee "$WORK_DIR/provider.log"
 

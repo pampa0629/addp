@@ -71,44 +71,45 @@ func TestDM8ExactTableSummaryQuery(t *testing.T) {
 	}
 	defer db.Close()
 	for _, statement := range []string{
-		`CREATE TABLE user_objects (object_name TEXT, object_type TEXT, created TIMESTAMP, last_ddl_time TIMESTAMP)`,
-		`CREATE TABLE user_tab_comments (table_name TEXT, comments TEXT)`,
-		`CREATE TABLE user_tables (table_name TEXT, num_rows INTEGER)`,
+		`ATTACH DATABASE ':memory:' AS SYS`,
+		`CREATE TABLE SYS.all_objects (owner TEXT, object_name TEXT, object_type TEXT, created TIMESTAMP, last_ddl_time TIMESTAMP)`,
+		`CREATE TABLE SYS.all_tab_comments (owner TEXT, table_name TEXT, comments TEXT)`,
+		`CREATE TABLE SYS.all_tables (owner TEXT, table_name TEXT, num_rows INTEGER)`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, name := range []string{"UPPER", "upper", "MiXeD", `quoted'"table`} {
-		if _, err := db.Exec("INSERT INTO user_objects (object_name,object_type) VALUES (?,'TABLE')", name); err != nil {
+		if _, err := db.Exec("INSERT INTO SYS.all_objects (owner,object_name,object_type) VALUES ('BUSINESS',?,'TABLE')", name); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("INSERT INTO user_tab_comments VALUES (?,?)", name, name+" comment"); err != nil {
+		if _, err := db.Exec("INSERT INTO SYS.all_tab_comments VALUES ('BUSINESS',?,?)", name, name+" comment"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("INSERT INTO user_tables VALUES (?,5)", name); err != nil {
+		if _, err := db.Exec("INSERT INTO SYS.all_tables VALUES ('BUSINESS',?,5)", name); err != nil {
 			t.Fatal(err)
 		}
-		info, err := getTableInfo(t.Context(), db, name)
+		info, err := getTableInfo(t.Context(), db, "BUSINESS", name)
 		if err != nil || info == nil || info.Name != name || info.Comment != name+" comment" || info.EstimatedRowCount == nil || *info.EstimatedRowCount != 5 || info.RowCount != nil || len(info.Fields) != 0 || len(info.PrimaryKey) != 0 {
 			t.Fatalf("exact summary %q: %+v %v", name, info, err)
 		}
 	}
 	for _, name := range []string{"missing", "Upper", "MIXED", `upper' OR 1=1 --`} {
-		if info, err := getTableInfo(t.Context(), db, name); info != nil || !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
+		if info, err := getTableInfo(t.Context(), db, "BUSINESS", name); info != nil || !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
 			t.Fatalf("missing name %q resolved: %+v %v", name, info, err)
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO user_objects (object_name,object_type) VALUES ('not_a_table','INDEX')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO SYS.all_objects (owner,object_name,object_type) VALUES ('BUSINESS','not_a_table','INDEX')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := getTableInfo(t.Context(), db, "not_a_table"); !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
+	if _, err := getTableInfo(t.Context(), db, "BUSINESS", "not_a_table"); !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
 		t.Fatalf("non-tabular object resolved: %v", err)
 	}
-	if _, err := db.Exec("DROP TABLE user_objects"); err != nil {
+	if _, err := db.Exec("DROP TABLE SYS.all_objects"); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := getTableInfo(t.Context(), db, "upper"); info != nil || err == nil || errors.Is(err, sql.ErrNoRows) || plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
+	if info, err := getTableInfo(t.Context(), db, "BUSINESS", "upper"); info != nil || err == nil || errors.Is(err, sql.ErrNoRows) || plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
 		t.Fatalf("query error downgraded to absence: %+v %v", info, err)
 	}
 }
