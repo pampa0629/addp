@@ -923,6 +923,7 @@ class CommonPostgresExecutionSelectionTest(unittest.TestCase):
                 "    'TestIntegrationResolvePostgresQueryOutputRewrite',\n"
                 "    'TestIntegrationPostgresQueryReadSessionGuardedSources',\n"
                 "    'TestIntegrationPostgresSharedSQLPool',\n"
+                "    'TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic',\n"
                 "    'TestIntegrationHighGoSharedSQLPoolTimeout',\n"
                 "    'TestIntegrationHighGoTableWrite', 'TestIntegrationPostgresKMLWriter',\n"
                 "    'TestExecutionAuthorizationFactsMigrationAgainstPostgres',\n"
@@ -1001,6 +1002,20 @@ class CommonPostgresExecutionSelectionTest(unittest.TestCase):
         result, _ = self.run_gate_fixture("missing", "shared-sql-pool", name)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("requires the native shared SQL pool test", result.stderr)
+
+    def test_full_gate_requires_the_preprovisioned_cdc_ledger_case(self):
+        name = "TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic"
+        for outcome in ("missing", "suffix", "child", "skip", "child-skip", "fail"):
+            with self.subTest(outcome=outcome):
+                result, calls = self.run_gate_fixture(outcome, "all", name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"^{name}$", calls[0][calls[0].index("-run") + 1])
+                if outcome == "child-skip":
+                    self.assertIn("refuses skipped tests", result.stderr)
+                elif outcome == "fail":
+                    self.assertIn(f"--- FAIL: {name} ", result.stdout)
+                else:
+                    self.assertIn("requires CDC apply against a pre-provisioned target ledger", result.stderr)
 
     def test_highgo_pool_contract_cannot_be_missing_or_skipped(self):
         name = "TestIntegrationHighGoSharedSQLPoolTimeout"

@@ -26,6 +26,17 @@ import (
 	"gorm.io/gorm"
 )
 
+func provisionPostgresCDCTarget(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	ledgerSQL, err := os.ReadFile("../../../../common/engine/plugins/postgresql/cdc_target_init.sql")
+	if err != nil {
+		t.Fatalf("read CDC target initialization SQL: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, string(ledgerSQL)); err != nil {
+		t.Fatalf("provision CDC target ledger: %v", err)
+	}
+}
+
 func TestIntegrationPostgreSQLCaptureControlLifecycle(t *testing.T) {
 	if os.Getenv("ADDP_CDC_CONTROL_E2E") != "1" {
 		t.Skip("set ADDP_CDC_CONTROL_E2E=1 to run PostgreSQL CDC capture control integration test")
@@ -62,13 +73,7 @@ func TestIntegrationPostgreSQLCaptureControlLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer businessDB.Close()
-	ledgerSQL, err := os.ReadFile("../../../../common/engine/plugins/postgresql/cdc_target_init.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := businessDB.ExecContext(ctx, string(ledgerSQL)); err != nil {
-		t.Fatal(err)
-	}
+	provisionPostgresCDCTarget(t, ctx, businessDB)
 	if err := businessDB.PingContext(ctx); err != nil {
 		t.Fatalf("business PostgreSQL is unavailable: %v", err)
 	}

@@ -32,6 +32,7 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	provisionPostgresCDCTarget(t, ctx, db)
 	schema := fmt.Sprintf("cdc_start_%d", time.Now().UnixNano())
 	testpg.CreateSchema(t, ctx, db, schema)
 	for _, table := range []string{"orders (id bigint PRIMARY KEY)", "no_key (id bigint NOT NULL)", "orders_cdc (id bigint PRIMARY KEY)"} {
@@ -50,12 +51,12 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 	for i, tc := range []struct {
 		name, source, target, wantError string
 		requestTarget                   bool
-		changeVersion, denyCatalog      bool
+		changeVersion, denyConnection   bool
 	}{
-		{name: "source primary key missing", source: "no_key", target: "new_target", wantError: "requires a primary key"},
-		{name: "target already exists", source: "orders", target: "orders_cdc", requestTarget: true, wantError: "must not already exist"},
-		{name: "target catalog unavailable", source: "orders", target: "new_target", requestTarget: true, denyCatalog: true, wantError: "list database CDC target namespace"},
-		{name: "target version changed", source: "orders", target: "new_target", requestTarget: true, changeVersion: true, wantError: "target engine changed before catalog check"},
+		{name: "source primary key missing", source: "no_key", target: "new_target", wantError: "PostgreSQL CDC source table requires a primary key"},
+		{name: "target already exists", source: "orders", target: "orders_cdc", requestTarget: true, wantError: "database CDC initial snapshot target table must not already exist"},
+		{name: "target connection rejected during ledger check", source: "orders", target: "new_target", requestTarget: true, denyConnection: true, wantError: "inspect PostgreSQL CDC table addp_transfer.apply_positions:"},
+		{name: "target version changed", source: "orders", target: "new_target", requestTarget: true, changeVersion: true, wantError: "database CDC target engine changed before catalog check"},
 		{name: "target absent", source: "orders", target: "new_target", requestTarget: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,7 +78,7 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 					if tc.changeVersion {
 						target.Version++
 					}
-					if tc.denyCatalog {
+					if tc.denyConnection {
 						target.ConnectionInfo["user"] = schema // No such role exists in the test database.
 					}
 					_ = json.NewEncoder(w).Encode(target)
@@ -110,10 +111,10 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 			}
 			resource, err := supervisor.Start(ctx, task)
 			if tc.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.wantError) {
 					t.Fatalf("Start error = %v, want %q", err, tc.wantError)
 				}
-				if store.resource != nil || topics.created || connect.putConfig != nil || source.ensureCalls != 0 {
+				if resource != nil || store.resource != nil || topics.created || connect.putConfig != nil || source.ensureCalls != 0 {
 					t.Fatal("capture provisioning began after failed preflight")
 				}
 			} else if err != nil || resource == nil || !topics.created || connect.putConfig == nil {
