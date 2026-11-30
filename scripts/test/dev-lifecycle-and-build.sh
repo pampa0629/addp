@@ -807,6 +807,15 @@ import subprocess
 import sys
 
 repository, temporary = map(Path, sys.argv[1:])
+registry = subprocess.check_output(
+    ['bash', '-c', 'source "$1"; addp_dev_port_specs', '_', str(repository / 'scripts/dev/ports.sh')],
+    text=True,
+)
+port_specs = [entry.split() for entry in registry.splitlines()]
+assert ['gateway-tiles', 'GATEWAY_TILE_PORT', '8046'] in port_specs, port_specs
+port_variables = {variable for _, variable, _ in port_specs}
+ports_by_name = {name: port for name, _, port in port_specs}
+manager_ports = [ports_by_name[name] for name in ('manager', 'manager-frontend', 'raster-mosaic-runtime')]
 for mode in ('pid', 'listeners', 'launchd', 'launchd-failure', 'scoped-launchd', 'scoped-scan-failure'):
     root = temporary / ('stop-order-' + mode)
     (root / 'scripts/dev').mkdir(parents=True)
@@ -923,7 +932,7 @@ docker() {
 }
 ''')
     (root / '202').touch()
-    env = {k: v for k, v in os.environ.items() if not k.startswith('ADDP_LIFECYCLE_')}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('ADDP_LIFECYCLE_') and k not in port_variables}
     env.update(BASH_ENV=str(hooks), FIXTURE_ROOT=str(root), FIXTURE_MODE=mode)
     args = ['-manager'] if mode.startswith('scoped-') else []
     result = subprocess.run(['bash', str(root / 'scripts/dev/stop.sh'), *args],
@@ -948,7 +957,8 @@ docker() {
     assert (root / '202').exists(), 'foreign listener was terminated'
     scans = (root / 'scans').read_text().splitlines()
     assert len(scans) == 1 and '-sTCP:LISTEN' in scans[0] and '-Fp' in scans[0], scans
-    assert ('-iTCP:8081,5174' if mode == 'scoped-launchd' else '-iTCP:8000,8180,8081') in scans[0], scans
+    expected_ports = manager_ports if mode == 'scoped-launchd' else list(ports_by_name.values())
+    assert [arg for arg in scans[0].split() if arg.startswith('-iTCP:')] == ['-iTCP:' + ','.join(expected_ports)], scans
     assert not (root / '.dev-state/lifecycle.lock').exists(), 'stop leaked lifecycle lock'
 print('PASS: System stops last; deregistration, bounded TERM/KILL, Runtime, launchd and foreign listeners')
 PY
