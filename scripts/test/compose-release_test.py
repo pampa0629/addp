@@ -39,6 +39,8 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             # Run the real Linux preflight and Git checkout without provisioning services.
             entry.write_text(entry_source.split("\nmask_hosted_secrets() {", 1)[0] + f"""
 cd "$work_root/mysql-kafka-product"
+test "$DOCKER_CONTEXT" = default
+test -z "${{DOCKER_HOST+x}}${{DOCKER_TLS_VERIFY+x}}${{DOCKER_CERT_PATH+x}}"
 bash scripts/prod/setup-env.sh >/dev/null
 : > "$work_root/credential"
 : > "$ADDP_ONLINE_ARTIFACT_DIR/facts.json"
@@ -69,7 +71,10 @@ PY
                 "id": "echo 501",
                 "sudo": 'test "$*" = "-n true"',
                 "realpath": 'test "$1 $2" = "-m --" && printf "%s\\n" "$3"',
-                "docker": """case "$*" in
+                "docker": """test "${DOCKER_CONTEXT:-}" = default || exit 96
+test -z "${DOCKER_HOST+x}${DOCKER_TLS_VERIFY+x}${DOCKER_CERT_PATH+x}" || exit 96
+case "$*" in
+  'context inspect default --format {{.Endpoints.docker.Host}}') echo unix:///var/run/docker.sock ;;
   'info --format {{.OSType}}/{{.Architecture}}') echo linux/x86_64 ;;
   'ps -aq'|'volume ls -q') ;;
   'network ls --format {{.Name}}') printf 'bridge\nhost\nnone\n' ;;
@@ -81,7 +86,9 @@ esac""",
                 path.write_text("#!/bin/sh\n" + source + "\n")
                 path.chmod(0o700)
             env = {"PATH": f"{commands}:{os.environ['PATH']}", "GIT_CONFIG_NOSYSTEM": "1",
-                   "GIT_CONFIG_GLOBAL": os.devnull, "ADDP_TEST_FULL_KAFKA_DISPOSABLE": "1"}
+                   "GIT_CONFIG_GLOBAL": os.devnull, "ADDP_TEST_FULL_KAFKA_DISPOSABLE": "1",
+                   "DOCKER_CONTEXT": "external", "DOCKER_HOST": "tcp://fixture.invalid:2376",
+                   "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": str(root)}
 
             def git(*args):
                 return subprocess.check_output(["git", "-C", harness, *args], env=env, text=True).strip()
@@ -115,12 +122,14 @@ esac""",
             commands = root / "commands"
             commands.mkdir()
             commit = "a" * 40
+            endpoint_query = "context inspect default --format {{.Endpoints.docker.Host}}"
             stubs = {
                 "git": f'case "$1" in rev-parse) echo {commit} ;; status|merge-base) ;; *) exit 97 ;; esac',
                 "uname": "echo Linux x86_64",
                 "id": "echo 1000",
                 "docker": """printf '%s\n' "$*" >> "$DOCKER_CALLS"
 case "$*" in
+  'context inspect default --format {{.Endpoints.docker.Host}}') echo "${FIXTURE_DOCKER_ENDPOINT:-unix:///var/run/docker.sock}" ;;
   'info --format {{.OSType}}/{{.Architecture}}') echo linux/x86_64 ;;
   'ps -aq') echo existing-container ;;
   'volume ls -q') ;;
@@ -138,15 +147,22 @@ esac""",
             hosted = subprocess.run(["bash", entry], env=env, capture_output=True, text=True)
             self.assertNotEqual(hosted.returncode, 0)
             self.assertFalse(calls.exists())
+            args = ["bash", entry, "--disposable-linux-kafka-cdc", commit, evidence]
+            wrong_socket = subprocess.run(args, env=dict(env, FIXTURE_DOCKER_ENDPOINT="unix:///tmp/another.sock"),
+                                          capture_output=True, text=True)
+            self.assertEqual(wrong_socket.returncode, 2)
+            self.assertIn("default Docker context on unix:///var/run/docker.sock", wrong_socket.stderr)
+            self.assertFalse(evidence.exists())
+            self.assertEqual(calls.read_text().splitlines(), [endpoint_query])
+            calls.unlink()
             shared = subprocess.run(
-                ["bash", entry, "--disposable-linux-kafka-cdc", commit, evidence],
-                env=env, capture_output=True, text=True,
+                args, env=env, capture_output=True, text=True,
             )
             self.assertEqual(shared.returncode, 2)
             self.assertIn("requires an empty local Docker engine", shared.stderr)
             self.assertFalse(evidence.exists())
             self.assertEqual(calls.read_text().splitlines(), [
-                "info --format {{.OSType}}/{{.Architecture}}", "ps -aq",
+                endpoint_query, "info --format {{.OSType}}/{{.Architecture}}", "ps -aq",
                 "volume ls -q", "network ls --format {{.Name}}",
             ])
 

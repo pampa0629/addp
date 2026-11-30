@@ -30,8 +30,13 @@ else
   [[ -z $(git status --porcelain) && ! -e .env ]]
   git merge-base --is-ancestor "$2" "$harness_commit"
   # The full release uses fixed project names and loopback ports on this VM.
-  unset DOCKER_CONTEXT
-  export DOCKER_HOST=unix:///var/run/docker.sock
+  unset DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+  export DOCKER_CONTEXT=default
+  endpoint=$(docker context inspect default --format '{{.Endpoints.docker.Host}}')
+  if [[ "$endpoint" != unix:///var/run/docker.sock ]]; then
+    echo "full Kafka CDC requires the default Docker context on unix:///var/run/docker.sock" >&2
+    exit 2
+  fi
   daemon=$(docker info --format '{{.OSType}}/{{.Architecture}}')
   containers=$(docker ps -aq)
   volumes=$(docker volume ls -q)
