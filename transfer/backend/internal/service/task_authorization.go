@@ -51,7 +51,7 @@ func (s *TaskService) authorizeSchedule(ctx context.Context, task *models.Transf
 	if task.ApplyIdentity == "" {
 		task.ApplyIdentity = uuid.NewString()
 	}
-	hash, err := task.ScheduleAuthorizationHash()
+	hash, err := task.DefinitionAuthorizationHash()
 	if err != nil {
 		return err
 	}

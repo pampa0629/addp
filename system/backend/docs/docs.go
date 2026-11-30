@@ -12578,6 +12578,86 @@ const docTemplate = `{
                 ]
             }
         },
+        "/runtime/engine-descriptors/{id}/cdc-source-check": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅同租户 addp-transfer 可核对捕获代次已登记的源身份；只返回当前可用性与身份的匹配结果，不连接源库 | Only the tenant addp-transfer client can check a captured source identity. Returns a match against an available registered engine without opening a database connection.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "核对 CDC 捕获源身份 | Check CDC capture source identity",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "源引擎 ID | Source engine ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "捕获代次源身份 | Frozen capture source identity",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCSourceCheck"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCSourceCheckResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.engine_descriptor.read"
+                ]
+            }
+        },
         "/runtime/engine-raster-policy": {
             "post": {
                 "security": [
@@ -19784,6 +19864,38 @@ const docTemplate = `{
                 },
                 "rule_version": {
                     "type": "integer"
+                }
+            }
+        },
+        "client.CDCSourceCheck": {
+            "type": "object",
+            "required": [
+                "database",
+                "fingerprint",
+                "provider"
+            ],
+            "properties": {
+                "database": {
+                    "type": "string"
+                },
+                "fingerprint": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string",
+                    "enum": [
+                        "postgresql",
+                        "mysql",
+                        "oracle"
+                    ]
+                }
+            }
+        },
+        "client.CDCSourceCheckResult": {
+            "type": "object",
+            "properties": {
+                "matched": {
+                    "type": "boolean"
                 }
             }
         },

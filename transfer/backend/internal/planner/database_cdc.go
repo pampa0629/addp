@@ -134,10 +134,11 @@ func IsDatabaseCDCTaskConfig(config map[string]interface{}) bool {
 }
 
 type DatabaseCDCBindings struct {
-	Source     EngineBinding
-	Target     EngineBinding
-	SourceType string
-	TargetType string
+	SourceDatabase string
+	Source         EngineBinding
+	Target         EngineBinding
+	SourceType     string
+	TargetType     string
 }
 
 // ResolveDatabaseCDCBindings 是数据库 CDC provider 判定的唯一入口。
@@ -174,7 +175,14 @@ func ResolveDatabaseCDCEndpoints(spec DatabaseCDCTaskSpec, sourceResolver, targe
 	if !declaresPartitionedMonotonicApply(target, engineplugin.TableChangeOperationUpsert, engineplugin.TableChangeOperationDelete) {
 		return DatabaseCDCBindings{}, fmt.Errorf("database CDC target engine %q does not declare atomic monotonic upsert/delete partitioned_table_change_apply", targetType)
 	}
-	return DatabaseCDCBindings{Source: source, Target: target, SourceType: sourceType, TargetType: targetType}, nil
+	sourceDatabase := ""
+	switch sourceType {
+	case "postgresql":
+		sourceDatabase = strings.TrimSpace(engineplugin.GetString(source.ConnInfo, "database"))
+	case "oracle":
+		sourceDatabase = strings.TrimSpace(engineplugin.GetString(source.ConnInfo, "service_name"))
+	}
+	return DatabaseCDCBindings{SourceDatabase: sourceDatabase, Source: source, Target: target, SourceType: sourceType, TargetType: targetType}, nil
 }
 
 // DatabaseCDCSourceToTargetKeys 返回 source 字段到 target keys 的一一映射，

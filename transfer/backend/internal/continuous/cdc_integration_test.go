@@ -252,7 +252,7 @@ func runIntegrationPostgreSQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T,
 	task.ApplyIdentity = claim.Task.ApplyIdentity
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
-		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, Captures: captureRepo,
+		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
 		InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond,
 		DiagnosticsInterval: time.Second,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {

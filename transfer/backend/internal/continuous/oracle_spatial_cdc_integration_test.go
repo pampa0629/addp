@@ -209,7 +209,7 @@ func TestIntegrationOracleSpatialCDCSchemaDriftBlocksAndStops(t *testing.T) {
 		t.Fatalf("Oracle schema drift claim=%#v err=%v", claim, err)
 	}
 	task.ApplyIdentity = claim.Task.ApplyIdentity
-	runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: stateRepo, Progress: leaseRepo, Captures: captureRepo, InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond, DiagnosticsInterval: time.Second,
+	runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo, InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond, DiagnosticsInterval: time.Second,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {
 			switch engineType {
 			case "kafka":
@@ -425,7 +425,7 @@ func runIntegrationOracleCDCNativeTypeMatrix(t *testing.T, targetType string) {
 		t.Fatalf("ordinary Oracle claim=%#v err=%v", claim, err)
 	}
 	task.ApplyIdentity = claim.Task.ApplyIdentity
-	runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: stateRepo, Progress: leaseRepo, Captures: captureRepo, InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond, DiagnosticsInterval: time.Second,
+	runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo, InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond, DiagnosticsInterval: time.Second,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {
 			switch engineType {
 			case "kafka":
@@ -664,7 +664,7 @@ func runIntegrationOracleSpatialCDCGeometryCase(t *testing.T, geometryCase oracl
 	}
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
-		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, Captures: captureRepo,
+		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
 		InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond,
 		DiagnosticsInterval: time.Second, MetadataScanner: metadataScanner,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {

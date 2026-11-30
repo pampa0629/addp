@@ -56,6 +56,12 @@ Oracle 单表 -> Debezium Oracle Connector -> Infra Kafka
 }
 ```
 
+### 首次启动与机器身份
+
+首次启动的建表批准逐表办理。批准绑定同租户的任务、不可变的 `apply_identity`、任务定义摘要、目标引擎及版本、目标父路径和表名。有目标范围建表审批权限的人员作出决定。审批缺失、失效或目标变化时，首次启动必须在源端配置捕获、创建 topic 和目标写入之前拒绝。首次实际建表必须拒绝同名对象。已有代次恢复需要能证明是本任务原先创建的表。以上为已确认的首次启动准入要求，实际门禁以对应实现与验证记录为准。
+
+CDC 数据 Worker 从已登记的捕获代次取得源引擎、数据库、源表和连接身份指纹。在取得写目标连接前，以同租户 `addp-transfer` 和 `system.engine_descriptor.read` 请求 System 将该代次的源身份与当前引擎登记比对。System 只返回是否匹配。端口、主机、数据库或 Oracle 服务发生变化时停止，口令轮换不改变身份。MySQL 以源 locator 指定的数据库为准。Worker 从 Infra Kafka 消费事件，源表结构、主键和实际捕获连接仍由捕获端负责。
+
 ### 数据面与捕获约束
 
 1. 当前 CDC source 和 target 均允许 PostgreSQL、MySQL 8.0 或 Oracle native table；target 必须声明完整原子应用能力，一个任务只捕获一张源表。公开 capability 固定声明 `sources=[postgresql,mysql,oracle]`、`targets=[postgresql,mysql,oracle]`、`bootstrap=[initial_snapshot]`、`apply_mode=upsert_delete`。Oracle 支持普通字段和 `MDSYS.SDO_GEOMETRY`，但仍不开放普通业务 LOB；Oracle readiness 必须从 `V$PARAMETER.cluster_database` 得到明确 `FALSE`，`TRUE` 或未知值都在 capture generation 创建前拒绝。多表 connector、无主键表、RAC、ArcGIS SDE 和 Kafka target 均未进入当前实现。

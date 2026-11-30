@@ -156,23 +156,8 @@ func BuildContinuousPlan(spec ContinuousTaskSpec, resolver EngineResolver) (*Con
 	}, nil
 }
 
-func BuildDatabaseCDCContinuousPlan(spec DatabaseCDCTaskSpec, resolver EngineResolver, stream DatabaseCDCStreamBinding, pollBatchSize int) (*ContinuousPlan, error) {
-	if resolver == nil {
-		return nil, fmt.Errorf("database CDC continuous plan requires engine resolver")
-	}
-	return buildDatabaseCDCContinuousPlan(spec, stream, pollBatchSize, func() (DatabaseCDCBindings, error) {
-		return ResolveDatabaseCDCBindings(spec, resolver)
-	})
-}
-
-// BuildContinuousPlan uses the endpoints already inspected for this schema approval.
+// BuildContinuousPlan uses the source identity and target already resolved for this operation.
 func (bindings DatabaseCDCBindings) BuildContinuousPlan(spec DatabaseCDCTaskSpec, stream DatabaseCDCStreamBinding, pollBatchSize int) (*ContinuousPlan, error) {
-	return buildDatabaseCDCContinuousPlan(spec, stream, pollBatchSize, func() (DatabaseCDCBindings, error) {
-		return bindings, nil
-	})
-}
-
-func buildDatabaseCDCContinuousPlan(spec DatabaseCDCTaskSpec, stream DatabaseCDCStreamBinding, pollBatchSize int, resolve func() (DatabaseCDCBindings, error)) (*ContinuousPlan, error) {
 	if err := validateDatabaseCDCTaskSpec(spec); err != nil {
 		return nil, err
 	}
@@ -182,10 +167,6 @@ func buildDatabaseCDCContinuousPlan(spec DatabaseCDCTaskSpec, stream DatabaseCDC
 	}
 	if pollBatchSize <= 0 {
 		pollBatchSize = 1000
-	}
-	bindings, err := resolve()
-	if err != nil {
-		return nil, err
 	}
 	if bindings.SourceType != strings.ToLower(strings.TrimSpace(stream.Provider)) {
 		return nil, fmt.Errorf("database CDC stream provider does not match source engine")
@@ -203,8 +184,7 @@ func buildDatabaseCDCContinuousPlan(spec DatabaseCDCTaskSpec, stream DatabaseCDC
 	}
 	switch bindings.SourceType {
 	case "postgresql":
-		sourceDatabase := strings.TrimSpace(engineplugin.GetString(bindings.Source.ConnInfo, "database"))
-		if stream.Database != sourceDatabase || stream.Schema != sourceLocator.Path[0] || captureTable != stream.Table {
+		if stream.Database != bindings.SourceDatabase || stream.Schema != sourceLocator.Path[0] || captureTable != stream.Table {
 			return nil, fmt.Errorf("PostgreSQL CDC stream binding does not match registered source identity")
 		}
 	case "mysql":
@@ -212,8 +192,7 @@ func buildDatabaseCDCContinuousPlan(spec DatabaseCDCTaskSpec, stream DatabaseCDC
 			return nil, fmt.Errorf("MySQL CDC stream binding does not match registered source identity")
 		}
 	case "oracle":
-		sourceDatabase := strings.TrimSpace(engineplugin.GetString(bindings.Source.ConnInfo, "service_name"))
-		if stream.Database != sourceDatabase || stream.Schema != sourceLocator.Path[0] {
+		if stream.Database != bindings.SourceDatabase || stream.Schema != sourceLocator.Path[0] {
 			return nil, fmt.Errorf("Oracle CDC stream binding does not match registered source identity")
 		}
 		if stream.SpatialInfo == nil && captureTable != stream.Table {

@@ -20,6 +20,8 @@ import (
 var ErrCaptureTerminal = errors.New("database CDC task is permanently stopped")
 
 type CaptureIdentity struct {
+	ApplyIdentity               string
+	DefinitionHash              string
 	TaskID                      uint
 	TenantID                    uint
 	SourceType                  models.CaptureSourceType
@@ -53,10 +55,17 @@ func (r *CaptureRepository) BeginGeneration(ctx context.Context, identity Captur
 			Where("id = ? AND tenant_id = ?", identity.TaskID, identity.TenantID).First(&task).Error; err != nil {
 			return err
 		}
+		definitionHash, err := task.DefinitionAuthorizationHash()
+		if err != nil {
+			return err
+		}
+		if identity.ApplyIdentity != task.ApplyIdentity || identity.DefinitionHash != definitionHash {
+			return fmt.Errorf("CDC task identity or definition changed before capture registration")
+		}
 		if err := RequireNoCleanupOperations(ctx, tx, identity.TenantID, identity.TaskID); err != nil {
 			return err
 		}
-		err := tx.Preload("PostgreSQL").Preload("MySQL").Preload("Oracle").Where("task_id = ?", identity.TaskID).Order("generation DESC").First(&resource).Error
+		err = tx.Preload("PostgreSQL").Preload("MySQL").Preload("Oracle").Where("task_id = ?", identity.TaskID).Order("generation DESC").First(&resource).Error
 		if err == nil {
 			if captureStopInitiated(resource.Status) {
 				return ErrCaptureTerminal

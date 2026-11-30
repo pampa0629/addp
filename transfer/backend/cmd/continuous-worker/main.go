@@ -114,6 +114,9 @@ func main() {
 		Logger: logger.With("component", "continuous_target_metadata_scan"),
 	}
 	runner := &continuous.DataSessionRunner{
+		CheckCDCSource: func(ctx context.Context, tenant, engine uint, expected commonClient.CDCSourceCheck) error {
+			return systemRuntimeClient.WithTenantID(tenant).CheckCDCSource(ctx, engine, expected)
+		},
 		Resolver: planner.NewSystemEngineResolver(systemClient),
 		States:   repository.NewSyncStateRepository(db), Progress: leaseRepo,
 		Captures: repository.NewCaptureRepository(db), InfraKafkaConnection: infraKafkaConnection,

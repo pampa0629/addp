@@ -87,7 +87,7 @@ func TestSchedulerRequiresResolvedCurrentDefinitionAndFreezesUserOrigin(t *testi
 			due, authorized := time.Now().Add(-time.Minute), time.Now().UTC().Truncate(time.Microsecond)
 			id, actor, membership, version := int64(81), int64(33), int64(34), int64(3)
 			task := models.TransferTask{Name: "scheduled", TaskType: "sync", TenantID: 7, ApplyIdentity: uuid.NewString(), Schedule: "0 */5 * * * *", Enabled: true, NextRunAt: &due, Status: models.TaskStatusIdle, BatchSize: 100, Config: models.JSONMap{"runtime": map[string]interface{}{"boundary": "bounded"}, "load": map[string]interface{}{"mode": "snapshot"}}, AuthorizationSubjectID: &id, AuthorizationPrincipalID: &actor, AuthorizationMembershipID: &membership, AuthorizationVersion: &version, AuthorizedAt: &authorized}
-			hash, _ := task.ScheduleAuthorizationHash()
+			hash, _ := task.DefinitionAuthorizationHash()
 			task.AuthorizationDefinitionHash = &hash
 			if scenario == "missing" {
 				task.AuthorizationSubjectID = nil

@@ -81,6 +81,10 @@ func NewSupervisor(store ResourceStore, plans PlanResolver, connect ConnectContr
 }
 
 func (s *Supervisor) Start(ctx context.Context, task *models.TransferTask) (*models.CaptureResource, error) {
+	definitionHash, err := task.DefinitionAuthorizationHash()
+	if err != nil {
+		return nil, err
+	}
 	plan, err := s.plans.Resolve(ctx, task)
 	if err != nil {
 		return nil, err
@@ -90,7 +94,7 @@ func (s *Supervisor) Start(ctx context.Context, task *models.TransferTask) (*mod
 		spatialInfo = models.JSONMap(payload)
 	}
 	resource, err := s.store.BeginGeneration(ctx, repository.CaptureIdentity{
-		TaskID: task.ID, TenantID: task.TenantID, SourceType: plan.SourceType, SourceIdentity: plan.SourceIdentity,
+		TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: definitionHash, SourceType: plan.SourceType, SourceIdentity: plan.SourceIdentity,
 		SourceConnectionFingerprint: plan.SourceConnectionFingerprint,
 		SourceEngineID:              plan.SourceEngineID, SourceDatabase: plan.SourceDatabase,
 		SourceSchema: plan.SourceSchema, SourceTable: plan.SourceTable,

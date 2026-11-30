@@ -699,6 +699,28 @@ definitions:
       rule_version:
         type: integer
     type: object
+  client.CDCSourceCheck:
+    properties:
+      database:
+        type: string
+      fingerprint:
+        type: string
+      provider:
+        enum:
+        - postgresql
+        - mysql
+        - oracle
+        type: string
+    required:
+    - database
+    - fingerprint
+    - provider
+    type: object
+  client.CDCSourceCheckResult:
+    properties:
+      matched:
+        type: boolean
+    type: object
   client.CleanupConnectionEngine:
     properties:
       capabilities:
@@ -15574,6 +15596,61 @@ paths:
       security:
       - BearerAuth: []
       summary: 获取引擎运行时描述 | Get engine runtime descriptor
+      tags:
+      - 运行时控制面 | Runtime Control Plane
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.engine_descriptor.read
+  /runtime/engine-descriptors/{id}/cdc-source-check:
+    post:
+      consumes:
+      - application/json
+      description: 仅同租户 addp-transfer 可核对捕获代次已登记的源身份；只返回当前可用性与身份的匹配结果，不连接源库 | Only
+        the tenant addp-transfer client can check a captured source identity. Returns
+        a match against an available registered engine without opening a database
+        connection.
+      parameters:
+      - description: 源引擎 ID | Source engine ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 捕获代次源身份 | Frozen capture source identity
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.CDCSourceCheck'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.CDCSourceCheckResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核对 CDC 捕获源身份 | Check CDC capture source identity
       tags:
       - 运行时控制面 | Runtime Control Plane
       x-addp-auth-mode: permission

@@ -2,7 +2,6 @@ package capture
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"os"
@@ -166,18 +165,16 @@ func (r *DatabasePlanResolver) ResolveForCleanup(ctx context.Context, task *mode
 		plan.SourceType = models.CaptureSourcePostgreSQL
 		plan.SourceDatabase = engineplugin.GetString(source.ConnInfo, "database")
 		plan.SourceSchema = sourceLocator.Path[0]
-		plan.SourceConnectionFingerprint = postgresConnectionFingerprint(source.ConnInfo)
 	case "mysql":
 		plan.SourceType = models.CaptureSourceMySQL
 		plan.SourceDatabase = sourceLocator.Path[0]
-		plan.SourceConnectionFingerprint = mysqlConnectionFingerprint(source.ConnInfo, plan.SourceDatabase)
 	case "oracle":
 		plan.SourceType = models.CaptureSourceOracle
 		plan.SourceDatabase = strings.TrimSpace(engineplugin.GetString(source.ConnInfo, "service_name"))
 		plan.SourceSchema = sourceLocator.Path[0]
 		plan.SourceCDBName = strings.TrimSpace(engineplugin.GetString(source.ConnInfo, "cdc_database_name"))
-		plan.SourceConnectionFingerprint = oracleConnectionFingerprint(source.ConnInfo)
 	}
+	plan.SourceConnectionFingerprint = captureConnectionFingerprint(plan)
 	if plan.SourceDatabase == "" {
 		return nil, fmt.Errorf("database CDC source database is required")
 	}
@@ -213,16 +210,8 @@ func captureConnectionFingerprint(plan *CapturePlan) string {
 	if plan == nil {
 		return ""
 	}
-	switch plan.SourceType {
-	case models.CaptureSourcePostgreSQL:
-		return postgresConnectionFingerprint(plan.SourceConnInfo)
-	case models.CaptureSourceMySQL:
-		return mysqlConnectionFingerprint(plan.SourceConnInfo, plan.SourceDatabase)
-	case models.CaptureSourceOracle:
-		return oracleConnectionFingerprint(plan.SourceConnInfo)
-	default:
-		return ""
-	}
+	_, fingerprint := engineplugin.CDCSourceIdentity(string(plan.SourceType), plan.SourceConnInfo, plan.SourceDatabase)
+	return fingerprint
 }
 
 func databaseCapturePlan(spec planner.DatabaseCDCTaskSpec, bindings planner.DatabaseCDCBindings) (*CapturePlan, error) {
@@ -244,21 +233,19 @@ func databaseCapturePlan(spec planner.DatabaseCDCTaskSpec, bindings planner.Data
 		plan.SourceType = models.CaptureSourcePostgreSQL
 		plan.SourceDatabase = engineplugin.GetString(bindings.Source.ConnInfo, "database")
 		plan.SourceSchema = sourceLocator.Path[0]
-		plan.SourceConnectionFingerprint = postgresConnectionFingerprint(bindings.Source.ConnInfo)
 	case "mysql":
 		plan.SourceType = models.CaptureSourceMySQL
 		plan.SourceDatabase = sourceLocator.Path[0]
-		plan.SourceConnectionFingerprint = mysqlConnectionFingerprint(bindings.Source.ConnInfo, plan.SourceDatabase)
 	case "oracle":
 		plan.SourceType = models.CaptureSourceOracle
 		plan.SourceDatabase = strings.TrimSpace(engineplugin.GetString(bindings.Source.ConnInfo, "service_name"))
 		plan.SourceSchema = sourceLocator.Path[0]
 		plan.SourceCDBName = strings.TrimSpace(engineplugin.GetString(bindings.Source.ConnInfo, "cdc_database_name"))
-		plan.SourceConnectionFingerprint = oracleConnectionFingerprint(bindings.Source.ConnInfo)
 		plan.CDCConnInfo = oracleCDCConnectionInfo(bindings.Source.ConnInfo)
 	default:
 		return nil, fmt.Errorf("unsupported database CDC source type %q", bindings.SourceType)
 	}
+	plan.SourceConnectionFingerprint = captureConnectionFingerprint(plan)
 	for _, field := range spec.Transforms[0].Fields {
 		sourceField := strings.TrimSpace(field.Source)
 		plan.SourceFields = append(plan.SourceFields, sourceField)
@@ -411,18 +398,6 @@ func usesConnectMillisecondTemporalEncoding(nativeType string, fieldType datatyp
 		return false
 	}
 	return !strings.Contains(strings.ToLower(nativeType), "with time zone")
-}
-
-func postgresConnectionFingerprint(connInfo engineplugin.ConnectionInfo) string {
-	parts := engineplugin.ParseDriverConnInfo(connInfo, 5432, "")
-	identity := strings.ToLower(strings.TrimSpace(parts.Host)) + ":" + strconv.Itoa(parts.Port) + "/" + strings.TrimSpace(parts.Database)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
-}
-
-func mysqlConnectionFingerprint(connInfo engineplugin.ConnectionInfo, database string) string {
-	parts := engineplugin.ParseDriverConnInfo(connInfo, 3306, "")
-	identity := strings.ToLower(strings.TrimSpace(parts.Host)) + ":" + strconv.Itoa(parts.Port) + "/" + strings.TrimSpace(database)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
 func validatePostgreSQLSourcePrimaryKey(ctx context.Context, plan *CapturePlan) error {

@@ -171,7 +171,7 @@ func newEngineDescriptorServiceRuntimeRouter(t *testing.T, authContext commonaut
 			},
 		},
 		{
-			TenantID: &tenant8, Name: "Other Tenant", EngineType: "postgresql",
+			TenantID: &tenant8, Name: "Other Tenant", EngineType: "postgresql", ConnectionStatus: "online",
 			EngineOrigin: "general", LifecycleState: models.EngineLifecycleActive,
 			ConnectionInfo: models.ConnectionInfo{
 				"host": "tenant-8.internal", "port": 5432, "database": "other_database",
@@ -235,4 +235,41 @@ func serviceRuntimeDescriptorContext(t *testing.T, contextType string, permissio
 		}}
 	}
 	return authContext
+}
+
+func TestCDCSourceCheckReturnsOnlyIdentityMatch(t *testing.T) {
+	const frozen = "6d8981df723972eba919b7f95fa7da90fce7157361641804a816bf2e6ebf95a0"
+	const path = "/api/v1/system/runtime/engine-descriptors/"
+	for _, tc := range []struct {
+		name, clientID, id, db, fingerprint string
+		permission                          bool
+		status                              int
+		body                                string
+	}{
+		{"frozen", "addp-transfer", "3", "other_database", frozen, true, 200, `{"matched":true}`},
+		{"address changed", "addp-transfer", "3", "other_database", strings.Repeat("f", 64), true, 200, `{"matched":false}`},
+		{"database changed", "addp-transfer", "3", "wrong", frozen, true, 200, `{"matched":false}`},
+		{"offline", "addp-transfer", "2", "business", "d99c8ad5ca1f50140f4a763b4f362644969dd3ac4ef33df29ca2dbc51df02357", true, 200, `{"matched":false}`},
+		{"foreign engine", "addp-transfer", "2", "other_database", frozen, true, 403, ""},
+		{"other client", "addp-develop", "3", "other_database", frozen, true, 403, ""},
+		{"no permission", "addp-transfer", "3", "other_database", frozen, false, 403, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := serviceRuntimeDescriptorContext(t, "tenant", tc.permission)
+			auth.Client.ClientID = &tc.clientID
+			if tc.name != "offline" {
+				*auth.Context.TenantID = "8"
+				if tc.permission {
+					auth.Authorization.RoleAssignments[0].Scope.TenantID = auth.Context.TenantID
+				}
+			}
+			router := newEngineDescriptorServiceRuntimeRouter(t, auth)
+			response := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, path+tc.id+"/cdc-source-check", strings.NewReader(`{"provider":"postgresql","database":"`+tc.db+`","fingerprint":"`+tc.fingerprint+`"}`))
+			router.ServeHTTP(response, req)
+			if response.Code != tc.status || (tc.body != "" && response.Body.String() != tc.body) || strings.Contains(response.Body.String(), "private-") {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+		})
+	}
 }

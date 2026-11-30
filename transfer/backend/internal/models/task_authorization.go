@@ -6,8 +6,8 @@ import (
 	"fmt"
 )
 
-// ScheduleAuthorizationHash excludes runtime summaries and immutable task identity.
-func (t TransferTask) ScheduleAuthorizationHash() (string, error) {
+// DefinitionAuthorizationHash excludes runtime summaries and immutable task identity.
+func (t TransferTask) DefinitionAuthorizationHash() (string, error) {
 	encoded, err := json.Marshal(struct {
 		Name             string  `json:"name"`
 		Description      string  `json:"description"`

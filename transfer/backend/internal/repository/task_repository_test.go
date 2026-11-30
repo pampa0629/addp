@@ -630,7 +630,7 @@ func authorizeScheduledRepositoryTask(t *testing.T, db *gorm.DB, task *models.Tr
 	t.Helper()
 	id, principal, membership, version := int64(81), int64(9), int64(19), int64(1)
 	now := time.Now().UTC()
-	hash, err := task.ScheduleAuthorizationHash()
+	hash, err := task.DefinitionAuthorizationHash()
 	if err != nil {
 		t.Fatal(err)
 	}

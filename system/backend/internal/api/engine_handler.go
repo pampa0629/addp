@@ -289,6 +289,44 @@ func (h *EngineHandler) GetRuntimeDescriptor(c *gin.Context) {
 	commonapi.RespondSuccess(c, descriptor)
 }
 
+// CheckCDCSource godoc
+// @Summary 核对 CDC 捕获源身份 | Check CDC capture source identity
+// @Description 仅同租户 addp-transfer 可核对捕获代次已登记的源身份；只返回当前可用性与身份的匹配结果，不连接源库 | Only the tenant addp-transfer client can check a captured source identity. Returns a match against an available registered engine without opening a database connection.
+// @Tags 运行时控制面 | Runtime Control Plane
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param id path int true "源引擎 ID | Source engine ID"
+// @Param request body commonClient.CDCSourceCheck true "捕获代次源身份 | Frozen capture source identity"
+// @Success 200 {object} commonClient.CDCSourceCheckResult
+// @Failure 400,401,403,404,500 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.engine_descriptor.read"]
+// @Router /runtime/engine-descriptors/{id}/cdc-source-check [post]
+func (h *EngineHandler) CheckCDCSource(c *gin.Context) {
+	id, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	var req commonClient.CDCSourceCheck
+	if err := c.ShouldBindJSON(&req); err != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	engine, err := h.engineService.GetByID(id, tenant)
+	if err != nil {
+		h.respondWithResourceError(c, err)
+		return
+	}
+	db, fingerprint := engineplugin.CDCSourceIdentity(engine.EngineType, engineplugin.ConnectionInfo(engine.ConnectionInfo), req.Database)
+	commonapi.RespondSuccess(c, commonClient.CDCSourceCheckResult{Matched: engineselection.IsAvailable(engine) && req.Provider == engine.EngineType && req.Database == db && req.Fingerprint == fingerprint})
+}
+
 func splitCommaSeparatedQuery(value string) []string {
 	if strings.TrimSpace(value) == "" {
 		return nil

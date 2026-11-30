@@ -125,6 +125,7 @@ func RegisterIAMServiceRuntimeRoutes(
 	{
 		tenantEngineRoutes.GET("", engineHandler.ListRuntimeDescriptors)
 		tenantEngineRoutes.GET("/:id", engineHandler.GetRuntimeDescriptor)
+		tenantEngineRoutes.POST("/:id/cdc-source-check", sharedauth.MustNewServiceClientGuard("addp-transfer"), engineHandler.CheckCDCSource)
 	}
 	logSourceCreate, err := middleware.NewIAMPermissionGuard("system.module_log_source.create")
 	if err != nil {

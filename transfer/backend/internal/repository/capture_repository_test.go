@@ -18,7 +18,7 @@ func TestCaptureRepositoryReusesGenerationAndRejectsStoppedRestart(t *testing.T)
 	task := createTaskRepositoryTestTask(t, db, 7, "cdc")
 	repo := NewCaptureRepository(db)
 	identity := CaptureIdentity{
-		TaskID: task.ID, TenantID: task.TenantID, SourceType: models.CaptureSourcePostgreSQL, SourceIdentity: "addp://engine/12/path/public/orders?type=table",
+		TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: captureTestDefinitionHash(t, task), SourceType: models.CaptureSourcePostgreSQL, SourceIdentity: "addp://engine/12/path/public/orders?type=table",
 		SourceConnectionFingerprint: "fingerprint",
 		SourceEngineID:              12, SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders",
 	}
@@ -58,7 +58,7 @@ func TestCaptureRepositoryReusesGenerationAndRejectsStoppedRestart(t *testing.T)
 
 	spatialTask := createTaskRepositoryTestTask(t, db, 7, "cdc")
 	spatialIdentity := CaptureIdentity{
-		TaskID: spatialTask.ID, TenantID: spatialTask.TenantID, SourceType: models.CaptureSourcePostgreSQL, SourceIdentity: "addp://engine/12/path/public/roads?type=table",
+		TaskID: spatialTask.ID, TenantID: spatialTask.TenantID, ApplyIdentity: spatialTask.ApplyIdentity, DefinitionHash: captureTestDefinitionHash(t, spatialTask), SourceType: models.CaptureSourcePostgreSQL, SourceIdentity: "addp://engine/12/path/public/roads?type=table",
 		SourceConnectionFingerprint: "fingerprint",
 		SourceEngineID:              12, SourceDatabase: "business", SourceSchema: "public", SourceTable: "roads",
 		SourceSpatialInfo: models.JSONMap(datatype.SpatialInfoPayload(datatype.NewSingleGeometrySpatialInfo("shape", "Point", 4549, 2))),
@@ -151,7 +151,7 @@ func TestCaptureRepositoryCreatesMySQLProviderFacts(t *testing.T) {
 	createCaptureRepositoryTestTables(t, db)
 	task := createTaskRepositoryTestTask(t, db, 7, "mysql-cdc")
 	resource, err := NewCaptureRepository(db).BeginGeneration(context.Background(), CaptureIdentity{
-		TaskID: task.ID, TenantID: task.TenantID, SourceType: models.CaptureSourceMySQL,
+		TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: captureTestDefinitionHash(t, task), SourceType: models.CaptureSourceMySQL,
 		SourceIdentity: "addp://engine/13/path/business/orders?type=table", SourceConnectionFingerprint: "fingerprint",
 		SourceEngineID: 13, SourceDatabase: "business", SourceSchema: "business", SourceTable: "orders",
 	})
@@ -169,7 +169,7 @@ func TestCaptureRepositoryCreatesOracleProviderFacts(t *testing.T) {
 	createCaptureRepositoryTestTables(t, db)
 	task := createTaskRepositoryTestTask(t, db, 7, "oracle-cdc")
 	resource, err := NewCaptureRepository(db).BeginGeneration(context.Background(), CaptureIdentity{
-		TaskID: task.ID, TenantID: task.TenantID, SourceType: models.CaptureSourceOracle,
+		TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: captureTestDefinitionHash(t, task), SourceType: models.CaptureSourceOracle,
 		SourceIdentity: "addp://engine/22/path/BUSINESS/CUSTOMERS?type=table", SourceConnectionFingerprint: "fingerprint",
 		SourceEngineID: 22, SourceDatabase: "FREEPDB1", SourceSchema: "BUSINESS", SourceTable: "CUSTOMERS",
 	})
@@ -187,7 +187,7 @@ func TestCaptureRepositoryCreatesOracleSpatialProviderFacts(t *testing.T) {
 	createCaptureRepositoryTestTables(t, db)
 	task := createTaskRepositoryTestTask(t, db, 7, "oracle-spatial-cdc")
 	resource, err := NewCaptureRepository(db).BeginGeneration(context.Background(), CaptureIdentity{
-		TaskID: task.ID, TenantID: task.TenantID, SourceType: models.CaptureSourceOracle,
+		TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: captureTestDefinitionHash(t, task), SourceType: models.CaptureSourceOracle,
 		SourceIdentity: "addp://engine/22/path/BUSINESS/CUSTOMER_LOCATIONS?type=table", SourceConnectionFingerprint: "fingerprint",
 		SourceEngineID: 22, SourceDatabase: "FREEPDB1", SourceSchema: "BUSINESS", SourceTable: "CUSTOMER_LOCATIONS",
 		SourceSpatialInfo: models.JSONMap(datatype.SpatialInfoPayload(datatype.NewSingleGeometrySpatialInfo("SHAPE", "Point", 4326, 2))),
@@ -226,7 +226,7 @@ func TestCaptureNamesFollowGlobalApplyIdentityAndIdentifierLimits(t *testing.T) 
 	db := newTaskRepositoryTestDB(t)
 	createCaptureRepositoryTestTables(t, db)
 	task := createTaskRepositoryTestTask(t, db, 7, "global names")
-	resource, err := NewCaptureRepository(db).BeginGeneration(context.Background(), CaptureIdentity{TaskID: task.ID, TenantID: task.TenantID, SourceType: models.CaptureSourcePostgreSQL})
+	resource, err := NewCaptureRepository(db).BeginGeneration(context.Background(), CaptureIdentity{TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: captureTestDefinitionHash(t, task), SourceType: models.CaptureSourcePostgreSQL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,5 +246,32 @@ func TestCaptureNamesFollowGlobalApplyIdentityAndIdentifierLimits(t *testing.T) 
 	current, err := repo.GetLatest(context.Background(), task.ID, task.TenantID)
 	if err != nil || !current.PostgreSQL.SlotOwned || !current.PostgreSQL.PublicationOwned {
 		t.Fatalf("reservation not persisted: %v", err)
+	}
+}
+
+func captureTestDefinitionHash(t *testing.T, task models.TransferTask) string {
+	t.Helper()
+	digest, err := task.DefinitionAuthorizationHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func TestCaptureRegistrationRejectsChangedTargetBeforeGeneration(t *testing.T) {
+	db := newTaskRepositoryTestDB(t)
+	createCaptureRepositoryTestTables(t, db)
+	task := createTaskRepositoryTestTask(t, db, 7, "CDC target changed")
+	frozen := CaptureIdentity{TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: captureTestDefinitionHash(t, task), SourceType: models.CaptureSourcePostgreSQL}
+	task.Config["target"] = map[string]interface{}{"name": "different"}
+	if err := db.Model(&task).Update("config", task.Config).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCaptureRepository(db).BeginGeneration(t.Context(), frozen); err == nil {
+		t.Fatal("stale CDC definition admitted")
+	}
+	var count int64
+	if err := db.Model(&models.CaptureResource{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("generations=%d err=%v", count, err)
 	}
 }

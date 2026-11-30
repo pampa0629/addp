@@ -2,7 +2,6 @@ package capture
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"reflect"
@@ -28,17 +27,6 @@ func oracleCDCConnectionInfo(source engineplugin.ConnectionInfo) engineplugin.Co
 		"user":         engineplugin.GetString(source, "cdc_user"),
 		"password":     engineplugin.GetString(source, "cdc_password"),
 	}
-}
-
-func oracleConnectionFingerprint(connInfo engineplugin.ConnectionInfo) string {
-	host := strings.ToLower(strings.TrimSpace(engineplugin.NormalizeHost(engineplugin.GetString(connInfo, "host"))))
-	port := engineplugin.GetInt(connInfo, "port")
-	if port == 0 {
-		port = 1521
-	}
-	serviceName := strings.TrimSpace(engineplugin.GetString(connInfo, "service_name"))
-	identity := host + ":" + strconv.Itoa(port) + "/" + serviceName
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
 func openOracle(connInfo engineplugin.ConnectionInfo) (*sql.DB, error) {

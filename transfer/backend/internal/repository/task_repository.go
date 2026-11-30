@@ -450,7 +450,7 @@ func (r *TaskRepository) ClaimDueScheduledExecution(ctx context.Context, taskID 
 			return err
 		}
 
-		hash, err := task.ScheduleAuthorizationHash()
+		hash, err := task.DefinitionAuthorizationHash()
 		if err != nil {
 			return err
 		}

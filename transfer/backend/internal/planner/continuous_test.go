@@ -139,7 +139,7 @@ func TestBuildDatabaseCDCContinuousPlanMapsFrozenPostgreSQLSpatialFactsToTarget(
 		t.Fatal(err)
 	}
 	targetCaps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
-	plan, err := BuildDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
+	plan, err := buildTestDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
 		12: {Type: "postgresql", ConnInfo: engineplugin.ConnectionInfo{"database": "business"}},
 		20: {Type: "postgresql", Capabilities: &targetCaps},
 	}, DatabaseCDCStreamBinding{
@@ -150,7 +150,7 @@ func TestBuildDatabaseCDCContinuousPlanMapsFrozenPostgreSQLSpatialFactsToTarget(
 		SpatialInfo: datatype.NewSingleGeometrySpatialInfo("shape", "MultiPolygon", 4549, 2),
 	}, 100)
 	if err != nil {
-		t.Fatalf("BuildDatabaseCDCContinuousPlan() error = %v", err)
+		t.Fatalf("buildTestDatabaseCDCContinuousPlan() error = %v", err)
 	}
 	if plan.CDC.SpatialInfo.PrimaryGeometryName() != "shape" || plan.Target.SpatialInfo.PrimaryGeometryName() != "geometry" ||
 		plan.Target.SpatialInfo.PrimaryGeometryType() != "MultiPolygon" || plan.Target.SpatialInfo.PrimarySRIDValue() != 4549 {
@@ -166,7 +166,7 @@ func TestBuildDatabaseCDCContinuousPlanRoutesMySQLEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetCaps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
-	plan, err := BuildDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
+	plan, err := buildTestDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
 		12: {Type: "mysql"}, 20: {Type: "postgresql", Capabilities: &targetCaps},
 	}, DatabaseCDCStreamBinding{
 		Provider: "mysql", ConnectorName: "connector", ConnInfo: engineplugin.ConnectionInfo{"bootstrap_servers": "infra"},
@@ -189,7 +189,7 @@ func TestBuildDatabaseCDCContinuousPlanRoutesOracleEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetCaps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
-	plan, err := BuildDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
+	plan, err := buildTestDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
 		12: {Type: "oracle", ConnInfo: engineplugin.ConnectionInfo{"service_name": "FREEPDB1"}},
 		20: {Type: "postgresql", Capabilities: &targetCaps},
 	}, DatabaseCDCStreamBinding{
@@ -219,7 +219,7 @@ func TestBuildDatabaseCDCContinuousPlanMapsOracleSpatialMirrorFacts(t *testing.T
 		t.Fatal(err)
 	}
 	targetCaps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
-	plan, err := BuildDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
+	plan, err := buildTestDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
 		12: {Type: "oracle", ConnInfo: engineplugin.ConnectionInfo{"service_name": "FREEPDB1"}},
 		20: {Type: "postgresql", Capabilities: &targetCaps},
 	}, DatabaseCDCStreamBinding{
@@ -245,7 +245,7 @@ func TestBuildDatabaseCDCContinuousPlanRejectsOracleStreamIdentityMismatch(t *te
 		t.Fatal(err)
 	}
 	targetCaps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
-	_, err = BuildDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
+	_, err = buildTestDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
 		12: {Type: "oracle", ConnInfo: engineplugin.ConnectionInfo{"service_name": "FREEPDB1"}},
 		20: {Type: "postgresql", Capabilities: &targetCaps},
 	}, DatabaseCDCStreamBinding{
@@ -266,7 +266,7 @@ func TestBuildDatabaseCDCContinuousPlanAcceptsMySQLTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetCaps := (&mysql.MySQLPlugin{}).Capabilities()
-	plan, err := BuildDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
+	plan, err := buildTestDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
 		12: {Type: "postgresql", ConnInfo: engineplugin.ConnectionInfo{"database": "business"}},
 		20: {Type: "mysql", Capabilities: &targetCaps},
 	}, DatabaseCDCStreamBinding{
@@ -275,7 +275,7 @@ func TestBuildDatabaseCDCContinuousPlanAcceptsMySQLTarget(t *testing.T) {
 		Database: "business", Schema: "public", Table: "orders",
 	}, 100)
 	if err != nil {
-		t.Fatalf("BuildDatabaseCDCContinuousPlan() error = %v", err)
+		t.Fatalf("buildTestDatabaseCDCContinuousPlan() error = %v", err)
 	}
 	if plan.TargetType != "mysql" || plan.Target.Path.StringPath() != "business/orders_cdc" {
 		t.Fatalf("MySQL database CDC target plan = %#v", plan)
@@ -290,7 +290,7 @@ func TestBuildDatabaseCDCContinuousPlanAcceptsOracleTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetCaps := (&oracle.OraclePlugin{}).Capabilities()
-	plan, err := BuildDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
+	plan, err := buildTestDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
 		12: {Type: "postgresql", ConnInfo: engineplugin.ConnectionInfo{"database": "business"}},
 		20: {Type: "oracle", Capabilities: &targetCaps},
 	}, DatabaseCDCStreamBinding{
@@ -299,7 +299,7 @@ func TestBuildDatabaseCDCContinuousPlanAcceptsOracleTarget(t *testing.T) {
 		Database: "business", Schema: "public", Table: "orders",
 	}, 100)
 	if err != nil {
-		t.Fatalf("BuildDatabaseCDCContinuousPlan() error = %v", err)
+		t.Fatalf("buildTestDatabaseCDCContinuousPlan() error = %v", err)
 	}
 	if plan.TargetType != "oracle" || plan.Target.Path.StringPath() != "BUSINESS/orders_cdc" {
 		t.Fatalf("Oracle database CDC target plan = %#v", plan)
@@ -330,7 +330,7 @@ func TestBuildDatabaseCDCContinuousPlanRejectsUnsupportedOracleTargetTypes(t *te
 				t.Fatal(err)
 			}
 			targetCaps := (&oracle.OraclePlugin{}).Capabilities()
-			_, err = BuildDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
+			_, err = buildTestDatabaseCDCContinuousPlan(spec, StaticEngineResolver{
 				12: {Type: "postgresql", ConnInfo: engineplugin.ConnectionInfo{"database": "business"}},
 				20: {Type: "oracle", Capabilities: &targetCaps},
 			}, DatabaseCDCStreamBinding{
@@ -382,4 +382,12 @@ func validContinuousConfig() map[string]interface{} {
 			},
 		}},
 	}
+}
+
+func buildTestDatabaseCDCContinuousPlan(spec DatabaseCDCTaskSpec, engines EngineResolver, stream DatabaseCDCStreamBinding, size int) (*ContinuousPlan, error) {
+	bindings, err := ResolveDatabaseCDCBindings(spec, engines)
+	if err != nil {
+		return nil, err
+	}
+	return bindings.BuildContinuousPlan(spec, stream, size)
 }

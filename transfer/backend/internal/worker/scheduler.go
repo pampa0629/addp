@@ -150,7 +150,7 @@ func (s *Scheduler) claimAndExecuteDueTask(ctx context.Context, taskID uint, now
 	if err != nil {
 		return err
 	}
-	hash, err := task.ScheduleAuthorizationHash()
+	hash, err := task.DefinitionAuthorizationHash()
 	if err != nil {
 		return err
 	}

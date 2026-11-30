@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/kafka"
@@ -50,6 +51,7 @@ type ContinuousDeadLetterRecorder interface {
 type PluginGetter func(engineType string) (engineplugin.EnginePlugin, error)
 
 type DataSessionRunner struct {
+	CheckCDCSource           func(context.Context, uint, uint, client.CDCSourceCheck) error
 	Resolver                 planner.EngineResolver
 	States                   ContinuousStateStore
 	Progress                 ContinuousProgressStore
@@ -450,7 +452,24 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		if resource.SourceType == models.CaptureSourceOracle && resource.Oracle != nil && resource.Oracle.SpatialArtifactsOwned {
 			captureTable = resource.Oracle.SpatialMirrorTableName
 		}
-		return planner.BuildDatabaseCDCContinuousPlan(spec, resolver, planner.DatabaseCDCStreamBinding{
+		ref, err := spec.Source.EngineRef()
+		if err != nil {
+			return nil, err
+		}
+		if r.CheckCDCSource == nil || resource.SourceEngineID != ref.ID || resource.SourceIdentity != spec.Source.Locator {
+			return nil, fmt.Errorf("database CDC source must match its capture generation")
+		}
+		expected := client.CDCSourceCheck{Provider: string(resource.SourceType), Database: resource.SourceDatabase, Fingerprint: resource.SourceConnectionFingerprint}
+		if err := r.CheckCDCSource(ctx, claim.Task.TenantID, ref.ID, expected); err != nil {
+			return nil, fmt.Errorf("verify database CDC capture source: %w", err)
+		}
+		source := planner.StaticEngineResolver{ref.ID: {EngineID: ref.ID, Type: expected.Provider}}
+		bindings, err := planner.ResolveDatabaseCDCEndpoints(spec, source, resolver)
+		if err != nil {
+			return nil, err
+		}
+		bindings.SourceDatabase = expected.Database
+		return bindings.BuildContinuousPlan(spec, planner.DatabaseCDCStreamBinding{
 			Provider: string(resource.SourceType), ConnectorName: resource.ConnectorName,
 			ConnInfo: r.InfraKafkaConnection, Path: internalKafkaTopicPath(resource.TopicName),
 			ConsumerGroup: resource.ConsumerGroup, SourceIdentity: resource.SourceIdentity,
