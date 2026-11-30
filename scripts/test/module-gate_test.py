@@ -30,6 +30,7 @@ GRAPH_POSTGRES_SERVICE_PASSES = (
     "TestIntegrationPostgresGraphCleanupRuntime",
 )
 COMMON_POSTGRES_SUCCESS_OUTPUT = (
+    "--- PASS: TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic (0.01s)\n"
     "--- PASS: TestProjectionStoreSchemaContractAgainstPostgres (0.01s)\n"
     "--- PASS: TestIntegrationHighGoTableWrite (0.01s)\n"
     "--- PASS: TestIntegrationHighGoSharedSQLPoolTimeout (0.01s)\n"
@@ -353,6 +354,7 @@ class ModuleGateTest(unittest.TestCase):
         self.assertIn("TestIntegrationResolvePostgresQuery(ReadSet|OutputLineage|OutputRewrite)", calls[0])
         self.assertIn("TestIntegrationPostgresQueryReadSession", calls[0])
         self.assertIn("TestIntegrationPostgresSharedSQLPool", calls[0])
+        self.assertIn("TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic", calls[0])
         self.assertIn("./engine/plugins/highgo", calls[0])
         self.assertIn("./format/plugins/kml", calls[0])
         self.assertIn("TestIntegrationPostgresKMLWriter", calls[0])

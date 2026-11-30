@@ -262,6 +262,9 @@ fi
 if [ "$test_group" = typed-write ]; then
     test_pattern='^TestIntegrationPostgresTyped(JSON|Array)Writes$'
 fi
+if [ "$test_group" = all ]; then
+    test_pattern="$test_pattern|^TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic$"
+fi
 test_packages=(./engine/plugins/postgresql)
 if [ "$test_group" = all ] || [ "$test_group" = highgo-write ]; then
     test_packages+=(./engine/plugins/highgo)
@@ -290,6 +293,11 @@ ADDP_HIGHGO_INTEGRATION=0 \
     go test "${test_packages[@]}" \
     -run "$test_pattern" \
     -count=1 -v 2>&1 | tee "$WORK_DIR/common-postgres.log"
+
+if [ "$test_group" = all ] && ! grep -q '^--- PASS: TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic ' "$WORK_DIR/common-postgres.log"; then
+    echo 'Common PostgreSQL gate requires CDC apply against a pre-provisioned target ledger' >&2
+    exit 1
+fi
 
 if grep -q -- '--- SKIP:' "$WORK_DIR/common-postgres.log"; then
     echo "Common PostgreSQL gate refuses skipped tests" >&2
