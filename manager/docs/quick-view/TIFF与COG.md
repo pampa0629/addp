@@ -28,6 +28,10 @@ NOAA Stage IV 美国本土 6／24 小时累计降水估计使用 `noaa_stage_iv_
 
 既有 Hosted `native-grib` 在 NFS 和 MinIO 各验一份双消息 Stage IV 文件。夹具原样拼接[2026-09-11 00 UTC 的 6 小时原件](https://www.mesonet.agron.iastate.edu/archive/data/2026/09/11/stage4/ST4.2026091100.06h.grib)与[NOAA 2024-02-02 归档中的 CONUS 24 小时原件](https://api.water.noaa.gov/resources/downloads/precip/stageIV/2024/02/02/ncep_stage_iv_source_files_20240202.tar)。验收核对起止 UTC、两场独立生成和回切复用、原网格及全像元哈希、缺测掩膜、原件策略、撤权后 Range 拒绝、任务和对象清理。
 
+2026-12-01 的[正式 Hosted 复验](https://github.com/pampa0629/addp/actions/runs/46672654026/job/142731851205)固定源码 `6961c259c6e8a8a6afa3bf7bfe684ba31d66c7a8`。NFS 和 MinIO 各生成两份独立 COG，每份 987601 格，双存储逐场像元哈希一致，各有 397045 个缺测格。两源的页面按 6h、24h、6h、24h 切换并分别复用成果。原件下载按既有策略验证了 MinIO 完整 200 和 NFS 403；四份成果授权撤销后 Range 从 206 变为 403。任务、成果、源、临时对象和部署清理通过，Infra 零残留。[验收产物](https://github.com/pampa0629/addp/actions/runs/46672654026/artifacts/15503944990)
+
+[首轮 Hosted](https://github.com/pampa0629/addp/actions/runs/46659638804/job/142685404198)保留失败证据。两种存储均在 Manager 写入 COG 记录时因 `source_profile` 超过 PostgreSQL 的 32 字符列长度而失败，清理通过。修复统一采用上述短标识，Manager PostgreSQL 回归直接写入并回读。
+
 所有降水时刻共用毫米图例。ECMWF 的颜色阈值按米值映射，NOAA 每 1 kg/m² 水当量对应 1 mm。有效 0 使用独立颜色，缺测透明。全球降水场按全有效场处理。Stage IV 先按原件位图剔除缺测格并填入 NaN，所有有效格均须为有限非负值。COG 声明 NaN 缺测。
 
 ### 能力判断与响应
