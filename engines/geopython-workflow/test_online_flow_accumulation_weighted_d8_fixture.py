@@ -140,10 +140,28 @@ def test_flow_accumulation_weighted_d8_fixture_validity_zero_alpha_cross_block_a
 
 def test_flow_accumulation_weighted_d8_fixture_source_receipt_rejects_any_byte_change(flow_accumulation_weighted_d8_persistence,tmp_path,monkeypatch):
     import shutil
-    module,original,initial=flow_accumulation_weighted_d8_persistence;root=tmp_path/'sources';shutil.copytree(original,root);secret=tmp_path/'secret';secret.mkdir()
-    (secret/'flow-accumulation-weighted-d8-source.json').write_text(json.dumps(initial));monkeypatch.setattr(module,'guard',lambda:secret);monkeypatch.setattr(module,'owned_root',lambda _:root)
-    monkeypatch.setattr(module,'runtime_worker',lambda action,owned,names:module.verify(owned,names));monkeypatch.setattr(module.sys,'argv',['fixture','verify',*module.TARGETS])
-    assert module.main('verify')['sources']==initial['sources']
+    module, original, initial = flow_accumulation_weighted_d8_persistence
+    root, secret, artifacts = (tmp_path/name for name in ('sources', 'secret', 'artifacts'))
+    shutil.copytree(original, root)
+    secret.mkdir()
+    artifacts.mkdir()
+    monkeypatch.setattr(module, 'guard', lambda: secret)
+    monkeypatch.setattr(module, 'owned_root', lambda _: root)
+    monkeypatch.setenv('ADDP_ONLINE_ARTIFACT_DIR', str(artifacts))
+    def probe(action, owned, names=()):
+        return initial if action == 'seed' else module.verify(owned, names)
+    monkeypatch.setattr(module, 'runtime_worker', probe)
+    monkeypatch.setattr(module.sys, 'argv', ['fixture', 'verify', *module.TARGETS])
+    module.main('seed')
+    report = module.main('verify')
+    assert report['sources'] == initial['sources']
+
+    archive = tmp_path/'offline'
+    shutil.copytree(artifacts/module.SOURCE_ARCHIVE, archive)
+    shutil.copytree(artifacts/module.COG_ARCHIVE, archive/'outputs')
+    shutil.copyfile(root/'.addp-online-owner', archive/'.addp-online-owner')
+    reread = module.verify(archive, list(module.TARGETS))
+    assert reread == {'sources': report['sources'], 'targets': report['targets']}
     with (root/'weights.tif').open('ab') as stream:stream.write(b'changed source bytes')
     with pytest.raises(module.FixtureError,match='source file changed'):module.main('verify')
 

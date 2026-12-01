@@ -43,8 +43,14 @@ def command(args, **kwargs):
 
 
 if sys.argv[1:2] != ['--worker']:
+    import importlib
+
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from scripts.utils.online_nfs_fixture import NFSExport, FixtureError, run_runtime_worker
+    archive_files = importlib.import_module('business.scripts.online-raster-zonal-percentile-fixture').archive_files
+
+SOURCE_ARCHIVE = 'flow-accumulation-weighted-d8-sources'
+COG_ARCHIVE = 'flow-accumulation-weighted-d8-cogs'
 
 
 def guard(env=os.environ):
@@ -300,14 +306,36 @@ def main(action):
     if action in {'start','stop'}:
         return NFSExport('flow-accumulation-weighted-d8',command).lifecycle(action,secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root=owned_root(secret)
-    if action=='seed':
-        result=runtime_worker('seed',root);(secret/'flow-accumulation-weighted-d8-source.json').write_text(json.dumps(result));return result
-    if action=='verify':
-        result=runtime_worker('verify',root,sys.argv[2:])
-        if result['sources']!=json.loads((secret/'flow-accumulation-weighted-d8-source.json').read_text())['sources']:
+    if action not in {'seed', 'verify'}:
+        raise FixtureError('unknown fixture action')
+    state = secret/'flow-accumulation-weighted-d8-source.json'
+    if action == 'seed':
+        result = runtime_worker('seed', root)
+        previous = {'sources': {}, 'targets': {}}
+        names = []
+    else:
+        names = sys.argv[2:]
+        result = runtime_worker('verify', root, names)
+        previous = json.loads(state.read_bytes())
+        if result['sources'] != previous['source_facts']:
             raise FixtureError('source file changed')
-        return result
-    raise FixtureError('unknown fixture action')
+    if set(result['sources']) != set(SOURCES) or set(result.get('targets', {})) != set(names):
+        raise FixtureError('physical source or COG inventory differs')
+
+    artifacts = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR'])
+    archives = {
+        'sources': archive_files(root, artifacts, SOURCES, previous['sources'], SOURCE_ARCHIVE),
+        'targets': archive_files(root/'outputs', artifacts, names, previous['targets'], COG_ARCHIVE),
+    }
+    for category, prefix in (('sources', SOURCE_ARCHIVE), ('targets', COG_ARCHIVE)):
+        for name, receipt in archives[category].items():
+            fact = result[category][name]
+            if receipt != {'path': prefix+'/'+name, 'size_bytes': fact['size_bytes'], 'sha256': fact['sha256']}:
+                raise FixtureError('archived bytes differ from independently verified file')
+    mode = 'x' if action == 'seed' else 'w'
+    with state.open(mode) as stream:
+        json.dump({**archives, 'source_facts': result['sources']}, stream)
+    return {**result, 'archived_sources': archives['sources'], 'archived_cogs': archives['targets']}
 
 
 if __name__=='__main__':
