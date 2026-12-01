@@ -4598,10 +4598,12 @@ def validate_raster_stream_link_d8_profile(repository: Path, registered: set[str
         'scripts/test/raster-stream-link-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
             'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_STREAM_LINK_D8_DEADLINE', 'scan_ids(client)!=before_scans',
-            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'stream_links_verified','start_order_verified','unique_coverage_verified', 'stream_closure_verified', 'confluence_verified', 'zero_background_verified', 'case_inputs(name)', 'stream_raster', 'stream_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
+            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'stream_links_verified','start_order_verified','unique_coverage_verified', 'stream_closure_verified', 'confluence_verified', 'zero_background_verified', 'case_inputs(name)', 'stream_raster', 'stream_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit',
+            'archived_sources', 'archived_cogs', 'original source or COG archive size or SHA-256 differs'),
         'business/scripts/online-raster-stream-link-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'backward_oracle','walk_oracle','DIRECT_STARTS', 'link_evidence', 'empty-links.cog.tif', 'invalid-links.cog.tif', 'binary_values', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
-            'runtime_workspaces_removed', 'source file changed', 'full_check=True'),
+            'runtime_workspaces_removed', 'source file changed', 'full_check=True',
+            'archive_files(source', 'archived bytes differ from independently verified file'),
         'scripts/utils/online_nfs_fixture.py': ('root_squash', 'nfs_export_removed', 'owned_root'),
         'engines/geopython-workflow/test_online_stream_link_d8_fixture.py': (
             'test_stream_link_d8_persistence_real_gdal_six_cog_chains_and_complete_pixels',
