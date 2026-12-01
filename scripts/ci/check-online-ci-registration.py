@@ -3451,6 +3451,9 @@ def validate_raster_distance_to_stream_d8_profile(repository: Path, registered: 
             'river_zero_verified',
             'metre_unit_verified',
             'nearest_overviews_verified',
+            'archived_sources',
+            'archived_cogs',
+            'original source or COG archive size or SHA-256 differs',
         ),
         'business/scripts/online-raster-distance-to-stream-d8-fixture.py': (
             'NFSExport',
@@ -3468,6 +3471,8 @@ def validate_raster_distance_to_stream_d8_profile(repository: Path, registered: 
             'runtime_workspaces_removed',
             'GDAL_TIFF_INTERNAL_MASK',
             'full_check=True',
+            'archive_files(source',
+            'archived bytes differ from independently verified file',
         ),
         'scripts/utils/online_nfs_fixture.py': (
             'root_squash',

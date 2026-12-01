@@ -12,6 +12,8 @@ import tempfile
 
 SUITE='raster-distance-to-stream-d8-persistence'
 RUNTIME='addp-raster-distance-to-stream-d8-runtime'
+SOURCE_ARCHIVE = 'distance-to-stream-d8-sources'
+COG_ARCHIVE = 'distance-to-stream-d8-cogs'
 CASES={'distance.cog.tif':('directions.tif','streams.tif',2,2,'direct'),
        'feet.cog.tif':('feet-directions.tif','feet-streams.tif',2,2,'direct'),
        'survey-feet.cog.tif':('survey-directions.tif','survey-streams.tif',2,2,'direct'),
@@ -47,8 +49,11 @@ def command(args, **kwargs):
 
 
 if sys.argv[1:2] != ['--worker']:
+    import importlib
+
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from scripts.utils.online_nfs_fixture import NFSExport, FixtureError, run_runtime_worker
+    archive_files = importlib.import_module('business.scripts.online-raster-zonal-percentile-fixture').archive_files
 
 
 def guard(env=os.environ):
@@ -385,14 +390,31 @@ def main(action):
     if action in {'start','stop'}:
         return NFSExport('distance-to-stream-d8',command).lifecycle(action,secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root=owned_root(secret)
-    if action=='seed':
-        result=runtime_worker('seed',root);(secret/'distance-to-stream-d8-source.json').write_text(json.dumps(result));return result
-    if action=='verify':
-        result=runtime_worker('verify',root,sys.argv[2:])
-        if result['sources']!=json.loads((secret/'distance-to-stream-d8-source.json').read_text())['sources']:
-            raise FixtureError('source file changed')
-        return result
-    raise FixtureError('unknown fixture action')
+    if action not in {'seed', 'verify'}:
+        raise FixtureError('unknown fixture action')
+    state = secret/'distance-to-stream-d8-source.json'
+    names = sys.argv[2:] if action == 'verify' else []
+    result = runtime_worker(action, root, names)
+    previous = json.loads(state.read_bytes()) if action == 'verify' else {'sources': {}, 'targets': {}}
+    if action == 'verify' and result['sources'] != previous['source_facts']:
+        raise FixtureError('source file changed')
+    if set(result['sources']) != set(SOURCES) or set(result.get('targets', {})) != set(names):
+        raise FixtureError('physical source or COG inventory differs')
+    artifacts = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR'])
+    archives = {}
+    for category, source, allowed, prefix in (
+        ('sources', root, SOURCES, SOURCE_ARCHIVE),
+        ('targets', root/'outputs', names, COG_ARCHIVE),
+    ):
+        receipts = archive_files(source, artifacts, allowed, previous[category], prefix)
+        for name, receipt in receipts.items():
+            fact = result[category][name]
+            if receipt != {'path': prefix+'/'+name, 'size_bytes': fact['size_bytes'], 'sha256': fact['sha256']}:
+                raise FixtureError('archived bytes differ from independently verified file')
+        archives[category] = receipts
+    with state.open('x' if action == 'seed' else 'w') as stream:
+        json.dump({**archives, 'source_facts': result['sources']}, stream)
+    return {**result, 'archived_sources': archives['sources'], 'archived_cogs': archives['targets']}
 
 
 if __name__=='__main__':

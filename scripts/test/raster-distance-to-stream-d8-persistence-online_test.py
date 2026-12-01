@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib
 from pathlib import Path
 import tempfile
@@ -13,8 +14,17 @@ ENV={'ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_DISTANCE_TO_STREAM_D8_NFS_ENG
 
 
 def physical(repository,env,names,*,timeout=150):
-    return {'runtime_workspaces_removed':True,'sources':{name:{'size_bytes':1024} for name in m.fixture.SOURCES},'targets':{name:{'size_bytes':2048,'sha256':name,'cog_valid':True,'has_overviews':True,
-            'full_pixel_and_mask_verification':True,**{key:True for key in ('independent_distance_oracle_verified', 'first_hit_verified', 'river_zero_verified', 'unreachable_nodata_verified', 'stream_closure_verified', 'metre_unit_verified', 'nearest_overviews_verified')}} for name in names}}
+    sources = {name: {'size_bytes': 1024, 'sha256': hashlib.sha256(name.encode()).hexdigest()}
+               for name in m.fixture.SOURCES}
+    flags = ('cog_valid', 'has_overviews', 'full_pixel_and_mask_verification', 'independent_distance_oracle_verified',
+             'first_hit_verified', 'river_zero_verified', 'unreachable_nodata_verified',
+             'stream_closure_verified', 'metre_unit_verified', 'nearest_overviews_verified')
+    targets = {name: {'size_bytes': 2048, 'sha256': hashlib.sha256(name.encode()).hexdigest(),
+                      **dict.fromkeys(flags, True)} for name in names}
+    return {'runtime_workspaces_removed': True, 'sources': sources, 'targets': targets,
+            'archived_sources': {name: {'path': m.fixture.SOURCE_ARCHIVE+'/'+name, **fact} for name, fact in sources.items()},
+            'archived_cogs': {name: {'path': m.fixture.COG_ARCHIVE+'/'+name, 'size_bytes': fact['size_bytes'],
+                                     'sha256': fact['sha256']} for name, fact in targets.items()}}
 
 
 def diagnostic(repository,env,identifier,problem,language,timeout):
@@ -135,12 +145,27 @@ class DistanceToStreamD8PersistenceTest(unittest.TestCase):
         client=Client();report=run_prepared(client,physical)
         self.assertEqual(report['result'],'passed');self.assertEqual([len(c['lineage']) for c in report['cases']],[2,2,2,1,1,1,2,2])
         self.assertEqual(len(client.scans),8);self.assertEqual(len(report['failed_parameters']),24)
+        self.assertEqual(set(report['physical']['archived_cogs']), set(m.fixture.TARGETS))
+        self.assertEqual(set(report['physical']['archived_sources']), set(m.fixture.SOURCES))
         self.assertFalse({item['id'] for item in client.sources.values()} & set(client.targets))
         self.assertEqual(len(report['identity']['permissions_verified']),12)
         self.assertFalse([c for c in client.calls if c[0]=='POST' and c[1].endswith('/scan/run/manual')])
         self.assertEqual(client.preparation_scans,['source-scan'])
         self.assertEqual(set(client.revoked),set(m.fixture.SOURCES)|{'outputs/'+n for n in m.fixture.TARGETS})
         self.assertEqual(len(client.revoked),len(m.fixture.SOURCES)+len(m.fixture.TARGETS))
+
+    def test_archive_inventory_and_exact_byte_receipts_are_required(self):
+        names = ['distance.cog.tif']
+        for field, value in (('path', 'foreign.cog.tif'), ('size_bytes', 2049),
+                             ('size_bytes', 2048.0), ('sha256', 'a'*64)):
+            report = physical(None, {}, names)
+            report['archived_cogs'][names[0]][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(m.SuiteError):
+                m.check_physical(report, {}, names)
+        report = physical(None, {}, names)
+        del report['archived_sources'][m.fixture.SOURCES[0]]
+        with self.assertRaises(m.SuiteError):
+            m.check_physical(report, {}, names)
 
     def test_strict_sizes_safe_scan_identity_and_failure_publication_are_fail_closed(self):
         for attr,value in [('corrupt_size',True),('actor',True),('actor','33'),('actor',34),('failure_publishes',True),('failure_scans',True)]:
