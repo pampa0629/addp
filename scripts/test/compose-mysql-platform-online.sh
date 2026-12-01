@@ -102,11 +102,22 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
     ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
-  full-release|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart)
+  full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart)
     export ADDP_DEPLOYMENT_SCOPE=full TZ=UTC POSTGRES_HOST=unavailable.invalid
     export ADDP_SUPERMAP_WORKFLOW_ENABLED=false INFRA_BIND_HOST=127.0.0.1
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" != full-system-diagnostic ]]; then full_restart=true; fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-elasticsearch-release ]]; then full_elasticsearch=true; fi
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-cache-providers ]]; then
+      export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}"
+      export ADDP_INFRA_CACHE_PROVIDER="${ADDP_MYSQL_CACHE_PROVIDER_INPUT:?}"
+      case "$ADDP_INFRA_CACHE_PROVIDER" in
+        redis|valkey) ;;
+        *) echo "unknown Hosted cache provider" >&2; exit 2 ;;
+      esac
+      [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+      cd "$work_root/mysql-cache-product"
+      [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
+    fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-kafka-cdc-restart ]]; then
       full_kafka=true
       export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}" ADDP_INFRA_MESSAGE_PROVIDER=kafka
@@ -217,6 +228,9 @@ if [[ "$full_kafka" == true ]]; then
 fi
 if [[ "$standard_restart" == true ]]; then
   infra+=(-f scripts/infra/rustfs-platform.yml)
+fi
+if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-cache-providers && "$ADDP_INFRA_CACHE_PROVIDER" == valkey ]]; then
+  infra+=(-f scripts/infra/valkey-platform.yml)
 fi
 if [[ -n "$ADDP_DEPLOYMENT_MODULES" ]]; then
   IFS=, read -r -a extra_modules <<< "$ADDP_DEPLOYMENT_MODULES"
@@ -425,6 +439,8 @@ if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restart":
     keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
 if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-kafka-cdc-restart":
     keys += ("ADDP_INFRA_MESSAGE_PROVIDER",)
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-cache-providers":
+    keys += ("ADDP_INFRA_CACHE_PROVIDER",)
 search_owner = os.environ.get("ADDP_MYSQL_SEARCH_OWNER")
 if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-elasticsearch-release":
     indexes = {"catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX",
@@ -1063,6 +1079,37 @@ if all_modules:
                       platform_processes={name: item["Id"] for name, item in services.items()},
                       runtime_processes={name: item["Id"] for name, item in runtimes.items()},
                       mysql_container=fixture_services["mysql"]["Id"])
+        if suite == "full-cache-providers":
+            provider = os.environ["ADDP_INFRA_CACHE_PROVIDER"]
+            assert manifest["selection"]["ADDP_INFRA_CACHE_PROVIDER"] == provider
+            owner = services["system-backend"]["Config"]["Env"]
+            assert f"ADDP_INFRA_CACHE_PROVIDER={provider}" in owner
+            cache = infra["redis"]
+            assert cache["Name"] == "/addp-redis"
+            assert "redis" in cache["NetworkSettings"]["Networks"][network]["Aliases"]
+            data, = [mount["Name"] for mount in cache["Mounts"]
+                     if mount["Type"] == "volume" and mount["Destination"] == "/data"]
+            volume = json.loads(subprocess.check_output(["docker", "volume", "inspect", data], text=True))[0]
+            assert volume["Labels"]["com.docker.compose.project"] == "addp-infra"
+            assert volume["Labels"]["com.docker.compose.volume"] == f"{provider}_data"
+            sibling_volume = "redis_data" if provider == "valkey" else "valkey_data"
+            assert not subprocess.check_output(["docker", "volume", "ls", "-q", "--filter",
+                                                "label=com.docker.compose.project=addp-infra", "--filter",
+                                                f"label=com.docker.compose.volume={sibling_volume}"], text=True).strip()
+            cli = {"redis": "redis-cli", "valkey": "valkey-cli"}[provider]
+            server_info = subprocess.check_output(
+                ["docker", "exec", cache["Id"], "sh", "-ec",
+                 'REDISCLI_AUTH="$REDIS_PASSWORD" exec "$1" --raw INFO server', "cache-info", cli], text=True)
+            versions = dict(line.split(":", 1) for line in server_info.splitlines()
+                            if line.startswith(("redis_version:", "valkey_version:")))
+            if provider == "valkey":
+                assert versions["valkey_version"] == "8.1.9"
+            else:
+                assert "valkey_version" not in versions and versions["redis_version"].startswith("7.")
+            report["cache"] = {"provider": provider, "versions": versions, "container": cache["Id"],
+                               "data_volume": data, "release_image": manifest["projects"]["infra"]["redis"],
+                               "sidecars": {name: {"container": infra[name]["Id"], "image": infra[name]["Image"]}
+                                            for name in ("manager-search-redis", "falkordb")}}
         if suite == "full-kafka-cdc-restart":
             assert manifest["selection"]["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka"
             assert {"kafka", "kafka-init", "kafka-connect"} <= infra.keys()
@@ -1367,6 +1414,9 @@ result = {"external_mysql_unchanged": True,
     "platform_and_runtime_recreated": True, "worker_registrations_recreated": True,
     "owner_versions_unchanged": True, "owner_schema_digests_unchanged": True,
     "database_install_credentials_present_at_start": False}
+if "cache" in installed:
+    assert installed["cache"] == restarted["cache"], "restart changed the core or adjacent cache infrastructure"
+    result["cache_selection_and_identity_unchanged"] = True
 if installed.get("search_provider") == "elasticsearch":
     for key in ("external_search_container", "search_owners"):
         assert installed[key] == restarted[key], key

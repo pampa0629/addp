@@ -39,7 +39,7 @@ elif [[ "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 else
   services=(redis)
-  if [[ "${ADDP_REDIS_OBSERVATION_T2:-0}" == 1 ]]; then services+=(redis-infra); fi
+  if [[ "${ADDP_REDIS_OBSERVATION_T2:-0}" == 1 ]]; then services+=(redis-infra valkey); fi
   compose up -d --wait --wait-timeout 120 "${services[@]}"
   compose exec -T redis sh /addp/redis/init.sh
   compose exec -T redis sh /addp/redis/init.sh

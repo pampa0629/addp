@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ADDP_T2_OWNED_SERVICES=redis,redis-infra,promtool
+# ADDP_T2_OWNED_SERVICES=redis,redis-infra,valkey,promtool
 # ADDP_T2_LIFECYCLE_SCRIPT=scripts/test/redis-owned-fixture.sh
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.redis-t2.yml
 # ADDP_T2_INPUT_FILES=scripts/utils/metrics-project.py scripts/test/metrics-project_test.py scripts/test/metrics-source-recovery_test.py scripts/infra/metrics-sources.py scripts/test/metrics-sources_test.py monitor/backend/internal/sourceserver/ scripts/utils/metrics-source.py scripts/test/metrics-source-fixture.py monitor/backend/internal/resourcequery/ monitor/backend/internal/redissource/ monitor/backend/cmd/redis-metrics-source/ monitor/backend/go.mod monitor/backend/go.sum common/go.mod common/go.sum business/redis/ business/docker-compose.yml business/scripts/ business/.env.example scripts/infra/redis-metrics.py scripts/infra/redis-authentication.sh scripts/infra/Dockerfile.redis-metrics scripts/utils/private-state.py scripts/utils/deployment-docker.py scripts/utils/deployment-inventory.py scripts/test/redis-owned-fixture.sh scripts/test/common-redis-contract.sh scripts/test/docker-compose.redis-t2.yml scripts/test/redis-metrics-lifecycle-probe.py scripts/test/redis-metrics-lifecycle_test.py docker-compose.infra.yml scripts/infra/up.sh scripts/infra/down.sh .env.example

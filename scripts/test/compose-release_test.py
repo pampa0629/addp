@@ -476,13 +476,16 @@ esac""",
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
         self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
+        self.assertIn("""fromJSON(inputs.suite == 'full-cache-providers' && '["redis","valkey"]' || '["redis"]')""", workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
-        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart') && 180 || 90 }}", workflow)
+        self.assertIn('git -C "$RUNNER_TEMP/mysql-cache-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
+        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
         self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ inputs.suite == 'full-elasticsearch-release' && 'elasticsearch' || matrix.search_provider }}", workflow)
+        self.assertIn("ADDP_MYSQL_CACHE_PROVIDER_INPUT: ${{ matrix.cache_provider }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
         self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)
         for name in ("mysql-service-lineage-online.py", "mysql-manager-search-online.py", "mysql-develop-file-online.py",
@@ -861,6 +864,14 @@ docker() {
         with self.assertRaisesRegex(ValueError, "Capability selection"):
             self.verify({"ADDP_SUPERMAP_WORKFLOW_ENABLED": "false"})
 
+    def test_cache_provider_must_match_the_prepared_release(self):
+        for prepared, requested in (("redis", "valkey"), ("valkey", "redis")):
+            with self.subTest(prepared=prepared, requested=requested):
+                self.manifest["selection"]["ADDP_INFRA_CACHE_PROVIDER"] = prepared
+                self.save()
+                with self.assertRaisesRegex(ValueError, "Capability selection"):
+                    self.verify({"ADDP_INFRA_CACHE_PROVIDER": requested})
+
     def test_wrong_architecture_is_rejected(self):
         self.manifest["platform"] = "linux/amd64"
         self.save()
@@ -1016,6 +1027,46 @@ class RuntimeSelectionTest(unittest.TestCase):
         self.assertEqual(set(mysql["runtimes"]), set(postgres["runtimes"]))
         self.assertIn("spark-workflow-engine", mysql["runtimes"])
         self.assertIn("jupyter-launcher", mysql["runtimes"])
+
+    def test_full_cache_provider_changes_only_core_cache_and_tracks_overlay(self):
+        self.assertEqual(release.selection({})["ADDP_INFRA_CACHE_PROVIDER"], "redis")
+        with self.assertRaisesRegex(ValueError, "ADDP_INFRA_CACHE_PROVIDER"):
+            release.selection({"ADDP_INFRA_CACHE_PROVIDER": "unknown"})
+        inherited = dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full", ADDP_DEPLOYMENT_MODULES="",
+                         ADDP_INFRA_DATABASE_PROVIDER="mysql", ADDP_MYSQL_HOST="mysql", ADDP_MYSQL_PORT="3306",
+                         ADDP_SUPERMAP_WORKFLOW_ENABLED="false", ADDP_OBSERVABILITY_LOGS_ENABLED="false",
+                         REDIS_PASSWORD="fixture", INFRA_FALKORDB_PASSWORD="fixture")
+        environments = {
+            provider: release.release_environment(dict(inherited, ADDP_INFRA_CACHE_PROVIDER=provider),
+                                                  "fixture", "registry.invalid", "linux/amd64")
+            for provider in ("redis", "valkey")
+        }
+        models = {
+            provider: {project: release.compose_model(project, env) for project in release.COMPOSE_FILES}
+            for provider, env in environments.items()
+        }
+        original, alternate = models["redis"], models["valkey"]
+        for provider, model in models.items():
+            system = model["platform"]["system-backend"]["environment"]
+            self.assertEqual(system.pop("ADDP_INFRA_CACHE_PROVIDER"), provider)
+            self.assertFalse(any("ADDP_INFRA_CACHE_PROVIDER" in config.get("environment", {})
+                                 for name, config in model["platform"].items() if name != "system-backend"))
+        self.assertEqual(alternate["platform"], original["platform"])
+        self.assertEqual(alternate["runtimes"], original["runtimes"])
+        self.assertEqual({name: config for name, config in alternate["infra"].items() if name != "redis"},
+                         {name: config for name, config in original["infra"].items() if name != "redis"})
+        for provider, model in models.items():
+            with self.subTest(provider=provider):
+                item = model["infra"]["redis"]
+                self.assertEqual(item["container_name"], "addp-redis")
+                self.assertEqual(release.selection(environments[provider])["ADDP_INFRA_CACHE_PROVIDER"], provider)
+                self.assertEqual([mount["source"] for mount in item["volumes"] if mount["target"] == "/data"],
+                                 [provider + "_data"])
+        self.assertEqual(alternate["infra"]["redis"]["ports"], original["infra"]["redis"]["ports"])
+        self.assertEqual(alternate["infra"]["redis"]["networks"], original["infra"]["redis"]["networks"])
+        self.assertEqual(alternate["infra"]["redis"]["image"],
+                         "ghcr.io/valkey-io/valkey:8.1.9-alpine@sha256:4934d214fd7e091d4ee77b398945b3fd62c6dd0ac71d8b79e2e3cbad8364f3b1")
+        self.assertIn("scripts/infra/valkey-platform.yml", release.input_fingerprints(environments["valkey"]))
 
     def test_full_elasticsearch_replaces_only_internal_search_and_scopes_runtime_credentials(self):
         inherited = dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full", ADDP_DEPLOYMENT_MODULES="",

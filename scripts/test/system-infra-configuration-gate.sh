@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=postgres,redis
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.system-infra-configuration-t2.yml
-# ADDP_T2_INPUT_FILES=docker-compose.infra.yml docker-compose.yml scripts/infra/infra-postgresql.conf scripts/infra/redis-authentication.sh system/backend/internal/infraconfig/ system/backend/internal/api/infra_configuration.go system/backend/internal/api/infra_configuration_routes.go system/backend/internal/api/infra_configuration_test.go system/backend/internal/iam/audit_writer.go system/backend/internal/config/config.go
+# ADDP_T2_INPUT_FILES=docker-compose.infra.yml docker-compose.yml scripts/infra/valkey-platform.yml scripts/infra/infra-postgresql.conf scripts/infra/redis-authentication.sh system/backend/internal/infraconfig/ system/backend/internal/api/infra_configuration.go system/backend/internal/api/infra_configuration_routes.go system/backend/internal/api/infra_configuration_test.go system/backend/internal/iam/audit_writer.go system/backend/internal/config/config.go
 # Own a disposable Compose project for cluster-wide changes.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 PROJECT="addp-infra-config-t2-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 export ADDP_INFRA_GATE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 export ADDP_INFRA_GATE_MANAGER_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+export ADDP_INFRA_CACHE_PROVIDER="${ADDP_INFRA_GATE_CACHE_PROVIDER:-redis}"
+model=(-f "$ROOT_DIR/scripts/test/docker-compose.system-infra-configuration-t2.yml")
+case "$ADDP_INFRA_CACHE_PROVIDER" in
+    redis) ;;
+    valkey) model+=(-f "$ROOT_DIR/scripts/infra/valkey-platform.yml") ;;
+    *) echo "Unsupported cache provider for infrastructure configuration" >&2; exit 2 ;;
+esac
+printf 'Infra configuration T2 cache provider: %s\n' "$ADDP_INFRA_CACHE_PROVIDER"
 compose() {
-    docker compose --env-file /dev/null -p "$PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.system-infra-configuration-t2.yml" "$@"
+    docker compose --env-file /dev/null -p "$PROJECT" "${model[@]}" "$@"
 }
 cleanup() {
     local status=$?
@@ -25,7 +33,7 @@ cleanup() {
         status=1
     fi
     if [ "$status" -eq 0 ]; then
-        echo "Infra configuration T2 cleanup: zero owned containers, volumes and networks"
+        printf 'Infra configuration T2 %s cleanup: zero owned containers, volumes and networks\n' "$ADDP_INFRA_CACHE_PROVIDER"
     fi
     exit "$status"
 }

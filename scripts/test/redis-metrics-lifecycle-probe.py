@@ -21,7 +21,7 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 PROJECT=os.environ.get('ADDP_REDIS_T2_PROJECT','')
 if not PROJECT.startswith('addp-redis-t2-') or os.environ.get('ADDP_REDIS_OBSERVATION_T2')!='1':
     raise SystemExit('Redis lifecycle proof requires the standard isolated gate')
-COMPOSE=['docker','compose','--profile','redis-observation','-p',PROJECT,'-f',str(ROOT/'scripts/test/docker-compose.redis-t2.yml')]
+COMPOSE=['docker','compose','--profile','redis-observation','--profile','valkey-core','-p',PROJECT,'-f',str(ROOT/'scripts/test/docker-compose.redis-t2.yml')]
 
 
 tls_spec=importlib.util.spec_from_file_location('redis_tls_fixture',ROOT/'scripts/test/metrics-source-fixture.py')
@@ -52,12 +52,12 @@ def assert_clean(docker,manager):
     if docker.run(['volume','ls','-q','--filter','name=^'+manager.config_volume+'$']).strip():raise AssertionError('owned Redis source volume residue')
 
 
-def probe(scope,docker,root,tls):
-    service='redis' if scope=='business' else 'redis-infra'
+def probe(scope,service,provider,docker,root,tls):
     with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
-    state=root/scope
-    factory=lambda:module.Database(docker,scope,PROJECT,ROOT/'scripts/test',os.environ['BUSINESS_REDIS_ADMIN_PASSWORD'],service=service)
-    manager=module.Lifecycle(docker,scope,state,factory,project=PROJECT+'-metrics-'+scope)
+    state=root/service
+    factory=lambda:module.Database(docker,scope,PROJECT,ROOT/'scripts/test',os.environ['BUSINESS_REDIS_ADMIN_PASSWORD'],
+                                   service=service,provider=provider)
+    manager=module.Lifecycle(docker,scope,state,factory,project=PROJECT+'-metrics-'+service)
     env={'ADDP_REDIS_METRICS_ENABLED':'true','ADDP_REDIS_METRICS_LISTEN':f'127.0.0.1:{port}','ADDP_REDIS_METRICS_TLS_DIR':str(tls)}
     ctx=context(root)
     def discovered():
@@ -73,7 +73,7 @@ def probe(scope,docker,root,tls):
         manager.run('up',env)
         saved=module.decode(module.private.read(state/'owner.json',0o600)[0]);password=saved['password']
         peer_scope='business' if scope=='infra' else 'infra'
-        peer_state=root/(scope+'-peer-build');peer_state.mkdir()
+        peer_state=root/(service+'-peer-build');peer_state.mkdir()
         peer=module.Lifecycle(docker,peer_scope,peer_state,lambda:None,project=manager.project+'-peer')
         assert peer.image()==saved['image'], 'peer build replaced installed image identity'
         manager.container_source().installed_image(saved['image'])
@@ -187,7 +187,7 @@ def probe(scope,docker,root,tls):
             if time.monotonic()>=deadline:raise AssertionError('restored owned record did not reload')
             time.sleep(.1)
         manager.run('down',env)
-        print('Redis lifecycle T2 '+scope+': read-only recovery/reuse, stopped database/observer rejection, mTLS, discovery, restart persistence, runtime generation, stop and zero-residue cleanup passed',flush=True)
+        print(f'Redis lifecycle T2 {scope}/{provider}: read-only recovery/reuse, stopped database/observer rejection, mTLS, discovery, restart persistence, runtime generation, stop and zero-residue cleanup passed',flush=True)
     finally:
         try:manager.run('down',env)
         finally:manager.stop_sources();assert_clean(docker,manager)
@@ -204,7 +204,9 @@ def main():
             assert not any(image in args for image in engine_images), 'source depends on engine image'
             return run(args,**kwargs)
         with mock.patch.object(docker,'run',side_effect=without_engine_image):
-            for scope in ('infra','business'):probe(scope,docker,root,tls)
+            for scope, service, provider in (('infra','redis-infra','redis'), ('infra','valkey','valkey'),
+                                              ('business','redis','redis')):
+                probe(scope,service,provider,docker,root,tls)
     print('Redis: real source installation and recovery do not use engine images PASS')
     print('Redis lifecycle T2: zero owned sources and configuration volumes; private temporary files removed')
 
