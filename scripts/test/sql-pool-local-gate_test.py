@@ -48,6 +48,7 @@ class LocalSQLPoolTest(unittest.TestCase):
         for value in (expected, evidence):
             value["cases"] = [value["cases"][1]]
         evidence["schema_version"] = "addp.sql-pool-console-local/v1"
+        evidence["cases"][0]["item_id"] = expected["cases"][0]["item_id"]
         evidence["cases"][0]["saturation"]["configuration"] = None
         LOCAL.validate_local_browser(evidence, expected)
         for change in ("source", "manager", "develop", "recovery"):

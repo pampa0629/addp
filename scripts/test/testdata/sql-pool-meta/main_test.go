@@ -13,6 +13,16 @@ import (
 )
 
 func TestOnlyOneSuccessfulMatchingResponseIsHeld(t *testing.T) {
+	for _, test := range []struct{ name, target, path string }{
+		{"catalog lookup", "1\npublic.sample", "/api/v1/meta/items/by-catalog-path?catalog_path=public.sample&engine_id=%s"},
+		{"spatial response", "/api/v1/meta/items/1/spatial", "/api/v1/meta/items/%s/spatial"},
+	} {
+		t.Run(test.name, func(t *testing.T) { verifyResponseGate(t, test.target, test.path) })
+	}
+}
+
+func verifyResponseGate(t *testing.T, target, path string) {
+	t.Helper()
 	dir := t.TempDir()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture" {
@@ -25,12 +35,11 @@ func TestOnlyOneSuccessfulMatchingResponseIsHeld(t *testing.T) {
 	server := httptest.NewServer(forwardMeta(dest, dir))
 	defer server.Close()
 	defer os.WriteFile(filepath.Join(dir, "released"), nil, 0600)
-	if err := os.WriteFile(filepath.Join(dir, "armed"), []byte("1\npublic.sample"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "armed"), []byte(target), 0600); err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v1/meta/items/by-catalog-path?catalog_path=public.sample&engine_id="
 	get := func(id, token string) string {
-		req, _ := http.NewRequest("GET", server.URL+path+id, nil)
+		req, _ := http.NewRequest("GET", server.URL+fmt.Sprintf(path, id), nil)
 		req.Header.Set("Authorization", token)
 		res, err := server.Client().Do(req)
 		if err != nil {
@@ -69,7 +78,7 @@ func TestOnlyOneSuccessfulMatchingResponseIsHeld(t *testing.T) {
 	if result := <-done; result != "200 original" {
 		t.Fatal(result)
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "forwarded")); err != nil || string(data) != "1\npublic.sample" {
+	if data, err := os.ReadFile(filepath.Join(dir, "forwarded")); err != nil || string(data) != target {
 		t.Fatal("missing exact source receipt")
 	}
 }

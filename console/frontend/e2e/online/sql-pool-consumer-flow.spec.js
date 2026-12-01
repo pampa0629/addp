@@ -14,6 +14,7 @@ const idleSecondsKey = 'pool_max_idle_seconds'
 const lifetimeKey = 'pool_max_lifetime_seconds'
 const idleSeconds = 20
 const lifetimeSeconds = 30
+const managerLifetimeSeconds = 12
 const responseTimeout = 30_000
 const readers = ['pool_reader', 'pool_reader_next']
 const phases = ['address', 'account', 'password', 'pool']
@@ -144,13 +145,15 @@ async function saveChange(page, sample, phase, credentials) {
     saturation: { [openKey]: 1 },
     idle_expiry: { [idleSecondsKey]: idleSeconds },
     lifetime_expiry: { [lifetimeKey]: lifetimeSeconds },
+    manager_lifetime_expiry: { [lifetimeKey]: managerLifetimeSeconds },
   }[phase]
   const before = await readSystemEngine(page, sample, 'System config before edit')
-  const durationKey = { idle_expiry: idleSecondsKey, lifetime_expiry: lifetimeKey }[phase]
+  const durationKey = { idle_expiry: idleSecondsKey, lifetime_expiry: lifetimeKey, manager_lifetime_expiry: lifetimeKey }[phase]
   const open = durationKey ? 1 : 2
   expect(before.connection_info).toMatchObject({ database: 'pool_fixture', [openKey]: open, [idleKey]: phase === 'concurrent' ? 0 : 1 })
   if (phase === 'idle_expiry') expect(before.connection_info[idleSecondsKey]).toBe(0)
   if (phase === 'lifetime_expiry') expect(before.connection_info).toMatchObject({ [idleSecondsKey]: idleSeconds, [lifetimeKey]: 3600 })
+  if (phase === 'manager_lifetime_expiry') expect(before.connection_info).toMatchObject({ [idleSecondsKey]: idleSeconds, [lifetimeKey]: lifetimeSeconds })
   await row.getByRole('button', { name: '编辑', exact: true }).click({ timeout: responseTimeout })
   const dialog = frame.getByRole('dialog', { name: '编辑引擎', exact: true })
   for (const [key, value] of Object.entries(patch)) {
@@ -661,19 +664,39 @@ async function lifetimeExpiry(page, operatorPage, sample, consumer, credentials)
   return { configuration, final_version: engine.version, consumers }
 }
 
-async function inFlightLifetime(page, operatorPage, sample, consumer, version) {
+async function inFlightLifetime(page, operatorPage, sample, consumer, owner, version, seconds) {
   const engine = sample.engine_type
-  const purpose = 'lifetime-develop'
+  const purpose = `lifetime-${owner}`
   const before = poolSnapshot(sample)
-  const read = phase => developQuery(page, sample, `in_flight_lifetime_${phase}`, consumer)
-  const acquired = barrierAction(engine, 'acquire', purpose)
-  const pending = read('blocked')
-  pending.catch(() => {})
-  let released, firstBlocked, stillBlocked, waitMs, firstExecution
+  const isManager = owner === 'manager'
+  const read = phase => isManager
+    ? managerPreview(page, sample, () => page.goto(previewRoute(sample)))
+    : developQuery(page, sample, `in_flight_lifetime_${phase}`, consumer)
+  const gateFile = name => resolve(process.env.ADDP_POOL_META_GATE, name)
+  const metaTarget = isManager ? `/api/v1/meta/items/${sample.item_id}/spatial` : null
+  let acquired, pending, released, firstBlocked, stillBlocked, waitMs, firstExecution
   try {
+    if (isManager) {
+      for (const name of ['forwarded', 'released']) rmSync(gateFile(name), { force: true })
+      writeFileSync(gateFile('target.tmp'), metaTarget)
+      renameSync(gateFile('target.tmp'), gateFile('armed'))
+      pending = read('blocked')
+      pending.catch(() => {})
+      await expect.poll(() => existsSync(gateFile('held')), { timeout: 12_000 }).toBe(true)
+      expect(readFileSync(gateFile('held'), 'utf8')).toBe(metaTarget)
+    }
+    acquired = barrierAction(engine, 'acquire', purpose)
+    if (isManager) {
+      writeFileSync(gateFile('released'), '')
+      await expect.poll(() => existsSync(gateFile('forwarded')), { timeout: 3_000 }).toBe(true)
+      expect(readFileSync(gateFile('forwarded'), 'utf8')).toBe(metaTarget)
+    } else {
+      pending = read('blocked')
+      pending.catch(() => {})
+    }
     firstBlocked = await waitForNativeReaders(engine, purpose, ['native'])
     const observedAt = performance.now()
-    await new Promise(resolve => setTimeout(resolve, (lifetimeSeconds + 2) * 1000))
+    await new Promise(resolve => setTimeout(resolve, (seconds + 2) * 1000))
     waitMs = Math.floor(performance.now() - observedAt)
     stillBlocked = barrierAction(engine, 'observe', purpose)
     expect(stillBlocked).toEqual(firstBlocked)
@@ -681,7 +704,8 @@ async function inFlightLifetime(page, operatorPage, sample, consumer, version) {
     expect(released.held).toBe(false)
     firstExecution = await pending
   } finally {
-    if (!released) barrierAction(engine, 'release', purpose)
+    if (isManager) writeFileSync(gateFile('released'), '')
+    if (acquired && !released) barrierAction(engine, 'release', purpose)
     await Promise.allSettled([pending])
   }
   const [{ id: oldID }] = firstBlocked.waiters
@@ -691,7 +715,7 @@ async function inFlightLifetime(page, operatorPage, sample, consumer, version) {
     return completed.active_ids.includes(oldID)
   }, { timeout: 5_000 }).toBe(false)
   expect(readingSessions(before, completed)).toEqual([oldID])
-  await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${engine}-in-flight-lifetime-develop-completed.png`) })
+  await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${engine}-in-flight-lifetime-${owner}-completed.png`) })
 
   const secondExecution = await read('fresh')
   const subsequent = poolSnapshot(sample)
@@ -702,14 +726,14 @@ async function inFlightLifetime(page, operatorPage, sample, consumer, version) {
   expect(completed.active_ids).not.toContain(newID)
   expect(subsequent.active_ids).toContain(newID)
   expect(subsequent.active_ids).not.toContain(oldID)
-  await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${engine}-in-flight-lifetime-develop-subsequent.png`) })
-  const develop = { acquired, first_blocked: firstBlocked, still_blocked: stillBlocked, released, wait_ms: waitMs,
+  await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${engine}-in-flight-lifetime-${owner}-subsequent.png`) })
+  const proof = { acquired, first_blocked: firstBlocked, still_blocked: stillBlocked, released, wait_ms: waitMs,
     old_id: oldID, new_id: newID, before, completed, subsequent, rows: [1, 1],
-    executions: [firstExecution, secondExecution] }
+    ...(isManager ? { meta_response: metaTarget } : { executions: [firstExecution, secondExecution] }) }
   const details = await readSystemEngine(operatorPage, sample, 'System settings after in-flight lifetime expiry')
   expect(details.version).toBe(version)
-  expect(details.connection_info).toMatchObject({ [openKey]: 1, [idleKey]: 1, [idleSecondsKey]: idleSeconds, [lifetimeKey]: lifetimeSeconds })
-  return { final_version: details.version, develop }
+  expect(details.connection_info).toMatchObject({ [openKey]: 1, [idleKey]: 1, [idleSecondsKey]: idleSeconds, [lifetimeKey]: seconds })
+  return { final_version: details.version, [owner]: proof }
 }
 
 test(localRun ? 'Local MySQL pool timeout and recovery' :
@@ -821,12 +845,17 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
       const lifetime = await test.step(`${engine} physical connection lifetime during repeated reads`, () =>
         lifetimeExpiry(page, operatorPage, sample, consumer, credentials))
       const inFlight = await test.step(`${engine} reads in progress beyond the connection lifetime`, () =>
-        inFlightLifetime(page, operatorPage, sample, consumer, lifetime.final_version))
+        inFlightLifetime(page, operatorPage, sample, consumer, 'develop', lifetime.final_version, lifetimeSeconds))
+      const managerInFlight = await test.step(`${engine} Manager content read beyond the connection lifetime`, async () => {
+        const configuration = await saveChange(operatorPage, sample, 'manager_lifetime_expiry', credentials)
+        const observation = await inFlightLifetime(page, operatorPage, sample, consumer, 'manager', configuration.after_version, managerLifetimeSeconds)
+        return { configuration, ...observation }
+      })
       cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency,
-        saturation, idle, lifetime, in_flight_lifetime: inFlight })
+        saturation, idle, lifetime, in_flight_lifetime: inFlight, manager_in_flight_lifetime: managerInFlight })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v11', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v12', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()

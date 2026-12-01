@@ -288,7 +288,7 @@ def prepare(private, run_id, *, local=False):
         item = SUPPORT.find_item(consumer, engine_id, f"{namespace}.{TABLE}", "table")
         cases.append({
             "engine_id": engine_id, "engine_type": engine, "name": descriptor["name"], "namespace": namespace,
-            "sample": f"pool-{engine}-sample", "table": TABLE, "scan_execution_id": scan_id,
+            "sample": f"pool-{engine}-sample", "table": TABLE, "scan_execution_id": scan_id, "item_id": item["id"],
             "locator": SUPPORT.build_item_locator(engine_id, item),
             "source_identity": fixture_identity(engine, run_id),
             "read_target": next(entry["target"] for entry in grants if entry["engine_id"] == engine_id),
@@ -408,7 +408,7 @@ def credential_fault(engine, private, artifacts, run_id, restore):
     print(json.dumps(proof))
 
 
-BARRIER_SUFFIXES = {"concurrency": "", "queue": "_q", "native": "_n", "lifetime-develop": "_ld"}
+BARRIER_SUFFIXES = {"concurrency": "", "queue": "_q", "native": "_n", "lifetime-develop": "_ld", "lifetime-manager": "_lm"}
 
 
 def concurrency_barrier(engine, private, artifacts, run_id, operation, purpose="concurrency"):
@@ -465,7 +465,7 @@ def concurrency_barrier(engine, private, artifacts, run_id, operation, purpose="
         require(state["holder_id"] == receipt["holder_id"], "owned native barrier disappeared")
         if operation == "observe":
             waiters = state["waiters"]
-            if purpose in ("native", "lifetime-develop"):
+            if purpose in ("native", "lifetime-develop", "lifetime-manager"):
                 for waiter in waiters:
                     waiter["phase"] = "native"
             else:
@@ -796,16 +796,28 @@ def validate_lifetime_expiry(case, executions):
                 "replacement was observed outside the configured lifetime window")
 
 
-def validate_in_flight_lifetime(case, run_id, executions):
-    proof = case["in_flight_lifetime"]
+def validate_in_flight_lifetime(case, run_id, executions, item_id):
+    develop = case["in_flight_lifetime"]
     settings = case["lifetime"]
-    require(set(proof) == {"final_version", "develop"} and proof["final_version"] == settings["final_version"],
+    require(set(develop) == {"final_version", "develop"} and develop["final_version"] == settings["final_version"],
             "in-flight lifetime changed the configured engine version")
-    observed = proof["develop"]
+    manager = case["manager_in_flight_lifetime"]
+    previous = develop["final_version"]
+    require(set(manager) == {"configuration", "final_version", "manager"} and manager["configuration"] == {
+        "before_version": previous, "after_version": previous + 1, "before_lifetime_seconds": 30,
+        "lifetime_seconds": 12, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
+    } and manager["final_version"] == previous + 1, "Manager in-flight lifetime settings drifted")
     source = {"engine": case["engine_type"], "run_id": run_id, "source_identity": case["source_identity"]}
-    minimum_wait_ms = (settings["configuration"]["lifetime_seconds"] + 1) * 1000
+    validate_in_flight_read(develop["develop"], source, settings["configuration"]["lifetime_seconds"], executions)
+    validate_in_flight_read(manager["manager"], source, manager["configuration"]["lifetime_seconds"], executions,
+                            meta_target=f"/api/v1/meta/items/{item_id}/spatial")
+
+
+def validate_in_flight_read(observed, source, lifetime_seconds, executions, *, meta_target=None):
+    minimum_wait_ms = (lifetime_seconds + 1) * 1000
     require(set(observed) == {"acquired", "first_blocked", "still_blocked", "released", "wait_ms",
-                              "old_id", "new_id", "before", "completed", "subsequent", "rows", "executions"},
+                              "old_id", "new_id", "before", "completed", "subsequent", "rows"}
+            | ({"meta_response"} if meta_target else {"executions"}),
             "unexpected in-flight lifetime evidence fields")
     old, new = observed["old_id"], observed["new_id"]
     holder = observed["acquired"]["holder_id"]
@@ -830,6 +842,9 @@ def validate_in_flight_lifetime(case, run_id, executions):
             and str(new) not in completed["counts"] and new in subsequent["active_ids"] and old not in subsequent["active_ids"],
             "subsequent read did not use a fresh session")
     require(observed["rows"] == [1, 1], "missing original and subsequent page rows")
+    if meta_target:
+        require(observed["meta_response"] == meta_target, "Manager barrier did not forward the exact sample metadata response")
+        return
     history = observed["executions"]
     require(len(history) == 2, "missing in-flight lifetime page executions")
     for execution in history:
@@ -841,7 +856,7 @@ def validate_in_flight_lifetime(case, run_id, executions):
 def validate_browser(evidence, expected):
     require(set(evidence) == {"schema_version", "run_id", "consumer_principal_id", "operator_principal_id", "cases"},
             "unexpected Console report fields")
-    require(evidence.get("schema_version") == "addp.sql-pool-console/v11"
+    require(evidence.get("schema_version") == "addp.sql-pool-console/v12"
             and evidence.get("run_id") == expected["run_id"], "wrong Console evidence identity")
     require(evidence.get("consumer_principal_id") == expected["principal_id"], "wrong Console consumer")
     require(evidence.get("operator_principal_id") == expected["operator_principal_id"]
@@ -852,7 +867,8 @@ def validate_browser(evidence, expected):
     executions = set()
     for case, sample in zip(cases, expected["cases"], strict=True):
         require(set(case) == {"engine_id", "engine_type", "source_identity", "changes", "recovery", "concurrency",
-                              "saturation", "idle", "lifetime", "in_flight_lifetime"}, "unexpected Console case fields")
+                              "saturation", "idle", "lifetime", "in_flight_lifetime", "manager_in_flight_lifetime"},
+                "unexpected Console case fields")
         require(case["engine_type"] == sample["engine_type"] and case["source_identity"] == sample["source_identity"],
                 "Console source identity changed")
         require(set(case["source_identity"]) == {"container_id", "database", "native_id"}, "unexpected source identity fields")
@@ -923,7 +939,7 @@ def validate_browser(evidence, expected):
         validate_saturation(case, expected["run_id"], executions)
         validate_idle_expiry(case, executions)
         validate_lifetime_expiry(case, executions)
-        validate_in_flight_lifetime(case, expected["run_id"], executions)
+        validate_in_flight_lifetime(case, expected["run_id"], executions, sample["item_id"])
 
 
 def process_identity():

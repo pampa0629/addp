@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -21,11 +22,19 @@ func forwardMeta(upstream *url.URL, dir string) http.Handler {
 	}
 	proxy.ModifyResponse = func(res *http.Response) error {
 		req := res.Request
-		if req.Method != http.MethodGet || res.StatusCode != http.StatusOK || req.URL.Path != "/api/v1/meta/items/by-catalog-path" {
+		if req.Method != http.MethodGet || res.StatusCode != http.StatusOK {
 			return nil
 		}
-		q := req.URL.Query()
-		target := q.Get("engine_id") + "\n" + q.Get("catalog_path")
+		var target string
+		switch {
+		case req.URL.Path == "/api/v1/meta/items/by-catalog-path":
+			q := req.URL.Query()
+			target = q.Get("engine_id") + "\n" + q.Get("catalog_path")
+		case strings.HasPrefix(req.URL.Path, "/api/v1/meta/items/") && strings.HasSuffix(req.URL.Path, "/spatial"):
+			target = req.URL.Path
+		default:
+			return nil
+		}
 		armed := filepath.Join(dir, "armed")
 		data, err := os.ReadFile(armed)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {

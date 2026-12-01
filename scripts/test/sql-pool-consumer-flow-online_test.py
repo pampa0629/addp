@@ -117,7 +117,7 @@ run_daemon_launcher_logged() (
                 ("--exact-process -manager", 49999), ("-manager", 8082), ("-develop", 8082))])
 
     def test_verified_browser_output_is_returned_to_online_dispatcher(self):
-        evidence = {"schema_version": "addp.sql-pool-console/v11", "run_id": "run-pool", "cases": []}
+        evidence = {"schema_version": "addp.sql-pool-console/v12", "run_id": "run-pool", "cases": []}
         processes = {"system": [19, "9"]}
         with tempfile.TemporaryDirectory() as tmp:
             private = Path(tmp)
@@ -169,11 +169,11 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
 
     def connection_evidence(self):
         expected = {"run_id": "run-pool", "principal_id": "4", "operator_principal_id": "6", "cases": []}
-        evidence = {"schema_version": "addp.sql-pool-console/v11", "run_id": "run-pool",
+        evidence = {"schema_version": "addp.sql-pool-console/v12", "run_id": "run-pool",
                     "consumer_principal_id": "4", "operator_principal_id": "6", "cases": []}
         for engine_id, engine in ((5, "postgresql"), (8, "mysql")):
             source = {"container_id": engine, "database": "pool_fixture", "native_id": "native-" + engine}
-            expected["cases"].append({"engine_id": engine_id, "engine_type": engine, "source_identity": source})
+            expected["cases"].append({"engine_id": engine_id, "engine_type": engine, "source_identity": source, "item_id": engine_id + 20})
             case = {"engine_id": engine_id, "engine_type": engine, "source_identity": source, "changes": []}
             previous_ids = {"manager": [1], "develop": [2]}
             previous_execution = f"{engine}-initial"
@@ -292,6 +292,13 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 "subsequent": {"active_ids": [new], "counts": {str(old): 2, str(new): 1}},
                 "rows": [1, 1], "executions": [f"{engine}-in-flight-{i}" for i in range(2)],
             }}
+            manager = deepcopy(case["in_flight_lifetime"]["develop"])
+            del manager["executions"]
+            manager.update(wait_ms=14_000, meta_response=f"/api/v1/meta/items/{engine_id + 20}/spatial")
+            case["manager_in_flight_lifetime"] = {"final_version": 10, "manager": manager, "configuration": {
+                "before_version": 9, "after_version": 10, "before_lifetime_seconds": 30,
+                "lifetime_seconds": 12, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
+            }}
             evidence["cases"].append(case)
         return evidence, expected
 
@@ -387,6 +394,19 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
             fault(bad["cases"][0]["in_flight_lifetime"]["develop"])
             with self.assertRaises(POOL.SUPPORT.SuiteError):
                 POOL.validate_browser(bad, expected)
+
+    def test_manager_lifetime_requires_exact_metadata_gate_and_retirement(self):
+        evidence, expected = self.connection_evidence()
+        for fault in (
+            lambda proof: proof["manager"].update(meta_response="/api/v1/meta/items/99/spatial"),
+            lambda proof: proof["manager"].update(wait_ms=12_999),
+            lambda proof: proof["manager"]["completed"]["active_ids"].append(113),
+            lambda proof: proof["configuration"].update(lifetime_seconds=10),
+        ):
+            invalid = deepcopy(evidence)
+            fault(invalid["cases"][0]["manager_in_flight_lifetime"])
+            with self.assertRaises(POOL.SUPPORT.SuiteError):
+                POOL.validate_browser(invalid, expected)
 
     def test_browser_evidence_rejects_cross_reader_or_reused_physical_sessions(self):
         evidence, expected = self.connection_evidence()
