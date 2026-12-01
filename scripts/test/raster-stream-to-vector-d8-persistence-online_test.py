@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib
 from pathlib import Path
 import tempfile
@@ -13,14 +14,20 @@ ENV={'ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_STREAM_TO_VECTOR_D8_NFS_ENGIN
 
 
 def physical(repository,env,names,*,timeout=150):
-    result={'runtime_workspaces_removed':True,'sources':{name:{'size_bytes':1024} for name in m.fixture.SOURCES},'targets':{}}
+    result={'runtime_workspaces_removed':True,'sources':{name:{'size_bytes':1024,'sha256':hashlib.sha256(name.encode()).hexdigest()} for name in m.fixture.SOURCES},'targets':{}}
     for name in names:
         empty=name in ('empty.gpkg','invalid.gpkg')
-        result['targets'][name]={'size_bytes':2048,'sha256':name,'layer_name':name.removesuffix('.gpkg'),
+        result['targets'][name]={'size_bytes':2048,'sha256':hashlib.sha256(name.encode()).hexdigest(),'layer_name':name.removesuffix('.gpkg'),
             'schema':[list(v) for v in m.fixture.SCHEMA],'crs':'EPSG:'+str(m.fixture.epsg(name)),
             'feature_count':0 if empty else 1,'edge_count':0 if empty else 2,'vertex_count':0 if empty else 3,
             'skipped_terminal_link_ids':[2] if name in ('metre.gpkg','foot.gpkg','survey.gpkg') else [],
             **{key:True for key in m.REQUIRED_PHYSICAL}}
+    for files, key, prefix in (
+        (result['sources'], 'archived_sources', m.fixture.SOURCE_ARCHIVE),
+        (result['targets'], 'archived_geopackages', m.fixture.GEOPACKAGE_ARCHIVE),
+    ):
+        result[key] = {name: {'size_bytes': fact['size_bytes'], 'sha256': fact['sha256'],
+                              'path': f'{prefix}/{name}'} for name, fact in files.items()}
     return result
 
 
@@ -252,6 +259,21 @@ class StreamToVectorD8PersistenceTest(unittest.TestCase):
 
 
 
+
+    def test_original_archives_bind_exact_source_and_cog_inventory_and_bytes(self):
+        names = list(m.fixture.TARGETS)
+        evidence = physical(None, None, names)
+        m.check_physical(evidence, {}, names)
+        for key, name in [('archived_sources', m.fixture.SOURCES[0]), ('archived_geopackages', names[0])]:
+            for field, value in [('path', '../wrong.tif'), ('size_bytes', True), ('sha256', '0' * 64)]:
+                changed = copy.deepcopy(evidence)
+                changed[key][name][field] = value
+                with self.subTest(key=key, field=field), self.assertRaises(m.SuiteError):
+                    m.check_physical(changed, {}, names)
+            changed = copy.deepcopy(evidence)
+            changed[key].pop(name)
+            with self.subTest(key=key), self.assertRaises(m.SuiteError):
+                m.check_physical(changed, {}, names)
 
     def test_vector_sizes_container_boundary_and_typed_physical_counts_fail_closed(self):
         for position in ('meta','physical'):

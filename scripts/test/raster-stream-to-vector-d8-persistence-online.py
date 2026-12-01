@@ -132,9 +132,26 @@ REQUIRED_PHYSICAL=('complete_geometry_attributes_verified','independent_edge_cov
     'metre_lengths_verified','terminal_confluence_verified','link_id_order_verified','empty_schema_crs_verified')
 
 
-def check_physical(native,previous):
+def check_physical(native,previous,names):
     rasterize.check_physical(native,previous)
-    for name,fact in obj(native.get('targets'),'physical targets').items():
+    targets=obj(native.get('targets'),'physical targets')
+    sources = obj(native.get('sources'), 'physical sources')
+    for files, wanted, key, prefix in (
+        (sources, fixture.SOURCES, 'archived_sources', fixture.SOURCE_ARCHIVE),
+        (targets, names, 'archived_geopackages', fixture.GEOPACKAGE_ARCHIVE),
+    ):
+        archive = obj(native.get(key), key)
+        if set(files) != set(wanted) or set(archive) != set(wanted):
+            raise SuiteError('exact source or GeoPackage archive inventory differs')
+        for name, fact in files.items():
+            size = positive(fact.get('size_bytes'), 'physical archive size')
+            sha = fact.get('sha256')
+            receipt = obj(archive[name], 'archive receipt')
+            if (not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha)
+                or positive(receipt.get('size_bytes'), 'archived size') != size
+                or receipt != {'path': prefix+'/'+name, 'size_bytes': size, 'sha256': sha}):
+                raise SuiteError('original source or GeoPackage archive size or SHA-256 differs')
+    for name,fact in targets.items():
         if name not in fixture.CASES:raise SuiteError('unexpected physical vector output')
         if any(fact.get(key) is not True for key in REQUIRED_PHYSICAL):raise SuiteError('incomplete vector geometry/edge/attribute evidence')
         if fact.get('schema')!=[list(v) for v in fixture.SCHEMA] or fact.get('crs')!='EPSG:'+str(fixture.epsg(name)):
@@ -194,7 +211,7 @@ def _run_scenario(repository,env,client,identity,tenant,physical_runner,diagnost
         view.readonly.actor(monitor,identity,'develop')
         if monitor.get('execution_id')!=identifier or monitor.get('status')!='success' or monitor.get('module')!='develop' or obj(monitor.get('metadata'),'Monitor metadata').get('lineage_facts')!=facts:
             raise SuiteError('Monitor status, owner or lineage differs')
-        names.append(name);native=physical_runner(repository,producer_env,names,timeout=remaining());check_physical(native,previous);previous=native['targets'].copy()
+        names.append(name);native=physical_runner(repository,producer_env,names,timeout=remaining());check_physical(native,previous,names);previous=native['targets'].copy()
         target_item=metadata.find('outputs/'+name,binding={'execution':identifier,'scan':scan,'locator':target})
         item=metadata.snapshot(target_item['id'])
         target_meta[item['id']]=item
@@ -241,7 +258,7 @@ def _run_scenario(repository,env,client,identity,tenant,physical_runner,diagnost
                 raise SuiteError('invalid parameter added derived lineage')
             if failed.get('metadata',{}).get('lineage_facts',{}).get('outputs'):
                 raise SuiteError('invalid parameter published output lineage')
-            native=physical_runner(repository,producer_env,names,timeout=remaining());check_physical(native,previous)
+            native=physical_runner(repository,producer_env,names,timeout=remaining());check_physical(native,previous,names)
             failures.append({'problem':problem,'language':language,'execution_id':identifier,'status':'failed','no_publication_or_scan_or_lineage':True,'monitor_verified':True,'query_language_did_not_rewrite_failure':True,'diagnostic':diagnostic})
     after={name:metadata.snapshot(item['id']) for name,item in items.items()}
     view.immutable(directory/'source-meta-after.json',view.encoded(after))

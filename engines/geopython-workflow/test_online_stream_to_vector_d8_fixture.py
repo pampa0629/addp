@@ -128,7 +128,7 @@ def test_stream_to_vector_d8_persistence_oracle_rejects_corruption(stream_to_vec
     with pytest.raises(fixture.FixtureError):fixture.verify(root,list(fixture.TARGETS))
 
 
-def test_stream_to_vector_d8_fixture_exact_nodata_bands_and_source_immutability(stream_to_vector_d8_persistence,tmp_path,monkeypatch):
+def test_stream_to_vector_d8_fixture_exact_nodata_bands(stream_to_vector_d8_persistence):
     root,initial=stream_to_vector_d8_persistence
     for name in ('directions.tif','streams.tif'):
         ds=gdal.Open(str(root/name));assert ds.RasterCount==4
@@ -137,12 +137,46 @@ def test_stream_to_vector_d8_fixture_exact_nodata_bands_and_source_immutability(
     ds=gdal.Open(str(root/'code.tif'));band=ds.GetRasterBand(2)
     assert band.DataType==gdal.GDT_UInt64 and band.GetNoDataValueAsUInt64()==2**53 and int(band.ReadAsArray()[509,100])==2**53+1;band=ds=None
     with pytest.raises(fixture.FixtureError):fixture.seed(root)
-    copied=tmp_path/'source';shutil.copytree(root,copied);secret=tmp_path/'secret';secret.mkdir();(secret/'stream-to-vector-d8-source.json').write_text(json.dumps(initial))
-    monkeypatch.setattr(fixture,'guard',lambda:secret);monkeypatch.setattr(fixture,'owned_root',lambda _:copied)
-    monkeypatch.setattr(fixture,'runtime_worker',lambda action,owned,names:fixture.verify(owned,names));monkeypatch.setattr(fixture.sys,'argv',['fixture','verify',*fixture.TARGETS])
-    assert fixture.main('verify')['sources']==initial['sources']
-    with (copied/'streams.tif').open('ab') as stream:stream.write(b'changed source bytes')
-    with pytest.raises(fixture.FixtureError,match='source file changed'):fixture.main('verify')
+
+
+def test_stream_to_vector_d8_fixture_source_receipt_rejects_any_byte_change(stream_to_vector_d8_persistence,tmp_path,monkeypatch):
+    module = fixture
+    original, initial = stream_to_vector_d8_persistence
+    root, secret, artifacts = (tmp_path/name for name in ('sources', 'secret', 'artifacts'))
+    shutil.copytree(original, root)
+    secret.mkdir()
+    artifacts.mkdir()
+    monkeypatch.setattr(module, 'guard', lambda: secret)
+    monkeypatch.setattr(module, 'owned_root', lambda _: root)
+    monkeypatch.setenv('ADDP_ONLINE_ARTIFACT_DIR', str(artifacts))
+
+    def probe(action, owned, names):
+        return initial if action == 'seed' else module.verify(owned, names)
+
+    monkeypatch.setattr(module, 'runtime_worker', probe)
+    monkeypatch.setattr(module.sys, 'argv', ['fixture', 'verify', *module.TARGETS])
+    module.main('seed')
+    report = module.main('verify')
+    assert report['sources'] == initial['sources']
+
+    offline = tmp_path/'offline'
+    shutil.copytree(artifacts/module.SOURCE_ARCHIVE, offline)
+    shutil.copytree(artifacts/module.GEOPACKAGE_ARCHIVE, offline/'outputs')
+    shutil.copyfile(root/'.addp-online-owner', offline/'.addp-online-owner')
+    assert module.verify(offline, list(module.TARGETS)) == {'sources': report['sources'], 'targets': report['targets']}
+
+    saved = artifacts/module.GEOPACKAGE_ARCHIVE/module.TARGETS[0]
+    saved.chmod(0o600)
+    with saved.open('r+b') as stream:
+        first = stream.read(1)
+        stream.seek(0)
+        stream.write(bytes([first[0] ^ 1]))
+    with pytest.raises(module.FixtureError, match='previous archived bytes changed'):
+        module.main('verify')
+    shutil.copyfile(root/'outputs'/module.TARGETS[0], saved)
+    saved.chmod(0o444)
+    with (root/'streams.tif').open('ab') as stream:stream.write(b'changed source bytes')
+    with pytest.raises(module.FixtureError,match='source file changed'):module.main('verify')
 
 
 def test_stream_to_vector_d8_fresh_oracle_preserves_prior_outputs(stream_to_vector_d8_persistence):

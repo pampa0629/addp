@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,12 +17,18 @@ def physical(repository,env,names):
         'sources':{name:{'size_bytes':1024,'sha256':'a'*64} for name in m.fixture.SOURCES}}
     for name in names:
         method=m.fixture.CASES[name][5]
-        result['targets'][name]={'size_bytes':2048,'sha256':name,'cog_valid':True,'has_overviews':True,
+        result['targets'][name]={'size_bytes':2048,'sha256':hashlib.sha256(name.encode()).hexdigest(),'cog_valid':True,'has_overviews':True,
             'full_pixel_and_mask_verification':True,'independent_method_oracle_verified':True,
             'stream_closure_verified':True,'confluence_verified':True,'zero_background_verified':True,
             'method':method or 'strahler','method_parameter':method,
             **({'headwater_conservation_verified':True} if method=='shreve' else {'strahler_verified':True})}
     if all(n in names for n in ('default-strahler.cog.tif','explicit-strahler.cog.tif')):result['default_strahler_equivalent_verified']=True
+    for files, key, prefix in (
+        (result['sources'], 'archived_sources', m.fixture.SOURCE_ARCHIVE),
+        (result['targets'], 'archived_cogs', m.fixture.COG_ARCHIVE),
+    ):
+        result[key] = {name: {'size_bytes': fact['size_bytes'], 'sha256': fact['sha256'],
+                              'path': f'{prefix}/{name}'} for name, fact in files.items()}
     return result
 
 
@@ -218,6 +225,21 @@ class StreamShreveD8PersistenceTest(unittest.TestCase):
                 else:result['targets'][names[0]][kind]=False
                 return result
             with self.subTest(kind=kind),self.assertRaises(m.SuiteError):run_case(Client(),verify,diagnostic)
+
+    def test_original_archives_bind_exact_source_and_cog_inventory_and_bytes(self):
+        names = list(m.fixture.TARGETS)
+        evidence = physical(None, None, names)
+        m.check_physical(evidence, {}, names)
+        for key, name in [('archived_sources', m.fixture.SOURCES[0]), ('archived_cogs', names[0])]:
+            for field, value in [('path', '../wrong.tif'), ('size_bytes', True), ('sha256', '0' * 64)]:
+                changed = copy.deepcopy(evidence)
+                changed[key][name][field] = value
+                with self.subTest(key=key, field=field), self.assertRaises(m.SuiteError):
+                    m.check_physical(changed, {}, names)
+            changed = copy.deepcopy(evidence)
+            changed[key].pop(name)
+            with self.subTest(key=key), self.assertRaises(m.SuiteError):
+                m.check_physical(changed, {}, names)
 
     def test_artifact_physical_and_meta_sizes_remain_strict_positive_equal_integers(self):
         for position in range(3):

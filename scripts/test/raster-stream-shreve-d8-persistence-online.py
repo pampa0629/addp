@@ -121,9 +121,25 @@ def physical(repository,env,names,timeout=150):
     return obj(json.loads(result.stdout),'raster D8 Shreve stream magnitude physical evidence')
 
 
-def check_physical(native,previous):
+def check_physical(native,previous,names):
     rasterize.check_physical(native,previous)
     targets=obj(native.get('targets'),'physical targets')
+    sources = obj(native.get('sources'), 'physical sources')
+    for files, wanted, key, prefix in (
+        (sources, fixture.SOURCES, 'archived_sources', fixture.SOURCE_ARCHIVE),
+        (targets, names, 'archived_cogs', fixture.COG_ARCHIVE),
+    ):
+        archive = obj(native.get(key), key)
+        if set(files) != set(wanted) or set(archive) != set(wanted):
+            raise SuiteError('exact source or COG archive inventory differs')
+        for name, fact in files.items():
+            size = positive(fact.get('size_bytes'), 'physical archive size')
+            sha = fact.get('sha256')
+            receipt = obj(archive[name], 'archive receipt')
+            if (not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha)
+                or positive(receipt.get('size_bytes'), 'archived size') != size
+                or receipt != {'path': prefix+'/'+name, 'size_bytes': size, 'sha256': sha}):
+                raise SuiteError('original source or COG archive size or SHA-256 differs')
     for name,fact in targets.items():
         method=fixture.CASES[name][5] or 'strahler'
         if fact.get('method')!=method or fact.get('method_parameter')!=fixture.CASES[name][5]:raise SuiteError('method evidence differs')
@@ -171,7 +187,7 @@ def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runne
         before={name:metadata.snapshot(item['id']) for name,item in items.items()}
         view.immutable(directory/'source-meta-before.json',view.encoded(before))
         initial=physical_runner(repository,producer_env,[],remaining())
-        check_physical(initial,{})
+        check_physical(initial, {}, ())
         if set(initial['sources'])!=set(fixture.SOURCES) or any(before[name].get('size_bytes')!=fact['size_bytes']
                    or type(before[name].get('size_bytes')) is not int for name,fact in initial['sources'].items()):
             raise SuiteError('D8 source physical and exact scanned Meta sizes differ')
@@ -199,7 +215,7 @@ def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runne
             view.readonly.actor(monitor,identity,'develop')
             if monitor.get('execution_id')!=identifier or monitor.get('status')!='success' or monitor.get('module')!='develop' or obj(monitor.get('metadata'),'Monitor metadata').get('lineage_facts')!=facts:
                 raise SuiteError('Monitor status, owner or lineage differs')
-            names.append(name);native=physical_runner(repository,producer_env,names,remaining());check_physical(native,previous);previous=native['targets'].copy()
+            names.append(name);native=physical_runner(repository,producer_env,names,remaining());check_physical(native,previous,names);previous=native['targets'].copy()
             target_item=metadata.find('outputs/'+name,binding={'execution':identifier,'scan':scan,'locator':target})
             item=metadata.snapshot(target_item['id'])
             target_meta[item['id']]=item
@@ -243,7 +259,7 @@ def run_scenario(repository,env,client,physical_runner=physical,diagnostic_runne
                     raise SuiteError('invalid parameter added derived lineage')
                 if failed.get('metadata',{}).get('lineage_facts',{}).get('outputs'):
                     raise SuiteError('invalid parameter published output lineage')
-                native=physical_runner(repository,producer_env,names,remaining());check_physical(native,previous)
+                native=physical_runner(repository,producer_env,names,remaining());check_physical(native,previous,names)
                 failures.append({'problem':problem,'language':language,'execution_id':identifier,'status':'failed','no_publication_or_scan_or_lineage':True,'monitor_verified':True,'query_language_did_not_rewrite_failure':True,'diagnostic':diagnostic})
         after={name:metadata.snapshot(item['id']) for name,item in items.items()}
         view.immutable(directory/'source-meta-after.json',view.encoded(after))
