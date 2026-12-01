@@ -73,7 +73,9 @@ class Client:
             data = {'execution_id':identifier,'parent_execution_id':self.scan_parents[identifier],'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':33,'scan_context':{'engine_id':4 if self.scan_fault else 3}}
         elif path.endswith('/workflow-engines'): data = [{'id':7,'engine_type':'geopython_workflow','connection_status':'online'}]
         elif path.endswith('/engines/3/items'): data = list(self.items.values())
-        elif '/meta/items/' in path: data = next(copy.deepcopy(v) for v in self.items.values() if v['id'] == int(path.rsplit('/',1)[-1]))
+        elif '/meta/items/' in path:
+            data = self.private_snapshot(int(path.rsplit('/',1)[-1]))
+            del data['size_bytes']
         elif '/meta/scan/runs?' in path: data = {'total':len(self.scans), 'items':[{'execution_id':n} for n in self.scans]}
         elif '/meta/lineage/graph?' in path:
             data = {'truncated':False,'nodes':[], 'edges':[{'status':'active','relation_kind':'derive','execution_id':'bad'}] if self.added_edge and len(self.executions)>18 else []}
@@ -121,6 +123,9 @@ class Client:
             if self.rewrite and headers and data['status']=='failed': data['error_msg']='rewritten'
         else: raise AssertionError((method,path,body))
         return SimpleNamespace(payload=copy.deepcopy(data),raw=json.dumps(data).encode(),status=expected[0])
+    def private_snapshot(self, identifier):
+        return next(copy.deepcopy(item) for item in self.items.values() if item['id'] == identifier)
+
     def preview(self,name):return artifact(name)
 
 class ZonalPercentileWorkflowTest(unittest.TestCase):
@@ -150,6 +155,7 @@ class ZonalPercentileWorkflowTest(unittest.TestCase):
             self.relations.extend((relation['source_item_id'],relation['target_item_id'],relation['execution_id'])
                                   for relation in relations)
         initializer,metadata = source_preparation(m,client)
+        metadata.snapshot = client.private_snapshot
         env = dict(self.env, ADDP_ONLINE_PROXIMITY_ORTHOGONAL_DEADLINE=str(time.monotonic()+599),
                    GATEWAY_URL='http://fixture.invalid', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='preparation-only')
         with (patch.object(m.view, 'collect_public_lineage', side_effect=collect_relations),
@@ -165,6 +171,11 @@ class ZonalPercentileWorkflowTest(unittest.TestCase):
         self.assertEqual((len(report['cases']),len(report['failed_parameters']),report['full_target_checks'],report['physical_verification_calls']),(18,60,1251,79))
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),1251)
         self.assertEqual(len(self.relations),18);self.assertTrue(report['oracle_cache_removed'])
+        snapshots = json.loads((self.root / 'evidence' / 'proximity_orthogonal-meta-snapshots.json').read_text())
+        self.assertEqual(snapshots['public_source_before'], snapshots['public_source_after'])
+        self.assertTrue(all('size_bytes' not in item for item in snapshots['public_source_after'].values()))
+        self.assertEqual(snapshots['source_before'], snapshots['source_after'])
+        self.assertTrue(all(item['size_bytes'] > 0 for item in snapshots['source_after'].values()))
         self.assertEqual(report['source_scan_identity']['parent_execution_id'],None)
         self.assertEqual(client.preparation_scans,['source-scan'])
         self.assertEqual(set(client.revoked),set(m.fixture.SOURCES)|{'outputs/'+name for name in m.fixture.TARGETS})
@@ -283,13 +294,28 @@ class MetaSnapshotTest(unittest.TestCase):
     setUp=ZonalPercentileWorkflowTest.setUp
     run_case=ZonalPercentileWorkflowTest.run_case
     def test_source_and_all_old_target_meta_change_is_rejected(self):
-        for fault in('source','target'):
-            self.env['ADDP_ONLINE_ARTIFACT_DIR']=str(self.root/fault);client=Client();original=client.request
-            def request(method,path,expected,body=None,headers=None):
-                result=original(method,path,expected,body,headers)
-                if len(client.executions)>18 and '/meta/items/'in path and method=='GET':
-                    identifier=int(path.rsplit('/',1)[-1]);is_source=identifier<1000
-                    if (fault=='source')==is_source:result.payload['fingerprint']='changed'
+        for fault in ('public-source', 'private-source', 'private-target'):
+            self.env['ADDP_ONLINE_ARTIFACT_DIR'] = str(self.root / fault)
+            client = Client()
+            request_original, snapshot_original = client.request, client.private_snapshot
+
+            def request(method, path, expected, body=None, headers=None):
+                result = request_original(method, path, expected, body, headers)
+                if fault == 'public-source' and len(client.executions) > len(m.fixture.TARGETS) and '/meta/items/' in path:
+                    result.payload['scanned_at'] = 'changed'
                 return result
-            client.request=request
-            with self.subTest(fault=fault),self.assertRaisesRegex(m.SuiteError,'source metadata changed|source or previous target Meta changed'):self.run_case(client)
+
+            def snapshot(identifier):
+                item = snapshot_original(identifier)
+                if len(client.executions) > len(m.fixture.TARGETS) and (
+                    (fault == 'private-source' and identifier < 1000)
+                    or (fault == 'private-target' and identifier >= 1000)
+                ):
+                    item['size_bytes'] += 1
+                return item
+
+            client.request = request
+            client.private_snapshot = snapshot
+            error = 'public source metadata changed' if fault == 'public-source' else 'source or previous target Meta changed'
+            with self.subTest(fault=fault), self.assertRaisesRegex(m.SuiteError, error):
+                self.run_case(client)

@@ -187,6 +187,10 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                                     grant_remaining=lambda:deadline-time.monotonic())
         items = {name: metadata.find(name) for name in fixture.SOURCES}
         sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
+        public_source_before = {
+            name: client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload
+            for name, item in items.items()
+        }
         before = {name: metadata.snapshot(item['id']) for name,item in items.items()}
         immutable(directory/'source-meta-before.json', encoded(before))
         selected = [v for v in array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'runtimes')
@@ -283,12 +287,20 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
         if sum(failure['rejection_stage'] == 'develop_entry' for failure in failures) != 10:
             raise SuiteError('exact Develop entry rejection count differs')
         if len(cases) != 18 or len(failures) != 60 or full_checks != 1251 or physical_calls != 79: raise SuiteError('all 18 successes, 60 failures, 1251 COG checks and 79 physical calls required')
-        for name, item in items.items():
-            if client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload != before[name]: raise SuiteError('source metadata changed')
+        public_source_after = {
+            name: client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload
+            for name, item in items.items()
+        }
+        if public_source_after != public_source_before:
+            raise SuiteError('public source metadata changed')
         source_metadata_after = {name: metadata.snapshot(item['id']) for name,item in items.items()}
         target_metadata_after = {name: metadata.snapshot(item['id']) for name,item in target_metadata_before.items()}
         if source_metadata_after != before or target_metadata_after != target_metadata_before:raise SuiteError('source or previous target Meta changed')
-        immutable(directory/'proximity_orthogonal-meta-snapshots.json',encoded({'source_before':before,'source_after':source_metadata_after,'target_before':target_metadata_before,'target_after':target_metadata_after}))
+        immutable(directory/'proximity_orthogonal-meta-snapshots.json',encoded({
+            'public_source_before': public_source_before, 'public_source_after': public_source_after,
+            'source_before': before, 'source_after': source_metadata_after,
+            'target_before': target_metadata_before, 'target_after': target_metadata_after,
+        }))
         view.check_scan_inventory(client, initializer, scan, scans)
         lineage.verify_archive(env, SUITE, cases); remaining()
         report = {'schema_version': 'addp.'+SUITE+'/v1', 'suite': SUITE, 'result': 'passed', 'identity': identity,
