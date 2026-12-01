@@ -49,7 +49,8 @@ run_logged python3 business/scripts/online-raster-proximity-orthogonal-fixture.p
 PROXIMITY_ORTHOGONAL_ROOT=$(cat "$ADDP_ONLINE_SECRET_DIR/proximity-orthogonal-root")
 application_owned=1
 hosted_start_native_modules -security -develop -manager -monitor
-start_online_geopython_runtime "$RUNTIME_TAG" --mount "type=bind,source=$PROXIMITY_ORTHOGONAL_ROOT,target=$PROXIMITY_ORTHOGONAL_ROOT"
+start_online_geopython_runtime "$RUNTIME_TAG" --cpus 4 --memory 2g --memory-swap 2g \
+  --mount "type=bind,source=$PROXIMITY_ORTHOGONAL_ROOT,target=$PROXIMITY_ORTHOGONAL_ROOT"
 run_logged python3 business/scripts/online-raster-proximity-orthogonal-fixture.py seed
 # Reuse the existing ordinary raster identity and its exact twelve permissions.
 run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-proximity-orthogonal-persistence --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"

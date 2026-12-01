@@ -6,6 +6,11 @@ class HostedProximityOrthogonalGateTest(base.HostedContourGateTest):
 
     def setUp(self):
         super().setUp()
+        docker = self.host.bin / 'docker'
+        docker.write_text(docker.read_text().replace(
+            'echo "docker-run:$name" >> "$ADDP_TEST_GATE_TRACE"',
+            'echo "docker-run:$name" >> "$ADDP_TEST_GATE_TRACE"\n'
+            'echo "docker-args:$name $*" >> "$ADDP_TEST_GATE_TRACE"'))
         self.host._write_repository_script('scripts/utils/online_raster_lineage.py', """
             import os,sys
             assert sys.argv[1:]==['prepare']
@@ -45,3 +50,6 @@ class HostedProximityOrthogonalGateTest(base.HostedContourGateTest):
         trace=self.host.trace.read_text()
         self.assertLess(trace.index(f'--suite raster-{self.prefix}-persistence'),
                         trace.index('make:test-online'))
+        runtime, = (line for line in trace.splitlines() if line.startswith(
+            'docker-args:addp-raster-proximity-orthogonal-runtime '))
+        self.assertIn('--cpus 4 --memory 2g --memory-swap 2g --mount', runtime)

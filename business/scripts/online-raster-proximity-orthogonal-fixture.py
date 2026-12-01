@@ -371,6 +371,20 @@ def worker(action,root,args):
 
 def runtime_worker(action,root,names=()):return run_runtime_worker(command,RUNTIME,SUITE,Path(__file__),action,root,names)
 
+
+def verify_runtime_limits():
+    resource_config = json.loads(command([
+        'docker', 'inspect', '--format',
+        '[{{json .HostConfig.NanoCpus}},{{json .HostConfig.Memory}},{{json .HostConfig.MemorySwap}}]',
+        RUNTIME,
+    ]))
+    cpus, memory, memory_with_swap = resource_config
+    if (any(type(value) is not int for value in resource_config)
+        or (cpus, memory, memory_with_swap) != (4_000_000_000, 2 * 1024**3, 2 * 1024**3)):
+        raise FixtureError('Runtime must have 4 CPUs, 2 GiB of memory and no additional swap')
+    return {'nano_cpus': cpus, 'memory_bytes': memory, 'memory_with_swap_bytes': memory_with_swap}
+
+
 def private_control(secret):
     path=secret/CONTROL_NAME
     if path.is_symlink() or not path.is_file() or path.stat().st_uid!=os.getuid()or path.stat().st_mode&0o777!=0o600:
@@ -387,6 +401,10 @@ def main(action):
     if action in {'start','stop'}:return NFSExport('proximity-orthogonal',command).lifecycle(action,secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root=owned_root(secret)
     if action=='seed':
+        limits = verify_runtime_limits()
+        evidence = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR']) / 'proximity-orthogonal-runtime-limits.json'
+        with evidence.open('xb') as stream:
+            stream.write(encoded({'run_id': os.environ['ADDP_ONLINE_TEST_RUN_ID'], **limits}))
         result=runtime_worker('seed',root);(secret/'proximity-orthogonal-source.json').write_text(json.dumps(result));return result
     if action=='prepare-oracle':
         scope={'schema':CACHE_SCHEMA,'run_id':os.environ['ADDP_ONLINE_TEST_RUN_ID'],'source_root':str(root.resolve()),

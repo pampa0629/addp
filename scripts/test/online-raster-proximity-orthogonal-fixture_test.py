@@ -11,6 +11,34 @@ base=importlib.import_module('scripts.test.online-raster-polygonize-fixture_test
 class ProximityOrthogonalFixtureTest(base.PolygonizeFixtureTest):
     fixture=importlib.import_module('business.scripts.online-raster-proximity-orthogonal-fixture')
 
+    def test_seed_requires_and_archives_actual_runtime_limits(self):
+        fixture = self.fixture
+        run_id = 'proximity-orthogonal-123-1'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence = root / 'proximity-orthogonal-runtime-limits.json'
+            with patch.dict(os.environ, ADDP_ONLINE_TEST_RUN_ID=run_id, ADDP_ONLINE_ARTIFACT_DIR=directory), \
+                    patch.object(fixture, 'guard', return_value=root), \
+                    patch.object(fixture, 'owned_root', return_value=root), \
+                    patch.object(fixture, 'command') as command, \
+                    patch.object(fixture, 'runtime_worker', return_value={'sources': {}}) as worker:
+                for limits in ((0, 2**31, 2**31), (4_000_000_000, 0, 2**31),
+                               (4_000_000_000, 2**31, 2**32), (4_000_000_000, 2**31, -1)):
+                    with self.subTest(limits=limits):
+                        command.return_value = json.dumps(limits)
+                        with self.assertRaisesRegex(fixture.FixtureError, 'no additional swap'):
+                            fixture.main('seed')
+                        worker.assert_not_called()
+                        self.assertFalse(evidence.exists())
+                command.return_value = json.dumps([4_000_000_000, 2**31, 2**31])
+                self.assertEqual(fixture.main('seed'), {'sources': {}})
+                worker.assert_called_once_with('seed', root)
+                self.assertEqual(json.loads(evidence.read_bytes()), {
+                    'run_id': run_id, 'nano_cpus': 4_000_000_000,
+                    'memory_bytes': 2**31, 'memory_with_swap_bytes': 2**31,
+                })
+                self.assertEqual(command.call_args.args[0][-1], fixture.RUNTIME)
+
     def test_worker_failure_preserves_actual_stderr_without_input_or_stdout(self):
         failure = subprocess.CalledProcessError(1, ['docker', 'exec'],
             output='private fixture state', stderr='Raster DEM filling fixture failed: FixtureError: complete pixel values differ\n')
