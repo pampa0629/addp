@@ -283,6 +283,8 @@ artifact12794083457的12 CSV与清单／hash／Runtime物理base64一致，固�
 
 同一固定提交的 [GeoPython GDAL](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398613) 在 Ubuntu 24.04 x86_64／GDAL 3.8.4 运行全量，22,141 项通过、141 条警告、1,530.34 秒。NetCDF 独立门禁 109 项通过。完整 Job 日志 SHA-256 为 `9f351968660da877769fe6844b8b8fa6ef2d4040cb01ccea4343d1459fcb4c1b`。
 
+同一固定提交的[平台一致性](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398616)实际运行 `make test-platform-preflight` 和 `make test-platform-checks` 并通过。原始 Job 日志 SHA-256 为 `50f2ac4103e0d6ea3a4550194bf4d405f7f9f16fee04e8bae4174ed1183ada67`。
+
 ## TWI／SPI 地形水文指数
 
 两套沿[本组边界](#本组独立专项的核验与证据边界)：519×515方格、第二波段跨512，双源独立mask/NoData/alpha；另一源无效不遮非法值，极限／异构复数alpha仅Native。
