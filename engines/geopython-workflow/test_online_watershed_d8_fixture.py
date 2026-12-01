@@ -139,12 +139,44 @@ def test_watershed_d8_fixture_validity_zero_alpha_cross_block_and_bands(watershe
     with pytest.raises(module.FixtureError):module.seed(root)
 
 
-def test_watershed_d8_fixture_source_receipt_rejects_byte_change(watershed_d8_persistence,tmp_path,monkeypatch):
+def test_watershed_d8_fixture_source_receipt_rejects_any_byte_change(watershed_d8_persistence,tmp_path,monkeypatch):
     import shutil
-    module,original,initial=watershed_d8_persistence;root=tmp_path/'sources';shutil.copytree(original,root);secret=tmp_path/'secret';secret.mkdir()
-    (secret/'watershed-d8-source.json').write_text(json.dumps(initial));monkeypatch.setattr(module,'guard',lambda:secret);monkeypatch.setattr(module,'owned_root',lambda _:root)
-    monkeypatch.setattr(module,'runtime_worker',lambda action,owned,names:module.verify(owned,names));monkeypatch.setattr(module.sys,'argv',['fixture','verify',*module.TARGETS])
-    assert module.main('verify')['sources']==initial['sources']
+    module, original, initial = watershed_d8_persistence
+    root, secret, artifacts = (tmp_path/name for name in ('sources', 'secret', 'artifacts'))
+    shutil.copytree(original, root)
+    secret.mkdir()
+    artifacts.mkdir()
+    monkeypatch.setattr(module, 'guard', lambda: secret)
+    monkeypatch.setattr(module, 'owned_root', lambda _: root)
+    monkeypatch.setenv('ADDP_ONLINE_ARTIFACT_DIR', str(artifacts))
+
+    def probe(action, owned, names):
+        return initial if action == 'seed' else module.verify(owned, names)
+
+    monkeypatch.setattr(module, 'runtime_worker', probe)
+    monkeypatch.setattr(module.sys, 'argv', ['fixture', 'verify', *module.TARGETS])
+    module.main('seed')
+    report = module.main('verify')
+    assert report['sources'] == initial['sources']
+
+    offline = tmp_path/'offline'
+    shutil.copytree(artifacts/module.SOURCE_ARCHIVE, offline)
+    shutil.copytree(artifacts/module.COG_ARCHIVE, offline/'outputs')
+    shutil.copyfile(root/'.addp-online-owner', offline/'.addp-online-owner')
+    assert module.verify(offline, list(module.TARGETS)) == {
+        key: report[key] for key in ('sources', 'targets')
+    }
+
+    saved = artifacts/module.COG_ARCHIVE/module.TARGETS[0]
+    saved.chmod(0o600)
+    with saved.open('r+b') as stream:
+        first = stream.read(1)
+        stream.seek(0)
+        stream.write(bytes([first[0] ^ 1]))
+    with pytest.raises(module.FixtureError, match='previous archived bytes changed'):
+        module.main('verify')
+    shutil.copyfile(root/'outputs'/module.TARGETS[0], saved)
+    saved.chmod(0o444)
     with (root/'points.tif').open('ab') as stream:stream.write(b'changed source bytes')
     with pytest.raises(module.FixtureError,match='source file changed'):module.main('verify')
 

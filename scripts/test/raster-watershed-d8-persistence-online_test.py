@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib
 from pathlib import Path
 import tempfile
@@ -13,7 +14,21 @@ ENV={'ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_WATERSHED_D8_NFS_ENGINE_ID':'
 
 
 def physical(repository,env,names,*,timeout=150):
-    return {'runtime_workspaces_removed':True,'sources':{name:{'size_bytes':1024} for name in m.fixture.SOURCES},'targets':{name:{'size_bytes':2048,'sha256':name,'cog_valid':True,'has_overviews':True,'full_pixel_and_mask_verification':True,'watershed_verified':True,'point_ids_verified':True,'point_self_verified':True,'unselected_zero_verified':True,'nonnested_verified':True,'unit_cleared_verified':True} for name in names}}
+    def facts(name, size):
+        return {'size_bytes': size, 'sha256': hashlib.sha256(name.encode()).hexdigest()}
+
+    sources = {name: facts(name, 1024) for name in m.fixture.SOURCES}
+    targets = {name: {**facts(name, 2048),
+        'cog_valid': True, 'has_overviews': True, 'full_pixel_and_mask_verification': True,
+        'watershed_verified': True, 'point_ids_verified': True, 'point_self_verified': True,
+        'unselected_zero_verified': True, 'nonnested_verified': True, 'unit_cleared_verified': True,
+    } for name in names}
+    return {
+        'runtime_workspaces_removed': True,
+        'sources': sources, 'targets': targets,
+        'archived_sources': {name: {**fact, 'path': f'{m.fixture.SOURCE_ARCHIVE}/{name}'} for name, fact in sources.items()},
+        'archived_cogs': {name: {**facts(name, 2048), 'path': f'{m.fixture.COG_ARCHIVE}/{name}'} for name in names},
+    }
 
 
 def diagnostic(repository,env,identifier,problem,language,timeout):
@@ -154,6 +169,21 @@ class WatershedD8PersistenceTest(unittest.TestCase):
                 else:result['targets'][names[0]][kind]=False
                 return result
             with self.subTest(kind=kind),self.assertRaises(m.SuiteError):run_prepared(Client(),verify)
+
+    def test_original_archives_bind_exact_source_and_cog_inventory_and_bytes(self):
+        names = list(m.fixture.TARGETS)
+        evidence = physical(None, None, names)
+        m.check_physical(evidence, {}, names)
+        for key, name in [('archived_sources', m.fixture.SOURCES[0]), ('archived_cogs', names[0])]:
+            for field, value in [('path', '../wrong.tif'), ('size_bytes', True), ('sha256', '0' * 64)]:
+                changed = copy.deepcopy(evidence)
+                changed[key][name][field] = value
+                with self.subTest(key=key, field=field), self.assertRaises(m.SuiteError):
+                    m.check_physical(changed, {}, names)
+            changed = copy.deepcopy(evidence)
+            changed[key].pop(name)
+            with self.subTest(key=key), self.assertRaises(m.SuiteError):
+                m.check_physical(changed, {}, names)
 
     def test_artifact_physical_and_meta_sizes_remain_strict_positive_equal_integers(self):
         for position in range(3):

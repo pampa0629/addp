@@ -4689,10 +4689,12 @@ def validate_raster_watershed_d8_profile(repository: Path, registered: set[str])
         'scripts/test/raster-watershed-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
             'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_WATERSHED_D8_DEADLINE', 'scan_ids(client)!=before_scans',
-            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'watershed_verified', 'point_self_verified', 'point_ids_verified', 'unselected_zero_verified', 'unit_cleared_verified', 'nonnested_verified', 'case_inputs(name)', 'points_raster', 'points_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
+            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'watershed_verified', 'point_self_verified', 'point_ids_verified', 'unselected_zero_verified', 'unit_cleared_verified', 'nonnested_verified', 'case_inputs(name)', 'points_raster', 'points_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit',
+            'archived_sources', 'archived_cogs', 'original source or COG archive size or SHA-256 differs'),
         'business/scripts/online-raster-watershed-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'walk_oracle', 'watershed_evidence', 'reclass.cog.tif', 'dem-watershed.cog.tif', 'point_values', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
-            'runtime_workspaces_removed', 'source file changed', 'full_check=True'),
+            'runtime_workspaces_removed', 'source file changed', 'full_check=True',
+            'archive_files(source', 'archived bytes differ from independently verified file'),
         'scripts/utils/online_nfs_fixture.py': ('root_squash', 'nfs_export_removed', 'owned_root'),
         'engines/geopython-workflow/test_online_watershed_d8_fixture.py': (
             'test_watershed_d8_persistence_real_gdal_four_cog_chains_and_complete_pixels',
@@ -4734,10 +4736,12 @@ def validate_raster_subcatchments_d8_profile(repository: Path, registered: set[s
         'scripts/test/raster-subcatchments-d8-persistence-online.py': (
             'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
             'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_SUBCATCHMENTS_D8_DEADLINE', 'scan_ids(client)!=before_scans',
-            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'subcatchments_verified', 'point_self_verified', 'point_ids_verified', 'unselected_zero_verified', 'unit_cleared_verified', 'first_downstream_point_verified', 'disjoint_verified', 'partition_conservation_verified', 'nested_supported_verified', 'nonnested_reference_equal', 'full_nested', 'failure_task', 'raster_watershed_d8', 'raster_snap_pour_points', 'case_inputs(name)', 'points_raster', 'points_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit'),
+            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'subcatchments_verified', 'point_self_verified', 'point_ids_verified', 'unselected_zero_verified', 'unit_cleared_verified', 'first_downstream_point_verified', 'disjoint_verified', 'partition_conservation_verified', 'nested_supported_verified', 'nonnested_reference_equal', 'full_nested', 'failure_task', 'raster_watershed_d8', 'raster_snap_pour_points', 'case_inputs(name)', 'points_raster', 'points_band', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit',
+            'archived_sources', 'archived_cogs', 'original source or COG archive size or SHA-256 differs'),
         'business/scripts/online-raster-subcatchments-d8-fixture.py': (
             'NFSExport', 'owned_root', 'expected_pixels', 'walk_oracle', 'subcatchments_evidence', 'reclass.cog.tif', 'dem-subcatchments.cog.tif', 'point_values', 'snap_oracle', 'SNAP_RADIUS', 'full-reference.cog.tif', 'nested.cog.tif', 'snapped.cog.tif', 'np.array_equal(actual,expected,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
-            'runtime_workspaces_removed', 'source file changed', 'full_check=True'),
+            'runtime_workspaces_removed', 'source file changed', 'full_check=True',
+            'archive_files(source', 'archived bytes differ from independently verified file'),
         'scripts/utils/online_nfs_fixture.py': ('root_squash', 'nfs_export_removed', 'owned_root'),
         'engines/geopython-workflow/test_online_subcatchments_d8_fixture.py': (
             'test_subcatchments_d8_persistence_real_gdal_seven_cog_chains_and_complete_pixels',
