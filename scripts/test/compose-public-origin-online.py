@@ -23,6 +23,7 @@ class AcceptanceError(RuntimeError):
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 PUBLIC_PORT = 18080
+NGINX_HOST_PORTS = {80: PUBLIC_PORT, 8046: 8046}
 MODULE_FRONTENDS = ("system", "meta", "manager", "transfer", "orchestrator", "workbench")
 LOGIN_BACKENDS = {
     "workbench-backend": {"POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online"},
@@ -58,8 +59,11 @@ def root_compose_ports() -> None:
     if set(published) != {"nginx"}:
         raise AcceptanceError("production Compose must publish only Nginx")
     ports = published["nginx"]
-    if len(ports) != 1 or str(ports[0].get("published")) != str(PUBLIC_PORT) or ports[0].get("host_ip") != "127.0.0.1":
-        raise AcceptanceError("Nginx must publish the selected loopback port")
+    expected = {(target, str(host), "127.0.0.1", "tcp") for target, host in NGINX_HOST_PORTS.items()}
+    bindings = {(port.get("target"), str(port.get("published")), port.get("host_ip"), port.get("protocol"))
+                for port in ports}
+    if len(ports) != len(expected) or bindings != expected:
+        raise AcceptanceError("Nginx must publish exactly the selected platform and tile loopback ports")
 
 
 def infra_compose_ports() -> None:
@@ -82,7 +86,7 @@ def running_container(name: str, project: str = "addp-platform") -> dict[str, ob
 
 
 def assert_platform_ports() -> None:
-    expected = {"system-backend": ("8180/tcp", 8180), "gateway": ("8000/tcp", 8000), "addp-nginx": ("80/tcp", PUBLIC_PORT)}
+    expected = {"system-backend": {8180: 8180}, "gateway": {8000: 8000}, "addp-nginx": NGINX_HOST_PORTS}
     login_backends = dict(LOGIN_BACKENDS)
     if os.environ.get(PUBLISHED_WORKBENCH) == "1":
         login_backends["service-backend"] = {"POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "SECURITY_URL": "http://security-backend:8194"}
@@ -95,9 +99,9 @@ def assert_platform_ports() -> None:
         container = running_container(name)
         bindings = container["HostConfig"].get("PortBindings") or {}
         if name in expected:
-            internal, external = expected[name]
-            expected_binding = [{"HostIp": "127.0.0.1", "HostPort": str(external)}]
-            if bindings != {internal: expected_binding}:
+            expected_bindings = {f"{target}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(host)}]
+                                 for target, host in expected[name].items()}
+            if bindings != expected_bindings:
                 raise AcceptanceError(f"{name} published unexpected host ports")
         elif bindings:
             raise AcceptanceError(f"{name} must not publish host ports")

@@ -280,12 +280,25 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
                 MODULE.assert_partial_permission_matrix()
 
     @patch.object(MODULE, "docker_json")
-    def test_production_compose_publishes_only_one_loopback_entry(self, docker_json):
-        docker_json.return_value = {"services": {"nginx": {"ports": [{"published": "18080", "host_ip": "127.0.0.1"}]}, "gateway": {}, "system-backend": {}}}
+    def test_production_compose_publishes_only_nginx_platform_and_tile_ports(self, docker_json):
+        platform = {"target": 80, "published": "18080", "host_ip": "127.0.0.1", "protocol": "tcp"}
+        tile = {"target": 8046, "published": "8046", "host_ip": "127.0.0.1", "protocol": "tcp"}
+        nginx = {"ports": [tile, platform]}
+        docker_json.return_value = {"services": {"nginx": nginx, "gateway": {}, "system-backend": {}}}
         MODULE.root_compose_ports()
-        docker_json.return_value["services"]["gateway"]["ports"] = [{"published": "8000"}]
-        with self.assertRaises(MODULE.AcceptanceError):
-            MODULE.root_compose_ports()
+        docker_json.assert_called_once_with("compose", "-f", "docker-compose.yml", "config", "--format", "json")
+        for ports in ([platform], [platform, tile, tile], [platform, dict(tile, host_ip="0.0.0.0")],
+                      [platform, dict(tile, protocol="udp")], [dict(platform, target=81), tile],
+                      [platform, dict(tile, published="8047")]):
+            with self.subTest(ports=ports), self.assertRaises(MODULE.AcceptanceError):
+                nginx["ports"] = ports
+                MODULE.root_compose_ports()
+        nginx["ports"] = [platform, tile]
+        for service, port in (("gateway", "8000"), ("system-backend", "8180")):
+            with self.subTest(service=service), patch.dict(docker_json.return_value["services"][service], {
+                "ports": [{"published": port, "host_ip": "127.0.0.1"}],
+            }), self.assertRaisesRegex(MODULE.AcceptanceError, "publish only Nginx"):
+                MODULE.root_compose_ports()
 
     @patch.object(MODULE, "docker_json")
     def test_runtime_ports_and_origin_use_actual_containers(self, docker_json):
@@ -308,10 +321,33 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
             "portal-backend": container("portal-backend", env=["SERVICE_HOST=portal-backend", "SYSTEM_URL=http://system-backend:8180", "ASSET_URL=http://asset-backend:8183", "REDIS_HOST=redis"]),
             "workbench-frontend": container("workbench-frontend"),
             "portal-frontend": container("portal-frontend"),
-            "addp-nginx": container("addp-nginx", {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}]}),
+            "addp-nginx": container("addp-nginx", {
+                "80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}],
+                "8046/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8046"}],
+            }),
         }
         docker_json.side_effect = lambda *args: fixtures[args[-1]]
         MODULE.assert_platform_ports()
+        ports = fixtures["addp-nginx"][0]["HostConfig"]["PortBindings"]
+        tile = ports.pop("8046/tcp")
+        with self.assertRaisesRegex(MODULE.AcceptanceError, "addp-nginx published unexpected host ports"):
+            MODULE.assert_platform_ports()
+        ports["8046/tcp"] = [dict(tile[0], HostIp="0.0.0.0")]
+        with self.assertRaisesRegex(MODULE.AcceptanceError, "addp-nginx published unexpected host ports"):
+            MODULE.assert_platform_ports()
+        ports["8046/tcp"] = tile
+        ports["443/tcp"] = [{"HostIp": "127.0.0.1", "HostPort": "18443"}]
+        with self.assertRaisesRegex(MODULE.AcceptanceError, "addp-nginx published unexpected host ports"):
+            MODULE.assert_platform_ports()
+        ports.pop("443/tcp")
+        fixtures["gateway"][0]["HostConfig"]["PortBindings"]["8000/tcp"][0]["HostIp"] = "0.0.0.0"
+        with self.assertRaisesRegex(MODULE.AcceptanceError, "gateway published unexpected host ports"):
+            MODULE.assert_platform_ports()
+        fixtures["gateway"][0]["HostConfig"]["PortBindings"]["8000/tcp"][0]["HostIp"] = "127.0.0.1"
+        fixtures["manager-backend"][0]["HostConfig"]["PortBindings"]["8081/tcp"] = [{"HostIp": "127.0.0.1", "HostPort": "8081"}]
+        with self.assertRaisesRegex(MODULE.AcceptanceError, "manager-backend must not publish host ports"):
+            MODULE.assert_platform_ports()
+        fixtures["manager-backend"][0]["HostConfig"]["PortBindings"].clear()
         fixtures["portal-backend"][0]["Config"]["Env"][0] = "SERVICE_HOST=localhost"
         with self.assertRaisesRegex(MODULE.AcceptanceError, "portal-backend SERVICE_HOST"):
             MODULE.assert_platform_ports()
