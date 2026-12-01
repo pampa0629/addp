@@ -6,6 +6,7 @@ HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$HARNESS"
 hosted=true
 linux_session=
+native_arch=amd64
 if (( $# == 0 )); then
   [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
      "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
@@ -20,11 +21,15 @@ else
     echo "usage: $0 --disposable-linux-kafka-cdc PRODUCT_SHA /absolute/new-evidence-dir" >&2
     exit 2
   fi
-  if [[ "${ADDP_TEST_FULL_KAFKA_DISPOSABLE:-}" != 1 || "${GITHUB_ACTIONS:-}" == true ||
-        $(uname -sm) != 'Linux x86_64' || $(id -u) == 0 ]]; then
-    echo "full Kafka CDC requires an explicitly selected disposable x86_64 Linux VM and a non-root operator" >&2
+  if [[ "${ADDP_TEST_FULL_KAFKA_DISPOSABLE:-}" != 1 || "${GITHUB_ACTIONS:-}" == true || $(id -u) == 0 ]]; then
+    echo "full Kafka CDC requires an explicitly selected disposable Linux VM and a non-root operator" >&2
     exit 2
   fi
+  case "$(uname -sm)" in
+    'Linux x86_64'|'Linux amd64') native_arch=amd64 ;;
+    'Linux aarch64'|'Linux arm64') native_arch=arm64 ;;
+    *) echo "full Kafka CDC requires Linux amd64 or arm64" >&2; exit 2 ;;
+  esac
   hosted=false
   harness_commit=$(git rev-parse HEAD)
   [[ -z $(git status --porcelain) && ! -e .env ]]
@@ -38,11 +43,15 @@ else
     exit 2
   fi
   daemon=$(docker info --format '{{.OSType}}/{{.Architecture}}')
+  case "$native_arch:$daemon" in
+    amd64:linux/x86_64|amd64:linux/amd64|arm64:linux/aarch64|arm64:linux/arm64) ;;
+    *) echo "full Kafka CDC requires a native Linux Docker engine matching the VM architecture" >&2; exit 2 ;;
+  esac
+  export DOCKER_DEFAULT_PLATFORM="linux/$native_arch"
   containers=$(docker ps -aq)
   volumes=$(docker volume ls -q)
   networks=$(docker network ls --format '{{.Name}}' | LC_ALL=C sort)
-  if [[ "$daemon" != linux/x86_64 && "$daemon" != linux/amd64 ||
-        -n "$containers" || -n "$volumes" || "$networks" != $'bridge\nhost\nnone' ]]; then
+  if [[ -n "$containers" || -n "$volumes" || "$networks" != $'bridge\nhost\nnone' ]]; then
     echo "full Kafka CDC requires an empty local Docker engine (no containers, volumes or custom networks)" >&2
     exit 2
   fi
@@ -1203,8 +1212,8 @@ bootstrap_mysql_iam() {
   mapping=$(fixture port mysql 3306)
   [[ "$mapping" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
   export ADDP_TEST_MYSQL_PORT="${BASH_REMATCH[1]}"
-  make build-iam-bootstrap
-  ln -s "$PWD/dist/release-linux-amd64/addp-iam-bootstrap" "$work/iam-bootstrap"
+  make build-iam-bootstrap GOOS=linux "GOARCH=$native_arch"
+  ln -s "$PWD/dist/release-linux-$native_arch/addp-iam-bootstrap" "$work/iam-bootstrap"
   ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$ADDP_TEST_MYSQL_PORT" \
     python3 system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py "$work"
 }

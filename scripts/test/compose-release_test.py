@@ -37,12 +37,19 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             entry = harness / "scripts/test/compose-mysql-platform-online.sh"
             entry.parent.mkdir(parents=True)
             entry_source = (ROOT / entry.relative_to(harness)).read_text()
+            bootstrap = entry_source.split("\nbootstrap_mysql_iam() {\n", 1)[1].split("\n}\n", 1)[0]
             # Run the real Linux preflight and Git checkout without provisioning services.
-            entry.write_text(entry_source.split("\nmask_hosted_secrets() {", 1)[0] + f"""
+            entry.write_text(entry_source.split("\nmask_hosted_secrets() {", 1)[0] + "\nbootstrap_mysql_iam() {\n"
+                             + bootstrap + "\n}\n" + f"""
 cd "$work_root/mysql-kafka-product"
 test "$DOCKER_CONTEXT" = default
 test -z "${{DOCKER_HOST+x}}${{DOCKER_TLS_VERIFY+x}}${{DOCKER_CERT_PATH+x}}"
+test "$DOCKER_DEFAULT_PLATFORM" = "linux/$FIXTURE_NATIVE_ARCH"
 bash scripts/prod/setup-env.sh >/dev/null
+work=$work_root
+fixture() {{ echo 127.0.0.1:33060; }}
+bootstrap_mysql_iam
+test "$(readlink "$work/iam-bootstrap")" = "$PWD/dist/release-linux-$FIXTURE_NATIVE_ARCH/addp-iam-bootstrap"
 : > "$work_root/credential"
 : > "$ADDP_ONLINE_ARTIFACT_DIR/facts.json"
 {shlex.quote(sys.executable)} - "$work_root" "$ADDP_ONLINE_ARTIFACT_DIR" <<'PY'
@@ -67,16 +74,24 @@ PY
             shutil.copyfile(ROOT / setup.relative_to(harness), setup)
             setup.chmod(0o755)
             shutil.copyfile(ROOT / ".env.example", harness / ".env.example")
+            iam_probe = harness / "system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py"
+            iam_probe.parent.mkdir(parents=True)
+            iam_probe.write_text("from pathlib import Path\nimport sys\nassert (Path(sys.argv[1]) / 'iam-bootstrap').is_file()\n")
             stubs = {
-                "uname": "echo Linux x86_64",
+                "uname": 'echo "Linux $FIXTURE_MACHINE"',
                 "id": "echo 501",
                 "sudo": 'test "$*" = "-n true"',
                 "realpath": 'test "$1 $2" = "-m --" && printf "%s\\n" "$3"',
+                "make": """set -e
+test "$*" = "build-iam-bootstrap GOOS=linux GOARCH=$FIXTURE_NATIVE_ARCH"
+mkdir -p "dist/release-linux-$FIXTURE_NATIVE_ARCH"
+touch "dist/release-linux-$FIXTURE_NATIVE_ARCH/addp-iam-bootstrap"
+""",
                 "docker": """test "${DOCKER_CONTEXT:-}" = default || exit 96
 test -z "${DOCKER_HOST+x}${DOCKER_TLS_VERIFY+x}${DOCKER_CERT_PATH+x}" || exit 96
 case "$*" in
   'context inspect default --format {{.Endpoints.docker.Host}}') echo unix:///var/run/docker.sock ;;
-  'info --format {{.OSType}}/{{.Architecture}}') echo linux/x86_64 ;;
+  'info --format {{.OSType}}/{{.Architecture}}') echo "linux/$FIXTURE_DOCKER_ARCH" ;;
   'ps -aq'|'volume ls -q') ;;
   'network ls --format {{.Name}}') printf 'bridge\nhost\nnone\n' ;;
   *) exit 97 ;;
@@ -89,7 +104,7 @@ esac""",
             env = {"PATH": f"{commands}:{os.environ['PATH']}", "GIT_CONFIG_NOSYSTEM": "1",
                    "GIT_CONFIG_GLOBAL": os.devnull, "ADDP_TEST_FULL_KAFKA_DISPOSABLE": "1",
                    "DOCKER_CONTEXT": "external", "DOCKER_HOST": "tcp://fixture.invalid:2376",
-                   "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": str(root)}
+                   "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": str(root), "DOCKER_DEFAULT_PLATFORM": "linux/386"}
 
             def git(*args):
                 return subprocess.check_output(["git", "-C", harness, *args], env=env, text=True).strip()
@@ -97,22 +112,27 @@ esac""",
             git("init", "-q")
             git("add", ".")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
-            result = subprocess.run(
-                ["bash", "-c", 'umask 077; exec bash "$@"', "fixture", entry,
-                 "--disposable-linux-kafka-cdc", git("rev-parse", "HEAD"), root / "evidence"],
-                env=env, capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            modes = json.loads(result.stdout)
-            foreign_uid = os.getuid() + 1
-            for path, mode in (("apache-kafka.sh", 0o644), ("setup-env.sh", 0o755),
-                               ("mysql-kafka-product", 0o755), ("infra", 0o755)):
-                with self.subTest(path=path):
-                    self.assertNotEqual(modes[path][0], foreign_uid)
-                    self.assertEqual(modes[path][1], mode, "bind-mounted product must be accessible to a different UID")
-            for path, mode in ((".env", 0o600), ("credential", 0o600), ("evidence", 0o700), ("facts.json", 0o600),
-                               ("session", 0o700)):
-                self.assertEqual(modes[path][1], mode, path)
+            commit = git("rev-parse", "HEAD")
+            for machine, arch in (("x86_64", "amd64"), ("aarch64", "arm64")):
+                with self.subTest(arch=arch):
+                    evidence = root / arch / "evidence"
+                    evidence.parent.mkdir()
+                    result = subprocess.run(
+                        ["bash", "-c", 'umask 077; exec bash "$@"', "fixture", entry,
+                         "--disposable-linux-kafka-cdc", commit, evidence],
+                        env=dict(env, FIXTURE_MACHINE=machine, FIXTURE_NATIVE_ARCH=arch, FIXTURE_DOCKER_ARCH=arch),
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    modes = json.loads(result.stdout)
+                    foreign_uid = os.getuid() + 1
+                    for path, mode in (("apache-kafka.sh", 0o644), ("setup-env.sh", 0o755),
+                                       ("mysql-kafka-product", 0o755), ("infra", 0o755)):
+                        self.assertNotEqual(modes[path][0], foreign_uid)
+                        self.assertEqual(modes[path][1], mode, path)
+                    for path, mode in ((".env", 0o600), ("credential", 0o600), ("evidence", 0o700),
+                                       ("facts.json", 0o600), ("session", 0o700)):
+                        self.assertEqual(modes[path][1], mode, path)
 
     def test_full_kafka_disposable_linux_rejects_shared_docker_and_keeps_hosted_guard(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -131,7 +151,7 @@ esac""",
                 "docker": """printf '%s\n' "$*" >> "$DOCKER_CALLS"
 case "$*" in
   'context inspect default --format {{.Endpoints.docker.Host}}') echo "${FIXTURE_DOCKER_ENDPOINT:-unix:///var/run/docker.sock}" ;;
-  'info --format {{.OSType}}/{{.Architecture}}') echo linux/x86_64 ;;
+  'info --format {{.OSType}}/{{.Architecture}}') echo "linux/${FIXTURE_DOCKER_ARCH:-x86_64}" ;;
   'ps -aq') echo existing-container ;;
   'volume ls -q') ;;
   'network ls --format {{.Name}}') printf 'bridge\nhost\nnone\n' ;;
@@ -155,6 +175,15 @@ esac""",
             self.assertIn("default Docker context on unix:///var/run/docker.sock", wrong_socket.stderr)
             self.assertFalse(evidence.exists())
             self.assertEqual(calls.read_text().splitlines(), [endpoint_query])
+            calls.unlink()
+            foreign_engine = subprocess.run(args, env=dict(env, FIXTURE_DOCKER_ARCH="arm64"),
+                                            capture_output=True, text=True)
+            self.assertEqual(foreign_engine.returncode, 2)
+            self.assertIn("native Linux Docker engine matching the VM architecture", foreign_engine.stderr)
+            self.assertFalse(evidence.exists())
+            self.assertEqual(calls.read_text().splitlines(), [
+                endpoint_query, "info --format {{.OSType}}/{{.Architecture}}",
+            ])
             calls.unlink()
             shared = subprocess.run(
                 args, env=env, capture_output=True, text=True,
