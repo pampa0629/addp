@@ -144,3 +144,34 @@ def run_runtime_worker(command, runtime, suite, script, action, root, names):
     payload = command(['docker', 'exec', '-i', runtime, 'python', '-', '--worker', action, str(root), *names],
                       input=script.read_text())
     return json.loads(payload)
+
+
+def run_private_publication_oracle(command, runtime, suite, script, action, root, names):
+    run = os.environ['ADDP_ONLINE_TEST_RUN_ID']
+    info, = json.loads(command(['docker', 'inspect', runtime]))
+    labels = info['Config']['Labels']
+    if (labels.get('com.addp.online-runtime') != suite or labels.get('com.addp.online-run-id') != run
+        or info['Config']['Cmd'] != ['sh', 'container_entrypoint.sh'] or not info['State']['Running']
+        or info.get('Mounts') or not re.fullmatch(r'sha256:[0-9a-f]{64}', info['Image'])):
+        raise FixtureError('requires the owned default-entry Runtime without business mounts')
+    stage = root / '.addp-publication'
+    if stage.is_symlink() or not stage.is_dir() or stage.stat().st_uid != os.getuid() or stage.stat().st_mode & 0o7777 != 0o700:
+        raise FixtureError('owned private publication staging missing')
+    if action in ('oracle', 'verify'):
+        if any(stage.iterdir()):
+            raise FixtureError('file publication staging leaked a private entry')
+        workspace_check = ('from pathlib import Path; import tempfile,sys; '
+                           'root=Path(tempfile.gettempdir()); '
+                           'sys.exit(any(p.name.startswith(("addp-raster-", "addp-workflow-")) for p in root.iterdir()))')
+        command(['docker', 'exec', runtime, 'python', '-c', workspace_check])
+    # Only the independent oracle gets the bind mount, with no network access.
+    worker_args = ['docker', 'run', '--rm', '-i', '--network', 'none',
+                   '--name', runtime+'-oracle', '--label', f'com.addp.online-run-id={run}',
+                   '--user', f'{os.getuid()}:{os.getgid()}', '--entrypoint', 'python',
+                   '--mount', f'type=bind,source={root},target={root}',
+                   info['Image'], '-', '--worker', action, str(root), *names]
+    result = json.loads(command(worker_args, input=script.read_text()))
+    if action in ('oracle', 'verify'):
+        result['publication_staging_empty'] = True
+        result['runtime_business_mounts'] = 0
+    return result

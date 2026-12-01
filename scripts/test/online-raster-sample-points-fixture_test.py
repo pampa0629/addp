@@ -14,7 +14,8 @@ class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
     fixture = fixture
 
     def test_start_prepares_private_publication_staging_before_seed(self):
-        run_id = 'raster-sample-points-123-1'
+        fixture = self.fixture
+        run_id = fixture.PREFIX + '-123-1'
         env = {'GITHUB_ACTIONS': 'true', 'RUNNER_OS': 'Linux', 'ADDP_ONLINE_HOST': '1',
                'ADDP_ONLINE_HOSTED': '1', 'ADDP_ONLINE_TEST_RUN_ID': run_id}
         runtime = {'Config': {'Labels': {'com.addp.online-runtime': fixture.SUITE, 'com.addp.online-run-id': run_id},
@@ -23,7 +24,7 @@ class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
         exports = []
         with tempfile.TemporaryDirectory() as directory:
             secret = Path(directory).resolve()
-            with tempfile.TemporaryDirectory(prefix='addp-raster-sample-points-', dir='/tmp') as source:
+            with tempfile.TemporaryDirectory(prefix='addp-' + fixture.PREFIX + '-', dir='/tmp') as source:
                 root = Path(source).resolve()
 
                 def command(args, **kwargs):
@@ -51,7 +52,7 @@ class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
                         patch.object(fixture, 'command', side_effect=command), \
                         patch.object(tempfile, 'mkdtemp', return_value=str(root)):
                     self.assertEqual(fixture.main('start'), {'started': True})
-                    descriptor = secret / 'raster-sample-points-nfs-engine.json'
+                    descriptor = secret / (fixture.PREFIX + '-nfs-engine.json')
                     try:
                         with patch.object(fixture.sys, 'argv', [fixture.__file__, 'seed']):
                             self.assertEqual(fixture.main('seed'), {'sources': {}})
@@ -69,7 +70,8 @@ class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
                     self.assertEqual(exports, [])
 
     def test_runtime_ownership_and_product_entry_are_mandatory(self):
-        run_id = 'raster-sample-points-123-1'
+        fixture = self.fixture
+        run_id = fixture.PREFIX + '-123-1'
         runtime = {'Config': {'Labels': {'com.addp.online-runtime': fixture.SUITE, 'com.addp.online-run-id': run_id},
                               'Cmd': ['sh', 'container_entrypoint.sh']},
                    'State': {'Running': True}, 'Mounts': [], 'Image': 'sha256:'+'a'*64}
@@ -98,17 +100,18 @@ class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
                 self.assertEqual(command.call_count,1)
 
     def test_worker_rejects_unknown_actions_and_missing_frozen_anchor(self):
+        fixture = self.fixture
         for action, names in [('verify', ['output.tif']), ('save', [])]:
             with self.subTest(action=action), self.assertRaises(fixture.FixtureError):
                 fixture.worker(action, Path('/tmp/unused'), names)
 
     def test_verify_compares_seed_source_digests(self):
-        import tempfile
-        import json
+        fixture = self.fixture
+        anchor_env = "ADDP_ONLINE_" + fixture.PREFIX.upper().replace("-", "_") + "_ORACLE_SHA256"
         with tempfile.TemporaryDirectory() as directory:
             secret = Path(directory)
-            (secret / 'raster-sample-points-source.json').write_text(json.dumps({'sources': {'source': {'size_bytes': 1, 'sha256': 'old'}}}))
-            with patch.dict(os.environ, {'ADDP_ONLINE_RASTER_SAMPLE_POINTS_ORACLE_SHA256': 'a'*64}), patch.object(fixture, 'guard', return_value=secret), patch.object(fixture, 'owned_root', return_value=secret), \
+            (secret / (fixture.PREFIX+'-source.json')).write_text(json.dumps({'sources': {'source': {'size_bytes': 1, 'sha256': 'old'}}}))
+            with patch.dict(os.environ, {anchor_env: 'a'*64}), patch.object(fixture, 'guard', return_value=secret), patch.object(fixture, 'owned_root', return_value=secret), \
                     patch.object(fixture, 'runtime_worker', return_value={'sources': {'source': {'size_bytes': 1, 'sha256': 'new'}}}):
                 with self.assertRaisesRegex(fixture.FixtureError, 'source file changed'):
                     fixture.main('verify')

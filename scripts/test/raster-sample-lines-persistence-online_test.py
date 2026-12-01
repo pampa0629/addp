@@ -19,7 +19,7 @@ def physical(repository,env,action,names,timeout):
     sources={name:{'size_bytes':4096,'sha256':hashlib.sha256(name.encode()).hexdigest()} for name in m.fixture.SOURCES}
     targets={name:{'size_bytes':256,'sha256':hashlib.sha256(name.encode()).hexdigest(),'feature_count':len(expectations()[name]),'schema':[list(v) for v in m.fixture.schema(name)],
         'storage_fids':list(range(len(expectations()[name]))),'storage_fid_column':'_internal_fid','independent_storage_fid_verified':True,'layer_name':'result','crs':'EPSG:'+str(m.fixture.vector_crs(m.fixture.CASES[name][1])),'complete_geometry_attributes_statistics_verified':True} for name in names}
-    result={'sources':sources,'targets':targets,'full_gpkg_checks':len(names),'runtime_workspaces_removed':True,'full_source_pixels_verified':True,'full_source_vectors_verified':True,'oracle_sha256':'a'*64,
+    result={'sources':sources,'targets':targets,'full_gpkg_checks':len(names),'runtime_workspaces_removed':True,'publication_staging_empty':True,'runtime_business_mounts':0,'full_source_pixels_verified':True,'full_source_vectors_verified':True,'oracle_sha256':'a'*64,
         'archived_oracle':{m.fixture.ORACLE:{'path':'raster-sample-lines-oracle/'+m.fixture.ORACLE,'size_bytes':2048,'sha256':'a'*64}},
         'archived_sources':{n:{'path':'raster-sample-lines-sources/'+n,**v} for n,v in sources.items()},
         'archived_gpkgs':{n:{'path':'raster-sample-lines-gpkgs/'+n,**{k:v[k] for k in ('size_bytes','sha256')}} for n,v in targets.items()}}
@@ -178,12 +178,15 @@ class NewHostedWorkflowTest(unittest.TestCase):
     def test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken(self):
         good=physical(None,None,'verify',['cell.gpkg'],600)
         m.check_physical(good,good['sources'],{},'a'*64,['cell.gpkg'])
-        for fault in ('count','bool-count','source','cleanup','flag','size','bool-size','archive','previous','anchor'):
+        for fault in ('count','bool-count','source','cleanup','staging','mount','bool-mount','flag','size','bool-size','archive','previous','anchor'):
             bad=copy.deepcopy(good);previous={}
             if fault=='count':bad['full_gpkg_checks']=0
             elif fault=='bool-count':bad['full_gpkg_checks']=True
             elif fault=='source':bad['sources']={}
             elif fault=='cleanup':bad['runtime_workspaces_removed']=False
+            elif fault=='staging':bad['publication_staging_empty']=False
+            elif fault=='mount':bad['runtime_business_mounts']=1
+            elif fault=='bool-mount':bad['runtime_business_mounts']=False
             elif fault=='flag':bad['targets']['cell.gpkg']['complete_geometry_attributes_statistics_verified']=1
             elif fault=='size':bad['targets']['cell.gpkg']['size_bytes']=0
             elif fault=='bool-size':bad['targets']['cell.gpkg']['size_bytes']=True
