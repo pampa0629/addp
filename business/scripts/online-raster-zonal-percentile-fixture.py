@@ -315,7 +315,8 @@ def main(action):
     if action == 'verify': args = [os.environ['ADDP_ONLINE_ZONAL_PERCENTILE_ORACLE_SHA256'], *args]
     result = runtime_worker(action, root, args)
     if action == 'seed':
-        with state.open('x') as stream: stream.write(encoded(result))
+        with state.open('xb') as stream:
+            stream.write(encoded(result))
     elif action != 'cleanup-oracle':
         if result['sources'] != json.loads(state.read_bytes())['sources']: raise FixtureError('source file changed')
         artifacts = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR'])
