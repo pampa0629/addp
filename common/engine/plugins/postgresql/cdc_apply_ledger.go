@@ -9,7 +9,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 )
 
-func (p *PostgreSQLPlugin) CheckCDCApplyLedger(ctx context.Context, conn plugin.ConnectionInfo, _ string) error {
+func (p *PostgreSQLPlugin) CheckCDCTarget(ctx context.Context, conn plugin.ConnectionInfo, schema, table string, requireAbsent bool) error {
 	dsn, err := p.BuildDSN(conn)
 	if err != nil {
 		return err
@@ -19,7 +19,21 @@ func (p *PostgreSQLPlugin) CheckCDCApplyLedger(ctx context.Context, conn plugin.
 		return err
 	}
 	defer db.Close()
-	return checkPostgresCDCApplyLedger(ctx, db)
+	if err := checkPostgresCDCApplyLedger(ctx, db); err != nil || !requireAbsent {
+		return err
+	}
+	var exists, usable bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_catalog.pg_class c WHERE c.relnamespace=n.oid AND c.relname=$2),
+        has_schema_privilege(n.oid,'USAGE') FROM pg_catalog.pg_namespace n WHERE n.nspname=$1`, schema, table).Scan(&exists, &usable); err != nil {
+		return err
+	}
+	if !usable {
+		return fmt.Errorf("CDC target schema inaccessible")
+	}
+	if exists {
+		return plugin.ErrCDCTargetExists
+	}
+	return nil
 }
 
 func checkPostgresCDCApplyLedger(ctx context.Context, db *sql.DB) error {

@@ -30,6 +30,9 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 	if err := db.AutoMigrate(&models.CDCTargetApproval{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Exec("CREATE TABLE transfer.capture_resources (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, task_id INTEGER NOT NULL)").Error; err != nil {
+		t.Fatal(err)
+	}
 	creator := uint(9)
 	task := models.TransferTask{TenantID: 7, CreatedBy: &creator, Name: "CDC", TaskType: execution.TaskTypeSync, Config: validPostgreSQLCDCTaskConfig()}
 	if err := db.Create(&task).Error; err != nil {
@@ -63,6 +66,30 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 	if _, err = s.ReviewCDCTarget(ctx, task.ID, 7, &decision); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("stale approval: %v", err)
 	}
+	ownerRead := func(want bool) {
+		t.Helper()
+		got, err := s.ReadApprovedCDCTarget(ctx, 7, task.ID)
+		if !want {
+			if got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("invalid approval returned %v, %v", got, err)
+			}
+			return
+		}
+		if err != nil || got.Table != review.Target.TableName || got.EngineVersion != 2 || got.Revision != review.Approval.Revision || got.DefinitionHash != review.Target.DefinitionHash {
+			t.Fatalf("owner evidence %v, %v", got, err)
+		}
+	}
+	ownerRead(true)
+	if got, err := s.ReadApprovedCDCTarget(ctx, 8, task.ID); got != nil || err == nil {
+		t.Fatalf("foreign tenant: %v %v", got, err)
+	}
+	if err := db.Model(&task).Update("name", "definition changed").Error; err != nil {
+		t.Fatal(err)
+	}
+	ownerRead(false)
+	if err := db.Model(&task).Update("name", "CDC").Error; err != nil {
+		t.Fatal(err)
+	}
 	repo := repository.NewTaskRepository(db)
 	calls := 0
 	write := func(ctx context.Context, version int64) error {
@@ -89,6 +116,7 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 	if err != nil || review.Approval.RevokedAt == nil {
 		t.Fatalf("revoke: %+v %v", review, err)
 	}
+	ownerRead(false)
 	if err := repo.WithCDCTargetWrite(ctx, &task, 20, write); !errors.Is(err, commonapi.ErrForbidden) || calls != 1 {
 		t.Fatalf("after revocation: %v writes=%d", err, calls)
 	}
@@ -98,4 +126,5 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 	if err := repo.WithCDCTargetWrite(ctx, &task, 20, write); !errors.Is(err, commonapi.ErrForbidden) || calls != 1 {
 		t.Fatalf("expired: %v writes=%d", err, calls)
 	}
+	ownerRead(false)
 }

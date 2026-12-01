@@ -69,3 +69,33 @@ func (h *TaskHandler) cdcTargetDecision(c *gin.Context, decision *models.CDCTarg
 		c.JSON(http.StatusOK, review)
 	}
 }
+
+// ReadApprovedCDCTarget godoc
+// @Summary 回查任务获批目标 | Read the approved CDC target
+// @Description System 按租户和任务回查当前有效的目标 | Read the current target approval for System
+// @Tags Task Approval
+// @Produce json
+// @Param id path int true "任务 ID | Task ID"
+// @Success 200 {object} client.ApprovedCDCTarget
+// @Failure 400,401,403,404,500 {object} map[string]string
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["transfer.cdc_target.read"]
+// @Router /runtime/tasks/{id}/cdc-target [get]
+func (h *TaskHandler) ReadApprovedCDCTarget(c *gin.Context) {
+	id, ok := commonAPI.ParseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	v, err := h.taskService.ReadApprovedCDCTarget(c.Request.Context(), commonAuth.GetTenantID(c), id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		commonAPI.NotFoundError(c, i18n.T(c, "transfer.task.not_found"))
+		return
+	}
+	if err != nil {
+		respondTaskServiceError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, v)
+}

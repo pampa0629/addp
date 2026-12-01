@@ -54,7 +54,7 @@ func TestCleanupPlanUsesExactPurposeWithoutOrdinaryFallback(t *testing.T) {
 		w.WriteHeader(409) // Real System connection semantics for deleting.
 	}))
 	defer server.Close()
-	resolver := NewDatabasePlanResolver(planner.NewSystemEngineResolver(client.NewSystemClient(server.URL, captureConnectionToken{})), nil)
+	resolver := NewDatabasePlanResolver(planner.NewSystemEngineResolver(client.NewSystemClient(server.URL, captureConnectionToken{})), nil, nil)
 	task := cleanupConnectionTask()
 	if _, err := resolver.ResolveForCleanup(t.Context(), task); err == nil || ordinary != 1 {
 		t.Fatal("ordinary deleting source should remain blocked")
@@ -130,7 +130,7 @@ func TestCleanupCaptureValidatesFrozenSourceBeforeEffects(t *testing.T) {
 				return grant, nil
 			})
 			// The ordinary resolver is intentionally unusable for this purpose.
-			resolver := NewDatabasePlanResolver(planner.StaticEngineResolver{}, nil)
+			resolver := NewDatabasePlanResolver(planner.StaticEngineResolver{}, nil, nil)
 			task := cleanupConnectionTask()
 			plan, err := resolver.ResolveForCleanup(ctx, task)
 			if mode == "plan_denied" {

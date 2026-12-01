@@ -1249,6 +1249,89 @@ const docTemplate = `{
                 ]
             }
         },
+        "/runtime/tasks/{id}/cdc-target": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "System 按租户和任务回查当前有效的目标 | Read the current target approval for System",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Task Approval"
+                ],
+                "summary": "回查任务获批目标 | Read the approved CDC target",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.ApprovedCDCTarget"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "transfer.cdc_target.read"
+                ]
+            }
+        },
         "/settings/continuous-policy": {
             "get": {
                 "security": [
@@ -3666,6 +3749,44 @@ const docTemplate = `{
                 },
                 "summary": {
                     "$ref": "#/definitions/events.CleanupResultSummary"
+                }
+            }
+        },
+        "client.ApprovedCDCTarget": {
+            "type": "object",
+            "properties": {
+                "apply_identity": {
+                    "type": "string"
+                },
+                "definition_hash": {
+                    "type": "string"
+                },
+                "engine_id": {
+                    "type": "integer"
+                },
+                "engine_version": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "has_capture": {
+                    "type": "boolean"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "integer"
+                },
+                "table": {
+                    "type": "string"
+                },
+                "task_id": {
+                    "type": "integer"
+                },
+                "tenant_id": {
+                    "type": "integer"
                 }
             }
         },

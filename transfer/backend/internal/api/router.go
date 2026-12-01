@@ -89,6 +89,7 @@ func SetupRouter(
 	taskHandler := NewTaskHandler(taskService)
 	protected.GET("/run-approvals/:id", permission(transferauthorization.PermissionTransferTaskRead), taskHandler.GetRunApproval)
 	protected.POST("/run-approvals/:id/decision", permission(transferauthorization.PermissionTransferTaskExecute), taskHandler.DecideRunApproval)
+	protected.GET("/runtime/tasks/:id/cdc-target", commonAuth.MustNewServiceClientGuard("addp-system"), permission(transferauthorization.PermissionTransferCdcTargetRead), taskHandler.ReadApprovedCDCTarget)
 	executionHandler := NewExecutionHandler(executionService, taskService)
 	protected.GET("/runtime/executions/:execution_id/production-receipt", commonAuth.MustNewServiceClientGuard("addp-system", "addp-meta"), permission(transferauthorization.PermissionTransferProductionReceiptRead), executionHandler.ReadProductionReceipt)
 	capabilityHandler := NewTransferCapabilityHandler()

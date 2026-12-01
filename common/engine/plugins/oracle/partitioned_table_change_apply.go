@@ -274,7 +274,7 @@ func validateOracleTargetSchema(ctx context.Context, db *sql.DB, schema string) 
 	if err := db.QueryRowContext(ctx, "SELECT USER FROM DUAL").Scan(&currentUser); err != nil {
 		return fmt.Errorf("read Oracle target session user: %w", err)
 	}
-	if !strings.EqualFold(currentUser, schema) {
+	if currentUser != schema {
 		return fmt.Errorf("oracle target schema %q must match the connected user %q", schema, currentUser)
 	}
 	return nil
@@ -841,7 +841,7 @@ func deleteOracleApplyRow(ctx context.Context, tx *sql.Tx, schema, table string,
 	return nil
 }
 
-func (p *OraclePlugin) CheckCDCApplyLedger(ctx context.Context, conn plugin.ConnectionInfo, schema string) error {
+func (p *OraclePlugin) CheckCDCTarget(ctx context.Context, conn plugin.ConnectionInfo, schema, table string, requireAbsent bool) error {
 	dsn, err := p.BuildDSN(conn)
 	if err != nil {
 		return err
@@ -851,7 +851,20 @@ func (p *OraclePlugin) CheckCDCApplyLedger(ctx context.Context, conn plugin.Conn
 		return err
 	}
 	defer db.Close()
-	return checkOracleCDCApplyLedger(ctx, db, schema)
+	if err := checkOracleCDCApplyLedger(ctx, db, schema); err != nil || !requireAbsent {
+		return err
+	}
+	if err := validateOracleTargetSchema(ctx, db, schema); err != nil {
+		return err
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM user_objects WHERE object_name = :1 AND object_type IN ('TABLE','VIEW','MATERIALIZED VIEW','SYNONYM','SEQUENCE','PACKAGE','PROCEDURE','FUNCTION','TYPE')", table).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return plugin.ErrCDCTargetExists
+	}
+	return nil
 }
 
 func checkOracleCDCApplyLedger(ctx context.Context, db *sql.DB, schema string) error {

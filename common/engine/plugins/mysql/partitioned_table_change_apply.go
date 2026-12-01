@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
+	commonquery "github.com/addp/common/query"
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"strings"
 
 	"github.com/addp/common/engine/plugin"
@@ -347,7 +350,7 @@ func deleteMySQLRowsTx(ctx context.Context, tx *sql.Tx, database, table string, 
 	return nil
 }
 
-func (p *MySQLPlugin) CheckCDCApplyLedger(ctx context.Context, conn plugin.ConnectionInfo, database string) error {
+func (p *MySQLPlugin) CheckCDCTarget(ctx context.Context, conn plugin.ConnectionInfo, database, table string, requireAbsent bool) error {
 	dsn, err := p.serverDSN(conn)
 	if err != nil {
 		return err
@@ -357,7 +360,24 @@ func (p *MySQLPlugin) CheckCDCApplyLedger(ctx context.Context, conn plugin.Conne
 		return err
 	}
 	defer db.Close()
-	return checkMySQLCDCApplyLedger(ctx, db, database)
+	if err := checkMySQLCDCApplyLedger(ctx, db, database); err != nil || !requireAbsent {
+		return err
+	}
+	// A filtered information_schema result cannot prove absence for this account.
+	// Resolve the exact quoted name without retrieving any business rows.
+	dialect := commonquery.ForDialect("mysql")
+	rows, err := db.QueryContext(ctx, "SELECT 1 FROM "+dialect.QuoteIdentifier(database)+"."+dialect.QuoteIdentifier(table)+" LIMIT 0")
+	if err != nil {
+		var diagnostic *mysqldriver.MySQLError
+		if errors.As(err, &diagnostic) && diagnostic.Number == 1146 {
+			return nil
+		}
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	return plugin.ErrCDCTargetExists
 }
 
 func checkMySQLCDCApplyLedger(ctx context.Context, db *sql.DB, database string) error {

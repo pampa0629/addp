@@ -145,3 +145,48 @@ func (s *TaskService) ReviewCDCTarget(ctx context.Context, id, tenant uint, deci
 	})
 	return &review, err
 }
+
+// ReadApprovedCDCTarget checks the saved definition under the same task lock used by reviewers.
+func (s *TaskService) ReadApprovedCDCTarget(ctx context.Context, tenant, id uint) (*client.ApprovedCDCTarget, error) {
+	var result client.ApprovedCDCTarget
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task models.TransferTask
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ? AND id = ?", tenant, id).First(&task).Error; err != nil {
+			return err
+		}
+		expected, err := cdcTargetBinding(&task)
+		if err != nil {
+			return err
+		}
+		var row models.CDCTargetApproval
+		if err := tx.Where("tenant_id = ? AND task_id = ?", tenant, id).Take(&row).Error; err != nil {
+			return err
+		}
+		now, err := execution.DatabaseNow(tx)
+		if err != nil {
+			return err
+		}
+		expected.EngineVersion = row.EngineVersion
+		if row.CDCTargetBinding != expected || row.EngineVersion <= 0 || row.ApproverID <= 0 || row.RevokedAt != nil || !row.ExpiresAt.After(now) {
+			return commonapi.ErrForbidden
+		}
+		spec, err := planner.ParseDatabaseCDCTaskSpec(task.Config)
+		if err != nil {
+			return err
+		}
+		parent, err := spec.Target.ParentResourceLocator()
+		if err != nil {
+			return err
+		}
+		var captures int64
+		if err := tx.Model(&models.CaptureResource{}).Where("tenant_id = ? AND task_id = ?", tenant, id).Count(&captures).Error; err != nil {
+			return err
+		}
+		result = client.ApprovedCDCTarget{HasCapture: captures > 0, TenantID: tenant, TaskID: id, DefinitionHash: expected.DefinitionHash, ApplyIdentity: expected.ApplyIdentity, EngineID: expected.EngineID, EngineVersion: row.EngineVersion, Namespace: parent.Path[0], Table: expected.TableName, Revision: row.Revision, ExpiresAt: row.ExpiresAt}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}

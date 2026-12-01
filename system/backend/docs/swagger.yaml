@@ -737,6 +737,30 @@ definitions:
       matched:
         type: boolean
     type: object
+  client.CDCTargetCheck:
+    properties:
+      apply_identity:
+        type: string
+      definition_hash:
+        type: string
+      engine_version:
+        type: integer
+      phase:
+        enum:
+        - initial
+        - resume
+        type: string
+    required:
+    - apply_identity
+    - definition_hash
+    - engine_version
+    - phase
+    type: object
+  client.CDCTargetCheckResult:
+    properties:
+      ready:
+        type: boolean
+    type: object
   client.CleanupConnectionEngine:
     properties:
       capabilities:
@@ -10200,15 +10224,6 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - system.engine_catalog.read
-  /engines/{id}/data-items:
-    get:
-      description: 仅返回 Meta 已识别的数据项及祖先节点。需当前租户用户、源授权读取功能及引擎管理资格；读取前后复核。可按类型化父节点和名称／路径先过滤，再计数分页。无原生文件枚举、内容读取或签发
-        | Returns only Meta identities and ancestor nodes. Rechecks current tenant
-        user and engine management qualification before and after the owner query.
-        Typed parent and literal name/path filters precede counting and pagination.
-        No native file enumeration, content reads or issuance.
-      parameters:
-      - description: 引擎 ID | Engine ID
   /engines/{id}/cdc_target_approval_scope:
     get:
       description: 按当前用户及目标引擎核验权限与管理范围，返回引擎版本 | Checks current user permission and
@@ -10254,6 +10269,15 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - transfer.cdc_target.approve
+  /engines/{id}/data-items:
+    get:
+      description: 仅返回 Meta 已识别的数据项及祖先节点。需当前租户用户、源授权读取功能及引擎管理资格；读取前后复核。可按类型化父节点和名称／路径先过滤，再计数分页。无原生文件枚举、内容读取或签发
+        | Returns only Meta identities and ancestor nodes. Rechecks current tenant
+        user and engine management qualification before and after the owner query.
+        Typed parent and literal name/path filters precede counting and pagination.
+        No native file enumeration, content reads or issuance.
+      parameters:
+      - description: 引擎 ID | Engine ID
         in: path
         name: id
         required: true
@@ -15261,6 +15285,63 @@ paths:
       - iam.department.read
       - iam.project_group.read
       - iam.tenant_membership.read
+  /runtime/cdc-tasks/{id}/target-check:
+    post:
+      consumes:
+      - application/json
+      description: 向 Transfer 核对有效批准，仅检查目标位点设施和指定对象 | Verify Transfer approval and
+        probe only its ledger and approved object
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 任务绑定和启动阶段 | Task binding and capture phase
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.CDCTargetCheck'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.CDCTargetCheckResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核验 CDC 获批目标 | Check an approved CDC target
+      tags:
+      - 运行时控制面 | Runtime Control Plane
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.engine_catalog.read
   /runtime/engine-access-fulfillments/{request_id}/accept:
     post:
       consumes:

@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	commonClient "github.com/addp/common/client"
@@ -18,6 +20,7 @@ import (
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 )
 
 type engineResponse struct {
@@ -27,6 +30,9 @@ type engineResponse struct {
 }
 
 type EngineHandler struct {
+	cdcTargets interface {
+		ReadApprovedCDCTarget(context.Context, uint, uint) (*commonClient.ApprovedCDCTarget, error)
+	}
 	engineService        *service.EngineService
 	storageEngineService *service.StorageEngineService
 }
@@ -1060,4 +1066,106 @@ func (h *EngineHandler) RegisterRuntimeEngine(c *gin.Context) {
 		"engine_id":   engine.ID,
 		"engine_type": req.EngineType,
 	})
+}
+
+// CheckCDCTarget godoc
+// @Summary 核验 CDC 获批目标 | Check an approved CDC target
+// @Description 向 Transfer 核对有效批准，仅检查目标位点设施和指定对象 | Verify Transfer approval and probe only its ledger and approved object
+// @Tags 运行时控制面 | Runtime Control Plane
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param id path int true "任务 ID | Task ID"
+// @Param request body commonClient.CDCTargetCheck true "任务绑定和启动阶段 | Task binding and capture phase"
+// @Success 200 {object} commonClient.CDCTargetCheckResult
+// @Failure 400,401,403,404,409,503 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.engine_catalog.read"]
+// @Router /runtime/cdc-tasks/{id}/target-check [post]
+func (h *EngineHandler) CheckCDCTarget(c *gin.Context) {
+	task, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	var req commonClient.CDCTargetCheck
+	if err := commonapi.BindOptionalJSONStrict(c, &req); err != nil || binding.Validator.ValidateStruct(&req) != nil {
+		commonapi.RespondError(c, 400, commoni18n.T(c, "system.cdc_target.invalid"))
+		return
+	}
+	if h.cdcTargets == nil {
+		commonapi.RespondError(c, 503, commoni18n.T(c, "system.cdc_target.unavailable"))
+		return
+	}
+	ctx := c.Request.Context()
+	read := func(ctx context.Context) *commonClient.ApprovedCDCTarget {
+		v, err := h.cdcTargets.ReadApprovedCDCTarget(ctx, tenant, task)
+		if err != nil {
+			status, _ := commonClient.TenantAPIStatusCode(err)
+			if status == 403 || status == 404 {
+				commonapi.RespondError(c, 403, commoni18n.T(c, "system.cdc_target.denied"))
+			} else {
+				commonapi.RespondError(c, 503, commoni18n.T(c, "system.cdc_target.unavailable"))
+			}
+			return nil
+		}
+		if v.HasCapture != (req.Phase == "resume") || v.DefinitionHash != req.DefinitionHash || v.ApplyIdentity != req.ApplyIdentity || v.EngineVersion != req.EngineVersion || !v.ExpiresAt.After(time.Now()) {
+			commonapi.RespondError(c, 403, commoni18n.T(c, "system.cdc_target.changed"))
+			return nil
+		}
+		return v
+	}
+	binding := read(ctx)
+	if binding == nil {
+		return
+	}
+	probeCtx, cancel := context.WithDeadline(ctx, binding.ExpiresAt)
+	defer cancel()
+	engine, err := h.engineService.GetForConnection(binding.EngineID, tenant)
+	if err != nil {
+		commonapi.RespondError(c, 503, commoni18n.T(c, "system.cdc_target.unavailable"))
+		return
+	}
+	if engine.Version != binding.EngineVersion || !engineselection.IsAvailable(engine) {
+		commonapi.RespondError(c, 409, commoni18n.T(c, "system.cdc_target.engine_changed"))
+		return
+	}
+	provider, err := engineplugin.Get(engine.EngineType)
+	checker, ok := provider.(engineplugin.CDCTargetChecker)
+	if err != nil || !ok {
+		commonapi.RespondError(c, 503, commoni18n.T(c, "system.cdc_target.probe_failed"))
+		return
+	}
+	probeErr := checker.CheckCDCTarget(probeCtx, engineplugin.ConnectionInfo(engine.ConnectionInfo), binding.Namespace, binding.Table, req.Phase == "initial")
+	latest := read(ctx)
+	if latest == nil {
+		return
+	}
+	if *latest != *binding {
+		commonapi.RespondError(c, 409, commoni18n.T(c, "system.cdc_target.changed"))
+		return
+	}
+	descriptor, err := h.engineService.GetRuntimeDescriptor(binding.EngineID, tenant)
+	if err != nil || descriptor.Version != binding.EngineVersion || !engineselection.IsAvailable(descriptor.AsEngine()) {
+		commonapi.RespondError(c, 409, commoni18n.T(c, "system.cdc_target.engine_changed"))
+		return
+	}
+	if !binding.ExpiresAt.After(time.Now()) {
+		commonapi.RespondError(c, 403, commoni18n.T(c, "system.cdc_target.changed"))
+		return
+	}
+	if errors.Is(probeErr, engineplugin.ErrCDCTargetExists) {
+		commonapi.RespondError(c, 409, commoni18n.T(c, "system.cdc_target.exists"))
+		return
+	}
+	if probeErr != nil {
+		commonapi.RespondError(c, 503, commoni18n.T(c, "system.cdc_target.probe_failed"))
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	commonapi.RespondSuccess(c, commonClient.CDCTargetCheckResult{Ready: true})
 }

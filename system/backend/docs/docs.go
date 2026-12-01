@@ -12073,6 +12073,92 @@ const docTemplate = `{
                 ]
             }
         },
+        "/runtime/cdc-tasks/{id}/target-check": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "向 Transfer 核对有效批准，仅检查目标位点设施和指定对象 | Verify Transfer approval and probe only its ledger and approved object",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "核验 CDC 获批目标 | Check an approved CDC target",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "任务绑定和启动阶段 | Task binding and capture phase",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCTargetCheck"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCTargetCheckResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.engine_catalog.read"
+                ]
+            }
+        },
         "/runtime/engine-access-fulfillments/{request_id}/accept": {
             "post": {
                 "security": [
@@ -19986,6 +20072,41 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "matched": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "client.CDCTargetCheck": {
+            "type": "object",
+            "required": [
+                "apply_identity",
+                "definition_hash",
+                "engine_version",
+                "phase"
+            ],
+            "properties": {
+                "apply_identity": {
+                    "type": "string"
+                },
+                "definition_hash": {
+                    "type": "string"
+                },
+                "engine_version": {
+                    "type": "integer"
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": [
+                        "initial",
+                        "resume"
+                    ]
+                }
+            }
+        },
+        "client.CDCTargetCheckResult": {
+            "type": "object",
+            "properties": {
+                "ready": {
                     "type": "boolean"
                 }
             }

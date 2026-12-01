@@ -365,9 +365,9 @@ type PartitionedTableChangeApplyProvider interface {
 	ApplyPartitionedTableChanges(ctx context.Context, connInfo ConnectionInfo, path EngineCatalogPath, batch *PartitionedTableChangeBatch, opts PartitionedTableChangeApplyOptions) (*PartitionedTableChangeApplyResult, error)
 }
 
-// CDCApplyLedgerChecker verifies the target namespace without modifying it.
-type CDCApplyLedgerChecker interface {
-	CheckCDCApplyLedger(context.Context, ConnectionInfo, string) error
+// CDCTargetChecker checks the ledger and optionally requires the approved table name to be free.
+type CDCTargetChecker interface {
+	CheckCDCTarget(ctx context.Context, conn ConnectionInfo, namespace, table string, requireAbsent bool) error
 }
 
 type QueryRuntimeProvider interface {

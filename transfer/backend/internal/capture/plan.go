@@ -51,13 +51,16 @@ type PlanResolver interface {
 	ResolveForObservation(ctx context.Context, resource *models.CaptureResource) (*CapturePlan, error)
 }
 
+type TargetCheck func(context.Context, *models.TransferTask, int64, bool) error
+
 type DatabasePlanResolver struct {
-	engines    planner.EngineResolver
-	descriptor func(context.Context, uint, uint) (*commonmodels.EngineRuntimeDescriptor, error)
+	targetCheck TargetCheck
+	engines     planner.EngineResolver
+	descriptor  func(context.Context, uint, uint) (*commonmodels.EngineRuntimeDescriptor, error)
 }
 
-func NewDatabasePlanResolver(engines planner.EngineResolver, descriptor func(context.Context, uint, uint) (*commonmodels.EngineRuntimeDescriptor, error)) *DatabasePlanResolver {
-	return &DatabasePlanResolver{engines: engines, descriptor: descriptor}
+func NewDatabasePlanResolver(engines planner.EngineResolver, descriptor func(context.Context, uint, uint) (*commonmodels.EngineRuntimeDescriptor, error), check TargetCheck) *DatabasePlanResolver {
+	return &DatabasePlanResolver{engines: engines, descriptor: descriptor, targetCheck: check}
 }
 
 func (r *DatabasePlanResolver) Resolve(ctx context.Context, task *models.TransferTask) (*CapturePlan, error) {
@@ -112,7 +115,7 @@ func (r *DatabasePlanResolver) Resolve(ctx context.Context, task *models.Transfe
 	default:
 		return nil, fmt.Errorf("unsupported database CDC source type %q", plan.SourceType)
 	}
-	if err := checkCDCTarget(ctx, spec.Target, bindings.Target, resolver, true); err != nil {
+	if err := r.targetCheck(ctx, task, bindings.Target.EngineVersion, true); err != nil {
 		return nil, err
 	}
 	return plan, nil
@@ -617,57 +620,7 @@ func (r *DatabasePlanResolver) CheckResumeTarget(ctx context.Context, task *mode
 	if a, ok := repository.CDCStartAdmissionFromContext(ctx); ok && target.EngineVersion != a.Target.EngineVersion {
 		return fmt.Errorf("CDC target engine revision changed after approval")
 	}
-	return checkCDCTarget(ctx, spec.Target, target, planner.BindEngineResolver(r.engines, task.TenantID), false)
-}
-
-func checkCDCTarget(ctx context.Context, target planner.EndpointSpec, descriptor planner.EngineBinding, resolver planner.EngineResolver, requireAbsent bool) error {
-	targetPlugin, err := engineplugin.Get(descriptor.Type)
-	if err != nil {
-		return fmt.Errorf("load database CDC target plugin %q: %w", descriptor.Type, err)
-	}
-	catalog, ok := targetPlugin.(engineplugin.EngineCatalogProvider)
-	if !ok {
-		return fmt.Errorf("database CDC target plugin %q does not implement EngineCatalogProvider", descriptor.Type)
-	}
-	modelProvider, ok := targetPlugin.(engineplugin.EngineCatalogModelProvider)
-	if !ok {
-		return fmt.Errorf("database CDC target plugin %q does not implement EngineCatalogModelProvider", descriptor.Type)
-	}
-	branch, ok := engineplugin.EngineCatalogFirstBusinessBranch(modelProvider.EngineCatalogModel())
-	if !ok {
-		return fmt.Errorf("database CDC target plugin %q has no namespace catalog level", descriptor.Type)
-	}
-	locator, _ := target.ParentResourceLocator()
-	namespace, table := locator.Path[0], strings.TrimSpace(target.Name)
-	parent := engineplugin.TabularNamespacePath(descriptor.EngineID, branch.Term, namespace)
-	connection, err := resolver.ResolveEngine(planner.EngineRef{ID: descriptor.EngineID, Type: descriptor.Type})
-	if err != nil {
-		return fmt.Errorf("resolve database CDC target connection: %w", err)
-	}
-	if connection.EngineID != descriptor.EngineID || connection.EngineVersion != descriptor.EngineVersion {
-		return fmt.Errorf("database CDC target engine changed before catalog check")
-	}
-	catalogCtx := engineplugin.WithPoolEngineVersion(ctx, connection.EngineID, connection.EngineVersion)
-	ledger, ok := targetPlugin.(engineplugin.CDCApplyLedgerChecker)
-	if !ok {
-		return fmt.Errorf("CDC target %q cannot verify the apply ledger", descriptor.Type)
-	}
-	if err := ledger.CheckCDCApplyLedger(catalogCtx, connection.ConnInfo, namespace); err != nil {
-		return err
-	}
-	if !requireAbsent {
-		return nil
-	}
-	children, err := catalog.ListChildren(catalogCtx, connection.ConnInfo, parent, engineplugin.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("list database CDC target namespace %q: %w", namespace, err)
-	}
-	for _, child := range children {
-		if child.Role == engineplugin.EngineCatalogRoleLeaf && child.Name == table {
-			return fmt.Errorf("database CDC initial snapshot target table must not already exist")
-		}
-	}
-	return nil
+	return r.targetCheck(ctx, task, target.EngineVersion, false)
 }
 
 func openPostgreSQL(connInfo engineplugin.ConnectionInfo) (*sql.DB, error) {

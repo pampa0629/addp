@@ -183,7 +183,9 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		metaBasis = metaClient
 		authorizationFactsService.WithAuthorizationFactsReader(metaFacts).WithDataItemIdentityReader(metaIdentities).WithNodeIdentityPageReader(metaClient)
 		fulfillmentService.WithAuthorizationFactsReader(metaFacts).WithNodeIdentityReader(metaNodes)
-		producers, err := commonClient.NewProductionRegistry(commonClient.NewTransferClient(cfg.TransferServiceURL, tokens), commonClient.NewDevelopClient(cfg.DevelopServiceURL, tokens, nil))
+		transferClient := commonClient.NewTransferClient(cfg.TransferServiceURL, tokens)
+		engineHandler.cdcTargets = transferClient
+		producers, err := commonClient.NewProductionRegistry(transferClient, commonClient.NewDevelopClient(cfg.DevelopServiceURL, tokens, nil))
 		if err != nil {
 			panic(err)
 		}

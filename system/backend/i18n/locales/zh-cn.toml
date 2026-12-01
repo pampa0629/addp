@@ -574,3 +574,24 @@ other = "无法记录配置变更审计"
 other = "读取 Transfer 字段推荐专用连接"
 [permissions.system.transfer_field_connection.read.description]
 other = "核验同租户用户和精确源表读权后向 Transfer 下发连接。"
+
+[system.cdc_target.invalid]
+other = "CDC 目标检查参数无效"
+
+[system.cdc_target.unavailable]
+other = "无法核验当前 CDC 目标批准"
+
+[system.cdc_target.denied]
+other = "该任务缺少有效的 CDC 目标批准"
+
+[system.cdc_target.changed]
+other = "该任务的 CDC 目标批准已发生变化"
+
+[system.cdc_target.engine_changed]
+other = "获批的 CDC 目标引擎已发生变化"
+
+[system.cdc_target.probe_failed]
+other = "无法确认 CDC 目标库的位点设施或指定表状态"
+
+[system.cdc_target.exists]
+other = "CDC 首次捕获要求目标表名尚未使用"

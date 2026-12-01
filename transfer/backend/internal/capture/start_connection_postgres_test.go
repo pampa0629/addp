@@ -3,7 +3,9 @@ package capture
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/addp/transfer/internal/models"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -47,16 +49,16 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 	raw := commonmodels.JSONString(caps)
 	const sourcePath = "/api/v1/system/engines/12"
 	const targetDescriptorPath = "/api/v1/system/runtime/engine-descriptors/20"
-	const targetPath = "/api/v1/system/engines/20"
+	const targetPath = "/api/v1/system/runtime/cdc-tasks/1/target-check"
 	for i, tc := range []struct {
 		name, source, target, wantError string
 		requestTarget                   bool
 		changeVersion, denyConnection   bool
 	}{
 		{name: "source primary key missing", source: "no_key", target: "new_target", wantError: "PostgreSQL CDC source table requires a primary key"},
-		{name: "target already exists", source: "orders", target: "orders_cdc", requestTarget: true, wantError: "database CDC initial snapshot target table must not already exist"},
-		{name: "target connection rejected during ledger check", source: "orders", target: "new_target", requestTarget: true, denyConnection: true, wantError: "inspect PostgreSQL CDC table addp_transfer.apply_positions:"},
-		{name: "target version changed", source: "orders", target: "new_target", requestTarget: true, changeVersion: true, wantError: "database CDC target engine changed before catalog check"},
+		{name: "target already exists", source: "orders", target: "orders_cdc", requestTarget: true, wantError: "target check HTTP 409"},
+		{name: "target connection rejected during ledger check", source: "orders", target: "new_target", requestTarget: true, denyConnection: true, wantError: "target check HTTP 503"},
+		{name: "target version changed", source: "orders", target: "new_target", requestTarget: true, changeVersion: true, wantError: "target check HTTP 409"},
 		{name: "target absent", source: "orders", target: "new_target", requestTarget: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,7 +66,7 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 			version := int64(20 + i)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests = append(requests, r.URL.Path)
-				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture" {
+				if (r.Method != http.MethodGet && r.URL.Path != targetPath) || r.Header.Get("Authorization") != "Bearer fixture" {
 					t.Error("expected authenticated System GET")
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -74,14 +76,28 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 				case targetDescriptorPath:
 					_ = json.NewEncoder(w).Encode(commonmodels.EngineRuntimeDescriptor{ID: 20, Version: version, EngineType: "postgresql", LifecycleState: "active", ConnectionStatus: "online", Capabilities: &raw})
 				case targetPath:
-					target := commonmodels.Engine{ID: 20, Version: version, EngineType: "postgresql", LifecycleState: "active", ConnectionStatus: "online", ConnectionInfo: commonmodels.ConnectionInfo(maps.Clone(conn))}
+					var request client.CDCTargetCheck
+					if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&request) != nil || request.Phase != "initial" || request.EngineVersion != version {
+						t.Error("unexpected CDC target request")
+					}
 					if tc.changeVersion {
-						target.Version++
+						http.Error(w, "target engine changed", 409)
+						return
 					}
+					targetConn := engineplugin.ConnectionInfo(maps.Clone(conn))
 					if tc.denyConnection {
-						target.ConnectionInfo["user"] = schema // No such role exists in the test database.
+						targetConn["user"] = schema
 					}
-					_ = json.NewEncoder(w).Encode(target)
+					err := (&postgresql.PostgreSQLPlugin{}).CheckCDCTarget(r.Context(), targetConn, schema, tc.target, true)
+					if err != nil {
+						if errors.Is(err, engineplugin.ErrCDCTargetExists) {
+							http.Error(w, err.Error(), 409)
+						} else {
+							http.Error(w, err.Error(), 503)
+						}
+						return
+					}
+					_ = json.NewEncoder(w).Encode(client.CDCTargetCheckResult{Ready: true})
 				default:
 					t.Errorf("unexpected System request %q", r.URL.Path)
 					http.NotFound(w, r)
@@ -95,8 +111,19 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 					t.Fatalf("descriptor tenant = %d, want 7", tenant)
 				}
 				return system.WithTenantID(tenant).GetEngineRuntimeDescriptor(ctx, id)
+			}, func(ctx context.Context, task *models.TransferTask, version int64, initial bool) error {
+				hash, err := task.DefinitionAuthorizationHash()
+				if err != nil {
+					return err
+				}
+				err = system.WithTenantID(7).CheckCDCTarget(ctx, task.ID, client.CDCTargetCheck{DefinitionHash: hash, ApplyIdentity: task.ApplyIdentity, EngineVersion: version, Phase: "initial"})
+				if status, ok := client.SystemAPIStatusCode(err); ok {
+					return fmt.Errorf("target check HTTP %d", status)
+				}
+				return err
 			})
 			task := cleanupConnectionTask()
+			task.ID = 1
 			task.Config["source"].(map[string]interface{})["locator"] = fmt.Sprintf("addp://engine/12/path/%s/%s?type=table", schema, tc.source)
 			target := task.Config["target"].(map[string]interface{})
 			target["parent_locator"] = fmt.Sprintf("addp://engine/20/path/%s?type=schema", schema)

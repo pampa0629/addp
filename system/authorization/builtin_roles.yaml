@@ -1,5 +1,5 @@
 schema_version: addp.builtin_roles/v1
-manifest_version: 159
+manifest_version: 160
 roles:
   - key: platform.agent_runtime
     role_type: platform_builtin
@@ -1306,6 +1306,7 @@ roles:
       - meta.data_item_identity.read
       - meta.node_identity.read
       - meta.task_provider.read
+      - transfer.cdc_target.read
       - transfer.production_receipt.read
   - key: tenant.transfer_runtime
     role_type: tenant_builtin

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/addp/common/infra/objectstore"
 	objectbootstrap "github.com/addp/common/infra/objectstore/bootstrap"
+	"github.com/addp/transfer/internal/models"
 	"log"
 	"net"
 	"os"
@@ -223,7 +224,17 @@ func main() {
 		if err != nil {
 			log.Fatalf("初始化 Kafka Connect client 失败: %v", err)
 		}
-		capturePlanResolver := capture.NewDatabasePlanResolver(planner.NewSystemEngineResolver(systemClient), engineDescriptor)
+		capturePlanResolver := capture.NewDatabasePlanResolver(planner.NewSystemEngineResolver(systemClient), engineDescriptor, func(ctx context.Context, task *models.TransferTask, version int64, initial bool) error {
+			digest, err := task.DefinitionAuthorizationHash()
+			if err != nil {
+				return err
+			}
+			phase := "resume"
+			if initial {
+				phase = "initial"
+			}
+			return systemRuntimeClient.WithTenantID(task.TenantID).CheckCDCTarget(ctx, task.ID, commonClient.CDCTargetCheck{DefinitionHash: digest, ApplyIdentity: task.ApplyIdentity, EngineVersion: version, Phase: phase})
+		})
 		captureSupervisor, err := capture.NewSupervisor(
 			transferRepo.NewCaptureRepository(db),
 			capturePlanResolver,
