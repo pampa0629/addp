@@ -16,15 +16,19 @@ IMG 与 JPEG2000 复用同一 COG 任务与地图显示链路：仅接受 Meta �
 
 ### GRIB 气象场地图预览
 
-`GET /quick-view/capability` 查询与 `POST /quick-view/actions` 请求体通过 `raster_message` 选择当前消息。GRIB COG 的内容 URL 另绑定 `source_version`，旧链接在源变更后拒绝。地图入口附在科学容器当前选中的消息上。只接 NFS／MinIO 自包含 GRIB2 中经 GeoPython 确认的全球规则网格中的 ECMWF IFS 0.1° 2 米瞬时气温、ECMWF IFS 0.1° 地表累计总降水及 NOAA GFS 0.25° 地表累计总降水。源身份是 Meta 的完整单文件 DataItem，消息编号是预览选项。未知网格、其他要素、其他存储及缺失源版本不开放地图入口。有界数值切片保留原纬经度、原单位和原分辨率。
+`GET /quick-view/capability` 查询与 `POST /quick-view/actions` 请求体通过 `raster_message` 选择当前消息。GRIB COG 的内容 URL 另绑定 `source_version`，旧链接在源变更后拒绝。地图入口附在科学容器当前选中的消息上。NFS／MinIO 的自包含 GRIB2 由 GeoPython 确认产品和网格。当前接入 ECMWF IFS 0.1° 2 米瞬时气温和地表累计总降水、NOAA GFS 0.25° 地表累计总降水，以及下文的 NOAA Stage IV CONUS。源身份是 Meta 的完整单文件 DataItem，消息编号是预览选项。未知网格、其他要素、其他存储及缺失源版本不开放地图入口。有界数值切片保留原坐标、原单位和原分辨率。
 
 生成复用 `raster_cog_generation`、单文件精确执行授权、现有 GeoPython direct `raster_to_cog` 与 Infra MinIO。 Manager 按 COG 用途暂存唯一的 `container` 主文件，经精确对象地址交给 GeoPython，执行结束后清理暂存对象。冻结整份源文件 SHA256、消息编号和显示配置；转换前重新验证源字节及所选消息。每个消息独立使用同类型任务和当前 COG，复用还须匹配源版本与显示配置。每次读取派生内容均重新核准当前用户对完整 DataItem 的精确访问权限；无有效授权、源版本变化或消息不匹配均不得返回旧内容。
 
-地图 COG 保留源球体定义及各场原单位，覆盖 `[-180,-90,180,90]`，展示格网为 `4096×2048`，256 像元瓦片及最近邻金字塔。生成只从原网格选值，周期经度使 180° 两侧显示正确，保留两极的源行。地图使用源球体的经纬度视图；由 OpenLayers 复用 COG 分段读取，切换消息立即清除旧图层。需要精确读数时使用原始切片。
+全球产品的地图 COG 保留源球体定义及各场原单位，覆盖 `[-180,-90,180,90]`，展示格网为 `4096×2048`，使用 256 像元瓦片及最近邻金字塔。周期经度使 180° 两侧连续，并保留两极源行。全球地图采用源球体的经纬度视图。OpenLayers 对各产品 COG 分段读取，切换消息立即清除旧图层。需要精确读数时使用原始切片。
 
 ECMWF 降水使用 `ecmwf_ifs_01_precipitation/v1`，准入地方表 1 的 0／1／193，由起报开始累计，COG 和切片保留原始米水当量，0h 显示起报基线。NOAA 降水使用 `noaa_gfs_025_precipitation/v1`，准入 NCEP GFS 地表 0／1／8、产品模板 4.8 的单一小时累计区间和数据模板 5.3，全球 0.25° 格网及完整有效像元，COG 与切片保留原始 kg/m²。两者都显示原报文的累计起止 UTC 和时长。相同结束时刻的消息按各自累计起点显示，按原件内消息编号独立生成和复用 COG。
 
-所有降水时刻共用毫米图例。ECMWF 的颜色阈值按米值映射，NOAA 每 1 kg/m² 水当量对应 1 mm。有效 0 使用独立颜色，缺测透明。已准入的原件均为全有效场，展示 COG 声明 NaN 缺测，读到非有限或负值时拒绝生成。
+NOAA Stage IV 美国本土 6／24 小时累计降水估计使用 `noaa_stage_iv_conus_precipitation/v1`。COG 保留源极射赤面投影和 1121 × 881 原网格，区域视图采用源投影的米坐标及实际范围。COG 和切片保留 kg/m²。页面显示原报文累计起止 UTC 和时长，所有缓存继续按消息、产品和源版本匹配。
+
+既有 Hosted `native-grib` 在 NFS 和 MinIO 各验一份双消息 Stage IV 文件。夹具原样拼接[2026-09-11 00 UTC 的 6 小时原件](https://www.mesonet.agron.iastate.edu/archive/data/2026/09/11/stage4/ST4.2026091100.06h.grib)与[NOAA 2024-02-02 归档中的 CONUS 24 小时原件](https://api.water.noaa.gov/resources/downloads/precip/stageIV/2024/02/02/ncep_stage_iv_source_files_20240202.tar)。验收核对起止 UTC、两场独立生成和回切复用、原网格及全像元哈希、缺测掩膜、原件策略、撤权后 Range 拒绝、任务和对象清理。
+
+所有降水时刻共用毫米图例。ECMWF 的颜色阈值按米值映射，NOAA 每 1 kg/m² 水当量对应 1 mm。有效 0 使用独立颜色，缺测透明。全球降水场按全有效场处理。Stage IV 先按原件位图剔除缺测格并填入 NaN，所有有效格均须为有限非负值。COG 声明 NaN 缺测。
 
 ### 能力判断与响应
 

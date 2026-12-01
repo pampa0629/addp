@@ -93,12 +93,13 @@ import { fromUrl as tiffFromUrl } from 'geotiff'
 import Map from 'ol/Map.js'
 import View from 'ol/View.js'
 import { addProjection, get as getProjection, toLonLat } from 'ol/proj.js'
+import { getCenter } from 'ol/extent.js'
 import Projection from 'ol/proj/Projection.js'
 import GeoTIFFSource from 'ol/source/GeoTIFF'
 import XYZ from 'ol/source/XYZ.js'
 import TileLayer from 'ol/layer/Tile.js'
 import WebGLTileLayer from 'ol/layer/WebGLTile.js'
-import { gribPrecipitationSourceUnitsPerMillimetre, isGRIBMapProfile } from '@/utils/gribMapProfile'
+import { GRIB_STAGE_IV_MAP, gribPrecipitationSourceUnitsPerMillimetre, isGRIBMapProfile } from '@/utils/gribMapProfile'
 import TileState from 'ol/TileState.js'
 import { defaults as defaultControls, ZoomToExtent } from 'ol/control.js'
 import { defaults as defaultInteractions, MouseWheelZoom } from 'ol/interaction.js'
@@ -163,6 +164,7 @@ let viewInitialized = false
 
 const quickViewInfo = computed(() => props.status?.quick_view || {})
 const isGRIBMap = computed(() => isGRIBMapProfile(quickViewInfo.value.map_profile))
+const isStageIVMap = computed(() => quickViewInfo.value.map_profile === GRIB_STAGE_IV_MAP)
 const precipitationUnitsPerMM = computed(() => gribPrecipitationSourceUnitsPerMillimetre(quickViewInfo.value.map_profile))
 const isGRIBPrecipitationMap = computed(() => precipitationUnitsPerMM.value !== undefined)
 const precipitationBins = computed(() => [
@@ -240,11 +242,13 @@ function formatBytes(bytes) {
   return `${value >= 10 || unit === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`
 }
 
-function gribGeographicProjection() {
-  const code = 'ADDP:ECMWF_SPHERE_6371229'
+function gribMapProjection() {
+  const code = isStageIVMap.value ? 'ADDP:NOAA_STAGE_IV_CONUS' : 'ADDP:ECMWF_SPHERE_6371229'
   const existing = getProjection(code)
   if (existing) return existing
-  const projection = new Projection({
+  const projection = new Projection(isStageIVMap.value ? {
+    code, units: 'm', extent: quickViewInfo.value.extent
+  } : {
     code, units: 'degrees', extent: [-180, -90, 180, 90], worldExtent: [-180, -90, 180, 90],
     global: true, metersPerUnit: 6371229 * Math.PI / 180
   })
@@ -442,14 +446,14 @@ async function createRasterLayer() {
     sourceInfo.max = displayRange.max
     if (displayRange.nodata !== undefined) sourceInfo.nodata = displayRange.nodata
   }
-  const projection = isGRIBMap.value ? gribGeographicProjection() : rasterGeoTIFFProjectionFromQuickView(quickViewInfo.value)
+  const projection = isGRIBMap.value ? gribMapProjection() : rasterGeoTIFFProjectionFromQuickView(quickViewInfo.value)
   const sourceConfig = {
     sources: [sourceInfo],
     sourceOptions,
     convertToRGB: isGRIBMap.value ? false : 'auto',
     normalize: !isGRIBMap.value,
     interpolate: !isGRIBMap.value,
-    wrapX: isGRIBMap.value
+    wrapX: isGRIBMap.value && !isStageIVMap.value
   }
   if (projection) {
     sourceConfig.projection = projection
@@ -634,12 +638,17 @@ async function initMap() {
     controls,
     view: new View({
       ...(isGRIBMap.value ? {
-        center: [0, 0], projection: gribGeographicProjection(), resolution: .72, multiWorld: true
+        projection: gribMapProjection(),
+        ...(isStageIVMap.value ? {
+          center: getCenter(quickViewInfo.value.extent), zoom: 0, extent: quickViewInfo.value.extent
+        } : {
+          center: [0, 0], resolution: .72, multiWorld: true
+        })
       } : {
         center: fromLonLat(finiteMapViewState()?.center || centerFromExtent()), zoom: finiteMapViewState()?.zoom || 8
       }),
       maxZoom: 19,
-      minZoom: 1,
+      minZoom: isStageIVMap.value ? 0 : 1,
       enableRotation: false
     })
   })

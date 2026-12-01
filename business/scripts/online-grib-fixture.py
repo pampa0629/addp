@@ -389,6 +389,15 @@ MAP_SOURCES = {
         profile='noaa_gfs_025_precipitation/v1', intervals=[
             ['2026-11-17T00:00:00+00:00', '2026-11-17T09:00:00+00:00', 9],
             ['2026-11-17T06:00:00+00:00', '2026-11-17T09:00:00+00:00', 3]]),
+    'stage-iv': dict(key='grib-map/noaa-stage-iv-conus-06h-24h.grib2', size_bytes=938416,
+        sha256='57431a3c66568639da39eac8ceef3f0369120d35d9c2e8cce655233d4f63b976',
+        profile='noaa_stage_iv_conus_precipitation/v1', intervals=[
+            ['2026-09-10T18:00:00+00:00', '2026-09-11T00:00:00+00:00', 6],
+            ['2024-02-01T12:00:00+00:00', '2024-02-02T12:00:00+00:00', 24]],
+        windows=[
+            [979, 63, ['NaN', 'NaN', '0.0', '0.09999999403953552']],
+            [208, 104, ['0.0', '0.0', '0.5', 'NaN']]],
+        extent=[-1904912.9243569847, -7619986.18005048, 3433849.575643015, -3424223.68005048]),
 }
 
 
@@ -416,7 +425,7 @@ def map_source(repository, kind):
     elif kind == 'precipitation':
         raw = (directory / ECMWF_HIGH_RES_PRECIPITATION).read_bytes()
     else:
-        raw = (directory / NOAA_INTERVALS).read_bytes()
+        raw = (directory / Path(MAP_SOURCES[kind]['key']).name).read_bytes()
     source = MAP_SOURCES[kind]
     if len(raw) != source['size_bytes'] or hashlib.sha256(raw).hexdigest() != source['sha256']:
         raise ValueError('two-message GRIB fixture differs from the pinned original')
@@ -432,6 +441,33 @@ def inspect_map_pixels(raw, message, kind, updated=False):
     try:
         ds = gdal.Open(path)
         assert ds.GetDriver().ShortName == 'GTiff' and ds.GetMetadataItem('LAYOUT', 'IMAGE_STRUCTURE') == 'COG'
+        if kind == 'stage-iv':
+            assert (ds.RasterXSize, ds.RasterYSize, ds.RasterCount) == (1121, 881, 1)
+            assert np.allclose(ds.GetGeoTransform(), (-1904912.9243569847, 4762.5, 0, -3424223.68005048, 0, -4762.5),
+                               atol=1e-7, rtol=0)
+            crs = ds.GetSpatialRef()
+            assert crs.IsProjected() and crs.GetAttrValue('PROJECTION') == 'Polar_Stereographic'
+            assert crs.GetSemiMajor() == crs.GetSemiMinor() == 6371200 and crs.GetLinearUnits() == 1
+            assert crs.GetProjParm('latitude_of_origin') == 60 and crs.GetProjParm('central_meridian') % 360 == 255
+            band = ds.GetRasterBand(1)
+            assert band.GetUnitType() == 'kg/m²' and band.DataType == gdal.GDT_Float32
+            assert band.GetBlockSize() == [256, 256] and np.isnan(band.GetNoDataValue())
+            values = band.ReadAsArray()
+            valid = band.GetMaskBand().ReadAsArray() != 0
+            assert np.array_equal(~np.isnan(values), valid)
+            # EcCodes 2.50.0 original values and Section 6 mask, independently
+            # mapped to north-first Float32 cells. Canonicalize NaN for hashing.
+            pixels = np.where(valid, values, np.float32(np.nan)).astype('<f4', copy=False)
+            digest = hashlib.sha256(pixels.tobytes()).hexdigest()
+            expected = {
+                'message-1': ('34b1ddd1a00f3f7e5607d5b348d7f1fd4d8bd04194a7eb646aa14f15e84714ab', 493122, 97434),
+                'message-2': ('59570751193d564b3e57499c4c2fa7f7656ea92189de4a4e03c0a62eb64df2aa', 435118, 155438),
+            }
+            zero, positive, missing = (int(criterion.sum()) for criterion in (pixels == 0, pixels > 0, ~valid))
+            assert (digest, zero, positive) == expected[message] and missing == 397045
+            return dict(size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(), unit='kg/m²',
+                        verified_pixels=pixels.size, pixels_sha256=digest, projected_grid_verified=True,
+                        zero_pixels=zero, positive_pixels=positive, missing_pixels=missing)
         assert (ds.RasterXSize, ds.RasterYSize, ds.RasterCount) == (4096, 2048, 1)
         assert ds.GetGeoTransform() == (-180., 360/4096, 0., 90., 0., -180/2048)
         crs = ds.GetSpatialRef()

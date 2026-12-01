@@ -28,12 +28,21 @@ PROFILES = {1: 'grib1_regular_fields/v1', 2: 'grib2_regular_fields/v1'}
 MAP_PROFILE = 'ecmwf_ifs_01_temperature/v1'
 PRECIPITATION_MAP_PROFILE = 'ecmwf_ifs_01_precipitation/v1'
 NOAA_PRECIPITATION_MAP_PROFILE = 'noaa_gfs_025_precipitation/v1'
-MAP_UNITS = {MAP_PROFILE: 'K', PRECIPITATION_MAP_PROFILE: 'm', NOAA_PRECIPITATION_MAP_PROFILE: 'kg/m²'}
+STAGE_IV_MAP_PROFILE = 'noaa_stage_iv_conus_precipitation/v1'
+MAP_UNITS = {MAP_PROFILE: 'K', PRECIPITATION_MAP_PROFILE: 'm',
+             NOAA_PRECIPITATION_MAP_PROFILE: 'kg/m²', STAGE_IV_MAP_PROFILE: 'kg/m²'}
 MAP_GRIDS = {
     MAP_PROFILE: (179.95, .1, 0, 90.05, 0, -.1),
     PRECIPITATION_MAP_PROFILE: (179.95, .1, 0, 90.05, 0, -.1),
     NOAA_PRECIPITATION_MAP_PROFILE: (-.125, .25, 0, 90.125, 0, -.25),
 }
+# Template 3.20 fields, from shape through scan. First point is
+# 23.117°N, 240.976992°E on the 6371200 m sphere.
+STAGE_IV_CONUS_GRID = bytes.fromhex(
+    '01 00 00613780 0000000000 0000000000 '
+    '00000461 00000371 0160bcc8 0e5d0460 08 03938700 0f32fdc0 0048ab84 0048ab84 00 40'
+)
+STAGE_IV_CONUS_TRANSFORM = (-1904912.9243569847, 4762.5, 0, -3424223.68005048, 0, -4762.5)
 
 
 class SliceSelectionError(ValueError):
@@ -50,16 +59,16 @@ def _integer(value, low, high):
     return value
 
 
-def _complex_spatial_structure(representation, data, valid_count):
+def _complex_spatial_structure(representation, data, valid_count, *, order=2):
     """Prove 5.3 grouping and bit consumption, never reconstruct field values."""
-    if len(representation)!=49 or representation[20] not in (0,1) or representation[21]!=1 or representation[22]!=0 or representation[47]!=2 or not 1<=representation[48]<=4:
+    if len(representation)!=49 or representation[20] not in (0,1) or representation[21]!=1 or representation[22]!=0 or representation[47]!=order or not 1<=representation[48]<=4:
         raise ValueError('unsupported GRIB complex spatial profile')
     groups=int.from_bytes(representation[31:35],'big')
-    if valid_count<2 or not 1<=groups<=valid_count or any(representation[n]>32 for n in (19,35,36,46)):
+    if valid_count<order or not 1<=groups<=valid_count or any(representation[n]>32 for n in (19,35,36,46)):
         raise ValueError('unsupported GRIB grouping dimensions')
     if not math.isfinite(struct.unpack('>f',representation[11:15])[0]):
         raise ValueError('nonfinite GRIB packing reference')
-    position=5+3*representation[48]
+    position=5+(order+1)*representation[48]
     if position>len(data):raise ValueError('incomplete GRIB spatial descriptors')
     def descriptors(bits, collect):
         nonlocal position
@@ -110,7 +119,7 @@ def _grib2_complex_facts(identification, product, packing, discipline):
     if kind==103:level.update(value=scaled,unit='m')
     element,unit=parameters[parameter]
     return dict(parameter=dict(centre=centre,subcentre=int.from_bytes(identification[7:9],'big'),master_table=master,local_table=identification[10],discipline=discipline,category=product[9],number=product[10]),
-        time=time_facts,level=level,packing=dict(data_template=3,order=2,extra_octets=packing[48],groups=int.from_bytes(packing[31:35],'big'),missing_value_management=0,reference_ieee_hex=bytes(packing[11:15]).hex(),binary_scale=_signed(packing[15:17]),decimal_scale=_signed(packing[17:19])),
+        time=time_facts,level=level,packing=dict(data_template=3,order=packing[47],extra_octets=packing[48],groups=int.from_bytes(packing[31:35],'big'),missing_value_management=0,reference_ieee_hex=bytes(packing[11:15]).hex(),binary_scale=_signed(packing[15:17]),decimal_scale=_signed(packing[17:19])),
         reference_seconds=int(reference.timestamp()),forecast_seconds=forecast*3600,valid_seconds=int(end.timestamp()),element=element,unit=unit)
 
 
@@ -259,13 +268,16 @@ def _grib2_fields(raw):
         if position != end-4 or len(sections[1]) != 21:
             raise ValueError('unexplained GRIB2 message bytes')
         grid = sections[3]
-        if len(grid) != 72 or grid[5] != 0 or grid[10] != 0 or grid[11] != 0 or int.from_bytes(grid[12:14], 'big') != 0:
+        stage_iv = (len(grid) == 65 and grid[12:14] == b'\x00\x14'
+                    and grid[14:] == STAGE_IV_CONUS_GRID)
+        regular = len(grid) == 72 and grid[12:14] == b'\x00\x00'
+        if not (regular or stage_iv) or grid[5] != 0 or grid[10:12] != b'\x00\x00':
             raise ValueError('unsupported GRIB grid template')
         # Optional lists, staggered/alternating/column-major scans are not
         # covered by the first bitmap-to-grid mapping proof.
         width, height = int.from_bytes(grid[30:34], 'big'), int.from_bytes(grid[34:38], 'big')
         count = width * height
-        scan = grid[71]
+        scan = grid[-1]
         if width < 2 or height < 2 or count > MAX_POINTS or int.from_bytes(grid[6:10], 'big') != count or scan not in (0, 64):
             raise ValueError('unsupported GRIB grid dimensions or scanning mode')
         total += count
@@ -298,6 +310,13 @@ def _grib2_fields(raw):
         reserved = raw[offset+4:offset+6]
         if drt != 42 and (2 in sections or reserved != b'\x00\x00'):
             raise ValueError('unsupported GRIB2 reserved bytes or local section')
+        if stage_iv and (drt != 3 or pdt != 8 or bitmap[5] != 0
+                         or sections[1][5:12] != bytes.fromhex('00070004020100')
+                         or sections[1][19:21] != b'\x00\x00'
+                         or product[9:14] != bytes.fromhex('01080200b6')
+                         or product[18:22] != bytes(4) or product[22] != 1
+                         or raw[offset+6] != 0):
+            raise ValueError('unsupported NOAA Stage IV precipitation product')
         if drt == 42:
             if reserved not in (b'\x00\x00', b'\xff\xff'):
                 raise ValueError('unsupported ECMWF CCSDS envelope')
@@ -311,7 +330,7 @@ def _grib2_fields(raw):
                 raise ValueError('unsupported GRIB IEEE precision')
             data_bytes = valid_count * (4 if representation[11] == 1 else 8)
         elif drt == 3:
-            data_bytes = _complex_spatial_structure(representation, sections[7], valid_count)
+            data_bytes = _complex_spatial_structure(representation, sections[7], valid_count, order=1 if stage_iv else 2)
         else:
             raise ValueError('unsupported GRIB value encoding')
         if drt != 42 and len(sections[7]) != 5 + data_bytes:
@@ -325,6 +344,10 @@ def _grib2_fields(raw):
             identification = sections[1]
             facts = _grib2_complex_facts(identification, product, representation, raw[offset+6])
             fields[-1]['facts'] = facts
+            if stage_iv:
+                if facts['time']['interval_length'] not in (6, 24):
+                    raise ValueError('unsupported NOAA Stage IV accumulation duration')
+                facts['map_profile'] = STAGE_IV_MAP_PROFILE
             # NCEP GFS forecast process 96, standard surface APCP on the
             # unrotated pole-to-pole 0.25° grid, with no missing data.
             if (pdt == 8 and facts['element'] == 'APCP' and facts['level']['type_code'] == 1
@@ -580,12 +603,29 @@ def _description(dataset, field):
         value_mode='decoded_native_units',grid=dict(transform=list(transform),crs_wkt=dataset.GetProjectionRef(),longitude_policy='unchanged'),
         message=message)
     profile = field.get('facts', {}).get('map_profile')
-    if profile in MAP_UNITS:
+    if profile == STAGE_IV_MAP_PROFILE:
+        crs = dataset.GetSpatialRef()
+        if (not crs or not crs.IsProjected() or crs.GetAttrValue('PROJECTION') != 'Polar_Stereographic'
+                or crs.GetSemiMajor() != 6371200 or crs.GetSemiMinor() != 6371200 or crs.GetLinearUnits() != 1
+                or crs.GetProjParm('latitude_of_origin') != 60 or crs.GetProjParm('central_meridian') % 360 != 255
+                or crs.GetProjParm('false_easting') != 0 or crs.GetProjParm('false_northing') != 0
+                or not np.allclose(transform, STAGE_IV_CONUS_TRANSFORM, rtol=0, atol=1e-7)):
+            raise ValueError('GRIB decoded grid conflicts with NOAA Stage IV CONUS')
+        description['map_profile'] = profile
+    elif profile in MAP_GRIDS:
         crs = osr.SpatialReference(wkt=dataset.GetProjectionRef())
         if (crs.IsGeographic() and crs.GetSemiMajor() == crs.GetSemiMinor() == 6371229
                 and np.allclose(transform, MAP_GRIDS[profile], rtol=0, atol=1e-12)):
             description['map_profile'] = profile
     return description
+
+
+def _field_validity(field):
+    width, height = field['width'], field['height']
+    if field['bitmap'] is None:
+        return np.ones((height, width), dtype=bool)
+    mask = np.unpackbits(np.frombuffer(field['bitmap'], dtype='uint8'))[:width*height].reshape(height, width)
+    return (mask[::-1] if field['scan'] == 64 else mask).astype(bool)
 
 
 def inspect(access_plan):
@@ -629,9 +669,7 @@ def read_slice(access_plan, source_version, selection):
         if field['bitmap'] is None:
             valid=np.ones((height,width),dtype=bool)
         else:
-            mask=np.unpackbits(np.frombuffer(field['bitmap'],dtype='uint8'))[:field['width']*field['height']].reshape(field['height'],field['width'])
-            if field['scan']==64:mask=mask[::-1]
-            valid=mask[y:y+height,x:x+width].astype(bool)
+            valid = _field_validity(field)[y:y+height, x:x+width]
         if not np.all(np.isfinite(values[valid])):
             raise ValueError('GRIB valid values must be finite')
         # Missing points have no source value; never expose the driver's 9999
@@ -651,27 +689,40 @@ def _write_map_geotiff(access_plan, source_version, message, path):
             if profile not in MAP_UNITS:
                 raise ValueError('GRIB decoded grid conflicts with the map profile')
             values = source.GetRasterBand(1).ReadAsArray()
-            if values is None or values.shape != (field['height'], field['width']) or not np.isfinite(values).all():
+            if values is None or values.shape != (field['height'], field['width']):
+                raise ValueError('GRIB map field is incomplete')
+            stage_iv = profile == STAGE_IV_MAP_PROFILE
+            if stage_iv:
+                valid = _field_validity(field)
+                if not np.isfinite(values[valid]).all():
+                    raise ValueError('GRIB valid values must be finite')
+                values[~valid] = np.nan
+            elif not np.isfinite(values).all():
                 raise ValueError('GRIB map field is incomplete')
             precipitation = profile != MAP_PROFILE
             if precipitation and np.any(values < 0):
                 raise ValueError('GRIB precipitation field contains negative values')
-            # A periodic longitude lookup and an unwrapped latitude lookup
-            # choose the source pixel nearest each display pixel center.
-            spacing = 360 / 4096
-            west, dx, _, north, _, dy = MAP_GRIDS[profile]
-            columns = np.floor(((-180 - west) + (np.arange(4096) + .5) * spacing) / dx).astype(int) % field['width']
-            rows = np.floor(((north - 90) + (np.arange(2048) + .5) * spacing) / -dy).astype(int)
-            target = gdal.GetDriverByName('GTiff').Create(path, 4096, 2048, 1, gdal.GDT_Float32)
+            if stage_iv:
+                display_transform = source.GetGeoTransform()
+            else:
+                # Global products use the nearest source cell with periodic longitude.
+                spacing = 360 / 4096
+                west, dx, _, north, _, dy = MAP_GRIDS[profile]
+                columns = np.floor(((-180 - west) + (np.arange(4096) + .5) * spacing) / dx).astype(int) % field['width']
+                rows = np.floor(((north - 90) + (np.arange(2048) + .5) * spacing) / -dy).astype(int)
+                values = values[np.ix_(rows, columns)]
+                display_transform = (-180, spacing, 0, 90, 0, -spacing)
+            height, width = values.shape
+            target = gdal.GetDriverByName('GTiff').Create(path, width, height, 1, gdal.GDT_Float32)
             if target is None:
                 raise ValueError('GRIB display grid could not be created')
             target.SetProjection(source.GetProjectionRef())
-            target.SetGeoTransform((-180, spacing, 0, 90, 0, -spacing))
+            target.SetGeoTransform(display_transform)
             band = target.GetRasterBand(1)
             band.SetUnitType(MAP_UNITS[profile])
             if precipitation:
                 band.SetNoDataValue(float('nan'))
-            if band.WriteArray(values[np.ix_(rows, columns)].astype('float32')) != 0:
+            if band.WriteArray(values.astype('float32')) != 0:
                 raise ValueError('GRIB display grid could not be written')
             band = None
             target.Close()

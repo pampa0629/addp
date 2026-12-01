@@ -23,10 +23,15 @@ const (
 	GRIBTemperatureMapProfile       = "ecmwf_ifs_01_temperature/v1"
 	GRIBPrecipitationMapProfile     = "ecmwf_ifs_01_precipitation/v1"
 	GRIBNOAAPrecipitationMapProfile = "noaa_gfs_025_precipitation/v1"
+	GRIBStageIVMapProfile           = "noaa_stage_iv_conus_precipitation/v1"
 )
 
 func IsGRIBMapProfile(profile string) bool {
-	return profile == GRIBTemperatureMapProfile || profile == GRIBPrecipitationMapProfile || profile == GRIBNOAAPrecipitationMapProfile
+	switch profile {
+	case GRIBTemperatureMapProfile, GRIBPrecipitationMapProfile, GRIBNOAAPrecipitationMapProfile, GRIBStageIVMapProfile:
+		return true
+	}
+	return false
 }
 
 func validGRIBMapMessage(name string) bool {
@@ -54,9 +59,16 @@ func GRIBRasterQuickViewSource(attrs map[string]interface{}, message string) *Ra
 	for _, child := range container.Children {
 		profile, _ := child.Native["map_profile"].(string)
 		if child.Name == message && child.Format == "grib" && child.ChildKind == "array" && IsGRIBMapProfile(profile) {
-			return &RasterQuickViewSource{Format: "grib", Layout: "single", Profile: profile,
+			source := &RasterQuickViewSource{Format: "grib", Layout: "single", Profile: profile,
 				Message: message, SourceVersion: version, Width: 4096, Height: 2048, BandCount: 1,
 				SourceCRS: "ADDP:ECMWF_SPHERE_6371229", Extent: []float64{-180, -90, 180, 90}}
+			if profile == GRIBStageIVMapProfile {
+				source.Width, source.Height = 1121, 881
+				source.SourceCRS = "ADDP:NOAA_STAGE_IV_CONUS"
+				const west, north, spacing = -1904912.9243569847, -3424223.68005048, 4762.5
+				source.Extent = []float64{west, north - float64(source.Height)*spacing, west + float64(source.Width)*spacing, north}
+			}
+			return source
 		}
 	}
 	return nil

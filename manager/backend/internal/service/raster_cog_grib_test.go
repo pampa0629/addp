@@ -23,6 +23,7 @@ func TestGRIBMapCacheIdentityIncludesProfileMessageAndCurrentSourceVersion(t *te
 			{"name": "message-1", "format": "grib", "child_kind": "array", "native": map[string]interface{}{"map_profile": GRIBTemperatureMapProfile}},
 			{"name": "message-2", "format": "grib", "child_kind": "array", "native": map[string]interface{}{"map_profile": GRIBPrecipitationMapProfile}},
 			{"name": "message-3", "format": "grib", "child_kind": "array", "native": map[string]interface{}{}},
+			{"name": "message-4", "format": "grib", "child_kind": "array", "native": map[string]interface{}{"map_profile": GRIBStageIVMapProfile}},
 		}}},
 	}
 	first := GRIBRasterQuickViewSource(attrs, "message-1")
@@ -51,6 +52,15 @@ func TestGRIBMapCacheIdentityIncludesProfileMessageAndCurrentSourceVersion(t *te
 	if second.Profile != GRIBPrecipitationMapProfile || !rasterCOGFactsMatch(result, QuickViewIdentity{}, second, 14) ||
 		precipitation.MapProfile != GRIBPrecipitationMapProfile || precipitation.PreviewURL != mapInfo.PreviewURL {
 		t.Fatalf("unexpected precipitation delivery: %+v", precipitation)
+	}
+	stageIV := GRIBRasterQuickViewSource(attrs, "message-4")
+	if stageIV == nil || stageIV.Width != 1121 || stageIV.Height != 881 || stageIV.ExtentSRID != 0 ||
+		stageIV.SourceCRS != "ADDP:NOAA_STAGE_IV_CONUS" || len(stageIV.Extent) != 4 ||
+		stageIV.Extent[2]-stageIV.Extent[0] != 1121*4762.5 || stageIV.Extent[3]-stageIV.Extent[1] != 881*4762.5 {
+		t.Fatalf("unexpected Stage IV grid: %+v", stageIV)
+	}
+	if rasterCOGFactsMatch(result, QuickViewIdentity{}, stageIV, 14) {
+		t.Fatal("existing precipitation COG matched Stage IV")
 	}
 	info["source_version"] = "sha256:" + strings.Repeat("b", 64)
 	if rasterCOGFactsMatch(result, QuickViewIdentity{}, GRIBRasterQuickViewSource(attrs, "message-2"), 14) {

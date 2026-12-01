@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 import { gribScreenshotColors } from './grib-pixels.js'
 import { managerAuthContext } from './managerAuthContext.js'
 
-for (const kind of ['temperature', 'precipitation', 'noaa-precipitation']) {
+for (const kind of ['temperature', 'precipitation', 'noaa-precipitation', 'stage-iv']) {
   test(`GRIB ${kind} map stays bound to the selected message`, async ({ page }) => {
     await verifyMap(page, kind)
   })
@@ -11,18 +11,26 @@ for (const kind of ['temperature', 'precipitation', 'noaa-precipitation']) {
 
 async function verifyMap(page, kind) {
   const noaa = kind === 'noaa-precipitation'
+  const stageIV = kind === 'stage-iv'
   const precipitation = kind !== 'temperature'
-  const fixture = precipitation ? readFileSync(new URL('./fixtures/grib-precipitation-mask.tif', import.meta.url)) : null
+  const fixture = precipitation ? readFileSync(new URL(
+    stageIV ? './fixtures/grib-stage-iv-mask.tif' : './fixtures/grib-precipitation-mask.tif', import.meta.url)) : null
   const locator = 'addp://engine/14/path/forecast.grib2?type=file&item_id=30'
   const rootLocator = 'addp://engine/14/path/?type=server&node_id=1'
   const item = { id: locator, locator, label: 'forecast.grib2', type: 'file', hasChildren: false }
   const root = { id: rootLocator, locator: rootLocator, label: 'GRIB fixture', type: 'server', hasChildren: true, children: [item] }
   const version = 'sha256:' + 'a'.repeat(64)
-  const profile = noaa ? 'noaa_gfs_025_precipitation/v1' : `ecmwf_ifs_01_${kind}/v1`
+  const profile = stageIV ? 'noaa_stage_iv_conus_precipitation/v1'
+    : noaa ? 'noaa_gfs_025_precipitation/v1' : `ecmwf_ifs_01_${kind}/v1`
+  const extent = stageIV ? [-1904912.9243569847, -7619986.18005048, 3433849.575643015, -3424223.68005048] : [-180, -90, 180, 90]
+  const times = [
+    { start_utc: '2024-02-01T18:00:00+00:00', end_utc: '2024-02-02T00:00:00+00:00', interval_length: 6 },
+    { start_utc: '2024-02-01T12:00:00+00:00', end_utc: '2024-02-02T12:00:00+00:00', interval_length: 24 }
+  ]
   const children = [1, 2].map((number) => ({ name: `message-${number}`, format: 'grib', child_kind: 'array', data_type: 'media', native: {
     map_profile: profile, value_mode: 'decoded_native_units', type: 'Float64', slice_supported: true,
-    dimensions: [{ name: 'y', size: '1801' }, { name: 'x', size: '3600' }],
-    message: { time: noaa
+    dimensions: [{ name: 'y', size: stageIV ? '881' : '1801' }, { name: 'x', size: stageIV ? '1121' : '3600' }],
+    message: { time: stageIV ? times[number - 1] : noaa
       ? { start_utc: `2026-11-17T0${(number - 1) * 6}:00:00+00:00`, interval_length: 15 - number * 6, end_utc: '2026-11-17T09:00:00+00:00' }
       : { start_utc: '2026-11-17T00:00:00+00:00', interval_length: (number - 1) * 6, end_utc: `2026-11-17T0${(number-1)*6}:00:00+00:00` } }
   } }))
@@ -58,7 +66,7 @@ async function verifyMap(page, kind) {
       if (!message) return json({})
       const cached = ready.has(message)
       return json({ can_use_quick_view: cached, render_source: cached ? 'client_cog_render' : '', available_actions: ['generate_raster_cog'],
-        quick_view: cached ? { preview_url: `/api/v1/manager/raster_cog/${message}/content?source_version=${version}`, extent: [-180, -90, 180, 90],
+        quick_view: cached ? { preview_url: `/api/v1/manager/raster_cog/${message}/content?source_version=${version}`, extent,
           map_profile: profile, raster_message: message, raster_source_version: version } : {} })
     }
     if (path.includes('/manager/raster_cog/')) {
@@ -78,7 +86,8 @@ async function verifyMap(page, kind) {
   const map = page.getByTestId('grib-field-map')
   const generate = page.getByTestId('generate-grib-map')
   await expect(map).toHaveAttribute('data-message', 'message-1')
-  if (precipitation) await expect(map.locator('.grib-map-toolbar')).toContainText(noaa
+  if (precipitation) await expect(map.locator('.grib-map-toolbar')).toContainText(stageIV
+    ? 'Accumulation 2024-02-01T18:00:00+00:00 to 2024-02-02T00:00:00+00:00 · 6 h' : noaa
     ? 'Accumulation 2026-11-17T00:00:00+00:00 to 2026-11-17T09:00:00+00:00 · 9 h'
     : 'Forecast baseline · 2026-11-17T00:00:00+00:00 · 0 mm')
   await generate.click()
@@ -94,19 +103,22 @@ async function verifyMap(page, kind) {
       const canvas = preview.locator('.raster-map canvas').first()
       if (!(await canvas.isVisible())) return false
       const { counts } = await gribScreenshotColors(page, canvas, legend.locator('.grib-swatch:not(.grib-missing)'))
-      return counts[0] > 100 && counts[noaa ? 1 : 3] > 100
+      return counts[0] > 100 && counts[noaa || stageIV ? 1 : 3] > 100
     }).toBe(true)
     await expect.poll(async () => {
-      const pixels = await preview.evaluate(element => {
+      const pixels = await preview.evaluate((element, { extent, stageIV }) => {
         const map = element.__vueParentComponent.setupState.map
         const layer = map?.getLayers().getArray().at(-1)
         if (layer?.getSource()?.getState() !== 'ready') return null
+        if (stageIV && (map.getView().getProjection().getUnits() !== 'm' || layer.getSource().getWrapX())) return null
+        const [west, south, east, north] = extent
+        const samples = [.25, .5, .75].map(fraction => [west + (east - west) * fraction, (south + north) / 2])
         return new Promise(resolve => {
           layer.once('postrender', event => {
             const gl = event.context
             const [width, height] = map.getSize()
-            resolve([-90, 0, 90].map(longitude => {
-              const [x, y] = map.getPixelFromCoordinate([longitude, 0])
+            resolve(samples.map(coordinate => {
+              const [x, y] = map.getPixelFromCoordinate(coordinate)
               const pixel = new Uint8Array(4)
               gl.readPixels(Math.floor(x * gl.drawingBufferWidth / width),
                 gl.drawingBufferHeight - 1 - Math.floor(y * gl.drawingBufferHeight / height),
@@ -116,7 +128,7 @@ async function verifyMap(page, kind) {
           })
           map.renderSync()
         })
-      })
+      }, { extent, stageIV })
       if (!pixels) return false
       const [dry, missing, wet] = pixels
       return dry[3] > 200 && missing[3] === 0 && wet[3] > 200 && dry.join() !== wet.join()
@@ -129,7 +141,8 @@ async function verifyMap(page, kind) {
     await expect(map).toHaveAttribute('data-message', message)
   }
   await select('message-2')
-  if (precipitation) await expect(map.locator('.grib-map-toolbar')).toContainText(noaa
+  if (precipitation) await expect(map.locator('.grib-map-toolbar')).toContainText(stageIV
+    ? 'Accumulation 2024-02-01T12:00:00+00:00 to 2024-02-02T12:00:00+00:00 · 24 h' : noaa
     ? 'Accumulation 2026-11-17T06:00:00+00:00 to 2026-11-17T09:00:00+00:00 · 3 h'
     : 'Accumulation 2026-11-17T00:00:00+00:00 to 2026-11-17T06:00:00+00:00 · 6 h')
   await expect(map.locator('.raster-tiff-quick-view')).toHaveCount(0)
@@ -138,5 +151,8 @@ async function verifyMap(page, kind) {
   const count = requests.length
   await select('message-1')
   await expect.poll(() => requests.slice(count)).toContain('message-1')
+  const reusedFirst = requests.length
+  await select('message-2')
+  await expect.poll(() => requests.slice(reusedFirst)).toContain('message-2')
   expect(generated).toEqual(['message-1', 'message-2'])
 }

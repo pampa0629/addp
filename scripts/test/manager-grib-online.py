@@ -178,7 +178,9 @@ def map_browser_artifacts(proof, run_id, locator, directory, case, spec):
     for step, visit in enumerate(visits, 1):
         if 'intervals' in spec:
             require(visit.get('accumulation_interval') == spec['intervals'][(step - 1) % len(messages)],
-                    'NOAA map did not display the original start, common end and duration')
+                    'GRIB map did not display the original start, end, and duration')
+        if 'extent' in spec:
+            require(visit.get('projected_extent_verified') is True, 'Stage IV map did not render the regional extent')
         url = urlsplit(visit['preview_url'])
         require(not url.netloc and not url.scheme and not url.fragment
                 and re.fullmatch(r'/api/v1/manager/raster_cog/[1-9][0-9]*/content', url.path)
@@ -391,6 +393,8 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                 context['maps'][case] = dict(locator=locator, version='sha256:'+spec['sha256'], profile=spec['profile'])
                 if 'intervals' in spec:
                     context['maps'][case]['intervals'] = spec['intervals']
+                if 'extent' in spec:
+                    context['maps'][case]['extent'] = spec['extent']
         stage = 'browser'
         if browser_runner:browser=browser_runner(context)
         else:
@@ -442,6 +446,16 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                     require(all(v['unit'] == 'kg/m²' and v['verified_pixels'] == 4096 * 2048 for v in pixels.values()),
                             'NOAA raw units and full COG pixel evidence required')
                     map_report['same_end_distinct_intervals_verified'] = True
+                if kind == 'stage-iv':
+                    require(all(v['unit'] == 'kg/m²' and v['verified_pixels'] == 1121 * 881
+                                and v['missing_pixels'] == 397045 and v['projected_grid_verified'] is True
+                                for v in pixels.values()), 'Stage IV projected grid, full pixels and missing mask required')
+                    for message, (x, y, expected) in zip(urls, spec['windows']):
+                        shot = read(client, locator, dict(variable=message, indices=[], x=x, y=y, width=4, height=1))
+                        require(shot and shot['values'] == [expected]
+                                and shot['valid'] == [[value != 'NaN' for value in expected]],
+                                f'{message} Stage IV source slice differs from the independent bitmap and values')
+                    map_report['projected_stage_iv_slices_verified'] = True
             for url in urls.values():
                 stale = urlsplit(url).path + '?' + urlencode({'source_version':'sha256:'+'0'*64})
                 denied = client.request('GET', stale, (403,), headers={'Range':'bytes=0-63'})

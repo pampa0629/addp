@@ -209,11 +209,11 @@ def test_grib_precipitation_map_keeps_original_metres_and_valid_zero(tmp_path):
         FIXTURE.inspect_map_pixels(target.read_bytes(), child['name'], 'precipitation')
 
 
-@pytest.mark.parametrize("updated", [False, True])
-def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, updated):
+@pytest.mark.parametrize(("kind", "updated"),
+    [('noaa-precipitation', False), ('noaa-precipitation', True), ('stage-iv', False)])
+def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, kind, updated):
     from operators.raster_compute import raster_to_cog
 
-    kind = 'noaa-precipitation'
     raw = FIXTURE.noaa_refresh_source(ROOT) if updated else FIXTURE.map_source(ROOT, kind)
     source = tmp_path / 'gfs.grib2'
     source.write_bytes(raw)
@@ -229,6 +229,12 @@ def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, u
         time = child['native']['message']['time']
         assert (time['start_utc'], time['end_utc'], time['interval_length']) == (start, end, hours)
         message = child['name']
+        if kind == 'stage-iv':
+            x, y, values = spec['windows'][int(message.split('-')[1]) - 1]
+            sliced = grib.OPERATORS['grib.read_slice']['function'](access_plan=plan, source_version=version,
+                selection=dict(variable=message, indices=[], x=x, y=y, width=4, height=1))
+            assert sliced['values'] == [values]
+            assert sliced['valid'] == [[value != 'NaN' for value in values]]
         target = tmp_path / (message + '.tif')
         access = {**plan, 'target': {'kind': 'file', 'format': 'tiff', 'name': target.name,
                                     'write_mode': 'replace', 'access': {'method': 'mounted_path', 'path': str(target)}}}
@@ -236,11 +242,14 @@ def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, u
         result = raster_to_cog(access, {'grib_map_selection': selection})
         assert result['map_profile'] == spec['profile'] and result['grib_map_selection'] == selection
         payload = target.read_bytes()
-        assert FIXTURE.inspect_map_pixels(payload, message, kind, updated)['verified_pixels'] == 4096 * 2048
+        expected_count = 1121 * 881 if kind == 'stage-iv' else 4096 * 2048
+        assert FIXTURE.inspect_map_pixels(payload, message, kind, updated)['verified_pixels'] == expected_count
         other = 'message-2' if message == 'message-1' else 'message-1'
         with pytest.raises(AssertionError):
             FIXTURE.inspect_map_pixels(payload, other, kind, updated)
 
+    if kind == 'stage-iv':
+        return
     if updated:
         with pytest.raises(ValueError, match='GRIB map'):
             raster_to_cog(access, {'grib_map_selection': {

@@ -229,6 +229,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
   const caseName = `${storage}-${kind}${updated ? '-updated' : ''}`
   const source = context.maps[caseName]
   const precipitation = kind !== 'temperature'
+  const regional = kind === 'stage-iv'
   const path = resolve(env.ADDP_ONLINE_ARTIFACT_DIR, `manager-grib-${caseName}-map-browser.json`)
   const proof = { run_id: context.run_id, case: caseName, locator: source.locator, source_version: source.version,
     generations: [], visits: [], result: 'incomplete' }
@@ -315,7 +316,11 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
       }
       const info = (await (await capability).json()).quick_view
       expect(info).toMatchObject({ raster_message: message, raster_source_version: source.version,
-        map_profile: source.profile, extent: [-180, -90, 180, 90] })
+        map_profile: source.profile })
+      if (regional) {
+        expect(info.extent).toHaveLength(4)
+        source.extent.forEach((coordinate, index) => expect(info.extent[index]).toBeCloseTo(coordinate, 5))
+      } else expect(info.extent).toEqual([-180, -90, 180, 90])
       const url = new URL(info.preview_url, page.url())
       expect(url.pathname).toMatch(/^\/api\/v1\/manager\/raster_cog\/[1-9]\d*\/content$/)
       expect(url.searchParams.get('source_version')).toBe(source.version)
@@ -337,6 +342,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
           precipitationColors = await gribScreenshotColors(page, canvas, swatches)
           const { counts, total } = precipitationColors
           const rain = counts.slice(1).reduce((sum, count) => sum + count, 0) / total
+          if (regional) return counts[0] / total > 0.05 && rain > 0.01
           if (interval) return counts[0] / total > 0.1 && counts[1] / total > 0.1 && rain > 0.15
           return counts[0] / total > 0.1 && (number === 1 ? rain === 0 : rain > 0.03)
         }).toBe(true)
@@ -370,6 +376,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
       }
       proof.visits.push({ message, preview_url: info.preview_url, screenshot,
         ...(interval ? { accumulation_interval: interval } : {}),
+        ...(regional ? { projected_extent_verified: true } : {}),
         ...(precipitationColors ? { precipitation_style_verified: true, precipitation_colors: precipitationColors } : {}),
         ranges: ranges.slice(rangeStart).filter(r => r.path === url.pathname) })
       save()
@@ -383,7 +390,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
 }
 
 for (const storage of ['minio', 'nfs']) {
-  for (const kind of ['temperature', 'precipitation', 'noaa-precipitation']) {
+  for (const kind of ['temperature', 'precipitation', 'noaa-precipitation', 'stage-iv']) {
     test(`ordinary user generates two ${kind} maps and reuses each interval from ${storage}`, async ({ page }) => {
       test.setTimeout(240000)
       await verifyGRIBMaps(page, storage, kind)
