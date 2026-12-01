@@ -23,7 +23,7 @@ const (
 	GRIBTemperatureMapProfile       = "ecmwf_ifs_01_temperature/v1"
 	GRIBPrecipitationMapProfile     = "ecmwf_ifs_01_precipitation/v1"
 	GRIBNOAAPrecipitationMapProfile = "noaa_gfs_025_precipitation/v1"
-	GRIBStageIVMapProfile           = "noaa_stage_iv_conus_precipitation/v1"
+	GRIBStageIVMapProfile           = "noaa_stage_iv_conus_apcp/v1"
 )
 
 func IsGRIBMapProfile(profile string) bool {

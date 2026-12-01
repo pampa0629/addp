@@ -341,7 +341,7 @@ def test_stage_iv_conus_uses_projected_grid_and_bitmap_in_slice_and_cog(tmp_path
         name = f'message-{number}'
         result = grib.read_slice(plan, version, dict(variable=name, indices=[], x=0, y=880, width=4, height=1))
         native = result['variable']
-        assert native['map_profile'] == 'noaa_stage_iv_conus_precipitation/v1'
+        assert native['map_profile'] == 'noaa_stage_iv_conus_apcp/v1'
         assert native['message']['time']['interval_length'] == hours
         assert native['message']['packing']['order'] == 1
         assert native['grid']['transform'][1::4] == [4762.5, -4762.5]

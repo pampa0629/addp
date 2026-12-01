@@ -24,7 +24,7 @@ IMG 与 JPEG2000 复用同一 COG 任务与地图显示链路：仅接受 Meta �
 
 ECMWF 降水使用 `ecmwf_ifs_01_precipitation/v1`，准入地方表 1 的 0／1／193，由起报开始累计，COG 和切片保留原始米水当量，0h 显示起报基线。NOAA 降水使用 `noaa_gfs_025_precipitation/v1`，准入 NCEP GFS 地表 0／1／8、产品模板 4.8 的单一小时累计区间和数据模板 5.3，全球 0.25° 格网及完整有效像元，COG 与切片保留原始 kg/m²。两者都显示原报文的累计起止 UTC 和时长。相同结束时刻的消息按各自累计起点显示，按原件内消息编号独立生成和复用 COG。
 
-NOAA Stage IV 美国本土 6／24 小时累计降水估计使用 `noaa_stage_iv_conus_precipitation/v1`。COG 保留源极射赤面投影和 1121 × 881 原网格，区域视图采用源投影的米坐标及实际范围。COG 和切片保留 kg/m²。页面显示原报文累计起止 UTC 和时长，所有缓存继续按消息、产品和源版本匹配。
+NOAA Stage IV 美国本土 6／24 小时累计降水估计使用 `noaa_stage_iv_conus_apcp/v1`。COG 保留源极射赤面投影和 1121 × 881 原网格，区域视图采用源投影的米坐标及实际范围。COG 和切片保留 kg/m²。页面显示原报文累计起止 UTC 和时长，所有缓存继续按消息、产品和源版本匹配。
 
 既有 Hosted `native-grib` 在 NFS 和 MinIO 各验一份双消息 Stage IV 文件。夹具原样拼接[2026-09-11 00 UTC 的 6 小时原件](https://www.mesonet.agron.iastate.edu/archive/data/2026/09/11/stage4/ST4.2026091100.06h.grib)与[NOAA 2024-02-02 归档中的 CONUS 24 小时原件](https://api.water.noaa.gov/resources/downloads/precip/stageIV/2024/02/02/ncep_stage_iv_source_files_20240202.tar)。验收核对起止 UTC、两场独立生成和回切复用、原网格及全像元哈希、缺测掩膜、原件策略、撤权后 Range 拒绝、任务和对象清理。
 

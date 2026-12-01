@@ -20,7 +20,7 @@ async function verifyMap(page, kind) {
   const item = { id: locator, locator, label: 'forecast.grib2', type: 'file', hasChildren: false }
   const root = { id: rootLocator, locator: rootLocator, label: 'GRIB fixture', type: 'server', hasChildren: true, children: [item] }
   const version = 'sha256:' + 'a'.repeat(64)
-  const profile = stageIV ? 'noaa_stage_iv_conus_precipitation/v1'
+  const profile = stageIV ? 'noaa_stage_iv_conus_apcp/v1'
     : noaa ? 'noaa_gfs_025_precipitation/v1' : `ecmwf_ifs_01_${kind}/v1`
   const extent = stageIV ? [-1904912.9243569847, -7619986.18005048, 3433849.575643015, -3424223.68005048] : [-180, -90, 180, 90]
   const times = [

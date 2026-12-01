@@ -28,7 +28,7 @@ PROFILES = {1: 'grib1_regular_fields/v1', 2: 'grib2_regular_fields/v1'}
 MAP_PROFILE = 'ecmwf_ifs_01_temperature/v1'
 PRECIPITATION_MAP_PROFILE = 'ecmwf_ifs_01_precipitation/v1'
 NOAA_PRECIPITATION_MAP_PROFILE = 'noaa_gfs_025_precipitation/v1'
-STAGE_IV_MAP_PROFILE = 'noaa_stage_iv_conus_precipitation/v1'
+STAGE_IV_MAP_PROFILE = 'noaa_stage_iv_conus_apcp/v1'
 MAP_UNITS = {MAP_PROFILE: 'K', PRECIPITATION_MAP_PROFILE: 'm',
              NOAA_PRECIPITATION_MAP_PROFILE: 'kg/m²', STAGE_IV_MAP_PROFILE: 'kg/m²'}
 MAP_GRIDS = {

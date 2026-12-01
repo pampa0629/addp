@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,8 +11,50 @@ import (
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/manager/internal/models"
+	"github.com/addp/manager/internal/repository"
 	"github.com/google/uuid"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
+
+func TestIntegrationPostgresManagerGRIBStageIVPersistsCOGProfile(t *testing.T) {
+	if os.Getenv("ADDP_POSTGRES_INTEGRATION") != "1" {
+		t.Skip("run make test-manager-postgres")
+	}
+	db, err := gorm.Open(postgres.Open(os.Getenv("MANAGER_POSTGRES_TEST_DSN")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	t.Cleanup(func() {
+		if err := tx.Rollback().Error; err != nil {
+			t.Error(err)
+		}
+	})
+	if err := tx.AutoMigrate(&models.RasterCOG{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.NewRasterCOGRepository(tx)
+	pending := &models.RasterCOG{
+		TenantID: 1, ItemFingerprint: uuid.NewString(), SourceEngineID: 1, SourceProfile: GRIBStageIVMapProfile,
+		TargetKind: models.RasterCOGTargetKindMinIO, StorageRef: "stage-iv-test", Status: models.RasterCOGStatusBuilding,
+	}
+	if err := repo.Create(t.Context(), pending); err != nil {
+		t.Fatalf("persist Stage IV generation: %v", err)
+	}
+	stored, err := repo.GetByID(t.Context(), pending.ID, pending.TenantID)
+	if err != nil || stored.SourceProfile != GRIBStageIVMapProfile {
+		t.Fatalf("read Stage IV generation: %+v, %v", stored, err)
+	}
+}
 
 func TestGRIBMapCacheIdentityIncludesProfileMessageAndCurrentSourceVersion(t *testing.T) {
 	version := "sha256:" + strings.Repeat("a", 64)

@@ -391,7 +391,7 @@ MAP_SOURCES = {
             ['2026-11-17T06:00:00+00:00', '2026-11-17T09:00:00+00:00', 3]]),
     'stage-iv': dict(key='grib-map/noaa-stage-iv-conus-06h-24h.grib2', size_bytes=938416,
         sha256='57431a3c66568639da39eac8ceef3f0369120d35d9c2e8cce655233d4f63b976',
-        profile='noaa_stage_iv_conus_precipitation/v1', intervals=[
+        profile='noaa_stage_iv_conus_apcp/v1', intervals=[
             ['2026-09-10T18:00:00+00:00', '2026-09-11T00:00:00+00:00', 6],
             ['2024-02-01T12:00:00+00:00', '2024-02-02T12:00:00+00:00', 24]],
         windows=[

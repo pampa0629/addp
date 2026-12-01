@@ -9282,7 +9282,7 @@ const docTemplate = `{
                         "ecmwf_ifs_01_temperature/v1",
                         "ecmwf_ifs_01_precipitation/v1",
                         "noaa_gfs_025_precipitation/v1",
-                        "noaa_stage_iv_conus_precipitation/v1"
+                        "noaa_stage_iv_conus_apcp/v1"
                     ]
                 },
                 "max_zoom": {

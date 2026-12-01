@@ -1,5 +1,5 @@
 const GRIB_TEMPERATURE_MAP = 'ecmwf_ifs_01_temperature/v1'
-export const GRIB_STAGE_IV_MAP = 'noaa_stage_iv_conus_precipitation/v1'
+export const GRIB_STAGE_IV_MAP = 'noaa_stage_iv_conus_apcp/v1'
 const precipitationSourceUnitsPerMillimetre = new Map([
   ['ecmwf_ifs_01_precipitation/v1', 0.001],
   ['noaa_gfs_025_precipitation/v1', 1],
