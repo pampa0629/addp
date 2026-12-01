@@ -1496,6 +1496,13 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(source/relative,target)
         CHECK.validate_sample_points_bilinear(self.repository, {'raster-sample-points-bilinear-persistence'})
+        gate = self.repository/'scripts/test/online-hosted-raster-sample-points-bilinear-gate.sh'
+        original = gate.read_text()
+        command = 'start_online_geopython_runtime "$RUNTIME_TAG"'
+        gate.write_text(original.replace(command, command + ' --mount type=bind,source=/tmp/source,target=/data'))
+        with self.assertRaisesRegex(CHECK.RegistrationError, 'Runtime must not bind fixture data'):
+            CHECK.validate_sample_points_bilinear(self.repository, {'raster-sample-points-bilinear-persistence'})
+        gate.write_text(original)
         for relative, fragments in self.contract_mutation_requirements(required).items():
             target=self.repository/relative; original=target.read_text()
             for fragment in fragments:

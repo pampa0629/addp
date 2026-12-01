@@ -27,6 +27,7 @@ def localize(dag,root,target):
 @pytest.fixture(scope='module')
 def sample_sources(tmp_path_factory):
  root=tmp_path_factory.mktemp('sample-points');(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('raster-sample-points-bilinear-123-1')
+ (root/'.addp-publication').mkdir(mode=0o700)
  initial=f.seed(root);expected=f.oracle();(root/f.ORACLE).write_bytes(f.encoded(expected));previews={}
  for name in f.CASES:
   dag=m.definition({n:n for n in f.SOURCES},'parent',name);localize(dag,root,root/'outputs'/name)
@@ -114,6 +115,7 @@ def test_sample_bilinear_hosted_worker_stdin_scope_poison_and_cleanup(tmp_path):
  import hashlib
  scratch=tmp_path.resolve()
  root=scratch/('addp-'+f.PREFIX+'-owned');root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('raster-sample-points-bilinear-123-1')
+ (root/'.addp-publication').mkdir(mode=0o700)
  script=Path(f.__file__).read_bytes();sha=hashlib.sha256(script).hexdigest();env=os.environ.copy();env.pop('PYTHONPATH',None)
  env['TMPDIR']=str(scratch)
  def call(action,*names):return subprocess.run([sys.executable,'-','--worker',action,str(root),*names],input=script,cwd=tmp_path,env=env,capture_output=True)
@@ -157,6 +159,7 @@ def test_sample_bilinear_hosted_semantic_mutations_cannot_change_frozen_expectat
 
 def test_sample_bilinear_hosted_real_host_archive_history_reuses_frozen_receipt(tmp_path,monkeypatch):
  root=tmp_path/'root';root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('raster-sample-points-bilinear-123-1')
+ (root/'.addp-publication').mkdir(mode=0o700)
  secret=tmp_path/'secret';secret.mkdir();artifact=tmp_path/'artifact';artifact.mkdir()
  scratch=tmp_path/'runtime-tmp';scratch.mkdir();monkeypatch.setattr(f.tempfile,'gettempdir',lambda:str(scratch))
  monkeypatch.setenv('ADDP_ONLINE_ARTIFACT_DIR',str(artifact));monkeypatch.setattr(f,'guard',lambda:secret);monkeypatch.setattr(f,'owned_root',lambda _:root)

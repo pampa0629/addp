@@ -82,7 +82,10 @@ def validate_preview(preview,expected,name):
   except fixture.FixtureError as error:raise SuiteError(str(error))from error
 
 def check_physical(value, sources, previous, anchor, names):
-    if (value.get('runtime_workspaces_removed') is not True or value.get('full_source_pixels_verified') is not True or value.get('full_source_vectors_verified') is not True
+    mounts = value.get('runtime_business_mounts')
+    if (value.get('runtime_workspaces_removed') is not True or value.get('publication_staging_empty') is not True
+        or type(mounts) is not int or mounts != 0
+        or value.get('full_source_pixels_verified') is not True or value.get('full_source_vectors_verified') is not True
         or type(value.get('full_gpkg_checks')) is not int or value['full_gpkg_checks'] != len(names)
         or value.get('oracle_sha256') != anchor or value.get('sources') != sources
         or set(obj(value.get('targets'), 'physical targets')) != set(names)):
