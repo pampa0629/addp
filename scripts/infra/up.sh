@@ -384,11 +384,11 @@ if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" == postgres ]]; then
 fi
 
 # Redis
-printf "%s" "- Redis      "
+printf "%s" "- ${ADDP_INFRA_CACHE_PROVIDER:-redis}      "
 REDIS_PW="${REDIS_PASSWORD:-addp_redis}"
 last_out=""
 for i in $(seq 1 ${max_wait}); do
-  out=$(compose exec -T redis sh -lc "redis-cli -h 127.0.0.1 -p 6379 -a '${REDIS_PW}' ping" 2>&1 || true)
+  out=$(REDISCLI_AUTH="$REDIS_PW" compose exec -T -e REDISCLI_AUTH redis redis-cli -e ping 2>&1 || true)
   if echo "$out" | grep -q "PONG"; then
     echo -e "${GREEN}✓${NC}"
     break

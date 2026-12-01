@@ -13,17 +13,19 @@ import (
 const MaxInfoBytes = 256 * 1024
 
 var (
-	ErrInvalidSnapshot = errors.New("Redis observation snapshot rejected")
-	ErrInvalidAccount  = errors.New("Redis observation account declaration rejected")
-	ErrUnavailable     = errors.New("Redis observation source unavailable")
-	runIDPattern       = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	hashPattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	versionPattern     = regexp.MustCompile(`^7\.[0-9]+\.[0-9]+$`)
+	ErrInvalidSnapshot   = errors.New("Redis observation snapshot rejected")
+	ErrInvalidAccount    = errors.New("Redis observation account declaration rejected")
+	ErrUnavailable       = errors.New("Redis observation source unavailable")
+	runIDPattern         = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	hashPattern          = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	valkeyVersionPattern = regexp.MustCompile(`^8\.1\.[0-9]+$`)
+	versionPattern       = regexp.MustCompile(`^7\.[0-9]+\.[0-9]+$`)
 )
 
 // Snapshot contains only fixed numeric statistics and private runtime identity.
 // Neither Snapshot nor RunID is a browser DTO or an arbitrary metric-label map.
 type Snapshot struct {
+	scope     string
 	RunID     string
 	SampledAt time.Time
 	Values    map[string]uint64
@@ -111,9 +113,21 @@ func unsigned(value string) (uint64, error) {
 	return number, nil
 }
 
-func serverIdentity(sections map[string]map[string]string) (string, uint64, error) {
+func serverIdentity(sections map[string]map[string]string, scope string) (string, uint64, error) {
 	server := sections["Server"]
-	if !runIDPattern.MatchString(server["run_id"]) || server["redis_mode"] != "standalone" || !versionPattern.MatchString(server["redis_version"]) {
+	switch server["server_name"] {
+	case "", "redis":
+		if server["redis_mode"] != "standalone" || !versionPattern.MatchString(server["redis_version"]) {
+			return "", 0, ErrInvalidSnapshot
+		}
+	case "valkey":
+		if scope != "infra" || server["server_mode"] != "standalone" || !valkeyVersionPattern.MatchString(server["valkey_version"]) {
+			return "", 0, ErrInvalidSnapshot
+		}
+	default:
+		return "", 0, ErrInvalidSnapshot
+	}
+	if !runIDPattern.MatchString(server["run_id"]) {
 		return "", 0, ErrInvalidSnapshot
 	}
 	uptime, err := unsigned(server["uptime_in_seconds"])
@@ -123,16 +137,16 @@ func serverIdentity(sections map[string]map[string]string) (string, uint64, erro
 	return server["run_id"], uptime, nil
 }
 
-func Parse(info string, sampledAt time.Time) (Snapshot, error) {
+func Parse(info string, sampledAt time.Time, scope string) (Snapshot, error) {
 	sections, err := parseFields(info)
 	if err != nil || sampledAt.IsZero() {
 		return Snapshot{}, ErrInvalidSnapshot
 	}
-	runID, _, err := serverIdentity(sections)
+	runID, _, err := serverIdentity(sections, scope)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	snapshot := Snapshot{RunID: runID, SampledAt: sampledAt.UTC(), Values: make(map[string]uint64)}
+	snapshot := Snapshot{scope: scope, RunID: runID, SampledAt: sampledAt.UTC(), Values: make(map[string]uint64)}
 	for _, selected := range requiredFields {
 		number, err := unsigned(sections[selected.section][selected.field])
 		if err != nil {
@@ -196,7 +210,7 @@ func (s Snapshot) VerifyBoundary(serverInfo string) error {
 	if err != nil {
 		return err
 	}
-	runID, uptime, err := serverIdentity(sections)
+	runID, uptime, err := serverIdentity(sections, s.scope)
 	if err != nil || runID != s.RunID || uptime < s.Values["uptime_in_seconds"] {
 		return ErrInvalidSnapshot
 	}

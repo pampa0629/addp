@@ -23,10 +23,13 @@ for owner in common gateway system/backend meta/backend; do
     grep -q -- "^--- PASS: $name " "$work_dir/tests.log" || { echo "Redis core gate did not execute $name" >&2; exit 1; }
   done
 done
-(cd "$ROOT_DIR/common" && GOWORK=off go test ./events -run '^TestDevelopAdmissionACLAgainstRedis$' -count=1 -v) 2>&1 | tee "$work_dir/admission.log"
-if grep -q -- '--- SKIP:' "$work_dir/admission.log" || ! grep -q -- '^--- PASS: TestDevelopAdmissionACLAgainstRedis ' "$work_dir/admission.log"; then
-  echo 'Redis core gate did not execute Develop admission ACL without skips' >&2; exit 1
+(cd "$ROOT_DIR/common" && GOWORK=off go test ./events -run '^Test(DevelopAdmissionACL|PlatformCacheNotifications)AgainstRedis$' -count=1 -v) 2>&1 | tee "$work_dir/events.log"
+if grep -q -- '--- SKIP:' "$work_dir/events.log"; then
+  echo 'Redis core gate refuses skipped events tests' >&2; exit 1
 fi
+for name in TestDevelopAdmissionACLAgainstRedis TestPlatformCacheNotificationsAgainstRedis; do
+  grep -q -- "^--- PASS: $name " "$work_dir/events.log" || { echo "Redis core gate did not execute $name" >&2; exit 1; }
+done
 if [[ "${1:-}" == --client-only ]]; then
   exit 0
 fi

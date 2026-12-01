@@ -97,7 +97,7 @@ func Read(ctx context.Context, target Target) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, ErrUnavailable
 	}
-	snapshot, err := Parse(info, time.Now())
+	snapshot, err := Parse(info, time.Now(), target.Scope)
 	if err != nil {
 		return Snapshot{}, err
 	}

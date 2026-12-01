@@ -40,7 +40,7 @@ fi
 
 echo "等待 Redis 就绪..."
 counter=0
-until core_compose exec -T redis redis-cli -a "${REDIS_PASSWORD}" ping > /dev/null 2>&1; do
+until REDISCLI_AUTH="$REDIS_PASSWORD" core_compose exec -T -e REDISCLI_AUTH redis redis-cli -e ping 2>/dev/null | grep -qx PONG; do
   sleep 2
   counter=$((counter + 2))
   if [ $counter -ge $timeout ]; then

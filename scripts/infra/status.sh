@@ -65,8 +65,8 @@ else
 fi
 
 # Redis
-printf "%s" "- Redis (localhost:${REDIS_PORT}):       "
-if docker exec addp-redis redis-cli -a "${REDIS_PASSWORD:-addp_redis}" ping 2>/dev/null | grep -q PONG; then
+printf "%s" "- ${ADDP_INFRA_CACHE_PROVIDER:-redis} (localhost:${REDIS_PORT}):       "
+if REDISCLI_AUTH="${REDIS_PASSWORD:-addp_redis}" docker exec -e REDISCLI_AUTH addp-redis redis-cli -e ping 2>/dev/null | grep -q PONG; then
   echo -e "${GREEN}Healthy${NC}"
 else
   echo -e "${RED}Unhealthy${NC}"

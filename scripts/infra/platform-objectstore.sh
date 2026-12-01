@@ -11,6 +11,11 @@ addp_select_objectstore() {
 
 addp_infra_compose_files() {
   COMPOSE_FILES=(-f docker-compose.infra.yml)
+  case "${ADDP_INFRA_CACHE_PROVIDER:-redis}" in
+    redis) ;;
+    valkey) COMPOSE_FILES+=(-f scripts/infra/valkey-platform.yml) ;;
+    *) echo "Unsupported platform cache provider: $ADDP_INFRA_CACHE_PROVIDER" >&2; return 1 ;;
+  esac
   case "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}" in
     redpanda) ;;
     kafka) COMPOSE_FILES+=(-f scripts/infra/apache-kafka.yml) ;;

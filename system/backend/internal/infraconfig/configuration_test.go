@@ -29,8 +29,13 @@ func TestInfraConfigurationNative(t *testing.T) {
 		t.Skip("requires owned PostgreSQL and Redis from make test-system-infra-configuration")
 	}
 	password := os.Getenv("ADDP_INFRA_GATE_MANAGER_PASSWORD")
+	provider := os.Getenv("ADDP_INFRA_CACHE_PROVIDER")
+	if provider == "" {
+		provider = "redis"
+	}
 	cfg := &config.Config{
-		InfraDatabaseProvider: "postgres", InfraPGConfigPassword: password, InfraRedisConfigPassword: password,
+		InfraDatabaseProvider: "postgres", InfraPGConfigPassword: password,
+		InfraCacheProvider: provider, InfraRedisConfigPassword: password,
 		PostgresHost: "127.0.0.1", PostgresPort: os.Getenv("ADDP_INFRA_GATE_PG_PORT"), PostgresDB: "addp_test",
 		RedisHost: "127.0.0.1", RedisPort: os.Getenv("ADDP_INFRA_GATE_REDIS_PORT"),
 	}
@@ -38,7 +43,7 @@ func TestInfraConfigurationNative(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	settings := s.Read(ctx)
-	if settings[0].Status != "available" || settings[1].Status != "available" {
+	if settings[0].Status != "available" || settings[1].Status != "available" || settings[1].Provider != provider {
 		t.Fatalf("cannot read native settings: %+v", settings)
 	}
 	lookup := func(index int, name string) Parameter {

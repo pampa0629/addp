@@ -26,6 +26,7 @@ type Config struct {
 	ServiceClientSecrets        map[string]string
 
 	DeploymentDiscoveryDirectory string
+	InfraCacheProvider           string
 	InfraDatabaseProvider        string
 	InfraPGConfigPassword        string
 	InfraRedisConfigPassword     string
@@ -169,6 +170,7 @@ func Load() *Config {
 		},
 
 		DeploymentDiscoveryDirectory: getEnv("ADDP_DEPLOYMENT_DISCOVERY_DIR", ""),
+		InfraCacheProvider:           getEnv("ADDP_INFRA_CACHE_PROVIDER", "redis"),
 		InfraDatabaseProvider:        getEnv("ADDP_INFRA_DATABASE_PROVIDER", "postgres"),
 		InfraPGConfigPassword:        getEnv("ADDP_INFRA_PG_CONFIG_PASSWORD", ""),
 		InfraRedisConfigPassword:     getEnv("ADDP_INFRA_REDIS_CONFIG_PASSWORD", ""),

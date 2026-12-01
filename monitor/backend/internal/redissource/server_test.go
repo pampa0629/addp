@@ -10,7 +10,7 @@ import (
 )
 
 func TestSourceHTTPFixedProjectionAndCurrentFailure(t *testing.T) {
-	snapshot, err := Parse(fixture(), time.Now())
+	snapshot, err := Parse(fixture(), time.Now(), "infra")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestSourceHTTPRejectsOtherMethodsPathsQueriesAndConcurrentReads(t *testing.
 	handler := Handler(func(context.Context) (Snapshot, error) {
 		entered <- struct{}{}
 		<-release
-		return Parse(fixture(), time.Now())
+		return Parse(fixture(), time.Now(), "infra")
 	})
 	for _, item := range [][2]string{{"POST", "/metrics"}, {"GET", "/metrics?target=redis"}, {"GET", "/metrics?"}, {"GET", "/health"}, {"GET", "/%6detrics"}} {
 		w := httptest.NewRecorder()

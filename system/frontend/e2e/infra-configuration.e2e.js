@@ -75,7 +75,7 @@ test('MySQL global settings are read only for a platform administrator', async (
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
     return route.fulfill({ headers, json: [{ id: 'database', provider: 'mysql', status: 'available', parameters: [
       { name: 'max_connections', value: '213', source: 'unknown', activation: 'online', editable: false }
-    ] }] })
+    ] }, { id: 'redis', provider: 'valkey', status: 'available', parameters: [] }] })
   })
   await page.goto('/configuration?tab=infra-configuration')
   const panel = page.getByTestId('infra-configuration')
@@ -84,6 +84,9 @@ test('MySQL global settings are read only for a platform administrator', async (
   await expect(row).toContainText('213')
   await expect(row).toContainText('只读')
   await expect(row.getByRole('button')).toHaveCount(0)
+  await panel.getByTestId('infra-component').click()
+  await page.getByRole('option', { name: 'Valkey', exact: true }).click()
+  await expect(panel.getByTestId('infra-component')).toContainText('Valkey')
 })
 
 test('Tenant configuration has no Infra tab', async ({ page }) => {

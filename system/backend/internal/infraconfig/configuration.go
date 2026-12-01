@@ -73,7 +73,7 @@ func New(cfg *config.Config, runtimeDB *gorm.DB) *Configuration {
 		database.backend = mysqlConfiguration{db: runtimeDB}
 	}
 
-	cache := binding{id: "redis", provider: "redis", endpoint: net.JoinHostPort(cfg.RedisHost, cfg.RedisPort)}
+	cache := binding{id: "redis", provider: cfg.InfraCacheProvider, endpoint: net.JoinHostPort(cfg.RedisHost, cfg.RedisPort)}
 	if cfg.InfraRedisConfigPassword != "" {
 		cache.backend = redisBinding{options: redis.Options{
 			Addr: cache.endpoint, Username: "addp_infra_config", Password: cfg.InfraRedisConfigPassword,

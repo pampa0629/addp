@@ -70,7 +70,10 @@ def transport(env):
 
 class Database:
     @sources.observed('deployment-check')
-    def __init__(self, docker, scope, project, working, password, *, service='redis'):
+    def __init__(self, docker, scope, project, working, password, *, service='redis', provider='redis'):
+        if provider not in ('redis', 'valkey'):
+            raise Error('Unknown cache provider for Redis observation')
+        self.service_user = provider
         self.docker, self.scope = docker, scope
         self.admin = 'default' if scope == 'infra' else 'addp_business_admin'
         if not password or len(password) > 512 or any(ord(c) < 32 or ord(c) > 126 for c in password):
@@ -121,7 +124,7 @@ class Database:
         return value
 
     def record(self):
-        return self.docker.run(['exec', '--user', 'redis', self.identity, 'sh', '-c', '''set -eu
+        return self.docker.run(['exec', '--user', self.service_user, self.identity, 'sh', '-c', '''set -eu
 d=/data/.addp-redis-observation
 test ! -L "$d" && test -d "$d" && test "$(stat -c %u "$d")" = "$(id -u)" && test "$(stat -c %a "$d")" = 700
 p=/data/.addp-redis-observation/account.record
@@ -135,7 +138,7 @@ fi'''])
         if len(value.encode()) > 1024:
             raise Error('Redis account record exceeds budget')
         digest = hashlib.sha256(expected.encode()).hexdigest() if expected else 'missing'
-        self.docker.run(['exec', '-i', '--user', 'redis', self.identity, 'sh', '-c', '''set -eu
+        self.docker.run(['exec', '-i', '--user', self.service_user, self.identity, 'sh', '-c', '''set -eu
 umask 077
 d=/data/.addp-redis-observation
 test ! -L "$d" && test -d "$d" && test "$(stat -c %u "$d")" = "$(id -u)" && test "$(stat -c %a "$d")" = 700
@@ -153,11 +156,11 @@ trap - EXIT''', 'redis-observation', digest], input=value)
     @contextmanager
     def locked(self):
         token = secrets.token_hex(16)
-        self.docker.run(['exec', '--user', 'redis', self.identity, 'sh', '-c', 'set -eu; umask 077; d=/data/.addp-redis-observation; test ! -L "$d" && test -d "$d" && test "$(stat -c %u "$d")" = "$(id -u)" && test "$(stat -c %a "$d")" = 700; mkdir /data/.addp-redis-observation/control.lock; printf %s "$1" > /data/.addp-redis-observation/control.lock/owner', 'redis-observation', token])
+        self.docker.run(['exec', '--user', self.service_user, self.identity, 'sh', '-c', 'set -eu; umask 077; d=/data/.addp-redis-observation; test ! -L "$d" && test -d "$d" && test "$(stat -c %u "$d")" = "$(id -u)" && test "$(stat -c %a "$d")" = 700; mkdir /data/.addp-redis-observation/control.lock; printf %s "$1" > /data/.addp-redis-observation/control.lock/owner', 'redis-observation', token])
         try:
             yield
         finally:
-            self.docker.run(['exec', '--user', 'redis', self.identity, 'sh', '-c', 'set -eu; test "$(cat /data/.addp-redis-observation/control.lock/owner)" = "$1"; rm /data/.addp-redis-observation/control.lock/owner; rmdir /data/.addp-redis-observation/control.lock', 'redis-observation', token])
+            self.docker.run(['exec', '--user', self.service_user, self.identity, 'sh', '-c', 'set -eu; test "$(cat /data/.addp-redis-observation/control.lock/owner)" = "$1"; rm /data/.addp-redis-observation/control.lock/owner; rmdir /data/.addp-redis-observation/control.lock', 'redis-observation', token])
 
     @sources.observed('identity-recheck')
     def unchanged(self):
@@ -335,7 +338,8 @@ def run(action, scope, env):
     docker=deployment.Docker(env)
     project,working=inventory.SCOPES[scope]
     password=env.get('REDIS_PASSWORD','') if scope=='infra' else env.get('BUSINESS_REDIS_ADMIN_PASSWORD','')
-    manager=Lifecycle(docker,scope,state,lambda:Database(docker,scope,project,working,password))
+    provider = env.get('ADDP_INFRA_CACHE_PROVIDER', 'redis') if scope == 'infra' else 'redis'
+    manager=Lifecycle(docker,scope,state,lambda:Database(docker,scope,project,working,password,provider=provider))
     result = manager.run(action,env)
     if action == 'recover':
         print('Redis metrics '+scope+': '+result); return

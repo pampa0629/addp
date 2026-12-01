@@ -51,7 +51,7 @@ errorstat_private-error:count=55
 
 func TestSnapshotFixedProjectionPreservesIntegerAndSeparatesStates(t *testing.T) {
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.FixedZone("CST", 8*3600))
-	s, err := Parse(fixture(), at)
+	s, err := Parse(fixture(), at, "infra")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestSnapshotFixedProjectionPreservesIntegerAndSeparatesStates(t *testing.T)
 	noAOF = strings.ReplaceAll(noAOF, "aof_last_write_status:err\naof_last_bgrewrite_status:ok\n", "")
 	noAOF = strings.ReplaceAll(noAOF, "errorstat_OOM:count=3\n", "")
 	noAOF = strings.Replace(noAOF, "maxmemory:2000", "maxmemory:0", 1)
-	s, err = Parse(noAOF, at)
+	s, err = Parse(noAOF, at, "infra")
 	if err != nil || s.Values["maxmemory"] != 0 || s.Values["oom_errors_total"] != 0 {
 		t.Fatal("unlimited memory or valid zero OOM rejected")
 	}
@@ -102,17 +102,38 @@ func TestSnapshotRejectsUnknownMissingMalformedAndOversizedFacts(t *testing.T) {
 		fixture() + "untrusted:" + strings.Repeat("x", 4096),
 	}
 	for i, input := range cases {
-		if s, err := Parse(input, time.Now()); !errors.Is(err, ErrInvalidSnapshot) || s.Values != nil {
+		if s, err := Parse(input, time.Now(), "infra"); !errors.Is(err, ErrInvalidSnapshot) || s.Values != nil {
 			t.Errorf("case %d accepted invalid snapshot", i)
 		}
 	}
-	if _, err := Parse(fixture(), time.Time{}); !errors.Is(err, ErrInvalidSnapshot) {
+	if _, err := Parse(fixture(), time.Time{}, "infra"); !errors.Is(err, ErrInvalidSnapshot) {
 		t.Fatal("accepted missing observation time")
 	}
 }
 
+func TestSnapshotValkeyInfra(t *testing.T) {
+	info := strings.Replace(fixture(), "redis_mode:standalone", "server_name:valkey\nvalkey_version:8.1.9\nserver_mode:standalone", 1)
+	snapshot, err := Parse(info, time.Now(), "infra")
+	if err != nil || snapshot.VerifyBoundary(info) != nil {
+		t.Fatal("standalone Valkey observation rejected", err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(info, "server_mode:standalone", "server_mode:cluster", 1),
+		strings.Replace(info, "server_mode:standalone", "server_mode:sentinel", 1),
+		strings.Replace(info, "server_mode:standalone", "redis_mode:standalone", 1),
+		strings.Replace(info, "valkey_version:8.1.9", "valkey_version:9.0.0", 1),
+	} {
+		if _, err := Parse(invalid, time.Now(), "infra"); !errors.Is(err, ErrInvalidSnapshot) {
+			t.Fatal("invalid Valkey identity accepted")
+		}
+	}
+	if _, err := Parse(info, time.Now(), "business"); !errors.Is(err, ErrInvalidSnapshot) {
+		t.Fatal("Valkey accepted for a business Redis source")
+	}
+}
+
 func TestSnapshotRuntimeBoundaryRejectsRestartAndBackwardUptime(t *testing.T) {
-	s, err := Parse(fixture(), time.Now())
+	s, err := Parse(fixture(), time.Now(), "infra")
 	if err != nil {
 		t.Fatal(err)
 	}

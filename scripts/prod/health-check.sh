@@ -8,6 +8,9 @@ failed=0
 if [[ -z "${ADDP_INFRA_OBJECTSTORE_PROVIDER+x}" && -f .env ]]; then
   ADDP_INFRA_OBJECTSTORE_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_OBJECTSTORE_PROVIDER:-minio}")
 fi
+if [[ -z "${ADDP_INFRA_CACHE_PROVIDER+x}" && -f .env ]]; then
+  ADDP_INFRA_CACHE_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_CACHE_PROVIDER:-redis}")
+fi
 if [[ -z "${ADDP_INFRA_MESSAGE_PROVIDER+x}" && -f .env ]]; then
   ADDP_INFRA_MESSAGE_PROVIDER=$(source .env && printf '%s' "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}")
 fi

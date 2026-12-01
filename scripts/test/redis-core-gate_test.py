@@ -20,10 +20,16 @@ class RedisCoreGateTest(unittest.TestCase):
             go=binary/"go"
             go.write_text("""#!/bin/sh
 if [ "$2" = ./events ]; then
+    test "$4" = '^Test(DevelopAdmissionACL|PlatformCacheNotifications)AgainstRedis$' || exit 2
     case "$PROBE_RESULT" in
-        missing-admission) echo PASS ;;
+        missing-admission) ;;
         skipped-admission) echo '--- SKIP: TestDevelopAdmissionACLAgainstRedis (0.01s)' ;;
         *) echo '--- PASS: TestDevelopAdmissionACLAgainstRedis (0.01s)' ;;
+    esac
+    case "$PROBE_RESULT" in
+        missing-notifications) ;;
+        skipped-notifications) echo '--- SKIP: TestPlatformCacheNotificationsAgainstRedis (0.01s)' ;;
+        *) echo '--- PASS: TestPlatformCacheNotificationsAgainstRedis (0.01s)' ;;
     esac
     exit 0
 fi
@@ -48,6 +54,7 @@ if [ "$PROBE_RESULT" = missing-pg ]; then echo PASS; else echo '    --- PASS: Te
             go.chmod(0o755); make.chmod(0o755)
             for mode in ([], ["--client-only"]):
                 cases = {"pass": 0, "skip": 1, "missing": 1, "missing-admission": 1, "skipped-admission": 1,
+                         "missing-notifications": 1, "skipped-notifications": 1,
                          "missing-meta": 1, "missing-pg": 0 if mode else 1, "missing-wiring": 0 if mode else 1}
                 for result, code in cases.items():
                     with self.subTest(mode=mode, result=result):
@@ -56,6 +63,7 @@ if [ "$PROBE_RESULT" = missing-pg ]; then echo PASS; else echo '    --- PASS: Te
                         self.assertEqual(run.returncode,code,run.stdout+run.stderr)
                         if code == 0:
                             self.assertIn("--- PASS: TestDevelopAdmissionACLAgainstRedis ", run.stdout)
+                            self.assertIn("--- PASS: TestPlatformCacheNotificationsAgainstRedis ", run.stdout)
 
     def test_gate_enables_admission_for_both_providers_and_keeps_source_on_redis(self):
         with tempfile.TemporaryDirectory(prefix="redis-core-providers-") as directory:
