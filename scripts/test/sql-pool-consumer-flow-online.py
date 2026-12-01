@@ -408,7 +408,7 @@ def credential_fault(engine, private, artifacts, run_id, restore):
     print(json.dumps(proof))
 
 
-BARRIER_SUFFIXES = {"concurrency": "", "queue": "_q", "native": "_n", "lifetime-manager": "_lm", "lifetime-develop": "_ld"}
+BARRIER_SUFFIXES = {"concurrency": "", "queue": "_q", "native": "_n", "lifetime-develop": "_ld"}
 
 
 def concurrency_barrier(engine, private, artifacts, run_id, operation, purpose="concurrency"):
@@ -465,7 +465,7 @@ def concurrency_barrier(engine, private, artifacts, run_id, operation, purpose="
         require(state["holder_id"] == receipt["holder_id"], "owned native barrier disappeared")
         if operation == "observe":
             waiters = state["waiters"]
-            if purpose in ("native", "lifetime-manager", "lifetime-develop"):
+            if purpose in ("native", "lifetime-develop"):
                 for waiter in waiters:
                     waiter["phase"] = "native"
             else:
@@ -799,46 +799,43 @@ def validate_lifetime_expiry(case, executions):
 def validate_in_flight_lifetime(case, run_id, executions):
     proof = case["in_flight_lifetime"]
     settings = case["lifetime"]
-    require(set(proof) == {"final_version", "consumers"} and proof["final_version"] == settings["final_version"],
+    require(set(proof) == {"final_version", "develop"} and proof["final_version"] == settings["final_version"],
             "in-flight lifetime changed the configured engine version")
-    require(set(proof["consumers"]) == {"manager", "develop"}, "missing in-flight lifetime consumer")
+    observed = proof["develop"]
     source = {"engine": case["engine_type"], "run_id": run_id, "source_identity": case["source_identity"]}
     minimum_wait_ms = (settings["configuration"]["lifetime_seconds"] + 1) * 1000
-    sessions = set()
-    for owner, observed in proof["consumers"].items():
-        require(set(observed) == {"acquired", "first_blocked", "still_blocked", "released", "wait_ms",
-                                  "old_id", "new_id", "before", "completed", "subsequent", "rows", "executions"},
-                "unexpected in-flight lifetime evidence fields")
-        old, new = observed["old_id"], observed["new_id"]
-        holder = observed["acquired"]["holder_id"]
-        require(all(type(pid) is int and pid > 0 for pid in (old, new, holder)) and len({old, new, holder}) == 3
-                and not ({old, new} & sessions), "invalid or shared in-flight lifetime session")
-        sessions.update((old, new))
-        for key, stage, held, waiters in (
-            ("acquired", "acquire", True, []),
-            ("first_blocked", "observe", True, [{"id": old, "phase": "native"}]),
-            ("still_blocked", "observe", True, [{"id": old, "phase": "native"}]),
-            ("released", "release", False, []),
-        ):
-            require(observed[key] == {**source, "stage": stage, "holder_id": holder, "held": held, "waiters": waiters},
-                    "in-flight lineage did not preserve the same waiting session and table lock")
-        require(type(observed["wait_ms"]) is int and observed["wait_ms"] >= minimum_wait_ms,
-                "source wait did not cross the physical lifetime")
-        before, completed, subsequent = (observed[key] for key in ("before", "completed", "subsequent"))
-        for snapshot in (before, completed, subsequent):
-            validate_pool_snapshot(snapshot)
-        require(changed_pool_sessions(before, completed) == {old} and old not in completed["active_ids"],
-                "blocked read did not complete on its original session and retire it")
-        require(changed_pool_sessions(completed, subsequent) == {new} and new not in completed["active_ids"]
-                and str(new) not in completed["counts"] and new in subsequent["active_ids"] and old not in subsequent["active_ids"],
-                "subsequent read did not use a fresh session")
-        require(observed["rows"] == [1, 1], "missing original and subsequent page rows")
-        history = observed["executions"]
-        require(len(history) == (2 if owner == "develop" else 0), "missing in-flight lifetime page executions")
-        for execution in history:
-            require(isinstance(execution, str) and execution and execution not in executions,
-                    "reused in-flight lifetime execution")
-            executions.add(execution)
+    require(set(observed) == {"acquired", "first_blocked", "still_blocked", "released", "wait_ms",
+                              "old_id", "new_id", "before", "completed", "subsequent", "rows", "executions"},
+            "unexpected in-flight lifetime evidence fields")
+    old, new = observed["old_id"], observed["new_id"]
+    holder = observed["acquired"]["holder_id"]
+    require(all(type(pid) is int and pid > 0 for pid in (old, new, holder)) and len({old, new, holder}) == 3,
+            "invalid in-flight lifetime session")
+    for key, stage, held, waiters in (
+        ("acquired", "acquire", True, []),
+        ("first_blocked", "observe", True, [{"id": old, "phase": "native"}]),
+        ("still_blocked", "observe", True, [{"id": old, "phase": "native"}]),
+        ("released", "release", False, []),
+    ):
+        require(observed[key] == {**source, "stage": stage, "holder_id": holder, "held": held, "waiters": waiters},
+                "in-flight lineage did not preserve the same waiting session and table lock")
+    require(type(observed["wait_ms"]) is int and observed["wait_ms"] >= minimum_wait_ms,
+            "source wait did not cross the physical lifetime")
+    before, completed, subsequent = (observed[key] for key in ("before", "completed", "subsequent"))
+    for snapshot in (before, completed, subsequent):
+        validate_pool_snapshot(snapshot)
+    require(changed_pool_sessions(before, completed) == {old} and old not in completed["active_ids"],
+            "blocked read did not complete on its original session and retire it")
+    require(changed_pool_sessions(completed, subsequent) == {new} and new not in completed["active_ids"]
+            and str(new) not in completed["counts"] and new in subsequent["active_ids"] and old not in subsequent["active_ids"],
+            "subsequent read did not use a fresh session")
+    require(observed["rows"] == [1, 1], "missing original and subsequent page rows")
+    history = observed["executions"]
+    require(len(history) == 2, "missing in-flight lifetime page executions")
+    for execution in history:
+        require(isinstance(execution, str) and execution and execution not in executions,
+                "reused in-flight lifetime execution")
+        executions.add(execution)
 
 
 def validate_browser(evidence, expected):

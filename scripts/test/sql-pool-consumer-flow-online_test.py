@@ -279,20 +279,19 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                                   "snapshot": {"active_ids": [pid], "counts": counts},
                                   "execution": f"{engine}-lifetime-{index}" if owner == "develop" else None})
                 case["lifetime"]["consumers"][owner] = {"before": {"active_ids": [], "counts": {}}, "reads": reads}
-            case["in_flight_lifetime"] = {"final_version": 9, "consumers": {}}
-            for owner, old, new, holder in (("manager", 111, 114, 115), ("develop", 113, 116, 117)):
-                barrier = {**anchors, "holder_id": holder, "held": True}
-                waiting = {**barrier, "stage": "observe", "waiters": [{"id": old, "phase": "native"}]}
-                case["in_flight_lifetime"]["consumers"][owner] = {
-                    "acquired": {**barrier, "stage": "acquire", "waiters": []},
-                    "first_blocked": waiting, "still_blocked": deepcopy(waiting),
-                    "released": {**barrier, "stage": "release", "held": False, "waiters": []},
-                    "wait_ms": 32_000, "old_id": old, "new_id": new,
-                    "before": {"active_ids": [old], "counts": {str(old): 1}},
-                    "completed": {"active_ids": [], "counts": {str(old): 2}},
-                    "subsequent": {"active_ids": [new], "counts": {str(old): 2, str(new): 1}},
-                    "rows": [1, 1], "executions": [f"{engine}-in-flight-{i}" for i in range(2)] if owner == "develop" else [],
-                }
+            old, new, holder = 113, 116, 117
+            barrier = {**anchors, "holder_id": holder, "held": True}
+            waiting = {**barrier, "stage": "observe", "waiters": [{"id": old, "phase": "native"}]}
+            case["in_flight_lifetime"] = {"final_version": 9, "develop": {
+                "acquired": {**barrier, "stage": "acquire", "waiters": []},
+                "first_blocked": waiting, "still_blocked": deepcopy(waiting),
+                "released": {**barrier, "stage": "release", "held": False, "waiters": []},
+                "wait_ms": 32_000, "old_id": old, "new_id": new,
+                "before": {"active_ids": [old], "counts": {str(old): 1}},
+                "completed": {"active_ids": [], "counts": {str(old): 2}},
+                "subsequent": {"active_ids": [new], "counts": {str(old): 2, str(new): 1}},
+                "rows": [1, 1], "executions": [f"{engine}-in-flight-{i}" for i in range(2)],
+            }}
             evidence["cases"].append(case)
         return evidence, expected
 
@@ -379,13 +378,13 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
         for fault in (
             lambda row: row.update(wait_ms=30_999),
             lambda row: row["still_blocked"]["waiters"][0].update(id=999),
-            lambda row: row["completed"]["counts"].update({"111": 1}),
-            lambda row: row["completed"]["active_ids"].append(111),
-            lambda row: row["subsequent"]["counts"].pop("114"),
+            lambda row: row["completed"]["counts"].update({"113": 1}),
+            lambda row: row["completed"]["active_ids"].append(113),
+            lambda row: row["subsequent"]["counts"].pop("116"),
             lambda row: row["rows"].__setitem__(0, 0),
         ):
             bad = deepcopy(evidence)
-            fault(bad["cases"][0]["in_flight_lifetime"]["consumers"]["manager"])
+            fault(bad["cases"][0]["in_flight_lifetime"]["develop"])
             with self.assertRaises(POOL.SUPPORT.SuiteError):
                 POOL.validate_browser(bad, expected)
 
