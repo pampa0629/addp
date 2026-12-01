@@ -687,6 +687,19 @@ def validate_saturation(case, run_id, executions, *, local=False):
         executions.add(execution)
 
 
+def validate_pool_snapshot(snapshot):
+    require(set(snapshot) == {"active_ids", "counts"}
+            and all(type(pid) is int and pid > 0 for pid in snapshot["active_ids"])
+            and all(re.fullmatch(r"[1-9][0-9]*", pid) and type(count) is int and count > 0
+                    for pid, count in snapshot["counts"].items()), "invalid native pool observation")
+
+
+def changed_pool_sessions(before, after):
+    previous, current = before["counts"], after["counts"]
+    require(all(current.get(pid, 0) >= count for pid, count in previous.items()), "native counts went backwards")
+    return {int(pid) for pid, count in current.items() if count > previous.get(pid, 0)}
+
+
 def validate_idle_expiry(case, executions):
     proof = case["idle"]
     before_version = case["saturation"]["configuration"]["after_version"]
@@ -707,15 +720,10 @@ def validate_idle_expiry(case, executions):
                 "idle expiry did not follow the configured time window")
         snapshots = [observed[key] for key in ("before", "first", "repeated", "expired", "recovered")]
         for snapshot in snapshots:
-            require(set(snapshot) == {"active_ids", "counts"}
-                    and all(type(pid) is int and pid > 0 for pid in snapshot["active_ids"])
-                    and all(re.fullmatch(r"[1-9][0-9]*", pid) and type(count) is int and count > 0
-                            for pid, count in snapshot["counts"].items()), "invalid idle source observation")
+            validate_pool_snapshot(snapshot)
         for start, end, read in zip(snapshots[:-1], snapshots[1:], (old, old, None, new), strict=True):
-            previous, current = start["counts"], end["counts"]
-            require(all(current.get(pid, 0) >= count for pid, count in previous.items()), "native counts went backwards")
-            changed = {int(pid) for pid, count in current.items() if count > previous.get(pid, 0)}
-            require(changed == ({read} if read else set()), "native read was missing, reached another session, or occurred during idle")
+            require(changed_pool_sessions(start, end) == ({read} if read else set()),
+                    "native read was missing, reached another session, or occurred during idle")
         _, first, repeated, expired, recovered = snapshots
         require(old in first["active_ids"] and old in repeated["active_ids"]
                 and old not in expired["active_ids"] and old not in recovered["active_ids"]
@@ -727,10 +735,68 @@ def validate_idle_expiry(case, executions):
             executions.add(execution)
 
 
+def validate_lifetime_expiry(case, executions):
+    proof = case["lifetime"]
+    before_version = case["idle"]["final_version"]
+    config = proof["configuration"]
+    require(set(proof) == {"configuration", "final_version", "consumers"} and config == {
+        "before_version": before_version, "after_version": before_version + 1,
+        "before_lifetime_seconds": 3600, "lifetime_seconds": 30, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
+    } and proof["final_version"] == config["after_version"], "connection lifetime must keep the saved pool version and idle limit")
+    require(set(proof["consumers"]) == {"manager", "develop"}, "missing lifetime expiry consumer")
+    lifetime_ms = config["lifetime_seconds"] * 1000
+    idle_ms = config["idle_seconds"] * 1000
+    sessions = set()
+    for owner, observed in proof["consumers"].items():
+        require(set(observed) == {"before", "reads"}, "unexpected lifetime expiry evidence fields")
+        reads = observed["reads"]
+        require(len(reads) >= 3, "connection lifetime was not exercised by reuse")
+        previous = observed["before"]
+        validate_pool_snapshot(previous)
+        first, last = reads[0], reads[-1]
+        old, new = first["id"], last["id"]
+        require(all(type(pid) is int and pid > 0 for pid in (old, new)) and old != new
+                and not ({old, new} & sessions) and old not in previous["active_ids"] and str(old) not in previous["counts"],
+                "lifetime expiry requires a fresh, independent initial session")
+        sessions.update((old, new))
+        prior_read = None
+        for read in reads:
+            require(set(read) == {"id", "start_ms", "observed_ms", "snapshot", "execution"}, "unexpected lifetime read fields")
+            start, observed_at, snapshot = read["start_ms"], read["observed_ms"], read["snapshot"]
+            require(type(start) is int and type(observed_at) is int and 0 <= start < observed_at,
+                    "invalid lifetime read interval")
+            if prior_read is not None:
+                # Both native reads are inside the recorded browser intervals. The outer gap bounds their idle time.
+                require(start >= prior_read["observed_ms"] and observed_at - prior_read["start_ms"] < idle_ms,
+                        "lifetime reads were not close enough to rule out idle expiry")
+            validate_pool_snapshot(snapshot)
+            pid = new if read is last else old
+            require(read["id"] == pid and changed_pool_sessions(previous, snapshot) == {pid},
+                    "lifetime read did not reach the expected physical session")
+            if read is last:
+                require(pid not in previous["active_ids"] and str(pid) not in previous["counts"]
+                        and pid in snapshot["active_ids"] and old not in snapshot["active_ids"],
+                        "expired session is still open or its replacement is not fresh")
+            elif old not in snapshot["active_ids"]:
+                require(read is reads[-2] and observed_at - first["start_ms"] >= lifetime_ms,
+                        "old lifetime session disappeared before expiry")
+            execution = read["execution"]
+            if owner == "develop":
+                require(isinstance(execution, str) and execution and execution not in executions,
+                        "missing or reused lifetime page execution")
+                executions.add(execution)
+            else:
+                require(execution is None, "Manager lifetime evidence must come from previews")
+            previous, prior_read = snapshot, read
+        require(last["observed_ms"] - first["start_ms"] >= lifetime_ms
+                and last["observed_ms"] - first["observed_ms"] < lifetime_ms + idle_ms,
+                "replacement was observed outside the configured lifetime window")
+
+
 def validate_browser(evidence, expected):
     require(set(evidence) == {"schema_version", "run_id", "consumer_principal_id", "operator_principal_id", "cases"},
             "unexpected Console report fields")
-    require(evidence.get("schema_version") == "addp.sql-pool-console/v9"
+    require(evidence.get("schema_version") == "addp.sql-pool-console/v10"
             and evidence.get("run_id") == expected["run_id"], "wrong Console evidence identity")
     require(evidence.get("consumer_principal_id") == expected["principal_id"], "wrong Console consumer")
     require(evidence.get("operator_principal_id") == expected["operator_principal_id"]
@@ -740,7 +806,7 @@ def validate_browser(evidence, expected):
     require([case["engine_id"] for case in cases] == [case["engine_id"] for case in expected["cases"]], "missing or reordered Console cases")
     executions = set()
     for case, sample in zip(cases, expected["cases"], strict=True):
-        require(set(case) == {"engine_id", "engine_type", "source_identity", "changes", "recovery", "concurrency", "saturation", "idle"}, "unexpected Console case fields")
+        require(set(case) == {"engine_id", "engine_type", "source_identity", "changes", "recovery", "concurrency", "saturation", "idle", "lifetime"}, "unexpected Console case fields")
         require(case["engine_type"] == sample["engine_type"] and case["source_identity"] == sample["source_identity"],
                 "Console source identity changed")
         require(set(case["source_identity"]) == {"container_id", "database", "native_id"}, "unexpected source identity fields")
@@ -810,6 +876,7 @@ def validate_browser(evidence, expected):
         validate_concurrency(case, expected["run_id"], executions)
         validate_saturation(case, expected["run_id"], executions)
         validate_idle_expiry(case, executions)
+        validate_lifetime_expiry(case, executions)
 
 
 def process_identity():

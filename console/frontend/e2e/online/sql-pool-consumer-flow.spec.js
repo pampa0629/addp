@@ -11,7 +11,9 @@ const previewRoute = sample => `/manager/data-explorer?locator=${encodeURICompon
 const openKey = 'pool_max_open_conns'
 const idleKey = 'pool_max_idle_conns'
 const idleSecondsKey = 'pool_max_idle_seconds'
+const lifetimeKey = 'pool_max_lifetime_seconds'
 const idleSeconds = 20
+const lifetimeSeconds = 30
 const responseTimeout = 30_000
 const readers = ['pool_reader', 'pool_reader_next']
 const phases = ['address', 'account', 'password', 'pool']
@@ -19,6 +21,16 @@ const phases = ['address', 'account', 'password', 'pool']
 function observe(engine, reader) {
   return JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online', 'observe', '--engine', engine, '--reader', reader],
     { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+}
+
+function poolSnapshot(sample) {
+  const state = observe(sample.engine_type, readers[1])
+  expect(state.source_identity).toEqual(sample.source_identity)
+  return { active_ids: state.active_ids, counts: state.statement_counts }
+}
+
+function readingSessions(before, after) {
+  return Object.keys(after.counts).filter(id => after.counts[id] > (before.counts[id] ?? 0)).map(Number)
 }
 
 async function checkIdentity(token, tenantID, permissions, role) {
@@ -131,18 +143,21 @@ async function saveChange(page, sample, phase, credentials) {
     concurrent: { [idleKey]: 1 },
     saturation: { [openKey]: 1 },
     idle_expiry: { [idleSecondsKey]: idleSeconds },
+    lifetime_expiry: { [lifetimeKey]: lifetimeSeconds },
   }[phase]
   const before = await readSystemEngine(page, sample, 'System config before edit')
-  const open = phase === 'idle_expiry' ? 1 : 2
+  const durationKey = { idle_expiry: idleSecondsKey, lifetime_expiry: lifetimeKey }[phase]
+  const open = durationKey ? 1 : 2
   expect(before.connection_info).toMatchObject({ database: 'pool_fixture', [openKey]: open, [idleKey]: phase === 'concurrent' ? 0 : 1 })
   if (phase === 'idle_expiry') expect(before.connection_info[idleSecondsKey]).toBe(0)
+  if (phase === 'lifetime_expiry') expect(before.connection_info).toMatchObject({ [idleSecondsKey]: idleSeconds, [lifetimeKey]: 3600 })
   await row.getByRole('button', { name: '编辑', exact: true }).click({ timeout: responseTimeout })
   const dialog = frame.getByRole('dialog', { name: '编辑引擎', exact: true })
   for (const [key, value] of Object.entries(patch)) {
     const label = { host: '主机地址', user: '用户名', password: '密码', [idleKey]: '最大空闲连接数',
-      [openKey]: '最大连接数', [idleSecondsKey]: '最长空闲时间（秒）' }[key]
+      [openKey]: '最大连接数', [idleSecondsKey]: '最长空闲时间（秒）', [lifetimeKey]: '最长连接寿命（秒）' }[key]
     const item = dialog.locator('.el-form-item').filter({ hasText: label })
-    const input = [idleKey, openKey, idleSecondsKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
+    const input = [idleKey, openKey, idleSecondsKey, lifetimeKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
     if (key === 'password') {
       try { await input.fill(value) } catch { throw new Error('System sensitive input was unavailable') }
     } else {
@@ -180,14 +195,17 @@ async function saveChange(page, sample, phase, credentials) {
   }
   const online = await connectionObservation(page, sample, true, credentials)
   expect(online.engine_version).toBe(after.version)
-  if (phase === 'idle_expiry') {
-    const { [idleSecondsKey]: previous, ...previousSettings } = before.connection_info
-    const { [idleSecondsKey]: configured, ...configuredSettings } = after.connection_info
+  if (durationKey) {
+    const { [durationKey]: previous, ...previousSettings } = before.connection_info
+    const { [durationKey]: configured, ...configuredSettings } = after.connection_info
     const keys = [...new Set([...Object.keys(previousSettings), ...Object.keys(configuredSettings)])]
     expect(keys.every(key => JSON.stringify(previousSettings[key]) === JSON.stringify(configuredSettings[key])),
-      'Only the maximum idle duration may change').toBe(true)
-    return { before_version: before.version, after_version: after.version, before_idle_seconds: previous,
-      idle_seconds: configured, max_open: after.connection_info[openKey], max_idle: after.connection_info[idleKey] }
+      `Only ${durationKey} may change`).toBe(true)
+    const versionsAndLimits = { before_version: before.version, after_version: after.version,
+      max_open: after.connection_info[openKey], max_idle: after.connection_info[idleKey] }
+    if (phase === 'idle_expiry') return { ...versionsAndLimits, before_idle_seconds: previous, idle_seconds: configured }
+    return { ...versionsAndLimits, before_lifetime_seconds: previous, lifetime_seconds: configured,
+      idle_seconds: after.connection_info[idleSecondsKey] }
   }
   return {
     before_version: before.version, after_version: after.version, phase,
@@ -564,17 +582,11 @@ async function idleExpiry(page, operatorPage, sample, consumer, credentials) {
         executions.push(await developQuery(page, sample, `idle_${step}`, consumer))
       }
     }
-    const snapshot = () => {
-      const state = observe(sample.engine_type, readers[1])
-      expect(state.source_identity).toEqual(sample.source_identity)
-      return { active_ids: state.active_ids, counts: state.statement_counts }
-    }
-    const increased = (before, after) => Object.keys(after.counts)
-      .filter(id => after.counts[id] > (before.counts[id] ?? 0)).map(Number)
+    const snapshot = () => poolSnapshot(sample)
     const before = snapshot()
     await readSample('first')
     const first = snapshot()
-    const firstIDs = increased(before, first)
+    const firstIDs = readingSessions(before, first)
     expect(firstIDs).toHaveLength(1)
     const [oldID] = firstIDs
     expect(first.active_ids).toContain(oldID)
@@ -582,7 +594,7 @@ async function idleExpiry(page, operatorPage, sample, consumer, credentials) {
     await readSample('repeat')
     const repeated = snapshot()
     const reuseMs = Math.round(performance.now() - reuseStart)
-    expect(increased(first, repeated)).toEqual([oldID])
+    expect(readingSessions(first, repeated)).toEqual([oldID])
     expect(repeated.active_ids).toContain(oldID)
     expect(reuseMs).toBeLessThan(idleSeconds * 1000)
 
@@ -599,7 +611,7 @@ async function idleExpiry(page, operatorPage, sample, consumer, credentials) {
 
     await readSample('recovered')
     const recovered = snapshot()
-    const newIDs = increased(expired, recovered)
+    const newIDs = readingSessions(expired, recovered)
     expect(newIDs).toHaveLength(1)
     const [newID] = newIDs
     expect(newID).not.toBe(oldID)
@@ -615,9 +627,43 @@ async function idleExpiry(page, operatorPage, sample, consumer, credentials) {
   return { configuration, final_version: engine.version, consumers }
 }
 
+async function lifetimeExpiry(page, operatorPage, sample, consumer, credentials) {
+  const configuration = await saveChange(operatorPage, sample, 'lifetime_expiry', credentials)
+  const consumers = {}
+  for (const owner of ['manager', 'develop']) {
+    const before = poolSnapshot(sample)
+    const reads = []
+    const started = performance.now()
+    const elapsed = () => Math.round(performance.now() - started)
+    while (elapsed() < (lifetimeSeconds + idleSeconds) * 1000) {
+      const startMs = elapsed()
+      let execution = null
+      if (owner === 'manager') {
+        await managerPreview(page, sample, () => page.goto(previewRoute(sample)))
+      } else {
+        execution = await developQuery(page, sample, `lifetime_${reads.length}`, consumer)
+      }
+      const snapshot = poolSnapshot(sample)
+      const changed = readingSessions(reads.at(-1)?.snapshot ?? before, snapshot)
+      expect(changed).toHaveLength(1)
+      const [id] = changed
+      reads.push({ id, start_ms: startMs, observed_ms: elapsed(), snapshot, execution })
+      if (id !== reads[0].id) break
+      await new Promise(resolve => setTimeout(resolve, 4_000))
+    }
+    expect(reads.at(-1).id).not.toBe(reads[0].id)
+    consumers[owner] = { before, reads }
+    await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${sample.engine_type}-lifetime-${owner}-recovered.png`) })
+  }
+  const engine = await readSystemEngine(operatorPage, sample, 'System settings after lifetime expiry')
+  expect(engine.version).toBe(configuration.after_version)
+  expect(engine.connection_info).toMatchObject({ [openKey]: 1, [idleKey]: 1, [idleSecondsKey]: idleSeconds, [lifetimeKey]: lifetimeSeconds })
+  return { configuration, final_version: engine.version, consumers }
+}
+
 test(localRun ? 'Local MySQL pool timeout and recovery' :
   'System pool edit replaces physical sessions in Manager and Develop for both engines', async ({ browser, page }) => {
-  test.setTimeout(1_020_000)
+  test.setTimeout(1_200_000)
   const expected = JSON.parse(readFileSync(process.env.ADDP_ONLINE_POOL_EXPECTATIONS, 'utf8'))
   const operatorContext = await browser.newContext()
   const operatorPage = await operatorContext.newPage()
@@ -721,10 +767,12 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
       })
       const idle = await test.step(`${engine} physical idle connection expiry`, () =>
         idleExpiry(page, operatorPage, sample, consumer, credentials))
-      cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency, saturation, idle })
+      const lifetime = await test.step(`${engine} physical connection lifetime during repeated reads`, () =>
+        lifetimeExpiry(page, operatorPage, sample, consumer, credentials))
+      cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency, saturation, idle, lifetime })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v9', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v10', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()

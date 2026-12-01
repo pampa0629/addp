@@ -117,7 +117,7 @@ run_daemon_launcher_logged() (
                 ("--exact-process -manager", 49999), ("-manager", 8082), ("-develop", 8082))])
 
     def test_verified_browser_output_is_returned_to_online_dispatcher(self):
-        evidence = {"schema_version": "addp.sql-pool-console/v9", "run_id": "run-pool", "cases": []}
+        evidence = {"schema_version": "addp.sql-pool-console/v10", "run_id": "run-pool", "cases": []}
         processes = {"system": [19, "9"]}
         with tempfile.TemporaryDirectory() as tmp:
             private = Path(tmp)
@@ -169,7 +169,7 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
 
     def connection_evidence(self):
         expected = {"run_id": "run-pool", "principal_id": "4", "operator_principal_id": "6", "cases": []}
-        evidence = {"schema_version": "addp.sql-pool-console/v9", "run_id": "run-pool",
+        evidence = {"schema_version": "addp.sql-pool-console/v10", "run_id": "run-pool",
                     "consumer_principal_id": "4", "operator_principal_id": "6", "cases": []}
         for engine_id, engine in ((5, "postgresql"), (8, "mysql")):
             source = {"container_id": engine, "database": "pool_fixture", "native_id": "native-" + engine}
@@ -264,6 +264,21 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                     "recovered": {"active_ids": [new], "counts": {str(old): 2, str(new): 1}},
                     "executions": [f"{engine}-idle-{index}" for index in range(3)] if owner == "develop" else [],
                 }
+            case["lifetime"] = {"configuration": {
+                "before_version": 8, "after_version": 9, "before_lifetime_seconds": 3600,
+                "lifetime_seconds": 30, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
+            }, "final_version": 9, "consumers": {}}
+            for owner, old, new in (("manager", 110, 111), ("develop", 112, 113)):
+                reads = []
+                for index, start in enumerate((0, 7_000, 14_000, 21_000, 28_000, 35_000)):
+                    pid = new if index == 5 else old
+                    counts = {str(old): min(index + 1, 5)}
+                    if pid == new:
+                        counts[str(new)] = 1
+                    reads.append({"id": pid, "start_ms": start, "observed_ms": start + 1000,
+                                  "snapshot": {"active_ids": [pid], "counts": counts},
+                                  "execution": f"{engine}-lifetime-{index}" if owner == "develop" else None})
+                case["lifetime"]["consumers"][owner] = {"before": {"active_ids": [], "counts": {}}, "reads": reads}
             evidence["cases"].append(case)
         return evidence, expected
 
@@ -310,6 +325,39 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 POOL.validate_browser(invalid, expected)
         with self.assertRaisesRegex(POOL.SUPPORT.SuiteError, "registration user"):
             POOL.validate_browser({**evidence, "operator_principal_id": "7"}, expected)
+
+    def test_lifetime_expiry_requires_continuous_physical_reuse_and_a_fresh_session(self):
+        evidence, expected = self.connection_evidence()
+        POOL.validate_browser(evidence, expected)
+        for fault in ("version", "idle_limit", "already_open", "no_reuse", "idle_gap", "early_swap", "late_swap",
+                      "old_still_open", "reused_execution"):
+            with self.subTest(fault=fault):
+                bad = deepcopy(evidence)
+                proof = bad["cases"][0]["lifetime"]
+                manager = proof["consumers"]["manager"]
+                reads = manager["reads"]
+                if fault == "version":
+                    proof["final_version"] += 1
+                elif fault == "idle_limit":
+                    proof["configuration"]["idle_seconds"] = 0
+                elif fault == "already_open":
+                    manager["before"]["active_ids"].append(110)
+                elif fault == "no_reuse":
+                    reads[1]["snapshot"]["counts"]["110"] = 1
+                elif fault == "idle_gap":
+                    del reads[1:3]
+                elif fault == "early_swap":
+                    reads[-1].update(start_ms=29_000, observed_ms=29_500)
+                elif fault == "late_swap":
+                    for read in reads[1:]:
+                        read["start_ms"] = read["start_ms"] * 3 // 2
+                        read["observed_ms"] = read["start_ms"] + 1000
+                elif fault == "old_still_open":
+                    reads[-1]["snapshot"]["active_ids"].append(110)
+                else:
+                    proof["consumers"]["develop"]["reads"][-1]["execution"] = "postgresql-idle-0"
+                with self.assertRaises(POOL.SUPPORT.SuiteError):
+                    POOL.validate_browser(bad, expected)
 
     def test_browser_evidence_rejects_cross_reader_or_reused_physical_sessions(self):
         evidence, expected = self.connection_evidence()
