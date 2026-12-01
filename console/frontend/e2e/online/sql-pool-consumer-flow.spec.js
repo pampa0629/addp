@@ -64,11 +64,11 @@ async function readSystemEngine(page, sample, operation) {
   return engine
 }
 
-async function managerPreview(page, sample, navigate) {
+async function managerPreview(page, sample, navigate, timeout = responseTimeout) {
   const loaded = page.waitForResponse(response => {
     const url = new URL(response.url())
     return url.pathname === '/api/v1/manager/preview' && url.searchParams.get('locator') === sample.locator
-  }, { timeout: responseTimeout })
+  }, { timeout })
   const token = await navigate()
   const data = await json(await loaded, 'Manager pool preview')
   expect(data.preview_type).toBe('table')
@@ -661,9 +661,65 @@ async function lifetimeExpiry(page, operatorPage, sample, consumer, credentials)
   return { configuration, final_version: engine.version, consumers }
 }
 
+async function inFlightLifetime(page, operatorPage, sample, consumer, version) {
+  const engine = sample.engine_type
+  const consumers = {}
+  for (const owner of ['manager', 'develop']) {
+    const purpose = `lifetime-${owner}`
+    const before = poolSnapshot(sample)
+    const read = phase => owner === 'manager'
+      ? managerPreview(page, sample, () => page.goto(previewRoute(sample)), 52_000)
+      : developQuery(page, sample, `in_flight_lifetime_${phase}`, consumer)
+    const acquired = barrierAction(engine, 'acquire', purpose)
+    const pending = read('blocked')
+    pending.catch(() => {})
+    let released, firstBlocked, stillBlocked, waitMs, firstExecution
+    try {
+      firstBlocked = await waitForNativeReaders(engine, purpose, ['native'])
+      const observedAt = performance.now()
+      await new Promise(resolve => setTimeout(resolve, (lifetimeSeconds + 2) * 1000))
+      waitMs = Math.floor(performance.now() - observedAt)
+      stillBlocked = barrierAction(engine, 'observe', purpose)
+      expect(stillBlocked).toEqual(firstBlocked)
+      released = barrierAction(engine, 'release', purpose)
+      expect(released.held).toBe(false)
+      firstExecution = await pending
+    } finally {
+      if (!released) barrierAction(engine, 'release', purpose)
+      await Promise.allSettled([pending])
+    }
+    const [{ id: oldID }] = firstBlocked.waiters
+    let completed
+    await expect.poll(() => {
+      completed = poolSnapshot(sample)
+      return completed.active_ids.includes(oldID)
+    }, { timeout: 5_000 }).toBe(false)
+    expect(readingSessions(before, completed)).toEqual([oldID])
+    await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${engine}-in-flight-lifetime-${owner}-completed.png`) })
+
+    const secondExecution = await read('fresh')
+    const subsequent = poolSnapshot(sample)
+    const newIDs = readingSessions(completed, subsequent)
+    expect(newIDs).toHaveLength(1)
+    const [newID] = newIDs
+    expect(newID).not.toBe(oldID)
+    expect(completed.active_ids).not.toContain(newID)
+    expect(subsequent.active_ids).toContain(newID)
+    expect(subsequent.active_ids).not.toContain(oldID)
+    await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${engine}-in-flight-lifetime-${owner}-subsequent.png`) })
+    consumers[owner] = { acquired, first_blocked: firstBlocked, still_blocked: stillBlocked, released, wait_ms: waitMs,
+      old_id: oldID, new_id: newID, before, completed, subsequent, rows: [1, 1],
+      executions: owner === 'develop' ? [firstExecution, secondExecution] : [] }
+  }
+  const details = await readSystemEngine(operatorPage, sample, 'System settings after in-flight lifetime expiry')
+  expect(details.version).toBe(version)
+  expect(details.connection_info).toMatchObject({ [openKey]: 1, [idleKey]: 1, [idleSecondsKey]: idleSeconds, [lifetimeKey]: lifetimeSeconds })
+  return { final_version: details.version, consumers }
+}
+
 test(localRun ? 'Local MySQL pool timeout and recovery' :
   'System pool edit replaces physical sessions in Manager and Develop for both engines', async ({ browser, page }) => {
-  test.setTimeout(1_200_000)
+  test.setTimeout(localRun ? 1_200_000 : 1_440_000)
   const expected = JSON.parse(readFileSync(process.env.ADDP_ONLINE_POOL_EXPECTATIONS, 'utf8'))
   const operatorContext = await browser.newContext()
   const operatorPage = await operatorContext.newPage()
@@ -769,10 +825,13 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         idleExpiry(page, operatorPage, sample, consumer, credentials))
       const lifetime = await test.step(`${engine} physical connection lifetime during repeated reads`, () =>
         lifetimeExpiry(page, operatorPage, sample, consumer, credentials))
-      cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency, saturation, idle, lifetime })
+      const inFlight = await test.step(`${engine} reads in progress beyond the connection lifetime`, () =>
+        inFlightLifetime(page, operatorPage, sample, consumer, lifetime.final_version))
+      cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency,
+        saturation, idle, lifetime, in_flight_lifetime: inFlight })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v10', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v11', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()

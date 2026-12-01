@@ -88,6 +88,6 @@ run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suit
 source "$IDENTITY_ENV"
 run_logged python3 -m scripts.test.sql-pool-consumer-flow-online prepare
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
-# The browser allows 1200 seconds for both engines, including the four lifetime windows.
-export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=1320
+# The browser allows 1440 seconds for both engines, including in-flight lifetime observations.
+export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=1560
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
