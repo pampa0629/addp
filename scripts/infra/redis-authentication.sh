@@ -12,6 +12,12 @@ hash() { printf %s "$1" | sha256sum | cut -d ' ' -f 1; }
 if [ "$scope" = infra ]; then
   : "${REDIS_PASSWORD:?Redis deployment password required}"
   printf 'user default on #%s ~* &* +@all\n' "$(hash "$REDIS_PASSWORD")" > "$acl"
+  if [ -n "${DEVELOP_ADMISSION_REDIS_PASSWORD:-}" ]; then
+    [ "$DEVELOP_ADMISSION_REDIS_PASSWORD" != "$REDIS_PASSWORD" ] || { echo 'Develop admission requires an independent credential' >&2; exit 1; }
+    printf 'user addp_develop_admission reset resetchannels on #%s &develop:file:admission +subscribe +ping\n' \
+      "$(hash "$DEVELOP_ADMISSION_REDIS_PASSWORD")" >> "$acl"
+    unset DEVELOP_ADMISSION_REDIS_PASSWORD
+  fi
   if [ -n "${ADDP_INFRA_REDIS_CONFIG_PASSWORD:-}" ]; then
     printf 'user addp_infra_config reset on #%s +hello +ping +info +config|get +config|set +config|rewrite\n' \
       "$(hash "$ADDP_INFRA_REDIS_CONFIG_PASSWORD")" >> "$acl"

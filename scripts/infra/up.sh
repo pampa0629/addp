@@ -238,19 +238,31 @@ fi
 
 source "${SCRIPT_DIR}/ports.sh"
 echo -e "${YELLOW}▶ 解析 ADDP Infra 宿主机端口${NC}"
+local_redis_password() {
+  local key_dir="$PROJECT_ROOT/.dev-state" key_file="$PROJECT_ROOT/.dev-state/$1.key" candidate
+  mkdir -p "$key_dir"
+  if [[ ! -f "$key_file" ]]; then
+    candidate=$(mktemp "$key_dir/.$1.XXXXXX") || return 1
+    if ! openssl rand -hex 32 > "$candidate"; then
+      rm -f "$candidate"
+      return 1
+    fi
+    if ! ln "$candidate" "$key_file" 2>/dev/null && [[ ! -s "$key_file" ]]; then
+      rm -f "$candidate"
+      return 1
+    fi
+    rm -f "$candidate"
+  fi
+  cat "$key_file"
+}
+if [[ -z "${DEVELOP_ADMISSION_REDIS_PASSWORD:-}" && "${ENV:-development}" == development ]]; then
+  DEVELOP_ADMISSION_REDIS_PASSWORD=$(local_redis_password develop-admission-redis)
+  export DEVELOP_ADMISSION_REDIS_PASSWORD
+fi
 if addp_manager_search_cache_selected; then
   CORE_SERVICES+=(manager-search-redis)
   if [[ -z "${MANAGER_SEARCH_REDIS_PASSWORD:-}" && "${ENV:-development}" == development && "${ADDP_ONLINE_HOST:-0}" != 1 ]]; then
-    key_dir="$PROJECT_ROOT/.dev-state"
-    mkdir -p "$key_dir"
-    key_file="$key_dir/manager-search-redis.key"
-    if [[ ! -f "$key_file" ]]; then
-      candidate=$(mktemp "$key_dir/.manager-search-redis.XXXXXX")
-      openssl rand -hex 32 > "$candidate"
-      ln "$candidate" "$key_file" 2>/dev/null || [[ -s "$key_file" ]]
-      rm -f "$candidate"
-    fi
-    MANAGER_SEARCH_REDIS_PASSWORD=$(cat "$key_file")
+    MANAGER_SEARCH_REDIS_PASSWORD=$(local_redis_password manager-search-redis)
     export MANAGER_SEARCH_REDIS_PASSWORD
   fi
   : "${MANAGER_SEARCH_REDIS_PASSWORD:?Dedicated Manager search credential required}"

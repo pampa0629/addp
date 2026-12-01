@@ -13,6 +13,7 @@ import (
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/events"
 	"github.com/addp/common/execution"
 	"github.com/addp/develop/backend/internal/config"
 	"github.com/addp/develop/backend/internal/models"
@@ -99,7 +100,22 @@ func TestPrivateFileAdmissionUsesOriginalScopeAndNeverReadsSources(t *testing.T)
 					t.Error("admission requested Runtime connection")
 					return nil, fmt.Errorf("forbidden")
 				}
-				observeErr := service.RecoverPrivateFiles(t.Context())
+				var observeErr error
+				if save {
+					hint := events.DevelopFileAdmissionHint{TenantID: 3, ExecutionID: uuid.MustParse(item.ExecutionID)}
+					for _, other := range []events.DevelopFileAdmissionHint{{TenantID: 4, ExecutionID: hint.ExecutionID}, {TenantID: 3, ExecutionID: uuid.New()}} {
+						if ready, err := service.RefreshPrivateFileAdmissions(t.Context(), &other); err != nil || ready || calls.Load() != 0 {
+							t.Fatal("foreign hint observed original execution", ready, err, calls.Load())
+						}
+					}
+					var ready bool
+					ready, observeErr = service.RefreshPrivateFileAdmissions(t.Context(), &hint)
+					if ready != (scenario == "ready") {
+						t.Fatal("unexpected claim wake", ready, scenario)
+					}
+				} else {
+					observeErr = service.RecoverPrivateFiles(t.Context())
+				}
 				if (scenario == "ready" || scenario == "rejected" || scenario == "awaiting") && observeErr != nil {
 					t.Fatal(observeErr)
 				}
@@ -242,5 +258,53 @@ func TestPrivateFileAuthorityFactoriesBindOriginalTenant(t *testing.T) {
 	}
 	if requests.Load() != 2 {
 		t.Fatal("wrong Tenant reached network")
+	}
+}
+
+func TestFileApprovalAfterFirstAdmissionCheck(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost=%t", lost), func(t *testing.T) {
+			db, repo, item, _, issued, _ := privateFilePendingFixture(t, true)
+			queue := repository.NewExecutionRepository(db)
+			service := &ExecutionService{privateFiles: &privateFileWorkflowExecutor{repository: repo}}
+			hint := events.DevelopFileAdmissionHint{TenantID: 3, ExecutionID: uuid.MustParse(item.ExecutionID)}
+			var committed bool
+			checks := 0
+			approval := uuid.NewString()
+			service.privateFiles.admission = func(uint) fileAdmissionAuthority {
+				return fileAdmissionAuthorityFunc(func(_ context.Context, _ client.IssuedDevelopFileAuthorization, req client.DevelopFileAdmissionRequest) (*client.DevelopFileAdmissionObservation, error) {
+					checks++
+					obs := &client.DevelopFileAdmissionObservation{ExecutionID: req.ExecutionID, AuthorizationID: issued.Authorization.ID, ExpectedAttempt: req.ExpectedAttempt, ScopeDigest: req.ScopeDigest, State: "awaiting_approval", ObservedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)}
+					if committed {
+						obs.State, obs.ApprovalIDs = "ready", []string{approval}
+					}
+					return obs, nil
+				})
+			}
+			ctx := t.Context()
+			if ready, err := service.RefreshPrivateFileAdmissions(ctx, nil); ready || err != nil {
+				t.Fatal(ready, err)
+			}
+			if claimed, _, err := queue.ClaimNext("workflow", ctx, "before-approval", time.Now(), time.Minute, nil); err != nil || claimed != nil {
+				t.Fatal("pending execution claimed", claimed, err)
+			}
+			committed = true
+			target := &hint
+			if lost {
+				target = nil
+			} // ordinary recovery after a lost hint
+			if ready, err := service.RefreshPrivateFileAdmissions(ctx, target); !ready || err != nil {
+				t.Fatal(ready, err)
+			}
+			if ready, err := service.RefreshPrivateFileAdmissions(ctx, &hint); ready || err != nil || checks != 2 {
+				t.Fatal("duplicate hint requalified", ready, checks, err)
+			}
+			if claimed, lease, err := queue.ClaimNext("workflow", ctx, "first", time.Now(), time.Minute, nil); err != nil || claimed == nil || lease == nil || claimed.ExecutionID != item.ExecutionID {
+				t.Fatal("original task not claimed", err)
+			}
+			if claimed, _, err := queue.ClaimNext("workflow", ctx, "second", time.Now(), time.Minute, nil); err != nil || claimed != nil {
+				t.Fatal("second replica claimed", claimed, err)
+			}
+		})
 	}
 }

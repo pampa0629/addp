@@ -142,7 +142,7 @@ func (s *ExecutionService) RecoverPrivateFiles(ctx context.Context) error {
 	if err := f.recoverPrivatePublications(ctx); err != nil {
 		failures = append(failures, err)
 	}
-	if err := s.refreshPrivateFileAdmissions(ctx); err != nil {
+	if _, err := s.RefreshPrivateFileAdmissions(ctx, nil); err != nil {
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)

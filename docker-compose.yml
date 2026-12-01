@@ -631,6 +631,9 @@ services:
       - ADDP_HOST_NODE_IPS=${ADDP_HOST_NODE_IPS:-}
       - SERVICE_HOST=develop-backend
       - DEVELOP_BACKEND_PORT=8185
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - DEVELOP_ADMISSION_REDIS_PASSWORD=${DEVELOP_ADMISSION_REDIS_PASSWORD:-}
       - ENV=production
       - SYSTEM_URL=http://system-backend:8180
       - DEVELOP_URL=http://develop-backend:8185

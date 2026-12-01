@@ -474,6 +474,9 @@ for key in REDIS_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD IAM_MFA_ENCRYPTION
   export "$key=$value"
 done
 unset value
+# The product checkout owns its .env contract, including for fixed historical runs.
+DEVELOP_ADMISSION_REDIS_PASSWORD=$(source .env && printf '%s' "${DEVELOP_ADMISSION_REDIS_PASSWORD:-}")
+export DEVELOP_ADMISSION_REDIS_PASSWORD
 export MYSQL_FIXTURE_IMAGE MEILISEARCH_FIXTURE_IMAGE POSTGRES_FIXTURE_IMAGE SEARCH_SOURCE_ADMIN_PASSWORD
 MYSQL_FIXTURE_IMAGE=$(docker compose -f scripts/test/docker-compose.local-macos-ci.yml config --images mysql)
 if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security || "$ADDP_DEPLOYMENT_MODULES" == quality,monitor || "$full_kafka" == true ]]; then
@@ -535,6 +538,7 @@ services:
     image: redis:7-alpine
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      DEVELOP_ADMISSION_REDIS_PASSWORD: ${DEVELOP_ADMISSION_REDIS_PASSWORD:-}
     command: ["sh", "/addp/redis-authentication.sh", "infra"]
     volumes:
       - ${ADDP_MYSQL_PRODUCT_DIR:?}/scripts/infra/redis-authentication.sh:/addp/redis-authentication.sh:ro

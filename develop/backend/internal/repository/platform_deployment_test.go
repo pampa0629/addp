@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/events"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/database"
@@ -149,6 +150,18 @@ func checkDualTargetWorkerClaim(t *testing.T, db *gorm.DB) {
 	facts, err = files.Read(ctx, 7, item.ExecutionID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	hint := events.DevelopFileAdmissionHint{TenantID: 7, ExecutionID: uuid.MustParse(item.ExecutionID)}
+	for _, tc := range []struct {
+		hint events.DevelopFileAdmissionHint
+		want int
+	}{
+		{hint, 1}, {events.DevelopFileAdmissionHint{TenantID: 8, ExecutionID: hint.ExecutionID}, 0}, {events.DevelopFileAdmissionHint{TenantID: 7, ExecutionID: uuid.New()}, 0},
+	} {
+		rows, err := files.PendingAdmissions(ctx, 100, &tc.hint)
+		if err != nil || len(rows) != tc.want || (len(rows) > 0 && rows[0].Facts.ExecutionID != item.ExecutionID) {
+			t.Fatal("targeted admission selected another execution", tc.hint, rows, err)
+		}
 	}
 	obs := fileAdmissionFixture(facts)
 	obs.AuthorizationID, obs.State = issued.Authorization.ID, "awaiting_approval"

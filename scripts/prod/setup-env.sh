@@ -143,6 +143,14 @@ validate_production_env() {
     fi
   fi
 
+  if [[ "$(env_value ADDP_DEPLOYMENT_SCOPE)" != system-meta-gateway || ",$(env_value ADDP_DEPLOYMENT_MODULES)," == *,develop,* ]]; then
+    require_secret DEVELOP_ADMISSION_REDIS_PASSWORD || return 1
+    if [[ "$(env_value DEVELOP_ADMISSION_REDIS_PASSWORD)" == "$(env_value REDIS_PASSWORD)" ]]; then
+      echo "Develop 审批订阅凭据与 Infra Redis 密码不得复用" >&2
+      return 1
+    fi
+  fi
+
   if [ "$(env_value INFRA_FALKORDB_PASSWORD)" = "$(env_value REDIS_PASSWORD)" ]; then
     echo -e "${RED}错误: FalkorDB 与 Redis 密码不得复用${NC}"
     return 1
@@ -211,6 +219,7 @@ chmod 600 "$ENV_FILE"
 replace_env ENV production
 replace_env POSTGRES_PASSWORD "$(gen_password)"
 replace_env REDIS_PASSWORD "$(gen_password)"
+replace_env DEVELOP_ADMISSION_REDIS_PASSWORD "$(gen_secret)"
 replace_env MANAGER_TABLE_CURSOR_KEY "$(gen_b64_key)"
 replace_env MANAGER_SEARCH_REDIS_PASSWORD "$(gen_secret)"
 replace_env INFRA_FALKORDB_PASSWORD "$(gen_password)"

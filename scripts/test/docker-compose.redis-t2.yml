@@ -26,6 +26,7 @@ services:
     command: ["sh", "/addp/redis-authentication.sh", "infra"]
     environment:
       REDIS_PASSWORD: ${BUSINESS_REDIS_ADMIN_PASSWORD:?T2 deployment password required}
+      DEVELOP_ADMISSION_REDIS_PASSWORD: ${DEVELOP_ADMISSION_REDIS_PASSWORD:-}
     ports:
       - "127.0.0.1::6379"
     volumes:

@@ -32,7 +32,6 @@ import (
 	"github.com/addp/develop/backend/internal/service"
 	"github.com/addp/develop/backend/internal/worker"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 )
 
 // @title           ADDP Develop API
@@ -92,13 +91,6 @@ func main() {
 	executionPolicyService := service.NewExecutionPolicyService(executionPolicyRepo)
 	taskExecutionRepo := commonExecution.NewTaskExecutionRepository(db) // 统一执行记录仓库
 	log.Printf("✅ Repository 层初始化完成（使用统一执行表）")
-
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-		Password: cfg.RedisPassword,
-		DB:       cfg.RedisDB,
-	})
-	defer redisClient.Close()
 
 	// ========== 创建 System Service Client ==========
 	serviceTokenSource, err := commonClient.NewOAuthServiceTokenSource(
@@ -270,13 +262,30 @@ func main() {
 		lifecycleController.AttachRegistration(registration)
 		modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
 	}
+	canClaim := func() bool { return registration != nil && registration.IsRegistered() }
+	admissionWatcherDone := make(chan struct{})
+	go func() {
+		defer close(admissionWatcherDone)
+		events.WatchDevelopFileAdmissions(runtimeContext, fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort), cfg.AdmissionRedisPassword, func(hint events.DevelopFileAdmissionHint) {
+			if !canClaim() {
+				return
+			}
+			ready, err := executionService.RefreshPrivateFileAdmissions(runtimeContext, &hint)
+			if err != nil && runtimeContext.Err() == nil {
+				slog.Warn("refresh approved Develop file execution failed", "execution_id", hint.ExecutionID, "error", err)
+			}
+			if ready {
+				executionSupervisor.NotifyClaim()
+			}
+		})
+	}()
 	executionSupervisorDone := make(chan struct{})
 	for _, reporter := range executionReporters {
 		go reporter.Run(runtimeContext)
 	}
 	go func() {
 		defer close(executionSupervisorDone)
-		executionSupervisor.Run(runtimeContext, func() bool { return registration != nil && registration.IsRegistered() })
+		executionSupervisor.Run(runtimeContext, canClaim)
 	}()
 
 	// 启动服务器（非阻塞）
@@ -297,6 +306,7 @@ func main() {
 		<-registration.Done()
 	}
 	<-executionSupervisorDone
+	<-admissionWatcherDone
 	sessionShutdownContext, cancelSessionShutdown := context.WithTimeout(context.Background(), 20*time.Second)
 	notebookHandler.ShutdownSessions(sessionShutdownContext)
 	cancelSessionShutdown()

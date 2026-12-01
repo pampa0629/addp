@@ -943,6 +943,59 @@ docker() {
 
 
 class RuntimeSelectionTest(unittest.TestCase):
+    def test_develop_admission_redis_credentials_in_rendered_services(self):
+        scoped = "isolated-admission-subscriber"
+        default = "isolated-platform-redis"
+        env = dict(os.environ, DEVELOP_ADMISSION_REDIS_PASSWORD=scoped, REDIS_PASSWORD=default,
+                   ADDP_DEPLOYMENT_PROJECT="admission-fixture", ADDP_DEPLOYMENT_NETWORK="admission-network")
+        for compose, receiver in (("docker-compose.infra.yml", "redis"),
+                                  ("docker-compose.yml", "develop-backend"),
+                                  ("scripts/prod/system-meta-gateway.yml", "develop-backend")):
+            with self.subTest(compose=compose):
+                command = ["docker", "compose", "--env-file", ".env.example", "-f", compose,
+                           "--profile", "*", "config", "--format", "json"]
+                result = subprocess.run(command, cwd=ROOT, env=env, check=True, capture_output=True)
+                services = json.loads(result.stdout)["services"]
+                recipients = {name for name, service in services.items()
+                              if scoped in service.get("environment", {}).values()}
+                self.assertEqual(recipients, {receiver})
+                self.assertEqual(services[receiver]["environment"]["DEVELOP_ADMISSION_REDIS_PASSWORD"], scoped)
+                if receiver == "develop-backend":
+                    develop = services[receiver]["environment"]
+                    self.assertNotIn(default, develop.values())
+                    self.assertNotIn("REDIS_PASSWORD", develop)
+                    self.assertEqual(services["system-backend"]["environment"]["REDIS_PASSWORD"], default)
+
+    def test_develop_admission_redis_secret_generation_and_existing_deployment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copy(ROOT / ".env.example", root)
+            docker = root / "docker"
+            docker.write_text("#!/bin/sh\nexit 1\n")
+            docker.chmod(0o700)
+            def setup():
+                return subprocess.run(["bash", str(ROOT / "scripts/prod/setup-env.sh")], cwd=root,
+                                      env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}"),
+                                      capture_output=True)
+            self.assertEqual(setup().returncode, 0)
+            config = root / ".env"
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            initial = config.read_text()
+            key = "DEVELOP_ADMISSION_REDIS_PASSWORD"
+            scoped = re.search(rf"^{key}=([a-f0-9]{{64}})$", initial, re.M)
+            self.assertIsNotNone(scoped)
+            default = re.search(r"^REDIS_PASSWORD=(.+)$", initial, re.M).group(1)
+            self.assertTrue(scoped.group(1) != default)
+            self.assertEqual(setup().returncode, 0)
+            self.assertTrue(initial == config.read_text())
+            config.write_text(initial.replace(scoped.group(0), f"{key}={default}"))
+            self.assertNotEqual(setup().returncode, 0)
+            without_secret = initial.replace(scoped.group(0), "")
+            config.write_text(without_secret + "\nADDP_DEPLOYMENT_SCOPE=system-meta-gateway\nADDP_DEPLOYMENT_MODULES=develop\n")
+            self.assertNotEqual(setup().returncode, 0)
+            config.write_text(without_secret + "\nADDP_DEPLOYMENT_SCOPE=system-meta-gateway\nADDP_DEPLOYMENT_MODULES=system\n")
+            self.assertEqual(setup().returncode, 0)
+
     def runtime_model(self, enabled, platform="linux/amd64"):
         env = release.release_environment(dict(os.environ, ADDP_SUPERMAP_WORKFLOW_ENABLED=enabled),
                                           "fixture", "registry.invalid", platform)

@@ -30,6 +30,8 @@ if [[ "${1:-}" == --valkey ]]; then
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port valkey 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 elif [[ "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
+  DEVELOP_ADMISSION_REDIS_PASSWORD=$(openssl rand -hex 32)
+  export DEVELOP_ADMISSION_REDIS_PASSWORD
   compose up -d --wait --wait-timeout 120 redis-infra
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port redis-infra 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"

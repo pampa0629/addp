@@ -54,6 +54,7 @@ env.update(
     TZ="Asia/Shanghai",
     SYSTEM_URL=system_url,
     GATEWAY_PORT=str(port),
+    GATEWAY_TILE_PORT="0",
     SERVICE_HOST="127.0.0.1",
     REDIS_HOST="127.0.0.1",
 )

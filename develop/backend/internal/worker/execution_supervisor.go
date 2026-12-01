@@ -95,12 +95,17 @@ func (s *ExecutionSupervisor) Notify() {
 	if s == nil {
 		return
 	}
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
+	s.NotifyClaim()
 	select {
 	case s.recoveryWake <- struct{}{}:
+	default:
+	}
+}
+
+// NotifyClaim rechecks the normal queue after an admission becomes ready.
+func (s *ExecutionSupervisor) NotifyClaim() {
+	select {
+	case s.wake <- struct{}{}:
 	default:
 	}
 }
@@ -304,10 +309,7 @@ func (s *ExecutionSupervisor) recoveryLoop(ctx context.Context, canRecover func(
 			}
 			// A fresh admission may make a pending row claimable. Wake only
 			// scheduling; notifying recovery here would create a feedback loop.
-			select {
-			case s.wake <- struct{}{}:
-			default:
-			}
+			s.NotifyClaim()
 			now := time.Now().UTC()
 			if count, err := s.queue.RecoverUnleased(ctx, now, 100); err != nil {
 				if ctx.Err() == nil {

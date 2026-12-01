@@ -50,6 +50,7 @@ services:
     command: ["sh", "/addp/redis-authentication.sh", "infra"]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Redis deployment password required}
+      DEVELOP_ADMISSION_REDIS_PASSWORD: ${DEVELOP_ADMISSION_REDIS_PASSWORD:-}
       ADDP_INFRA_REDIS_CONFIG_PASSWORD: ${ADDP_INFRA_REDIS_CONFIG_PASSWORD:-}
     volumes:
       - redis_data:/data

@@ -29,6 +29,7 @@ type DevelopFileExecutionReader interface {
 }
 
 type DevelopFileAuthorizationService struct {
+	notifyCreateApproval  func(context.Context, int64, uuid.UUID) error
 	repository            *Repository
 	owner                 DevelopFileExecutionReader
 	prepare               DevelopFileReadPreparer

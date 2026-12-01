@@ -3,6 +3,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strconv"
 	"time"
@@ -22,6 +23,10 @@ type DevelopFileCreateApproverPreparer func(context.Context, *gorm.DB, int64, in
 
 func (s *DevelopFileAuthorizationService) SetCreateApproverPreparer(prepare DevelopFileCreateApproverPreparer) {
 	s.prepareCreateApprover = prepare
+}
+
+func (s *DevelopFileAuthorizationService) SetCreateApprovalNotifier(notify func(context.Context, int64, uuid.UUID) error) {
+	s.notifyCreateApproval = notify
 }
 
 type ApproveDevelopFileCreateInput struct {
@@ -380,6 +385,13 @@ func (s *DevelopFileAuthorizationService) ApproveCreate(ctx context.Context, inp
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.notifyCreateApproval != nil {
+		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if err := s.notifyCreateApproval(notifyCtx, sealed.TenantID, sealed.ExecutionID); err != nil {
+			slog.Warn("notify Develop after file approval commit failed", "execution_id", sealed.ExecutionID, "error", err)
+		}
 	}
 	return receipt, nil
 }

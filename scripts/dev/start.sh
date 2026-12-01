@@ -88,6 +88,7 @@ if [ -f ".env" ]; then
     set +a
 fi
 
+export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 source "${SCRIPT_DIR}/worker-units.sh"
 meta_units=$(addp_worker_units meta-worker) || exit 1
 quality_units=$(addp_worker_units quality-worker) || exit 1
@@ -933,6 +934,7 @@ if [ -f "${ROOT_DIR}/.env" ]; then
   # shellcheck source=/dev/null
   source "${ROOT_DIR}/.env"
   set +a
+  export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 fi
 
 # 验证和提示 SpatiaLite 扩展配置（用于 Transfer 模块）
@@ -1054,6 +1056,7 @@ if [ "${ADDP_ONLINE_HOST:-0}" != 1 ] && [ -f "${ROOT_DIR}/.env" ]; then
   set -a
   source "${ROOT_DIR}/.env"
   set +a
+  export -n DEVELOP_ADMISSION_REDIS_PASSWORD
   export ADDP_RUNTIME_LOG_ROOT="${ADDP_RUNTIME_LOG_ROOT:-${PROJECT_ROOT}/logs/runtime}"
   case "$ADDP_RUNTIME_LOG_ROOT" in /*) ;; *) export ADDP_RUNTIME_LOG_ROOT="${PROJECT_ROOT}/${ADDP_RUNTIME_LOG_ROOT}" ;; esac
 fi
@@ -1447,7 +1450,14 @@ if [ "$START_MANAGER_BACKEND" = true ] || [ "$START_META_BACKEND" = true ] || [ 
         fi
         develop_system_url="$ADDP_ONLINE_DEVELOP_SYSTEM_OBSERVER"
       fi
-      SYSTEM_URL="$develop_system_url" python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" develop develop backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" "${PROJECT_ROOT}/.dev-bins/addp-develop" &
+      (
+        unset REDIS_PASSWORD ADDP_INFRA_REDIS_CONFIG_PASSWORD
+        if [[ -z "${DEVELOP_ADMISSION_REDIS_PASSWORD:-}" && "${ENV:-development}" == development && -r "$PROJECT_ROOT/.dev-state/develop-admission-redis.key" ]]; then
+          DEVELOP_ADMISSION_REDIS_PASSWORD=$(cat "$PROJECT_ROOT/.dev-state/develop-admission-redis.key")
+        fi
+        export DEVELOP_ADMISSION_REDIS_PASSWORD
+        SYSTEM_URL="$develop_system_url" exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" develop develop backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" "${PROJECT_ROOT}/.dev-bins/addp-develop"
+      ) &
       DEVELOP_PID=$!
       echo $DEVELOP_PID > .dev-pids/develop.pid
       BACKEND_STARTS+=("develop:$DEVELOP_PID")

@@ -9,6 +9,7 @@ import (
 
 	i18nmiddleware "github.com/addp/common/middleware/i18n"
 
+	"github.com/addp/common/events"
 	"github.com/addp/common/modulelifecycle"
 	"github.com/addp/system/internal/config"
 	"github.com/addp/system/internal/engineaccess"
@@ -18,6 +19,7 @@ import (
 	"github.com/addp/system/internal/repository"
 	"github.com/addp/system/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
@@ -125,6 +127,9 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 	runtime.NotebookSessionAuthorizationHandler = notebookSessionAuthorizationHandler
 	developFileAuthorization := iam.NewDevelopFileAuthorizationService(runtime.Repository, nil, fulfillmentService.PrepareDevelopFileRead)
 	developFileAuthorization.SetCreateApproverPreparer(fulfillmentService.PrepareDevelopFileCreateApprover)
+	developFileAuthorization.SetCreateApprovalNotifier(func(ctx context.Context, tenant int64, execution uuid.UUID) error {
+		return (events.DevelopFileAdmissionHint{TenantID: tenant, ExecutionID: execution}).Publish(ctx, redisClient)
+	})
 	developFileAuthorization.SetRecoveryEngine(fulfillmentService.DevelopFileTargetEngine)
 	if err := RegisterIAMDevelopFileAuthorizationRoutes(api, runtime, &IAMDevelopFileAuthorizationHandler{service: developFileAuthorization}); err != nil {
 		panic(err)

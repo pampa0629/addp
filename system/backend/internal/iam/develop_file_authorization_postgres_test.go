@@ -379,15 +379,42 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 			ExpectedAttempt: 1, ScopeDigest: bound.ScopeDigest, Audit: serviceAudit}
 		approve := ApproveDevelopFileCreateInput{UserAccessToken: first, AuthorizationID: authID, ScopeDigest: bound.ScopeDigest, ExpiresAt: bound.Authorization.ExpiresAt.Add(-time.Second), Audit: audit}
 		// Grant management over the two exact targets to the fixture approvers.
+		rollbackAtFinalCheck := true
 		old := svc.prepareCreateApprover
 		t.Cleanup(func() { svc.SetCreateApproverPreparer(old) })
 		svc.SetCreateApproverPreparer(func(_ context.Context, _ *gorm.DB, tid, member int64, target execution.DevelopBoundFileTarget) (func(time.Time) (*time.Time, error), error) {
 			if tid != tenant.ID || (member != firstMember && member != secondMember) || bound.Scope.TargetIndex(target.Target) < 0 {
 				return nil, commonapi.ErrForbidden
 			}
-			return func(time.Time) (*time.Time, error) { return nil, nil }, nil
+			checked := false
+			return func(time.Time) (*time.Time, error) {
+				if checked && rollbackAtFinalCheck {
+					return nil, ErrExecutionAuthorizationPermissionDenied
+				}
+				checked = true
+				return nil, nil
+			}, nil
 		})
+		var notices int64
+		svc.SetCreateApprovalNotifier(func(ctx context.Context, tid int64, id uuid.UUID) error {
+			notices++
+			var committed int64
+			// Use the pool, outside the approval transaction. Both databases must
+			// already expose the new decision when the wake is published.
+			if err := db.WithContext(ctx).Model(&developFileCreateApproval{}).Where("authorization_id = ?", authID).Count(&committed).Error; err != nil || committed != notices || tid != tenant.ID || id != issueInput.ExecutionID {
+				t.Errorf("approval notification before commit or wrong binding: count=%d notices=%d tenant=%d id=%v err=%v", committed, notices, tid, id, err)
+			}
+			return errors.New("notification unavailable")
+		})
+		t.Cleanup(func() { svc.SetCreateApprovalNotifier(nil) })
+		if obs, access, err := svc.Check(ctx, check); err != nil || access != nil || obs == nil || obs.State != "awaiting_approval" || notices != 0 {
+			t.Fatal("pre-approval admission", obs, access, err, notices)
+		}
 		approve.TargetIndex = 1
+		if receipt, err := svc.ApproveCreate(ctx, approve); !errors.Is(err, ErrExecutionAuthorizationPermissionDenied) || receipt != nil || notices != 0 {
+			t.Fatal("rolled-back approval emitted a hint", receipt, err, notices)
+		}
+		rollbackAtFinalCheck = false
 		secondReceipt, err := svc.ApproveCreate(ctx, approve)
 		if err != nil {
 			t.Fatal(err)
@@ -406,6 +433,9 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 		firstReceipt, err := svc.ApproveCreate(ctx, approve)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if notices != 2 {
+			t.Fatalf("expected only the two committed approvals to notify, got %d", notices)
 		}
 		obs, access, err := svc.Check(ctx, check)
 		if err != nil || access != nil || obs == nil || obs.State != "ready" || !reflect.DeepEqual(obs.ApprovalIDs, []string{firstReceipt.ApprovalID, secondReceipt.ApprovalID}) {

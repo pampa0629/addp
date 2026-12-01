@@ -240,7 +240,7 @@ func runFileQueueCase(t *testing.T, db *gorm.DB, repo *FileExecutionRepository, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := repo.PendingAdmissions(t.Context(), 100); err != nil || len(rows) != 0 {
+	if rows, err := repo.PendingAdmissions(t.Context(), 100, nil); err != nil || len(rows) != 0 {
 		t.Fatal("unbound execution observed", rows, err)
 	}
 	ordinary := commonexecution.TaskExecution{ExecutionID: uuid.NewString(), TenantID: 7, Module: "develop", Source: "develop",
@@ -262,7 +262,7 @@ func runFileQueueCase(t *testing.T, db *gorm.DB, repo *FileExecutionRepository, 
 	if err := repo.BindAuthorization(t.Context(), 7, item.ExecutionID, issued); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := repo.PendingAdmissions(t.Context(), 100); err != nil || len(rows) != 1 || rows[0].Facts.ExecutionID != item.ExecutionID {
+	if rows, err := repo.PendingAdmissions(t.Context(), 100, nil); err != nil || len(rows) != 1 || rows[0].Facts.ExecutionID != item.ExecutionID {
 		t.Fatal("original bound pending missing", rows, err)
 	}
 	if candidate, _, err := queue.ClaimNext("workflow", t.Context(), "file-worker", time.Now(), time.Minute, nil); err != nil || candidate != nil {
@@ -277,7 +277,7 @@ func runFileQueueCase(t *testing.T, db *gorm.DB, repo *FileExecutionRepository, 
 	if err := repo.ApplyAdmission(t.Context(), 7, item.ExecutionID, observe()); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := repo.PendingAdmissions(t.Context(), 100); err != nil || len(rows) != 0 {
+	if rows, err := repo.PendingAdmissions(t.Context(), 100, nil); err != nil || len(rows) != 0 {
 		t.Fatal("fresh ready unnecessarily reobserved", rows, err)
 	}
 	var expiredAt any = time.Now().UTC().Add(-time.Minute)
@@ -288,7 +288,7 @@ func runFileQueueCase(t *testing.T, db *gorm.DB, repo *FileExecutionRepository, 
 		Update("admission_expires_at", expiredAt).Error; err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := repo.PendingAdmissions(t.Context(), 100); err != nil || len(rows) != 1 {
+	if rows, err := repo.PendingAdmissions(t.Context(), 100, nil); err != nil || len(rows) != 1 {
 		t.Errorf("expired ready not scheduled for fresh observation: count=%d err=%v", len(rows), err)
 	}
 	if candidate, _, err := queue.ClaimNext("workflow", t.Context(), "file-worker", time.Now(), time.Minute, nil); err != nil || candidate != nil {
@@ -306,7 +306,7 @@ func runFileQueueCase(t *testing.T, db *gorm.DB, repo *FileExecutionRepository, 
 	if err := db.Model(&models.FileExecution{}).Where("execution_id = ?", item.ExecutionID).Update("admission_expires_at", time.Now().UTC().Add(-time.Minute)).Error; err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := repo.PendingAdmissions(t.Context(), 100); err != nil || len(rows) != 0 {
+	if rows, err := repo.PendingAdmissions(t.Context(), 100, nil); err != nil || len(rows) != 0 {
 		t.Fatal("running execution entered pending observer", rows, err)
 	}
 	runPrivateRuntimeRecordCase(t, db, repo, claimed, *lease, bound)

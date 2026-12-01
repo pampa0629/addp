@@ -26,6 +26,8 @@ done
 if [[ "${1:-}" == --client-only ]]; then
   exit 0
 fi
+(cd "$ROOT_DIR/common" && GOWORK=off go test ./events -run '^TestDevelopAdmissionACLAgainstRedis$' -count=1 -v) | tee "$work_dir/admission.log"
+grep -q '^--- PASS: TestDevelopAdmissionACLAgainstRedis ' "$work_dir/admission.log" || exit 1
 export ADDP_REDIS_CORE_REQUIRED=1
 make -C "$ROOT_DIR" test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package api --test oauth-client-credentials" 2>&1 | tee "$work_dir/iam.log"
 grep -q -- 'PASS: TestIAMOAuthClientCredentialsAuthContextAgainstPostgres/Redis_core_outage_preserves_Token_and_grant_facts ' "$work_dir/iam.log" || {

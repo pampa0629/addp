@@ -224,6 +224,8 @@ GeoJSON 保留原 8 MiB 上限、WGS84 FeatureCollection 内容约束及读取�
 
 Owner 唯一事实接口为 `GET /api/v1/develop/runtime/file-executions/{execution_id}`，只供持 `develop.file_execution.read` 的同 Tenant `addp-system` Service；该权限由前向迁移仅发布给既有 `tenant.system_runtime`，新租户复用原角色初始化，普通用户和其他服务不补权。旧机器凭据按授权版本及 Token Family 失效，System 重新取得当前服务凭据后消费同一接口。返回 Common `DevelopFileExecutionFacts`，含原配置和 Intent 及可缺的原 EA／Scope；不复制公共 execution 生命周期或 lease secret。System 自行读取 common 权威行核状态、真实 claim 和期限。未签发即明确拒绝允许 `admission_state=rejected` 且无 Scope，未知签发不能伪造明确拒绝。私有记录只对本 purpose 关联原 pending 做领取过滤。领取和待观察查询使用所选平台数据库的时钟，按期限字段的存储精度比较有效期。普通非受控工作流及查询不走此协议；上述手动或定时 Orchestrator 受控文件子执行使用同一协议。 pending 准入观察到期后只能用新的 System 观察刷新资格，不能据旧回包领取，刷新也不改变原 EA、预期 attempt 或开始运行后的固定业务预算。已知签发拒绝可原子关闭未开始的原执行；丢失回包、超时或依赖不可用不能被写成明确拒绝。
 
+System 提交每笔文件新建批准及审计后，经现有 Redis Pub/Sub 向 Develop 发送只含 Tenant ID 和原执行 UUID 的准入刷新提示。回滚不发送；发送失败仍返回已提交的批准回执。已注册的 Develop 实例仅对提示指向的原租户、已绑定且未启动的文件写入执行调用原 admission-check。批准未齐继续等待，成功应用 System 的有效 ready 观察后才唤醒正常领取。多个实例收到或重复收到提示仍由原执行领取事务分配唯一 lease。首次提交沿用本地唤醒，重启或丢失提示由现有周期恢复发现。
+
 保存成功的 Develop 工作流必须包含完整、可直接执行的公开参数；执行输入只允许对本次 execution 覆盖保存值，不能用于补齐不完整任务。工作流任务的执行输入契约由 Develop 根据当前 `workflow_definition`、目标 Workflow Runtime 的 Public Operator Spec 和 Develop Adapter Spec 动态生成，不在任务内容中复制保存第二份 Schema 或默认值。
 
 普通用户向 `POST /api/v1/develop/executions` 提交即时工作流时，公开算子参数在生成 execution UUID、签发授权和持久化执行之前校验。发现服务给出的无效公开参数复用工作流保存的 HTTP 400 响应。返回本地化的 `error`、稳定的 `error_code=invalid_workflow_parameters` 和 `errors[]`；参数类型条目使用 `code=parameter_type_invalid`、`path=workflow_definition.tasks[<零基序号>].params.<公开参数>` 和随 `Accept-Language` 返回的 `message`。该响应没有 execution_id。发现服务或内部异常继续使用服务端错误，已进入执行的算子参数诊断继续使用其原执行契约。

@@ -38,11 +38,10 @@ type Config struct {
 	ExecutionHeartbeatInterval time.Duration
 	ExecutionClaimInterval     time.Duration
 
-	// Redis 配置（资源回收 request/result）
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
+	// Redis 文件审批唤醒订阅
+	RedisHost              string
+	RedisPort              string
+	AdmissionRedisPassword string
 }
 
 func Load() *Config {
@@ -79,10 +78,9 @@ func Load() *Config {
 		ExecutionClaimInterval:     time.Duration(getEnvAsInt("DEVELOP_EXECUTION_CLAIM_INTERVAL_SECONDS", 1)) * time.Second,
 
 		// Redis 配置
-		RedisHost:     getEnv("REDIS_HOST", "localhost"),
-		RedisPort:     getEnv("REDIS_PORT", "16379"),
-		RedisPassword: getEnv("REDIS_PASSWORD", ""),
-		RedisDB:       getEnvAsInt("REDIS_DB", 0),
+		RedisHost:              getEnv("REDIS_HOST", "localhost"),
+		RedisPort:              getEnv("REDIS_PORT", "16379"),
+		AdmissionRedisPassword: os.Getenv("DEVELOP_ADMISSION_REDIS_PASSWORD"),
 	}
 }
 
