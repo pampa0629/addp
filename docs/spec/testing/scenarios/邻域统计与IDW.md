@@ -238,7 +238,7 @@
 
 ## 点数据IDW插值独立 Hosted 验收
 
-原矩阵同时使用 NFS GeoPackage 点源与 TIFF 模板，并通过 `raster_save` 生成 COG。GeoPackage 触发现行受控文件执行，而该分支只登记常规 `save` 的写入；当前组合在授权规划阶段被拒绝。保留原输入、COG 及全部验收断言，完整 Hosted 待确认两种输入和 COG 写入如何在同一次执行中封存。[现行受控文件授权](../../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)
+四套 IDW 使用 NFS GeoPackage 点源和自包含 NFS TIFF 模板，同一受控执行按完整 DataItem 逐源封存，`raster_save` 的新建 COG 目标走独立批准、无覆盖提交和正式扫描。混合执行实现固定于 `617135d3`，Linux 与数据库门禁已通过。四套 Hosted 仍待适配实际批准、发布回执与本次血缘，继续沿原用例及授权范围。[受控文件授权](../../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写) · [固定 Linux 全量](https://github.com/pampa0629/addp/actions/runs/46227028155/job/141234288084)及 [IAM／Develop 数据库门禁](https://github.com/pampa0629/addp/actions/runs/46227028104)
 
 四套 IDW 的 Develop 入口拒绝核双语 HTTP 400、精确参数路径和无新增执行，归档原始响应。interpolate 节点拒绝核本次执行身份、准确双语诊断和反向查询不改写。拒绝均核零发布／新增扫描／派生血缘，并全检旧成果。冻结预期原件用可归档文件名，保留原字节与 SHA-256。
 
