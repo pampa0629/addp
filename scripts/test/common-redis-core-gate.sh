@@ -6,6 +6,7 @@
 set -euo pipefail
 : "${ADDP_SYSTEM_POSTGRES_TEST_DSN:?disposable System IAM PostgreSQL gate DSN required}"
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+export ADDP_REDIS_CORE_T2=1
 bash "$ROOT_DIR/scripts/test/redis-owned-fixture.sh" --valkey bash "$ROOT_DIR/scripts/test/common-redis-core-contract.sh" --client-only
-export ADDP_REDIS_CORE_T2=1 ADDP_REDIS_CORE_SOURCE_T2=1
+export ADDP_REDIS_CORE_SOURCE_T2=1
 bash "$ROOT_DIR/scripts/test/redis-owned-fixture.sh" bash "$ROOT_DIR/scripts/test/common-redis-core-contract.sh"

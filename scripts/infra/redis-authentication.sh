@@ -4,6 +4,14 @@ set -eu
 scope=${1:?Explicit Redis scope required}
 shift
 case "$scope" in infra|business) ;; *) echo 'Redis authentication scope rejected' >&2; exit 1 ;; esac
+server_user=redis
+if [ "$scope" = infra ]; then
+  case "${ADDP_INFRA_CACHE_PROVIDER:-redis}" in
+    redis) ;;
+    valkey) server_user=valkey ;;
+    *) echo 'Unsupported Infra cache provider' >&2; exit 1 ;;
+  esac
+fi
 umask 077
 directory=/data/.addp-redis-observation
 mkdir -p /run/addp-redis
@@ -27,7 +35,7 @@ if [ "$scope" = infra ]; then
     (set -C; : > "$config_file")
   fi
   [ ! -L "$config_file" ] && [ -f "$config_file" ]
-  chown redis:redis "$config_file"
+  chown "$server_user:$server_user" "$config_file"
   chmod 600 "$config_file"
 else
   : "${BUSINESS_REDIS_ADMIN_PASSWORD:?Business Redis admin password required}"
@@ -38,14 +46,14 @@ fi
 append_observer() {
   if [ -e "$directory" ] || [ -L "$directory" ]; then
     [ ! -L "$directory" ] && [ -d "$directory" ] &&
-      [ "$(stat -c %u "$directory")" = "$(id -u redis)" ] && [ "$(stat -c %a "$directory")" = 700 ] || return 1
+      [ "$(stat -c %u "$directory")" = "$(id -u "$server_user")" ] && [ "$(stat -c %a "$directory")" = 700 ] || return 1
   else
-    mkdir "$directory" && chown redis:redis "$directory" && chmod 700 "$directory" || return 1
+    mkdir "$directory" && chown "$server_user:$server_user" "$directory" && chmod 700 "$directory" || return 1
   fi
   record="$directory/account.record"
   if [ -e "$record" ] || [ -L "$record" ]; then
   [ ! -L "$record" ] && [ -f "$record" ] &&
-    [ "$(stat -c %u "$record")" = "$(id -u redis)" ] &&
+    [ "$(stat -c %u "$record")" = "$(id -u "$server_user")" ] &&
     [ "$(stat -c %a "$record")" = 600 ] && [ "$(stat -c %h "$record")" = 1 ] &&
     [ "$(stat -c %s "$record")" -le 1024 ] && [ "$(wc -l < "$record" | tr -d ' ')" = 2 ] &&
     head -n 1 "$record" | grep -Eq "^addp[.]redis-observation/v1:$scope:[0-9a-f]{64}$" || return 1
@@ -55,9 +63,9 @@ append_observer() {
   fi
 }
 append_observer || echo 'Redis observation record rejected; optional observer disabled, core authentication preserved' >&2
-chown -R redis:redis /run/addp-redis
+chown -R "$server_user:$server_user" /run/addp-redis
 set -- --bind 0.0.0.0 --protected-mode yes --aclfile "$acl" "$@"
 if [ "$scope" = infra ]; then
   set -- "$config_file" "$@"
 fi
-exec /usr/local/bin/docker-entrypoint.sh redis-server "$@"
+exec /usr/local/bin/docker-entrypoint.sh "${server_user}-server" "$@"

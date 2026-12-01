@@ -19,10 +19,18 @@ class RedisCoreGateTest(unittest.TestCase):
             binary=root/"bin"; binary.mkdir()
             go=binary/"go"
             go.write_text("""#!/bin/sh
+if [ "$2" = ./events ]; then
+    case "$PROBE_RESULT" in
+        missing-admission) echo PASS ;;
+        skipped-admission) echo '--- SKIP: TestDevelopAdmissionACLAgainstRedis (0.01s)' ;;
+        *) echo '--- PASS: TestDevelopAdmissionACLAgainstRedis (0.01s)' ;;
+    esac
+    exit 0
+fi
 if [ "$PROBE_RESULT" = skip ]; then echo '--- SKIP: TestRequiredRedisAgainstRedis'; exit 0; fi
 if [ "$PROBE_RESULT" = missing ]; then echo 'PASS'; exit 0; fi
 case "$PWD" in
- */common) echo '--- PASS: TestRequiredRedisAgainstRedis (0.01s)'; echo '--- PASS: TestRedisReadinessAgainstRedis (0.01s)'; [ "$PROBE_RESULT" = missing-admission ] || echo '--- PASS: TestDevelopAdmissionACLAgainstRedis (0.01s)' ;;
+ */common) echo '--- PASS: TestRequiredRedisAgainstRedis (0.01s)'; echo '--- PASS: TestRedisReadinessAgainstRedis (0.01s)' ;;
  */meta/backend) if [ "$PROBE_RESULT" != missing-meta ]; then echo '--- PASS: TestScanExecutionLockAgainstRedis (0.01s)'; fi ;;
  */gateway) echo '--- PASS: TestConsumerRateLimitAgainstRedis (0.01s)' ;;
  */system/backend) echo '--- PASS: TestOAuthRateLimitAgainstRedis (0.01s)' ;;
@@ -38,11 +46,42 @@ esac
 if [ "$PROBE_RESULT" = missing-pg ]; then echo PASS; else echo '    --- PASS: TestIAMOAuthClientCredentialsAuthContextAgainstPostgres/Redis_core_outage_preserves_Token_and_grant_facts (0.01s)'; fi
 """)
             go.chmod(0o755); make.chmod(0o755)
-            for result,code in (("pass",0),("skip",1),("missing",1),("missing-admission",1),("missing-meta",1),("missing-pg",1),("missing-wiring",1)):
-                with self.subTest(result=result):
-                    run=subprocess.run(["bash",str(contract)],env={**os.environ,"PATH":str(binary)+os.pathsep+os.environ["PATH"],"PROBE_RESULT":result,
-                        "ADDP_REDIS_CORE_ENDPOINT":"127.0.0.1:6379","ADDP_REDIS_CORE_PASSWORD":"fixture-only"},capture_output=True,text=True)
-                    self.assertEqual(run.returncode,code,run.stdout+run.stderr)
+            for mode in ([], ["--client-only"]):
+                cases = {"pass": 0, "skip": 1, "missing": 1, "missing-admission": 1, "skipped-admission": 1,
+                         "missing-meta": 1, "missing-pg": 0 if mode else 1, "missing-wiring": 0 if mode else 1}
+                for result, code in cases.items():
+                    with self.subTest(mode=mode, result=result):
+                        run=subprocess.run(["bash",str(contract),*mode],env={**os.environ,"PATH":str(binary)+os.pathsep+os.environ["PATH"],"PROBE_RESULT":result,
+                            "ADDP_REDIS_CORE_ENDPOINT":"127.0.0.1:6379","ADDP_REDIS_CORE_PASSWORD":"fixture-only"},capture_output=True,text=True)
+                        self.assertEqual(run.returncode,code,run.stdout+run.stderr)
+                        if code == 0:
+                            self.assertIn("--- PASS: TestDevelopAdmissionACLAgainstRedis ", run.stdout)
+
+    def test_gate_enables_admission_for_both_providers_and_keeps_source_on_redis(self):
+        with tempfile.TemporaryDirectory(prefix="redis-core-providers-") as directory:
+            scripts = Path(directory) / "scripts/test"
+            scripts.mkdir(parents=True)
+            gate = scripts / "common-redis-core-gate.sh"
+            gate.write_bytes((ROOT / "scripts/test/common-redis-core-gate.sh").read_bytes())
+            (scripts / "redis-owned-fixture.sh").write_text("""#!/usr/bin/env bash
+set -eu
+test "$ADDP_REDIS_CORE_T2" = 1
+if [[ "$1" == --valkey ]]; then
+    test "${ADDP_REDIS_CORE_SOURCE_T2:-0}" = 0
+    test "$4" = --client-only
+    echo valkey
+else
+    test "$ADDP_REDIS_CORE_SOURCE_T2" = 1
+    test "$#" = 2
+    echo redis
+fi
+""")
+            env = dict(os.environ, ADDP_SYSTEM_POSTGRES_TEST_DSN="fixture-only")
+            env.pop("ADDP_REDIS_CORE_T2", None)
+            env.pop("ADDP_REDIS_CORE_SOURCE_T2", None)
+            run = subprocess.run(["bash", str(gate)], env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertEqual(run.stdout.splitlines(), ["valkey", "redis"])
 
     def test_missing_pg_configuration_fails_before_docker(self):
         env=dict(os.environ);env.pop("ADDP_SYSTEM_POSTGRES_TEST_DSN",None)

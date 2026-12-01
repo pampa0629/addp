@@ -23,15 +23,17 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT INT TERM
+if [[ "${1:-}" == --valkey || "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
+  DEVELOP_ADMISSION_REDIS_PASSWORD=$(openssl rand -hex 32)
+  export DEVELOP_ADMISSION_REDIS_PASSWORD
+fi
 if [[ "${1:-}" == --valkey ]]; then
   shift
   compose up -d --wait --wait-timeout 120 valkey
-  compose exec -T valkey valkey-cli --raw info server | tr -d '\r' | grep -Fx 'valkey_version:8.1.9'
+  compose exec -T valkey sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" valkey-cli --raw info server' | tr -d '\r' | grep -Fx 'valkey_version:8.1.9'
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port valkey 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 elif [[ "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
-  DEVELOP_ADMISSION_REDIS_PASSWORD=$(openssl rand -hex 32)
-  export DEVELOP_ADMISSION_REDIS_PASSWORD
   compose up -d --wait --wait-timeout 120 redis-infra
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port redis-infra 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
