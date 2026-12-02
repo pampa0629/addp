@@ -310,7 +310,7 @@ on:
         required: false
         type: string
       native_case:
-        description: Explicit cleanup-native-effects case, or infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events
+        description: Explicit cleanup-native-effects case, or mysql-target / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events
         required: false
         type: string
       graph_case:

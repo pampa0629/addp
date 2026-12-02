@@ -30,6 +30,12 @@ if [ "${ONLINE_SUITE:-}" = cleanup-native-effects ]; then
   case "${ADDP_ONLINE_NATIVE_CASE:-}" in transfer-engine|transfer-dlq-unknown|transfer-capture-unknown) native_network=1 ;; *) fail 'explicit Transfer native case required' ;; esac
 fi
 action=${1:-}
+if [[ "$action" == *-mysql || "$action" == verify-mysql-* ]]; then
+  [[ "${ONLINE_SUITE:-}" == transfer-continuous-events && "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == mysql-target ]] || fail 'isolated MySQL CDC case required'
+  ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+  source "$ROOT_DIR/business/scripts/online-continuous-mysql-fixture.sh"
+  exit $?
+fi
 case "$action" in
   stop)
     for container in "$kafka" "$pg"; do
@@ -66,7 +72,7 @@ CREATE TABLE public.continuous_scan_sibling (id bigint PRIMARY KEY, label text N
 INSERT INTO public.continuous_scan_sibling VALUES (1,'business-value-sentinel-sibling'),(2,'business-value-sentinel-sibling');
 SQL
     if [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-providers &&
-          "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-graceful-stop ]]; then
+          "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-graceful-stop && "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != mysql-target ]]; then
       kafka_network=(-p 127.0.0.1:29094:29094)
       export CONTINUOUS_KAFKA_BOOTSTRAP=127.0.0.1:29094
       if [ "$native_network" = 1 ]; then
@@ -91,7 +97,7 @@ root=Path(os.environ['ADDP_ONLINE_SECRET_DIR'])
 descriptors={
  'pg':{'name':'Hosted continuous PostgreSQL','description':'Disposable PostgreSQL CDC source and target','engine_type':'postgresql','engine_origin':'general','connection_info':{'host':os.environ['CONTINUOUS_PG_HOST'],'port':5432,'database':'continuous_fixture','user':'postgres','password':os.environ['POSTGRES_PASSWORD'],'sslmode':'disable'}},
 }
-if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') not in {'infra-broker-providers', 'infra-broker-graceful-stop'}:
+if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') not in {'infra-broker-providers', 'infra-broker-graceful-stop', 'mysql-target'}:
  descriptors['kafka']={'name':'Hosted business Kafka','description':'Disposable business Kafka continuous source','engine_type':'kafka','engine_origin':'general','connection_info':{'bootstrap_servers':os.environ['CONTINUOUS_KAFKA_BOOTSTRAP']}}
 for kind,value in descriptors.items():
  fd=os.open(root/f'continuous-{kind}.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)

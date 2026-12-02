@@ -1,0 +1,35 @@
+# Only the two API processes receive their own read-only credential directory.
+x-hosted: &hosted
+  ADDP_ONLINE_HOSTED: "1"
+  ADDP_ONLINE_TEST_RUN_ID: ${ADDP_ONLINE_TEST_RUN_ID:?required}
+services:
+  system-backend:
+    environment:
+      <<: *hosted
+      SYSTEM_MYSQL_CDC_REGISTRAR_DIR: /run/cdc-registrar
+    volumes:
+      - ${ADDP_ONLINE_SECRET_DIR:?required}/mysql-system:/run/cdc-registrar:ro
+    ports: !override ["127.0.0.1:8180:8180"]
+  transfer-backend:
+    environment:
+      <<: *hosted
+      TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR: /run/cdc-approver
+    volumes:
+      - ${ADDP_ONLINE_SECRET_DIR:?required}/mysql-transfer:/run/cdc-approver:ro
+    ports: !override ["127.0.0.1:8083:8083"]
+  transfer-continuous-worker:
+    environment: *hosted
+  gateway:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8000:8000"]
+  security-backend:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8194:8194"]
+  meta-backend:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8082:8082"]
+  meta-worker:
+    environment: *hosted
+  monitor-backend:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8100:8100"]

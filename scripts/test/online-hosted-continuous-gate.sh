@@ -7,14 +7,31 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(cd "$SCRIPT_DIR/../.." && pwd -P)
 ONLINE_SUITE=transfer-continuous-events
 HOSTED_FIXTURE_CONTAINERS=(addp-continuous-pg-online-disposable addp-continuous-kafka-online-disposable)
+continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
+if [[ "$continuous_case" == mysql-target ]]; then
+  export ADDP_ONLINE_TEST_RUN_ID="cdc-mysql-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+  HOSTED_FIXTURE_CONTAINERS+=(addp-continuous-mysql-online-disposable addp-cdc-image-registry)
+  HOSTED_FIXTURE_COMPOSE_PROJECTS=(addp-platform)
+fi
+compose_mysql_cdc() {
+  docker compose -f "$ROOT_DIR/docker-compose.yml" -f "$SCRIPT_DIR/docker-compose.continuous-mysql-t4.yml" "$@"
+}
 stop_online_fixture() {
-  run_logged bash business/scripts/online-continuous-fixture.sh stop
+  local status=0
+  if [[ "$continuous_case" == mysql-target ]]; then
+    run_logged bash business/scripts/online-continuous-fixture.sh stop-mysql || status=1
+    if docker container inspect addp-cdc-image-registry >/dev/null 2>&1; then
+      [[ $(docker inspect -f '{{ index .Config.Labels "com.addp.online-run" }}' addp-cdc-image-registry) == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || return 1
+      run_logged docker rm -fv addp-cdc-image-registry || status=1
+    fi
+  fi
+  run_logged bash business/scripts/online-continuous-fixture.sh stop || status=1
+  return "$status"
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
-continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
 case "$continuous_case" in
   full) ;;
-  infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
+  mysql-target|infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
     case "${ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER:?}" in
       redpanda|kafka) export ADDP_INFRA_MESSAGE_PROVIDER="$ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER" ;;
       *) fail 'unknown Infra broker selection' ;;
@@ -76,10 +93,48 @@ fixture_owned=1
 run_logged bash business/scripts/online-continuous-fixture.sh start
 # Reject invalid private descriptors before spending time on application builds.
 engines=(pg)
+if [[ "$continuous_case" == mysql-target ]]; then
+  run_logged bash business/scripts/online-continuous-fixture.sh start-mysql
+  engines+=(mysql)
+fi
 if [[ "$continuous_case" == full || "$continuous_case" == infra-broker-dlq ]]; then engines+=(kafka); fi
 run_logged python3 -c 'import importlib,sys; from pathlib import Path; module=importlib.import_module("scripts.test.online-engine-registration"); [module.load_descriptor(Path(sys.argv[1])/f"continuous-{kind}.json") for kind in sys.argv[2:]]' "$ADDP_ONLINE_SECRET_DIR" "${engines[@]}"
-application_owned=1
-hosted_start_native_modules -security -transfer -monitor
+if [[ "$continuous_case" == mysql-target ]]; then
+  export REGISTRY=localhost:5001 IMAGE_TAG=latest
+  export GOWORK="$ADDP_ONLINE_SECRET_DIR/go.work" GOMODCACHE="$ROOT_DIR/.gomodcache"
+  cp "$ROOT_DIR/go.work.sum" "${GOWORK}.sum"
+  go_modules=()
+  while IFS= read -r module; do go_modules+=("$ROOT_DIR/$(dirname "$module")"); done < <(git ls-files -- 'go.mod' '**/go.mod')
+  run_logged go work init "${go_modules[@]}"
+  run_logged docker run -d --name addp-cdc-image-registry --label "com.addp.online-run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -p 127.0.0.1:5001:5000 registry:2
+  curl --fail --silent --show-error --retry 20 --retry-connrefused http://127.0.0.1:5001/v2/ >/dev/null
+  services=(system-backend security-backend gateway meta-backend monitor-backend transfer-backend meta-worker transfer-continuous-worker)
+  service_list=$(IFS=,; echo "${services[*]}")
+  run_logged make build BUILD_ARGS="--arch amd64 --services $service_list"
+  run_logged make build-images IMAGE_BUILD_ARGS="--verify --services $service_list --jobs 1"
+  stop_online_application() {
+    run_logged compose_mysql_cdc down --volumes --remove-orphans || return 1
+    [[ -z $(docker ps -aq --filter label=com.docker.compose.project=addp-platform) ]]
+  }
+  application_owned=1
+  run_logged hosted_prepare_compose_database compose_mysql_cdc "$service_list"
+  unset hosted_deploy_password
+  for service in "${services[@]}"; do run_logged compose_mysql_cdc up -d --no-deps --wait "$service"; done
+  for service in system-backend transfer-backend transfer-continuous-worker; do
+    cid=$(compose_mysql_cdc ps -q "$service")
+    [[ -n "$cid" ]] || fail "missing $service"
+    # Test the filesystem of the actual receiver. The Worker must see neither identity.
+    case "$service" in
+      system-backend) check='test -r /run/cdc-registrar/pending && test ! -e /run/cdc-approver' ;;
+      transfer-backend) check='test -r /run/cdc-approver/pending && test ! -e /run/cdc-registrar' ;;
+      transfer-continuous-worker) check='test ! -e /run/cdc-approver && test ! -e /run/cdc-registrar' ;;
+    esac
+    run_logged docker exec "$cid" sh -ec "$check"
+  done
+else
+  application_owned=1
+  hosted_start_native_modules -security -transfer -monitor
+fi
 if [[ "$continuous_case" == full ]]; then
   run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
 fi

@@ -230,12 +230,12 @@ def lifecycle_events(items, terminal=None):
         require(kinds[-1] == terminal, 'events appeared after the terminal fact')
 
 
-def approve_cdc_target(approver, tenant, task_id, engine, target_name):
+def approve_cdc_target(approver, tenant, task_id, engine, target_name, *, namespace='public', namespace_type='schema'):
     path = f'{OWNER}/task-definitions/{task_id}/cdc-target-approval'
     review = approver.request('GET', path, (200,)).payload
     target = review['target']
     expected = {'tenant_id': tenant, 'task_id': task_id, 'engine_id': engine,
-                'parent_locator': f'addp://engine/{engine}/path/public?type=schema', 'table_name': target_name}
+                'parent_locator': f'addp://engine/{engine}/path/{namespace}?type={namespace_type}', 'table_name': target_name}
     require(all(target.get(k) == v for k, v in expected.items()), 'unexpected CDC approval target')
     revision = (review.get('approval') or {}).get('revision', 0)
     decision = {'target': target, 'decision': 'approve', 'reviewed_revision': revision,
@@ -243,6 +243,65 @@ def approve_cdc_target(approver, tenant, task_id, engine, target_name):
     result = approver.request('POST', path, (200,), decision).payload
     require(result['target'] == target and result['approval']['revision'] == revision + 1,
             'CDC approval did not bind the reviewed target revision')
+    return result
+
+
+def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint):
+    engine = int(os.environ['ADDP_ONLINE_CONTINUOUS_MYSQL_ENGINE_ID'])
+    require(engine > 0 and engine != pg, 'distinct MySQL target engine required')
+    config = task_config('cdc', pg, None)
+    config['target']['parent_locator'] = f'addp://engine/{engine}/path/cdc_business?type=database'
+    table = config['target']['name']
+    name = f'online-{run_id}-cdc-mysql'
+    created = mutate(client, f'{OWNER}/task-definitions', {'name': name, 'task_type':'sync', 'enabled':False,
+                     'auto_scan_metadata':False, 'batch_size':100, 'config':config}, (201,))
+    task = API.require_positive_int(created, 'id')
+    API.assert_tenant(created, tenant, 'MySQL CDC task')
+    tasks.append((task, 'cdc', name))
+    report['resources'].append(f'{OWNER}/task-definitions/{task}')
+    checkpoint()
+    fixture = ['bash', 'business/scripts/online-continuous-fixture.sh']
+    def verify(action, *ids):
+        return subprocess.run([*fixture, action, *map(str, ids)], cwd=ROOT, capture_output=True, timeout=20).returncode == 0
+    def approve():
+        return approve_cdc_target(preparer, tenant, task, engine, table, namespace='cdc_business', namespace_type='database')
+    require(verify('verify-mysql-empty'), 'saving the task changed the MySQL target')
+    approved = approve()
+    version = approved['target']['engine_version']
+    require(type(version) is int and version > 0, 'approved target engine version required')
+    key = f'{tenant}-{engine}-{version}.json'
+    private = Path(os.environ['ADDP_ONLINE_SECRET_DIR'])
+    for folder in ('mysql-system', 'mysql-transfer'):
+        (private / folder / 'pending').rename(private / folder / key)
+    first = launch(task)
+    until(lambda: verify('verify-mysql-initial'))
+    require(verify('verify-mysql-bound', tenant, task, engine, version, approved['approval']['revision']),
+            'System registration did not match the approved physical MySQL table')
+    require(physical('mutate-cdc'), 'failed to mutate owned source rows')
+    until(lambda: verify('verify-mysql-mutated'))
+    require(physical('alter-cdc'), 'failed to change the owned source schema')
+    wait_status(client, first, 'failed')
+    path = f'{OWNER}/task-definitions/{task}/schema-change'
+    change = peer.request('GET', path, (200,)).payload
+    fields = [{'source':'scan_extra','target':'scan_extra','target_type':'string','nullable':True}]
+    require(change.get('execution_id') == first and change.get('task_id') == task and change.get('approvable') is True
+            and change.get('status') == 'pending' and change.get('suggested_fields') == fields,
+            'MySQL schema drift did not block the exact task and field')
+    require(verify('verify-mysql-blocked'), 'MySQL added the blocked column before approval')
+    applied = mutate(peer, path + '/approve', {'fields': fields})
+    require(applied.get('status') == 'applied', 'approved MySQL additive field was not applied')
+    approved = approve()
+    resumed = launch(task, 'resume')
+    require(resumed != first, 'resume reused blocked execution')
+    until(lambda: verify('verify-mysql-resumed'))
+    require(verify('verify-mysql-bound', tenant, task, engine, version, approved['approval']['revision']),
+            'resumed MySQL target binding or approval revision differs')
+    report['mysql_target'] = {'source_commit':os.environ['GITHUB_SHA'], 'task_id':task, 'target_engine_id':engine,
+                              'target_version':version, 'first_execution':first, 'resumed_execution':resumed,
+                              'registration_revision':approved['approval']['revision']}
+    report['checks'].extend(['separate_mysql_api_credential_mounts', 'exact_mysql_registration_and_table_identity',
+                             'mysql_snapshot_insert_update_pk_delete', 'mysql_add_column_approval_and_resumed_write'])
+    checkpoint()
 
 
 def task_config(kind, pg, kafka):
@@ -2887,6 +2946,11 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         report['source_scan_preparation'] = {'execution_id': formal_source_scan_id,
             'principal_id': preparing_principal, 'consumer_read_denied': True, 'peer_read_denied': True}
         report['checks'].append('formal_source_catalog_scan')
+        if continuous_case == 'mysql-target':
+            phase('cdc_initial')
+            mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint)
+            phase('cleanup')
+            return
         phase('source_catalog')
         report['source_catalog_baseline'] = {}
         catalog, boundary = read_scan_catalog(pg, tenant, evidence=report['source_catalog_baseline'])
@@ -3302,7 +3366,7 @@ def main():
         require(os.environ.get('ADDP_ONLINE_TEST') == '1', 'standard Online entrypoint required')
         tenant = int(os.environ['ADDP_ONLINE_TEST_TENANT_ID'])
         case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
-        require(case in {'full', 'infra-broker-providers', 'infra-broker-graceful-stop', 'infra-broker-dlq'},
+        require(case in {'full', 'infra-broker-providers', 'infra-broker-graceful-stop', 'infra-broker-dlq', 'mysql-target'},
                 'unknown continuous acceptance case')
         needs_business_kafka = case in {'full', 'infra-broker-dlq'}
         pg = int(os.environ['ADDP_ONLINE_CONTINUOUS_PG_ENGINE_ID'])

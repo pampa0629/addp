@@ -47,6 +47,19 @@ class ContinuousRunnerTest(unittest.TestCase):
         self.assertEqual(client.calls[1][3]['reviewed_revision'], 7)
         self.assertEqual(client.calls[1][3]['target'], target)
 
+    def test_mysql_approval_requires_exact_database_locator(self):
+        target = {'tenant_id': 2, 'task_id': 3, 'engine_id': 4, 'engine_version': 9,
+                  'parent_locator': 'addp://engine/4/path/cdc_business?type=database', 'table_name': 'orders'}
+        for locator in ('addp://engine/4/path/cdc_business?type=schema', 'addp://engine/4/path/other?type=database'):
+            client = Client([{'target': dict(target, parent_locator=locator)}])
+            with self.assertRaises(M.SuiteError):
+                M.approve_cdc_target(client, 2, 3, 4, 'orders', namespace='cdc_business', namespace_type='database')
+            self.assertEqual([call[0] for call in client.calls], ['GET'])
+        response = {'target': target, 'approval': {'revision': 1}}
+        client = Client([{'target': target}, response])
+        self.assertEqual(M.approve_cdc_target(client, 2, 3, 4, 'orders', namespace='cdc_business',
+                                              namespace_type='database'), response)
+
     def mock_scan_observer(self, snapshot):
         self.enterContext(patch.dict(os.environ, {
             'ONLINE_SUITE': M.SUITE, 'ADDP_ONLINE_TEST_TENANT_ID': '2',
