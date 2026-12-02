@@ -65,7 +65,7 @@ func (h *EnrollmentHandler) List(c *gin.Context) {
 }
 
 // @Summary 创建保护纳管 | Create protection enrollment
-// @Description 使用 Meta 资源树返回的标准 DataItem locator 创建完整资源纳管；Security 自行计算 fingerprint，创建后固定返回 activating，只有 Manager、Transfer、Develop 和 Service 全部同步 enrolling 门禁并确认后才进入 enrolling | Create whole-resource enrollment from a standard DataItem locator returned by the Meta resource tree; Security computes the fingerprint and always returns activating until Manager, Transfer, Develop, and Service synchronize and acknowledge the enrolling gate
+// @Description 使用 Meta 资源树返回的标准 DataItem locator 创建完整资源纳管；Security 向 Meta 核实同租户选中项的完整身份，创建后固定返回 activating，只有 Manager、Transfer、Develop 和 Service 全部同步 enrolling 门禁并确认后才进入 enrolling | Create whole-resource enrollment from a standard DataItem locator returned by the Meta resource tree; Security resolves the exact selected identity with Meta and always returns activating until Manager, Transfer, Develop, and Service synchronize and acknowledge the enrolling gate
 // @Tags Protection Enrollment
 // @Accept json
 // @Produce json
@@ -74,6 +74,8 @@ func (h *EnrollmentHandler) List(c *gin.Context) {
 // @Failure 400 {object} map[string]string
 // @Failure 401 {object} map[string]string
 // @Failure 403 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 503 {object} map[string]string
 // @Failure 409 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @x-addp-auth-mode "permission"

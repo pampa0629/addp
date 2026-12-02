@@ -4050,12 +4050,12 @@ paths:
     post:
       consumes:
       - application/json
-      description: 使用 Meta 资源树返回的标准 DataItem locator 创建完整资源纳管；Security 自行计算 fingerprint，创建后固定返回
+      description: 使用 Meta 资源树返回的标准 DataItem locator 创建完整资源纳管；Security 向 Meta 核实同租户选中项的完整身份，创建后固定返回
         activating，只有 Manager、Transfer、Develop 和 Service 全部同步 enrolling 门禁并确认后才进入
         enrolling | Create whole-resource enrollment from a standard DataItem locator
-        returned by the Meta resource tree; Security computes the fingerprint and
-        always returns activating until Manager, Transfer, Develop, and Service synchronize
-        and acknowledge the enrolling gate
+        returned by the Meta resource tree; Security resolves the exact selected identity
+        with Meta and always returns activating until Manager, Transfer, Develop,
+        and Service synchronize and acknowledge the enrolling gate
       parameters:
       - description: DataItem 资源定位符 | DataItem resource locator
         in: body
@@ -4088,6 +4088,12 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
         "409":
           description: Conflict
           schema:
@@ -4096,6 +4102,12 @@ paths:
             type: object
         "500":
           description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string

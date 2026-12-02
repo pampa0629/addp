@@ -24,19 +24,23 @@ import (
 )
 
 var (
+	ErrEnrollmentIdentityUnavailable         = errors.New("Meta enrollment identity unavailable")
 	ErrProjectionCursorConflict              = errors.New("protection projection cursor conflict")
 	ErrNoSupportedFindingsReleaseUnavailable = errors.New("no-supported-findings release unavailable")
 	ErrDiscoveryExecutionInProgress          = errors.New("protection discovery execution in progress")
 	ErrLiveEnrollmentAlreadyExists           = errors.New("live protection enrollment already exists")
 )
 
+type EnrollmentIdentityResolver func(context.Context, uint, string) (*dataprotection.SelectedItemIdentity, error)
+
 type EnrollmentService struct {
-	db  *gorm.DB
-	now func() time.Time
+	resolve EnrollmentIdentityResolver
+	db      *gorm.DB
+	now     func() time.Time
 }
 
-func NewEnrollmentService(db *gorm.DB) *EnrollmentService {
-	return &EnrollmentService{db: db, now: time.Now}
+func NewEnrollmentService(db *gorm.DB, resolve EnrollmentIdentityResolver) *EnrollmentService {
+	return &EnrollmentService{db: db, now: time.Now, resolve: resolve}
 }
 
 func (s *EnrollmentService) Create(ctx context.Context, tenantID, userID int64, request models.CreateProtectionEnrollmentRequest) (*models.ProtectionEnrollmentResponse, error) {
@@ -44,14 +48,27 @@ func (s *EnrollmentService) Create(ctx context.Context, tenantID, userID int64, 
 	if tenantID <= 0 || userID <= 0 || err != nil || locator.EngineID == 0 || locator.ItemID == nil || *locator.ItemID == 0 || locator.NodeID != nil {
 		return nil, commonapi.ErrBadRequest
 	}
-	fullName := strings.TrimSpace(locator.FullName())
+	if s.resolve == nil {
+		return nil, ErrEnrollmentIdentityUnavailable
+	}
+	identity, err := s.resolve(ctx, uint(tenantID), request.Locator)
+	if err != nil {
+		if errors.Is(err, commonapi.ErrNotFound) || errors.Is(err, commonapi.ErrBadRequest) {
+			return nil, err
+		}
+		return nil, ErrEnrollmentIdentityUnavailable
+	}
+	if identity == nil || identity.TenantID != uint(tenantID) || identity.EngineID != locator.EngineID || identity.ItemID != *locator.ItemID || identity.ItemType != string(locator.Type) || identity.FullName == "" || identity.Fingerprint != commonmodels.GenerateItemFingerprint(identity.EngineID, identity.FullName) {
+		return nil, ErrEnrollmentIdentityUnavailable
+	}
+	fullName := identity.FullName
 	itemType := strings.TrimSpace(string(locator.Type))
 	if fullName == "" || itemType == "" || resourcetree.IsRootResourceType(locator.Type) {
 		return nil, commonapi.ErrBadRequest
 	}
 	target := dataprotection.ResourceReference{
 		OwnerModule: "meta", ResourceType: "data_item",
-		ResourceIdentity: commonmodels.GenerateItemFingerprint(locator.EngineID, fullName),
+		ResourceIdentity: identity.Fingerprint,
 	}
 	now := s.now().UTC()
 	deadline, err := protectionValidityDeadline(request.ValidityMode, request.ExpiresAt, now, true)

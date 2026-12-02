@@ -397,7 +397,7 @@ func prepareDiscoveryEventFinding(t *testing.T, db *gorm.DB) (*DiscoveryService,
 	if _, err := definitions.CreateBaseline(models.ProtectionBaselineRequest{SensitiveDataTypeID: dataType.ID, SecurityGradeID: grade.ID, Effect: dataprotection.EffectMask, Algorithm: dataprotection.AlgorithmKeepPrefixSuffixV2, Parameters: map[string]any{"prefix_runes": 3, "suffix_runes": 4, "mask_rune": "*"}, AllowedAlgorithms: []string{dataprotection.AlgorithmKeepPrefixSuffixV2}, InvalidValueEffect: dataprotection.EffectSuppress}, 7, 11); err != nil {
 		t.Fatal(err)
 	}
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)

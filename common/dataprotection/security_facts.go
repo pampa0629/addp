@@ -40,3 +40,17 @@ func (f DataItemSecurityFacts) Validate() error {
 	}
 	return nil
 }
+
+// SelectedItemRequest identifies the single item selected for protection enrollment.
+type SelectedItemRequest struct {
+	Locator string `json:"locator" binding:"required"`
+}
+
+type SelectedItemIdentity struct {
+	TenantID    uint   `json:"tenant_id"`
+	EngineID    uint   `json:"engine_id"`
+	ItemID      uint   `json:"item_id"`
+	ItemType    string `json:"item_type"`
+	FullName    string `json:"full_name"`
+	Fingerprint string `json:"fingerprint"`
+}

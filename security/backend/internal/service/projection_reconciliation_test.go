@@ -37,7 +37,7 @@ func TestReconcileStructuredOwnerProjectionsUpgradesLegacyEnrollmentOnce(t *test
 		t.Fatal(err)
 	}
 
-	created, err := NewEnrollmentService(db).Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
+	created, err := NewEnrollmentService(db, testEnrollmentIdentity).Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,17 +83,17 @@ func TestReconcileStructuredOwnerProjectionsUpgradesLegacyEnrollmentOnce(t *test
 	if err != nil || reconciled != len(requiredProtectionOwnerContracts)-1 {
 		t.Fatalf("reconciled = %d, err=%v", reconciled, err)
 	}
-	changes, err := NewEnrollmentService(db).ListChanges(context.Background(), 7, "develop", "", 20)
+	changes, err := NewEnrollmentService(db, testEnrollmentIdentity).ListChanges(context.Background(), 7, "develop", "", 20)
 	if err != nil || len(changes.Changes) != 2 {
 		t.Fatalf("develop changes = %#v, err=%v", changes, err)
 	}
 	requireDevelopQueryProjection(t, changes.Changes[1].Projection, dataprotection.EffectMask)
-	serviceChanges, err := NewEnrollmentService(db).ListChanges(context.Background(), 7, "service", "", 20)
+	serviceChanges, err := NewEnrollmentService(db, testEnrollmentIdentity).ListChanges(context.Background(), 7, "service", "", 20)
 	if err != nil || len(serviceChanges.Changes) != 2 {
 		t.Fatalf("service changes = %#v, err=%v", serviceChanges, err)
 	}
 	requireServiceExecuteProjection(t, serviceChanges.Changes[1].Projection, dataprotection.EffectMask)
-	transferChanges, err := NewEnrollmentService(db).ListChanges(context.Background(), 7, "transfer", "", 20)
+	transferChanges, err := NewEnrollmentService(db, testEnrollmentIdentity).ListChanges(context.Background(), 7, "transfer", "", 20)
 	if err != nil || len(transferChanges.Changes) != 2 {
 		t.Fatalf("transfer changes = %#v, err=%v", transferChanges, err)
 	}

@@ -277,7 +277,7 @@ func assertAccessTargetSynchronization(t *testing.T, db *gorm.DB, requests *Acce
 		}
 		check(false)
 	}
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	changes, err := enrollments.ListChanges(ctx, 7, managerProtectionOwner, "", 100)
 	if err != nil {
 		t.Fatal(err)

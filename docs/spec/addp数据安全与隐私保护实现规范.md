@@ -48,7 +48,7 @@ Security 中所有 Finding、Assessment、Enrollment 和 Policy 必须使用同�
 
 `owner_module` 为稳定小写模块名，`resource_type` 与 `resource_identity` 取 Owner 公开的类型和规范身份。`component_key` 可空，非空时由 Owner 字段契约提供。Tenant 取可信 AuthContext 或 Service Token Context。引用无 CatalogEntry ID、ResourceLocator、URL、物理表名或自报 Tenant。
 
-创建仅收标准 DataItem locator。服务端核 engine_id、leaf、路径与 item_id，用 engine_id + full_name 重算 fingerprint，保存 `{meta, data_item, fingerprint}`。Enrollment 绑定整个 DataItem，不保存原 locator 或 component_key。组件由 Detector 发现或从服务端核实的字段选择。冻结 engine_id、item_type、full_name 供展示、审计与 v5 归属核验，不作资源存在、现行结构或权限证明。
+创建仅收标准 DataItem locator。Security 使用现有 `meta.security_facts.read` 机器权限，向 Meta 核实同租户选定的 engine_id、item_id、叶子类型和完整路径。Meta 仅返回该项的规范身份；不存在、路径不匹配或 Meta 不可用时无法创建登记。按 Meta 返回的 engine_id + full_name 核对 fingerprint，保存 `{meta, data_item, fingerprint}`。Enrollment 绑定整个 DataItem，不保存原 locator 或 component_key。组件由 Detector 发现或从服务端核实的字段选择。冻结 engine_id、item_type、full_name 供展示、审计与 v5 归属核验，不作资源存在、现行结构或权限证明。
 
 Assessment 另冻源版本或结构指纹、观测时刻及快照 Hash。两类快照都排除完整 Meta attributes 和样本。资源消失或换版保留历史，Policy 待复核，Owner 按已同步的严格规则处理，失配时按[共用准入](#请求准入与实际输出)拒绝，不按名、路径相似性或 Catalog 来源改绑。
 

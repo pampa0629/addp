@@ -16,7 +16,7 @@ func TestGraphOwnerProjectionReconciliation(t *testing.T) {
 }
 func assertGraphOwnerProjectionReconciliation(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	svc := NewEnrollmentService(db)
+	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	now := time.Now().UTC()
 	for i, state := range []string{models.EnrollmentStateActivating, models.EnrollmentStateEnrolling, models.EnrollmentStateActive, models.EnrollmentStateReleasing, models.EnrollmentStateReleased} {
 		created, err := svc.Create(t.Context(), 73, 11, testDataItemEnrollmentRequest(uint(800+i), resourcetree.TypeGraph, "graph.backfill"))
@@ -111,7 +111,7 @@ func TestGraphProjectionDoesNotAdvertiseFieldMaskingOrExemption(t *testing.T) {
 	if _, err := NewAssessmentService(db, nil).ReviewFinding(t.Context(), 7, 21, finding.ID, models.FindingReviewRequest{Decision: models.FindingReviewDecisionConfirm, Rationale: "确认保护"}); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := NewEnrollmentService(db).ListChanges(t.Context(), 7, graphProtectionOwner, "", 20)
+	changes, err := NewEnrollmentService(db, testEnrollmentIdentity).ListChanges(t.Context(), 7, graphProtectionOwner, "", 20)
 	if err != nil || len(changes.Changes) < 2 {
 		t.Fatal("Graph feed missing", err)
 	}

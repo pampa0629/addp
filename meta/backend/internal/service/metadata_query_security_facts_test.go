@@ -1,6 +1,11 @@
 package service
 
 import (
+	"context"
+	"errors"
+	commonmodels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
+	"gorm.io/gorm"
 	"testing"
 	"time"
 
@@ -50,5 +55,30 @@ func TestGetDocumentSecurityFactsDoesNotFabricateEmptyTableSnapshot(t *testing.T
 	}
 	if len(facts.Fields) != 0 || facts.SourceSnapshotHash != "" {
 		t.Fatalf("document facts = %#v", facts)
+	}
+}
+
+func TestResolveProtectionItemChecksExactPathAndTenant(t *testing.T) {
+	db := metatest.OpenMetadataDB(t)
+	node := models.MetaNode{TenantID: 7, EngineID: 11, NodeType: "namespace", Name: "a.b", FullName: "a.b"}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	item := models.MetaItem{TenantID: 7, EngineID: 11, NodeID: node.ID, ItemType: "table", Name: "sales", FullName: "a.b/sales", Fingerprint: commonmodels.GenerateItemFingerprint(11, "a.b/sales")}
+	if err := db.Create(&item).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := NewMetadataQueryService(db)
+	loc := resourcetree.ResourceLocator{EngineID: 11, Path: []string{"a.b", "sales"}, Type: resourcetree.TypeTable, ItemID: &item.ID}
+	identity, err := s.ResolveProtectionItem(context.Background(), 7, loc.ToURI())
+	if err != nil || identity.Fingerprint != item.Fingerprint {
+		t.Fatalf("identity %v: %v", identity, err)
+	}
+	if _, err = s.ResolveProtectionItem(context.Background(), 8, loc.ToURI()); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("cross-tenant: %v", err)
+	}
+	loc.Path = []string{"a", "b", "sales"}
+	if _, err = s.ResolveProtectionItem(context.Background(), 7, loc.ToURI()); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("substituted namespace: %v", err)
 	}
 }

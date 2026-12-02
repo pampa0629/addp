@@ -178,7 +178,7 @@ func TestManualAssessmentUsesCurrentMetaComponentAndCanBeRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(2, resourcetree.TypeTable, "outdoor.ods_outdoor_activity_members"))
 	if err != nil {
 		t.Fatal(err)
@@ -354,7 +354,7 @@ func prepareReviewablePhoneFindingOnDB(t *testing.T, db *gorm.DB) (*gorm.DB, *En
 	if _, err := definitions.CreateDetector(models.DetectorRequest{CapabilityKey: models.FindingDetectorPhoneMetadataV2, SensitiveDataTypeID: dataType.ID, ConfidenceThreshold: 0.9}, 7, 11); err != nil {
 		t.Fatal(err)
 	}
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)

@@ -18,6 +18,8 @@ func respondError(c *gin.Context, err error) {
 	status := commonapi.MapErrorToHTTPStatus(err)
 	key := securityi18n.MsgOperationFailed
 	switch {
+	case errors.Is(err, service.ErrEnrollmentIdentityUnavailable):
+		status = http.StatusServiceUnavailable
 	case errors.Is(err, repository.ErrVersionConflict):
 		status, key = http.StatusConflict, securityi18n.MsgVersionConflict
 	case errors.Is(err, commonapi.ErrBadRequest):

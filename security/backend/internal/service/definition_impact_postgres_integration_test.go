@@ -61,7 +61,7 @@ func TestEnrollmentLifecycleAgainstPostgres(t *testing.T) {
 	assertResourceProtectionValidity(t, tx)
 	assertGraphOwnerProjectionReconciliation(t, tx)
 
-	service := NewEnrollmentService(tx)
+	service := NewEnrollmentService(tx, testEnrollmentIdentity)
 	created, err := service.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(2, resourcetree.TypeTable, "business.customers"))
 	if err != nil {
 		t.Fatal(err)
@@ -384,7 +384,7 @@ func TestProtectionExemptionAssessmentRevisionAgainstPostgres(t *testing.T) {
 
 func createPostgresImpactEnrollment(t *testing.T, db *gorm.DB, dataTypeID int64, identity, snapshotHash string) models.ProtectionEnrollment {
 	t.Helper()
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeTable, "public."+identity))
 	if err != nil {
 		t.Fatal(err)

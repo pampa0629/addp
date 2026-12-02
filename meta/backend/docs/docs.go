@@ -2449,6 +2449,70 @@ const docTemplate = `{
                 ]
             }
         },
+        "/runtime/data-items/security-identity": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅供同租户 addp-security 核对选中项的引擎、数据项 ID 和完整路径，返回 Meta 规范身份 | Restricted to addp-security in the same tenant; verifies the selected engine, item ID and full path and returns its Meta identity",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Meta Runtime"
+                ],
+                "summary": "核实选定保护数据项 | Resolve selected protection item",
+                "parameters": [
+                    {
+                        "description": "选中项 | Selected item",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dataprotection.SelectedItemRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "规范身份 | Canonical identity",
+                        "schema": {
+                            "$ref": "#/definitions/dataprotection.SelectedItemIdentity"
+                        }
+                    },
+                    "400": {
+                        "description": "无效定位 | Invalid locator",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "选中项不存在 | Selected item not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "500": {
+                        "description": "内部错误 | Internal error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "meta.security_facts.read"
+                ]
+            }
+        },
         "/runtime/data-items/{fingerprint}/security-facts": {
             "get": {
                 "security": [
@@ -5246,6 +5310,40 @@ const docTemplate = `{
                 },
                 "truncated": {
                     "type": "boolean"
+                }
+            }
+        },
+        "dataprotection.SelectedItemIdentity": {
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "integer"
+                },
+                "fingerprint": {
+                    "type": "string"
+                },
+                "full_name": {
+                    "type": "string"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "item_type": {
+                    "type": "string"
+                },
+                "tenant_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dataprotection.SelectedItemRequest": {
+            "type": "object",
+            "required": [
+                "locator"
+            ],
+            "properties": {
+                "locator": {
+                    "type": "string"
                 }
             }
         },

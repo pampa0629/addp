@@ -32,7 +32,7 @@ func assertGraphEnrollmentUsesCanonicalCatalogIdentity(t *testing.T, db *gorm.DB
 	} {
 		engineID, itemID := uint(741+index), uint(578+index)
 		locator := &resourcetree.ResourceLocator{EngineID: engineID, Path: test.path, Type: resourcetree.TypeGraph, ItemID: &itemID}
-		created, err := NewEnrollmentService(db).Create(context.Background(), 7, 11, models.CreateProtectionEnrollmentRequest{Locator: locator.ToURI()})
+		created, err := NewEnrollmentService(db, testEnrollmentIdentity).Create(context.Background(), 7, 11, models.CreateProtectionEnrollmentRequest{Locator: locator.ToURI()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,7 +48,7 @@ func TestEnrollmentSearchAndProjectionValidity(t *testing.T) {
 
 func assertEnrollmentSearchAndProjectionValidity(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	svc := NewEnrollmentService(db)
+	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	start := time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)
 	now := start
 	svc.now = func() time.Time { return now }
@@ -125,7 +125,7 @@ func assertEnrollmentSearchAndProjectionValidity(t *testing.T, db *gorm.DB) {
 
 func TestEnrollmentRequiresEveryOwnerAcknowledgementBeforeEnrolling(t *testing.T) {
 	db := openSecurityTestDB(t)
-	svc := NewEnrollmentService(db)
+	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	now := time.Date(2026, 9, 1, 8, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return now }
 
@@ -387,7 +387,7 @@ func assertExplicitRediscoveryRenewal(t *testing.T, changedSchema bool) {
 
 func TestEnrollmentReleaseWaitsForEveryOwnerAndRemovesFeedProjection(t *testing.T) {
 	db := openSecurityTestDB(t)
-	svc := NewEnrollmentService(db)
+	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := svc.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)
@@ -431,7 +431,7 @@ func TestEnrollmentReleaseWaitsForEveryOwnerAndRemovesFeedProjection(t *testing.
 
 func TestReleasedEnrollmentCanCreateANewProtectionLifecycle(t *testing.T) {
 	db := openSecurityTestDB(t)
-	svc := NewEnrollmentService(db)
+	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := svc.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)
@@ -520,7 +520,7 @@ func TestZeroFindingDiscoverySummaryAndAuditedRelease(t *testing.T) {
 
 func TestEnrollmentListSeparatesCurrentAndReleasedHistory(t *testing.T) {
 	db := openSecurityTestDB(t)
-	svc := NewEnrollmentService(db)
+	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	current, err := svc.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)
@@ -607,7 +607,7 @@ func TestNoSupportedFindingsReleaseRejectsStaleOrUnsupportedEvidence(t *testing.
 }
 
 func TestEnrollmentRejectsInvalidLocatorAndForgedCursor(t *testing.T) {
-	svc := NewEnrollmentService(openSecurityTestDB(t))
+	svc := NewEnrollmentService(openSecurityTestDB(t), testEnrollmentIdentity)
 	_, err := svc.Create(context.Background(), 7, 11, models.CreateProtectionEnrollmentRequest{Locator: "not-a-locator"})
 	if !errors.Is(err, commonapi.ErrBadRequest) {
 		t.Fatalf("create error = %v, want bad request", err)
@@ -623,7 +623,7 @@ func TestEnrollmentRejectsInvalidLocatorAndForgedCursor(t *testing.T) {
 func prepareZeroFindingEnrollment(t *testing.T) (*gorm.DB, *EnrollmentService, *models.ProtectionEnrollmentResponse) {
 	t.Helper()
 	db := openSecurityTestDB(t)
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeTable, "outdoor.ods_outdoor_persons"))
 	if err != nil {
 		t.Fatal(err)
@@ -672,7 +672,7 @@ func TestResourceProtectionValidity(t *testing.T) {
 func assertResourceProtectionValidity(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	ctx := context.Background()
-	svc := NewEnrollmentService(db)
+	svc := NewEnrollmentService(db, testEnrollmentIdentity)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	svc.now = func() time.Time { return now }
 	row, err := svc.Create(ctx, 7, 11, testDataItemEnrollmentRequest(97, resourcetree.TypeTable, "validity.accounts"))
@@ -889,5 +889,38 @@ func TestActiveValidityUpdatePreservesRulesAndBoundsPlaintext(t *testing.T) {
 		if owner.ProjectionState != "active" || owner.ExpiresAt != nil {
 			t.Fatal("explicit permanent update did not restore current rules")
 		}
+	}
+}
+
+func TestCreateRefusesUnverifiedSelectedItem(t *testing.T) {
+	db := openSecurityTestDB(t)
+	req := testDataItemEnrollmentRequest(8, resourcetree.TypeTable, "public.selected")
+	for _, tc := range []struct {
+		name    string
+		resolve EnrollmentIdentityResolver
+		want    error
+	}{
+		{"missing", func(context.Context, uint, string) (*dataprotection.SelectedItemIdentity, error) {
+			return nil, commonapi.ErrNotFound
+		}, commonapi.ErrNotFound},
+		{"unavailable", func(context.Context, uint, string) (*dataprotection.SelectedItemIdentity, error) {
+			return nil, errors.New("upstream offline")
+		}, ErrEnrollmentIdentityUnavailable},
+		{"substituted", func(ctx context.Context, tenant uint, raw string) (*dataprotection.SelectedItemIdentity, error) {
+			identity, err := testEnrollmentIdentity(ctx, tenant, raw)
+			identity.ItemID++
+			return identity, err
+		}, ErrEnrollmentIdentityUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewEnrollmentService(db, tc.resolve).Create(context.Background(), 7, 11, req)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+	var count int64
+	if err := db.Model(&models.ProtectionEnrollment{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("unverified enrollments %d: %v", count, err)
 	}
 }

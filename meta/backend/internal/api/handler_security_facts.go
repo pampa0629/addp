@@ -2,6 +2,10 @@ package api
 
 import (
 	"errors"
+	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/dataprotection"
+	middlewarei18n "github.com/addp/common/middleware/i18n"
+	metai18n "github.com/addp/meta/i18n"
 	"net/http"
 	"strings"
 
@@ -39,4 +43,40 @@ func (h *Handler) GetDataItemSecurityFacts(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, facts)
+}
+
+// ResolveProtectionItem godoc
+// @Summary 核实选定保护数据项 | Resolve selected protection item
+// @Description 仅供同租户 addp-security 核对选中项的引擎、数据项 ID 和完整路径，返回 Meta 规范身份 | Restricted to addp-security in the same tenant; verifies the selected engine, item ID and full path and returns its Meta identity
+// @Tags Meta Runtime
+// @Accept json
+// @Produce json
+// @Param request body dataprotection.SelectedItemRequest true "选中项 | Selected item"
+// @Success 200 {object} dataprotection.SelectedItemIdentity "规范身份 | Canonical identity"
+// @Failure 400 {object} map[string]interface{} "无效定位 | Invalid locator"
+// @Failure 404 {object} map[string]interface{} "选中项不存在 | Selected item not found"
+// @Failure 500 {object} map[string]interface{} "内部错误 | Internal error"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["meta.security_facts.read"]
+// @Router /runtime/data-items/security-identity [post]
+// @Security BearerAuth
+func (h *Handler) ResolveProtectionItem(c *gin.Context) {
+	var request dataprotection.SelectedItemRequest
+	if c.ShouldBindJSON(&request) != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, middlewarei18n.T(c, middlewarei18n.MsgInvalidParams))
+		return
+	}
+	identity, err := h.metadataQueryService.ResolveProtectionItem(c.Request.Context(), commonAuth.GetTenantID(c), request.Locator)
+	if err != nil {
+		switch {
+		case errors.Is(err, commonapi.ErrBadRequest):
+			commonapi.RespondError(c, http.StatusBadRequest, middlewarei18n.T(c, middlewarei18n.MsgInvalidParams))
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			commonapi.RespondError(c, http.StatusNotFound, middlewarei18n.T(c, metai18n.MsgItemSnapshotNotFound))
+		default:
+			commonapi.RespondError(c, http.StatusInternalServerError, middlewarei18n.T(c, metai18n.MsgItemSnapshotReadFailed))
+		}
+		return
+	}
+	c.JSON(http.StatusOK, identity)
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
 	commonExecution "github.com/addp/common/execution"
@@ -888,5 +889,40 @@ func (c *MetaClient) GetItemSpatialMetadataByID(ctx context.Context, itemID uint
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 
+	return &result, nil
+}
+
+// ResolveProtectionItem is the Security enrollment owner's exact, tenant-bound lookup.
+func (c *MetaClient) ResolveProtectionItem(ctx context.Context, raw string) (*dataprotection.SelectedItemIdentity, error) {
+	if c == nil || c.tenantID == nil || *c.tenantID == 0 {
+		return nil, errors.New("Meta protection identity requires a tenant context")
+	}
+	body, err := json.Marshal(dataprotection.SelectedItemRequest{Locator: raw})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/meta/runtime/data-items/security-identity", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusBadRequest:
+		return nil, commonapi.ErrBadRequest
+	case http.StatusNotFound:
+		return nil, commonapi.ErrNotFound
+	case http.StatusOK:
+	default:
+		return nil, fmt.Errorf("Meta selected item identity returned HTTP %d", response.StatusCode)
+	}
+	var result dataprotection.SelectedItemIdentity
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		return nil, err
+	}
 	return &result, nil
 }

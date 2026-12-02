@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/addp/common/dataprotection"
 	"log"
 	"net"
 	"os"
@@ -53,7 +54,9 @@ func main() {
 	systemClient := commonclient.NewSystemServiceClient(cfg.SystemURL, tokenSource, nil)
 	metaClient := commonclient.NewMetaClient(cfg.MetaURL, tokenSource)
 	definitions := service.NewDefinitionService(db)
-	enrollments := service.NewEnrollmentService(db)
+	enrollments := service.NewEnrollmentService(db, func(ctx context.Context, tenantID uint, raw string) (*dataprotection.SelectedItemIdentity, error) {
+		return metaClient.WithTenantID(tenantID).ResolveProtectionItem(ctx, raw)
+	})
 	discoveries := service.NewDiscoveryService(db, nil)
 	assessments := service.NewAssessmentService(db, func(tenantID uint) service.SecurityFactsReader { return metaClient.WithTenantID(tenantID) })
 	policies := service.NewPolicyService(db)

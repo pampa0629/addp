@@ -186,7 +186,7 @@ func TestStructuredMetadataFindingCompilesGenericSuppressionForEveryStructuredOu
 				t.Fatal(err)
 			}
 
-			enrollments := NewEnrollmentService(db)
+			enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 			created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(2, resourcetree.TypeTable, "business.customers"))
 			if err != nil {
 				t.Fatal(err)
@@ -301,7 +301,7 @@ func TestDiscoveryCreatesValueFreeFindingAndManagerActiveProjection(t *testing.T
 		t.Fatal(err)
 	}
 
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)
@@ -605,7 +605,7 @@ func TestDocumentDiscoveryCreatesSearchIndexProjectionWithoutPersistingSampleTex
 		t.Fatal(err)
 	}
 
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeFile, "documents/contact.txt"))
 	if err != nil {
 		t.Fatal(err)
@@ -718,7 +718,7 @@ func TestDetectorBindingControlsDiscoveryWithoutSensitiveTypeCodeFallback(t *tes
 		t.Fatal(err)
 	}
 
-	enrollments := NewEnrollmentService(db)
+	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
 	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)

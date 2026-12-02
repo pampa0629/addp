@@ -104,6 +104,7 @@ func SetupRouter(cfg *config.Config, db *gorm.DB, engineService *service.EngineS
 		// 元数据相关
 		api.GET("/engines/:engine_id/items", permission(metaauthorization.PermissionMetaCatalogRead), handler.ListEngineItems)
 		api.GET("/data-items/changes", auth.MustNewServiceClientGuard("addp-catalog"), permission(metaauthorization.PermissionMetaCatalogRead), handler.ListDataItemChanges)
+		api.POST("/runtime/data-items/security-identity", auth.MustNewServiceClientGuard("addp-security"), permission(metaauthorization.PermissionMetaSecurityFactsRead), handler.ResolveProtectionItem)
 		api.GET("/runtime/data-items/:fingerprint/security-facts", auth.MustNewServiceClientGuard("addp-security"), permission(metaauthorization.PermissionMetaSecurityFactsRead), handler.GetDataItemSecurityFacts)
 		api.GET("/runtime/data-items/:fingerprint/security-sample", auth.MustNewServiceClientGuard("addp-security"), permission(metaauthorization.PermissionMetaSecurityFactsRead), handler.GetDataItemSecuritySample)
 		registerDataItemAuthorizationFactsRoute(api, handler)

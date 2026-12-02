@@ -1,8 +1,14 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	commonapi "github.com/addp/common/api"
+	commonModels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
+	"slices"
+	"strings"
 
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
@@ -209,4 +215,48 @@ func (s *MetadataQueryService) GetItemAncestors(tenantID, itemID uint) (*models.
 		Item:      metaquery.ToMetaItemLite(item),
 		Ancestors: ancestors,
 	}, nil
+}
+
+// ResolveProtectionItem obtains the name and fingerprint from the exact Meta
+// record. The caller supplies a locator to verify, never an identity to persist.
+func (s *MetadataQueryService) ResolveProtectionItem(ctx context.Context, tenantID uint, raw string) (*dataprotection.SelectedItemIdentity, error) {
+	loc, err := resourcetree.ParseURI(raw)
+	if err != nil || tenantID == 0 || loc.EngineID == 0 || loc.ItemID == nil || loc.NodeID != nil || len(loc.Path) == 0 || resourcetree.IsRootResourceType(loc.Type) {
+		return nil, commonapi.ErrBadRequest
+	}
+	var item models.MetaItem
+	err = s.db.WithContext(ctx).Select("id", "tenant_id", "engine_id", "node_id", "item_type", "name", "full_name", "fingerprint").
+		Where("tenant_id = ? AND engine_id = ? AND id = ? AND deleted_at IS NULL", tenantID, loc.EngineID, *loc.ItemID).First(&item).Error
+	if err != nil {
+		return nil, err
+	}
+	if string(loc.Type) != item.ItemType || item.Fingerprint != commonModels.GenerateItemFingerprint(item.EngineID, item.FullName) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	switch loc.Type {
+	case resourcetree.TypeObject, resourcetree.TypeFile:
+		if !slices.Equal(strings.Split(item.FullName, "/"), loc.Path) {
+			return nil, gorm.ErrRecordNotFound
+		}
+	default:
+		var parent models.MetaNode
+		if err = s.db.WithContext(ctx).Where("tenant_id = ? AND engine_id = ? AND id = ? AND deleted_at IS NULL", tenantID, item.EngineID, item.NodeID).First(&parent).Error; err != nil {
+			return nil, err
+		}
+		nodes, err := s.nodeAncestorChain(tenantID, parent)
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(nodes)+1)
+		for _, node := range nodes {
+			if node.FullName != "" {
+				names = append(names, node.Name)
+			}
+		}
+		names = append(names, item.Name)
+		if !slices.Equal(names, loc.Path) {
+			return nil, gorm.ErrRecordNotFound
+		}
+	}
+	return &dataprotection.SelectedItemIdentity{TenantID: tenantID, EngineID: item.EngineID, ItemID: item.ID, ItemType: item.ItemType, FullName: item.FullName, Fingerprint: item.Fingerprint}, nil
 }

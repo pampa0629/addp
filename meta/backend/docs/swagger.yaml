@@ -448,6 +448,28 @@ definitions:
       truncated:
         type: boolean
     type: object
+  dataprotection.SelectedItemIdentity:
+    properties:
+      engine_id:
+        type: integer
+      fingerprint:
+        type: string
+      full_name:
+        type: string
+      item_id:
+        type: integer
+      item_type:
+        type: string
+      tenant_id:
+        type: integer
+    type: object
+  dataprotection.SelectedItemRequest:
+    properties:
+      locator:
+        type: string
+    required:
+    - locator
+    type: object
   datatype.CRSDefinition:
     properties:
       definition:
@@ -3549,6 +3571,50 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - meta.authorization_facts.read
+  /runtime/data-items/security-identity:
+    post:
+      consumes:
+      - application/json
+      description: 仅供同租户 addp-security 核对选中项的引擎、数据项 ID 和完整路径，返回 Meta 规范身份 | Restricted
+        to addp-security in the same tenant; verifies the selected engine, item ID
+        and full path and returns its Meta identity
+      parameters:
+      - description: 选中项 | Selected item
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dataprotection.SelectedItemRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 规范身份 | Canonical identity
+          schema:
+            $ref: '#/definitions/dataprotection.SelectedItemIdentity'
+        "400":
+          description: 无效定位 | Invalid locator
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: 选中项不存在 | Selected item not found
+          schema:
+            additionalProperties: true
+            type: object
+        "500":
+          description: 内部错误 | Internal error
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 核实选定保护数据项 | Resolve selected protection item
+      tags:
+      - Meta Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - meta.security_facts.read
   /runtime/manager-uploads/{upload_id}/basic-scan:
     get:
       description: 仅固定 System 运行身份；只读 Meta 既有扫描结果，不回源、不创建任务或授权 | Fixed System Runtime
