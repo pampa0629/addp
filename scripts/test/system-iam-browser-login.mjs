@@ -64,7 +64,9 @@ try {
     const metrics = await installMetricApplicationBackend(context, {
       mockSystem: false,
       permissions: ['workbench.data_application.execute'],
-      configure(draft) {
+      configure(draft, descriptors) {
+        // Serve the published query operations inside this isolated login fixture.
+        for (const descriptor of Object.values(descriptors)) descriptor.published_origin = origin.origin
         draft.snapshot.parameter_presets = [{
           key: 'monthly', name: 'Monthly', parameter_values: { shared_grain: 'month', direction: 'both' },
         }]
