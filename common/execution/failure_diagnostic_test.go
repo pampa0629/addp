@@ -428,6 +428,8 @@ func TestLineWorkflowDiagnosticSurvivesObservationWithOnlyFixedContext(t *testin
 		{"raster_sample_lines", "operator_raster_line_sample_spacing", "spacing_metres", ""},
 		{"raster_sample_lines", "operator_raster_sample_alpha", "band", ""},
 		{"raster_sample_points", "operator_raster_sample_method", "method", ""},
+		{"raster_vector_zonal_statistics", "operator_vector_zonal_weight_grid", "weights_raster", ""},
+		{"raster_vector_zonal_statistics", "operator_vector_zonal_summary_percentiles", "percentiles", ""},
 	} {
 		operator := map[string]interface{}{"node_index": 1, "operator_id": tc.id, "parameter": tc.parameter}
 		if tc.field != "" {

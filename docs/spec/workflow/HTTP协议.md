@@ -211,6 +211,8 @@ Manifest 固定 `schema_version=addp.workflow.private-files/v2`，包含十进�
 
 点位栅格采样（`raster_sample_points`）与沿线栅格采样（`raster_sample_lines`）的节点诊断组合见 [OpenAPI 的 `WorkflowInputDiagnostic`](../../../engines/docs/workflow-engine-api-v1.yaml)。波段及 alpha 定位到 `band`，采样方法定位到 `method`，几何及输出列冲突定位到 `input_gdf`，栅格网格及采样值精度定位到 `input_raster`。沿线间距和编号分别定位到 `spacing_metres` 和 `id_field`。CRS 冲突及无法定位单一参数的沿线里程或坐标数值错误省略 `parameter`。这些组合均省略 `field`。
 
+矢量面分区统计（`raster_vector_zonal_statistics`）按同一契约报告分类频数、百分位、外部权重和面积权重的已知输入拒绝。波段与数据源按实际角色绑定，统计列冲突绑定 `input_gdf`，跨输入 CRS 或互斥关系省略 `parameter`。输出字段仍由固定原因及登记参数描述。Develop 按冻结提交语言解析原节点消息，完整组合以 OpenAPI 的 `WorkflowInputDiagnostic` 为准。
+
 ## 标准错误码
 
 扩展工作流引擎返回失败时应使用对应的 HTTP 4xx/5xx 状态码，并在响应体中提供 `status="failed"`、`error_code` 和 `error`。调用方仍必须把标准响应体中的 `status="failed"` 或 `status="error"` 视为失败，即使运行时错误地返回了 HTTP 2xx；不得仅凭 HTTP 2xx 将工作流或 direct 调用标记为成功。

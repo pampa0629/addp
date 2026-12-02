@@ -451,6 +451,138 @@ other = "Lines and raster require the same explicit two-dimensional projected CR
 [develop.workflow.operator_raster_line_sample_numeric]
 other = "Line sampling length, chainage or coordinates exceed finite Float64 range; nonzero distances and distinct chainages must remain representable"
 
+[develop.workflow.operator_vector_zonal_summary_crs_missing]
+other = "CRS must be explicit and non-empty"
+
+[develop.workflow.operator_vector_zonal_summary_crs_invalid]
+other = "Invalid CRS"
+
+[develop.workflow.operator_vector_zonal_summary_grid_missing]
+other = "Raster requires a geotransform"
+
+[develop.workflow.operator_vector_zonal_summary_grid]
+other = "Raster grid must have a finite invertible geotransform"
+
+[develop.workflow.operator_vector_zonal_summary_band]
+other = "band must be a valid one-based index"
+
+[develop.workflow.operator_vector_zonal_summary_complex]
+other = "Complex-valued bands are not supported by numeric analysis"
+
+[develop.workflow.operator_vector_zonal_summary_gdf]
+other = "input_gdf must be a GeoDataFrame"
+
+[develop.workflow.operator_vector_zonal_summary_active_geometry]
+other = "input_gdf must have an active geometry column"
+
+[develop.workflow.operator_vector_zonal_summary_geometry]
+other = "Raster polygon analysis requires valid non-empty finite two-dimensional Polygon or MultiPolygon geometry"
+
+[develop.workflow.operator_vector_zonal_summary_coverage]
+other = "all_touched must be a boolean"
+
+[develop.workflow.operator_vector_zonal_summary_prefix]
+other = "field_prefix must be a string"
+
+[develop.workflow.operator_vector_zonal_summary_columns]
+other = "Statistics columns must not overwrite input columns"
+
+[develop.workflow.operator_vector_zonal_summary_crs]
+other = "Vector zones and raster must have the same explicit CRS"
+
+[develop.workflow.operator_vector_zonal_summary_alpha]
+other = "Vector zonal statistics require a data band, not alpha"
+
+[develop.workflow.operator_vector_zonal_summary_percentiles]
+other = "percentiles must be a nonempty, strictly increasing list without duplicates of finite real numbers from 0 to 100, excluding booleans"
+
+[develop.workflow.operator_vector_zonal_frequency_method]
+other = "Vector zonal statistics method must be summary or class_frequency"
+
+[develop.workflow.operator_vector_zonal_frequency_conflict]
+other = "Vector class frequency cannot accept percentiles, external weights or enabled weighted/area modes"
+
+[develop.workflow.operator_vector_zonal_frequency_summary_id]
+other = "The summary method cannot accept id_field"
+
+[develop.workflow.operator_vector_zonal_frequency_id]
+other = "Class frequency requires an explicit existing non-geometry unique non-null scalar zone identifier column"
+
+[develop.workflow.operator_vector_zonal_frequency_geometry]
+other = "Class frequency requires one geometry column and valid non-empty finite XY polygons; empty batches are allowed"
+
+[develop.workflow.operator_vector_zonal_frequency_coverage]
+other = "all_touched must be a boolean"
+
+[develop.workflow.operator_vector_zonal_frequency_prefix]
+other = "field_prefix must be a string"
+
+[develop.workflow.operator_vector_zonal_frequency_columns]
+other = "Class frequency result columns must not overwrite source attributes or active geometry"
+
+[develop.workflow.operator_vector_zonal_frequency_crs]
+other = "Class frequency polygons and raster require the same explicit CRS"
+
+[develop.workflow.operator_vector_zonal_frequency_grid]
+other = "Class frequency raster requires a complete finite invertible grid"
+
+[develop.workflow.operator_vector_zonal_frequency_band]
+other = "Class frequency requires an explicit valid one-based class band"
+
+[develop.workflow.operator_vector_zonal_frequency_alpha]
+other = "Class frequency cannot select alpha as data"
+
+[develop.workflow.operator_vector_zonal_frequency_complex]
+other = "Class frequency does not support selected complex data or complex alpha"
+
+[develop.workflow.operator_vector_zonal_frequency_classes]
+other = "Valid frequency classes must be exact integers within plus or minus (2^53-1)"
+
+[develop.workflow.operator_vector_zonal_area_flag]
+other = "include_area_weighted must be a boolean"
+
+[develop.workflow.operator_vector_zonal_area_stddev_flag]
+other = "include_area_weighted_stddev must be a boolean"
+
+[develop.workflow.operator_vector_zonal_area_stddev_area]
+other = "Area-weighted population standard deviation requires include_area_weighted enabled"
+
+[develop.workflow.operator_vector_zonal_area_conflict]
+other = "Vector zonal area weighting is mutually exclusive with percentiles, external weights and weighted standard deviation"
+
+[develop.workflow.operator_vector_zonal_area_units]
+other = "Vector zonal area weighting requires a two-dimensional non-compound projected CRS with known linear units; reproject explicitly"
+
+[develop.workflow.operator_vector_zonal_weight_pair]
+other = "weights_raster and weights_band must be explicitly provided together and cannot be null"
+
+[develop.workflow.operator_vector_zonal_weight_percentile]
+other = "Vector zonal statistics weights and percentiles cannot be provided together"
+
+[develop.workflow.operator_vector_zonal_weight_grid]
+other = "The weight raster must match the value raster in dimensions, complete grid and equivalent CRS"
+
+[develop.workflow.operator_vector_zonal_weight_band]
+other = "Vector zonal weights require a valid explicit one-based data band"
+
+[develop.workflow.operator_vector_zonal_weight_complex]
+other = "Vector zonal weights do not support selected complex data or complex alpha"
+
+[develop.workflow.operator_vector_zonal_weight_alpha]
+other = "Vector zonal weights require a data band, not alpha"
+
+[develop.workflow.operator_vector_zonal_weight_coverage]
+other = "Every valid value covered by a zone must have a valid finite weight; missing weights cannot be filled with zero"
+
+[develop.workflow.operator_vector_zonal_weight_negative]
+other = "Weights at valid values covered by a zone must be nonnegative"
+
+[develop.workflow.operator_vector_zonal_weight_stddev_flag]
+other = "include_weighted_stddev must be a boolean"
+
+[develop.workflow.operator_vector_zonal_weight_stddev_weights]
+other = "Weighted population standard deviation requires explicit weights_raster and weights_band"
+
 [develop.workflow.result_unavailable]
 other = "The current workflow result is unavailable or expired; execute again before reading"
 

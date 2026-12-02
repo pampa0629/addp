@@ -366,6 +366,68 @@ func (o *WorkflowOperatorFailure) Valid(reason string) bool {
 			ok = true
 		}
 
+	case "raster_vector_zonal_statistics":
+		switch reason {
+		case "operator_vector_zonal_summary_crs_missing",
+			"operator_vector_zonal_summary_grid_missing",
+			"operator_vector_zonal_summary_grid",
+			"operator_vector_zonal_frequency_grid",
+			"operator_vector_zonal_frequency_classes",
+			"operator_vector_zonal_area_units":
+			parameter, ok = "input_raster", true
+		case "operator_vector_zonal_summary_crs_invalid",
+			"operator_vector_zonal_summary_crs",
+			"operator_vector_zonal_frequency_conflict",
+			"operator_vector_zonal_frequency_crs",
+			"operator_vector_zonal_area_conflict",
+			"operator_vector_zonal_weight_pair",
+			"operator_vector_zonal_weight_percentile":
+			ok = true
+		case "operator_vector_zonal_summary_gdf",
+			"operator_vector_zonal_summary_active_geometry",
+			"operator_vector_zonal_summary_geometry",
+			"operator_vector_zonal_summary_columns",
+			"operator_vector_zonal_frequency_geometry",
+			"operator_vector_zonal_frequency_columns":
+			parameter, ok = "input_gdf", true
+		case "operator_vector_zonal_summary_band",
+			"operator_vector_zonal_summary_complex",
+			"operator_vector_zonal_summary_alpha",
+			"operator_vector_zonal_frequency_band",
+			"operator_vector_zonal_frequency_alpha",
+			"operator_vector_zonal_frequency_complex":
+			parameter, ok = "band", true
+		case "operator_vector_zonal_summary_coverage",
+			"operator_vector_zonal_frequency_coverage":
+			parameter, ok = "all_touched", true
+		case "operator_vector_zonal_summary_prefix",
+			"operator_vector_zonal_frequency_prefix":
+			parameter, ok = "field_prefix", true
+		case "operator_vector_zonal_summary_percentiles":
+			parameter, ok = "percentiles", true
+		case "operator_vector_zonal_frequency_method":
+			parameter, ok = "method", true
+		case "operator_vector_zonal_frequency_summary_id",
+			"operator_vector_zonal_frequency_id":
+			parameter, ok = "id_field", true
+		case "operator_vector_zonal_area_flag":
+			parameter, ok = "include_area_weighted", true
+		case "operator_vector_zonal_area_stddev_flag",
+			"operator_vector_zonal_area_stddev_area":
+			parameter, ok = "include_area_weighted_stddev", true
+		case "operator_vector_zonal_weight_grid",
+			"operator_vector_zonal_weight_coverage",
+			"operator_vector_zonal_weight_negative":
+			parameter, ok = "weights_raster", true
+		case "operator_vector_zonal_weight_band",
+			"operator_vector_zonal_weight_complex",
+			"operator_vector_zonal_weight_alpha":
+			parameter, ok = "weights_band", true
+		case "operator_vector_zonal_weight_stddev_flag",
+			"operator_vector_zonal_weight_stddev_weights":
+			parameter, ok = "include_weighted_stddev", true
+		}
+
 	case "extract_polygon_rings":
 		parameter = "input_gdf"
 		switch reason {

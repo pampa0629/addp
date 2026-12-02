@@ -451,6 +451,138 @@ other = "线与栅格须具有相同明确的二维投影CRS及相同已知有�
 [develop.workflow.operator_raster_line_sample_numeric]
 other = "沿线采样长度、里程或坐标超出有限Float64范围，非零距离及不同里程须可区分"
 
+[develop.workflow.operator_vector_zonal_summary_crs_missing]
+other = "CRS must be explicit and non-empty"
+
+[develop.workflow.operator_vector_zonal_summary_crs_invalid]
+other = "Invalid CRS"
+
+[develop.workflow.operator_vector_zonal_summary_grid_missing]
+other = "Raster requires a geotransform"
+
+[develop.workflow.operator_vector_zonal_summary_grid]
+other = "Raster grid must have a finite invertible geotransform"
+
+[develop.workflow.operator_vector_zonal_summary_band]
+other = "band must be a valid one-based index"
+
+[develop.workflow.operator_vector_zonal_summary_complex]
+other = "Complex-valued bands are not supported by numeric analysis"
+
+[develop.workflow.operator_vector_zonal_summary_gdf]
+other = "input_gdf must be a GeoDataFrame"
+
+[develop.workflow.operator_vector_zonal_summary_active_geometry]
+other = "input_gdf must have an active geometry column"
+
+[develop.workflow.operator_vector_zonal_summary_geometry]
+other = "Raster polygon analysis requires valid non-empty finite two-dimensional Polygon or MultiPolygon geometry"
+
+[develop.workflow.operator_vector_zonal_summary_coverage]
+other = "all_touched must be a boolean"
+
+[develop.workflow.operator_vector_zonal_summary_prefix]
+other = "field_prefix must be a string"
+
+[develop.workflow.operator_vector_zonal_summary_columns]
+other = "Statistics columns must not overwrite input columns"
+
+[develop.workflow.operator_vector_zonal_summary_crs]
+other = "Vector zones and raster must have the same explicit CRS"
+
+[develop.workflow.operator_vector_zonal_summary_alpha]
+other = "Vector zonal statistics require a data band, not alpha"
+
+[develop.workflow.operator_vector_zonal_summary_percentiles]
+other = "percentiles必须为非空、严格递增且不重复的列表，各项为0至100之间的有限实数且不能为布尔值"
+
+[develop.workflow.operator_vector_zonal_frequency_method]
+other = "矢量分区统计方法必须为summary或class_frequency"
+
+[develop.workflow.operator_vector_zonal_frequency_conflict]
+other = "矢量分类频数不能提供百分位、外部权重或启用加权／面积模式"
+
+[develop.workflow.operator_vector_zonal_frequency_summary_id]
+other = "summary方法不能提供id_field"
+
+[develop.workflow.operator_vector_zonal_frequency_id]
+other = "分类频数须显式选择现有非几何、非空唯一标量面编号列"
+
+[develop.workflow.operator_vector_zonal_frequency_geometry]
+other = "分类频数要求唯一几何列及有效非空有限二维面，允许空批"
+
+[develop.workflow.operator_vector_zonal_frequency_coverage]
+other = "all_touched必须是布尔值"
+
+[develop.workflow.operator_vector_zonal_frequency_prefix]
+other = "field_prefix必须是字符串"
+
+[develop.workflow.operator_vector_zonal_frequency_columns]
+other = "分类频数结果列不能覆盖原属性或活动几何"
+
+[develop.workflow.operator_vector_zonal_frequency_crs]
+other = "分类频数的面与栅格必须具有相同明确CRS"
+
+[develop.workflow.operator_vector_zonal_frequency_grid]
+other = "分类频数栅格必须具有完整有限可逆网格"
+
+[develop.workflow.operator_vector_zonal_frequency_band]
+other = "分类频数必须显式选择有效的一基分类波段"
+
+[develop.workflow.operator_vector_zonal_frequency_alpha]
+other = "分类频数不能选择alpha作为数据波段"
+
+[develop.workflow.operator_vector_zonal_frequency_complex]
+other = "分类频数不支持所选复数数据或复数alpha"
+
+[develop.workflow.operator_vector_zonal_frequency_classes]
+other = "分类频数的有效类别必须为±(2^53−1)内的精确整数"
+
+[develop.workflow.operator_vector_zonal_area_flag]
+other = "include_area_weighted必须是布尔值"
+
+[develop.workflow.operator_vector_zonal_area_stddev_flag]
+other = "include_area_weighted_stddev必须是布尔值"
+
+[develop.workflow.operator_vector_zonal_area_stddev_area]
+other = "面积加权总体标准差须显式启用include_area_weighted"
+
+[develop.workflow.operator_vector_zonal_area_conflict]
+other = "矢量面分区面积加权与百分位、外部权重及加权标准差互斥"
+
+[develop.workflow.operator_vector_zonal_area_units]
+other = "矢量面分区面积加权要求已知线性单位的二维非复合投影CRS，请显式重投影"
+
+[develop.workflow.operator_vector_zonal_weight_pair]
+other = "weights_raster和weights_band必须同时显式提供且不能为null"
+
+[develop.workflow.operator_vector_zonal_weight_percentile]
+other = "矢量面分区统计的权重与percentiles参数不能同时提供"
+
+[develop.workflow.operator_vector_zonal_weight_grid]
+other = "权重栅格必须与数值栅格具有相同尺寸、完整网格及语义等价CRS"
+
+[develop.workflow.operator_vector_zonal_weight_band]
+other = "矢量面分区权重必须显式选择有效的一基数据波段"
+
+[develop.workflow.operator_vector_zonal_weight_complex]
+other = "矢量面分区权重不支持所选复数数据或复数alpha"
+
+[develop.workflow.operator_vector_zonal_weight_alpha]
+other = "矢量面分区权重必须选择数据波段，不能选择alpha"
+
+[develop.workflow.operator_vector_zonal_weight_coverage]
+other = "面覆盖且数值有效的位置必须具有有效且有限的权重，不能补零"
+
+[develop.workflow.operator_vector_zonal_weight_negative]
+other = "面覆盖且数值有效的位置的权重必须非负"
+
+[develop.workflow.operator_vector_zonal_weight_stddev_flag]
+other = "include_weighted_stddev必须是布尔值"
+
+[develop.workflow.operator_vector_zonal_weight_stddev_weights]
+other = "启用加权总体标准差必须显式提供weights_raster和weights_band"
+
 [develop.workflow.result_unavailable]
 other = "当次工作流结果不可用或已过期，请重新执行后读取"
 

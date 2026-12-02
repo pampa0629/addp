@@ -215,20 +215,24 @@ def _open(raster):
     return dataset
 
 
-def _crs(value):
+def _plain_input_error(_code, message):
+    return ValueError(message)
+
+
+def _crs(value, *, error=_plain_input_error):
     if not isinstance(value, str) or not value.strip():
-        raise ValueError('CRS must be explicit and non-empty')
+        raise error('crs_missing', 'CRS must be explicit and non-empty')
     crs = osr.SpatialReference()
     if crs.SetFromUserInput(value) != 0:
-        raise ValueError('Invalid CRS')
+        raise error('crs_invalid', 'Invalid CRS')
     crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     return crs
 
 
-def _require_georeferencing(dataset):
-    _crs(dataset.GetProjection())
+def _require_georeferencing(dataset, *, error=_plain_input_error):
+    _crs(dataset.GetProjection(), error=error)
     if dataset.GetGeoTransform(can_return_null=True) is None:
-        raise ValueError('Raster requires a geotransform')
+        raise error('grid_missing', 'Raster requires a geotransform')
 
 
 def _positive(value, name, integer=False):
@@ -992,12 +996,12 @@ def _mosaic_masked_source(dataset):
     return output
 
 
-def _band(dataset, index):
+def _band(dataset, index, *, error=_plain_input_error):
     if isinstance(index, bool) or not isinstance(index, int) or index < 1 or index > dataset.RasterCount:
-        raise ValueError('band must be a valid one-based index')
+        raise error('band', 'band must be a valid one-based index')
     band = dataset.GetRasterBand(index)
     if gdal.DataTypeIsComplex(band.DataType):
-        raise ValueError('Complex-valued bands are not supported by numeric analysis')
+        raise error('complex', 'Complex-valued bands are not supported by numeric analysis')
     return band
 
 
@@ -1384,18 +1388,18 @@ def _raster_feature_ids(input_gdf, id_field, error):
         raise error('id') from cause
 
 
-def _polygon_geometries(input_gdf):
+def _polygon_geometries(input_gdf, *, error=_plain_input_error):
     if not isinstance(input_gdf, gpd.GeoDataFrame):
-        raise ValueError('input_gdf must be a GeoDataFrame')
+        raise error('gdf', 'input_gdf must be a GeoDataFrame')
     try:
         geometries = input_gdf.geometry
-    except AttributeError as error:
-        raise ValueError('input_gdf must have an active geometry column') from error
+    except AttributeError as cause:
+        raise error('active_geometry', 'input_gdf must have an active geometry column') from cause
     for geometry in geometries:
         if (geometry is None or geometry.is_empty or geometry.geom_type not in ('Polygon', 'MultiPolygon') or
                 has_z(geometry) or has_m(geometry) or not geometry.is_valid or
                 not np.isfinite(get_coordinates(geometry)).all()):
-            raise ValueError('Raster polygon analysis requires valid non-empty finite two-dimensional Polygon or MultiPolygon geometry')
+            raise error('geometry', 'Raster polygon analysis requires valid non-empty finite two-dimensional Polygon or MultiPolygon geometry')
     return geometries
 
 
@@ -2130,7 +2134,10 @@ def _zonal_weight_error(code):
 
 
 def _vector_zonal_weight_error(code):
-    return _zonal_weight_error(code if code in ('pair', 'stddev_flag', 'stddev_weights') else 'vector_' + code)
+    error = _zonal_weight_error(code if code in ('pair', 'stddev_flag', 'stddev_weights') else 'vector_' + code)
+    if code == 'numeric':
+        return error
+    return OperatorInputError('operator_vector_zonal_weight_' + code, str(error))
 
 
 def _zonal_weights_requested(weights_raster, weights_band, requested, error):
@@ -2447,7 +2454,10 @@ _VECTOR_AREA_MESSAGES = {
 
 
 def _vector_area_error(code):
-    return ValueError(_VECTOR_AREA_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
+    message = _VECTOR_AREA_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0]
+    if code in ('numeric', 'geometry'):
+        return ValueError(message)
+    return OperatorInputError('operator_vector_zonal_area_' + code, message)
 
 
 def _vector_area_scale(dataset, transform):
@@ -2548,7 +2558,10 @@ _VECTOR_FREQUENCY_MESSAGES = {
 
 
 def _vector_frequency_error(code):
-    return ValueError(_VECTOR_FREQUENCY_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
+    message = _VECTOR_FREQUENCY_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0]
+    if code == 'numeric':
+        return ValueError(message)
+    return OperatorInputError('operator_vector_zonal_frequency_' + code, message)
 
 
 @contextmanager
@@ -2650,6 +2663,10 @@ def _vector_zonal_class_frequency(input_raster, input_gdf, band, all_touched, fi
         dataset = None
 
 
+def _vector_zonal_summary_error(code, message):
+    return OperatorInputError('operator_vector_zonal_summary_' + code, message)
+
+
 def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=False, field_prefix='zonal_', percentiles=_PERCENTILE_UNSET,
                                    *, weights_raster=_ZONAL_WEIGHTS_UNSET, weights_band=_ZONAL_WEIGHTS_UNSET,
                                    include_weighted_stddev=False, include_area_weighted=False, include_area_weighted_stddev=False,
@@ -2681,12 +2698,13 @@ def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=Fa
     if include_weighted_stddev and not weighted:
         raise _vector_zonal_weight_error('stddev_weights')
     if requested:
-        percentiles = _statistics_percentiles(percentiles)
-    geometries = _polygon_geometries(input_gdf)
+        percentiles = _statistics_percentiles(
+            percentiles, error=lambda code: _vector_zonal_summary_error(code, str(_statistics_error(code))))
+    geometries = _polygon_geometries(input_gdf, error=_vector_zonal_summary_error)
     if type(all_touched) is not bool:
-        raise ValueError('all_touched must be a boolean')
+        raise _vector_zonal_summary_error('coverage', 'all_touched must be a boolean')
     if not isinstance(field_prefix, str):
-        raise ValueError('field_prefix must be a string')
+        raise _vector_zonal_summary_error('prefix', 'field_prefix must be a string')
     names = [field_prefix+name for name in ('total_count', 'valid_count', 'invalid_count',
                                           'sum', 'min', 'max', 'mean', 'stddev')]
     if requested:
@@ -2700,16 +2718,16 @@ def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=Fa
         if include_area_weighted_stddev:
             names.append(field_prefix+'area_weighted_stddev')
     if any(name in input_gdf.columns for name in names):
-        raise ValueError('Statistics columns must not overwrite input columns')
+        raise _vector_zonal_summary_error('columns', 'Statistics columns must not overwrite input columns')
     dataset = _open(input_raster)
-    _, _, transform = _grid(dataset)
-    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(_crs(dataset.GetProjection())):
-        raise ValueError('Vector zones and raster must have the same explicit CRS')
-    if _band(dataset, band).GetColorInterpretation() == gdal.GCI_AlphaBand:
-        raise ValueError('Vector zonal statistics require a data band, not alpha')
+    _, _, transform = _grid(dataset, error=_vector_zonal_summary_error)
+    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt(), error=_vector_zonal_summary_error).IsSame(_crs(dataset.GetProjection())):
+        raise _vector_zonal_summary_error('crs', 'Vector zones and raster must have the same explicit CRS')
+    if _band(dataset, band, error=_vector_zonal_summary_error).GetColorInterpretation() == gdal.GCI_AlphaBand:
+        raise _vector_zonal_summary_error('alpha', 'Vector zonal statistics require a data band, not alpha')
     for index in range(1, dataset.RasterCount+1):
         if dataset.GetRasterBand(index).GetColorInterpretation() == gdal.GCI_AlphaBand:
-            _band(dataset, index)
+            _band(dataset, index, error=_vector_zonal_summary_error)
     weights_source = _zonal_weights_source(dataset, weights_raster, weights_band, _vector_zonal_weight_error) if weighted else None
     area_scale = _vector_area_scale(dataset, transform) if include_area_weighted else None
     rows = []
@@ -2904,17 +2922,17 @@ def _percentile_runs(dataset, *, zonal=False, window=None):
                     shutil.rmtree(directory)
 
 
-def _statistics_percentiles(value):
+def _statistics_percentiles(value, *, error=_statistics_error):
     if not isinstance(value, list) or not value:
-        raise _statistics_error('percentiles')
+        raise error('percentiles')
     result = []
     for item in value:
         if (isinstance(item, (bool, np.bool_)) or not isinstance(item, Real)
                 or not 0 <= item <= 100 or not math.isfinite(float(item))):
-            raise _statistics_error('percentiles')
+            raise error('percentiles')
         item = float(item)
         if result and item <= result[-1]:
-            raise _statistics_error('percentiles')
+            raise error('percentiles')
         result.append(item)
     return result
 
@@ -3057,11 +3075,11 @@ def raster_band_math(input_raster, expression):
     return _raster(path)
 
 
-def _grid(dataset):
-    _require_georeferencing(dataset)
+def _grid(dataset, *, error=_plain_input_error):
+    _require_georeferencing(dataset, error=error)
     transform = dataset.GetGeoTransform()
     if not all(math.isfinite(value) for value in transform) or gdal.InvGeoTransform(transform) is None:
-        raise ValueError('Raster grid must have a finite invertible geotransform')
+        raise error('grid', 'Raster grid must have a finite invertible geotransform')
     return dataset.RasterXSize, dataset.RasterYSize, transform
 
 

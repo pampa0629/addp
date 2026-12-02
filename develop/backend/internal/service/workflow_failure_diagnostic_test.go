@@ -56,6 +56,10 @@ func TestPreparationDiagnosticsBindFrozenDefinition(t *testing.T) {
 		{"raster_sample_lines", "operator_raster_line_sample_spacing", "spacing_metres"},
 		{"raster_sample_lines", "operator_raster_line_sample_id", "id_field"},
 		{"raster_sample_lines", "operator_raster_line_sample_crs", ""},
+		{"raster_vector_zonal_statistics", "operator_vector_zonal_summary_percentiles", "percentiles"},
+		{"raster_vector_zonal_statistics", "operator_vector_zonal_frequency_id", "id_field"},
+		{"raster_vector_zonal_statistics", "operator_vector_zonal_area_conflict", ""},
+		{"raster_vector_zonal_statistics", "operator_vector_zonal_weight_grid", "weights_raster"},
 	} {
 		context := map[string]interface{}{"node_index": 2, "operator_id": test.operator}
 		if test.parameter != "" {
