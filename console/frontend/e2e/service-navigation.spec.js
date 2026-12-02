@@ -198,7 +198,7 @@ test('catalog follows the graph list pagination and distinguishes a failed sourc
 test('tile edit loads the current service and only updates its editable metadata', async ({ page }) => {
   const tile = {
     id: 64, title: 'Original tiles', service_name: 'example_tiles', description: 'Example',
-    keywords: ['one', 'two'], public_access: true, layers: [], protocols: {}, status: 'error'
+    keywords: ['one', 'two'], layers: [], protocols: {}, status: 'error'
   }
   const writes = []
   await page.route('**/api/v1/service/tile/64', async route => {
@@ -222,7 +222,7 @@ test('tile edit loads the current service and only updates its editable metadata
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(page).toHaveURL(`${standaloneURL}#/tile/64`)
   await expect(page.getByRole('heading', { name: 'Updated tiles' })).toBeVisible()
-  expect(writes).toEqual(Array(2).fill({ title: 'Updated tiles', description: 'Example', keywords: ['one', 'two'], public_access: true }))
+  expect(writes).toEqual(Array(2).fill({ title: 'Updated tiles', description: 'Example', keywords: ['one', 'two'] }))
 })
 
 test('tile edit persists publication switches independently and retains protocol settings', async ({ page }) => {
@@ -232,7 +232,7 @@ test('tile edit persists publication switches independently and retains protocol
     tms: { enabled: false }
   }
   const tile = {
-    id: 64, title: 'Roads', service_name: 'roads', keywords: [], public_access: true,
+    id: 64, title: 'Roads', service_name: 'roads', keywords: [],
     layers: [], protocols, status: 'active'
   }
   const writes = []
@@ -256,6 +256,7 @@ test('tile edit persists publication switches independently and retains protocol
   const ogc = page.getByRole('checkbox', { name: 'OGC Tiles API' })
   await page.goto(`${standaloneURL}#/tile/64`)
   await edit.click()
+  await expect(page.getByText(/公开访问/)).toHaveCount(0)
   await expect(active).toBeChecked()
   await expect(xyz).toBeChecked()
   await expect(ogc).not.toBeChecked()
@@ -290,9 +291,9 @@ test('tile edit persists publication switches independently and retains protocol
 
 test('tile preview requests OGC tiles when XYZ is off and skips disabled layers', async ({ page }) => {
   const tile = {
-    id: 64, service_name: 'fixture', title: 'Fixture tiles', status: 'active',
+    id: 64, service_name: 'fixture', title: 'Fixture tiles', status: 'active', tenant_id: 7, created_by: 3,
     protocols: { xyz: { enabled: false }, ogc_tiles: { enabled: true } },
-    endpoints: { ogc_tiles_tilesets: 'https://tiles.example.test/ogc/tiles/fixture/tiles' },
+    endpoints: { ogc_tiles: 'https://tiles.example.test/ogc/tiles/fixture', ogc_tiles_tilesets: 'https://tiles.example.test/ogc/tiles/fixture/tiles' },
     layers: [
       { id: 1, layer_name: 'hidden', title: 'Hidden layer', enabled: false },
       { id: 2, layer_name: 'roads', title: 'Roads', enabled: true }
@@ -302,18 +303,29 @@ test('tile preview requests OGC tiles when XYZ is off and skips disabled layers'
   await page.route('**/api/v1/service/tile/64', route => route.fulfill({ json: tile }))
   await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ status: 204 }))
   await page.route(url => /^\/(ogc\/tiles|tiles)\/fixture\//.test(url.pathname), route => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-publisher-token')
     tileRequests.push(route.request().url())
     return route.fulfill({ status: 200, contentType: 'application/vnd.mapbox-vector-tile', headers: { 'Access-Control-Allow-Origin': '*' }, body: '' })
   })
   await page.goto(`${standaloneURL}#/tile/64`)
-  await expect(page.locator('pre.code-example').first()).toContainText('/ogc/tiles/fixture/tiles/roads/WebMercatorQuad/{z}/{y}/{x}')
   await page.locator('.preview-controls').scrollIntoViewIfNeeded()
   await expect.poll(() => tileRequests.length).toBeGreaterThan(0)
   expect(tileRequests.every(path => path.startsWith('https://tiles.example.test/ogc/tiles/fixture/tiles/roads/WebMercatorQuad/'))).toBe(true)
+  await page.route('https://tiles.example.test/ogc/tiles/fixture', route => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-publisher-token')
+    return route.fulfill({ json: { title: 'Publisher test' } })
+  })
+  await page.locator('.endpoint-url').filter({ has: page.locator('input[value="https://tiles.example.test/ogc/tiles/fixture"]') }).getByRole('button').last().click()
+  await expect(page.getByRole('dialog')).toContainText('Publisher test')
   tile.status = 'inactive'
   await page.reload()
   await expect(page.getByText('当前服务没有可预览的已发布图层')).toBeVisible()
-  await expect(page.locator('pre.code-example')).toHaveCount(0)
+  tile.status = 'active'
+  tile.created_by = 4
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Fixture tiles' })).toBeVisible()
+  await expect(page.locator('.preview-controls')).toHaveCount(0)
+  await expect(page.locator('.endpoint-url').getByRole('button', { name: '测试' })).toHaveCount(0)
 })
 
 async function mockPMTilesTree(page) {
@@ -353,6 +365,7 @@ test('tile wizard submits a PMTiles locator from the structural resource tree', 
   await page.getByRole('button', { name: '下一步' }).click()
   await page.getByPlaceholder('输入服务名称（英文、数字、下划线）').fill('roads')
   await page.getByPlaceholder('输入服务显示标题').fill('Roads')
+  await expect(page.getByText(/公开访问/)).toHaveCount(0)
   const create = page.getByRole('button', { name: '创建服务' })
   await create.click()
   await expect(page.locator('.el-message--error')).toContainText('missing format_info.pmtiles')
@@ -360,6 +373,7 @@ test('tile wizard submits a PMTiles locator from the structural resource tree', 
   await create.click()
   await expect(page.getByText('瓦片服务创建成功！')).toBeVisible()
   expect(writes).toHaveLength(2)
+  expect(writes[0]).not.toHaveProperty('public_access')
   expect(writes[0].first_layer).toMatchObject({
     layer_name: 'roads_pmtiles', title: 'Road tiles', layer_type: 'static'
   })

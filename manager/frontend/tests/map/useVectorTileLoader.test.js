@@ -77,11 +77,12 @@ describe('useVectorTileLoader', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
 
     const { createVectorTileLayer, cleanup } = useVectorTileLoader()
-    const layer = createVectorTileLayer('/api/v1/manager/quick-view/tiles/{z}/{x}/{y}.mvt', () => '', {
+    const layer = createVectorTileLayer('/api/v1/manager/quick-view/tiles/{z}/{x}/{y}.mvt', fetch, {
       degradedRetryCooldownMs: 15000
     })
     const source = layer.getSource()
     const tile = {
+      getTileCoord: () => [6, 1, 2],
       getFormat: () => null,
       setFeatures: vi.fn(),
       setState: vi.fn()

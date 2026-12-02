@@ -8,7 +8,7 @@
 
 平台控制面承载模块管理、服务定义与启停、消费方和授权管理。已发布服务数据面承载按发布契约执行查询或读取数据的请求，外部应用与 ADDP 页面按同一份发布契约消费。System 管理 API Consumer 与其凭据和服务授权，Service 按实际服务、Tenant、调用身份、发布状态、协议和数据保护条件做最终判定。Gateway 可在同一进程监听两个入口，数据面只注册明确的协议路由。发布端点使用部署指定的公开 origin。
 
-首期迁移 WMTS、XYZ、OGC Tiles，三个协议共用瓦片入口。Query、Graph、OGC Features 和注册服务代理仍按各自当前契约接入，后续逐项迁移。瓦片入口阶段沿用已支持的匿名与用户 Bearer，机器鉴权、限流和计量按协议接入另行实施。运行边界见 [Gateway 架构](../../gateway/docs/gateway架构说明.md#2-路由平面)。
+首期迁移 WMTS、XYZ、OGC Tiles，三个协议共用瓦片入口。Query、Graph、OGC Features 和注册服务代理仍按各自当前契约接入，后续逐项迁移。当前瓦片入口仅接受同租户发布人的第一方登录身份，用于发布后自测。外部应用鉴权由 IAM 后续接入，限流和计量另行实施。运行边界见 [Gateway 架构](../../gateway/docs/gateway架构说明.md#2-路由平面)。
 
 ## 目录
 
@@ -336,7 +336,7 @@ graph TB
 
 管理 API 使用 `/api/v1/service` 前缀、canonical Bearer Tenant AuthContext 与对应操作的精确 Permission；服务定义、图层和注册管理按当前 Tenant 限定资源，图层还须属于路径指定的服务。具体约束以[Service 核心 API](../../service/CLAUDE.md#核心-api)为准，不能将管理授权套用于独立的公开消费入口。
 
-### 公开端（可选认证）
+### 服务消费入口
 
 “公开端”表示独立于管理 API 的消费入口，不代表所有请求都允许匿名访问；各协议的 public/private、主体类型、来源保护及实际拒绝行为分别成立。
 

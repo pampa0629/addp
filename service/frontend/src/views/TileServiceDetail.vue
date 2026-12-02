@@ -52,11 +52,6 @@
         <el-descriptions-item :label="t('service.tile.defaultSridLabel')">
           EPSG:{{ service?.default_srid || 3857 }}
         </el-descriptions-item>
-        <el-descriptions-item :label="t('service.tile.publicAccessLabel2')">
-          <el-tag :type="service?.public_access ? 'success' : 'info'" size="small">
-            {{ service?.public_access ? t('service.common.yes') : t('service.common.no') }}
-          </el-tag>
-        </el-descriptions-item>
         <el-descriptions-item :label="t('service.tile.colStatus')">
           <el-tag :type="getStatusType(service?.status)" size="small">
             {{ getStatusText(service?.status) }}
@@ -157,7 +152,7 @@
         <div class="endpoint-url">
           <el-input :value="xyzTilesEndpoint" readonly />
           <el-button @click="copyEndpoint(xyzTilesEndpoint)">{{ t('service.common.copy') }}</el-button>
-          <el-button :disabled="!xyzTilesExample" @click="testXYZTile">{{ t('service.tile.testBtn') }}</el-button>
+          <el-button v-if="canTest" :disabled="!xyzTilesExample" @click="testEndpoint(xyzTilesExample)">{{ t('service.tile.testBtn') }}</el-button>
         </div>
         <div v-if="xyzTilesExample" style="margin-top: 8px; font-size: 13px; color: var(--addp-text-tertiary)">
           {{ t('service.tile.exampleLabel') }}: <code>{{ xyzTilesExample }}</code>
@@ -173,7 +168,7 @@
         <div class="endpoint-url">
           <el-input :value="wmtsEndpoint" readonly />
           <el-button @click="copyEndpoint(wmtsEndpoint)">{{ t('service.common.copy') }}</el-button>
-          <el-button @click="testEndpoint(wmtsEndpoint)">{{ t('service.tile.testBtn') }}</el-button>
+          <el-button v-if="canTest" @click="testEndpoint(wmtsEndpoint)">{{ t('service.tile.testBtn') }}</el-button>
         </div>
       </div>
 
@@ -190,7 +185,7 @@
           <div class="endpoint-url">
             <el-input :value="ogcTilesLandingPage" readonly />
             <el-button @click="copyEndpoint(ogcTilesLandingPage)">{{ t('service.common.copy') }}</el-button>
-            <el-button @click="testEndpoint(ogcTilesLandingPage)">{{ t('service.tile.testBtn') }}</el-button>
+            <el-button v-if="canTest" @click="testEndpoint(ogcTilesLandingPage)">{{ t('service.tile.testBtn') }}</el-button>
           </div>
         </div>
 
@@ -200,7 +195,7 @@
           <div class="endpoint-url">
             <el-input :value="ogcTileMatrixSets" readonly />
             <el-button @click="copyEndpoint(ogcTileMatrixSets)">{{ t('service.common.copy') }}</el-button>
-            <el-button @click="testEndpoint(ogcTileMatrixSets)">{{ t('service.tile.testBtn') }}</el-button>
+            <el-button v-if="canTest" @click="testEndpoint(ogcTileMatrixSets)">{{ t('service.tile.testBtn') }}</el-button>
           </div>
         </div>
       </div>
@@ -212,7 +207,7 @@
     </el-card>
 
     <!-- 地图预览卡片 -->
-    <el-card :header="t('service.tile.mapPreviewTitle')" style="margin-bottom: 20px">
+    <el-card v-if="canTest" :header="t('service.tile.mapPreviewTitle')" style="margin-bottom: 20px">
       <div class="preview-controls" style="margin-bottom: 16px">
         <el-select v-if="previewLayers.length" v-model="selectedLayerForPreview" :placeholder="t('service.tile.selectLayerPlaceholder')">
           <el-option
@@ -227,6 +222,7 @@
       <div v-if="previewTileUrl" style="width: 100%; height: 600px; border: 1px solid var(--addp-border-color); border-radius: 4px">
         <TilePreview
           :tile-url="previewTileUrl"
+          :fetch-tile="fetchTile"
           base-map="osm"
           :center="previewMapConfig.center"
           :extent="previewMapConfig.extent"
@@ -246,23 +242,10 @@
       </div>
     </el-card>
 
-    <!-- 集成示例卡片 -->
-    <el-card v-if="previewTileUrl" :header="t('service.tile.integrationExamplesTitle')">
-      <el-tabs>
-        <el-tab-pane label="OpenLayers">
-          <pre class="code-example">{{ openLayersExample }}</pre>
-          <el-button @click="copyCode(openLayersExample)" style="margin-top: 8px">{{ t('service.tile.copyCodeBtn') }}</el-button>
-        </el-tab-pane>
-        <el-tab-pane label="Leaflet">
-          <pre class="code-example">{{ leafletExample }}</pre>
-          <el-button @click="copyCode(leafletExample)" style="margin-top: 8px">{{ t('service.tile.copyCodeBtn') }}</el-button>
-        </el-tab-pane>
-        <el-tab-pane label="Mapbox GL JS">
-          <pre class="code-example">{{ mapboxExample }}</pre>
-          <el-button @click="copyCode(mapboxExample)" style="margin-top: 8px">{{ t('service.tile.copyCodeBtn') }}</el-button>
-        </el-tab-pane>
-      </el-tabs>
-    </el-card>
+    <el-dialog v-model="testResultVisible" :title="t('service.tile.testBtn')" width="60%">
+      <p>{{ testResultStatus }}</p>
+      <pre v-if="testResultBody" class="code-example">{{ testResultBody }}</pre>
+    </el-dialog>
 
     <!-- 添加/编辑图层对话框 -->
     <el-dialog
@@ -382,7 +365,7 @@ import { copyToClipboard } from '../utils/serviceHelper'
 import { navigateServiceRoute } from '@/utils/moduleNavigation'
 import { tileReadTemplate, tilePreviewConfig, tilePreviewCoordinate } from '../utils/tileServicePreview'
 import { useAuthStore } from '../store/auth'
-import { ResourceTreePicker, detectTableMetadata, locatorPathFromSelection, useConsolePageDescriptor } from '@common-ui'
+import { createAuthenticatedFetch, ResourceTreePicker, detectTableMetadata, locatorPathFromSelection, useConsolePageDescriptor } from '@common-ui'
 import {
   defaultTileLayerName,
   isNativeTableEngine,
@@ -402,6 +385,16 @@ const canDelete = computed(() => authStore.hasPermission('service.definition.del
 
 // 状态
 const service = ref(null)
+const canTest = computed(() => {
+  const user = authStore.authContext?.principal
+  return authStore.authContext?.token?.type === 'first_party_access_token' && user?.type === 'user' && String(service.value?.created_by) === user.id &&
+    String(service.value?.tenant_id) === authStore.authContext?.context?.tenant_id
+})
+const authenticatedFetch = createAuthenticatedFetch(useAuthStore, { moduleName: 'Service' })
+const fetchTile = (url, options) => authenticatedFetch(url, { ...options, redirect: 'error' })
+const testResultVisible = ref(false)
+const testResultStatus = ref('')
+const testResultBody = ref('')
 useConsolePageDescriptor(router, 'service', {
   title: computed(() => t('service.tile.recentVisitTitle')),
   subject: computed(() => service.value?.title || service.value?.name || ''),
@@ -444,83 +437,6 @@ const xyzTilesExample = computed(() => {
 const wmtsEndpoint = computed(() => service.value?.endpoints?.wmts || '')
 const ogcTilesLandingPage = computed(() => service.value?.endpoints?.ogc_tiles || '')
 const ogcTileMatrixSets = computed(() => ogcTilesLandingPage.value ? `${ogcTilesLandingPage.value}/tileMatrixSets` : '')
-
-// 集成示例代码
-const openLayersExample = computed(() => {
-  if (!previewTileUrl.value) return ''
-  const preview = previewMapConfig.value
-  return `import VectorTileLayer from 'ol/layer/VectorTile'
-import VectorTileSource from 'ol/source/VectorTile'
-import MVT from 'ol/format/MVT'
-import { Map, View } from 'ol'
-import { fromLonLat } from 'ol/proj'
-
-const layer = new VectorTileLayer({
-  source: new VectorTileSource({
-    format: new MVT(),
-    url: '${previewTileUrl.value}'
-  })
-})
-
-const map = new Map({
-  target: 'map',
-  layers: [layer],
-  view: new View({
-    center: fromLonLat([${preview.center[0]}, ${preview.center[1]}]),
-    zoom: ${preview.zoom}
-  })
-})`
-})
-
-const leafletExample = computed(() => {
-  if (!previewTileUrl.value) return ''
-  const preview = previewMapConfig.value
-  return `// 使用 Leaflet.VectorGrid 插件
-import L from 'leaflet'
-import 'leaflet.vectorgrid'
-
-const map = L.map('map').setView([${preview.center[1]}, ${preview.center[0]}], ${preview.zoom})
-
-const vectorTileOptions = {
-  rendererFactory: L.canvas.tile,
-  vectorTileLayerStyles: {
-    // 定义样式
-  }
-}
-
-const layer = L.vectorGrid.protobuf(
-  '${previewTileUrl.value}',
-  vectorTileOptions
-).addTo(map)`
-})
-
-const mapboxExample = computed(() => {
-  if (!previewTileUrl.value) return ''
-  const preview = previewMapConfig.value
-  return `import mapboxgl from 'mapbox-gl'
-
-const map = new mapboxgl.Map({
-  container: 'map',
-  center: [${preview.center[0]}, ${preview.center[1]}],
-  zoom: ${preview.zoom}
-})
-
-map.on('load', () => {
-  map.addSource('${selectedPreviewLayer.value.layer_name}', {
-    type: 'vector',
-    tiles: ['${previewTileUrl.value}'],
-    minzoom: ${preview.minZoom},
-    maxzoom: ${preview.maxZoom}
-  })
-
-  map.addLayer({
-    id: '${selectedPreviewLayer.value.layer_name}',
-    type: 'line', // 或 'fill', 'circle' 等
-    source: '${selectedPreviewLayer.value.layer_name}',
-    'source-layer': '${selectedPreviewLayer.value.layer_name}'
-  })
-})`
-})
 
 // 方法：检查协议是否启用
 const isProtocolEnabled = (protocolName) => {
@@ -565,25 +481,20 @@ const copyEndpoint = async (url) => {
   }
 }
 
-// 方法：复制代码
-const copyCode = async (code) => {
-  const success = await copyToClipboard(code)
-  if (success) {
-    ElMessage.success(t('service.common.copied'))
-  } else {
-    ElMessage.error(t('service.common.copyFailed'))
-  }
-}
-
-// 方法：测试端点
-const testEndpoint = (url) => {
-  window.open(url, '_blank')
-}
-
-// 方法：测试 XYZ Tile
-const testXYZTile = () => {
-  if (xyzTilesExample.value) {
-    window.open(xyzTilesExample.value, '_blank')
+const testEndpoint = async (url) => {
+  const id = serviceId.value
+  try {
+    const response = await fetchTile(url)
+    const type = response.headers.get('Content-Type') || ''
+    const body = /json|xml|text/i.test(type)
+      ? await response.text()
+      : t('service.tile.testPayloadBytes', { count: (await response.arrayBuffer()).byteLength })
+    if (id !== serviceId.value) return
+    testResultStatus.value = `HTTP ${response.status} · ${type}`
+    testResultBody.value = body
+    testResultVisible.value = true
+  } catch (error) {
+    if (id === serviceId.value) ElMessage.error(error.message)
   }
 }
 

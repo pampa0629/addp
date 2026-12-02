@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -30,7 +30,7 @@ func PrepareDatabase(db *gorm.DB, validate func(*models.QueryService) error) err
 	return schema.Migrate(db, "service", SchemaVersion, func(tx *gorm.DB) error {
 		// Historical PostgreSQL installs used the model index name for a
 		// tenant-scoped constraint. Replace it in the revision transaction.
-		if err := tx.Exec("ALTER TABLE IF EXISTS service.tile_services DROP CONSTRAINT IF EXISTS unique_tile_service_name").Error; err != nil {
+		if err := tx.Exec("ALTER TABLE IF EXISTS service.tile_services DROP CONSTRAINT IF EXISTS unique_tile_service_name, DROP COLUMN IF EXISTS public_access").Error; err != nil {
 			return err
 		}
 		if err := AutoMigrate(tx); err != nil {
@@ -50,6 +50,15 @@ func prepareMySQL(db *gorm.DB) error {
 	}
 	for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlTables), ";"), ";") {
 		if err := db.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	var legacyColumnCount int
+	if err := db.Raw("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tile_services' AND column_name = 'public_access'").Scan(&legacyColumnCount).Error; err != nil {
+		return err
+	}
+	if legacyColumnCount != 0 {
+		if err := db.Exec("ALTER TABLE tile_services DROP COLUMN public_access").Error; err != nil {
 			return err
 		}
 	}

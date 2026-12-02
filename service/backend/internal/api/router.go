@@ -75,26 +75,28 @@ func SetupRouter(
 	// 代理服务端点（公开访问，无需认证）
 	router.Any("/api/service/registered/proxy/:id/*path", registeredServiceHandler.ProxyService)
 
-	// XYZ Tiles 端点（支持公开访问，handler内部会检查权限）
+	// 瓦片协议仅接受已认证的发布人自测请求。
+	requiredAuth := authMiddleware.MustNewMiddleware(authMiddleware.MiddlewareConfig{SystemURL: cfg.SystemServiceURL})
+	// XYZ Tiles 端点
 	// 注意：使用通配符捕获 y.format，在 handler 中解析
-	router.GET("/tiles/:serviceName/:layerName/:z/:x/*yformat", optionalAuth, tileEndpointHandler.GetXYZTile)
+	router.GET("/tiles/:serviceName/:layerName/:z/:x/*yformat", requiredAuth, tileEndpointHandler.GetXYZTile)
 
-	// WMTS 端点（支持公开访问，handler内部会检查权限）
-	router.GET("/wmts/:serviceName", optionalAuth, wmtsHandler.GetCapabilities)
+	// WMTS 端点
+	router.GET("/wmts/:serviceName", requiredAuth, wmtsHandler.GetCapabilities)
 
-	// OGC Tiles API 端点（支持公开访问，handler内部会检查权限）
-	router.GET("/ogc/tiles/:serviceName", optionalAuth, ogcTilesHandler.GetLandingPage)
-	router.GET("/ogc/tiles/:serviceName/conformance", optionalAuth, ogcTilesHandler.GetConformance)
-	router.GET("/ogc/tiles/:serviceName/tileMatrixSets", optionalAuth, ogcTilesHandler.GetTileMatrixSets)
-	router.GET("/ogc/tiles/:serviceName/tileMatrixSets/:tileMatrixSetId", optionalAuth, ogcTilesHandler.GetTileMatrixSet)
-	router.GET("/ogc/tiles/:serviceName/tiles", optionalAuth, ogcTilesHandler.GetTilesets)
-	router.GET("/ogc/tiles/:serviceName/tiles/:layer/:tileMatrixSetId/:tileMatrix/:tileRow/:tileCol", optionalAuth, ogcTilesHandler.GetTile)
+	// OGC Tiles API 端点
+	router.GET("/ogc/tiles/:serviceName", requiredAuth, ogcTilesHandler.GetLandingPage)
+	router.GET("/ogc/tiles/:serviceName/conformance", requiredAuth, ogcTilesHandler.GetConformance)
+	router.GET("/ogc/tiles/:serviceName/tileMatrixSets", requiredAuth, ogcTilesHandler.GetTileMatrixSets)
+	router.GET("/ogc/tiles/:serviceName/tileMatrixSets/:tileMatrixSetId", requiredAuth, ogcTilesHandler.GetTileMatrixSet)
+	router.GET("/ogc/tiles/:serviceName/tiles", requiredAuth, ogcTilesHandler.GetTilesets)
+	router.GET("/ogc/tiles/:serviceName/tiles/:layer/:tileMatrixSetId/:tileMatrix/:tileRow/:tileCol", requiredAuth, ogcTilesHandler.GetTile)
 
 	// 管理 API 只接受 canonical Bearer Tenant AuthContext。
 	api := router.Group("/api/v1/service")
 	platform := api.Group("")
 	platform.Use(
-		authMiddleware.MustNewMiddleware(authMiddleware.MiddlewareConfig{SystemURL: cfg.SystemServiceURL}),
+		requiredAuth,
 		authMiddleware.MustNewContextGuard("platform"),
 	)
 	if runtimePolicyService != nil {

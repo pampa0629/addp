@@ -20,6 +20,9 @@ class HostedPMTilesGateTest(unittest.TestCase):
         self.host.setUp()
         self.addCleanup(self.host.tearDown)
         self.host.prepare_run_fixture()
+        self.host._executable('lsof', '''#!/usr/bin/env bash
+            [[ "$2" == "-iTCP:${ADDP_TEST_OCCUPIED_TILE_PORT:-}" ]]
+        ''')
         self.host._write_repository_script('scripts/infra/up.sh', '''
             #!/usr/bin/env bash
             [[ -n "${MANAGER_SEARCH_REDIS_PASSWORD:-}" && "$MANAGER_SEARCH_REDIS_PASSWORD" != "${REDIS_PASSWORD:-}" ]] || exit 1
@@ -112,6 +115,14 @@ class HostedPMTilesGateTest(unittest.TestCase):
             result = self.run_gate(check=True, **changes)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(self.host.trace.exists())
+
+    def test_occupied_tile_port_stops_before_business_setup(self):
+        for port in ('8046', '18046', '18446'):
+            with self.subTest(port=port):
+                result = self.run_gate(ADDP_TEST_OCCUPIED_TILE_PORT=port)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'PMTiles gateway port {port} is already in use', result.stderr)
+                self.assertFalse(self.host.trace.exists())
 
     def test_readiness_is_read_only(self):
         result = self.run_gate(check=True)

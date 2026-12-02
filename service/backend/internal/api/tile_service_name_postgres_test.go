@@ -50,6 +50,7 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
+		"ALTER TABLE service.tile_services ADD COLUMN public_access boolean NOT NULL DEFAULT true",
 		"DROP INDEX service.unique_tile_service_name",
 		"ALTER TABLE service.tile_services ADD CONSTRAINT unique_tile_service_name UNIQUE (tenant_id, service_name)",
 		`INSERT INTO service.tile_services(tenant_id,service_name,title,protocols,created_by) VALUES
@@ -75,6 +76,9 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 	}
 	if err := prepare(); err != nil {
 		t.Fatal(err)
+	}
+	if err := tx.Raw("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'service' AND table_name = 'tile_services' AND column_name = 'public_access'").Scan(&count).Error; err != nil || count != 0 {
+		t.Fatalf("legacy tile access column count = %d, err=%v", count, err)
 	}
 	// A rejected INSERT aborts its enclosing PostgreSQL transaction. Roll that
 	// request back to a savepoint to inspect the winner in the test transaction.

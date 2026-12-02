@@ -135,7 +135,6 @@ CREATE TABLE IF NOT EXISTS tile_services (
     `default_srid` integer DEFAULT 3857,
     `extent` json,
     `protocols` json NOT NULL,
-    `public_access` boolean DEFAULT false,
     `status` varchar(50) DEFAULT 'active',
     `error_message` longtext,
     `created_by` bigint NOT NULL,

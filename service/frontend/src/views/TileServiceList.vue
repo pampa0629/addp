@@ -30,7 +30,6 @@
             <th>{{ $t('service.tile.colTitle') }}</th>
             <th>{{ $t('service.tile.colLayers') }}</th>
             <th>{{ $t('service.tile.colProtocols') }}</th>
-            <th>{{ $t('service.tile.colAccess') }}</th>
             <th>{{ $t('service.tile.colStatus') }}</th>
             <th>{{ $t('service.tile.colCreatedAt') }}</th>
             <th>{{ $t('service.tile.colActions') }}</th>
@@ -57,11 +56,6 @@
                   TMS
                 </span>
               </div>
-            </td>
-            <td>
-              <span class="badge" :class="service.public_access ? 'badge-success' : 'badge-warning'">
-                {{ service.public_access ? $t('service.common.public') : $t('service.common.private') }}
-              </span>
             </td>
             <td>
               <span class="badge" :class="statusClass(service.status)">

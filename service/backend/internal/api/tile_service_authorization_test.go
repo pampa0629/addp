@@ -42,7 +42,7 @@ func tileProtocolTestDB(t *testing.T) *gorm.DB {
 func TestTileManagementChecksTenantAndLayerParent(t *testing.T) {
 	db := tileProtocolTestDB(t)
 	for _, statement := range []string{
-		`INSERT INTO service.tile_services (id, tenant_id, service_name, title) VALUES (7, 7, 'ours', 'Ours'), (8, 8, 'theirs', 'Theirs'), (9, 7, 'sibling', 'Sibling')`,
+		`INSERT INTO service.tile_services (id, tenant_id, service_name, title, created_by) VALUES (7, 7, 'ours', 'Ours', 3), (8, 8, 'theirs', 'Theirs', 3), (9, 7, 'sibling', 'Sibling', 3)`,
 		`INSERT INTO service.tile_service_layers (id, service_id, layer_name, title, layer_type) VALUES (71, 7, 'ours', 'Ours', 'static'), (81, 8, 'theirs', 'Theirs', 'dynamic'), (91, 9, 'sibling', 'Sibling', 'dynamic')`,
 	} {
 		if err := db.Exec(statement).Error; err != nil {

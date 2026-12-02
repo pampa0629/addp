@@ -19,10 +19,9 @@
 | `default_srid` | `int` | 服务默认坐标系，默认 3857；不改变源数据实际 SRID。 |
 | `extent` | `JSONB` | 服务空间范围摘要，JSONB；不要据默认坐标系补造未知范围。 |
 | `protocols` | `JSONB` | JSONB 协议配置；不能仅凭键存在推断路由已经实现。 |
-| `public_access` | `bool` | 公开访问设置；不替代资源授权及数据保护检查。 |
 | `status` | `string` | 服务状态；模型声明默认 active，具体执行资格由消费入口校验。 |
 | `error_message` | `string` | 服务错误信息。 |
-| `created_by` | `uint` | 创建人引用；不据此自动授予权限。 |
+| `created_by` | `uint` | 发布人身份，与当前租户一起用于校验发布人自测请求。 |
 | `created_at` | `time.Time` | 创建时间。 |
 | `updated_at` | `time.Time` | 更新时间。 |
 
@@ -57,7 +56,7 @@
 | GET | `/wmts/:serviceName` | WMTS 协议入口。 |
 | GET | `/ogc/tiles/:serviceName/tiles/:layer/:tileMatrixSetId/:tileMatrix/:tileRow/:tileCol` | OGC Tiles 瓦片入口。 |
 
-表中管理 API 与协议根路径是不同入口；管理 API 可达不证明瓦片协议已由根 Nginx 转发。直连、统一公开入口及当前转发缺口见[入口专题](../architecture/瓦片发布与缓存.md#元数据链接与公开入口)，分别按[公开入口验证](../testing/瓦片协议.md#元数据链接与公开入口核对)留证。
+表中管理 API 与协议根路径是不同入口；管理 API 可达不证明瓦片协议已由根 Nginx 转发。直连、统一公开入口的路由边界见[入口专题](../architecture/瓦片发布与缓存.md#元数据链接与公开入口)，分别按[公开入口验证](../testing/瓦片协议.md#元数据链接与公开入口核对)留证。
 
 本模型没有 `DeletedAt`；Repository 使用物理删除，不提供恢复接口。删除仅面向 Service 定义，不删除业务源表或源 PMTiles 文件。图层删除行为及级联声明差异见[图层约束](tile_service_layers表.md#索引与约束)。
 

@@ -195,6 +195,21 @@ SQL
   cmp standard-v2-fresh.sql standard-v2-upgraded.sql
   echo 'MySQL Standard upgrade 1→2 preserved the existing category and matched the fresh schema'
 fi
+if [[ $owner == service && $provider == mysql ]]; then
+  service_mysql() {
+    docker exec -i "$container" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -N -B service'
+  }
+  snapshot >service-fresh.sql
+  service_mysql <<'SQL'
+ALTER TABLE tile_services ADD COLUMN public_access BOOLEAN NOT NULL DEFAULT TRUE;
+INSERT INTO tile_services (tenant_id,service_name,title,protocols,created_by) VALUES (7,'legacy-tiles','Legacy tiles',JSON_OBJECT(),42);
+UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=3;
+SQL
+  "${prepare[@]}"
+  [[ $(service_mysql <<<"SELECT created_by FROM tile_services WHERE tenant_id=7 AND service_name='legacy-tiles'") == 42 ]]
+  snapshot >service-upgraded.sql
+  cmp service-fresh.sql service-upgraded.sql
+fi
 snapshot >installed.sql
 if [[ "$owner" == monitor ]]; then
   grep -qi 'CREATE TABLE.*platform_alert_incidents' installed.sql

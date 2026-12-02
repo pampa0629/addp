@@ -313,14 +313,13 @@ func createServiceCleanupGraphService(t *testing.T, db *gorm.DB, tenantID uint, 
 func createServiceCleanupTileService(t *testing.T, db *gorm.DB, tenantID uint, name string) models.TileService {
 	t.Helper()
 	item := models.TileService{
-		TenantID:     tenantID,
-		ServiceName:  name,
-		Title:        name,
-		DefaultSRID:  3857,
-		Protocols:    models.JSONB{},
-		Status:       "active",
-		CreatedBy:    1,
-		PublicAccess: false,
+		TenantID:    tenantID,
+		ServiceName: name,
+		Title:       name,
+		DefaultSRID: 3857,
+		Protocols:   models.JSONB{},
+		Status:      "active",
+		CreatedBy:   1,
 	}
 	if err := db.Create(&item).Error; err != nil {
 		t.Fatalf("create tile service: %v", err)

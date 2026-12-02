@@ -979,8 +979,6 @@ definitions:
       protocols:
         additionalProperties: true
         type: object
-      public_access:
-        type: boolean
       service_name:
         type: string
       title:
@@ -1720,8 +1718,6 @@ definitions:
           $ref: '#/definitions/github_com_addp_service_internal_models.TileServiceLayerDTO'
         type: array
       protocols: {}
-      public_access:
-        type: boolean
       service_name:
         type: string
       status:
@@ -1884,8 +1880,6 @@ definitions:
       protocols:
         additionalProperties: true
         type: object
-      public_access:
-        type: boolean
       status:
         type: string
       title:
@@ -3512,6 +3506,8 @@ paths:
       x-addp-auth-mode: public
   /ogc/tiles/{serviceName}:
     get:
+      description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party
+        tenant session
       parameters:
       - description: 服务名称 | Service name
         in: path
@@ -3559,9 +3555,11 @@ paths:
       summary: OGC Tiles API Landing Page | OGC Tiles API Landing Page
       tags:
       - OGC Tiles
-      x-addp-auth-mode: public
+      x-addp-auth-mode: authenticated
   /ogc/tiles/{serviceName}/conformance:
     get:
+      description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party
+        tenant session
       parameters:
       - description: 服务名称 | Service name
         in: path
@@ -3609,9 +3607,11 @@ paths:
       summary: OGC API Conformance | OGC API Conformance
       tags:
       - OGC Tiles
-      x-addp-auth-mode: public
+      x-addp-auth-mode: authenticated
   /ogc/tiles/{serviceName}/tileMatrixSets:
     get:
+      description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party
+        tenant session
       parameters:
       - description: 服务名称 | Service name
         in: path
@@ -3659,9 +3659,11 @@ paths:
       summary: 获取 Tile Matrix Sets | Get Tile Matrix Sets
       tags:
       - OGC Tiles
-      x-addp-auth-mode: public
+      x-addp-auth-mode: authenticated
   /ogc/tiles/{serviceName}/tileMatrixSets/{tileMatrixSetId}:
     get:
+      description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party
+        tenant session
       parameters:
       - description: 服务名称 | Service name
         in: path
@@ -3714,9 +3716,11 @@ paths:
       summary: 获取单个 Tile Matrix Set | Get single Tile Matrix Set
       tags:
       - OGC Tiles
-      x-addp-auth-mode: public
+      x-addp-auth-mode: authenticated
   /ogc/tiles/{serviceName}/tiles:
     get:
+      description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party
+        tenant session
       parameters:
       - description: 服务名称 | Service name
         in: path
@@ -3764,9 +3768,11 @@ paths:
       summary: 获取 Tilesets | Get Tilesets
       tags:
       - OGC Tiles
-      x-addp-auth-mode: public
+      x-addp-auth-mode: authenticated
   /ogc/tiles/{serviceName}/tiles/{layer}/{tileMatrixSetId}/{tileMatrix}/{tileRow}/{tileCol}:
     get:
+      description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party
+        tenant session
       parameters:
       - description: 服务名称 | Service name
         in: path
@@ -3838,7 +3844,7 @@ paths:
       summary: 获取单个瓦片 | Get single tile
       tags:
       - OGC Tiles
-      x-addp-auth-mode: public
+      x-addp-auth-mode: authenticated
   /query:
     get:
       parameters:
@@ -5289,6 +5295,8 @@ paths:
       - service.definition.read
   /tiles/{serviceName}/{layerName}/{z}/{x}/{y}.{format}:
     get:
+      description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party
+        tenant session
       parameters:
       - description: 服务名称 | Service name
         in: path
@@ -5362,9 +5370,11 @@ paths:
       summary: 获取 XYZ 瓦片 | Get XYZ tile
       tags:
       - Tiles
-      x-addp-auth-mode: public
+      x-addp-auth-mode: authenticated
   /wmts/{serviceName}:
     get:
+      description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party
+        tenant session
       parameters:
       - description: 服务名称 | Service name
         in: path
@@ -5385,7 +5395,9 @@ paths:
         "401":
           description: 需要认证 | Authentication required
           schema:
-            $ref: '#/definitions/internal_api.ExceptionReport'
+            additionalProperties:
+              type: string
+            type: object
         "403":
           description: 无权访问 | Access denied
           schema:
@@ -5405,7 +5417,7 @@ paths:
       summary: 获取 WMTS Capabilities | Get WMTS Capabilities
       tags:
       - WMTS
-      x-addp-auth-mode: public
+      x-addp-auth-mode: authenticated
 securityDefinitions:
   BearerAuth:
     in: header

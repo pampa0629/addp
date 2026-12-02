@@ -70,7 +70,8 @@ func NewTileEndpointHandler(
 // @Failure 404 {object} map[string]string "资源未发布或不存在 | Resource unpublished or missing"
 // @Failure 500 {object} map[string]string "服务读取失败 | Service read failed"
 // @Failure 503 {object} map[string]string "服务未启用 | Service inactive"
-// @x-addp-auth-mode "public"
+// @Description 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session
+// @x-addp-auth-mode "authenticated"
 // @Router /tiles/{serviceName}/{layerName}/{z}/{x}/{y}.{format} [get]
 func (h *TileEndpointHandler) GetXYZTile(c *gin.Context) {
 	// 1. 解析路径参数

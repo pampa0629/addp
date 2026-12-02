@@ -1620,6 +1620,7 @@ const docTemplate = `{
         },
         "/ogc/tiles/{serviceName}": {
             "get": {
+                "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
                 "produces": [
                     "application/json"
                 ],
@@ -1690,11 +1691,12 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-addp-auth-mode": "public"
+                "x-addp-auth-mode": "authenticated"
             }
         },
         "/ogc/tiles/{serviceName}/conformance": {
             "get": {
+                "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
                 "produces": [
                     "application/json"
                 ],
@@ -1765,11 +1767,12 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-addp-auth-mode": "public"
+                "x-addp-auth-mode": "authenticated"
             }
         },
         "/ogc/tiles/{serviceName}/tileMatrixSets": {
             "get": {
+                "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
                 "produces": [
                     "application/json"
                 ],
@@ -1840,11 +1843,12 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-addp-auth-mode": "public"
+                "x-addp-auth-mode": "authenticated"
             }
         },
         "/ogc/tiles/{serviceName}/tileMatrixSets/{tileMatrixSetId}": {
             "get": {
+                "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
                 "produces": [
                     "application/json"
                 ],
@@ -1922,11 +1926,12 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-addp-auth-mode": "public"
+                "x-addp-auth-mode": "authenticated"
             }
         },
         "/ogc/tiles/{serviceName}/tiles": {
             "get": {
+                "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
                 "produces": [
                     "application/json"
                 ],
@@ -1997,11 +2002,12 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-addp-auth-mode": "public"
+                "x-addp-auth-mode": "authenticated"
             }
         },
         "/ogc/tiles/{serviceName}/tiles/{layer}/{tileMatrixSetId}/{tileMatrix}/{tileRow}/{tileCol}": {
             "get": {
+                "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
                 "produces": [
                     "application/vnd.mapbox-vector-tile"
                 ],
@@ -2106,7 +2112,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-addp-auth-mode": "public"
+                "x-addp-auth-mode": "authenticated"
             }
         },
         "/query": {
@@ -4301,6 +4307,7 @@ const docTemplate = `{
         },
         "/tiles/{serviceName}/{layerName}/{z}/{x}/{y}.{format}": {
             "get": {
+                "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
                 "produces": [
                     "application/vnd.mapbox-vector-tile",
                     "image/png",
@@ -4407,11 +4414,12 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-addp-auth-mode": "public"
+                "x-addp-auth-mode": "authenticated"
             }
         },
         "/wmts/{serviceName}": {
             "get": {
+                "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
                 "produces": [
                     "text/xml"
                 ],
@@ -4444,7 +4452,10 @@ const docTemplate = `{
                     "401": {
                         "description": "需要认证 | Authentication required",
                         "schema": {
-                            "$ref": "#/definitions/internal_api.ExceptionReport"
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
                         }
                     },
                     "403": {
@@ -4472,7 +4483,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-addp-auth-mode": "public"
+                "x-addp-auth-mode": "authenticated"
             }
         }
     },
@@ -5909,9 +5920,6 @@ const docTemplate = `{
                     "type": "object",
                     "additionalProperties": true
                 },
-                "public_access": {
-                    "type": "boolean"
-                },
                 "service_name": {
                     "type": "string"
                 },
@@ -6989,9 +6997,6 @@ const docTemplate = `{
                     }
                 },
                 "protocols": {},
-                "public_access": {
-                    "type": "boolean"
-                },
                 "service_name": {
                     "type": "string"
                 },
@@ -7221,9 +7226,6 @@ const docTemplate = `{
                 "protocols": {
                     "type": "object",
                     "additionalProperties": true
-                },
-                "public_access": {
-                    "type": "boolean"
                 },
                 "status": {
                     "type": "string"

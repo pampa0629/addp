@@ -58,16 +58,16 @@ func (s *TileServiceService) CreateService(ctx context.Context, req *models.Crea
 
 	// 创建服务模型
 	service := &models.TileService{
-		TenantID:     tenantID,
-		ServiceName:  req.ServiceName,
-		Title:        req.Title,
-		Description:  req.Description,
-		Keywords:     dbtypes.StringArray(req.Keywords),
-		DefaultSRID:  defaultSRID,
-		Protocols:    protocols,
-		PublicAccess: req.PublicAccess,
-		Status:       "active",
-		CreatedBy:    createdBy,
+		TenantID:    tenantID,
+		ServiceName: req.ServiceName,
+		Title:       req.Title,
+		Description: req.Description,
+		Keywords:    dbtypes.StringArray(req.Keywords),
+		DefaultSRID: defaultSRID,
+		Protocols:   protocols,
+
+		Status:    "active",
+		CreatedBy: createdBy,
 	}
 
 	// 创建第一个图层模型
@@ -181,9 +181,6 @@ func (s *TileServiceService) UpdateService(id, tenantID uint, req *models.Update
 			currentProtocols[k] = v
 		}
 		updates["protocols"] = currentProtocols
-	}
-	if req.PublicAccess != nil {
-		updates["public_access"] = *req.PublicAccess
 	}
 	if req.Status != nil {
 		updates["status"] = *req.Status
@@ -431,16 +428,16 @@ func (s *TileServiceService) buildProtocolsConfig(userProtocols map[string]inter
 // convertToDTO 将服务模型转换为 DTO
 func (s *TileServiceService) convertToDTO(service *models.TileService) *models.TileServiceDTO {
 	dto := &models.TileServiceDTO{
-		ID:           service.ID,
-		TenantID:     service.TenantID,
-		ServiceName:  service.ServiceName,
-		Title:        service.Title,
-		Description:  service.Description,
-		Keywords:     []string(service.Keywords),
-		DefaultSRID:  service.DefaultSRID,
-		Extent:       service.Extent,
-		Protocols:    service.Protocols,
-		PublicAccess: service.PublicAccess,
+		ID:          service.ID,
+		TenantID:    service.TenantID,
+		ServiceName: service.ServiceName,
+		Title:       service.Title,
+		Description: service.Description,
+		Keywords:    []string(service.Keywords),
+		DefaultSRID: service.DefaultSRID,
+		Extent:      service.Extent,
+		Protocols:   service.Protocols,
+
 		Status:       service.Status,
 		ErrorMessage: service.ErrorMessage,
 		CreatedBy:    service.CreatedBy,

@@ -1,4 +1,5 @@
 import { createApp } from 'vue'
+import { setRuntimeAccessToken } from '@common-ui'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import ElementPlus from 'element-plus'
@@ -20,7 +21,10 @@ init()
 const pinia = createPinia()
 const authStore = useAuthStore(pinia)
 authStore.bindAuthSession()
+setRuntimeAccessToken('fixture-publisher-token')
 authStore.authContext = {
+  principal: { type: 'user', id: '3' },
+  token: { type: 'first_party_access_token' },
   context: { type: 'tenant', tenant_id: '7' },
   authorization: { role_assignments: [{
     scope: { type: 'tenant', tenant_id: '7' },

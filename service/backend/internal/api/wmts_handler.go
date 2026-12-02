@@ -35,12 +35,13 @@ func NewWMTSHandler(tileServiceService tileServiceLookup, tileOrigin string) *WM
 // @Param serviceName path string true "服务名称 | Service name"
 // @Param request query string false "请求类型 (GetCapabilities) | Request type (GetCapabilities)"
 // @Success 200 {object} Capabilities "WMTS Capabilities XML | WMTS Capabilities XML"
-// @Failure 401 {object} ExceptionReport "需要认证 | Authentication required"
+// @Failure 401 {object} map[string]string "需要认证 | Authentication required"
 // @Failure 403 {object} ExceptionReport "无权访问 | Access denied"
 // @Failure 404 {object} ExceptionReport "资源未发布或不存在 | Resource unpublished or missing"
 // @Failure 500 {object} ExceptionReport "服务读取失败 | Service read failed"
 // @Failure 503 {object} ExceptionReport "服务未启用 | Service inactive"
-// @x-addp-auth-mode "public"
+// @Description 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session
+// @x-addp-auth-mode "authenticated"
 // @Router /wmts/{serviceName} [get]
 func (h *WMTSHandler) GetCapabilities(c *gin.Context) {
 	serviceName := c.Param("serviceName")

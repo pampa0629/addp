@@ -100,7 +100,10 @@ const { createVectorTileLayer, cleanup: cleanupTileLoader } = useVectorTileLoade
 const { mapConfig, loadMapConfig } = useMapConfig()
 
 const apiBase = computed(() => client.defaults.baseURL)
-const token = () => getAccessToken() || ''
+const fetchTile = (url, options) => {
+  const token = getAccessToken()
+  return fetch(url, { ...options, headers: { Authorization: token ? `Bearer ${token}` : '' } })
+}
 const {
   createGridLayer,
   updateGrid: updateMvtGrid,
@@ -217,7 +220,7 @@ function scheduleMapSizeUpdate() {
 }
 
 const createMVTLayer = () => {
-  const layer = createVectorTileLayer(tilesURLTemplate.value, token, {
+  const layer = createVectorTileLayer(tilesURLTemplate.value, fetchTile, {
     minZoom: tileRenderInfo.value?.min_zoom ?? 6,
     maxZoom: sourceMaxZoom.value,
     cache: normalizedRenderSource.value === 'business_pmtiles' ? 'no-store' : 'default',

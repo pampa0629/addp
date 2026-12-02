@@ -98,7 +98,7 @@ Service 是 `service.definition.*`、`service.external_registration.*` 和 `serv
 - 静态二维瓦片发布只接受 Meta 已识别、位于 Business 存储的 `data_type=media + format=pmtiles + layout=single` item。发布配置保存 ResourceLocator 和 PMTiles v3 依赖快照，运行时通过 System engine provider Range Read，不接受裸路径、URL 或 Manager infra `storage_ref`。
 - 三维瓦片不并入二维瓦片服务。3D Tiles / S3M 后续使用独立“三维场景服务”入口和服务类型。
 - 公开访问端点要在 Handler 内检查服务的 public/private 权限，避免绕过认证。
-- `/api/v1/service` 管理 API 只接受 canonical Bearer Tenant AuthContext；内部 API Key 不得跳过认证或伪造用户。匿名公开端点可选解析 Bearer，但 private 服务必须校验当前 AuthContext Tenant 与服务 Tenant 一致。
+- `/api/v1/service` 管理 API 只接受 canonical Bearer Tenant AuthContext；内部 API Key 不得跳过认证或伪造用户。瓦片协议只接受同租户发布人的第一方登录身份。查询等支持匿名访问的协议按各自的消费授权规则处理。
 - 瓦片缓存使用系统 MinIO，路径和缓存策略应保持租户隔离。
 - 修改 API 后同步 Swagger：`bash scripts/swagger/gen-swagger.sh service` 和 `bash scripts/swagger/check-route-coverage.sh service`。
 

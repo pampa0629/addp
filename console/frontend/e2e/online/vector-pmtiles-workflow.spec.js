@@ -10,7 +10,7 @@ async function verifyTileService(page, api, evidence) {
   const serviceName = evidence.run_id.replaceAll('-', '_')
   const locator = `${evidence.target_locator}&item_id=${evidence.target_item_id}`
   const published = await json(await api.post('/api/v1/service/tile', { data: {
-    service_name: serviceName, title: 'PMTiles 验收', public_access: false,
+    service_name: serviceName, title: 'PMTiles 验收',
     protocols: { xyz: { enabled: true }, ogc_tiles: { enabled: true } },
     first_layer: { layer_name: evidence.layer, title: evidence.layer, layer_type: 'static', layer_config: { source: { locator } } }
   } }), 'publish PMTiles')
@@ -129,6 +129,14 @@ async function verifyTileService(page, api, evidence) {
     management_on_tile: 404, system_on_tile: 404, wmts_on_platform: 404, xyz_on_platform: 404,
     ogc_tiles_on_platform: 404, api_key_on_platform: 401, api_key_error: 'api_consumer_control_plane_denied'
   })
+  const anonymous = await request.newContext()
+  try {
+    for (const url of [capabilitiesURL, tileURLs.xyz, tileURLs.ogc_tiles]) {
+      expect((await anonymous.get(url, readOptions)).status()).toBe(401)
+    }
+  } finally {
+    await anonymous.dispose()
+  }
   const landing = await json(await api.get(published.endpoints.ogc_tiles, readOptions), 'OGC Tiles landing page')
   const tilesetsURL = landing.links.find(link => link.rel.endsWith('/tilesets-vector')).href
   expect(tilesetsURL).toBe(published.endpoints.ogc_tiles_tilesets)
@@ -139,6 +147,11 @@ async function verifyTileService(page, api, evidence) {
   report.ogc_tile_template = ogcTemplate
   await verifyPhase(api, 'published', published, 'active', both)
   await page.goto(`/service/tile/${published.id}`)
+  await frame.locator('.endpoint-item').filter({ hasText: 'WMTS GetCapabilities' }).getByRole('button', { name: '测试', exact: true }).click()
+  const result = frame.getByRole('dialog')
+  await expect(result).toContainText('HTTP 200')
+  await expect(result).toContainText(evidence.layer)
+  await result.locator('.el-dialog__headerbtn').click()
   const edits = [
     { name: 'inactive', field: 'status', value: false, status: 'inactive', enabled: both },
     { name: 'restored', field: 'status', value: true, status: 'active', enabled: both },

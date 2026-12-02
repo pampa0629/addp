@@ -63,6 +63,14 @@ func publishedTileService(c *gin.Context, lookup tileServiceLookup, protocol til
 		return nil, false
 	}
 
+	auth, ok := authMiddleware.AuthContextFromGin(c)
+	if !ok {
+		return reject(http.StatusUnauthorized, "Unauthorized", servicei18n.MsgAuthenticationRequired)
+	}
+	tenantID, userID := tenantIDValue(c), userIDValue(c)
+	if auth.Token.Type != "first_party_access_token" || userID == 0 || tenantID == 0 {
+		return reject(http.StatusForbidden, "Forbidden", commoni18n.MsgForbidden)
+	}
 	name := c.Param("serviceName")
 	svc, err := lookup.GetServiceForConsumption(name)
 	if errors.Is(err, commonapi.ErrNotFound) {
@@ -72,10 +80,7 @@ func publishedTileService(c *gin.Context, lookup tileServiceLookup, protocol til
 		logger.L().Error("读取瓦片服务失败", "service_name", name, "error", err)
 		return reject(http.StatusInternalServerError, "InternalError", servicei18n.MsgServiceLookupFailed)
 	}
-	switch serviceAccessStatus(c, svc.PublicAccess, svc.TenantID) {
-	case http.StatusUnauthorized:
-		return reject(http.StatusUnauthorized, "Unauthorized", servicei18n.MsgAuthenticationRequired)
-	case http.StatusForbidden:
+	if svc.TenantID != tenantID || svc.CreatedBy != userID {
 		return reject(http.StatusForbidden, "Forbidden", commoni18n.MsgForbidden)
 	}
 	if svc.Status != "active" {

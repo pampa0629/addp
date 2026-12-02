@@ -12,8 +12,7 @@ import { createDefaultStyleFunction } from '../utils/mapStyles.js'
  * @param {Object} options - 配置选项
  * @returns {Object} Vector Tile相关的方法
  */
-export function useVectorTileLoader(options = {}) {
-  const { token } = options
+export function useVectorTileLoader() {
   const defaultMaxDecodedTileBytes = 8 * 1024 * 1024
   const defaultDegradedRetryCooldownMs = 15000
 
@@ -155,27 +154,14 @@ export function useVectorTileLoader(options = {}) {
 
   /**
    * 创建瓦片加载函数
-   * @param {Function} getToken - 获取token的函数
+   * @param {Function} fetchTile - 请求矢量瓦片的函数
    * @param {VectorTileSource} source - VectorTileSource实例，用于获取tileGrid
    * @returns {Function} 瓦片加载函数
    */
-  function createTileLoadFunction(getToken, source, options = {}) {
+  function createTileLoadFunction(fetchTile, source, options = {}) {
     return (tile, src) => {
-      // 提取瓦片坐标
-      const match = src.match(/\/tiles\/(?:[^/]+\/[^/]+\/)?(\d+)\/(\d+)\/(\d+)(?:\.mvt)?(?:\?|$)/)
-      if (!match) {
-        console.warn('无法解析瓦片URL:', src)
-        tile.setState(TileState.ERROR)
-        return
-      }
-
-      const z = parseInt(match[1], 10)
-      const x = parseInt(match[2], 10)
-      const y = parseInt(match[3], 10)
-      const tileKey = buildTileKey(z, x, y)
-
-      // 获取瓦片的extent和projection
-      const tileCoord = [z, x, y]
+      const tileCoord = tile.getTileCoord()
+      const tileKey = buildTileKey(...tileCoord)
       const tileGrid = source.getTileGrid()
       const extent = tileGrid.getTileCoordExtent(tileCoord)
       const projection = source.getProjection()
@@ -209,9 +195,8 @@ export function useVectorTileLoader(options = {}) {
       activeTileRequests.set(requestKey, { controller, tileKey })
 
       // 发起请求 (关联取消信号)
-      fetch(src, {
+      fetchTile(src, {
         cache: options.cache ?? 'default',
-        headers: { Authorization: getToken() ? `Bearer ${getToken()}` : '' },
         signal: controller.signal
       })
         .then(res => {
@@ -242,24 +227,24 @@ export function useVectorTileLoader(options = {}) {
   /**
    * 创建 Vector Tile 图层
    * @param {string} urlTemplate - 瓦片URL模板
-   * @param {Function} getToken - 获取token的函数
+   * @param {Function} fetchTile - 请求矢量瓦片的函数
    * @param {Object} options - 可选配置
    * @param {number} options.minZoom - 最小瓦片层级（数据层级，不是地图层级）
    * @param {number} options.maxZoom - 最大瓦片层级（数据层级，不是地图层级）
    * @param {RequestCache} options.cache - 浏览器 HTTP 缓存策略；可替换业务产物使用 no-store
    * @returns {VectorTileLayer} OpenLayers VectorTileLayer
    */
-  function createVectorTileLayer(urlTemplate, getToken, options = {}) {
+  function createVectorTileLayer(urlTemplate, fetchTile, options = {}) {
     const vtSource = new VectorTileSource({
       format: new MVT(),
       cacheSize: options.cacheSize || 64,
       minZoom: options.minZoom || 0,  // 瓦片数据的最小层级
-      maxZoom: options.maxZoom || 20,  // 瓦片数据的最大层级
+      maxZoom: options.maxZoom ?? 20,  // 瓦片数据的最大层级
       url: urlTemplate  // 使用 URL 模板（OpenLayers 会自动替换 {z}/{x}/{y}）
     })
 
     // 在创建source后设置tileLoadFunction，这样可以访问source对象
-    vtSource.setTileLoadFunction(createTileLoadFunction(getToken, vtSource, options))
+    vtSource.setTileLoadFunction(createTileLoadFunction(fetchTile, vtSource, options))
 
     return new VectorTileLayer({
       source: vtSource,

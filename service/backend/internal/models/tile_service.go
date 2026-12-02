@@ -21,7 +21,6 @@ type TileService struct {
 	DefaultSRID  int                 `gorm:"column:default_srid;type:integer;default:3857" json:"default_srid"`
 	Extent       JSONB               `gorm:"type:jsonb" json:"extent"`
 	Protocols    JSONB               `gorm:"type:jsonb;not null" json:"protocols"`
-	PublicAccess bool                `gorm:"type:boolean;default:false" json:"public_access"`
 	Status       string              `gorm:"type:varchar(50);default:'active'" json:"status"`
 	ErrorMessage string              `gorm:"type:text" json:"error_message"`
 	CreatedBy    uint                `gorm:"not null" json:"created_by"`
@@ -125,7 +124,6 @@ type TileServiceDTO struct {
 	DefaultSRID  int                   `json:"default_srid"`
 	Extent       interface{}           `json:"extent"`
 	Protocols    interface{}           `json:"protocols"`
-	PublicAccess bool                  `json:"public_access"`
 	Status       string                `json:"status"`
 	ErrorMessage string                `json:"error_message,omitempty"`
 	CreatedBy    uint                  `json:"created_by"`
@@ -156,14 +154,13 @@ type TileServiceLayerDTO struct {
 
 // CreateTileServiceRequest 创建瓦片服务请求
 type CreateTileServiceRequest struct {
-	ServiceName  string                  `json:"service_name" binding:"required"`
-	Title        string                  `json:"title" binding:"required"`
-	Description  string                  `json:"description"`
-	Keywords     []string                `json:"keywords"`
-	DefaultSRID  int                     `json:"default_srid"` // 默认 3857
-	Protocols    map[string]interface{}  `json:"protocols"`
-	PublicAccess bool                    `json:"public_access"`
-	FirstLayer   *CreateTileLayerRequest `json:"first_layer" binding:"required"` // 第一个图层（必需）
+	ServiceName string                  `json:"service_name" binding:"required"`
+	Title       string                  `json:"title" binding:"required"`
+	Description string                  `json:"description"`
+	Keywords    []string                `json:"keywords"`
+	DefaultSRID int                     `json:"default_srid"` // 默认 3857
+	Protocols   map[string]interface{}  `json:"protocols"`
+	FirstLayer  *CreateTileLayerRequest `json:"first_layer" binding:"required"` // 第一个图层（必需）
 }
 
 // CreateTileLayerRequest 创建图层请求
@@ -177,12 +174,11 @@ type CreateTileLayerRequest struct {
 
 // UpdateTileServiceRequest 更新瓦片服务请求
 type UpdateTileServiceRequest struct {
-	Title        *string                `json:"title"`
-	Description  *string                `json:"description"`
-	Keywords     []string               `json:"keywords"`
-	Protocols    map[string]interface{} `json:"protocols"`
-	PublicAccess *bool                  `json:"public_access"`
-	Status       *string                `json:"status"`
+	Title       *string                `json:"title"`
+	Description *string                `json:"description"`
+	Keywords    []string               `json:"keywords"`
+	Protocols   map[string]interface{} `json:"protocols"`
+	Status      *string                `json:"status"`
 }
 
 // UpdateTileLayerRequest 更新图层请求

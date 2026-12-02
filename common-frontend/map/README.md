@@ -69,6 +69,8 @@ GeometryCollection（含嵌套集合）保持一个原始要素、一份业务�
 
 ## 瓦片预览初始视角
 
+`TilePreview` 通过必填的 `fetchTile(url, options)` 请求业务瓦片，调用方提供与协议入口一致的认证方式。底图单独加载。
+
 `TilePreview` 接收 WGS84 `extent=[minLon, minLat, maxLon, maxLat]` 时，默认通过 OpenLayers `view.fit()` 将数据范围全幅置于可视区，并保留固定的界面边距。`extent` 优先于 `center/zoom`；只有范围缺失或非法时才回退到中心点和层级。范围仅用于初始化或数据源切换，不应在容器尺寸变化时反复重置用户已调整的视角。
 
 ## GCJ-02 展示适配

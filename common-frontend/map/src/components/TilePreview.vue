@@ -7,12 +7,9 @@ import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import Map from 'ol/Map.js'
 import View from 'ol/View.js'
 import TileLayer from 'ol/layer/Tile.js'
-import VectorTileLayer from 'ol/layer/VectorTile.js'
 import XYZ from 'ol/source/XYZ.js'
-import VectorTileSource from 'ol/source/VectorTile.js'
-import MVT from 'ol/format/MVT.js'
 import { fromLonLat, transformExtent } from 'ol/proj.js'
-import { createDefaultStyleFunction } from '../utils/mapStyles.js'
+import { useVectorTileLoader } from '../composables/useVectorTileLoader.js'
 
 const props = defineProps({
   // 瓦片 URL 模板，如：http://localhost:8000/tiles/{serviceName}/{layerName}/{z}/{x}/{y}.mvt
@@ -20,6 +17,7 @@ const props = defineProps({
     type: String,
     required: true
   },
+  fetchTile: { type: Function, required: true },
   // 底图类型：'osm' | 'gaode' | 'none'
   baseMap: {
     type: String,
@@ -56,6 +54,7 @@ const emit = defineEmits(['tileLoadStart', 'tileLoadEnd', 'tileLoadError'])
 
 const mapEl = ref(null)
 let map = null
+const { createVectorTileLayer, cleanup } = useVectorTileLoader()
 
 function normalizedExtent() {
   if (!Array.isArray(props.extent) || props.extent.length !== 4) return null
@@ -118,12 +117,9 @@ function initMap() {
   }
 
   // 创建 VectorTile 图层
-  const vectorTileLayer = new VectorTileLayer({
-    source: new VectorTileSource({
-      format: new MVT(),
-      url: props.tileUrl
-    }),
-    style: createDefaultStyleFunction()
+  const vectorTileLayer = createVectorTileLayer(props.tileUrl, props.fetchTile, {
+    maxZoom: props.maxZoom,
+    maxDecodedTileBytes: Infinity
   })
 
   // 监听瓦片加载事件
@@ -170,6 +166,7 @@ function initMap() {
 // 数据源或初始视角变化时重新初始化；普通容器尺寸变化不会重置用户视角。
 watch(() => [props.tileUrl, props.extent, props.center, props.zoom, props.minZoom, props.maxZoom], () => {
   if (map) {
+    cleanup()
     map.setTarget(null)
     map = null
   }
@@ -182,6 +179,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (map) {
+    cleanup()
     map.setTarget(null)
     map = null
   }

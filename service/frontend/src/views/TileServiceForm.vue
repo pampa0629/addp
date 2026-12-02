@@ -184,10 +184,6 @@
           </div>
         </el-form-item>
 
-        <el-divider content-position="left">{{ $t('service.tile.accessControlTitle') }}</el-divider>
-        <el-form-item>
-          <el-checkbox v-model="form.publicAccess">{{ $t('service.tile.publicAccessLabel') }}</el-checkbox>
-        </el-form-item>
       </el-form>
 
       <div class="form-actions">
@@ -301,7 +297,6 @@ export default {
         title: '',
         description: '',
         keywords: '',
-        publicAccess: false,
         // 图层配置
         layerName: '',
         layerTitle: '',
@@ -358,7 +353,6 @@ export default {
             title: service.title,
             description: service.description,
             keywords: (service.keywords || []).join(', '),
-            publicAccess: service.public_access
           })
         } catch (error) {
           if (identity === this.identity) {
@@ -481,7 +475,6 @@ export default {
           title: this.form.title,
           description: this.form.description,
           keywords: this.form.keywords.split(',').map(k => k.trim()).filter(Boolean),
-          public_access: this.form.publicAccess
         }
         if (id) {
           if (this.serviceEnabled !== (this.loadedService.status === 'active')) {
@@ -583,7 +576,6 @@ export default {
         title: '',
         description: '',
         keywords: '',
-        publicAccess: false,
         layerName: '',
         layerTitle: '',
         layerDescription: '',

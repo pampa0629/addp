@@ -46,7 +46,7 @@ func (r *protocolStaticTileReader) GetStaticTile(_ context.Context, _ uint, _ *m
 
 func TestProtocolRoutesEnforcePrivateServiceTenant(t *testing.T) {
 	lookup := &protocolTileServiceLookup{services: map[string]*models.TileService{
-		"public": protocolTileService("public", 7, true), "private": protocolTileService("private", 7, false),
+		"private": protocolTileService("private", 7),
 	}}
 	router := tileProtocolRouter(t, lookup, &protocolStaticTileReader{})
 
@@ -56,13 +56,13 @@ func TestProtocolRoutesEnforcePrivateServiceTenant(t *testing.T) {
 		token      string
 		wantStatus int
 	}{
-		{name: "public xyz without token", path: "/tiles/public/layer/0/0/0.mvt", wantStatus: http.StatusOK},
+		{name: "another user in the same tenant", path: "/tiles/private/layer/0/0/0.mvt", token: "other-7", wantStatus: http.StatusForbidden},
 		{name: "private xyz without token", path: "/tiles/private/layer/0/0/0.mvt", wantStatus: http.StatusUnauthorized},
 		{name: "private xyz same tenant", path: "/tiles/private/layer/0/0/0.mvt", token: "tenant-7", wantStatus: http.StatusOK},
 		{name: "private xyz other tenant", path: "/tiles/private/layer/0/0/0.mvt", token: "tenant-8", wantStatus: http.StatusForbidden},
 		{name: "private wmts same tenant", path: "/wmts/private", token: "tenant-7", wantStatus: http.StatusOK},
 		{name: "private wmts other tenant", path: "/wmts/private", token: "tenant-8", wantStatus: http.StatusForbidden},
-		{name: "public ogc tiles without token", path: "/ogc/tiles/public", wantStatus: http.StatusOK},
+		{name: "publisher OAuth token", path: "/ogc/tiles/private", token: "oauth-7", wantStatus: http.StatusForbidden},
 		{name: "private ogc tiles without token", path: "/ogc/tiles/private", wantStatus: http.StatusUnauthorized},
 		{name: "private ogc tiles same tenant", path: "/ogc/tiles/private", token: "tenant-7", wantStatus: http.StatusOK},
 		{name: "private ogc tiles other tenant", path: "/ogc/tiles/private", token: "tenant-8", wantStatus: http.StatusForbidden},
@@ -121,7 +121,7 @@ func TestTilePublicationLifecycle(t *testing.T) {
 	db := tileProtocolTestDB(t)
 	const serviceID, tenantID = 1, 7
 	statements := []string{
-		`INSERT INTO service.tile_services (id, tenant_id, service_name, title, public_access, status, protocols) VALUES (1, 7, 'map', 'Map', true, 'active', CAST('{"xyz":{"enabled":true},"ogc_tiles":{"enabled":true}}' AS BLOB))`,
+		`INSERT INTO service.tile_services (id, tenant_id, service_name, title, public_access, created_by, status, protocols) VALUES (1, 7, 'map', 'Map', true, 1, 'active', CAST('{"xyz":{"enabled":true},"ogc_tiles":{"enabled":true}}' AS BLOB))`,
 		`INSERT INTO service.tile_service_layers (id, service_id, layer_name, title, layer_type, enabled) VALUES (1, 1, 'layer', 'Layer', 'static', true), (2, 1, 'sibling', 'Sibling', 'static', true)`,
 		`INSERT INTO service.tile_service_layers (id, service_id, layer_name, title, layer_type, layer_config, enabled) VALUES (3, 1, 'cached', 'Cached', 'dynamic', CAST('{"cache":{"enabled":true}}' AS BLOB), false)`,
 	}
@@ -159,6 +159,7 @@ func TestTilePublicationLifecycle(t *testing.T) {
 		w := httptest.NewRecorder()
 		before := len(reader.reads)
 		req := httptest.NewRequest("GET", "http://internal-proxy"+path, nil)
+		req.Header.Set("Authorization", "Bearer tenant-7")
 		req.Header.Set("X-Forwarded-Host", "different-proxy")
 		router.ServeHTTP(w, req)
 		if w.Code != want {
@@ -191,10 +192,14 @@ func TestTilePublicationLifecycle(t *testing.T) {
 	for _, path := range []string{xyz, ogc, wmts, sets, "/ogc/tiles/map", "/ogc/tiles/map/conformance", "/ogc/tiles/map/tileMatrixSets", "/ogc/tiles/map/tileMatrixSets/WebMercatorQuad"} {
 		get(path, 503)
 	}
-	changeService(`{"public_access":false}`)
-	get(wmts, 401)
-	get(ogc, 401)
-	changeService(`{"public_access":true}`)
+	// A row created with the retired public flag still requires a publisher.
+	for _, path := range []string{wmts, xyz, ogc} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("anonymous %s: got %d", path, w.Code)
+		}
+	}
 	changeService(`{"status":"active"}`)
 	changeService(`{"protocols":{"xyz":{"enabled":false}}}`)
 	get(xyz, 404)
@@ -229,15 +234,15 @@ func TestTilePublicationLifecycle(t *testing.T) {
 	}
 }
 
-func protocolTileService(name string, tenantID uint, publicAccess bool) *models.TileService {
+func protocolTileService(name string, tenantID uint) *models.TileService {
 	return &models.TileService{
-		ID:           tenantID,
-		TenantID:     tenantID,
-		ServiceName:  name,
-		Title:        name,
-		PublicAccess: publicAccess,
-		Status:       "active",
-		Protocols:    models.JSONB{"xyz": map[string]interface{}{"enabled": true}, "ogc_tiles": map[string]interface{}{"enabled": true}},
+		ID:          tenantID,
+		TenantID:    tenantID,
+		ServiceName: name,
+		Title:       name,
+		CreatedBy:   1,
+		Status:      "active",
+		Protocols:   models.JSONB{"xyz": map[string]interface{}{"enabled": true}, "ogc_tiles": map[string]interface{}{"enabled": true}},
 		Layers: []models.TileServiceLayer{
 			{ID: 1, LayerName: "layer", LayerType: "static", Enabled: true},
 		},
@@ -249,7 +254,7 @@ func newProtocolAuthSystemServer(t *testing.T) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var tenantID uint
 		switch r.Header.Get("Authorization") {
-		case "Bearer tenant-7":
+		case "Bearer tenant-7", "Bearer other-7", "Bearer oauth-7":
 			tenantID = 7
 		case "Bearer tenant-8":
 			tenantID = 8
@@ -258,7 +263,18 @@ func newProtocolAuthSystemServer(t *testing.T) *httptest.Server {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(protocolAuthContext(tenantID))
+		facts := protocolAuthContext(tenantID)
+		switch r.Header.Get("Authorization") {
+		case "Bearer other-7":
+			facts.Principal.ID = "2"
+		case "Bearer oauth-7":
+			facts.Token.Type = "oauth_access_token"
+			clientID := "external-app"
+			facts.Client.ClientID = &clientID
+			facts.Client.ScopeMode = "restricted"
+			facts.Client.Scopes = []string{"service.definition.read"}
+		}
+		_ = json.NewEncoder(w).Encode(facts)
 	}))
 }
 
