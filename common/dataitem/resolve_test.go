@@ -751,3 +751,31 @@ func TestPhysicalWhitespaceCandidateAndDescriptor(t *testing.T) {
 		}
 	}
 }
+
+func TestParquetScopeRequiresCompleteConsistentLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scope string
+		paths []string
+		want  bool
+	}{
+		{"independent tables with marker", "lake", []string{"sales.parquet", "orders.parquet", "_SUCCESS"}, false},
+		{"single Spark part with marker", "lake", []string{"part-0.parquet", "_SUCCESS"}, true},
+		{"warehouse", "lake", []string{"sales/day=1/a.parquet", "orders/day=1/b.parquet"}, false},
+		{"business directory", "lake", []string{"_archive/a.parquet", "orders.parquet"}, false},
+		{"partition keys differ", "lake", []string{"day=1/a.parquet", "month=1/b.parquet"}, false},
+		{"partial partition", "lake/day=1", []string{"part-1.parquet", "part-2.parquet"}, false},
+		{"nested partitions", "lake", []string{"year=2026/day=1/a.parquet", "year=2026/day=2/b.parquet"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var candidates []Candidate
+			for _, name := range tc.paths {
+				candidates = append(candidates, Candidate{Path: tc.scope + "/" + name})
+			}
+			result, err := ResolveItems(ResolveInput{ScopeKind: ScopeKindDirectory, ScopePath: tc.scope, Candidates: candidates, Options: ResolveOptions{AllowWholeScope: true}})
+			if err != nil || result.Exclusive != tc.want {
+				t.Fatalf("exclusive=%v want=%v err=%v", result.Exclusive, tc.want, err)
+			}
+		})
+	}
+}

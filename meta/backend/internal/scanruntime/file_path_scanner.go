@@ -51,6 +51,9 @@ func scanFilePaths(
 
 	for i := range resolvedPaths {
 		resolvedPaths[i] = metapath.SanitizeFSPath(resolvedPaths[i])
+		if err := checkParquetScanScope(repo, tenantID, resource.ID, "", resolvedPaths[i], false); err != nil {
+			return scanflow.DispatchResult{}, err
+		}
 	}
 	ctx, progress := scanflow.WithFileProgress(ctx, reporter)
 	plan, err := runtime.prepareFileScan(ctx, contentReader, catalogProvider, connInfo, resource, resolvedPaths, scanDepth)

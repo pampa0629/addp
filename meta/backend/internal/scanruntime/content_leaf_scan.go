@@ -6,13 +6,37 @@ import (
 	"path"
 	"strings"
 
+	"github.com/addp/common/dataitem"
 	"github.com/addp/common/engine/plugin"
+	commonjson "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metaenrich"
 	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scanresource"
 )
+
+// Reject a partial inventory inside a previously identified Parquet table.
+// A request to scan one partition or member cannot refresh the owning table.
+func checkParquetScanScope(repo *metaRepo.ScanRepository, tenantID, engineID uint, bucket, directory string, leaf bool) error {
+	directory = strings.Trim(directory, "/")
+	root, keys := dataitem.ParquetPartitionRoot(directory)
+	if root == "" || (!leaf && len(keys) == 0) {
+		return nil
+	}
+	fullName := root
+	if bucket != "" {
+		fullName = bucket + "/" + root
+	}
+	item, found, err := repo.FindItemByFullName(tenantID, engineID, fullName)
+	if err != nil {
+		return err
+	}
+	if found && commonjson.String(item.Attributes, "item", "layout") == "whole" && commonjson.String(item.Attributes, "item", "format") == "parquet" {
+		return fmt.Errorf("partial scan inside a Parquet table requires scanning the table root")
+	}
+	return nil
+}
 
 // ScanLeaf consumes resolved catalog facts through the full-scan processor,
 // without enumerating a parent or finalizing its range scan state.
@@ -24,8 +48,11 @@ func (s *ObjectStorageCatalogRuntime) ScanLeaf(ctx context.Context, resource *co
 	if err != nil {
 		return scanflow.DispatchResult{}, err
 	}
-	bucket, _, err := plugin.SplitObjectRefPath(ref)
+	bucket, key, err := plugin.SplitObjectRefPath(ref)
 	if err != nil {
+		return scanflow.DispatchResult{}, err
+	}
+	if err := checkParquetScanScope(s.repo, tenantID, resource.ID, bucket, scanresource.ParentObjectPath(key), true); err != nil {
 		return scanflow.DispatchResult{}, err
 	}
 	enginePlugin, err := plugin.Get(resource.EngineType)
@@ -59,6 +86,9 @@ func (s *FilesystemCatalogRuntime) ScanLeaf(ctx context.Context, resource *commo
 	file, ok := scanresource.StorageFileRefFromEntry(entry)
 	if !ok {
 		return scanflow.DispatchResult{}, nil
+	}
+	if err := checkParquetScanScope(s.repo, tenantID, resource.ID, "", path.Dir(file.Path), true); err != nil {
+		return scanflow.DispatchResult{}, err
 	}
 	enginePlugin, err := plugin.Get(resource.EngineType)
 	if err != nil {

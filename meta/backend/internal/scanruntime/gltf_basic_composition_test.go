@@ -114,7 +114,7 @@ func TestMinIOGLTFBasicCompositionUsesOnlyObservedManifest(t *testing.T) {
 					}
 					resources = append(resources, objectResourceForTest(9, "addp", prefix+name, 132, ""))
 				}
-				claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, false)
+				claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false)
 				if len(warnings) != 0 || len(items) != 1 || reader.ranges == 0 || reader.contentCalls != 0 {
 					t.Fatalf("wrong basic route: items=%+v warnings=%v reads=%d/%d", items, warnings, reader.ranges, reader.contentCalls)
 				}

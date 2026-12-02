@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/addp/common/dataitem"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/meta/internal/metaitem"
 )
@@ -55,36 +56,14 @@ func objectResourcesByPartitionRootPrefix(resources []StorageResource) map[strin
 		if resource.NodeType != plugin.EngineCatalogKindObject {
 			continue
 		}
-		prefix := partitionRootPrefix(resource.Path)
-		if prefix == "" {
+		prefix, keys := dataitem.ParquetPartitionRoot(ParentObjectPath(resource.Path))
+		if prefix == "" || len(keys) == 0 {
 			continue
 		}
 		key := resource.RootName + "\x00" + prefix
 		groups[key] = append(groups[key], resource)
 	}
 	return groups
-}
-
-func partitionRootPrefix(objectPath string) string {
-	parent := strings.Trim(ParentObjectPath(objectPath), "/")
-	if parent == "" {
-		return ""
-	}
-	segments := splitObjectCatalogPathSegments(parent)
-	for i, segment := range segments {
-		if isPartitionPathSegment(segment) {
-			if i == 0 {
-				return ""
-			}
-			return strings.Join(segments[:i], "/")
-		}
-	}
-	return ""
-}
-
-func isPartitionPathSegment(segment string) bool {
-	segment = strings.TrimSpace(segment)
-	return segment != "" && (strings.Contains(segment, "=") || strings.HasPrefix(segment, "_"))
 }
 
 func unclaimedObjectResources(group []StorageResource, skipPaths map[string]bool) []StorageResource {

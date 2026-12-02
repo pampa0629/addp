@@ -137,6 +137,15 @@ func scanObjectCatalogPaths(
 			continue
 		}
 
+		directory := prefix
+		if target.Object != "" {
+			directory = scanresource.ParentObjectPath(target.Object)
+		}
+		if err := checkParquetScanScope(repo, tenantID, engineID, bucketName, directory, target.Object != ""); err != nil {
+			failures.Add(rawPath, err)
+			continue
+		}
+
 		bucketNode, ok := bucketNodes[bucketName]
 		if !ok {
 			attrs := scanresource.ObjectBucketNodeAttributes(bucketName)

@@ -63,6 +63,7 @@ type DetectionResult struct {
 type ResolveOptions struct {
 	IncludeSingleResources bool
 	ExcludeWholeScope      bool
+	IncompleteSubtree      bool
 }
 
 // DetectedItem 是 Meta 识别后的标准化 data item 计划。

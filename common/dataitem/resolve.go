@@ -2,6 +2,7 @@ package dataitem
 
 import (
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -569,6 +570,9 @@ func matchWholeScopeRule(candidates []Candidate, rule FormatRule, claims map[str
 		requiredFileNamesSatisfied(requiredNames, requiredCandidates, scopePath) &&
 		requiredPathsSatisfied(requiredPaths, requiredCandidates, scopePath)
 	strongHit := requiredStrongHit || partitionLikePath || (directDataCount == len(dataCandidates) && (len(dataCandidates) > 1 && partLikeDataCount == len(dataCandidates) || auxiliaryCount > 0))
+	if rule.Format == string(format.FormatParquet) {
+		strongHit = !input.Options.IncompleteSubtree && parquetScopeMatches(scopePath, dataCandidates, auxiliaryCount)
+	}
 	if !strongHit && rule.WholeScope.RequiresStrongMatch {
 		return ResolvedItem{}, false
 	}
@@ -837,6 +841,42 @@ func isDirectChildOfScope(scopePath, candidatePath string) bool {
 		parent = ""
 	}
 	return parent == scopePath
+}
+
+// ParquetPartitionRoot returns the directory preceding the trailing Hive
+// partitions and their ordered keys. Names above the table root are opaque.
+func ParquetPartitionRoot(directory string) (string, []string) {
+	directory = strings.Trim(directory, "/")
+	segments := strings.Split(directory, "/")
+	end := len(segments)
+	var keys []string
+	for end > 0 {
+		key, value, ok := strings.Cut(segments[end-1], "=")
+		if !ok || key == "" || value == "" {
+			break
+		}
+		keys = append(keys, key)
+		end--
+	}
+	slices.Reverse(keys)
+	return strings.Join(segments[:end], "/"), keys
+}
+
+func parquetScopeMatches(scope string, files []Candidate, auxiliaryCount int) bool {
+	if len(files) == 0 || scope == "" {
+		return false
+	}
+	var keys []string
+	allParts := true
+	for index, file := range files {
+		root, fileKeys := ParquetPartitionRoot(filepath.ToSlash(filepath.Dir(file.Path)))
+		if root != scope || (index > 0 && !slices.Equal(keys, fileKeys)) {
+			return false
+		}
+		keys = fileKeys
+		allParts = allParts && isPartLikeWholeScopeEntry(file.Name)
+	}
+	return len(keys) > 0 || (allParts && (len(files) > 1 || auxiliaryCount > 0))
 }
 
 func hasPartitionLikePath(scopePath, candidatePath string) bool {

@@ -24,6 +24,7 @@ func DetectObjectCatalogCompositeItems(
 	connInfo plugin.ConnectionInfo,
 	engineID uint,
 	resources []scanresource.StorageResource,
+	scanPrefix string,
 	deepScan bool,
 ) (map[string]bool, []scanresource.ObjectCompositeItem, []ObjectCatalogCompositeDetectionError) {
 	skipPaths := map[string]bool{}
@@ -34,12 +35,17 @@ func DetectObjectCatalogCompositeItems(
 		contentReader = nil
 	}
 
+	scanPrefix = strings.Trim(scanPrefix, "/")
 	groups := scanresource.ObjectResourcesByParentPrefix(resources)
 	// Keep ordinary candidate groups directory-local. OBJ may refer to nested
 	// images; match those only against this scan's observed same-bucket files.
 	modelReferences := map[string]map[string]metaitem.StorageFileRef{}
+	subtreeSize := map[string]int{}
 	for _, resource := range resources {
 		if resource.NodeType == plugin.EngineCatalogKindObject {
+			for parent := scanresource.ParentObjectPath(resource.Path); parent != ""; parent = scanresource.ParentObjectPath(parent) {
+				subtreeSize[resource.RootName+"\x00"+strings.TrimSuffix(parent, "/")]++
+			}
 			entry := resource.StorageFileRef()
 			entry.Path = strings.Trim(resource.Path, "/")
 			if modelReferences[resource.RootName] == nil {
@@ -73,11 +79,18 @@ func DetectObjectCatalogCompositeItems(
 
 	for _, groupKey := range groupKeys {
 		group := scanresource.UnclaimedObjectResources(groups[groupKey], skipPaths)
-		if len(group) == 0 || (len(group) < 2 && structureReader == nil) {
+		if len(group) == 0 {
 			continue
 		}
 		bucket, prefix := scanresource.SplitObjectCompositeGroupKey(groupKey)
+		if scanPrefix != "" && prefix != scanPrefix && !strings.HasPrefix(prefix, scanPrefix+"/") {
+			continue
+		}
+		if len(group) == 1 && structureReader == nil && strings.Trim(scanresource.ParentObjectPath(group[0].Path), "/") == prefix {
+			continue
+		}
 		candidates := ContentCandidateSet{
+			ResolveOptions:       metaitem.ResolveOptions{IncompleteSubtree: subtreeSize[groupKey] != len(group)},
 			DirPath:              prefix,
 			StructureReader:      structureReader,
 			Files:                scanresource.StorageResourcesToFileRefs(scanresource.ObjectResourcesByParentPrefix(group)[groupKey]),

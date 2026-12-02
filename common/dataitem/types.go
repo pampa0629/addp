@@ -39,7 +39,9 @@ type ResolveOptions struct {
 	MaxItems        int
 	IncludeIgnored  bool
 	AllowWholeScope bool
-	IgnorePolicy    IgnorePolicy
+	// IncompleteSubtree prevents inferring a Parquet table from a subset of its directory.
+	IncompleteSubtree bool
+	IgnorePolicy      IgnorePolicy
 }
 
 type ItemRef struct {

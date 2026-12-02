@@ -36,7 +36,7 @@ func (d *commonDataItemResolver) ResolveItems(ctx context.Context, input Directo
 	if len(input.RecursiveFiles) > 0 {
 		files = input.RecursiveFiles
 	}
-	initialResolved, err := resolveCommonItems(input.DirPath, files, !input.Options.ExcludeWholeScope)
+	initialResolved, err := resolveCommonItems(input.DirPath, files, !input.Options.ExcludeWholeScope, input.Options.IncompleteSubtree)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (d *commonDataItemResolver) ResolveItems(ctx context.Context, input Directo
 		appendDetectedItem(result, item)
 	}
 
-	resolved, err := resolveCommonItems(input.DirPath, filterManifestAndClaimedStorageFiles(input.Files, result.Claims), !input.Options.ExcludeWholeScope && !initialResolved.Exclusive)
+	resolved, err := resolveCommonItems(input.DirPath, filterManifestAndClaimedStorageFiles(input.Files, result.Claims), !input.Options.ExcludeWholeScope && !initialResolved.Exclusive, input.Options.IncompleteSubtree || len(input.RecursiveFiles) > 0 || len(result.Claims) > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -94,13 +94,14 @@ func appendDetectedItem(result *DetectionResult, detected *DetectedItem) {
 	}
 }
 
-func resolveCommonItems(dirPath string, files []StorageFileRef, allowWholeScope bool) (*dataitem.ResolveResult, error) {
+func resolveCommonItems(dirPath string, files []StorageFileRef, allowWholeScope, incompleteSubtree bool) (*dataitem.ResolveResult, error) {
 	return dataitem.ResolveItems(dataitem.ResolveInput{
 		ScopeKind:  dataitem.ScopeKindDirectory,
 		ScopePath:  dirPath,
 		Candidates: fileEntriesToCandidates(files),
 		Options: dataitem.ResolveOptions{
-			AllowWholeScope: allowWholeScope,
+			AllowWholeScope:   allowWholeScope,
+			IncompleteSubtree: incompleteSubtree,
 		},
 	})
 }

@@ -110,7 +110,7 @@ func TestRuntimeENVISourceAfterObjectDetectionAndQualification(t *testing.T) {
 					for _, name := range []string{main, hdr} {
 						resources = append(resources, scanresource.StorageResource{RootName: bucket, Path: name, FullPath: bucket + "/" + name, NodeType: "object", EngineCatalogPath: plugin.ObjectItemPath(engine.ID, bucket, name), SizeBytes: int64(len(reader.files[bucket+"/"+name]))})
 					}
-					_, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, plugin.ConnectionInfo{}, engine.ID, resources, deep)
+					_, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, plugin.ConnectionInfo{}, engine.ID, resources, "", deep)
 					if len(warnings) != 0 || len(items) != 1 {
 						t.Fatalf("detection: %v %v", items, warnings)
 					}
