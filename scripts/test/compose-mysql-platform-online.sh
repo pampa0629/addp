@@ -135,15 +135,17 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
     ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
-  full-alternative-infra|full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart)
+  full-alternative-logs|full-alternative-infra|full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart)
     export ADDP_DEPLOYMENT_SCOPE=full TZ=UTC POSTGRES_HOST=unavailable.invalid
     export ADDP_SUPERMAP_WORKFLOW_ENABLED=false INFRA_BIND_HOST=127.0.0.1
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" != full-system-diagnostic ]]; then full_restart=true; fi
-    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-infra ]]; then
-      combined=true
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-* ]]; then
       full_elasticsearch=true
-      full_kafka=true
-      standard_restart=true
+      if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-infra ]]; then
+        combined=true
+        full_kafka=true
+        standard_restart=true
+      fi
       export ADDP_INFRA_CACHE_PROVIDER=valkey ADDP_INFRA_MESSAGE_PROVIDER=kafka ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs
       export ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents
     fi
@@ -239,6 +241,9 @@ ADDP_DATABASE_RUNTIME_PASSWORD=$(openssl rand -hex 24)
 ADDP_DATABASE_DEPLOY_PASSWORD=$(openssl rand -hex 24)
 MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)
 export ADDP_OBSERVABILITY_LOGS_ENABLED=false
+if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs ]]; then
+  ADDP_OBSERVABILITY_LOGS_ENABLED=true
+fi
 
 artifacts="${ADDP_ONLINE_ARTIFACT_DIR:?}"
 mkdir -p "$artifacts"
@@ -271,10 +276,10 @@ fi
 if [[ "$full_elasticsearch" == true ]]; then
   infra+=(-f scripts/infra/external-elasticsearch.yml)
 fi
-if [[ "$full_kafka" == true ]]; then
+if [[ ${ADDP_INFRA_MESSAGE_PROVIDER:-} == kafka ]]; then
   infra+=(-f scripts/infra/apache-kafka.yml)
 fi
-if [[ "$standard_restart" == true ]]; then
+if [[ ${ADDP_INFRA_OBJECTSTORE_PROVIDER:-} == rustfs ]]; then
   infra+=(-f scripts/infra/rustfs-platform.yml)
 fi
 if [[ "${ADDP_INFRA_CACHE_PROVIDER:-}" == valkey && "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
@@ -286,13 +291,14 @@ if [[ -n "$ADDP_DEPLOYMENT_MODULES" ]]; then
     app+=(--profile "module-$module")
   done
 fi
+if [[ "$ADDP_OBSERVABILITY_LOGS_ENABLED" == true ]]; then infra+=(--profile observability-logs); fi
 infra_started=false
 release_started=false
 full_network_id=
 direct_system_id=
 stage=fixture
 record_standard_progress() {
-  if [[ "$standard_restart" == true ]]; then
+  if [[ "$standard_restart" == true || "$ADDP_OBSERVABILITY_LOGS_ENABLED" == true ]]; then
     printf 'source_commit=%s\nharness_commit=%s\nlast_entered_stage=%s\n' \
       "$ADDP_MYSQL_PRODUCT_COMMIT" "$harness_commit" "$stage" > "$artifacts/progress.txt"
   fi
@@ -483,14 +489,14 @@ if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "all-modules":
     keys += ("POSTGRES_HOST",)
 if full:
     keys += ("ADDP_SUPERMAP_WORKFLOW_ENABLED", "INFRA_BIND_HOST")
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"standard-rustfs-restart", "full-alternative-infra"}:
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"standard-rustfs-restart", "full-alternative-infra", "full-alternative-logs"}:
     keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-kafka-cdc-restart", "full-alternative-infra"}:
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-kafka-cdc-restart", "full-alternative-infra", "full-alternative-logs"}:
     keys += ("ADDP_INFRA_MESSAGE_PROVIDER",)
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-cache-providers", "full-alternative-infra"}:
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-cache-providers", "full-alternative-infra", "full-alternative-logs"}:
     keys += ("ADDP_INFRA_CACHE_PROVIDER",)
 search_owner = os.environ.get("ADDP_MYSQL_SEARCH_OWNER")
-if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-elasticsearch-release", "full-alternative-infra"}:
+if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs"}:
     indexes = {"catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX",
                "manager": "MANAGER_SEARCH_CONTENT_INDEX"}
     if search_owner == "asset":
@@ -1111,7 +1117,7 @@ if all_modules:
     assert attachments["Labels"]["com.docker.compose.project"] == ("addp-infra" if full else fixture_project)
     fixture_services = project_containers(fixture_project)
     expected_fixtures = {"mysql", "registry"}
-    full_search = suite in {"full-elasticsearch-release", "full-alternative-infra"}
+    full_search = suite in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs"}
     if full_search:
         expected_fixtures.add("elasticsearch")
     if suite in {"full-kafka-cdc-restart", "full-alternative-infra"}:
@@ -1131,20 +1137,44 @@ if all_modules:
                 assert item["Image"] == manifest["image_ids"][manifest["projects"][role][name]], name
                 if role == "infra" and name.endswith("-init"):
                     assert not item["State"]["Running"] and item["State"]["ExitCode"] == 0, name
-                elif role == "infra" and name == "runtime-log-pruner":
+                elif role == "infra" and name in {"runtime-log-pruner", "loki", "alloy", "runtime-log-observer"}:
                     assert item["State"]["Running"], name
+                    if "Health" in item["State"]:
+                        assert item["State"]["Health"]["Status"] == "healthy", name
                 else:
                     assert item["State"]["Running"] and item["State"]["Health"]["Status"] == "healthy", name
                 assert not any(value.startswith(("ADDP_DATABASE_DEPLOY_", "POSTGRES_PASSWORD=")) for value in item["Config"]["Env"]), name
         assert "postgres" not in infra, "the full release created an internal PostgreSQL service"
         attached = (*services.values(), fixture_services["mysql"],
-                    *(item for name, item in infra.items() if not name.endswith("-init") and name != "runtime-log-pruner"),
+                    *(item for name, item in infra.items() if not name.endswith("-init") and name not in {"runtime-log-pruner", "loki"}),
                     *(item for name, item in runtimes.items() if name != "jupyter-launcher"))
         report.update(infra_services=sorted(infra), ready_runtime_services=sorted(runtimes),
                       platform_processes={name: item["Id"] for name, item in services.items()},
                       runtime_processes={name: item["Id"] for name, item in runtimes.items()},
                       mysql_container=fixture_services["mysql"]["Id"])
-        if suite in {"full-cache-providers", "full-alternative-infra"}:
+        if suite == "full-alternative-logs":
+            required = {"runtime-log-store-init", "runtime-log-api", "runtime-log-observer", "alloy", "loki"}
+            assert required <= infra.keys()
+            backend = infra["loki"]["NetworkSettings"]["Networks"]
+            assert len(backend) == 1 and network not in backend
+            assert backend.keys() <= infra["runtime-log-api"]["NetworkSettings"]["Networks"].keys()
+            assert backend.keys() <= infra["rustfs"]["NetworkSettings"]["Networks"].keys()
+            loki_env = dict(value.split("=", 1) for value in infra["loki"]["Config"]["Env"])
+            assert loki_env["LOKI_S3_ENDPOINT"] == "http://rustfs:9000"
+            store = dict(value.split("=", 1) for value in infra["rustfs"]["Config"]["Env"])
+            assert loki_env["LOKI_S3_ACCESS_KEY"] and loki_env["LOKI_S3_ACCESS_KEY"] != store["RUSTFS_ACCESS_KEY"]
+            assert loki_env["LOKI_S3_SECRET_KEY"] and loki_env["LOKI_S3_SECRET_KEY"] != store["RUSTFS_SECRET_KEY"]
+            system = dict(value.split("=", 1) for value in services["system-backend"]["Config"]["Env"])
+            collector = dict(value.split("=", 1) for value in infra["alloy"]["Config"]["Env"])
+            assert system["LOKI_URL"] == "http://runtime-log-api:3100" and system["LOKI_READ_TOKEN"]
+            assert collector["LOKI_WRITE_URL"] == "http://runtime-log-api:3100/loki/api/v1/push"
+            assert collector["LOKI_WRITE_TOKEN"] and collector["LOKI_WRITE_TOKEN"] != system["LOKI_READ_TOKEN"]
+            assert collector["LOKI_WRITE_TOKEN"] not in system.values()
+            assert system["LOKI_READ_TOKEN"] not in collector.values()
+            report["central_logs"] = {"services": sorted(required), "bucket": loki_env["LOKI_BUCKET"],
+                                      "s3_endpoint": loki_env["LOKI_S3_ENDPOINT"], "query_endpoint": system["LOKI_URL"],
+                                      "writer_endpoint": collector["LOKI_WRITE_URL"], "s3_principal": loki_env["LOKI_S3_ACCESS_KEY"]}
+        if suite in {"full-cache-providers", "full-alternative-infra", "full-alternative-logs"}:
             provider = os.environ["ADDP_INFRA_CACHE_PROVIDER"]
             assert manifest["selection"]["ADDP_INFRA_CACHE_PROVIDER"] == provider
             owner = services["system-backend"]["Config"]["Env"]
@@ -1175,11 +1205,12 @@ if all_modules:
                                "data_volume": data, "release_image": manifest["projects"]["infra"]["redis"],
                                "sidecars": {name: {"container": infra[name]["Id"], "image": infra[name]["Image"]}
                                             for name in ("manager-search-redis", "falkordb")}}
-        if suite in {"full-kafka-cdc-restart", "full-alternative-infra"}:
+        if suite in {"full-kafka-cdc-restart", "full-alternative-infra", "full-alternative-logs"}:
             assert manifest["selection"]["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka"
             assert {"kafka", "kafka-init", "kafka-connect"} <= infra.keys()
             assert not {"redpanda", "redpanda-init"} & infra.keys()
-            attached = (*attached, fixture_services["cdc-source"])
+            if suite != "full-alternative-logs":
+                attached = (*attached, fixture_services["cdc-source"])
         if suite == "full-alternative-infra":
             attached = (*attached, fixture_services["search-source"])
         if full_search:
@@ -1214,7 +1245,7 @@ if all_modules:
                     assert (os.environ[prefix + "_USER"] in settings.values()) == (name == f"{owner}-backend"), name
             attached = (*attached, elastic)
             report.update(search_provider="elasticsearch", external_search_container=elastic["Id"], search_owners=owner_facts)
-        if suite in {"standard-rustfs-restart", "full-alternative-infra"}:
+        if suite in {"standard-rustfs-restart", "full-alternative-infra", "full-alternative-logs"}:
             assert manifest["selection"]["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs"
             assert "rustfs" in infra and "minio" not in infra
             standard_env = dict(value.split("=", 1) for value in services["standard-backend"]["Config"]["Env"])
@@ -1332,6 +1363,23 @@ bootstrap_mysql_iam() {
   export ADDP_TEST_MYSQL_PORT="${BASH_REMATCH[1]}"
   make build-iam-bootstrap GOOS=linux "GOARCH=$native_arch"
   ln -s "$PWD/dist/release-linux-$native_arch/addp-iam-bootstrap" "$work/iam-bootstrap"
+  if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs ]]; then
+    (
+      source .env
+      local endpoint proxy key
+      endpoint="127.0.0.1:$(addp_infra_mapped_port addp-rustfs 9000)"
+      proxy=$("${infra[@]}" ps -q runtime-log-api)
+      # Export just the two running-service identities needed by the observer.
+      while IFS= read -r key; do export -n "$key"; done < <(compgen -e)
+      export PATH HOME TZ=UTC PYTHONPATH="$HARNESS"
+      export ADDP_INFRA_DATABASE_PROVIDER=mysql ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$ADDP_TEST_MYSQL_PORT"
+      export ADDP_MYSQL_SSLMODE=disable ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD IAM_MFA_ENCRYPTION_KEY
+      export LOKI_S3_ACCESS_KEY LOKI_S3_SECRET_KEY
+      "$work/log-observer/bin/python" -m scripts.test.full-alternative-logs-online \
+        "$work" "$artifacts" "$ADDP_PUBLIC_ORIGIN" "$endpoint" "$proxy"
+    )
+    return
+  fi
   ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$ADDP_TEST_MYSQL_PORT" \
     python3 system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py "$work"
 }
@@ -1379,6 +1427,17 @@ if [[ "$full_elasticsearch" == true ]]; then
   python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" --verify-full-search-indexes "$artifacts/search-indexes.json"
 fi
 verify_schema_versions "$artifacts/mysql-versions.txt"
+if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs ]]; then
+  stage=central-logs
+  record_standard_progress
+  source scripts/infra/ports.sh
+  addp_infra_verify_container rustfs addp-rustfs
+  python3 -m venv "$work/log-observer"
+  "$work/log-observer/bin/python" -m pip install "$PWD/common-python[infra-minio]"
+  bootstrap_mysql_iam
+  stage=complete
+  exit 0
+fi
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   stage=complete
   exit 0

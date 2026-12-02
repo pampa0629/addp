@@ -1,0 +1,132 @@
+"""Verify a Gateway request through System's log API and physical Loki storage in one full release."""
+from datetime import datetime, timedelta, timezone
+import hashlib
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import time
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from uuid import UUID
+
+ROOT = Path(__file__).resolve().parents[2]
+CONTEXT = "/api/v1/system/auth/context"
+CHUNK = re.compile(r"fake/[0-9a-f]+/([0-9a-f]+):([0-9a-f]+):[0-9a-f]+")
+
+
+def chunk_interval(key):
+    match = CHUNK.fullmatch(key)
+    if match:
+        start, end = (int(field, 16) for field in match.groups())
+        if start <= end:
+            return start, end
+    return None
+
+
+def completed_event(entries, instance, request_id):
+    for entry in entries:
+        if (entry["module_name"], entry["role"], entry["instance_id"], entry.get("request_id")) != (
+                "system", "backend", instance, request_id):
+            continue
+        message = json.loads(entry["message"])
+        if (message.get("msg"), message.get("method"), message.get("route"), message.get("status"),
+            message.get("request_id")) == ("http.request.completed", "GET", CONTEXT, 200, request_id):
+            return {key: entry[key] for key in ("entry_id", "timestamp", "module_name", "instance_id", "role", "request_id")}
+
+
+def verify(work, artifacts, origin, endpoint, proxy):
+    from minio import Minio
+
+    assert re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]*", endpoint)
+    assert origin == "http://127.0.0.1:18080" and re.fullmatch(r"[0-9a-f]{64}", proxy)
+    instance = json.loads((artifacts / "system-log-receiver.json").read_text())["instance_id"]
+    runtime = json.loads((artifacts / "runtime.json").read_text())["central_logs"]
+    bucket = runtime["bucket"]
+    assert runtime["s3_endpoint"] == "http://rustfs:9000" and bucket
+    assert runtime["s3_principal"] == os.environ["LOKI_S3_ACCESS_KEY"]
+    s3 = Minio(endpoint, access_key=os.environ["LOKI_S3_ACCESS_KEY"], secret_key=os.environ["LOKI_S3_SECRET_KEY"],
+               region="us-east-1", secure=False)
+    bootstrap = runpy.run_path(str(ROOT / "system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py"))
+    admin = bootstrap["main"](work, return_system_admin=True)
+    identity = import_module("scripts.test.platform-node-metrics-online")
+    keys = ("LOG_READER_USERNAME", "LOG_READER_PASSWORD", "LOG_READER_TOTP")
+    os.environ.update(zip(keys, admin))
+    try:
+        client = identity.login(origin, "LOG_READER")
+    finally:
+        for key in keys:
+            del os.environ[key]
+
+    def chunks():
+        return {item.object_name: item.size for item in s3.list_objects(bucket, prefix="fake/", recursive=True)
+                if item.size > 0 and chunk_interval(item.object_name)}
+
+    baseline = chunks()
+    start = datetime.now(timezone.utc) - timedelta(seconds=2)
+    request = Request(origin + CONTEXT, headers={"Authorization": "Bearer " + client.token})
+    with urlopen(request, timeout=10) as response:
+        assert response.status == 200
+        request_ids = {value.strip() for header in response.headers.get_all("X-Request-ID", [])
+                       for value in header.split(",")}
+        assert len(request_ids) == 1, "Gateway returned ambiguous request identity"
+        request_id, = request_ids
+        assert str(UUID(request_id)) == request_id
+        actor = json.load(response)
+    assert actor["context"] == {"type": "platform"} and actor["principal"]["type"] == "user"
+    assert actor["authentication"]["assurance_level"] in {"aal2", "aal3"}
+    assert {a["role_key"] for a in actor["authorization"]["role_assignments"]} == {"platform.system_administrator"}
+    assert "platform.module_log.read" in identity.permissions(actor)
+    route = f"/api/v1/system/platform/modules/system/instances/{instance}/logs"
+    deadline = time.monotonic() + 120
+    while True:
+        params = urlencode({"from": start.isoformat(), "to": datetime.now(timezone.utc).isoformat(), "keyword": request_id})
+        result = client.request("GET", route + "?" + params, (200,)).payload
+        event = completed_event(result["entries"], instance, request_id)
+        if event:
+            break
+        assert time.monotonic() < deadline, "System log API did not return the matching completed Gateway request"
+        time.sleep(2)
+    report = {"request": {"method": "GET", "path": CONTEXT, "status": 200, "request_id": request_id},
+              "reader_role": "platform.system_administrator", "permission": "platform.module_log.read",
+              "event": event, "query_status": 200}
+    output = artifacts / "central-logs.json"
+    output.write_text(json.dumps(report, indent=2) + "\n")
+
+    # Flush only the ingester reached on this runner's private log network.
+    subprocess.run(["docker", "exec", proxy, "wget", "-q", "-O", "/dev/null", "--post-data=",
+                    "http://loki:3100/flush"], check=True, timeout=60)
+    stamp = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+    stamp_ms = int(stamp.timestamp()) * 1000 + stamp.microsecond // 1000
+    deadline = time.monotonic() + 90
+    while True:
+        current = chunks()
+        keys = [key for key in sorted(current.keys() - baseline.keys())
+                if chunk_interval(key)[0] <= stamp_ms <= chunk_interval(key)[1]]
+        if keys:
+            break
+        assert time.monotonic() < deadline, "no new nonempty v13 chunk spanning the event timestamp in the Loki bucket"
+        time.sleep(2)
+    key = keys[0]
+    obj = s3.get_object(bucket, key)
+    try:
+        digest = hashlib.sha256()
+        count = 0
+        for block in obj.stream(65536):
+            digest.update(block)
+            count += len(block)
+    finally:
+        obj.close()
+        obj.release_conn()
+    assert count == current[key] and count > 0
+    report["physical_chunk"] = {"bucket": bucket, "key": key, "bytes": count, "sha256": digest.hexdigest(),
+                                "interval_ms": chunk_interval(key), "entry_decoded_from_chunk": False}
+    output.write_text(json.dumps(report, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    verify(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])

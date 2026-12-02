@@ -73,7 +73,8 @@ def totp(key, counter):
     return f"{digits:06d}"
 
 
-def main(work):
+def main(work, *, return_system_admin=False):
+    administrator = None
     binary = work / "iam-bootstrap"
     roles = ["platform.system_administrator", "platform.security_administrator", "platform.audit_administrator"]
     manifest = work / "bootstrap-manifest.json"
@@ -93,6 +94,8 @@ def main(work):
             terminal.expect("再次输入密码: ".encode(), role)
             terminal.send(password)
             encoded = terminal.expect(rb"TOTP Secret: ([A-Z2-7]+=*)\r?\n", role)[1]
+            if return_system_admin and role == "platform.system_administrator":
+                administrator = ("gate-0", password, encoded.decode())
             key = base64.b32decode(encoded + b"=" * (-len(encoded) % 8))
             terminal.expect("输入当前 TOTP 验证码: ".encode(), role)
             counter = int(time.time()) // 30
@@ -107,6 +110,8 @@ def main(work):
         terminal.expect(b"IAM bootstrap was already prepared", "permanent closure")
         if terminal.process.wait(timeout=10) != 1:
             raise RuntimeError("completed bootstrap accepted a new preparation")
+
+    return administrator
 
 
 if __name__ == "__main__":
