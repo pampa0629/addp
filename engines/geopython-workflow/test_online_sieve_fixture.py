@@ -72,6 +72,8 @@ def test_sieve_persistence_twenty_eight_accurate_bilingual_failures_no_publicati
     from addp_common.workflow_runtime.errors import WorkflowExecutionError
     module,root,initial,control=sieve_persistence;scene=importlib.import_module('scripts.test.raster-sieve-persistence-online');target=tmp_path/'failed.cog.tif'
     definition=native_definition(scene,module,root,'four.cog.tif',invalid=problem,language=language,target=target)
+    if problem == 'connectivity_fractional':
+        definition['tasks'][-2]['params']['connectivity'] = 4.0  # Native preserves the Python type.
     workspaces=[];execute=workflow_engine._execute_operator
     def capture(name,params):
         if name=='raster_sieve':workspaces.append(params['input_raster'].workspace)

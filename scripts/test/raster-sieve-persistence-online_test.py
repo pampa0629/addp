@@ -1,8 +1,10 @@
 import copy,hashlib,importlib,json,tempfile,unittest
 from pathlib import Path
+from unittest.mock import patch
+import time
 from types import SimpleNamespace
 m=importlib.import_module('scripts.test.raster-sieve-persistence-online')
-ENV={'ONLINE_SUITE':'raster-sieve-persistence','ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_SIEVE_NFS_ENGINE_ID':'3','ADDP_ONLINE_TEST_RUN_ID':'sieve-123-1','ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'0.05'}
+ENV={'ONLINE_SUITE':'raster-sieve-persistence','ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_SIEVE_NFS_ENGINE_ID':'3','ADDP_ONLINE_TEST_RUN_ID':'sieve-123-1','ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600','ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN':'prepare-only', 'GATEWAY_URL':'http://fixture.invalid'}
 
 def physical(repository,env,names):
     targets={};archive={}
@@ -41,15 +43,14 @@ class Client:
     failure_scans=False
     def __init__(self):
         self.sources={name:{'id':i+10,'item_type':'file','full_name':name,'size_bytes':1024,'fingerprint':name} for i,name in enumerate(m.fixture.SOURCES)}
-        self.targets={};self.executions={};self.scans=['source-scan'];self.calls=[];self.headers=[]
+        self.targets={};self.executions={};self.scans=[];self.preparation_scans=[];self.revoked=[];self.calls=[];self.headers=[]
     def request(self,method,path,expected,body=None,headers=None):
         self.calls.append((method,path,body));self.headers.append((method,path,headers))
         if path.endswith('/auth/context'):
-            data={'principal':{'id':33,'type':'user'},'context':{'type':'tenant','tenant_id':'2'},
+            data={'principal':{'id':'33','type':'user'},'context':{'type':'tenant','tenant_id':'2'},
                 'token':{'type':'first_party_access_token'},'authorization':{'role_assignments':[{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
         elif path.endswith('/scan/run/manual'):
-            assert body['targets']==['addp://engine/3/path/'+name+'?type=file' for name in m.fixture.SOURCES]
-            data={'execution_id':'source-scan'}
+            raise AssertionError('ordinary consumer cannot perform the source scan')
         elif '/meta/executions/' in path:
             scan=path.rsplit('/',1)[-1];data={'execution_id':scan,'parent_execution_id':'exec-'+scan.removeprefix('scan-'),
                 'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':self.actor,'scan_context':{'engine_id':3}}
@@ -57,6 +58,18 @@ class Client:
         elif path.endswith('/workflow-engines'):data=[{'id':7,'engine_type':'geopython_workflow','connection_status':'online'}]
         elif path=='/api/v1/develop/executions' and method=='POST':
             tasks=body['content']['workflow_definition']['tasks'];name=tasks[-1]['params']['target_name'];identifier='exec-'+name
+            language = (headers or {}).get('Accept-Language')
+            if name.startswith('failed-'):
+                problem = name.removeprefix('failed-').removesuffix(f'-{language}.cog.tif')
+                parameter = m.ENTRY_PARAMETERS.get(problem)
+                if parameter:
+                    assert expected == (400,)
+                    path = f'workflow_definition.tasks[1].params.{parameter}'
+                    message, prefix = ('工作流参数无效，请检查节点参数','参数类型与算子声明不符：') if language=='zh-cn' else (
+                        'Invalid workflow parameters. Review the node parameters','Parameter type differs from the operator declaration: ')
+                    payload = {'error':message,'error_code':'invalid_workflow_parameters',
+                               'errors':[{'code':'parameter_type_invalid','path':path,'message':prefix+path}]}
+                    return SimpleNamespace(payload=payload,raw=json.dumps(payload).encode(),status=400)
             if tasks[-1]['params'].get('write_mode')!='create' or 'mode' in tasks[-1]['params']:
                 raise AssertionError('raster_save requires the formal write_mode parameter')
             if name.startswith('failed-'):
@@ -100,11 +113,33 @@ class Client:
         return SimpleNamespace(payload=result)
 
 
+def run_prepared(env, client, worker, reader, oracle_runner=oracle):
+    initializer,metadata=importlib.import_module('scripts.test.raster-stream-shreve-d8-persistence-online_test').source_preparation(m,client)
+    cleanup = metadata.cleanup
+    def withdrawn():
+        cleanup()
+        items = [*client.sources.values(),*client.targets.values()]
+        metadata.items = {item['id']:item for item in items}
+        metadata.report = {
+            'pending':[], 'issued':[{'request_id':item['full_name'],'item_fingerprint':item['fingerprint']} for item in items],
+            'revocations':dict.fromkeys(client.revoked),
+        }
+    metadata.cleanup = withdrawn
+    def inventory(env,tenant,known):
+        if tenant != 2 or sorted(client.executions)!=sorted(known): raise m.SuiteError('unexpected execution inventory')
+    def checked_worker(repo,env,names):
+        assert 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN' not in env
+        return worker(repo,env,names)
+    with patch.object(m.support,'GatewayClient',return_value=initializer),patch.object(m,'PreparedMetadata',return_value=metadata):
+        return m.run_scenario(Path('.'),dict(env,ADDP_ONLINE_SIEVE_DEADLINE=str(time.monotonic()+599)),client,
+                              checked_worker,diagnostic,reader,oracle_runner,inventory_reader=inventory)
+
+
 class SievePersistenceTest(unittest.TestCase):
     def run_scene(self,client=None,physical_runner=physical):
         with tempfile.TemporaryDirectory() as root:
             client=client or Client();env={**ENV,'ADDP_ONLINE_ARTIFACT_DIR':root}
-            return m.run_scenario(Path('.'),env,client,physical_runner,diagnostic,
+            return run_prepared(env,client,physical_runner,
                                  lambda e,i,t,p,w: copy.deepcopy(client.executions[i]['metadata']['lineage_facts']),oracle)
 
     def test_identity_scan_sizes_and_failure_publication_remain_fail_closed(self):
@@ -138,7 +173,7 @@ class SievePersistenceTest(unittest.TestCase):
             facts=copy.deepcopy(client.executions[identifier]['metadata']['lineage_facts']);facts['operations']=None;return facts
         with tempfile.TemporaryDirectory() as root:
             env={**ENV,'ADDP_ONLINE_ARTIFACT_DIR':root}
-            with self.assertRaises(m.SuiteError):m.run_scenario(Path('.'),env,client,physical,diagnostic,reader,oracle)
+            with self.assertRaises(m.SuiteError):run_prepared(env,client,physical,reader,oracle)
             path=Path(root)/'sieve-lineage/four.cog.tif.json';value=json.loads(path.read_text())
             self.assertEqual(value['actual_internal']['operations'],{'invalid_type':'NoneType'})
             self.assertEqual(value['actual_public']['operations'],{'invalid_type':'NoneType'})
@@ -151,7 +186,7 @@ class SievePersistenceTest(unittest.TestCase):
                     result=super().request(method,path,expected,body,headers)
                     if any(e['status']=='failed' for e in self.executions.values()):
                         if fault=='lineage' and '/meta/lineage/graph?' in path:result.payload['edges'].append({'status':'active','relation_kind':'derive','evidence':{'execution_id':'failed'}})
-                        if fault=='language' and '/develop/executions/exec-failed-' in path and headers and headers.get('Accept-Language')=='en':result.payload['error']='rewritten'
+                        if fault=='language' and '/develop/executions/exec-failed-' in path and headers and headers.get('Accept-Language')=='en':result.payload['error_msg']='rewritten'
                     return result
             with self.subTest(fault=fault),self.assertRaises(m.SuiteError):self.run_scene(Bad())
 
@@ -188,7 +223,7 @@ class SievePersistenceTest(unittest.TestCase):
                 if fault=='business':raise m.SuiteError('first business failure')
                 return physical(*args)
             with tempfile.TemporaryDirectory()as directory:
-                with self.assertRaises(m.SuiteError)as caught:m.run_scenario(Path('.'),{**ENV,'ADDP_ONLINE_ARTIFACT_DIR':directory},client,run_physical,diagnostic,lambda e,i,t,p,w:client.executions[i]['metadata']['lineage_facts'],run_oracle)
+                with self.assertRaises(m.SuiteError)as caught:run_prepared({**ENV,'ADDP_ONLINE_ARTIFACT_DIR':directory},client,run_physical,lambda e,i,t,p,w:client.executions[i]['metadata']['lineage_facts'],run_oracle)
                 self.assertEqual(calls,['prepare-oracle','cleanup-oracle'])
                 if fault in ('prepare','both'):self.assertIn('first preparation failure',str(caught.exception));self.assertFalse(client.executions)
                 if fault=='both':self.assertIn('cleanup also failed',str(caught.exception))
@@ -228,7 +263,12 @@ class SievePersistenceTest(unittest.TestCase):
         def observed(repo,env,names):calls.append(tuple(names));return physical(repo,env,names)
         report=self.run_scene(client,observed);targets=tuple(m.fixture.TARGETS)
         self.assertEqual(calls,[targets[:i]for i in range(1,7)]+[targets]*28)
-        self.assertEqual(len(client.executions),34);self.assertEqual(len(client.scans),7)
+        self.assertEqual(len(client.executions),26);self.assertEqual(len(client.scans),6)
+        self.assertEqual(client.preparation_scans,['source-scan'])
+        self.assertCountEqual(client.revoked,[*m.fixture.SOURCES,*('outputs/'+name for name in targets)])
+        self.assertEqual(report['source_scan_identity']['triggered_by'],44)
+        self.assertEqual(sum(f['rejection_stage']=='develop_entry' for f in report['failed_parameters']),8)
+        self.assertEqual(sum(f['rejection_stage']=='analysis_node' for f in report['failed_parameters']),20)
         self.assertEqual(report['physical_verification_calls'],34);self.assertEqual(report['full_target_checks'],189)
         self.assertEqual(sum(map(len,calls)),189);self.assertEqual(len(report['archived_cogs']),6)
         self.assertEqual([len(c['lineage'])for c in report['cases']],[len(m.case_inputs(n))for n in targets])
@@ -239,6 +279,31 @@ class SievePersistenceTest(unittest.TestCase):
         self.assertTrue(report['oracle_cache']['removed'])
         stages=report['stage_progress']['stages'];self.assertEqual(stages[0]['stage'],'identity');self.assertEqual(stages[1]['stage'],'oracle_prepare');self.assertEqual(stages[-1]['stage'],'oracle_cleanup')
         self.assertTrue(all('physical_profile_ms'in s for s in stages if s['stage']in('physical','negative')))
+
+    def test_entry_rejection_cannot_create_execution_or_change_diagnostic(self):
+        for mutation in ('execution','field','http500'):
+            class Bad(Client):
+                def request(self,method,path,expected,body=None,headers=None):
+                    result=super().request(method,path,expected,body,headers)
+                    if expected==(400,):
+                        if mutation=='execution': self.executions['unexpected']={}
+                        elif mutation=='http500': result.status=500
+                        else: result.payload['errors'][0]['path']='wrong'
+                    return result
+            client=Bad()
+            with self.subTest(mutation=mutation),self.assertRaises(m.SuiteError): self.run_scene(client)
+            self.assertEqual(len(client.revoked),14)
+    def test_completed_withdrawals_cover_exactly_the_eight_sources_and_six_outputs(self):
+        observed={*m.fixture.SOURCES,*('outputs/'+name for name in m.fixture.TARGETS)}
+        for fault in ('missing','unrelated','duplicate','pending','missing_withdrawal'):
+            issued=[{'item_fingerprint':name,'request_id':name} for name in sorted(observed)]
+            report={'issued':issued,'pending':[],'revocations':dict.fromkeys(observed)}
+            if fault=='missing': issued.pop()
+            elif fault=='unrelated': issued[0]['item_fingerprint']='another'
+            elif fault=='duplicate': issued[1]=issued[0]
+            elif fault=='pending': report['pending'].append(issued[0])
+            else: report['revocations'].pop(issued[0]['request_id'])
+            with self.subTest(fault=fault),self.assertRaises(m.SuiteError): m.verify_metadata_receipts(report,observed)
 
     def test_role_bound_lineage_rejects_swaps_missing_extra_duplicates_and_operations(self):
         bindings={'input.source':'source'};expected=m.expected_lineage(bindings,'target')

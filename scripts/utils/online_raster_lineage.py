@@ -75,6 +75,7 @@ EXECUTION_INVENTORY_LIMITS = {
     'raster-focal-variety-persistence': 36,
     'raster-region-group-persistence': 38,
     'raster-boundary-clean-two-rounds-persistence': 28,
+    'raster-sieve-persistence': 26,
     'raster-sieve-protected-persistence': 42,
     'raster-sieve-area-persistence': 58,
     'raster-focal-circle-persistence': 86,

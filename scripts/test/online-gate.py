@@ -1594,6 +1594,8 @@ def run_online(
                 scenario_environment = dict(environment, ADDP_ONLINE_REGION_GROUP_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-boundary-clean-two-rounds-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_BOUNDARY_CLEAN_TWO_ROUNDS_DEADLINE=str(started_at + timeout))
+            elif suite_name == "raster-sieve-persistence":
+                scenario_environment = dict(environment, ADDP_ONLINE_SIEVE_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-sieve-area-persistence":
                 scenario_environment = dict(environment, ADDP_ONLINE_SIEVE_AREA_DEADLINE=str(started_at + timeout))
             elif suite_name == "raster-sieve-protected-persistence":
