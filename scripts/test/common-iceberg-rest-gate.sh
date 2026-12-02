@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=minio,polaris,polaris-bootstrap,polaris-db
 # ADDP_T2_COMPOSE_FILE=business/docker-compose.yml
-# ADDP_T2_INPUT_FILES=engines/duckdb/ engines/spark-workflow/spark_dependencies.py scripts/test/iceberg-spark-reader.py business/polaris/initialize.sql business/docker-compose.yml business/scripts/polaris.sh business/.env.example scripts/test/polaris-catalog.py scripts/infra/Dockerfile.minio scripts/infra/minio-observation/ common/format/plugins/iceberg/ common/engine/plugins/icebergrest/
+# ADDP_T2_INPUT_FILES=engines/duckdb/ engines/spark-workflow/spark_dependencies.py scripts/test/iceberg-spark-reader.py business/polaris/initialize.sql business/docker-compose.yml business/scripts/polaris.sh business/.env.example scripts/test/polaris-catalog.py scripts/infra/Dockerfile.minio scripts/infra/minio-observation/ common/format/plugins/iceberg/ common/engine/plugins/icebergrest/ meta/backend/internal/scanruntime/native_table_catalog.go meta/backend/internal/scanruntime/native_table_catalog_test.go
 # Exercise the Business definitions in a disposable project with private credentials.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -54,6 +54,8 @@ compose up -d --wait --wait-timeout 150 polaris
 export POLARIS_TEST_URI="http://$(compose port polaris 8181)"
 python3 scripts/test/polaris-catalog.py verify "$work/table.json"
 (cd common && go test -count=1 -v ./engine/plugins/icebergrest)
+
+(cd meta/backend && go test -count=1 -run '^TestPolarisMetaScan$' -v ./internal/scanruntime)
 
 # Load the same Java 11 / Scala 2.12 artifacts that are resolved by the runtime.
 jar_cache=${ADDP_ICEBERG_TEST_JARS:-$work/jars}

@@ -5,6 +5,7 @@ import "github.com/addp/common/engine/plugin"
 type EngineCatalogScanStrategy string
 
 const (
+	EngineCatalogScanNativeTables EngineCatalogScanStrategy = "native_tables"
 	EngineCatalogScanTabular      EngineCatalogScanStrategy = "tabular"
 	EngineCatalogScanDirectLeaves EngineCatalogScanStrategy = "direct_leaves"
 	EngineCatalogScanBranchLeaves EngineCatalogScanStrategy = "branch_leaves"
@@ -32,6 +33,11 @@ func EngineCatalogScanPlanForPlugin(p plugin.EnginePlugin) (EngineCatalogScanPla
 	}
 	if len(model.Levels) == 1 && model.Levels[0].Role == plugin.EngineCatalogRoleLeaf {
 		plan.Strategy = EngineCatalogScanDirectLeaves
+		return plan, true
+	}
+	if model.RepeatedNamespaces() && leafTerm == plugin.EngineCatalogTermTable {
+		plan.Strategy = EngineCatalogScanNativeTables
+		plan.BranchTerm = "namespace"
 		return plan, true
 	}
 	switch leafTerm {

@@ -80,7 +80,9 @@ func (d *EngineCatalogScanDispatcher) dispatchTargets(p plugin.EnginePlugin, pla
 		}
 		var part scanflow.DispatchResult
 		var err error
-		if t.entry != nil && t.entry.Role == plugin.EngineCatalogRoleLeaf {
+		if plan.Strategy == scanflow.EngineCatalogScanNativeTables {
+			part, err = d.scanNativeTables(req.Context, p, req, t.path)
+		} else if t.entry != nil && t.entry.Role == plugin.EngineCatalogRoleLeaf {
 			if plan.Strategy == scanflow.EngineCatalogScanObject || plan.Strategy == scanflow.EngineCatalogScanFile {
 				if d.contentScanner == nil {
 					err = fmt.Errorf("content catalog scanner is nil")

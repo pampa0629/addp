@@ -1,0 +1,60 @@
+package scanruntime
+
+import (
+	"log/slog"
+	"os"
+	"testing"
+
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/icebergrest"
+	commonJSON "github.com/addp/common/jsonmap"
+	commonModels "github.com/addp/common/models"
+	"github.com/addp/meta/internal/metatest"
+	"github.com/addp/meta/internal/repository"
+	"github.com/addp/meta/internal/scanflow"
+)
+
+func TestPolarisMetaScan(t *testing.T) {
+	uri := os.Getenv("POLARIS_TEST_URI")
+	if uri == "" {
+		t.Skip("run make test-common-iceberg-rest")
+	}
+	db := metatest.OpenMetadataDB(t)
+	repo := repository.NewScanRepository(db)
+	runtime := NewDatabaseRuntime(db, slog.Default(), repo, nil)
+	catalog := &icebergrest.Plugin{}
+	resource := &commonModels.Engine{ID: 43, Name: "fixture", EngineType: icebergrest.Type, ConnectionInfo: commonModels.ConnectionInfo{
+		"catalog_uri": uri + "/api/catalog", "warehouse": "lake-fixture", "client_id": "root", "client_secret": os.Getenv("POLARIS_BOOTSTRAP_SECRET"),
+		"oauth_scope": "PRINCIPAL_ROLE:ALL", "bucket": "lake-fixture", "prefix": "warehouse",
+	}}
+	req := scanflow.DispatchRequest{Resource: resource, TenantID: 8}
+	root := plugin.EngineCatalogRootPath(catalog.EngineCatalogModel(), resource.ID)
+	var fingerprint, tableUUID string
+	for i, depth := range []string{"basic", "deep", "basic"} {
+		req.ScanDepth = depth
+		result, err := runtime.ScanNativeTables(t.Context(), catalog, req, root)
+		if err != nil || result.Items != 1 {
+			t.Fatalf("%s scan: %+v, %v", depth, result, err)
+		}
+		item, found, err := repo.FindItemByFullName(8, resource.ID, "science/observations")
+		if err != nil || !found {
+			t.Fatalf("missing logical table: %v", err)
+		}
+		if commonJSON.String(item.Attributes, "item", "format") != "iceberg" || item.ItemType != "table" {
+			t.Fatalf("wrong item: %+v", item)
+		}
+		native := commonJSON.Section(item.Attributes, "type_info.table.native")
+		uuid := commonJSON.String(item.Attributes, "type_info.table.native", "table_uuid")
+		if uuid == "" || native["snapshot_id"] != nil || native["metadata_location"] == nil {
+			t.Fatalf("wrong empty table facts: %+v", native)
+		}
+		if i == 0 {
+			fingerprint, tableUUID = item.Fingerprint, uuid
+			if native["schema"] != nil || item.ScannedDepth != "basic" {
+				t.Fatal("basic scan persisted deep schema")
+			}
+		} else if item.Fingerprint != fingerprint || uuid != tableUUID || item.ScannedDepth != "deep" || native["schema"] == nil || native["partition_spec"] == nil {
+			t.Fatalf("lost stable identity or deep facts: %+v", item)
+		}
+	}
+}

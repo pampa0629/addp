@@ -17,6 +17,18 @@ type namespaceScanner interface {
 	ScanNamespace(ctx context.Context, enginePlugin plugin.EnginePlugin, resource *commonModels.Engine, tenantID, engineID uint, namespaceName string, scanDepth string, force bool) (int, int, int, error)
 }
 
+type nativeTableScanner interface {
+	ScanNativeTables(context.Context, plugin.EnginePlugin, scanflow.DispatchRequest, plugin.EngineCatalogPath) (scanflow.DispatchResult, error)
+}
+
+func (d *EngineCatalogScanDispatcher) scanNativeTables(ctx context.Context, p plugin.EnginePlugin, req scanflow.DispatchRequest, target plugin.EngineCatalogPath) (scanflow.DispatchResult, error) {
+	scanner, ok := d.namespaceScan.(nativeTableScanner)
+	if !ok {
+		return scanflow.DispatchResult{}, fmt.Errorf("native table scanner unavailable")
+	}
+	return scanner.ScanNativeTables(ctx, p, req, target)
+}
+
 type branchScanner interface {
 	ScanBranch(ctx context.Context, enginePlugin plugin.EnginePlugin, resource *commonModels.Engine, tenantID uint, branchName string, scanDepth string, force bool) (int, int, int, error)
 }
@@ -94,6 +106,11 @@ func (d *EngineCatalogScanDispatcher) Dispatch(req scanflow.DispatchRequest) (sc
 		return d.dispatchTargets(enginePlugin, plan, req)
 	}
 	switch plan.Strategy {
+	case scanflow.EngineCatalogScanNativeTables:
+		if len(req.CatalogPaths) > 0 || len(req.RefGroups) > 0 {
+			return scanflow.DispatchResult{}, fmt.Errorf("a native table catalog requires typed locator targets")
+		}
+		return d.scanNativeTables(ctx, enginePlugin, req, plugin.EngineCatalogRootPath(plan.Model, req.Resource.ID))
 	case scanflow.EngineCatalogScanTabular:
 		return d.dispatchTabularScan(ctx, enginePlugin, plan, req)
 	case scanflow.EngineCatalogScanDirectLeaves:

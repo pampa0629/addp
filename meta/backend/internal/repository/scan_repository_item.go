@@ -171,6 +171,17 @@ func (r *ScanRepository) UpsertItemSelective(
 		// 内容布局重新裁决后，旧布局的深度完成状态不证明新布局已经增强。
 		scannedDepth = mergeScannedDepth(models.ScannedDepthNone, scanDepth)
 	}
+	// A newer Iceberg metadata file can describe a recreated table or changed schema.
+	if scanDepth == models.ScannedDepthBasic && commonJSON.String(attrs, "item", "format") == "iceberg" {
+		native := "type_info.table.native"
+		sameVersion := commonJSON.String(item.Attributes, native, "metadata_location") == commonJSON.String(attrs, native, "metadata_location") &&
+			commonJSON.String(item.Attributes, native, "table_uuid") == commonJSON.String(attrs, native, "table_uuid")
+		if sameVersion && item.ScannedDepth == models.ScannedDepthDeep {
+			attrs = item.Attributes
+		} else {
+			scannedDepth = models.ScannedDepthBasic
+		}
+	}
 	updates := map[string]interface{}{
 		"node_id":         node.ID, // 允许 node_id 变化（数据移动）
 		"item_type":       itemType,

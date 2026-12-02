@@ -108,6 +108,10 @@ func TestPolarisDiscovery(t *testing.T) {
 	if table.Metadata.Snapshot != nil && *table.Metadata.Snapshot != -1 {
 		t.Fatal("expected an empty table")
 	}
+	facts, err := table.tableInfo(ids[0].Name)
+	if err != nil || len(facts.Fields) != 1 || facts.Fields[0].Name != "station" || facts.Native["partition_spec"] == nil || facts.Native["schema_id"] != 0 {
+		t.Fatalf("native fields or partition spec missing: %#v, %v", facts, err)
+	}
 	t.Logf("loaded %s at %s", table.Metadata.UUID, table.MetadataLocation)
 }
 
@@ -119,6 +123,23 @@ func TestCatalogRejectsInvalidPagination(t *testing.T) {
 		s.Close()
 		if err == nil || items != nil {
 			t.Fatalf("accepted incomplete listing %s", body)
+		}
+	}
+}
+
+func TestWarehouseOverlap(t *testing.T) {
+	bound := WarehouseBinding{StorageEngineID: 17, Bucket: "lake", Prefix: "warehouse/sales"}
+	for _, tc := range []struct {
+		other WarehouseBinding
+		want  bool
+	}{
+		{WarehouseBinding{17, "lake", ""}, true}, {WarehouseBinding{17, "lake", "warehouse"}, true},
+		{WarehouseBinding{17, "lake", "warehouse/sales/region"}, true}, {bound, true},
+		{WarehouseBinding{17, "lake", "warehouse/sales_archive"}, false},
+		{WarehouseBinding{18, "lake", "warehouse/sales"}, false}, {WarehouseBinding{17, "other", "warehouse/sales"}, false},
+	} {
+		if bound.Overlaps(tc.other) != tc.want || tc.other.Overlaps(bound) != tc.want {
+			t.Fatalf("wrong overlap for %+v", tc.other)
 		}
 	}
 }

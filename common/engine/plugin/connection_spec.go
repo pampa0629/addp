@@ -9,12 +9,13 @@ import (
 const ConnectionSpecSchemaVersion = "engine.connection/v1"
 
 const (
-	ConnectionFieldText     = "text"
-	ConnectionFieldPassword = "password"
-	ConnectionFieldNumber   = "number"
-	ConnectionFieldSelect   = "select"
-	ConnectionFieldBoolean  = "boolean"
-	ConnectionFieldTextarea = "textarea"
+	ConnectionFieldStorageEngine = "storage_engine"
+	ConnectionFieldText          = "text"
+	ConnectionFieldPassword      = "password"
+	ConnectionFieldNumber        = "number"
+	ConnectionFieldSelect        = "select"
+	ConnectionFieldBoolean       = "boolean"
+	ConnectionFieldTextarea      = "textarea"
 )
 
 const ConnectionConstraintAllOrNone = "all_or_none"
@@ -169,7 +170,7 @@ func (s ConnectionSpec) Validate() error {
 			return fmt.Errorf("connection field %s is missing label_key", field.Key)
 		}
 		switch field.Input {
-		case ConnectionFieldText, ConnectionFieldPassword, ConnectionFieldNumber, ConnectionFieldSelect, ConnectionFieldBoolean, ConnectionFieldTextarea:
+		case ConnectionFieldStorageEngine, ConnectionFieldText, ConnectionFieldPassword, ConnectionFieldNumber, ConnectionFieldSelect, ConnectionFieldBoolean, ConnectionFieldTextarea:
 		default:
 			return fmt.Errorf("connection field %s has unsupported input %s", field.Key, field.Input)
 		}
