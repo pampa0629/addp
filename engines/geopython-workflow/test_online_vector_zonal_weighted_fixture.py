@@ -155,7 +155,7 @@ def test_vector_zonal_weighted_independent_oracle_rejects_wrong_semantics_and_li
     original,_,expected,_=vector_zonal_sources;root=tmp_path/'changed';shutil.copytree(original,root)
     name={'drop-scale':'scaled.gpkg','zero-as-null':'zero.gpkg','empty-as-zero':'invalid-values.gpkg','ones-mean':'ones.gpkg','ones-and-original-mean':'ones.gpkg'}.get(fault,'weighted-center.gpkg');path=root/'outputs'/name
     if fault=='source-vector':
-        ds=ogr.Open(str(root/'zones.geojson'),1);layer=ds.GetLayer(0);feature=layer.GetNextFeature();feature.SetField('label','changed source');assert layer.SetFeature(feature)==ogr.OGRERR_NONE;feature=layer=ds=None
+        ds=ogr.Open(str(root/'zones.gpkg'),1);layer=ds.GetLayer(0);feature=layer.GetNextFeature();feature.SetField('label','changed source');assert layer.SetFeature(feature)==ogr.OGRERR_NONE;feature=layer=ds=None
     elif fault.endswith('symlink'):
         chosen=root/'values.tif'if fault=='source-symlink'else root/'outputs'if fault=='directory-symlink'else path
         moved=tmp_path/'moved';chosen.rename(moved);chosen.symlink_to(moved,target_is_directory=fault=='directory-symlink')

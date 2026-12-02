@@ -26,22 +26,22 @@ ORACLE='.vector-zonal-area-weighted-oracle.json'
 BASE_COLUMNS=('total_count','valid_count','invalid_count','sum','min','max','mean','stddev')
 AREA_COLUMNS=('covered_area_m2','valid_area_m2','area_weighted_mean')
 CASES={
-    'area-center.gpkg':('values.tif','zones.geojson',False,'zonal_'),
-    'area-touched.gpkg':('values.tif','zones.geojson',True,'zonal_'),
-    'control-default.gpkg':('values.tif','zones.geojson',False,'zonal_'),
-    'control-false.gpkg':('values.tif','zones.geojson',True,'kept_'),
+    'area-center.gpkg':('values.tif','zones.gpkg',False,'zonal_'),
+    'area-touched.gpkg':('values.tif','zones.gpkg',True,'zonal_'),
+    'control-default.gpkg':('values.tif','zones.gpkg',False,'zonal_'),
+    'control-false.gpkg':('values.tif','zones.gpkg',True,'kept_'),
     'foot.gpkg':('foot.tif','foot.gpkg',False,'zonal_'),
     'survey.gpkg':('survey.tif','survey.gpkg',False,'zonal_'),
-    'rotated.gpkg':('rotated.tif','rotated.geojson',False,'zonal_'),
-    'reversed.gpkg':('reversed.tif','reversed.geojson',False,'zonal_'),
-    'values-reclassified.gpkg':('values.tif','zones.geojson',False,'custom_'),
+    'rotated.gpkg':('rotated.tif','rotated.gpkg',False,'zonal_'),
+    'reversed.gpkg':('reversed.tif','reversed.gpkg',False,'zonal_'),
+    'values-reclassified.gpkg':('values.tif','zones.gpkg',False,'custom_'),
     'classified.gpkg':('values.tif',None,False,'zonal_'),
-    'empty-prefix.gpkg':('values.tif','zones.geojson',False,''),
-    'zero-negative.gpkg':('zero-negative.tif','zones.geojson',False,'zonal_'),
-    'invalid-values.gpkg':('invalid.tif','small.geojson',False,'zonal_'),
+    'empty-prefix.gpkg':('values.tif','zones.gpkg',False,''),
+    'zero-negative.gpkg':('zero-negative.tif','zones.gpkg',False,'zonal_'),
+    'invalid-values.gpkg':('invalid.tif','small.gpkg',False,'zonal_'),
     'empty-zones.gpkg':('small.tif','empty.gpkg',False,'zonal_'),
-    'int64.gpkg':('int64.tif','small.geojson',False,'zonal_'),
-    'uint64.gpkg':('uint64.tif','small.geojson',False,'zonal_'),
+    'int64.gpkg':('int64.tif','small.gpkg',False,'zonal_'),
+    'uint64.gpkg':('uint64.tif','small.gpkg',False,'zonal_'),
 }
 FAILURES=('flag_null','flag_zero','flag_one','flag_fraction','flag_string_true','flag_string_false','flag_list','flag_object',
     'percentile_null','percentile_value','raster_null','raster_reference','band_null','band_value','weight_pair','stddev_enabled',
@@ -50,7 +50,7 @@ FAILURES=('flag_null','flag_zero','flag_one','flag_fraction','flag_string_true',
     'collision_covered','collision_valid','collision_area_mean','collision_stats','invalid_face','nonpolygon',
     'touched_numeric','touched_null','prefix_null','prefix_boolean')
 RASTERS=('values.tif','foot.tif','survey.tif','rotated.tif','reversed.tif','zero-negative.tif','invalid.tif','small.tif','int64.tif','uint64.tif','complex.tif','geographic.tif','compound.tif','missing_crs.tif','missing_grid.tif','singular_grid.tif')
-VECTORS=('zones.geojson','foot.gpkg','survey.gpkg','rotated.geojson','reversed.geojson','small.geojson','empty.gpkg','different-crs.geojson','geographic.geojson','compound.gpkg','invalid.geojson','line.geojson')
+VECTORS=('zones.gpkg','foot.gpkg','survey.gpkg','rotated.gpkg','reversed.gpkg','small.gpkg','empty.gpkg','different-crs.gpkg','geographic.gpkg','compound.gpkg','invalid.gpkg','line.gpkg')
 SOURCES=RASTERS+VECTORS
 
 def enabled(name):return not name.startswith('control-')
@@ -62,7 +62,7 @@ def raster_crs(name):
     return 'EPSG:4326'if name=='geographic.tif'else'EPSG:7415'if name=='compound.tif'else'EPSG:3857'
 def case_crs(name):return raster_crs(CASES[name][0])
 def vector_crs(name):
-    return raster_crs(name.replace('.gpkg','.tif'))if name in('foot.gpkg','survey.gpkg')else 'EPSG:7415'if name=='compound.gpkg'else'EPSG:4326'if name in('different-crs.geojson','geographic.geojson')else'EPSG:3857'
+    return raster_crs(name.replace('.gpkg','.tif'))if name in('foot.gpkg','survey.gpkg')else 'EPSG:7415'if name=='compound.gpkg'else'EPSG:4326'if name in('different-crs.gpkg','geographic.gpkg')else'EPSG:3857'
 
 class FixtureError(RuntimeError):pass
 
@@ -143,15 +143,15 @@ def shapes_from_specs(specs):
     return result
 
 def vector_specs(name):
-    return [[('rect',(.125,.125,3.875,.875),[])],[('rect',(4.125,1.125,7.875,1.875),[])],[('rect',(.125,2.125,.875,2.875),[])],[('rect',(100.125,100.125,101.875,101.875),[])]]if name=='small.geojson'else face_specs()
+    return [[('rect',(.125,.125,3.875,.875),[])],[('rect',(4.125,1.125,7.875,1.875),[])],[('rect',(.125,2.125,.875,2.875),[])],[('rect',(100.125,100.125,101.875,101.875),[])]]if name=='small.gpkg'else face_specs()
 
 def vector_rows(name):
     from shapely.geometry import Polygon,LineString
     if name=='empty.gpkg':return []
-    if name in('invalid.geojson','line.geojson'):
-        shape=Polygon([(0,0),(1,1),(1,0),(0,1),(0,0)])if name=='invalid.geojson'else LineString([(0,0),(1,1)])
+    if name in('invalid.gpkg','line.gpkg'):
+        shape=Polygon([(0,0),(1,1),(1,0),(0,1),(0,0)])if name=='invalid.gpkg'else LineString([(0,0),(1,1)])
         return[(properties()[0],world(shape))]
-    grid=ROTATED if name=='rotated.geojson'else REVERSED if name=='reversed.geojson'else GRID
+    grid=ROTATED if name=='rotated.gpkg'else REVERSED if name=='reversed.gpkg'else GRID
     return list(zip(properties(),[world(shape,grid)for shape in shapes_from_specs(vector_specs(name))]))
 
 def reference(spec):
@@ -160,7 +160,6 @@ def reference(spec):
 
 def seed(root):
     from osgeo import gdal,ogr
-    from shapely.geometry import mapping
     if any((root/n).exists()for n in(*SOURCES,ORACLE))or list((root/'outputs').iterdir()):raise FixtureError('refusing to overwrite source or previous result')
     for name in RASTERS:
         data,mask,dtype,nodata,crs,grid=source_arrays(name);ds=gdal.GetDriverByName('GTiff').Create(str(root/name),data.shape[2],data.shape[1],3,getattr(gdal,'GDT_'+dtype),options=['COMPRESS=DEFLATE','TILED=YES','BLOCKXSIZE=512','BLOCKYSIZE=512'])
@@ -177,16 +176,14 @@ def seed(root):
         ds.GetRasterBand(1).GetMaskBand().WriteArray(mask);band=ds=None
     attrs=properties()[0]
     for name in VECTORS:
-        if name.endswith('.gpkg'):
-            ds=ogr.GetDriverByName('GPKG').CreateDataSource(str(root/name));layer=ds.CreateLayer('zones',reference(vector_crs(name)),ogr.wkbPolygon if name=='empty.gpkg'else ogr.wkbUnknown)
-            for key in attrs:layer.CreateField(ogr.FieldDefn(key,ogr.OFTString if key=='label'else ogr.OFTInteger))
-            for props,shape in vector_rows(name):
-                feature=ogr.Feature(layer.GetLayerDefn());feature.SetGeometry(ogr.CreateGeometryFromWkb(shape.wkb))
-                for key,value in props.items():feature.SetField(key,value)
-                if layer.CreateFeature(feature)!=ogr.OGRERR_NONE:raise FixtureError('source vector write failed')
-                feature=None
-            layer=ds=None
-        else:(root/name).write_text(json.dumps({'type':'FeatureCollection','crs':{'type':'name','properties':{'name':vector_crs(name)}},'features':[{'type':'Feature','properties':props,'geometry':mapping(shape)}for props,shape in vector_rows(name)]}))
+        ds=ogr.GetDriverByName('GPKG').CreateDataSource(str(root/name));layer=ds.CreateLayer('zones',reference(vector_crs(name)),ogr.wkbPolygon if name=='empty.gpkg'else ogr.wkbUnknown,options=['FID=_source_pk'])
+        for key in attrs:layer.CreateField(ogr.FieldDefn(key,ogr.OFTString if key=='label'else ogr.OFTInteger))
+        for props,shape in vector_rows(name):
+            feature=ogr.Feature(layer.GetLayerDefn());feature.SetGeometry(ogr.CreateGeometryFromWkb(shape.wkb))
+            for key,value in props.items():feature.SetField(key,value)
+            if layer.CreateFeature(feature)!=ogr.OGRERR_NONE:raise FixtureError('source vector write failed')
+            feature=None
+        layer=ds=None
     return {'sources':{n:digest(root/n)for n in SOURCES}}
 
 def valid_pixels(name):
@@ -348,7 +345,7 @@ def verify_source_vector(path,name):
     from osgeo import ogr
     from shapely import wkb
     ds=ogr.Open(str(path),0)
-    if ds is None or ds.GetLayerCount()!=1:raise FixtureError('source vector inventory differs')
+    if ds is None or ds.GetDriver().ShortName!='GPKG' or ds.GetLayerCount()!=1:raise FixtureError('source GeoPackage inventory differs')
     layer=ds.GetLayer(0);crs=layer.GetSpatialRef()
     if crs is None or not crs.IsSame(reference(vector_crs(name))):raise FixtureError('source vector CRS differs')
     wanted_schema=[(k,'String'if k=='label'else'Integer')for k in properties()[0]];definition=layer.GetLayerDefn()

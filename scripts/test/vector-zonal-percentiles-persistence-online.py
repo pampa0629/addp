@@ -74,7 +74,7 @@ def definition(sources,parent,name,*,invalid=None,language='zh-cn'):
     v,z,p,touched,prefix=fixture.CASES[name]
     if invalid=='complex':v='complex.tif'
     if invalid in ('missing_crs','missing_grid','singular_grid'):v=invalid+'.tif'
-    if invalid=='different_crs':z='different-crs.geojson'
+    if invalid=='different_crs':z='different-crs.gpkg'
     tasks=[{'id':'values','operator':'raster_load','depends_on':[],'params':{'locator':sources[v]}}]
     if z is None:
         tasks.extend([{'id':'classes','operator':'raster_reclassify','depends_on':['values'],'params':{'input_raster':{'$ref':'values'},'band':2,'rules':fixture.class_rules()}},

@@ -70,12 +70,12 @@ def definition(sources,parent,name,*,invalid=None,language='zh-cn'):
     if name not in fixture.CASES or invalid not in(None,*FAILURES)or language not in('zh-cn','en')or(invalid and name!='weighted-center.gpkg'):raise SuiteError('unknown exact vector weighted case')
     v,z,w,touched,prefix=fixture.CASES[name]
     if invalid:
-        v,z,w='even.tif','small.geojson','small-weights.tif';touched=False;prefix='zonal_'
+        v,z,w='even.tif','small.gpkg','small-weights.tif';touched=False;prefix='zonal_'
         if invalid in FAILURES[6:12]or invalid in FAILURES[24:31]:w=invalid+'.tif'
         if invalid=='values_complex':v='complex.tif'
         if invalid=='weights_complex':w='complex.tif'
         if invalid in('missing_crs','missing_grid','singular_grid'):v=invalid+'.tif'
-        if invalid=='different_crs':z='different-crs.geojson'
+        if invalid=='different_crs':z='different-crs.gpkg'
     tasks=[{'id':'values','operator':'raster_load','depends_on':[],'params':{'locator':sources[v]}}]
     if w:tasks.append({'id':'weights','operator':'raster_load','depends_on':[],'params':{'locator':sources[w]}})
     if z is None:

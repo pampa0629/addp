@@ -169,7 +169,7 @@ def test_vector_zonal_area_weighted_stddev_independent_oracle_rejects_wrong_sema
     original,_,expected,_=vector_zonal_sources;root=tmp_path/'changed';shutil.copytree(original,root)
     name={'unit-factor':'foot.gpkg','zero-as-null':'zero-negative.gpkg','empty-as-zero':'invalid-values.gpkg','disabled-original-property':'control-false.gpkg'}.get(fault,'area-center.gpkg');path=root/'outputs'/name
     if fault=='source-vector':
-        ds=ogr.Open(str(root/'zones.geojson'),1);layer=ds.GetLayer(0);feature=layer.GetNextFeature();feature.SetField('label','changed source');assert layer.SetFeature(feature)==ogr.OGRERR_NONE;feature=layer=ds=None
+        ds=ogr.Open(str(root/'zones.gpkg'),1);layer=ds.GetLayer(0);feature=layer.GetNextFeature();feature.SetField('label','changed source');assert layer.SetFeature(feature)==ogr.OGRERR_NONE;feature=layer=ds=None
     elif fault.endswith('symlink'):
         chosen=root/'values.tif'if fault=='source-symlink'else root/'outputs'if fault=='directory-symlink'else path
         moved=tmp_path/'moved';chosen.rename(moved);chosen.symlink_to(moved,target_is_directory=fault=='directory-symlink')

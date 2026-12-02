@@ -87,15 +87,15 @@ def definition(sources,parent,name,*,invalid=None,language='zh-cn'):
     if name not in fixture.CASES or invalid not in(None,*FAILURES)or language not in('zh-cn','en')or(invalid and name!='area-center.gpkg'):raise SuiteError('unknown exact vector area case')
     v,z,touched,prefix=fixture.CASES[name]
     if invalid:
-        v,z='small.tif','small.geojson';touched=False;prefix='zonal_'
+        v,z='small.tif','small.gpkg';touched=False;prefix='zonal_'
         if invalid=='values_complex':v='complex.tif'
         if invalid in('geographic','compound','missing_crs','missing_grid','singular_grid'):v=invalid+'.tif'
-        if invalid=='geographic':z='geographic.geojson'
+        if invalid=='geographic':z='geographic.gpkg'
         if invalid=='compound':z='compound.gpkg'
-        if invalid=='different_crs':z='different-crs.geojson'
-        if invalid=='invalid_face':z='invalid.geojson'
-        if invalid=='nonpolygon':z='line.geojson'
-        if invalid in('sd_collision_default','sd_collision_empty'):z='sd-collision.geojson'if invalid=='sd_collision_default'else'sd-empty-collision.geojson'
+        if invalid=='different_crs':z='different-crs.gpkg'
+        if invalid=='invalid_face':z='invalid.gpkg'
+        if invalid=='nonpolygon':z='line.gpkg'
+        if invalid in('sd_collision_default','sd_collision_empty'):z='sd-collision.gpkg'if invalid=='sd_collision_default'else'sd-empty-collision.gpkg'
     tasks=[{'id':'values','operator':'raster_load','depends_on':[],'params':{'locator':sources[v]}}]
     if z is None:
         tasks.extend([{'id':'classes','operator':'raster_reclassify','depends_on':['values'],'params':{'input_raster':{'$ref':'values'},'band':2,'rules':fixture.class_rules()}},
