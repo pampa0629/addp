@@ -10,12 +10,15 @@ import (
 	"github.com/addp/common/infra/message"
 	"github.com/google/uuid"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	commonClient "github.com/addp/common/client"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/kafka"
 	mysqlplugin "github.com/addp/common/engine/plugins/mysql"
@@ -72,7 +75,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 		t.Fatalf("migrate capture resources: %v", err)
 	}
 	if err := infraDB.AutoMigrate(
-		&models.TransferTask{}, &models.CDCTargetApproval{}, &models.SyncState{}, &models.RuntimeLease{}, &models.CaptureResource{},
+		&models.TransferTask{}, &models.CDCTargetApproval{}, &models.SyncState{}, &models.RuntimeLease{}, &models.RuntimeSession{}, &models.CleanupOperation{}, &models.CaptureResource{},
 		&models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{}, &models.SchemaChangeRequest{},
 	); err != nil {
 		t.Fatal(err)
@@ -185,7 +188,14 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	taskService.SetSchemaChangeInspector(capture.InspectAdditiveFields)
 	apiRouter := cdcDataAPIRouter(t, taskService, uint(800000+suffix%90000), 800001)
 	task := cdcDataCreateTaskViaAPI(t, apiRouter, mysqlCDCDataTaskConfig(sourceDatabase, sourceTable, target))
-	defer cleanupCDCDataInfraRows(t, infraDB, task.ID)
+	defer func() {
+		cleanupCDCDataInfraRows(t, infraDB, task.ID)
+		for _, record := range []any{&models.RuntimeSession{}, &models.CleanupOperation{}, &models.CDCTargetApproval{}} {
+			if err := infraDB.Where("tenant_id = ? AND task_id = ?", task.TenantID, task.ID).Delete(record).Error; err != nil {
+				t.Errorf("clean up MySQL CDC fixture %T: %v", record, err)
+			}
+		}
+	}()
 
 	execution := cdcDataStartTaskViaAPI(t, apiRouter, task.ID)
 	resource, err := captureRepo.GetLatest(ctx, task.ID, task.TenantID)
@@ -198,7 +208,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	captureStopped := false
 	defer func() {
 		if !captureStopped {
-			_ = captureSupervisor.Stop(context.Background(), &task)
+			cdcDataStopTaskViaAPI(t, apiRouter, task.ID, task.Name)
 		}
 	}()
 
@@ -207,7 +217,23 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 		t.Fatalf("first claim=%#v err=%v", claim, err)
 	}
 	task.ApplyIdentity = claim.Task.ApplyIdentity
+	metaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/meta/scan/run/manual" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"id":1,"tenant_id":%d,"execution_id":"mysql-e2e-scan","module":"meta","task_type":"scan","status":"pending","trigger_type":"manual"}`, task.TenantID)
+	}))
+	defer metaServer.Close()
 	runner := &DataSessionRunner{
+		MetadataScanner: &TargetMetadataScanner{
+			Store: leaseRepo,
+			Client: commonClient.NewMetaClient(metaServer.URL, commonClient.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) {
+				return "mysql-e2e-token", nil
+			})),
+		},
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, WithCDCTargetWrite: repository.NewTaskRepository(infraDB).WithCDCTargetWrite, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
 		InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond,
@@ -228,9 +254,26 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 		},
 	}
 
+	var sessions sync.WaitGroup
+	defer func() {
+		cancel()
+		sessions.Wait()
+	}()
+	runSession := func(runCtx context.Context, claim *repository.RuntimeLeaseClaim) chan error {
+		done := make(chan error, 1)
+		sessions.Add(1)
+		go func() {
+			defer sessions.Done()
+			runErr := runner.Run(runCtx, *claim)
+			if err := leaseRepo.AcknowledgeStopped(context.Background(), *claim); err != nil {
+				t.Errorf("acknowledge stopped MySQL CDC session: %v", err)
+			}
+			done <- runErr
+		}()
+		return done
+	}
 	firstCtx, cancelFirst := context.WithCancel(ctx)
-	firstDone := make(chan error, 1)
-	go func() { firstDone <- runner.Run(firstCtx, *claim) }()
+	firstDone := runSession(firstCtx, claim)
 	target.WaitRow(t, ctx, firstDone, 1, "snapshot", true)
 	target.AssertMySQLSourceTypeMatrix(t, ctx)
 	if _, err := rootDB.ExecContext(ctx, "INSERT INTO "+mysqlCDCQuoteIdentifier(sourceDatabase)+"."+mysqlCDCQuoteIdentifier(sourceTable)+` VALUES (
@@ -262,8 +305,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	if err != nil || secondClaim == nil || secondClaim.Lease.FencingToken <= claim.Lease.FencingToken {
 		t.Fatalf("recovery claim=%#v err=%v", secondClaim, err)
 	}
-	secondDone := make(chan error, 1)
-	go func() { secondDone <- runner.Run(ctx, *secondClaim) }()
+	secondDone := runSession(ctx, secondClaim)
 	if _, err := rootDB.ExecContext(ctx, "DELETE FROM "+mysqlCDCQuoteIdentifier(sourceDatabase)+"."+mysqlCDCQuoteIdentifier(sourceTable)+" WHERE id=2"); err != nil {
 		t.Fatal(err)
 	}
@@ -291,8 +333,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	if err != nil || thirdClaim == nil || thirdClaim.Execution.ExecutionID != resumeExecution.ExecutionID {
 		t.Fatalf("resume claim=%#v err=%v", thirdClaim, err)
 	}
-	thirdDone := make(chan error, 1)
-	go func() { thirdDone <- runner.Run(ctx, *thirdClaim) }()
+	thirdDone := runSession(ctx, thirdClaim)
 	target.WaitRow(t, ctx, thirdDone, 3, "paused-backlog", true)
 
 	committedBeforeDrift := mysqlCDCCommittedOffset(t, ctx, stateRepo, task.ID, resource.SourceIdentity)
@@ -346,8 +387,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 		t.Fatalf("schema resume claim=%#v err=%v", fourthClaim, err)
 	}
 	fourthCtx, cancelFourth := context.WithCancel(ctx)
-	fourthDone := make(chan error, 1)
-	go func() { fourthDone <- runner.Run(fourthCtx, *fourthClaim) }()
+	fourthDone := runSession(fourthCtx, fourthClaim)
 	target.WaitRow(t, ctx, fourthDone, 4, "blocked", true)
 	additiveValue, err := target.AdditiveValue(ctx, 4)
 	if err != nil || additiveValue != "new-field" {
@@ -388,7 +428,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	if err != nil || fifthClaim == nil || fifthClaim.Execution.ExecutionID != fifthExecution.ExecutionID {
 		t.Fatalf("retention claim=%#v err=%v", fifthClaim, err)
 	}
-	retentionErr := runner.Run(ctx, *fifthClaim)
+	retentionErr := <-runSession(ctx, fifthClaim)
 	if retentionErr == nil || !strings.Contains(retentionErr.Error(), "no longer retained") {
 		t.Fatalf("expired MySQL CDC committed position error=%v", retentionErr)
 	}
