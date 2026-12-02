@@ -229,7 +229,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
   const caseName = `${storage}-${kind}${updated ? '-updated' : ''}`
   const source = context.maps[caseName]
   const precipitation = kind !== 'temperature'
-  const regional = kind === 'stage-iv'
+  const regional = Boolean(source.extent)
   const path = resolve(env.ADDP_ONLINE_ARTIFACT_DIR, `manager-grib-${caseName}-map-browser.json`)
   const proof = { run_id: context.run_id, case: caseName, locator: source.locator, source_version: source.version,
     generations: [], visits: [], result: 'incomplete' }
@@ -390,7 +390,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
 }
 
 for (const storage of ['minio', 'nfs']) {
-  for (const kind of ['temperature', 'precipitation', 'noaa-precipitation', 'stage-iv']) {
+  for (const kind of ['temperature', 'precipitation', 'noaa-precipitation', 'stage-iv', 'stage-iv-hourly']) {
     test(`ordinary user generates two ${kind} maps and reuses each interval from ${storage}`, async ({ page }) => {
       test.setTimeout(240000)
       await verifyGRIBMaps(page, storage, kind)

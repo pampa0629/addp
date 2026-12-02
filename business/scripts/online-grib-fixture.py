@@ -401,6 +401,17 @@ MAP_SOURCES = {
 }
 
 
+MAP_SOURCES['stage-iv-hourly'] = dict(MAP_SOURCES['stage-iv'],
+    key='grib-map/noaa-stage-iv-conus-01h-06h.grib2', size_bytes=693833,
+    sha256='1ca3a0e08cd584d8e1cd8ff70f1a6d8f5af7d4266c6ba07859fe4bd909f7c111',
+    intervals=[
+        ['2026-09-10T23:00:00+00:00', '2026-09-11T00:00:00+00:00', 1],
+        MAP_SOURCES['stage-iv']['intervals'][0]],
+    windows=[
+        [188, 116, ['NaN', 'NaN', '0.0', '0.07999999821186066']],
+        MAP_SOURCES['stage-iv']['windows'][0]])
+
+
 NOAA_REFRESH = dict(MAP_SOURCES['noaa-precipitation'],
     size_bytes=716973, sha256='e2037090589ef870431122d01187b0a58118216ccc8b3f4b4b54fb8acfbcd1b1',
     intervals=[
@@ -424,6 +435,10 @@ def map_source(repository, kind):
         raw = initial + forecast[:int.from_bytes(forecast[8:16], 'big')]
     elif kind == 'precipitation':
         raw = (directory / ECMWF_HIGH_RES_PRECIPITATION).read_bytes()
+    elif kind == 'stage-iv-hourly':
+        hourly = (directory / 'noaa-stage-iv-conus-2026091100-01h.grib2').read_bytes()
+        paired = map_source(repository, 'stage-iv')
+        raw = hourly + paired[:int.from_bytes(paired[8:16], 'big')]
     else:
         raw = (directory / Path(MAP_SOURCES[kind]['key']).name).read_bytes()
     source = MAP_SOURCES[kind]
@@ -441,7 +456,7 @@ def inspect_map_pixels(raw, message, kind, updated=False):
     try:
         ds = gdal.Open(path)
         assert ds.GetDriver().ShortName == 'GTiff' and ds.GetMetadataItem('LAYOUT', 'IMAGE_STRUCTURE') == 'COG'
-        if kind == 'stage-iv':
+        if 'extent' in MAP_SOURCES[kind]:
             assert (ds.RasterXSize, ds.RasterYSize, ds.RasterCount) == (1121, 881, 1)
             assert np.allclose(ds.GetGeoTransform(), (-1904912.9243569847, 4762.5, 0, -3424223.68005048, 0, -4762.5),
                                atol=1e-7, rtol=0)
@@ -459,12 +474,19 @@ def inspect_map_pixels(raw, message, kind, updated=False):
             # mapped to north-first Float32 cells. Canonicalize NaN for hashing.
             pixels = np.where(valid, values, np.float32(np.nan)).astype('<f4', copy=False)
             digest = hashlib.sha256(pixels.tobytes()).hexdigest()
+            six_hour = ('34b1ddd1a00f3f7e5607d5b348d7f1fd4d8bd04194a7eb646aa14f15e84714ab', 493122, 97434)
             expected = {
-                'message-1': ('34b1ddd1a00f3f7e5607d5b348d7f1fd4d8bd04194a7eb646aa14f15e84714ab', 493122, 97434),
-                'message-2': ('59570751193d564b3e57499c4c2fa7f7656ea92189de4a4e03c0a62eb64df2aa', 435118, 155438),
+                'stage-iv': {
+                    'message-1': six_hour,
+                    'message-2': ('59570751193d564b3e57499c4c2fa7f7656ea92189de4a4e03c0a62eb64df2aa', 435118, 155438),
+                },
+                'stage-iv-hourly': {
+                    'message-1': ('f096351c98e1739714e1815a42ff098e1764a8a0eccaf555588813b082107e59', 559325, 31231),
+                    'message-2': six_hour,
+                },
             }
             zero, positive, missing = (int(criterion.sum()) for criterion in (pixels == 0, pixels > 0, ~valid))
-            assert (digest, zero, positive) == expected[message] and missing == 397045
+            assert (digest, zero, positive) == expected[kind][message] and missing == 397045
             return dict(size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(), unit='kg/m²',
                         verified_pixels=pixels.size, pixels_sha256=digest, projected_grid_verified=True,
                         zero_pixels=zero, positive_pixels=positive, missing_pixels=missing)

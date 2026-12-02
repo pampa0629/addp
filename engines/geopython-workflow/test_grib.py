@@ -310,8 +310,9 @@ def stage_iv_message(hours):
     def section(number, body):
         return struct.pack('>IB', len(body) + 5, number) + body
 
-    # 2026-01-02 00 UTC analysis, with one range ending at 06 UTC or next midnight.
-    end_day, end_hour = (2, 6) if hours == 6 else (3, 0)
+    # 2026-01-02 00 UTC analysis with one accumulation range.
+    elapsed_days, end_hour = divmod(hours, 24)
+    end_day = 2 + elapsed_days
     identification = bytes.fromhex('00070004020100 07ea0102000000 0000')
     grid = (struct.pack('>BIBBHBBI', 0, 1121*881, 0, 0, 20, 1, 0, 6371200)
             + bytes(10) + struct.pack('>IIIIBIIIIBB', 1121, 881, 23117000, 240976992,
@@ -334,10 +335,11 @@ def test_stage_iv_conus_uses_projected_grid_and_bitmap_in_slice_and_cog(tmp_path
     from osgeo import gdal
     from operators import raster_compute
 
-    plan = source(tmp_path, stage_iv_message(6) + stage_iv_message(24))
+    durations = (1, 6, 24)
+    plan = source(tmp_path, b''.join(stage_iv_message(hours) for hours in durations))
     inspection = grib.inspect(plan)
     version = inspection['format_info']['source_version']
-    for number, hours in enumerate((6, 24), 1):
+    for number, hours in enumerate(durations, 1):
         name = f'message-{number}'
         result = grib.read_slice(plan, version, dict(variable=name, indices=[], x=0, y=880, width=4, height=1))
         native = result['variable']
@@ -359,6 +361,11 @@ def test_stage_iv_conus_uses_projected_grid_and_bitmap_in_slice_and_cog(tmp_path
             band = cog.GetRasterBand(1)
             assert band.GetUnitType() == 'kg/m²'
             assert np.array_equal(band.ReadAsArray(0, 880, 4, 1), [[0., 3., 0., np.nan]], equal_nan=True)
+
+
+def test_stage_iv_rejects_other_accumulation_durations(tmp_path):
+    with pytest.raises(ValueError, match='unsupported NOAA Stage IV accumulation duration'):
+        grib.inspect(source(tmp_path, stage_iv_message(2)))
 
 
 @pytest.mark.parametrize('section,relative,value', [(1, 8, 0), (3, 64, 0), (4, 13, 96), (5, 47, 2), (6, 5, 255)])

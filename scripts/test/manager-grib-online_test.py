@@ -114,7 +114,7 @@ class GRIBOracleTest(unittest.TestCase):
                     SCENE.map_browser_artifacts(bad,'run','item',root,'minio-temperature',FIXTURE.MAP_SOURCES['temperature'])
 
     def test_noaa_map_proof_rejects_swapped_intervals_or_missing_projected_extent(self):
-        for kind in ('noaa-precipitation', 'stage-iv'):
+        for kind in ('noaa-precipitation', 'stage-iv', 'stage-iv-hourly'):
             with self.subTest(kind=kind):
                 self.check_map_intervals(kind)
 
@@ -137,7 +137,7 @@ class GRIBOracleTest(unittest.TestCase):
                          visits=visits, generations=[
                              dict(message=f'message-{i}', task_id=i, execution_id=f'exec-{i}') for i in (1, 2)])
             self.assertEqual(len(SCENE.map_browser_artifacts(proof, 'run', 'item', root, case, spec)), 2)
-            if kind == 'stage-iv':
+            if 'extent' in spec:
                 visits[3].pop('projected_extent_verified')
                 with self.assertRaisesRegex(ValueError, 'did not render the regional extent'):
                     SCENE.map_browser_artifacts(proof, 'run', 'item', root, case, spec)

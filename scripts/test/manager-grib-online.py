@@ -446,7 +446,7 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                     require(all(v['unit'] == 'kg/m²' and v['verified_pixels'] == 4096 * 2048 for v in pixels.values()),
                             'NOAA raw units and full COG pixel evidence required')
                     map_report['same_end_distinct_intervals_verified'] = True
-                if kind == 'stage-iv':
+                if 'extent' in spec:
                     require(all(v['unit'] == 'kg/m²' and v['verified_pixels'] == 1121 * 881
                                 and v['missing_pixels'] == 397045 and v['projected_grid_verified'] is True
                                 for v in pixels.values()), 'Stage IV projected grid, full pixels and missing mask required')
@@ -456,6 +456,8 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                                 and shot['valid'] == [[value != 'NaN' for value in expected]],
                                 f'{message} Stage IV source slice differs from the independent bitmap and values')
                     map_report['projected_stage_iv_slices_verified'] = True
+                    if kind == 'stage-iv-hourly':
+                        map_report['same_end_distinct_intervals_verified'] = True
             for url in urls.values():
                 stale = urlsplit(url).path + '?' + urlencode({'source_version':'sha256:'+'0'*64})
                 denied = client.request('GET', stale, (403,), headers={'Range':'bytes=0-63'})

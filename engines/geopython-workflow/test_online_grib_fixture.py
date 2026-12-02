@@ -210,7 +210,7 @@ def test_grib_precipitation_map_keeps_original_metres_and_valid_zero(tmp_path):
 
 
 @pytest.mark.parametrize(("kind", "updated"),
-    [('noaa-precipitation', False), ('noaa-precipitation', True), ('stage-iv', False)])
+    [('noaa-precipitation', False), ('noaa-precipitation', True), ('stage-iv', False), ('stage-iv-hourly', False)])
 def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, kind, updated):
     from operators.raster_compute import raster_to_cog
 
@@ -223,13 +223,14 @@ def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, k
     }}
     children = grib.OPERATORS['grib.inspect']['function'](access_plan=plan)['container']['children']
     spec = FIXTURE.NOAA_REFRESH if updated else FIXTURE.MAP_SOURCES[kind]
+    regional = 'extent' in spec
     assert len(children) == len(spec['intervals']) == 2
     for child, (start, end, hours) in zip(children, spec['intervals']):
         assert child['native']['map_profile'] == spec['profile']
         time = child['native']['message']['time']
         assert (time['start_utc'], time['end_utc'], time['interval_length']) == (start, end, hours)
         message = child['name']
-        if kind == 'stage-iv':
+        if regional:
             x, y, values = spec['windows'][int(message.split('-')[1]) - 1]
             sliced = grib.OPERATORS['grib.read_slice']['function'](access_plan=plan, source_version=version,
                 selection=dict(variable=message, indices=[], x=x, y=y, width=4, height=1))
@@ -242,13 +243,13 @@ def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, k
         result = raster_to_cog(access, {'grib_map_selection': selection})
         assert result['map_profile'] == spec['profile'] and result['grib_map_selection'] == selection
         payload = target.read_bytes()
-        expected_count = 1121 * 881 if kind == 'stage-iv' else 4096 * 2048
+        expected_count = 1121 * 881 if regional else 4096 * 2048
         assert FIXTURE.inspect_map_pixels(payload, message, kind, updated)['verified_pixels'] == expected_count
         other = 'message-2' if message == 'message-1' else 'message-1'
         with pytest.raises(AssertionError):
             FIXTURE.inspect_map_pixels(payload, other, kind, updated)
 
-    if kind == 'stage-iv':
+    if regional:
         return
     if updated:
         with pytest.raises(ValueError, match='GRIB map'):

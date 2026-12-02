@@ -345,7 +345,7 @@ def _grib2_fields(raw):
             facts = _grib2_complex_facts(identification, product, representation, raw[offset+6])
             fields[-1]['facts'] = facts
             if stage_iv:
-                if facts['time']['interval_length'] not in (6, 24):
+                if facts['time']['interval_length'] not in (1, 6, 24):
                     raise ValueError('unsupported NOAA Stage IV accumulation duration')
                 facts['map_profile'] = STAGE_IV_MAP_PROFILE
             # NCEP GFS forecast process 96, standard surface APCP on the
