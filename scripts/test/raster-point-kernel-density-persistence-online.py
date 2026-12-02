@@ -31,7 +31,22 @@ MESSAGE_GROUPS = {'method':('点密度方法必须为uniform或quartic','Point d
  'geometry': ('点密度仅接受非空、有效、有限XY的二维Point','Point density requires non-empty valid finite XY two-dimensional Points'),
  'crs': ('点密度点与模板必须具有相同的明确二维投影CRS及相同已知水平线性单位','Point density points and template must share an explicit two-dimensional projected CRS with equal known horizontal linear units'),
 }
-MESSAGES = {p:MESSAGE_GROUPS['method'if p.startswith('method_')else'radius'if p.startswith('radius_')else'crs'if p in('different_crs','geographic')else'geometry']for p in FAILURES}
+CASES_BY_CAUSE = {
+    'radius': (
+        'radius_null', 'radius_true', 'radius_false', 'radius_zero', 'radius_negative', 'radius_string',
+        'radius_array', 'radius_object',
+    ),
+    'geometry': (
+        'null_geometry', 'empty_geometry', 'line', 'multipoint', 'z_point', 'outside_z_point',
+    ),
+    'crs': ('different_crs', 'geographic',),
+    'method': (
+        'method_null', 'method_true', 'method_false', 'method_zero', 'method_fraction', 'method_case',
+        'method_unknown', 'method_empty', 'method_array', 'method_object',
+    ),
+}
+CAUSES = {case: cause for cause, cases in CASES_BY_CAUSE.items() for case in cases}
+MESSAGES = {case: MESSAGE_GROUPS[cause] for case, cause in CAUSES.items()}
 
 ENTRY_PARAMETERS = {
     'method_array': 'method',
@@ -222,7 +237,11 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                     known_executions.append(identifier)
                     execution = base.archive_develop_terminal(client, identifier, remaining(), responses, f'failed-{problem}-{language}-develop', expected='failed')
                     current(execution, identity, identifier, dag, runtime, language, 'failed')
-                    if obj(execution.get('error_details'), 'error details').get('category') != 'execution_failed': raise SuiteError('wrong failure category')
+                    details = obj(execution.get('error_details'), 'Develop error details')
+                    expected_diagnostic = raster.surface_node_diagnostic(dag, 'density', 'raster_point_density', CAUSES[problem])
+                    if (details.get('category') != 'execution_failed' or details.get('code') != 'develop.workflow.invalid_params'
+                        or encoded(details.get('diagnostic')) != encoded(expected_diagnostic)):
+                        raise SuiteError('Develop node diagnostic differs from the submitted case')
                     failed_identity = failed_reader(env, identifier, tenant, int(identity['principal_id']), dag)
                     remaining()
                     diagnostic = diagnostic_runner(repository, env, identifier, problem, language, remaining()); remaining()
@@ -232,11 +251,11 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                     archive_response(responses, f'failed-{problem}-{language}-monitor', monitor_response)
                     monitor = monitor_response.payload
                     readonly.actor(monitor, identity, 'develop'); readonly.no_publication(monitor)
-                    if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or obj(monitor.get('error_details'), 'Monitor error').get('category') != 'execution_failed': raise SuiteError('Monitor failed identity/category differs')
+                    if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or encoded(obj(monitor.get('error_details'), 'Monitor error')) != encoded(details): raise SuiteError('Monitor failed identity/category differs')
                     queried = SubmittedLanguageClient(client, 'en' if language == 'zh-cn' else 'zh-cn').request('GET', '/api/v1/develop/executions/'+identifier, (200,)).payload
                     if any(queried.get(key) != execution.get(key) for key in ('error_msg', 'error_details', 'execution_config')): raise SuiteError('query language rewrote stored failure')
                     failure.update(rejection_stage='analysis_node', execution_id=identifier,
-                                   diagnostic=diagnostic, internal_execution_identity=failed_identity)
+                                   diagnostic=diagnostic, public_diagnostic=expected_diagnostic, internal_execution_identity=failed_identity)
                 if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('failed execution added scan')
                 if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
                 native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)

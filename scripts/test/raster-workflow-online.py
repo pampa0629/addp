@@ -555,6 +555,25 @@ def validate_success(execution, source_locators, target_locator, mode, expectati
 
 
 
+def surface_node_diagnostic(dag, task_id, operator_id, cause):
+    """Expected public v3 diagnostic for the submitted IDW or density node."""
+    families = {'raster_interpolate_idw': 'idw', 'raster_point_density': 'point_density',
+                'raster_line_density': 'line_density'}
+    parameters = {
+        'crs': None, 'point_counts': None, 'radius': 'radius_metres', 'geometry': 'input_gdf',
+        'duplicate': 'input_gdf', 'value': 'input_gdf', 'weight': 'input_gdf', 'field': 'field',
+        'weight_field': 'weight_field', 'min_points': 'min_points', 'max_points': 'max_points',
+        'power': 'power', 'method': 'method',
+    }
+    index, = (i for i, task in enumerate(dag['tasks'], 1)
+              if task['id'] == task_id and task['operator'] == operator_id)
+    operator = {'operator_id': operator_id, 'node_index': index}
+    if parameter := parameters[cause]:
+        operator['parameter'] = parameter
+    return {'schema_version': 'addp.execution-failure/v3', 'stage': 'execution',
+            'reason': f'operator_raster_{families[operator_id]}_{cause}', 'operator': operator}
+
+
 def validate_raster_artifact(artifact, expectation, *, dtype='Float64'):
     if (artifact.get('artifact_type'), artifact.get('format'), artifact.get('profile')) != ('raster', 'tiff', 'cog'):
         raise SuiteError('Develop result is not a public raster COG artifact')

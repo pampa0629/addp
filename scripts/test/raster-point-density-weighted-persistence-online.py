@@ -27,12 +27,29 @@ SUITE, FAILURES = fixture.SUITE, fixture.FAILURES
 SubmittedLanguageClient, BudgetClient = base.SubmittedLanguageClient, base.BudgetClient
 encoded, immutable, archive_response = base.encoded, base.immutable, base.archive_response
 MESSAGE_GROUPS = {
- 'field':('点密度权重字段必须显式选择现有非几何数值列名','Point density weight field must name an existing non-geometry numeric column'),
+ 'weight_field':('点密度权重字段必须显式选择现有非几何数值列名','Point density weight field must name an existing non-geometry numeric column'),
  'weight':('点密度权重必须为有限非布尔非负实数，缺失值不可跳过','Point density weights must be finite non-boolean nonnegative real numbers; missing values cannot be skipped'),
  'geometry':('点密度仅接受非空、有效、有限XY的二维Point','Point density requires non-empty valid finite XY two-dimensional Points'),
  'crs':('点密度点与模板必须具有相同的明确二维投影CRS及相同已知水平线性单位','Point density points and template must share an explicit two-dimensional projected CRS with equal known horizontal linear units'),
 }
-MESSAGES={p:MESSAGE_GROUPS['field'if p.split('_',1)[1].startswith('field_')else'geometry'if p.endswith('zero_line')else'crs'if p.endswith('zero_crs')else'weight']for p in FAILURES}
+CASES_BY_CAUSE = {
+    'weight_field': (
+        'uniform_field_null', 'uniform_field_empty', 'uniform_field_blank', 'uniform_field_bool',
+        'uniform_field_number', 'uniform_field_array', 'uniform_field_object', 'uniform_field_missing',
+        'uniform_field_geometry', 'quartic_field_null', 'quartic_field_empty', 'quartic_field_blank',
+        'quartic_field_bool', 'quartic_field_number', 'quartic_field_array', 'quartic_field_object',
+        'quartic_field_missing', 'quartic_field_geometry',
+    ),
+    'weight': (
+        'uniform_missing', 'uniform_negative', 'uniform_string', 'uniform_outside_missing',
+        'uniform_outside_negative', 'quartic_missing', 'quartic_negative', 'quartic_string',
+        'quartic_outside_missing', 'quartic_outside_negative',
+    ),
+    'geometry': ('uniform_zero_line', 'quartic_zero_line',),
+    'crs': ('uniform_zero_crs', 'quartic_zero_crs',),
+}
+CAUSES = {case: cause for cause, cases in CASES_BY_CAUSE.items() for case in cases}
+MESSAGES = {case: MESSAGE_GROUPS[cause] for case, cause in CAUSES.items()}
 FIELD_FAILURES={'field_null':None,'field_empty':'','field_blank':'  ','field_bool':True,'field_number':1,'field_array':[],'field_object':{},'field_missing':'not_present','field_geometry':'geometry'}
 
 ENTRY_PARAMETERS = {
@@ -220,7 +237,11 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                     known_executions.append(identifier)
                     execution = base.archive_develop_terminal(client, identifier, remaining(), responses, f'failed-{problem}-{language}-develop', expected='failed')
                     current(execution, identity, identifier, dag, runtime, language, 'failed')
-                    if obj(execution.get('error_details'), 'error details').get('category') != 'execution_failed': raise SuiteError('wrong failure category')
+                    details = obj(execution.get('error_details'), 'Develop error details')
+                    expected_diagnostic = raster.surface_node_diagnostic(dag, 'density', 'raster_point_density', CAUSES[problem])
+                    if (details.get('category') != 'execution_failed' or details.get('code') != 'develop.workflow.invalid_params'
+                        or encoded(details.get('diagnostic')) != encoded(expected_diagnostic)):
+                        raise SuiteError('Develop node diagnostic differs from the submitted case')
                     failed_identity = failed_reader(env, identifier, tenant, int(identity['principal_id']), dag)
                     remaining()
                     diagnostic = diagnostic_runner(repository, env, identifier, problem, language, remaining()); remaining()
@@ -230,11 +251,11 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                     archive_response(responses, f'failed-{problem}-{language}-monitor', monitor_response)
                     monitor = monitor_response.payload
                     readonly.actor(monitor, identity, 'develop'); readonly.no_publication(monitor)
-                    if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or obj(monitor.get('error_details'), 'Monitor error').get('category') != 'execution_failed': raise SuiteError('Monitor failed identity/category differs')
+                    if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or encoded(obj(monitor.get('error_details'), 'Monitor error')) != encoded(details): raise SuiteError('Monitor failed identity/category differs')
                     queried = SubmittedLanguageClient(client, 'en' if language == 'zh-cn' else 'zh-cn').request('GET', '/api/v1/develop/executions/'+identifier, (200,)).payload
                     if any(queried.get(key) != execution.get(key) for key in ('error_msg', 'error_details', 'execution_config')): raise SuiteError('query language rewrote stored failure')
                     failure.update(rejection_stage='analysis_node', execution_id=identifier,
-                                   diagnostic=diagnostic, internal_execution_identity=failed_identity)
+                                   diagnostic=diagnostic, public_diagnostic=expected_diagnostic, internal_execution_identity=failed_identity)
                 if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('failed execution added scan')
                 if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
                 native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)

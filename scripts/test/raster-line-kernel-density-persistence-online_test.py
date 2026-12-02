@@ -94,7 +94,8 @@ class Client:
             assert expected == (200,)
             data = {'execution_id':identifier,'module':'develop','task_type':'workflow','status':'success' if success else 'failed','triggered_by':33,
                     'execution_config':{'engine_id':7,'display_language':language,'content':{'workflow_definition':copy.deepcopy(dag)}}, 'error_msg':None if success else 'frozen-'+language,
-                    'error_details':{} if success else {'category':'execution_failed'}, 'outputs':{}, 'metadata':{'result':{}}}
+                    'error_details':{} if success else {'category':'execution_failed','code':'develop.workflow.invalid_params',
+                        'diagnostic':m.raster.surface_node_diagnostic(dag, 'density', 'raster_line_density', m.CAUSES[problem])}, 'outputs':{}, 'metadata':{'result':{}}}
             if success:
                 target = 'addp://engine/3/path/outputs/'+target_name+'?type=file'; scan = 'scan-'+str(len(self.executions)+1)
                 wanted = m.expected_lineage(self.locators(), target_name, target)

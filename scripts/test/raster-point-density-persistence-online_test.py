@@ -94,7 +94,8 @@ class Client:
             assert expected == (200,)
             data = {'execution_id':identifier,'module':'develop','task_type':'workflow','status':'success' if success else 'failed','triggered_by':33,
                     'execution_config':{'engine_id':7,'display_language':language,'content':{'workflow_definition':copy.deepcopy(dag)}}, 'error_msg':None if success else 'frozen-'+language,
-                    'error_details':{} if success else {'category':'execution_failed'}, 'outputs':{}, 'metadata':{'result':{}}}
+                    'error_details':{} if success else {'category':'execution_failed','code':'develop.workflow.invalid_params',
+                        'diagnostic':m.raster.surface_node_diagnostic(dag, 'density', 'raster_point_density', m.CAUSES[problem])}, 'outputs':{}, 'metadata':{'result':{}}}
             if success:
                 target = 'addp://engine/3/path/outputs/'+target_name+'?type=file'; scan = 'scan-'+str(len(self.executions)+1)
                 wanted = m.expected_lineage(self.locators(), target_name, target)
@@ -289,6 +290,33 @@ class NewHostedWorkflowTest(unittest.TestCase):
             for key,value in(('overview_count',True),('has_overviews',not bool(m.fixture.overview_count(name))),('template_mask_ignored_verified',False),('nearest_overviews_verified',False)):
                 bad=copy.deepcopy(good);bad['targets'][name][key]=value
                 with self.subTest(name=name,key=key),self.assertRaises(m.SuiteError):m.check_physical(bad,good['sources'],{},'a'*64,[name])
+
+    def test_terminal_diagnostic_must_match_the_case_in_both_projections(self):
+        for module, field in (('develop', 'reason'), ('develop', 'code'),
+                              ('monitor', 'parameter'), ('monitor', 'node_index')):
+            with self.subTest(module=module, field=field):
+                client = Client()
+                original = client.request
+
+                def request(method, path, expected, body=None, headers=None):
+                    response = original(method, path, expected, body, headers)
+                    if (method == 'GET' and path.startswith(f'/api/v1/{module}/executions/')
+                        and response.payload.get('status') == 'failed'):
+                        details = response.payload['error_details']
+                        if field == 'code':
+                            details[field] = 'develop.workflow.execution_failed'
+                        elif field == 'reason':
+                            details['diagnostic'][field] = 'operator_raster_point_density_crs'
+                        else:
+                            operator = details['diagnostic']['operator']
+                            operator[field] = 'input_gdf' if field == 'parameter' else float(operator[field])
+                        response.raw = json.dumps(response.payload).encode()
+                    return response
+
+                client.request = request
+                self.env['ADDP_ONLINE_ARTIFACT_DIR'] = str(self.root/(module+'-'+field))
+                with self.assertRaisesRegex(m.SuiteError, 'diagnostic differs|Monitor failed'):
+                    self.run_case(client)
 
     def test_first_terminal_bytes_survive_a_wrong_execution_owner(self):
         class ChangedOwner(Client):
