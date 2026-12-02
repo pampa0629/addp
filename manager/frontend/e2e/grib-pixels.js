@@ -21,3 +21,32 @@ export async function gribScreenshotColors(page, canvas, swatches) {
     return { counts, total: copy.width * copy.height }
   }, { png, colors })
 }
+
+// Read inside the draw callback so the layer retains its alpha channel.
+export function gribLayerPixels(preview, coordinates, projection) {
+  return preview.evaluate((element, { coordinates, projection }) => {
+    const map = element.__vueParentComponent.setupState.map
+    const layer = map?.getLayers().getArray().at(-1)
+    if (layer?.getSource()?.getState() !== 'ready') return null
+    if (projection) {
+      const viewProjection = map.getView().getProjection()
+      if (viewProjection.getCode() !== projection || viewProjection.getUnits() !== 'm' || layer.getSource().getWrapX()) return null
+    }
+    return new Promise(resolve => {
+      layer.once('postrender', event => {
+        const gl = event.context
+        const [width, height] = map.getSize()
+        resolve(coordinates.map(coordinate => {
+          const [x, y] = map.getPixelFromCoordinate(coordinate)
+          if (!(x >= 0 && x < width && y >= 0 && y < height)) return null
+          const pixel = new Uint8Array(4)
+          gl.readPixels(Math.floor(x * gl.drawingBufferWidth / width),
+            gl.drawingBufferHeight - 1 - Math.floor(y * gl.drawingBufferHeight / height),
+            1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+          return [...pixel]
+        }))
+      })
+      map.renderSync()
+    })
+  }, { coordinates, projection })
+}

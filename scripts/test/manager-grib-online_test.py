@@ -133,10 +133,22 @@ class GRIBOracleTest(unittest.TestCase):
                                    preview_url=f'{path}?source_version={version}', screenshot=screenshot,
                                    ranges=[dict(path=path, version=version, range='bytes 0-63/256')],
                                    projected_extent_verified='extent' in spec))
+            if 'map_samples' in spec:
+                west, _, _, north = spec['extent']
+                palette = [[i, i, i] for i in range(7)]
+                for visit, cells in zip(visits, spec['map_samples'] * 2):
+                    visit['sampled_pixels'] = dict(cells=cells, legend_rgb=palette,
+                        coordinates=[[west + (x+.5)*4762.5, north - (y+.5)*4762.5] for x,y,_,_ in cells],
+                        rgba=[[0,0,0,0] if b is None else [*palette[b],255] for _,_,_,b in cells])
             proof = dict(run_id='run', case=case, locator='item', source_version=version, result='passed',
                          visits=visits, generations=[
                              dict(message=f'message-{i}', task_id=i, execution_id=f'exec-{i}') for i in (1, 2)])
             self.assertEqual(len(SCENE.map_browser_artifacts(proof, 'run', 'item', root, case, spec)), 2)
+            if 'map_samples' in spec:
+                wrong = copy.deepcopy(proof)
+                wrong['visits'][3]['sampled_pixels']['rgba'] = visits[0]['sampled_pixels']['rgba']
+                with self.assertRaisesRegex(ValueError, 'sampled map pixel differs'):
+                    SCENE.map_browser_artifacts(wrong, 'run', 'item', root, case, spec)
             if 'extent' in spec:
                 visits[3].pop('projected_extent_verified')
                 with self.assertRaisesRegex(ValueError, 'did not render the regional extent'):

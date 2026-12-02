@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { gribScreenshotColors } from '../../../../manager/frontend/e2e/grib-pixels.js'
+import { gribLayerPixels, gribScreenshotColors } from '../../../../manager/frontend/e2e/grib-pixels.js'
 import { modelPixels } from '../../../../manager/frontend/e2e/model-preview-support.js'
 import { browserAPIFromResponse, json, login } from './transfer-browser-support.js'
 
@@ -330,6 +330,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
         r.version === source.version && /^bytes \d+-\d+\/\d+$/.test(r.range) && /^bytes=/.test(r.requested))).toBe(true)
       await expect(canvas).toBeVisible({ timeout: 30000 })
       await canvas.scrollIntoViewIfNeeded({ timeout: 10000 })
+      let pixelProof
       let precipitationColors
       if (precipitation) {
         const legend = map.getByTestId('grib-precipitation-legend')
@@ -346,6 +347,25 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
           if (interval) return counts[0] / total > 0.1 && counts[1] / total > 0.1 && rain > 0.15
           return counts[0] / total > 0.1 && (number === 1 ? rain === 0 : rain > 0.03)
         }).toBe(true)
+        if (kind === 'stage-iv-hourly') {
+          const bins = legend.locator('li')
+          await expect(bins.nth(0)).toContainText('0 mm')
+          await expect(bins.nth(1)).toHaveText('>0–1 mm')
+          await expect(bins.nth(2)).toHaveText('>1–5 mm')
+          const cells = source.map_samples[number - 1]
+          const [west, , , north] = source.extent
+          const coordinates = cells.map(([col, row]) => [west + (col + 0.5) * 4762.5, north - (row + 0.5) * 4762.5])
+          const palette = await swatches.evaluateAll(elements => elements.map(element =>
+            getComputedStyle(element).backgroundColor.match(/\d+/g).slice(0, 3).map(Number)))
+          const expected = cells.map(([, , , bin]) => bin === null ? [0, 0, 0, 0] : [...palette[bin], 255])
+          const preview = map.locator('.raster-tiff-quick-view')
+          let rgba
+          await expect.poll(async () => {
+            rgba = await gribLayerPixels(preview, coordinates, 'ADDP:NOAA_STAGE_IV_CONUS')
+            return rgba
+          }).toEqual(expected)
+          pixelProof = { cells, coordinates, rgba, legend_rgb: palette }
+        }
       } else {
         await expect.poll(async () => {
           const pixels = await modelPixels(page, canvas)
@@ -376,6 +396,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
       }
       proof.visits.push({ message, preview_url: info.preview_url, screenshot,
         ...(interval ? { accumulation_interval: interval } : {}),
+        ...(pixelProof ? { sampled_pixels: pixelProof } : {}),
         ...(regional ? { projected_extent_verified: true } : {}),
         ...(precipitationColors ? { precipitation_style_verified: true, precipitation_colors: precipitationColors } : {}),
         ranges: ranges.slice(rangeStart).filter(r => r.path === url.pathname) })

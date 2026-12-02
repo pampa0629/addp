@@ -418,6 +418,11 @@ MAP_SOURCES['stage-iv-hourly'] = dict(MAP_SOURCES['stage-iv'],
     intervals=[
         ['2026-09-10T23:00:00+00:00', '2026-09-11T00:00:00+00:00', 1],
         MAP_SOURCES['stage-iv']['intervals'][0]],
+    # Independent ecCodes values and Section 6 mask at north-first (col,row).
+    # Each point includes its native kg/m² value and expected millimetre legend bin.
+    map_samples=[
+        [[323, 373, 0, 0], [841, 250, None, None], [857, 360, 0.75, 1]],
+        [[323, 373, 0, 0], [841, 250, None, None], [857, 360, 1.9, 2]]],
     windows=[
         [188, 116, ['NaN', 'NaN', '0.0', '0.07999999821186066']],
         MAP_SOURCES['stage-iv']['windows'][0]])
@@ -502,6 +507,11 @@ def inspect_map_pixels(raw, message, kind, updated=False):
                     'message-2': ('70805b3fccb792c3a6b0c1694c51cba2b546c4fc897accf494dbeb494a01f482', 219526, 24274),
                 },
             }
+            if 'map_samples' in spec:
+                for col, row, amount, _ in spec['map_samples'][int(message.split('-')[1]) - 1]:
+                    assert valid[row, col] == (amount is not None)
+                    if amount is not None:
+                        assert abs(float(pixels[row, col]) - amount) <= np.spacing(np.float32(amount))
             zero, positive, missing = (int(criterion.sum()) for criterion in (pixels == 0, pixels > 0, ~valid))
             assert (digest, zero, positive) == expected[kind][message] and missing == spec['missing_pixels']
             return dict(size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(), unit='kg/m²',

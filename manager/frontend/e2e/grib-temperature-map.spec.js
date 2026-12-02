@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
-import { gribScreenshotColors } from './grib-pixels.js'
+import { gribLayerPixels, gribScreenshotColors } from './grib-pixels.js'
 import { managerAuthContext } from './managerAuthContext.js'
 
 const regionalMaps = {
@@ -123,34 +123,9 @@ async function verifyMap(page, kind) {
       const { counts } = await gribScreenshotColors(page, canvas, swatches)
       return counts[0] > 100 && counts[wetBin] > 100
     }).toBe(true)
-    await expect.poll(async () => {
-      return preview.evaluate((element, { extent, projection }) => {
-        const map = element.__vueParentComponent.setupState.map
-        const layer = map?.getLayers().getArray().at(-1)
-        if (layer?.getSource()?.getState() !== 'ready') return null
-        if (projection) {
-          const viewProjection = map.getView().getProjection()
-          if (viewProjection.getCode() !== projection || viewProjection.getUnits() !== 'm' || layer.getSource().getWrapX()) return null
-        }
-        const [west, south, east, north] = extent
-        const samples = [.25, .5, .75].map(fraction => [west + (east - west) * fraction, (south + north) / 2])
-        return new Promise(resolve => {
-          layer.once('postrender', event => {
-            const gl = event.context
-            const [width, height] = map.getSize()
-            resolve(samples.map(coordinate => {
-              const [x, y] = map.getPixelFromCoordinate(coordinate)
-              const pixel = new Uint8Array(4)
-              gl.readPixels(Math.floor(x * gl.drawingBufferWidth / width),
-                gl.drawingBufferHeight - 1 - Math.floor(y * gl.drawingBufferHeight / height),
-                1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
-              return [...pixel]
-            }))
-          })
-          map.renderSync()
-        })
-      }, { extent, projection: stageIV?.projection })
-    }).toEqual([[...palette[0], 255], [0, 0, 0, 0], [...palette[wetBin], 255]])
+    const [west, south, east, north] = extent
+    const coordinates = [.25, .5, .75].map(fraction => [west + (east - west) * fraction, (south + north) / 2])
+    await expect.poll(() => gribLayerPixels(preview, coordinates, stageIV?.projection)).toEqual([[...palette[0], 255], [0, 0, 0, 0], [...palette[wetBin], 255]])
   }
 
   async function select(message) {

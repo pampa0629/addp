@@ -181,6 +181,17 @@ def map_browser_artifacts(proof, run_id, locator, directory, case, spec):
                     'GRIB map did not display the original start, end, and duration')
         if 'extent' in spec:
             require(visit.get('projected_extent_verified') is True, 'Stage IV map did not render the regional extent')
+        if 'map_samples' in spec:
+            cells = spec['map_samples'][(step - 1) % len(messages)]
+            samples = visit.get('sampled_pixels') or {}
+            palette = samples.get('legend_rgb') or []
+            require(samples.get('cells') == cells and len(palette) == 7 and len(set(map(tuple, palette))) == 7,
+                    'Stage IV source cells or legend missing')
+            west, _, _, north = spec['extent']
+            require(samples.get('coordinates') == [[west + (col + .5) * 4762.5, north - (row + .5) * 4762.5]
+                                                   for col, row, _, _ in cells], 'Stage IV sample coordinate differs')
+            require(samples.get('rgba') == [[0, 0, 0, 0] if bin_id is None else [*palette[bin_id], 255]
+                                            for _, _, _, bin_id in cells], 'Stage IV sampled map pixel differs')
         url = urlsplit(visit['preview_url'])
         require(not url.netloc and not url.scheme and not url.fragment
                 and re.fullmatch(r'/api/v1/manager/raster_cog/[1-9][0-9]*/content', url.path)
@@ -393,6 +404,8 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                 context['maps'][case] = dict(locator=locator, version='sha256:'+spec['sha256'], profile=spec['profile'])
                 if 'intervals' in spec:
                     context['maps'][case]['intervals'] = spec['intervals']
+                if 'map_samples' in spec:
+                    context['maps'][case]['map_samples'] = spec['map_samples']
                 if 'extent' in spec:
                     context['maps'][case]['extent'] = spec['extent']
         stage = 'browser'
