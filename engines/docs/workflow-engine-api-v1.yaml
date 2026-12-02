@@ -729,10 +729,10 @@ components:
           description: 执行ID
           example: 550e8400-e29b-41d4-a716-446655440000
         final_result:
-          description: 最终结果，必须可 JSON 序列化。Spark DataFrame 等大规模运行时对象应返回轻量摘要而不是完整数据集；Spark 摘要中的 Decimal 使用保留小数位的精确定点十进制字符串。
+          description: 最终结果，必须可 JSON 序列化。Spark DataFrame 等大规模运行时对象应返回轻量摘要而不是完整数据集；Spark 摘要中的 Decimal 使用保留小数位的精确定点十进制字符串。 GeoPython 栅格分区预览仅将超出 JavaScript 安全整数范围的整数单元格表示为精确十进制文本，列类型保持原声明。
         all_results:
           type: object
-          description: 所有任务结果，单端口节点直接返回结果，多端口节点返回端口对象；值必须可 JSON 序列化。Spark DataFrame 等大规模运行时对象应返回 schema、少量预览行等轻量摘要，Decimal 使用保留小数位的精确定点十进制字符串。
+          description: 所有任务结果，单端口节点直接返回结果，多端口节点返回端口对象；值必须可 JSON 序列化。Spark DataFrame 等大规模运行时对象应返回 schema、少量预览行等轻量摘要，Decimal 使用保留小数位的精确定点十进制字符串。 GeoPython 栅格分区预览仅将超出 JavaScript 安全整数范围的整数单元格表示为精确十进制文本，列类型保持原声明。
         error:
           type: string
           description: 错误信息(失败时)
@@ -847,10 +847,10 @@ components:
           format: uuid
           example: 550e8400-e29b-41d4-a716-446655440000
         result:
-          description: 执行结果；Spark 摘要中的 Decimal 使用保留小数位的精确定点十进制字符串。
+          description: 执行结果；Spark 摘要中的 Decimal 使用保留小数位的精确定点十进制字符串。 GeoPython 栅格分区预览仅将超出 JavaScript 安全整数范围的整数单元格表示为精确十进制文本，列类型保持原声明。
         all_results:
           type: object
-          description: 所有任务结果摘要，单端口节点直接返回结果，多端口节点返回端口对象；必须可 JSON 序列化，Spark 摘要中的 Decimal 使用保留小数位的精确定点十进制字符串。
+          description: 所有任务结果摘要，单端口节点直接返回结果，多端口节点返回端口对象；必须可 JSON 序列化，Spark 摘要中的 Decimal 使用保留小数位的精确定点十进制字符串。 GeoPython 栅格分区预览仅将超出 JavaScript 安全整数范围的整数单元格表示为精确十进制文本，列类型保持原声明。
         message:
           type: string
           description: 状态说明

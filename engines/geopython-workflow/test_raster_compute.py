@@ -4949,13 +4949,27 @@ def test_zonal_statistics_block_streaming_and_stable_float_statistics(tmp_path,m
 
 
 
-@pytest.mark.parametrize('invalid',[False,True],ids=['full-table-saved','failure-cleanup'])
-def test_zonal_statistics_async_full_table_save_and_bounded_preview(tmp_path,monkeypatch,invalid):
+@pytest.mark.parametrize('case', ['full-table-saved', 'int64-preview', 'failure-cleanup'])
+def test_zonal_statistics_async_full_table_save_and_bounded_preview(tmp_path,monkeypatch,case):
+    import csv
     import pandas as pd
     import api_server
     import workflow_engine
-    zones=create_raster(tmp_path/'zones.tif',np.arange(72,dtype=float).reshape(6,12))
-    values=create_raster(tmp_path/'value.tif',np.arange(72,dtype=float).reshape(6,12)*2)
+    invalid = case == 'failure-cleanup'
+    zone_ids = list(range(72))
+    if case == 'int64-preview':
+        zone_ids = [-2**63, -2**53, 1-2**53, 0, 2**53-1, 2**53, 2**63-2, 2**63-1]
+        width = len(zone_ids)
+        zones = tmp_path/'zones.tif'
+        dataset = gdal.GetDriverByName('GTiff').Create(str(zones), width, 1, 1, gdal.GDT_Int64)
+        dataset.SetGeoTransform((0, 1, 0, 4, 0, -1))
+        dataset.SetProjection(osr.SpatialReference('EPSG:4326').ExportToWkt())
+        dataset.GetRasterBand(1).WriteArray(np.array([zone_ids], dtype=np.int64))
+        dataset = None
+        values = create_raster(tmp_path/'value.tif', np.array([[0.5, -0.5, 1.25, -9999, 2.5, -2.5, 2.**53, 42.]]))
+    else:
+        zones=create_raster(tmp_path/'zones.tif',np.arange(72,dtype=float).reshape(6,12))
+        values=create_raster(tmp_path/'value.tif',np.arange(72,dtype=float).reshape(6,12)*2)
     target=tmp_path/'statistics.csv';snapshots=[p.read_bytes() for p in (zones,values)]
     tasks=[{'id':name,'operator':'raster_load','depends_on':[],'params':{'access_plan':source_plan(path)}} for name,path in [('values',values),('zones',zones)]]
     tasks += [{'id':'stats','operator':'raster_zonal_statistics','depends_on':['values','zones'],
@@ -4982,13 +4996,28 @@ def test_zonal_statistics_async_full_table_save_and_bounded_preview(tmp_path,mon
     if invalid:assert not target.exists()
     else:
         table=pd.read_csv(target)
-        assert table.zone_value.tolist()==list(range(72))
-        assert table['sum'].tolist()==list(range(0,144,2))
-        assert (table.valid_count==1).all() and (table.stddev==0).all()
+        assert table.zone_value.tolist()==zone_ids
+        if case == 'int64-preview':
+            with target.open(newline='') as stream:
+                assert [row['zone_value'] for row in csv.DictReader(stream)] == [str(value) for value in zone_ids]
+        else:
+            assert table['sum'].tolist()==list(range(0,144,2))
+            assert (table.valid_count==1).all() and (table.stddev==0).all()
         preview=json.loads(status['all_results']['stats'])
-        assert preview['type']=='pandas_dataframe' and preview['row_count']==72 and preview['truncated'] is True
-        assert preview['preview_limit']==len(preview['preview_rows'])==50
+        assert preview['type']=='pandas_dataframe' and preview['row_count']==len(zone_ids)
+        assert preview['truncated'] is (len(zone_ids) > 50)
+        assert preview['preview_limit']==50 and len(preview['preview_rows'])==min(len(zone_ids),50)
         assert preview['schema'][0]=={'name':'zone_value','type':'int64'}
+        if case == 'int64-preview':
+            rows = preview['preview_rows']
+            assert [row['zone_value'] for row in rows] == [
+                '-9223372036854775808', '-9007199254740992', -9007199254740991, 0,
+                9007199254740991, '9007199254740992', '9223372036854775806', '9223372036854775807',
+            ]
+            assert all(type(row['total_count']) is int and row['total_count'] == 1 for row in rows)
+            assert rows[3]['valid_count'] == 0 and rows[3]['sum'] is None
+            assert type(rows[0]['sum']) is float and rows[0]['sum'] == 0.5
+            assert type(rows[6]['sum']) is float and rows[6]['sum'] == 2.**53
         assert json.loads(status['result'])==preview
     assert client.post('/api/operators/raster_zonal_statistics/invoke',json={'params':{}}).status_code==403
 

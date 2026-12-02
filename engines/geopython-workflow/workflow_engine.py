@@ -22,6 +22,8 @@ from operators.raster_compute import RasterDataset, RasterTiles, raster_info, ra
 logger = logging.getLogger(__name__)
 
 _GEOMETRY_SELECTION_OPERATORS = {"filter_by_geometry_type", "drop_null_geometry"}
+_ZONAL_PREVIEW = 'addp_zonal_preview'
+_MAX_SAFE_PREVIEW_INTEGER = 2**53 - 1
 
 
 def _execute_operator(operator, params):
@@ -70,10 +72,16 @@ def _project(value):
         return json.loads(pd.DataFrame(value).to_json(orient='records'))
     if isinstance(value, pd.DataFrame):
         preview_limit = 50
+        preview_rows = json.loads(value.head(preview_limit).to_json(orient='records', double_precision=15))
+        if value.attrs.get(_ZONAL_PREVIEW):
+            for row in preview_rows:
+                for key, cell in row.items():
+                    if type(cell) is int and abs(cell) > _MAX_SAFE_PREVIEW_INTEGER:
+                        row[key] = str(cell)
         return {'type': 'pandas_dataframe',
                 'schema': [{'name': name, 'type': str(dtype)} for name, dtype in value.dtypes.items()],
                 'row_count': len(value), 'preview_limit': preview_limit,
-                'preview_rows': json.loads(value.head(preview_limit).to_json(orient='records', double_precision=15)),
+                'preview_rows': preview_rows,
                 'truncated': len(value) > preview_limit}
     if isinstance(value, dict):
         return {key: _project(item) for key, item in value.items()}
@@ -116,6 +124,8 @@ def _execute_workflow_operator(operator, params):
         if 'coverage_gdf' not in params:
             raise PolygonCheckInputError('coverage', 'coverage_gdf is required')
     result = _execute_operator(operator, params)
+    if operator == 'raster_zonal_statistics':
+        result.attrs[_ZONAL_PREVIEW] = True
     if isinstance(result, dict) and '__ports__' in result:
         return result
     # Match the declared single port so both implicit and explicit refs resolve.

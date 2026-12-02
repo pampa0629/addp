@@ -125,8 +125,10 @@ class Client:
         return SimpleNamespace(payload=copy.deepcopy(data),raw=json.dumps(data).encode(),status=expected[0])
     def preview(self, name):
         rows = expectations()[name]
+        preview_rows = [{key: str(value) if type(value) is int and abs(value) >= 2**53 else value
+                         for key, value in row.items()} for row in rows[:50]]
         return {'type':'pandas_dataframe','schema':[{'name':n,'type':'int64' if i<4 else 'Float64'} for i,n in enumerate(m.fixture.columns(name))],
-                'row_count':len(rows),'preview_rows':rows[:50],'preview_limit':50,'truncated':len(rows)>50}
+                'row_count':len(rows),'preview_rows':preview_rows,'preview_limit':50,'truncated':len(rows)>50}
 
 class ZonalPercentilesWorkflowTest(unittest.TestCase):
     def setUp(self):
@@ -268,7 +270,7 @@ class ZonalPercentilesWorkflowTest(unittest.TestCase):
         with patch.object(client, 'request', return_value=SimpleNamespace(payload={'edges':[],'truncated':None})):
             with self.assertRaisesRegex(m.SuiteError,'source graph is incomplete'): m.source_edges(client,10)
         expected=expectations()['int64.csv'];expected[0]['max']=float(2**63)
-        preview=client.preview('int64.csv');preview['preview_rows']=copy.deepcopy(expected)
+        preview=client.preview('int64.csv')
         preview['preview_rows'][0]['max']=float(format(expected[0]['max'],'.15g'))
         m.validate_preview(preview,expected,'int64.csv')
         preview['preview_rows'][0]['max']+=1e10

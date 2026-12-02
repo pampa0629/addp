@@ -120,7 +120,8 @@ def validate_preview(preview, expected, name):
         or type(preview.get('truncated')) is not bool or preview['truncated'] != (len(expected) > 50)):
         raise SuiteError('bounded table preview differs')
     # Existing JSON preview uses double_precision=15; raw CSV retains full Float64.
-    try: fixture.validate_records(array(preview.get('preview_rows'), 'preview rows'), expected[:50], name, preview=True)
+    actual = legacy.checked_preview_rows(array(preview.get('preview_rows'), 'preview rows'), expected[:50])
+    try: fixture.validate_records(actual, expected[:50], name, preview=True)
     except fixture.FixtureError as error: raise SuiteError(str(error)) from error
 
 def check_physical(value, sources, previous, anchor, names):

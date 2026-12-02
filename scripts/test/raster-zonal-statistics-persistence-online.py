@@ -66,6 +66,23 @@ def validate_success(execution,sources,target):
     return facts,scans[0]['execution_id'],result
 
 
+def checked_preview_rows(rows, expected):
+    """Check exact wire types before comparing against the independent CSV oracle."""
+    if len(rows) != len(expected):
+        raise SuiteError('bounded table preview row count differs')
+    checked = []
+    for row, wanted in zip(rows, expected):
+        row = obj(row, 'table preview row').copy()
+        for key, target in wanted.items():
+            if type(target) is int and abs(target) > 9_007_199_254_740_991:
+                value = row.get(key)
+                if type(value) is not str or value != str(target):
+                    raise SuiteError('unsafe preview integer must be exact decimal text')
+                row[key] = target
+        checked.append(row)
+    return checked
+
+
 def validate_preview(result,name):
     preview=obj(result,'table preview');rows=fixture.expected_rows(name)
     expected_schema=[{'name':column,'type':'int64' if i<4 else 'Float64'} for i,column in enumerate(fixture.COLUMNS)]
@@ -74,7 +91,8 @@ def validate_preview(result,name):
         or type(preview.get('preview_limit')) is not int or preview['preview_limit']!=50
         or type(preview.get('truncated')) is not bool or preview['truncated']!=(len(rows)>50)):
         raise SuiteError('bounded table preview metadata differs')
-    try:fixture.validate_records(array(preview.get('preview_rows'),'preview rows'),rows[:50])
+    actual = checked_preview_rows(array(preview.get('preview_rows'), 'preview rows'), rows[:50])
+    try:fixture.validate_records(actual,rows[:50])
     except fixture.FixtureError as error:raise SuiteError(str(error)) from error
 
 

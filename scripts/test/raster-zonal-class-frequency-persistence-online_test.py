@@ -20,6 +20,7 @@ def expectations():
             if case[2].startswith('summary'): row = dict(zip(m.fixture.BASE_COLUMNS, [code, 3, 3, 0, 6., 0., 4., 2., (8/3)**.5]))
             else: row = dict(zip(m.fixture.FREQUENCY_COLUMNS, [code, 0, 3, 1., 3, 3, 0]))
             if name == 'invalid-values.csv': row.update(class_value=None, count=0, proportion=None, valid_count=0, invalid_count=3)
+            if name == 'native.csv': row['zone_value'] = (-(2**63-1), 2**63-1)[code]
             rows.append(row)
         result[name] = [] if name == 'empty-zones.csv' else rows
     return result
@@ -123,8 +124,10 @@ class Client:
         return SimpleNamespace(payload=copy.deepcopy(data),raw=json.dumps(data).encode(),status=expected[0])
     def preview(self, name):
         rows = expectations()[name]
+        preview_rows = [{key: str(value) if type(value) is int and abs(value) >= 2**53 else value
+                         for key, value in row.items()} for row in rows[:50]]
         return {'type':'pandas_dataframe','schema':m.fixture.schema(name),
-                'row_count':len(rows),'preview_rows':rows[:50],'preview_limit':50,'truncated':len(rows)>50}
+                'row_count':len(rows),'preview_rows':preview_rows,'preview_limit':50,'truncated':len(rows)>50}
 
 class ZonalClassFrequencyWorkflowTest(unittest.TestCase):
     def setUp(self):
@@ -267,6 +270,16 @@ class ZonalClassFrequencyWorkflowTest(unittest.TestCase):
             with self.assertRaisesRegex(m.SuiteError,'source graph is incomplete'): m.source_edges(client,10)
         expected=expectations()['native.csv'];preview=client.preview('native.csv')
         m.validate_preview(preview,expected,'native.csv')
+        index = next(i for i, row in enumerate(expected) if row['zone_value'] == -(2**63-1))
+        for bad_value in (-9223372036854775807, '-9223372036854776000', '-09223372036854775807'):
+            broken = copy.deepcopy(preview)
+            broken['preview_rows'][index]['zone_value'] = bad_value
+            with self.assertRaisesRegex(m.SuiteError, 'exact decimal text'):
+                m.validate_preview(broken, expected, 'native.csv')
+        broken = copy.deepcopy(preview)
+        broken['preview_rows'][index]['valid_count'] = str(expected[index]['valid_count'])
+        with self.assertRaises(m.SuiteError):
+            m.validate_preview(broken, expected, 'native.csv')
         preview['preview_rows'][0]['proportion']=.9
         with self.assertRaises(m.SuiteError):m.validate_preview(preview,expected,'native.csv')
 
