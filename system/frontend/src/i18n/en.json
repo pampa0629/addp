@@ -2421,6 +2421,10 @@
     },
     "configuration": {
       "title": "Configuration Management",
+      "moduleName": "System Management",
+      "back": "Back to configuration entries",
+      "platformContext": "Platform configuration",
+      "tenantContext": "Tenant configuration",
       "engines": "Engine Configuration",
       "registeredEngine": "Registered engine"
     },

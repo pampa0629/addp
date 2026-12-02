@@ -66,12 +66,22 @@ async function openConfiguration(page, scope, permissions, { failRead = false, s
   return { requests, writes }
 }
 
-test('tenant with configuration and model read permissions only requests the base map settings', async ({ page }) => {
-  const { requests } = await openConfiguration(page, 'tenant', [read, update, ...embeddingPermissions])
+test('tenant with configuration and model read permissions only requests the base map settings', async ({ page }, testInfo) => {
+  const { requests, writes } = await openConfiguration(page, 'tenant', [read, update, ...embeddingPermissions])
   await expect(page.getByRole('tab', { name: '底图服务', exact: true })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('row').filter({ hasText: 'osm' })).toBeVisible()
   await expect(page.getByRole('tab', { name: '快显策略', exact: true })).toHaveCount(0)
   await expect(page.getByRole('tab', { name: /^(向量化|影像分割)$/ })).toHaveCount(0)
+  const configuration = page.getByTestId('configuration-management')
+  const content = page.locator('.main-content')
+  for (const width of [1920, 1280]) {
+    await page.setViewportSize({ width, height: 1000 })
+    await expect(configuration.getByRole('heading', { level: 1, name: '数据管理', exact: true })).toBeInViewport()
+    await expect.poll(async () => (await configuration.boundingBox()).width - (await content.boundingBox()).width).toBe(0)
+    await expect.poll(async () => (await configuration.getByRole('tablist').boundingBox()).x - (await content.boundingBox()).x).toBe(24)
+    if (width === 1920) await page.screenshot({ path: testInfo.outputPath('manager-tenant-configuration.png') })
+  }
+  expect(writes).toEqual([])
   expect(requests).toEqual([['GET', baseMapPath]])
 })
 

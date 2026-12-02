@@ -3,12 +3,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 import os
 import json
+from types import SimpleNamespace
 from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 scenario = import_module("scripts.test.develop-notebook-storage-online")
 
@@ -103,7 +104,6 @@ class NotebookObserverTest(unittest.TestCase):
             with self.assertRaises(scenario.api.SuiteError):
                 scenario.process_gone(identity)
 
-
     def test_saved_bytes_are_read_inside_the_owned_session_container(self):
         with patch.object(scenario.subprocess, "check_output", return_value=b"notebook bytes") as read:
             identity = {"container": "owned-job", "workspace": "/job/files"}
@@ -117,6 +117,7 @@ class NotebookObserverTest(unittest.TestCase):
         self.assertEqual(scenario.cleanup_diagnostic("retained_object", RuntimeError("credential")),
                          {"stage": "retained_object", "error": "RuntimeError"})
 
+
     def test_hosted_registration_pins_product_and_preserves_standard_lifecycle(self):
         root = Path(__file__).resolve().parents[2]
         script = (root / "scripts/test/online-hosted-notebook-storage-gate.sh").read_text()
@@ -127,6 +128,102 @@ class NotebookObserverTest(unittest.TestCase):
             self.assertIn(fragment, script)
         self.assertNotIn("keepalive.sh", script)
         self.assertNotIn("--exact-process -jupyter", script)
+
+
+class NotebookRevocationTest(unittest.TestCase):
+    grant_id = "7938fe15-4b08-4415-bd12-8faf483e7ce0"
+
+    def revoke_receipt(self, grant_id):
+        self.assertEqual(grant_id, self.grant_id)
+        return {"request_id": grant_id, "revoked_request_ids": [grant_id], "revoked_at": "2026-11-23T00:00:00Z"}
+
+    def test_only_denial_on_the_original_table_and_kernel_passes(self):
+        regression = import_module("scripts.test.notebook-postgres-revocation")
+        baseline = {"pid": 17, "object": 29, "rows": 1}
+        denied = {"pid": 17, "object": 29, "denied": True}
+        for label, before, after, passes in [
+            ("revoked", baseline, denied, True),
+            ("still readable", baseline, {**denied, "denied": False}, False),
+            ("different kernel", baseline, {**denied, "pid": 18}, False),
+            ("different table handle", baseline, {**denied, "object": 30}, False),
+            ("empty fixture", {**baseline, "rows": 0}, denied, False),
+        ]:
+            with self.subTest(label=label):
+                calls = []
+                channel = Mock()
+
+                def execute(connection, code):
+                    self.assertIs(connection, channel)
+                    if not calls:
+                        self.assertIn("held_table = engines.client(", code)
+                        calls.append("read")
+                        return before
+                    self.assertEqual(calls, ["read", "revoke"])
+                    self.assertIn("held_table.head(1)", code)
+                    self.assertNotIn("engines.client(", code)
+                    calls.append("read again")
+                    return after
+
+                with patch.object(scenario, "open_kernel", return_value=channel) as open_kernel, \
+                        patch.object(scenario, "execute_kernel_json", side_effect=execute):
+                    def revoke(grant_id):
+                        calls.append("revoke")
+                        return self.revoke_receipt(grant_id)
+
+                    args = (object(), {"id": "same-session"}, 2, "public", "fixture", self.grant_id, revoke)
+                    if passes:
+                        self.assertEqual(regression.verify_revocation(*args)["rows_before_revocation"], 1)
+                    else:
+                        with self.assertRaises(scenario.api.SuiteError):
+                            regression.verify_revocation(*args)
+                    self.assertEqual(calls, ["read"] if not before["rows"] else ["read", "revoke", "read again"])
+                    open_kernel.assert_called_once()
+                    channel.close.assert_called_once()
+
+    def test_wrong_or_broader_revocation_cannot_supply_evidence(self):
+        regression = import_module("scripts.test.notebook-postgres-revocation")
+        receipt = self.revoke_receipt(self.grant_id)
+        for invalid in [{}, {**receipt, "request_id": "another"}, {**receipt, "revoked_at": None},
+                        {**receipt, "revoked_request_ids": [self.grant_id, "another"]}]:
+            with self.subTest(receipt=invalid), patch.object(scenario, "open_kernel"), \
+                    patch.object(scenario, "execute_kernel_json", return_value={"rows": 1}) as execute:
+                with self.assertRaises(scenario.api.SuiteError):
+                    regression.verify_revocation(object(), {"id": "test"}, 2, "public", "fixture",
+                                                 self.grant_id, lambda _: invalid)
+                execute.assert_called_once()
+
+    def test_revoked_probe_requires_the_sdk_business_denial(self):
+        regression = import_module("scripts.test.notebook-postgres-revocation")
+
+        class Forbidden(Exception):
+            pass
+
+        for error, expected in [(Forbidden("HTTP 403 (notebook_data_forbidden)"), True),
+                                (Forbidden("HTTP 401 (notebook_data_forbidden)"), False),
+                                (Forbidden("HTTP 403 (session_closed)"), False),
+                                (ConnectionError("session lost"), False)]:
+            with self.subTest(error=str(error)):
+                held = Mock()
+                held.head.side_effect = error
+                namespace = {"held_table": held, "engines": SimpleNamespace(NotebookDataForbiddenError=Forbidden),
+                             "json": json, "os": os}
+                result = []
+                namespace["print"] = lambda payload: result.append(json.loads(payload))
+
+                def execute(channel, code):
+                    if "held_table =" in code:
+                        return {"pid": os.getpid(), "object": id(held), "rows": 1}
+                    exec(code, namespace)
+                    return result.pop()
+
+                with patch.object(scenario, "open_kernel"), patch.object(scenario, "execute_kernel_json", side_effect=execute):
+                    args = (object(), {"id": "same-session"}, 2, "public", "fixture", self.grant_id, self.revoke_receipt)
+                    if expected:
+                        regression.verify_revocation(*args)
+                    else:
+                        with self.assertRaises((scenario.api.SuiteError, ConnectionError)):
+                            regression.verify_revocation(*args)
+                held.head.assert_called_once_with(1)
 
 
 class NotebookFixtureCompileTest(unittest.TestCase):

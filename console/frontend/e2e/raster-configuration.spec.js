@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { mockRaster } from '../../../system/frontend/e2e/raster-policy.fixture'
 
-test('configuration management opens the single System raster group with the tenant permissions', async ({ page }) => {
-  await mockRaster(page, { scope: 'tenant' })
+for (const scope of ['tenant', 'platform']) test(`configuration management opens the single System raster group with the ${scope} permissions`, async ({ page }, testInfo) => {
+  const writes = await mockRaster(page, { scope })
   await page.goto('/configuration')
   const configuration = page.getByTestId('configuration-management')
   await expect(configuration).toHaveAttribute('data-load-state', 'loaded')
@@ -11,6 +11,9 @@ test('configuration management opens the single System raster group with the ten
   await configuration.getByRole('row').filter({ hasText: 'System 配置' }).click()
   await expect(page).toHaveURL(/\/system\/configuration$/)
   const system = page.frameLocator('iframe[data-testid="module-iframe"]')
+  const systemConfiguration = system.getByTestId('system-configuration')
+  await expect(systemConfiguration.getByRole('heading', { level: 1, name: '系统管理', exact: true })).toBeVisible()
+  await expect(systemConfiguration.locator('.configuration-header p')).toHaveText(scope === 'tenant' ? '租户配置' : '平台配置')
   await expect(system.getByTestId('raster-policy')).toHaveAttribute('data-state', 'loaded')
   await expect(system.getByRole('tab', { name: '引擎配置', exact: true })).toBeVisible()
   await expect(system.getByTestId('configuration-engine')).toContainText('GeoPython')
@@ -18,4 +21,31 @@ test('configuration management opens the single System raster group with the ten
   await expect(page.locator('.el-menu-item.is-active').filter({ hasText: '配置管理' })).toBeVisible()
   await page.reload()
   await expect(system.getByTestId('raster-policy')).toHaveAttribute('data-state', 'loaded')
+  for (const width of [1920, 800]) {
+    await page.setViewportSize({ width, height: 1000 })
+    const frame = page.locator('iframe[data-testid="module-iframe"]')
+    await expect.poll(async () => (await frame.boundingBox()).width).toBeGreaterThan(0)
+    await expect.poll(async () => (await systemConfiguration.boundingBox()).x - (await frame.boundingBox()).x).toBe((await frame.boundingBox()).width <= 700 ? 16 : 24)
+    await expect(systemConfiguration.getByRole('heading', { level: 1 })).toBeInViewport()
+    if (width === 1920) await page.screenshot({ path: testInfo.outputPath(`system-${scope}-configuration.png`) })
+  }
+  await systemConfiguration.getByRole('button', { name: '返回配置入口', exact: true }).click()
+  await expect(page).toHaveURL(/\/configuration$/)
+  await expect(configuration.getByRole('heading', { level: 1, name: '配置管理', exact: true })).toBeVisible()
+  await expect(configuration.getByRole('row').filter({ hasText: 'System 配置' })).toBeVisible()
+  await expect(page.locator('iframe[data-testid="module-iframe"]')).toHaveCount(0)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/system\/configuration$/)
+  await expect(systemConfiguration.getByRole('button', { name: '返回配置入口', exact: true })).toBeVisible()
+  await page.goForward()
+  await expect(page).toHaveURL(/\/configuration$/)
+  await page.getByRole('button', { name: 'CN', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'English', exact: true }).click()
+  await configuration.locator('.entries-table .el-table__row').click()
+  await expect(page).toHaveURL(/\/system\/configuration$/)
+  await expect(systemConfiguration.getByRole('heading', { level: 1, name: 'System Management', exact: true })).toBeVisible()
+  await expect(systemConfiguration.locator('.configuration-header p')).toHaveText(scope === 'tenant' ? 'Tenant configuration' : 'Platform configuration')
+  await systemConfiguration.getByRole('button', { name: 'Back to configuration entries', exact: true }).click()
+  await expect(page).toHaveURL(/\/configuration$/)
+  expect(writes).toEqual([])
 })

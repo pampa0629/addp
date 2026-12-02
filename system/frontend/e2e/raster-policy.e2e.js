@@ -89,7 +89,10 @@ test('tenant configuration fits a narrow viewport and retains the existing Engli
   await mockRaster(page, { scope: 'tenant', language: 'en' })
   await page.goto('/configuration')
   await expect(page.getByTestId('raster-policy')).toHaveAttribute('data-state', 'loaded')
-  await expect(page.getByRole('heading', { name: 'Configuration Management', exact: true })).toBeVisible()
+  const configuration = page.getByTestId('system-configuration')
+  await expect(configuration.getByRole('heading', { level: 1, name: 'System Management', exact: true })).toBeVisible()
+  await expect(configuration.getByRole('button', { name: 'Back to configuration entries', exact: true })).toBeInViewport()
+  await expect(configuration.locator('.configuration-header p')).toHaveText('Tenant configuration')
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 

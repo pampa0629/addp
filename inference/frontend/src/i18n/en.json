@@ -3,7 +3,12 @@
     "login": {
       "title": "ADDP Inference"
     },
-    "settings": { "title": "AI Model Services" },
+    "settings": {
+      "title": "AI Model Services",
+      "back": "Back to configuration entries",
+      "platformContext": "Platform configuration",
+      "tenantContext": "Tenant configuration"
+    },
     "common": {
       "name": "Name",
       "scope": "Scope",

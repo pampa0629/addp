@@ -3,7 +3,7 @@
     <div class="page-header">
       <div>
         <h2>{{ pageTitle }}</h2>
-        <p>{{ t('manager.derivedTasks.description') }}</p>
+        <p>{{ t(`manager.derivedTasks.descriptions.${category}`) }}</p>
       </div>
       <div class="header-actions">
         <MonitorExecutionsButton module="manager" :task-type="monitorTaskType" />

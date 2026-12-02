@@ -3,7 +3,12 @@
     "login": {
       "title": "ADDP 推理管理"
     },
-    "settings": { "title": "AI 模型服务" },
+    "settings": {
+      "title": "AI 模型服务",
+      "back": "返回配置入口",
+      "platformContext": "平台配置",
+      "tenantContext": "租户配置"
+    },
     "common": {
       "name": "名称",
       "scope": "范围",

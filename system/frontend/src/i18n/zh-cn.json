@@ -2421,6 +2421,10 @@
     },
     "configuration": {
       "title": "配置管理",
+      "moduleName": "系统管理",
+      "back": "返回配置入口",
+      "platformContext": "平台配置",
+      "tenantContext": "租户配置",
       "engines": "引擎配置",
       "registeredEngine": "已注册引擎"
     },

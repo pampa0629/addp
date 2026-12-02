@@ -1,6 +1,12 @@
 <template>
   <section class="system-configuration" data-testid="system-configuration">
-    <h2>{{ t('system.configuration.title') }}</h2>
+    <header class="configuration-header">
+      <div class="configuration-title">
+        <el-button :icon="ArrowLeft" text circle :title="t('system.configuration.back')" :aria-label="t('system.configuration.back')" @click="openConsoleRoute('/configuration')" />
+        <h1>{{ t('system.configuration.moduleName') }}</h1>
+      </div>
+      <p>{{ t(auth.contextType === 'tenant' ? 'system.configuration.tenantContext' : 'system.configuration.platformContext') }}</p>
+    </header>
     <el-tabs v-model="activeTab">
       <el-tab-pane v-for="tab in tabs" :key="tab.name" :name="tab.name" :label="t(tab.label)">
         <component :is="tab.component" v-if="activeTab === tab.name" />
@@ -13,6 +19,8 @@
 import { computed, markRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { ArrowLeft } from '@element-plus/icons-vue'
+import { openConsoleRoute } from '@common-ui'
 import { useAuthStore } from '../store/auth'
 import SecurityPolicy from './SecurityPolicy.vue'
 import EngineConfiguration from '../components/configuration/EngineConfiguration.vue'
@@ -37,5 +45,8 @@ const activeTab = computed({
 
 <style scoped>
 .system-configuration { min-width: 0; }
-.system-configuration h2 { margin-top: 0; }
+.configuration-header { margin-bottom: 24px; }
+.configuration-title { display: flex; align-items: center; gap: 6px; }
+.configuration-header h1 { margin: 0; color: var(--addp-text-primary); font-size: 24px; font-weight: 600; letter-spacing: 0; }
+.configuration-header p { margin: 0; color: var(--addp-text-secondary); font-size: 14px; }
 </style>

@@ -1,6 +1,6 @@
 <template>
   <!-- 当在 iframe 中时，只显示内容区域 -->
-  <div v-if="isInIframe" class="content-only">
+  <div v-if="isInIframe" class="content-only" :class="{ 'configuration-content': route.name === 'Configuration' }">
     <slot></slot>
   </div>
 
@@ -94,7 +94,7 @@
         </el-menu>
       </el-aside>
 
-      <el-main class="main-content">
+      <el-main class="main-content" :class="{ 'configuration-content': route.name === 'Configuration' }">
         <slot></slot>
       </el-main>
     </el-container>
@@ -251,6 +251,9 @@ const handleLogout = () => {
   box-sizing: border-box;
 }
 
+.main-content.configuration-content,
+.content-only.configuration-content { padding: 24px; }
+
 @media (max-width: 760px) {
   .header { height: 52px; padding: 0 10px; }
   .header-left h1, .user-name { display: none; }
@@ -258,5 +261,10 @@ const handleLogout = () => {
   .main-content { padding: 12px; }
   .content-only { padding: 12px; }
   .sidebar.collapsed :deep(.el-menu-vertical) { width: 64px; }
+}
+
+@media (max-width: 700px) {
+  .main-content.configuration-content,
+  .content-only.configuration-content { padding: 16px; }
 }
 </style>

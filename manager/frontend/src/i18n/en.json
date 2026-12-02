@@ -102,7 +102,11 @@
     },
     "derivedTasks": {
       "title": "Data Tasks",
-      "description": "Manage Manager quick-view, spatial data, and vectorization tasks in one workspace.",
+      "descriptions": {
+        "managed_quick_view": "Manage quick-view generation tasks that accelerate data previews.",
+        "spatial_business": "Manage business vector tile set, raster mosaic, and image instance segmentation tasks.",
+        "embedding": "Manage data vectorization tasks and their results for semantic search."
+      },
       "categories": {
         "managedQuickView": "Quick-view Tasks",
         "spatialBusiness": "Spatial Data Tasks",

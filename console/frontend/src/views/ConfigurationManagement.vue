@@ -8,7 +8,7 @@
     <header class="page-header">
       <div>
         <div class="title-line">
-          <el-button v-if="selectedOwner" :icon="ArrowLeft" text circle :title="t('console.configuration.back')" @click="goBack" />
+          <el-button v-if="selectedOwner" :icon="ArrowLeft" text circle :title="t('console.configuration.back')" :aria-label="t('console.configuration.back')" @click="goBack" />
           <h1>{{ selectedOwner ? ownerLabel(selectedOwner) : t('console.configuration.title') }}</h1>
         </div>
         <p>{{ contextLabel }}</p>
@@ -226,9 +226,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .configuration-management {
-  width: min(1120px, 100%);
-  margin: 0 auto;
-  padding: 28px 32px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 24px;
 }
 
 .configuration-management--embedded {
@@ -274,7 +275,7 @@ onBeforeUnmount(() => {
   margin-left: 8px;
 }
 
-@media (max-width: 760px) {
-  .configuration-management { padding: 20px 16px; }
+@container configuration-content (max-width: 700px) {
+  .configuration-management { padding: 16px; }
 }
 </style>

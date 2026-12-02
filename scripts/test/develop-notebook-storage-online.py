@@ -1,6 +1,7 @@
 """Pinned-product Notebook storage acceptance through Gateway and real Kernel."""
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import base64
@@ -148,42 +149,48 @@ def wait_cleanup(identity, deadline):
         time.sleep(1)
 
 
-def kernel_roundtrip(client, session, notebook_name):
+def open_kernel(client, session):
     # websocket-client is part of the real Jupyter environment; no HTTP substitute.
     import websocket
     base = ROOT + "/notebook-sessions/" + session["id"] + "/"
     kernel = client.request("POST", base + "api/kernels", (201,), {"name": "python3"})
     channel_path = base + "api/kernels/" + kernel["id"] + "/channels?session_id=" + str(uuid.uuid4())
     endpoint = client.base.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + channel_path
+    return websocket.create_connection(endpoint, cookie=client.cookie_header(channel_path), origin=client.base, timeout=30)
+
+
+def execute_kernel_json(connection, code):
     message_id = str(uuid.uuid4())
-    code = 'import json,os; print(json.dumps({"sum":1+1,"pid":os.getpid(),"cwd":os.getcwd()}))'
     message = {"header": {"msg_id": message_id, "username": "acceptance", "session": str(uuid.uuid4()),
                            "msg_type": "execute_request", "version": "5.3", "date": datetime.now(timezone.utc).isoformat()},
                "parent_header": {}, "metadata": {}, "channel": "shell",
                "content": {"code": code, "silent": False, "store_history": False, "user_expressions": {},
                            "allow_stdin": False, "stop_on_error": True}}
-    connection = websocket.create_connection(endpoint, cookie=client.cookie_header(channel_path), origin=client.base, timeout=30)
     output, replied, idle = "", False, False
-    try:
-        connection.send(json.dumps(message))
-        deadline = time.monotonic() + 45
-        while not (replied and idle):
-            require(time.monotonic() < deadline, "Kernel execution timed out")
-            response = json.loads(connection.recv())
-            if response.get("parent_header", {}).get("msg_id") != message_id:
-                continue
-            kind, content = response["header"]["msg_type"], response["content"]
-            require(kind != "error", "real Kernel execution failed")
-            if kind == "stream":
-                output += content["text"]
-            elif kind == "execute_reply":
-                require(content["status"] == "ok", "Kernel reply failed")
-                replied = True
-            elif kind == "status" and content["execution_state"] == "idle":
-                idle = True
-    finally:
-        connection.close()
-    proof = json.loads(output.strip())
+    connection.send(json.dumps(message))
+    deadline = time.monotonic() + 45
+    while not (replied and idle):
+        require(time.monotonic() < deadline, "Kernel execution timed out")
+        response = json.loads(connection.recv())
+        if response.get("parent_header", {}).get("msg_id") != message_id:
+            continue
+        kind, content = response["header"]["msg_type"], response["content"]
+        require(kind != "error", "real Kernel execution failed")
+        if kind == "stream":
+            output += content["text"]
+        elif kind == "execute_reply":
+            require(content["status"] == "ok", "Kernel reply failed")
+            replied = True
+        elif kind == "status" and content["execution_state"] == "idle":
+            idle = True
+    return json.loads(output.strip())
+
+
+def kernel_roundtrip(client, session, notebook_name):
+    code = 'import json,os; print(json.dumps({"sum":1+1,"pid":os.getpid(),"cwd":os.getcwd()}))'
+    with closing(open_kernel(client, session)) as connection:
+        proof = execute_kernel_json(connection, code)
+    base = ROOT + "/notebook-sessions/" + session["id"] + "/"
     require(proof.get("sum") == 2 and proof.get("pid", 0) > 0, "Kernel result missing")
     file_path = base + "api/contents/" + quote(notebook_name)
     notebook = client.request("GET", file_path, (200,))["content"]

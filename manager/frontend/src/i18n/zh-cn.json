@@ -102,7 +102,11 @@
     },
     "derivedTasks": {
       "title": "数据任务",
-      "description": "统一管理 Manager 中的快显、空间数据和向量化任务。",
+      "descriptions": {
+        "managed_quick_view": "管理用于加速数据预览的快显生成任务。",
+        "spatial_business": "管理业务矢量瓦片集、栅格镶嵌和影像实例分割任务。",
+        "embedding": "管理数据向量化任务及其结果，用于语义检索。"
+      },
       "categories": {
         "managedQuickView": "快显任务",
         "spatialBusiness": "空间数据任务",

@@ -2,8 +2,11 @@
   <main class="settings-page">
     <header class="page-header">
       <div>
-        <h1>{{ t('inference.settings.title') }}</h1>
-        <el-tag effect="plain">{{ scopeLabel }}</el-tag>
+        <div class="title-line">
+          <el-button :icon="ArrowLeft" text circle :title="t('inference.settings.back')" :aria-label="t('inference.settings.back')" @click="openConsoleRoute('/configuration')" />
+          <h1>{{ t('inference.settings.title') }}</h1>
+        </div>
+        <p>{{ t(contextType === 'tenant' ? 'inference.settings.tenantContext' : 'inference.settings.platformContext') }}</p>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" circle :loading="loading" :title="t('inference.common.refresh')" @click="loadAll" />
@@ -405,7 +408,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Cloudy, Connection, Cpu, Delete, Key, Link, Plus, Refresh, Setting } from '@element-plus/icons-vue'
+import { ArrowLeft, Cloudy, Connection, Cpu, Delete, Key, Link, Plus, Refresh, Setting } from '@element-plus/icons-vue'
+import { openConsoleRoute } from '@common-ui'
 import { deploymentAPI, profileAPI, providerAPI, providerTemplateAPI } from '../api/inference'
 import { useAuthStore } from '../store/auth'
 import {
@@ -844,9 +848,11 @@ onMounted(loadAll)
 </script>
 
 <style scoped>
-.settings-page { box-sizing: border-box; min-height: 100%; padding: 20px 24px 40px; background: var(--addp-bg-primary); }
-.page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.page-header h1 { margin: 0 0 8px; color: var(--addp-text-primary); font-size: 22px; font-weight: 600; letter-spacing: 0; }
+.settings-page { box-sizing: border-box; min-height: 100%; padding: 24px; background: var(--addp-bg-primary); }
+.page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.title-line { display: flex; align-items: center; gap: 6px; }
+.page-header h1 { margin: 0; color: var(--addp-text-primary); font-size: 24px; font-weight: 600; letter-spacing: 0; }
+.page-header p { margin: 0; color: var(--addp-text-secondary); font-size: 14px; }
 .header-actions, .service-actions, .onboarding-footer, .onboarding-footer__actions { display: flex; align-items: center; gap: 8px; }
 .page-tabs, .resource-tabs { width: 100%; }
 .service-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 14px; padding-top: 8px; }
@@ -882,7 +888,7 @@ onMounted(loadAll)
 .onboarding-complete { display: flex; flex-direction: column; justify-content: center; }
 .onboarding-footer { justify-content: space-between; width: 100%; }
 :deep(.el-select) { width: 100%; }
-@media (max-width: 720px) {
+@media (max-width: 700px) {
   .settings-page { padding: 16px; }
   .page-header { align-items: flex-start; flex-direction: column; }
   .service-grid, .template-grid, .form-grid, .model-editor__grid, .service-facts { grid-template-columns: minmax(0, 1fr); }

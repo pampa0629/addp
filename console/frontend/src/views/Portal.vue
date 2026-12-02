@@ -36,7 +36,7 @@
           </template>
         </el-result>
 
-        <div v-show="!authorizationUnavailable" class="authorized-content">
+        <div v-show="!authorizationUnavailable" class="authorized-content" :class="{ 'configuration-content': currentModule === 'configuration' || showManagerInferenceConfiguration }">
           <div v-if="currentModule === 'api-docs'" class="api-docs-view">
             <ApiDocs />
           </div>
@@ -635,6 +635,8 @@ function handleCopilotAction(route) {
   flex: 1;
   min-height: 0;
 }
+
+.configuration-content { container: configuration-content / inline-size; }
 
 .api-docs-view {
   width: 100%;
