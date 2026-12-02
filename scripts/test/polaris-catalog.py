@@ -47,9 +47,31 @@ identity = {"uuid": metadata["table-uuid"], "metadata": table["metadata-location
 receipt = Path(sys.argv[2])
 if sys.argv[1] == "create":
     receipt.write_text(json.dumps(identity))
-elif json.loads(receipt.read_text()) != identity:
+elif sys.argv[1] == "verify" and json.loads(receipt.read_text()) != identity:
     raise RuntimeError("persisted table identity or metadata location changed")
 result = request("GET", namespaces)
 if ["science"] not in result["namespaces"]:
     raise RuntimeError("persisted namespace missing")
 print("Verified authenticated namespace, table UUID and metadata location:", sys.argv[1])
+
+
+if sys.argv[1] == "reader":
+    # Only the disposable fixture administrator creates this source and grants the reader role.
+    management_api = "/api/management/v1"
+    principal = request("POST", management_api + "/principals", {"principal": {"name": "reader"}})
+    credentials = principal["credentials"]
+    role = {"principalRole": {"name": "table_reader"}}
+    catalog_role = {"catalogRole": {"name": "table_reader"}}
+    role_path = management + "/lake-fixture/catalog-roles"
+    request("POST", management_api + "/principal-roles", role)
+    request("POST", role_path, catalog_role)
+    request("PUT", management_api + "/principals/reader/principal-roles", role)
+    request("PUT", management_api + "/principal-roles/table_reader/catalog-roles/lake-fixture", catalog_role)
+    for privilege in ("TABLE_READ_PROPERTIES", "TABLE_READ_DATA"):
+        request("PUT", role_path + "/table_reader/grants", {
+            "type": "table", "namespace": ["science"], "tableName": "observations", "privilege": privilege})
+    sibling = request("POST", tables, {"name": "sibling", "schema": {
+        "type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "type": "long", "required": True}]},
+        "properties": {"format-version": "2"}})
+    receipt.write_text(json.dumps({"client_id": credentials["clientId"], "client_secret": credentials["clientSecret"],
+                                   "sibling": sibling["metadata-location"]}))

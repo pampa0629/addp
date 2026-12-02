@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/addp/common/models"
+	"github.com/addp/common/engine/plugins/icebergrest"
 )
 
 func TestIcebergSnapshotReads(t *testing.T) {
@@ -48,14 +48,25 @@ func TestIcebergSnapshotReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	engine := models.Engine{ID: 1, EngineType: "minio", ConnectionInfo: models.ConnectionInfo{"endpoint": os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), "access_key": os.Getenv("MINIO_ROOT_USER"), "secret_key": os.Getenv("MINIO_ROOT_PASSWORD")}}
-	if err := MountObjectStorage(ctx, conn, engine); err != nil {
+	var reader map[string]string
+	rawReader, err := os.ReadFile(os.Getenv("ADDP_ICEBERG_READER"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, extension := range []string{"avro", "iceberg"} {
-		if err := ensureDuckDBExtension(ctx, conn, extension, extension); err != nil {
-			t.Fatal(err)
-		}
+	if err = json.Unmarshal(rawReader, &reader); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := icebergrest.Open(ctx, icebergrest.Connection{URI: os.Getenv("POLARIS_TEST_URI") + "/api/catalog", Warehouse: "lake-fixture",
+		ClientID: reader["client_id"], ClientSecret: reader["client_secret"], Scope: "PRINCIPAL_ROLE:table_reader", Bucket: "lake-fixture", Prefix: "warehouse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := catalog.LoadReadLease(ctx, icebergrest.Identifier{Namespace: []string{"science"}, Name: "observations"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = mountIcebergReadLease(ctx, conn, lease, os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), "us-east-1", false); err != nil {
+		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		metadata string

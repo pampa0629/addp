@@ -57,6 +57,11 @@ python3 scripts/test/polaris-catalog.py verify "$work/table.json"
 
 (cd meta/backend && go test -count=1 -run '^TestPolarisMetaScan$' -v ./internal/scanruntime)
 
+export ADDP_ICEBERG_READER="$work/reader.json"
+export ADDP_ICEBERG_MINIO_ENDPOINT=$(compose port minio 9000)
+python3 scripts/test/polaris-catalog.py reader "$ADDP_ICEBERG_READER"
+(cd common && go test -count=1 -v -run '^TestPolarisReadOnlyLease$' ./engine/plugins/icebergrest)
+
 # Load the same Java 11 / Scala 2.12 artifacts that are resolved by the runtime.
 jar_cache=${ADDP_ICEBERG_TEST_JARS:-$work/jars}
 mkdir -m 755 "$work/spark-jars"
@@ -77,5 +82,10 @@ docker run --rm --network "${project}_business-network" \
     "$spark_image" /opt/spark/bin/spark-submit --jars "$jars" /opt/probe.py | tee "$work/spark.log"
 export ADDP_ICEBERG_READ_RECEIPT=$(sed -n 's/^ADDP_ICEBERG_READ_RECEIPT=//p' "$work/spark.log")
 : "${ADDP_ICEBERG_READ_RECEIPT:?missing Spark snapshot receipt}"
-export ADDP_ICEBERG_MINIO_ENDPOINT=$(compose port minio 9000)
+# Spark runs as a non-root UID. Bind the protected fixture through an anonymous stdin pipe.
+docker run --rm -i --network "${project}_business-network" \
+    -e AWS_REGION=us-east-1 -e ADDP_ICEBERG_READ_RECEIPT \
+    -v "$work/spark-jars:/opt/iceberg:ro" -v "$ROOT_DIR/scripts/test/iceberg-spark-reader.py:/opt/probe.py:ro" \
+    "$spark_image" /bin/sh -ec 'umask 077; cat > /tmp/reader.json; exec /opt/spark/bin/spark-submit --jars "$1" /opt/probe.py verify-reader' \
+    sh "$jars" < "$ADDP_ICEBERG_READER"
 (cd engines/duckdb && go test -count=1 -run '^TestIcebergSnapshotReads$' -v ./internal/duckdb)

@@ -1,26 +1,43 @@
 import uuid
 import json
 import os
+import sys
+from pathlib import Path
 from pyspark.sql import SparkSession
 
-spark = (SparkSession.builder.master("local[2]").appName("addp-iceberg-v2")
-         .config("spark.ui.enabled", "false")
-         .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
-         .config("spark.sql.catalog.lake", "org.apache.iceberg.spark.SparkCatalog")
-         .config("spark.sql.catalog.lake.type", "rest")
-         .config("spark.sql.catalog.lake.uri", "http://polaris:8181/api/catalog")
-         .config("spark.sql.catalog.lake.warehouse", "lake-fixture")
-         .config("spark.sql.catalog.lake.credential", "root:" + os.environ["POLARIS_BOOTSTRAP_SECRET"])
-         .config("spark.sql.catalog.lake.scope", "PRINCIPAL_ROLE:ALL")
-         .config("spark.sql.catalog.lake.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
-         .config("spark.sql.catalog.lake.s3.endpoint", "http://minio:9000")
-         .config("spark.sql.catalog.lake.s3.path-style-access", "true").getOrCreate())
+verify_reader = sys.argv[1:] == ["verify-reader"]
+builder = (SparkSession.builder.master("local[2]").appName("addp-iceberg-v2")
+           .config("spark.ui.enabled", "false")
+           .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+           .config("spark.sql.catalog.lake", "org.apache.iceberg.spark.SparkCatalog")
+           .config("spark.sql.catalog.lake.type", "rest")
+           .config("spark.sql.catalog.lake.uri", "http://polaris:8181/api/catalog")
+           .config("spark.sql.catalog.lake.warehouse", "lake-fixture")
+           .config("spark.sql.catalog.lake.io-impl", "org.apache.iceberg.aws.s3.S3FileIO"))
+if verify_reader:
+    reader = json.loads(Path("/tmp/reader.json").read_text())
+    builder = (builder.config("spark.sql.catalog.lake.credential", reader["client_id"] + ":" + reader["client_secret"])
+               .config("spark.sql.catalog.lake.scope", "PRINCIPAL_ROLE:table_reader")
+               .config("spark.sql.catalog.lake.header.X-Iceberg-Access-Delegation", "vended-credentials"))
+else:
+    builder = (builder.config("spark.sql.catalog.lake.credential", "root:" + os.environ["POLARIS_BOOTSTRAP_SECRET"])
+               .config("spark.sql.catalog.lake.scope", "PRINCIPAL_ROLE:ALL")
+               .config("spark.sql.catalog.lake.s3.endpoint", "http://minio:9000")
+               .config("spark.sql.catalog.lake.s3.path-style-access", "true"))
+spark = builder.getOrCreate()
 spark.sparkContext.setLogLevel("ERROR")
 table = "lake.science.observations"
 def rows(sql):
     return [r[0] for r in spark.sql(sql).collect()]
 def values(col, at=""):
     return rows(f"SELECT {col} FROM {table} {at} ORDER BY {col}")
+if verify_reader:
+    first = int(json.loads(os.environ["ADDP_ICEBERG_READ_RECEIPT"])["first"])
+    assert values("name") == ["A"]
+    assert values("station", f"VERSION AS OF {first}") == ["A", "B"]
+    spark.stop()
+    print("Verified Spark reads with catalog-vended table credentials", flush=True)
+    sys.exit(0)
 assert values("station")==[]
 spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('write.delete.mode'='merge-on-read')")
 spark.sql(f"INSERT INTO {table} SELECT /*+ COALESCE(1) */ * FROM VALUES ('A'), ('B') AS t(station)")

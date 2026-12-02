@@ -95,7 +95,7 @@ func Open(ctx context.Context, conn Connection) (*Catalog, error) {
 	return c, nil
 }
 
-func (c *Catalog) request(ctx context.Context, uri string, form url.Values, out any) error {
+func (c *Catalog) request(ctx context.Context, uri string, form url.Values, out any, delegation ...string) error {
 	method := http.MethodGet
 	var body io.Reader
 	if form != nil {
@@ -107,6 +107,9 @@ func (c *Catalog) request(ctx context.Context, uri string, form url.Values, out 
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	if len(delegation) != 0 {
+		req.Header.Set("X-Iceberg-Access-Delegation", delegation[0])
+	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	} else {
@@ -253,24 +256,34 @@ func (c *Catalog) contains(raw string) bool {
 }
 
 func (c *Catalog) LoadTable(ctx context.Context, id Identifier) (*Table, error) {
-	name, err := c.namespace(id.Namespace)
-	if err != nil {
-		return nil, err
-	}
-	if name == "" || id.Name == "" || id.Name == "." || id.Name == ".." {
-		return nil, errors.New("invalid Iceberg table identifier")
-	}
 	var table Table
-	err = c.request(ctx, c.base+"/namespaces/"+url.PathEscape(name)+"/tables/"+url.PathEscape(id.Name), nil, &table)
-	if err != nil {
+	if err := c.load(ctx, id, &table); err != nil {
 		return nil, err
 	}
-	m := table.Metadata
-	if m.Version != 2 || m.UUID == uuid.Nil || len(m.Schemas) == 0 || len(m.Specs) == 0 {
-		return nil, errors.New("invalid or unsupported Iceberg v2 metadata")
-	}
-	if !c.contains(table.MetadataLocation) || !c.contains(m.Location) {
-		return nil, errors.New("Iceberg table location is outside the bound warehouse")
+	if err := c.validateTable(&table); err != nil {
+		return nil, err
 	}
 	return &table, nil
+}
+
+func (c *Catalog) load(ctx context.Context, id Identifier, out any, delegation ...string) error {
+	name, err := c.namespace(id.Namespace)
+	if err != nil {
+		return err
+	}
+	if name == "" || id.Name == "" || id.Name == "." || id.Name == ".." {
+		return errors.New("invalid Iceberg table identifier")
+	}
+	return c.request(ctx, c.base+"/namespaces/"+url.PathEscape(name)+"/tables/"+url.PathEscape(id.Name), nil, out, delegation...)
+}
+
+func (c *Catalog) validateTable(table *Table) error {
+	m := table.Metadata
+	if m.Version != 2 || m.UUID == uuid.Nil || len(m.Schemas) == 0 || len(m.Specs) == 0 {
+		return errors.New("invalid or unsupported Iceberg v2 metadata")
+	}
+	if !c.contains(table.MetadataLocation) || !c.contains(m.Location) {
+		return errors.New("Iceberg table location is outside the bound warehouse")
+	}
+	return nil
 }

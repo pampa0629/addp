@@ -1,0 +1,18 @@
+# Iceberg REST Catalog 接入验收清单
+
+适用范围为外部 Iceberg REST Catalog、Iceberg v2 表和 S3 兼容存储。Business 参考环境使用 Apache Polaris 和 MinIO。稳定身份规则见[列式文件与数据容器](../spec/builtin-formats/列式文件与数据容器.md#iceberg-rest-catalog-的接入与验收)。
+
+| 现场情况 | 处理方式 | 验收证据 |
+| --- | --- | --- |
+| 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描 |
+| warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | 待验收对象扫描、显式 refs 和已有授权 |
+| 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | 待验收 System 注册和编辑 |
+| 两个 Catalog 争用一个范围 | 在同租户、同存储引擎和同桶上拒绝相同或祖先、后代前缀。兄弟前缀可分别绑定 | Common 已覆盖相等、嵌套、同名前缀及跨引擎情形 |
+| 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | 待验收现有授权保留及并发注册 |
+| namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta 与 Security 门禁 |
+| 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 隔离 Polaris、Meta、Spark、DuckDB 门禁 |
+| 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | 待验收产品读取及分页 |
+| Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 MinIO 已验证本表读取、跨表 403、本表写入 403；产品入口待验收 |
+| 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | 待验收 Manager 和 Develop 实际入口 |
+
+远端 CI 按本次提交的 Platform CI 和 Release and T2 gates 分别核对。隔离门禁入口为 `make test-common-iceberg-rest`。

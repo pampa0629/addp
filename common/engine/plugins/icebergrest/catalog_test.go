@@ -8,7 +8,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 func TestDiscovery(t *testing.T) {
@@ -141,5 +145,46 @@ func TestWarehouseOverlap(t *testing.T) {
 		if bound.Overlaps(tc.other) != tc.want || tc.other.Overlaps(bound) != tc.want {
 			t.Fatalf("wrong overlap for %+v", tc.other)
 		}
+	}
+}
+
+func TestPolarisReadOnlyLease(t *testing.T) {
+	file := os.Getenv("ADDP_ICEBERG_READER")
+	if file == "" {
+		t.Skip("run make test-common-iceberg-rest")
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reader map[string]string
+	if err = json.Unmarshal(raw, &reader); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	c, err := Open(ctx, Connection{URI: os.Getenv("POLARIS_TEST_URI") + "/api/catalog", ClientID: reader["client_id"], ClientSecret: reader["client_secret"], Scope: "PRINCIPAL_ROLE:table_reader", Warehouse: "lake-fixture", Bucket: "lake-fixture", Prefix: "warehouse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := c.LoadReadLease(ctx, Identifier{[]string{"science"}, "observations"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, secret, token := lease.S3Credentials()
+	store, err := minio.New(os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), &minio.Options{Creds: credentials.NewStaticV4(key, secret, token), Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := strings.TrimPrefix(lease.Table.MetadataLocation, "s3://lake-fixture/")
+	if _, err = store.StatObject(ctx, "lake-fixture", object, minio.StatObjectOptions{}); err != nil {
+		t.Fatalf("read of own table failed: %v", err)
+	}
+	_, err = store.StatObject(ctx, "lake-fixture", strings.TrimPrefix(reader["sibling"], "s3://lake-fixture/"), minio.StatObjectOptions{})
+	if minio.ToErrorResponse(err).StatusCode != 403 {
+		t.Fatalf("sibling metadata: want 403, got %v", err)
+	}
+	_, err = store.PutObject(ctx, "lake-fixture", strings.TrimPrefix(lease.Table.Metadata.Location, "s3://lake-fixture/")+"/write-probe", strings.NewReader("x"), 1, minio.PutObjectOptions{})
+	if minio.ToErrorResponse(err).StatusCode != 403 {
+		t.Fatalf("write to own table: want 403, got %v", err)
 	}
 }
