@@ -180,6 +180,19 @@ func TestSuperMapScanPreservesWorkspaceAndSource(t *testing.T) {
 				versions[0] != first[0] || versions[1].Path != "maps/land.udd" || versions[1].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("new"))) || first[1].SHA256 == versions[1].SHA256 {
 				t.Fatal("unexpected UDB versions", versions, err)
 			}
+			reader.files["maps/land.udb"] = "updated features"
+			changed, err = refresh()
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated, err := dataitem.ComponentContentVersionsFromAttributes(changed.Attributes, "udb")
+			if err != nil || len(updated) != 2 || updated[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("updated features"))) || updated[1] != versions[1] {
+				t.Fatal("unexpected versions after updating features", updated, err)
+			}
+			current, err := svc.GetDataItemAuthorizationFacts(t.Context(), stored.TenantID, stored.Fingerprint)
+			if err != nil || current == nil || facts.BoundaryHash == nil || current.BoundaryHash == nil || *current.BoundaryHash != *facts.BoundaryHash {
+				t.Fatal("editing the same UDB/UDD changed its read boundary", current, err)
+			}
 			delete(reader.files, "maps/land.udd")
 			if _, err := refresh(); err == nil {
 				t.Fatal("missing companion accepted despite other same-name file")
@@ -189,7 +202,7 @@ func TestSuperMapScanPreservesWorkspaceAndSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			afterFailure, err := dataitem.ComponentContentVersionsFromAttributes(latest.Attributes, "udb")
-			if err != nil || len(afterFailure) != 2 || afterFailure[0] != versions[0] || afterFailure[1] != versions[1] {
+			if err != nil || len(afterFailure) != 2 || afterFailure[0] != updated[0] || afterFailure[1] != updated[1] {
 				t.Fatal("partial version persisted", afterFailure, err)
 			}
 		}
