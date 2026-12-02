@@ -1351,7 +1351,7 @@ addp_prepare_selected_databases collect_database_schema "$1"
 
 
 class RuntimeHealthSelectionTest(unittest.TestCase):
-    def run_health(self, enabled, missing_override=False):
+    def run_health(self, enabled, missing_override=False, infra_service="fixture", state="healthy", exit_code=0):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             script = root / "scripts/prod/health-check.sh"
@@ -1361,14 +1361,16 @@ class RuntimeHealthSelectionTest(unittest.TestCase):
             infra.mkdir()
             shutil.copyfile(ROOT / "scripts/infra/platform-objectstore.sh", infra / "platform-objectstore.sh")
             for project, filename in release.COMPOSE_FILES.items():
-                services = "  fixture:\n    image: registry:2\n"
+                name = infra_service if project == "infra" else "fixture"
+                services = f"  {name}:\n    image: registry:2\n"
                 if project == "runtimes":
                     services += "  supermap-workflow-engine:\n    image: registry:2\n    profiles: [supermap-workflow]\n"
                 (root / filename).write_text("services:\n" + services)
             override = root / "dist/compose-release/runtimes-images.yml"
             override.parent.mkdir(parents=True)
             for project in ("infra", "platform"):
-                release.write_override(override.parent / f"{project}-images.yml", {"fixture": IMAGE_ID})
+                name = infra_service if project == "infra" else "fixture"
+                release.write_override(override.parent / f"{project}-images.yml", {name: IMAGE_ID})
             if not missing_override:
                 selected = {"fixture": IMAGE_ID}
                 if enabled:
@@ -1380,17 +1382,35 @@ class RuntimeHealthSelectionTest(unittest.TestCase):
             docker.write_text("#!/bin/sh\n"
                               "case \" $* \" in\n"
                               "  *' config '*) exec " + shlex.quote(shutil.which("docker")) + " \"$@\" ;;\n"
-                              "  *' ps '*) echo fixture-container ;;\n"
+                              "  *' ps '*) for service do :; done; echo \"$service\" ;;\n"
                               "  *' port '*) echo 127.0.0.1:28080 ;;\n"
-                              "  *' inspect '*) echo healthy ;;\n"
+                              "  *' inspect '*) for service do :; done;\n"
+                              "    if [ \"$service\" != \"$TEST_INFRA_SERVICE\" ]; then echo healthy;\n"
+                              "    elif [ \"$3\" = '{{.State.ExitCode}}' ]; then echo \"$TEST_EXIT_CODE\";\n"
+                              "    else echo \"$TEST_STATE\"; fi ;;\n"
                               "  *) exit 90 ;;\nesac\n")
             docker.chmod(0o700)
             curl = tools / "curl"
             curl.write_text("#!/bin/sh\nexit 0\n")
             curl.chmod(0o700)
             env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"])
+            env.update(TEST_INFRA_SERVICE=infra_service, TEST_STATE=state, TEST_EXIT_CODE=str(exit_code))
             env.pop("COMPOSE_PROFILES", None)
             return subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+
+    def test_only_completed_infra_initializers_pass_health(self):
+        for service, state, code, expected in (
+            ("runtime-log-store-init", "exited", 0, 0),
+            ("trace-store-init", "exited", 0, 0),
+            ("redpanda-init", "exited", 0, 0),
+            ("runtime-log-store-init", "exited", 1, 1),
+            ("runtime-log-store-init", "running", 0, 1),
+            ("loki", "exited", 0, 1),
+        ):
+            with self.subTest(service=service, state=state, code=code):
+                result = self.run_health(False, infra_service=service, state=state, exit_code=code)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertIn(("✓ " if expected == 0 else "✗ ") + service + ":", result.stdout)
 
     def test_selected_supermap_is_checked_without_startup_profile_environment(self):
         result = self.run_health(True)

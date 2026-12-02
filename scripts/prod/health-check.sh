@@ -47,14 +47,25 @@ check_service() {
     failed=1
     return
   fi
-  status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container_id")"
-  if [ "$compose_file" = docker-compose.infra.yml ] && [ "$service" = "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}-init" ] && [ "$status" = exited ]; then
-    exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$container_id")"
-    if [ "$exit_code" = 0 ]; then
-      echo "✓ $service: 初始化完成"
-      return
-    fi
+  if [[ "$compose_file" == docker-compose.infra.yml ]]; then
+    case "$service" in
+      "${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}-init"|runtime-log-store-init|trace-store-init)
+        status="$(docker inspect --format '{{.State.Status}}' "$container_id")"
+        if [[ "$status" == exited ]]; then
+          exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$container_id")"
+          if [[ "$exit_code" == 0 ]]; then
+            echo "✓ $service: 初始化完成"
+            return
+          fi
+          status="exited ($exit_code)"
+        fi
+        echo "✗ $service: $status"
+        failed=1
+        return
+        ;;
+    esac
   fi
+  status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container_id")"
   if [ "$status" = healthy ] || [ "$status" = running ]; then
     echo "✓ $service: $status"
   else
