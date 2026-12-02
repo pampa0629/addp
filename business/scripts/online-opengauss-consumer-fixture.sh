@@ -38,8 +38,8 @@ fail() {
 
 action=${1:-}
 case "$action" in
-  start|advance|stop|status|online-audit) ;;
-  *) fail "usage: bash business/scripts/online-opengauss-consumer-fixture.sh start|advance|stop|status|online-audit" ;;
+  start|advance|stop|status|online-audit|online-node-future|online-root-future) ;;
+  *) fail "usage: bash business/scripts/online-opengauss-consumer-fixture.sh start|advance|stop|status|online-audit|online-node-future|online-root-future" ;;
 esac
 [ "$#" -eq 1 ] || fail "exactly one action is required"
 
@@ -139,6 +139,11 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE $DATABASE_NAME TO $DATABASE_USER;
 GRANT USAGE ON SCHEMA public TO $DATABASE_USER;
 GRANT SELECT ON public.$SOURCE_TABLE, public.$TARGET_TABLE TO $DATABASE_USER;
+CREATE SCHEMA node_control;
+CREATE TABLE node_control.$SOURCE_TABLE (id BIGINT PRIMARY KEY, item_code VARCHAR(32) NOT NULL);
+INSERT INTO node_control.$SOURCE_TABLE VALUES (1, 'OG-OUTSIDE');
+GRANT USAGE ON SCHEMA node_control TO $DATABASE_USER;
+GRANT SELECT ON node_control.$SOURCE_TABLE TO $DATABASE_USER;
 SQL
   then
     fail 'could not create the isolated SELECT-only source reader'
@@ -285,6 +290,27 @@ case "$action" in
     [ "$CONSUMER_SUITE" = opengauss-source-grants ] || fail 'source audit requires the source-grants suite'
     container_running || fail "$CONTAINER_NAME is not running"
     opengauss_exec bash -c 'set -e; LC_ALL=C; cat "$1"/*.log' _ "$SOURCE_AUDIT_DIRECTORY"
+    ;;
+  online-node-future|online-root-future)
+    [ "$CONSUMER_SUITE" = opengauss-source-grants ] || fail 'node fixture requires the source-grants suite'
+    container_running || fail "$CONTAINER_NAME is not running"
+    namespace=public
+    item_code=OG-NODE-FUTURE
+    create_namespace=''
+    if [ "$action" = online-root-future ]; then
+      namespace=node_future
+      item_code=OG-ROOT-FUTURE
+      create_namespace='CREATE SCHEMA node_future;'
+    fi
+    opengauss_gsql -d "$DATABASE_NAME" -p 5432 >/dev/null <<SQL
+BEGIN;
+$create_namespace
+CREATE TABLE $namespace.addp_online_consumer_future (id BIGINT PRIMARY KEY, item_code VARCHAR(32) NOT NULL);
+INSERT INTO $namespace.addp_online_consumer_future VALUES (1, '$item_code');
+GRANT USAGE ON SCHEMA $namespace TO addp_grant_reader;
+GRANT SELECT ON $namespace.addp_online_consumer_future TO addp_grant_reader;
+COMMIT;
+SQL
     ;;
   advance)
     [ "$CONSUMER_SUITE" = opengauss-consumer-flow ] || fail 'source read fixture has no write phase'

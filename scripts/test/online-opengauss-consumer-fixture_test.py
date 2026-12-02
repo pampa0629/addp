@@ -1,5 +1,6 @@
 from importlib import import_module
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 import json
 import os
 import shutil
@@ -29,9 +30,13 @@ class OpenGaussSourceAuditTest(unittest.TestCase):
             'pid=11 user=omm  17 [BACKEND] LOG:  statement: SELECT id FROM public.addp_online_consumer_target\n'
             'pid=10 user=addp_grant_reader  18 [BACKEND] LOG:  statement: SELECT id FROM public.addp_online_consumer_target\n'
             'pid=10 user=addp_grant_reader  19 [BACKEND] LOG:  statement: SELECT id FROM public.addp_online_consumer_target_extra\n'
+            'pid=12 user=addp_grant_reader  20 [BACKEND] LOG:  statement: SELECT id FROM public.addp_online_consumer_future\n'
+            'pid=12 user=addp_grant_reader  21 [BACKEND] LOG:  statement: SELECT id FROM "node_control"."addp_online_consumer_source"\n'
+            'pid=12 user=addp_grant_reader  22 [BACKEND] LOG:  statement: SELECT id FROM node_future.addp_online_consumer_future\n'
+            'pid=12 user=addp_grant_reader  23 [BACKEND] LOG:  statement: SELECT id FROM node_future.addp_online_consumer_source\n'
         )
         with patch.object(flow.subprocess, 'check_output', return_value=log) as audit:
-            self.assertEqual(flow.opengauss_business_audit().splitlines(), ['10:3', '10:6'])
+            self.assertEqual(flow.opengauss_business_audit().splitlines(), ['10:3', '10:6', '12:8', '12:9', '12:10'])
         self.assertEqual(audit.call_args.args[0][-1], 'online-audit')
 
     def test_requires_exactly_one_calibration_read_before_grant_preparation(self):
@@ -50,6 +55,30 @@ class OpenGaussSourceAuditTest(unittest.TestCase):
                 flow.calibrate_opengauss_audit()
             self.assertEqual(json.loads(evidence.read_text()), {
                 'expected_source_selects': 1, 'source_selects': 1, 'native_query_ids': ['10:1']})
+
+    def test_cleanup_distinguishes_root_expiry_and_revocation_conflict(self):
+        flow = import_module('scripts.test.readonly-sql-consumer-flow-online')
+        profile = flow.PROFILES['opengauss']
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            journal = flow.create_grant_journal(directory)
+            pending = dict(engine=1, request_id='root', action='read', target={'engine_id':1},
+                           expires_at='2030-01-01T00:00:00Z')
+            journal.write_text(json.dumps([pending]))
+            consumer, operator = Mock(), Mock()
+            consumer.request.return_value.payload = {
+                'observed_at':'2030-01-01T00:00:01Z', 'targets':[dict(target=pending['target'], visible=False)]}
+            operator.request.return_value = SimpleNamespace(status=409, payload={'error_code':'engine_access_grant_expired'})
+            report = flow.cleanup_exact_read_grants(profile, journal, directory, operator, consumer)
+            self.assertEqual(report['expired_grants'], [pending])
+            self.assertEqual(report['grants'], [])
+            self.assertTrue(report['read_denied'])
+            operator.request.return_value.payload['error_code'] = 'engine_access_grant_revocation_conflict'
+            with self.assertRaisesRegex(flow.API.SuiteError, 'Grant cleanup incomplete'):
+                flow.cleanup_exact_read_grants(profile, journal, directory, operator, consumer)
+            report = json.loads((directory / 'opengauss-grant-cleanup.json').read_text())
+            self.assertEqual(report['failed_requests'], ['root'])
+            self.assertEqual(json.loads(journal.read_text()), [pending])
 
 
 class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
@@ -194,10 +223,8 @@ class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
                   port) printf '%s\n' 127.0.0.1:35432 ;;
                   exec)
                     input=$(cat)
-                    if [[ "$*" == *'-U addp_grant_reader'* ]]; then
+                    if [[ "$*" == *'-U addp_grant_reader'* || "$input" == 'CREATE USER addp_grant_reader'* ]]; then
                       input=$(printf '%s\n' "$input" | tail -n +2)
-                    elif [[ "$input" == 'CREATE USER addp_grant_reader'* ]]; then
-                      input='create isolated reader'
                     fi
                     [ -z "$input" ] || printf 'stdin:%s\n' "$input" >> "$ADDP_TEST_DOCKER_LOG"
                     if [[ "$*" == *"cat /proc/1/comm"* ]]; then
@@ -341,6 +368,9 @@ class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
         suite = 'opengauss-source-grants'
         start = self.run_fixture('start', ONLINE_SUITE=suite)
         self.assertEqual(start.returncode, 0, start.stderr)
+        for action in ('online-node-future', 'online-root-future'):
+            creation = self.run_fixture(action, ONLINE_SUITE=suite)
+            self.assertEqual(creation.returncode, 0, creation.stderr)
         descriptor = json.loads(self.descriptor_file.read_text())
         self.assertEqual(descriptor['connection_info']['user'], 'addp_grant_reader')
         receipt = self.descriptor_file.with_suffix('.json.image-id')
@@ -351,6 +381,9 @@ class OnlineOpenGaussConsumerFixtureTest(unittest.TestCase):
         commands = self.log.read_text()
         self.assertIn('-U addp_grant_reader', commands)
         self.assertEqual(commands.count('DECLARE addp_query_read_cursor'), 1)
+        self.assertIn('CREATE TABLE node_control.addp_online_consumer_source', commands)
+        self.assertIn('CREATE TABLE public.addp_online_consumer_future', commands)
+        self.assertIn('CREATE TABLE node_future.addp_online_consumer_future', commands)
         self.assertNotIn(descriptor['connection_info']['password'], commands)
         self.assertIn('image rm opengauss:6.0.6', commands)
         self.assertFalse(receipt.exists())

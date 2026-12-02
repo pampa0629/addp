@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One exact read-only SQL consumer flow, with engine-owned native expectations."""
 from __future__ import annotations
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from dataclasses import dataclass
 import argparse
@@ -89,6 +90,8 @@ def prepare_exact_read_grants(profile, tenant, engine, private, journal, prepare
         checkpoint()
     if profile.engine_type == 'gaussdb':
         verify_gaussdb_future_table(preparer, consumer, engine, private, participants, journal)
+    if profile.engine_type == 'opengauss':
+        verify_opengauss_node_grants(profile, preparer, consumer, engine, participants, journal)
     REGISTRATION.initialize_exact_record_read_grants(preparer, consumer, tenant,
         [(engine, profile.namespace_term, profile.namespace, profile.catalog_tables[0])], scan_preparation=True, on_pending=on_pending)
     def on_metadata(rows):
@@ -199,20 +202,33 @@ def cleanup(profile):
     cleanup_exact_read_grants(profile, journal, directory, preparer, consumer)
 
 
-def cleanup_exact_read_grants(profile, journal, directory, preparer, consumer):
+def cleanup_exact_read_grants(profile, journal, directory, preparer, consumer, *, evidence_name=None):
     pending = json.loads(journal.read_text())
-    revoked, errors = [], []
+    revoked, expired, errors = [], [], []
     for row in pending:
         try:
-            preparer.request('POST', f"/api/v1/system/engines/{row['engine']}/access_grants/{row['request_id']}/revoke", (200,404), {'reason':'Disposable read-only SQL acceptance finished'})
+            response = preparer.request(
+                'POST', f"/api/v1/system/engines/{row['engine']}/access_grants/{row['request_id']}/revoke",
+                (200,404,409) if row.get('expires_at') else (200,404),
+                {'reason':'Disposable read-only SQL acceptance finished'})
             observed=consumer.request('POST', '/api/v1/system/engine-access/metadata-checks/meta-query', (200,), {'targets':[row['target']]}).payload
             require(isinstance(observed,dict) and observed.get('observed_at') and observed.get('targets')==[dict(target=row['target'],visible=False)], 'revoked record remains visible')
             consumer.request('POST', '/api/v1/system/engine-access/read-observations/current-source', (403,), {'targets':[row['target']]})
-            revoked.append(row)
+            if response.status == 409:
+                require(response.payload.get('error_code') == 'engine_access_grant_expired'
+                        and datetime.fromisoformat(observed['observed_at']) >= datetime.fromisoformat(row['expires_at']),
+                        'expected System to confirm natural expiry during Grant cleanup')
+                expired.append(row)
+            else:
+                revoked.append(row)
         except (RuntimeError,OSError,ValueError):
             errors.append(row['request_id'])
-    (directory / f'{profile.engine_type}-grant-cleanup.json').write_text(json.dumps(dict(grants=revoked,failed_requests=errors,metadata_hidden=not errors,read_denied=not errors)))
-    require(not errors,'read-only SQL exact Grant cleanup incomplete')
+    report = dict(grants=revoked, failed_requests=errors, metadata_hidden=not errors, read_denied=not errors)
+    if expired:
+        report['expired_grants'] = expired
+    (directory / (evidence_name or f'{profile.engine_type}-grant-cleanup.json')).write_text(json.dumps(report))
+    require(not errors,'read-only SQL Grant cleanup incomplete')
+    return report
 
 
 def validate_structure(item,profile):
@@ -489,8 +505,10 @@ def opengauss_business_audit():
     header = re.compile(r'^pid=(\d+) user=addp_grant_reader +\d+ \[[^\]\r\n]+\] LOG:\s+'
                         r'(?:statement:|execute [^:]+:)\s*'
                         r'(?:DECLARE\s+addp_query_read_cursor\s+NO\s+SCROLL\s+CURSOR\s+FOR\s+)?(?:SELECT|WITH)\b', re.I)
-    table = re.compile(r'\b(?:FROM|JOIN)\s+(?:ONLY\s+)?"?public"?\s*\.\s*'
-                       r'"?addp_online_consumer_(?:source|target)"?(?![\w$])', re.I)
+    table = re.compile(r'\b(?:FROM|JOIN)\s+(?:ONLY\s+)?(?:'
+                       r'"?public"?\s*\.\s*"?addp_online_consumer_(?:source|target|future)"?|'
+                       r'"?node_control"?\s*\.\s*"?addp_online_consumer_source"?|'
+                       r'"?node_future"?\s*\.\s*"?addp_online_consumer_future"?)(?![\w$])', re.I)
     return '\n'.join(f'{match[1]}:{index}'
                      for index, record in enumerate(re.split(r'(?m)(?=^pid=)', log))
                      if (match := header.match(record)) and table.search(record))
@@ -502,6 +520,120 @@ def calibrate_opengauss_audit():
     (directory / 'opengauss-source-audit-calibration.json').write_text(json.dumps(
         {'expected_source_selects': 1, 'source_selects': len(ids), 'native_query_ids': ids}))
     require(len(ids) == 1, 'openGauss calibration did not observe exactly one source business SELECT')
+
+
+def verify_opengauss_node_grants(profile, preparer, consumer, engine, participants, journal):
+    operator, recipient = participants
+    directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
+    evidence = dict(engine_id=engine, principal_id=recipient, grants={}, scans={}, checks={})
+    base = f'/api/v1/system/engines/{engine}/access_grants'
+    existing = ('public', profile.catalog_tables[0])
+    outside = ('node_control', existing[1])
+    future = ('public', 'addp_online_consumer_future')
+    root_future = ('node_future', future[1])
+
+    def locator(table):
+        return f'addp://engine/{engine}/path/{"/".join(table)}?type=table'
+
+    def scan(table):
+        target = locator(table)
+        evidence['scans'][target] = SUPPORT.wait_for_scan(
+            preparer, engine, time.monotonic()+180, scan_depth='basic', targets=[target])
+
+    def grant(phase, table, *, expires_at=None):
+        recursive = phase == 'root'
+        target = REGISTRATION.ExactRecordGrants.target(engine, *table, 'table', 'schema')
+        scope = dict(target, segments=target['segments'][:1 if recursive else 2])
+        command = str(uuid.uuid4())
+        body = dict(request_id=command, catalog_path=scope, node_recursive=recursive, action='read',
+                    recipient_type='user', recipient_id=recipient,
+                    expiry_mode='at_time' if expires_at else 'until_revoked',
+                    reason=f'Disposable openGauss {phase} read')
+        if expires_at:
+            body['expires_at'] = expires_at.isoformat()
+        # Each phase owns one Grant. Keep its intent available to the outer stop
+        # hook even if issuance or cleanup loses its HTTP response.
+        pending = dict(engine=engine, request_id=command, target=target, action='read')
+        if expires_at:
+            pending['expires_at'] = body['expires_at']
+        journal.write_text(json.dumps([pending]))
+        receipt = preparer.request('POST', base, (201,), body).payload
+        evidence['grants'][phase] = receipt
+        require(all(receipt.get(key) == body[key] for key in
+                    ('request_id', 'catalog_path', 'recipient_type', 'recipient_id', 'action', 'expiry_mode'))
+                and receipt.get('node_recursive') is recursive and receipt.get('engine_id') == str(engine)
+                and receipt.get('operator_principal_id') == operator and receipt.get('approval_mode') == 'independent'
+                and receipt.get('revocation') is None
+                and not receipt.get('item_fingerprint') and not receipt.get('boundary_hash'),
+                f'openGauss {phase} Grant did not bind the exact scope and participants')
+        if expires_at:
+            require(datetime.fromisoformat(receipt['expires_at']) == expires_at,
+                    'openGauss root Grant expiry differs from the approved expiry')
+        return target
+
+    def check(phase, table, expected=None, *, join=None):
+        query = f'SELECT a.item_code AS optional_text FROM {".".join(table)} a'
+        if join:
+            query += f' JOIN {".".join(join)} b ON a.id=b.id'
+        query += ' WHERE a.id = 1'
+        before = opengauss_business_audit().splitlines()
+        record = evidence['checks'][phase] = dict(query=query)
+        def submitted(execution_id):
+            require(all(other.get('execution_id') != execution_id for other in evidence['checks'].values()),
+                    'openGauss node checks must have distinct Develop execution IDs')
+            record['execution_id'] = execution_id
+        result = sql_execution(consumer, engine, query, locator(table), on_submitted=submitted)
+        after = opengauss_business_audit().splitlines()
+        require(after[:len(before)] == before, 'openGauss source audit changed during the node check')
+        ids = after[len(before):]
+        details = result.get('error_details') or {}
+        record.update(status=result.get('status'), source_selects=len(ids), native_query_ids=ids,
+                      code=details.get('code'), diagnostic=details.get('diagnostic'))
+        if expected is None:
+            assert_source_read_denied(result)
+            require(not ids, 'denied openGauss node execution issued a business SELECT')
+        else:
+            summary = result.get('metadata', {}).get('result', {}).get('summary', {})
+            require(result.get('status') == 'success' and summary.get('preview_rows') == [{'optional_text': expected}],
+                    'openGauss node Grant did not return the expected row')
+            require(len(ids) == 1, 'authorized openGauss node execution must issue one business SELECT')
+
+    try:
+        scan(outside)
+        grant('schema', existing)
+        check('schema_existing', existing, 'OG-1001')
+        subprocess.run(['bash', 'business/scripts/online-opengauss-consumer-fixture.sh', 'online-node-future'],
+                       check=True, timeout=30)
+        scan(future)
+        check('schema_future', future, 'OG-NODE-FUTURE')
+        check('schema_outside', outside)
+        check('schema_outside_join', existing, join=outside)
+        cleanup_exact_read_grants(profile, journal, directory, preparer, consumer,
+                                  evidence_name='opengauss-schema-grant-cleanup.json')
+        check('schema_revoked', future)
+        journal.write_text('[]')
+
+        expires_at = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=120)
+        outside_target = grant('root', outside, expires_at=expires_at)
+        check('root_existing', outside, 'OG-OUTSIDE')
+        subprocess.run(['bash', 'business/scripts/online-opengauss-consumer-fixture.sh', 'online-root-future'],
+                       check=True, timeout=30)
+        scan(root_future)
+        check('root_future', root_future, 'OG-ROOT-FUTURE')
+        time.sleep(max(0, (expires_at - datetime.now(timezone.utc)).total_seconds() + 1))
+        observed = consumer.request('POST', '/api/v1/system/engine-access/metadata-checks/meta-query', (200,),
+                                    {'targets':[outside_target]}).payload
+        require(observed.get('targets') == [dict(target=outside_target, visible=False)]
+                and datetime.fromisoformat(observed['observed_at']) >= expires_at,
+                'System still displayed the expired root scope or observed it before expiry')
+        evidence['root_expiry_observed_at'] = observed['observed_at']
+        check('root_expired', root_future)
+        cleanup = cleanup_exact_read_grants(profile, journal, directory, preparer, consumer,
+                                            evidence_name='opengauss-root-grant-cleanup.json')
+        require(len(cleanup.get('expired_grants', [])) == 1, 'root Grant must end by natural expiry')
+        journal.write_text('[]')
+    finally:
+        (directory / 'opengauss-node-read.json').write_text(json.dumps(evidence))
 
 
 def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
