@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/addp/common/datatype"
+	"github.com/addp/common/format"
 	"io"
 	"strings"
 )
 
 type RecordIterator struct {
+	integers        map[string]format.RecordIntegerColumn
 	finished        bool
 	Decoder         *json.Decoder
 	Meta            Metadata
@@ -136,6 +139,33 @@ func NewRecordIterator(r io.Reader) (*RecordIterator, error) {
 
 // Next 读取下一条 Feature。
 func (it *RecordIterator) Next() (*Feature, error) {
+	feature, err := it.nextFeature()
+	if err != nil {
+		return nil, err
+	}
+	if it.integers == nil {
+		it.integers = make(map[string]format.RecordIntegerColumn)
+	}
+	for name, value := range feature.Properties {
+		column := it.integers[name]
+		if err := column.Observe(value); err != nil {
+			return nil, fmt.Errorf("JSON field %q: %w", name, err)
+		}
+		it.integers[name] = column
+	}
+	return feature, nil
+}
+
+// ApplyIntegerTypes includes observations from earlier batches of the same stream.
+func (it *RecordIterator) ApplyIntegerTypes(fields []datatype.FieldInfo) {
+	for i := range fields {
+		if fields[i].Type != datatype.FieldTypeGeometry {
+			it.integers[fields[i].Name].Apply(&fields[i])
+		}
+	}
+}
+
+func (it *RecordIterator) nextFeature() (*Feature, error) {
 	if it.finished {
 		return nil, io.EOF
 	}

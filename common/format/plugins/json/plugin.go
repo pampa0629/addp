@@ -252,6 +252,7 @@ func (p *Plugin) DescribeTable(ctx context.Context, input io.Reader, options *fo
 
 	buildResult := builder.Build()
 	tableInfo := buildResult.Table
+	iter.ApplyIntegerTypes(tableInfo.Fields)
 	tableInfo.RowCount = &featureCount
 	tableInfo.PrimaryKey = nil
 	spatialInfo := buildResult.Spatial
@@ -471,6 +472,7 @@ func (r *tableReader) ReadRows(ctx context.Context, limit int) ([]map[string]int
 		}
 		info := result.Table.Clone()
 		r.tableInfo = jsonrecords.MergeTableInfo(r.tableInfo, info)
+		r.iter.ApplyIntegerTypes(r.tableInfo.Fields)
 		if r.spatialInfo == nil && result.Spatial != nil {
 			r.spatialInfo = result.Spatial.Clone()
 		}

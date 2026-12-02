@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
+
 	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/common/resourcetree"
 	commonSpatial "github.com/addp/common/spatial"
@@ -302,6 +303,21 @@ func (p *FileTablePreviewProvider) previewStreamable(
 	rows, err := sampleReader.SampleTable(ctx, object, int64(offset), int64(readLimit), sampleOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read data: %w", err)
+	}
+	if req.Attributes != nil && format.UsesTextIntegerInference(formatType) {
+		for _, row := range rows {
+			for _, field := range tableInfo.Fields {
+				var observed format.RecordIntegerColumn
+				if err := observed.Observe(row[field.Name]); err != nil {
+					return nil, err
+				}
+				var fact datatype.FieldInfo
+				observed.Apply(&fact)
+				if format.IntegerMetadataNeedsRefresh(fact, field) {
+					return nil, ErrPreviewSourceRefreshRequired
+				}
+			}
+		}
 	}
 	if err := validateIndexedDelimitedSource(ctx, req, formatType); err != nil {
 		return nil, err

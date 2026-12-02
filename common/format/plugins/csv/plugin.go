@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/format"
+
 	"github.com/addp/common/resume"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/unicode"
@@ -156,7 +157,11 @@ func (p *Plugin) DescribeTable(ctx context.Context, input io.Reader, options *fo
 	// 读取样本数据用于类型推断
 	sampleRows := make([][]string, 0, opts.SampleSize)
 	rowCount := int64(0)
-	for i := 0; i < opts.SampleSize; i++ {
+	integers := make([]format.RecordIntegerColumn, len(headers))
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		record, err := records.Read()
 		if err == io.EOF {
 			break
@@ -166,26 +171,15 @@ func (p *Plugin) DescribeTable(ctx context.Context, input io.Reader, options *fo
 			if !errors.As(err, &parseErr) {
 				return nil, err
 			}
-			// 容错：跳过损坏的 CSV 记录
 			continue
 		}
-		sampleRows = append(sampleRows, record)
-		rowCount++
-		p.recordSparseRowAnchor(index, rowCount, prefixBytes+reader.InputOffset())
-	}
-
-	// 继续统计剩余行数
-	for {
-		_, err := records.Read()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			var parseErr *csv.ParseError
-			if !errors.As(err, &parseErr) {
+		for i, cell := range record[:min(len(headers), len(record))] {
+			if _, err := p.readCell(cell, &integers[i], i); err != nil {
 				return nil, err
 			}
-			continue
+		}
+		if len(sampleRows) < opts.SampleSize {
+			sampleRows = append(sampleRows, record)
 		}
 		rowCount++
 		p.recordSparseRowAnchor(index, rowCount, prefixBytes+reader.InputOffset())
@@ -203,6 +197,7 @@ func (p *Plugin) DescribeTable(ctx context.Context, input io.Reader, options *fo
 			Type:     fieldType,
 			Nullable: true, // CSV 默认允许 NULL
 		}
+		integers[i].Apply(&fields[i])
 	}
 
 	// 构建 CSV 格式私有信息
@@ -266,6 +261,7 @@ func (p *Plugin) SampleTable(ctx context.Context, input io.Reader, offset, limit
 		maxRows = 1<<63 - 1 // 最大值
 	}
 
+	integers := make([]format.RecordIntegerColumn, len(headers))
 	records := make([]map[string]interface{}, 0)
 	for i := int64(0); i < maxRows; i++ {
 		record, err := dataRows.Read()
@@ -288,13 +284,10 @@ func (p *Plugin) SampleTable(ctx context.Context, input io.Reader, offset, limit
 				continue
 			}
 
-			value := record[j]
-			if opts.Encoding == "utf-8" {
-				value = strings.TrimSpace(value)
+			row[header], err = p.readCell(record[j], &integers[j], j)
+			if err != nil {
+				return nil, err
 			}
-
-			// 自动类型转换
-			row[header] = p.convertValue(value)
 		}
 
 		records = append(records, row)
@@ -376,22 +369,30 @@ func (p *Plugin) OpenTableReader(ctx context.Context, input io.Reader, options *
 	if err != nil {
 		return nil, err
 	}
+	headerIndex := make(map[string]int, len(headers))
+	for i, name := range headers {
+		headerIndex[name] = i
+	}
 	return &tableReader{
-		reader:    records,
-		plugin:    p,
-		headers:   headers,
-		tableInfo: tableInfo,
+		headerIndex: headerIndex,
+		reader:      records,
+		plugin:      p,
+		headers:     headers,
+		integers:    make([]format.RecordIntegerColumn, len(headers)),
+		tableInfo:   tableInfo,
 	}, nil
 }
 
 // ============ 辅助方法 ============
 
 type tableReader struct {
-	reader    *tableRecords
-	plugin    *Plugin
-	headers   []string
-	tableInfo *datatype.TableInfo
-	closed    bool
+	reader      *tableRecords
+	plugin      *Plugin
+	headerIndex map[string]int
+	headers     []string
+	integers    []format.RecordIntegerColumn
+	tableInfo   *datatype.TableInfo
+	closed      bool
 }
 
 func (r *tableReader) Fields() []datatype.FieldInfo {
@@ -433,9 +434,15 @@ func (r *tableReader) ReadRows(ctx context.Context, limit int) ([]map[string]int
 				row[header] = nil
 				continue
 			}
-			row[header] = r.plugin.convertValue(record[i])
+			row[header], err = r.plugin.readCell(record[i], &r.integers[i], i)
+			if err != nil {
+				return nil, err
+			}
 		}
 		rows = append(rows, row)
+	}
+	for i, field := range r.tableInfo.Fields {
+		r.integers[r.headerIndex[field.Name]].Apply(&r.tableInfo.Fields[i])
 	}
 	return format.ApplyFieldSelectionToRows(rows, r.tableInfoFieldSelection()), nil
 }
@@ -791,6 +798,14 @@ func (p *Plugin) inferColumnType(rows [][]string, colIndex int) datatype.FieldTy
 	return datatype.FieldTypeString
 }
 
+func (p *Plugin) readCell(s string, column *format.RecordIntegerColumn, index int) (any, error) {
+	v := p.convertValue(s)
+	if err := column.Observe(v); err != nil {
+		return nil, fmt.Errorf("column %d: %w", index+1, err)
+	}
+	return v, nil
+}
+
 // convertValue 将字符串转换为适当的类型
 func (p *Plugin) convertValue(s string) interface{} {
 	s = strings.TrimSpace(s)
@@ -800,7 +815,7 @@ func (p *Plugin) convertValue(s string) interface{} {
 	}
 
 	// 尝试整数
-	if v, err := strconv.ParseInt(s, 10, 64); err == nil {
+	if v, ok := format.ParseRecordInteger(s); ok {
 		return v
 	}
 

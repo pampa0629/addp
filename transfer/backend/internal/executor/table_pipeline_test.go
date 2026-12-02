@@ -1053,3 +1053,81 @@ func (w *markerTableBatchWriter) CommitMarker() *resume.Marker {
 func (w *markerTableBatchWriter) TargetRefs() []format.RelatedRef {
 	return nil
 }
+
+func TestExactTextIntegersTransferToParquet(t *testing.T) {
+	for _, tc := range []struct {
+		ft      format.FormatType
+		content string
+	}{
+		{format.FormatCSV, "v\n1\n9223372036854775808\n9223372036854775809\nnull\n"},
+		{format.FormatJSON, `[{"v":1},{"v":9223372036854775808},{"v":9223372036854775809},{"v":null}]`},
+	} {
+		t.Run(string(tc.ft), func(t *testing.T) {
+			dst := &fakeContentWriter{}
+			runner, err := NewTableTransferExecutorWithProviders(&fakeContentReader{content: tc.content}, dst, tc.ft, format.FormatParquet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts, err := runner.Execute(t.Context(), TableTransferPlan{
+				Source: TableSourcePlan{Kind: TableEndpointEncoded, Format: tc.ft, Layout: format.LayoutSingle, Path: engineplugin.FileItemPath(7, "source."+string(tc.ft))},
+				Target: TableTargetPlan{Kind: TableEndpointEncoded, Format: format.FormatParquet, Path: engineplugin.FileItemPath(8, "exact.parquet")}, BatchSize: 1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if counts.RecordsWritten != 4 || counts.Batches != 4 {
+				t.Fatal(counts)
+			}
+			p := parquetformat.NewPlugin()
+			result, err := p.DescribeTable(t.Context(), bytes.NewReader(dst.buf.Bytes()), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := result.Table.Fields[0]
+			if f.Type != datatype.FieldTypeDecimal || f.Precision != 19 || f.Scale != 0 {
+				t.Fatal(f)
+			}
+			rows, err := p.SampleTable(t.Context(), bytes.NewReader(dst.buf.Bytes()), 0, 4, nil)
+			if err != nil || len(rows) != 4 {
+				t.Fatalf("read back: %v %v", rows, err)
+			}
+			for i, want := range []any{"1", "9223372036854775808", "9223372036854775809", nil} {
+				if rows[i]["v"] != want {
+					t.Fatalf("row %d: %v want %v", i, rows[i], want)
+				}
+			}
+		})
+	}
+}
+
+func TestExactTextIntegerImportRejectsBeforeTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		ft              format.FormatType
+		content, reason string
+		cached          bool
+	}{
+		{"csv one oversized integer", format.FormatCSV, "v\n" + strings.Repeat("9", 39) + "\n", "38-digit", false},
+		{"json one oversized integer", format.FormatJSON, `[{"v":` + strings.Repeat("9", 39) + `}]`, "38-digit", false},
+		{"csv float before integer", format.FormatCSV, "v\n1.5\n" + strings.Repeat("2\n", 110) + "9223372036854775809\n", "non-integer", false},
+		{"json float after integer", format.FormatJSON, `[{"v":9223372036854775809},{"v":1.5}]`, "non-integer", false},
+		{"csv stale metadata", format.FormatCSV, "v\n1\n9223372036854775809\n", "refreshed integer metadata", true},
+		{"json stale metadata", format.FormatJSON, `[{"v":1},{"v":9223372036854775809}]`, "refreshed integer metadata", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := &headerTargetContent{}
+			runner, err := NewTableTransferExecutorWithProviders(&fakeContentReader{content: tc.content}, dst, tc.ft, format.FormatParquet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := TableSourcePlan{Kind: TableEndpointEncoded, Format: tc.ft, Layout: format.LayoutSingle}
+			if tc.cached {
+				source.TableInfo = &datatype.TableInfo{Fields: []datatype.FieldInfo{{Name: "v", Type: datatype.FieldTypeDouble}}}
+			}
+			_, err = runner.Execute(t.Context(), TableTransferPlan{Source: source, Target: TableTargetPlan{Kind: TableEndpointEncoded, Format: format.FormatParquet}, BatchSize: 1})
+			if err == nil || !strings.Contains(err.Error(), tc.reason) || dst.creates != 0 {
+				t.Fatalf("reason=%v target creates=%d", err, dst.creates)
+			}
+		})
+	}
+}

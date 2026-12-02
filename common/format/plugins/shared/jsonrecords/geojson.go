@@ -1,6 +1,8 @@
 package jsonrecords
 
 import (
+	"encoding/json"
+	"github.com/addp/common/format"
 	"strings"
 )
 
@@ -64,6 +66,12 @@ func normalizeProperties(props map[string]interface{}) map[string]interface{} {
 	}
 	out := make(map[string]interface{}, len(props))
 	for k, v := range props {
+		if token, ok := v.(json.Number); ok {
+			if integer, ok := format.ParseRecordInteger(token.String()); ok {
+				out[k] = integer
+				continue
+			}
+		}
 		out[k] = NormalizeValue(v)
 	}
 	return out

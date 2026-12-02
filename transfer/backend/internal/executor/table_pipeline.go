@@ -17,6 +17,7 @@ import (
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/format"
+
 	"github.com/addp/common/production"
 	"github.com/addp/common/resume"
 )
@@ -749,7 +750,7 @@ func (s *encodedContentTableSource) Open(ctx context.Context) (TableBatchReader,
 		if err != nil {
 			return nil, err
 		}
-		if err = validateEncodedTableFields(s.tableInfo, reader.Fields(), parseOptions); err != nil {
+		if err = validateEncodedTableFields(s.tableInfo, reader.Fields(), parseOptions, false); err != nil {
 			_ = reader.Close(ctx)
 			return nil, err
 		}
@@ -864,24 +865,25 @@ func (s *encodedContentTableSource) Open(ctx context.Context) (TableBatchReader,
 		return nil, fmt.Errorf("open encoded source table reader: %w", err)
 	}
 	actualFields := tableReader.Fields()
-	if len(actualFields) == 0 && !tableInfoEmpty(tableInfo) {
-		// Dynamic readers discover fields while consuming rows. Before any
-		// target effects, verify their current schema through the same format
-		// provider, reusing a Describe already performed by this open call.
+	checkIntegerTypes := s.infoProvider != nil && format.UsesTextIntegerInference(s.tableProvider.Format()) && !tableInfoEmpty(s.tableInfo)
+	// A CSV reader exposes the header of its actual stream. Keep that check even
+	// when a separate full Describe is needed to compare exact numeric types.
+	if len(actualFields) > 0 {
+		err = validateEncodedTableFields(tableInfo, actualFields, parseOptions, false)
+	}
+	if err == nil && !tableInfoEmpty(tableInfo) && (len(actualFields) == 0 || checkIntegerTypes) {
 		if described == nil {
 			described, err = s.describeTable(ctx)
 		}
-		if err == nil && (described == nil || described.Table == nil) {
-			err = fmt.Errorf("encoded source schema is unavailable before reading rows")
+		if err == nil {
+			if described == nil || described.Table == nil {
+				err = fmt.Errorf("encoded source schema is unavailable before reading rows")
+			} else {
+				err = validateEncodedTableFields(tableInfo, described.Table.Fields, parseOptions, checkIntegerTypes)
+			}
 		}
-		if err != nil {
-			_ = tableReader.Close(ctx)
-			_ = input.Close()
-			return nil, err
-		}
-		actualFields = described.Table.Fields
 	}
-	if err := validateEncodedTableFields(tableInfo, actualFields, parseOptions); err != nil {
+	if err != nil {
 		_ = tableReader.Close(ctx)
 		_ = input.Close()
 		return nil, err
@@ -899,7 +901,7 @@ func (s *encodedContentTableSource) Open(ctx context.Context) (TableBatchReader,
 	return &encodedTableBatchReader{input: input, tableReader: tableReader, tableInfo: tableInfo, spatialInfo: spatialInfo}, nil
 }
 
-func validateEncodedTableFields(info *datatype.TableInfo, actual []datatype.FieldInfo, options *format.ParseOptions) error {
+func validateEncodedTableFields(info *datatype.TableInfo, actual []datatype.FieldInfo, options *format.ParseOptions, checkIntegerTypes bool) error {
 	if tableInfoEmpty(info) {
 		return nil
 	}
@@ -918,6 +920,9 @@ func validateEncodedTableFields(info *datatype.TableInfo, actual []datatype.Fiel
 		if field.Name != actual[i].Name {
 			// A misread header can contain data; never include its value in errors.
 			return fmt.Errorf("encoded source field %d differs from declared table", i+1)
+		}
+		if checkIntegerTypes && format.IntegerMetadataNeedsRefresh(actual[i], field) {
+			return fmt.Errorf("encoded source field %d requires refreshed integer metadata", i+1)
 		}
 	}
 	return nil

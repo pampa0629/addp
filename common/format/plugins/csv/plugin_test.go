@@ -1006,3 +1006,31 @@ func TestDelimitedColumnIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestLateWideIntegerAfterInferenceSample(t *testing.T) {
+	for _, p := range []*Plugin{NewPlugin(nil), NewTSVPlugin(nil)} {
+		t.Run(string(p.Format()), func(t *testing.T) {
+			input := "v\n" + strings.Repeat("1\n", 110) + "9223372036854775809\n"
+			d, err := p.DescribeTable(t.Context(), strings.NewReader(input), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := d.Table.Fields[0]
+			if f.Type != datatype.FieldTypeDecimal || f.Precision != 19 || f.Scale != 0 {
+				t.Fatal(f)
+			}
+			r, err := p.OpenTableReader(t.Context(), strings.NewReader(input), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close(t.Context())
+			if _, err = r.ReadRows(t.Context(), 110); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := r.ReadRows(t.Context(), 1)
+			if err != nil || len(rows) != 1 || fmt.Sprint(rows[0]["v"]) != "9223372036854775809" || r.Fields()[0].Precision != 19 {
+				t.Fatalf("late row=%v, fields=%v, err=%v", rows, r.Fields(), err)
+			}
+		})
+	}
+}

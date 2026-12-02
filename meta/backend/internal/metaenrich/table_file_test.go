@@ -800,3 +800,26 @@ func TestGeoJSONCRS84ReachesStandardSpatialFactsWithoutInferredSRID(t *testing.T
 		t.Fatalf("source declaration lost: %#v", info.Attributes)
 	}
 }
+
+func TestDecimalIntegerFileMetadata(t *testing.T) {
+	for _, tc := range []struct{ name, data string }{
+		{"large.csv", "v\n1\n9223372036854775808\n-12345678901234567890123456789012345678\n"},
+		{"large.json", `[{"v":1},{"v":9223372036854775808},{"v":-12345678901234567890123456789012345678}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := ExtractSingleTableFileItem(t.Context(), staticContentReader{content: tc.data}, nil, 1, tc.name, int64(len(tc.data)), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			table := commonJSON.Section(info.Attributes, "type_info.table")
+			fields := commonJSON.InterfaceSlice(table["fields"])
+			if len(fields) != 1 {
+				t.Fatalf("fields=%v", fields)
+			}
+			f := commonJSON.InterfaceMap(fields[0])
+			if f["type"] != "decimal" || commonJSON.InterfaceInt64(f["precision"]) != 38 || commonJSON.InterfaceInt64(f["scale"]) != 0 {
+				t.Fatal(f)
+			}
+		})
+	}
+}
