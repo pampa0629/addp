@@ -8,11 +8,36 @@ import shutil
 import subprocess
 import sys
 import os
+from unittest.mock import Mock
 import pytest
 from workflow_engine import execute_workflow,GeoPythonWorkflowRunner
 from addp_common.workflow_runtime.errors import WorkflowExecutionError
 f=importlib.import_module('business.scripts.online-vector-zonal-percentile-fixture')
 m=importlib.import_module('scripts.test.vector-zonal-percentile-persistence-online')
+
+@pytest.mark.parametrize('variant', [
+    'percentile', 'percentiles', 'weighted', 'weighted-stddev',
+    'area-weighted', 'area-weighted-stddev',
+])
+def test_vector_zonal_rejects_other_formats_using_ogr_driver_api(variant, monkeypatch, tmp_path):
+    from osgeo import ogr
+
+    fixture = importlib.import_module(f'business.scripts.online-vector-zonal-{variant}-fixture')
+    # GDAL 3.8 exposes GetName() on the OGR driver returned by ogr.Open().
+    driver = Mock(spec_set=['GetName'])
+    driver.GetName.return_value = 'GeoJSON'
+    dataset = Mock(spec_set=['GetDriver', 'GetLayerCount'])
+    dataset.GetDriver.return_value = driver
+    dataset.GetLayerCount.return_value = 1
+    monkeypatch.setattr(ogr, 'Open', lambda path, mode: dataset)
+    path = tmp_path / 'zones.gpkg'
+    if variant.startswith('area-weighted'):
+        with pytest.raises(fixture.FixtureError, match='source GeoPackage inventory differs'):
+            fixture.verify_source_vector(path, path.name)
+    else:
+        with pytest.raises(fixture.FixtureError, match='exactly one GeoPackage layer required'):
+            fixture.verify_vector(path, [], [], 4326)
+    driver.GetName.assert_called_once_with()
 
 def localize(dag,root,target):
     for task in dag['tasks']:

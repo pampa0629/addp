@@ -345,7 +345,7 @@ def verify_source_vector(path,name):
     from osgeo import ogr
     from shapely import wkb
     ds=ogr.Open(str(path),0)
-    if ds is None or ds.GetDriver().ShortName!='GPKG' or ds.GetLayerCount()!=1:raise FixtureError('source GeoPackage inventory differs')
+    if ds is None or ds.GetDriver().GetName()!='GPKG' or ds.GetLayerCount()!=1:raise FixtureError('source GeoPackage inventory differs')
     layer=ds.GetLayer(0);crs=layer.GetSpatialRef()
     if crs is None or not crs.IsSame(reference(vector_crs(name))):raise FixtureError('source vector CRS differs')
     wanted_schema=[(k,'String'if k=='label'else'Integer')for k in properties()[0]];definition=layer.GetLayerDefn()

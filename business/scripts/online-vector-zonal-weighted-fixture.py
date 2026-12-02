@@ -298,7 +298,7 @@ def verify_vector(path,expected,expected_schema,crs_code,*,name=None,ordered=Tru
     from osgeo import ogr,osr
     from shapely import wkb
     ds=ogr.Open(str(path),0)
-    if ds is None or ds.GetDriver().ShortName!='GPKG' or ds.GetLayerCount()!=1:raise FixtureError('exactly one GeoPackage layer required')
+    if ds is None or ds.GetDriver().GetName()!='GPKG' or ds.GetLayerCount()!=1:raise FixtureError('exactly one GeoPackage layer required')
     layer=ds.GetLayer(0);crs=layer.GetSpatialRef();reference=osr.SpatialReference();reference.ImportFromEPSG(crs_code)
     if crs is None:raise FixtureError('vector CRS missing')
     crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER);reference.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
