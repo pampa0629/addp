@@ -1,0 +1,124 @@
+package icebergrest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"testing"
+)
+
+func TestDiscovery(t *testing.T) {
+	const parent = "a.b"
+	pages := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload any
+		switch r.URL.Path {
+		case "/v1/oauth/tokens":
+			if r.Method != "POST" || r.FormValue("client_secret") != "secret" {
+				t.Error("invalid credentials request")
+			}
+			payload = map[string]string{"access_token": "fixture", "token_type": "bearer"}
+		case "/v1/config":
+			if r.URL.Query().Get("warehouse") != "lake" {
+				t.Error("missing warehouse")
+			}
+			payload = map[string]any{"defaults": map[string]string{"prefix": "old"}, "overrides": map[string]string{"prefix": "catalog/lake"}}
+		case "/v1/catalog/lake/namespaces":
+			if r.URL.Query().Get("parent") != parent {
+				t.Error("changed literal dot")
+			}
+			pages++
+			if r.URL.Query().Get("pageToken") == "" {
+				payload = map[string]any{"namespaces": [][]string{{parent, "one"}}, "next-page-token": "next+"}
+			} else if r.URL.Query().Get("pageToken") == "next+" {
+				payload = map[string]any{"namespaces": [][]string{{parent, "two"}}}
+			} else {
+				t.Error("invalid page token")
+				http.Error(w, "invalid token", 400)
+				return
+			}
+		case "/v1/catalog/lake/namespaces/a.b\x1ftwo/tables":
+			payload = map[string]any{"identifiers": []Identifier{{[]string{parent, "two"}, "station.v2"}}}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path != "/v1/oauth/tokens" && r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("missing authorization")
+		}
+		json.NewEncoder(w).Encode(payload)
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	c, err := Open(ctx, Connection{URI: server.URL, ClientID: "client", ClientSecret: "secret", Warehouse: "lake", Bucket: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := c.Namespaces(ctx, []string{parent})
+	if err != nil || pages != 2 || len(ns) != 2 || !slices.Equal(ns[1], []string{parent, "two"}) {
+		t.Fatalf("namespaces %v, %v", ns, err)
+	}
+	ids, err := c.Tables(ctx, ns[1])
+	if err != nil || len(ids) != 1 || ids[0].Name != "station.v2" {
+		t.Fatalf("identifiers %v, %v", ids, err)
+	}
+}
+
+func TestBoundStorage(t *testing.T) {
+	c := Catalog{bucket: "lake", prefix: "sales"}
+	for _, tc := range []struct {
+		uri     string
+		allowed bool
+	}{
+		{"s3://lake/sales/t/metadata/1.json", true}, {"s3://lake/sales_old/t", false}, {"s3://lake/sales/%2e%2e/private", false},
+		{"s3://other/sales/t", false}, {"file:///sales/t", false}, {"s3://user@lake/sales/t", false},
+	} {
+		if c.contains(tc.uri) != tc.allowed {
+			t.Errorf("wrong warehouse decision for %s", tc.uri)
+		}
+	}
+}
+
+func TestPolarisDiscovery(t *testing.T) {
+	uri := os.Getenv("POLARIS_TEST_URI")
+	if uri == "" {
+		t.Skip("run make test-common-iceberg-rest")
+	}
+	ctx := context.Background()
+	c, err := Open(ctx, Connection{URI: uri + "/api/catalog", Warehouse: "lake-fixture", ClientID: "root", ClientSecret: os.Getenv("POLARIS_BOOTSTRAP_SECRET"), Scope: "PRINCIPAL_ROLE:ALL", Bucket: "lake-fixture", Prefix: "warehouse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := c.Namespaces(ctx, nil)
+	if err != nil || len(ns) != 1 || !slices.Equal(ns[0], []string{"science"}) {
+		t.Fatalf("namespaces %v: %v", ns, err)
+	}
+	ids, err := c.Tables(ctx, ns[0])
+	if err != nil || len(ids) != 1 || ids[0].Name != "observations" {
+		t.Fatalf("tables %v: %v", ids, err)
+	}
+	table, err := c.LoadTable(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table.Metadata.Snapshot != nil && *table.Metadata.Snapshot != -1 {
+		t.Fatal("expected an empty table")
+	}
+	t.Logf("loaded %s at %s", table.Metadata.UUID, table.MetadataLocation)
+}
+
+func TestCatalogRejectsInvalidPagination(t *testing.T) {
+	for _, body := range []string{`{"namespaces":[["unrelated","child"]]}`, `{"namespaces":[],"next-page-token":"same"}`, `{}`} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+		c := Catalog{base: s.URL, http: s.Client(), separator: "\x1f"}
+		items, err := c.Namespaces(context.Background(), []string{"science"})
+		s.Close()
+		if err == nil || items != nil {
+			t.Fatalf("accepted incomplete listing %s", body)
+		}
+	}
+}
