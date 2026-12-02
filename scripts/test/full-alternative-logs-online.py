@@ -28,15 +28,17 @@ def chunk_interval(key):
     return None
 
 
-def completed_event(entries, instance, request_id):
+def completed_event(entries, instance, request_id, node):
     for entry in entries:
+        if entry.get("node_name") != node:
+            continue
         if (entry["module_name"], entry["role"], entry["instance_id"], entry.get("request_id")) != (
                 "system", "backend", instance, request_id):
             continue
         message = json.loads(entry["message"])
         if (message.get("msg"), message.get("method"), message.get("route"), message.get("status"),
             message.get("request_id")) == ("http.request.completed", "GET", CONTEXT, 200, request_id):
-            return {key: entry[key] for key in ("entry_id", "timestamp", "module_name", "instance_id", "role", "request_id")}
+            return {key: entry[key] for key in ("entry_id", "timestamp", "module_name", "instance_id", "role", "node_name", "request_id")}
 
 
 def verify(work, artifacts, origin, endpoint, proxy):
@@ -86,7 +88,7 @@ def verify(work, artifacts, origin, endpoint, proxy):
     while True:
         params = urlencode({"from": start.isoformat(), "to": datetime.now(timezone.utc).isoformat(), "keyword": request_id})
         result = client.request("GET", route + "?" + params, (200,)).payload
-        event = completed_event(result["entries"], instance, request_id)
+        event = completed_event(result["entries"], instance, request_id, runtime["node"])
         if event:
             break
         assert time.monotonic() < deadline, "System log API did not return the matching completed Gateway request"
@@ -125,6 +127,22 @@ def verify(work, artifacts, origin, endpoint, proxy):
     assert count == current[key] and count > 0
     report["physical_chunk"] = {"bucket": bucket, "key": key, "bytes": count, "sha256": digest.hexdigest(),
                                 "interval_ms": chunk_interval(key), "entry_decoded_from_chunk": False}
+    output.write_text(json.dumps(report, indent=2) + "\n")
+
+    # Allow the regular observer's 30-second sampling cycle to reach Monitor.
+    deadline = time.monotonic() + 120
+    while True:
+        summary = client.request("GET", "/api/v1/monitor/platform/log-pipeline", (200,)).payload
+        assert summary["configured"] and summary["deployment_state"] == "enabled"
+        row = summary.get("node") or {}
+        observation = row.get("observation") or {}
+        if (row.get("received_at") and row["node"] == runtime["node"]
+                and observation["node"] == runtime["node"] and observation["sequence"] > 0):
+            break
+        assert time.monotonic() < deadline, "Monitor has no accepted observation from this deployment's log observer"
+        time.sleep(2)
+    report["observer"] = {key: observation[key] for key in ("node", "boot_id", "sequence", "sampled_at")}
+    report["observer"]["received_at"] = row["received_at"]
     output.write_text(json.dumps(report, indent=2) + "\n")
 
 

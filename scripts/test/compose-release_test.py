@@ -405,11 +405,15 @@ esac""",
                 self.assertEqual(persisted[f"ADDP_ELASTICSEARCH_{owner}_USER"], owner.lower())
             self.assertNotIn("ADDP_DATABASE_DEPLOY_PASSWORD", persisted)
 
-            env.update(ADDP_MYSQL_ONLINE_SUITE="full-alternative-logs", ADDP_OBSERVABILITY_LOGS_ENABLED="true")
+            env.update(ADDP_MYSQL_ONLINE_SUITE="full-alternative-logs", ADDP_OBSERVABILITY_LOGS_ENABLED="true",
+                       ADDP_HOST_NODE_NAME="hosted-logs-100-1", LOG_OBSERVER_SYSTEM_URL="http://system-backend:8180",
+                       LOG_OBSERVER_MONITOR_URL="http://monitor-backend:8100")
             subprocess.run([sys.executable, "-c", env_writer], cwd=work, env=env, check=True)
             persisted = dict(line.split("=", 1) for line in path.read_text().splitlines())
             self.assertEqual({key: persisted[key] for key in selected}, selected)
             self.assertEqual(persisted["ADDP_OBSERVABILITY_LOGS_ENABLED"], "true")
+            for key in ("ADDP_HOST_NODE_NAME", "LOG_OBSERVER_SYSTEM_URL", "LOG_OBSERVER_MONITOR_URL"):
+                self.assertEqual(persisted[key], env[key])
 
     def test_full_logs_distinguishes_completed_request_and_physical_chunks(self):
         observer = importlib.import_module("scripts.test.full-alternative-logs-online")
@@ -418,13 +422,13 @@ esac""",
             self.assertIsNone(observer.chunk_interval(key))
         message = {"msg": "http.request.completed", "request_id": "request",
                    "route": "/api/v1/system/auth/context", "method": "GET", "status": 200}
-        event = {"module_name": "system", "role": "backend", "instance_id": "instance",
+        event = {"module_name": "system", "role": "backend", "instance_id": "instance", "node_name": "node",
                  "request_id": "request", "entry_id": "entry", "timestamp": "2026-01-01T00:00:00Z",
                  "message": json.dumps(message)}
-        self.assertEqual(observer.completed_event([event], "instance", "request")["entry_id"], "entry")
-        for wrong in ({"instance_id": "old"}, {"request_id": "foreign"},
+        self.assertEqual(observer.completed_event([event], "instance", "request", "node")["entry_id"], "entry")
+        for wrong in ({"node_name": "another"}, {"instance_id": "old"}, {"request_id": "foreign"},
                       {"message": json.dumps(dict(message, status=403))}):
-            self.assertIsNone(observer.completed_event([dict(event, **wrong)], "instance", "request"))
+            self.assertIsNone(observer.completed_event([dict(event, **wrong)], "instance", "request", "node"))
 
     def test_manager_search_cutover_prebuild_uses_target_deployment_file_and_restores_source(self):
         source = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()

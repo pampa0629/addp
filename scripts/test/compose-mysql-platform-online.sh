@@ -243,6 +243,8 @@ MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)
 export ADDP_OBSERVABILITY_LOGS_ENABLED=false
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs ]]; then
   ADDP_OBSERVABILITY_LOGS_ENABLED=true
+  export ADDP_HOST_NODE_NAME="hosted-logs-${run_id}-${run_attempt}"
+  export LOG_OBSERVER_SYSTEM_URL=http://system-backend:8180 LOG_OBSERVER_MONITOR_URL=http://monitor-backend:8100
 fi
 
 artifacts="${ADDP_ONLINE_ARTIFACT_DIR:?}"
@@ -495,6 +497,8 @@ if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-kafka-cdc-restart", "full-alt
     keys += ("ADDP_INFRA_MESSAGE_PROVIDER",)
 if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-cache-providers", "full-alternative-infra", "full-alternative-logs"}:
     keys += ("ADDP_INFRA_CACHE_PROVIDER",)
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-alternative-logs":
+    keys += ("ADDP_HOST_NODE_NAME", "LOG_OBSERVER_SYSTEM_URL", "LOG_OBSERVER_MONITOR_URL")
 search_owner = os.environ.get("ADDP_MYSQL_SEARCH_OWNER")
 if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs"}:
     indexes = {"catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX",
@@ -1165,13 +1169,24 @@ if all_modules:
             assert loki_env["LOKI_S3_ACCESS_KEY"] and loki_env["LOKI_S3_ACCESS_KEY"] != store["RUSTFS_ACCESS_KEY"]
             assert loki_env["LOKI_S3_SECRET_KEY"] and loki_env["LOKI_S3_SECRET_KEY"] != store["RUSTFS_SECRET_KEY"]
             system = dict(value.split("=", 1) for value in services["system-backend"]["Config"]["Env"])
+            observer = dict(value.split("=", 1) for value in infra["runtime-log-observer"]["Config"]["Env"])
+            node = os.environ["ADDP_HOST_NODE_NAME"]
+            assert observer["ADDP_HOST_NODE_NAME"] == node and observer["LOG_OBSERVER_SERVICE_CLIENT_SECRET"]
+            assert observer["SYSTEM_URL"] == "http://system-backend:8180"
+            assert observer["MONITOR_URL"] == "http://monitor-backend:8100"
+            for name in ("system-backend", "gateway", "monitor-backend"):
+                settings = dict(value.split("=", 1) for value in services[name]["Config"]["Env"])
+                assert settings["ADDP_HOST_NODE_NAME"] == node
+                if name != "gateway":
+                    assert settings["ADDP_LOG_OBSERVER_NODES"] == node
             collector = dict(value.split("=", 1) for value in infra["alloy"]["Config"]["Env"])
             assert system["LOKI_URL"] == "http://runtime-log-api:3100" and system["LOKI_READ_TOKEN"]
             assert collector["LOKI_WRITE_URL"] == "http://runtime-log-api:3100/loki/api/v1/push"
             assert collector["LOKI_WRITE_TOKEN"] and collector["LOKI_WRITE_TOKEN"] != system["LOKI_READ_TOKEN"]
             assert collector["LOKI_WRITE_TOKEN"] not in system.values()
             assert system["LOKI_READ_TOKEN"] not in collector.values()
-            report["central_logs"] = {"services": sorted(required), "bucket": loki_env["LOKI_BUCKET"],
+            report["central_logs"] = {"node": node, "observer_system": observer["SYSTEM_URL"],
+                                      "observer_monitor": observer["MONITOR_URL"], "services": sorted(required), "bucket": loki_env["LOKI_BUCKET"],
                                       "s3_endpoint": loki_env["LOKI_S3_ENDPOINT"], "query_endpoint": system["LOKI_URL"],
                                       "writer_endpoint": collector["LOKI_WRITE_URL"], "s3_principal": loki_env["LOKI_S3_ACCESS_KEY"]}
         if suite in {"full-cache-providers", "full-alternative-infra", "full-alternative-logs"}:
