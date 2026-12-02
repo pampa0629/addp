@@ -290,6 +290,28 @@ class NewHostedWorkflowTest(unittest.TestCase):
                 bad=copy.deepcopy(good);bad['targets'][name][key]=value
                 with self.subTest(name=name,key=key),self.assertRaises(m.SuiteError):m.check_physical(bad,good['sources'],{},'a'*64,[name])
 
+    def test_first_terminal_bytes_survive_a_wrong_execution_owner(self):
+        class ChangedOwner(Client):
+            def request(self, method, path, expected, body=None, headers=None):
+                response = super().request(method, path, expected, body, headers)
+                if method == 'GET' and path.startswith(self.corrupt_path):
+                    response.payload['triggered_by'] = 34
+                    self.terminal = json.dumps(response.payload, indent=2).encode() + b'\n'
+                    response.raw = self.terminal
+                return response
+
+        for module, path in (('develop', '/api/v1/develop/executions/'),
+                             ('monitor', '/api/v1/monitor/executions/by-execution-id/')):
+            with self.subTest(module=module):
+                directory = self.root/module
+                self.env['ADDP_ONLINE_ARTIFACT_DIR'] = str(directory)
+                client = ChangedOwner()
+                client.corrupt_path = path
+                with self.assertRaisesRegex(m.SuiteError, 'execution owner'):
+                    self.run_case(client)
+                original = directory/'point-density-terminal-responses'/f'01-{module}.json'
+                self.assertEqual(original.read_bytes(), client.terminal)
+
     def test_raw_terminal_inventory_and_sizes_are_strict(self):
         self.run_case()
         self.assertEqual(len(list((self.root/'evidence').glob('entry-*.json'))),12)
