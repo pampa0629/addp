@@ -16,7 +16,7 @@ Transfer 不再维护私有 reader / writer 插件体系。engine-native、格�
 
 - table 数据流与 native／encoded single、multi、whole 的入口组合见[table 主路径](design.md#四table-transfer-主路径)。
 - 字段投影、重命名、默认值、decimal 精度及 `project`／`passthrough` 分工见[field_mapping 正文](transfer-基本概念及配置说明.md#五field_mapping-transform)，格式与数据类型职责沿[格式能力规范](../../docs/spec/addp数据类型与格式能力规范.md)。
-- 未完成项与实施前置条件见[后续能力清单](../../docs/next/transfer后续能力清单.md)，不将归档中的扩展设想列为现行能力。
+- 未完成项与实施前置条件见[后续能力清单](../../docs/plan/transfer后续能力清单.md)，不将归档中的扩展设想列为现行能力。
 - 标准入口与环境前提见[README 门禁说明](../README.md#常规模块与专项门禁)，固定版本、失败与修复、清理及未覆盖项见[分版本证据索引](../CLAUDE.md#专项约束与分版本证据)。
 
 本页不保存固定版本运行通过记录。架构归属或数据流说明不能替代真实权限、源读／目标写、恢复与清理验收；未运行、失败、跳过或未覆盖项不计为通过。

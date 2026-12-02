@@ -16,7 +16,7 @@ Transfer 只负责 planner / executor 编排、批大小、checkpoint 观测、�
 ## 现行能力与验证导航
 
 - 原生目标的当前写侧与限制见[配置正文](transfer-基本概念及配置说明.md#已接入的原生目标写侧)，格式读写见[格式支持](transfer-基本概念及配置说明.md#33-格式)；不在归档重复维护“已接入”清单。
-- Doris Stream Load、ClickHouse 原生批量接口等待评估增强及未支持范围统一见[通用目标与执行增强](../../docs/next/transfer后续能力清单.md#五通用目标与执行增强)，不以现有 SQL INSERT 证明这些增强通过。
+- Doris Stream Load、ClickHouse 原生批量接口等待评估增强及未支持范围统一见[通用目标与执行增强](../../docs/plan/transfer后续能力清单.md#五通用目标与执行增强)，不以现有 SQL INSERT 证明这些增强通过。
 - 引擎能力与格式能力分别沿[能力声明规范](../../docs/spec/addp引擎能力声明规范.md)、[数据类型与格式能力规范](../../docs/spec/addp数据类型与格式能力规范.md)。
 - 标准入口与环境前提见[README 门禁说明](../README.md#常规模块与专项门禁)，固定版本、失败与修复、清理及未覆盖项见[分版本证据索引](../CLAUDE.md#专项约束与分版本证据)。
 

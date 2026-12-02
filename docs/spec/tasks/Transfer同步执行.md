@@ -498,7 +498,7 @@ API 沿现有 alert-rules 的 CRUD，增加 backlog_threshold 和只读 CDC 评�
 
 - `supports_cancel` 是整个 `sync` task type 的 TaskProvider 能力，在 bounded execution 也具备真实取消前必须继续为 `false`，不得注册标准 execution cancel endpoint。
 
-当前不提供 execution 级 cancel/stop API，`transfer.task.cancel` 在 Manifest 中仍为 disabled；已有任务级 Stop 不代表该 Permission 已启用或 TaskProvider 取消能力已开放。两类后续事项分别见[bounded 取消规划](../../next/transfer后续能力清单.md#一bounded-同步)和[标准取消规划](../../next/transfer后续能力清单.md#四continuous-运行时与观测)。
+当前不提供 execution 级 cancel/stop API，`transfer.task.cancel` 在 Manifest 中仍为 disabled；已有任务级 Stop 不代表该 Permission 已启用或 TaskProvider 取消能力已开放。两类后续事项分别见[bounded 取消规划](../../plan/transfer后续能力清单.md#一bounded-同步)和[标准取消规划](../../plan/transfer后续能力清单.md#四continuous-运行时与观测)。
 
 #### 停止与清理验收边界
 

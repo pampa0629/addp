@@ -13,7 +13,7 @@
 - `docs/spec/addp引擎插件接口规范.md`
 - `docs/spec/addp引擎能力声明规范.md`
 - `transfer/docs/transfer-任务语义与同步模式.md`
-- `docs/next/transfer后续能力清单.md`
+- `docs/plan/transfer后续能力清单.md`
 
 Oracle Spatial、FileGDB/PGeo 和普通 Oracle CDC 的既有能力以正式格式/引擎规范为准，不构成 ArcGIS SDE 验收。
 

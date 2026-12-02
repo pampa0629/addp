@@ -3,7 +3,7 @@
 平台数据库准备由根发布入口调用 Transfer。Backend、有界和持续 Worker 使用同一平台运行身份，核验模块与 Common 版本。采集源和写入目标仍由任务配置选择。同步位点、死信与租约的所属范围保持一致。
 
 
-阅读导航：[当前支持矩阵与任务语义](docs/transfer-任务语义与同步模式.md#三当前支持矩阵)、[后续能力清单](../docs/next/transfer后续能力清单.md)、[执行规则](#执行规则)、[正式契约导航](README.md#正式契约)、[数据库与 Worker 启动](#数据库启动所有权)、[开发与验证](#开发与验证)。
+阅读导航：[当前支持矩阵与任务语义](docs/transfer-任务语义与同步模式.md#三当前支持矩阵)、[后续能力清单](../docs/plan/transfer后续能力清单.md)、[执行规则](#执行规则)、[正式契约导航](README.md#正式契约)、[数据库与 Worker 启动](#数据库启动所有权)、[开发与验证](#开发与验证)。
 
 ## 模块定位
 
@@ -191,7 +191,7 @@ Develop 完整当次工作流表格也走同一导出会话和 bounded `sync`：
 - `transfer.capture_resources` 保持 engine-neutral generation 主事实，provider 私有资源归对应一对一子表，不在 generic 主表恢复 provider 字段或使用伪资源占位；字段、ownership 与级联关系见[Capture 资源登记](docs/数据库架构.md#六cdc-capture-generation-与资源登记)，生成与清理身份沿[捕获资源所有权与登记](../docs/spec/tasks/Transfer数据库CDC.md#捕获资源所有权与登记)。任务只使用唯一 `DatabaseCDCTaskSpec`，provider 必须由 System Engine 解析，不能用配置形态推断；PostgreSQL/MySQL/Oracle 共用唯一 capture supervisor、continuous worker、API、capability 和 Console 路线。
 - 任务级源端槽／WAL 与 Debezium 事件捕获延迟沿[PostgreSQL 任务源端指标](../docs/spec/tasks/Transfer数据库CDC.md#postgresql-任务源端指标)，消息缓冲沿[任务消息缓冲持续观测](../docs/spec/tasks/Transfer数据库CDC.md#任务消息缓冲持续观测)；三者由 Capture 后台维护当前 generation 的独立有效期，不从运行资源汇总推断。源 SQL、定向 Jolokia、安全 DTO 与 CAS 持久化复用 `make test-transfer-backend`、`make test-transfer-postgres`，部署端口／白名单沿 `make test-dev-lifecycle` 和 `make test-monitor-metrics-config`，Monitor／Console 页面沿各自 CDC 浏览器门禁；这些检查不替代应用部署后的真实任务采样。
 - 数据库 CDC Pause 不停止 connector，风险观测沿[暂停与保留窗口](../docs/spec/tasks/Transfer数据库CDC.md#暂停与保留窗口)；Stop 不可逆，服务端确认、源身份核验与清理顺序沿[停止确认与清理顺序](../docs/spec/tasks/Transfer数据库CDC.md#停止确认与清理顺序)，永久终态和失败重试见[恢复资格与终态判定](../docs/spec/tasks/Transfer数据库CDC.md#恢复资格与终态判定)。业务数据与执行／审计保留、真实停止及清理证据统一见[保留对象与清理验收](../docs/spec/tasks/Transfer数据库CDC.md#保留对象与清理验收)，不以状态或请求成功替代验收。
-- 数据库 CDC 固定使用 Debezium Connect 3.6.0.Final schemaless JSON，操作归一化、源类型与编码统一见[CDC 正式契约](../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)。Oracle Spatial 按冻结 XY/XYZ 维度使用 generation-owned WKB BLOB／GeoJSON CLOB，再由同一 adapter 输出 EWKB，内部载体不开放普通业务 LOB；详情见[Oracle CDC 配置](docs/transfer-基本概念及配置说明.md#oracle-cdc)。协议错误不推进 offset，schema drift 以 `schema_change_blocked` 阻塞，审批条件与显式恢复见[Schema drift 与审批恢复](docs/transfer-基本概念及配置说明.md#schema-drift-与审批恢复)。未支持项及增强规划见[当前限制](docs/transfer-基本概念及配置说明.md#cdc-未支持项与运行事实)与[后续能力清单](../docs/next/transfer后续能力清单.md#三数据库-cdc)；源捕获维度不代表目标写入维度或真实验收通过，已有范围与缺口见[Oracle 验收边界](docs/transfer-基本概念及配置说明.md#oracle-既有验证与验收边界)和[专项入口说明](README.md#oracle-cdc-专项入口缺口)。
+- 数据库 CDC 固定使用 Debezium Connect 3.6.0.Final schemaless JSON，操作归一化、源类型与编码统一见[CDC 正式契约](../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)。Oracle Spatial 按冻结 XY/XYZ 维度使用 generation-owned WKB BLOB／GeoJSON CLOB，再由同一 adapter 输出 EWKB，内部载体不开放普通业务 LOB；详情见[Oracle CDC 配置](docs/transfer-基本概念及配置说明.md#oracle-cdc)。协议错误不推进 offset，schema drift 以 `schema_change_blocked` 阻塞，审批条件与显式恢复见[Schema drift 与审批恢复](docs/transfer-基本概念及配置说明.md#schema-drift-与审批恢复)。未支持项及增强规划见[当前限制](docs/transfer-基本概念及配置说明.md#cdc-未支持项与运行事实)与[后续能力清单](../docs/plan/transfer后续能力清单.md#三数据库-cdc)；源捕获维度不代表目标写入维度或真实验收通过，已有范围与缺口见[Oracle 验收边界](docs/transfer-基本概念及配置说明.md#oracle-既有验证与验收边界)和[专项入口说明](README.md#oracle-cdc-专项入口缺口)。
 - 审批补扫使用 request 级持久化 claim，接管、迟到结果拒绝及 `TRANSFER_META_SCAN_CLAIM_TTL` 与 HTTP 超时约束统一见[CDC 契约](../docs/spec/tasks/Transfer数据库CDC.md#审批补扫-claim-接管与失败)和[数据库 claim 边界](docs/数据库架构.md#审批补扫-claim-与失败边界)。GET 始终只读；真实 Meta API 提交失败为终态 `failed`，不自动重试，也不回滚已应用变更。审批权限与显式 Resume 沿[审批与恢复](docs/数据库架构.md#审批与显式恢复)，提交／完成的区别及安全 DTO 沿[公共观测与验收](docs/数据库架构.md#schema-change-公共观测与验收)。
 
 #### 任务删除与物理清理
@@ -289,7 +289,7 @@ CDC 捕获资源名沿全局 `apply_identity`／generation 生成，源端同名
 - ArcGIS 格式集成：原生依赖、Runtime、Business Oracle、样本、临时对象权限与部分运行边界见[ArcGIS 专项](README.md#arcgis-开放格式专项)。
 - Oracle CDC：两类显式开关用例的标准入口缺口、环境与故障窗口见[专项入口缺口](README.md#oracle-cdc-专项入口缺口)；普通门禁成功或未激活用例的跳过不计为这两类实测通过，不以直接语言命令替代标准入口。
 
-真实 T4 的专用身份、最小权限与独占部署遵循[Online 规范](../docs/spec/testing/T4-Online验收规范.md)，不复用个人开发服务或扩大生产权限。以下分版本证据只适用于所列源码和运行尝试，不代表当前 HEAD 已重跑；标准门禁、runner 回归、实际运行与历史结论分别认定，未运行、失败、跳过和未覆盖项不计为通过。各后续增强的独有验收边界见[清单验收范围与证据](../docs/next/transfer后续能力清单.md#六验收范围与证据)。
+真实 T4 的专用身份、最小权限与独占部署遵循[Online 规范](../docs/spec/testing/T4-Online验收规范.md)，不复用个人开发服务或扩大生产权限。以下分版本证据只适用于所列源码和运行尝试，不代表当前 HEAD 已重跑；标准门禁、runner 回归、实际运行与历史结论分别认定，未运行、失败、跳过和未覆盖项不计为通过。各后续增强的独有验收边界见[清单验收范围与证据](../docs/plan/transfer后续能力清单.md#六验收范围与证据)。
 
 常用日志：
 
@@ -507,7 +507,7 @@ T3 使用真实 Transfer 页面、Router 和共享导航桥，但权限会话与
 - [Checkpoint 恢复分级](docs/transfer-基本概念及配置说明.md#恢复分级)
 - [当前架构设计](docs/design.md)
 - [当前支持矩阵与任务语义](docs/transfer-任务语义与同步模式.md#三当前支持矩阵)
-- [Transfer 后续能力清单](../docs/next/transfer后续能力清单.md)
+- [Transfer 后续能力清单](../docs/plan/transfer后续能力清单.md)
 - [转换器架构分析（历史归档）](docs/transfer转换器架构分析.md)
 - [高性能分析（历史归档）](docs/transfer高性能分析.md)
 - [transfer.transfer_tasks 表](docs/tables/tasks表.md)

@@ -4,7 +4,7 @@
 
 更新时间：2026-11-01
 
-本文定义 Transfer `sync` 任务的稳定语义、执行边界、状态所有权和当前支持范围。配置字段和类型矩阵见[配置说明](transfer-基本概念及配置说明.md)，API 入口、身份与动作权限见[任务表](tables/tasks表.md#五api)；公共任务与 execution 字段以 [ADDP 任务体系规范](../../docs/spec/addp任务体系规范.md) 为准；尚未实现的能力见 [Transfer 后续能力清单](../../docs/next/transfer后续能力清单.md)。
+本文定义 Transfer `sync` 任务的稳定语义、执行边界、状态所有权和当前支持范围。配置字段和类型矩阵见[配置说明](transfer-基本概念及配置说明.md)，API 入口、身份与动作权限见[任务表](tables/tasks表.md#五api)；公共任务与 execution 字段以 [ADDP 任务体系规范](../../docs/spec/addp任务体系规范.md) 为准；尚未实现的能力见 [Transfer 后续能力清单](../../docs/plan/transfer后续能力清单.md)。
 
 阅读导航：[触发身份与调度授权](#触发身份与调度授权)、[状态与恢复](#五状态checkpoint-与-replay)、[业务 Kafka 与 DLQ](#62-业务-kafka)、[continuous 生命周期](#64-生命周期)、[诊断与恢复窗口](#65-诊断与恢复窗口)、[验证范围](#十一验证范围)。
 

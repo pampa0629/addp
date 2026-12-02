@@ -89,5 +89,5 @@ ad-hoc-only execution 不要求存在任务定义或声明 TaskProvider capabili
 ## 与相关文档的关系
 
 - Meta 扫描任务细节见 [元数据扫描机制规范](addp元数据扫描机制规范.md)。
-- Transfer 稳定任务语义以本文、[Transfer 任务语义与同步模式](../../transfer/docs/transfer-任务语义与同步模式.md) 和 [Transfer 模块基本概念及配置说明](../../transfer/docs/transfer-基本概念及配置说明.md) 为准；尚未实现的能力统一记录在 [Transfer 后续能力清单](../next/transfer后续能力清单.md)。
+- Transfer 稳定任务语义以本文、[Transfer 任务语义与同步模式](../../transfer/docs/transfer-任务语义与同步模式.md) 和 [Transfer 模块基本概念及配置说明](../../transfer/docs/transfer-基本概念及配置说明.md) 为准；尚未实现的能力统一记录在 [Transfer 后续能力清单](../plan/transfer后续能力清单.md)。
 - Manager 派生产物任务内部语义见[快显实现规范](../../manager/docs/快显实现规范.md)和[向量化能力说明](../../manager/docs/向量化能力说明.md)。

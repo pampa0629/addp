@@ -141,7 +141,7 @@ container child table transfer 已进入主链路：容器 item 仍保持 `data_
 
 ### 尚未完成的增强
 
-后续增强的当前缺口、未支持项及实施前置条件统一由[后续能力清单](../../docs/next/transfer后续能力清单.md)维护，按以下主题查阅：[Bounded 同步](../../docs/next/transfer后续能力清单.md#一bounded-同步)、[业务 Kafka](../../docs/next/transfer后续能力清单.md#二业务-kafka)、[数据库 CDC](../../docs/next/transfer后续能力清单.md#三数据库-cdc)、[Continuous 运行时与观测](../../docs/next/transfer后续能力清单.md#四continuous-运行时与观测)、[通用目标与执行增强](../../docs/next/transfer后续能力清单.md#五通用目标与执行增强)。现有能力的可执行组合仍以[当前支持矩阵](transfer-任务语义与同步模式.md#三当前支持矩阵)和相应 Provider 声明为准。
+后续增强的当前缺口、未支持项及实施前置条件统一由[后续能力清单](../../docs/plan/transfer后续能力清单.md)维护，按以下主题查阅：[Bounded 同步](../../docs/plan/transfer后续能力清单.md#一bounded-同步)、[业务 Kafka](../../docs/plan/transfer后续能力清单.md#二业务-kafka)、[数据库 CDC](../../docs/plan/transfer后续能力清单.md#三数据库-cdc)、[Continuous 运行时与观测](../../docs/plan/transfer后续能力清单.md#四continuous-运行时与观测)、[通用目标与执行增强](../../docs/plan/transfer后续能力清单.md#五通用目标与执行增强)。现有能力的可执行组合仍以[当前支持矩阵](transfer-任务语义与同步模式.md#三当前支持矩阵)和相应 Provider 声明为准。
 
 ### 架构说明与验收范围
 
@@ -154,4 +154,4 @@ container child table transfer 已进入主链路：容器 item 仍保持 `data_
 | 固定版本证据、失败与修复、清理及未覆盖项 | [分版本证据索引](../CLAUDE.md#专项约束与分版本证据)：分别认定所列源码与运行尝试，不作为当前 HEAD 已重跑的证明。 |
 | 操作、身份与结果核对 | [任务表 API](tables/tasks表.md#五api)、[快速开始验证](快速开始.md#五开发验证)、[任务语义验证范围](transfer-任务语义与同步模式.md#十一验证范围)：区分用户与 TaskProvider 服务身份、对应 Permission 和完整执行链路。 |
 
-目标数据、原子提交、来源隔离、真实停止／恢复与清理须按对应场景核验；未运行、失败、跳过或未覆盖项不计为通过。各后续增强的独有验收边界见[清单验收范围与证据](../../docs/next/transfer后续能力清单.md#六验收范围与证据)。
+目标数据、原子提交、来源隔离、真实停止／恢复与清理须按对应场景核验；未运行、失败、跳过或未覆盖项不计为通过。各后续增强的独有验收边界见[清单验收范围与证据](../../docs/plan/transfer后续能力清单.md#六验收范围与证据)。
