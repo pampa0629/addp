@@ -169,8 +169,8 @@ async function saveChange(page, sample, phase, credentials) {
       [initialKey]: '初始连接数', [validationKey]: '预热验证方式' }[key]
     const item = dialog.locator('.el-form-item').filter({ hasText: label })
     if (key === validationKey) {
-      await item.getByRole('combobox').click()
-      await frame.getByRole('option', { name: value === 'select_1' ? 'SELECT 1' : '驱动探活', exact: true }).click()
+      await item.locator('.el-select__wrapper').click({ timeout: responseTimeout })
+      await frame.getByRole('option', { name: value === 'select_1' ? 'SELECT 1' : '驱动探活', exact: true }).click({ timeout: responseTimeout })
       continue
     }
     const input = [idleKey, openKey, idleSecondsKey, lifetimeKey, initialKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
