@@ -205,6 +205,30 @@ test('shows the actual missing-table preparation failure with an actionable corr
   await expect(diagnostic.getByRole('link', { name: '查看监控错误详情', exact: true })).toBeVisible()
 })
 
+for (const [reason, explanation, action] of [
+  ['source_reference_unavailable', '来源引用与本次查询可用的数据源不匹配', '双击目标表'],
+  ['query_preparation_timeout', '运行时在准备查询时超时', '驱动启动和数据源连接耗时']
+]) test(`shows Spark preparation guidance for ${reason}`, async ({ page }) => {
+  const runtime = structuredClone(DUCKDB_RUNTIME)
+  Object.assign(runtime, { engine_type: 'spark', name: 'Business Spark' })
+  runtime.capabilities.compute.query.identifier_quotes.sql = '`'
+  const timeout = reason === 'query_preparation_timeout'
+  await installMockBackend(page, { resultKind: 'table', engines: [runtime], failureStatus: timeout ? 'timeout' : 'failed',
+    errorDetails: { code: timeout ? 'timeout' : reason,
+      diagnostic: { schema_version: 'addp.execution-failure/v3', stage: 'preparation', reason },
+      message: 'private runtime body' } })
+  await page.goto('/sql')
+  await expect(page.locator('.engine-select')).toContainText('Business Spark')
+  await page.locator('.monaco-editor-container .inputarea').press('ControlOrMeta+A')
+  await page.keyboard.insertText('SELECT `SmID` FROM business_postgresql.public.farmland LIMIT 1')
+  await page.getByRole('button', { name: '执行', exact: true }).click()
+  const panel = page.locator('.execution-failure')
+  await expect(panel).toContainText('准备执行')
+  await expect(panel).toContainText(explanation)
+  await expect(panel).toContainText(action)
+  await expect(panel).not.toContainText('private runtime body')
+})
+
 for (const [code, reason, explanation, action] of [
   ['sqlstate_42702', 'ambiguous_column', '字段名存在歧义', '数据表名或别名前缀'],
   ['sqlstate_42883', 'function_or_operator_not_found', '函数或运算符不存在', '参数数量和参数类型'],
@@ -967,6 +991,7 @@ async function installMockBackend(page, {
   resultRows,
   currentResultRows = resultRows,
   errorDetails,
+  failureStatus = 'failed',
   executionType = 'query',
   locale = 'zh-cn',
   executionMetadata = {}
@@ -1134,7 +1159,7 @@ async function installMockBackend(page, {
       return fulfillJSON(route, { execution_id: EXECUTION_ID })
     }
     if (path === `/api/v1/develop/executions/${EXECUTION_ID}` || path === `/api/v1/develop/executions/${EXECUTION_ID}/result`) {
-      if (errorDetails) return fulfillJSON(route, { execution_id: EXECUTION_ID, module: 'develop', task_type: executionType, status: 'failed', progress: 100, execution_time_ms: 0, metadata: executionMetadata, error_details: errorDetails })
+      if (errorDetails) return fulfillJSON(route, { execution_id: EXECUTION_ID, module: 'develop', task_type: executionType, status: failureStatus, progress: 100, execution_time_ms: 0, metadata: executionMetadata, error_details: errorDetails })
       return fulfillJSON(route, { ...executionResult(resultKind, path.endsWith("/result") ? currentResultRows : resultRows), module: "develop", task_type: executionType })
     }
 

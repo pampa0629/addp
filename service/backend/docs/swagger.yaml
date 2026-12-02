@@ -4974,6 +4974,12 @@ paths:
           description: 已创建的瓦片服务 | Created tile service
           schema:
             $ref: '#/definitions/github_com_addp_service_internal_models.TileServiceDTO'
+        "409":
+          description: 瓦片服务名已被占用 | Tile service name already in use
+          schema:
+            additionalProperties:
+              type: string
+            type: object
       summary: 创建瓦片服务 | Create tile service
       tags:
       - TileService

@@ -51,14 +51,10 @@ env PATH="/实际的Node安装目录/bin:$PATH" bash scripts/dev/start.sh -syste
 bash scripts/infra/up.sh
 ```
 
-此脚本自动完成:
-- 启动 PostgreSQL (addp-postgres)、Redis (addp-redis)、FalkorDB (addp-falkordb)、MinIO (addp-minio)、Meilisearch (addp-meilisearch) 等容器
-- 默认宿主机端口被占用时自动选择空闲端口并打印实际地址；容器内部地址不变
-- 创建模块的 PostgreSQL 命名空间。Meta 的表和约束在部署准备阶段建立
-- 初始化 MinIO buckets 和 Redis 配置
-- 检查 Meilisearch API 健康；各 Owner 模块自行创建和配置业务索引
+核心容器、端口选择、Schema 与桶初始化、Redpanda 一次性初始化及探针范围见 [Infra up.sh](../../scripts/infra/docs/生命周期脚本.md#upsh)。Meta 的表和约束在部署准备阶段建立，各 Owner 自行初始化业务索引。Redis 初始化脚本是独立检查入口，标准启动检查 Redis 健康。应用权限、业务结果和可选观测分别按各自入口验收。
 
-检查基础设施状态:
+检查基础设施状态：
+
 ```bash
 bash scripts/infra/status.sh
 ```
@@ -94,7 +90,7 @@ bash scripts/dev/start.sh
 
 开发启动的采集恢复与监控摘要遵循[运行观测规范的统一部署分组](../spec/addp平台运行观测规范.md#采集来源统一部署分组2026-11-04)。
 
-- **本地全量启动或重启**。使用无参数或 `-all` 的 `start.sh`／`restart.sh` 时，启动脚本在刷新部署事实前显式选择主机、Infra／Business 的引擎来源及 Infra 的 CDC 组件来源，只恢复已启用且通过原安装校验的来源。健康来源保持原状。首次安装、迁移、账号或配置变更由部署者显式应用。[指标中心与来源](../../scripts/infra/docs/指标中心与来源.md)
+- **本地全量启动或重启**。使用无参数或 `-all` 的 `start.sh`／`restart.sh` 时，启动脚本在刷新部署事实前显式选择 host、infra、business 三个作用域，按[统一采集入口](../../scripts/infra/metrics-sources.py)的来源登记逐项核验，只恢复已启用且通过原安装校验的来源。健康来源保持原状。首次安装、迁移、账号或配置变更由部署者显式应用。[指标中心与来源](../../scripts/infra/docs/指标中心与来源.md)
 - **局部模块启动或重启**。单模块、多模块选择和 Hosted 精确进程入口均跳过这项跨来源恢复与末尾监控摘要。
 - **显式主机恢复**。只需恢复既有主机来源时，由部署者在仓库根目录运行 `./scripts/infra/host-metrics.sh recover`。安装证明必须有效，且只能启动完全匹配证明的既有停止容器。证明失效或组件缺失时须显式重新应用。仅选择 Infra／Business 的引擎恢复不处理主机。
 

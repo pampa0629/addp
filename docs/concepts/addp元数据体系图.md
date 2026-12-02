@@ -240,10 +240,4 @@ Manager 刷新和预览补齐只能要求 Meta 对目标 engine / node / item �
 ## 相关文档
 
 - [返回核心概念关系图](addp核心概念关系图.md)
-- [ADDP 数据项体系图](addp数据项体系图.md)
-- [ADDP 数据类型和格式体系图](addp数据类型和格式体系图.md)
-- [ADDP 元数据扫描机制规范](../spec/addp元数据扫描机制规范.md)
-- [ADDP 元数据 attributes 规范](../spec/addp元数据attributes规范.md)
-- [ADDP 数据项探测器规范](../spec/addp数据项探测器规范.md)
-- [ADDP 数据类型与格式能力规范](../spec/addp数据类型与格式能力规范.md)
 - [Meta 模块详情](../../meta/CLAUDE.md)

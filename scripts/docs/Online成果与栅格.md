@@ -12,7 +12,7 @@
 
 专题导航：[Manager 文件与预览](../../docs/spec/testing/scenarios/Manager文件与预览.md) · [矢量拓扑持久化](../../docs/spec/testing/scenarios/矢量拓扑持久化.md) · [栅格工作流](../../docs/spec/testing/scenarios/栅格工作流.md#raster-workflow) · [邻域统计与 IDW](../../docs/spec/testing/scenarios/邻域统计与IDW.md) · [分区统计](../../docs/spec/testing/scenarios/分区统计.md) · [点线密度](../../docs/spec/testing/scenarios/点线密度.md) · [DEM 曲率与地形指标](../../docs/spec/testing/scenarios/DEM曲率与地形指标.md) · [D8 水文分析](../../docs/spec/testing/scenarios/D8水文分析.md) · [分类栅格与形态处理](../../docs/spec/testing/scenarios/分类栅格与形态处理.md) · [栅格采样](../../docs/spec/testing/scenarios/栅格采样.md) · [整幅栅格百分位统计](../../docs/spec/testing/scenarios/整幅栅格百分位统计.md) · [邻近距离](../../docs/spec/testing/scenarios/邻近距离.md) · [DEM 通视与可视域](../../docs/spec/testing/scenarios/DEM通视与可视域.md)。
 
-[Manager 固定版本](#manager-固定版本证据)与[栅格固定版本](#固定版本证据)只覆盖所列源码、运行尝试和当次清理；后续已审计结果见[栅格验收基线](../../docs/next/栅格算子体系后续专题.md#二当前验收基线)。容量矩阵是通过条件，早期未注明源码的准备记录不能作为当前版本结果。Runner、Native、Linux、Hosted 和真实页面证据分别记账，未运行、失败、跳过或未覆盖项不计为通过；本次文档整理未运行或刷新任何验收。
+[Manager 固定版本](#manager-固定版本证据)与[栅格固定版本](#固定版本证据)只覆盖所列源码、运行尝试和当次清理；后续已审计结果见[栅格验收基线](../../docs/plan/栅格算子体系后续专题.md#二当前验收基线)。容量矩阵是通过条件，早期未注明源码的准备记录不能作为当前版本结果。Runner、Native、Linux、Hosted 和真实页面证据分别记账，未运行、失败、跳过或未覆盖项不计为通过；本次文档整理未运行或刷新任何验收。
 
 ## Manager 内部产物与内容边界
 
@@ -69,7 +69,7 @@ Business owner `online-raster-minio-fixture.py` 管理两套 tmpfs MinIO，凭�
 
 #### 固定版本证据
 
-原 suite 的四种单波段聚合、多波段 mean、旋转网格多波段 sum、波段选择、孔洞／分离面片、旋转网格与四邻接／自接触轮廓、批量 create/replace、拒写及两类发布后清理故障已通过[Hosted T4 38589484655](https://github.com/pampa0629/addp/actions/runs/38589484655)，运行版本 `44e246a5a`；后续固定版本证据与各自边界见[栅格验收基线](../../docs/next/栅格算子体系后续专题.md#二当前验收基线)。
+原 suite 的四种单波段聚合、多波段 mean、旋转网格多波段 sum、波段选择、孔洞／分离面片、旋转网格与四邻接／自接触轮廓、批量 create/replace、拒写及两类发布后清理故障已通过[Hosted T4 38589484655](https://github.com/pampa0629/addp/actions/runs/38589484655)，运行版本 `44e246a5a`；后续固定版本证据与各自边界见[栅格验收基线](../../docs/plan/栅格算子体系后续专题.md#二当前验收基线)。
 
 该次固定版本保留原成功与失败场景，总计 55 轮浏览器、40 份最终 COG，预算为 1740 秒；报告保存 45 次已确认写入的三方正整数大小、14 次独立切片自动扫描、当前 derive、只读轮廓及清理证据。这些统计不作为当前登记总数或后续扩展的通过证明。
 
@@ -109,7 +109,7 @@ Native oracle 自动发现于 `make test-geopython-workflow`，身份夹具与�
 
 ### 独立持久化专项
 
-本节列出的五个专项，其身份、隔离部署、独立预算与清理要求统一见[独立持久化专项公共前提](../../docs/spec/testing/scenarios/Manager与空间成果.md#独立持久化专项公共前提)，各项独有断言见对应正式场景；Runner／Native 分层与专项命令统一见[验证入口](../../docs/spec/testing/scenarios/Manager与空间成果.md#独立持久化专项验证入口)。固定版本结果与未覆盖范围统一见[验收基线](../../docs/next/栅格算子体系后续专题.md#二当前验收基线)；入口登记、早期准备和真实 Hosted 分别记账，不外推为当前 HEAD 通过。
+本节列出的五个专项，其身份、隔离部署、独立预算与清理要求统一见[独立持久化专项公共前提](../../docs/spec/testing/scenarios/Manager与空间成果.md#独立持久化专项公共前提)，各项独有断言见对应正式场景；Runner／Native 分层与专项命令统一见[验证入口](../../docs/spec/testing/scenarios/Manager与空间成果.md#独立持久化专项验证入口)。固定版本结果与未覆盖范围统一见[验收基线](../../docs/plan/栅格算子体系后续专题.md#二当前验收基线)；入口登记、早期准备和真实 Hosted 分别记账，不外推为当前 HEAD 通过。
 
 `make test-online ONLINE_SUITE=raster-focal-statistics-persistence` 验证邻域统计的六条 COG 保存链、跨块完整像元／mask、严格三方大小、精确自动扫描、当前执行血缘，非法波段／窗口失败不得发布或新增扫描。固定版本 `fe0d7cc8e` 的[独立 Hosted](https://github.com/pampa0629/addp/actions/runs/39228689716/job/117981136802) 已通过并经归档审计，预检／业务 359770 毫秒，完整结果见[邻域统计正式场景](../../docs/spec/testing/scenarios/邻域统计与IDW.md#raster-focal-statistics-persistence)；同源 Linux 全量 1251 项及 Platform 均通过。
 
@@ -135,4 +135,4 @@ Runner／Native 命令、聚合归属及隔离身份夹具 Go T1 见[容量验�
 
 独立手工入口为 `make test-online ONLINE_SUITE=raster-stream-to-vector-d8-persistence`，复用隔离 Hosted、NFS、同源默认入口产品 Runtime 和普通 User 原 12 项权限。Hosted 触发与证据核对由专门 CI 会话协调；入口登记与本地准备结果不等于 Hosted 已执行或通过。
 
-Runner／Native 入口与实际准备范围见[D8 正式场景](../../docs/spec/testing/scenarios/D8水文分析.md#d8-河网转矢量线独立-hosted-验收)；尚待已审计 Hosted 结果的范围见[D8 后续事项](../../docs/next/栅格算子体系后续专题.md#三后续工作)。完整保存链、准确失败及工作目录／NFS／部署／Infra 清理按正式场景验收。失败须零发布、零新增扫描血缘，清理仍为验收前提；数值极限继续单列 Native，不计 UI 或容量，未执行、失败或未覆盖项不能计为通过。
+Runner／Native 入口与实际准备范围见[D8 正式场景](../../docs/spec/testing/scenarios/D8水文分析.md#d8-河网转矢量线独立-hosted-验收)；尚待已审计 Hosted 结果的范围见[D8 后续事项](../../docs/plan/栅格算子体系后续专题.md#三后续工作)。完整保存链、准确失败及工作目录／NFS／部署／Infra 清理按正式场景验收。失败须零发布、零新增扫描血缘，清理仍为验收前提；数值极限继续单列 Native，不计 UI 或容量，未执行、失败或未覆盖项不能计为通过。

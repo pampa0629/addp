@@ -29,7 +29,7 @@
         },
         "responses": {
           "400": {
-            "description": "Invalid or unsupported query / 查询无效或不支持",
+            "description": "Invalid or unsupported query, including a source reference outside the mounted catalogs (query_source_not_authorized) / 查询无效、不受支持或来源引用与当前挂载不匹配",
             "content": {
               "application/json": {
                 "schema": {
@@ -528,6 +528,7 @@
         "additionalProperties": false,
         "required": [
           "query_id",
+          "target_engine_version",
           "sources",
           "engine_read_scope",
           "read_set"
@@ -537,19 +538,28 @@
             "type": "string",
             "format": "uuid"
           },
+          "target_engine_version": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
           "sources": {
             "type": "array",
             "items": {
               "type": "object",
               "required": [
                 "engine_id",
-                "engine_type"
+                "engine_type",
+                "version"
               ],
               "additionalProperties": false,
               "properties": {
                 "engine_id": {
                   "type": "integer",
                   "minimum": 1
+                },
+                "version": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
                 },
                 "engine_type": {
                   "type": "string",

@@ -24,10 +24,7 @@ def _relation_row(connection, sql, parameters):
 def _relation(connection, source, schema, table):
     if source['engine_type'] == 'postgresql':
         return _relation_row(connection, """SELECT c.relkind='r' AND a.amname='heap'
-            AND NOT c.relrowsecurity AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute att
-                JOIN pg_catalog.pg_type typ ON typ.oid=att.atttypid
-                JOIN pg_catalog.pg_namespace tn ON tn.oid=typ.typnamespace
-                WHERE att.attrelid=c.oid AND att.attnum>0 AND NOT att.attisdropped AND tn.nspname<>'pg_catalog') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i
+            AND NOT c.relrowsecurity AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i
                 WHERE i.inhparent=c.oid OR i.inhrelid=c.oid), n.nspname, c.relname
             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
             LEFT JOIN pg_catalog.pg_am a ON a.oid=c.relam WHERE n.nspname=? AND c.relname=?""", [schema, table])

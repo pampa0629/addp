@@ -36,16 +36,6 @@ func NewTileServiceService(repo *repository.TileServiceRepository, metaClient *c
 
 // CreateService 创建瓦片服务（包括第一个图层）
 func (s *TileServiceService) CreateService(ctx context.Context, req *models.CreateTileServiceRequest, tenantID uint, createdBy uint) (*models.TileServiceDTO, error) {
-	// 1. 验证服务名称唯一性
-	unique, err := s.repo.CheckServiceNameUnique(req.ServiceName, tenantID, nil)
-	if err != nil {
-		return nil, fmt.Errorf("check service name failed: %w", err)
-	}
-	if !unique {
-		return nil, errors.New("service name already exists")
-	}
-
-	// 2. 验证第一个图层配置
 	if req.FirstLayer == nil {
 		return nil, errors.New("first_layer is required")
 	}
@@ -53,20 +43,20 @@ func (s *TileServiceService) CreateService(ctx context.Context, req *models.Crea
 		return nil, fmt.Errorf("invalid first layer config: %w", err)
 	}
 
-	// 3. 设置默认值
+	// 设置默认值
 	defaultSRID := req.DefaultSRID
 	if defaultSRID == 0 {
 		defaultSRID = 3857 // Web Mercator
 	}
 
-	// 4. 构建协议配置
+	// 构建协议配置
 	tileFormat := "mvt"
 	if req.FirstLayer.LayerType == "static" {
 		tileFormat = commonJSON.StringFromSections(req.FirstLayer.LayerConfig, "tile_format", "source_snapshot")
 	}
 	protocols := s.buildProtocolsConfig(req.Protocols, tileFormat)
 
-	// 5. 创建服务模型
+	// 创建服务模型
 	service := &models.TileService{
 		TenantID:     tenantID,
 		ServiceName:  req.ServiceName,
@@ -80,7 +70,7 @@ func (s *TileServiceService) CreateService(ctx context.Context, req *models.Crea
 		CreatedBy:    createdBy,
 	}
 
-	// 6. 创建第一个图层模型
+	// 创建第一个图层模型
 	firstLayer := &models.TileServiceLayer{
 		LayerName:    req.FirstLayer.LayerName,
 		Title:        req.FirstLayer.Title,
@@ -91,7 +81,7 @@ func (s *TileServiceService) CreateService(ctx context.Context, req *models.Crea
 		Enabled:      true,
 	}
 
-	// 7. 使用事务创建服务和第一个图层
+	// 使用事务创建服务和第一个图层
 	// 注意：GORM 会自动通过 ForeignKey 设置 ServiceID
 	service.Layers = []models.TileServiceLayer{*firstLayer}
 
@@ -99,8 +89,8 @@ func (s *TileServiceService) CreateService(ctx context.Context, req *models.Crea
 		return nil, fmt.Errorf("create service failed: %w", err)
 	}
 
-	// 8. 重新加载服务（获取完整数据，包括自动生成的 ID）
-	service, err = s.repo.GetServiceByIDAndTenant(service.ID, tenantID)
+	// 重新加载服务（获取完整数据，包括自动生成的 ID）
+	service, err := s.repo.GetServiceByIDAndTenant(service.ID, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("get created service failed: %w", err)
 	}

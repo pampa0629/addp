@@ -1,9 +1,14 @@
 package repository
 
 import (
+	"errors"
+	"strings"
+
 	commonapi "github.com/addp/common/api"
 	commonrepo "github.com/addp/common/repository"
 	"github.com/addp/service/internal/models"
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -25,7 +30,16 @@ func NewTileServiceRepository(db *gorm.DB) *TileServiceRepository {
 
 // CreateService 创建瓦片服务
 func (r *TileServiceRepository) CreateService(service *models.TileService) error {
-	return r.db.Create(service).Error
+	err := r.db.Create(service).Error
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "unique_tile_service_name" {
+		return commonapi.ErrConflict
+	}
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) && myErr.Number == 1062 && (strings.HasSuffix(myErr.Message, ".unique_tile_service_name'") || strings.HasSuffix(myErr.Message, "'unique_tile_service_name'")) {
+		return commonapi.ErrConflict
+	}
+	return err
 }
 
 // GetServiceByIDAndTenant 在当前租户读取瓦片服务。
@@ -99,20 +113,6 @@ func (r *TileServiceRepository) DeleteService(id, tenantID uint) error {
 		return commonapi.ErrNotFound
 	}
 	return nil
-}
-
-// CheckServiceNameUnique 检查服务名称是否唯一
-func (r *TileServiceRepository) CheckServiceNameUnique(serviceName string, tenantID uint, excludeID *uint) (bool, error) {
-	var count int64
-	query := r.db.Model(&models.TileService{}).Where("service_name = ? AND tenant_id = ?", serviceName, tenantID)
-	if excludeID != nil {
-		query = query.Where("id != ?", *excludeID)
-	}
-	err := query.Count(&count).Error
-	if err != nil {
-		return false, err
-	}
-	return count == 0, nil
 }
 
 // SearchServices 搜索瓦片服务

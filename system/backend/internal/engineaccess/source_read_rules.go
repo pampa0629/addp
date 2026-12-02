@@ -56,12 +56,13 @@ func (timing *SourceRuleTiming) LogGroup() slog.Attr {
 // read set before using this method; no HTTP body may supply these references.
 type sourceReadRequest struct {
 	// Only the synchronous Manager PG handoff needs coverage, not a derived access deadline.
-	NodeFirst bool
-	Action    string
-	TenantID  int64
-	Source    userProvenance
-	Targets   []engineplugin.EngineCatalogPath
-	Bindings  []authorizationfacts.Binding
+	NodeFirst           bool
+	Action              string
+	TenantID            int64
+	Source              userProvenance
+	Targets             []engineplugin.EngineCatalogPath
+	Bindings            []authorizationfacts.Binding
+	NativeObjectFormats map[string]string
 }
 
 type sourceReadTargetRule struct {
@@ -92,16 +93,17 @@ func (request sourceReadRequest) encode() ([]engineplugin.EngineCatalogPath, []s
 	if err != nil {
 		return nil, nil, err
 	}
-	batch, err := bindSourceReadTargets(paths, request.Bindings, request.Action)
+	batch, err := bindSourceReadTargets(paths, request.Bindings, request.Action, request.NativeObjectFormats)
 	return paths, batch, err
 }
 
 type sourceRuleTarget struct {
-	Binding authorizationfacts.Binding `json:"binding"`
-	Action  string                     `json:"requested_action"`
+	Binding            authorizationfacts.Binding `json:"binding"`
+	Action             string                     `json:"requested_action"`
+	NativeObjectFormat string                     `json:"native_object_format,omitempty"`
 }
 
-func bindSourceReadTargets(paths []engineplugin.EngineCatalogPath, bindings []authorizationfacts.Binding, action string) ([]sourceRuleTarget, error) {
+func bindSourceReadTargets(paths []engineplugin.EngineCatalogPath, bindings []authorizationfacts.Binding, action string, formats map[string]string) ([]sourceRuleTarget, error) {
 	if len(paths) == 0 || len(paths) != len(bindings) || !authorization.ValidSourceAccessAction(action) {
 		return nil, errSourceReadRules
 	}
@@ -118,7 +120,7 @@ func bindSourceReadTargets(paths []engineplugin.EngineCatalogPath, bindings []au
 	}
 	bound := make([]sourceRuleTarget, len(bindings))
 	for i, binding := range bindings {
-		bound[i] = sourceRuleTarget{Binding: binding, Action: action}
+		bound[i] = sourceRuleTarget{Binding: binding, Action: action, NativeObjectFormat: formats[binding.ItemFingerprint]}
 	}
 	return bound, nil
 }
@@ -261,7 +263,7 @@ WITH input AS MATERIALIZED (
 // Both actual reads and management inspection consume these exact predicates.
 // The caller supplies input from trusted credential resolution or IAM lookup.
 const sourceReadRuleCTEs = `, targets AS (
- SELECT primary_path.path, target.value->'binding' AS proven_boundary, target.ordinality AS position, target.value->>'requested_action' AS requested_action,
+ SELECT primary_path.path, target.value->'binding' AS proven_boundary, target.value->>'native_object_format' AS native_object_format, target.ordinality AS position, target.value->>'requested_action' AS requested_action,
        (primary_path.path->>'engine_id')::bigint AS engine_id,
        target.value->'binding'->>'item_fingerprint' AS item_fingerprint, target.value->'binding'->>'boundary_hash' AS boundary_hash
 	FROM input, jsonb_array_elements(input.targets) WITH ORDINALITY AS target(value, ordinality)
@@ -304,7 +306,7 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
                       AND e.id = target.engine_id AND e.lifecycle_state = 'active'
                       AND (target.requested_action = 'metadata_read' OR
                        ((target.path->'segments'->-1->>'term' <> 'file' OR e.engine_type IN ('ftp','nfs'))
-                       AND (target.path->'segments'->-1->>'term' <> 'object' OR e.engine_type IN ('minio','rustfs'))))) THEN 'target_unavailable'
+                       AND (target.path->'segments'->-1->>'term' <> 'object' OR e.engine_type IN ('minio','rustfs') OR (e.engine_type='s3' AND target.native_object_format='parquet' AND target.proven_boundary->'native_target' IS NOT NULL))))) THEN 'target_unavailable'
      WHEN EXISTS (SELECT 1 FROM matched_grants g WHERE g.position = target.position) THEN 'grant'
      ELSE 'no_grant' END AS reason
 FROM targets target CROSS JOIN input

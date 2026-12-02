@@ -317,7 +317,7 @@ PLY 是内容敏感格式：同一个 `format=ply` 可以根据 header 分别落
 
 `format identity` 定义“平台支持的这个格式是谁”。它是静态注册事实。
 
-`format detection` 是“给定一个 content，判断它像哪个格式”的动态过程。它输入文件名、MIME、magic bytes、内容签名或 ref 上下文，输出指向某个 format identity 的识别结果。
+`format detection` 从当前内容识别格式候选，具体输入与兜底规则见 [Format Identity 与 Format Detection](../spec/addp数据类型与格式能力规范.md#format-identity-与-format-detection)。
 
 `format normalization` 是消费已有 format-like 字符串时的归一化过程。识别不到就是 `unknown`，不能把裸后缀或未知字符串当作 format 写入系统语义字段。
 

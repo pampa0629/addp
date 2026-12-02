@@ -447,7 +447,7 @@ Manager 的 `preview_material` 是前端展示材料或展示状态协议，和 
 
 GeoJSON 的对象内容预览应返回 `content.kind=json`、`preview_material=geojson`、`frontend_renderer=map`。它可以复用 JSON 内容承载和 GeoJSON table provider，但不得因为 `data_type=table` 被通用表格预览材料替代。
 
-能力诊断快照不替代内置格式规范，也不作为实现进度清单。首批内置格式的确定性落地规则见 [ADDP 内置数据类型与文件格式规范](addp内置数据类型与文件格式规范.md)；当前代码实现状态以 `common/format/README.md` 和测试为准；未完成事项进入 `docs/next/common-format格式完善矩阵.md`。
+能力诊断快照不替代内置格式规范，也不作为实现进度清单。首批内置格式的确定性落地规则见 [ADDP 内置数据类型与文件格式规范](addp内置数据类型与文件格式规范.md)；当前代码实现状态以 `common/format/README.md` 和测试为准；未完成事项进入 `docs/plan/common-format格式完善矩阵.md`。
 
 新增或调整格式后，应检查能力诊断快照：
 

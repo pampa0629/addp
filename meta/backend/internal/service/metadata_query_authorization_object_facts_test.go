@@ -43,10 +43,13 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 					t.Fatal(f, err)
 				}
 				if content {
+					if f.NativeObjectFormat != format {
+						t.Fatalf("observed native format = %q, want %q", f.NativeObjectFormat, format)
+					}
 					if _, err := f.ProvePrimaryTarget(plugin.ObjectItemPath(engine, "addp-demo", "tables/"+name)); err != nil {
 						t.Fatal(err)
 					}
-				} else if _, err := f.ApprovedBinding(); err == nil {
+				} else if _, err := f.ApprovedBinding(); err == nil || f.NativeObjectFormat != "" {
 					t.Fatal("unproven object gained read boundary")
 				}
 				return f

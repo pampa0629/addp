@@ -21,14 +21,18 @@ func (s *SQLEngineService) observeSQLSourceRead(ctx context.Context, tenantID ui
 	}
 	request := client.DevelopQueryReadRequest{AuthorizationID: strconv.FormatInt(authorization.AuthorizationID, 10), ExecutionID: executionID.String(),
 		EngineID: strconv.FormatUint(uint64(engine.ID), 10), EngineVersion: strconv.FormatInt(engine.Version, 10), ReadSet: readSet.Clone(), SampleCredential: sampleCredential}
-	if sampleCredential == "" {
+	return observeSQLSourceRead(ctx, s.systemService, tenantID, request)
+}
+
+func observeSQLSourceRead(ctx context.Context, system *client.SystemServiceClient, tenantID uint, request client.DevelopQueryReadRequest) (*client.DevelopQueryReadObservation, error) {
+	if request.SampleCredential == "" {
 		lease, ok := execution.LeaseFromContext(ctx)
-		if !ok || lease.ExecutionID != executionID.String() || lease.TenantID != int(tenantID) {
+		if !ok || lease.ExecutionID != request.ExecutionID || lease.TenantID != int(tenantID) {
 			return nil, client.ErrDevelopQueryReadDenied
 		}
 		request.Attempt, request.LeaseToken = lease.Attempt, lease.Token
 	}
-	return s.systemService.WithTenantID(tenantID).CheckDevelopQueryRead(ctx, request)
+	return system.WithTenantID(tenantID).CheckDevelopQueryRead(ctx, request)
 }
 
 // Both async execution and synchronous sample trial reads use this single

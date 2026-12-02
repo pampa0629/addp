@@ -24,6 +24,27 @@ func TestQueryBudgetFailureHasControlledDiagnostic(t *testing.T) {
 	}
 }
 
+func TestFederatedPreparationDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		code          plugin.QueryErrorCode
+		stage, reason string
+	}{
+		{plugin.QueryErrorCodeSourceReferenceUnavailable, "preparation", "source_reference_unavailable"},
+		{plugin.QueryErrorCodePreparationTimeout, "preparation", "query_preparation_timeout"},
+		{plugin.QueryErrorCodePermissionDenied, "authorization", "permission_denied"},
+	} {
+		cause := fmt.Errorf("federated query failed: %w", plugin.NewQueryError(tc.code, nil))
+		code := queryErrorCode(cause)
+		if tc.code == plugin.QueryErrorCodePreparationTimeout && code != "timeout" {
+			t.Fatalf("unexpected terminal classification %q", code)
+		}
+		d := queryExecutionFailureDiagnostic(&commonExecution.TaskExecution{}, code, cause)
+		if d == nil || d.Stage != tc.stage || d.Reason != tc.reason || d.SQL != nil {
+			t.Fatalf("code %s, diagnostic %+v", tc.code, d)
+		}
+	}
+}
+
 func TestQueryLocationRequiresTheFrozenSourceIdentity(t *testing.T) {
 	source := "SELECT missing_field FROM public.a"
 	cause := plugin.WithQueryErrorContext(&pq.Error{Code: "42703", Message: "private"}, commonquery.NewErrorContext(source, "column", "missing_field", 7))

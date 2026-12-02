@@ -9,8 +9,7 @@
 - 模块目录下的 `README.md`、`CLAUDE.md`、`docs/`：记录只在单个模块内部生效的技术实现、helper 边界和局部流程。
 - 仓库根目录 `skills/`：平台共享任务方法，由 Agent Runtime 按需加载；本目录 `docs/skills/` 保存 Skill 规范与使用说明。
 - `pr/`：宣传文章与对外材料。
-- `plan/`：尚未实施或待确认的远期设计；已完成方案归入正式文档，历史过程由 Git 和 CI 保存。
-- `next/`：正在推进的未完成设计、待确认事项和验收缺口；已实现内容迁入 concepts/spec，不追加过程流水。
+- `plan/`：进行中的工作、待确认设计、远期候选和验收缺口；稳定结论回写概念或正式规范，历史过程由 Git 和 CI 保存。
 - `sessions/`：按用户要求保存的会话专题待办，记录具体任务、验收缺口、暂缓范围与下一步建议；正式契约仍归 concepts/spec。
 - `guide/`：部署、开发、排障等操作指南。
 
@@ -42,8 +41,6 @@
 - [System IAM 数据模型与迁移规范](../system/docs/IAM数据模型与迁移规范.md)
 - [System OAuth 与 Fosite 实现说明](../system/docs/OAuth与Fosite实现说明.md)
 - [IAM 三员初始化操作指南](guide/addp%20IAM三员初始化操作指南.md)
-- [IAM OIDC 启用设计](next/addp-IAM%20OIDC启用设计.md)
-- [IAM 外部 IdP 与账号供应设计](next/addp-IAM外部IdP与账号供应设计.md)
 - [元数据体系图](concepts/addp元数据体系图.md)
 - [企业资源目录体系图](concepts/addp企业资源目录体系图.md)
 - [企业资源目录实现规范](spec/addp企业资源目录实现规范.md)维护 Catalog 的身份与来源变化、生命周期、权限、API 和搜索契约。
@@ -51,13 +48,9 @@
 - [数据类型和格式体系图](concepts/addp数据类型和格式体系图.md)
 - [元数据扫描机制规范](spec/addp元数据扫描机制规范.md)
 - [任务体系规范](spec/addp任务体系规范.md)：统一原则、核心对象和接入清单；任务、执行、协议与 owner 专题见 `tasks/` 导航。
-- [调度与任务编排统一改造专题](next/ADDP调度与任务编排统一改造专题.md)是统一 Trigger 控制面的讨论稿，尚未进入正式规范修订或代码实施。[待确认问题](next/ADDP调度与任务编排统一改造专题.md#十五需要优先讨论确认的问题)
-- [任务执行管理统一收口专题](next/ADDP任务执行管理统一收口专题.md)汇总公共执行、Graph 基础持久运行、十个 Cleanup Owner 和安全读取的接入情况。Manager 迟到写入仍待 Hosted 验收，Graph 高级恢复暂缓。各项进展见[剩余工作与共享环境](next/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)。
 - [数据服务消费与数据应用规范](spec/addp数据服务消费与数据应用规范.md)维护现行 Service 消费契约及 Workbench 创作、发布和运行规则。
-- [Workbench 后续事项与验收](next/ADDP%20Workbench数据服务消费与数据应用专题.md)汇总[延期能力](next/ADDP%20Workbench数据服务消费与数据应用专题.md#一延期能力)、[Power Query Connector 待实施设计](next/ADDP%20Workbench数据服务消费与数据应用专题.md#四power-query-connector-待实施设计)和[历史验收及覆盖边界](next/ADDP%20Workbench数据服务消费与数据应用专题.md#二验收与证据边界)。
 - [数据质量规范](spec/addp数据质量规范.md)
 - [数据血缘能力规范](spec/addp数据血缘能力规范.md)
-- [算子中间成果与血缘待办](next/算子中间成果与血缘待办.md)：单次执行只读加工过程已验收，实际端口贡献和中间结果摘要待确认。
 - [资源回收（Cleanup）体系规范](spec/addp-cleanup体系规范.md)
 - [数据类型与文件格式扩展指南](spec/addp数据类型与文件格式扩展指南.md)
 - [数据项探测器规范](spec/addp数据项探测器规范.md)
@@ -70,34 +63,63 @@
 - [前端路由与可恢复状态规范](spec/addp前端路由与可恢复状态规范.md)
 - [数据库无关分析计算契约（目标设计）](spec/addp引擎插件接口规范.md#数据库无关分析计算契约)
 - [测试与验收规范](spec/addp测试与验收规范.md)：统一原则与标准入口；分层规范、Owner 门禁、Online 场景和证据索引见其阅读导航。
-- [Online 专用 Runner 首次验收待办](next/ADDP统一测试与Online验收体系方案.md)跟踪专用 self-hosted Runner 的部署准备和[尚缺实机报告的场景](next/ADDP统一测试与Online验收体系方案.md#三待取得专用环境报告的范围)。已迁入 GitHub Hosted 的场景按各自的隔离 profile 运行，入口见[Online 场景索引](spec/addp测试与验收规范.md#online-场景索引)。
-- [GitHub 外部治理待办](next/ADDP持续集成体系改进专题.md)跟踪 Actions 权限、main 规则集、Runner 分组和 Environment 保护等外部设置核查。专用 Runner 的部署和验收缺口由 [Online 待办](next/ADDP统一测试与Online验收体系方案.md#三待取得专用环境报告的范围)统一跟踪。
-- 模块启动、就绪与注册的现行规则见[新模块开发指南](spec/addp新模块开发指南.md)。[模块与引擎注册治理后续验收](next/ADDP模块与引擎注册治理专题.md#剩余证据)只跟踪两项尚缺专用 Runner 实机报告的场景：[模块注册恢复](spec/testing/scenarios/部署与执行恢复.md#module-registry-recovery)和[消费方与引擎恢复](spec/testing/scenarios/部署与执行恢复.md#consumer-engine-recovery)。
+- [Online 场景索引](spec/addp测试与验收规范.md#online-场景索引)
+- [新模块开发指南](spec/addp新模块开发指南.md)维护模块启动、就绪与注册的接入要求。
 - [模块服务运行日志规范](spec/addp模块服务运行日志规范.md)维护实例身份、日志输出与保留、可信来源、正文查询与授权，以及链路告警和通知规则。
-- [模块服务运行日志验收与后续事项](next/ADDP模块服务运行日志设计.md)记录首版实现的[历史验收证据](next/ADDP模块服务运行日志设计.md#三已留存的验收证据)，并列出异常退出完整链路、自然保留周期、多节点恢复和生产容量等[待验收范围](next/ADDP模块服务运行日志设计.md#四剩余验收与范围准入)。
 - [平台运行观测规范](spec/addp平台运行观测规范.md)维护现行的[主机接入与采集发现](spec/addp平台运行观测规范.md#四主机接入与采集发现)、[指标查询与展示](spec/addp平台运行观测规范.md#六指标查询与展示口径)和[平台告警与通知](spec/addp平台运行观测规范.md#七平台告警与通知)规则。
-- [平台运行监控后续事项](next/ADDP平台运行监控与可观测性设计.md)记录[能力状态和剩余工作](next/ADDP平台运行监控与可观测性设计.md#一当前实现与剩余工作)，并汇总[验收缺口与历史证据入口](next/ADDP平台运行监控与可观测性设计.md#三验收状态与剩余缺口)。
-- Manager 预览的现行浏览器门禁见 [Owner 补充门禁](spec/testing/Owner补充门禁.md#manager-预览浏览器门禁)，使用隔离夹具验证页面行为。[Manager 浏览器回归后续验收](next/Manager前端浏览器回归测试专题.md#尚需核对的场景覆盖)列出仍需逐项核对的页面证据和真实数据 T4 范围。
-- [企业资源目录与 Catalog 后续专题](next/ADDP企业资源目录能力专题.md)汇总[当前能力边界](next/ADDP企业资源目录能力专题.md#二当前能力边界)、[未决设计与剩余工作](next/ADDP企业资源目录能力专题.md#三剩余工作)以及[验收与维护方式](next/ADDP企业资源目录能力专题.md#四验收与维护方式)。
+- [Manager 预览浏览器门禁](spec/testing/Owner补充门禁.md#manager-预览浏览器门禁)使用隔离夹具核验页面交互。
 - [Engine Catalog 概念与读取边界](concepts/addp引擎体系图.md#实时-engine-catalog元数据快照和数据预览的边界)
 - [本体定义与发布规范](spec/addp本体定义与发布规范.md)维护现行 Tenant 原生定义、修订发布、图投影、试算与单记录求值，以及平台能力发布与消费契约。
-- [Ontology 后续设计与验收](next/ADDP%20Ontology最小设计契约.md)汇总[当前边界与验收缺口](next/ADDP%20Ontology最小设计契约.md#一当前边界与待办)和[待确认的 Graph 职责迁移](next/ADDP%20Ontology最小设计契约.md#五graph-职责迁移待确认)。本体修订的 Hosted T4 断言另见[正式场景](spec/testing/scenarios/平台观测与语义生命周期.md#ontology-revision-lifecycle)。
 - [Outdoor 业务语义](concepts/Outdoor业务语义.md)
 - [Outdoor 数据治理与指标实现规范](spec/Outdoor数据治理与指标实现规范.md)
 - [栅格计算与成果契约规范](spec/addp栅格计算与成果契约规范.md)
-- [规划文档](plan/)
-- [跟进文档](next/)
+- [规划与进行中专题](#规划与进行中专题)
 - [技能文档](skills/)
 
-## 远期设计入口
+<a id="远期设计入口"></a>
 
-以下仅是未实施设计或待补证范围，当前支持能力以概念、规范和模块文档为准：
+## 规划与进行中专题
 
-- [跨网离线表同步设计](plan/跨网离线表同步设计.md)：单向包链、源侧封包与目标提交、恢复和实施前决策。
-- [Manager 第三方预览扩展](plan/addpManager内容预览插件能力构想.md)、[属性扩展声明](plan/addp第三方插件扩展声明构想.md)、[跨 Registry 能力发现](plan/addpRegistry与能力发现层构想.md)：未确认的扩展方案。
-- [数据导入后续事项](plan/数据导入流程设计.md)：上传源保留、失败补偿及批量/大文件增强。
-- [文件系统引擎后续事项](plan/nfs-storage-engine-plan.md)、[文件与目录表格验收](plan/湖仓一体化第二阶段详细工作规划.md)：首版之外的接入与组合证据。
-- [Graph 与 Agent 后续方向](plan/development_analysis_and_roadmap.md)、[铁路两侧耕地面积实验](plan/铁路占耕地面积计算-AI自动化实验.md)：待选定范围的能力与业务场景。
+[专题目录](plan/)统一维护待确认设计、进行中工作和验收缺口。实施与验收状态按各专题认定，现行能力以概念、正式规范和模块文档为准。
+
+### 身份、安全与平台运行
+
+- [ADDP IAM 协议与身份联合后续设计](plan/ADDP%20IAM协议与身份联合后续设计.md) · [OIDC 启用](plan/ADDP%20IAM协议与身份联合后续设计.md#addp-iam-oidc-启用设计) · [外部 IdP 与账号供应](plan/ADDP%20IAM协议与身份联合后续设计.md#addp-iam-外部-idp-与账号供应设计)
+- [ADDP 数据安全与隐私保护后续事项](plan/ADDP数据安全与隐私保护体系专题.md)
+- [ADDP 平台运行监控后续事项](plan/ADDP平台运行监控与可观测性设计.md) · [能力状态和剩余工作](plan/ADDP平台运行监控与可观测性设计.md#一当前实现与剩余工作) · [验收缺口与历史证据入口](plan/ADDP平台运行监控与可观测性设计.md#三验收状态与剩余缺口)
+- [ADDP 模块服务运行日志验收与后续事项](plan/ADDP模块服务运行日志设计.md) · [历史验收证据](plan/ADDP模块服务运行日志设计.md#三已留存的验收证据) · [待验收范围](plan/ADDP模块服务运行日志设计.md#四剩余验收与范围准入)
+- [平台数据库与对象存储解耦设计](plan/平台数据库与对象存储解耦设计.md)
+- [ADDP 模块与引擎注册治理后续验收](plan/ADDP模块与引擎注册治理专题.md) · [模块与引擎注册治理后续验收](plan/ADDP模块与引擎注册治理专题.md#剩余证据) · [Hosted 模块注册恢复](spec/testing/scenarios/部署与执行恢复.md#module-registry-recovery) · [专用 macOS 消费方与引擎恢复](spec/testing/scenarios/部署与执行恢复.md#consumer-engine-recovery)
+- [ADDP CI 治理与 Online 验收待办](plan/ADDP%20CI治理与Online验收待办.md) · [GitHub 外部治理](plan/ADDP%20CI治理与Online验收待办.md#addp-github-外部治理待办) · [专用 Runner 准备](plan/ADDP%20CI治理与Online验收待办.md#addp-online-验收后续事项) · [尚缺实机报告的场景](plan/ADDP%20CI治理与Online验收待办.md#三待取得专用环境报告的范围)
+- [Service 发布服务访问路径待决事项](plan/api-module-prefix专项清理记录.md)
+
+### 编排、执行与数据同步
+
+- [ADDP 调度与任务编排统一改造专题](plan/ADDP调度与任务编排统一改造专题.md) · [待确认问题](plan/ADDP调度与任务编排统一改造专题.md#十五需要优先讨论确认的问题)
+- [ADDP 任务执行管理统一收口专题](plan/ADDP任务执行管理统一收口专题.md) · [剩余工作与共享环境](plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)
+- [Transfer 后续能力清单](plan/transfer后续能力清单.md)
+- [ADDP 跨网离线表同步设计](plan/跨网离线表同步设计.md)
+- [ADDP 数据导入后续事项](plan/数据导入流程设计.md)
+- [ArcGIS SDE 支持设计](plan/ArcGIS%20SDE支持设计.md)
+
+### 格式、预览与空间成果
+
+- [ADDP 第三方插件扩展与能力发现](plan/ADDP第三方插件扩展与能力发现.md)
+- [文件系统与目录表格后续事项](plan/文件系统与目录表格后续事项.md)
+- [common/format 后续事项与验收边界](plan/common-format格式完善矩阵.md)
+- [Manager 浏览器回归后续验收](plan/Manager前端浏览器回归测试专题.md) · [Manager 浏览器回归后续验收](plan/Manager前端浏览器回归测试专题.md#尚需核对的场景覆盖)
+- [ADDP CAD 后续路线](plan/addp-CAD数据支持设计.md)
+- [栅格算子：当前能力与待验事项](plan/栅格算子体系后续专题.md)
+- [算子中间成果与血缘待办](plan/算子中间成果与血缘待办.md)：单次执行只读加工过程已验收，实际端口贡献和中间结果摘要待确认。
+- [铁路两侧耕地面积计算的 AI 自动化实验](plan/铁路占耕地面积计算-AI自动化实验.md)
+
+### 目录、语义与应用
+
+- [ADDP 企业资源目录能力专题](plan/ADDP企业资源目录能力专题.md) · [当前能力边界](plan/ADDP企业资源目录能力专题.md#二当前能力边界) · [未决设计与剩余工作](plan/ADDP企业资源目录能力专题.md#三剩余工作) · [验收与维护方式](plan/ADDP企业资源目录能力专题.md#四验收与维护方式)
+- [ADDP Ontology 后续设计与验收](plan/ADDP%20Ontology最小设计契约.md) · [Graph 与 Agent 后续方向](plan/ADDP%20Ontology最小设计契约.md#graph-与-agent-后续能力方向) · [当前边界与验收缺口](plan/ADDP%20Ontology最小设计契约.md#一当前边界与待办) · [待确认的 Graph 职责迁移](plan/ADDP%20Ontology最小设计契约.md#五graph-职责迁移待确认) · [正式场景](spec/testing/scenarios/平台观测与语义生命周期.md#ontology-revision-lifecycle)
+- [Outdoor 数据治理与语义闭环后续事项](plan/Outdoor业务数据治理推进方案.md)
+- [ADDP 智能体能力开放后续事项](plan/ADDP智能体能力开放体系专题.md)
+- [ADDP Workbench 后续事项与验收](plan/ADDP%20Workbench数据服务消费与数据应用专题.md) · [延期能力](plan/ADDP%20Workbench数据服务消费与数据应用专题.md#一延期能力) · [Power Query Connector 待实施设计](plan/ADDP%20Workbench数据服务消费与数据应用专题.md#四power-query-connector-待实施设计) · [历史验收及覆盖边界](plan/ADDP%20Workbench数据服务消费与数据应用专题.md#二验收与证据边界)
 
 ## AI 智能体能力开放主题
 
@@ -111,9 +133,9 @@
 6. [授权上下文规范](spec/addp授权上下文规范.md)与 [OAuth 授权规范](spec/addp%20OAuth授权规范.md)：确认 AuthContext、OAuth Scope、委托身份和 owner 写审批。
 7. [API Agent 友好性](spec/api/AI-Agent友好性.md)：确认 `x-ai-hint` 与 HTTP 重试提示；通用错误格式见[响应与错误](spec/api/响应与错误.md)。
 8. [Agent 模块说明](../agent/CLAUDE.md)、[common-python 模块说明](../common-python/CLAUDE.md)与 [common-frontend 说明](../common-frontend/README.md)：查看当前实现。
-9. [ADDP 智能体能力开放体系专题](next/ADDP智能体能力开放体系专题.md)：查看未完成能力和验收缺口。
+9. [ADDP 智能体能力开放体系专题](plan/ADDP智能体能力开放体系专题.md)：查看未完成能力和验收缺口。
 10. [铁路占耕地面积计算 AI 自动化实验](plan/铁路占耕地面积计算-AI自动化实验.md)：查看尚未闭合的空间计算业务场景与验收问题。
-11. 查阅 Tenant／平台定义、PG 权威修订、FalkorDB 投影及 Agent 消费契约。跨来源绑定和后续验收范围见专题。[本体定义与发布规范](spec/addp本体定义与发布规范.md) · [Ontology 后续设计与验收](next/ADDP%20Ontology最小设计契约.md#一当前边界与待办)
+11. 查阅 Tenant／平台定义、PG 权威修订、FalkorDB 投影及 Agent 消费契约。跨来源绑定和后续验收范围见专题。[本体定义与发布规范](spec/addp本体定义与发布规范.md) · [Ontology 后续设计与验收](plan/ADDP%20Ontology最小设计契约.md#一当前边界与待办)
 
 AI 模型接入、在线厂商账号、内网模型服务、模型档案、场景绑定或推理密钥管理，应先阅读 [ADDP AI 推理接口规范](spec/addp%20AI推理接口规范.md)；资源归属、授权、凭据、接口与验证的专题索引见 [Inference 模块导航](../inference/CLAUDE.md#专题导航)。Agent 与 Copilot 只消费统一推理数据面，不拥有 Provider 或 API Key。
 
@@ -144,7 +166,7 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 3. [数据服务体系图](concepts/addp数据服务体系图.md)：确认查询服务、瓦片服务和外部服务注册的发布与执行职责。
 4. [API 设计规范](spec/addp-API设计规范.md)：确认结构化查询、cursor 分页、Bearer、Service Principal 和 BFF 边界。
 5. [企业资源目录实现规范](spec/addp企业资源目录实现规范.md)：确认 CatalogEntry、Asset 选源、授权来源与 owner 最终授权边界。
-6. 阅读现行 Service 契约、应用创作与运行规则及共享 renderer，另查待实施设计和各轮实际验收范围。[正式规范](spec/addp数据服务消费与数据应用规范.md) · [后续事项与验收](next/ADDP%20Workbench数据服务消费与数据应用专题.md)
+6. 阅读现行 Service 契约、应用创作与运行规则及共享 renderer，另查待实施设计和各轮实际验收范围。[正式规范](spec/addp数据服务消费与数据应用规范.md) · [后续事项与验收](plan/ADDP%20Workbench数据服务消费与数据应用专题.md)
 7. [Outdoor 数据治理与指标实现规范](spec/Outdoor数据治理与指标实现规范.md)：首个业务样板的已确认口径与链路；业务规则不进入 Workbench 平台默认值。
 
 ## 企业资源目录主题
@@ -155,7 +177,7 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 2. [企业资源目录体系图](concepts/addp企业资源目录体系图.md)：确认 Meta、Standard、Catalog、Manager、Asset、Portal 的事实所有权和端到端主线。
 3. [企业资源目录实现规范](spec/addp企业资源目录实现规范.md)：确认身份、来源变化、状态机、权限、API、搜索和迁移约束。
 4. [账号与权限体系](concepts/addp账号与权限体系图.md)：确认 Department、Project Group、User 和 AuthContext。
-5. 按场景查阅尚待完成的设计、工作和验收要求。[剩余工作](next/ADDP企业资源目录能力专题.md#三剩余工作) · [验收与维护方式](next/ADDP企业资源目录能力专题.md#四验收与维护方式)
+5. 按场景查阅尚待完成的设计、工作和验收要求。[剩余工作](plan/ADDP企业资源目录能力专题.md#三剩余工作) · [验收与维护方式](plan/ADDP企业资源目录能力专题.md#四验收与维护方式)
 
 ## 数据安全与隐私保护主题
 
@@ -166,7 +188,7 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 3. [数据安全与隐私保护实现规范](spec/addp数据安全与隐私保护实现规范.md)：确认纳管状态机、受控发现、投影 v1、变化流、Owner 失效关闭和首期 API 契约。
 4. [账号与权限体系](concepts/addp账号与权限体系图.md)：确认 AuthContext、Service Principal、Resource Grant / Policy 与 Security 保护效果的正交关系。
 5. [企业资源目录体系图](concepts/addp企业资源目录体系图.md)：确认 Catalog 是后续企业目录身份与联邦展示层，不是 Security 发现或保护生效的前置。
-6. [数据安全与隐私保护体系专题](next/ADDP数据安全与隐私保护体系专题.md)：查看未完成保护能力与真实验收边界。
+6. [数据安全与隐私保护体系专题](plan/ADDP数据安全与隐私保护体系专题.md)：查看未完成保护能力与真实验收边界。
 7. [数据脱敏与保护后续工作专题](sessions/数据脱敏与保护后续工作专题.md)：查看 p145-security 的具体待办、开发与验收状态及当前优先建议。
 
 ## 栅格、TIFF / COG 与空间快显主题
@@ -179,7 +201,7 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 4. [Manager 快显概念说明](../manager/docs/快显概念说明.md)：确认 `direct_tiff_client`、`client_cog_render`、`raster_cog` 与矢量快显的概念边界。
 5. [Manager TIFF 与 COG 快显](../manager/docs/quick-view/TIFF与COG.md)：确认 COG 内容接口、前端 geotiff.js 消费、底图和 related ref 行为；共用 Quick View capability 见[共用契约](../manager/docs/quick-view/共用契约.md#快显能力)。
 6. [Manager raster_cog 表](../manager/docs/tables/raster_cog表.md) 与 [task_definitions 表](../manager/docs/tables/task_definitions表.md)：确认 COG 结果和统一派生任务定义的字段、状态和生命周期。
-7. [栅格计算与成果契约规范](spec/addp栅格计算与成果契约规范.md)：查看已实现的通用栅格、成果写入、资源与验收契约；DEM 与规模缺口见[后续专题](next/栅格算子体系后续专题.md)。
+7. [栅格计算与成果契约规范](spec/addp栅格计算与成果契约规范.md)：查看已实现的通用栅格、成果写入、资源与验收契约；DEM 与规模缺口见[后续专题](plan/栅格算子体系后续专题.md)。
 
 ## SuperMap 工作流运行时主题
 
@@ -213,7 +235,7 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 5. [Manager 三维模型、点云与高斯泼溅预览说明](../manager/docs/三维模型、点云与高斯泼溅预览说明.md)：确认三维模型、3D Tiles、点云、3DGS 基础预览、快显任务、结果状态和视角保存边界。
 6. [Model3D Workflow](../engines/model3d-workflow/README.md)：处理 OSGB、glTF、FBX、OBJ、OSGB Scene 和 3DGS 转换运行时、对象存储 staging / publish 或 Docker 部署时阅读。
 7. [PointCloud Workflow](../engines/pointcloud-workflow/README.md)：处理 LAS / LAZ / E57 / PCD / XYZ 转 COPC、PDAL 运行时绑定和点云工作目录配置时阅读。
-8. [三维与点云后续路线](next/三维与点云后续路线.md)：处理 IFC 转换验证、3MX / SLPK / EPT / Potree / SPZ 等尚未落地能力时阅读。
+8. [三维与点云后续路线](plan/common-format格式完善矩阵.md#三维点云与高斯后续路线)：处理 IFC 转换验证、3MX / SLPK / EPT / Potree / SPZ 等尚未落地能力时阅读。
 
 ## 数据类型与格式主题
 
@@ -242,9 +264,9 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 5. [Transfer 模块入口](../transfer/README.md)：配置、格式规则、操作指南、前端与数据库说明由模块导航维护；标准门禁、固定版本证据、失败与未覆盖项沿[启动与验证](../transfer/README.md#启动与验证)分别认定。
 6. [Transfer 任务语义与同步模式](../transfer/docs/transfer-任务语义与同步模式.md)：处理 Transfer 全量、增量、持续同步、状态、重试、进度或日志语义时阅读。
 7. [Transfer 后续能力清单](plan/transfer后续能力清单.md)：查看未完成能力、实施前置条件与验收缺口，不作为当前版本已通过的证明。
-8. [ArcGIS SDE 支持设计](next/ArcGIS%20SDE支持设计.md)：处理 Oracle Enterprise Geodatabase workspace、非版本化要素类读写、traditional versioning 逻辑变化源或后续 branch versioning 时阅读。
-9. [调度与任务编排统一改造专题](next/ADDP调度与任务编排统一改造专题.md#十五需要优先讨论确认的问题)列出统一 Trigger 控制面的讨论方案与待确认事项，当前尚未进入规范修订或实施。
-10. [任务执行管理统一收口专题](next/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)汇总公共执行、Graph 基础持久运行和 Cleanup 的接入进展，并区分实际验收、剩余工作和暂缓设计。
+8. [ArcGIS SDE 支持设计](plan/ArcGIS%20SDE支持设计.md)：处理 Oracle Enterprise Geodatabase workspace、非版本化要素类读写、traditional versioning 逻辑变化源或后续 branch versioning 时阅读。
+9. [调度与任务编排统一改造专题](plan/ADDP调度与任务编排统一改造专题.md#十五需要优先讨论确认的问题)列出统一 Trigger 控制面的讨论方案与待确认事项，当前尚未进入规范修订或实施。
+10. [任务执行管理统一收口专题](plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)汇总公共执行、Graph 基础持久运行和 Cleanup 的接入进展，并区分实际验收、剩余工作和暂缓设计。
 
 ## 数据质量主题
 

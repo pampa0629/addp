@@ -667,7 +667,7 @@ func (s *Service) InspectSourceGrants(ctx context.Context, actor Actor, engineID
 	if err != nil || accountID <= 0 || int64(path.EngineID) != engineID || len(path.Segments) != 3 {
 		return nil, commonapi.ErrBadRequest
 	}
-	bound, bindingErr := bindSourceReadTargets(paths, testReadBindings(path), "read")
+	bound, bindingErr := bindSourceReadTargets(paths, testReadBindings(path), "read", nil)
 	if bindingErr != nil {
 		return nil, commonapi.ErrBadRequest
 	}

@@ -6,7 +6,7 @@
 
 ## 一、Bounded 同步
 
-[只读草稿构建](../../transfer/docs/transfer-基本概念及配置说明.md#只读草稿构建)已进入正式契约。平台发布及 Agent 运行待验范围见[Ontology 后续设计](../next/ADDP%20Ontology最小设计契约.md)。
+[只读草稿构建](../../transfer/docs/transfer-基本概念及配置说明.md#只读草稿构建)已进入正式契约。平台发布及 Agent 运行待验范围见[Ontology 后续设计](ADDP%20Ontology最小设计契约.md)。
 
 ### 同步执行扩展
 
@@ -45,7 +45,7 @@ Replay 使用独立 bounded execution 和 execution-scoped apply identity。原 
 | 多表／无主键 CDC | 捕获准入仍为单源表到新目标表、稳定非空且捕获期间不可改的主键。复合 key 与目标映射须完整。扩展分别解决表身份、路由、每表修订、部分失败和资源生命周期，以及事件身份、更新／删除定位与重复应用。 |
 | 类型矩阵扩展 | 未声明或不兼容类型拒绝。新增组合须明确 wire schema、精度／时区、空间维度、目标映射和键，并做全生命周期 E2E。[源类型与空间捕获](../../transfer/docs/transfer-基本概念及配置说明.md#源类型与空间捕获) · [目标应用与位点](../../transfer/docs/transfer-基本概念及配置说明.md#cdc-目标应用与位点) |
 | Oracle CDC 高级能力 | 当前限定单实例 CDB／PDB 单表，恢复窗口和事务压力已有只读观测。RAC、普通业务 LOB、长事务阈值／告警策略及归档日志自动治理待评估。[Oracle CDC 配置](../../transfer/docs/transfer-基本概念及配置说明.md#oracle-cdc) |
-| [ArcGIS SDE 逻辑变化源](../next/ArcGIS%20SDE支持设计.md) | 需独立 Provider 和真实许可环境验收，确认版本、delta、空间、事务与权限。普通表日志及 Oracle Engine 基础 `MDSYS.SDO_GEOMETRY` 读取各沿原契约。 |
+| [ArcGIS SDE 逻辑变化源](ArcGIS%20SDE支持设计.md) | 需独立 Provider 和真实许可环境验收，确认版本、delta、空间、事务与权限。普通表日志及 Oracle Engine 基础 `MDSYS.SDO_GEOMETRY` 读取各沿原契约。 |
 
 捕获准入、协议拒绝及漂移阻塞沿[CDC 正式契约](../spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)和[数据库 CDC 语义](../../transfer/docs/transfer-任务语义与同步模式.md#63-数据库-cdc)。
 

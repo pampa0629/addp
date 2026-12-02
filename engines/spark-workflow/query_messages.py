@@ -6,7 +6,7 @@ MESSAGES = {
     'query_authentication_unavailable': ('查询认证服务暂不可用。', 'Query authentication is unavailable.'),
     'query_invalid': ('查询请求无效或包含不支持的选项。', 'The query request is invalid or contains unsupported options.'),
     'query_source_not_supported': ('查询源类型或连接配置不受支持。', 'The query source type or connection configuration is not supported.'),
-    'query_source_not_authorized': ('查询引用了未授权的数据源。', 'The query references an unauthorized source.'),
+    'query_source_not_authorized': ('请使用当前资源树中的完整来源引用，并保留名称大小写。', 'Use the full source reference from the current resource tree, preserving its case.'),
     'query_not_read_only': ('仅支持已验证的只读查询语法。', 'Only validated read-only query syntax is supported.'),
     'query_function_not_supported': ('查询包含不支持的函数。', 'The query contains an unsupported function.'),
     'query_complexity_exceeded': ('查询超过语法复杂度限制。', 'The query exceeds the syntax complexity limit.'),

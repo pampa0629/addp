@@ -34,6 +34,7 @@ var failureStages = map[string]bool{
 var failureReasons = map[string]bool{
 	"configuration_missing": true, "configuration_invalid": true,
 	"timeout_invalid": true, "result_limit_invalid": true,
+	"source_reference_unavailable": true, "query_preparation_timeout": true,
 	"query_template_invalid": true, "relation_binding_invalid": true,
 	"authorization_invalid": true, "engine_unavailable": true, "engine_mismatch": true,
 	"query_syntax_invalid": true, "column_not_found": true, "table_not_found": true,

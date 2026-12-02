@@ -47,6 +47,7 @@ func projectSingleObjectAuthorizationFacts(lookup metadataNodeLookup, item model
 	if err != nil {
 		return err
 	}
+	facts.NativeObjectFormat = commonjson.String(item.Attributes, "item", "format")
 	facts.BoundaryHash = &hash
 	facts.BasisState = authorizationfacts.AuthorizationBasisComplete
 	return facts.Validate()

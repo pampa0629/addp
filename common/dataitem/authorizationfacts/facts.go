@@ -55,6 +55,9 @@ type AuthorizationFacts struct {
 	WholeTableRead  *Binding                `json:"whole_table_read,omitempty"`
 	ObservedAt      time.Time               `json:"observed_at"`
 
+	// NativeObjectFormat is the current scanned format of an exact native object.
+	// It is descriptive evidence, separate from the stable physical identity.
+	NativeObjectFormat     string `json:"native_object_format,omitempty"`
 	AfterDeleteOperationID string `json:"after_delete_operation_id,omitempty" format:"uuid"`
 }
 
@@ -82,6 +85,11 @@ func (f AuthorizationFacts) Validate() error {
 	}
 	if f.ObservedAt.IsZero() {
 		return errors.New("authorization facts observation is required")
+	}
+	if f.NativeObjectFormat != "" && (f.ItemType != plugin.EngineCatalogTermObject ||
+		f.Boundary == nil || f.Boundary.Layout != "single" || f.Boundary.NativeTarget.EngineID != f.EngineID ||
+		!fileCompositionToken(f.NativeObjectFormat)) {
+		return errors.New("invalid native object format observation")
 	}
 	switch f.BasisState {
 	case AuthorizationBasisComplete:

@@ -23,7 +23,10 @@ type documentedFormat struct {
 	layout   string
 }
 
-type formatDocuments struct{ concept, overview, columnar string }
+type formatDocuments struct {
+	concept, overview string
+	topics            map[string]string
+}
 
 var documentationCode = regexp.MustCompile("`([^`]+)`")
 
@@ -40,8 +43,16 @@ func TestFormatDocumentation(t *testing.T) {
 	documents := formatDocuments{
 		concept:  read("docs/concepts/addp数据类型和格式体系图.md"),
 		overview: read("docs/spec/addp内置数据类型与文件格式规范.md"),
-		columnar: read("docs/spec/builtin-formats/列式文件与数据容器.md"),
 	}
+	documents.topics = map[string]string{}
+	topicFiles, err := filepath.Glob(filepath.Join(root, "docs/spec/builtin-formats/*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range topicFiles {
+		documents.topics[filepath.Base(path)] = read(filepath.Join("docs/spec/builtin-formats", filepath.Base(path)))
+	}
+
 	// Read the enum with Go's parser rather than copying its members into this test.
 	source, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, "common/datatype/data_type.go"), nil, 0)
 	if err != nil {
@@ -89,7 +100,13 @@ func TestFormatDocumentation(t *testing.T) {
 	if issues := validate(documents, descriptors, dataTypes); len(issues) != 0 {
 		t.Fatalf("format documentation drift:\n%s", strings.Join(issues, "\n"))
 	}
-	t.Logf("checked %d datatypes and %d registered formats against both summaries and the Parquet topic", len(dataTypes), len(descriptors))
+
+	t.Run("topic drift", func(t *testing.T) {
+		checkTopicDocumentationMutations(t, documents, func(docs formatDocuments) []string {
+			return validate(docs, descriptors, dataTypes)
+		})
+	})
+	t.Logf("checked %d datatypes and %d registered formats against both summaries and %d format topics", len(dataTypes), len(descriptors), len(documents.topics))
 
 	// Mutate in-memory documents only: prove that omissions and mutually copied
 	// errors cannot turn the two summaries into a second registry.
@@ -107,13 +124,17 @@ func TestFormatDocumentation(t *testing.T) {
 		{"wrong datatype", "overview", "## 总览", 3, "xml", 2, "`document`", "`table`", "table/xml/single"},
 		{"wrong layout", "overview", "## 总览", 3, "parquet", 1, "`whole`", "`multi`", "table/parquet/multi"},
 		{"missing TIFF layout", "overview", "## 总览", 3, "tiff", 1, "`multi`", "multi", "media/tiff/multi"},
-		{"topic layout", "columnar", "## Parquet / ORC / Avro / Iceberg", 3, "parquet", 1, "`whole`", "`multi`", "table/parquet/multi"},
+		{"topic layout", "列式文件与数据容器.md", "## Parquet / ORC / Avro / Iceberg", 3, "parquet", 1, "`whole`", "`multi`", "table/parquet/multi"},
 		{"removed native datatype", "concept", "## 数据类型", 0, "key_value", -1, "", "", "key_value"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			docs := documents
-			part := map[string]*string{"concept": &docs.concept, "overview": &docs.overview, "columnar": &docs.columnar}[tt.part]
+			part := map[string]*string{"concept": &docs.concept, "overview": &docs.overview}[tt.part]
+			topic := docs.topics[tt.part]
+			if part == nil {
+				part = &topic
+			}
 			before, section, ok := strings.Cut(*part, tt.heading+"\n")
 			if !ok {
 				t.Fatalf("missing fixture heading: %s", tt.heading)
@@ -144,6 +165,13 @@ func TestFormatDocumentation(t *testing.T) {
 				t.Fatal("drift fixture did not modify a table row")
 			}
 			*part = before + tt.heading + "\n" + strings.Join(lines, "\n")
+			if tt.part != "concept" && tt.part != "overview" {
+				docs.topics = map[string]string{}
+				for name, text := range documents.topics {
+					docs.topics[name] = text
+				}
+				docs.topics[tt.part] = topic
+			}
 			if issues := strings.Join(validate(docs, descriptors, dataTypes), "\n"); !strings.Contains(issues, tt.want) {
 				t.Fatalf("drift not diagnosed as %q:\n%s", tt.want, issues)
 			}
@@ -340,24 +368,7 @@ func checkFormatDocuments(docs formatDocuments, descriptors []format.FormatDescr
 		}
 	}
 	compare("builtin overview", got, want)
-	_, parquetSection, _ := strings.Cut(docs.columnar, "## Parquet / ORC / Avro / Iceberg\n")
-	got, wantParquet := map[documentedFormat]bool{}, map[documentedFormat]bool{}
-	for entry := range want {
-		if entry.format == format.FormatParquet {
-			wantParquet[entry] = true
-		}
-	}
-	for _, row := range readTable(parquetSection, "### 识别与组织", []string{"场景", "layout", "data_type", "format"}) {
-		if !slices.Contains(documentationIDs(row[3]), string(format.FormatParquet)) {
-			continue
-		}
-		for _, dataType := range documentationIDs(row[2]) {
-			for _, layout := range documentationIDs(row[1]) {
-				got[documentedFormat{datatype.DataType(dataType), format.FormatParquet, layout}] = true
-			}
-		}
-	}
-	compare("Parquet topic", got, wantParquet)
+	issues = append(issues, checkTopicDocuments(docs, want)...)
 	slices.Sort(issues)
 	return issues
 }

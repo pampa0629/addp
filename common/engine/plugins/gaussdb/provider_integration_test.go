@@ -457,3 +457,111 @@ func sameDecimal(got, want string) bool {
 	w, ok2 := new(big.Rat).SetString(want)
 	return ok && ok2 && g.Cmp(w) == 0
 }
+
+func TestIntegrationGaussDBGuardedExtensionColumnProjection(t *testing.T) {
+	info := integrationInfo(t)
+	ctx := t.Context()
+	// Use the fixture owner's socket only for setup. Actual reads use the
+	// existing SELECT-only fixture account and the Develop session contract.
+	const schema = "guarded_column_it"
+	if _, err := gaussDBFixtureSQL(t, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := gaussDBFixtureSQL(t, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+	}()
+	if _, err := gaussDBFixtureSQL(t, `CREATE TYPE guarded_column_it.crop AS ENUM ('corn', 'rice');
+CREATE TABLE guarded_column_it.farmland ("SmID" integer, crop guarded_column_it.crop);
+INSERT INTO guarded_column_it.farmland VALUES (17, 'corn');
+GRANT USAGE ON SCHEMA guarded_column_it TO fixture_reader;
+GRANT SELECT ON guarded_column_it.farmland TO fixture_reader;`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gaussDBFixtureSQL(t, "ALTER ROLE fixture_reader SET search_path TO guarded_column_it, public"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := gaussDBFixtureSQL(t, "ALTER ROLE fixture_reader RESET search_path"); err != nil {
+			t.Error(err)
+		}
+	}()
+	p := &Plugin{}
+	want := plugin.TabularItemPath(71, "schema", schema, "farmland")
+	for _, tc := range []struct {
+		name, query, column, value string
+		columns                    int
+	}{
+		{"qualified_column", `SELECT "SmID" FROM guarded_column_it.farmland LIMIT 1`, "SmID", "17", 1},
+		{"star", "SELECT * FROM guarded_column_it.farmland LIMIT 1", "crop", "corn", 2},
+		{"count", "SELECT COUNT(*) AS n FROM guarded_column_it.farmland", "n", "1", 1},
+		{"cast", `SELECT CAST("SmID" AS bigint) AS id FROM guarded_column_it.farmland`, "id", "17", 1},
+		{"default_schema", `SELECT "SmID" FROM farmland LIMIT 1`, "SmID", "17", 1},
+		{"cte_scope", `WITH farmland AS (SELECT "SmID" FROM guarded_column_it.farmland) SELECT "SmID" FROM farmland`, "SmID", "17", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, err := p.PrepareQuery(ctx, info, plugin.QueryRequest{EngineID: 71, Language: "sql", Query: tc.query, Options: plugin.QueryOptions{ReadOnly: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := query.ReadSet(ctx); err != nil {
+				t.Fatalf("prepared read set: %v", err)
+			}
+			checks := 0
+			session, err := p.OpenGuardedQueryReadSession(ctx, query, func(_ context.Context, set *plugin.QueryReadSet) error {
+				checks++
+				if !reflect.DeepEqual(set.Paths, []plugin.EngineCatalogPath{want}) {
+					t.Fatalf("unexpected actual sources: %v", set.Paths)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close(ctx)
+			rows, err := session.ReadBatch(ctx, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if checks != 1 || len(rows.Rows) != 1 || len(rows.Rows[0]) != tc.columns {
+				t.Fatalf("unexpected guarded projection %v (checks=%d)", rows.Rows, checks)
+			}
+			if tc.name == "star" && fmt.Sprint(rows.Rows[0]["SmID"]) != "17" {
+				t.Fatal("whole row lost the original SmID value")
+			}
+			value := rows.Rows[0][tc.column]
+			if raw, ok := value.([]byte); ok {
+				value = string(raw)
+			}
+			if fmt.Sprint(value) != tc.value {
+				t.Fatalf("unexpected %s: %v", tc.column, value)
+			}
+			if err := session.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("count_source_denied", func(t *testing.T) {
+		query, err := p.PrepareQuery(ctx, info, plugin.QueryRequest{EngineID: 71, Language: "sql",
+			Query: "SELECT COUNT(*) FROM farmland", Options: plugin.QueryOptions{ReadOnly: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		denied := errors.New("source authorization refused")
+		var called bool
+		session, err := p.OpenGuardedQueryReadSession(ctx, query, func(_ context.Context, set *plugin.QueryReadSet) error {
+			called = true
+			if !reflect.DeepEqual(set.Paths, []plugin.EngineCatalogPath{want}) {
+				t.Fatalf("unexpected actual sources: %v", set.Paths)
+			}
+			return denied
+		})
+		if session != nil {
+			defer session.Close(ctx)
+		}
+		if session != nil || !called || !errors.Is(err, denied) {
+			t.Fatalf("expected denial before content session, got session=%v callback=%t error=%v", session != nil, called, err)
+		}
+	})
+}

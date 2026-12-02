@@ -55,7 +55,7 @@ func TestIndependentReadTargetVerifiesExactLeafAndEngineState(t *testing.T) {
 						}
 						return entry, tc.sourceErr
 					}}
-					version, err := verifier.VerifyIndependentReadTarget(context.Background(), int64(tenant), path)
+					version, err := verifier.VerifyIndependentReadTarget(context.Background(), int64(tenant), path, "")
 					if !errors.Is(err, tc.errorWant) {
 						t.Fatalf("version=%d err=%v want=%v", version, err, tc.errorWant)
 					}
@@ -104,7 +104,7 @@ func TestIndependentWholeFileGDBTargetRequiresExactNFSDirectory(t *testing.T) {
 				calls++
 				return entry, nil
 			}}
-			version, err := verifier.VerifyIndependentReadTarget(context.Background(), 7, root)
+			version, err := verifier.VerifyIndependentReadTarget(context.Background(), 7, root, "")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got version=%d err=%v want=%v", version, err, tc.want)
 			}
@@ -160,7 +160,7 @@ func TestRustFSIndependentReadTargetRequiresExactObjectAndCurrentEngine(t *testi
 					}
 					return entry, nil
 				}}
-				version, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target)
+				version, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, "")
 				if !errors.Is(err, scenario.want) {
 					t.Fatalf("version=%d err=%v want=%v", version, err, scenario.want)
 				}
@@ -172,5 +172,27 @@ func TestRustFSIndependentReadTargetRequiresExactObjectAndCurrentEngine(t *testi
 				}
 			})
 		}
+	}
+}
+
+func TestS3IndependentTargetRequiresObservedParquet(t *testing.T) {
+	tenant := uint(7)
+	engine := &models.Engine{ID: 40, TenantID: &tenant, EngineType: "s3", LifecycleState: models.EngineLifecycleActive, Version: 3}
+	target := plugin.ObjectItemPath(engine.ID, "samples", "part.parquet")
+	calls := 0
+	verifier := &IndependentGrantTargetVerifier{engines: independentEngineLookup{engine: engine}, resolve: func(_ context.Context, _ *models.Engine, p plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+		calls++
+		return &plugin.EngineCatalogEntry{Path: p, Term: "object", Kind: "object", Role: "leaf"}, nil
+	}}
+	for _, format := range []string{"", "csv", "tiff"} {
+		if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, format); !errors.Is(err, commonapi.ErrForbidden) {
+			t.Fatal(format, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatal("ineligible target contacted storage")
+	}
+	if v, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, "parquet"); err != nil || v != 3 || calls != 1 {
+		t.Fatal(v, err, calls)
 	}
 }

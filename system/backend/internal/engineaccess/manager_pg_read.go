@@ -40,7 +40,7 @@ func (s *Service) CheckManagerPGRead(ctx context.Context, tenantID int64, reques
 		}
 		return service.ResolveUserAccessToken(ctx, request.UserCredential)
 	}
-	result, err := s.repository.observeSourceRules(ctx, request.UserCredential, auth.SourceAccessRead, paths, request.Sources, tenantID, resolve, qualify, &sourceReadEngineVersion{ID: paths[0].EngineID, PG: true})
+	result, err := s.repository.observeSourceRules(ctx, request.UserCredential, auth.SourceAccessRead, paths, request.Sources, nil, tenantID, resolve, qualify, &sourceReadEngineVersion{ID: paths[0].EngineID, PG: true})
 	if err != nil {
 		return nil, err
 	}

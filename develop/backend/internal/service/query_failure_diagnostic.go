@@ -26,7 +26,7 @@ var querySQLStatePattern = regexp.MustCompile(`^[0-9A-Z]{5}$`)
 
 func queryErrorCode(err error) string {
 	switch code := plugin.QueryErrorCodeOf(err); code {
-	case plugin.QueryErrorCodeConnectionAcquisitionTimeout, plugin.QueryErrorCodeSQLExecutionTimeout:
+	case plugin.QueryErrorCodePreparationTimeout, plugin.QueryErrorCodeConnectionAcquisitionTimeout, plugin.QueryErrorCodeSQLExecutionTimeout:
 		return "timeout"
 	case "":
 	default:
@@ -86,6 +86,10 @@ func queryFailureDiagnostic(code, message string, cause error) *commonExecution.
 			code = queryErrorCode(cause)
 		}
 		switch code {
+		case string(plugin.QueryErrorCodeSourceReferenceUnavailable):
+			stage, reason = "preparation", code
+		case string(plugin.QueryErrorCodePermissionDenied):
+			stage, reason = "authorization", "permission_denied"
 		case string(plugin.QueryErrorCodeLocalReadUnsupported):
 			stage, reason = "preparation", "local_read_unsupported"
 		case string(plugin.QueryErrorCodeSyntaxInvalid):
@@ -110,13 +114,15 @@ func queryFailureDiagnostic(code, message string, cause error) *commonExecution.
 			reason = "table_not_found"
 		case "sqlstate_42804", "sqlstate_22P02", "sqlstate_22003", "sqlstate_22007", "sqlstate_22008":
 			reason = "type_mismatch"
-		case "sqlstate_42501", "permission_denied":
+		case "sqlstate_42501":
 			reason = "permission_denied"
 		case "query_execution_budget_invalid":
 			reason = "execution_budget_invalid"
 		case "timeout":
 			reason = "timeout"
 			switch timeout := plugin.QueryErrorCodeOf(cause); timeout {
+			case plugin.QueryErrorCodePreparationTimeout:
+				stage, reason = "preparation", string(timeout)
 			case plugin.QueryErrorCodeConnectionAcquisitionTimeout, plugin.QueryErrorCodeSQLExecutionTimeout:
 				reason = string(timeout)
 			}

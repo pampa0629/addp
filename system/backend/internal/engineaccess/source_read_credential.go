@@ -24,7 +24,7 @@ type sourceReadEngineVersion struct {
 	transferTable func(*models.Engine)
 }
 
-func (r *Repository) observeSourceRules(ctx context.Context, credential, action string, targets []engineplugin.EngineCatalogPath, bindings []authorizationfacts.Binding, expectedTenantID int64, resolve func(*iam.AuthContextService) (*commonauth.AuthContext, error), qualify func(commonauth.AuthContext) error, expectedEngine *sourceReadEngineVersion) (*sourceReadRules, error) {
+func (r *Repository) observeSourceRules(ctx context.Context, credential, action string, targets []engineplugin.EngineCatalogPath, bindings []authorizationfacts.Binding, formats map[string]string, expectedTenantID int64, resolve func(*iam.AuthContextService) (*commonauth.AuthContext, error), qualify func(commonauth.AuthContext) error, expectedEngine *sourceReadEngineVersion) (*sourceReadRules, error) {
 	paths, _, err := encodeSourceReadTargets(targets)
 	if err != nil {
 		return nil, err
@@ -35,7 +35,7 @@ func (r *Repository) observeSourceRules(ctx context.Context, credential, action 
 	if r == nil || r.db == nil {
 		return nil, errSourceReadRules
 	}
-	batch, err := bindSourceReadTargets(paths, bindings, action)
+	batch, err := bindSourceReadTargets(paths, bindings, action, formats)
 	if err != nil {
 		return nil, errSourceReadRules
 	}

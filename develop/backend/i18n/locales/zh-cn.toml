@@ -349,6 +349,15 @@ other = "显式字段名 JSON 数组，如 [\"名称\", \"类型\"]；空数组�
 
 [develop.workflow.vector_tile_facts_invalid]
 other = "矢量切片参数或源元数据无效；请核对层级、属性字段，并对源数据执行深度扫描。"
+[develop.query.source_reference_unavailable]
+other = "查询中的来源引用与本次查询可用的数据源不匹配。 在工作台左侧数据资源树中双击目标表，插入保留大小写的完整表名。"
+
+[develop.query.preparation_timeout]
+other = "运行时在准备查询时超时。"
+
+[develop.query.source_read_denied]
+other = "当前账号没有读取该查询全部来源数据的权限。"
+
 [develop.query.result_protection_required]
 other = "查询结果的保护规则已变化或无法验证，请重新执行查询。"
 

@@ -2,7 +2,7 @@
 
 [返回 Monitor 历史证据](Monitor历史证据.md) · [返回验收证据索引](../验收证据索引.md)
 
-本页只保留主题结论、实际验证范围、关键证据与待办。各结论绑定所列源码、私有快照或个人环境日期，不代表当前 HEAD 已重跑；确定性测试、独占实源 T2、个人 Safari 与正式身份 Hosted 分别认定。
+确定性、独占实源 T2、个人 Safari 与正式 Hosted 按所列源码、快照或实测日期分别认定。
 
 [PostgreSQL](#pg-source-history) · [共享目录限制](#pg-directory-history) · [Redis](#redis-source-history) · [MinIO](#minio-source-history) · [引擎页面](#engine-ui-history) · [统一采集与恢复](#source-lifecycle-history) · [严格证书](#source-tls-conclusions) · [七来源联合核验](#seven-sources-live-conclusions) · [最新 MinIO 发现故障](#minio-helper-label-conclusions) · [待办](#source-evidence-todos)
 
@@ -12,56 +12,27 @@
 
 ## Infra、Business 与内置引擎覆盖核对（2026-11-20）
 
-在个人开发节点核对 Compose 部署、主机 NFS 导出和内置引擎健康接口，再用 Monitor 的独立 mTLS 查询身份读取 Prometheus 最近三分钟的原始样本。10 个引擎及 CDC 来源各有 12 个样本，首尾相距 164～165 秒。中心另有自身抓取，`addp_nodes` 的 39 个目标还包括主机、服务和前端。
+个人开发节点通过独立 mTLS 查询身份核对 10 个引擎与 CDC 来源。双域 PostgreSQL／Redis／MinIO、Infra Meilisearch、Redpanda／Kafka Connect 和 GeoPython 各有 12 个连续样本，覆盖约 164～165 秒。其余目标含主机、服务与前端。采样事实来自 Prometheus，健康接口、容器在运行或 NFS 导出存在只用于盘点。
 
-| 已连续采样的部署 | 核对的序列 | 在统一监控中查看 |
-| --- | --- | --- |
-| Infra、Business 各一套 PostgreSQL、Redis、MinIO，共 6 个 | PostgreSQL 连接数，Redis 和 MinIO 的来源观测时间 | 引擎监控 → Infra 基础设施／Business 业务引擎 |
-| Infra Meilisearch | 索引任务来源观测时间，并核对待处理数序列存在 | 引擎监控 → Infra 基础设施 |
-| Infra Redpanda、Kafka Connect | 两个 CDC 来源各自的观测时间 | CDC 监控 → 运行资源 |
-| GeoPython Workflow | 运行时来源观测时间 | 引擎监控 → 计算运行时 |
+| 待适配或扩展 | 当时的现场依据 |
+| --- | --- |
+| Infra FalkorDB、Business MySQL／Neo4j／FTP／Spark 及原生 NFS | 起初缺专用时序。Spark Master 有 1 个存活 Worker、2 核，Compose 定义的第二 Worker 未由此证明在线。FTP 未开启 HTTP 管理，NFS 以实际导出核对。下文记录本轮补证。 |
+| 计算运行时 | 各健康接口可达。Spark Workflow 和 Business Spark 按独立身份，Math 先确认手动登记归属，Inference 按数据面实例与计算任务分开取数。 |
+| Business 可选部署 | 按实际启用的数据库、对象存储、HDFS 或独立 Redpanda 适配，一次性初始化与样例不列常驻目标。 |
 
-| 建议接入的对象 | 现场依据 | 首批值得观察的量 |
-| --- | --- | --- |
-| Infra FalkorDB、Business MySQL | 两套部署均在运行，缺少专用时序 | 连接数、内存，以及 MySQL 的运行线程数 |
-| Business Spark 集群 | Master 报告 ALIVE，已注册 1 个存活 Worker、共 2 核。Compose 另定义了第二个 Worker | 存活 Worker 数、可用核数、运行中应用数 |
-| Business Neo4j、FTP | Neo4j Community 和 FTP 服务容器在运行。FTP 部署关闭了 HTTP 管理入口 | 先看服务可用性。连接数或会话数须核对当前版本提供的只读汇总来源 |
-| Business 原生 NFS | macOS 的 nfsd 在运行，通过 `showmount` 精确匹配到本工作区的 Business 导出 | 服务可用性、指定导出是否已发布 |
-| Spark Workflow、DuckDB、Jupyter | 各自的 `/health` 返回 200。Spark Workflow 与 Business Spark 集群各有独立运行身份 | 运行时可用性，分别观察执行中任务、查询或会话的汇总数 |
-| Model3D、PointCloud、Document、SuperMap Workflow | 4 个运行时的 `/health` 均返回 200 | 运行时可用性、执行中任务数、失败次数 |
-| Math Workflow、Inference Runtime | Math 参考实现在运行，采用手动登记。Inference 模块 `/health/ready` 返回 200，其计算端点以独立引擎身份登记 | Math 先确认登记归属，Inference 先核对数据面实例。服务进程与计算任务分开计量 |
-
-Business Compose 还提供可选部署。按实际启用对象安排后续适配：HDFS 看存活 DataNode 与容量；Elasticsearch、ClickHouse、MongoDB、FalkorDB、TiDB、StarRocks、Doris、OceanBase、Oracle、openGauss、GaussDB、HighGo、Kingbase、Dameng、SuperMap PostgreSQL 按各引擎核对可用性及连接或节点汇总；RustFS 看对象存储容量；Business Redpanda 看业务集群自身的 broker 状态。一次性初始化和样例生成任务不占常驻采集目标。部署范围见 [Business 清单](../../../../business/docker-compose.yml) 和[内置运行时清单](../../../../engines/README.md)。
-
-本次为只读盘点。CDC 连接器及其任务状态均为 RUNNING，PostgreSQL 有 3 个逻辑槽，其中 1 个活动、2 个非活动。候选项的健康响应、容器状态和采样建议只作为接入依据，私有来源、准入、暂停／恢复以及页面验收仍需逐项完成。
+部署与候选身份见 [Business 清单](../../../../business/docker-compose.yml) 和[内置运行时清单](../../../../engines/README.md)。
 
 ### 本轮新增来源的验证记录
 
-| 对象 | 已取得的证据 | 现场待验 |
-| --- | --- | --- |
-| Infra FalkorDB，Business MySQL、Neo4j、FTP、Spark | 在开发节点以采集客户端证书分别读取五个端点，各取得 3 个时间戳递增的样本，首尾相隔 32 秒；五个端点均拒绝缺少客户端证书的连接。FalkorDB 返回内存与连接数，MySQL 返回线程数与运行时长，Neo4j HTTP 和 FTP 控制连接可用，Spark 返回 1 个存活 Worker、2 个空闲核。已在 System 页面按实际部署登记 5 项，连同原有 6 项，共 11 项启用 | 重启后已核对中心与页面，见下表 |
-| Business 原生 NFS | 开发节点的指定导出可用，中心最近 3 分钟有 12 个样本，原生 Safari 的 Business 页显示「已导出」。浏览器用例覆盖已导出、未导出和缺样 | 本次未中断现场导出 |
-| 内置计算运行时 | 隔离 PostgreSQL 验证 000308、续租、代次替换、拒绝旧代次与过期移除；Jupyter、SuperMap 的指定引擎 ID 各有允许与拒绝用例。SuperMap 开发镜像使用厂商 SDK 完整构建，6 项 CTest 通过；断网容器中的 C++ 指标来源用测试签发端连续两次续租，验证双向 TLS 采样和无客户端证书时拒绝读取。开发节点 System 已应用 000308。19:02 和 19:28 两次查询中，GeoPython、Spark Workflow、Model3D、PointCloud、DuckDB、Inference、Document 的实例标识一致，租约到期时间均向后推进。Safari 列出全部 7 项，GeoPython 最近 3 分钟有 12 个样本 | 新增的 6 项已在重启后逐项复核，见下表。SuperMap 现场发钥等待 Notebook 与宿主机 Docker 权限隔离。Jupyter 监控本轮暂缓，Math 按测试示例排除 |
+- **五个容器化引擎**。Infra FalkorDB 与 Business MySQL、Neo4j、FTP、Spark 各有三条证书采样，首尾相隔 32 秒，均拒绝无客户端证书。分别核对连接数／内存、线程与运行时长、Neo4j HTTP／FTP 控制、Spark 1 个存活 Worker 和 2 个空闲核。五项登记后配置页共有 11 个启用来源。
+- **Business 原生 NFS**。中心三分钟 12 条样本，真实 Safari 显示指定导出已发布，三态由浏览器用例补证。本次未中断正式导出。
+- **运行时**。隔离 PG 验证 000308、续租、代次替换及拒绝旧代次、过期清理，Jupyter／SuperMap 有精确 ID 拒绝反例。SuperMap 厂商 SDK 构建及 6 项 CTest 通过，离线 C++ 测试续租两次，双向 TLS 采样及无证书拒绝。开发节点实际应用 000308，七个运行时 Safari 可见、实例不变且租约推进。SuperMap 现场发钥仍等 Notebook 与宿主机 Docker 权限隔离，Jupyter 暂缓，Math 测试实例排除。
 
 ### 11 月 20 日开发节点重启后的复验
 
-Safari 管理员在采集配置逐项暂停并恢复 11 个来源，以每项观测时间序列核对中断和恢复。第一批暂停时目标从 50 个降至 48 个，恢复后再暂停第二批 9 项时剩 41 个。21:46:12 全部恢复，Prometheus 的 50 个发现目标全部健康。下表为当日北京时间，首尾时间取自真实样本。
+真实 Safari 管理员逐项暂停并恢复 11 个来源，以时间序列核对断点。FalkorDB／MySQL／Neo4j／FTP／Spark 的样本间隔 85～135 秒，恢复后各 5～7 条。Document、PointCloud、Model3D、Spark Workflow、DuckDB、Inference 的间隔 225～345 秒，恢复后各 3～19 条。21:46:12（北京时间）全数恢复，50 个发现目标健康。
 
-| 来源 | 暂停前末样本 | 恢复后首样本 | 两样本间隔 | 恢复后连续样本 |
-| --- | --- | --- | ---: | ---: |
-| Infra FalkorDB | 21:42:41 | 21:44:56 | 135 秒 | 6 |
-| Business MySQL | 21:43:07 | 21:44:32 | 85 秒 | 7 |
-| Business Neo4j | 21:43:19 | 21:44:59 | 100 秒 | 5 |
-| Business FTP | 21:42:37 | 21:44:32 | 115 秒 | 7 |
-| Business Spark | 21:43:16 | 21:44:56 | 100 秒 | 6 |
-| Document | 21:35:45 | 21:41:30 | 345 秒 | 19 |
-| PointCloud | 21:41:39 | 21:45:24 | 225 秒 | 4 |
-| Model3D | 21:41:44 | 21:45:29 | 225 秒 | 3 |
-| Spark Workflow | 21:35:48 | 21:41:33 | 345 秒 | 19 |
-| DuckDB | 21:41:40 | 21:45:25 | 225 秒 | 4 |
-| Inference | 21:41:45 | 21:45:30 | 225 秒 | 3 |
-
-7 个计算运行时的实例身份在两次核对中一致，租约持续续期。Meilisearch、GeoPython、Business NFS 和 21 个模块前端在恢复核对窗口持续有样本。原 CDC 连接器及任务 0 均为 RUNNING，3 个逻辑槽中 1 个活动、2 个非活动。此次验证范围为个人开发节点。
+GeoPython、Meilisearch、Business NFS 与 21 个模块前端持续有样本，七运行时身份与续租保持。CDC Connector 及任务 0 保持 RUNNING，3 个槽仍为 1 活动／2 非活动。此次证据限个人开发节点的暂停／恢复和页面。
 
 <a id="pg-source-history"></a>
 
@@ -109,11 +80,8 @@ Safari 管理员在采集配置逐项暂停并恢复 11 个来源，以每项观
 
 ### Redis Hosted：仍未完成
 
-固定 `42c06354af54aabaca893426c1ed1a9fe1794a44` 的 [42242305588／Job127975454221](https://github.com/pampa0629/addp/actions/runs/42242305588/job/127975454221)在双域纳管、主机绑定和身份隔离后**采样等待超时**。专业页面、Business 停采恢复及 Infra 持续采集未执行；`cleanup=failed`、`infra_cleanup=zero_residuals` 分别认定，归档缺超时逐指标响应。
-
-验收器随后修正合法 `no_data` 拒绝与清理凭据丢失，仍要求 Business 两项有值及完整窗口；标准 runner 本地回归通过，**原记录没有修复后的真实 Hosted 通过证据**。
-
-2026-11-20 的 [Redis Hosted 复验 44748335286](https://github.com/pampa0629/addp/actions/runs/44748335286/job/136329387009) 使用提交 `1e4c44d2e`。就绪校验通过，Prometheus 中心已就绪。验收器在启动隔离的 Business Redis 时退出，未进入部署登记、指标查询和浏览器步骤。原始日志只给出启动阶段，无法确定 Docker 错误原因。归档的 `summary.txt` 记录了 `cleanup=passed` 和 `infra_cleanup=zero_residuals`。
+- 固定 `42c06354af54aabaca893426c1ed1a9fe1794a44`，双域纳管、主机绑定与身份隔离后采样超时。缺逐指标响应，专业页面、Business 停采恢复及 Infra 持续采集未执行。业务 `cleanup=failed`，Infra 零残留。随后为合法 `no_data` 与清理凭据修正验收器，本地 Runner 通过，仍要求 Business 两项有值及完整窗口。 [42242305588／Job 127975454221](https://github.com/pampa0629/addp/actions/runs/42242305588/job/127975454221)
+- 后继 `1e4c44d2e` 的中心就绪，启动隔离 Business Redis 时退出，原始日志无法确定 Docker 根因。未进入部署登记、指标查询与浏览器，`cleanup=passed`、Infra 零残留。正式全链路仍待验。 [44748335286／Job 136329387009](https://github.com/pampa0629/addp/actions/runs/44748335286/job/136329387009)
 
 <a id="minio-source-history"></a>
 

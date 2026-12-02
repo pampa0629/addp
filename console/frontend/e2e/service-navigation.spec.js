@@ -316,14 +316,11 @@ test('tile preview requests OGC tiles when XYZ is off and skips disabled layers'
   await expect(page.locator('pre.code-example')).toHaveCount(0)
 })
 
-test('tile detail adds, edits and deletes a layer under its original parent', async ({ page }) => {
-  const tile = { id: 64, service_name: 'fixture', title: 'Fixture tiles', layers: [], protocols: {}, status: 'active' }
+async function mockPMTilesTree(page) {
   const root = 'addp://engine/9/path/?type=root&node_id=2'
   const locator = 'addp://engine/9/path/roads.pmtiles?type=file&item_id=71'
   const file = { id: locator, locator, label: 'roads.pmtiles', type: 'file',
     metadata: { item_id: 71, data_type: 'media', format: 'pmtiles', layout: 'single' } }
-  const source = { locator }
-  await page.route('**/api/v1/service/tile/64', route => route.fulfill({ json: tile }))
   await page.route('**/api/v1/meta/engines', route => route.fulfill({ json: [
     { id: 9, name: 'Business files', engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online',
       capabilities: { engine_family: 'file', storage: {} } }
@@ -331,9 +328,50 @@ test('tile detail adds, edits and deletes a layer under its original parent', as
   await page.route('**/api/v1/meta/resource-tree/9**', route => route.fulfill({ json: {
     id: root, locator: root, label: 'Business files', type: 'root', hasChildren: true, children: [file]
   } }))
-  await page.route('**/api/v1/meta/items/71', route => route.fulfill({ json: {
-    attributes: { format_info: { pmtiles: { tile_type: 'mvt', tile_compression: 'gzip', min_zoom: 0, max_zoom: 12 } } }
-  } }))
+  return file
+}
+
+test('tile wizard submits a PMTiles locator from the structural resource tree', async ({ page }) => {
+  const file = await mockPMTilesTree(page)
+  const writes = []
+  await page.route('**/api/v1/service/tile', async route => {
+    expect(route.request().method()).toBe('POST')
+    const data = route.request().postDataJSON()
+    writes.push(data)
+    if (writes.length === 1) {
+      return route.fulfill({ status: 500, json: { error: 'invalid first layer config: static tile item is missing format_info.pmtiles' } })
+    }
+    return route.fulfill({ status: 201, json: { ...data, id: 64 } })
+  })
+  await page.goto(`${standaloneURL}#/tile/create`)
+  await page.getByText('静态图层', { exact: true }).click()
+  const label = page.getByPlaceholder('输入静态图层标题')
+  await label.fill('Road tiles')
+  await page.getByText(file.label, { exact: true }).click()
+  await expect(page.getByPlaceholder('输入静态图层名称')).toHaveValue('roads_pmtiles')
+  await expect(label).toHaveValue('Road tiles')
+  await page.getByRole('button', { name: '下一步' }).click()
+  await page.getByPlaceholder('输入服务名称（英文、数字、下划线）').fill('roads')
+  await page.getByPlaceholder('输入服务显示标题').fill('Roads')
+  const create = page.getByRole('button', { name: '创建服务' })
+  await create.click()
+  await expect(page.locator('.el-message--error')).toContainText('missing format_info.pmtiles')
+  await expect(page.getByPlaceholder('输入服务显示标题')).toHaveValue('Roads')
+  await create.click()
+  await expect(page.getByText('瓦片服务创建成功！')).toBeVisible()
+  expect(writes).toHaveLength(2)
+  expect(writes[0].first_layer).toMatchObject({
+    layer_name: 'roads_pmtiles', title: 'Road tiles', layer_type: 'static'
+  })
+  expect(writes[0].first_layer.layer_config).toEqual({ source: { locator: file.locator } })
+  expect(writes[1]).toEqual(writes[0])
+})
+
+test('tile detail adds, edits and deletes a layer under its original parent', async ({ page }) => {
+  const tile = { id: 64, service_name: 'fixture', title: 'Fixture tiles', layers: [], protocols: {}, status: 'active' }
+  const file = await mockPMTilesTree(page)
+  const source = { locator: file.locator }
+  await page.route('**/api/v1/service/tile/64', route => route.fulfill({ json: tile }))
   const methods = []
   await page.route('**/api/v1/service/tile-layers/64**', async route => {
     const method = route.request().method()

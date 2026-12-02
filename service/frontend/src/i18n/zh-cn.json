@@ -704,7 +704,6 @@
       "tileFormatLabel": "瓦片格式",
       "zoomRangeLabel": "缩放层级",
       "tileMatrixSetLabel": "瓦片矩阵集",
-      "invalidTileDataset": "所选数据项缺少有效的 PMTiles v3 元数据",
       "nextStep": "下一步",
       "prevStep": "上一步",
       "serviceInfoTitle": "服务信息",

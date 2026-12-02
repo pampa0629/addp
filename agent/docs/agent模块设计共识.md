@@ -205,4 +205,4 @@ AG-UI 流式请求使用 `common-frontend` 的 `createAuthenticatedFetch()`，�
 - `docs/spec/addp登录认证的统一要求.md`
 - `common-python/CLAUDE.md`
 - `common-frontend/README.md`
-- `docs/next/ADDP智能体能力开放体系专题.md`
+- `docs/plan/ADDP智能体能力开放体系专题.md`

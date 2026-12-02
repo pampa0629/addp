@@ -378,6 +378,13 @@ class ModuleGateTest(unittest.TestCase):
         self.assertNotIn("TestIntegrationPostgresAnalyticalArithmetic", calls[0])
         self.assertIn("query-read-set", result.stdout)
 
+    def test_untrusted_ddl_diagnostic_requires_its_own_oracle(self) -> None:
+        result, calls = self._run_common_postgres_group(["--test", "query-untrusted-ddl"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("-run ^TestDiagnosticPostgresQueryUntrustedDDL$", calls[0])
+        self.assertIn("did not pass its native oracle", result.stderr)
+
     def test_common_postgres_explicit_all_keeps_full_default(self) -> None:
         default, default_calls = self._run_common_postgres_group([])
         explicit, explicit_calls = self._run_common_postgres_group(["--test", "all"])

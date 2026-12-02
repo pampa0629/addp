@@ -12,7 +12,7 @@
 | 指标契约与页面操作 | 精确修订、管理/消费版本、重绑与编译契约见[指标来源与版本](architecture/指标来源与版本.md)，页面操作与验证见[操作索引](architecture/管理界面与模块协作.md#查询服务创建与详情)；编译成功不代替取数验收。 |
 | 当前查询协议与入口 | REST/Features、DTO 与页面地址、公开入口及客户端验证，见[查询与要素协议](testing/查询与要素协议.md)。 |
 | 身份、授权与查询保护 | opaque Token / AuthContext、User 权限、API Consumer Grant、单表与 PostgreSQL 直接字段两表 JOIN 的角色方式，见[身份与保护](architecture/查询发布与执行.md#身份授权与资源限制)；不等于下表 User 资源级授权或其他来源的角色方式已接通。 |
-| OAuth 第三方应用接入 | OAuth 与外部 Client 规则见[消费规范](../../docs/spec/addp数据服务消费与数据应用规范.md)；客户端适配与证据缺口见[Workbench 后续事项](../../docs/next/ADDP%20Workbench数据服务消费与数据应用专题.md#三后续推进边界)。 |
+| OAuth 第三方应用接入 | OAuth 与外部 Client 规则见[消费规范](../../docs/spec/addp数据服务消费与数据应用规范.md)；客户端适配与证据缺口见[Workbench 后续事项](../../docs/plan/ADDP%20Workbench数据服务消费与数据应用专题.md#三后续推进边界)。 |
 | 现有限流与单次查询上限 | API Consumer 分钟限流与 Query 单次 `max_features` 上限，见[资源限制](architecture/查询发布与执行.md#身份授权与资源限制)。 |
 | 现有消费访问记录 | API Consumer Query 请求的 Gateway 访问记录，范围与落库失败边界见[访问记录说明](../../gateway/docs/gateway架构说明.md#6-数据库)；不代替全入口计量或 System 审计。 |
 | 目录与模块协作 | Consumer Catalog 是需认证的只读消费投影，公开执行不等于匿名浏览目录；认证与读取范围见[授权边界](architecture/查询发布与执行.md#身份授权与资源限制)，页面与职责见[管理界面与模块协作](architecture/管理界面与模块协作.md)。 |
@@ -24,7 +24,7 @@
 
 | 事项 | 保留的需求与确认边界 |
 | --- | --- |
-| 服务授权细化 | User 逐服务的 owner Resource Grant / Policy、其他服务类型与逐图层公开/私有权限，沿[Workbench 后续事项](../../docs/next/ADDP%20Workbench数据服务消费与数据应用专题.md#三后续推进边界)维护；API Consumer Grant 不替代该闭环，不另建 Service 私有 ACL。 |
+| 服务授权细化 | User 逐服务的 owner Resource Grant / Policy、其他服务类型与逐图层公开/私有权限，沿[Workbench 后续事项](../../docs/plan/ADDP%20Workbench数据服务消费与数据应用专题.md#三后续推进边界)维护；API Consumer Grant 不替代该闭环，不另建 Service 私有 ACL。 |
 | 查询角色方式边界 | 其他来源及身份的角色方式适配先确认；匿名、应用凭据和委托不能借用 User 角色，AK/SK 保护方式暂不设计。现有边界见[查询保护范围](architecture/查询发布与执行.md#登录用户的角色脱敏选择)。 |
 | 发布血缘覆盖与页面 | 当前发布器的 SQL / 联邦 / analytical `serve` 同步与主查询详情查看器尚未接通，细项及验收见[发布血缘同步边界](architecture/查询发布与执行.md#发布血缘同步边界)。 |
 | 限流与配额 | IP、User、Tenant、服务、图层及匿名入口的其余限流、周期额度；明确失败策略和超限响应/响应头，不外推已有分钟限流。 |

@@ -349,6 +349,15 @@ other = "An explicit JSON array of field names, such as [\"name\", \"type\"]; an
 
 [develop.workflow.vector_tile_facts_invalid]
 other = "Invalid vector tile parameters or source metadata; check zoom levels and attributes, and run a deep scan of the source."
+[develop.query.source_reference_unavailable]
+other = "The source reference does not match an available source for this query. Double-click the table in the workbench resource tree to insert its full name with the correct case."
+
+[develop.query.preparation_timeout]
+other = "The runtime timed out while preparing the query."
+
+[develop.query.source_read_denied]
+other = "The current account does not have read access to every source in this query."
+
 [develop.query.result_protection_required]
 other = "The query result protection has changed or cannot be verified. Execute the query again."
 

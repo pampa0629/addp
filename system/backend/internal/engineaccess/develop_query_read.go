@@ -22,7 +22,8 @@ func (s *Service) CheckDevelopQueryRead(ctx context.Context, tenantID int64, req
 			Targets: request.ReadSet.Clone().Paths}
 		if len(read.Targets) > 0 {
 			var err error
-			read.Bindings, err = s.resolveReadBindings(ctx, tenantID, read.Targets)
+			read.NativeObjectFormats = make(map[string]string)
+			read.Bindings, err = s.resolveReadBindingFacts(ctx, tenantID, read.Targets, read.NativeObjectFormats)
 			if err != nil {
 				return nil, err
 			}

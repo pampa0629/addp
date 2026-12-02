@@ -754,33 +754,16 @@ const handleLayerTableSelection = async (selection) => {
   }
 }
 
-const handleLayerTileSelection = async (selection) => {
-  layerForm.value.layer_config = { source: { locator: '' } }
-  const config = layerForm.value.layer_config
+const handleLayerTileSelection = (selection) => {
+  const itemId = selection?.identity?.item_id
+  const locator = selection?.identity?.locator
+  layerForm.value.layer_config = { source: { locator: itemId && locator ? locator : '' } }
   layerFormTileMetadata.value = null
-  if (!selection) return
-  const itemId = selection.identity?.item_id
-  const locator = selection.identity?.locator || ''
-  if (!itemId || !locator) return
-  try {
-    const item = await tileServiceAPI.getMetaItem(itemId)
-    if (config !== layerForm.value.layer_config) return
-    const info = item?.attributes?.format_info?.pmtiles
-    if (!info) throw new Error(t('service.tile.invalidTileDataset'))
-    layerForm.value.layer_config = { source: { locator } }
-    layerFormTileMetadata.value = {
-      archiveFormat: 'pmtiles',
-      tileFormat: String(info.tile_type || ''),
-      tileCompression: String(info.tile_compression || ''),
-      minZoom: Number(info.min_zoom),
-      maxZoom: Number(info.max_zoom)
-    }
-    const label = selection.display?.label || item.name || ''
-    if (!layerForm.value.layer_name) layerForm.value.layer_name = defaultTileLayerName(label, itemId)
-    if (!layerForm.value.title) layerForm.value.title = label
-  } catch (error) {
-    ElMessage.error(error.response?.data?.error || error.message)
-  }
+  if (!layerForm.value.layer_config.source.locator) return
+
+  const label = selection.display?.label
+  if (!layerForm.value.layer_name) layerForm.value.layer_name = defaultTileLayerName(label, itemId)
+  if (!layerForm.value.title) layerForm.value.title = label || ''
 }
 
 const layerReady = computed(() => {

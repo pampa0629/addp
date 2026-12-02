@@ -2,9 +2,7 @@
 
 ## 当前状态
 
-✅ Skills 已正确安装到：`~/.claude/skills/`
-✅ 共有 **840 个 skills** 可用
-✅ Skills 文件格式正确（SKILL.md）
+先确认 `~/.claude/skills/` 中存在目标 Skill 的 `SKILL.md`。本节适用于文件存在但 VSCode 无法识别的情况。
 
 ## 问题
 
@@ -78,7 +76,6 @@ ls ~/.claude/skills/ | wc -l
 预期输出：
 - skills 目录存在
 - brainstorming/SKILL.md 文件存在
-- 约 840 个 skills
 
 ## 测试用的简单 Skills
 
@@ -146,7 +143,7 @@ claude
 
 - Skills 安装路径: `~/.claude/skills/`
 - 原始仓库路径: `~/.claude/plugins/repos/antigravity-awesome-skills/`
-- Skills 使用指南: `~/code/addp/docs/Claude-Skills使用指南.md`
+- Skills 使用指南: [Claude Skills 使用指南](Claude-Skills使用指南.md)
 - Skills 目录: `~/.claude/skills/README.md`
 
 ## 下一步

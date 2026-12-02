@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	commonClient "github.com/addp/common/client"
@@ -207,6 +208,7 @@ func (s *FederatedQueryService) ExecuteQuery(
 	query string,
 	timeout int,
 	limit int,
+	sampleCredential string,
 ) (*FederatedQueryResult, error) {
 	binding, provider, err := s.frozenRuntime(ctx, tenantID, frozen)
 	if err != nil {
@@ -256,7 +258,43 @@ func (s *FederatedQueryService) ExecuteQuery(
 			return nil, prepareErr
 		}
 		defer finish()
-		result, err = prepared.Execute(ctx)
+		readSet, err := prepared.ReadSet(ctx)
+		if err != nil || readSet == nil || len(readSet.Paths) == 0 {
+			return nil, plugin.ErrQueryReadSetUnresolved
+		}
+		versions := prepared.EngineVersions()
+		observation := commonClient.DevelopQueryReadRequest{
+			AuthorizationID: req.ExecutionAuthorizationID, ExecutionID: req.ExecutionID,
+
+			SourceVersions: make(map[string]string), ReadSet: readSet, SampleCredential: sampleCredential,
+		}
+		if req.TargetEngineID != 0 {
+			observation.EngineID = strconv.FormatUint(uint64(req.TargetEngineID), 10)
+			observation.EngineVersion = versions[req.TargetEngineID]
+		}
+		for _, path := range readSet.Paths {
+			observation.SourceVersions[strconv.FormatUint(uint64(path.EngineID), 10)] = versions[path.EngineID]
+		}
+		observe := func() (*commonClient.DevelopQueryReadObservation, error) {
+			decision, checkErr := observeSQLSourceRead(ctx, s.systemClient, tenantID, observation)
+			if errors.Is(checkErr, commonClient.ErrDevelopQueryReadDenied) {
+				checkErr = plugin.NewQueryError("develop.query.source_read_denied", checkErr)
+			}
+			return decision, checkErr
+		}
+		decision, err := observe()
+		if err != nil {
+			return nil, err
+		}
+		executeCtx, cancel := context.WithDeadline(ctx, decision.ExpiresAt)
+		result, err = prepared.Execute(executeCtx)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := observe(); err != nil {
+			return nil, err
+		}
 	} else {
 		finish, gateErr := s.protectionGate.BeginUnresolvedRead(ctx, tenantID)
 		if gateErr != nil {

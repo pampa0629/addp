@@ -21,6 +21,14 @@ func TestFederatedHTTPResultPreservesNativeSchemaAndNumericPrecision(t *testing.
 		if r.Header.Get("Authorization") != "Bearer private-fixture" || r.Header.Get("Accept-Language") != "en" || strings.Contains(string(body), "private-fixture") {
 			t.Error("service credential or language boundary is invalid")
 		}
+		if r.URL.Path == "/api/v1/queries" {
+			io.WriteString(w, `{"query_id":"9a21ab1a-2900-42a5-ae91-821339b3fcdd","sources":[]}`)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"columns":["id","amount","small"],"fields":[{"name":"id","type":"bigint"},{"name":"amount","type":"decimal","precision":38,"scale":18},{"name":"small","type":"int"}],"rows":[{"id":9007199254740993,"amount":100.123456789012345678,"small":1}]}`)
 	}))
@@ -28,7 +36,7 @@ func TestFederatedHTTPResultPreservesNativeSchemaAndNumericPrecision(t *testing.
 	endpoint, _ := url.Parse(server.URL)
 	port, _ := strconv.Atoi(endpoint.Port())
 	ctx, _ := commoni18n.WithLanguage(context.Background(), "en")
-	result, err := HTTPExecuteFederatedQuery(ctx, ConnectionInfo{"protocol": "http", "host": endpoint.Hostname(), "port": port}, FederatedQueryRequest{CallerAccessToken: "private-fixture"})
+	result, err := HTTPExecuteFederatedQuery(ctx, ConnectionInfo{"protocol": "http", "host": endpoint.Hostname(), "port": port}, FederatedQueryRequest{Language: "sql", CallerAccessToken: "private-fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,11 +63,7 @@ func TestFederatedHTTPResultRejectsMalformedOrMismatchedFieldFacts(t *testing.T)
 		`{"columns":["id"],"fields":[{"name":"other","type":"bigint"}],"rows":[]}`,
 		`{"columns":["id"],"fields":[{"name":"id","type":"invented"}],"rows":[]}`,
 	} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
-		endpoint, _ := url.Parse(server.URL)
-		port, _ := strconv.Atoi(endpoint.Port())
-		_, err := HTTPExecuteFederatedQuery(context.Background(), ConnectionInfo{"protocol": "http", "host": endpoint.Hostname(), "port": port}, FederatedQueryRequest{CallerAccessToken: "private-fixture"})
-		server.Close()
+		_, err := decodeFederatedQueryResult(http.StatusOK, []byte(body))
 		if err == nil {
 			t.Fatalf("invalid schema admitted: %s", body)
 		}

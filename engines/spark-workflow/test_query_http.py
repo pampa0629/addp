@@ -29,9 +29,9 @@ class QueryHTTPTest(unittest.TestCase):
         self.context = AuthorizationContext(principal_id=19, principal_type='service_principal',
             token_type='service_access_token', client_id='addp-develop', tenant_id=7)
         self.engines = {
-            4: {'id': 4, 'tenant_id': 7, 'engine_type': 'spark', 'name': 'Business Spark',
+            4: {'id': 4, 'version': 1, 'tenant_id': 7, 'engine_type': 'spark', 'name': 'Business Spark',
                 'connection_info': {'host': 'cluster', 'port': 7077, 'web_ui_url': 'http://cluster:8080'}},
-            11: {'id': 11, 'tenant_id': 7, 'engine_type': 'postgresql', 'name': 'Business PostgreSQL',
+            11: {'id': 11, 'version': 1, 'tenant_id': 7, 'engine_type': 'postgresql', 'name': 'Business PostgreSQL',
                  'connection_info': {'host': 'localhost', 'port': 5433, 'database': 'data',
                                      'user': 'reader', 'password': 'private-source-password'}},
         }
@@ -142,6 +142,20 @@ class QueryHTTPTest(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertNotIn('rows', response.json)
         self.assertNotIn('rotated-private-password', response.get_data(as_text=True))
+
+    def test_source_version_changes_before_execute_close_the_prepared_driver(self):
+        prepared = self.post(prepare_only=True)
+        self.assertEqual(prepared.status_code, 201, prepared.json)
+        self.assertEqual(prepared.json['target_engine_version'], '1')
+        self.assertEqual(prepared.json['sources'], [{'engine_id': 11, 'engine_type': 'postgresql', 'version': '1'}])
+        driver = query_http._queries[prepared.json['query_id']]['driver']
+        self.engines[11]['version'] = 2
+        response = self.client.post('/api/v1/queries/' + prepared.json['query_id'] + '/execute',
+                                    json={}, headers={'Authorization': 'Bearer private-caller-token'})
+        self.assertEqual(response.status_code, 403, response.json)
+        driver.execute.assert_not_called()
+        driver.close.assert_called_once()
+        self.assertNotIn(prepared.json['query_id'], query_http._queries)
 
     def test_mysql_uses_canonical_user_and_cannot_take_an_ungranted_username(self):
         self.engines[11]['engine_type'] = 'mysql'

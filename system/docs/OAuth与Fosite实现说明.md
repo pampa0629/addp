@@ -30,7 +30,7 @@ ADDP 采用 System 内嵌的受控 Fosite 派生版本作为唯一 OAuth 2.0 协
 - RFC 8628 Device Authorization；
 - RFC 8628 Device Token。
 
-当前不组合 OpenID Connect Handler，不允许 `openid` Scope，不发布 Discovery 或 JWKS，也不对外声明 OIDC 能力。OIDC 启用条件见 `docs/next/addp-IAM OIDC启用设计.md`。
+当前不组合 OpenID Connect Handler，不允许 `openid` Scope，不发布 Discovery 或 JWKS，也不对外声明 OIDC 能力。OIDC 启用条件见 [IAM OIDC 后续设计](../../docs/plan/ADDP%20IAM协议与身份联合后续设计.md#addp-iam-oidc-启用设计)。
 
 ## 三、组件边界
 

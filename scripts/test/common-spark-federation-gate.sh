@@ -107,10 +107,13 @@ CREATE TABLE read_plan_parent (id integer PRIMARY KEY);
 INSERT INTO read_plan_parent VALUES (1);
 CREATE TABLE read_plan_child (id integer PRIMARY KEY);
 INSERT INTO read_plan_child VALUES (999);
+CREATE TYPE read_plan_label AS ENUM ('fixture');
+CREATE TABLE read_plan_typed (id integer PRIMARY KEY, label read_plan_label);
+INSERT INTO read_plan_typed VALUES (17, 'fixture');
 CREATE USER reader WITH PASSWORD 'admission-reader-only';
 GRANT CONNECT ON DATABASE addp_test TO reader;
 GRANT USAGE ON SCHEMA public TO reader;
-GRANT SELECT ON orders, read_plan_parent TO reader;
+GRANT SELECT ON orders, read_plan_parent, read_plan_typed TO reader;
 GRANT USAGE ON SCHEMA " schema.with dot " TO reader;
 GRANT SELECT ON " schema.with dot "." 中文""table` " TO reader;
 SQL

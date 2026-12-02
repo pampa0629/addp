@@ -13,15 +13,15 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --test)
             case "${2:-}" in
-                all|shared-sql-pool|query-read-set|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots) test_group="$2"; shift 2 ;;
-                *) echo "usage: $0 [--test all|shared-sql-pool|query-read-set|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots] [--highgo-native] [--source-root checkout]" >&2; exit 2 ;;
+                all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots) test_group="$2"; shift 2 ;;
+                *) echo "usage: $0 [--test all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots] [--highgo-native] [--source-root checkout]" >&2; exit 2 ;;
             esac
             ;;
         --highgo-native) highgo_native=true; shift ;;
         --source-root)
             [ -n "${2:-}" ] || { echo '--source-root requires a checkout path' >&2; exit 2; }
             source_root="$2"; shift 2 ;;
-        *) echo "usage: $0 [--test all|shared-sql-pool|query-read-set|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots] [--highgo-native] [--source-root checkout]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--test all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots] [--highgo-native] [--source-root checkout]" >&2; exit 2 ;;
     esac
 done
 
@@ -253,6 +253,9 @@ if [ "$test_group" = query-read-set ]; then
 else
     test_pattern="$test_pattern|^TestIntegrationPostgresTyped(JSON|Array)Writes$"
 fi
+if [ "$test_group" = query-untrusted-ddl ]; then
+    test_pattern='^TestDiagnosticPostgresQueryUntrustedDDL$'
+fi
 if [ "$test_group" = instance-overview ]; then
     test_pattern='^TestIntegrationPostgresInstanceOverview$'
 fi
@@ -315,6 +318,12 @@ if [ "$test_group" = all ] || [ "$test_group" = shared-sql-pool ]; then
     }
 fi
 
+if [ "$test_group" = query-untrusted-ddl ]; then
+    grep -q -- '--- PASS: TestDiagnosticPostgresQueryUntrustedDDL ' "$WORK_DIR/common-postgres.log" || {
+        echo "Untrusted-DDL diagnostic did not pass its native oracle" >&2
+        exit 1
+    }
+fi
 if [ "$test_group" = all ] || [ "$test_group" = query-read-set ]; then
     grep -q -- '--- PASS: TestIntegrationPostgresQueryReadSessionGuardedSources ' "$WORK_DIR/common-postgres.log" || {
         echo "Common PostgreSQL gate requires the trusted-admin business-source contract" >&2

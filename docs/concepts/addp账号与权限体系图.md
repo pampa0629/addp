@@ -457,4 +457,4 @@ System IAM 负责统一身份和通用授权事实，但不承载所有业务资
 - `system/docs/IAM数据模型与迁移规范.md`；
 - `system/docs/OAuth与Fosite实现说明.md`。
 
-Owner Resource Grant / Policy 与 Asset 衔接的稳定边界已并入 `docs/spec/addp企业资源目录实现规范.md` 以及各 owner 规范，不再维护独立 IAM next 文档。尚未完成的 IAM 协议能力仅由 `docs/next/addp-IAM OIDC启用设计.md` 和 `docs/next/addp-IAM外部IdP与账号供应设计.md` 跟进；实现完成后必须把稳定结论并入正式文档并删除对应 next 文档。
+Owner Resource Grant / Policy 与 Asset 衔接的稳定边界已并入 `docs/spec/addp企业资源目录实现规范.md` 以及各 owner 规范。待实施的协议和身份联合见 [IAM 后续设计](../plan/ADDP%20IAM协议与身份联合后续设计.md)。实现后将稳定结论回写正式文档。

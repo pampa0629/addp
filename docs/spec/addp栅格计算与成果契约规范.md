@@ -1,10 +1,10 @@
 # ADDP 栅格计算与成果契约规范
 
-本文维护已实现的 GeoPython 栅格对象、通用算子、成果发布与资源准入约定。尚未完成的展示／规模证据与后续工作见[后续专题](../next/栅格算子体系后续专题.md)。具体公开参数由正式工作流规范和算子元数据维护，不能把验收样例当默认值。
+对象、发布和资源准入由本文规范。公开参数以[栅格算子契约](workflow/栅格算子契约.md#栅格计算契约)及算子元数据为准，验收样例不作默认值。展示、规模和待验事项见[后续专题](../plan/栅格算子体系后续专题.md)。
 
 ## 一、适用范围
 
-适用于已发布的 GeoPython 通用栅格算子、Develop 工作流成果与引擎资源策略。DEM 基础地形分析纳入通用算子；Manager 快显与 Service 地图发布按各自 owner 契约维护。
+适用于 GeoPython 通用栅格算子（含 DEM）、Develop 工作流成果与引擎资源策略。Manager 快显和 Service 地图发布沿各自 Owner 契约。
 
 ## 二、资源与执行模型
 
@@ -19,13 +19,18 @@
 | RasterRef | 只投影尺寸、波段、CRS、transform、四角 extent、NoData 和 overview 等摘要，不建立第二种公开资源身份。 |
 | RasterArtifact | 已持久化栅格的成果事实；Develop 根据授权目标构造稳定 locator，不信任 Runtime 返回的路径或 locator。 |
 
-加载支持自包含 JPEG2000（JP2/J2K，内部定位）、TIFF、PNG、JPEG 和 ERDAS Imagine HFA IMG（不含 spill、dependent file、RRD 引用列表），声明格式必须与实际 GDAL driver 一致；TIFF 的同名 PAM（主文件名追加 `.aux.xml`）由 Meta 扫描登记为可选辅助文件。扫描时没有 PAM 的单文件 TIFF 可直接读取；已登记并进入本次访问计划的 PAM 必须实际存在，缺失时报告源组成变化并要求刷新元数据。数据授权对象的身份、layout 和完整 refs 以 Meta 已提交的 DataItem 为准，System 和读取 owner 不重新发现、拆分或拼装授权对象。访问计划消费该 DataItem 中的准确 PAM ref；执行快照同时保留已提供的 PAM，统计、定位及波段属性统一由 GDAL 解释。当前 TIFF 读取 profile 接受主 TIFF 与一份同名 PAM，其他已登记组成须明确报告读取能力不支持。外部 mask 等其他 sidecar 仍沿现有准入规则处理，伪装成 TIFF 的 VRT 拒绝加载。缺少 CRS 时可显式补充 `source_crs`，不能覆盖冲突的已有 CRS。空间操作要求可信 CRS 和 geotransform；按尺寸重采样等像素操作允许缺失定位，并保留缺失事实。
+`raster_load` 接受与 GDAL driver 相符的自包含 JP2／J2K、TIFF、PNG、JPEG、HFA IMG。JPEG2000 使用内部定位，HFA 不含 spill、dependent file 或 RRD；伪装为 TIFF 的 VRT 拒绝。TIFF 接受主文件及至多一份同名 PAM（主文件名加 `.aux.xml`）。以 Meta 已提交 DataItem 的身份、layout 和完整 refs 为准，System 和读取方不重组授权对象。未登记 PAM 的单文件 TIFF 可直接读；计划内 PAM 缺失须报组成变化、刷新元数据。存在时一同快照，由 GDAL 解释统计、定位和波段属性。其他 sidecar 沿各自准入，不支持的已登记组合明确拒绝。仅缺 CRS 时可补 `source_crs`；空间操作须有可信 CRS 和 geotransform，像素重采样保留缺失定位事实。
 
-单幅保存沿唯一 `raster_save` 输出 TIFF 或普通 PNG/JPEG 图片，选择 `profile=geotiff/cog/png/jpeg`；格式身份分别为 `tiff/tiff/png/jpeg`，文件名必须匹配 `.tif/.tiff`、`.png` 或 `.jpg/.jpeg`。普通图片是用户明确选择的无地理定位成果：不写 CRS、仿射网格、GCP、RPC、定位旁文件或源 EXIF/GPS，不复制源金字塔。原源与 TIFF/COG 输出保持现有语义，批量切片仍只输出 TIFF；IMG 写出暂缓。
+`raster_save` 的 `profile=geotiff/cog/png/jpeg` 分别对应 `tiff/tiff/png/jpeg` 和 `.tif/.tiff`、`.png`、`.jpg/.jpeg`。普通图片不携 CRS、仿射、GCP、RPC、定位旁件、源 EXIF/GPS 或金字塔。批量切片只写 TIFF，IMG 写出暂缓。
 
-PNG 首期接受 Byte 或 UInt16 的灰度、Gray+Alpha、RGB、RGBA，JPEG 接受 Byte 灰度或 RGB；单波段 Undefined 按普通灰度图片解释，多波段必须有明确颜色角色。色表、多光谱、浮点、复数、隐式位深缩减／数值拉伸／选波段／alpha 合成均不自动执行，不可表达时在发布前拒绝。PNG 无损保存原始像元、位深、颜色角色和有效覆盖；JPEG 为有损编码，`jpeg_quality` 为 1–100 整数、默认 90，拒绝 alpha 与存在无效像元的输入，不把有损输出宣称为原数值保真。单幅图片在私有目录编码，关闭 PAM／worldfile，原生完整回读核对主文件、尺寸、波段、类型、颜色角色及全部可解码像元；PNG 额外逐块比较源像元与有效 mask，JPEG 确认完整可解码、无透明／无效覆盖。发现旁文件、仍有空间定位或验证失败时，不调用目标发布。使用既有 create/replace、稳定输出、自动扫描和执行工作目录清理。相关 Native 与正式 Hosted 分别记账。
+| 图片 | 准入与发布前验证 |
+| --- | --- |
+| PNG | Byte／UInt16 的灰度、Gray+Alpha、RGB、RGBA。逐块精确回读源像元和有效 mask。 |
+| JPEG | Byte 灰度／RGB，无 alpha 或无效像元。有损，`jpeg_quality` 为 1–100 整数，默认 90。核全部像元可解码及有效覆盖。 |
 
-GeoTIFF 与 COG 是 TIFF 的布局 profile。COG 编码复用唯一实现，压缩支持 DEFLATE/LZW/ZSTD/NONE，块大小为 128–4096 内的 16 倍数。TIFF 专属压缩／金字塔选项只应用于 TIFF/COG，JPEG 质量只应用于 JPEG。目录全局 overview 及其内部金字塔从完整全局网格生成，不复用 leaf 的局部抽样金字塔。
+单波段 Undefined 作灰度，多波段须有显式颜色角色。无色表、多光谱、浮点、复数或隐式减位深、拉伸、选带和 alpha 合成。私有编码禁 PAM／worldfile，回读主文件、尺寸、波段、类型、颜色角色和全部可解码像元；定位、旁件或校验异常均不调用目标发布。沿既有 create/replace、稳定输出、扫描与清理，Native 和 Hosted 独立取证。
+
+GeoTIFF 和 COG 均属 TIFF 布局 profile，COG 复用唯一编码实现。COG 压缩 DEFLATE/LZW/ZSTD/NONE，块大小为 128–4096 内的 16 倍数。TIFF 压缩及金字塔参数仅用于 TIFF／COG，JPEG 质量仅用于 JPEG。全局 overview 和内部金字塔取完整全局网格，不复用 leaf 局部抽样。
 
 ### 2.2 生命周期与有效性
 
@@ -62,14 +67,14 @@ GeoTIFF 与 COG 是 TIFF 的布局 profile。COG 编码复用唯一实现，压�
 | `vector_rasterize` | 有效二维面、同 CRS 参考网格、数值属性／常量二选一、可选所有触及像元 | 输出单波段 Float64／NaN NoData；按当前行序后者覆盖，保留参考完整旋转网格，不继承参考有效性；整数限于 ±(2^53−1)。 |
 | `raster_footprint` | `raster` → `GeoDataFrame` | 所选数据波段有效范围的并集/交集，保留源 CRS、孔洞与分离面片。 |
 | `raster_statistics` | raster、从 1 开始的 band、可选非空严格递增 percentiles 列表 | 原min/max/mean/总体标准差及有效／无效计数与比例保持；可附加多个0–100固定线性百分位，共享一次全量私有分块排序，不采样；全无效时统计值为null。 |
-| `raster_zonal_statistics` | 同网格数值／整数分区 raster、必填数值／分区波段 | 同类非连通区域合并，分区无效像元排除；输出每类像元计数及 sum/min/max/mean/总体标准差普通表，全无效数值为 null；可选非空严格递增percentiles列表，原九列保持、按序追加percentile_i／percentile_value_i列对，共享一次外排序／归并；可选同网格权重栅格／波段追加weight_sum／weighted_sum／weighted_mean，与percentiles互斥，原统计保持，全1等价原sum／mean，缺失或非法权重明确失败，沿既有保存。Native 与真实跨模块验收分别记账。 |
-| `raster_focal_statistics` | raster、必填数据波段、3／5 像元窗口、sum/mean/min/max/stddev/mode/median/percentile/variety/weighted_mean/weighted_stddev/weighted_sum | 同网格 Float64；percentile方法显式提供非空严格递增percentiles列表，按顺序输出多波段，单项仍单波段，旧单值参数删除；其余十一种方法仍单波段，中心无效保留 NaN，忽略无效邻居，外缘只计实际像元；median扩展按有效邻居排序，偶数取两中值平均；加权求和显式非负矩阵、不归一化，全1等价原sum，真正溢出像元沿sum写NaN，保留原十一方法并复用原入口和COG；各扩展详见栅格算子契约；mode 分类众数扩展已实现并经独立 Hosted 验证，最高频并列优先中心原分类、否则取较小分类；Native 与真实跨模块验收分别记账。 |
-| `raster_vector_zonal_statistics` | raster、同 CRS 有效二维面、必填数据波段，可选覆盖／列前缀及互斥的百分位或同网格权重栅格／波段 | 每面独立、重叠分别计入，保留原面／属性／顺序和八项统计；权重追加三个字段、全1等价原sum／mean、必需位置缺失或负权重失败，复用矢量保存；Native与真实跨模块验收分别记账。 |
-| `raster_proximity` | raster、必填不超过 32 位的整数数据波段、显式目标分类值 | 首期已实现；投影北向方形网格，最近有效目标像元中心的米制 Float64 欧氏距离；源无效位置保留 NoData，不作为障碍，无有效目标失败；Native 与真实链路分开记账。 |
-| `raster_recommend_band_combination` | raster、显式 3–16 个候选数据波段 | 首期已实现并通过独立 Hosted；全量共同有效像元的 OIF 三波段组合排名及推荐 object，原始存储值，不自动 RGB 或宣称专题最优。 |
-| `raster_nibble` | raster、显式分类数据波段、目标分类列表 | 首期已实现并通过独立 Hosted；全图最近有效非目标供体替换，等距按源行列，保持无效覆盖；限投影北向方形网格，沿既有 COG。 |
-| `raster_boundary_clean` | raster、显式分类数据波段 | 原分类有效总数优先、并列较小分类；3×3 八邻域单轮扩张／收缩，同网格 Float64／NaN，保持无效覆盖；沿既有 COG。Native 与真实平台验收分别记账。 |
-| `raster_thin` | raster、显式分类波段与单个前景分类 | Guo–Hall 八邻域两子迭代全图同步收敛；同网格 Float64 骨架1／背景0／原无效NaN；复用 COG，Native／Linux／Hosted 分别记账。 |
+| `raster_zonal_statistics` | 同网格数值／整数分区、显式波段 | 同类非连通区域合并，输出每类计数及五项统计的普通表；原九列保持。多百分位或同网格外部权重互斥。[分区与扩展](#65-栅格分区统计验收边界)。 |
+| `raster_focal_statistics` | raster、数据波段、3／5 像元方窗或算子契约已开放的扩展窗口 | 同网格 Float64。中心无效保留 NaN，忽略无效邻居，外缘只计实际像元。多百分位按序输出波段，单项仍单波段；其余方法单波段。方法及精度见[邻域验收](#66-栅格邻域统计验收边界)和算子契约。 |
+| `raster_vector_zonal_statistics` | raster、同 CRS 有效二维面、显式数据波段、可选覆盖及列前缀 | 每面独立，重叠分别计入，保留几何、属性、行序和原八项统计，沿矢量保存。[权重、百分位、面积及验收](#67-矢量分区统计验收边界)。 |
+| `raster_proximity` | raster、至多 32 位整数数据波段、显式目标值 | 正交投影网格内，计算到最近有效目标中心的米制欧氏距离。源无效为 NoData、不作障碍，无有效目标失败。[分网格验收](#68-栅格邻近距离验收边界)。 |
+| `raster_recommend_band_combination` | raster、显式 3–16 个候选数据波段 | 全量共同有效像元的 OIF 三波段排名和推荐 object，取原始存储值，不自动 RGB。 |
+| `raster_nibble` | raster、显式分类数据波段、目标值列表 | 北向方形投影网格内取最近原始非目标有效供体，等距按行列顺序，保持无效覆盖。 |
+| `raster_boundary_clean` | raster、显式分类数据波段 | 冻结原分类计数，默认 3×3 八邻域单轮扩张／收缩，计数并列取较小分类；保持网格及无效覆盖，Float64／NaN。 |
+| `raster_thin` | raster、分类波段与单个前景值 | Guo–Hall 八邻域两子迭代同步收敛，同网格 Float64 骨架 1／有效背景 0／原无效 NaN。 |
 | `raster_histogram` | raster、band、bins、可选范围 | 按块全量计数，返回 edges/counts、有效/无效和范围外计数。 |
 | `raster_twi` | 汇流面积raster、坡度raster、显式两波段与degree/percent | 同网格Float64地形湿度指数；固定A/米制边长，零坡度NoData，复用COG。 |
 | `raster_slope` | raster、必填高程单位、band、degree/percent | 同网格单波段坡度，默认角度。 |
@@ -81,15 +86,9 @@ GeoTIFF 与 COG 是 TIFF 的布局 profile。COG 编码复用唯一实现，压�
 
 除 `raster_to_cog` 外，上表算子只支持 workflow。波段表达式允许 `b1/b2/...`、常量、加减乘除、有限常数幂及 `abs/sqrt/log/minimum/maximum`，拒绝属性访问、索引、导入和任意 Python 执行。
 
-关键语义如下，完整参数以正式契约和算子元数据为准：
+跨源表达式须先显式对齐和组合，引用波段任一无效则结果无效，不跳值重归一。多次局部更新按连接顺序执行，后一次有效像元优先。重分类默认 `unmatched=nodata`，区间不能重叠；整数分组全无效为 NaN，有定位时缩放仿射行列向量。区域内裁剪须有正面积交集；轮廓默认各选定数据波段并集，四角 extent 不可代替真实边界。
 
-- 多来源计算先显式对齐、组合，再进行表达式计算；引用波段任一无效时结果无效，不隐式跳过缺值后归一化权重。
-- 局部更新只用更新源的有效像元逐数据波段覆盖基底，无效更新保留基底；不同网格先对齐，多来源顺序串联，后一次有效更新优先。
-- 重分类默认 `unmatched=nodata`，可选 `keep`；规则为精确值或互不重叠的左闭右开区间，源无效像元始终无效。
-- 聚合按整数列/行倍数从左上角分组，忽略无效值，全无效组写 NaN，保留不足整组的边缘；有定位时按倍数缩放仿射列、行向量。
-- 区域内裁剪要求与栅格实际覆盖面存在正面积交集；区域外裁剪保留完整源网格，将边界内设为无效，孔洞保留，不按剩余有效值缩小范围。
-- 有效像元轮廓默认取所选数据波段的并集，可选交集；保留孔洞、分离面片、旋转和源 CRS，输出既有 GeoDataFrame，四角 extent 不能替代轮廓。
-- DEM 四项要求二维投影北向无旋转网格和明确的米／国际英尺／美制测量英尺高程单位；水平单位来自 CRS。邻域、边缘、平坦坡向和空等值线等规则以[工作流栅格契约](workflow/栅格算子契约.md#栅格计算契约)为准，不依赖 GDAL 默认值推断。
+DEM 基础四项需二维投影和显式高程单位（米／国际英尺／美制测量英尺），水平单位取 CRS。坡度、坡向及晕渲支持北向矩形与保留手性的严格正交旋转网格，等值线仍限北向无旋转。邻域、边缘、平地和空等值线见[工作流栅格契约](workflow/栅格算子契约.md#栅格计算契约)。
 
 ## 四、工作流使用与批量切片
 
@@ -106,17 +105,7 @@ GeoTIFF 与 COG 是 TIFF 的布局 profile。COG 编码复用唯一实现，压�
 | 局部更新 | 基底与更新源分别加载 → 必要时对齐／选波段 → raster_update → raster_save |
 | 自动批量切片 | raster_load → raster_tile → raster_save_tiles |
 | 有效轮廓 | raster_load → raster_footprint → 既有矢量计算／保存节点或 JSON 预览 |
-| DEM 填洼 | raster_load → raster_fill_depressions → raster_save；八邻接、图边／无效区边界开放，输出米制 |
-| DEM D8 流向 | raster_load → 可选显式 raster_fill_depressions → raster_flow_direction_d8 → raster_save；不改高程、平坦最短路无环、封闭洼地失败 |
-| D8 汇流累积 | raster_load → 可选显式填洼／D8流向 → raster_flow_accumulation_d8 → raster_save；count不计自身，area计入自身、统一平方米；非法方向／循环失败 |
-| D8 加权汇流累积 | 显式D8方向＋同网格同覆盖权重 → raster_flow_accumulation_weighted_d8 → raster_save；不计自身，权重有限非负，缺失权重／非法路线失败 |
-| D8 下游流长 | raster_load → 可选显式填洼／D8流向 → raster_flow_length_d8(method=downstream) → raster_save；沿给定中心间路线，统一米制，开放终点0，非法方向／循环失败 |
-| D8 Strahler 河流分级 | 显式D8流向＋同网格0／1河网掩膜 → raster_stream_order_d8 → raster_save；最高同级入流至少两条才升级，断流失败不补线 |
-| D8 指定汇水点汇水区 | 显式D8方向＋同网格同覆盖的唯一正编号标记 → raster_watershed_d8 → raster_save；保留用户编号、包含点自身，嵌套点失败，未选范围有效0 |
-| D8 上游最长流长 | raster_load → 可选显式填洼／D8流向 → raster_flow_length_d8(method=upstream_longest) → raster_save；汇合取最长中心间路径，统一米制，无入流0，非法方向／循环失败 |
-| D8 汇水分区 | raster_load → 可选显式填洼／D8流向 → raster_drainage_basins_d8 → raster_save；每个开放终点独立分区，按出口行列顺序从1编号，非法方向／循环失败 |
-| DEM 地形栅格 | raster_load → raster_slope／raster_aspect／raster_hillshade（三选一）→ raster_save |
-| DEM 等值线 | raster_load → raster_contour → 既有矢量保存节点或 JSON 预览 |
+| 地形与水文 | DEM 基础计算可接 `raster_save`，等值线接矢量保存或 JSON 预览。`raster_fill_depressions` 可显式接 `raster_flow_direction_d8`，再接计数／面积／加权累积、上下游流长或出口分区。河流分级、指定点汇水区分别另接二值河网或正编号标记。输入、节点顺序和选择矩阵见 [D8 场景](testing/scenarios/D8水文分析.md)。 |
 
 `raster_info`、统计、直方图及只读轮廓结果可在执行详情查看，不虚构持久成果或目标扫描。Manager 普通查看不隐式触发计算和业务保存，私有 COG 仍由显式快显任务生成；相关规则见 `manager/docs/快显实现规范.md`。
 
@@ -133,15 +122,13 @@ GeoTIFF 与 COG 是 TIFF 的布局 profile。COG 编码复用唯一实现，压�
 
 ### 4.3 发布失败事实
 
-对象存储逐片发布没有整批事务。执行失败时保留此前已确认写入的片及其稳定输出和自动扫描；写入调用失败的当前片标为发布结果未知，不能计入确认清单，也不能断言远端一定没有写入。
+逐片发布无整批事务。失败时保留此前已确认的成果、稳定输出及扫描。当前写入失败的片为结果未知，既不进入确认清单，也不能据此断定远端未写。确认后清理失败仍保留已确认片，下一未发布片为 `not_attempted`，整次 execution 为 failed；后续节点失败不撤回先前确认产物。
 
-发布已确认后发生临时文件清理错误，不撤销确认事实：仍有未发布片时，下一片为 `not_attempted`；全部已确认时保留完整清单，execution 仍为 `failed`。后续节点失败时，也保留此前已完成节点的确认产物。
-
-失败执行的自动扫描沿用已冻结的确认产物；顶层 `lineage_facts` 仅在成功终态写入，不能要求失败 execution 生成成功 derive。上述失败语义已通过确定性回归及原 Hosted T4 的第二片拒写、首片发布后清理失败、全部发布后清理失败三个真实场景，最终验收见后续专题。
+失败自动扫描只读冻结的确认成果。顶层 `lineage_facts` 仅写成功终态。确定性和原 Hosted T4 已验第二片拒写、首片发布后清理失败及全部确认后清理失败。[原场景与固定结果](testing/scenarios/栅格工作流.md#栅格主场景固定结果与验收边界)。
 
 ## 五、引擎资源配置
 
-配置使用既有 Console 配置管理入口。进入 System 配置页的“引擎配置”后，先选择已注册且有可管理配置的引擎实例，再查看该实例下的“栅格引擎资源策略”；不保留独立栅格菜单或旧页面路由。引擎选择和列表加载由组合组件唯一负责，栅格编辑器只接收选中的实例 ID。
+Console → System 配置管理 → 引擎配置 → 所选实例 → 栅格引擎资源策略。组合组件统一加载和选择实例，编辑器只收实例 ID。
 
 | 配置 | 初始默认值 | 修改范围与约束 |
 | --- | ---: | --- |
@@ -151,27 +138,22 @@ GeoTIFF 与 COG 是 TIFF 的布局 profile。COG 编码复用唯一实现，压�
 | 租户运行额度 | 继承平台默认 2 | 当前租户的有权限管理员，可在平台上限内覆盖或恢复继承。 |
 | 租户等待额度 | 继承平台默认 2 | 当前租户的有权限管理员，可在平台上限内覆盖或恢复继承。 |
 
-租户额度不代表独享资源，所有租户仍受进程总额约束。配置属于引擎实例控制面，不进入任务参数、connection_info 或静态 capabilities；普通消费者不取得管理权限。
+租户共享进程总额，额度属于实例控制面，无任务参数、connection_info 或静态 capabilities。普通消费者不获管理权限。按 `resource_groups` 声明需求（含目录镶嵌），一个栅格 execution 只占一个运行名额；direct 立即准入或报繁忙。排队不下载、不建工作目录或打开 GDAL。
 
-含栅格工作流按 execution 只占一次运行额度；direct 同步调用共享额度，立即准入或返回繁忙。资源需求通过显式 resource_groups 声明，目录镶嵌同样计入，不能仅按算子名前缀或分类推断。等待期间不提前下载、创建栅格工作目录或打开 GDAL 对象。
+运行与等待额度版本化热更新，缩容保留已受理工作，超新上限拒绝新入队。Runtime 首次栅格请求读权威策略并启动轮询，健康探针不初始化，不可用时暂停准入。缓存首次应用，修改须重启。页面分别展示已保存与已应用版本、运行／等待、实际缓存及待重启状态。
 
-运行／等待额度采用版本化热更新；缩容保留已受理工作，超过新等待上限时拒绝新入队。页面区分已保存平台版本与 Runtime 应用版本，显示运行／等待数量、实际缓存及待重启状态。新进程在首个栅格请求到来时读取权威策略并启动轮询；健康探针报告状态，不触发策略初始化。缓存只在进程首次读取权威策略时应用，修改标记为待重启，不在 execution 间切换；不可用策略使栅格准入暂停。
-
-资源建议结合有效 CPU、CPU quota/cpuset 和内存限额，显示采样时间与推导依据，由管理员手动采用并保存；采样失败不伪造建议。GDAL 缓存不等于 RSS 或进程总内存上限，建议也不保证所有算子内存安全；当前不随负载自动调节容量。
+建议由有效 CPU、quota/cpuset、内存限额推导，展示时间和依据，采样失败不造建议。管理员手动采用。GDAL 缓存不是 RSS 或总内存上限，建议不保证全部算子安全，无自动容量调整。
 
 ### 5.1 距离计算的临时磁盘保护
 
-分类蚕食与邻近距离复用唯一距离核心；邻近距离支持北向无旋转矩形像元并按横纵实际步长选点，蚕食保留方形准入。私有文件仍沿原32字节／像元峰值预留口径，按行使用的精确整数权重计算有额外CPU／内存成本，不宣称总容量保证。在创建距离／供体中间文件前检查当前 execution 工作目录所在文件系统的可用空间。分类蚕食无目标命中时只估算输出，不预留未执行的距离变换；无供体及非法分类仍按原计算契约失败。工作影像在创建前另行估算，含上述计算的 execution 后续调用既有栅格保存编码时再次检查；不提前为未知尺寸的整个 DAG 或远端发布目标作容量承诺。
+分类蚕食与邻近距离共用精确距离核心。邻近距离支持北向矩形和严格正交旋转网格，按实际横纵轴长度选点；蚕食仍限北向方形。[几何准入](workflow/栅格算子契约.md#邻近距离)。
 
-单进程按文件系统共享空间账本，检查与登记在同一互斥区完成。距离私有文件的同时存活逻辑上界为每像元 32 字节；账本扣除其他活动阶段尚未落盘的承诺，已分配的私有文件块不再重复扣减。读取已分配块数后再读取空闲空间，私有文件删除与检查共用互斥区，避免并发增长／删除造成空间重复计算。工作影像及编码使用实际尺寸、数据类型、瓦片补齐、mask、已有／自动 overview、压缩膨胀和 COG 编码中间副本的保守估算；这些阶段不抵扣正在写入的文件，以免误认可回收空间。
+- **预留。** 距离及供体私有文件同时存活的逻辑上界为 32 字节／像元。无目标命中的蚕食只估输出，非法分类或无供体沿原失败规则。工作影像创建、后续编码分别再估，核实际尺寸、dtype、瓦片补齐、mask、overview、压缩膨胀与 COG 中间副本。CPU／内存及未知后续尺寸或远端容量不在磁盘保证内。
+- **账本。** 同进程按文件系统，在同一锁内检查、登记及协调删除。先读活动私有文件已分配块，再读空闲空间，只扣尚未落盘的承诺。工作影像／编码阶段不抵扣在写文件。各文件系统保留 **2 GiB**，每任务不重复扣。
+- **编码。** 线程内固定 GDAL `CPL_TMPDIR` 为当前工作目录，结束或异常恢复上层设置，不改全局或转移到未检查的文件系统。[GDAL 3.8.4 COG 的目录选择实现](https://github.com/OSGeo/gdal/blob/v3.8.4/frmts/gtiff/cogdriver.cpp#L67)。
+- **失败。** 空间不足报阶段、所需／可用／待写／余量字节；容量或实际分配不可读时报告未知，不暴露宿主路径。冻结提交的 `Accept-Language`（默认中文），状态查询不改诊断，沿 `EXECUTION_FAILED`。释放登记、清私有文件，保留已确认成果。无队列、重试或新配置与 API。
 
-受保护编码在当前线程内将 GDAL `CPL_TMPDIR` 固定到执行工作目录，结束或异常时恢复上层设置，不改进程全局配置。这样 COG 的临时金字塔与工作副本也落在已检查的文件系统；不接受外部临时目录将本阶段写入转移到另一文件系统。[GDAL 3.8.4 COG 的目录选择实现](https://github.com/OSGeo/gdal/blob/v3.8.4/frmts/gtiff/cogdriver.cpp#L67)是这一约束的依据。
-
-每个文件系统统一保留 **2 GiB** 安全余量，不按任务重复保留。空间不足或无法读取容量／活动私有文件的分配事实时，当前工作流明确失败；空间不足的错误给出阶段及所需／可用／待写／安全余量字节数，容量不可读时明确报告未知，不暴露宿主路径。不增加磁盘等待队列、自动重试、System 配置、租户配额或新的公开 API。正常结束与异常退出均释放阶段登记，沿原执行生命周期清理文件；已确认发布的此前成果仍按原契约保留。
-
-新增容量错误按提交请求既有 `Accept-Language` 选择中文／英文，默认中文；在执行线程内绑定该语言，后续状态查询不会改写已记录的失败文本。沿用既有 `EXECUTION_FAILED`，不新增错误码或响应字段。
-
-该保护仅协调同一 Runtime 进程的受保护阶段，不是文件系统配额、实际预分配或跨进程锁；其他进程、其他算子和外部写入仍可能消耗空间，不能据预检宣称整个工作流不会遭遇磁盘写入失败。固定版本容量验收与新增保护的验证分别记账。
+保护只协调同一 Runtime 的受保护阶段，无实际预分配、文件系统配额或跨进程锁。固定容量、低盘拒绝与恢复分别按[证据](../plan/栅格算子体系后续专题.md#距离计算的临时磁盘保护验收)判定。
 
 ## 六、验收入口与有效结论
 
@@ -191,176 +173,204 @@ GeoTIFF 与 COG 是 TIFF 的布局 profile。COG 编码复用唯一实现，压�
 | `make test-common-python` | 公共执行与准入核心；改动时同时验证受影响 Runtime。 |
 | `make test-system-frontend` / `make test-console-frontend` | 配置入口、权限、引擎层级及页面交互。 |
 | `make test-common-frontend` / `make test-develop-frontend` | 共享资源选择与批量构图；跨引擎／搜索勾选同步、顺序、取消、整批撤销／重做、保存重载及窄屏操作。 |
-| `make test-online ONLINE_SUITE=raster-workflow-capacity` | 完整四波段受限容量矩阵；仅手工 GitHub Hosted 独占部署，不计为原 Raster T4 或默认配置安全保证。 |
-| `make test-online ONLINE_SUITE=raster-contour-persistence` | 等值线 NFS 单文件 GeoPackage 保存、精确自动扫描、普通发起人、严格物理／Meta 大小、资源血缘及清理的独立手工 Hosted T4；600 秒业务预算。 |
-| `make test-online ONLINE_SUITE=raster-polygonize-persistence` | 分类栅格四／八邻接及重分类接转面，NFS 单文件 GeoPackage 保存、完整区域与像元、严格物理／Meta 大小、自动扫描、同用户与当前执行血缘及清理的独立手工 Hosted T4；600 秒预算。 |
-| `make test-online ONLINE_SUITE=raster-proximity-persistence` | 邻近距离米制多波段及英尺制 UInt32 两条 COG 保存链；完整像元／mask、米制单位、源网格／CRS、COG、严格三方大小、精确扫描、同用户／当前执行输入血缘及失败清理；独立手工 Hosted，600 秒预算。首个 `7c2d47ed5` 基线及 `e712b3b13` 共享核心完整 Hosted 回归均通过，见本节验收边界。 |
-| `make test-online ONLINE_SUITE=vector-zonal-statistics-persistence` | 矢量分区中心覆盖、全部触及／自定义前缀、重分类→转面→统计三条 GeoPackage 保存链；完整几何、属性、行序、字段类型、计数／统计／null，严格物理／Meta 大小、精确扫描、同用户／当前执行全部输入血缘和失败清理；独立手工 Hosted，600 秒预算。固定 `9b2830a39` 的完整 Hosted 已通过，见本节验收边界。 |
-| `make test-online ONLINE_SUITE=raster-band-recommendation-workflow` | 只读 OIF 三波段组合推荐的完整 object、共同有效域、560 个组合、无界／并列、候选顺序、非法输入和精确源身份；仅源扫描，无成果文件／派生血缘；独立手工 Hosted、600 秒预算，固定 `e712b3b13` 已通过完整验收及归档审计。 |
-| `make test-online ONLINE_SUITE=raster-nibble-persistence` | 直接蚕食、重分类接蚕食及无目标命中的三条 COG 链；独立最近原供体 oracle、完整精确分类／mask、严格三方大小、扫描、同用户／当前执行血缘、非法输入失败与零残留；独立手工 Hosted、600 秒预算，固定 `a7d627e5a` 已通过完整验收及归档审计。 |
-| `make test-online ONLINE_SUITE=raster-boundary-clean-persistence` | 直接清理、重分类接清理及全无效三条 COG 链；独立全图 Counter／两阶段完整像元与 mask、旋转跨块、安全整数并列分类、严格三方大小、精确扫描、当前执行血缘及非法输入零发布／零扫描／零新增血缘；独立手工 Hosted，600 秒预算，固定 `1b5a26bc1` 已通过 API 保存链及归档复核，见 6.12 节。 |
-| `make test-online ONLINE_SUITE=raster-focal-mode-persistence` | 分类众数3×3、5×5及重分类接3×3三条COG链；独立Counter核对完整精确整数像元／mask、旋转跨块、COG、严格三方大小、扫描、同用户／当前执行血缘及非法波段／小数／越界分类失败清理；独立手工 Hosted，600 秒业务预算，固定 `a7d627e5a` 已通过完整验收及归档审计。 |
-| `make test-online ONLINE_SUITE=raster-focal-statistics-persistence` | 邻域统计六条 COG 保存链（3×3 sum/min、5×5 mean/max/stddev、重分类接 3×3 stddev）及非法波段／窗口失败清理；跨块完整像元／mask、严格三方大小、自动扫描、同用户／当前执行血缘和零残留的独立手工 Hosted，600 秒业务预算；固定版本 `fe0d7cc8e` 的实际结果见下节。 |
-| `make test-online ONLINE_SUITE=raster-zonal-statistics-persistence` | 同网格多波段、重分类、超过预览上限及空表的四条 CSV 保存链，非法波段／网格失败清理、严格物理／Meta 大小、精确自动扫描、同用户／当前执行血缘与零残留的独立手工 Hosted；600 秒预算。 |
-| `make test-online ONLINE_SUITE=vector-rasterize-persistence` | 已登记 GeoJSON／参考 TIFF 的三条 COG 保存链及非法参数失败清理；严格大小、像元／mask、精确自动扫描、同用户／当前执行血缘与零残留的独立手工 Hosted T4；600 秒预算。 |
-| `make test-online ONLINE_SUITE=raster-workflow` | 原 Raster Hosted T4；仅在 GitHub Hosted 独占部署运行，不接管个人开发环境。 |
+| `make test-online ONLINE_SUITE=raster-workflow-capacity` | 四波段受限容量矩阵，独立手工 Hosted，不证明默认配置安全。 |
+| `make test-online ONLINE_SUITE=raster-contour-persistence` | 等值线两种高程模式，见 [6.2](#62-dem-验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-polygonize-persistence` | 分类转面三链，见 [6.3](#63-分类栅格转面验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-proximity-persistence` | 原方形距离双链，见 [6.8](#68-栅格邻近距离验收边界)。 |
+| `make test-online ONLINE_SUITE=vector-zonal-statistics-persistence` | 矢量分区三链，见 [6.7](#67-矢量分区统计验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-band-recommendation-workflow` | 只读 OIF，见 [6.10](#610-oif-推荐只读验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-nibble-persistence` | 分类蚕食三链，见 [6.11](#611-分类栅格蚕食验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-boundary-clean-persistence` | 单轮边界清理三链，见 [6.12](#612-分类栅格边界清理验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-focal-mode-persistence` | 分类众数三链，见 [6.9](#69-分类众数滤波验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-focal-statistics-persistence` | 邻域六链，见 [6.6](#66-栅格邻域统计验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-zonal-statistics-persistence` | 整数栅格分区四链，见 [6.5](#65-栅格分区统计验收边界)。 |
+| `make test-online ONLINE_SUITE=vector-rasterize-persistence` | 矢量栅格化三链，见 [6.4](#64-矢量栅格化验收边界)。 |
+| `make test-online ONLINE_SUITE=raster-workflow` | 原栅格主场景 T4，仅 GitHub Hosted 独占部署，保留 1740 秒业务预算。 |
 
-最小日常计算验证使用 `make test-geopython-workflow`；修改跨模块成果、授权或扫描链路时补充相应 owner 门禁与原 Hosted T4。连接本地 Infra 前先执行 `bash scripts/infra/status.sh`，PostgreSQL 仅使用规范允许的测试库。服务重启由用户按标准生命周期操作。
+日常计算用 `make test-geopython-workflow`；改发布、授权或扫描时补对应 Owner 门禁与场景。本地 Infra 连接前执行 `bash scripts/infra/status.sh`，只使用规范允许的 PostgreSQL 测试库。重启由用户走标准生命周期。
+
+#### 持久化与证据共用判据
+
+下列保存专项按各自登记的隔离部署、身份、期限、归档和权限执行。共同前提覆盖的五项沿原同源 Runtime、NFS、普通 User 12 项权限及 600 秒，首次源扫描所用的准备身份与业务执行者分别取证，限时元数据授权逐笔撤销。[独立持久化公共前提](testing/scenarios/Manager与空间成果.md#独立持久化专项公共前提) · [水文与分区共同要求](testing/scenarios/Manager与空间成果.md#水文与分区统计专项共同要求)。
+
+- **物理成果。** Runtime 按授权目标写，Meta 经真实数据面回读。以独立期望核全部物理结果和同次原网格／结构；COG 核像元、mask、布局及适用概览，artifact／物理／Meta 的大小严格为同一正整数。CSV／GeoPackage 按各自 Schema 和物理大小核验。普通表或矢量沿既有 `save`，不新增 RasterArtifact。
+- **扫描与血缘。** 只核本次确认的精确目标，按父 execution、实际 User、Tenant 和 Engine 认定。血缘读当前执行的实际输入并核 Monitor，源和先前成果须保持。只读结果无持久化成果、目标扫描或派生血缘。
+- **失败与退出。** 领域负例命中当次入口或节点及冻结语言，按场景核零发布、零新增扫描与零派生。已确认发布后的失败另沿 [4.3](#43-发布失败事实)。核工作区、NFS、Runtime、部署、Infra 及专项声明的资源确实清理。
+- **认定。** Runner、Native、Linux、Hosted API、普通用户页面、业务 DELETE、覆盖冲突和容量分别取证。固定通过仅适用该版本与矩阵；归档没有原件时不计离线物理复核。
 
 ### 6.2 DEM 验收边界
 
-DEM 填洼首期已实现并经本地 Native 验证，范围和证据见[后续专题](../next/栅格算子体系后续专题.md)。独立 Hosted 已在固定 `8599f94ed` 通过严格归档审计，Linux 全量仍等 CI 会话回传，不沿用下述原 DEM 基础四项的 T4 作为填洼验收。D8流向首期已在固定3944846c9通过独立Hosted API持久化及领域归档终审；D8无权汇流累积首期已在固定4fba03313通过独立Hosted及精确同源码Linux GeoPython全量2360项。各自严格范围、原始证据与未保留TIFF的离线复核边界见专题；不沿用其他算子证据，不外推UI、容量、后续源码或整个平台。 D8汇水分区首期已在固定6bf471fc2通过四条COG链／十四条准确双语失败的独立Hosted API持久化及领域终审，按开放终点行列顺序从1编号，完整像元／唯一归属／分区守恒、严格大小／扫描血缘／清理证据见专题；Linux全量继续等CI会话回传，不沿用其他算子证据，不计UI或容量。 统一D8流长现仅保留`raster_flow_length_d8`及必填`method=downstream/upstream_longest`；固定fdbe2d58d的两种方法独立Hosted各6条COG成功链／14次准确中英失败已通过，业务分别543430／414932毫秒，保持原600秒预算、米制中心步长及完整物理／扫描血缘／清理。相关输入固定093a685b8的Linux标准Native全量8413项／44 warnings已通过；D8原件未归档，不计离线重算、已有DAG迁移、普通用户页面、容量或当前HEAD全量。固定版本及适用边界见[专题验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。
+坡度、坡向、晕渲在原 Raster T4 核 COG、扫描、血缘及页面参数，等值线在该轮只核计算及 JSON 预览。独立 `raster-contour-persistence` 的 `54acffb1c` 另验两种高程模式、NFS 单文件 GeoPackage、普通发起人、大小、精确扫描、当前执行血缘／Monitor 和清理；内部图层沿容器边界。本轮不含 Manager 绘制、HTTP Range、业务删除、覆盖冲突或容量。[当前验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线)
 
-D8 Strahler 河流分级首期已实现并通过本地标准Native全量3076项，双输入0／1掩膜、完整图校验、同最高级汇合升级及断流失败规则见算子契约，固定候选源码、专项与完整证据见[后续专题](../next/栅格算子体系后续专题.md#二当前验收基线)。独立Hosted已在固定 `bde58e038751d932888bd7696046715e4ba21410` 通过六条COG与十六条准确中英文失败，436228毫秒，小于600秒；完整级别／mask、汇合与河网闭包、零背景、COG、三方严格大小、精确扫描、当前执行实际输入血缘／Monitor、源与旧成果不变及全部清理通过，官方归档与原始日志已完成领域终审。Linux全量仍等专门CI会话回传；TIFF未归档，未作离线复算，不计UI、容量、业务DELETE或任意河网认证。
+| 水文专项 | 固定 Hosted 结果 |
+| --- | --- |
+| 填洼／流向／无权累积 | `8599f94ed`／`3944846c9`／`4fba03313` 各自通过 API 保存。无权累积同源码 Linux Native 全量 2,360 项通过。 |
+| 出口分区 `raster_drainage_basins_d8` | `6bf471fc2` 的 4 COG／14 次双语失败通过，核开放终点按行列编号、全幅唯一归属与守恒。 |
+| 统一流长 | 唯一 `raster_flow_length_d8`，必填 `method=downstream/upstream_longest`。`fdbe2d58d` 每种 6 COG／14 次双语失败通过，业务 543,430／414,932 毫秒。相关输入 `093a685b8` Linux Native 8,413 项通过。 |
+| Strahler | `bde58e038751d932888bd7696046715e4ba21410` 的 6 COG／16 次双语失败通过（436,228 毫秒），核同最高级汇合升级、断流、闭包和有效零。 |
 
-DEM 基础四项已有 Native 和原 Raster Hosted T4 证据，最终版本与归档见[当前验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。坡度、坡向和晕渲在 Hosted 中覆盖 COG 保存、自动扫描、资源血缘与页面参数；等值线在原 Hosted 中覆盖计算及 JSON 预览，另由独立 `raster-contour-persistence` 在 `54acffb1c` 完成两种高程模式的 NFS 单文件 GeoPackage 保存、精确自动扫描、普通发起人归属、严格物理／Meta 大小、Monitor、当前执行血缘和零残留清理。Runtime 沿现有挂载路径写入，Meta 经真实 NFS 读取；GeoPackage 内部图层遵守容器边界。该 API 闭环不替代 Manager 绘制、HTTP Range、业务删除、覆盖冲突或容量验收；原 Raster T4 保留原版本和 1740 秒预算。
+证据按各轮实际场景独立认定。水文现场物理核验已记，原 TIFF 未归档的轮次无离线重算；统一流长不证明旧 DAG 批迁、任意河网、UI、容量、业务 DELETE 或当前 HEAD。[水文固定证据](testing/scenarios/D8水文分析.md#水文专项的固定结果与待验边界) · [后续专题](../plan/栅格算子体系后续专题.md)。
 
 ### 6.3 分类栅格转面验收边界
 
-`raster_polygonize` 已在 `6cd2bb7b0` 的独立 `raster-polygonize-persistence` 完成四邻接、八邻接和重分类接转面三条真实 DAG。完整像元与连通区域、Int64 分类字段、二维 MultiPolygon、源 CRS、严格物理／Meta 大小、原普通用户三个自动扫描、Monitor 与各自当前执行血缘、源及先前成果不变和零残留均通过，最终证据见[当前验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。原 Raster T4 与等值线独立基线保持；该结论不替代矢量栅格化、Manager 绘制、业务删除、覆盖冲突或容量验收。
+固定 `6cd2bb7b0` 的独立 `raster-polygonize-persistence` 通过四邻接、八邻接及重分类接转面三链。独立核完整像元和连通区域、Int64 分类、二维 MultiPolygon、源 CRS，以及三次精确扫描、当前血缘与清理。该结果限 API 保存，矢量栅格化另验。[固定结果](../plan/栅格算子体系后续专题.md#二当前验收基线)。
 
 ### 6.4 矢量栅格化验收边界
 
-`vector_rasterize` 已在 `764bf53a9` 的独立 `vector-rasterize-persistence` 完成属性／中心覆盖、常量／所有触及像元及分类转面再栅格化三条 COG 保存 DAG。完整像元、mask、NaN NoData、Float64、旋转网格、COG 布局和 artifact／物理／Meta 严格大小、三个精确自动扫描、原普通用户归属、Monitor、当前执行所有输入的血缘、源及先前成果不变、非法字段失败清理和零残留均通过，最终证据见[当前验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。Runtime 同路径挂载写入、Meta 经真实 NFS 读取；独立 600 秒预算。原 Raster T4、等值线与分类转面套件保持；本结论不包含点线栅格化、自动范围、插值、完整 Int64 分类码往返、Manager 绘制、业务删除、覆盖冲突或容量验收。
+固定 `764bf53a9` 的独立 `vector-rasterize-persistence` 通过属性／中心覆盖、常量／全部触及和转面后栅格化三条 COG。独立核完整像元、mask、Float64／NaN、旋转网格与非法字段拒绝；成果、三次精确扫描、血缘及清理沿[共用判据](#持久化与证据共用判据)。点线栅格化、自动范围、插值和完整 Int64 分类往返未覆盖。[固定结果](../plan/栅格算子体系后续专题.md#二当前验收基线)。
 
 ### 6.5 栅格分区统计验收边界
 
-`raster_zonal_statistics` 已在 `5e49199e8` 的独立 `raster-zonal-statistics-persistence` 完成显式多波段分类分区、重分类接统计、超过预览上限及全无效分区四条 CSV 保存 DAG。完整分类值、计数、统计值、null、固定列结构及有限表预览，严格物理／Meta 大小，四个精确自动扫描、原普通用户归属、Monitor、当前执行两源血缘、源及先前成果不变、非法波段／网格失败清理与零残留均通过；最终证据见[当前验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。沿用通用 `save`，不新增 RasterArtifact；Runtime 同路径挂载写、Meta 经真实 NFS 读取，独立 600 秒预算。原四套栅格相关 T4 保持；本结论不含矢量分区、分位数、面积加权、自动对齐、Manager 绘制、业务删除、覆盖冲突或容量验收。
+固定 `5e49199e8` 的独立 `raster-zonal-statistics-persistence` 通过显式多波段、重分类接统计、超预览上限与全无效分区四份 CSV。核完整分类、计数、统计、null、固定列与有限预览，以及非法波段／网格失败、四次精确扫描、两源血缘及清理。该轮未验矢量分区、分位数、面积加权或自动对齐。[当前验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线)。
 
+扩展保留原九列。显式非空严格递增 percentiles 按序追加 percentile_i／percentile_value_i，共用外排序归并；同网格外部权重与百分位互斥，追加 weight_sum／weighted_sum／weighted_mean，全 1 与原 sum／mean 等价，缺权重或非法值失败。严格布尔 `include_weighted_stddev=True` 可追加总体标准差，分母 Σw，全 1 沿原 stddev，全零／无有效数值为 null，一个正权重为 0。默认关闭不改 Schema；精确方差直接开方舍入。仅走原 CSV 保存。[法则](workflow/栅格算子契约.md#栅格与矢量面分区的外部权重) · [分项验收](testing/scenarios/分区统计.md#栅格分区统计)。
 
 ### 6.6 栅格邻域统计验收边界
 
-固定版本 `fe0d7cc8e` 的独立 `raster-focal-statistics-persistence` 已完成六条 COG 保存链，覆盖五项统计、两种窗口的代表组合及重分类串联。519×515 多波段旋转输入的完整像元／mask、边缘与跨块、无效中心、Float64／NaN NoData、COG、严格三方相等正整数大小、六个精确自动扫描、同用户／当前执行源输入血缘、Monitor、源及先前成果不可变、非法波段／窗口失败清理与零残留均通过，归档已独立审计。预检及业务 359770 毫秒，小于 600 秒预算；当前最终证据见[验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。不认证全部窗口组合的 T4 覆盖、自定义权重、距离半径、分位数、众数、Manager 绘制、NFS 客户端写、业务删除、覆盖冲突或容量；同源 Linux 全量 1251 项及 Platform 通过；最新完整 Native 状态见验收基线；众数扩展另在修复版 `a7d627e5a` 通过独立套件，见 6.9 节。
+固定 `fe0d7cc8e` 的独立 `raster-focal-statistics-persistence` 通过 3×3 sum/min、5×5 mean/max/stddev、重分类接 3×3 stddev 六条 COG。519×515 旋转多波段独立核像元、mask、边缘、跨块、无效中心及 Float64／NaN，非法波段或窗口失败清理。预检及业务 359,770／600,000 毫秒，归档已审计；同源 Linux Native 1,251 项及 Platform 通过。该轮未验全部组合、权重、半径、分位数、众数、客户端写 NFS 或页面。众数另见 [6.9](#69-分类众数滤波验收边界)。[验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线) · [各窗口与扩展证据](testing/scenarios/邻域统计与IDW.md)。
+
+支持方法及窗口以算子契约为准。percentile 仅收严格递增非空列表，移除旧单值参数；median 的偶数有效邻居取中间两值均值。weighted_sum 只收显式非负权重、不归一化，全 1 等价 sum，真正溢出沿 sum 写 NaN。
 
 ### 6.7 矢量分区统计验收边界
 
-独立 `vector-zonal-statistics-persistence` 复用 Hosted 一次性部署、NFS、同源产品 Runtime 和普通用户原 12 权限，不修改其他套件、权限或跨模块产品逻辑。已登记 GeoJSON 面与旋转多波段 TIFF 覆盖重叠、孔洞、多部件、网格外及全无效值；前两条 DAG 必须记录两源血缘，重分类→转面→统计仅记录实际 TIFF 输入。非法波段、统计列冲突不得发布文件或新增扫描；保存沿通用 `save`，不新增 RasterArtifact。所有成果、源和先前成果按完整物理 oracle 检查，退出核对工作区、NFS、部署和 Infra 零残留。预算独立 600 秒，不包含矢量重投影、修复、面积加权、分位数、Manager 绘制、覆盖冲突、业务删除或容量认证。固定版本 `9b2830a39` 已通过完整 Hosted 及独立归档审计：三份 GeoPackage 的物理／Meta 大小分别严格相等为 98304／98304／131072 字节，预检及业务 169803 毫秒，Runtime／NFS／部署清理及 Infra 零残留均通过；最终证据见[验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。
+固定 `9b2830a39` 的独立 `vector-zonal-statistics-persistence` 通过三份 GeoPackage（98,304／98,304／131,072 字节，169,803／600,000 毫秒）。已登记面与旋转多波段 TIFF 覆盖重叠、孔洞、多部件、网格外及全无效。独立核原几何、属性、行序、字段类型、计数／统计／null。前两链各核两源血缘，重分类→转面→统计只核实际 TIFF 输入。非法波段、统计列冲突须零发布／扫描，归档及退出已复核。该轮无重投影、修复、面积加权或百分位。[验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线)。
+
+- **外部权重。** 成对提供同网格权重栅格和波段，与 percentile 互斥。沿中心或全部触及，重叠面独立，不按面积分摊。追加前缀化权重和／加权和／加权均值，原八列及几何属性保持。全 1 沿原 sum／mean，必需位置缺失或负权重失败。
+- **外部权重总体标准差。** `include_weighted_stddev=True` 可追加前缀字段，全 1 沿原 stddev，全零／无覆盖／无有效值为 null，单正权重或常量为 0。默认关闭，字段冲突拒绝。沿有界精确累计及直接平方根。
+- **面积加权。** `include_area_weighted=True` 追加 covered_area_m2／valid_area_m2／area_weighted_mean（带前缀）。用投影坐标的实际正交叠面积，平方米计量，独立于 all_touched，孔洞扣除、重叠分别计算。有效面积零时均值 null。与外部权重、百分位、加权标准差互斥。`include_area_weighted_stddev=True` 可再追加前缀化 area_weighted_stddev，按总体分母及未舍入均值，保持数值单位；正有效面积的常量／单像元为 0，无有效面积为 null。关闭不算二阶矩。
+
+扩展沿 GeoDataFrame／GeoPackage，无新权限、资源身份或自动对齐。[算子契约](workflow/栅格算子契约.md) · [分项验收](testing/scenarios/分区统计.md#矢量面分区统计)。
 
 ### 6.8 栅格邻近距离验收边界
 
-邻近距离的首个完整基线为 `7c2d47ed5`；唯一精确距离核心扩展供体身份后，固定 `e712b3b13` 的独立 `raster-proximity-persistence` 已完整复跑原米制多波段与美制测量英尺 UInt32 两条 COG 链。完整像元／mask、米制单位、源网格／CRS、COG、严格 artifact／物理／Meta 大小、两个精确自动扫描、普通发起人和当前执行单源血缘、源及先前成果不变，以及非法波段／无有效目标失败后无发布或新增扫描均通过。两份成果三方大小仍分别为 1025454／2116652 字节，有效像元仍为 265676／267235；预检与业务 130686 毫秒，小于独立 600 秒预算。完整归档经独立审计，Runtime／NFS／部署清理与 Infra 零残留通过；最终证据见[验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。本轮为 API 闭环，不计 UI、任意网格、测地／成本距离、路径、覆盖冲突、业务删除或容量保证。
+方形基线 `7c2d47ed5`；共享距离核扩展后 `e712b3b13` 的 `raster-proximity-persistence` 通过米制 Int32 多波段与美制测量英尺 UInt32 两条 COG。独立核全幅像元、mask、米制单位、源网格及 CRS。两份严格大小仍为 1,025,454／2,116,652 字节，有效像元 265,676／267,235，预检及业务 130,686／600,000 毫秒。非法波段、无有效目标拒绝，扫描、当前血缘及清理通过，归档已审计。[验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线)。
+
+现行算法还接受北向矩形及严格正交旋转网格，横纵实际米制长度独立，拒绝剪切、单轴镜像及未知单位。矩形与旋转已有 Native／runner，真实 Hosted 按各自场景认定；方形结果不覆盖它们。数值极限、故障注入及等距目标身份按 Native；测地／成本距离、最短路径及任意网格不在契约内。[分网格证据](testing/scenarios/邻近距离.md) · [精确距离契约](workflow/栅格算子契约.md#邻近距离)。
 
 ### 6.9 分类众数滤波验收边界
 
-独立 `raster-focal-mode-persistence` 复用既有Hosted生命周期、NFS、同源产品Runtime和普通用户原12权限，覆盖3×3、5×5及重分类接3×3三条COG保存链。五波段旋转跨块输入包括合法零、负分类、±(2^53−1)及相邻大分类、并列优先中心与较小分类、NoData／mask／alpha／非有限值，以及未选择波段中的小数与越界值。完整物理结果使用独立逐窗口Counter与精确数组相等核对，不能用近似比较掩盖整数误差；同时核验严格三方大小、COG及金字塔、精确自动扫描、同用户与当前执行源输入血缘、源及先前成果不变，非法波段／小数分类／越界分类不得发布或新增扫描。独立600秒业务预算，旧各套T4保持。固定 `a7d627e5a` 已通过完整 Hosted 及独立归档审计：三份 artifact／物理／Meta 大小严格相等为 23355／24782／13789 字节，每份 267227 个有效像元；预检与业务 166599 毫秒，Runtime／NFS／部署和 Infra 零残留通过。最终证据见[验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)；仅认证 API 保存闭环，不计 UI、全部窗口组合、边界清理或容量。
+固定 `a7d627e5a` 的独立 `raster-focal-mode-persistence` 通过 3×3、5×5、重分类接 3×3。最高频并列时优先中心原类，其次较小分类。独立逐窗口 Counter 核旋转跨块完整精确数组与 mask，包括零、负值、±(2^53−1)、相邻大值及未选波段中的非法值；不以近似比较掩盖整数误差。非法波段、小数及越界分类拒绝。三份大小 23,355／24,782／13,789 字节，各 267,227 个有效像元，预检及业务 166,599／600,000 毫秒。物理、扫描、血缘及清理已审计，其他窗口组合、边界清理和容量未覆盖。[验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线)。
 
 ### 6.10 OIF 推荐只读验收边界
 
-独立 `raster-band-recommendation-workflow` 使用同源产品 Runtime、NFS 和普通用户原 12 权限，独立 600 秒业务预算。跨块旋转多波段与正交样本覆盖完整共同域统计、相关矩阵、560 个组合（有限评分及零方差排除）、候选逆序结果一致，以及零相关无界和并列。真实专业执行返回的完整 object 按独立全量 NumPy／解析 oracle 核对，当前执行源 locator 和参数必须与公开 DAG 快照一致；Monitor 仅核对其安全投影，不要求暴露完整 object。只执行显式源扫描，成功及非法输入失败均不得生成成果文件、派生血缘或新增扫描，核验源物理内容／mask／定位／scale、严格物理／Meta 源大小、源元数据和血缘不变，Runtime／NFS／部署及 Infra 零残留。固定 `e712b3b13` 已通过完整 Hosted 及独立归档审计：16 候选的共同有效像元 267275、无效 10，455 个有限评分与 105 个常量排除完整覆盖 560 个组合，候选逆序结果完全相同；正交样本的无界／并列评分结构正确，五类失败均无发布或新增扫描。预检与业务 32421 毫秒，Runtime／NFS／部署与 Infra 零残留通过。最终证据见[验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)；只认证 API 只读建议，不计 UI、影像持久化、RGB 自动应用、专题效果或容量。
+固定 `e712b3b13` 的独立 `raster-band-recommendation-workflow` 通过 API 只读。独立全量 NumPy／解析参考核专业执行的完整 object、共同域、相关矩阵及 560 组合。16 候选的共同有效像元 267,275、无效 10；455 个有限评分和 105 个常量排除，候选逆序同结果。正交样本核零相关无界与并列。源 locator／参数匹配公开 DAG，Monitor 只核安全投影。
+
+五类失败及成功均只做显式源扫描，无成果、额外扫描或派生血缘。源原件、mask、定位、scale、大小、元数据和血缘保持。预检及业务 32,421／600,000 毫秒，零残留及归档审计通过。无 UI、影像保存、自动 RGB、专题效果或容量证据。[验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线)。
 
 ### 6.11 分类栅格蚕食验收边界
 
-独立 `raster-nibble-persistence` 复用同源产品 Runtime、NFS、原普通用户 12 权限及既有 COG 保存，独立 600 秒业务预算。519×515 北向方形网格、多波段输入执行直接蚕食、重分类接蚕食、无目标命中等值三条链；原始稀疏供体由全幅整数平方暴力 oracle 按行列顺序裁定，精确核对完整分类／mask、合法零、负值、安全整数边界、等距及跨无效区域，不能用产品 EDT 或近似数组比较验证自身。逐成果验证 COG、网格／CRS、严格 artifact／物理／Meta 相等正整数大小、精确自动扫描、同用户／当前执行源血缘、Monitor、源及先前成果不变；非法波段、越界分类和无供体失败不得发布或新增扫描。固定 `a7d627e5a` 已通过完整 Hosted 及独立归档审计：三份 artifact／物理／Meta 大小严格相等为 27216／27216／13871 字节，每份 265670 个有效像元；预检与业务 160978 毫秒，Runtime／NFS／部署和 Infra 零残留通过。最终证据见[验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)；仅认证 API 保存闭环，不含 UI、边界清理、细化、任意网格、业务删除、覆盖冲突或容量保证。
+固定 `a7d627e5a` 的独立 `raster-nibble-persistence` 通过直接蚕食、重分类接蚕食与无命中等值三链。519×515 北向方形多波段，独立全幅整数平方枚举从原稀疏供体按行列裁决，精确核分类／mask、零／负值、安全整数、等距及跨无效区。禁止用产品 EDT 或近似数组自证。非法波段、越界分类或无供体时无发布／扫描。三份大小 27,216／27,216／13,871 字节，各 265,670 个有效像元；160,978／600,000 毫秒，归档与清理通过。细化、边界清理、任意网格或容量另验。
 
-本批 OIF 推荐、分类蚕食与新增三套独立夹具均纳入标准 `make test-geopython-workflow`。固定修复版 `a7d627e5a` 的 Linux 全量实际通过 1652 项（21 条警告，1051.41 秒），无失败或跳过；同源标准 `make test-platform` 通过，完整原始日志已复核。本地 macOS 全量 1652 项（548.33 秒），255 个输入及标准入口前后不变；独立 Ubuntu 24.04 x86_64／NumPy 2.2.6／GDAL 3.8.4 标准专项 233 项（17.91 秒）通过。26 条新回归覆盖 UInt64 精确写入、大整数 NoData 混同及显式 mask，保留原拒绝断言；修复版众数及蚕食 Hosted 已通过严格归档复核，最终固定版本与证据见[验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。既有三个独立 runner、登记一致性和工作流安全检查证据保持；确定性、各套 Hosted、UI 与容量分别记账。
+同固定版本 Linux Native 1,652 项通过（21 warnings，零失败／跳过），`make test-platform` 通过。macOS 1,652 项及 Ubuntu／NumPy 2.2.6／GDAL 3.8.4 专项 233 项另计。26 条新回归核 UInt64、NoData 混同及显式 mask。众数、蚕食、OIF 的独立 Hosted 和标准 Native 回归分层认定。[验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线)。
 
 ### 6.12 分类栅格边界清理验收边界
 
-独立 `raster-boundary-clean-persistence` 的 [Hosted 39625363775](https://github.com/pampa0629/addp/actions/runs/39625363775/job/119309061524) 在固定源码 `1b5a26bc1a0a18d0e9133a8b4c4544f7faf277dd` 已通过直接清理、重分类接清理和全无效输入三条 COG 保存链。519×515、旋转 EPSG:4326 六波段样本覆盖零、负类别、安全整数边界及相邻大类别、全图计数并列和无效覆盖；现场独立两阶段全幅 oracle 精确校验完整像元／mask、原网格／CRS、COG／金字塔及未继承 scale／offset／色表。三份 artifact／物理／Meta 大小严格相等且为正整数，分别为 31270／13788／10787 字节，有效像元数为 267227／267227／0；精确自动扫描、普通用户与当前父执行、租户／引擎、资源血缘和 Monitor 一致，源及先前成果不变。非法波段、小数和越界类别三次失败均核对真实 Runtime 诊断，零发布、零新增扫描／派生血缘；工作目录、NFS、Runtime、镜像、部署及 Infra 清理通过。预检与业务 194662 毫秒，保持原 12 权限及独立 600 秒预算。
+[Hosted 39625363775／Job 119309061524](https://github.com/pampa0629/addp/actions/runs/39625363775/job/119309061524) 固定 `1b5a26bc1a0a18d0e9133a8b4c4544f7faf277dd`，通过直接、重分类后及全无效三条 COG。519×515、EPSG:4326 旋转六波段；独立全图 Counter 和两阶段全幅 oracle 核安全整数并列、像元／mask、布局／金字塔及未继承 scale／offset／色表。严格大小 31,270／13,788／10,787 字节，有效像元 267,227／267,227／0。非法波段、小数及越界三次均命中真实诊断，无发布／扫描／派生。194,662／600,000 毫秒，扫描、血缘、源旧保持和清理通过。
 
-归档回执、固定版本校验源码和原始日志已独立复核；归档未保留 TIFF 原字节，未作离线成果重读。本结论仅认证 API 保存闭环，不计页面／截图、容量、业务 DELETE、覆盖冲突、双向多轮或细化。同版本 Linux 全量／Platform 尚待已审计终态证据，不以本地 Native 或 Hosted 代替。最终链接和报告哈希见[当前验收基线](../next/栅格算子体系后续专题.md#二当前验收基线)。
+已复核归档与日志，TIFF 未归档，不计离线回读。同版本 Linux／Platform 当轮缺已审计终态；UI、容量、业务 DELETE、覆盖冲突、双向多轮与细化另验。[当前验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线)。
 
-D8加权汇流累积首期已实现，显式双输入、不计自身、非负有限权重、覆盖完全一致及完整D8路线校验见[算子契约](workflow/栅格算子契约.md)。本地标准 `make test-geopython-workflow` 全量 **3296 passed／21 warnings／710.94秒**，0失败／跳过／筛除，进度计数一致且验证输入无漂移；独立逐源路径核完整像元／mask、全1权重与无权累积一致、出口总量守恒，以及真实COG、双语异步失败和清理。Linux全量继续等CI会话回传，独立Hosted入口及夹具已实现、本地通过，尚未实际运行，不计平台扫描血缘、UI或容量。
+#### 其他 D8 首期与准备证据
 
-独立验收入口、断言与固定版本记录见[D8 加权汇流累积持久化场景](testing/scenarios/D8水文分析.md#raster-flow-accumulation-weighted-d8-persistence)。该轮本地准备门禁通过，Hosted 未实际运行。
+下列 Native 与 Runner 记录限相应输入，独立 Hosted 未取得通过证据。完整图、精确输出与失败规则见[算子契约](workflow/栅格算子契约.md)。准备状态见[后续工作](../plan/栅格算子体系后续专题.md#三后续工作)。
 
-D8指定汇水点汇水区首期按已确认范围实施：保留用户唯一正编号，包含点自身的完整上游归属，嵌套点明确失败，未选有效范围零、原无效NaN；完整准入与失败规则见[算子契约](workflow/栅格算子契约.md)，实现及验证状态见[后续专题](../next/栅格算子体系后续专题.md#三后续工作)。本地标准 `make test-geopython-workflow` 隔离候选全量3553项／21 warnings／735.99秒通过，0失败／跳过／筛除且验证输入无漂移；完整像元／mask独立路径、严格编号／嵌套失败、中英诊断及真实异步COG保存清理已验。Linux与其余Hosted仍等CI会话回传，本算子独立Hosted入口及夹具已实现，实际运行待验，不计平台扫描／血缘、UI或容量。
-
-独立验收入口、断言与固定版本记录见[D8 指定汇水点汇水区持久化场景](testing/scenarios/D8水文分析.md#raster-watershed-d8-persistence)。该轮本地准备门禁通过，Hosted 未实际运行。
-
-D8河段编号首期按已确认范围实施：显式流向与同网格／同覆盖0／1河网，河源与汇合点开启新段，汇合点归下游段；按起点行列顺序从1编号，完整非法路线或断流严格失败，不补线。输出同网格Float64分类编号，非河网有效零、原无效NaN；复用现有COG保存。完整契约见[算子契约](workflow/栅格算子契约.md)，实现与验证状态见[后续专题](../next/栅格算子体系后续专题.md#三后续工作)。首期已实现并通过本地标准Native全量（3852项／21 warnings／833.62秒，0失败／跳过／筛除且输入无漂移），完整编号／mask、双语失败、共享Strahler回归及真实异步COG保存清理已验；Linux／Hosted仍等CI会话回传，不计UI或容量。
-
-D8河段编号独立Hosted `raster-stream-link-d8-persistence` 的夹具、标准入口及手工CI登记已实现，按六保存链／十六中英准确失败核验，普通User原12权限及600秒预算保持。完整编号／mask、起点顺序、汇合归属、COG／三方严格大小、精确扫描／全部实际输入当前血缘、源旧成果不变及清理均为必需断言；本地真实GDAL夹具专项50项、独立脚本63项、Python／Online登记与共享总入口通过；专项与原3852项全量分开记账。Linux和实际Hosted待专门CI会话回传，不计UI或容量。
-
-D8河流分级扩展复用 `raster_stream_order_d8`，新增 `method=strahler/shreve`，默认Strahler结果保持。Shreve每个河源贡献1、实际河网汇合求和，输出当前显式河网上游河源量级；统一准入／完整图／断流校验，非河网有效零、原无效NaN，同网格Float64精确整数及COG保存。非法方法、完整路线及超2^53−1失败；无新增算子、依赖、权限或跨模块逻辑。完整契约见[算子契约](workflow/栅格算子契约.md)，本地标准Native全量4136项／21 warnings／1416.45秒通过，0失败／跳过／筛除且输入无漂移；默认及显式Strahler、Shreve完整量级／mask、中英失败和本地异步COG保存清理已验。固定5898d1aa18f9db66ce80b121e0ed2182c0865939已通过正式Linux标准Native全量4136项／21 warnings／1644.76秒，0失败／跳过／筛除、进度点数一致；实际第7步及Job均success，日志hash与版本边界见[专题](../next/栅格算子体系后续专题.md#三后续工作)。上述5898证据不覆盖后续新增夹具；固定883aed7b5已另通过正式Linux全量4189项／21 warnings／1732.13秒，完整日志与版本边界见同一专题，实际Hosted仍待CI回传，不计UI或容量。
+| 专项 | 独有规则与已验范围 |
+| --- | --- |
+| 加权累积 `raster_flow_accumulation_weighted_d8` | 显式同网格同覆盖双输入，权重非负有限，不计自身。逐源路径核全幅、全 1 等价及出口总量守恒。本地 `make test-geopython-workflow` 全量 3,296 项通过，含真实 COG、双语失败和清理。[持久化场景](testing/scenarios/D8水文分析.md#raster-flow-accumulation-weighted-d8-persistence)。 |
+| 指定点完整汇水区 | 保留唯一正编号，含点自身及完整上游，拒绝嵌套；未选有效区为零、原无效为 NaN。本地 3,553 项通过，核完整路径／mask、编号、准确双语失败及异步 COG 清理。[持久化场景](testing/scenarios/D8水文分析.md#raster-watershed-d8-persistence)。 |
+| 河段编号 | 显式流向与同网格同覆盖 0／1 河网，河源和汇合点开启新段，汇合点归下游，起点按行列从 1 编号。断流或非法全图失败，非河网有效零。本地全量 3,852 项；独立 GDAL 50、脚本 63 项与登记另计。准备矩阵 6 COG／16 次双语拒绝。[场景](testing/scenarios/D8水文分析.md#d8-河段编号独立持久化)。 |
+| Shreve | `raster_stream_order_d8` 复用唯一图校验，`method=strahler/shreve`，默认 Strahler；Shreve 河源为 1，汇合求和，超 2^53−1 拒绝。非河网有效零、无效 NaN。本地全量 4,136 项；`5898d1aa18f9db66ce80b121e0ed2182c0865939` Linux 同数通过，`883aed7b5` 扩展夹具后 Linux 4,189 项通过。 |
 
 ### Shreve 独立持久化验收
 
-已批准手工 `raster-stream-shreve-d8-persistence`：沿用隔离Hosted／NFS、同源默认入口Runtime、普通User原12权限和600秒预算。六条Shreve保存链加同源默认／显式Strahler两条对照，共八条COG；断流、非二值掩膜、覆盖／网格不一致、精确64位非法方向、循环、双角色非法波段及非法method九类各中英文，共18条准确失败。独立逐源头前向路径oracle核完整量级／mask、出口源头数守恒、非河网供体排除和对角交叉独立，默认／显式Strahler完整物理成果相等且符合独立原规则；严格核COG／网格／CRS、三方相等正整数大小、精确扫描／全部实际输入当前血缘／Monitor、源与先前成果不变及零残留，失败零发布／新增扫描血缘、反向查询不改提交语言。整数越界继续单列Native证据，不模拟Hosted越界或降低产品上限；不改原套件、权限或跨模块产品逻辑，不计UI或容量。本地新夹具与脚本门禁通过，实际Hosted未运行；固定5898首期Linux全量已通过，固定883aed7b5的Linux全量4189项已通过，实际Hosted仍等专门CI会话回传，本会话不触发、轮询或设置定时。
+独立 `raster-stream-shreve-d8-persistence` 准备 6 条 Shreve COG 和默认／显式 Strahler 两条对照，9 类共 18 次准确双语失败，沿原 12 权限、600 秒和[共用判据](#持久化与证据共用判据)。逐源头路径核完整量级、mask、出口源头数守恒、排除非河网供体及对角交叉；两份 Strahler 物理结果相等。整数累计越界只按 Native，Hosted 的非法 64 位方向码不代替它。
 
-本独立夹具本地Native专项53项、标准独立runner65项、Online／Python CI登记及共享栅格总入口24组均通过；原产品Native全量4136项固定证据保留，固定883aed7b5正式Linux全量4189项已通过，实际Hosted仍待专门CI会话回传。整数累计越界仅列Native受控上界回归，Hosted精确64位非法方向码不等同量级累计越界；完整固定证据见[栅格专题](../next/栅格算子体系后续专题.md#三后续工作)。
+本地 Native 专项 53、独立 runner 65、共享入口 24 组及登记已验，固定 `883aed7b5` Linux Native 4,189 项通过；真实 Hosted 未有通过证据。[准备矩阵](testing/scenarios/D8水文分析.md#shreve-独立持久化验收) · [固定证据](../plan/栅格算子体系后续专题.md#三后续工作)。
 
 ### D8 河网转矢量线首期验收边界
 
-`raster_stream_to_vector_d8` 已实现；唯一河段编号路径生成源CRS二维线，保留每个中心、既有ID、零基起止行列和米制长度。每条实际河网边恰好一次，汇合边归上游；孤立单像元整次失败，单像元汇合终点仅为端点、无零长度线，ID允许间隔。复用既有矢量save／GeoPackage，无新增权限或跨模块逻辑。环境采集修正提交5419a73ad的本地标准Native全量4392项／21 warnings／798.08秒通过，0失败／跳过／筛除，输入无漂移；候选树 `9502d54c6f6b360e74ad4992cd79b6bce82e25aa`，原始日志SHA-256 `6a1ee21d37cf3508e08e3b790ff88b2406e4d1ac2703166df6afbf7f85245503`。含独立完整逐边／几何／字段／单位及真实GeoPackage、异步DAG双语失败和清理，CI登记检查通过；不计Linux正式全量或真实平台扫描／血缘／Monitor、UI、容量。全量期间未新增Python崩溃报告；新增夹具不计入该4392历史全量。产品与独立Hosted夹具已另在固定 `9e4339d5583e0d22b5253e44b716bd6d0d2795ec` 通过正式Linux标准Native全量4527项／21 warnings／1371.94秒，0失败／跳过／筛除、进度点数一致，实际测试步骤及Job均success；完整日志、运行时修复及旧失败覆盖关系见[专题终审](../next/栅格算子体系后续专题.md#原生稳定性)。真实Hosted仍等专门CI会话回传。完整规则见[工作流栅格契约](workflow/栅格算子契约.md#栅格计算契约)。
+`raster_stream_to_vector_d8` 沿唯一河段编号生成源 CRS 二维线。每条真实河网边恰一次，汇合边归上游，保留全部中心、原 ID（可间隔）、零基起止行列与米制长度。孤立单像元整次失败，单像元汇合终点只作端点，不产零长度线。沿矢量 save／GeoPackage。[算子契约](workflow/栅格算子契约.md#栅格计算契约)。
+
+本地修正提交 `5419a73ad` 全量 4,392 项通过（候选树 `9502d54c6f6b360e74ad4992cd79b6bce82e25aa`，日志 SHA-256 `6a1ee21d37cf3508e08e3b790ff88b2406e4d1ac2703166df6afbf7f85245503`），核独立逐边、几何、字段、单位及异步双语失败清理，零失败／跳过／筛除，无新增崩溃。固定 `9e4339d5583e0d22b5253e44b716bd6d0d2795ec` Linux Native 全量 4,527 项通过，零失败／跳过／筛除，含后续独立夹具。真实平台扫描、血缘、Monitor、UI 和容量另验。[专题终审](../plan/栅格算子体系后续专题.md#原生稳定性)。
 
 ### D8 河网转矢量线独立 Hosted 验收
 
-已批准独立手工 `raster-stream-to-vector-d8-persistence`，复用隔离Hosted／NFS、同源默认入口Runtime、普通User原12权限及600秒预算。三种水平单位的直接双输入，加累积阈值、DEM／填洼完整链及空河网／全无效，共八条GeoPackage保存；孤立单像元（含非河网入流）、混合孤立点、断流、非二值掩膜、覆盖／网格不一致、精确64位非法方向、循环及两个角色非法波段十类各中英，共20条准确失败。独立逐边oracle核每条真实河网边恰好一次，完整中心坐标／方向／ID间隔／零基起止行列／米制长度、汇合端点、单像元终点、跨块及交叉独立。按通用矢量save契约核GeoPackage的完整几何／字段类型／CRS、物理与Meta相等正整数大小、精确扫描与当前执行所有实际输入血缘／Monitor、源与先前成果不变及全部清理；空成果核Schema与CRS。失败零发布／新增扫描血缘，反向查询不改提交语言，不新增RasterArtifact。编号／长度与坐标数值极限继续单列Native，不模拟Hosted越界；不改原套件、权限、算法或跨模块产品逻辑，不计UI或容量。夹具、标准入口和手工CI登记已实现并通过本地准备门禁；实际Hosted尚未运行，仍由专门CI会话协调，本会话不触发、轮询或设置定时。
+`raster-stream-to-vector-d8-persistence` 按 8 GeoPackage、10 类共 20 次准确双语失败准备。三种单位、累积阈值、DEM／填洼及空河网／全无效各有样例。独立逐边核完整几何、ID、行列、米制长度及交叉；空成果核 Schema／CRS，数值极限归 Native。[完整矩阵](testing/scenarios/D8水文分析.md#d8-河网转矢量线独立-hosted-验收)。
 
-独立Hosted准备的标准Native专项 `make test-geopython-workflow`（`-k stream_to_vector_d8`）**158 passed／4280 deselected／5.52秒**，0失败／跳过，输入无漂移；其中新增夹具46项，涵盖八份真实GDAL GeoPackage、20条双语准确失败、23类物理篡改拒绝及源／先前成果不变。基于修正提交5419a73ad，候选树 `2290b776308c6e0c86940a4a6f0557a48f598906`，原始日志SHA-256 `89cf9b3e1ae6efbe5dbb9c3cc8c0faeb1d4afc409da51eb8ce7f48b6f6f9157e`；筛除不计通过，不把专项与旧全量相加。三种单位直接样本各21条线／444条边／465个顶点，跳过终点ID2；阈值样本34条线／3542条边，DEM为7条／3612条，填洼链为5条／2582条，空河网与全无效均零要素且保留Schema／CRS。
+| 准备证据 | 固定范围 |
+| --- | --- |
+| `make test-geopython-workflow`（`-k stream_to_vector_d8`） | 候选树 `2290b776308c6e0c86940a4a6f0557a48f598906`，158 通过／4,280 筛除，含 46 个新增夹具、8 原 GeoPackage、20 双语失败及 23 类篡改拒绝。日志 SHA-256 `89cf9b3e1ae6efbe5dbb9c3cc8c0faeb1d4afc409da51eb8ce7f48b6f6f9157e`。 |
+| `make test-raster-stream-to-vector-d8-online-runner` | Node 24.11.1，63 项及登记通过。日志 SHA-256 `a5a53ce92de30f6d24e240ea662b64d2e84b181b958ff72c832be4d700c4e6fc`。 |
+| `make test-raster-online-runner` | 25 组 Python、215 项生命周期及隔离身份 Go T1；与专项有重叠。日志 SHA-256 `b52e1fa5f190351d166207ca1186873a9322c9a1f1184a243412926ae6c2c496`。 |
 
-Node24.11.1下 `make test-raster-stream-to-vector-d8-online-runner` **63项／20.403秒**及完整Online登记通过，原始日志SHA-256 `a5a53ce92de30f6d24e240ea662b64d2e84b181b958ff72c832be4d700c4e6fc`。完整 `make test-raster-online-runner` 退出0、输入无漂移，耗时744.59秒，25组Python子门禁及原215项生命周期、隔离身份夹具Go T1通过（共享回归重复，不求和作唯一测试数）；原始日志SHA-256 `b52e1fa5f190351d166207ca1186873a9322c9a1f1184a243412926ae6c2c496`。上述本地记录保持原验证层级；本节夹具已另纳入固定9e4339d55的正式Linux全量，终审证据见专题。真实Hosted用户／扫描／当前执行血缘／Monitor及隔离清理尚待平台执行证明；数值极限继续单列Native，不模拟Hosted越界。实际Hosted仍等专门CI会话协调和完整原始归档领域审计，无自行触发／轮询／定时。
+三种单位直接样本各 21 线／444 边／465 顶点，跳过终点 ID 2。阈值、DEM、填洼链分别 34／7／5 线、3,542／3,612／2,582 边。按同源 Runtime、NFS、原 12 权限和 600 秒准备，登记与本地门禁已验，真实 Hosted、平台扫描血缘与隔离退出仍待取证。
 
 ### 汇水点吸附首期验收边界
 
-`raster_snap_pour_points` 已实现：在显式米制圆半径内选最大未加权累积计数，允许跨分水岭，按距离／行列稳定决胜；保留用户唯一编号，碰撞整次失败，嵌套仍由既有汇水区算子拒绝。完整准入与数值规则见[算子契约](workflow/栅格算子契约.md)，实际证据见[后续专题](../next/栅格算子体系后续专题.md#三后续工作)。本地标准Native全量4786项／21 warnings／1040.36秒通过，0失败／跳过／筛除、输入无漂移；含独立全像元／mask、单位与精确边界、双语失败和真实Runtime异步COG保存清理。Linux与既有Hosted等专门CI会话回传；本算子独立Hosted入口及夹具已实现，实际Hosted未运行；准备证据与边界见[专题](../next/栅格算子体系后续专题.md#三后续工作)，不计平台扫描／血缘／Monitor、UI或容量。
+`raster_snap_pour_points` 在米制圆半径内取最大未加权累积计数，允许跨分水岭，按距离／行／列决胜。保留唯一编号，碰撞整次失败；嵌套由汇水区算子独立拒绝。本地 Native 全量 4,786 项通过，核完整像元／mask、单位与边界、双语诊断及异步 COG 清理。独立 Hosted 入口及夹具已准备，实际运行待验。[算子契约](workflow/栅格算子契约.md) · [证据与缺口](../plan/栅格算子体系后续专题.md#三后续工作)。
 
 ### D8 增量子汇水区首期
 
-新增 `raster_subcatchments_d8`，允许嵌套的唯一用户汇水点编号，按下游遇到的第一个指定点划分互不重叠的增量范围，包含点自身；未选有效零、原无效NaN。完整图、网格／有效覆盖及精确编号严格校验，非法路线整次失败；原 `raster_watershed_d8` 的完整上游语义及嵌套拒绝保持。输出沿既有COG保存，无新增权限或跨模块逻辑。完整规则见[算子契约](workflow/栅格算子契约.md)，实现与验证分层记录见[后续专题](../next/栅格算子体系后续专题.md#三后续工作)。本地标准Native固定候选全量5073项／21 warnings／1536.93秒通过，0失败／跳过／筛除且输入无漂移；已核独立逐路径完整编号／mask、原嵌套拒绝回归、中英失败及真实Runtime异步COG保存清理，原始日志与固定候选树见专题。后续并行测试／登记变更后，本项标准Native专项398项／4688 deselected／25.30秒及更新后的登记入口复核通过，Runtime产品及本项测试未变；专项不计新全量。独立Hosted入口及夹具已实现并通过本地准备门禁；Linux全量及已有Hosted继续等CI会话回传，新算子独立Hosted尚未运行，不计平台扫描／血缘／Monitor、UI或容量。
+`raster_subcatchments_d8` 允许嵌套正编号，包含点自身，按下游遇到的第一个指定点分出互不重叠子区。未选有效区为零、原无效为 NaN。严格校验全图、网格、覆盖及编号；`raster_watershed_d8` 仍是拒绝嵌套的完整上游语义。[算子契约](workflow/栅格算子契约.md)。
 
-
-D8增量子汇水区独立手工Hosted `raster-subcatchments-d8-persistence` 已获授权，按7保存链／30条中英准确失败准备，含非嵌套原完整汇水区等价对照、嵌套原算子拒绝对照及真实吸附接增量。完整物理／COG／严格三方大小／扫描／当前执行实际输入血缘／Monitor／源旧不变与清理为必需断言；普通用户原12权限及600秒预算保持，不改产品逻辑／权限／原套件。夹具、标准入口及手工CI登记已实现；最终Native专项247项（含新增夹具73项、4912筛除）／17.46秒、独立脚本63项和更新后的Online登记通过；Node24.11.1下共享栅格总入口实跑退出0，其后本套件描述与Worker登记收紧经最终专项复核，证据分开记账。实际Hosted尚未运行，由专门CI会话协调，Linux及其余Hosted仍等待回传；范围与证据见[专题](../next/栅格算子体系后续专题.md#三后续工作)。
+本地 Native 全量 5,073 项通过，核逐路径、mask、嵌套对照、双语失败及 COG 清理；后续登记变更后的 398 项专项不计新全量。独立 `raster-subcatchments-d8-persistence` 准备 7 链／30 次准确双语拒绝，含非嵌套等价、嵌套拒绝及吸附接入。新增夹具所在 Native 专项 247 项（新增 73、筛除 4,912）、runner 63 项及登记通过；实际 Hosted 待验。[后续专题](../plan/栅格算子体系后续专题.md#三后续工作) · [场景](testing/scenarios/D8水文分析.md#raster-subcatchments-d8-persistence)。
 
 ### D8 汇流面积扩展
 
-现有`raster_flow_accumulation_d8`按已确认范围扩展`measure=count/area`，默认count不计自身，area计入自身、统一投影网格平方米（m2），共用完整D8图校验与计数核心。矩形像元及已知线性单位换算、开放终点累入、无效覆盖保留和数值失败规则见[算子契约](workflow/栅格算子契约.md)。不新增算子、权限或跨模块逻辑；已实现并通过本地标准Native全量5264项／21 warnings／1388.75秒，0失败／跳过／筛除且输入无漂移，完整证据与版本边界见[后续专题](../next/栅格算子体系后续专题.md#三后续工作)。Linux继续等CI会话回传；本轮没有新增或运行area独立Hosted，本地异步COG不计平台扫描／血缘、UI或容量，既有count固定证据不作为新模式验收。
-
+`raster_flow_accumulation_d8` 的 `measure=count/area` 共用 D8 图校验与计数核心。默认 count 不计自身，area 含自身，按投影矩形像元及线性单位统一平方米。开放终点累入，无效覆盖保留。本地 Native 全量 5,264 项通过；既有计数 Hosted 不覆盖面积模式，独立面积保存按对应场景取证，尚无 Hosted 通过证据。[算子契约](workflow/栅格算子契约.md) · [后续专题](../plan/栅格算子体系后续专题.md#三后续工作)。
 
 ### D8 汇流面积独立 Hosted 验收
 
-独立验收入口、断言与固定版本记录见[D8 汇流面积持久化场景](testing/scenarios/D8水文分析.md#raster-flow-accumulation-area-d8-persistence)。该轮本地准备门禁通过，Hosted 未实际运行。
-
+验收见 [D8 汇流面积持久化场景](testing/scenarios/D8水文分析.md#raster-flow-accumulation-area-d8-persistence)。
 
 ### D8 到河网沿流距离首期
 
-用户已确认：显式同网格／同有效覆盖D8方向和二值河网，河网自身0，沿既有路线到首次河网中心，未到达河网为NoData；非法完整路线及河网断流明确失败，不补线。仅已知线性单位二维投影北向无旋转，允许矩形像元，横纵及对角中心间步长统一米制；输出同网格／CRS Float64／NaN，复用现有COG。完整输入、数值及清理规则见[算子契约](workflow/栅格算子契约.md)。本轮仅产品实现和现有Native入口回归，不新增权限、依赖、跨模块逻辑或独立Hosted脚本；Linux全量及Hosted继续等CI会话回传，不触发、轮询或设置定时。已实现并通过本地标准Native全量5605项／21 warnings／1187.13秒，0失败／跳过／筛除，输入无漂移；独立逐源路径oracle、首次命中／未到达、完整像元／mask、米与两种英尺、十万像元长路径、完整COG／金字塔、双语失败和异步组合保存／清理均已覆盖。既有Native recipe、自动算子发现及Platform GeoPython Job覆盖本轮产品变更，无新增测试入口；完整固定候选与日志证据见[后续专题](../next/栅格算子体系后续专题.md#三后续工作)。Linux／Hosted未取得本轮新证据，不计平台扫描／血缘、UI或容量。
+显式同网格同覆盖 D8 方向与二值河网。沿既有流路到首次河网中心，河网自身零，未达为 NoData。非法全图、断流拒绝。只准已知线性单位的北向矩形投影网格，横纵及对角中心步长统一米制，原网格／CRS 的 Float64／NaN 沿 COG。[算子契约](workflow/栅格算子契约.md)。
 
+本地 Native 全量 5,605 项通过，含独立逐源路径、首次命中、完整像元／mask、三种单位、十万像元长路径、COG／概览、双语失败及异步保存清理。Linux 与平台层按[后续专题](../plan/栅格算子体系后续专题.md#三后续工作)认定。
 
 ### D8 到河网沿流距离独立 Hosted 验收
 
-独立验收入口、断言与固定版本记录见[D8 到河网沿流距离持久化场景](testing/scenarios/D8水文分析.md#raster-distance-to-stream-d8-persistence)。该轮本地准备门禁通过，Hosted 未实际运行。
+验收见 [D8 到河网沿流距离持久化场景](testing/scenarios/D8水文分析.md#raster-distance-to-stream-d8-persistence)。
 
 ### D8 到河网相对高程（HAND）首期
 
-用户已确认三个显式同网格／同有效覆盖输入：D8方向、二值河网和DEM。全图下游高程不升高、允许平坦，逆坡明确失败；相对下游首次河网高程差统一米制，河网及等高非河网为合法零，未到达及原无效为NoData。完整准入、单位及数值边界以[算子契约](workflow/栅格算子契约.md)为准。已实现并通过本地标准`make test-geopython-workflow`全量 **6007 passed／21 warnings／928.48秒**，0失败／跳过／筛除，JUnit及通过进度点数一致，输入指纹无漂移。新增HAND相关313项包含于全量，不与专项相加；Linux全量和Hosted等待CI会话回传，本会话不手动触发、轮询或设置定时，不计平台扫描／血缘、UI或容量。
+显式 D8 方向、二值河网和 DEM 三个同网格同覆盖输入。全图下游高程允许持平，逆坡拒绝。到首次河网的高差统一米制，河网及等高非河网为合法零，未达及原无效为 NoData。[算子契约](workflow/栅格算子契约.md)。
 
+本地 `make test-geopython-workflow` 全量 6,007 项通过（含新增 313 项，零失败／跳过／筛除），JUnit 与通用进度一致，输入未漂移。独立 Hosted 按下列场景认定。
 
 ### D8 到河网相对高程（HAND）独立 Hosted 验收
 
-独立验收入口、断言与固定版本记录见[D8 到河网相对高程（HAND）持久化场景](testing/scenarios/D8水文分析.md#raster-hand-d8-persistence)。该轮本地准备门禁通过，Hosted 未实际运行。
+验收见 [D8 到河网相对高程（HAND）持久化场景](testing/scenarios/D8水文分析.md#raster-hand-d8-persistence)。
 
 ### DEM 平均曲率首期
 
-已实现`raster_curvature(input_raster, band, elevation_unit, method='mean')`：默认mean保留原平均曲率结果；固定完整有效3×3九点等权二次曲面拟合，保留自由常数项，以曲面平均曲率输出凸正凹负，单位`1/metre`。显式数据波段与三种高程单位，水平单位独立换算；复用DEM准入、原网格／CRS和既有COG。边缘及任一无效邻域NoData，无完整邻域成功全NoData；米制步长不可表示或高程差／导数／结果非有限明确失败。原生64位整数先作精确相对差值，唯一halo路径单次读取不超过512×512；不新增权限、依赖或跨模块逻辑。完整定义见[算子契约](workflow/栅格算子契约.md)。
+`raster_curvature(input_raster, band, elevation_unit, method='mean')` 的四种方法共用完整有效 3×3 九点等权二次曲面拟合（含自由常数项）、显式波段、三种高程单位及独立水平换算。使用北向矩形投影网格和原生 64 位高程相对差值，带 halo 单次读不超 512×512。边缘或无完整邻域为 NoData，整幅无有效邻域仍可成功。米制步长不可表示或高差、导数、结果非有限时失败。保持原网格／CRS、Float64／NaN 和 COG。默认 mean 为平均曲率，凸正凹负、单位 `1/metre`。[算子契约](workflow/栅格算子契约.md)。
 
-本地标准`make test-geopython-workflow`全量 **6271 passed／21 warnings／5353.66秒**，0失败／跳过／筛除；含151项平均曲率用例，独立最小二乘／解析曲面、完整像元mask、单位／原生64位、跨块COG及真实异步保存／双语失败／清理均覆盖。固定候选树`b5aab7222f5ce61f83fe60d47101d94befae8284`，原始日志SHA-256：`b1ebc6193e7b96f9aa004b36d967564649c6f6253a3e6b6ad078089aae9e1ca4`。Native输入无漂移、无新增Python原生崩溃报告；本地异步接口不计真实平台Hosted、扫描血缘、普通用户、UI或容量。现有自动发现与Native／CI登记覆盖，无新入口。后继固定`3fe8aa81c`的原平均曲率及独立保存夹具已通过正式Linux Native全量6394项，完整日志审计见专题；其独立Hosted入口与夹具已准备，实际运行仍由CI会话协调。该旧固定证据不外推为下述剖面扩展的Linux或Hosted证明。
-
+本地 `make test-geopython-workflow` 全量 6,271 项通过（含平均曲率 151 项，零失败／跳过／筛除），候选树 `b5aab7222f5ce61f83fe60d47101d94befae8284`，日志 SHA-256 `b1ebc6193e7b96f9aa004b36d967564649c6f6253a3e6b6ad078089aae9e1ca4`。`3fe8aa81c` 的 Linux Native 6,394 项只证当时平均曲率及夹具。后续 `05e44e4a0` 的 Hosted 8 链／24 次双语失败通过。保留 GDAL 概览整数减半修正与旧崩溃边界。[固定 Job 和证据](testing/scenarios/DEM曲率与地形指标.md#dem-平均曲率独立-hosted-验收)。
 
 ### DEM 剖面曲率扩展
 
-既有`raster_curvature`增加`method=profile`，与默认mean共用完整有效3×3九点等权六系数二次曲面拟合和唯一带halo分块／COG路径。profile为沿最大坡降方向的竖直剖面曲率，凸正凹负、单位`1/metre`；九个有效原始高程严格全相等的水平平地为0，其他拟合梯度同时为零的点为NaN NoData，包括山顶／洼底／鞍点及非平地残差。不设置近零阈值，极小非零坡度继续计算；没有可计算点仍成功全NoData。原mean公式与结果保持，方向未定义的NoData不掩盖非有限数值失败。
+`method=profile` 取最大坡降方向的竖剖面曲率，凸正凹负、`1/metre`。仅九点原高程严格相等的水平平地为零；其他零梯度为 NaN NoData，不设近零阈值。方向未定不掩盖非有限失败，共用[拟合与保存规则](#dem-平均曲率首期)。
 
-显式波段及三种高程单位、水平单位独立换算、北向无旋转矩形投影网格、原始64位差值、完整九点有效性、原网格／CRS及源旧保护规则保持。仅新增method枚举与双语诊断，不新增算子、权限、依赖或跨模块逻辑。独立最小二乘／基本形式方向商、解析曲面及Decimal极值验证沿既有Native入口自动发现；本地结果见[专题](../next/栅格算子体系后续专题.md)。固定`cb2a25b5b`已通过正式Linux Native全量6643项／24 warnings／1844.58秒及标准Platform consistency，完整日志审计见专题；本地全量6642通过／1项范围外Parquet-PyArrow失败仍保留原环境记录。剖面独立Hosted尚未新增或运行，仍等CI会话协调与准备范围确认，不计真实平台扫描／血缘／Monitor、UI或容量。
-
+`cb2a25b5b` Linux Native 6,643 项及 Platform 通过，本地 6,642 通过加 1 项范围外 Parquet-PyArrow 失败分记。Hosted 前两轮在 600 秒超时，首轮无最终报告，第二轮完成 12 链但仍缺负例及源最终回读。`7157fb44f` 复验通过 12 链／26 次双语失败、物理、扫描血缘与清理。[固定 Job 和失败](testing/scenarios/DEM曲率与地形指标.md#dem-剖面曲率独立-hosted-验收) · [后续专题](../plan/栅格算子体系后续专题.md)。
 
 ### DEM 切向曲率
 
-已实现既有`raster_curvature(..., method='mean')`的`tangential`方法：沿等高线切向的曲面法向曲率，横向凸正凹负、统一`1/metre`。复用完整有效九点等权二次拟合；九点原始高程严格全相等为0，其他零梯度点NoData，无坡度阈值。mean/profile核与结果保持，切向直接计算，不以两倍mean减profile作为产品算法；非有限数值明确失败。原网格／CRS、Float64／NaN、唯一512×512带halo读取、COG及清理路径不变；不增加权限、依赖或跨模块产品逻辑。方法枚举及非法method的中英文诊断与当前支持方法一致，相应Hosted期望同步，不放宽断言。
+`method=tangential` 沿等高线切向取曲面法向曲率，横向凸正凹负、`1/metre`。平地严格为零，其他零梯度为 NoData，无坡度阈值。直接计算，`2×mean−profile` 仅供交叉核验。既有 mean／profile 结果、非有限拒绝及[共用拟合](#dem-平均曲率首期)保持。
 
-完整定义见[算子契约](workflow/栅格算子契约.md)。本地曲率专项562项、原剖面runner66项及登记通过；标准本地全量实际6917通过／1项既有Parquet-PyArrow失败，不能记作全量通过。详细源码输入与日志见[后续专题](../next/栅格算子体系后续专题.md#二当前验收基线)。正式Linux与独立Hosted的固定版本、结果和证据分别以[后续专题](../next/栅格算子体系后续专题.md)及[测试场景](testing/scenarios/Manager与空间成果.md)为准，不将本地结果计为真实平台T4、UI或容量。
-
+本地专项 562 项与旧 runner 66 项通过，本地标准全量 6,917 通过／1 项既有 Parquet-PyArrow 失败。Hosted 首轮 `2f704eb17` 超时、无最终报告；`909be4e7b` 复验通过 13 链／26 次双语失败，完整 Job 日志未补取。Linux 另以 `6cdc38dff` 的 6,918 项认定。[当前验收基线](../plan/栅格算子体系后续专题.md#二当前验收基线) · [后续专题](../plan/栅格算子体系后续专题.md) · [测试场景](testing/scenarios/Manager与空间成果.md) · [固定证据](testing/scenarios/DEM曲率与地形指标.md#dem-切向曲率独立-hosted-验收) · [算子契约](workflow/栅格算子契约.md)。
 
 ### DEM 平面曲率首期
 
-已实现既有`raster_curvature(method=plan)`：完整有效3×3九点等权二次拟合，等高线水平投影几何曲率，横向凸正凹负、统一`1/metre`。九点原始高程严格等高的完全水平平地0，其他零梯度NoData；极小非零坡度不设阈值，倾斜平面0，数值不可表示或非有限明确失败。原三种曲率计算核与结果保持，复用显式波段／高程单位、DEM准入、唯一halo、原网格／CRS与COG保存，不新增权限、依赖或跨模块逻辑。严格验证及精确定义见[算子契约](workflow/栅格算子契约.md)，独立Hosted范围另行确认。
+`raster_curvature(method=plan)` 是等高线水平投影曲率，横向凸正凹负、`1/metre`。九点原高程严格相等及倾斜平面为零；其他精确零梯度为 NoData，极小非零梯度继续计算。不可表示或非有限拒绝。沿[共用拟合](#dem-平均曲率首期)，保留另三种结果。[算子契约](workflow/栅格算子契约.md)。
 
-本地标准Native全量7149项／22 warnings／1256.61秒通过，含165项平面新增／扩展回归及原626项相关回归，0失败／跳过／筛除；原三种曲率核保持，完整COG、单位、数值极限、双语／异步保存和清理已验。源码输入与原始日志见[平面曲率专题](../next/栅格算子体系后续专题.md#二当前验收基线)；正式Linux／Hosted仍等CI回传，不计UI或容量。
+本地 Native 全量 7,149 项通过（含新增／扩展 165 及原相关 626 项）。固定 `79ebc6ff9` Linux Native 7,253 项及同源 Hosted 15 链／26 次双语失败通过；父 Platform 的 crypto 依赖冲突另记。四种曲率的固定门禁各自认定，均不外推 UI 或容量。[平面曲率基线](../plan/栅格算子体系后续专题.md#二当前验收基线) · [固定 Job 和失败](testing/scenarios/DEM曲率与地形指标.md#dem-平面曲率独立-hosted-验收)。
 
+#### DEM 三维表面积
 
-DEM三维表面积统计`raster_surface_area`沿普通DataFrame契约返回面片计数、参与投影面积、双对角逐面片较小／较大／平均表面积及比值，面积统一平方米；只计算四角有效像元中心之间的区域，外缘不补面积，双对角平均是离散估算，不是实测面积或误差界。复用`save` CSV、普通表Schema／预览／授权和清理，不新增RasterArtifact。算法及精确失败边界以[栅格算子契约](workflow/栅格算子契约.md#dem-三维表面积统计)为准；本地标准Native专项114项及含其的受影响回归592项／2 warnings／24.88秒通过，0失败／跳过，8056项筛除不计通过；普通表Schema、独立向量叉积参考、单位／64位差值、完整覆盖、数值拒绝、异步CSV保存／反向查询语言和清理已核。Python／Online登记56＋10项／11模块通过，既有Native recipe与CI选路已覆盖，不新增门禁或Hosted脚本。Linux全量等CI回传，独立Hosted已批准12成功／36双语准确失败／510成果全检、12原CSV及600秒，夹具准备与实际验收分别记账，范围见[测试场景](testing/scenarios/Manager与空间成果.md#dem-三维表面积统计独立-hosted-验收)，不将本地CSV成功计作平台扫描／血缘通过。
+`raster_surface_area` 返回普通 DataFrame，含面片数、参与投影面积和双对角逐面片较小／较大／平均表面积及比值。仅计算四角有效像元中心之间的区域，外缘不补面积，统一 m²；双对角平均是离散估算，无实测面积或误差界。沿 CSV 保存。[数学与失败契约](workflow/栅格算子契约.md#dem-三维表面积统计)。
 
+Native 专项 114 项纳入受影响回归 592 项通过，8,056 筛除不计。核独立向量叉积、单位／64 位相对差值、完整覆盖、数值拒绝、异步 CSV／语言及清理。独立 Hosted 准备 12 成功／36 次双语拒绝／510 全检、存 12 原 CSV、600 秒；实际扫描和血缘以正式场景为准。[测试场景](testing/scenarios/Manager与空间成果.md#dem-三维表面积统计独立-hosted-验收)。
 
 ### DEM 两点通视
 
@@ -368,20 +378,14 @@ DEM三维表面积统计`raster_surface_area`沿普通DataFrame契约返回面�
 
 ### 地形湿度指数 TWI
 
-`raster_twi`将计入自身的m2汇流面积与显式degree/percent坡度连接起来，固定A/方形像元米制边长，零坡度NoData，极小非零坡度无阈值，负指数与合法零保留。两源同完整网格，单位冲突及非法有效数值严格失败，原始类型无效判定和共同有效覆盖保留；输出沿既有COG路径，不新增权限、依赖或跨模块逻辑。完整语义见[算子契约](workflow/栅格算子契约.md#地形湿度指数-twi)，固定验收基线见[专题](../next/栅格算子体系后续专题.md#二当前验收基线)。本地标准Native受影响回归734项（含155项TWI专项）／2 warnings／40.52秒通过，8174筛除不计通过；准备专项258项、runner90项及完整登记通过。固定`128a533078`的[独立Hosted](https://github.com/pampa0629/addp/actions/runs/40818720334/job/123265876421)已审计通过14成功／52准确双语失败／833成果全检，421186毫秒在原600秒预算内；14原COG及严格扫描／血缘／清理证据见[测试场景](testing/scenarios/Manager与空间成果.md#地形湿度指数-twi-独立-hosted-验收)。Linux全量仍待CI回传，不外推当前HEAD、UI、容量或数值极限通过。
+`raster_twi` 用含自身的平方米汇流面积、同网格 degree/percent 坡度及方形像元的米制边长，取自然对数 ln((A/d)/tanβ)，d 为米制边长。零坡度 NoData、非零无阈值，保留负指数及合法零。单位冲突或非法有效值拒绝，输出保留共同有效域并沿 COG。[算子契约](workflow/栅格算子契约.md#地形湿度指数-twi)。
+
+Native 受影响回归 734 项通过（含 155 专项），8,174 筛除不计。固定 `128a533078` 的[独立 Hosted](https://github.com/pampa0629/addp/actions/runs/40818720334/job/123265876421)通过 14 成功／52 次双语失败／833 全检，421,186／600,000 毫秒。14 原 COG、精确扫描血缘及清理已审计，不外推 Linux 全量、UI、容量或数值极限。[基线](../plan/栅格算子体系后续专题.md#二当前验收基线) · [场景](testing/scenarios/Manager与空间成果.md#地形湿度指数-twi-独立-hosted-验收)。
 
 ### 水流功率指数 SPI
 
-已确认固定(A/d)×tanβ、原始指数／metre、零坡度0、非零无阈值；显式面积与坡度两源，复用唯一准入／原生分块和现有COG路径，原TWI结果保持。定义和严格失败规则见[算子契约](workflow/栅格算子契约.md#水流功率指数-spi)。本地验证结果见专题；Linux全量和实际Hosted由CI会话协调，独立Hosted已批准14成功／52中英准确失败／833全检、14原COG与600秒，准备和运行证据见[测试场景](testing/scenarios/Manager与空间成果.md#水流功率指数-spi-独立-hosted-验收)。
+显式面积与坡度双源，固定 (A/d)×tanβ，单位 `metre`，零坡度为 0，非零无近零阈值。复用准入、原生分块和 COG，TWI 保持。独立 Hosted 准备 14／52／833、14 原 COG 和 600 秒；实际通过依场景。[算子契约](workflow/栅格算子契约.md#水流功率指数-spi) · [测试场景](testing/scenarios/Manager与空间成果.md#水流功率指数-spi-独立-hosted-验收)。
 
 ### 分类栅格小斑块筛除
 
-`raster_sieve`按原始4／8邻接连通斑块像元数筛除小斑块，只选择原始达标的直接相邻供体；无供体保留原值，单轮冻结，不填洞或传播。保留原无效覆盖／网格／CRS，沿既有COG。精确分类、并列选择、资源与失败清理边界见[算子契约](workflow/栅格算子契约.md#分类栅格小斑块筛除)。本地验证见专题；独立Hosted按6成功／28中英准确失败／189全检、6原COG及600秒准备，见[测试场景](testing/scenarios/分类栅格与形态处理.md#分类栅格小斑块筛除独立-hosted-验收)；Linux及实际Hosted继续由CI会话协调。
-
-矢量面分区统计可成对显式提供同网格权重栅格及波段，与percentile互斥；沿原中心／全部触及覆盖，重叠面独立统计，不按面积分摊。追加前缀化权重和／加权和／加权均值，原八列和几何属性保持，全1精确沿用原sum／mean；必需位置缺失或负权重严格失败，不补零。零权重与空组区别、数值和清理边界以[栅格算子契约](workflow/栅格算子契约.md)为准；仍走GeoDataFrame／GeoPackage，不新增资源身份、权限或自动对齐，Linux全量与Hosted由CI会话协调，具体Hosted准备和运行事实见专题。
-
-栅格分区加权统计可通过严格布尔`include_weighted_stddev=True`追加总体标准差，默认关闭保持原Schema；总体分母Σw，全1复用原stddev，全零或无有效数值为null，一个正权重为0。沿既有三源准入、原统计和有界精确累计，直接舍入精确方差的平方根；不改变矢量分区统计。完整规则见[算子契约](workflow/栅格算子契约.md)。
-
-矢量面分区统计可显式`include_weighted_stddev=True`追加前缀化加权总体标准差，原面覆盖、重叠独立、八项原统计及三项加权保持；全1沿用原stddev，全零／无覆盖／无有效数值null，单正权重／常量0。默认关闭，启用字段冲突严格拒绝；复用原有界精确累计及直接平方根，完整语义见[算子契约](workflow/栅格算子契约.md)。
-
-矢量面分区统计可显式`include_area_weighted=True`，原八列保持，并追加前缀化covered_area_m2／valid_area_m2／area_weighted_mean；新面积口径独立于all_touched，按栅格范围内实际正交叠面积计量，孔洞扣除、重叠独立、有效面积零时均值null。面积限已知线性单位的二维投影，统一平方米；与外部权重、百分位、加权标准差互斥。面积模式可另以严格布尔include_area_weighted_stddev=True追加area_weighted_stddev，总体分母、未舍入面积均值，单位沿数值；正有效面积常量／单像元0，无有效面积null，原八列和面积三列保持，关闭不计算二阶矩。完整边界见[栅格算子契约](workflow/栅格算子契约.md)，仍沿既有GeoDataFrame／GeoPackage路径，不新增权限或跨模块身份。
+`raster_sieve` 按原 4／8 邻接及像元数筛选，由原始达标的直接相邻斑块供值。无供体保留，单轮冻结，不填洞或传播。保留原无效覆盖、网格、CRS，沿 COG。独立 Hosted 准备 6／28／189、6 原 COG 及 600 秒，Linux 与实际 Hosted 各按证据。[算子契约](workflow/栅格算子契约.md#分类栅格小斑块筛除) · [测试场景](testing/scenarios/分类栅格与形态处理.md#分类栅格小斑块筛除独立-hosted-验收)。

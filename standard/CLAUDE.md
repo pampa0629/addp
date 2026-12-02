@@ -57,7 +57,7 @@ API 使用现有 `/measurement-categories`、`/units` 资源路径，Platform �
 
 ### 指标关系读取
 
-Metric 的指标依赖与基准指标关系通过当前 User Token 读取 `GET /metrics/:id/relations` 一跳图；它要求 `standard.metric.read`，只读 Standard 本地事实，不调用 Catalog 或 Model，也不使用 `standard.catalog.read` 机器权限替代用户权限。数据元、Domain、指标分类和单位继续留在 Metric 专业详情中，本阶段不伪造为企业目录节点。实际路由与修订入口见[指标 API 清单](#指标)。边类型的规范与显示差异沿[企业目录与标准映射剩余工作](../docs/next/ADDP企业资源目录能力专题.md#31-企业目录与标准映射)维护，命名统一须先确认。
+Metric 的指标依赖与基准指标关系通过当前 User Token 读取 `GET /metrics/:id/relations` 一跳图；它要求 `standard.metric.read`，只读 Standard 本地事实，不调用 Catalog 或 Model，也不使用 `standard.catalog.read` 机器权限替代用户权限。数据元、Domain、指标分类和单位继续留在 Metric 专业详情中，本阶段不伪造为企业目录节点。实际路由与修订入口见[指标 API 清单](#指标)。边类型的规范与显示差异沿[企业目录与标准映射剩余工作](../docs/plan/ADDP企业资源目录能力专题.md#31-企业目录与标准映射)维护，命名统一须先确认。
 
 ## 模块概述
 
@@ -102,7 +102,7 @@ Metric 的指标依赖与基准指标关系通过当前 User Token 读取 `GET /
 - 范围模型只保留 `scope_type + owner_domain_id`；启动迁移遇到历史 `domain_id` 时必须一次性回填归属和范围并删除旧列，即使新旧列曾同时存在，也不得保留双轨字段。
 - Element、CodeSet、MetricDefinition、Glossary、Document 的 Scope、归属域和修订生命周期统一；DimensionHierarchy 已整体迁入 Model。
 
-映射审核以[StandardMapping 契约](../docs/spec/addp企业资源目录实现规范.md#standardmapping-候选与审核)为准；规则、方案和执行归属沿[Quality 目标与边界](../docs/spec/addp数据质量规范.md#1-目标与边界)，目录中的质量结果展示沿[Quality 当前摘要动态关联](../docs/spec/addp企业资源目录实现规范.md#58-quality-当前摘要动态关联)。未验收的人工候选、审核、字典与认证版本证据仍沿[企业目录与标准映射剩余工作](../docs/next/ADDP企业资源目录能力专题.md#31-企业目录与标准映射)维护，实际覆盖范围沿[Catalog 验证导航](../catalog/CLAUDE.md#验证导航)分别认定。
+映射审核以[StandardMapping 契约](../docs/spec/addp企业资源目录实现规范.md#standardmapping-候选与审核)为准；规则、方案和执行归属沿[Quality 目标与边界](../docs/spec/addp数据质量规范.md#1-目标与边界)，目录中的质量结果展示沿[Quality 当前摘要动态关联](../docs/spec/addp企业资源目录实现规范.md#58-quality-当前摘要动态关联)。未验收的人工候选、审核、字典与认证版本证据仍沿[企业目录与标准映射剩余工作](../docs/plan/ADDP企业资源目录能力专题.md#31-企业目录与标准映射)维护，实际覆盖范围沿[Catalog 验证导航](../catalog/CLAUDE.md#验证导航)分别认定。
 
 ### 文档文件生命周期
 

@@ -1,6 +1,6 @@
 # Manager 浏览器回归后续验收
 
-Manager 已有 `@playwright/test`、`playwright.config.js`、`e2e/` 与经共享 `frontend-browser-gate.mjs` 调度的唯一 `test:e2e`，沿现有模块/前端 CI 自动发现。原专题中“尚无 Playwright”“固定 4174 新端口”“另建私有测试入口”的提案不再作为现行路线。
+Manager 已有 `@playwright/test`、`playwright.config.js`、`e2e/` 与经共享 `frontend-browser-gate.mjs` 调度的唯一 `test:e2e`，沿现有模块/前端 CI 自动发现。
 
 稳定规则见[测试与验收规范](../spec/testing/Owner补充门禁.md#manager-预览浏览器门禁)，产品预览边界见[Manager 预览语义协议](../../manager/docs/数据预览语义协议.md)。本文只保留需要逐项取得证据的场景，不把测试文件存在当作已经运行通过。
 
@@ -21,4 +21,4 @@ Manager 已有 `@playwright/test`、`playwright.config.js`、`e2e/` 与经共享
 
 使用 `make test-manager-frontend` 或完整 `make test-module MODULE=manager`，覆盖生产构建、现有确定性测试与共享编排的浏览器门禁。真实跨模块验收仅使用已登记 suite 和隔离夹具；不连接个人 NFS/Oracle 或重启开发环境。T3 断言使用计算后的布局与状态，失败产物写临时目录/Artifact，不以 CSS 字符串或整页截图替代行为证明。
 
-全部所需场景取得对应证据后，补入正式测试规范和 Owner 用例，删除本专题；本次文档整理未运行浏览器或产品门禁。
+全部所需场景取得对应证据后，补入正式测试规范和 Owner 用例，删除本专题。

@@ -604,4 +604,4 @@ Redis keyspace 保存 `item.layout=single` 和 `item.data_type=key_value` 以及
 
 Elasticsearch index 的 `item_type=index`，记录集合消费语义写入 `item.data_type=table`，字段写入 `type_info.table.fields`。Mapping 的 object/nested 原生类型、子字段路径及 multi-field 的原生关联由`TableInfo.Native.mapping` 承载，multi-field 不是 `_source` 的新增属性。Mapping 的紧凑来源事实保留于 `type_info.table.native`，其中 `schema_type=mapping`、`is_sampled=false`；它们不是 Manager 剖析结果，也不表示原文档全部字段已声明。精确文档数只在显式请求统计时读取，未知保持缺失。
 
-ES 文档解码使用 `UseNumber`。超出 JavaScript 安全整数范围的整数在记录输出中使用十进制字符串，避免查询结果持久化和浏览器解析造成精度损失；Mapping 中仍保留其原生数值类型。JSON 查询格式化必须保留原始数值词法。
+Mapping 保留原生数值类型，文档解码与大整数输出沿 [Elasticsearch 读取契约](addp引擎插件接口规范.md#文档记录集合的统一读取与-elasticsearch-首版)。

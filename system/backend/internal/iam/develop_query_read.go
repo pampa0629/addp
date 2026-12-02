@@ -7,6 +7,8 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/execution"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -42,7 +44,7 @@ func (s *ExecutionAuthorizationService) ObserveDevelopQueryRead(ctx context.Cont
 		if err != nil {
 			return err
 		}
-		if !sameDevelopActor(current, original) || current.ID != original.ID || current.ExecutionID != original.ExecutionID {
+		if !sameUserExecutionActor(current, original) || current.ID != original.ID || current.ExecutionID != original.ExecutionID {
 			return ErrExecutionAuthorizationPermissionDenied
 		}
 		observation, err := verify(ctx, tx.db, current)
@@ -74,7 +76,13 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 	if err != nil {
 		return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
 	}
-	if a.Audience != "develop" || a.SourceType != executionAuthorizationSourceUser || a.TenantID != tenantID ||
+	audience := execution.AudienceDevelop
+	if request.EngineID == "" {
+		audience = execution.AudienceDuckDB
+	} else if len(request.SourceVersions) > 0 {
+		audience = execution.AudienceSpark
+	}
+	if a.Audience != audience || a.SourceType != executionAuthorizationSourceUser || a.TenantID != tenantID ||
 		a.ExecutionID.String() != request.ExecutionID || a.SealedAt == nil || a.RevokedAt != nil ||
 		(a.SourceNotebookSessionAuthorizationID != nil) != (request.NotebookSessionID != "") || a.InternalTask != nil || a.SourceReadScope != nil || a.DevelopFileScope != nil || a.CleanupScope != nil {
 		return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
@@ -130,35 +138,67 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 			expires = until
 		}
 	}
-	engineID, _ := strconv.ParseInt(request.EngineID, 10, 64)
-	access, err := r.GetExecutionAuthorizationEngineAccess(ctx, a.ID, engineID)
-	if err != nil || !containsAllExecutionEffects(access.Effects, []string{"read"}) {
-		return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+	var count int64
+	versions := make(map[string]string, len(request.SourceVersions)+1)
+	if request.EngineID != "" {
+		versions[request.EngineID] = request.EngineVersion
 	}
-	var kind string
-	engine := r.db.WithContext(ctx).Table("system.engines").Where("id=? AND tenant_id=? AND engine_type IN ('postgresql','gaussdb','mysql','tidb','oceanbase','starrocks','doris','clickhouse','oracle','highgo','opengauss','dameng') AND lifecycle_state='active' AND deleted_at IS NULL", engineID, tenantID)
-	if request.NotebookSessionID == "" {
-		engine = engine.Where("version=? OR (engine_type IN ? AND ? BETWEEN pool_only_since_version AND version)", request.EngineVersion, []string{"postgresql", "mysql"}, request.EngineVersion)
-	} else {
-		engine = engine.Where("version=?", request.EngineVersion)
+	for id, version := range request.SourceVersions {
+		versions[id] = version
 	}
-	if request.NotebookSessionID != "" {
-		engine = engine.Where("engine_type = ?", "postgresql")
-	}
-	err = engine.Select("engine_type").Scan(&kind).Error
-	if err != nil || kind == "" {
-		return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
-	}
-	namespace := "schema"
-	if kind == "mysql" || kind == "tidb" || kind == "oceanbase" || kind == "starrocks" || kind == "doris" || kind == "clickhouse" {
-		namespace = "database"
+	namespaces := make(map[uint]string, len(versions))
+	for id, version := range versions {
+		engineID, _ := strconv.ParseInt(id, 10, 64)
+		access, err := r.GetExecutionAuthorizationEngineAccess(ctx, a.ID, engineID)
+		if err != nil || !containsAllExecutionEffects(access.Effects, []string{"read"}) {
+			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+		}
+		var kind string
+		engine := r.db.WithContext(ctx).Table("system.engines").Select("engine_type").
+			Where("id=? AND tenant_id=? AND lifecycle_state='active' AND deleted_at IS NULL", engineID, tenantID)
+		if id == request.EngineID && audience == execution.AudienceDevelop && request.NotebookSessionID == "" {
+			engine = engine.Where("version=? OR (engine_type IN ? AND ? BETWEEN pool_only_since_version AND version)", version, []string{"postgresql", "mysql"}, version)
+		} else {
+			engine = engine.Where("version=?", version)
+		}
+		err = engine.Scan(&kind).Error
+		if err != nil || kind == "" {
+			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+		}
+		if request.NotebookSessionID != "" && kind != "postgresql" {
+			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+		}
+		if audience == execution.AudienceSpark && id == request.EngineID {
+			if kind != "spark" {
+				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			}
+			continue
+		}
+		switch kind {
+		case "postgresql":
+			namespaces[uint(engineID)] = plugin.EngineCatalogTermSchema
+		case "mysql":
+			if audience == execution.AudienceDuckDB {
+				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			}
+			namespaces[uint(engineID)] = plugin.EngineCatalogTermDatabase
+		case "gaussdb", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "oracle", "highgo", "opengauss", "dameng":
+			if audience != execution.AudienceDevelop {
+				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			}
+			namespaces[uint(engineID)] = plugin.EngineCatalogTermSchema
+			if kind != "gaussdb" && kind != "oracle" && kind != "highgo" && kind != "opengauss" && kind != "dameng" {
+				namespaces[uint(engineID)] = plugin.EngineCatalogTermDatabase
+			}
+		default:
+			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+		}
 	}
 	for _, path := range request.ReadSet.Paths {
-		if path.Segments[1].Term != namespace {
+		if path.Segments[1].Term != namespaces[path.EngineID] {
 			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
 		}
 	}
-
 	if membership.ExpiresAt != nil && membership.ExpiresAt.Before(expires) {
 		expires = *membership.ExpiresAt
 	}
@@ -192,7 +232,6 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		}
 		// A synchronous sample credential cannot turn a queued/running execution
 		// into an unleased request, including attempts that have already ended.
-		var count int64
 		if err := r.db.WithContext(ctx).Table("common.task_executions").Where("execution_id=?", a.ExecutionID).Count(&count).Error; err != nil || count != 0 {
 			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
 		}

@@ -109,7 +109,9 @@ def _source_alias(name):
 
 
 def _identity(engine):
-    return {key: engine[key] for key in ('id', 'tenant_id', 'engine_type', 'name', 'connection_info')}
+    if not _positive_id(engine['version']):
+        raise QueryRequestError('query_source_not_supported')
+    return {key: engine[key] for key in ('id', 'version', 'tenant_id', 'engine_type', 'name', 'connection_info')}
 
 
 def _http_result(result, limit):
@@ -222,7 +224,9 @@ def prepare_authorized(body, tenant_id, limit, timeout, args):
             raise QueryRequestError('query_result_invalid', 502)
         return {'driver': driver, 'access': access, 'ids': ids, 'frozen': frozen,
                 'tenant': tenant_id, 'limit': limit,
-                'sources': [{'engine_id': source['engine_id'], 'engine_type': source['engine_type']} for source in catalogs]}
+                'target_engine_version': str(target['version']),
+                'sources': [{'engine_id': engine['id'], 'engine_type': engine['engine_type'],
+                             'version': str(engine['version'])} for engine in frozen[1:]]}
     except Exception:
         driver.close()
         raise
@@ -323,7 +327,8 @@ def register_query_routes(app):
                 _queries[query_id] = entry
             entry['timer'].start()
             acquired = False  # retained until execute/delete/expiry
-            return jsonify(dict(entry['driver'].facts, query_id=query_id, sources=entry['sources'])), 201
+            return jsonify(dict(entry['driver'].facts, query_id=query_id, sources=entry['sources'],
+                                target_engine_version=entry['target_engine_version'])), 201
         except QueryRequestError as error:
             return fail(error.code, error.status)
         except ExecutionAccessError as error:

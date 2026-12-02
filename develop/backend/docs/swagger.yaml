@@ -2751,6 +2751,11 @@ paths:
           schema:
             additionalProperties: true
             type: object
+        "504":
+          description: 查询运行时准备超时 | Query runtime preparation timed out
+          schema:
+            additionalProperties: true
+            type: object
       security:
       - BearerAuth: []
       summary: 获取查询模板 | Get query template

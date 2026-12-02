@@ -41,11 +41,29 @@ func NewExecutor(
 	}
 }
 
-func (e *Executor) Execute(
+type PreparedQuery struct {
+	Facts    plugin.FederatedQueryPreparation
+	Deadline time.Time
+	session  *duckdb.FederatedSession
+	query    string
+	args     []interface{}
+}
+
+func (q *PreparedQuery) Close() { q.session.Close() }
+
+func (q *PreparedQuery) Execute(ctx context.Context) (*plugin.QueryResult, error) {
+	result, err := duckdb.ExecuteQuery(ctx, q.session.Conn, q.query, q.args...)
+	if err != nil {
+		return nil, err
+	}
+	return &plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}, nil
+}
+
+func (e *Executor) Prepare(
 	ctx context.Context,
 	tenantID uint,
 	req plugin.FederatedQueryRequest,
-) (*plugin.QueryResult, error) {
+) (*PreparedQuery, error) {
 	if e == nil || e.system == nil || e.meta == nil || tenantID == 0 {
 		return nil, errors.New("DuckDB runtime is not initialized")
 	}
@@ -68,6 +86,8 @@ func (e *Executor) Execute(
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	deadline, _ := execCtx.Deadline()
+	facts := plugin.FederatedQueryPreparation{}
 	engines := make([]commonmodels.Engine, 0, len(req.SourceEngineIDs))
 	for _, engineID := range req.SourceEngineIDs {
 		access, err := e.system.WithTenantID(tenantID).GetExecutionEngineAccess(execCtx, req.ExecutionAuthorizationID, commonclient.ExecutionEngineAccessRequest{
@@ -81,6 +101,10 @@ func (e *Executor) Execute(
 		if access.Audience != "duckdb" || access.Engine == nil || !duckdb.SupportsMount(access.Engine.EngineType) {
 			return nil, fmt.Errorf("source engine %d is not supported by DuckDB runtime", engineID)
 		}
+		if access.ExpiresAt.Before(deadline) {
+			deadline = access.ExpiresAt
+		}
+		facts.Sources = append(facts.Sources, plugin.FederatedSourceVersion{ID: engineID, Type: access.Engine.EngineType, Version: strconv.FormatInt(access.Engine.Version, 10)})
 		engines = append(engines, mapSourceEngineLoopbackAddress(*access.Engine, e.sourceLoopbackHost))
 	}
 
@@ -92,17 +116,15 @@ func (e *Executor) Execute(
 	if err != nil {
 		return nil, err
 	}
-	defer session.Close()
-	query := runtimeQuery(session.RewrittenSQL, req.Options, e.maxRows)
 	args, err := normalizeQueryArgs(req.Options.Args)
-	if err != nil {
-		return nil, err
+	if err != nil || !time.Now().Before(deadline) {
+		session.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, context.DeadlineExceeded
 	}
-	result, err := duckdb.ExecuteQuery(execCtx, session.Conn, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	return &plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}, nil
+	return &PreparedQuery{Facts: facts, Deadline: deadline, session: session, query: runtimeQuery(session.RewrittenSQL, req.Options, e.maxRows), args: args}, nil
 }
 
 func (e *Executor) sessionOptions(options plugin.QueryOptions) duckdb.FederatedSessionOptions {

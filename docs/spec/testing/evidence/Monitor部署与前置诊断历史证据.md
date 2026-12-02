@@ -2,7 +2,7 @@
 
 [返回 Monitor 历史证据](Monitor历史证据.md) · [返回验收证据索引](../验收证据索引.md)
 
-本页只保留诊断结论、未确定根因、最小证据和清理边界。确定性回归、只读探针、本地隔离窗口、Linux CI 和正式身份 Hosted 分别认定；历史通过不证明当前 HEAD 已复验。重复计时、哈希审计、临时文件清单和逐步跟进已删除，详细过程可查 Git 与原运行。
+诊断证据按确定性回归、只读探针、本机隔离、Linux CI 和 Hosted 分列，保留未定根因与清理边界。
 
 ## 按诊断问题查阅
 
@@ -63,16 +63,9 @@
 
 ## 目录发布试验的观察与输入收尾（2026-11-17）
 
-固定 `5f6141faf8ae2d70ec09d5caff82253b75a1b367` 的 [Run 44050998180／Job 133935428531](https://github.com/pampa0629/addp/actions/runs/44050998180/job/133935428531)在 82 项前置测试通过后失败：database_started=false、trials=[]，observation 8001.3 ms、stdout_bytes=307、child_returncode=null。容器／网络／卷及临时目录清理不能替代原生试验通过；此前诊断和其他两轮通过不覆盖本轮，也不反推原 `1e8` 失败原因。日志未保留具体观察阶段，307 字节只能作为六条记录已可能完成的线索。
-
-已独立复现的观察器缺陷：它在保持 stdin 打开的同时，等 stdout EOF 才解析结果；交互传输若输出六条合法记录后等输入结束，父子双方相互等待。真实 Python 管道子进程的协议控制在原实现以 observation 8001.08 ms、301 字节、子进程未退出失败；修订为完整验证六阶段后关闭输入，再核对 stdout EOF 和零退出后，该控制在原8秒预算内通过。该 T1 使用受控记录，只证明协议收尾，不是目录或 Docker 业务试验。额外输出、非零退出、记录不全、短观察间隔和 published 不可读均仍拒绝；不新增重试、等待窗口、兼容分支或生产进程控制。
-
-本机原标准 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=directory-publication` 的 82 项前置通过，两个原生 trial 均在 published 读到 unreadable、其后恢复，按原判据退出失败；这与 Linux 观察阶段等满8秒分开认定。修订版同入口的84项前置通过后遇到 TimeoutExpired，cleanup_verified=false，未计通过、未重跑；之后只读未见带 directory-publication owner 标签的容器，也不能追改该轮清理结论。原日志与管道 red／green 证据保留在 `/tmp/addp-directory-publication-recur-original.log`、`/tmp/addp-directory-publication-recur-fixed.log`、`/tmp/addp-directory-observer-protocol-red.log` 和 `/tmp/addp-directory-observer-protocol-green.log`。
-
-现有 `test-monitor-metrics-config`、目录 case、默认 Metrics 门禁和 Release 的 directory-publication 矩阵已自动覆盖原观察器及配置测试类，不新增入口或 CI 路线；只修改试验观察器、回归和相关说明，不涉及生产共享进程管理或平台发布协议。冻结基线 `ba89eb67d716dfef6391ac875f3a496bf0adde84` 叠加最终两个试验输入后，`make test-monitor-metrics-config` 完整通过依赖门禁及145项配置测试（`/tmp/addp-directory-publication-recur-config-final.log`）；Linux 原生结果由下面的修订源码自然 CI 独立核对，不能将本机 T1、CDC／Redis 通过或清理替代。
-
-
-固定修订 `aef9382030b61d5d8da30dadea58c672de9479aa` 的 [Run 44093656937／Job 134075535654](https://github.com/pampa0629/addp/actions/runs/44093656937/job/134075535654)目标 case 成功。原始日志确认 `make test-monitor-metrics` 按 `--case=directory-publication` 实际运行：85项前置测试通过，database_started=false，两个正反枚举 trial 的六阶段均完整、同一进程及单调顺序有效，published 及其后读取全部是 after-version；两个观察间隔约1秒，最后记录分别为2000／2010 ms，未放宽原8秒预算。cleanup_verified、zero_containers／zero_networks／zero_volumes、temporary_removed均为true，标准入口另输出自有资源和临时文件清零。原始日志 `/tmp/addp-directory-publication-recur-linux-job-134075535654.log` 与逐项复核 `/tmp/addp-directory-publication-recur-linux-verified.json` 保留。同源码[Platform consistency Job 134075034589](https://github.com/pampa0629/addp/actions/runs/44093656861/job/134075034589)成功；父Release workflow总状态为failure，本任务只认该目录case的实际通过，不调查或覆盖其他case。此结果证明观察器修订版本的Linux原生目录契约通过；原8秒首败未保存行内容，不能据此认定输入EOF等待是唯一原因，更不修复或追认本机VirtioFS失败、PG目录认证、采集来源、产品页面或生产T5。
+- **Linux 首败**。固定 `5f6141faf8ae2d70ec09d5caff82253b75a1b367`，82 项前置通过，观察器约 8 秒超时，数据库未启动、trials=[]。只捕获 307 字节，未记录阶段，无法确定当轮为何未退出。设施与临时目录清理通过。 [Run 44050998180／Job 133935428531](https://github.com/pampa0629/addp/actions/runs/44050998180/job/133935428531)
+- **T1 与本机原生**。管道反例复现父进程等 EOF、子进程等 stdin 关闭。修订为验证六阶段后关闭输入，再核对 EOF 与零退出，仍用 8 秒预算并拒绝异常记录。冻结基线 `ba89eb67d716dfef6391ac875f3a496bf0adde84` 叠加试验变更后配置门禁 145 项通过。本机原生两个 trial 在 published 不可读，修订版另有 TimeoutExpired、`cleanup_verified=false`。晚些时候只读未见专属容器，原清理仍未确认。
+- **Linux 原生补证**。固定 `aef9382030b61d5d8da30dadea58c672de9479aa` 实际执行 `--case=directory-publication`，85 项前置与正反枚举两组六阶段通过。同一进程、单调顺序、published 及后续可读均符合要求，专属容器／网络／卷及临时文件清零。父 Release workflow 仍失败。该补证限 Linux 目录 case，本机 VirtioFS、PG 认证、来源及产品页面不随同认定，首轮八秒超时的唯一根因仍未知。 [Run 44093656937／Job 134075535654](https://github.com/pampa0629/addp/actions/runs/44093656937/job/134075535654) · [Platform Job 134075034589](https://github.com/pampa0629/addp/actions/runs/44093656861/job/134075034589)
 
 ## 未解决事项与后续待办
 

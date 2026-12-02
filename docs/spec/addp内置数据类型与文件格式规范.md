@@ -2,7 +2,7 @@
 
 本文汇总 ADDP 当前内置数据类型与文件格式的确定性落地规则。概念边界及按 data type 分类的支持清单见 [ADDP 数据类型和格式体系图](../concepts/addp数据类型和格式体系图.md#当前支持汇总)，item 识别规则见 [ADDP 数据项探测器规范](addp数据项探测器规范.md)，attributes 写入规则见 [ADDP 元数据 attributes 规范](addp元数据attributes规范.md)。
 
-本文只记录已经形成规范共识的格式。尚未定稿的格式、插件 manifest、whole scope explain / confidence 等问题，分别进入 `docs/plan/` 下的对应构想文档或后续事项文档，不再依赖 `docs/next/` 里的公共待规范页。
+本文只记录已经形成规范共识的格式。尚未定稿的格式、插件 manifest、whole scope explain / confidence 等问题，分别进入 `docs/plan/` 下的对应构想文档或后续事项文档，不再依赖 `docs/plan/` 里的公共待规范页。
 
 代码实现中，内置格式的静态身份声明由各格式包自己的 `Descriptor()` 维护，位置为 `common/format/plugins/<format>/`；统一加载入口为 `common/format/builtin/init.go`。本文是规范语义来源，代码中的 descriptor 应与本文保持一致；`common/format` 根包承担运行时注册、能力发现和冲突诊断，不再维护集中式内置 descriptor 清单。
 
@@ -27,7 +27,7 @@
 
 新增或调整内置格式时，在对应专题中按以下结构补充，并同步本页总览与[概念文档的当前支持汇总](../concepts/addp数据类型和格式体系图.md#当前支持汇总)；新增阅读主题时同步专题导航。核对各格式 descriptor 的默认 data type、支持的 layout、内容分类结果和实际能力边界；只有常量或 fallback 识别的格式不得列为已注册内置格式。
 
-`make test-format-documentation` 校验两份汇总的 datatype、format 和 layout 记录，以及列式专题中的 Parquet 布局表，并由 `make test-platform` 接入现有 Platform CI。表内身份使用反引号标注；同一行列出的多个格式必须具有相同的布局和类型组合。检查直接读取已加载的内置 descriptor，JSON / PLY 的额外内容分类通过现有 provider 的小样本验证；它不证明 Runtime 可用、全格式读写能力或 Hosted 验收。
+`make test-format-documentation` 校验两份汇总的 datatype、format 和 layout 记录，并自动发现 `builtin-formats/*.md` 各专题“识别与组织”中的结构化布局表，由 `make test-platform` 接入现有 Platform CI。专题文件与本页导航必须对应；支持按行列出格式的表和以“维度”为首列的转置表。表内身份使用反引号标注，同一单元格的多个 ID 表示该行或该列的组合；每个专题已列出的格式须完整记录其声明布局和内容分类。未注册格式的规范示例在布局表外说明，避免与当前支持记录混列；attributes、PLY header 分类和具体路径示例等其他表不作为格式布局声明。检查直接读取已加载的内置 descriptor，JSON / PLY 的额外内容分类通过现有 provider 的小样本验证；它不证明 Runtime 可用、全格式读写能力或 Hosted 验收。
 
 | 小节 | 必须说明 |
 |---|---|

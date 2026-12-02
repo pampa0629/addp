@@ -136,10 +136,10 @@ def verify_multicluster():
 
     hosts = {21: 'spark-master', 22: 'spark-master-b'}
     workers = {21: 'spark-worker', 22: 'spark-worker-b'}
-    engines = {key: {'id': key, 'tenant_id': 7, 'engine_type': 'spark', 'name': 'Cluster ' + str(key),
+    engines = {key: {'id': key, 'version': 1, 'tenant_id': 7, 'engine_type': 'spark', 'name': 'Cluster ' + str(key),
                     'connection_info': {'host': host, 'port': 7077, 'web_ui_url': 'http://' + host + ':8080'}}
                for key, host in hosts.items()}
-    engines[11] = {'id': 11, 'tenant_id': 7, 'engine_type': 'postgresql', 'name': 'Business PostgreSQL',
+    engines[11] = {'id': 11, 'version': 1, 'tenant_id': 7, 'engine_type': 'postgresql', 'name': 'Business PostgreSQL',
                    'connection_info': {'host': 'postgres', 'port': 5432, 'database': 'addp_test',
                                        'user': 'reader', 'password': 'admission-reader-only'}}
     context = AuthorizationContext(principal_id=19, principal_type='service_principal',
@@ -355,10 +355,10 @@ def verify_query_cleanup():
         token_type='service_access_token', client_id='addp-develop', tenant_id=7)
     headers = {'Authorization': 'Bearer owned-t2-fixture'}
     clusters = {21: 'spark-master', 22: 'spark-master-b'}
-    engines = {key: {'id': key, 'tenant_id': 7, 'engine_type': 'spark', 'name': str(key),
+    engines = {key: {'id': key, 'version': 1, 'tenant_id': 7, 'engine_type': 'spark', 'name': str(key),
         'connection_info': {'host': host, 'port': 7077, 'web_ui_url': 'http://' + host + ':8080'}}
         for key, host in clusters.items()}
-    engines[11] = {'id': 11, 'tenant_id': 7, 'engine_type': 'postgresql', 'name': 'Business PostgreSQL',
+    engines[11] = {'id': 11, 'version': 1, 'tenant_id': 7, 'engine_type': 'postgresql', 'name': 'Business PostgreSQL',
         'connection_info': {'host': 'postgres', 'port': 5432, 'database': 'addp_test',
                             'user': 'reader', 'password': 'admission-reader-only'}}
 
@@ -581,6 +581,16 @@ def main(phase):
             finally:
                 mysql_prepared.close()
         print('SPARK_MYSQL_NATIVE_TOP_N_PASS ordinary_order_limit quoted_predicate nullable_order same_prepared_driver', flush=True)
+        typed_request = dict(request, catalogs=[request['catalogs'][0]], args=[],
+                             query='SELECT id FROM Business_PostgreSQL.public.read_plan_typed')
+        typed = PreparedDriver([sys.executable, '/addp/query_driver.py'], typed_request, timeout=120)
+        try:
+            assert typed.facts['read_set']['paths'][0]['segments'][-1]['name'] == 'read_plan_typed'
+            assert not typed.path.exists(), 'source proof cannot read business values'
+            assert typed.execute()['rows'] == [{'id': 17}]
+        finally:
+            typed.close()
+        print('SPARK_PG_NON_BUILTIN_COLUMN_PROJECTION_PASS ordinary_id same_prepared_driver', flush=True)
         prepared = PreparedDriver([sys.executable, '/addp/query_driver.py'], request, timeout=120)
         try:
             assert prepared.facts['engine_read_scope'] == {'engine_ids': [11, 12]}, prepared.facts

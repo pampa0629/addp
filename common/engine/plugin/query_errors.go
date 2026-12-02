@@ -15,6 +15,9 @@ type QueryErrorCode string
 const (
 	QueryErrorCodeLocalReadUnsupported         QueryErrorCode = "local_read_unsupported"
 	QueryErrorCodeMongoDBDatabaseRequired      QueryErrorCode = "mongodb_database_required"
+	QueryErrorCodeSourceReferenceUnavailable   QueryErrorCode = "source_reference_unavailable"
+	QueryErrorCodePreparationTimeout           QueryErrorCode = "query_preparation_timeout"
+	QueryErrorCodePermissionDenied             QueryErrorCode = "permission_denied"
 	QueryErrorCodeSyntaxInvalid                QueryErrorCode = "query_syntax_invalid"
 	QueryErrorCodeTableNotFound                QueryErrorCode = "table_not_found"
 	QueryErrorCodeColumnNotFound               QueryErrorCode = "column_not_found"

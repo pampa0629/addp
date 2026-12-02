@@ -38,6 +38,7 @@ func NewTileServiceHandler(tileServiceService *service.TileServiceService) *Tile
 // @Produce json
 // @Param body body models.CreateTileServiceRequest true "创建瓦片服务请求 | Create tile service request"
 // @Success 201 {object} models.TileServiceDTO "已创建的瓦片服务 | Created tile service"
+// @Failure 409 {object} map[string]string "瓦片服务名已被占用 | Tile service name already in use"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["service.definition.create"]
 // @Router /tile [post]
@@ -57,7 +58,7 @@ func (h *TileServiceHandler) CreateTileService(c *gin.Context) {
 	)
 	if err != nil {
 		// 根据错误类型返回不同状态码
-		if err.Error() == "service name already exists" {
+		if errors.Is(err, commonapi.ErrConflict) {
 			c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, servicei18n.MsgServiceNameExists)})
 			return
 		}

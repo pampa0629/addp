@@ -2,7 +2,7 @@
 
 ## 概述
 
-本项目已成功安装 **Antigravity Awesome Skills** - 一个包含 **845+ 个高性能 AI Agent Skills** 的集合，专为 Claude Code、Cursor、Gemini CLI 等 AI 编码助手设计。
+本指南以 Antigravity Awesome Skills 为例说明 Claude Code 的安装位置、调用和排查。
 
 ## 安装位置
 
@@ -13,23 +13,23 @@ Skills 已安装到：
 
 ## Skills 分类
 
-本 Skills 库包含 9 大分类，共 845 个 skills：
+Skills 按用途分类。随安装版本变化的数量以本机目录为准。
 
-| 分类 | Skills 数量 | 说明 |
-|------|------------|------|
-| **architecture** | 64 | 软件架构、设计模式、微服务、事件驱动架构等 |
-| **business** | 38 | 商业分析、市场营销、SEO、内容创作等 |
-| **data-ai** | 153 | AI/ML、数据分析、RAG、Agent 框架等 |
-| **development** | 124 | 前后端开发、框架使用、代码重构等 |
-| **general** | 134 | 通用工具、文档编写、项目管理等 |
-| **infrastructure** | 101 | DevOps、云服务、容器编排、监控等 |
-| **security** | 126 | 安全测试、渗透测试、合规审计等 |
-| **testing** | 24 | 测试策略、自动化测试、TDD 等 |
-| **workflow** | 81 | 工作流编排、CI/CD、任务自动化等 |
+| 分类 | 说明 |
+|------|------|
+| **architecture** | 软件架构、设计模式、微服务、事件驱动架构等 |
+| **business** | 商业分析、市场营销、SEO、内容创作等 |
+| **data-ai** | AI/ML、数据分析、RAG、Agent 框架等 |
+| **development** | 前后端开发、框架使用、代码重构等 |
+| **general** | 通用工具、文档编写、项目管理等 |
+| **infrastructure** | DevOps、云服务、容器编排、监控等 |
+| **security** | 安全测试、渗透测试、合规审计等 |
+| **testing** | 测试策略、自动化测试、TDD 等 |
+| **workflow** | 工作流编排、CI/CD、任务自动化等 |
 
 ## ⚠️ 重要：首次使用需要重启
 
-**Skills 已安装完成，但需要重启 VSCode 才能生效！**
+安装后若 VSCode 未识别 Skill，先重新加载应用。
 
 ### 重启步骤
 
@@ -227,9 +227,3 @@ cat ~/.claude/plugins/repos/antigravity-awesome-skills/skills/<skill-name>/SKILL
 ```bash
 ~/.claude/plugins/repos/antigravity-awesome-skills/CONTRIBUTING.md
 ```
-
----
-
-**安装时间**: 2026-02-12
-**版本**: v5.0.0 Workflows Edition
-**Skills 总数**: 845

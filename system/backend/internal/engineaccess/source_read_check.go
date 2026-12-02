@@ -143,14 +143,15 @@ func (s *Service) checkSourceRead(ctx context.Context, credential string, reques
 	if err != nil || tenantID <= 0 || strconv.FormatInt(tenantID, 10) != *entry.Context.TenantID {
 		return nil, commonapi.ErrForbidden
 	}
-	bindings, err := s.resolveReadBindings(ctx, tenantID, paths)
+	formats := make(map[string]string)
+	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, paths, formats)
 	if err != nil {
 		return nil, err
 	}
 	if request.ExpectedSource != nil && (len(bindings) != 1 || !reflect.DeepEqual(bindings[0].FileComposition, &request.ExpectedSource.FileComposition)) {
 		return nil, commonapi.ErrForbidden
 	}
-	result, err := s.repository.observeSourceRules(ctx, credential, commonauth.SourceAccessRead, paths, bindings, tenantID, resolve, qualify, expectedVersion)
+	result, err := s.repository.observeSourceRules(ctx, credential, commonauth.SourceAccessRead, paths, bindings, formats, tenantID, resolve, qualify, expectedVersion)
 	if err != nil {
 		return nil, err
 	}

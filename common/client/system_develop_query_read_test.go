@@ -22,12 +22,14 @@ func developQueryReadFixture(t *testing.T) DevelopQueryReadRequest {
 }
 
 func TestDevelopQueryReadRequestBoundary(t *testing.T) {
-	for _, scenario := range []string{"execution", "sample", "known-empty", "unknown", "omitted-paths", "mixed-mode", "no-claim", "other-engine", "duplicate", "noncanonical-id", "delegate"} {
+	for _, scenario := range []string{"execution", "sample", "database-path", "known-empty", "unknown", "omitted-paths", "mixed-mode", "no-claim", "other-engine", "duplicate", "noncanonical-id", "delegate"} {
 		t.Run(scenario, func(t *testing.T) {
 			request := developQueryReadFixture(t)
 			switch scenario {
 			case "sample":
 				request.Attempt, request.LeaseToken, request.SampleCredential = 0, "", "addp_at_sample"
+			case "database-path":
+				request.ReadSet, _ = plugin.NewQueryReadSet(plugin.TabularItemPath(12, "database", "business", "people"))
 			case "known-empty":
 				request.ReadSet, _ = plugin.NewQueryReadSet()
 			case "unknown":
@@ -47,9 +49,32 @@ func TestDevelopQueryReadRequestBoundary(t *testing.T) {
 			case "delegate":
 				request.Attempt, request.LeaseToken, request.SampleCredential = 0, "", "addp_dat_sample"
 			}
-			valid := scenario == "execution" || scenario == "sample" || scenario == "known-empty"
+			valid := scenario == "execution" || scenario == "sample" || scenario == "database-path" || scenario == "known-empty"
 			if (request.Validate() == nil) != valid {
 				t.Fatal("incorrect request boundary", scenario)
+			}
+		})
+	}
+}
+
+func TestDevelopSparkReadRequiresExactSourceVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		versions map[string]string
+		valid    bool
+	}{
+		{"all sources", map[string]string{"12": "4", "13": "7"}, true},
+		{"missing source", map[string]string{"12": "4"}, false},
+		{"extra source", map[string]string{"12": "4", "13": "7", "14": "1"}, false},
+		{"invalid version", map[string]string{"12": "4", "13": "07"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := developQueryReadFixture(t)
+			request.EngineID = "90"
+			request.SourceVersions = tc.versions
+			request.ReadSet.Paths = append(request.ReadSet.Paths, plugin.TabularItemPath(13, "database", "business", "people"))
+			if (request.Validate() == nil) != tc.valid {
+				t.Fatal("incorrect Spark sources admission")
 			}
 		})
 	}

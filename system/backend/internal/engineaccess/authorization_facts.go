@@ -66,6 +66,12 @@ func (s *Service) WithAuthorizationFactsReader(reader AuthorizationFactsReader) 
 }
 
 func (s *Service) resolveReadBindings(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath) ([]authorizationfacts.Binding, error) {
+	return s.resolveReadBindingFacts(ctx, tenantID, paths, nil)
+}
+
+// Formats are current Meta observations indexed by exact identity. They are
+// intentionally kept outside the durable Grant identity and boundary digest.
+func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath, formats map[string]string) ([]authorizationfacts.Binding, error) {
 	if s == nil || s.authorizationFacts == nil || tenantID <= 0 {
 		return nil, ErrAuthorizationFactsUnavailable
 	}
@@ -100,6 +106,9 @@ func (s *Service) resolveReadBindings(ctx context.Context, tenantID int64, paths
 				return nil, commonapi.ErrForbidden
 			}
 		}
+		if formats != nil && facts.NativeObjectFormat != "" {
+			formats[binding.ItemFingerprint] = facts.NativeObjectFormat
+		}
 		result = append(result, binding)
 	}
 	return result, nil
@@ -108,12 +117,12 @@ func (s *Service) resolveReadBindings(ctx context.Context, tenantID int64, paths
 // Called only after local qualification has completed and released its locks.
 // The expected digest binds explicit confirmation; owner facts remain trusted.
 func (s *Service) verifyApprovedBoundary(ctx context.Context, tenantID int64, path plugin.EngineCatalogPath, fingerprint, expectedHash string) error {
-	_, err := s.resolveApprovedBoundary(ctx, tenantID, path, fingerprint, expectedHash)
+	_, err := s.resolveApprovedBoundary(ctx, tenantID, path, fingerprint, expectedHash, nil)
 	return err
 }
 
-func (s *Service) resolveApprovedBoundary(ctx context.Context, tenantID int64, path plugin.EngineCatalogPath, fingerprint, expectedHash string) (*authorizationfacts.Binding, error) {
-	bindings, err := s.resolveReadBindings(ctx, tenantID, []plugin.EngineCatalogPath{path})
+func (s *Service) resolveApprovedBoundary(ctx context.Context, tenantID int64, path plugin.EngineCatalogPath, fingerprint, expectedHash string, formats map[string]string) (*authorizationfacts.Binding, error) {
+	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, []plugin.EngineCatalogPath{path}, formats)
 	if err != nil {
 		return nil, err
 	}

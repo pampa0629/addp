@@ -14,7 +14,7 @@ Push按 `before...sha`，PR按base与本次SHA的merge-base差异，`changed-gat
 
 ### 独立作业与构建登记
 
-下列独立Job不依赖聚合Job；入口／环境／摘要须由登记检查证明实际调用。独立成功仅证明本项，聚合在其他Owner提前失败仍是失败，不能推定本项已执行。路径门禁分别核 `selected`、标准命令和真实终态；文档跳过不补前序证据。
+独立 Job 无聚合依赖。登记核实际入口、环境与摘要，路径门禁核 `selected`、命令及终态。独立成功、聚合提前失败和文档跳过分别认定。
 
 | Platform CI Job／入口 | 环境、预算与选择 |
 | --- | --- |
@@ -23,11 +23,11 @@ Push按 `before...sha`，PR按base与本次SHA的merge-base差异，`changed-gat
 | `Frontend CI registration`／`make test-frontend-ci-registration` | Ubuntu24.04／10分钟，Runner Python3；所有Platform事件无路径或矩阵跳过。 |
 | `Execution online CI runner`／`make test-execution-online-ci-runner` | 独立确定性Graph/Cleanup编排、准入／报告／恢复／登记T0/T1，不启动产品／DB／T4；输入闭包、push/PR及schedule/manual选择沿统一检查，跳过须 `selected:false`。 |
 
-Platform consistency 检出提交并检查空白错误后，立即执行 `make test-platform-preflight`，核验 main 发布事务、构建登记和变更影响选择。这部分只需要系统自带的 Git、Bash、Make 和 Python。前置检查通过后，才准备 Go、Node、Swagger 和前端依赖，再运行 `make test-platform-checks`。本地完整入口 `make test-platform` 先核验当前 Node 主版本，再依次调用同样的两个目标，每阶段只执行一次。前置检查失败时，完整检查未执行，作业摘要的失败阶段为 `preflight`。
+Platform consistency 在检出及空白检查后运行 `make test-platform-preflight`，仅用 Git、Bash、Make、Python 核发布事务、构建登记和影响选择。成功后准备 Go、Node、Swagger 和前端依赖，再跑 `make test-platform-checks`。本地 `make test-platform` 先核 Node 主版本，再按同序各执行一次。前置失败摘要为 `preflight`，完整检查未运行。
 
 共享前端两Job复用统一摘要，不装共享库node_modules或启浏览器／产品／DB；`make test-platform` 继续聚合同入口，独立性及无条件调用由前端登记回归约束。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
 
-共享门禁摘要在 Job 日志写入一行以 `ADDP_CI_GATE_RESULT ` 开头的 JSON。记录 workflow、触发事件、workflow 提交 SHA、run、attempt、Job 与 gate 名称；`selected` 为选择结果，`job_status` 为摘要步骤观察到的 Job 状态，`gate_outcome` 为调用方接入的实际门禁步骤结果，`failure_stage` 为已识别的失败阶段。Platform consistency 和通用前端矩阵接入实际步骤和失败阶段。未知选择、未接入的步骤结果或未知失败阶段用 JSON `null`。最终 Job 状态、各步骤时间和摘要未执行的取消从 Actions API 读取。固定产品源码的 T4 继续以场景报告中的产品 SHA 为准。
+Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workflow SHA、run、attempt、Job、gate。`selected` 为选择，`job_status` 为摘要当时状态，`gate_outcome` 为实际门禁，`failure_stage` 为已识别阶段。Platform consistency 与通用前端矩阵接入步骤及失败阶段，未知值为 JSON `null`。最终状态、步骤时间与无摘要取消查 Actions API；T4 产品 SHA 查场景报告。
 
 构建／安全门禁：
 
@@ -48,7 +48,7 @@ Platform consistency 检出提交并检查空白错误后，立即执行 `make t
 | GeoPython `make test-geopython-workflow` | 60分钟，四隔离pytest Worker／worksteal，见下述约束。 |
 | `Platform consistency`／`make test-platform` | 60分钟，含冷Swagger准备、完整门禁与退出清理。 |
 
-预算均含准备／全测试／构建／清理。Context／HTTP夹具隔离，Vite只服务源码，端口／缓存／证据由标准入口拥有；不得删例、放宽单例期限或增重试。Monitor20／30分钟取消、Console三次20分钟超时（`40254270886`、`40254922673`、`40255039253`）仍是历史失败，不因改预算改判；Linux完整Job、局部分项和文档跳过分别认定，独立专项成功也不代原聚合／review失败。
+总预算含准备、测试、构建和清理。Context／HTTP 夹具隔离，Vite 仅服务源码，端口、缓存与证据归标准入口。禁止删例、放宽期限或增重试。Monitor 20／30 分钟取消、Console 三次 20 分钟超时（`40254270886`、`40254922673`、`40255039253`）维持原判。
 
 Online聚合只沿Make依赖图串行复用分发／选择／栅格血缘观察／登记，同进程共享目标执行一次、独立Owner仍完整可达；禁跨运行结果缓存、环境分支跳过或重复实现。登记负例先验有效基线再移除普通依赖边，`.PHONY`／`.NOTPARALLEL` 不是执行依赖；原JavaScript语法预检仍为首个串行依赖，保持失败阶段。独立Job／聚合各按原期限与重试语义。
 
@@ -56,7 +56,7 @@ GeoPython使用现有公开 `ubuntu-24.04` 四CPU Runner（[规格](https://docs
 
 ### Workflow 的职责与变更闭包
 
-Workflow仅管触发／Owner选择、Runner／工具链／disposable Service、唯一Make/script调用、超时并发／Artifact／摘要／required check。禁止复制SQL、业务夹具、测试选择表达式、模块启停或清理；可自动发现的Git／依赖事实不另维护手写清单，显式登记由 `make test-platform` 核完整性。
+Workflow 管触发、选择、Runner／工具链／独占 Service、标准调用、时限／并发、证据和 required check。业务 SQL、夹具、选择表达式、启停和清理留标准入口。自动发现不另建清单，`make test-platform` 核登记。
 
 模块、门禁、依赖、构建或suite变化须同次闭合：**Owner断言与安全→根Make→发现／影响选择或suite登记→workflow／报告→规范／模块或运行文档**。永久排队、接开发环境或始终Skip的占位workflow不能交付。
 
@@ -87,6 +87,6 @@ Workflow仅管触发／Owner选择、Runner／工具链／disposable Service、�
 make test-changed
 ```
 
-指定Owner用 `make test-module MODULE=<module>`，已提交区间用 `make test-changed BASE_REF=<ref>`。环境受限必须列未验证项／原因／负责的已有CI，不能把未跑或Skip记通过。
+指定 Owner 用 `make test-module MODULE=<module>`，已提交区间用 `make test-changed BASE_REF=<ref>`。环境受限列未验项、原因及对应既有 CI。
 
 完成须同时满足：唯一标准入口且旧变量／旁路删除；Owner／层级／数据身份边界明确；本地／CI／登记／文档同步；真实执行、不借旧进程或错误环境；产物只在系统临时目录／CI Artifact，仓库无残留。

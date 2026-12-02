@@ -25,7 +25,7 @@ System 不再签发或解析用户 JWT；旧的“允许过期 Access Token 调 
 
 ### 1.1 协议引擎实现约束
 
-System 内嵌 ADDP 受控 Fosite 派生版本，作为 Authorization Code、PKCE、Device Flow、OAuth Refresh、Revocation，以及后续 OIDC 的唯一协议引擎。已接受的架构决策、当前 Provider 组合、Storage 映射和版本治理见 [System OAuth 与 Fosite 实现说明](../../system/docs/OAuth与Fosite实现说明.md)；OIDC 启用门见 [ADDP IAM OIDC 启用设计](../next/addp-IAM%20OIDC启用设计.md)。
+System 内嵌 ADDP 受控 Fosite 派生版本，作为 Authorization Code、PKCE、Device Flow、OAuth Refresh、Revocation，以及后续 OIDC 的唯一协议引擎。已接受的架构决策、当前 Provider 组合、Storage 映射和版本治理见 [System OAuth 与 Fosite 实现说明](../../system/docs/OAuth与Fosite实现说明.md)；OIDC 启用门见 [ADDP IAM OIDC 启用设计](../plan/ADDP%20IAM协议与身份联合后续设计.md#addp-iam-oidc-启用设计)。
 
 客户端认证查询必须区分凭据拒绝与事实存储不可用：仅 `ErrNotFound`（包括包装错误，对应未知或停用 Client）返回 `invalid_client` / HTTP 401；数据库超时、连接中断及其他查询故障返回 `temporarily_unavailable` / HTTP 503，不签发 Token，不暴露底层诊断或凭据。错误 Client Secret 与不允许的认证方式仍按认证失败拒绝。服务调用方按既有 503 可重试规则处理，不将依赖故障解释为永久凭据失效。
 

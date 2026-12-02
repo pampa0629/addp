@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	commonClient "github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
 	commonAuth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/common/resourcetree"
@@ -154,6 +156,7 @@ type TestConnectionRequest struct {
 // @Failure 422 {object} map[string]interface{} "所选数据项为空或当前业务库没有可用真实样例 | The selected data item is empty or no real sample data is available"
 // @Failure 500 {object} map[string]interface{}
 // @Failure 503 {object} map[string]interface{} "授权服务不可用 | Authorization service unavailable"
+// @Failure 504 {object} map[string]interface{} "查询运行时准备超时 | Query runtime preparation timed out"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.execute","develop.data_read.execute"]
 // @Router /engines/{id}/sample-query [get]
@@ -285,7 +288,7 @@ func (h *QueryHandler) getFederatedSampleQuery(c *gin.Context, tenantID, runtime
 		}
 		result, executeErr := h.federated.ExecuteQuery(
 			c.Request.Context(), tenantID, binding, executionID,
-			authorization.AuthorizationID, candidate.Query, 30, 1,
+			authorization.AuthorizationID, candidate.Query, 30, 1, userAccessToken,
 		)
 		if executeErr == nil && result != nil && result.RowCount > 0 {
 			c.JSON(http.StatusOK, gin.H{"query": candidate.Query, "language": "sql"})
@@ -374,6 +377,21 @@ func (h *QueryHandler) writeConnectionTestError(c *gin.Context, err error) {
 }
 
 func (h *QueryHandler) writeSQLExecutionError(c *gin.Context, err error) {
+	switch plugin.QueryErrorCodeOf(err) {
+	case plugin.QueryErrorCodeSourceReferenceUnavailable:
+		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQuerySourceReferenceUnavailable), "error_code": plugin.QueryErrorCodeSourceReferenceUnavailable})
+		return
+	case plugin.QueryErrorCodePreparationTimeout:
+		c.JSON(http.StatusGatewayTimeout, gin.H{"error": commoni18n.T(c, developi18n.MsgQueryPreparationTimeout), "error_code": plugin.QueryErrorCodePreparationTimeout})
+		return
+	case plugin.QueryErrorCodePermissionDenied:
+		c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionEffectForbidden), "error_code": plugin.QueryErrorCodePermissionDenied})
+		return
+	}
+	if errors.Is(err, commonClient.ErrDevelopQueryReadDenied) {
+		c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, developi18n.MsgQuerySourceReadDenied), "error_code": "query_source_read_denied"})
+		return
+	}
 	if writeQueryProtectionError(c, err) {
 		return
 	}

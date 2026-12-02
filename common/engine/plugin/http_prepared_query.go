@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,8 +18,9 @@ import (
 
 type remotePreparedQuery struct {
 	PreparedQuery
-	models map[uint]EngineCatalogModelSpec
-	close  func(context.Context) error
+	models   map[uint]EngineCatalogModelSpec
+	close    func(context.Context) error
+	versions map[uint]string
 }
 
 func (p *remotePreparedQuery) SourceCatalogModels() map[uint]EngineCatalogModelSpec {
@@ -28,6 +31,7 @@ func (p *remotePreparedQuery) SourceCatalogModels() map[uint]EngineCatalogModelS
 	return result
 }
 func (p *remotePreparedQuery) Close(ctx context.Context) error { return p.close(ctx) }
+func (p *remotePreparedQuery) EngineVersions() map[uint]string { return maps.Clone(p.versions) }
 
 // HTTPPrepareFederatedQuery accepts facts only from the authenticated Runtime.
 // The response is not a caller-supplied resource selection or authorization.
@@ -70,19 +74,25 @@ func HTTPPrepareFederatedQuery(ctx context.Context, conn ConnectionInfo, req Fed
 		}
 		return raw, response.StatusCode, nil
 	}
-	raw, _, err := call(ctx, http.MethodPost, "/api/v1/queries", req)
+	raw, status, err := call(ctx, http.MethodPost, "/api/v1/queries", req)
 	if err != nil {
+		switch preparedQueryFailureCode(raw) {
+		case "query_source_not_authorized":
+			if status == http.StatusBadRequest {
+				return nil, NewQueryError(QueryErrorCodeSourceReferenceUnavailable, nil)
+			}
+		case "query_timeout":
+			if status == http.StatusGatewayTimeout {
+				return nil, NewQueryError(QueryErrorCodePreparationTimeout, nil)
+			}
+		case "query_permission_denied":
+			if status == http.StatusForbidden {
+				return nil, NewQueryError(QueryErrorCodePermissionDenied, nil)
+			}
+		}
 		return nil, err
 	}
-	var facts struct {
-		QueryID string `json:"query_id"`
-		Sources []struct {
-			ID   uint   `json:"engine_id"`
-			Type string `json:"engine_type"`
-		} `json:"sources"`
-		Scope *QueryEngineReadScope `json:"engine_read_scope"`
-		Reads *QueryReadSet         `json:"read_set"`
-	}
+	var facts FederatedQueryPreparation
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(&facts); err != nil {
@@ -114,8 +124,21 @@ func HTTPPrepareFederatedQuery(ctx context.Context, conn ConnectionInfo, req Fed
 		allowed[id] = true
 	}
 	models := make(map[uint]EngineCatalogModelSpec, len(facts.Sources))
+	versions := make(map[uint]string, len(facts.Sources)+1)
+	validVersion := func(value string) bool {
+		version, err := strconv.ParseInt(value, 10, 64)
+		return err == nil && version > 0 && strconv.FormatInt(version, 10) == value
+	}
+	if req.TargetEngineID != 0 {
+		if !validVersion(facts.TargetVersion) {
+			return nil, ErrQueryReadSetUnresolved
+		}
+		versions[req.TargetEngineID] = facts.TargetVersion
+	} else if facts.TargetVersion != "" {
+		return nil, ErrQueryReadSetUnresolved
+	}
 	for _, source := range facts.Sources {
-		if !allowed[source.ID] {
+		if !allowed[source.ID] || source.ID == req.TargetEngineID || !validVersion(source.Version) {
 			return nil, fmt.Errorf("query runtime source exceeds authorization")
 		}
 		if _, exists := models[source.ID]; exists {
@@ -130,6 +153,7 @@ func HTTPPrepareFederatedQuery(ctx context.Context, conn ConnectionInfo, req Fed
 			return nil, ErrQueryReadSetUnresolved
 		}
 		models[source.ID] = catalog.EngineCatalogModel()
+		versions[source.ID] = source.Version
 	}
 	if len(models) != len(allowed) {
 		return nil, fmt.Errorf("query runtime sources incomplete")
@@ -175,7 +199,7 @@ func HTTPPrepareFederatedQuery(ctx context.Context, conn ConnectionInfo, req Fed
 		func(ctx context.Context) (*QueryResult, error) {
 			raw, status, err := call(ctx, http.MethodPost, path+"/execute", struct{}{})
 			if err != nil {
-				if status == http.StatusBadRequest && isPreparedQueryMissingColumn(raw) {
+				if status == http.StatusBadRequest && preparedQueryFailureCode(raw) == "query_column_not_found" {
 					return nil, NewQueryError(QueryErrorCodeColumnNotFound, nil)
 				}
 				return nil, err
@@ -186,16 +210,18 @@ func HTTPPrepareFederatedQuery(ctx context.Context, conn ConnectionInfo, req Fed
 		return nil, err
 	}
 	failed = false
-	return &remotePreparedQuery{PreparedQuery: prepared, models: models, close: close}, nil
+	return &remotePreparedQuery{PreparedQuery: prepared, models: models, versions: versions, close: close}, nil
 }
 
-func isPreparedQueryMissingColumn(raw []byte) bool {
+func preparedQueryFailureCode(raw []byte) string {
 	var failure struct {
 		Code    string `json:"error_code"`
 		Message string `json:"error"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	return decoder.Decode(&failure) == nil && decoder.Decode(new(interface{})) == io.EOF &&
-		failure.Code == "query_column_not_found" && failure.Message != ""
+	if decoder.Decode(&failure) != nil || failure.Message == "" || decoder.Decode(new(interface{})) != io.EOF {
+		return ""
+	}
+	return failure.Code
 }

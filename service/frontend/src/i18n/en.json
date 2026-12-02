@@ -704,7 +704,6 @@
       "tileFormatLabel": "Tile Format",
       "zoomRangeLabel": "Zoom Range",
       "tileMatrixSetLabel": "Tile Matrix Set",
-      "invalidTileDataset": "The selected item does not contain valid PMTiles v3 metadata",
       "nextStep": "Next",
       "prevStep": "Previous",
       "serviceInfoTitle": "Service Information",

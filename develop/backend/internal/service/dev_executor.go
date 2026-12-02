@@ -63,7 +63,7 @@ func (e *DevExecutor) notifyPendingExecution() {
 type federatedQueryExecutor interface {
 	IsRuntime(ctx context.Context, tenantID, engineID uint) bool
 	FreezeBinding(ctx context.Context, tenantID, selectedEngineID uint, query string) (*models.FederatedQueryBinding, error)
-	ExecuteQuery(ctx context.Context, tenantID uint, binding *models.FederatedQueryBinding, executionID uuid.UUID, authorizationID int64, query string, timeout int, limit int) (*FederatedQueryResult, error)
+	ExecuteQuery(ctx context.Context, tenantID uint, binding *models.FederatedQueryBinding, executionID uuid.UUID, authorizationID int64, query string, timeout int, limit int, sampleCredential string) (*FederatedQueryResult, error)
 }
 
 type preparedContentExecution struct {
@@ -892,7 +892,7 @@ func (e *DevExecutor) executeSQL(ctx context.Context, devTask *models.DevTask, e
 		}
 		federatedResult, executeErr := e.federatedQuery.ExecuteQuery(
 			ctx, uint(tenantID), devTask.FederatedBinding, parsedExecutionID, authorization.AuthorizationID,
-			sqlContent, devTask.Timeout, (devTask.QueryResultLimit + 1),
+			sqlContent, devTask.Timeout, (devTask.QueryResultLimit + 1), "",
 		)
 		if executeErr != nil {
 			return nil, nil, fmt.Errorf("联邦查询执行失败: %w", executeErr)

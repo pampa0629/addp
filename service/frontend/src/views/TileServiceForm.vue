@@ -134,17 +134,6 @@
               @update:model-value="handlePMTilesSelection"
             />
           </el-form-item>
-          <el-descriptions v-if="staticTileMetadata" :column="3" border size="small" class="tile-metadata">
-            <el-descriptions-item :label="$t('service.tile.archiveFormatLabel')">
-              {{ staticTileMetadata.archiveFormat.toUpperCase() }}
-            </el-descriptions-item>
-            <el-descriptions-item :label="$t('service.tile.zoomRangeLabel')">
-              {{ staticTileMetadata.minZoom }} - {{ staticTileMetadata.maxZoom }}
-            </el-descriptions-item>
-            <el-descriptions-item :label="$t('service.tile.tileEncodingLabel')">
-              {{ staticTileMetadata.tileFormat.toUpperCase() }} / {{ staticTileMetadata.tileCompression.toUpperCase() }}
-            </el-descriptions-item>
-          </el-descriptions>
         </el-form>
       </div>
 
@@ -333,7 +322,6 @@ export default {
         tms: { enabled: false }
       },
       spatialMetadata: null,
-      staticTileMetadata: null,
       submitting: false,
       createdService: null
     }
@@ -441,33 +429,15 @@ export default {
       }
     },
 
-    async handlePMTilesSelection(selection) {
-      this.form.staticLocator = ''
-      this.staticTileMetadata = null
-      if (!selection) return
+    handlePMTilesSelection(selection) {
+      const itemId = selection?.identity?.item_id
+      const locator = selection?.identity?.locator
+      this.form.staticLocator = itemId && locator ? locator : ''
+      if (!this.form.staticLocator) return
 
-      const itemId = selection.identity?.item_id
-      const locator = selection.identity?.locator || ''
-      if (!itemId || !locator) return
-
-      try {
-        const item = await tileServiceAPI.getMetaItem(itemId)
-        const info = item?.attributes?.format_info?.pmtiles
-        if (!info) throw new Error(this.$t('service.tile.invalidTileDataset'))
-        this.form.staticLocator = locator
-        this.staticTileMetadata = {
-          archiveFormat: 'pmtiles',
-          tileFormat: String(info.tile_type || ''),
-          tileCompression: String(info.tile_compression || ''),
-          minZoom: Number(info.min_zoom),
-          maxZoom: Number(info.max_zoom)
-        }
-        const label = selection.display?.label || item.name || ''
-        if (!this.form.layerName) this.form.layerName = defaultTileLayerName(label, itemId)
-        if (!this.form.layerTitle) this.form.layerTitle = label
-      } catch (error) {
-        ElMessage.error(error.response?.data?.error || error.message)
-      }
+      const label = selection.display?.label
+      if (!this.form.layerName) this.form.layerName = defaultTileLayerName(label, itemId)
+      if (!this.form.layerTitle) this.form.layerTitle = label || ''
     },
 
     validateStep0() {
@@ -477,7 +447,7 @@ export default {
       if (this.layerType === 'dynamic') {
         return this.form.locator && this.form.geomColumn
       } else {
-        return this.form.staticLocator && this.staticTileMetadata
+        return Boolean(this.form.staticLocator)
       }
     },
 
@@ -631,7 +601,6 @@ export default {
         tms: { enabled: false }
       }
       this.spatialMetadata = null
-      this.staticTileMetadata = null
     },
 
     async copyToClipboard(text) {
@@ -745,10 +714,6 @@ export default {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 24px;
-}
-
-.tile-metadata {
-  margin-top: 8px;
 }
 
 .form-row {

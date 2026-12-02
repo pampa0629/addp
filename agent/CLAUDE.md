@@ -412,4 +412,4 @@ AGENT_FE_PORT=5186
 - `docs/skills/addp-Skill规范.md`
 - `docs/spec/addp OAuth授权规范.md`
 - `agent/docs/agent模块设计共识.md`
-- `docs/next/ADDP智能体能力开放体系专题.md`
+- `docs/plan/ADDP智能体能力开放体系专题.md`

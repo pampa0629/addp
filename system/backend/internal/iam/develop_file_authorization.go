@@ -684,7 +684,14 @@ func (r *Repository) developFileExecution(ctx context.Context, auth *ExecutionAu
 }
 
 func sameDevelopActor(a, b *ExecutionAuthorization) bool {
-	return a != nil && b != nil && a.Audience == "develop" && b.Audience == "develop" && a.SourceType == "user" && b.SourceType == "user" && a.TenantID == b.TenantID && a.ActorPrincipalID == b.ActorPrincipalID && a.TenantMembershipID == b.TenantMembershipID && a.IssuedAuthorizationVersion == b.IssuedAuthorizationVersion
+	return sameUserExecutionActor(a, b) && a.Audience == "develop"
+}
+
+func sameUserExecutionActor(a, b *ExecutionAuthorization) bool {
+	return a != nil && b != nil && a.Audience == b.Audience &&
+		a.SourceType == executionAuthorizationSourceUser && b.SourceType == executionAuthorizationSourceUser &&
+		a.TenantID == b.TenantID && a.ActorPrincipalID == b.ActorPrincipalID &&
+		a.TenantMembershipID == b.TenantMembershipID && a.IssuedAuthorizationVersion == b.IssuedAuthorizationVersion
 }
 func validDevelopDigest(value string) bool {
 	if len(value) != 64 {

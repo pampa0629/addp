@@ -27,7 +27,7 @@ var (
 // The verifier reads structure only, outside IAM locks, and returns the Engine
 // aggregate version used for discovery. No sample read, Catalog or Meta RPC.
 type IndependentTargetVerifier interface {
-	VerifyIndependentReadTarget(context.Context, int64, engineplugin.EngineCatalogPath) (int64, error)
+	VerifyIndependentReadTarget(context.Context, int64, engineplugin.EngineCatalogPath, string) (int64, error)
 }
 
 func (s *Service) WithIndependentTargetVerifier(verifier IndependentTargetVerifier) *Service {

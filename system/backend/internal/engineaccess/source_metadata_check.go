@@ -111,7 +111,7 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 		return result, nil
 	}
 	observation, err := s.repository.observeSourceRules(ctx, credential, shared.SourceAccessMetadataRead,
-		knownPaths, bindings, tenant, resolve, qualify, nil)
+		knownPaths, bindings, nil, tenant, resolve, qualify, nil)
 	if err != nil {
 		return nil, err
 	}

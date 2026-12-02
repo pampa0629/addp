@@ -2,7 +2,7 @@
 
 [返回测试与验收总入口](../../addp测试与验收规范.md) · [返回空间成果场景](Manager与空间成果.md)
 
-共同前置条件见[T4 Online 验收规范](../T4-Online验收规范.md)。各 case 的身份、权限、部署、清理及证据范围分别认定；代码就绪不表示真实 T4 已通过。
+[T4 通用准入、取证与清理](../T4-Online验收规范.md)
 
 导航：[case 选择](#明确的验收-case) · [公共准备与收尾](#文件读取-case-的公共准备与收尾) · [GRIB2](科学容器只读验收.md#grib2-单文件只读) · [NetCDF](科学容器只读验收.md#netcdf-单文件只读) · [其他格式读取](#surfer-grd-读取) · [模型与完整场景](#部署模型转换与通用清理)。
 
@@ -10,7 +10,7 @@
 
 ### 明确的验收 case
 
-唯一选择参数为 `ADDP_ONLINE_MANAGER_CASE`，省略用 `full`，空值或未知值在 Hosted 生命周期动作前拒绝。下表对应 gate、workflow 的 `manager_case` 和业务分发器。身份及收尾沿[文件读取公共要求](#文件读取-case-的公共准备与收尾)和各 case 正文，`full` 身份见[部署与清理](#部署模型转换与通用清理)。
+省略 `ADDP_ONLINE_MANAGER_CASE` 时用 `full`，空值或未知值在部署前拒绝。下表对应 workflow `manager_case`、gate 与业务分发器。[文件读取公共要求](#文件读取-case-的公共准备与收尾) · [full 身份与部署](#部署模型转换与通用清理)
 
 | case | 核对范围 |
 | --- | --- |
@@ -29,46 +29,46 @@
 | `filegdb-mysql-export` | [MySQL→FileGDB](#mysql-filegdb-实际页面导出)的独占 MySQL 源、页面及撤权。 |
 | `filegdb-authorization` | [NFS FileGDB 整容器授权](授权与共享.md#nfs-filegdb-整容器授权2026-10-29-接入范围)的子表／ZIP 读取、到期和故障恢复。 |
 | `nfs-upload-initial` | [NFS 上传新项授权](授权与共享.md#nfs-上传新项初始授权)。独有可写目录，核新建、覆盖、重放和部分失败，无追加。 |
-| `minio-node-rescan` | 独占 Business MinIO 中登记两条目标 prefix 内的对象及一条同桶对照对象。真实删除第一条后 basic 重扫，再删除最后一条并 deep 重扫，随后恢复第一条并 basic 重扫。各阶段核原生对象清单、Meta Worker 成功回执、普通 User 资源树、Manager 搜索和 Meilisearch 原始索引的精确指纹集合。保留项和恢复项使用原 ID 与指纹，已删详情返回 404。退出核撤销当轮节点 Grant 和隔离资源清零。 |
+| `minio-node-rescan` | 独占 Business MinIO 两个 prefix 及同桶对照。删首项／basic→删末项／deep→恢复首项／basic。逐阶段核物理对象、Meta Worker 回执、User 树、Manager 搜索与 Meilisearch 精确指纹集；保留／恢复项守原 ID／指纹，已删详情 404。撤当轮节点 Grant 并核清理。 |
 
-入口示例：`ADDP_ONLINE_MANAGER_CASE=native-raster-media make test-online ONLINE_SUITE=manager-internal-artifact-lineage`。人工 Hosted 指定同名 `suite`、`manager_case`、`manager_source_commit`。源码参数须为完整 40 位小写 SHA，检出后 HEAD 必须精确相等且属于 dispatch 提交的祖先或自身，才准备工具和部署。日志分列源码及 dispatch SHA，应用、Runtime、夹具和断言取所选源码。其他 suite 不消费此参数，旧 workflow 不作固定源码入口。
+例如 `ADDP_ONLINE_MANAGER_CASE=native-raster-media make test-online ONLINE_SUITE=manager-internal-artifact-lineage`。人工 Hosted 指定 `suite`、`manager_case`、`manager_source_commit`。此输入限本 suite 和现行 workflow。完整 40 位小写 SHA 须等于检出 HEAD，且为 dispatch 提交或其祖先，才备工具及部署。应用、Runtime、夹具、断言同源，分别记录产品与 dispatch SHA。
 
-Job、Artifact、`manager-case.json` 均记录所选 case。独立通过不计 full，full 的模型源授权正向断言受阻仍按失败认定。case 分发、版本拒绝、退出及归档沿 `make test-manager-online-runner` 与现有 CI 登记。
+Job、Artifact 与 `manager-case.json` 记录 case。独立通过与 full 分列，full 模型源授权正向受阻记失败。分发、版本拒绝、退出及归档沿 `make test-manager-online-runner` 和既有 CI 登记。
 
 ### NFS TIFF 元数据授权
 
-独立 case 复用 Manager Hosted 的只读 NFS 导出，在隔离租户对单份 TIFF 执行精确深度扫描。办理账号沿源授权管理员及现有的两项扫描功能权限，普通账号只具备 `meta.catalog.read`。同一普通账号按精确 Catalog 路径观察签发前 404、签发 `metadata_read` 后 200、撤销后 404。核对 Meta 正式单文件 `file_composition`、Grant 指纹及边界摘要、公开元数据投影和同一请求的撤销回执。
+只读 NFS 单份 TIFF。源管理员加两项扫描权限精确深扫，普通 User 仅有 `meta.catalog.read`。同 User／Catalog 路径核签前 404、`metadata_read` 生效后 200、撤后 404，并核 `file_composition`、Grant 指纹／边界、公开投影及撤销回执。
 
-报告 `nfs-tiff-metadata-grant.json` 保存扫描执行、身份、签发与撤销事实和各阶段耗时。失败时按已登记的请求编号回收临时 Grant，保留失败阶段和待回收编号，外层继续核对当轮应用、NFS 导出及 Infra 清理。入口沿固定提交的 Manager 手工 Hosted 和 `make test-manager-online-runner`，晕渲数值、持久化及血缘沿原套件验收。
-
-`native-raster-media` 的 `manager-native-raster-media.json` 使用 `addp.manager-native-raster-media/v2`，须有普通身份、case、`source_formats=[img,jpeg2000,grd,tiff]`、四份子报告和实际失败状态，任一子场景失败即失败。`online-report.json` 归统一分发器。该 case 仅准备基础服务、GeoPython／GDAL、物理校验器及 Console，保留 Infra、Business MinIO／NFS、临时 registry、原样本和 NFS 读取方式。无 Model3D 构建／启动，无 PointCloud、Document 或结构化数据业务，按实际组件清理。生命周期门禁另核失败收尾及 full 保留的运行时。
+`nfs-tiff-metadata-grant.json` 记扫描、身份、签撤及耗时。失败按预登记编号撤权，记待回收项，退出另核应用、NFS export 和 Infra。固定源码 Hosted 与 `make test-manager-online-runner` 分列，晕渲、持久化和血缘另验。
 
 ### 文件读取 case 的公共准备与收尾
 
-下表适用于文件读取 case。full、导出／上传及独立持久化沿各自正文。组件与 full 身份见[部署](#部署模型转换与通用清理)，拓扑和外层退出见[T4 规范](../T4-Online验收规范.md)。
+本节供文件读取 case 复用，full、导出、上传和独立持久化按各自断言。[组件及 full 身份](#部署模型转换与通用清理) · [隔离与外层退出](../T4-Online验收规范.md)
 
 | 共同要求 | 验收方式 |
 | --- | --- |
-| 身份与投影 | 初始化、消费分离，浏览器不持办理凭据。`metadata_read` 只证明元数据可见。Meta 核身份、格式、布局和声明 CRS。尺寸、波段、范围等由同一普通 User 经 Manager 受保护内容入口与物理 oracle 对照，分开归档。无定位不推 CRS，受阻不扩权。 |
-| 页面与原件 | API、真实按钮和独立 oracle 分别核完整字节、大小及 SHA-256。下载许可按 case、存储和固定版本认定。源变化后的恢复仅适用于已获准操作。 |
-| 清理 | 删除源前核撤权或到期。Grant、任务、成果及精确物理删除逐项取证，外层 Infra 清零不代领域清理。无任务／缓存的 case 无需伪造删除或复用。未终结或归属未明不报零残留，删定义不证执行史清理。首败与清理错误分列，任一失败整套失败。 |
-| 证据 | Native、T1–T3、部分 CI 与实际 Hosted 分开。报告、异常和下载材料不含凭据。SKP 精确组成准入仍关闭。固定版本、已验范围与未覆盖项归[资源读取证据](../evidence/资源读取与预览历史证据.md)。 |
+| 身份与投影 | 初始化、办理与消费按 case 分工，浏览器仅用消费凭据。`metadata_read` 限目录事实。Meta 核身份／格式／布局／声明 CRS；Manager 内容须独立授权并与 oracle 对照。两类投影分存，未知 CRS 保持未知，拒绝后维持原权限。 |
+| 页面与原件 | 核实际 API／按钮；交付 case 逐源比完整字节、大小及 SHA-256，拒绝 case 核状态及无附件、无按钮。诊断区分 DOM／API 精确值与截图可见性。源变化仅按专项步骤恢复。 |
+| 清理 | 核授权撤销或到期后失效、当轮定义与成果删除、精确物理缺失及外层 Infra 退出。源在删除前核字节／Meta 保真；任务删除、历史与物理结果分证。未终结或归属不明记待查。分存首败和清理失败，任一均判失败。 |
+| 证据 | Native、T1–T3、CI、Hosted 按每轮实际范围记录，报告、异常和下载材料脱敏。SKP 精确组成尚未准入。[固定版本、失败及未覆盖项](../evidence/资源读取与预览历史证据.md) |
 
-| case | 独有身份与边界 |
+| case | 独有准备与边界 |
 | --- | --- |
-| NetCDF／GRIB | [六项消费权限](科学容器只读验收.md#netcdf-来源与权限)，各十四份精确 metadata Grant，未迁精确内容源授权。无任务或持久缓存，GRIB 无地图。[GRIB1 初始化及 NFS 原件拒绝](科学容器只读验收.md#grib1-扩展验收限定正式-hosted通过)按自身版本。 |
-| ORC／Avro／Feather | [十一项消费权限](#orc-入口与权限)，Avro／Feather 准备十三项、初始化负责扫描。Avro／Feather 核 MinIO API／按钮原件及 NFS 403 JSON、无附件或按钮。Transfer 与只读拒绝沿各格式正文。 |
-| GB18030 | 消费十／准备十三项。Common Go reader，初始化 basic 与精确 Grant，无派生，Transfer T4 独立认定。 |
-| 栅格媒体 | 消费十项，初始化仅签当轮 MinIO `raster` 前缀直属非递归 read，退出撤回。GRD 无产物，TIFF 扫描资格、整项 read、到期和 sidecar 另验。 |
-| ENVI | 消费十／准备十三项。NFS 首扫及变更重扫归初始化，MinIO 归消费者，节点与精确组成分阶段。 |
+| NetCDF／GRIB | [六项消费权限](科学容器只读验收.md#netcdf-来源与权限)，精确元数据授权数量按各轮。切片零任务／持久缓存，精确内容源授权及 GRIB 气温地图另验。[GRIB1 初始化及 NFS 原件拒绝](科学容器只读验收.md#grib1-扩展验收限定正式-hosted通过) |
+| ORC／Avro／Feather | 共用[十一项消费权限](#orc-入口与权限)。Avro／Feather 由十三权限初始化员有界扫描后签精确元数据授权，MinIO 核 API／按钮，NFS 核 403 JSON、无附件／按钮。ORC 双存储核原件。Transfer 限已声明矩阵，Parquet 由独立 PyArrow 核类型、nullable、精度／scale 与原值。 |
+| GB18030 | 消费十／准备十三项，初始化 basic 后签精确 Grant，零派生。Transfer 单独验收。 |
+| 栅格媒体 | 消费十项。初始化只签、撤本轮 MinIO `raster` 前缀直属非递归 read。GRD 零产物，TIFF 按单文件、授权及组成分验。 |
+| ENVI | 消费十／准备十三项。NFS 首扫及变更重扫归初始化，MinIO 归消费者；节点与精确组成分阶段。 |
 
-`make test-manager-online-runner`、`make test-online-runner` 核 case、报告及失败退出。原生媒体夹具由 `make test-geopython-workflow` 自动发现，各格式门禁沿现有 owner。
+**栅格媒体。** `manager-native-raster-media.json` 用 `addp.manager-native-raster-media/v2`，核身份、case、`source_formats=[img,jpeg2000,grd,tiff]` 与四子报告，任一失败即失败。页面用 `addp.manager-raster-media-browser/v4`，`online-report.json` 归分发器。只启基础服务、GeoPython／GDAL、物理校验器、Console、Infra、Business MinIO／NFS、临时 registry。沿原夹具及 NFS 读取方式，核失败收尾和 full 组件保持。
 
-导出共用真实 Console、独立回读、源内容／结构不变和独占源收尾。会话沿既有生命周期，设施销毁不算会话 DELETE 或缓存验收。
+公共 `make test-manager-online-runner`／`make test-online-runner` 核分发、报告和失败退出，`make test-geopython-workflow` 发现原生媒体夹具。各 Owner 沿已登记门禁。
+
+**导出。** 共用真实 Console、独立回读、源内容与结构不变的判据；正式会话退出和外层隔离清理各自取证。会话 DELETE／缓存需专门证据。
 
 ### GRIB2 单文件只读
 
-授权、数值、页面、原件、清理与固定版本证据见[科学容器专题](科学容器只读验收.md#grib2-单文件只读)。
+[GRIB2 科学容器场景](科学容器只读验收.md#grib2-单文件只读)维护正文与固定证据。
 
 - <a id="grib2-授权与来源"></a>[GRIB2 授权与来源](科学容器只读验收.md#grib2-授权与来源)
 - <a id="grib2-逐消息数值"></a>[GRIB2 逐消息数值](科学容器只读验收.md#grib2-逐消息数值)
@@ -79,7 +79,7 @@ Job、Artifact、`manager-case.json` 均记录所选 case。独立通过不计 f
 
 ### NetCDF 单文件只读
 
-授权、数值、页面、原件、清理与固定版本证据见[科学容器专题](科学容器只读验收.md#netcdf-单文件只读)。
+[NetCDF 科学容器场景](科学容器只读验收.md#netcdf-单文件只读)维护正文与固定证据。
 
 - <a id="netcdf-来源与权限"></a>[NetCDF 来源与权限](科学容器只读验收.md#netcdf-来源与权限)
 - <a id="netcdf-变量与切片"></a>[NetCDF 变量与切片](科学容器只读验收.md#netcdf-变量与切片)
@@ -93,9 +93,9 @@ Job、Artifact、`manager-case.json` 均记录所选 case。独立通过不计 f
 
 #### GRD 格式准入
 
-`DSRB`／`DSBB`／`DSAA`内容签名／驱动、≤64MiB 主文件、完整头／网格、精确 NoData／mask、Surfer7 版本差异、ASCII 词法及旁文件拒绝统一沿[媒体与地图](../../builtin-formats/媒体与地图数据集.md)的[GRD 契约](../../builtin-formats/媒体与地图数据集.md#grd--surfer-数值网格)，不复制解析规则。
+`DSRB`／`DSBB`／`DSAA` 签名、≤64 MiB 主文件、完整头／网格、NoData／mask、版本、词法及旁文件拒绝沿[媒体与地图](../../builtin-formats/媒体与地图数据集.md)的[GRD 契约](../../builtin-formats/媒体与地图数据集.md#grd--surfer-数值网格)。
 
-Native 须逐块证 Binary／ASCII 数值与原生 mask 等价，覆盖 LF／全缺失／跨块 token／无末尾换行及畸形／多余／截断／下溢拒绝，源字节保持。不等价即拒绝，不修补 mask 或推 CRS；原生反例不当 Hosted 故障注入。
+Native 按块核 Binary／ASCII 数值与原生 mask 等价，覆盖 LF、全缺失、跨块 token、无末尾换行及畸形／多余／截断／下溢拒绝，源字节保持。差异即拒绝。
 
 #### GRD 四份样例
 
@@ -108,34 +108,34 @@ Native 须逐块证 Binary／ASCII 数值与原生 mask 等价，覆盖 LF／全
 | `grd-surfer6.grd` | `DSBB/GSBG/Float32`、116字节，小数／大整数与固定精确NoData；`profile=surfer6_binary`，无版本字段。 |
 | `grd-surfer6-ascii.grd` | `DSAA/GSAG/Float64`，五行头、CRLF、tab／空格、跨行列表、高精度及`2^53−1`、精确NoData；`profile=surfer6_ascii`，无版本字段。 |
 
-独立oracle核全部15个原类型数值、NoData／mask、上下行序、节点原点／间距／形状／范围／半像元网格和完整原字节。Float32／64不混用；Manager核驱动、波段、版本／无版本及网格事实，Meta不发布推断空间能力。
+独立 oracle 核 15 个 Float32／64 原值、NoData／mask、行序、节点原点／间距／形状／范围及半像元网格。Manager 核驱动、波段、网格与版本。
 
 #### GRD 页面与原件
 
-Console iframe逐源核属性／预览／原件按钮、截图与完整下载；无地图、破图或COG入口。ASCII头与精确文本靠原件／oracle，fallback／下载截图不证明地图或全量属性表。
+Console iframe 逐源核属性及预览，禁地图、破图与 COG 入口。ASCII 头及精确文本由原件／oracle 核，fallback／下载截图只证交互。
 
-等待当前locator实际`GET /api/v1/manager/preview`，沿该请求Bearer核同一普通User，不等不存在的COG capability。页面报告`addp.manager-raster-media-browser/v4`逐源须有`source_preview_verified=true`，旧v2不替代。归档`manager-grd.json`、`manager-grd-browser.json`、四原件及各Meta快照／截图。
+等待当前 locator 的 `GET /api/v1/manager/preview`，核同 User Bearer。页面 v4 每源须 `source_preview_verified=true`，v2 缺此项。存 `manager-grd.json`、`manager-grd-browser.json`、四原件、Meta 与截图。
 
 #### GRD 清理与能力边界
 
-GRD 只清精确源，无任务／产物／缓存／快显；原 IMG／JPEG2000 四 COG 的全像元、Range、缓存及领域／物理删除仍按各自正文，不记 GRD 生成。未知CRS不定位；其他GRD变体、任意ASCII编码、写出、旁文件、NFS／FTP专项及容量未验。
+清精确源，GRD 零任务／成果／缓存／快显，原 IMG／JPEG2000 四 COG 另验。其他 GRD 变体、任意 ASCII 编码、写出、旁文件、NFS／FTP 和容量未验。
 
 #### GRD 分版本证据
 
 | 固定来源／实际Job | 结论及缺口（完整记录见链接） |
 | --- | --- |
-| `69623c8847c97fae0bb92d6b42fef281702fbd46`／`121439055657` | [首败](../evidence/资源读取与预览历史证据.md#surfer-7-grd-读取首轮--hosted-失败留证)：数值／API原件已核，等不存在的capability超时，属性／按钮／浏览器后Meta未验，整case失败。 |
+| `69623c8847c97fae0bb92d6b42fef281702fbd46`／`121439055657` | [首败](../evidence/资源读取与预览历史证据.md#surfer-7-grd-读取首轮--hosted-失败留证)：等不存在的 capability 超时。数值／API 原件已核，属性／按钮／浏览器后 Meta 未验。 |
 | `7d8d738c1839c267c4259e2bd713d083110266e1`／`121493786622` | [复验](../evidence/资源读取与预览历史证据.md#surfer-7-grd-读取复验--普通-user-hosted-t4)仅两份Surfer7及原媒体，不含6／NFS／FTP。 |
-| `48aae0a4dbf79131edffd143bedb3407d20bfd18`／`121589927858` | [Binary三份](../evidence/资源读取与预览历史证据.md#surfer-6-binary-扩展及三份-grd-读取--普通-user-hosted-t4)；首个Native Job测试未完取消，后续同SHA独立认定。 |
-| `ff9e2fb512507d5e4ff1a4b1983be38c142dadfe`／`121910269484` | [ASCII四份](../evidence/资源读取与预览历史证据.md#surfer-6-ascii-扩展及四份-grd-读取--普通-user-hosted-t4)及原媒体；PROJ失败、重复subset主动停止、父Platform取消不计整轮CI通过。 |
+| `48aae0a4dbf79131edffd143bedb3407d20bfd18`／`121589927858` | [Binary 三份](../evidence/资源读取与预览历史证据.md#surfer-6-binary-扩展及三份-grd-读取--普通-user-hosted-t4)，首个 Native Job 取消与同 SHA 后续结果分列。 |
+| `ff9e2fb512507d5e4ff1a4b1983be38c142dadfe`／`121910269484` | [ASCII 四份](../evidence/资源读取与预览历史证据.md#surfer-6-ascii-扩展及四份-grd-读取--普通-user-hosted-t4)及原媒体。PROJ 失败、重复 subset 停止、父 Platform 取消见证据。 |
 
 ### KML 实际页面导出
 
-`kml-export`仅用隔离PostgreSQL/PostGIS、标准Manager→Transfer会话及Infra暂存；产品镜像／disposable源只读角色限合成样例，不连开发库。消费八项：`manager.data_item.read`、`manager.derived_artifact.create`、`manager.derived_artifact.read`、`meta.catalog.read`、`meta.scan_task.execute`、`meta.scan_task.read`、`monitor.execution.read`、`transfer.task.read`。末项是Monitor读取Transfer Owner的`sync`所必需，缺失在身份预检拒绝，不由Manager权限代替。初始化用户保留原四项权限，经System正式命令给已扫描精确表签Grant，无引擎级／管理员范围；本地调用链须经过精确Grant helper的拒绝→签发→允许，再进浏览器。回执读`request_id/item_fingerprint/boundary_hash`，不假设`id`；含Transfer在内的Build ID／ready先通过。
+`kml-export` 以产品镜像和源只读角色访问隔离 PostGIS 合成表，走标准 Manager→Transfer 会话及 Infra 暂存。消费八项 `manager.data_item.read`、`manager.derived_artifact.create`、`manager.derived_artifact.read`、`meta.catalog.read`、`meta.scan_task.execute`、`meta.scan_task.read`、`monitor.execution.read`、`transfer.task.read`。末项是 Monitor 读取 Transfer Owner `sync` 的预检条件。初始化四权限仅经 System 签该表 read，helper 核拒绝→签发→允许，读 `request_id/item_fingerprint/boundary_hash`，不依赖 `id`。Build ID／Ready 含 Transfer。
 
-EPSG:4326／3857源含七类二维非空几何、内洞／null几何和int32／bool／double／中文XML特殊字符／空串／null。普通User在真实iframe查看表，经共享弹窗选KML、改名、按钮建会话、等待并接收下载。独立XML oracle核完整Placemark、几何／坐标、Folder、Schema／标量及空值，3857恢复已知WGS84；留文件名／哈希／截图、同用户且无任务定义的执行归属。LIBKML跨版本读取仍归GeoPython原生门禁，XML oracle不证明产品读侧增强。
+EPSG:4326／3857 源含七类非空二维几何、内洞／null、int32／bool／double、中文 XML 特殊字符、空串／null。真实 iframe 经共享弹窗选 KML、改名、生成会话并下载。XML oracle 核 Placemark、几何、坐标、Folder、Schema／标量／空值，3857 回 WGS84。留文件名、SHA、截图及同 User 无任务定义的执行归属，LIBKML 跨版本归 Native。
 
-按公共导出收尾；既有runner、System Go、共享前端和Platform核路由／最小身份／页面／oracle拒绝／失败清理。未实际Hosted不回填通过；不扩展bigint／decimal／时序／嵌套、Z/M、样式、KMZ或其他目标。
+Runner、System Go、共享前端与 Platform 各验路由、身份、实页、oracle 拒绝和失败清理。Hosted 另验，限所列类型；bigint／decimal／时序／嵌套、Z/M、样式、KMZ、其他目标未覆盖。
 
 ### Avro 单文件表格读取
 
@@ -143,11 +143,11 @@ EPSG:4326／3857源含七类二维非空几何、内洞／null几何和int32／b
 
 #### Avro 来源与权限
 
-`native-table-avro`沿[公共准备](#文件读取-case-的公共准备与收尾)，复用NFS／MinIO、Transfer及GeoPython物理回读。平面／嵌套／Enum／Map／普通fixed各六源（双存储×三codec），共三十源／任务／精确Grant；只有六平面源可写Parquet，其余二十四次须只读拒绝且无输出。普通fixed扩展保留原二十四源字节与全部断言。[Owner runner](../../../../scripts/test/manager-avro-online.py)及浏览器回执v7；v2日期小数／v3 UTC／v4嵌套只证当轮，不追认后续。
+`native-table-avro` 沿[公共准备](#文件读取-case-的公共准备与收尾)，用 NFS／MinIO、Transfer、GeoPython。平面、嵌套、Enum、Map、普通 fixed 各六源（双存储×三 codec），合计三十源／任务／精确 Grant。六平面写 Parquet，余二十四次拒绝。普通 fixed 扩展保原二十四源字节及断言。[Owner Runner](../../../../scripts/test/manager-avro-online.py)
 
 #### Avro 三种 codec
 
-`null/deflate/snappy`独立编码原件、独立核验，不用产品reader生成期望。
+三种 codec `null/deflate/snappy` 用独立编码与 oracle。
 
 | 来源 | 独有断言 |
 | --- | --- |
@@ -159,120 +159,117 @@ EPSG:4326／3857源含七类二维非空几何、内洞／null几何和int32／b
 
 #### Avro 分页与批量传输
 
-- Meta核schema／date／decimal及UTC的unit=ms/us/ns、timezone=UTC、native_type=long；嵌套用户投影核完整树，不要求公开format_info，原schema保留由Meta原生及原件证明。
-- API首页／第二页／末页及真实下一页核总数／全值／缺失；页面UTC固定3／6／9位ISO小数＋Z。嵌套三页／四类结构单元格的只读JSON核完整值，Enum／Map／普通fixed各核声明。原件依公共MinIO允许／NFS拒绝规则；裁切不算全文展开／hover已验。
-- 六平面Avro→Parquet跨批核全字段、类型、nullable、精度／scale和值（含大整数／binary／NULL）。writer按字段名排序，不能按OCF列序；PyArrow逐列cast int64核UTC原计数／NULL、物理INT64／TIMESTAMP原单位及isAdjustedToUTC=true，不先转datetime或把最小ns当NaT。
-- 二十四拒绝逐项绑定execution UUID／Tenant，公开读写0、`error_details.category=execution_failed`，不读取不存在的error_msg或公开原始错误。关联Worker既有Runtime日志单次已保存preview-only拒绝，仅存闭集原因／位置／行哈希；物理空间只含六Parquet＋marker，零计数或缺target_change_possible不证明无副作用。预期拒绝不算整场失败，原因／物理输出不符才失败。
+- **结构与实页。** Meta 核完整嵌套树、独立原生 schema、date／decimal、UTC ms／us／ns、timezone=UTC、native_type=long，公开投影无需 format_info。API 核首页／第二页／末页、真总数、全值和缺失。实页核 UTC ISO 3／6／9 位及 Z、嵌套三页和四类 JSON 单元格、Enum／Map／普通 fixed 声明。
+- **六平面 Parquet。** 跨批按字段名核公共断言及 scale、binary／NULL；int64 核原 UTC 计数，物理 INT64／TIMESTAMP 核单位与 isAdjustedToUTC=true。禁先转 datetime 或把最小 ns 变 NaT。
+- **二十四次拒绝。** 绑定 execution UUID／Tenant，公开读写 0，`error_details.category=execution_failed`。Worker 留存日志核单次 preview-only、闭集原因／位置／行 hash。物理空间只容六 Parquet 和 marker，零副作用须据物理检查判定，禁止读取旧 error_msg 或公开原始错误。
 
 #### Avro 清理与未覆盖项
 
-按[公共收尾](#文件读取-case-的公共准备与收尾)核三十源／任务／Grant、六成果及marker删除，无二十四次拒绝输出。嵌套／Enum／Map／普通fixed批量未开放，local-timestamp／time等未列逻辑类型、whole、写出、所有生产者／压缩变体与容量未验；NFS 原件仍拒绝。
+核三十源／任务／Grant 与六 Parquet、marker 的退出。嵌套／Enum／Map／普通 fixed 批量、其他逻辑类型（含 local-timestamp／time）、whole、写出、其他生产者／压缩及容量未验。
 
 #### Avro 验证与历史证据
 
-各成功轮分别核其来源／原件、允许或拒绝的 Transfer、六 Parquet 及清理；不跨轮扩展类型／存储策略。截图裁切／视口外声明／动画帧不代完整视觉证明，精确值按 DOM／API／原件／物理回读认定。
+现行浏览器 v7。v2 日期小数、v3 UTC、v4 嵌套按固定轮，分别核原件、Transfer 允许／拒绝、Parquet 与清理。截图裁切、视口外声明、动画帧仅作辅助。
 
 | 固定源码／作业 | 分版本结论与首败 |
 | --- | --- |
-| `40b1468c5576c3660e1d49c8018f8356f5a959c3`／Job128604699236 | [首败](../evidence/资源读取与预览历史证据.md#avro-单文件标量读取--hosted-验收)：列序 oracle 失败，未进页面、未归档 Parquet；此前 API／原件／计数和本地复现不补缺口。 |
+| `40b1468c5576c3660e1d49c8018f8356f5a959c3`／Job128604699236 | [列序 oracle 首败](../evidence/资源读取与预览历史证据.md#avro-单文件标量读取--hosted-验收)，未进页面、未归档 Parquet。 |
 | `e706899b69309fa9a7364e4c0f6118b9f5d153dd`／Job128610273652 | [六源三 codec](../evidence/资源读取与预览历史证据.md#限定正式复验通过)，15018 行；ID 截图裁切、相关门禁失败另认。 |
-| `7af201a28f237a0ef88aa27a8129e54042ff5d8f`，dispatch `1082c0ed0cd2359be69841085cf5dbf02a20467e`；43584189240／132415063748／attempt1 | [UTC v3](../evidence/资源读取与预览历史证据.md#utc-时间戳限定正式-hosted-通过)：六源十三字段／15018 行原计数、NULL、UTC 注解；前两败及六截图长值裁切保留。 |
-| `c63888fba953df5545a06b11c7641284c2bbe792`；[43668574041／132673333161](https://github.com/pampa0629/addp/actions/runs/43668574041/job/132673333161) | [Enum](../evidence/资源读取与预览历史证据.md#avro-enum-正式-hosted-复验2026-11-15)：十八源；首败、视口外声明／过渡帧保留。 |
-| `9cf429c4a9a0ffc84f06e5971bed254c7e935faa`；[43677124474／132699620936](https://github.com/pampa0629/addp/actions/runs/43677124474/job/132699620936) | [Map](../evidence/资源读取与预览历史证据.md#avro-map-限定正式-hosted2026-11-15)：二十四源、真实分页／键树、十八拒绝，NFS 仍 403。 |
-| `57d7fa52a5dd122e167d8e8ae4a7df9716f9bdae`；[43885241459／133361505614](https://github.com/pampa0629/addp/actions/runs/43885241459/job/133361505614) | [普通 fixed](../evidence/资源读取与预览历史证据.md#avro-普通-fixed-限定正式-hosted2026-11-16)：三十源、90 页 1290 行、完整具名／精确字节，二十四拒绝，NFS 仍 403。 |
+| `7af201a28f237a0ef88aa27a8129e54042ff5d8f`，dispatch `1082c0ed0cd2359be69841085cf5dbf02a20467e`；43584189240／132415063748／attempt1 | [UTC v3](../evidence/资源读取与预览历史证据.md#utc-时间戳限定正式-hosted-通过)，六源十三字段／15018 行原计数、NULL 与 UTC 注解；前两败和长值截图裁切见证据。 |
+| `c63888fba953df5545a06b11c7641284c2bbe792`，[43668574041／132673333161](https://github.com/pampa0629/addp/actions/runs/43668574041/job/132673333161) | [Enum 十八源](../evidence/资源读取与预览历史证据.md#avro-enum-正式-hosted-复验2026-11-15)，首败、视口外声明和过渡帧见证据。 |
+| `9cf429c4a9a0ffc84f06e5971bed254c7e935faa`，[43677124474／132699620936](https://github.com/pampa0629/addp/actions/runs/43677124474/job/132699620936) | [Map 二十四源](../evidence/资源读取与预览历史证据.md#avro-map-限定正式-hosted2026-11-15)，实页／键树、十八拒绝。 |
+| `57d7fa52a5dd122e167d8e8ae4a7df9716f9bdae`，[43885241459／133361505614](https://github.com/pampa0629/addp/actions/runs/43885241459/job/133361505614) | [普通 fixed 三十源](../evidence/资源读取与预览历史证据.md#avro-普通-fixed-限定正式-hosted2026-11-16)，90 页 1290 行、具名／精确字节、二十四拒绝。 |
 
 ### ORC 单文件表格 Hosted
 
-阅读导航：[入口与权限](#orc-入口与权限) · [平坦字段与批量传输](#orc-平坦字段与批量传输) · [嵌套对象与数组只读](#orc-嵌套对象与数组只读) · [源变化与读取限制](#orc-源变化与读取限制) · [清理与报告](#orc-清理与报告) · [分层验证与历史证据](#orc-分层验证与历史证据)。产品准入归[ORC正式契约](../../builtin-formats/列式文件与数据容器.md#orc-单文件只读)，公共部署／交付／收尾见[文件读取case](#文件读取-case-的公共准备与收尾)。
+[入口与权限](#orc-入口与权限) · [平坦字段与批量传输](#orc-平坦字段与批量传输) · [嵌套对象与数组只读](#orc-嵌套对象与数组只读) · [源变化](#orc-源变化与读取限制) · [清理](#orc-清理与报告) · [历史证据](#orc-分层验证与历史证据) · [格式契约](../../builtin-formats/列式文件与数据容器.md#orc-单文件只读) · [公共准备与退出](#文件读取-case-的公共准备与收尾)
 
 #### ORC 入口与权限
 
-`native-table-orc`的入口为`ADDP_ONLINE_MANAGER_CASE=native-table-orc make test-online ONLINE_SUITE=manager-internal-artifact-lineage`，人工Hosted沿既有Manager Job。隔离NFSv3／Business MinIO、GeoPython产品镜像、六Backend及Console，不启本case无关的模型／点云／文档，不改其他case断言。
+`native-table-orc` 用 `ADDP_ONLINE_MANAGER_CASE=native-table-orc make test-online ONLINE_SUITE=manager-internal-artifact-lineage`。Hosted 只启隔离 NFSv3／Business MinIO、GeoPython 产品镜像、六 Backend 及 Console。
 
-一次性普通User精确11权限：`manager.content.read`、`manager.data_item.read`、`meta.catalog.read`、`meta.scan_task.execute`、`meta.scan_task.read`、`monitor.execution.read`、`transfer.task.create`、`transfer.task.read`、`transfer.task.execute`、`transfer.task.delete`、`system.execution_authorization.create`。无管理员角色，不改个人／生产身份或产品声明；源／目标以明确locator及source-only plan绑定，不枚举兄弟源。
+一次性普通 User 精确十一权限为 `manager.content.read`、`manager.data_item.read`、`meta.catalog.read`、`meta.scan_task.execute`、`meta.scan_task.read`、`monitor.execution.read`、`transfer.task.create`、`transfer.task.read`、`transfer.task.execute`、`transfer.task.delete`、`system.execution_authorization.create`。管理员、个人与生产身份均不参与，产品声明保持。以明确 locator 和 source-only plan 绑定，禁枚举兄弟源。
 
 #### ORC 平坦字段与批量传输
 
-NFS／MinIO两份同物理内容源各2503行，含超JS安全整数、decimal(38,9)、NULL／空值／binary。核深扫、Meta原生类型／footer行数／源版本、三页精确值及尾页、真实下一页／原件；两次真实Transfer各以1000行批次写Parquet，产品镜像内独立PyArrow完整回读所有字段／数值／缺失mask／Decimal精度。
+双存储各一份同字节源、每源 2503 行，含超 JS 安全整数、decimal(38,9)、NULL／空值／binary。核深扫、原生类型／footer 行数／源版本、三页及真实下一页。两次 Transfer 各按 1000 行写 Parquet，按共用规则全量回读，另核缺失 mask。
 
 #### ORC 嵌套对象与数组只读
 
-双存储各另加43行struct/list文件，不增身份／引擎／服务／Job。核Meta完整类型树、三页全43行／NULL与空集合、实际下一页／下载、对象与数组详情逐项精确值，保四分页＋两详情截图；源字节／Meta不变。原平面源／下载／两次Transfer全回读保留；嵌套只证结构／分页／详情／原件，同轮平面搬运不认证嵌套批量。
+双存储各加 43 行 struct/list，只读核完整 Meta 树、三页全值、NULL／空集合、真实下一页及对象／数组详情。四分页、两详情截图。原件按双存储规则，Transfer 仍仅用平坦源。
 
 #### ORC 源变化与读取限制
 
-Runtime封闭`ORC_SOURCE_CHANGED`映射Manager `409/preview_source_refresh_required`及既有i18n，不解析本地化异常。Native decoder／Common批量reader仍拒Map／Union；嵌套`OpenTableReader`在任何行读取前拒绝，单选标量列也不绕过。`validation=footer`不证全部数据页，扩展Hosted须按新源码／产物独立认定。
+Runtime `ORC_SOURCE_CHANGED` 映射 Manager `409/preview_source_refresh_required` 及现行 i18n，禁止解析本地化异常。Native decoder／Common reader 拒 Map／Union，`OpenTableReader` 在读行前拒嵌套（含标量投影）。`validation=footer` 仅证 footer；扩展 Hosted 按新源码／产物认定。
 
 #### ORC 清理与报告
 
-沿公共收尾核本人任务／物理产物、源／Meta 保持及设施清理。归档`manager-orc.json`、`manager-orc-browser.json`、两平面＋两嵌套原件／Meta／截图，与`online-report.json`及源码绑定；缺真实报告不回填Hosted通过。
+清理核本人任务及精确物理产物；源／Meta 按公共保真核验。`manager-orc.json`、`manager-orc-browser.json`、四原件／Meta／截图绑定 `online-report.json` 与源码。
 
 #### ORC 分层验证与历史证据
 
-GeoPython、六Go owner、Manager／Online runner及既有CI登记分层认定，不增Job／suite：
+GeoPython、六 Go owner、Manager／Online runner 各按既有 CI 登记验证。
 
 | 固定源码／实际Job | 结论与限制 |
 | --- | --- |
-| `c16d563fc2e177521f3924b36b56c9bfc8cce18d`／122074622494 | [平坦读取与搬运](../evidence/资源读取与预览历史证据.md#orc-单文件只读分页与批量读取--nfsminio-普通-user-hosted-t4)：两源2503行／两Parquet任务；前三轮失败、旧预检漏Transfer、本地T2失败与Linux结果分别保留。 |
-| `f947636548da8055f7f9cd68c797e6979a1514cd`／122242512428 | [嵌套只读](../evidence/资源读取与预览历史证据.md#orc-对象与数组只读预览--nfsminio-普通-user-hosted-t4)：首轮页面size未初始化失败／准备复验取消保留；详情值由DOM证明，动画帧不是稳定视觉证据。 |
+| `c16d563fc2e177521f3924b36b56c9bfc8cce18d`／122074622494 | [平坦读取与搬运](../evidence/资源读取与预览历史证据.md#orc-单文件只读分页与批量读取--nfsminio-普通-user-hosted-t4)，两源／两 Parquet，前三轮失败、预检漏 Transfer 和本地／Linux T2 差异见证据。 |
+| `f947636548da8055f7f9cd68c797e6979a1514cd`／122242512428 | [嵌套只读](../evidence/资源读取与预览历史证据.md#orc-对象与数组只读预览--nfsminio-普通-user-hosted-t4)，首败页面 size 未初始化，准备复验取消，详情值据 DOM。 |
 
-源变化／坏输入／预算归Native，嵌套reader拒绝（含标量投影）归Common T1，不冒充Hosted故障注入／搬运。Map／Union、加密／ACID／whole、ORC写出／上传界面、任意源目标及容量未覆盖；原始产物／清理及失败查所链证据，不外推固定版本。
+源变化、坏输入、预算限 Native；嵌套 reader 拒绝（含标量投影）归 Common T1。Hosted 未验故障注入、嵌套搬运、Map／Union、加密／ACID／whole、ORC 写出／上传界面、任意源目标及容量。
 
 ### Feather V2 基础标量独立 Hosted
 
-阅读导航：[身份与基础标量](#feather-身份与基础标量) · [时间字段](#feather-时间字段) · [日期与定点小数](#feather-日期与定点小数) · [清理与未覆盖项](#feather-清理与未覆盖项) · [分版本证据](#feather-分版本证据)。产品规则归[Feather正式契约](../../builtin-formats/列式文件与数据容器.md#feather-v2-单文件只读)，各扩展同`native-table-feather`，固定版本分别认定。
+[身份与基础标量](#feather-身份与基础标量) · [时间](#feather-时间字段) · [日期与小数](#feather-日期与定点小数) · [清理与边界](#feather-清理与未覆盖项) · [分版本](#feather-分版本证据) · [格式契约](../../builtin-formats/列式文件与数据容器.md#feather-v2-单文件只读)。各扩展共用 `native-table-feather`。
 
 #### Feather 身份与基础标量
 
-沿[公共准备与身份差异](#文件读取-case-的公共准备与收尾)复用NFS／MinIO／GeoPython／Transfer，消费十一项／准备十三项，不改个人身份。各存储三codec（无压缩／LZ4／ZSTD），每源2503行、多Arrow record batch，含四种有符号整数、bool、float32/64、Unicode／binary／nullable与空值区别。初始化员有界deep后签精确单文件metadata Grant；公开Meta只结构，Manager受保护预览核编码profile／真总数／源版本，API页1／2／126及真实下一页留响应／截图。
+沿[公共准备与身份差异](#文件读取-case-的公共准备与收尾)，初始化有界 deep 后签单文件 metadata Grant。双存储×无压缩／LZ4／ZSTD，每源 2503 行、多 Arrow batch，核四种有符号整数、bool、float32/64、Unicode、binary、nullable／空值。Manager 核 profile、真总数、源版本、API 页 1／2／126 及真实下一页。
 
-原件按公共存储差异逐源核：三MinIO API／真实按钮完整字节；三NFS下载403 JSON、无附件／能力关闭，仍核完整预览／Transfer。Owner／browser v2分存两类结果。普通User实际Transfer→精确Parquet，独立物理reader全核六成果15018行／类型／nullable／值，不以页样本代连续读取。
+Owner／browser v2 留三份 MinIO 原件与三份 NFS 拒绝。六 Parquet 共 15018 行按公共判据回读。
 
 #### Feather 时间字段
 
-同六源／权限，Meta核单位／源时区／可空性，Manager核完整ISO，六Parquet独立核逻辑类型／原整数／NULL。样例含秒时刻、日末纳秒、本地时间戳、纪元前／最小纳秒计数、纽约夏令时回拨双瞬间及固定偏移；秒→毫秒溢出仅确定性验证。
+同六源／权限。Meta 核单位／源时区／可空性，Manager 核完整 ISO，Parquet 核逻辑类型／原整数／NULL。含秒时刻、日末纳秒、本地时间戳、纪元前／最小纳秒、纽约夏令时回拨双瞬间及固定偏移。秒→毫秒溢出限确定性验证。
 
 #### Feather 日期与定点小数
 
-同六源，Meta／Manager核原生日期、Decimal128/256精度／scale／nullable；API及实翻页逐值比纪元前／闰日／null／尾零。Parquet独立逐行核DATE／DECIMAL逻辑类型／精度／scale／值。
+同六源，Meta／Manager 核原生日期和 Decimal128/256 精度／scale／nullable。API／实翻页比纪元前、闰日、null、尾零，Parquet 逐行核 DATE／DECIMAL 逻辑类型及精确值。
 
 #### Feather 清理与未覆盖项
 
-沿[公共收尾](#文件读取-case-的公共准备与收尾)核六源字节保持、撤权隐藏、六任务 404、六源／六成果／目标 marker 删除；无派生缓存／新内容授权准入。源变化／不支持类型／预算拒绝分列确定性与Native，不替跨模块权限／容量。Feather V1／IPC stream／unsigned／嵌套／dictionary／duration／写出未支持。
+沿[公共收尾](#文件读取-case-的公共准备与收尾)，另核六任务 404、六源／六结果／marker 删除。无派生缓存或新内容源授权准入。源变化／类型／预算拒绝归确定性或 Native，跨模块权限与容量未验。Feather V1／IPC stream／unsigned／嵌套／dictionary／duration／写出未支持。
 
 #### Feather 分版本证据
 
-- [基础标量](../evidence/资源读取与预览历史证据.md#feather-v2-基础标量只读--独立-hosted-t4)：首轮正负零oracle失败、Transfer preflight缺口及修复结果保留；旧双存储均下载不替现行NFS拒绝。
+- [基础标量](../evidence/资源读取与预览历史证据.md#feather-v2-基础标量只读--独立-hosted-t4)，保正负零 oracle 首败及 Transfer 预检修复。旧版双存储下载与现行 NFS 拒绝分列。
 - [日期／定点小数](../evidence/资源读取与预览历史证据.md#feather-v2-日期和定点小数)：只证当轮DATE／DECIMAL，保相关CI失败，不追认时间戳转存。
-- [时刻／时间戳](../evidence/资源读取与预览历史证据.md#feather-v2-时刻与时间戳--正式-hosted)：首轮NFS403后退出与修订正式复验分开，首轮未进页面／物理Parquet回读。
-
-各类型按固定版本分别认定，不由基础轮追认后继扩展。
+- [时刻／时间戳](../evidence/资源读取与预览历史证据.md#feather-v2-时刻与时间戳--正式-hosted)，首轮 NFS 403 后退出，页面／物理 Parquet 仅见正式复验。
 
 ### CSV/TSV GB18030 独立读取设置 case
 
 阅读导航：[身份与来源准备](#gb18030-身份与来源准备) · [结构与内容投影](#gb18030-结构与内容投影) · [页面读取与原件](#gb18030-页面读取与原件) · [清理与能力边界](#gb18030-清理与能力边界) · [分层验证与历史证据](#gb18030-分层验证与历史证据)。
 
-`delimited-read-settings`沿[公共准备](#文件读取-case-的公共准备与收尾)使用NFS／MinIO，产品仅Common Go CSV／TSV reader，物理worker只备／核／删本轮源，无新Runtime或解码路线；格式规则归[表格与矢量交换](../../builtin-formats/表格与矢量交换.md)。
+`delimited-read-settings` 用 NFS／MinIO、Common Go reader，物理 worker 只备、核、删源。[公共准备](#文件读取-case-的公共准备与收尾) · [表格与矢量交换](../../builtin-formats/表格与矢量交换.md)
 
 #### GB18030 身份与来源准备
 
-消费仍十项，初始化仅此case十三项，含既有`meta.scan_task.execute`、`meta.scan_task.read`，不改个人／生产账号。两存储各CSV／TSV两份，每源25行、四字节字段名／数据与引号内CRLF；初始化有界basic后签既有精确单文件Grant。
+沿消费十／准备十三权限，准备者含 `meta.scan_task.execute/read`，basic 后签精确单文件 Grant。双存储各一 CSV／TSV，每源 25 行，含四字节字段名／数据及引号内 CRLF。
 
 #### GB18030 结构与内容投影
 
-公开Meta只结构，不含行数／读取设置／源hash／访问索引。完整编码／表头／精确行数／源hash及无源字节索引，由受保护Manager `data.item_meta`核，不扩目录投影／权限。
+按公共投影边界，受保护的 Manager `data.item_meta` 核编码、表头、精确行数、源 hash 及无源字节索引。
 
 #### GB18030 页面读取与原件
 
-真实设置提交`encoding=gb18030`，核25行20＋5、无头26行20＋6／保首记录、普通刷新继承／重开／恢复头。API与真实原件按钮分别核完整字节／大小／SHA256。
+实页提交 `encoding=gb18030`，核有头 25 行（20＋5）、无头 26 行（20＋6）及首记录保留，刷新／重开／恢复表头。两个存储均核原件。
 
 #### GB18030 清理与能力边界
 
-按[公共收尾](#文件读取-case-的公共准备与收尾)撤 Grant 并核隐藏、精确源及设施清理；无派生，不代 Transfer 批量 T4。
+沿[公共收尾](#文件读取-case-的公共准备与收尾)核撤权隐藏及四源删除；零派生，Transfer 批量 T4 另验。
 
 #### GB18030 分层验证与历史证据
 
-公共 Runner、受影响 System Go T1 及原 case 登记覆盖；分层证据：
+Runner、System Go T1 及现行登记按层级验收。
 
 | 范围 | 结论与限制 |
 | --- | --- |
@@ -280,81 +277,78 @@ GeoPython、六Go owner、Manager／Online runner及既有CI登记分层认定�
 | [失败与修正](../evidence/资源读取与预览历史证据.md#gb18030-独立-hosted-的失败记录与-meta-完整名修正) | 前三轮Tenant ID类型／误用公开投影／重复全名，第四轮会话轮换旧API凭据401保留，修复／清理不改通过。 |
 | [第五轮正式结果](../evidence/资源读取与预览历史证据.md#gb18030-独立正式-hosted-通过与产物复核) | `b362628e725fc8e2fd95264b7bc06b941ea541c4`／Job128749505328：四源设置／分页／原件／全清理，字库缺字／截图浮层／本地失败保留。 |
 
-不认证编码写出、国家标准版本全符合或更多样本；各轮产物／范围按证据正文。
+编码写出、国家标准版本全符合和更多样本未验。
 
 ### FileGDB 实际页面导出
 
-`filegdb-export`用隔离PostGIS、GeoPython产品镜像。初始化用户扫描并签精确读Grant；同一消费用户授予前经Gateway提交每个精确表必须403，且无会话／execution UUID／下载入口。随后真实页面分别导出3857点、4326 MultiLineString／MultiPolygon，三份`.gdb.zip`各仅单图层；核Monitor执行归属／下载字节哈希／截图。同Tenant另一普通用户有导出读取权限仍须拒绝其会话及下载。独立GDAL解包核源CRS、XY、多部件边界、内环／标量／null：线顶点序不变，面允许环起点／方向变化。按公共导出收尾，与NFS FileGDB读授权分开报告。
+`filegdb-export` 用隔离 PostGIS 和 GeoPython 产品镜像。两种 FileGDB 均核同 User 签 read 前经 Gateway 提交 403、零会话／execution UUID／下载入口；获权后各几何一单图层 ZIP、Monitor 归属、hash、截图以及同 Tenant 有读取权的旁观者仍被拒。OpenFileGDB oracle 核 CRS、XY、多部件、内环、标量与 null，线序固定，面允环起点／方向变化。PostGIS 输出 3857 点、4326 MultiLineString／MultiPolygon，NFS FileGDB 读取另验。
 
-两种FileGDB case共用执行前撤权断言：仅归属已证的Linux Hosted，用现有进程工具／pidfd暂停唯一Transfer bounded Worker；提交202后Monitor须证pending、attempt=0、未开始。原初始化用户撤销精确Grant并复核未领取，恢复同一进程后须attempt=1在来源授权preparation失败，公开计数不报告内容IO；会话failed、无download_url，文件409、重提403、源不变。异常也恢复原进程，确定性核暂停／恢复／中途异常；不改配置、增权或操作开发进程。该API拒绝不证明浏览器失败页、物理零读或缓存。
+两套均验执行前撤权。仅当轮 Linux Hosted 以 pidfd 暂停归属已证的唯一 Transfer bounded Worker。提交 202 后须 pending／attempt=0／未开始，撤 Grant 后仍未领取。恢复同进程后 attempt=1 在来源授权 preparation 失败，公开计数不报内容 IO，会话 failed、无 download_url，文件 409、再提交 403、源不变。异常亦复原，确定性核暂停／恢复／异常。开发进程、配置和权限沿原边界，失败页／物理零读／缓存另验。
 
-Owner v5须含独立`execution_revocation`、每表无Grant拒绝、原三页面／清理及browser v3绑定；旧v3不证撤权。运行中途撤权／自然到期、其他引擎、ZM／多层／复杂字段／容量不因此扩展。
+两套 Owner v5 绑定 browser v3，核 `execution_revocation`、各表无 Grant 拒绝、三页面与清理。旧 v3 缺撤权证据。运行中撤权／到期、其他引擎、ZM／多层／复杂字段及容量未验。
 
 ### MySQL FileGDB 实际页面导出
 
-`filegdb-mysql-export`沿上节页面／OpenFileGDB oracle／授权与撤权流程；唯一新增夹具为独占临时MySQL：既有T2固定镜像、随机loopback端口、tmpfs及仅可读三表账号，不连个人Business。初始化13项／消费6项／同Tenant旁观1项权限不变。
+`filegdb-mysql-export` 沿上节授权、页面及 OpenFileGDB oracle。独立 MySQL 用 T2 固定镜像、随机 loopback、tmpfs 和三表只读账号。准备 13／消费 6／同 Tenant 旁观 1 项权限。
 
-三InnoDB普通表分别点3857、复线／含内环复面4326，各三行含中文／空串／null、布尔／小数／空几何；身份为server→database→table，保留数据库轴序／CRS，视图／自定义SQL由guarded reader拒绝。独立注册／快照／运行／清理，不借PostGIS schema或历史通过。
+三 InnoDB 普通表各三行，分别点 3857、复线与含内环复面 4326，含中文、空串、null、布尔、小数、空几何。保 server→database→table 身份与数据库轴序／CRS，guarded reader 拒绝视图／自定义 SQL。独立核注册、快照、执行和清理。
 
-同Owner v5／browser v3绑定case与source_engine_type，旧v4不证MySQL。`business/scripts/online-manager-mysql-fixture.sh`的start／精确快照／stop须核case及容器归属，保留 Registry／GeoPython 及部署清理，原进程工具／身份／Runner／登记核接线。
+报告绑定 case／source_engine_type，v4 缺 MySQL。`business/scripts/online-manager-mysql-fixture.sh` 启停／快照核 case 和容器归属，另核 Registry、GeoPython／部署清理、进程工具与登记。
 
 ### TIFF 无定位小图的 COG 布局回归
 
 导读：[MinIO 小图](#tiff-minio-无定位小图) · [NFS 自然到期](#tiff-nfs-渲染与自然到期) · [MSK 组成](#tiff-msk-组成扩展) · [清理与边界](#tiff-清理与共同边界) · [证据](#tiff-分版本证据)。
 
-`native-raster-media`保持原十项消费权限、预算及IMG／JPEG2000／四种GRD／原四COG；Hosted 服务范围按前述 case 准备要求限定。子报告`addp.manager-raster-media/v2`、页面`addp.manager-raster-media-browser/v4`；COG规则见[TIFF布局提示](../../builtin-formats/媒体与地图数据集.md#tiff-云优化布局提示)。
+沿栅格媒体公共身份、预算及报告，保留 IMG／JPEG2000、四 GRD 和原四 COG 回归。[TIFF 布局提示](../../builtin-formats/媒体与地图数据集.md#tiff-云优化布局提示)
 
 #### TIFF MinIO 无定位小图
 
-自建240×120 Classic TIFF COG，Float64/NaN、512瓦片、DEFLATE、无CRS／网格／overview。不上传个人成果或提交该小图生成；保留既有非定位可选转换按钮，无地图不等于无按钮。
+240×120 Classic TIFF COG，Float64／NaN、512 瓦片、DEFLATE，无 CRS／网格／overview。仅留非定位可选转换按钮，禁用个人成果或提交生成。
 
-- **物理**：GDAL完整COG验证0错误／0警告；独立公式核28,800值、35 NaN／完整mask、块尺寸／空CRS／空网格／零overview及原大小／SHA，源改写后重签哈希收据仍拒绝。
-- **刷新**：同User经Gateway精确item同步刷新，核请求／响应、前后Meta结构／扫描时间／独占源scan execution，`full_name`／指纹／item ID不变。`storage.last_modified_at`按带时区同一时刻比，其他attributes／源字节不变。Manager受控事实为`tiff/cog/true/heuristic`、240×120、tiled=true／overview=false、无spatial，与公开Meta分存。
-- **页面／原件**：真实属性／预览核同源240×120单页、Range206、完整Float64灰阶／透明NoData、无地图；API／按钮交付同一single TIFF。重开仍核零生成／业务失败／警告及源／Meta不变，显式刷新除外。
+- **物理。** 独立公式核 28,800 值、35 NaN、完整 mask／布局；GDAL 验证零错误／警告。核源大小／SHA，拒改源后重签 hash 回执。
+- **刷新。** 同 User 经 Gateway 精确刷新，核 Meta 结构、扫描时间和独占源 execution。`full_name`／指纹／item ID、其余 attributes 与字节保持，`storage.last_modified_at` 比实际时刻。Manager 另核 `tiff/cog/true/heuristic`、尺寸、tiled、无 overview／spatial。
+- **页面。** 单页 Range 206，核全 Float64 灰阶、透明 NoData、无地图及同一 single 原件。重开零生成／业务失败／警告。除显式刷新外源与 Meta 保持。
 
 #### TIFF NFS 渲染与自然到期
 
-`nfs_tiff_authorization`将同SHA小图复制至本轮只读NFS；仅初始化用户增加`meta.scan_task.execute`／`meta.scan_task.read`单目录深扫。短签／收回精确metadata授权取得正式DataItem ID，消费仍十项、同一普通API会话：
+`nfs_tiff_authorization` 用同 SHA 只读副本。初始化另加 `meta.scan_task.execute`／`meta.scan_task.read`，单目录深扫后短签并撤精确 metadata Grant，取得 DataItem ID。消费十权限。
 
-- **授权与投影**：仅metadata时Meta／preview200、结构白名单、无内容地址／摘要／统计、Range403；加精确read后完整preview／Range206；撤read保metadata白名单，撤metadata后Meta／preview404、Range403。只增本轮精确read命令，不增目标；根报告核全状态，异常仅清本轮命令。
-- **独立到期**：沿原90秒read核Range 403→206→403，正向核Content-Range／实际字节；有效时真实Console核同账号、Range与完整灰阶／透明像元。自然到期后Meta／preview404，正式历史须证已到期、无撤销记录，不以手动撤权代替。
-- **capability边界**：上述五阶段沿原普通User核capability状态及no-store；不可见404、metadata_only最小投影无内容／视图／产物事实，read核完整raster事实。无空间范围仍unavailable，不据此声称地图就绪。
-- **真实阶段页面**：仅元数据、撤read保元数据、全撤及自然到期分别在状态切换后打开真实Console，逐项核中／英文首次打开和重新加载。前两者明确metadata_only且属性single，无影像、下载、统计及快显；后两者须实际观察精确目标祖先链404，持久显示资源不可访问说明，无Axios英文弹窗、请选择数据空态或旧内容。页面重新打开证明不外推为原标签页无刷新自动收权。原read阶段继续独立核240×120完整像元。
-- **报告与预期拒绝**：阶段页面使用 `addp.manager-tiff-permission-browser/v1`，每阶段四次观察须有语言、打开方式、同普通User身份、精确请求／状态、DOM断言及PNG截图；缺任一阶段证据整套失败。只将该阶段精确祖先链GET404及由它产生的限定错误诊断计为预期，其余HTTP／页面异常仍失败，不全局忽略404或console.error。沿既有授权阶段取证，不新增Grant、权限、服务、suite或预算；新报告仅是验收要求，不表示已执行Hosted。
-- **隐藏引擎定位**：全撤／到期后目标引擎从可见列表消失，仍须通过正式 locator 的 Meta 祖先事实进入持久提示。Console 组件回归同时覆盖其他引擎可见和列表为空，保留目标引擎仍可见但祖先／预览404的原用例；Hosted observer 的精确响应匹配、状态码与报告要求不放宽。
-
+| 阶段 | 独有断言 |
+| --- | --- |
+| 签撤与 capability | 仅 metadata 时 Meta／preview 200、Range 403，白名单排除内容／统计／产物。加精确 read 后完整 preview／Range 206，撤 read 回白名单，全撤后 Meta／preview 404、Range 403。五阶段核 capability／no-store；无范围保持 unavailable，异常只清本轮精确命令。 |
+| 90 秒自然到期 | Range 403→206→403，有效时核 Content-Range、字节与实页灰阶／透明像元；到期后 Meta／preview 404，历史只记到期。 |
+| 四阶段实页 | 仅元数据、撤 read、全撤、到期均验中英文首次打开与重开。前两者 single／metadata_only，无影像／下载／统计／快显；后两者祖先链 404、持久不可访问，无 Axios 英文弹窗、空态或旧内容。有效 read 另核 240×120 全像元，重开与原页自动撤权分证。 |
+| 隐藏引擎与报告 | `addp.manager-tiff-permission-browser/v1` 每阶段四次，存语言、路径、User、请求状态、DOM／PNG。只允许当次祖先链 GET 404 和限定诊断。全撤／到期后引擎隐藏，以正式 locator 及 Meta 事实提示。组件回归保其他引擎存在／列表为空／引擎仍见但祖先或预览 404 三种。原权限、服务及预算保持。 |
 
 #### TIFF MSK 组成扩展
 
-MSK／四成员复用组成验收，正式Meta DataItem指纹＋System完整boundary hash为准入依据，不按扩展名／文件数拼授权边界；核精确扫描身份／成功终态后才签整项read。每成员依次核授权前403、授权后完整Range206（大小／Content-Range／SHA）、源仍在时撤权后403；跨DataItem借sidecar400，计数相等不替single／multi完整组成。
+MSK／四成员以正式指纹与完整 System boundary hash 绑定，精确扫描成功后授整项 read。逐成员核 403→完整 Range 206（大小／Content-Range／SHA）→源在场时撤权 403。跨 DataItem 借 sidecar 返回 400，逐成员核完整组成与身份。
 
 | 专项 | 独有组成、扫描与物理断言 |
 | --- | --- |
 | `nfs_tiff_msk` | 两份字节相同的有定位TIFF，一份带真实`.tif.msk`。独立公式核全部65,536 Int32、NoData／CRS／仿射；无mask仅1无效，有mask257无效。single与multi分离，主image required=true、mask=false。`scan_progress.files_discovered=3`／`directories_discovered=1`，两个total_known=true，`items_planned/items_completed/items_succeeded=2`、`items_failed=0`、`phase=finalizing`，`metadata.items_scanned=2`；原初始化User／成功终态写入`nfs_tiff_msk.scan`，缺计数／额外项／未完成均签发前拒绝。生成额外一COG，核完整数值／mask／空间／布局及删除后对象缺失。 |
 | `nfs_tiff_sidecars` | 一TIFF＋同basename HDR／TFW＋完整主名追加PAM，另有相同主字节single对照，不用个人SRTM。主TIFF无定位，TFW给固定网格、PAM给EPSG:4326、HDR给完整可选成员；主image必需，header／world_file／auxiliary_metadata显式可选，single仍无定位。扫描恰5物理文件／1目录／2逻辑项全成功，System事实与Meta完整对应；五成员逐项Range。额外一COG核65,536 Int32、1 NoData、完整mask／TFW网格／PAM CRS／布局；TFW／PAM缺失或变化不能因主图可读而通过，HDR核组成／组件版本／原字节。 |
 
-正式组成、授权回执、执行／像元和删除证明分别归档。
-
 #### TIFF 组成的浏览器画布断言
 
-MSK／四成员均在授权有效、成果未删时开真实Console快显。独立公式将EPSG:4326网格转Web Mercator像素，核真实OpenLayers源投影／范围及WebGL postrender RGBA：有效区可见、范围外透明；MSK 16×16无效区中心透明、邻近可见，四成员同位置可见。重开复用同成果再核、实际COG Range206、零生成／业务失败／警告，元数据／原生mask不代显示。
+有效授权且成果在场时，Console 用独立公式核 EPSG:4326→Web Mercator、OpenLayers 投影／范围、WebGL postrender RGBA。有效区可见、范围外透明，MSK 16×16 中心透明且邻近可见，四成员同位可见。重开同成果须真实 Range 206、零生成／失败／警告。
 
-`addp.manager-tiff-composition-browser/v1`绑定run／profile／普通身份／源locator／item／成果ID／URL，缺失／错误即失败并收权清理。本地反例须拒强制不透明mask、移出预期地图、错误网格／mask报告。
+`addp.manager-tiff-composition-browser/v1` 绑定 run／profile／身份／源 locator／item／成果 ID／URL，缺项或错误即失败并收权。本地反例拒不透明 mask、移出地图预期范围及错误网格／mask 报告。
 
 #### TIFF 清理与共同边界
 
-按[公共收尾](#文件读取-case-的公共准备与收尾)，授权／Range／像元／生成独立报告。MSK／四成员各一额外COG，不改变小图禁提交生成；IMG／JPEG2000原四COG仍核缓存、任务／成果／物理删除及模式恢复。
+沿[公共收尾](#文件读取-case-的公共准备与收尾)分存授权、Range、像元及生成证据。MSK／四成员各增一 COG，小图零生成。原四 COG 另验缓存、删除与模式恢复。
 
-本地页面／Runner／Native／T1／T2／历史截图不替Hosted，单文件／两成员MSK不替四成员；MSK／四成员各须新增Hosted证明，运行单独确认。BigTIFF、任意布局／容量、Float64地图及专业影像生产未覆盖。
+固定证据按单文件、MSK、四成员认定。BigTIFF、其他布局、容量、Float64 地图及专业影像生产未验。
 
 #### TIFF 分版本证据
 
 | 范围 | 最小证据与未覆盖项 |
 | --- | --- |
-| MinIO小图 | [布局修复与限定Hosted](../evidence/资源读取与预览历史证据.md#tiff-cog-布局误判--有界格式与未知状态修复)，正向与overview反例分开认定。 |
+| MinIO 小图 | [限定 Hosted 与布局修复](../evidence/资源读取与预览历史证据.md#tiff-cog-布局误判--有界格式与未知状态修复)，正例与 overview 反例分列。 |
 | 刷新／NFS单文件 | [页面、Range与自然到期](../evidence/资源读取与预览历史证据.md#nfs-tiff-渲染授权自然到期与清理--hosted-t4)，首败与最终范围按正文。 |
 | MSK本地／准备 | [接入](../evidence/资源读取与预览历史证据.md#msk-纳入-tiff-完整组成2026-11-12) · [本机实操](../evidence/资源读取与预览历史证据.md#msk-singlemulti-本机普通用户实操与清理2026-11-12) · [自动化入口](../evidence/资源读取与预览历史证据.md#msk-自动化验收入口与本地门禁2026-11-12) · [迁移阻断](../evidence/资源读取与预览历史证据.md#tiff-285-已应用迁移被原位修改--system-启动阻断2026-11-12)。 |
-| MSK／四成员 Hosted | 固定源码 `ec48ca2d7114363093a767429ee66fd77543860f` 的组成授权、成员 Range、MSK 透明掩膜、四成员 COG 定位、首次显示／重开及撤权清理均通过。[本轮验收证据](../evidence/资源读取与预览历史证据.md#tiff-hidden-engine-hosted-20261118) · [历史首轮计数失败](../evidence/资源读取与预览历史证据.md#msk-hosted-计数失败与修复后待验2026-11-13)。 |
+| MSK／四成员 Hosted | `ec48ca2d7114363093a767429ee66fd77543860f` 通过组成授权、成员 Range、MSK 透明、四成员定位、首次显示／重开及撤权清理。[复验](../evidence/资源读取与预览历史证据.md#tiff-hidden-engine-hosted-20261118) · [首轮计数失败](../evidence/资源读取与预览历史证据.md#msk-hosted-计数失败与修复后待验2026-11-13) |
 
 ### ENVI 双文件 COG（限定 Hosted 已验收）
 
@@ -362,41 +356,39 @@ MSK／四成员均在授权有效、成果未删时开真实Console快显。独�
 
 #### ENVI 身份与来源
 
-`native-envi`沿[公共准备](#文件读取-case-的公共准备与收尾)，不启动模型／文档／点云。消费十权限，源初始化十一项加`meta.scan_task.execute`／`meta.scan_task.read`为十三项，不扩其他case／真实账号／角色／Grant。NFS首次`envi`有界扫及组成／头版本变更重扫归初始化，MinIO归消费者；逐次记存储／范围／阶段／身份／execution，不用已禁Deny。
+`native-envi` 沿[公共准备](#文件读取-case-的公共准备与收尾)。准备者含 `meta.scan_task.execute`／`meta.scan_task.read`。按存储和阶段留扫描身份、范围及 execution，禁旧 Deny。
 
-NFS／MinIO各三份独立256×256三波段Byte：BSQ/WGS84、BIL/UTM50N、BIP无定位。核`media/envi/multi`、唯一双ref／完整扫描／原尺寸／两SHA；Meta仅结构／CRS，refs／尺寸／hash／extent由同User经Manager受控取回并分存。准入见[ENVI正式规范](../../builtin-formats/媒体与地图数据集.md#envi-双文件只读)。
+双存储各三份 256×256 三波段 Byte，BSQ／WGS84、BIL／UTM50N、BIP 无定位。核 `media/envi/multi`、唯一双 ref、扫描完整、尺寸及两 SHA。[ENVI 正式规范](../../builtin-formats/媒体与地图数据集.md#envi-双文件只读)
 
 #### ENVI 精确组成授权
 
-六精确项仅用完整双文件read及必要metadata、不混节点Grant。分离办理用户核System完整组成、批准后，以真实扫描`item_id`的正式locator消费；缺item_id的400不算拒权。未批／全撤后主项隐藏、详情404，原件下载拒绝；批准后ZIP两原件逐字节／hash匹配。浏览器分别核结构投影／受控内容／ZIP，不向公开Meta索取refs／尺寸／hash／extent。
+独立办理者核 System 完整边界，六项各限双文件精确 read 与必要 metadata。消费用实际 `item_id`，缺 ID 的 400 单列。未批／全撤后隐藏、详情 404、下载拒绝，获批核完整 ZIP。Meta 结构与 Manager refs／尺寸／hash／extent 分存。
 
 #### ENVI MinIO 持续节点授权
 
-节点／service 根／授权页的阶段、范围和版本统一沿[MinIO 授权专项](授权与共享.md#minio-持续-bucketprefix-授权2026-11-04)，不在格式 case 复述矩阵。v4 原 `minio_node_scope`在六精确项前，复用同 Tenant／消费／办理和 MinIO，仅六临时副本；核 metadata 无内容、本级／递归／未来项／相邻拒绝、撤 read 保独立元数据、真实 item_id 及完整 ZIP。
-
-`minio_node_scope`保命令／检查／清理；有效命令显式撤，到期只核主体／节点／动作／历史，不补造撤销。失败也核所有来源 0、详情隐藏、六副本删除及原输入不变；根／页面的新阶段不替原节点六项。
+v4 `minio_node_scope` 在六精确项前，以同 Tenant／身份／MinIO 六临时副本核 metadata 无内容、本级／递归与未来项、相邻拒绝、撤 read 保 metadata、实际 ID／ZIP。成败均清有效来源，核来源零、详情隐藏、副本删除、原输入保持，留命令及检查。到期仅核历史，根及授权页另验。[MinIO 节点授权](授权与共享.md#minio-持续-bucketprefix-授权2026-11-04)
 
 #### ENVI COG 与缓存
 
-四定位源经正式action、当前User来源与独立目的EA生成COG，逐份核196608值／mask、CRS／网格／布局、HTTP／物理hash及Range。两无定位BIP仅原件／内容，无地图／直接图片解码／COG动作。真实Console核三色像元／属性／边界／ZIP／截图，重开同缓存、零额外生成。
+正式 action 以当前 User 来源和独立目的 EA 生成四定位 COG，逐份核 196608 值、mask、CRS／网格／布局、HTTP／物理 hash 及 Range。两无定位 BIP 限原件／内容。实页核三色像元、属性、边界及重开复用、零新生成。
 
-原件按钮沿当前User认证读取，authenticated-fetch／Blob保存；逐项核同账号、无Cookie／URL凭据、精确locator／完整ZIP与`current_user_download_verified=true`。Blob URL不是服务端入口，API不代按钮。
+原件交付沿公共判据核完整 ZIP，按钮须以当前 User authenticated-fetch／Blob 核账号、精确 locator 及 `current_user_download_verified=true`。Blob URL 限本地保存，禁 Cookie／URL 凭据。
 
 #### ENVI 撤权恢复与组成变化
 
-每源撤read须原件403／Meta404／COG缓存拒绝；按同完整清单重批，恢复原成果同Range字节、零新产物，不用旧Deny报告。双存储各BSQ改头命名并重扫，旧清单拒绝，撤旧Grant／批新后可读，最后恢复原组成并重批。同名头内容变化另拒旧COG缓存，恢复原字节并重扫才恢复。
+撤 read 核原件 403、Meta 404、COG 缓存拒绝。同清单重批，原成果 Range 字节恢复且零新产物。双存储各 BSQ 改头名并重扫，旧清单拒绝，撤旧批新后恢复，再还原组成并重批。同名头字节变化另拒旧缓存，还原重扫后恢复。
 
 #### ENVI 清理与失败
 
-沿[公共收尾](#文件读取-case-的公共准备与收尾)，ENVI按序：正式API删成果／任务并核物理对象／精确暂存输入缺失→撤完整read、核六项隐藏／404→删双存储精确源。失败先查终态实际结果，API删除后返回精确清单供物理核；创建成果前失败记`results_observed=0`，部分成果逐项核删。全部任务后只读核独占Tenant COG namespace／暂存零残留，记`artifact_residuals`。
+沿[公共收尾](#文件读取-case-的公共准备与收尾)，先删成果／任务并核物理／暂存缺失，再撤 read 核六项隐藏／404，最后删精确源。失败先核终态，零成果记 `results_observed=0`，部分成功按清单删。退出后只读核 Tenant COG namespace／暂存，记 `artifact_residuals`。
 
-退出诊断仅本部署Redpanda固定状态／末80行脱敏日志（≤8 KiB），拒其他Compose；失败记`unavailable`，不替业务／清理结论。
+诊断限本部署 Redpanda 固定状态及末 80 行脱敏日志（≤8 KiB）。读取失败记 `unavailable`，业务与清理独立判定。
 
 #### ENVI 验证与历史证据
 
-现行[Owner Runner](../../../../scripts/test/manager-envi-online.py) `addp.manager-envi/v6`、媒体页 v4；`manager-envi.json`／`manager-envi-browser.json`绑定 case、结构／内容及当前 User 下载，v2／v3 不证节点，v3／v4 不证后增根／授权工作区／NFS 刷新。
+`manager-envi.json`／`manager-envi-browser.json` 用 `addp.manager-envi/v6`／媒体页 v4，绑定 case、结构／内容与当前 User 下载。v2／v3 未验节点，v3／v4 未验后增根、授权工作区或 NFS 刷新。[Owner Runner](../../../../scripts/test/manager-envi-online.py)
 
-GeoPython 及 Common／Meta／System／Manager T1/T2 另核三交错／双端序／七实数类型、NoData／NaN／mask、漂移／改头／歧义／外部文件／非法字段／预算拒绝；两 Runner／登记只证接线，不补新 Hosted。
+GeoPython 及 Common／Meta／System／Manager T1／T2 核三 interleave、双端序、七实数类型、NoData／NaN／mask，拒漂移、改头、歧义、外部文件、非法字段及超预算。Runner／登记限接线。
 
 | 固定来源／作业 | 最小结论与版本边界 |
 | --- | --- |
@@ -404,9 +396,9 @@ GeoPython 及 Common／Meta／System／Manager T1/T2 另核三交错／双端序
 | `beb3925600d6480af5722abe1df58103a4328dcb`／126236035325 | [NFS 初始化 scan403](../evidence/资源读取与预览历史证据.md#envi-现行-nfs-初始化扫描身份修正2026-11-04正式复验待运行)，MinIO 局部／清理不证六项／页面。 |
 | `9e5a94b7e48d654cfcb844deec8d2ddb8d0f1557`／126269226975 | [v3 精确组成](../evidence/资源读取与预览历史证据.md#envi-精确双文件现行权限正式复验通过2026-11-04)：六项、原件、四 COG／缓存／页面／清理，不含节点。 |
 | `516822366b3d976a3cb7d59ba742be616fc158fa`；[41741133610／126282637030](https://github.com/pampa0629/addp/actions/runs/41741133610/job/126282637030) | [v4 节点＋原六项](../evidence/资源读取与预览历史证据.md#envi-minio-持续节点新建文件及到期独立-hosted-通过2026-11-04)：12 内容判定、5 撤回／1 到期；早期 runner 不代末次清理修正后完整重跑。 |
-| `f8da295bbdce679ef0170abe3cb452727c420bed`；[根／授权页正式证据](../evidence/数据保护与执行血缘历史证据.md#minio-service-根导航完整-hosted2026-11-15) | 后继根 API 六项、节点六项、System 授权页七项及原 ENVI／COG／浏览器／NFS 定向刷新／领域和设施清理通过；只证授权页＋消费 API，不新增消费者导航页交互，也未新增实故障注入。 |
+| `f8da295bbdce679ef0170abe3cb452727c420bed`，[根／授权页](../evidence/数据保护与执行血缘历史证据.md#minio-service-根导航完整-hosted2026-11-15) | 根 API 六项、节点六项、System 授权页七项，原 ENVI／COG／实页、NFS 定向刷新及双层清理通过。消费者导航页与新增实故障注入未验。 |
 
-Byte 及所列 MinIO 节点／根／授权页分别认定；不能笼统记“全部表单未验”，也不推广任意表单、其他引擎／格式、光谱／64bit 整数／复数／压缩／外部资源／导出／容量。
+任意表单、其他引擎／格式、光谱、64bit 整数、复数、压缩、外部资源、导出及容量未验。Byte、节点／根／授权页按对应固定轮认定。
 
 ### IMG 原生扫描与 COG 快显
 
@@ -414,7 +406,7 @@ Byte 及所列 MinIO 节点／根／授权页分别认定；不能笼统记“�
 
 #### IMG／JPEG2000 正文分工与来源
 
-同suite／十项消费权限、Business MinIO／GeoPython产品Runtime／唯一媒体runner，部署沿[组件分工](#部署模型转换与通用清理)。真实Meta深扫的结构与受控内容按公共规则分开核。
+沿栅格媒体公共规则，Meta 深扫结构与受控内容分验。[部署组件](#部署模型转换与通用清理)
 
 | 来源 | 固定夹具与独有断言 |
 | --- | --- |
@@ -424,15 +416,15 @@ Byte 及所列 MinIO 节点／根／授权页分别认定；不能笼统记“�
 
 #### IMG／JPEG2000 COG 与缓存
 
-各两定位源经`generate_raster_cog`共四受管TIFF／COG，逐任务核`source_format`为`img`或`jpeg2000`、原生Runtime身份、完整像元／mask／CRS／仿射、布局、API／物理hash及大小、Range前后缀／越界416。真实iframe核WGS84／UTM WebGL品红／青／黄及截图；重开同成果／execution、零额外生成，源字节／Meta与原格式身份保持。
+各两定位源经 `generate_raster_cog` 共四 COG，核 `source_format=img|jpeg2000`、Runtime 身份、全像元／mask、CRS／仿射／布局、API／物理 hash 和大小、Range 前后缀、越界 416。WGS84／UTM 实页核 WebGL 品红／青／黄，重开复用成果／execution，零新生成。源与 Meta 保真沿公共规则。
 
 #### IMG／JPEG2000 页面与原件
 
-无定位IMG／JP2／J2K须显示“不支持直接预览”，无地图／COG动作、普通图片组件或源`<img>`，不交浏览器解码。页面必须`source_image_absent=true`、`unsupported_message_visible=true`，缺失／假即拒绝。原件逐份按公共API／按钮交付核验；TIFF独立判定。
+无定位 IMG／JP2／J2K 须提示“不支持直接预览”，无地图／COG 动作／图片组件／源 `<img>`，`source_image_absent=true` 与 `unsupported_message_visible=true`。原件沿公共规则，TIFF 单列。
 
 #### IMG／JPEG2000 清理与验证
 
-公共收尾另核四成果／任务正式删除、内容 404／物理缺失及源预览模式恢复；`manager-img*.json`／`manager-jpeg2000*.json`分别归档。现行子报告`addp.manager-raster-media/v2`、页面`addp.manager-raster-media-browser/v4`，历史版本不追认新版；runner／原生门禁及既有登记核子场景／浏览器／回归接线，不增定时。
+四成果及任务正式删除，核内容 404、模式恢复及公共物理清理。`manager-img*.json`／`manager-jpeg2000*.json` 归媒体报告，Runner／Native／登记按既有触发。
 
 #### IMG／JPEG2000 历史证据与未覆盖项
 
@@ -440,13 +432,13 @@ Byte 及所列 MinIO 节点／根／授权页分别认定；不能笼统记“�
 | --- | --- |
 | IMG早期HFA | [原生链路](../evidence/资源读取与预览历史证据.md#manager-内部产物与-minio-模型入口--hosted-t4)，不证明JPEG2000。 |
 | JPEG2000首轮 | [外层成功、独立页面未过](../evidence/资源读取与预览历史证据.md#jpeg2000-初轮--hosted-外层成功独立页面复核未通过)，保留破图／旧报告漏检。 |
-| 独立媒体case | [正式收口](../evidence/资源读取与预览历史证据.md#imgjpeg2000-独立媒体栅格-case--hosted-t4)仅当轮七源／四COG／页面／清理，不追认当前报告或full；TIFF见[分版本证据](#tiff-分版本证据)。 |
+| 独立媒体 case | [Hosted 收口](../evidence/资源读取与预览历史证据.md#imgjpeg2000-独立媒体栅格-case--hosted-t4)当轮七源／四 COG／页面／清理。现行报告和 full 另验。[TIFF 证据](#tiff-分版本证据) |
 
-IMG导出／外部IGE或RRD／依赖／复数或异质波段／自定义WKT／NFS Hosted、JPEG2000外部定位或PAM／JPX组合／NFS或FTP／写出，以及任意厂商／容量未验。二者不替GRD／TIFF断言，亦不认证整轮CI／完整Manager或专业影像生产。
+未验 IMG 写出／外部 IGE／RRD／其他依赖／复数／异质波段／自定义 WKT／NFS Hosted，JPEG2000 外部定位／PAM／JPX／NFS／FTP／写出，及任意厂商或容量。GRD、TIFF、全量 CI、full 和专业生产另验。
 
 ### 部署、模型转换与通用清理
 
-`online-hosted-manager-gate.sh` 使用 GitHub Hosted Linux x86_64 disposable，按 case 准备 Infra、独占 Tenant／最小 User 与 Business MinIO Engine。凭据只在仓外当次 owner-only Secret 目录，无 macOS self-hosted 分发。组件启动与业务验收分开。[T4 专用环境](../T4-Online验收规范.md#专用环境)
+`online-hosted-manager-gate.sh` 在 GitHub Hosted Linux x86_64 按 case 准备一次性 Infra、Tenant／最小 User、Business MinIO Engine。凭据存当轮仓外 owner-only 目录，禁止分发至 macOS self-hosted。组件就绪与业务分验。[T4 专用环境](../T4-Online验收规范.md#专用环境)
 
 | 组件 | 部署归属 |
 | --- | --- |
@@ -455,71 +447,69 @@ IMG导出／外部IGE或RRD／依赖／复数或异质波段／自定义WKT／NF
 | Model3D | 正式 Linux amd64 转换器与 Runtime 产品镜像，默认入口。 |
 | GeoPython | 共享 Hosted helper 构建并启动产品镜像，NFS case 只读挂载当次夹具。 |
 
-先起 Security，标准身份夹具等待 Manager 保护投影首同步。参与服务 Build ID／Ready／源码一致才进入业务，前置失败按生命周期退出。Runtime 启动前设置 `ADDP_ONLINE_TEST_RUN_ID=manager-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`，报告与标签同 ID，缺任一输入在变更前拒绝并清凭据。生命周期模拟保留 suite 标签。
+Security 先起，身份夹具等待 Manager 保护投影首同步，核 Build ID／Ready／源码。Runtime 启动前设 `ADDP_ONLINE_TEST_RUN_ID=manager-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`，报告与标签同 ID，模拟保 suite 标签。缺输入在变更前拒绝，前置失败沿生命周期退出并清凭据。
 
-**full 共同要求。** 原普通 User 十项权限含 `manager.content.read` 下载及 `manager.data_item.update` 设置／刷新。Owner 拒权限缺项、多项或管理员角色。确定性 LAS、3 页 PPTX、PNG 贴图 DAE／3DS、IFC4 米制立方体及内嵌 DXT5 红贴图的 zlib 单 OSGB 同轮 Meta 深扫，通过正式 owner action／task 生成 COPC／PDF／GLB。模型网格、原件和报告版本见[固定断言](#表格json-与八模型固定断言)。Manager／Monitor 核同一输入输出血缘，真实 iframe 核 GLB 请求、加载与截图。
+**full 身份与夹具。** 普通 User 十权限，含下载 `manager.content.read`、设置／刷新 `manager.data_item.update`，Owner 拒缺项、多项和管理员。Meta 同轮深扫确定性 LAS、3 页 PPTX、PNG 贴图 DAE／3DS、IFC4 米制立方体、内嵌 DXT5 红贴图的 zlib 单 OSGB。正式 action／task 产 COPC／PDF／GLB，Manager／Monitor 核血缘，iframe 核 GLB 请求、加载、截图。[固定断言](#表格json-与八模型固定断言)
 
-Chromium 显式 SwiftShader 软件 WebGL 和实际绘制。只分类 `GPU stall due to ReadPixels`，诊断浏览器报告 v5 单列来源、阶段及次数，含重投影、预览和截图，不能以预览归因截图，限流条数不证明 GPU 调用或无读取。其他业务警告、错误与失败请求仍失败。重投影 T3 核像元及无 Canvas getImageData。
+Chromium 用 SwiftShader 软件 WebGL 实际绘制。报告 v5 仅分类 `GPU stall due to ReadPixels`，归档来源及重投影／预览／截图阶段和次数，禁将截图归因于预览。限流计数不证明 GPU 调用或未读取。其他业务警告、错误、失败请求均失败。重投影 T3 核像元及无 Canvas getImageData。
 
-文件 case 沿[公共收尾](#文件读取-case-的公共准备与收尾)。full 按捕获 ID 经正式 API 清产物／任务，内容和任务各 404，恢复源预览模式。禁止直接改 DB 或 Infra MinIO。十一类领域／物理清理、独立 PDF／COG 物理核验保留，最后销毁当轮应用、Business 容器、网络、卷和 Infra。确定性入口为 `make test-online-runner`／`make test-manager-online-runner`，真实入口为 `make test-online ONLINE_SUITE=manager-internal-artifact-lineage`。
+文件 case 沿[公共收尾](#文件读取-case-的公共准备与收尾)。full 按 ID 经正式 API 删十一类任务和产物，核 404、物理缺失及模式恢复，独立回读 PDF／COG。禁直改 DB 或 Infra MinIO。退出清应用、Business 容器／网络／卷和 Infra。入口 `make test-online ONLINE_SUITE=manager-internal-artifact-lineage`。
 
 ### 点云与 PPTX
 
-Fixture owner幂等准备确定性LAS／多页PPTX，Gateway真实扫描得locator／item ID／fingerprint后核：
+确定性 LAS／多页 PPTX 经 Gateway 扫描取得 locator／item ID／fingerprint。`point_cloud_copc_generation` 用 Business 源及 Manager Infra MinIO，Manager execution 留 `addp.lineage-facts/v1`。PPTX `generate_pptx_pdf` 首次触发 `pptx_pdf_generation`，Document Workflow／LibreOffice 产多页 PDF，重读复用任务与结果，零第二 execution。
 
-- `point_cloud_copc_generation`由PointCloud从Business读源、发布COPC至Manager Infra MinIO，Manager execution写`addp.lineage-facts/v1`。
-- Quick View Capability声明`generate_pptx_pdf`，首次统一action触发`pptx_pdf_generation`，Document Workflow／LibreOffice发多页静态PDF；再读Capability复用同任务／结果、零第二execution。
-- Monitor API／真实浏览器须同业务输入与`addp-infra://`输出；Data Explorer翻后续PDF页，跨Engine状态刷新仍保持页。两类结果／任务按正式API和公共清理核不可读／零残留。
+Monitor API／实页核同源及 `addp-infra://` 成果，Data Explorer 跨 Engine 刷新保页。两类记录／成果不可读及零残留沿 full 收尾。
 
 ### 彩色 FBX 只读预览
 
-官方`vCube.fbx`原样复制至`model3d/fbx/vCube.fbx`，沿原扫描／十项权限，和缺颜色索引`model.fbx`的GLB几何转换并列，不替换。生成入口／缓存两阶段直接加载彩色源：初始红绿蓝均有足够真实像素，旋转／恢复／重开允许RGB／CMY六系中至少两色；原面积／像素阈值／旋转变化及下载SHA保持。
+官方 `vCube.fbx` 原样置 `model3d/fbx/vCube.fbx`，沿 full 扫描／权限，直接渲染与 `model.fbx` 无颜色索引的 GLB 转换分验。生成入口及缓存各核初始 RGB 真实像素，旋转／恢复／重开至少保 RGB／CMY 中两色。沿原面积、像素、旋转阈值及下载 SHA。
 
-该源零任务／成果，扫描后及清理末尾即使失败也核源字节／空结果／空任务，再随Business生命周期销毁；原十一类清理不变。新增范围最低browser v12／Owner v10，旧版拒绝；完整报告遵循下文现行绑定，实际Hosted前不认证。
+彩色源零任务／成果，扫描后、退出末尾及失败均核源字节与空结果。原十一类清理沿 full。最低 browser v12／Owner v10，完整报告见下文，Hosted 另验。
 
 <a id="max-模型-hosted-验收"></a>
 
 ### MAX 模型 Hosted 验收
 
-Business MinIO原样CC-BY-SA-3.0马模型＋自建4×4 RGB(220,30,60)贴图；页面核默认米／手选毫米／显式bitmap映射，正式生成`source_unit=mm`。核审计、5静态网格／12 primitive／444顶点、米制尺寸及真实内嵌像素，不固定跨Blender版本PNG编码hash。Meta仅格式身份；MAX阶段六模型＋点云／PPTX／栅格核九项输入输出血缘／缓存／清理，实际Hosted前不算T4。
+Business MinIO 原样 CC-BY-SA-3.0 马模型和自建 4×4 RGB(220,30,60) 贴图。实页核默认米、手选毫米、显式 bitmap 映射及正式 `source_unit=mm`。核审计、5 静态网格／12 primitive／444 顶点、米制尺寸、内嵌像素，跨 Blender 版本不固定 PNG 编码 hash。Meta 仅格式身份。MAX 阶段六模型＋点云／PPTX／栅格核九项血缘／缓存／清理，Hosted 待实际取证。
 
 ### KML／GML／TopoJSON 的 S3 兼容消费
 
-`full`沿[部署与清理](#部署模型转换与通用清理)，Business MinIO／GeoPython产品Runtime、普通User十权限，三份固定hash双图层源；区别于拓扑十一权限。核验差异：
+`full` 用 Business MinIO、GeoPython 产品 Runtime、十权限 User 与三份固定 hash 双图层源。拓扑另用十一权限。[部署与清理](#部署模型转换与通用清理)
 
-- scope-table为HTTP JSON Base64 EWKB，同一解码入口核原始／刷新几何、类型／完整坐标／Z及独立真实地图／像素，不要求GeoJSON。
-- 未知CRS TopoJSON省略`source_srid/source_crs`（omitempty），`transform_status=unknown_crs`且默认暂停，不虚构SRID 0／4326；核临时选择／清除／切换／重开及原始几何。
-- 活动控件`button.ol-zoom-out`的可访问名“–”而非提示“Zoom out”；中英文T3／Hosted helper各连续点击两次，每次等动画、核缩放减1，再核像素／原几何／实例；刷新与原件下载hash另核。
-- 保护投影和构建准入沿[部署前置](#部署模型转换与通用清理)。扩展最低Owner／browser v13、拒旧版；现行版本按[full固定断言](#表格json-与八模型固定断言)。
+- scope-table 返回 HTTP JSON Base64 EWKB，同一解码路径核原始／刷新几何、类型、完整坐标／Z、真实地图／像素，无 GeoJSON 要求。
+- 未知 CRS TopoJSON 省略 `source_srid/source_crs`，`transform_status=unknown_crs` 且默认暂停，禁伪造 SRID。核临选、清除、切换、重开及原几何。
+- `button.ol-zoom-out` 可访问名为“–”。中英文 T3／Hosted helper 连点两次，各等动画并核缩放减 1、像素／原几何／实例。刷新及下载 hash 另验。
+扩展最低 Owner／browser v13，旧版拒绝。[部署前置](#部署模型转换与通用清理) · [full 现行版本](#表格json-与八模型固定断言)
 
-`make test-manager-online-runner`核夹具／拒绝／浏览器语法／登记。MinIO只证S3兼容，外部云未验；不登记本项T4通过。
+`make test-manager-online-runner` 核夹具、拒绝、浏览器语法及登记。MinIO 仅取证 S3 兼容链路，外部云与本项完整 T4 待验。
 
 ### 设备静态轨迹范围读取
 
-同`full`／Business MinIO／十项User，无新增服务／任务／成果／权限；字段／预算／保护见[Manager预览规范](../../../../manager/docs/数据预览与资源树实现规范.md#六设备静态轨迹预览)。独有断言：
+复用 `full`、Business MinIO 和十权限 User，零新增服务／任务／成果／权限。[字段、预算与保护](../../../../manager/docs/数据预览与资源树实现规范.md#六设备静态轨迹预览)
 
-- CSV／records JSON／Point GeoJSON各3000合成点，A／B各1500小时；UTC `[2026-01-01T00:00:00Z,2026-01-02T00:00:00Z)`为双设备48／A24点。独立表单核设备／时间／坐标／像素、请求与`trajectory_scope` selection一致、`complete=true/scanned_rows=3000`。
+- CSV／records JSON／Point GeoJSON 各 3000 合成点，A／B 各 1500 小时。UTC `[2026-01-01T00:00:00Z,2026-01-02T00:00:00Z)` 双设备 48／A 24 点。独立表单核设备／时间／坐标／像素，请求与 `trajectory_scope` selection 一致，`complete=true/scanned_rows=3000`。
 - 整文件拒前2000点绘图、保完整性提示，GeoJSON自动CRS不清提示，重开重验。超限API `422/trajectory_point_limit_exceeded`，缩回恢复，不豁免其他业务失败／警告。
-- 三源大小／下载SHA不变，正式下载helper不被探针替代；像素只读复制至独立离屏画布，不改地图／过滤警告。Owner／browser／CI核完整三源、拒缺失／篡改／旧版；历史Owner v9／browser v11仅证当轮。
+三源大小／下载 SHA 保持，沿正式下载 helper。像素只读复制到离屏画布，禁改地图或过滤警告。Owner／browser／CI 拒缺失、篡改、旧版，历史 Owner v9／browser v11 限当轮。
 
-源删除及领域／物理收尾沿[full](#部署模型转换与通用清理)，Infra不替领域零残留。`make test-manager-online-runner`／`make test-online-runner`核源字节／大小／下载登记、两次生成一致、三格式等价、上述计数及报告拒绝；[历史证据](../验收证据索引.md#manager-静态轨迹历史证据)分本机／Hosted／CI，不以Runner代Hosted。
+退出沿[full](#部署模型转换与通用清理)。`make test-manager-online-runner`／`make test-online-runner` 核源大小／字节／下载登记、两次生成一致、三格式等价及报告拒绝。[本机、Hosted 与 CI 证据](../验收证据索引.md#manager-静态轨迹历史证据)
 
 ### 表格、JSON 与八模型固定断言
 
-身份与退出沿[full 共同要求](#部署模型转换与通用清理)。格式契约归正式规范，本节留固定夹具、变化拒绝和报告版本。
+full 夹具与报告按下列矩阵验收。[身份与退出](#部署模型转换与通用清理)
 
 | 来源 | 固定断言 |
 | --- | --- |
-| CSV／TSV GBK | 两源各 25 行／784 字节、三列中文、20＋5 和末页禁用。真实设置、刷新、无覆盖再刷新、重开及下载核原大小／SHA。切首行为数据时 `has_header=false`、Column1～Column3、原表头作首数据、26 行／20＋6，刷新与重开保设置，恢复表头后 25 行。两阶段 Meta 模式、编码、指纹和内容 hash 一致。GBK 无字节索引。 |
-| XLSX | 7087 字节。Cities 25×2、Readings 2×3、Empty 0×0、HeaderOnly 0 行 2 列。`format=excel`／`data_type=container`／`layout=single`，未知总数 20＋5、末页禁用、切表重置、刷新保当前页／空表、重开首页及完整下载。dimension 仅作估算。 |
-| JSON／GeoJSON | 嵌套文档走文档，25 行 records 走 20＋5 表格。相同 Point／LineString FeatureCollection 的 `.geojson/.json` 同走 `preview_type=table` 地图＋表格，核属性／几何、4326／未变换 CRS、Canvas／点击、末页、下载、刷新和重开。普通文档不进入 records 或空间路径，轨迹另验。 |
+| CSV／TSV GBK | 各 25 行／784 字节、三中文列、20＋5、末页禁用。核真实设置、刷新、无覆盖再刷、重开及原件。`has_header=false` 时 Column1～Column3、旧表头为首数据、26 行／20＋6；刷新、重开保设置，恢复后 25 行。两阶段 Meta 模式、编码、指纹及内容 hash 一致，无字节索引。 |
+| XLSX | 7087 字节。Cities 25×2、Readings 2×3、Empty 0×0、HeaderOnly 0 行 2 列。`format=excel`／`data_type=container`／`layout=single`，未知总数 20＋5、末页禁用、切表重置、刷新保页／空表、重开首页、完整下载。dimension 仅估算。 |
+| JSON／GeoJSON | 嵌套文档走文档，25 行 records 走 20＋5 表格。相同 Point／LineString FeatureCollection 的 `.geojson/.json` 同为 `preview_type=table` 地图＋表格，核属性／几何、4326／未变换 CRS、Canvas／点击、末页、下载、刷新、重开。普通文档仅文档路径，轨迹另验。 |
 | 八模型 | 均核 `model_3d/single`、自包含 GLB 和真实网格。DAE／3DS 核贴图引用与内嵌 PNG，IFC 核 STEP schema、实体摘要及米制几何，OSGB 核内嵌 JPEG 和 UV 三角形，SKP 核英寸转米、共享双实例、彩色 PNG，禁止虚构解析元数据。MAX 沿上节。FBX 核角点、变换、颜色及 12 三角面。OBJ 核尺寸、UV、PNG 像素和不透明度，基础预览仅几何。旧 SKP 套件不补当前关闭的精确组成授权。[固定 FBX 预览边界](../../../../manager/docs/三维模型、点云与高斯泼溅预览说明.md#二数据类型与预览路线) |
 
-**版本绑定索引。** NFS、MinIO 各有 ASCII CSV／TSV 两源，精确深扫后验证绑定索引与两页。确认 Hosted Linux x86_64、私有根及 Run owner 后等长改字段和值，NFS 拒符号链接并推进 mtime，MinIO 用固定 mc 仅处理 `index-source-versions/source.csv|tsv` 的 change／restore，核 ETag 改变，拒任意路径、数据或未知原／变更字节。两页必须 `409/preview_source_refresh_required`，无列／行／总数且不自动改 Meta，同 User 仍可下载实际字节。刷新原 item 保身份、更新绑定并返回两页新值。成败均先还原、刷新及复核原页／下载，再删当轮私有资源。
+**版本绑定索引。** NFS、MinIO 各两份 ASCII CSV／TSV，精确深扫后核绑定及两页。仅 Hosted Linux x86_64、私有根、Run owner 符合才等长改字段和值。NFS 拒符号链接且推进 mtime，MinIO 固定 mc 仅准 `index-source-versions/source.csv|tsv` 的 change／restore，核 ETag 变化，拒其他路径或未知原／变更字节。两页须 `409/preview_source_refresh_required`、无列／行／总数、Meta 不变，同 User 仍可下载实际字节。刷新保 item 身份并更新绑定及两页。成败均先还原、刷新、复核原页与下载，再清私有资源。
 
-**模型原件。** 生成与缓存两阶段均核 FBX 单主文件 SHA。OBJ ZIP 恰含 model.obj（97 字节）、model.mtl（45）、texture.png（76），原成员合计 218 字节，DataItem 整体与主文件大小分别核对。API、浏览器捕获、Owner 和退出用同一 Python ZIP 校验器核包大小／SHA 与完整原成员字节／大小／SHA，拒重复、额外、加密或损坏成员。两阶段及清理后核原成员不变，表格／JSON 无派生产物。
+**模型原件。** 生成及缓存均核 FBX 单文件 SHA。OBJ ZIP 恰含 model.obj（97 字节）、model.mtl（45）、texture.png（76），共 218 字节，整项与主文件大小分验。API、浏览器、Owner、收尾共用 Python 校验器，核 ZIP／成员完整字节、大小／SHA，拒重复、额外、加密及损坏。两阶段与清理后核成员保真，表格／JSON 零产物。
 
-**执行事件。** 复用十一转换执行，按 Monitor 事件 ID 游标到末页，核四类成功任务 `model_3d_glb_generation/pptx_pdf_generation/raster_cog_generation/point_cloud_copc_generation`。须分页闭合、字段精确、UUID 正确、首 claim `attempt=1`、ID 递增、带时区保留窗口时间、唯一 started 首与 completed 末。零至多条 progress 仅整数百分比，拒截断／失败终态。首末无步骤或计数，过程无参数、样本、Runtime 正文、lease 或授权。报告仅保 UUID、类型、attempt、页数及安全结果。执行事件的结果独立于物理成果、血缘和清理，失败、过期及进度写入 T4 另验。
+**执行事件。** 十一转换执行按事件 ID 游标至末页，覆盖 `model_3d_glb_generation/pptx_pdf_generation/raster_cog_generation/point_cloud_copc_generation`。核字段、UUID、首 claim `attempt=1`、递增 ID、带时区保留窗口、唯一首 started／末 completed，拒截断／失败终态。首末无步骤／计数，progress 可零至多条且仅整数百分比。禁参数、样本、Runtime 正文、lease 及授权。报告限 UUID、类型、attempt、页数与安全结果；成果、血缘及清理独立取证。失败、过期和进度写入 T4 另验。
 
 | 报告 | 版本和实际边界 |
 | --- | --- |

@@ -1,13 +1,16 @@
 package repository
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"testing"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/database"
 	"github.com/addp/common/infra/database/dbtypes"
+	"github.com/addp/service/internal/models"
 	"gorm.io/gorm"
 )
 
@@ -24,6 +27,21 @@ func TestInstalledServiceCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	t.Run("global tile service name", func(t *testing.T) {
+		tiles := NewTileServiceRepository(db)
+		original := models.TileService{TenantID: 17, ServiceName: "installed_roads", Title: "Roads", Protocols: models.JSONB{}}
+		if err := tiles.CreateService(&original); err != nil {
+			t.Fatal(err)
+		}
+		duplicate := models.TileService{TenantID: 18, ServiceName: original.ServiceName, Title: "Other", Protocols: models.JSONB{}}
+		if err := tiles.CreateService(&duplicate); !errors.Is(err, commonapi.ErrConflict) {
+			t.Fatalf("duplicate name: %v", err)
+		}
+		got, err := tiles.GetServiceForConsumption(original.ServiceName)
+		if err != nil || got.ID != original.ID || got.TenantID != original.TenantID {
+			t.Fatalf("tile lookup: %+v %v", got, err)
+		}
+	})
 	checkConsumerCatalog(t, db)
 	repo := NewQueryServiceRepository(db)
 	item := consumerCatalogService("roundtrip", "Query 服务", 17, "active", true, false)

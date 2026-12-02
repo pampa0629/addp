@@ -36,12 +36,7 @@ func (*Plugin) ExecuteFederatedQuery(ctx context.Context, runtimeConn plugin.Con
 	if request.TargetEngineID == 0 {
 		return nil, commoni18n.NewMessageError("engine.spark.query_invalid")
 	}
-	prepared, err := plugin.HTTPPrepareFederatedQuery(ctx, runtimeConn, request)
-	if err != nil {
-		return nil, err
-	}
-	defer prepared.Close(ctx)
-	return prepared.Execute(ctx)
+	return plugin.HTTPExecuteFederatedQuery(ctx, runtimeConn, request)
 }
 
 func (*Plugin) PrepareFederatedQuery(ctx context.Context, conn plugin.ConnectionInfo, req plugin.FederatedQueryRequest) (plugin.PreparedFederatedQuery, error) {

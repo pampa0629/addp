@@ -21,8 +21,9 @@ type DevelopQueryReadRequest struct {
 	NotebookSessionID string               `json:"notebook_session_id,omitempty"`
 	AuthorizationID   string               `json:"authorization_id"`
 	ExecutionID       string               `json:"execution_id"`
-	EngineID          string               `json:"engine_id"`
-	EngineVersion     string               `json:"engine_version"`
+	EngineID          string               `json:"engine_id,omitempty"`
+	EngineVersion     string               `json:"engine_version,omitempty"`
+	SourceVersions    map[string]string    `json:"source_versions,omitempty"`
 	ReadSet           *plugin.QueryReadSet `json:"read_set"`
 	Attempt           int                  `json:"attempt,omitempty"`
 	LeaseToken        string               `json:"lease_token,omitempty"`
@@ -31,11 +32,19 @@ type DevelopQueryReadRequest struct {
 
 func (r DevelopQueryReadRequest) Validate() error {
 	invalid := errors.New("invalid Develop query read observation")
-	for _, value := range []string{r.AuthorizationID, r.EngineID, r.EngineVersion} {
+	positiveID := func(value string) bool {
 		id, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != value {
+		return err == nil && id > 0 && strconv.FormatInt(id, 10) == value
+	}
+	if !positiveID(r.AuthorizationID) {
+		return invalid
+	}
+	if r.EngineID == "" {
+		if r.EngineVersion != "" || len(r.SourceVersions) == 0 {
 			return invalid
 		}
+	} else if !positiveID(r.EngineID) || !positiveID(r.EngineVersion) {
+		return invalid
 	}
 	id, err := uuid.Parse(r.ExecutionID)
 	if err != nil || id == uuid.Nil || id.String() != r.ExecutionID || r.ReadSet == nil || r.ReadSet.Paths == nil || len(r.ReadSet.Paths) > 200 {
@@ -43,7 +52,7 @@ func (r DevelopQueryReadRequest) Validate() error {
 	}
 	if r.NotebookSessionID != "" {
 		session, err := uuid.Parse(r.NotebookSessionID)
-		if err != nil || session == uuid.Nil || session.String() != r.NotebookSessionID || r.Attempt != 0 || r.LeaseToken != "" || r.SampleCredential != "" || r.EngineID == "" {
+		if err != nil || session == uuid.Nil || session.String() != r.NotebookSessionID || r.Attempt != 0 || r.LeaseToken != "" || r.SampleCredential != "" || r.EngineID == "" || len(r.SourceVersions) != 0 {
 			return invalid
 		}
 	} else if r.SampleCredential != "" {
@@ -57,15 +66,28 @@ func (r DevelopQueryReadRequest) Validate() error {
 		}
 	}
 	seen := make(map[string]bool, len(r.ReadSet.Paths))
+	referenced := make(map[string]bool)
 	for _, path := range r.ReadSet.Paths {
-		if strconv.FormatUint(uint64(path.EngineID), 10) != r.EngineID || len(path.Segments) != 3 || (path.Segments[1].Term != plugin.EngineCatalogTermSchema && path.Segments[1].Term != plugin.EngineCatalogTermDatabase) || path.Segments[2].Term != plugin.EngineCatalogTermTable {
+		source := strconv.FormatUint(uint64(path.EngineID), 10)
+		if len(path.Segments) != 3 || (path.Segments[1].Term != plugin.EngineCatalogTermSchema && path.Segments[1].Term != plugin.EngineCatalogTermDatabase) || path.Segments[2].Term != plugin.EngineCatalogTermTable {
 			return invalid
 		}
+		if len(r.SourceVersions) == 0 {
+			if source != r.EngineID {
+				return invalid
+			}
+		} else if source == r.EngineID || !positiveID(source) || !positiveID(r.SourceVersions[source]) {
+			return invalid
+		}
+		referenced[source] = true
 		encoded, err := authorization.EncodeSharingTarget(path)
 		if err != nil || seen[string(encoded)] {
 			return invalid
 		}
 		seen[string(encoded)] = true
+	}
+	if len(r.SourceVersions) > 0 && len(referenced) != len(r.SourceVersions) {
+		return invalid
 	}
 	return nil
 }

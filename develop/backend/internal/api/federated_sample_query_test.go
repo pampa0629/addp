@@ -41,14 +41,18 @@ func (g samplePreparedGate) BeginFederatedQuery(ctx context.Context, _ uint, pre
 
 func TestSelectedFederatedSamplePreservesSourceAndUsesAuthorizationProtectionAndOneCandidate(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		rows      bool
-		denied    bool
-		protected bool
-		want      int
+		name         string
+		rows         bool
+		denied       bool
+		protected    bool
+		sourceDenied bool
+		want         int
 	}{
-		{"nonempty", true, false, false, 200}, {"empty", false, false, false, 422},
-		{"authorization_denied", true, true, false, 403}, {"protected", true, false, true, 403},
+		{"nonempty", true, false, false, false, 200}, {"empty", false, false, false, false, 422},
+		{"authorization_denied", true, true, false, false, 403}, {"protected", true, false, true, false, 403},
+		{"source_denied", true, false, false, true, 403},
+		{"prepare_timeout", false, false, false, false, 504},
+		{"unmatched_source", false, false, false, false, 400},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			spark, _ := plugin.Get("spark")
@@ -93,15 +97,34 @@ func TestSelectedFederatedSamplePreservesSourceAndUsesAuthorizationProtectionAnd
 					}
 					w.WriteHeader(201)
 					_ = json.NewEncoder(w).Encode(commonClient.IssuedExecutionAuthorization{ID: "77", TenantID: "7", ActorPrincipalID: "1", TenantMembershipID: "9", IssuedAuthorizationVersion: "3", Audience: "spark", ExecutionID: req.ExecutionID, Accesses: req.Accesses, ExpiresAt: time.Now().Add(time.Minute)})
+				case "/api/v1/system/engine-access/read-observations/develop-query":
+					var observation commonClient.DevelopQueryReadRequest
+					if err := json.NewDecoder(r.Body).Decode(&observation); err != nil || observation.SampleCredential != "addp_at_user" || observation.EngineVersion != "4" || observation.SourceVersions["12"] != "5" {
+						t.Error("sample observation did not carry the same user and engine versions")
+					}
+					if test.sourceDenied {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(commonClient.DevelopQueryReadObservation{ObservedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
 				case "/api/v1/queries":
 					prepares++
+					if test.name == "prepare_timeout" || test.name == "unmatched_source" {
+						code := "query_timeout"
+						if test.name == "unmatched_source" {
+							code = "query_source_not_authorized"
+						}
+						w.WriteHeader(test.want)
+						_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code, "error": "private fixture text"})
+						return
+					}
 					var req plugin.FederatedQueryRequest
 					_ = json.NewDecoder(r.Body).Decode(&req)
 					if req.Query != query || req.TargetEngineID != 90 || !reflect.DeepEqual(req.SourceEngineIDs, []uint{12}) {
 						t.Errorf("wrong query or source: %+v", req)
 					}
 					w.WriteHeader(201)
-					_ = json.NewEncoder(w).Encode(map[string]interface{}{"query_id": "9a21ab1a-2900-42a5-ae91-821339b3fcdd", "sources": []map[string]interface{}{{"engine_id": 12, "engine_type": "postgresql"}}, "engine_read_scope": map[string]interface{}{"engine_ids": []uint{12}}, "read_set": &plugin.QueryReadSet{Paths: []plugin.EngineCatalogPath{plugin.TabularItemPath(12, "schema", " schema.with dot ", " 原名`表 ")}}})
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"query_id": "9a21ab1a-2900-42a5-ae91-821339b3fcdd", "target_engine_version": "4", "sources": []map[string]interface{}{{"engine_id": 12, "engine_type": "postgresql", "version": "5"}}, "engine_read_scope": map[string]interface{}{"engine_ids": []uint{12}}, "read_set": &plugin.QueryReadSet{Paths: []plugin.EngineCatalogPath{plugin.TabularItemPath(12, "schema", " schema.with dot ", " 原名`表 ")}}})
 				case "/api/v1/queries/9a21ab1a-2900-42a5-ae91-821339b3fcdd/execute":
 					executes++
 					rows := []map[string]interface{}{}
@@ -144,6 +167,23 @@ func TestSelectedFederatedSamplePreservesSourceAndUsesAuthorizationProtectionAnd
 				}
 				if prepares+executes+closes != 0 {
 					t.Fatal("refused query reached Runtime")
+				}
+				return
+			}
+			if test.name == "prepare_timeout" || test.name == "unmatched_source" {
+				wantCode := "query_preparation_timeout"
+				if test.name == "unmatched_source" {
+					wantCode = "source_reference_unavailable"
+				}
+				var body map[string]string
+				if json.Unmarshal(response.Body.Bytes(), &body) != nil || body["error_code"] != wantCode || body["error"] == "" || strings.Contains(body["error"], "private") || prepares != 1 || executes != 0 || closes != 0 {
+					t.Fatalf("body=%s prepare=%d execute=%d close=%d", response.Body.String(), prepares, executes, closes)
+				}
+				return
+			}
+			if test.sourceDenied {
+				if prepares != 1 || executes != 0 || closes != 1 || !strings.Contains(response.Body.String(), `"error_code":"query_source_read_denied"`) {
+					t.Fatalf("source refusal body=%s prepare=%d execute=%d close=%d", response.Body.String(), prepares, executes, closes)
 				}
 				return
 			}

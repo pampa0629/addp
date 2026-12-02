@@ -1,6 +1,6 @@
 # Outdoor 数据治理与指标实现规范
 
-本文维护已经确认并落地的 Outdoor 样板链路，业务口径以[Outdoor 业务语义](../concepts/Outdoor业务语义.md)及 Owner 当前发布修订为准。业务样例不能进入 ADDP 通用默认值。未闭合的治理、语义查询和 Model 追溯见[后续专题](../next/Outdoor业务数据治理推进方案.md)。
+本文维护已经确认并落地的 Outdoor 样板链路，业务口径以[Outdoor 业务语义](../concepts/Outdoor业务语义.md)及 Owner 当前发布修订为准。业务样例不能进入 ADDP 通用默认值。未闭合的治理、语义查询和 Model 追溯见[后续专题](../plan/Outdoor业务数据治理推进方案.md)。
 
 ## 一、唯一生产路线
 

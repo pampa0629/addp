@@ -2,7 +2,7 @@
 
 [返回 Monitor 历史证据](Monitor历史证据.md) · [返回验收证据索引](../验收证据索引.md)
 
-本页只保留长期有用的结论、能力限制、代表性证据和待办。结果归对应源码、环境和实际范围，不证明当前 HEAD 已复验；受控进程／页面、真实来源T2、本机Safari和正式身份Hosted分别认定。已解决的准备失败、构建、轮询及CI跟进流水不再保留，详细过程可查Git与原运行。
+证据按所列源码与环境认定，受控进程／页面、实源 T2、本机 Safari 和正式 Hosted 分列。
 
 [清单与绑定](#清单接入与实例绑定) · [多Worker](#多-worker-与副本隔离) · [筛选与趋势](#服务筛选与分页恢复证据导航) · [cgroup](#服务实例-cgroup-证据导航) · [部署预期](#服务组部署预期与运行确认证据导航) · [观察器](#部署观察器生命周期) · [启动失败](#backend-启动失败与就绪屏障) · [本机采集](#本机真实采集与预算) · [待办](#后续待办)
 
@@ -76,17 +76,15 @@
 
 <a id="backend-就绪等待的总预算与复用进程初始化修复2026-11-08"></a>
 
-**后续等待修复**：连接／响应／休眠共同消耗原总预算，迟到HTTP成功不计就绪；复用System也先初始化预算，Ontology原单请求5秒上限及Manager专用存活入口保持。终端与发布原因复用同次PID判定。部署发现和完整本地生命周期门禁通过，最小日志 `/tmp/addp-backend-readiness-budget-final-verified.log`、`/tmp/addp-backend-readiness-lifecycle.log`。Ontology旧夹具适配及登记遗漏由 `2b05bc27c8452cc58a7775449a413725abaac0a2` 的 [Platform Job128673609447](https://github.com/pampa0629/addp/actions/runs/42462171750/job/128673609447)／[Falkor Job128673807568](https://github.com/pampa0629/addp/actions/runs/42462171776/job/128673807568)实际通过，不再作为待办。
+连接、响应和休眠共用总预算，迟到 HTTP 成功不计就绪，复用 System 也初始化预算。Ontology 的单请求 5 秒限制与 Manager 专用存活入口保持，终端和发布原因沿同次 PID 判定。部署发现与本地生命周期通过。Ontology 夹具与登记修复有固定 `2b05bc27c8452cc58a7775449a413725abaac0a2` 的实际作业。 [Platform Job 128673609447](https://github.com/pampa0629/addp/actions/runs/42462171750/job/128673609447) · [Falkor Job 128673807568](https://github.com/pampa0629/addp/actions/runs/42462171776/job/128673807568)
 
-**Standard新版Hosted仍未执行**：`platform-node-metrics / standard-startup`已有本地runner和Console受控验证，原60秒就绪／1800秒场景预算不变；旧Lima尝试在环境准备期因EROFS或宿主空间下降中止，未注入所需故障，且不能据guest剩余空间推定底层原因。准备资源已清理，不能用其容器健康、旧版本Catalog超时或本地总预算修复替代新Standard链路。入口见[正式场景](../scenarios/平台观测与语义生命周期.md#standard-开发-backend-启动失败与重试恢复)。
+Standard 新版只有 Runner 与 Console 受控验证，60 秒就绪／1800 秒场景预算保留。旧 Lima 尝试因 EROFS 或宿主空间下降中止，准备资源已清理，未注入真实故障，底层原因未确认。新 Hosted 仍待验。 [Standard 正式场景](../scenarios/平台观测与语义生命周期.md#standard-开发-backend-启动失败与重试恢复)
 
 ## 本机真实采集与预算
 
-**2026-11-08单副本恢复**：将计划中的旧Worker键改为真实 `meta-worker-1`、`transfer-bounded-worker-1`、`transfer-continuous-worker-1` 后由用户标准重启。八项真实目标均唯一UP、严格mTLS与当前UUID匹配；Safari实际打开三个Worker的CPU／RSS趋势并观察刷新推进。最小记录 `/tmp/addp-worker-restarted-live-20261108.json`、`/tmp/addp-worker-restarted-safari-observations-20261108.json`。本轮没有读取完整趋势数组，不能说全部21点有效或重验缩放／比较；八实例仍未关联原生Mac主机，不能借Docker Desktop VM绑定。
-
-**后续来源与预算**：首次20项计划因12目标上限报 `obs_budget_exceeded`，配置／证书准备不是实际采集。随后target-budget隔离T2以1CPU／2GiB、15秒采样验证24→34→35超限→34恢复；34目标约25816活跃时序／1720.55样本每秒，容器及卷清零。计数器／路由重放是受控负载，不证明真实产品吞吐、500000样本持续压力或七天实际磁盘占用。
-
-2026-11-10用户应用后，本机只读mTLS复验34个外部目标全部UP（27进程、6引擎、1主机），新增十后端各一健康目标、启动与HTTP采样新鲜，八个Go后端另有新鲜CPU／RSS。最小成功日志 `/tmp/addp-metrics-34.wXH9VB`。这是当次真实采样，不补证所有实例真实页面、原生主机绑定、多副本任务竞争或正式身份Hosted；私有计划、端点、证书与预算由部署规范管理，不在历史页保留配置制作流水。
+- **11 月 8 日恢复**。用户按标准重启后，八项唯一 UP、严格 mTLS 与当前 UUID 匹配。Safari 打开 Meta、Transfer bounded／continuous 三 Worker 的 CPU／RSS 并观察刷新。未读取完整趋势数组，也未验缩放、比较或原生 Mac 主机绑定。最小收据为 `/tmp/addp-worker-restarted-live-20261108.json` 与 `/tmp/addp-worker-restarted-safari-observations-20261108.json`。
+- **预算隔离 T2**。原 20 项计划触发 12 目标上限的 `obs_budget_exceeded`。后续 1 CPU／2 GiB、15 秒采样的独占场景验证 24→34→35 超限→34 恢复，约 25,816 活跃时序、1,720.55 样本每秒，设施清零。受控计数器与路由负载未证明产品吞吐、50 万样本持续压力或七天存储。
+- **11 月 10 日个人采样**。应用后 34 项真实目标 UP，含 27 进程、6 引擎、1 主机。新增十后端健康、启动及 HTTP 采样新鲜，八个 Go 后端另有 CPU／RSS。仅为当次采样，未覆盖全部页面、原生主机绑定、多副本竞争或 Hosted。
 
 ## 后续待办
 
@@ -94,4 +92,4 @@
 2. **多Worker与独立容器分别验收**：Meta／Transfer／Quality专项补真实登记、主机绑定、停止补回和页面；容器配额补完整限制层级及正式身份链路，不能用共享组T2代替。
 3. **个人环境剩余范围按需补证**：原生Mac登记及新实例显式绑定、1小时／24小时真实长窗、正式身份比较等；先核对所属专题后续结果，不重复已有有效采样或把配置准备计通过。
 
-服务组失联的真实故障／通知待办统一归告警专题。240迁移、点号字段、ready交接和已闭环的runner适配不再列为待办；本次整理不运行服务、修改权限或重跑历史验收。
+服务组失联的真实故障／通知待办见[告警专题](Monitor告警与规则历史证据.md#alert-evidence-availability)。

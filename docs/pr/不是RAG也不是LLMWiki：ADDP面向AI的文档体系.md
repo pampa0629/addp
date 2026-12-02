@@ -47,7 +47,7 @@ ADDP 将不同性质的知识放在不同位置，而不是把所有 Markdown �
 | 规范层 | 代码、接口和模块必须遵守什么规则 | `docs/spec/` |
 | 模块层 | 某个模块负责什么，当前如何实现 | `<module>/CLAUDE.md`、`<module>/docs/` |
 | 操作层 | 如何部署、启动、验证和排障 | `docs/guide/` |
-| 演进层 | 尚未稳定或正在实施的方案是什么 | `docs/plan/`、`docs/next/` |
+| 演进层 | 尚未稳定或正在实施的方案是什么 | `docs/plan/` |
 | 执行知识层 | AI 应如何完成一类可复用任务 | `skills/<name>/SKILL.md` |
 | 导航层 | 面对具体任务，应该先读取哪些内容 | `AGENTS.md`、`docs/README.md` |
 
@@ -283,19 +283,7 @@ related_modules:
 
 ## 九、这套体系的本质
 
-这套方法可以称为：
-
-> AI-native Governed Docs-as-Code，面向 AI 的治理型代码化文档体系。
-
-它并不追求让 LLM 记住整个项目，而是解决三个更实际的问题：
-
-1. 面对一个任务，AI 知道应该去哪里找；
-2. 找到多份文档时，AI 知道哪一份更权威；
-3. 概念或规范发生变化时，项目只保留一条新的主路径。
-
-RAG 解决“找得到”，LLM Wiki 解决“读起来方便”，而文档治理解决“相信什么”。
-
-对于大型软件系统，第三个问题才是前两个问题能够可靠工作的前提。
+AI-native Governed Docs-as-Code 让 AI 能从当前任务定位权威文档，核对适用范围，并沿唯一主路径工作。检索与问答以这套事实源为基础。
 
 ## 相关文档
 
@@ -304,4 +292,4 @@ RAG 解决“找得到”，LLM Wiki 解决“读起来方便”，而文档治�
 - [ADDP 术语表](../concepts/addp术语表.md)
 - [ADDP 模块架构图](../concepts/addp模块架构图.md)
 - [ADDP Skill 规范](../skills/addp-Skill规范.md)
-- [ADDP 智能体能力开放体系专题](../next/ADDP智能体能力开放体系专题.md)
+- [ADDP 智能体能力开放体系专题](../plan/ADDP智能体能力开放体系专题.md)

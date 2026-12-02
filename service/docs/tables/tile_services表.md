@@ -30,7 +30,7 @@
 
 模型声明的索引：`idx_tile_services_tenant`、`unique_tile_service_name`。验证边界见[索引与读取](../数据库架构.md#索引与读取)。
 
-服务名的应用查重按 Tenant 执行，当前模型唯一索引声明在 `service_name`；[历史建表 SQL](../../backend/migrations/20260207_create_tile_services.sql)按 `tenant_id + service_name` 声明复合唯一约束，实际跨 Tenant 同名范围仍需核对。
+数据库对 `service_name` 实施全平台唯一约束，创建重名服务返回 409。[历史建表 SQL](../../backend/migrations/20260207_create_tile_services.sql)曾声明租户与服务名的复合唯一约束。PostgreSQL 版本迁移替换该旧约束，遇到已有重名即回滚，由部署方确认地址归属后处理。
 
 ## 服务、图层与协议
 

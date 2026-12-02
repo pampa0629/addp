@@ -21,7 +21,7 @@ Security 是 ADDP 数据安全控制面，唯一拥有敏感数据类型、安�
 敏感数据发现的过程事件复用 `common.execution_events`：实际 claim 与 `started` 同事务，成功时与 Finding、Enrollment 当前来源和保护投影一起提交 `completed`，既有失败及租约重试耗尽分别提交唯一 `failed`。错配或过期 lease 不得追加，事件写入失败回滚对应事务。仍按现有 `max_attempts` 恢复：回到 pending 时不伪造 execution 终态事件，新 attempt 实际 claim 后记录自己的 started。心跳不产生事件；本切片不新增百分比或 Runtime 步骤，不保存字段、样本、Detector 配置、专业结果或授权信息。读取复用已有 Owner 读取裁决，30 天事件维护不改变专业证据、执行概览或审计生命周期。验证沿 `make test-module MODULE=security GO_ONLY=1` 和 `make test-security-postgres`；新增 `TestDiscoveryExecutionEventsAgainstPostgres` 纳入后者既有服务测试筛选，既有 Go／Security PostgreSQL CI 自动覆盖。确定性测试不能代替真实 Gateway／Worker／Monitor T4。
 
 - Backend：端口 `8194`，API 前缀 `/api/v1/security`，维护控制面事实。
-- Worker：独立运行角色；通过 `common.task_executions` 领取 `security/sensitive_data_discovery` 有界执行，使用 `addp-security` Tenant Service Access Token 精确读取 Meta 技术事实，并且只对已显式纳管的文档按 fingerprint 读取临时受控正文样本；通用租约过期后按 `max_attempts` 重试或失败收口，不运行定时调度或 TaskProvider。
+- Worker：独立运行角色；通过 `common.task_executions` 领取 `security/sensitive_data_discovery` 有界执行，使用 `addp-security` Tenant Service Access Token 精确读取 Meta 技术事实，并且只对已显式纳管的文档按 fingerprint 读取临时受控正文样本；通用租约过期后按 `max_attempts` 重试或失败收口，不运行定时调度或 TaskProvider。[正文取样的授权与验收边界](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#文档正文取样的授权与验收)
 - Frontend：端口 `5191`，通过 Console iframe 集成；产品入口固定收敛为“分类分级体系”“敏感数据定义”“受保护资源”。`/classification-grading` 以可恢复 `tab` 组织低频维护的 SecurityClassification 和 SecurityGrade；`/sensitive-data-definitions` 以 SensitiveDataType 为主视图，把 Detector 作为“识别方式”、把 ProtectionBaseline 作为“默认保护”收进对应敏感类型，不再保留 `/protection-baselines` 产品路由；“受保护资源”统一承载 Assessment 调整、按需读取的不可变修订历史与只能收紧的 ProtectionPolicy 编辑，并把 acknowledgement 表述为保护规则“待同步/已同步”，不使用“待安装/已安装”或“已生效”，也不能表述成某个具体请求或该 Owner 所有数据形态均已执行成功。旧的实体级分类、等级、敏感类型和独立保护基线页面路径不恢复，也不保留兼容入口。
 
 独立前端根路径在 AuthContext 加载后，按 Console 菜单顺序 `/classification-grading`、`/sensitive-data-definitions`、`/protection-enrollments` 选择第一个符合页面准入条件的地址；没有可访问页面时进入 `/forbidden`。登录后的默认返回地址为根路径，显式业务地址仍按自身权限判断。
@@ -393,9 +393,9 @@ T1/T3/构建验证：`make test-security-frontend` 退出0，260项单元、37�
 
 ### v44 完整 Hosted 验收与清理闭环（2026-11-08）
 
-**验收结果。** 固定源码 `bd68a07014353d5c4a693fd863b3a3428bfdf460` 的 [Run 42454542147／Job 128650659824](https://github.com/pampa0629/addp/actions/runs/42454542147/job/128650659824) 实际通过 v44／v9 的 27 阶段、21 张截图目视和完整清理。覆盖四出口保护拒绝与恢复、同构建重启、角色方式／资格撤销与资格自然到期、Service 参数修订与旧游标、Transfer 两表 JOIN 的成功落盘与拒绝零写入。默认导出核对 42 条响应及六份原始 CSV，规则变化后拒绝旧会话与文件，恢复后可新导出。六项临时许可均正式撤销，领域 23 建／23 删、两组浏览器各 2 建／2 删，Infra 零残留。[原始归档 13609052160](https://github.com/pampa0629/addp/actions/runs/42454542147/artifacts/13609052160)
+**通过范围。** 源码 `bd68a07014353d5c4a693fd863b3a3428bfdf460` 的 [Run 42454542147／Job 128650659824](https://github.com/pampa0629/addp/actions/runs/42454542147/job/128650659824) 通过领域 v44／浏览器 v9 的 27 阶段并目视核对 21 图。覆盖四出口拒绝与恢复、同构建重启、角色方式撤销与资格撤销／自然到期、Service 参数修订与旧游标、Transfer 两表 JOIN 实际落盘及拒绝零写入。默认导出的 42 条响应、六份原始 CSV、旧会话与文件失效、恢复后新导出均已核对。六项许可正式撤销，领域 23 建／23 删、两组浏览器各 2 建／2 删，Infra 零残留。[原始归档 13609052160](https://github.com/pampa0629/addp/actions/runs/42454542147/artifacts/13609052160)
 
-**覆盖边界。** 七原因四出口共 20 个 runtime 格、8 个 protocol_only 格。尚未生效仅有真实 PostgreSQL T2。多数子场景原始 HTTP 正文、部分方式撤销回执的缓存头未归档。当前字段检索的证据边界见下文，Service 到期页面的具体提示见本页[中英文复验](#v44v10-中英文保护到期和恢复-hosted-验收2026-11-10)。
+**证据边界。** 七原因四出口含 20 个真实运行项、8 个仅协议覆盖项。`protection_not_yet_valid` 仅有真实 PostgreSQL T2。多数子场景缺原始 HTTP 正文，部分方式撤销回执缺缓存头。Service 到期页面具体提示另见[中英文复验](#v44v10-中英文保护到期和恢复-hosted-验收2026-11-10)。
 
 <a id="v44-hosted-前置元数据可见性阻塞2026-11-07"></a>
 <a id="v44-三项元数据查看许可夹具适配2026-11-07"></a>
@@ -403,13 +403,13 @@ T1/T3/构建验证：`make test-security-frontend` 退出0，260项单元、37�
 <a id="hosted-三项精确读取权临时前提2026-11-07"></a>
 <a id="v44-六项许可实测与未就绪探针扫描前提2026-11-07"></a>
 
-**来源准备。** 三个精确目标为 MongoDB `Outdoor.Persons` 和 MySQL `security_fixture.customers`、`security_fixture.bank_card_accounts`，分别签发 `metadata_read` 和 `read`。准备者独立于消费账号，按当前 Run、租户、主体、目标及动作核对六个请求 UUID，先撤 read 验证不可读，再撤 metadata_read 验证不可见。该验收使用临时 read，字段名只靠 metadata_read 检索的能力由独立产品证据认定。修复 `20d03f724` 已有 Manager T1、PG＋Meilisearch T2 和 Linux CI 记录，真实跨服务／浏览器仍需独立证据。[精确许可准备与清理](../scripts/docs/Online数据保护.md#hosted-精确许可准备与清理)
+**来源许可。** 独立准备账号为消费账号签发三目标各自的 `metadata_read` 与 `read`。精确目标、六个请求 UUID 及先撤 `read` 再撤 `metadata_read` 的验证顺序见[精确许可准备与清理](../scripts/docs/Online数据保护.md#hosted-精确许可准备与清理)。本轮字段检索使用临时 `read`。仅凭 `metadata_read` 检索字段名的修复 `20d03f724` 已有 Manager T1、PG＋Meilisearch T2 和 Linux CI 记录，真实跨服务及浏览器待验。
 
-| 固定源码及实际 Job | 首败与清理 |
-| --- | --- |
-| `0af01095941be47c97d2d0383bcb69b23781fd68` · [128248930706](https://github.com/pampa0629/addp/actions/runs/42322135716/job/128248930706) | MongoDB 已扫描入库，消费账号缺元数据许可，未取得唯一 `Outdoor.Persons`。领域与页面未执行，生命周期清理通过，Infra 零残留。 |
-| `5bcac0793dd85d505c436f2d6e1aa4f95991da80` · [128387317730](https://github.com/pampa0629/addp/actions/runs/42367089598/job/128387317730) | 当时仅 metadata_read 无法满足字段检索，领域与页面未执行。三项许可已撤销，Infra 零残留。 |
-| `b4779ba443c42e423240132c332ccb08cbb8fd23` · [128422248189](https://github.com/pampa0629/addp/actions/runs/42378933245/job/128422248189) | 未就绪探针在目标 deep 刷新前纳管，缺预期发现身份。领域与页面报告缺失，六项许可正式撤销，Infra 零残留。 |
+**前置失败。** 三轮均 Infra 零残留。前两轮领域与页面未执行，第三轮无领域与页面报告。
+
+- `0af01095941be47c97d2d0383bcb69b23781fd68` · [Job 128248930706](https://github.com/pampa0629/addp/actions/runs/42322135716/job/128248930706)。MongoDB 已扫描入库，消费账号缺元数据许可，未取得唯一 `Outdoor.Persons`。生命周期清理通过。
+- `5bcac0793dd85d505c436f2d6e1aa4f95991da80` · [Job 128387317730](https://github.com/pampa0629/addp/actions/runs/42367089598/job/128387317730)。仅 `metadata_read` 时字段检索受阻，三项许可已撤销。
+- `b4779ba443c42e423240132c332ccb08cbb8fd23` · [Job 128422248189](https://github.com/pampa0629/addp/actions/runs/42378933245/job/128422248189)。未就绪探针在 deep 刷新前纳管，缺预期发现身份，六项许可已撤销。
 
 <a id="v44-develop-查询几何契约夹具修正2026-11-08"></a>
 <a id="v44-sql角色服务空参数数组修正2026-11-08"></a>
@@ -418,49 +418,43 @@ T1/T3/构建验证：`make test-security-frontend` 退出0，260项单元、37�
 <a id="v44-业务报告与清理令牌到期2026-11-08"></a>
 <a id="v44-重启构建身份与-swagger-工具版本2026-11-08"></a>
 
-**业务与收尾。** 原 20 分钟总预算被实际触达，后续固定为 40 分钟。隔离套件复用 4 小时夹具会话，覆盖业务及正式撤销，产品会话和角色资格的 90 秒到期仍按各自规则核验。
+**业务与清理失败。** 五轮均 Infra 零残留，除清理 401 外，均正式撤销六项许可。总预算由 20 分钟调整为 40 分钟，仅隔离夹具使用 4 小时会话，角色资格 90 秒到期仍单独核验。
 
-| 固定源码及实际 Job | 首败与清理 |
-| --- | --- |
-| `82f9af3592bb994fc933810984fb736c3776a0c9` · [128454804932](https://github.com/pampa0629/addp/actions/runs/42389802508/job/128454804932) | Develop 的二维 Point 夹具不识别现行 `{wkt, srid}`，对应原始响应未归档。无最终领域或页面报告，六项许可已撤销，Infra 零残留。 |
-| `3f34efd2da97ef172a6ded15037bae246c83c1df` · [128525779027](https://github.com/pampa0629/addp/actions/runs/42413276305/job/128525779027) | 无参 SQL 服务合并断言失败。固定代码和回归定位 DTO 空参数序列化为 `null`，原管理响应未归档。六项许可已撤销，Infra 零残留。 |
-| `3afbae0ec2921e237ee711b62d3d909a417504fc` · [128584861739](https://github.com/pampa0629/addp/actions/runs/42432701298/job/128584861739) | `online_scenario_timeout`，无领域报告及浏览器截图。六项许可已撤销，Infra 零残留。 |
-| `8a7d36a28283401962f685da102e49734a04e2b4` · [128603163154](https://github.com/pampa0629/addp/actions/runs/42438722028/job/128603163154) | 业务和页面报告通过，清理遇到会话到期 401。缺正式撤销回执，Infra 零残留，整体失败。 |
-| `839a4d6c0178fbb02d7c2620ff06ec815b337a0c` · [128628787628](https://github.com/pampa0629/addp/actions/runs/42447289580/job/128628787628) | 旧 Swagger 生成器改变 Manager 构建输入，重启身份断言失败。六项许可已撤销，Infra 零残留，领域和页面未完成。 |
+- `82f9af3592bb994fc933810984fb736c3776a0c9` · [Job 128454804932](https://github.com/pampa0629/addp/actions/runs/42389802508/job/128454804932)。Develop 二维 Point 夹具不识别 `{wkt, srid}`，缺原始响应及最终领域／页面报告。
+- `3f34efd2da97ef172a6ded15037bae246c83c1df` · [Job 128525779027](https://github.com/pampa0629/addp/actions/runs/42413276305/job/128525779027)。无参 SQL 服务断言失败，修复与回归定位为 DTO 空参数序列化成 `null`，缺原管理响应。
+- `3afbae0ec2921e237ee711b62d3d909a417504fc` · [Job 128584861739](https://github.com/pampa0629/addp/actions/runs/42432701298/job/128584861739)。`online_scenario_timeout`，无领域报告及浏览器截图。
+- `8a7d36a28283401962f685da102e49734a04e2b4` · [Job 128603163154](https://github.com/pampa0629/addp/actions/runs/42438722028/job/128603163154)。领域与页面通过，清理因会话到期返回 401，缺正式撤销回执，整体失败。
+- `839a4d6c0178fbb02d7c2620ff06ec815b337a0c` · [Job 128628787628](https://github.com/pampa0629/addp/actions/runs/42447289580/job/128628787628)。旧 Swagger 生成器改变 Manager 构建输入，同构建重启断言失败，领域与页面未完成。
 
 [整理前的完整记录](https://github.com/pampa0629/addp/blob/f99ee03a999e6818fd9378beb7f5a6fd867adbb9/security/CLAUDE.md#L701)。
 
 ### Service 具体保护原因的解释接入（2026-11-08）
 
-DP-06已完成代码：Service复用Common类型分类，在原HTTP错误形状内给出七原因与中英文建议，预览区域持续展示，不改变保护或授权规则。Service Go、12项真实PG、120项前端和构建、10项相关受控浏览器及Swagger65方法覆盖通过；完整模块在共享Manager验收登记失败，未算通过。新版个人HTTP／Hosted未运行，不继承前一节bd68的T4；原隔离自然到期浏览器断言同次改为精确原因／建议和持续区域，报告v44/v9与清理边界保持。详细首次失败及验证见[Service记录](../service/docs/testing/查询与要素协议.md#service-保护拒绝细分与持续提示2026-11-08)，证据 `/tmp/p145-service-reasons/verification.json`。
+**本地门禁。** DP-06 复用 Common 的七类保护原因，沿既有 HTTP 错误形状返回中英文原因与建议，失败时清旧结果并持续展示提示。Service Go T1、12 项真实 PostgreSQL、120 项前端及构建、10 项受控浏览器、65 个 Swagger 方法覆盖通过。完整模块门禁在共享 Manager 验收登记失败。新版真实 HTTP／Hosted 当时未运行。[契约、首次失败与验证](../service/docs/testing/查询与要素协议.md#service-保护拒绝细分与持续提示2026-11-08)
+
+<a id="service-7-本地输出与停用收尾2026-11-08"></a>
+
+**私有 #7 本地收尾。** 操作限原服务的启停与查询。User #33／Tenant1 完成 v11 停用 → v12 启用 → v13 停用。中英文 JSON／CSV 四次 HTTP 200，各五行，双手机号别名保护及 `no-store` 正确。两份 CSV 摘要与历史基线一致，最终配置恢复，会话已注销。独立审计和 12 个反例通过，首败归临时脚本。仅留报告与摘要，缺本轮原始响应、CSV 和续页证据。[完整本地记录](../service/docs/testing/查询与要素协议.md#私有-sql-服务本地启停收尾2026-11-08)
+
+<a id="service-五类已有-http-拒绝的文案断言2026-11-08"></a>
+
+**五类 HTTP 断言。** 未就绪、结构不匹配、操作不支持、计算输出不支持和自然到期均校验 403、两成员 `data_protection_required` 响应及默认中文原因与建议。预期原因由夹具独立给出。对照 `f2c93af2d` 核对 209 处 HTTP 请求表达式未变。首轮红测因旧验证器缺原因参数，修后 12 项定向、Security 所属 272 项 Python、System Fixture Go 与登记 CLI 通过。四项聚合依赖未运行，新断言当时只有确定性证据。[定向范围与反例](../service/docs/testing/查询与要素协议.md#五类已有-http-拒绝的内容校验2026-11-08首次记录)
 
 ### Service 提示修复的 v44/v9 Hosted 闭环（2026-11-08）
 
-固定源码 `5a00785ae3640c7543b4822d97d4904c15e562a8` 的 [Run 42472539366／Job 128706485615](https://github.com/pampa0629/addp/actions/runs/42472539366/job/128706485615) 实际通过 v44／v9 的 27 阶段、21 图目视和完整清理。Service 英文到期页持续显示原因与处理建议，清空旧结果，恢复后显示五行安全结果。留存报告、六份 CSV 和六项精确撤销回执通过独立核对，Infra 零残留。其他原因页面仍按各自证据认定。后续[中英文到期和恢复](#v44v10-中英文保护到期和恢复-hosted-验收2026-11-10)已实际复验。
+- `5a00785ae3640c7543b4822d97d4904c15e562a8` · [Run 42472539366／Job 128706485615](https://github.com/pampa0629/addp/actions/runs/42472539366/job/128706485615)。27 阶段通过，21 图均目视。英文到期页面持续显示原因与建议、清空旧结果，恢复后显示五行安全结果。报告、六份 CSV 和六项正式撤销回执经独立核对，Infra 零残留。
 
-### Service #7 本地输出与停用收尾（2026-11-08）
+<a id="service-五类具体原因与建议的-hosted-闭环2026-11-08"></a>
 
-已完成用户批准的私有#7限定状态周期：#33／Tenant1，v11停用→v12启用→v13停用；四次中英文JSON／CSV实际200、各五行，双phone别名运行时保护检查和no-store正确，两CSV摘要相同且与历史默认基线一致。配置摘要保持，最终GET与恢复响应一致，会话注销；没有策略、角色或授权写入。保留报告独立审计及12反例通过，原脚本失败保留，非产品失败；不把只有报告／摘要的证据写成原始响应／CSV逐格独立复核，也不扩大为新拒绝／页面／T4。完整原件、版本及限制见[Service本地收尾](../service/docs/testing/查询与要素协议.md#私有-sql-服务本地启停收尾2026-11-08)，独立审计 `/tmp/p145-service-reasons/local-readiness/local-cycle-independent-audit.json`。本轮只记录本地结果，已有e32限定Hosted结论保持独立。
-
-### Service 五类已有 HTTP 拒绝的文案断言（2026-11-08）
-
-沿已获同意的提示验收范围，收紧既有未就绪／结构不匹配／操作不支持／计算输出不支持／自然到期五个Service HTTP场景：同一验证器必须接收由夹具确定的预期原因，继续严格403、两成员及data_protection_required，并核对完整中文原因及恢复建议。不从响应正文推断原因，不导入产品翻译生成期望，不接受通用保护、源权限、其他原因或附带私有细节的消息替代。正式无Accept-Language请求默认中文；已有英文到期页面仍为另一份证据，未新增其他语言请求或UI场景。
-
-此轮只增强原场景断言，没有业务实现／API／部署变更。AST对照基线f2c93af2d确认209处HTTP request表达式完全相同，仅验证器及三个场景调用处改变；v44/v9结构、20runtime／8protocol_only、资源、身份、40分钟预算及清理保持。已确认根Make现有自动发现和Platform CI路径覆盖，未新增入口／workflow。新增五类消息匹配、错原因／缺建议／权限提示／私有后缀等反例；已有计算与四出口组合测试同时执行，正例夹具改成各自实际协议文案。
-
-定向12项通过；标准 `make -o test-protection-deployment-runner -o test-graph-online-runner -o test-online-dispatcher-unit -o test-online-registration-unit test-security-online-runner` 所属272项Python及System Fixture Go退出0；四个聚合依赖目标本轮未运行，不称完整聚合通过。登记CLI、Python语法及本会话diff检查通过。首轮新增定向测试因旧验证器不接收原因参数而失败，红／绿日志保留。证据 `/tmp/p145-service-reason-assertions-{red,green,owner-gate,registration-cli}.log`，请求／版本不变证明 `...-scope.json`，固定输入 `...-verification.json`。未新跑数据库、本地HTTP或Hosted；旧5a成功不追认为这些新增内容断言通过，新实际运行仍由专门CI会话安排回传，不自行调度、轮询或设置定时。
-
-### Service 五类具体原因与建议的 Hosted 闭环（2026-11-08）
-
-固定提交 `a06d7433e46bd1265134251ee2f3af9ce77c0ae8` 的 Job `128732582625` 覆盖五类默认中文 HTTP 拒绝文案、英文到期页面及零残留清理。中文真实页面在该轮未逐项验收，原始子场景 HTTP 正文未归档。完整记录见[Service 查询测试专题](../service/docs/testing/查询与要素协议.md#service-五类具体原因与建议的-hosted-闭环2026-11-08)。
+- `a06d7433e46bd1265134251ee2f3af9ce77c0ae8` · [Run 42480965474／Job 128732582625](https://github.com/pampa0629/addp/actions/runs/42480965474/job/128732582625)。新增五类默认中文 HTTP 文案实际断言，英文到期页面及零残留清理通过。子场景原始 HTTP 正文未归档，中文页面另由[中英文到期和恢复](#v44v10-中英文保护到期和恢复-hosted-验收2026-11-10)验收。[五类拒绝运行证据](../service/docs/testing/查询与要素协议.md#service-五类具体原因与建议的-hosted-闭环2026-11-08)
 
 ### v44/v10 中英文保护到期和恢复 Hosted 验收（2026-11-10）
 
 <a id="service-中文到期页面的隔离验收接入2026-11-08尚待-hosted"></a>
 
-**验收结果。** 固定源码 `421da33a7455f9b5a36df3e852cd37d5be4a2f8f` 的 [Run 42805905216／Job 129794843854](https://github.com/pampa0629/addp/actions/runs/42805905216/job/129794843854) 实际通过 27 阶段，23 张截图通过结构检查，四张 Service 拒绝和恢复图已目视。同一私有服务在规则自然到期后，`en` 与 `zh-cn` 两次均实际返回 HTTP 403／`data_protection_required`。页面持续显示对应语言的原因及续期建议并清空旧结果。恢复长期有效后返回五行，只含 `id`、`customer_code`。六项许可正式撤销，领域 23 建／23 删，两组浏览器各 2 建／2 删，Infra 零残留。[原始归档 13763838201](https://github.com/pampa0629/addp/actions/runs/42805905216/artifacts/13763838201)
+**通过范围。** `421da33a7455f9b5a36df3e852cd37d5be4a2f8f` 的 [Run 42805905216／Job 129794843854](https://github.com/pampa0629/addp/actions/runs/42805905216/job/129794843854) 通过 27 阶段。23 图通过结构检查，四张 Service 拒绝与恢复图已目视。同一私有服务自然到期后，`en` 与 `zh-cn` 请求均实际返回 403／`data_protection_required`，持续显示对应原因与续期建议，清空旧结果。恢复长期有效后仅返回 `id`、`customer_code` 五行。六项许可正式撤销，领域 23 建／23 删，两组浏览器各 2 建／2 删，Infra 零残留。[原始归档 13763838201](https://github.com/pampa0629/addp/actions/runs/42805905216/artifacts/13763838201)
 
-**覆盖边界。** 真实浏览器断言核对了语言头、状态、响应形状与恢复数据，归档保留报告和截图，缺对应原始网络响应。真实页面只收口了保护规则到期与恢复，其他原因页面和切换语言时清除旧短时通知仍未验。角色资格自然到期由既有场景独立认定。[Service 查询测试专题](../service/docs/testing/查询与要素协议.md#service-中文到期页面的隔离验收接入2026-11-08尚待-hosted)
+**证据边界。** 语言头、响应形状和恢复数据有报告及截图，缺原始网络响应。其他原因的真实页面和切换语言时清理旧短时通知未验。角色资格自然到期由其场景独立认定。[浏览器断言](../service/docs/testing/查询与要素协议.md#service-中文到期页面的隔离验收接入2026-11-08尚待-hosted)
 
 <a id="v10-首轮准备失败与检索续查消费者修正2026-11-09"></a>
 <a id="检索续查修复的自然-ci-证据2026-11-09"></a>
@@ -468,14 +462,16 @@ DP-06已完成代码：Service复用Common类型分类，在原HTTP错误形状�
 <a id="v10-第三轮浏览器语言头失败2026-11-09"></a>
 <a id="v10-语言头修复后的-hosted-构建中断2026-11-10"></a>
 
-| 固定源码及实际 Job | 首败与清理 |
-| --- | --- |
-| `6efcd87d366b2e41b299ac4af14a94a84caae25d` · Job 128787376318 | Manager 续查探针页大小为 100，准备时返回 400。领域和页面未执行，Infra 零残留。[检索续查修复](../service/docs/testing/查询与要素协议.md#v10-首轮准备失败与检索续查消费者修正2026-11-09) |
-| `f0792f6f1b8255b5b9457428495b9c7c525f970f` · [128808727268](https://github.com/pampa0629/addp/actions/runs/42506020215/job/128808727268) | 精确来源观察请求缺 nonce 和预期标记，返回 400，业务、页面均未执行。三项 metadata_read 已撤销，最终观察仍失败，六项闭环未证明，Infra 零残留。 |
-| `4e16bd556bc5c5b67076a56732d653cac013458b` · [128943253399](https://github.com/pampa0629/addp/actions/runs/42550010623/job/128943253399) | 页面预期 `en`，实际收到 `en-US`。到期拒绝与恢复未执行，六项许可已撤销，Infra 零残留。 |
-| `d02a26ef51138ce698617d1cd254b9b96aff2f2d` · [129667620475](https://github.com/pampa0629/addp/actions/runs/42767590544/job/129667620475) | 前四阶段通过，第五阶段重启触发 Manager 构建身份变化。共享字段 `temporal` 缺 Swagger 同步，属于另一轮生成输入问题。无最终报告、0/23 图，六项许可已撤销，Infra 零残留。 |
+**前序 Hosted 失败。** 四轮均 Infra 零残留。
 
-续查修订 `0792d77993dd8015f4a3611416955768fd69846b` 的 [Platform 128796860668](https://github.com/pampa0629/addp/actions/runs/42502098196/job/128796860668) 与 [Console 128796860653](https://github.com/pampa0629/addp/actions/runs/42502098196/job/128796860653)，来源观察修订 `7c92e7c84b28c581edd5dea3230e2da20adf5ea9` 的 [Platform 128815197630](https://github.com/pampa0629/addp/actions/runs/42508155900/job/128815197630) 各自通过所列 CI，Console 页面使用受控环境。真实业务结论以该轮 Hosted 报告为准。
+| 固定源码及实际 Job | 首败、未执行范围与撤销结果 |
+| --- | --- |
+| `6efcd87d366b2e41b299ac4af14a94a84caae25d` · [128787376318](https://github.com/pampa0629/addp/actions/runs/42498980263/job/128787376318) | Manager 续查探针页大小 100 返回 400，领域及页面未执行。[检索续查修复](../service/docs/testing/查询与要素协议.md#v10-首轮准备失败与检索续查消费者修正2026-11-09) |
+| `f0792f6f1b8255b5b9457428495b9c7c525f970f` · [128808727268](https://github.com/pampa0629/addp/actions/runs/42506020215/job/128808727268) | 来源观察缺 nonce 和预期标记，返回 400，业务及页面未执行。三项 `metadata_read` 撤销后最终观察仍失败，六项闭环未证明。 |
+| `4e16bd556bc5c5b67076a56732d653cac013458b` · [128943253399](https://github.com/pampa0629/addp/actions/runs/42550010623/job/128943253399) | 英文请求实际为 `en-US`，预期 `en`。到期拒绝与恢复未执行，六项许可已撤销。 |
+| `d02a26ef51138ce698617d1cd254b9b96aff2f2d` · [129667620475](https://github.com/pampa0629/addp/actions/runs/42767590544/job/129667620475) | 前四阶段通过，第五阶段重启时，`temporal` 缺 Swagger 同步导致 Manager 构建身份变化。无最终报告，0／23 图，六项许可已撤销。 |
+
+**准备修复的 CI。** 续查修订 `0792d77993dd8015f4a3611416955768fd69846b` 的 [Platform 128796860668](https://github.com/pampa0629/addp/actions/runs/42502098196/job/128796860668) 与 [Console 128796860653](https://github.com/pampa0629/addp/actions/runs/42502098196/job/128796860653) 通过。来源观察修订 `7c92e7c84b28c581edd5dea3230e2da20adf5ea9` 的 [Platform 128815197630](https://github.com/pampa0629/addp/actions/runs/42508155900/job/128815197630) 通过。Console 为受控页面。
 
 [整理前的完整记录](https://github.com/pampa0629/addp/blob/f99ee03a999e6818fd9378beb7f5a6fd867adbb9/security/CLAUDE.md#L878)。
 

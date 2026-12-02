@@ -485,7 +485,8 @@ type retainedFederatedFixture struct {
 func (p *retainedFederatedFixture) SourceCatalogModels() map[uint]plugin.EngineCatalogModelSpec {
 	return p.models
 }
-func (p *retainedFederatedFixture) Close(context.Context) error { p.closed++; return nil }
+func (*retainedFederatedFixture) EngineVersions() map[uint]string { return nil }
+func (p *retainedFederatedFixture) Close(context.Context) error   { p.closed++; return nil }
 
 func TestFederatedPreparedGateProtectsBeforeCollectAndReleasesDeniedDriver(t *testing.T) {
 	for _, tc := range []struct {

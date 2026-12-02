@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -28,6 +28,11 @@ func PrepareDatabase(db *gorm.DB, validate func(*models.QueryService) error) err
 		return schema.MigrateMySQL(db, "service", SchemaVersion, prepareMySQL)
 	}
 	return schema.Migrate(db, "service", SchemaVersion, func(tx *gorm.DB) error {
+		// Historical PostgreSQL installs used the model index name for a
+		// tenant-scoped constraint. Replace it in the revision transaction.
+		if err := tx.Exec("ALTER TABLE IF EXISTS service.tile_services DROP CONSTRAINT IF EXISTS unique_tile_service_name").Error; err != nil {
+			return err
+		}
 		if err := AutoMigrate(tx); err != nil {
 			return err
 		}

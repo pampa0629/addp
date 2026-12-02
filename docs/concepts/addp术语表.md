@@ -2,16 +2,22 @@
 
 本文统一 ADDP 文档中的基础术语。概念层文档优先使用中文术语，必要时在首次出现时标注英文。
 
-离线管理员恢复中，**恢复编号（Attempt ID）**标识一轮恢复，**提交编号（Submission ID）**标识该轮内的一次凭据提交；二者均为非敏感关联编号，不授予权限。**恢复完成回执**是同事务保存的完成状态与成功提交编号、逐人恢复审计的组合，只证明历史提交结果；**结果核清**是在权威写库等待原恢复事务结束后读取该历史，不消费恢复 Secret，也不表示当前凭据可用。结果未知不能等同事务回滚，详见 System《IAM数据模型与迁移规范》7.5。
+按主题查词：
+
+- **数据与治理**　[引擎与资源](#资源与数据项) · [格式](#数据类型与格式) · [元数据与扫描](#元数据与扫描) · [标准](#数据标准) · [剖析](#数据探查与剖析) · [质量](#数据质量) · [保护](#数据安全与隐私保护)
+- **执行与运行**　[任务](#任务与执行) · [工作流与算子](#工作流与算子) · [配置](#配置管理) · [模块注册](#模块注册与运行) · [运行观测](#平台运行观测) · [Cleanup](#cleanup-与生命周期)
+- **身份与消费**　[身份与授权](#身份与授权) · [审计归档](#平台审计归档) · [能力与读取](#能力与读取) · [检索与向量化](#检索与向量化)
+- **智能与语义**　[智能体](#智能体能力与交互) · [AI 推理](#ai-推理) · [知识图谱](#知识图谱) · [领域本体](#领域本体) · [命名约定](#命名约定)
 
 ## 平台审计归档
 
-**事务审计事件**是与安全事实同一数据库事务提交的原始事件；**平台审计归档**是写入 Infra 对象存储平台管理桶的 `audit/` 区域、与租户存储权限隔离的已提交事件副本，不是另一套业务事实，也不把平台身份表示为 `tenant_0`。首期复用 Infra，不要求独立虚拟机或独立日志接收端 B。专用采集和审计凭据分别授权，Infra root、主机、磁盘及备份最高管理员仍属于信任边界，不能据此宣称独立管理域防篡改。**归档检查点**绑定 PostgreSQL 系统标识、数据库、时间线、复制槽和提交位置；**存证完整性**仅说明明确基线至该检查点的连续记录及内容验证结果，不证明基线之前、尚未采集或已被攻陷源端未产生的事件。**保留保护**禁止保留期内删除既有对象版本和缩短期限；摘要链用于发现内容、顺序、影子版本或批次异常，不替代存储强制保留或最高管理员信任边界。
+**事务审计事件**与安全事实同事务提交。**平台审计归档**将已提交事件复制到 Infra 平台桶的 `audit/` 区域，使用独立采集与审计凭据。平台身份独立于租户，禁止以 `tenant_0` 代指。Infra、宿主及备份最高管理员仍在信任边界内。
 
-**分段基线**把唯一逻辑复制快照中的完整源审计按有界分片存证，不是每页新快照或日常重建基线。**封段检查点**是独立对象版本及摘要定位的不可变清单，绑定前驱检查点、来源、事务提交位置和本段所有分片；活动分片本身提供已归档恢复位置。**长期控制证据**指不含事件正文的根记录、封段检查点及未来清理回执，从对象存储确认的创建时间起至少20个UTC日历年COMPLIANCE保护、只允许延长、首期不清理；运行身份不具有修改Legal Hold的权限，与正文至少365天的最低保护期分开。**只读到期计划**只核验并输出最旧连续已到期段的精确对象版本，不是批准、不写清理回执、不执行删除。到期正文仍存在时可以验证内容，但不得声称仍受当前保留保护；无有效清理证据的缺失仍是未知。
+**归档检查点**绑定 PG 系统、库、时间线、复制槽与提交位置。**分段基线**在同一复制快照内分片。**封段检查点**以不可变对象版本和摘要串联前驱及本段分片，活动分片保留恢复位置。**存证完整性**只覆盖从已知基线至检查点的连续记录与内容。
 
-**独立日志接收回执**是日志接收端 B 对已认证来源的一次完整投递所生成的受保护确认，绑定脱敏正文版本、原投递摘要、条数和前驱回执；仅在正文及回执均按确切版本读回并确认 COMPLIANCE 后才允许 HTTP 成功。**接收序号**只表示 B 接收顺序，不是 A 操作顺序或源端完整性证明。B 的存储访问日志证据与 PostgreSQL 事务审计归档是不同来源协议；Loki 只是可重建检索。A 原生日志队列在内存、落盘同步、满队列、损坏和有限重试等场景的已知丢失边界仍然存在。
+**保留保护**阻止在期限内删除已有对象版本或缩短期限。摘要链用于发现异常，存储端负责强制保留。**长期控制证据**包含根记录、封段检查点与未来清理回执，COMPLIANCE 至少 20 个 UTC 日历年，正文至少 365 天。**只读到期计划**列出最旧连续到期段的精确版本，删除须另有批准与证据。没有清理回执的缺失仍为未知。[权限与保留](../../system/docs/tables/audit_logs表.md#81-权限与保留) · [分段核验](../../system/docs/tables/audit_logs表.md#84-分段流式核验与只读到期计划已确认)
 
+**独立日志接收回执**由接收端 B 在确认脱敏正文和回执的确切版本均受保护后返回，绑定投递摘要、条数及前驱回执。**接收序号**仅表示 B 的接收顺序。源端队列可能丢失事件，Loki 检索可重建。该协议与 PG 事务审计归档各自取证。[接收端 B](../../system/docs/tables/audit_logs表.md#85-独立日志接收端-b-的限定协议非首期部署要求)
 
 ## 资源与数据项
 
@@ -29,13 +35,25 @@
 | key_value engine family | 键值存储引擎族 | 以原生 key 定位值的存储引擎粗分类，能力声明值为 `key_value`。 | 不是 data type；目录、事实与读取能力必须由对应 Provider 声明。Redis 首期支持单端点、ACL 账号、一个逻辑数据库以及有预算的 key 扫描和只读预览。 |
 | keyspace catalog leaf | 键空间目录叶子 | 连接指定的逻辑数据库中的键值数据集，`item_type=keyspace`、`data_type=key_value`。 | Meta 只登记数据集身份；单个 key 是内容成员，不建立 Meta item。冒号不产生目录，原生 string/hash/list/set/zset/stream 是值结构。 |
 | key_value data type | 键值数据类型 | 以原始键字节定位原生值的数据集语义。 | 与同名 engine family 分属数据语义和引擎分类；表格展示不改变键值语义。 |
-| Oracle Engine | Oracle 引擎 | 通过 `engine_type=oracle` 登记的 Oracle 数据库 Engine Instance；普通表 Engine Catalog / 查询 / 读取与基础 Oracle Spatial（`MDSYS.SDO_GEOMETRY`、SpatialInfo、EWKB）能力以 `service_name` 所指服务为连接边界，以 schema/table 为业务路径。 | Oracle CDC 和 ArcGIS SDE 逻辑变化源分别扩展，不因共用 Oracle 连接而合并为同一能力。 |
-| OceanBase Engine | OceanBase 引擎 | 通过 `engine_type=oceanbase` 登记的 OceanBase Community Edition 数据库 Engine Instance；首版使用 MySQL 模式协议与 SQL 方言，以 database/table 为 Engine Catalog 业务路径。 | OceanBase 是独立引擎类型，不登记为 MySQL；`user` 使用 `user@tenant` 完整账号表达租户边界。MySQL 协议兼容只是插件内部复用事实。 |
-| openGauss Engine | openGauss 引擎 | 通过 `engine_type=opengauss` 登记的 openGauss 6.0.6 LTS 数据库 Engine Instance；首版使用 PG 兼容 database，以 schema/table 为 Engine Catalog 业务路径。 | openGauss 是独立引擎类型，不登记为 PostgreSQL；PostgreSQL wire protocol、驱动和 SQL 方言兼容只是插件内部复用事实，不自动获得 PostGIS、CDC 或 PostgreSQL 扩展能力。 |
-| HighGo Engine | 瀚高引擎 | 以 `engine_type=highgo` 登记的瀚高数据库 Engine Instance；Engine Catalog 使用 schema/table 路径。 | 类型名称使用 HighGo，中文界面显示“瀚高（HighGo）”；当前已验证范围为 V4.5，版本不构成另一种引擎类型。独立引擎身份；SM3 认证由固定来源的第三方 Go 驱动承担，复用 PostgreSQL 方言与关系目录实现。开放经认证的非空间读写及普通表删除，不推导 upsert、空间或 CDC 能力。 |
-| KingbaseES Engine | KingbaseES 引擎 | 通过 `engine_type=kingbase` 登记的 KingbaseES V9R1C10 `V009R001C010B0004` 数据库 Engine Instance；首版固定 `DB_MODE=pg`，以 schema/table 为 Engine Catalog 业务路径。 | KingbaseES 是独立引擎类型，不登记为 PostgreSQL 或 openGauss；PostgreSQL wire protocol、`lib/pq`、COPY、`ON CONFLICT` 和 SQL 方言复用只限已通过真实介质认证的非空间关系能力，不自动获得 PostGIS、CDC、PostgreSQL 扩展或 openGauss `MERGE` 能力。 |
-| DM8 Engine | 达梦 DM8 引擎 | 通过 `engine_type=dameng` 登记的 DM8 `03134284604-20260707-335949-20228` ARM64 数据库 Engine Instance；首版以 schema/table 为 Engine Catalog 业务路径。 | 插件控制面可由 macOS 开发模式 System 加载；官方 Go 驱动只允许从同版本官方介质在 Linux ARM64 Docker 内原样注入并执行。宿主机 System 的登记不等于宿主进程具备连接能力，也不得据本机 Docker 结果声明通用 ARM64 或生产支持。 |
-| TiDB Engine | TiDB 引擎 | 通过 `engine_type=tidb` 登记的 TiDB 8.5.8 数据库 Engine Instance；首版使用 MySQL 协议与 SQL 方言，以 database/table 为 Engine Catalog 业务路径。 | TiDB 是独立引擎类型，不登记为 MySQL；MySQL 兼容只用于复用驱动、SQL 方言和已经过真实 TiDB 门禁认证的非空间关系能力，不自动获得 MySQL replication、CDC、分区变化应用或空间能力。 |
+
+### 关系型引擎实例
+
+引擎类型决定登记身份。经认证的版本、插件能力、部署平台和实测范围分别见[引擎能力声明](../spec/addp引擎能力声明规范.md#一基本原则)与[关系型引擎消费验收](../spec/testing/scenarios/关系型引擎消费验收.md)。
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
+| Oracle Engine | Oracle 引擎 | 以 `engine_type=oracle` 登记的 Oracle 数据库实例。 | 连接边界为 `service_name`，普通表路径为 schema/table。基础 Oracle Spatial 支持 SDO_GEOMETRY、空间事实与 EWKB。CDC 和 SDE 须各自声明。 |
+| OceanBase Engine | OceanBase 引擎 | 以 `engine_type=oceanbase` 登记的 OceanBase CE 实例。 | MySQL 模式使用 database/table 路径和 `user@tenant` 完整账号。协议复用限于该插件声明的能力。 |
+| openGauss Engine | openGauss 引擎 | 以 `engine_type=opengauss` 登记的 openGauss 实例。 | 首版为 6.0.6 LTS 的 PG 兼容库，路径为 schema/table。协议兼容不授予 PostGIS、CDC 或其他 PG 扩展能力。 |
+| HighGo Engine | 瀚高引擎 | 以 `engine_type=highgo` 登记的瀚高（HighGo）数据库实例，路径为 schema/table。 | V4.5 经固定第三方驱动完成 SM3 认证，覆盖非空间读写与普通表删除。upsert、空间和 CDC 须另验。 |
+| KingbaseES Engine | KingbaseES 引擎 | 以 `engine_type=kingbase` 登记的 KingbaseES 实例。 | V9R1C10 的 PG 模式使用 schema/table 路径。非空间关系能力限已认证的官方介质与操作，协议兼容不扩展到 PostGIS、CDC 或 openGauss MERGE。 |
+| DM8 Engine | 达梦 DM8 引擎 | 以 `engine_type=dameng` 登记的达梦 DM8 实例，路径为 schema/table。 | macOS 可加载控制面。连接使用同版官方介质的驱动，在 Linux ARM64 Docker 中执行；本机验证范围不延伸到其他 ARM64 部署或生产认证。 |
+| TiDB Engine | TiDB 引擎 | 以 `engine_type=tidb` 登记的 TiDB 实例。 | 8.5.8 使用 MySQL 协议与 database/table 路径，仅复用已验证的非空间关系能力；复制、CDC、分区变化应用及空间能力独立声明。 |
+
+### 存储格式、资源身份与引擎目录
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | File Geodatabase | 文件地理数据库 | ArcGIS `.gdb` 目录承载的多图层矢量容器格式；ADDP 使用 `format=filegdb + layout=whole + data_type=container` 表达，feature class / table 是容器 child。 | 内置开源数据面使用 GDAL OpenFileGDB；普通图层读写不等同 Enterprise Geodatabase、SDE 注册、拓扑或版本化支持。 |
 | Microsoft Access Database | Microsoft Access 数据库 | Microsoft Jet / Access `.mdb` 承载的通用数据库容器格式；ADDP 使用 `format=access + layout=single + data_type=container` 表达。 | `.mdb` 后缀和 `application/x-msaccess` MIME 只证明 Access 容器候选，不能证明它是 ArcGIS Personal Geodatabase。 |
 | Personal Geodatabase | 个人地理数据库 | Microsoft Access `.mdb` 承载、且经 ArcGIS PGeo 驱动确定性识别的旧 ArcGIS 地理数据库容器格式；ADDP 使用 `format=pgeo + layout=single + data_type=container` 表达。 | Meta 深度扫描从 `access` 候选精化为 `pgeo`；内置开源数据面只允许作为只读 source，通过 GDAL PGeo + unixODBC / MDB Tools 抽取，不提供 `.mdb` 写回。 |
@@ -70,6 +88,11 @@
 | partition | 消息分区 | Topic 内维护有序 offset 序列的执行分片。 | Transfer 按 partition 保存 committed position；用户选择 topic，不绑定固定 partition。 |
 | EngineCatalogFacts | 引擎目录事实 | Engine 对 Engine Catalog entry 直接知道的结构、存储、索引和原生事实详情。 | 回答“这个条目自身有哪些事实”；详情事实必须落在 `Table`、`Graph`、`Storage`、`Indexes` 等显式字段；不保留兜底 attributes / stats。 |
 | LeafCount | 叶子数量摘要 | Engine Catalog branch 下直接 leaf 条目的数量摘要。 | 只用于低成本列表展示和扫描计划提示；例如 schema 下表数量、database 下 collection 数量。不是递归总量，也不是 Meta item 计数。 |
+
+### 企业目录与资产
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | Enterprise Catalog | 企业资源目录 | 在各专业模块事实之上，对数据项、标准、指标、模型、服务和数据应用等企业资源建立稳定目录身份、业务语义关联、责任、治理状态、跨模块关系和权限感知发现视图的能力。 | `Catalog` 表示系统化登记和发现，不表示树形分类；不是 Engine Catalog、引擎资源树或资产目录的副本。 |
 | Catalog module | Catalog 模块 | ADDP 中实现 Enterprise Catalog 的独立 owner 模块。 | HTTP Ready 由自身必需 Infra 决定，模块注册状态独立报告。 |
 | CatalogEntry | 企业资源目录条目 | Catalog 模块中代表一项企业资源的稳定目录身份。 | 可以绑定 Meta DataItem、Standard 标准或指标、Model 模型、Service 服务、Workbench 数据应用等专业资源；业务语义、责任和治理历史随该身份延续。 |
@@ -97,6 +120,11 @@
 | Asset Directory | 资产目录 | Asset 面向消费者组织已发布资产的多级业务导航能力。 | 由 `AssetCategory` 树和资产归类关系形成；不复制企业资源目录、业务域或引擎资源树。 |
 | AssetCategory | 资产分类 | 资产目录中的一个可分层分类节点。 | 定义名称、父级、说明和展示顺序；分类对象是 Asset，不是 CatalogEntry。整体树称 `AssetCategoryTree`。 |
 | asset category assignment | 资产归类 | Asset 对自身主展示分类的权威归属关系。 | 由 Asset owner 维护，可参考组成 CatalogEntry 的语义，但不得自动复制或继承企业资源目录结构。 |
+
+### 服务消费与数据应用
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | Workbench module | Workbench 模块 | ADDP 面向数据消费者、以已发布 Service 为唯一数据入口的动态查询、可视化和数据应用创作 owner。 | 不直连 Engine、不拥有 SQL、指标、物化或任务编排；Service 不可达只失败依赖该服务的当前请求，不影响 Workbench Ready。 |
 | Service Consumer Descriptor | 服务消费描述 | Service owner 面向消费者发布的、版本化且不包含管理事实的服务输入、输出、分页、格式和执行 operation 契约。 | 稳定协议从 `addp.service_consumer/v1` 开始；不暴露 SQL、Engine 凭据、表名或 Workbench renderer。 |
 | text contains | 文本包含 | 判断文本是否包含指定字面子串的 string 筛选操作，机器名 `contains`。 | 区分大小写和重音，不进行 Unicode 归一化；通配符字符按字面匹配。由 Service 声明消费能力，引擎实现具体执行，不等于 SQL LIKE 或全文检索。 |
@@ -112,6 +140,11 @@
 | Application Display Mode | 应用展示模式 | Data Application 页面在交互分析或大屏展示场景中的运行呈现方式。 | 当前稳定值为 `desktop`、`wallboard`；只改变同一页面布局行为，不改变 Component、Service 查询或授权。全屏是浏览器会话状态，不属于发布快照。 |
 | Application Refresh Policy | 应用刷新策略 | Data Application 页面声明的浏览器前台数据刷新间隔。 | 当前仅 `wallboard` 可启用，固定档位为关闭、30 秒、60 秒、300 秒；页面不可见时暂停，查询进行中时不叠加请求。它不创建 Task、Schedule、Execution 或后台计算。 |
 | Application Presentation Sections | 应用呈现区块 | Data Application 页面声明在正式运行入口中显示哪些交互与说明区块。 | 固定区块为 `title`、`parameters`、`query_actions`；修订状态、刷新状态、全屏入口、Component 标题和错误提示不属于可隐藏区块。仅 wallboard 可隐藏区块，且不能形成无法首次查询或无法提供必填参数的页面。 |
+
+### 数据项、模型目标与查询
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | content | 内容 | 可被按流读取、写入或 range 读取的底层内容对象。 | 例如文件、对象存储 object、容器 entry；由 `contentio.Ref` 定位。 |
 | CAD data item | CAD 数据项 | 保留图层、块、布局、标注等 CAD 原生组织语义的设计图纸数据项。 | 当前内置二维 `dwg`、`dxf`，统一使用 `data_type=cad`；entity-as-row 不改变源 item 类型，CAD→GIS 输出是新的 table item。 |
 | data item | 数据项 | ADDP 管理、扫描、预览、检索、授权和传输的核心数据对象。 | 概念层统一称为数据项；Meta 确定其身份与组成，源数据授权以整个数据项及其明确边界为目标，不另建原生文件／表 ACL 路线。授权实施状态见《ADDP 授权上下文规范》5.5.7。 |
@@ -142,6 +175,13 @@
 | raw record export | 原始记录导出 | 将动态 schema collection 中的原生记录按引擎声明的类型保真交换编码流式写出。 | 它不赋予 collection 表语义，也不是物理备份。MongoDB 第一版固定使用 Canonical Extended JSON v2、每行一个文档；表格化导出属于独立转换语义。 |
 | locator | 定位符 | ResourceLocator URI 的简称。 | 检索结果和前端跳转只消费 locator，不再自行拼接。 |
 | data retrieval | 数据检索 | 面向 data item 的关键词、全文或语义检索能力。 | 检索命中以 data item 为结果对象；需要回到资源树时通过 locator 定位。 |
+
+### Elasticsearch 索引与记录集合
+
+| 英文 | 中文 | 定义 | 边界 |
+| --- | --- | --- | --- |
+| Elasticsearch index | Elasticsearch 索引 | Elasticsearch 中容纳文档的原生数据集，是 `service -> index` Engine Catalog 的叶子。 | `meta_item.item_type=index`；文档是索引内容，不逐条创建 Meta item；别名、data stream、分片不是首版叶子。 |
+| Mapping | 字段映射 | 引擎声明的字段路径、原生类型及 object/nested、多字段关系。 | 映射字段事实不等于 `_source` 内容结构完整，不能据此断言未映射字段不存在。 |
 
 ## 数据标准
 
@@ -179,15 +219,22 @@
 | metric detail result | 指标明细结果 | 确定指标实现修订中，按原主体、时间范围、固定过滤和去重键产生的组成对象集合。 | Model 冻结数据库无关计划，Service 以独立查询服务显式发布；首期仅 count_distinct，一行对应一个主体、统计期间和去重对象，不能用原始事实行数冒充指标次数。Workbench 仅通过 Consumer SDK 和同页选择绑定消费。 |
 | directional overlap | 定向重叠率 | 在同一范围内，以主体完整集合为分母、主体与对比对象的交集为分子的比例。 | 单方向产生一个值，零分母为 0；双向展示是同一实现交换角色后的组合查询，必须共享一次数据库快照。 |
 | dimension hierarchy | 维度层级 | 在数据模型中定义维度成员从汇总到明细的有序层次及层级字段。 | 属于 Model，而不是 Standard；层级字段可以引用已发布的数据元修订以获得统一语义。跨模型复用通过 Model 的公共/一致性维度实现。 |
+
+### 标准文档、候选与正式化
+
+候选的[输入与证据](../../standard/CLAUDE.md#提炼批次与来源证据)、[编码约束](../../standard/CLAUDE.md#候选编码与输入契约)、[聚合与分页](../../standard/CLAUDE.md#候选聚合与族分页)、[实时比对](../../standard/CLAUDE.md#实时比对与筛选口径)、[裁决](../../standard/CLAUDE.md#候选族快照与胜出裁决)和[正式化权限](../../standard/CLAUDE.md#正式化权限与历史保护)由 Standard 维护。
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | standard document revision | 标准文档修订 | 标准来源文档一次不可变的内容快照及其版本、来源和生效信息。 | 属于 Standard。Copilot 可从修订内容提取标准候选项，但提取结果必须保留页码、章节或文本片段等证据，并经人工审核后才能发布为正式标准修订。 |
 | standard extraction | 标准提炼批次 | Standard 针对一个确定的标准文档修订发起、由 Copilot 执行的一次候选标准提炼。 | Standard 保存批次、结果与人工处置事实；Copilot 只返回候选内容，不保存 Standard 业务状态，也不能创建或发布正式标准。重复提炼形成新批次，不覆盖旧结果。 |
-| standard extraction candidate | 标准提炼候选 | 从一个标准文档修订中识别出的潜在业务术语、数据元、码值集或指标定义。 | 候选固定引用提炼批次和来源文档修订，状态为 `pending`、`retained` 或 `rejected`；数据元候选的 `data_type` 只能使用 Standard 数据元类型，码值集候选只能使用 `string`、`int`、`bigint`，术语和指标候选不得携带 `data_type`；数据元候选的 `value_domain_kind` 只能使用 `unrestricted`、`range`、`enumeration`。枚举数据元候选必须通过 `code_set_code` 引用同一批次中唯一的码值集候选，非枚举候选不得携带该字段；该编码只闭合候选间语义关系，正式发布数据元时仍必须由 Standard 冻结具体 `code_set_revision_id`。`identifier` 等业务语义不得混入数据类型或值域类型，`numeric`、`date_or_datetime` 等模糊上位提示也不是合法标准数据类型；`retained` 只表示人工认为值得后续建标，仍不是正式标准身份或修订。 |
-| standard candidate code namespace | 标准候选编码命名空间 | Standard 为一次文档提炼确定的候选编码前缀约束。 | `domain` 范围文档使用权威归属业务域编码作为命名空间，新候选编码必须以 `<domain_code>_` 开头；业务域编码必须是小写 `snake_case`，Standard 不自动转换或猜测。租户公共或平台文档不附加领域前缀。该前缀只约束 Copilot 新候选，不把归属域固化到正式标准稳定编码语义中。Standard 同时向 Copilot 提供同一文档中符合当前命名空间的既有候选类型、编码、名称和定义作为编码复用提示；提示不是模糊合并依据，Copilot 与 Standard 仍分别校验输出编码。 |
-| standard extraction candidate group view | 标准提炼候选聚合视图 | Standard 将同一标准文档稳定身份历次提炼中的确定性同义候选聚合成一个可裁决读取单元。 | 聚合键为候选类型、编码以及规范化名称、定义和完整候选载荷的 SHA-256 语义指纹；码值项和维度先按稳定顺序规范化。同类型、同编码但内容不同的候选仍是不同聚合项，不使用模型相似度自动合并。治理读取支持按代表候选的编码或名称进行大小写不敏感的规范化子串检索；检索在分页和实时比对结果分面统计前执行。该视图不持久化、不改写原始候选；每次出现、提炼批次、文档修订、证据、人工处置和正式化事实均完整保留。 |
-| standard extraction candidate family view | 标准提炼候选族视图 | Standard 将同一文档内候选类型和稳定编码相同的候选聚合项组织为一个可折叠治理读取单元。 | 候选族键固定为 `candidate_type + code`，只负责组织同编码语义变体，不合并语义指纹、不持久化，也不是新的聚合根。公开治理读取按候选族分页，同时返回筛选后的候选族总数、语义变体总数、每族未受筛选影响的 `total_variant_count`，以及由当前全部代表候选稳定计算的 `snapshot_token`；筛选作用于变体，族内只返回命中的独立变体，但令牌始终代表完整候选族。恰好一个语义变体的候选族只能以当前代表候选执行单项处置，历史非代表出现记录必须以 409 明确拒绝；存在两个及以上语义变体时，候选族胜出裁决是唯一处置路线，请求只携带 `winner_candidate_id + snapshot_token + reason`。服务端必须在文档锁内重算当前全部代表候选与令牌，令牌变化、胜出候选不是当前代表、候选已正式化或其他并发冲突时明确拒绝并整批回滚；客户端不重复传输成员数组，也不存在固定成员上限造成的治理死锁。该命令不持久化候选族、不改写候选内容，也不阻止后续提炼产生新的语义变体。 |
-| standard candidate family decision event | 标准候选族裁决事件 | Standard 对一个完整候选族选择唯一胜出语义变体时形成的追加式治理事实。 | 必须与候选状态变更在同一事务中写入，冻结来源文档、候选类型和编码、胜出候选、全部成员的候选 ID、语义指纹、裁决后版本与结果，以及必填人工理由、操作者和时间。事件成员至少两个但没有固定上限。后续重新裁决只追加新事件，不更新既有事件；事件没有独立编辑或删除入口，按来源文档生命周期清理，也不使只读候选族成为聚合根。 |
-| standard candidate formalization | 标准候选正式化 | 将一个已保留标准提炼候选转化为受治理标准草稿，或确认其对应既有相同内容修订的不可变治理事实。 | 候选必须仍是其语义变体按统一确定性规则选出的当前代表；Standard 在正式化事务内重新计算代表，历史非代表出现记录以 409 `candidate_representative_stale` 拒绝。随后根据同类型、同编码的实时比对唯一决定结果：无稳定身份时创建 R1 草稿；已有稳定身份且没有工作修订时，以最新修订为基线创建候选内容的新草稿；候选与现有草稿、审核中或已发布修订内容一致时只建立来源关联。范围冲突、已有不同内容的工作修订、无法解析的码值集或计量单位引用必须拒绝。正式化不得提交审核或发布，候选状态仍保持 `retained`。 |
-| standard extraction candidate comparison | 标准提炼候选比对 | Standard 在读取提炼结果时，将候选与当前租户内同类型、同编码的活动标准稳定身份进行确定性比较所得的动态投影。 | 结果固定为 `new`、`exact`、`content_conflict` 或 `scope_conflict`，差异项明确给出字段及候选值、当前标准值；枚举数据元候选的 `code_set_code` 与现有数据元修订所冻结码值集修订的稳定编码比较，不比较数据库 ID；同名不同编码不自动判为重复。候选治理读取可按该实时结果筛选，筛选必须在候选族分页前完成；候选族分面计数应用聚合状态、候选类型和编码/名称关键词过滤，但不应用当前比对结果过滤。一个候选族包含多类实时比对结果时可同时计入多个分面，因此各分类计数不要求相加等于 `all`。标准当前修订变化后同一查询结果及分面计数允许随之变化。比对不写回候选、不创建标准，也不代替人工裁决。 |
+| standard extraction candidate | 标准提炼候选 | 从固定标准文档修订提炼出的候选术语、数据元、码值集或指标。 | Standard 保存批次、证据和人工处置状态（pending、retained、rejected）。枚举数据元引用同批唯一的码值集编码，正式修订才冻结码值集修订 ID。 |
+| standard candidate code namespace | 标准候选编码命名空间 | Standard 为一次提炼确定的候选编码前缀。 | 领域文档使用权威业务域编码，租户公共和平台文档无此前缀。历史候选可提示复用编码，正式标准的稳定编码独立于此前缀。 |
+| standard extraction candidate group view | 标准提炼候选聚合视图 | 将同一文档历次提炼中类型、编码和语义指纹均相同的候选归为一项的只读视图。 | 指纹取自规范化名称、定义及完整载荷。每个变体有一个当前代表，各次出现的来源、证据和处置历史分别保留。 |
+| standard extraction candidate family view | 标准提炼候选族视图 | 将同一文档中类型和编码相同的语义变体组织在一起的只读视图。 | 单变体由当前代表处置，多变体须凭完整候选族的快照令牌裁决唯一胜出者。筛选只影响展示，文档锁内重算令牌，过期或冲突整批回滚。 |
+| standard candidate family decision event | 标准候选族裁决事件 | 对一个多变体候选族选定唯一胜出者时追加的治理记录。 | 与状态变更同事务，冻结全部成员、指纹、裁决后版本及结果、理由、操作者和时间。重新裁决追加记录，原内容与历史保留。 |
+| standard candidate formalization | 标准候选正式化 | 把已保留的当前代表候选转为标准草稿，或关联内容一致的既有修订所产生的不可变事实。 | Standard 在事务内复核代表、引用、范围及工作修订。成功后候选仍为 retained，审核和发布另行办理。 |
+| standard extraction candidate comparison | 标准提炼候选比对 | 将候选与本租户同类型、同编码的当前标准按字段比较的实时投影。 | 结果为 new、exact、content_conflict 或 scope_conflict。码值集按稳定编码比对，各变体可使同一族命中多个分面。读取保留原人工处置状态。 |
 | standard extraction evidence | 标准提炼证据 | 支撑某个标准提炼候选的不可变来源片段。 | 必须记录确定的文档修订、Markdown 章节或页码定位、行号/页码范围、原文摘录及内容摘要；证据不能只保存模型解释、置信度或可变的文档稳定身份。 |
 | standard revision status | 标准修订状态 | 可正式发布的标准定义修订所共用的审核发布状态。 | 业务术语、数据元、码值集、指标定义和标准文档等发布型定义统一使用 `draft`、`in_review`、`published`、`withdrawn`；`published` 只表示审核通过且定义不可变，不等同于当前生效。同一稳定身份至多有一个可编辑草稿，可以有多个生效区间不重叠的已发布修订。 |
 | effective standard revision | 当前生效标准修订 | 在指定业务时点满足 `effective_from <= as_of < effective_to` 的已发布修订；`effective_to` 为空表示无上界。 | Standard 按时点动态解析，不保存 `current_revision_id` 缓存；未显式传入 `as_of` 时使用服务端当前时间。同一稳定身份在任一时点至多解析出一个修订。 |
@@ -227,6 +274,12 @@
 | dynamic masking | 动态遮盖 | 不改写源数据，在 Owner 服务端出口按投影将敏感值转换为可用但不暴露原值的形式。 | 例如手机号 `13661384499` 显示为 `136****4499`；浏览器不应接收原值。 |
 | suppression | 抑制 | 不向当前出口返回受保护字段、组件或资源内容的保守效果。 | 用于无安全遮盖算法、投影异常或 Owner 尚不具备组件级执行能力的场景。协议与技术文档使用 `suppress` / “抑制”；面向用户的结构化字段规则显示为“移除字段”，通用投影效果显示为“移除”。 |
 
+### 结构化字段保护算法
+
+| 英文 | 中文 | 定义 | 边界 |
+| --- | --- | --- | --- |
+| protection algorithm | 保护算法 | 平台代码提供的版本化脱敏实现，声明适用字段类型、参数和输出类型。 | 当前内置前后掩码、固定值替换和普通 SM3；基线显式许可算法，字段策略按许可及参数边界配置。图层属性按空间表字段处理，几何不执行字符串算法。 |
+
 ## 数据类型与格式
 
 | 英文术语 | 中文术语 | 定义 | 备注 |
@@ -257,11 +310,18 @@
 | point_cloud | 点云数据 | 以三维点集合、点属性、空间范围和抽样 / LOD 预览为核心消费对象的数据类型。 | 覆盖 LAS / LAZ / COPC、PCD、点云型 PLY、EPT / Potree 等；点属性不是普通表字段，不能仅因可列化而归为 `table`。 |
 | gaussian_splat | 高斯泼溅数据 | 以三维高斯基元、尺度、旋转、不透明度和视角相关颜色为核心消费对象的数据类型。 | 覆盖 3D Gaussian Splatting PLY 以及后续 `.splat`、`.ksplat`、`.spz` 等格式；不是普通点云，也不走传统 mesh / GLB 模型路线。 |
 | detector | 探测器 / 探测 | 从资源候选集合中识别数据项边界、数据类型和文件格式的过程或组件。 | 归属 Meta 模块。 |
+| fixed binary declaration | 定长二进制声明 | 源Schema明确给出的完整类型名和精确字节长度，以`FieldInfo.fixed`表达，字段类型仍为`bytes`。 | 不同于最大长度或小数编码；原始字节在JSON中以Base64展示，不赋予批量转存能力。 |
 | format identity | 格式身份 | 平台静态注册的格式定义。 | 回答“这个格式是谁、如何识别、默认属于什么 data type 和 layout”。 |
 | format detection | 格式探测 | 对给定资源动态判断其文件格式的过程。 | 回答“当前资源像什么格式”。 |
 | FormatDescriptor | 格式描述符 | 一个 format 的静态事实源。 | 只描述格式身份、识别规则、默认 data type 和 layout；不声明 Go provider / reader / writer 可用性。 |
 | FormatPlugin | 格式插件 | 一个文件格式包在 `common/format` 中的最小代码身份入口。 | 至少实现 `Format()`；可按需同时实现 `FormatDescriptorProvider`、info provider、content reader 或 writer provider。 |
 | FormatCapabilitySnapshot | 格式能力诊断快照 | 由 `FormatDescriptor` 和当前进程已注册 plugin 的接口断言临时派生的诊断视图。 | 仅用于展示或测试诊断，不是事实源；业务调用方应直接查询具体 provider / reader。 |
+
+### 声明式嵌套字段
+
+| 术语 | 中文 | 定义 | 边界 |
+|---|---|---|---|
+| declared nested field | 声明式嵌套字段 | 源 schema 确定的对象成员或数组元素结构，由 Common `FieldInfo.fields` / `element` 递归表达。 | 对象使用 json、数组使用 array；不是源查询路径展开，不自动扁平化或承诺嵌套写出。 |
 
 ## 元数据与扫描
 
@@ -291,8 +351,15 @@
 | query cursor | 查询游标 | 由 Service 签发、绑定发布版本、查询指纹、有效排序和最后一行排序值的 opaque 分页位置。 | 游标不承载 SQL、凭据或授权；已发布数据查询使用 keyset/cursor 分页，不以 OFFSET 作为主路径。 |
 | access index | 访问定位索引 | 为高效读取内容窗口而生成的定位索引。 | 标准落点为 `attributes.access_index.<data_type>`；例如 CSV / JSONL 表格的稀疏行号到字节偏移索引。它不是全文索引。 |
 | content hash | 内容哈希 | 对原始内容二进制流计算得到的哈希值。 | 标准落点为 `attributes.storage.content_hash`，用于判断内容是否变化；不用于定位外部全文索引记录。 |
-| basic scan | 基础扫描 | 快速建立资源树、data item 身份与合法组成边界，为数据授权提供可靠引用的扫描。 | 与 deep 使用相同扫描权限，区别在成本与结果完整度；按集中管理或精确目标刷新核验范围，不要求尚未形成的 DataItem 先有内容 Grant。必要的有限 manifest／header 读取须声明用途、上限及引用边界；不允许业务内容采样、正文提取或全量内容哈希。单文件 GeoPackage 的身份与单主文件边界由 basic 建立，不等待 deep 或数据库完整性检查；basic 完成不等于已经授权或元数据已足够供后续直接使用。 |
-| deep scan | 深度扫描 | 在已识别的 data item 上补充类型信息、格式信息、访问索引和横切能力，使后续消费无需用户再手动扫描的扫描。 | 与 basic 使用相同扫描权限；自动写后扫描启用时仍须自动完成相应增强，不能以 basic 识别替代。须核验集中采集管理范围或精确目标刷新资格，并执行适用 Security、Provider／reader 与成本约束。内部结构和文件完整性检查不作为 DataItem 授权的前置条件。采集资格不向操作者授予样本、统计或内容查看权；deep 完成不代替实际数据读取授权。 |
+
+### 扫描深度、采集范围与授权
+
+[Basic 与 Deep 的边界](../spec/addp元数据扫描机制规范.md#basic--deep-边界) · [集中采集权限与范围](../spec/addp授权上下文规范.md#meta-集中采集权限与范围已确认)
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
+| basic scan | 基础扫描 | 建立资源树、DataItem 身份与合法组成边界的基础扫描。 | 与 deep 共用扫描权限。允许有界读取声明过的 manifest 或 header，排除正文采样和全量哈希。GeoPackage 单文件身份在此建立；扫描完成不授予访问权。 |
+| deep scan | 深度扫描 | 在已识别 DataItem 上补充类型、格式、访问索引和横切能力的深度扫描。 | 写后增强按配置完成。仍须核采集范围、Security、读取器和成本；结构完整性检查和下游的真实内容授权分别成立。 |
 | centralized metadata collection | 租户集中元数据采集 | 租户按统一范围维护技术事实的后台采集活动。 | 目标规则为采集功能权限加引擎管理范围，不依赖操作者的 DataItem 读取 Grant，不再逐任务批准。basic／deep 不划分权限；定时任务归租户，创建人离职不自动停止，结果查看另行授权。首期落地 PG。 |
 | metadata viewing authorization | 元数据查看授权 | 允许接收方查看被有效 DataItem 或节点范围 Grant 覆盖的资源身份与允许展示的技术结构。 | 不包含样本、正文、业务值和内容统计；数据读取包含必要元数据查看，不隐式签发第二条 Grant。有效来源取并集，无来源默认拒绝；源数据授权不设显式 Deny。System 为唯一规则 owner，Catalog 复用既有业务批准流程。 |
 | node scope grant | 节点范围授权 | 对真实 Engine Catalog 节点签发的持续范围 Grant，覆盖范围内当前及以后新识别的 DataItem。 | 绑定租户、引擎、类型化节点路径及显式递归选项，支持元数据查看和数据读取；非递归只覆盖直属数据项，递归包括后代数据项。PG 根／schema、NFS 普通根／目录及 MinIO bucket／普通 prefix 共用同一 Grant；MinIO 服务根只导航，whole 容器仍按精确 DataItem 授权。不逐项复制 Grant，不授权范围外依赖。撤销仅收回该来源，其他有效来源继续生效。 |
@@ -314,18 +381,6 @@
 | ScanTask | 扫描任务定义 | Meta 中“未来应该按什么计划扫描什么范围”的定义态。 | 保存 scope、schedule、enabled、owner、最近执行摘要等；不保存每次执行历史。 |
 | scan schedule inheritance | 扫描调度继承 | Meta 中粗粒度 ScanTask 为下级范围提供默认定时计划的关系。 | engine 级 ScanTask 可以作为默认计划；下级范围没有独立调度时继承该计划。 |
 | independent scan schedule | 独立扫描调度 | 更具体扫描范围上单独启用的 ScanTask。 | node / catalog path 等下级范围启用独立调度后，应从上级定时扫描范围中排除。 |
-| TaskExecution | 执行记录 | 某一次任务实际执行的运行态记录。 | 统一存储在 `common.task_executions`；Meta 扫描执行通过 `source_task_id` 关联 ScanTask。 |
-| cancellation intent | 取消意图 | Owner 持久受理、绑定确定 execution 的停止请求。 | 不等于 `cancelled`；真实运行体停止及在途效果核清后才可终结。Graph 未领取且能证明从未启动的 pending 例外见[执行契约](../spec/tasks/模块任务契约.md#graph-构建任务)。 |
-| effect reconciliation hold | 外部效果待核清 | Owner 对失联或结果不确定的运行体／外部操作保存的阻断事实。 | 不新增公共 execution 状态，不是持久队列；无未决操作才可解除，不靠 lease 过期、TTL 或确认布尔值放行。Graph 规则见[执行契约](../spec/tasks/模块任务契约.md#graph-构建任务)。 |
-| native graph target identity | 原生图目标身份 | 从原生引擎取得、可与首次绑定比较的图目标代际事实。 | 与 Engine ID／version／CatalogPath 的配置身份区分；不以名称、schema version、内容摘要或自建 UUID 代替。可随备份／整卷复制保留的原生ID仅是候选事实，不能单独证明原物理代际。身份一致不证明某次写入结果或旧调用已停止；Graph 保留原绑定，Common Provider 提供原生观察，未验证能力继续拒绝恢复。见[Provider 契约](../spec/addp引擎插件接口规范.md#图目标身份与只读恢复证据)。 |
-| cleanup completion receipt | 资源回收完成回执 | 执行 Owner 对确定 cleanup 子 execution 提交的闭合、安全结果摘要。 | 使用子 execution 的类型化有界 `metadata.cleanup_receipt`，不另建回执表／队列；与公共终态及可原子提交的 Owner PG 变更同事务，专业详情仍归 Owner。实现与真实验收按[正式契约](../spec/addp-cleanup体系规范.md#持久队列与完成回执)分别核对，回执不能替代原生效果证据。 |
-| execution display language | 执行显示语言 | 提交时冻结、用于生成该次执行文本的规范语言码。 | 唯一保存于 `execution_config.display_language`，取 `zh-cn` 或 `en`；编排子执行继承父执行，查看语言不改写已保存的执行文本。 |
-| latest task execution | 任务最近执行 | 同一租户、模块、任务类型及任务定义下最近受理的一次执行。 | 按 created_at、id 倒序确定，包含排队中和运行中；入口解析后固定 execution UUID，不按完成顺序切换，也不将缓存或读取失败作为其他执行的替代。 |
-| module-wide execution list | 模块级执行列表 | 汇总某一模块多个任务定义或多个任务类型 execution 的列表视图。 | 属于 Monitor 的统一执行列表，不得由业务模块另设菜单、路由或页面；模块筛选通过 `module`、`task_type` 表达。 |
-| domain execution detail | 领域执行详情 | 业务模块围绕单次 execution 展示 owner 独有结果、日志、诊断和领域操作的详情视图。 | 可以保留在 owner 模块，但仅保留识别本次执行的简短共享摘要，不复制 Monitor 的完整通用详情、统计和执行树；必须提供统一监控入口。 |
-| task owner module | 任务绑定模块 | 任务绑定对象所属的模块。 | 字段建议为 `owner_module`；不同于 execution `source`。 |
-| owner ref | 任务绑定引用 | 任务定义在绑定模块中的稳定引用。 | 例如 System engine 自动扫描任务可使用 `owner_ref=engine:{engine_id}`。 |
-| planned run time | 计划触发时间 | scheduled execution 对应的计划触发时间点。 | 字段建议为 `planned_run_at`；用于 `task_id + planned_run_at` 幂等触发。 |
 | ref group | 内容引用组 | 一组共同参与 data item 识别的内容引用边界。 | 用于表达 Shapefile 等 multi content 的本次可见 refs；不绑定 ADDP locator，不是 `catalog_paths`。 |
 
 ## 数据探查与剖析
@@ -373,6 +428,8 @@
 
 ## 任务与执行
 
+模块定义、进程实例及其注册状态见[模块注册与运行](#模块注册与运行)。执行权限见[任务执行授权](#任务执行授权)。
+
 | 英文术语 | 中文术语 | 定义 | 备注 |
 |---|---|---|---|
 | Manager data task workspace | Manager 数据任务工作区 | Manager 中统一管理可重复执行任务定义的产品工作区。 | 产品导航以“数据任务”为父菜单，纵向提供“快显任务”“空间数据任务”“向量化任务”三个子入口并复用同一工作区实现；导航合并不改变不同任务定义、执行器和结果状态的存储边界。 |
@@ -394,17 +451,20 @@
 | execution lease | 执行租约 | bounded execution worker 对当前 execution attempt 的限时运行所有权。 | 由不可复用 `lease_token`、观测用 `lease_owner` 和 `lease_expires_at` 构成；heartbeat、进度和终态写入必须匹配当前 attempt 与 token。 |
 | business deadline | 业务截止时间 | 一次执行在原始 StartedAt 与执行预算内允许继续业务操作的固定绝对上限。 | Develop 文件执行由 System 在首次真实运行读取时按更早 EA、全部必要源和人员资格期限封存；不包含可续期机器凭据或租约，不随续租延长，也不代替每次当前授权核验。 |
 | background runtime heartbeat | 后台运行实例心跳 | ADDP 应用层后台运行组件周期写入的公共活性观测事实。 | 统一记录模块、运行时角色、运行时名称、实例、容量、当前占用和过期时间；只用于 Monitor 判断 execution worker、execution supervisor、continuous worker 与 dispatcher 的运行健康，不授予 execution/runtime/delivery 所有权，也不替代对应 lease。 |
-| module definition | 模块定义 | System 中按稳定 `module_name` 保存的持久模块身份、路由前缀、管理员启用状态和模块级能力入口声明。 | 模块进程离线不删除定义；业务模块的 `enabled` 表示管理员意图，不由心跳覆盖。System 与 Gateway 是引导控制面，`enabled` 固定为 true；Gateway 不声明业务路由前缀。 |
-| module runtime instance | 模块运行实例 | 某模块 Backend、Worker、Scheduler 或 Gateway Ingress 进程的一次具体运行登记。 | 使用进程级唯一 `instance_id`，保存 role、端点、进程启动时间、元数据和租约状态；只有 `enabled + backend + up + lease valid` 的实例可进入 Gateway 路由。Ingress 只供平台观测，不参与路由。平台模块列表只返回当前运行投影，全部实例历史通过模块下的只读分页集合查询；实例历史不是追加式审计事件。 |
-| module runtime lease | 模块运行租约 | System 根据运行实例注册和周期心跳维护的短期存活事实。 | 心跳只续租，不修改模块定义或管理员启用状态；超时标记实例 `down`，不删除模块定义和实例历史。 |
-| service group expectation | 服务组运行预期 | 标准部署入口对同一模块、Backend／Worker 角色及用途声明的预期副本数与运行意图。 | 部署入口是唯一发布者；Backend 用途为空，Worker 采用正式登记的 runtime_name，不同用途不能互相替代。预期运行和计划停用不从存活进程、指标或模块启用状态反推。System 只读核验并汇总正式租约，未知不等于零在线，也不自动恢复告警。 |
-| backend startup failure | 后端启动失败 | 标准启动入口在某次具体启动尝试中确认的 Backend 构建失败、进程退出或等待就绪超时。 | 部署结果独立于运行预期和实例租约。首次未登记、未执行或缺少证据时，不推断失败。 |
-| process liveness | 进程存活状态 | 进程的 HTTP 服务是否已监听并能响应最小本地检查。 | 只表达 Alive，不读取 System、其他业务模块或可选 Engine Instance，也不表示已注册、可路由或可处理业务请求。 |
-| module readiness | 模块就绪状态 | 业务 Backend 能否通过自身就绪检查并接受 HTTP 请求。 | 注册状态仅供 HTTP 诊断。Gateway 另以首个完整路由快照判断就绪，Worker 按原领取条件工作。 |
-| module registration lifecycle state | 模块注册生命周期状态 | 进程内公共注册客户端对当前 `instance_id` 注册与恢复阶段的瞬时观测。 | 唯一取值集是 `starting`、`registered`、`recovering`、`failed`、`stopped`；它不落库，不替代 System 中的模块定义、运行实例和租约事实。 |
-| module routability | 模块可路由状态 | Gateway 能否从 System 最新有效快照中为已启用模块选出可用的 Backend 端点。 | 当前部署使用 `enabled + backend + up + lease valid`。待实施的 [Catalog Kubernetes 试点](../spec/api/健康与平台控制面.md#第三阶段-catalog-服务发现契约)按可信 Service 的端点及其发现截止时间选路。两者均区分进程自身 Ready 与管理员意图、快照收敛和端点有效性。 |
 | dispatcher | 投递器 | 从 owner outbox 或 delivery 队列领取待发送事项并调用外部接收方的后台角色。 | Monitor Webhook/邮件 dispatcher 不执行业务任务，不创建业务 execution；投递记录和重试状态归 Monitor outbox。 |
 | maintenance loop | 维护循环 | 处理固定系统维护、清理、注册同步或观测采集的后台循环。 | 不等于 execution worker；只有演进为可持久执行、可审计的任务定义后，才进入 owner scheduler + execution worker 体系。 |
+| TaskExecution | 执行记录 | 某一次任务实际执行的运行态记录。 | 统一存储在 `common.task_executions`；Meta 扫描执行通过 `source_task_id` 关联 ScanTask。 |
+| cancellation intent | 取消意图 | Owner 持久受理、绑定确定 execution 的停止请求。 | 不等于 `cancelled`；真实运行体停止及在途效果核清后才可终结。Graph 未领取且能证明从未启动的 pending 例外见[执行契约](../spec/tasks/模块任务契约.md#graph-构建任务)。 |
+| effect reconciliation hold | 外部效果待核清 | Owner 对失联或结果不确定的运行体／外部操作保存的阻断事实。 | 不新增公共 execution 状态，不是持久队列；无未决操作才可解除，不靠 lease 过期、TTL 或确认布尔值放行。Graph 规则见[执行契约](../spec/tasks/模块任务契约.md#graph-构建任务)。 |
+| native graph target identity | 原生图目标身份 | Graph 从原生引擎取得、用于与首次绑定比较的图目标代际事实。 | 名称、配置版本及内容摘要不能标识物理代际。备份或卷复制可能保留原生 ID；身份匹配也不能证明旧调用已停止或某次写入成功。未证实时拒绝恢复。[Provider 契约](../spec/addp引擎插件接口规范.md#图目标身份与只读恢复证据) |
+| cleanup completion receipt | 资源回收完成回执 | 执行 Owner 为确定的 Cleanup 子执行写入的有界安全结果。 | `metadata.cleanup_receipt` 与公共终态及可原子提交的 Owner PG 变更同事务。专业详情归 Owner，真实原生效果另行取证。[持久队列与完成回执](../spec/addp-cleanup体系规范.md#持久队列与完成回执) |
+| execution display language | 执行显示语言 | 提交时冻结、用于生成该次执行文本的规范语言码。 | 唯一保存于 `execution_config.display_language`，取 `zh-cn` 或 `en`；编排子执行继承父执行，查看语言不改写已保存的执行文本。 |
+| latest task execution | 任务最近执行 | 同一租户、模块、任务类型及任务定义下最近受理的一次执行。 | 按 created_at、id 倒序确定，包含排队中和运行中；入口解析后固定 execution UUID，不按完成顺序切换，也不将缓存或读取失败作为其他执行的替代。 |
+| module-wide execution list | 模块级执行列表 | 汇总某一模块多个任务定义或多个任务类型 execution 的列表视图。 | 属于 Monitor 的统一执行列表，不得由业务模块另设菜单、路由或页面；模块筛选通过 `module`、`task_type` 表达。 |
+| domain execution detail | 领域执行详情 | 业务模块围绕单次 execution 展示 owner 独有结果、日志、诊断和领域操作的详情视图。 | 可以保留在 owner 模块，但仅保留识别本次执行的简短共享摘要，不复制 Monitor 的完整通用详情、统计和执行树；必须提供统一监控入口。 |
+| task owner module | 任务绑定模块 | 任务绑定对象所属的模块。 | 字段建议为 `owner_module`；不同于 execution `source`。 |
+| owner ref | 任务绑定引用 | 任务定义在绑定模块中的稳定引用。 | 例如 System engine 自动扫描任务可使用 `owner_ref=engine:{engine_id}`。 |
+| planned run time | 计划触发时间 | scheduled execution 对应的计划触发时间点。 | 字段建议为 `planned_run_at`；用于 `task_id + planned_run_at` 幂等触发。 |
 | source task id | 来源任务 ID | execution 关联的 owner 模块任务定义 ID。 | 在 `common.task_executions.source_task_id` 中保存；查询时必须结合 `module + task_type`。 |
 | parent execution id | 父执行 ID | 当前 execution 的直接父级 execution UUID。 | 用于 Orchestrator 子步骤及经 Owner 验证的产物自动扫描来源追踪；父执行可读不授予子执行读取权。 |
 | ad-hoc execution | 一次性执行 | 不依赖持久任务定义、直接按本次配置创建的 execution。 | 可以没有 `source_task_id`，但必须在 `execution_config` 保存完整执行配置。 |
@@ -419,8 +479,8 @@
 | load mode | 装载方式 | Transfer 从源端读取完整范围还是已提交位置之后的变化。 | 只允许 `snapshot` / `incremental`；它与触发方式和目标应用方式正交。 |
 | watermark | 水位游标 | 以源表中可稳定排序的业务字段识别批增量位置。 | 仅同步新增时，允许使用自身精确匹配非空主键或唯一约束、可靠单调递增且不可变的单字段游标；同步新增和更新时，必须使用 `(watermark_field, tie_breaker...)` 复合游标。两者都冻结每次 bounded execution 的上界，不发现物理删除，也不等同于 CDC。 |
 | CDC | 数据库变更捕获 | 从数据库事务日志持续捕获已提交的 insert、update 和 delete，并按确定的初始化与恢复协议交给下游应用。 | CDC 不等于按 `updated_at` 轮询；PostgreSQL 第一版由 Debezium 读取 logical replication slot，经 Infra Kafka 交给 Transfer。 |
-| Oracle CDC | Oracle 数据库变更捕获 | Transfer 通过独立 Oracle common user 和 Debezium LogMiner 从 redo 捕获普通关系字段；遇到 `MDSYS.SDO_GEOMETRY` 时，由同一 capture generation 在源 schema 内维护 ADDP-owned WKB 镜像表、行级触发器和 DDL guard，再交给统一 continuous worker。 | 支持 CDB/PDB 下有稳定主键、已启用表级 `ALL COLUMN LOGGING` 的普通字段与 Oracle Spatial 单表，固定 `initial_snapshot` 和严格 schema drift；Spatial capture 运行时拒绝源表 DDL，镜像对象由 Transfer 创建并在 Stop 删除。RAC 和普通业务 LOB 仍未开放；长事务仅提供源端压力观测，不改变已提交事务 CDC 语义。不能由 Oracle Engine 普通读取能力自动推断，也不等同 ArcGIS SDE 逻辑变化源。 |
-| ArcGIS SDE logical change source | ArcGIS SDE 逻辑变化源 | 按 ArcGIS enterprise geodatabase 的版本模型、业务事务和 delta table 语义识别的要素变化源。 | 当前完成 Oracle 实例级 workspace 正式核心表组合探测，并冻结 workspace-scoped Provider 契约；首个数据面只允许 traditional versioning，branch versioning 不复用 delta table 路线。Provider 原生位置与 Transfer 提交的 Kafka offset 分离；尚未在没有真实 Enterprise Geodatabase 的情况下声明可运行能力。即使底层使用 Oracle，也不等同 Oracle redo 中的普通表 CDC。 |
+| Oracle CDC | Oracle 数据库变更捕获 | Transfer 以独立 Oracle common user 经 Debezium LogMiner 捕获单表已提交变化的方式。 | 以稳定主键、表级补充日志和 `initial_snapshot` 为前提。普通字段读 redo，空间字段走按代次管理的镜像（XY 用 WKB，XYZ 用 GeoJSON），运行中拒绝源表 DDL。RAC 与普通业务 LOB 未开放。[源字段](../spec/tasks/Transfer数据库CDC.md#oracle-源字段与捕获前提) · [空间捕获与清理](../spec/tasks/Transfer数据库CDC.md#oracle-spatial-镜像与-ddl-保护) |
+| ArcGIS SDE logical change source | ArcGIS SDE 逻辑变化源 | 按 ArcGIS 企业地理数据库的版本与事务语义识别变化的来源。 | 已有 Oracle 工作区探测。Traditional 路线解释 state／delta，Branch 另议。Provider 原生位置与 Kafka offset 分开，真实 SDE 数据面待验。[SDE 设计](../plan/ArcGIS%20SDE支持设计.md#十三实施阶段) |
 | CDC bootstrap | CDC 初始化 | 在一个无空洞的日志衔接点上建立一致性初始快照，并继续消费快照期间和之后产生的日志变化。 | PostgreSQL 第一版固定使用 Debezium `initial` snapshot；Transfer 不自行拼接“先全量、后开 CDC”两条路径。 |
 | apply mode | 目标应用方式 | Transfer 将本次读取结果应用到目标的策略。 | 稳定取值为 `replace`、`append`、`upsert`、`upsert_delete`；目标 Provider 必须声明并真实实现对应能力。 |
 | sync state | 同步主状态 | Transfer 为增量任务保存的已提交源位置。 | 存储于 `transfer.sync_states`；与任务定义、execution checkpoint 分离，只能在目标提交成功后通过 CAS/fencing 推进。 |
@@ -459,6 +519,17 @@
 | resume | 恢复执行 | 新 execution 从任务同步主状态的 committed position 继续处理。 | 第一版 watermark 增量仅支持 resume；已结束 execution 不复用。 |
 | dead-letter record | 死信记录 | continuous runtime 按任务显式策略把无法归一化或映射的原始业务 Kafka record 持久化为可审计跳过事实。 | DLQ 写入、控制索引落库和目标 `skip` ledger 提交全部成功后才能推进主 position；PostgreSQL CDC schema/protocol 漂移不进入 DLQ。 |
 | replay | 历史重放 | 按显式 source partition/offset 历史范围创建独立 bounded execution，且不读取或推进同步主状态。 | v1 只允许业务 Kafka 重放到不存在的新 PostgreSQL 隔离目标；不是新的 `task_type`，也不是把 DLQ 单条消息补写回原目标。 |
+
+### 租户任务执行诊断
+
+任务执行诊断围绕唯一 `common.task_executions.execution_id` 展示安全的执行概览、步骤、过程事件、失败原因和必要上下文。它由任务 Owner 产生事实并裁决读取权限，Monitor 聚合展示；不属于 System 的平台进程日志，也不替代操作审计。
+
+| 术语 | 中文 | 定义与边界 |
+| --- | --- | --- |
+| execution observation | 执行观测 | 对统一执行记录的显式安全投影；不直接返回执行配置、原始 metadata、数据预览、授权引用或所有权凭据。 |
+| execution read scope | 执行读取范围 | Owner 在当前同步 User 请求中裁决的强类型读取范围；第一版使用明确的任务类型和租户级任务历史读取、本人一次性执行读取条件。不是 Execution Authorization，也不是 Monitor 的中央 ACL。 |
+| execution event | 执行过程事件 | 附属于 execution 和 attempt 的追加式安全过程事实；用于阶段、批次汇总、警告和恢复追踪，不作为 execution 主状态或业务结果的第二事实源。 |
+| execution failure diagnostic | 执行失败诊断 | Owner 写入统一 execution 错误事实的受控阶段和原因码；Common 校验闭合契约，前端按固定词条展示原因及处理建议；可附带 Provider 确认的 SQL 对象名和已映射回原查询的行列位置，可附带表写入的实际列序号、声明类型及目标可能已改变的受控事实，不包含原始错误正文、查询或业务值；缺失风险事实不表示没有副作用。 |
 
 ## 工作流与算子
 
@@ -517,22 +588,30 @@
 | vector rasterization | 矢量栅格化 | 将有效二维面按属性或常量烧写到显式参考栅格的完整网格，生成单波段数值栅格。 | 参考栅格只提供 CRS、尺寸和仿射变换；覆盖及重叠规则显式约定，不等于插值、矢量重投影或 AI 分割。 |
 | raster zonal statistics | 栅格分区统计 | 在明确对齐的分区与数值／分类栅格上，按相同整数分区汇总原统计，或按分区及类别计算频数。 | summary沿原统计；class_frequency以分区内有效分类数为比例分母，全无效分区保留null类别诊断行，同编码非连通区域合并；不作面积／权重推导或自动对齐。 |
 | raster focal statistics | 栅格邻域统计 | 对每个有效中心像元，以固定像元窗口统计所选数据波段的有效邻居，输出同网格数值栅格。 | 中心无效则结果无效；外缘只计实际存在的有效邻居，不补零、不填洞。数值统计与分类众数为不同方法，不等于整幅统计、分区统计、像元块聚合或带连通性／多数阈值的分类整理。 |
-| raster median filtering | 栅格中位数滤波 | 在包含中心的固定3×3或5×5像元窗口中，将实际有效邻居排序取中位数；偶数取中间两值平均。 | 通过栅格邻域统计median方法提供，允许连续值和小数结果；中心无效不填补，外缘不补零，无效邻居排除，输出同网格Float64，不按整数分类频次选值。 |
-| raster modal filtering | 栅格众数滤波 | 以固定像元邻域中出现次数最多的有效整数分类作为中心输出分类。 | 通过栅格邻域统计的 mode 方法提供；并列时优先原中心分类，否则取较小分类。保留无效中心、保持原网格，不等于 mode 重采样、多数比例阈值、连通性筛选、填洞、边界清理或蚕食。 |
+| raster median filtering | 栅格中位数滤波 | 将中心像元替换为固定 3×3 或 5×5 窗口内有效值的中位数。 | 偶数取中央两值平均，输出 Float64。沿邻域统计规则保留无效中心，外缘不补零。 |
+| raster modal filtering | 栅格众数滤波 | 取固定邻域内出现次数最多的有效整数分类作为中心像元的输出。 | 并列时优先中心原分类，否则取较小值。保留网格与无效中心，无多数比例或连通性门槛。 |
 | vector zonal statistics | 矢量分区统计 | 以每个矢量面为独立分区，按显式像元覆盖规则汇总同CRS栅格的数值或分类频数。 | summary沿原数值／百分位／权重／面积模式；class_frequency按面及类别展开，保留显式唯一面编号、属性和几何，以该面有效分类数为比例分母，重叠面独立，无有效类别保留诊断行。 |
-| raster proximity | 栅格邻近距离 | 从每个有效像元中心到显式目标分类集合中最近有效像元中心的平面欧氏距离。 | 以已知线性单位的二维投影、北向矩形或保持原轴手性的正交旋转网格为前提，按完整仿射像元轴的实际长度选择最近目标，轴点积须精确为0、行列式须为负，不设epsilon，统一输出米；源无效像元保留 NoData，但不作为距离障碍。不同于测地距离、成本距离、路径或矢量邻近查询。 |
+| vector zonal area-weighted statistics | 矢量面分区面积加权统计 | 逐原始面按与各像元的正交叠面积计算覆盖面积、有效覆盖面积及面积加权均值，可显式计算面积加权总体标准差。 | 面积统一平方米，限已知线性单位的二维投影CRS；原八项统计仍按原覆盖规则计算。孔洞扣除、重叠面独立，零面积接触不计；不是外部权重栅格、面积总量积分或测地面积。 |
+| raster proximity | 栅格邻近距离 | 从有效像元中心到最近有效目标分类像元中心的平面欧氏距离，单位为米。 | 限线性单位已知的二维投影及保持原轴手性的北向矩形或严格正交旋转网格。源 NoData 保留，不阻断距离计算。 |
 | optimum index factor | OIF 三波段组合评分 | 以三个波段的标准差之和除以两两相关系数绝对值之和，对三波段组合的信息差异与冗余进行统计评分。 | 栅格三波段组合推荐使用全部候选共同有效像元；不等于专题识别最优、RGB 通道分配、辐射校正或自动生成影像。 |
 | raster nibbling | 分类栅格蚕食 | 将显式目标分类的有效像元替换为全图最近有效非目标像元的原分类。 | 使用像元中心欧氏距离，等距按较小源行号再列号；保持无效覆盖，不填洞、不将无效区作为障碍，不等于众数滤波、小斑块消除、边界清理或细化。 |
 | raster boundary cleaning | 分类栅格边界清理 | 按原输入各类别有效像元总数冻结优先级，通过一次八邻域扩张和一次收缩整理分类边缘。 | 大类优先，同数量时较小分类值优先；无效覆盖不变，保留网格。不等于众数滤波、最近供体蚕食、小斑块面积消除、填洞、细化或 AI 分割，不保证类别面积或连通性不变。 |
 | DEM viewshed | DEM 单观察点可视域 | 从一个观察点向显式米制半径内每个有效目标像元中心计算直视状态，形成同网格三态栅格。 | 遮挡0、可见1、路径未知2；半径外及无效目标NoData255，精确重合目标可见。沿用两点通视的逐格地表规则，不等于多观察点、曲面地球或大气折射模型。 |
 | DEM depression filling | DEM 填洼 | 以固定八邻接 Priority-Flood 将有效高程洼地抬升到连通开放出口所需的最低溢流高程。 | 图像边缘及八邻域紧邻无效区的有效像元为开放出口；只抬高、不降低，保留平坦区和原无效覆盖。不等于缺失值填洞、挖沟、平坦区流向分配或湖泊保留。 |
-| D8 flow direction | D8 流向 | 将每个有效 DEM 像元指向八邻域中的单一下游，严格下坡按最大下降坡度，平坦区按到排水出口的最短路径分配。 | 不改变高程；图边及原无效区边界在无更低有效邻居时终止为开放出口。封闭无出口洼地失败，须显式先填洼；不等于坡向、多流向或汇流累积。 |
-| D8 flow accumulation | D8 汇流累积 | 沿已给定的无环D8流向汇总上游贡献；count模式统计有效像元数且不计自身，area模式计算包含自身的投影网格汇流面积。 | count为默认；area统一平方米，复用同一方向图与计数核心。有效终点0仅位于图边或八邻接有效／无效边界；非法方向、错误下游、内部伪终点及循环失败。不重算高程，不等于径流量。 |
-| D8 contributing area | D8 汇流面积 | D8汇流累积area模式输出能沿既有路线到达当前像元的全部有效像元投影平面面积，包含当前像元自身。 | 按CRS线性单位与矩形网格宽高换算平方米；不含图外贡献，不表示椭球面或地形表面积。开放终点保留全部汇入面积。 |
-| D8 weighted flow accumulation | D8 加权汇流累积 | 沿给定无环 D8 路线，累加能流到当前像元的上游权重，不计自身权重。 | 权重有限且非负，两输入网格及有效覆盖一致；缺失权重或非法路线失败。输出沿用权重单位，不自动换算，不等于面积计算、沿途损耗或降雨径流模拟。 |
+
+### D8 水文分析
+
+D8 流向从 DEM 生成；依赖流向的算子读取显式方向图。图校验、像元计数、权重、网格单位和失败条件见[栅格算子契约](../spec/workflow/栅格算子契约.md#栅格计算契约)。
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
+| D8 flow direction | D8 流向 | 将每个有效 DEM 像元连向八邻域内的唯一下游。 | 严格下坡取最大降坡，平坦区取到排水出口的最短路径。边界无更低邻居时形成开放终点；封闭洼地须先显式填洼。 |
+| D8 flow accumulation | D8 汇流累积 | 沿无环 D8 方向汇总能到达当前像元的上游贡献。 | 默认 count 计像元数并排除自身；area 计含自身的投影面积。非法路线、内部伪终点和环路拒绝计算。 |
+| D8 contributing area | D8 汇流面积 | 沿 D8 路线流至当前像元的全部有效像元投影平面面积，含自身。 | 按矩形网格与 CRS 单位换算平方米。开放终点保留全部汇入面积，图外贡献排除。 |
+| D8 weighted flow accumulation | D8 加权汇流累积 | 沿 D8 路线累计上游权重，排除当前像元的权重。 | 权重须有限、非负，与方向栅格同网格及有效覆盖。保留权重原单位，缺权重或路线非法即失败。 |
 | D8 flow length | D8流长 | 沿既有无环D8方向计算米制像元中心间流长的统一算子。 | `raster_flow_length_d8`必填`method=downstream`或`upstream_longest`；下游到开放终点，上游取最长入流路径，两种结果分别校验，不自动推断方法。 |
-| D8 downstream flow length | D8 下游流长 | 沿已给定的无环 D8 路线，累加当前像元中心到开放终点中心的投影平面距离，统一输出米，终点为零。 | 横纵步长取原网格尺寸并按 CRS 线性单位换算，对角步长取两者斜边；不延伸到图外／无效区，不等于三维表面长度、测地距离或上游最长路径。 |
-| D8 longest upstream flow length | D8 上游最长流长 | 沿已给定的无环 D8 方向，计算能流到当前像元的上游路径中的最长中心间距离，统一输出米。 | 无上游入流的有效像元为0；汇合取最大路径，开放终点仍接收上游长度。仅计算输入有效范围，不等于汇流像元数、路径总和、径流或三维表面长度。 |
+| D8 downstream flow length | D8 下游流长 | 沿 D8 路线从当前像元中心到开放终点中心的投影距离，单位为米。 | 终点为零，横纵步取实际像元边长，对角取斜边，只计有效范围内的路径。 |
+| D8 longest upstream flow length | D8 上游最长流长 | 能流到当前像元的所有 D8 上游路径中，最长的一条像元中心间投影距离，单位为米。 | 无入流时为零，汇合取最大值，开放终点仍计上游长度。 |
 | D8 distance to stream | D8 到河网沿流距离 | 沿给定无环D8路线，从当前像元中心到下游首次遇到的显式河网像元中心的投影平面距离，统一米制。 | 河网自身为0，路线到开放终点仍未遇河网则为NoData，原无效仍NoData；不把未到达写零。河网须沿下游连续，完整图非法或断流失败；不等于直线邻近距离、到最终出口的流长或高程差。 |
 | height above nearest drainage (HAND) | D8 到河网相对高程 | 沿给定无环D8路线，以首次遇到的显式河网像元高程为基准，计算当前像元的相对高度，统一米制。 | 三输入同网格及有效覆盖；全图每条下游边高程不升高、允许平坦，逆坡失败。河网自身和等高非河网为合法零，未到达为NoData；不等于沿流距离、水深或淹没预测。 |
 | D8 drainage basins | D8 汇水分区 | 沿已给定的无环 D8 流向，将最终到达同一开放终点的有效像元归为一个分区，终点按行列顺序从1编号。 | 相邻终点也独立分区；只覆盖输入有效范围，编号只属于本次结果。不等于指定汇水点、嵌套子流域、河网分级或降雨径流。 |
@@ -542,7 +621,13 @@
 | D8 Shreve stream magnitude | D8 Shreve 河流量级 | 沿给定无环D8流向与显式二值河网，每个河源贡献1，汇合对全部实际河网入流量级求和，表示当前河网的上游河源数量。 | 复用 `raster_stream_order_d8` 的 `method=shreve`；默认仍为Strahler。断流及非法完整路线失败，不补线；非河网有效0、原无效NaN，不等于流量、上游像元数或河段编号。 |
 | D8 stream link | D8 河段编号 | 沿给定无环D8流向，将显式河网在河源和汇合点处分段，按每段起点行列顺序从1编号。 | 汇合像元归下游新段，上游段在其前一像元结束；只统计实际河网入流，断流失败、不补线。非河网有效零、原无效NaN；编号仅属于本次结果，不等于Strahler级别、永久河道身份或矢量河网。 |
 | D8 stream vectorization | D8 河网转矢量线 | 沿给定无环D8流向与显式二值河网，将既有河段编号转成按下游顺序连接像元中心的二维线。 | 上游线补到下游汇合中心，跨段边归上游线；开放终点止于中心，不外延。孤立河网单像元失败；单像元汇合终点仅为端点，不生成零长度线，保留的河段ID允许间隔。长度为米制平面中心间路径和，不平滑或改变D8连通。 |
-| vector zonal area-weighted statistics | 矢量面分区面积加权统计 | 逐原始面按与各像元的正交叠面积计算覆盖面积、有效覆盖面积及面积加权均值，可显式计算面积加权总体标准差。 | 面积统一平方米，限已知线性单位的二维投影CRS；原八项统计仍按原覆盖规则计算。孔洞扣除、重叠面独立，零面积接触不计；不是外部权重栅格、面积总量积分或测地面积。 |
+
+### 分类处理、栅格成果与地形指标
+
+曲率使用完整有效的 3×3 九点等权二次拟合。TPI、TRI 和粗糙度使用原始高程，外缘或窗口缺样输出 NoData。[栅格算子契约](../spec/workflow/栅格算子契约.md#栅格计算契约)
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | raster sieve | 分类栅格小斑块筛除 | 对原始同值有效像元的4／8邻接连通斑块，以像元数阈值筛选小斑块并赋予相邻达标大斑块的原分类。 | 单轮冻结、无合格相邻供体保留原值；可指定保护分类免于替换，供体仍须达到原大小门槛。不跨无效区、不填洞，不等于按类别全局总量排序的边界清理或最近距离蚕食。 |
 | raster thinning | 分类栅格细化 | 将显式单个分类的有效像元视为前景，以 Guo–Hall 八邻域两子迭代反复删除边缘像元，直至全图收敛，输出二值骨架。 | 原无效像元和图外作为背景计算，输出仍保留原无效覆盖；只删除、不连接、不填洞或剪枝。不是距离中轴、矢量中心线或 AI 识别，不保证每处严格一像元宽。 |
 | raster tiling | 栅格切片 | 按像素窗口将一幅栅格划分为多幅较小栅格的处理操作。 | 保留各片对应的原始像元和空间位置；不表示 AI 语义分割或实例分割，也不表示在线地图瓦片生成。不新增数据类型或公开资源身份。 |
@@ -552,22 +637,19 @@
 | topographic wetness index (TWI) | 地形湿度指数 | 固定米制口径ln((A/d)/tanβ)，A为计入自身的汇流面积平方米，d为方形像元米制边长，β为显式单位的坡度。 | 地形潜在湿润倾向的离散指标；零坡度NoData，极小非零坡度不设阈值，不代表实际含水量、降雨径流或湿地分类。 |
 | stream power index (SPI) | 水流功率指数 | 固定(A/d)×tanβ，A为计入自身的平方米汇流面积、d为方形像元米制边长，输出单位米。 | 潜在水流侵蚀倾向，零坡度为0、非零无阈值；不取对数，不表示实际功率或侵蚀量。 |
 | DEM triangulated surface area | DEM 三维表面积统计 | 对相邻2×2有效像元中心组成的面片分别沿两条对角线三角剖分，以两种面积平均值作离散表面积估算，统一平方米。 | 仅四角全有效的中心间区域参与；外缘不补半像元、孔洞不搭桥。分别汇总逐面片较小／较大值，它们不是误差界；非整幅外框面积、不等于投影面积或工程实测面积。 |
-| DEM mean curvature | DEM 平均曲率 | 对完整有效3×3九点等权拟合含自由常数项的二次曲面，计算中心处两主曲率的算术平均值，统一每米。 | 凸起为正、凹陷为负，平面为0，鞍面可为0；完整邻域才计算，边缘及无效邻域NoData。不等于高程拉普拉斯、剖面／平面曲率或地貌分类。 |
-| DEM profile curvature | DEM 剖面曲率 | 在同一九点等权拟合曲面上，沿中心最大坡降方向的竖直剖面曲率，统一每米。 | 凸正凹负；九点原始高程全相等的水平平地为0，其他零梯度点NoData，无坡度阈值。复用raster_curvature的profile方法，mean结果保持；不等于平均／平面／切向曲率或高程剖面采样。 |
-| DEM tangential curvature | DEM 切向曲率 | 在同一完整有效3×3九点等权拟合曲面上，沿等高线切向计算曲面法向曲率，统一每米。 | 横向凸正凹负；九点原始高程严格等高的平地为0，其他零梯度点NoData，无坡度阈值。复用raster_curvature的tangential方法，mean/profile结果保持；不等于等高线水平投影的平面曲率、流量或地貌分类。 |
-| DEM plan curvature | DEM 平面曲率 | 在同一完整有效3×3九点等权拟合曲面上，计算等高线水平投影的有向几何曲率，统一每米。 | 横向凸／发散为正、凹／汇聚为负；九点原始高程严格等高平地0，其他零梯度NoData，无近零阈值。复用raster_curvature的plan方法，不改变原三种曲率；不等于曲面切向曲率、旧式方向导数、实际流量或地貌分类。 |
-| DEM topographic position index (TPI) | DEM 地形位置指数 | 固定3×3窗口的中心原始高程减去周围8点等权平均高程，统一米制。 | 九点全部有效才计算，外缘及无效邻域NoData；平地、倾斜平面或中心等于邻居均值时0均为合法值，不按梯度筛除、不设近零阈值。不等于曲率、标准化TPI或自动地貌分类。 |
-| DEM terrain ruggedness index (TRI) | DEM 地形崎岖度 | 固定3×3 Riley算法，中心与周围8点原始高程差的平方和开方，统一米制。 | 完整九点有效才计算，外缘及无效邻域NoData；非负，水平平地0，倾斜平面通常为正。不除以8、不去趋势，不等于TPI、均方根高差、Wilson算法或自动地貌分类。 |
-| DEM terrain roughness | DEM 地形粗糙度 | 固定3×3窗口内包含中心的九点最大高程减最小高程，统一米制。 | 九点全部有效才计算，外缘及无效邻域NoData，非负、水平平地合法0，倾斜平面通常为正。不去趋势、不只比较中心、不取半高差；不等于TRI、TPI、曲率或地貌分类。 |
-| DEM terrain analysis | DEM 基础地形分析 | 从显式声明高程单位的栅格数据波段计算坡度、坡向、地形晕渲或等值线。 | 首期仅接受有投影坐标系的北向无旋转网格；水平单位由 CRS 决定，高程单位由参数明确，不能从像元数值猜测。晕渲不表示三维场景，等值线不表示等值面。 |
-| Execution Effect | 执行效果 | 一次计算对数据或外部系统可能产生的效果分类。 | 固定为 `read`、`write`、`ddl`、`external_effect`；工作流按全部算子的最高效果收窄授权，不能由客户端自报后直接信任。 |
-| Engine Access Scope | 引擎访问范围 | Execution Authorization 中一个 Source Engine 与其允许 Execution Effect 集合组成的最小授权单元。 | 授权必须逐引擎保存和校验，不得把独立的 Engine ID 集合与 Effect 集合做笛卡尔积；例如跨引擎传输应分别表达源 `read` 和目标 `write`。 |
-| Internal Task Scope | 内部任务范围 | Execution Authorization 中绑定 owner 内部任务类型、资源修订、摘要与 generation 的不可变操作范围。 | 与 Engine Access Scope 互斥；不授予业务 Engine 访问权。首个消费者为 Ontology 语义投影，使用 Infra FalkorDB，不注册业务 Engine。 |
-| Execution Audience | 执行受众 | Execution Authorization 中标识唯一逻辑消费模块或 Runtime 的稳定协议标识。 | 使用不带 `addp-` 前缀的模块或 Runtime 标识，例如 `model`、`quality`、`develop`、`transfer`、`service`、`duckdb`；不是 OAuth Client ID、Service Principal 名称、进程名或前端包名。规范映射见 `docs/spec/addp登录认证的统一要求.md`。 |
-| Execution Authorization | 执行授权 | System 基于当前 User AuthContext 或已发布服务定义来源，绑定唯一 execution、Tenant、owner audience、不可变操作范围、来源版本和有效期的短期授权事实。 | 逐引擎 Engine Access Scope 与 Internal Task Scope 互斥。两种来源互斥；Notebook 派生的用户来源还绑定其 Notebook Session Authorization，并继承 Session 与 Token Family 生命周期。服务定义来源只允许 owner Service Principal 为自己的已发布定义签发只读引擎授权。它不是 Role、OAuth Scope 或第二种 Tenant Membership，只允许匹配 audience 的 Runtime Service Principal 消费。 |
-| cleanup engine connection decision | 资源回收引擎连接裁决 | System 为已确认 Engine 删除中的准确 Cleanup 子执行，按独立用途复核当前权限、父子绑定与租约后，提供本次自有原生产物清理所需连接的短期裁决。 | 首期仅 `transfer.capture_cleanup`，固定 Transfer Owner、冻结请求的原 Engine 和 deleting 状态；不等于普通 Cleanup 效果裁决或通用源数据授权，不给用户返回凭据，不形成持久连接副本。见[Cleanup执行授权](../spec/addp-cleanup体系规范.md#cleanup执行授权)。 |
-| Import Staging Source | 导入暂存来源 | Manager 保存的上传者私有文件来源事实。 | 绑定真实 Tenant、上传者 User、准确 Infra locator 和唯一 Transfer 任务；执行前由 Transfer 按当前完整 User 来源向 Manager 核验，不保存凭据，不作为业务 DataItem 或 Engine Grant。 |
-| Task Authorization Subject | 任务授权主体 | 持久任务定义为定时或延迟执行绑定的 User、Tenant Membership 和授权版本事实。 | 只能由同 Tenant 的当前 User AuthContext 在创建、更新或显式重新授权任务时写入；不保存 Access Token。任务定义变化或授权版本变化后必须重新授权，执行开始时仍需重新校验 Membership、Role、资源规则和授权版本。 |
+| DEM mean curvature | DEM 平均曲率 | 九点等权拟合的二次曲面在中心处两主曲率的算术平均，单位为每米。 | 凸正凹负，平面为零，鞍面也可为零。须有完整有效的 3×3 邻域。 |
+| DEM profile curvature | DEM 剖面曲率 | 在拟合曲面上沿最大坡降方向计算的竖直剖面曲率，单位为每米。 | 凸正凹负。九点等高为零，其他零梯度点为 NoData，无近零阈值。 |
+| DEM tangential curvature | DEM 切向曲率 | 在拟合曲面上沿等高线切向计算的曲面法向曲率，单位为每米。 | 横向凸正凹负。与剖面曲率采用相同的等高／零梯度判定，保留曲面的法向信息。 |
+| DEM plan curvature | DEM 平面曲率 | 等高线在水平面上投影后的有向几何曲率，单位为每米。 | 横向凸或发散为正，凹或汇聚为负。九点等高为零，其他零梯度为 NoData。 |
+| DEM topographic position index (TPI) | DEM 地形位置指数 | 中心高程减去周围八点高程的算术平均，单位为米。 | 完整有效 3×3 窗口内，平地、倾斜平面或中心恰为邻居均值时，零均为有效值。 |
+| DEM terrain ruggedness index (TRI) | DEM 地形崎岖度 | Riley 地形崎岖度。取中心与周围八点高差的平方和再开方，单位为米。 | 完整有效 3×3 窗口内，结果非负，水平平地为零，倾斜平面通常为正。计算不除以八，也不去趋势。 |
+| DEM terrain roughness | DEM 地形粗糙度 | 完整有效 3×3 窗口内九点的最高与最低高程之差，单位为米。 | 包含中心，取全高差。水平平地为零，倾斜平面通常为正。 |
+| DEM terrain analysis | DEM 基础地形分析 | 从显式声明高程单位的 DEM 数据波段计算坡度、坡向、地形晕渲或等值线。 | 水平单位来自二维投影 CRS。坡度、坡向、晕渲支持北向矩形及保持轴手性的严格正交旋转矩形；等值线要求可逆北向无旋转网格。[算子准入](../spec/workflow/栅格算子契约.md#栅格计算契约) |
+
+### 计算会话与运行时
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | Managed Compute Session | 受控计算会话 | Develop 按 Execution Authorization 创建并管理的 SQL、Workflow 或 Jupyter 执行会话。 | Runtime 只获得本次执行所需的短期访问能力；Jupyter 不再直接获得长期 Engine 凭据或共享 Lab 的无限制数据访问。 |
 | Notebook Interactive Session | Notebook 交互会话 | Develop 为一个 Tenant、User、Notebook Task 和 Script Engine 临时创建的隔离 JupyterLab 会话。 | 由已鉴权 API 创建，浏览器只访问 Develop 同源代理；会话关闭、过期或 Develop 重启后失效，Runtime 在清理前把 Notebook 保存回 owner 路径。它不是共享 Lab，也不是任务执行记录。 |
 | Notebook Native Engine Facade | Notebook 原生引擎门面 | `common-python` 面向 Notebook 使用者提供、按具体 Engine 原生术语组织的只读 Python 客户端。 | 例如 PostgreSQL 的 `schemas()` / `tables(schema=...)`、MongoDB 的 `databases()` / `collections(database=...)`。它只把用户表达编译为统一 Engine Catalog 请求，不新增引擎专用后端契约，不模拟完整原生驱动。 |
@@ -576,6 +658,25 @@
 | supermap_workflow | SuperMap 工作流运行时 | ADDP 工作流运行时类型，对外实现 `addp.workflow/v1`，对内使用 SuperMap iObjects C++ API 和类型化内存句柄执行 DAG。 | 第一阶段只支持普通 DAG，不实现条件、循环或子工作流；实现与部署见 `engines/supermap-workflow/README.md`。 |
 | SuperMap SDX+ for PostGIS | SuperMap SDX+ for PostGIS | 基于 PostgreSQL/PostGIS geometry 的 SuperMap 空间工作区，稳定 workspace 身份为 `supermap/sdx_postgis`。 | geometry 使用 PostGIS 原生编码；与 SuperMap SDX+ for PostgreSQL 不得存在于同一 PostgreSQL 实例。 |
 | SuperMap SDX+ for PostgreSQL | SuperMap SDX+ for PostgreSQL | 基于 PostgreSQL、由 SuperMap 私有 geometry 编码承载的空间工作区，稳定 workspace 身份为 `supermap/sdx_postgresql`。 | 表结构、记录数、Bounds 和空间索引由 SuperMap iObjects C++ SDK 维护；不得把私有 geometry Blob 暴露给 Transfer 或 Common Spatial。 |
+
+### 栅格运行资源治理
+
+| 英文 | 中文 | 定义 | 边界 |
+| --- | --- | --- | --- |
+| raster runtime resource policy | 栅格运行资源策略 | System 按 Engine Instance 管理的 GeoPython 进程栅格运行、等待与 GDAL 块缓存预算。 | 进程容量跨 Tenant 共享；不是算子参数、静态 capabilities、连接信息或总内存保证；Runtime 只应用与执行。 |
+| raster tenant quota | 租户栅格额度 | 当前 Tenant 在一个 GeoPython Runtime 中允许同时运行和等待的上限。 | System 引擎实例管理拥有事实；Tenant 管理员只能调整本租户且受平台约束；额度不是独享资源或容量预留。 |
+
+### 面分组融合
+
+| 术语 | 中文 | 定义 | 边界 |
+| --- | --- | --- | --- |
+| polygon group dissolve | 融合几何 | 按显式分组字段的值组合对面几何求并，每组保留一个完整多部件成果，同时输出每个原始来源的完整明细。 | 空列表表示全局融合，空值保留成组；同组重复覆盖消除，不跨组融合。非分组属性仅保存在来源明细，不默认取第一条或隐式数值聚合。 |
+
+### 面图层联合分区
+
+| 术语 | 中文 | 定义 | 边界 |
+| --- | --- | --- | --- |
+| polygon union overlay | 联合叠加 | 对两个面图层形成双方交叠、仅 A、仅 B 三类面区域，并保留双方来源及业务属性。 | 每层内部不得正面积重叠；共边或共点不单独输出。不等于要素列表拼接或全局融合。缺侧为真实空值，不猜来源或属性。 |
 
 ## 智能体能力与交互
 
@@ -609,9 +710,6 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 
 | 英文术语 | 中文术语 | 定义 | 备注 |
 |---|---|---|---|
-| configuration owner | 配置所有者 | 对某项运行策略的语义、存储和生效负责的业务模块。 | System 只登记配置管理入口，不理解业务配置项。 |
-| query policy | 查询策略 | Develop 对查询超时和结果预览规模的强类型运行约束。 | 平台定义上限，租户可以覆盖默认查询超时。 |
-| quick view policy | 快显策略 | Manager 对空间数据预览中间结果规模、超时和重试的运行约束。 | 归 Manager 所有，当前为平台级。 |
 | AI Inference Runtime | AI 推理运行时 | 对 ADDP 调用方提供统一 `addp.inference/v1` 数据面的推理服务。 | Runtime 按网络区域、安全域、GPU 集群、故障域或 SLA 增长，不按模型厂商、账号或模型数量增长。 |
 | interactive image segmentation | 交互式影像分割 | 对已授权源影像的确定像素窗口，通过点、框、修正点或类别短语推理得到逐实例临时掩膜。 | 窗口句柄只用于复用特征，不能充当源读取授权、业务数据项或持久任务。 |
 | AI Inference Runtime Engine Instance | AI 推理运行时引擎实例 | System 中登记一个确定 AI Inference Runtime 端点的 Engine Instance。 | `engine_type=inference_runtime`；默认平台级，只登记 Runtime 端点、生命周期和 `compute.inference` 能力，不保存上游 Provider、模型或 API Key。 |
@@ -650,23 +748,30 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 | Role Assignment | 角色分配 | 将 Role 赋予 Principal，并声明 Platform 或 Tenant Scope 的功能授权事实。 | 不使用 `user_type` 同时表达身份类别和完整权限。 |
 | Department | 部门 | Tenant 内表达稳定组织归属的层级组织单元。 | 一个 User 可有一个主部门和多个附加部门；父子部门权限默认不继承。名称表达显示名称；编码由用户创建时必填，同 Tenant 内唯一，创建后不可修改，作为技术身份。 |
 | Project Group | 项目组 | Tenant 内面向跨部门协作的成员集合。 | 严格属于单个 Tenant，第一阶段不嵌套，不改变成员的 Department 归属；创建即启用，关闭后不可恢复。名称表达显示名称；编码由用户创建时必填，同 Tenant 内唯一，创建后不可修改，作为技术身份。 |
+
+### 授权来源、办理与核清
+
+[权威事实与职责](../spec/addp授权上下文规范.md#551-事实与职责分开) · [业务批准与交接](../spec/addp授权上下文规范.md#555-直接授权业务批准与明确交接) · [直接批准与授权管理](../spec/addp授权上下文规范.md#556-直接批准与授权管理)
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | Resource Grant | 资源授权 | owner 模块将特定资源动作显式授予 User、Department、Project Group、Role 主体集合或 Service Principal 的事实。 | 最终资源访问判断仍由 owner 执行；Asset 的授权记录可以是授权来源。源数据日常管理按授权关系聚合，撤销收回该关系全部有效 Grant，保留每份历史；个人撤销不删除部门／项目组 Grant。自然到期不是主动撤销，到期后不追加首次撤销；原撤销同参数重试只恢复历史，不收回后来新授予。无条件禁止精确资源动作使用 Explicit Deny。 |
-| initial use grant for uploaded data | 上传新数据初始使用权 | 对可信上传流程实际新建并成功写入、经 Meta 确认身份与完整边界的 DataItem，向上传者自动签发的初始 Grant：已接入读取边界的格式为只读（包含元数据查看），其他可靠识别的新项为元数据查看。 | 持续有效、可撤销，沿统一 Grant 与 Security 链；覆盖、追加、同名重建、重扫或重试不增权／恢复权限，不取得管理或再授权资格。限定自动识别不要求新项预先有 Grant，不扩张为父目录扫描许可。 |
-| initial use grant for produced data | 产出数据初始使用权 | 为任务实际新建并经 Meta 确认身份与边界的 DataItem，默认向可信发起账号签发的初始只读 Grant，无需逐任务预批准。 | 当前组合登记 Transfer 与 Develop 私有文件成果；真实跨模块验收仍单独确认并留证。按已提交的独立成果办理，不受父任务成功、失败、取消或超时影响；同 owner 新算子复用统一协议，不逐项重新决定。首次新建须有可信执行与提交证据，不等于扫描新增项或一次原生建表；授权接入不改变既有覆盖策略。期限按同一来源当前可用授权取最长、多个必要来源取最短，在首次签发时冻结；可信人员发起且经证明无业务读取来源的生成使用持续有效、可撤销 Grant，无可信人员来源不推导个人或全租户读取权；物化成果独立管理，不做来源撤权级联，已有安全限制继续执行。覆盖、追加、同名重建和重试不新增或恢复读取权，不授予转授权或管理资格，扫描成功不等于已签发。见《ADDP 授权上下文规范》5.5.8。 |
+| initial use grant for uploaded data | 上传新数据初始使用权 | 对可信上传实际新建、写入成功且经 Meta 确认边界的 DataItem，向上传者签发的初始 Grant。 | 具备读取边界时签只读（含元数据），其他可靠识别的新项仅签元数据查看。持续有效、可撤销；覆盖、追加、重建、重扫或重试均不增权。无再授权、管理或父目录扫描资格。[上传初始授权](../spec/addp授权上下文规范.md#上传新数据初始使用权) |
+| initial use grant for produced data | 产出数据初始使用权 | 对任务实际新建、已提交且经 Meta 确认身份与边界的独立成果，向可信发起人签发的初始只读 Grant。 | 首次签发冻结期限，同一来源取最长、必要来源间取最短。已证明无业务读取来源的人员生成可持续有效、可撤销。父任务终态和后来来源撤权均不级联改变成果 Grant；覆盖或重试不增权。[签发条件与适用范围](../spec/addp授权上下文规范.md#558-任务产出数据与初始使用权) |
 | source data authorization relation | 源数据授权关系 | 同租户、精确源目标、接收方类型／编号与动作对应的当前有效授权来源集合。 | 从 System 不可变 Grant 与撤销事实派生，不是第二份 ACL 或访问凭据；有效期未结束且未撤销的存量重复合并展示，新命令不重复发放。个人、部门和项目组是不同关系。当前关系存在不替代实际读取时的功能权限、主体资格、Deny 和安全检查。 |
 | source data authorization authority | 源数据授权权威 | 同一源数据逻辑资源访问规则的唯一维护方。 | 由 System 的引擎访问控制领域承担，不是 System IAM 的全平台中央 ACL；精确源规则统一保存在不可变 Grant，Catalog 回执仅作为一种批准来源，不是另一份读取规则。访问模块消费同一权威裁决，不分别维护源数据授权副本；专业业务对象的授权仍归各自 owner。 |
-| source data authorization target | 源数据授权目标 | 在 Tenant、Engine 边界内，由 Meta 确定稳定身份与组成边界的 DataItem。 | System 保存该数据项的授权规则，不复制 Meta 目录；原生表／文件路径用于实际读取定位与边界核验，不是另一套授权目标。复用既有逻辑身份与指纹，不新增物理创建实例身份；指纹、Meta 行 ID 和 CatalogEntry ID 本身都不是访问许可，来源重绑不转移原规则。已确认目标及当前原生路径实现的差距见《ADDP 授权上下文规范》5.5.7。 |
-| data item authorization boundary | 数据项授权边界 | 一份源数据授权所绑定的数据项身份及其准入范围。内容边界约束布局、读取入口和合法组成；元数据专用边界仅证明可靠身份与组成声明。 | 由 Meta 的当前资源事实核验，System 绑定授权认可的边界；`metadata_target` 只能用于元数据查看，不能进入内容读取或执行授权。内容执行端约束真实读取。不是完整元数据副本、叶子文件 ACL 或内容版本；`whole` 合法范围内增加成员不等于扩大授权，换根范围或引入范围外资源不能自动继承。 |
+| source data authorization target | 源数据授权目标 | Meta 在指定 Tenant 与 Engine 内确认了稳定身份与组成边界的 DataItem。 | System 保存规则，原生表或文件路径用于读取和核验。指纹、Meta 行 ID、CatalogEntry ID 均不能充当访问许可，重绑不转移授权。[统一目标契约](../spec/addp授权上下文规范.md#557-dataitem-授权的统一目标契约) |
+| data item authorization boundary | 数据项授权边界 | Grant 认可的 DataItem 身份、布局与可访问范围，由 Meta 的当前事实核验。 | `metadata_target` 仅可查看元数据。内容读取须核实际入口和组成；whole 合法成员增长可在原边界内，换根或加入范围外资源不能继承。 |
 | authorization boundary hash | 授权边界摘要 | 数据项身份及对应内容边界或元数据专用边界经确定性规范化后计算的摘要。 | 用于比对 Grant 的批准边界与当次读取边界，不是数据项身份、内容哈希、并发版本或访问凭据；元数据专用摘要不能作为内容读取证明。合法 whole 成员增长、行数、大小和扫描时间不改变摘要；未知边界不得生成摘要。具体投影与计算规则见《ADDP 元数据扫描机制规范》的“授权资源描述契约”。 |
 | exact native object boundary | 精确原生对象边界 | Meta 已确认仅含一个物理对象的 DataItem 内容边界，以 `layout=single + native_target` 表达。 | 当前为 CSV、JSON、Parquet、文本和 PNG；必须具有完整父链与一致物理路径。不是 bucket/prefix 授权，不包含外部依赖；已有元数据 Grant 不升级为读取 Grant。 |
-| business authorization decision | 业务授权决定 | 有效业务责任人对一次明确资源、接收主体、动作和期限的共享或权限扩大作出的确认。 | 不等于责任身份、IAM Role、Resource Grant 或数据访问成功；必须验证当前资格并由授权维护方履约。确认人的历史授权版本仅作审计，不因无关角色调整自动作废决定；首次受理核验原成员身份、原责任关系及当前确认权限，办理人仍严格匹配原请求授权版本，历史结果核清不重新要求确认人有效。普通只读允许显式确认自用或本人当前所在项目组受益，确认与办理资格分别核验；不适用于敏感原值例外、写入或 DDL 自批。有效期必须显式选择指定到期时间或长期有效（直至撤销）；前者为未来绝对时间、无统一天数上限，后者无时间终点但仍受当前资格、撤销及安全约束。漏填不默认永久，不放宽临时接入或管理委派。 |
-| authorization fulfillment acceptance | 授权办理接受 | Catalog 最终核验当前业务责任及精确业务决定后，由 System 引擎访问控制领域持久提交本次办理受理回执的行为。 | 正式受理点是 System 回执事务提交，不是 Catalog 单独保存接受状态，也不是访问权限生效。必须与责任变更、弃用和来源重绑形成可验证顺序；接受前移交须由新负责人重新确认，接受后仅同一次、同参数办理可继续。自动办理窗口从 System 正式受理起为 5 分钟；指定到期时间时另受该日期截断，长期有效仍只有 5 分钟；不限制人员操作，不改变访问期限，重试不刷新。可信跨模块受理、签发及故障续办已接通；执行侧当前数据访问裁决仍待贯通。 |
-| authorization fulfillment receipt | 授权办理受理回执 | System 对一次精确源数据授权办理保存的不可延长的正式受理事实。 | 只保存办理编号、精确目标及参数绑定、Catalog 业务决定引用、System 受理时间、截止时间及审计依据；不复制业务责任人、部门或业务决定正文。不是凭据、Grant、可编辑责任副本或新的编目状态。Catalog 查询 System 回执展示结果，不另存第二份可编辑受理状态；回执缺失或查询失败不证明原办理未受理。 |
-| automatic fulfillment reconciliation | 自动办理核清 | Catalog 查询 System 原办理及签发事实后，结束本次自动签发恢复调度的本地事实。 | 以 `fulfillment_checks.grant_reconciled_at` 一次性记录；须已完成受理核清 `resolved_at`，且时间不早于它。原请求关闭、已签发或 System 明确原窗口到期／关闭均可终结，因此不代表签发成功或当前允许访问。不得复制 Grant、清除标记、重开请求或刷新原窗口；受理核清仍独立解除责任与来源保护，不等候自动办理核清。 |
+| business authorization decision | 业务授权决定 | 有效业务责任人对精确资源、接收方、动作和期限作出的业务确认。 | 期限须显式选择未来到期或直至撤销。批准、受理、签发和当前读取分别核验。普通只读的自用确认不扩展到敏感原值、写入或 DDL。[批准与交接](../spec/addp授权上下文规范.md#555-直接授权业务批准与明确交接) |
+| authorization fulfillment acceptance | 授权办理接受 | Catalog 核实责任与决定后，System 提交正式受理回执的事务边界。 | 受理前移交须新负责人确认，受理后限原请求同参续办。自动窗口自受理起五分钟，遇指定到期时间提前截止，重试不延长。历史受理不授予读取权。 |
+| authorization fulfillment receipt | 授权办理受理回执 | System 持久化的精确办理编号、目标、参数绑定、决定引用、受理时间及截止时间。 | Catalog 依此展示结果。回执不能用作 Grant 或访问凭据，通信失败时仍须核清原受理结果。 |
+| automatic fulfillment reconciliation | 自动办理核清 | Catalog 依据 System 的原办理及签发事实，结束该请求自动恢复调度的本地记录。 | 受理核清先解除责任与来源保护。其后确认已签发、请求关闭或原窗口关闭均可结束调度；核清不重开窗口，也不证明当前允许访问。 |
 | business responsibility establishment evidence | 业务责任建立依据 | Catalog 对企业条目是否曾明确保存有效业务负责人的不可回退历史依据。 | 首次保存有效 `business_owner` 即建立，不以完成编目为前提；仅分配部门或业务域不算，模块部署或注册也不算。撤销编目、责任移交或失效不清除此依据。旧历史不足时保留未知，不等同从未建立；不是新的治理阶段、当前资格证明或数据授权，也不是禁止用户明确退出 Catalog 的永久锁定。 |
 | authorization fulfillment | 授权办理 | 具备办理功能和目标管理范围的主体，将有效业务或接入授权依据落实为资源访问规则，或执行规则撤销的行为。 | 办理权限不等于业务批准权；业务责任人、数据管理员和技术维护者不因承担责任自动获得办理或内容访问权。 |
-| engine access management delegation | 引擎授权管理委托 | System 引擎访问控制领域将一个明确 Engine 的有限授权管理资格，显式委托给当前 Tenant 的有效用户成员。 | 独立于 Role Assignment、Catalog 责任和内容访问 Grant；必须指定到期时间与原因，可撤销，不允许转委托。授权管理员在其有效租户管理权限范围内可直接办理，无须委托自己；受托人仍需独立办理功能权限。namespace 仅批量展开本次明确选中的现有目标，不产生递归、未来资源、写入或 DDL 授权。 |
-| onboarding authorization authority | 接入授权主体 | 接入阶段被显式授予限定引擎资源管理范围、可办理有限初始访问授权的主体。 | 临时接入只向指定账号或项目组授予明确选中资源的限时只读，不包含全租户公开、写入或 DDL；直接办理须相应功能 Permission 与当前引擎管理资格；Catalog 办理始终先由业务责任人批准。仅保存责任不授予读取权。不是新的 IAM 身份或永久业务负责人；管理委派与内容访问授权独立，不能从引擎登记动作推导。长期独立批准不套用临时接入期限。 |
+| engine access management delegation | 引擎授权管理委托 | System 将明确引擎的有限授权管理资格委托给本租户有效用户成员。 | 需到期时间与原因，可撤销，禁止转委托。受托人另需办理权限。namespace 只展开本次显式选择的现有目标，排除未来资源、写入和 DDL。 |
+| onboarding authorization authority | 接入授权主体 | 在接入阶段取得限定引擎管理范围、能办理有限初始授权的主体。 | 须有办理权限及当前管理资格。临时接入限明确资源、账号或项目组的限时只读；Catalog 办理另需业务批准。管理委托不包含内容读取权。 |
 | Resource Policy | 资源策略 | owner 模块基于资源生命周期、归属、可见级别、密级和业务条件执行的版本化授权规则。 | 第一阶段使用 owner 代码和结构化字段，不引入任意表达式 DSL 或中央策略引擎。 |
 | Resource Access Rule | 资源访问规则 | owner 本地保存的结构化 Allow 或 Explicit Deny 记录，绑定资源、主体选择器、Permission、有效期和来源。 | `effect=allow` 时构成 Resource Grant，`effect=deny` 时构成 Explicit Deny；不进入 System IAM 中央表。 |
 | Explicit Deny | 显式拒绝 | 对特定主体、动作、资源或条件明确拒绝的授权规则。 | 优先于 Allow，用于密级数据和例外隔离。源数据规则由 System 引擎访问控制领域维护；建立和解除分别要求独立功能 Permission 与当前有效引擎管理委派，不由 Catalog 责任或管理员角色名推导。显式选择未来到期时间或直至解除，遗漏期限模式不等于长期有效。个人 Deny 可阻止同目标、同动作的项目组 Allow；解除只移除该份禁止依据，不授予或恢复 Grant。自然到期后首次解除不追加解除事实；到期前已成功解除的原参重试在当前资格有效时返回原历史。建立及解除事实不等于执行侧已实施访问裁决。 |
@@ -676,6 +781,11 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 | Break-glass Grant | 紧急访问授权 | 平台治理、精确资源作用域的短期应急授权。首期由平台系统管理员和安全管理员分别批准，允许指定租户普通 User 在限定窗口内撤销另一普通 User 的一个第一方 Web Token Family。 | 审计管理员独立监督、不参与批准；申请不算批准。审批期限10分钟，两次批准后15分钟内最多执行一次。不是三员角色分配或访问凭据，不授予跨租户、数据读取、改密、解锁或运维权限；到期不恢复已经撤销的会话。 |
 | Platform Statistics Viewer | 平台统计查看者 | 读取已发布跨租户聚合指标的独立平台只读角色。 | 不自动包含在平台三员角色中，不授予 Tenant 业务明细访问权。 |
 | AuthContext | 授权上下文 | System 对访问令牌完成验证并基于当前 Principal、会话模式、Tenant Membership、Role Assignment 和客户端约束生成的权威身份与授权投影。 | 是 Go/Python 模块消费主体事实的唯一契约；不包含主体可访问的全部资源列表，`/users/me` 不是 Token 验证接口。 |
+
+### OAuth、会话与令牌
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
 | External OAuth Client | 外部 OAuth 客户端 | 代表 `addp-cli`、外部 BI 或桌面工具等请求用户授权的客户端软件；管理归属可以是 Platform 或单个 Tenant。 | 不是 ADDP User、Service Principal、Tenant、Service Account 或 API Consumer；Tenant 外部 Client 固定使用 Authorization Code + PKCE、无 Client Secret，且只能获得其 owner Tenant 内当前 User 的委托授权。服务账号内部绑定的 Confidential OAuth Client 只是机器凭据，不进入外部应用管理列表。 |
 | OAuth Authorization Request | OAuth 授权请求 | OAuth Client 在打开浏览器前向 System 创建的短期、一次性授权上下文，持有已校验的 Client、redirect URI、Scope 和 PKCE challenge。 | 浏览器只携带随机 `request_id`；取消凭据只在客户端内存保存，System 只保存其 Hash。它不是 Authorization Code 或用户会话。 |
 | OAuth Scope | OAuth 授权范围 | 一枚访问令牌被允许执行的最大能力集合。 | 只能缩小权限，不取代 Tenant Membership、Role Permission、owner 资源权限或审批。 |
@@ -683,14 +793,31 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 | Refresh Token Family | 刷新令牌族 | 一次用户授权会话中经轮换先后产生的 Refresh Token 链。 | 旧 Refresh Token 重复使用视为泄露信号，必须撤销整个 family。 |
 | Browser AuthSession | 浏览器认证会话 | 浏览器顶层页面持有的前端会话协调器，负责以内存保存 Access Token、通过 HttpOnly Refresh Cookie 静默恢复、跨标签页互斥刷新和 iframe Token 投递。 | Console 模式由 Console 持有；模块独立运行时由模块顶层页面持有。不得把 Access Token 持久化到浏览器存储。 |
 | Browser Resource Access Ticket | 浏览器资源访问票据 | System 基于当前第一方浏览器会话签发、供原生图片、媒体、下载和三维资源请求使用的短期 opaque 凭据。 | 只保存 SHA-256 Hash，通过 HttpOnly、Owner Path 限定 Cookie 传输；只允许对应 Owner 明确声明的 GET/HEAD 资源路由消费，不进入 URL。 |
-| Browser Session Capability Cookie | 浏览器会话能力 Cookie | 业务 owner 在 Bearer 已鉴权的会话创建请求成功后，为单个短期交互会话签发的 opaque HttpOnly Cookie。 | 只绑定一个会话 ID、owner 路径、Tenant、User 和到期时间；可代理该会话协议所需的方法与 WebSocket，但不能访问其他业务 API，不能替代 Browser Access Token 或只读 Resource Access Ticket。服务端只保存 Hash，关闭、过期、Context 变更或 owner 重启即失效。 |
-| Notebook Kernel Capability Token | Notebook Kernel 能力令牌 | Develop 为单个 Notebook Interactive Session 签发并注入其隔离 Kernel process 的短期 opaque Bearer Capability。 | 只允许调用该会话的脱敏 Engine Runtime Descriptor、实时 Engine Catalog 和受控只读数据代理；服务端只保存 SHA-256 Hash，不能访问其他 Develop API，也不能替代 User Access Token、Service Access Token、Execution Authorization、Notebook Session Authorization 或浏览器会话 Cookie。关闭、过期或 Develop 重启后即失效。 |
-| Notebook Session Authorization | Notebook 会话授权 | System 从创建 Notebook Interactive Session 的当前 User AuthContext 派生并保存、绑定唯一 Session、Tenant、User、Task、Token Family、授权版本和有效期的短期授权事实。 | 允许 `addp-develop` 代表该 Session 执行实时 Engine Catalog 发现，或为每次只读查询/扫描派生独立 Execution Authorization；不冻结 Engine 列表、不包含连接信息，本身不是 Token、Execution Authorization 或 Agent Delegated Access Token。 |
+| Browser Session Capability Cookie | 浏览器会话能力 Cookie | 业务 Owner 在已鉴权的创建请求中，为单一交互会话签发的短期 opaque HttpOnly Cookie。 | 绑定 Tenant、User、会话、Owner 路径和期限，限会话代理及 WebSocket。服务端仅留哈希，关闭、到期、Context 变化或 Owner 重启即失效。 |
+| Notebook Kernel Capability Token | Notebook Kernel 能力令牌 | Develop 注入单个隔离 Kernel 的短期 opaque Bearer Capability。 | 限该会话的脱敏运行时描述、实时目录和受控只读代理。服务端只留 SHA-256，关闭、到期或 Develop 重启即失效。执行授权与浏览器 Cookie 独立。 |
+| Notebook Session Authorization | Notebook 会话授权 | System 根据当前用户身份为唯一 Notebook 会话保存的短期授权，绑定 Tenant、User、Task、Token Family、授权版本和期限。 | addp-develop 可据此实时发现目录，每次只读查询或扫描须派生独立执行授权。会话授权不含连接信息，也不冻结引擎清单。[会话授权](../spec/addp授权上下文规范.md#53-notebook-会话授权) |
 | Notebook Table Scan | Notebook 表扫描 | Notebook Native Engine Facade 对一个已由实时 Engine Catalog 解析的表发起的流式只读执行。 | 每次扫描使用独立 execution、服务端 Cursor 和 Arrow IPC 流；返回扫描开始时的一致快照，不设隐式总行数上限，当前不支持断点续读。 |
 | Delegated Access Token | 受委托访问令牌 | System 为 Agent 代表当前用户调用特定 owner 能力签发的短期、限 audience 和 Scope 令牌。 | 不改变原用户和租户；可绑定 AgentRun / ToolCall 用于审计。 |
 | Runtime Service Principal | 运行时服务主体 | Develop、DuckDB Runtime、Workflow Runtime、Jupyter 等工作负载用于 Client Credentials 和控制面识别的 Service Principal。 | 只证明机器身份并消费与自身 audience 匹配的 Execution Authorization 或 Notebook Session Authorization；不继承发起用户、服务创建人、引擎创建人或 Tenant 全量数据权限。 |
 
 面向 Tenant 管理员的界面不直接使用“主体类型”作为标签。用户账号、租户服务账号与平台运行账号必须分开呈现；角色管理中的“角色分配”只面向用户账号，租户服务账号的角色从“账号管理 > 租户服务账号”管理，平台运行账号的角色从“账号管理 > 平台运行账号”只读查看。Department 和 Project Group 是人员组织，成员只能来自用户账号，组织成员选择不得展示机器身份；审计筛选等确实需要跨账号类别选择时才使用“账号类型”，并按“当前账号、用户账号、服务账号”分组，不依赖名称前缀猜测。组织内“成员类型”仅用于主部门、附加部门等组织关系语义。领域模型、API 字段和审计协议仍使用 Principal、Service Principal 与 `principal_type`。
+
+### 任务执行授权
+
+| 英文术语 | 中文术语 | 定义 | 备注 |
+| --- | --- | --- | --- |
+| Execution Effect | 执行效果 | 一次计算对数据或外部系统可能产生的效果分类。 | 固定为 `read`、`write`、`ddl`、`external_effect`；工作流按全部算子的最高效果收窄授权，不能由客户端自报后直接信任。 |
+| Engine Access Scope | 引擎访问范围 | Execution Authorization 中一个 Source Engine 与其允许 Execution Effect 集合组成的最小授权单元。 | 授权必须逐引擎保存和校验，不得把独立的 Engine ID 集合与 Effect 集合做笛卡尔积；例如跨引擎传输应分别表达源 `read` 和目标 `write`。 |
+| Internal Task Scope | 内部任务范围 | Execution Authorization 中绑定 owner 内部任务类型、资源修订、摘要与 generation 的不可变操作范围。 | 与 Engine Access Scope 互斥；不授予业务 Engine 访问权。首个消费者为 Ontology 语义投影，使用 Infra FalkorDB，不注册业务 Engine。 |
+| Execution Audience | 执行受众 | 执行授权指定的唯一逻辑消费模块或 Runtime 标识。 | 使用 model、transfer 等稳定标识，进程名、OAuth Client ID 和服务主体名各有独立含义。 |
+| Execution Authorization | 执行授权 | System 签发的短期授权事实，绑定唯一 execution、Tenant、消费方、不可变范围、来源版本与期限。 | 来源限当前用户或服务方自己的已发布定义，后者只读。逐引擎范围与内部任务范围互斥。精确源读取须绑定 `source_read_scope`，导入还要绑定目标写权；Notebook 派生授权受原会话与 Token Family 约束。仅受众匹配的 Runtime Service Principal 可消费。[计算执行授权](../spec/addp授权上下文规范.md#52-计算执行授权) |
+| cleanup engine connection decision | 资源回收引擎连接裁决 | System 为已确认 Engine 删除中的准确 Cleanup 子执行，按独立用途复核当前权限、父子绑定与租约后，提供本次自有原生产物清理所需连接的短期裁决。 | 首期仅 `transfer.capture_cleanup`，固定 Transfer Owner、冻结请求的原 Engine 和 deleting 状态；不等于普通 Cleanup 效果裁决或通用源数据授权，不给用户返回凭据，不形成持久连接副本。见[Cleanup执行授权](../spec/addp-cleanup体系规范.md#cleanup执行授权)。 |
+| Import Staging Source | 导入暂存来源 | Manager 保存的上传者私有文件来源事实。 | 绑定真实 Tenant、上传者 User、准确 Infra locator 和唯一 Transfer 任务；执行前由 Transfer 按当前完整 User 来源向 Manager 核验，不保存凭据，不作为业务 DataItem 或 Engine Grant。 |
+| Task Authorization Subject | 任务授权主体 | 持久任务定义为定时或延迟执行绑定的 User、Tenant Membership 和授权版本事实。 | 只能由同 Tenant 的当前 User AuthContext 在创建、更新或显式重新授权任务时写入；不保存 Access Token。任务定义变化或授权版本变化后必须重新授权，执行开始时仍需重新校验 Membership、Role、资源规则和授权版本。 |
+
+### 离线管理员恢复
+
+**恢复编号（Attempt ID）**标识一轮恢复，**提交编号（Submission ID）**标识该轮的一次凭据提交。两者仅用于关联。**恢复完成回执**把成功提交编号、完成状态和逐人审计绑定在同一事务中。**结果核清**等待原事务结束后从权威写库读取历史，不消费恢复 Secret。结果未知时不能推定回滚，历史成功也不能证明当前凭据有效。[三员离线凭据恢复](../../system/docs/IAM数据模型与迁移规范.md#75-三员离线凭据恢复)
 
 ## 配置管理
 
@@ -701,6 +828,9 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 | secret | 密钥配置 | 密码、API Key、Token pepper、加密密钥等不得以明文进入普通配置存储、响应、日志或审计详情的敏感材料。 | 由 Secret Manager、受控环境注入或专用加密凭据实体管理；只可暴露是否设置、版本或引用。 |
 | platform configuration | 平台配置 | 在 Platform Realm 中管理、对整个 ADDP 部署或某个 owner 模块统一生效的普通运行配置。 | 平台级不等于 System-owned；配置语义、校验、存储和生效仍归 owner 模块。 |
 | tenant configuration | 租户配置 | 在单一 Tenant Context 中管理、只对当前 Tenant 生效的普通运行配置。 | 必须绑定 AuthContext 中的 `tenant_id`；平台管理员不能在 Platform Realm 中直接读取或修改。 |
+| configuration owner | 配置所有者 | 对某项运行策略的语义、存储和生效负责的业务模块。 | System 只登记配置管理入口，不理解业务配置项。 |
+| query policy | 查询策略 | Develop 对查询超时和结果预览规模的强类型运行约束。 | 平台定义上限，租户可以覆盖默认查询超时。 |
+| quick view policy | 快显策略 | Manager 对空间数据预览中间结果规模、超时和重试的运行约束。 | 归 Manager 所有，当前为平台级。 |
 | configuration definition | 配置定义 | owner 模块对稳定配置 key、范围、类型、默认值、校验、敏感级别、Permission 和生效方式的声明。 | 代码默认值属于定义，不是与持久化值并行的第二事实源。 |
 | effective configuration | 有效配置 | owner 按配置定义和范围规则解析后，供当前请求、任务创建或 execution 快照消费的唯一配置值。 | Tenant 可覆盖场景固定按 Tenant 显式值、平台显式默认值、定义默认值解析；不得追加环境变量 fallback。 |
 | configuration management entry | 配置管理入口 | owner 模块通过 `addp.configuration-management/v1` 向 System 模块目录发布的模块级配置管理 UI 能力。 | 每个模块一个一级入口；模块内部的多个配置域由 Tab 或分组组织。只包含 entry id、owner、scope、owner 页面或 `/configuration/{owner}/...` Console 组合路由和 Permission；不包含配置键、当前值、Secret 或私有表结构。 |
@@ -711,9 +841,16 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 
 | 英文术语 | 中文术语 | 定义 | 备注 |
 |---|---|---|---|
-| module definition | 模块定义 | System 按稳定 `module_name` 保存的持久模块身份、路由声明和业务模块的管理员启用意图。 | 进程离线不删除；业务模块的管理员写操作使用聚合根 `version` 做并发控制。System 与 Gateway 定义的 `enabled` 固定为 true。 |
+| module definition | 模块定义 | System 按稳定 `module_name` 保存的模块身份、路由前缀、模块能力声明和管理员启用意图。 | 进程离线保留定义。业务模块的管理写入校验聚合版本；System 与 Gateway 固定启用，Gateway 无业务路由前缀。 |
+| module runtime lease | 模块运行租约 | System 根据运行实例注册和周期心跳维护的短期存活事实。 | 心跳只续租，不修改模块定义或管理员启用状态；超时标记实例 `down`，不删除模块定义和实例历史。 |
+| service group expectation | 服务组运行预期 | 标准部署入口对同一模块、Backend／Worker 角色及用途声明的预期副本数与运行意图。 | 部署入口是唯一发布者；Backend 用途为空，Worker 采用正式登记的 runtime_name，不同用途不能互相替代。预期运行和计划停用不从存活进程、指标或模块启用状态反推。System 只读核验并汇总正式租约，未知不等于零在线，也不自动恢复告警。 |
+| backend startup failure | 后端启动失败 | 标准启动入口在某次具体启动尝试中确认的 Backend 构建失败、进程退出或等待就绪超时。 | 部署结果独立于运行预期和实例租约。首次未登记、未执行或缺少证据时，不推断失败。 |
+| process liveness | 进程存活状态 | 进程的 HTTP 服务是否已监听并能响应最小本地检查。 | 只表达 Alive，不读取 System、其他业务模块或可选 Engine Instance，也不表示已注册、可路由或可处理业务请求。 |
+| module readiness | 模块就绪状态 | 业务 Backend 能否通过自身就绪检查并接受 HTTP 请求。 | 注册状态仅供 HTTP 诊断。Gateway 另以首个完整路由快照判断就绪，Worker 按原领取条件工作。 |
+| module registration lifecycle state | 模块注册生命周期状态 | 进程内公共注册客户端对当前 `instance_id` 注册与恢复阶段的瞬时观测。 | 唯一取值集是 `starting`、`registered`、`recovering`、`failed`、`stopped`；它不落库，不替代 System 中的模块定义、运行实例和租约事实。 |
+| module routability | 模块可路由状态 | Gateway 能否从 System 最新有效快照中为已启用模块选出可用的 Backend 端点。 | 当前部署使用 `enabled + backend + up + lease valid`。待实施的 [Catalog Kubernetes 试点](../spec/api/健康与平台控制面.md#第三阶段-catalog-服务发现契约)按可信 Service 的端点及其发现截止时间选路。两者均区分进程自身 Ready 与管理员意图、快照收敛和端点有效性。 |
 | module declaration | 模块声明 | 模块负责人随制品交付的路由前缀、配置管理入口和 TaskProvider 能力，存于 System 的模块定义。 | [第二阶段契约](../spec/api/健康与平台控制面.md#第二阶段模块声明发布契约)由部署流程发布，管理员维护启用意图，运行进程登记实例。 |
-| module runtime instance | 模块运行实例 | Backend、Worker、Scheduler 或 Ingress 一次具体进程登记及其短期租约。 | 健康由心跳和租约计算；正常注销记录 `graceful`，租约超时记录 `lease_expired`，后者仅表示失联，不能证明进程崩溃。进程运行时长以进程启动时间计算，模块定义更新时间和首次注册时间不得替代。管理员不能手工改成在线，实例也不拥有独立并发版本。 |
+| module runtime instance | 模块运行实例 | 一次 Backend、Worker、Scheduler 或 Gateway Ingress 进程登记，具有独立 `instance_id`、角色、端点、元数据、启动时间和租约。 | 仅已启用且在线、租约有效的 Backend 可加入路由。`graceful` 与 `lease_expired` 分列，失联不能证实崩溃。时长按进程启动计算，历史按模块分页读取。管理员不能写在线状态，实例无独立并发版本。 |
 | process metrics declaration | 进程采集声明 | 当前模块运行实例通过部署显式启用的受保护自身进程采集端点声明。 | System 持有私有声明；不进入普通实例 DTO，不从业务 URL 推断。自身资源观测不要求有效主机关联，仍要求当前实例、准入来源与用户授权；主机关系失效不能借历史关系计算宿主占比。 |
 | development process metrics plan | 开发进程采集计划 | 标准开发启动入口为具体启动单元分配独立进程采集配置的部署输入。 | 当前启动单元使用已有生命周期进程名称；不等于业务 role 或进程级 instance_id。启动时派生该进程的 SDK 输入；同类型多副本须各有独立启动单元、端点和证书，计划本身不提供多副本启动或任务分配。 |
 | process CPU core equivalent | 进程 CPU 核占用 | 当前进程 user + system CPU 累计秒数在完整窗口内的每秒增量，单位核当量。 | 多线程可超过 1 核；不是百分比、配额或独占物理核。来源改变、累计重置或窗口不足时没有有效值。 |
@@ -729,23 +866,25 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 | module registry revision | 模块注册表修订号 | System 对可路由模块拓扑变更维护的单调递增版本。 | 新增、恢复、下线、端点变化和管理员启停会递增；普通续租心跳不递增。 |
 | module routing snapshot | 模块路由快照 | System 在某个注册表修订号下返回的全部可路由 Backend 及其当前租约投影。 | Gateway 只原子替换完整快照，不拼接多次查询结果；长轮询超时也返回新鲜快照以续新租约投影。 |
 
-## 平台运行观测（2026-10-04 已确认目标，待实施）
+<a id="平台运行观测2026-10-04-已确认目标待实施"></a>
 
-本节记录平台观测的对象与事实边界。节点台账、基础资源与可选设施已实现；专业引擎/容器观测和追踪仍属后续范围。详细契约与依赖矩阵见 [平台运行观测规范](../spec/addp平台运行观测规范.md)。
+## 平台运行观测
+
+System 维护主机与部署身份，Monitor 按授权展示实际采样。采集与查询遵循[平台运行观测规范](../spec/addp平台运行观测规范.md)，各来源的已验范围与缺口见[平台运行监控后续事项](../plan/ADDP平台运行监控与可观测性设计.md#一当前实现与剩余工作)。
 
 | 英文术语 | 中文术语 | 定义 | 备注 |
 |---|---|---|---|
 | managed host node | 纳管节点 | System 维护稳定 node_id 的物理机或虚拟机身份及基础信息；用户入口称“平台主机管理”。 | 名称和 IP 是属性；不由 registered_host、容器主机名或服务 URL 推算，不等同 Engine Instance。平台节点 API 创建 UUID，enabled 表示纳管意图而非在线状态。 |
 | host admission manifest | 主机接入清单 | 部署入口导出、供平台管理员预览并确认主机及采集配置的有界声明文件。 | 不是主机身份库、签名或权限凭据；System 仍创建 node_id，Monitor 仍拥有采集配置，不按名称/IP自动合并或推断服务、引擎位置。 |
-| engine deployment | 引擎部署 | 运维方实际部署和维护的一套引擎服务，可承载多个租户的 Engine Instance 登记，也可跨多个主机。 | 部署运维归属与租户业务权限分别裁决；不把 engine_id、连接地址或容器运行 ID 当成部署永久身份，不重复累计共享资源。承载关联由 System 拥有；首批开放 Infra／Business PostgreSQL 单容器、单主机的管理员批量确认接入，专业观测与租户引擎关联尚未开放。 |
+| engine deployment | 引擎部署 | 运维方实际部署和维护的一套引擎服务，可承载多个租户的 Engine Instance 登记，也可跨多个主机。 | 部署运维归属与租户业务权限分别裁决；不把 engine_id、连接地址或容器运行 ID 当成部署永久身份，不重复累计共享资源。承载关联由 System 拥有；管理员显式确认部署与主机，租户引擎关联待开放。适用引擎与拓扑见[平台引擎部署登记](../spec/observability/主机与采集发现.md#44-平台引擎部署登记)。 |
 | engine monitoring enabled | 引擎监控启用 | 平台管理员对已登记引擎的采集发现意图，对应部署的 `enabled`。 | 停用保存原部署和承载声明，退出平台采集发现。勾选表示配置意图，采集状态由 Monitor 按当前观测事实提供。 |
-| engine deployment inventory | 引擎部署来源清单 | 平台管理员确认接入时，由 Infra／Business 部署发现结果生成并保存的无凭据来源快照。 | 首期仅单容器 PostgreSQL；包含 Docker Engine、Compose 服务及确认时的容器证据，不含凭据或租户登记。持续发现的当前来源与确认快照分别展示；快照不是授权、稳定部署身份或已建立的主机关联。 |
+| engine deployment inventory | 引擎部署来源清单 | 平台管理员确认接入时，由 Infra／Business 部署发现结果生成并保存的无凭据来源快照。 | 保存 Docker Engine、Compose 服务及确认时的容器证据，排除凭据和租户登记。确认快照与持续发现的当前来源分别展示，部署身份、主机关联和访问权限须独立核验。 |
 | deployment discovery snapshot | 部署发现快照 | 部署侧只读核验当前工作区 Infra 或 Business 实际 Compose 服务后自动发布的有界来源事实。 | 两个作用域独立原子替换；包含运行身份、状态与端口，不含凭据、租户、授权或自动建立的主机关联。失败与成功空列表分别表达；发现、管理员纳管声明、服务可用性与专业采集结果分别裁决。 |
 | CDC infrastructure component | CDC 基础设施组件 | Infra 为数据库变更捕获部署的消息代理 Redpanda 或捕获运行时 Kafka Connect。 | 按已核验的 Infra 部署事实自动纳入观测，组件运行身份、采集就绪和用户读取权限分别裁决。PostgreSQL 源端仍沿引擎部署身份观测。 |
 | deployment association | 部署关联 | 受信部署环境明确提供的节点、容器、运行实例或引擎之间的承载关系。 | 保存来源与有效时间；模块实例首次声明固定，当前 node_id 必须经节点允许集合裁定，declared_node_id 仅为历史声明。无证据时不回填历史，不参与 Ready、路由或执行所有权。 |
-| PostgreSQL observation snapshot | PostgreSQL 观测快照 | 独立数据库采集身份通过固定无参数函数读取的平台汇总统计。 | 不含业务数据、SQL 正文或租户连接；连接、等待、累计统计与容量分别表达，不将宿主总量或数据库整体消耗归算租户。函数 owner 与 Login 分离；数据库侧固定协议见平台运行观测规范 4.6；来源与产品读取尚未开放。 |
-| Redis observation snapshot | Redis 观测快照 | 部署侧独立采集身份从固定 INFO 分区提取的实例数值统计及私有进程运行身份。 | INFO 原生权限包含实例运维元数据，不授予业务键／频道访问；固定采集输出不含原文、路径或客户端地址。run_id 只用于进程重启隔离，不替代 System 部署、容器或主机身份，不归算租户用量。首批仅单机 Redis 7 的采集内核，部署与产品读取仍待接通；详见平台运行观测规范的 Redis 首期边界。 |
-| MinIO observation identity | MinIO观测身份 | 部署侧在一个MinIO内创建的独立原生Access Key，仅附加admin:Prometheus内联策略。 | 只读运维指标，不授S3数据权限；原生范围仍含全套指标元数据，17项输出白名单不冒充账号权限隔离。不是ADDP身份或角色；首期先实施账号生命周期，来源与产品链路分阶段验证。 |
+| PostgreSQL observation snapshot | PostgreSQL 观测快照 | 独立数据库采集身份通过固定无参数函数读取的平台汇总统计。 | 不含业务数据、SQL 正文或租户连接；连接、等待、累计统计与容量分别表达，不将宿主总量或数据库整体消耗归算租户。函数 owner 与采集 Login 分离。[数据库侧读取契约](../spec/observability/主机与采集发现.md#46-postgresql-数据库侧汇总读取边界) |
+| Redis observation snapshot | Redis 观测快照 | 部署侧独立采集身份从固定 INFO 分区提取的实例数值统计及私有进程运行身份。 | INFO 原生权限包含实例运维元数据，不授予业务键／频道访问；固定采集输出不含原文、路径或客户端地址。run_id 只用于进程重启隔离，不替代 System 部署、容器或主机身份，不归算租户用量。适用单机 Redis 7。[Redis 来源与缺样规则](../spec/observability/主机与采集发现.md#redis-专业观测首期边界2026-11-01-确认分阶段实施) |
+| MinIO observation identity | MinIO观测身份 | 部署侧在一个MinIO内创建的独立原生Access Key，仅附加admin:Prometheus内联策略。 | 只读运维指标，不授S3数据权限；原生范围仍含全套指标元数据，17项输出白名单不冒充账号权限隔离。采集身份由 MinIO 管理。[MinIO 采集契约](../spec/observability/主机与采集发现.md#minio-专业观测首期边界2026-11-02-已确认) |
 | monitoring target | 监测目标 | Monitor 管理的被观测对象引用、监测类别和采集端点配置；用户高级入口称“采集配置”。 | 不替代节点、模块实例或引擎登记；引擎已登记不代表已接入资源监测。 |
 | automatic collection scope | 自动采集范围 | 自动发现来源的指标采集启停单位。服务按模块、角色和登记用途识别，专用来源按稳定部署或引擎身份识别。 | 由 Monitor 保存采集意图。服务新副本继承同范围配置，System 仍拥有登记、租约和运行预期。实际采集状态由 Prometheus 的目标及抓取证据给出。 |
 | observability capability | 观测能力 | 可独立选择部署的指标、集中日志或追踪能力。 | 组件属于 Infra，但不是所有模块的必需依赖；关闭与故障必须分别表达。 |
@@ -769,6 +908,23 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 | trace link | 追踪因果关联 | 一个短阶段 Span 对先前真实 Span 的显式引用，可跨 Trace 表达异步因果。 | 不等于 HTTP Client/Server 调用边；目标仍独立采样、保留和授权，缺失不证明任务未执行。 |
 | trace retention decision | 追踪保留决策 | 收集已结束跨度后，在有界等待和容量内决定是否保留一条追踪。 | 错误和慢请求优先、普通成功概率保留；队列、迟到、限额及故障可能产生缺口，不能承诺全部异常完整保存；与全量 HTTP 质量统计分开。 |
 | observed call relationship | 观测调用关系 | 从明确配置或实际追踪得到的服务、引擎之间的调用关系。 | 注明来源、窗口和覆盖范围；与部署关联、数据血缘分别表达，不能仅凭关系染色确认根因。 |
+
+### 主机 TCP 当前连接数
+
+TCP 当前连接数采用 [RFC 4022 的 tcpCurrEstab](https://www.rfc-editor.org/rfc/rfc4022.html)：ESTABLISHED 与 CLOSE_WAIT 状态之和，不含监听、TIME_WAIT 或累计建连次数。它属于被纳管主机的网络命名空间，不等于某个进程、容器、数据库或租户的连接数；无法证明宿主网络统计时不把容器命名空间值当主机值。产品契约见[平台运行观测规范](../spec/addp平台运行观测规范.md#61-固定指标目录)。
+
+### 模块服务运行日志
+
+概念关系见[监控与执行体系图](monitoring/平台日志与运行观测.md#模块服务运行日志与链路告警)，实现契约见[模块服务运行日志规范](../spec/addp模块服务运行日志规范.md)。
+
+- **运行日志**记录进程启动输出、消息和异常堆栈。受控启动入口赋予实例身份，System 以 Platform 权限授权正文查询。分页固定接收窗口与实例内序号，迟到日志由刷新补查。[正文查询与分页](../spec/addp模块服务运行日志规范.md#五正文查询与历史分页)
+- **平台运行告警**由 Monitor 按平台权限维护，独立于租户执行告警。事件打开或恢复，确认表示接手，抑制只影响通知。未知、暂停或通知到达均不能证明恢复。[平台告警与通知](../spec/addp平台运行观测规范.md#七平台告警与通知)
+- **日志链路观测**是 Infra 提供的有界信号，不含正文和租户数据。各信号独立打开和恢复。**投递探针**为每轮生成消息标记，沿用同一接收进程身份及递增序号。探针源短保留一小时，成功只证明近期链路可用。[探针与缺口](../spec/addp模块服务运行日志规范.md#33-投递探针与缺口)
+- **企业微信通知渠道**通过独立 wecom 目标和加密机器人 key 发送安全摘要。群消息可能重复或乱序。**手动重投**仅将最终失败的原投递重新入队，保留事件、时间和累计次数，按原目标当前配置尝试。已恢复事件可补发，目标停用与告警抑制仍有效。[企业微信](../spec/addp模块服务运行日志规范.md#73-企业微信) · [手动重投](../spec/addp模块服务运行日志规范.md#74-手动重投)
+
+#### 未登记实例的运行日志
+
+由受控接收器采集、具有模块／节点／角色／进程实例身份，但查询时尚未关联 System 登记事实的运行日志。未登记不是启动失败或 DOWN；首次采集时间不等于业务启动时间。System 保存有保留期的可信来源目录，Infra 上报元数据，Monitor 健康观测保持独立；正文仍使用集中日志查询路径和平台日志正文 Permission。
 
 ## Cleanup 与生命周期
 
@@ -874,79 +1030,3 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 9. 靠近 Meta 存储和扫描结果的内部契约使用 `node` / `item` 体系，例如 `meta_node`、`meta_item`、`node_id`、`item_id`。`node` 表达 Meta 树结构，`item` 表达已识别数据项，不应与 Engine Catalog entry 混用。
 10. `resource` 只作为 UI 或资源树展示语境中的宽泛称呼使用。Meta 模块、Engine 插件接口和跨模块 API 不应新增 `resource_*` 字段来替代已有 Engine Catalog、`node_*` 或 `item_*` 术语。
 11. Notebook Native Engine Facade 的公开方法、参数和返回对象使用具体引擎原生术语；`EngineCatalogPath`、`EngineCatalogEntry` 和 `EngineCatalogFacts` 只作为其内部实现契约，不要求 Notebook 使用者理解。
-
-## 面分组融合
-
-| 术语 | 中文 | 定义 | 边界 |
-| --- | --- | --- | --- |
-| polygon group dissolve | 融合几何 | 按显式分组字段的值组合对面几何求并，每组保留一个完整多部件成果，同时输出每个原始来源的完整明细。 | 空列表表示全局融合，空值保留成组；同组重复覆盖消除，不跨组融合。非分组属性仅保存在来源明细，不默认取第一条或隐式数值聚合。 |
-
-## 面图层联合分区
-
-| 术语 | 中文 | 定义 | 边界 |
-| --- | --- | --- | --- |
-| polygon union overlay | 联合叠加 | 对两个面图层形成双方交叠、仅 A、仅 B 三类面区域，并保留双方来源及业务属性。 | 每层内部不得正面积重叠；共边或共点不单独输出。不等于要素列表拼接或全局融合。缺侧为真实空值，不猜来源或属性。 |
-
-## 租户任务执行诊断
-
-任务执行诊断围绕唯一 `common.task_executions.execution_id` 展示安全的执行概览、步骤、过程事件、失败原因和必要上下文。它由任务 Owner 产生事实并裁决读取权限，Monitor 聚合展示；不属于 System 的平台进程日志，也不替代操作审计。
-
-| 术语 | 中文 | 定义与边界 |
-| --- | --- | --- |
-| execution observation | 执行观测 | 对统一执行记录的显式安全投影；不直接返回执行配置、原始 metadata、数据预览、授权引用或所有权凭据。 |
-| execution read scope | 执行读取范围 | Owner 在当前同步 User 请求中裁决的强类型读取范围；第一版使用明确的任务类型和租户级任务历史读取、本人一次性执行读取条件。不是 Execution Authorization，也不是 Monitor 的中央 ACL。 |
-| execution event | 执行过程事件 | 附属于 execution 和 attempt 的追加式安全过程事实；用于阶段、批次汇总、警告和恢复追踪，不作为 execution 主状态或业务结果的第二事实源。 |
-| execution failure diagnostic | 执行失败诊断 | Owner 写入统一 execution 错误事实的受控阶段和原因码；Common 校验闭合契约，前端按固定词条展示原因及处理建议；可附带 Provider 确认的 SQL 对象名和已映射回原查询的行列位置，可附带表写入的实际列序号、声明类型及目标可能已改变的受控事实，不包含原始错误正文、查询或业务值；缺失风险事实不表示没有副作用。 |
-
-
-## 主机 TCP 当前连接数
-
-TCP 当前连接数采用 [RFC 4022 的 tcpCurrEstab](https://www.rfc-editor.org/rfc/rfc4022.html)：ESTABLISHED 与 CLOSE_WAIT 状态之和，不含监听、TIME_WAIT 或累计建连次数。它属于被纳管主机的网络命名空间，不等于某个进程、容器、数据库或租户的连接数；无法证明宿主网络统计时不把容器命名空间值当主机值。产品契约见[平台运行观测规范](../spec/addp平台运行观测规范.md#61-固定指标目录)。
-
-## 模块服务运行日志
-
-概念关系见[监控与执行体系图](monitoring/平台日志与运行观测.md#模块服务运行日志与链路告警)，实现契约见[模块服务运行日志规范](../spec/addp模块服务运行日志规范.md)。
-
-运行日志是模块进程的启动输出、运行消息和异常堆栈，由受控启动边界赋予进程实例身份；正文归运行日志存储，不属于操作审计或任务执行记录。日志链路状态与实例 UP/DOWN 分开表达。单实例日志入口由 System 在 Platform Context 下授权。历史日志分页固定本次查询窗口，按接收时间和实例内精确序号续读；它不表示存储快照或采集完整性，迟到记录由刷新补查。
-
-平台运行告警由 Monitor 管理平台基础设施与运行链路的异常事件，来源类别包括日志链路与主机资源；Platform 告警与 Tenant 执行告警使用独立事实和权限，不因共用 Monitor 而混合数据范围。平台事件的生命周期仅为打开（opened）和恢复（resolved），确认表示接手、抑制只控制通知，未知或暂停不能证明恢复。首期主机 CPU／内存压力规则默认停用，需显式选择主机并启用；它们不是内存泄漏诊断或自动扩容结论。平台完整告警管理入口归 Monitor，System 保留对象管理及日志诊断和上下文跳转；上述统一迁移已于 2026-10-15 确认，实际交付边界见平台运行观测规范的交付、告警与验证章节。
-
-日志链路观测是 Infra 节点观测器定期产生的有界安全事实，不含日志正文或租户业务数据。平台日志链路告警由 Monitor 根据有效观测判定并持久保存，每类信号使用固定严重级别，生命周期仅包含打开（opened）和恢复（resolved）；不同信号各自告警、各自恢复，不将容量预警转为容量耗尽告警。与租户任务告警使用独立事实模型和 Platform 权限；System 提供日志诊断，统一事件及通知管理由 Monitor 承担。健康只证明近期探针与观测成功，不证明历史日志零丢失。
-
-日志链路探针的接收器实例身份表示一次观察进程中的持续来源；每轮探针事件使用独立消息标记，来源身份和实例内递增序号不因检测轮次变化而重置。探针是技术诊断数据，不是业务服务实例，其节点源采用独立的一小时短保留周期。
-
-平台日志企业微信通知渠道由 Monitor 消费既有平台告警事件，通过企业微信群机器人发送安全摘要；使用独立 `wecom` 目标类型与加密机器人 key，不采用通用 Webhook 的 HMAC 接收协议。它复用平台通知 outbox 和重试，群内可能重复或乱序，不以通知到达推断当前健康。
-
-平台日志通知手动重投只将最终失败的投递重新入队，保留原投递身份、事件正文和发生时间，使用原目标当前配置开启新的有界尝试周期，保留累计及人工重投次数。允许补发已恢复告警的历史失败通知，不改变告警当前状态，不绕过目标停用或告警抑制。
-
-### 未登记实例的运行日志
-
-由受控接收器采集、具有模块／节点／角色／进程实例身份，但查询时尚未关联 System 登记事实的运行日志。未登记不是启动失败或 DOWN；首次采集时间不等于业务启动时间。System 保存有保留期的可信来源目录，Infra 上报元数据，Monitor 健康观测保持独立；正文仍使用集中日志查询路径和平台日志正文 Permission。
-
-## Elasticsearch 索引与记录集合
-
-| 英文 | 中文 | 定义 | 边界 |
-| --- | --- | --- | --- |
-| Elasticsearch index | Elasticsearch 索引 | Elasticsearch 中容纳文档的原生数据集，是 `service -> index` Engine Catalog 的叶子。 | `meta_item.item_type=index`；文档是索引内容，不逐条创建 Meta item；别名、data stream、分片不是首版叶子。 |
-| fixed binary declaration | 定长二进制声明 | 源Schema明确给出的完整类型名和精确字节长度，以`FieldInfo.fixed`表达，字段类型仍为`bytes`。 | 不同于最大长度或小数编码；原始字节在JSON中以Base64展示，不赋予批量转存能力。 |
-| Mapping | 字段映射 | 引擎声明的字段路径、原生类型及 object/nested、多字段关系。 | 映射字段事实不等于 `_source` 内容结构完整，不能据此断言未映射字段不存在。 |
-
-## 结构化字段保护算法
-
-| 英文 | 中文 | 定义 | 边界 |
-| --- | --- | --- | --- |
-| protection algorithm | 保护算法 | 平台代码提供的版本化脱敏实现，声明适用字段类型、参数和输出类型。 | 当前内置前后掩码、固定值替换和普通 SM3；基线显式许可算法，字段策略按许可及参数边界配置。图层属性按空间表字段处理，几何不执行字符串算法。 |
-
-
-### 栅格运行资源治理
-
-| 英文 | 中文 | 定义 | 边界 |
-| --- | --- | --- | --- |
-| raster runtime resource policy | 栅格运行资源策略 | System 按 Engine Instance 管理的 GeoPython 进程栅格运行、等待与 GDAL 块缓存预算。 | 进程容量跨 Tenant 共享；不是算子参数、静态 capabilities、连接信息或总内存保证；Runtime 只应用与执行。 |
-| raster tenant quota | 租户栅格额度 | 当前 Tenant 在一个 GeoPython Runtime 中允许同时运行和等待的上限。 | System 引擎实例管理拥有事实；Tenant 管理员只能调整本租户且受平台约束；额度不是独享资源或容量预留。 |
-
-## 声明式嵌套字段
-
-| 术语 | 中文 | 定义 | 边界 |
-|---|---|---|---|
-| declared nested field | 声明式嵌套字段 | 源 schema 确定的对象成员或数组元素结构，由 Common `FieldInfo.fields` / `element` 递归表达。 | 对象使用 json、数组使用 array；不是源查询路径展开，不自动扁平化或承诺嵌套写出。 |

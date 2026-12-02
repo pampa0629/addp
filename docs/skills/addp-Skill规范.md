@@ -343,4 +343,4 @@ evals/agent-scenarios/
 - `docs/spec/addp-API设计规范.md`
 - `docs/spec/addp登录认证的统一要求.md`
 - `common-python/CLAUDE.md`
-- `docs/next/ADDP智能体能力开放体系专题.md`
+- `docs/plan/ADDP智能体能力开放体系专题.md`

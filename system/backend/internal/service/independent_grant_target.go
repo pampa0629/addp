@@ -29,7 +29,7 @@ func NewIndependentGrantTargetVerifier(engines *EngineService) *IndependentGrant
 	return &IndependentGrantTargetVerifier{engines: engines, resolve: dbbridge.ResolveEngineCatalogPath}
 }
 
-func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context.Context, tenantID int64, path engineplugin.EngineCatalogPath) (int64, error) {
+func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context.Context, tenantID int64, path engineplugin.EngineCatalogPath, nativeObjectFormat string) (int64, error) {
 	engine, err := v.engines.GetForConnection(path.EngineID, uint(tenantID))
 	if err != nil {
 		return 0, engineaccess.ErrIndependentGrantSourceUnavailable
@@ -44,7 +44,10 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 	file := len(path.Segments) > 0 && (path.Segments[len(path.Segments)-1].Term == engineplugin.EngineCatalogTermFile || path.Segments[len(path.Segments)-1].Term == engineplugin.EngineCatalogTermObject)
 	// Complete Meta binding was resolved before this independent structure
 	// check. ENVI has no unique raw extension; never infer its identity here.
-	objectEngine := engine.EngineType == "minio" || engine.EngineType == "rustfs"
+	if engine.EngineType == "s3" && (!file || nativeObjectFormat != "parquet") {
+		return 0, commonapi.ErrForbidden
+	}
+	objectEngine := engine.EngineType == "minio" || engine.EngineType == "rustfs" || engine.EngineType == "s3"
 	fileCandidate := engine.EngineType == "nfs" || objectEngine || commonexecution.ManagerModel3DSourceFormat(engine.EngineType, strings.TrimPrefix(strings.ToLower(pathpkg.Ext(path.StringPath())), "."))
 	if file && (!fileCandidate ||
 		objectEngine != (path.Segments[len(path.Segments)-1].Term == engineplugin.EngineCatalogTermObject)) {

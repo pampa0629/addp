@@ -71,7 +71,7 @@ Portal「我的申请」通过 Asset 消费入口读取当前租户内当前已�
 ## 相关文档
 
 - [企业资源目录实现规范](../docs/spec/addp企业资源目录实现规范.md)
-- [企业资源目录后续事项](../docs/next/ADDP企业资源目录能力专题.md)
+- [企业资源目录后续事项](../docs/plan/ADDP企业资源目录能力专题.md)
 - `docs/spec/addp-API设计规范.md`
 - `docs/spec/addp-Swagger集成指南.md`
 

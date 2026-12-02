@@ -2,11 +2,11 @@
 
 [返回测试与验收总入口](../addp测试与验收规范.md)
 
-部署 profile、Runner 与工具链版本以 `.github/workflows/online-t4-gates.yml`、Online registry 和当前 Host Gate 为准；Hosted 与 self-hosted 不能共用准备或清理假设。以下按场景归并已有行为契约，每项条款仅适用于其声明的 suite 与 profile；代码就绪不表示真实 T4 已通过。
+各条款按 suite 和 profile 生效，实际通过须有同次业务与清理证据。部署、Runner 与工具链以 [Online workflow](../../../.github/workflows/online-t4-gates.yml)、Online registry 和 Host Gate 为准。
 
 ## 专用环境
 
-T4只在隔离部署执行，profile由 `.github/workflows/online-t4-gates.yml`、Online registry及Host Gate决定；Hosted／self-hosted不共用准备和清理假设。
+各 profile 独立部署，按下表准备与退出。
 
 | profile | 专用准入与退出范围 |
 | --- | --- |
@@ -14,14 +14,13 @@ T4只在隔离部署执行，profile由 `.github/workflows/online-t4-gates.yml`�
 | 商业License owner-managed | 专用Linux＋owner＋声明架构标签、受保护Environment审批；KingbaseES固定X64，DM8 ARM64须匹配认证主机。`GITHUB_ACTIONS=true`、`RUNNER_OS=Linux`、`ADDP_ONLINE_OWNER_MANAGED=1`、仓库外owner-only配置及介质／License SHA-256均核验，与Hosted互斥。不回退macOS／Hosted，Job退出销毁Infra。 |
 | GitHub Hosted | 仅已声明Linux/CPU限制或可从零建完整夹具且无永久身份的suite；干净 `ubuntu-24.04` x86_64临时checkout，逐轮创建并销毁Infra／身份／Engine／业务引擎，不用Environment或仓库Secret。额外核 `GITHUB_ACTIONS=true`、`RUNNER_OS=Linux`、`ADDP_ONLINE_HOSTED=1`。 |
 
-三profile共用 `make test-online` 分发器与owner断言；workflow仅调用既有Infra／开发生命周期及标准入口，不复制启停／业务逻辑。全部要求：
+三类环境共用 `make test-online`，workflow 只调用标准生命周期和 Owner 入口。
 
-- 不复用个人工作区、进程、会话或网络。公开仓库self-hosted须可独立重置，无个人Apple ID／SSH Key／浏览器凭据或个人／生产网络访问；只允许受保护Environment的 `workflow_dispatch` 及已毕业suite固定schedule，禁 `pull_request`／`pull_request_target`／push／Issue及外部可改动态workflow。`GITHUB_TOKEN` 仅 `contents: read`，第三方Action固定commit SHA，接单前人工批准。
-- 服务只绑定Runner可达回环，预检拒外部地址；`ADDP_ONLINE_HOST=1`，任何启停重启前先只读准入。
-- 根目录无T4 `.env`。self-hosted长期夹具凭据仅专用设备仓库外owner-only文件／加密存储；Hosted仅当次 `runner.temp` owner-only材料，均不接收长期仓库业务Secret。
-- 标准T4的 `POSTGRES_DB=addp_online`，拒 `addp`／`addp_test`／`addp_iam_test`，不属本地共享PG清单。证据在仓库外且不归档凭据目录；构建身份与干净checkout一致。
+- **环境与触发**。禁止复用个人工作区、进程、会话和网络。公开仓库 self-hosted 须可独立重置，隔离个人及生产网络、账号与凭据。仅受保护 Environment 的 `workflow_dispatch` 与已毕业 suite 的固定 schedule 可触发，禁 `pull_request`、`pull_request_target`、push、Issue 及外部动态 workflow。`GITHUB_TOKEN` 仅 `contents: read`，第三方 Action 固定 commit，接单前人工批准。
+- **启动与材料**。`ADDP_ONLINE_HOST=1`，服务限 Runner 可达回环，启停前只读准入。根目录无 T4 `.env`。长期夹具凭据留专用设备仓外 owner-only 文件或加密存储；Hosted 仅用当轮 `runner.temp` 的 owner-only 材料，均拒长期业务 Secret。
+- **库与证据**。标准库为 `POSTGRES_DB=addp_online`，拒 `addp`／`addp_test`／`addp_iam_test`。报告在仓外，凭据目录不归档，构建身份匹配干净检出。
 
-Hosted 在通过空 Infra 准入后，用 `hosted_start_platform_infra` 建立当轮安装与运行身份。顺序启动多个原生模块时，将原有启动目标按业务顺序传给 `hosted_start_native_modules`。它先按产品的 `addp_prepare_module_database` 登记执行各模块安装命令，再用同一组目标启动进程。一次启动多个原生模块时，将同一组启动参数先传给 `hosted_prepare_native_targets`。普通 `-model`、`-quality` 会连带启动 Standard，`-gateway`、`-console` 也会展开后端，准备阶段按展开结果选择已登记模块。新增模块沿用产品登记，运行身份只取得已准备 schema 的使用权及表、序列权限。Compose 场景把该阶段选用的后端服务清单交给 `hosted_prepare_compose_database`，用产品的 `addp_prepare_selected_databases` 选择安装命令。分阶段启动和恢复测试沿用该实例已经准备好的数据库。指定历史产品 SHA 的场景按该检出的安装能力准备，数据库对象随当轮 Infra 卷清除。
+Hosted 空 Infra 准入后用 `hosted_start_platform_infra` 建立当轮安装／运行身份。顺序启动原生模块用 `hosted_start_native_modules`，批量启动先将相同参数交 `hosted_prepare_native_targets`。二者沿 `addp_prepare_module_database` 按展开后的目标准备数据库，包含 `-model`、`-quality` 引入的 Standard 以及 `-gateway`、`-console` 展开的后端。Compose 将所选服务交 `hosted_prepare_compose_database`，沿 `addp_prepare_selected_databases` 准备。运行身份仅有已准备 schema 的用权及表、序列权限。分阶段恢复沿同一实例数据库；历史 SHA 按受验版本能力准备，库随当轮卷销毁。
 
 下列本机技术例外均非正式Linux Runner T4，不能推广到其他引擎或伪造GitHub profile：
 
@@ -30,9 +29,7 @@ Hosted 在通过空 Infra 准入后，用 `hosted_start_platform_infra` 建立�
 | DM8试用 | 正式ARM64主机未就绪前，仅macOS ARM64 Docker Desktop技术T2/T4；数据库及所有加载官方Go驱动的进程在 `linux/arm64` 容器，System可原生只做登记。非认证ABI／非长期／不可调度；到期、架构／驱动摘要错误或介质缺失即失败，不Skip／换镜像驱动，不登Hosted／schedule。 |
 | `make test-manager-sgm-local` | macOS/Linux ARM64＋本地Linux ARM64 Docker；已提交源码的仓外副本，正式Compose／产品构建，独占平台、双Runtime、PG／Redis／双MinIO、普通User。Runtime／存储仅内部网，Nginx／System／Gateway／PG另接独立入口网，宿主只回环；构建前核真实端口映射／HTTP准入。SDK／许可／样例仅本机私有，报告只留哈希／断言，不留原日志／截图／样例。System本机标记仅既有Manager十权限，与Hosted／owner-managed互斥、不授个人生产权。核生成／GLB页面／缓存／源不变及领域物理清理；容器网卷／凭据／端口独占且逐项核清。runner沿 `make test-manager-online-runner`，公共workflow禁止真实入口，正式商业T4仍走上表。 |
 
-Hosted Manager经开发入口启动的PointCloud／Document为原生Python进程，按实际回环端口、PID／监听归属管理，访问宿主System／Infra／Business MinIO不改Docker host gateway。详见[显式Runtime](../../../scripts/docs/启动脚本使用指南.md#显式启动-runtime)、[端口／宿主发布绑定](../addp端口分配.md#system-addp-基础设施)及[点云与PPTX场景](scenarios/Manager文件与预览.md#点云与-pptx)。`make test-dev-lifecycle` 或依赖准备不代验真实对象／COPC／PDF／页面；产品容器仍按各profile，不据此统一host网络或用bridge host gateway替代回环实际可达路径。
-
-各suite夹具和断言见[场景索引](../addp测试与验收规范.md#online-场景索引)，条款只适用于声明范围。
+Hosted Manager 的 PointCloud／Document 原生 Python 按实际回环端口、PID 和监听归属管理，访问宿主 System／Infra／Business MinIO。产品容器仍沿 profile，不能用 host gateway 假设替代实际可达路径。`make test-dev-lifecycle` 与依赖准备不验真实对象、COPC、PDF 或页面。[显式 Runtime](../../../scripts/docs/启动脚本使用指南.md#显式启动-runtime) · [端口与宿主绑定](../addp端口分配.md#system-addp-基础设施) · [点云与 PPTX](scenarios/Manager文件与预览.md#点云与-pptx) · [场景索引](../addp测试与验收规范.md#online-场景索引)
 
 ## 正式身份的本地 Trace 技术验收
 
@@ -56,23 +53,21 @@ Hosted Manager经开发入口启动的PointCloud／Document为原生Python进程
 
 ## 开关、身份与拓扑预检
 
-标准T4业务前一次完成：`ADDP_ONLINE_TEST=1`、非默认 `ADDP_ONLINE_TEST_TENANT_ID`（禁Tenant1）、全局唯一 `ADDP_ONLINE_TEST_RUN_ID`（未提供由分发器生成）；全部参与HTTP服务 `/health/live` 可用、构建ID／commit／指纹同checkout，`/health/ready` 返回200。同suite＋Run ID的进程锁覆盖预检、业务及报告。
+业务前核 `ADDP_ONLINE_TEST=1`、非默认 `ADDP_ONLINE_TEST_TENANT_ID`（禁 Tenant 1）及唯一 `ADDP_ONLINE_TEST_RUN_ID`，缺 Run ID 时由分发器生成。所有参与 HTTP 服务 `/health/live` 可用、`/health/ready` 200，构建 ID／commit／指纹匹配；suite＋Run ID 锁覆盖预检、业务及报告。
 
-System AuthContext必须先证明principal／context／Tenant／client／token／Permission，再创建资源或改注册拓扑。User／Service Principal／OAuth Scope最小权限，无个人会话／生产扩权；平台管理员Token仅限[节点控制面例外](scenarios/平台观测与语义生命周期.md#platform-node-metrics)、`platform-administrator-governance`、`module-registry-recovery` 的一次性Hosted三员，不推广其他suite。
-
-断言只走唯一合法身份链，不在User／Service Token／直接SQL间回退；Repository／Migration数据库夹具是T2，不代API授权。源授权／恢复／节点专用身份与拓扑沿[对应场景](../addp测试与验收规范.md#online-场景索引)。
+创建资源或改变拓扑前，System AuthContext 须实际证明 principal、context、Tenant、client、token 和 Permission。User／Service Principal／OAuth Scope 逐项最小授权，不能切换身份或 SQL 补业务断言。平台管理员 Token 只限一次性 Hosted 的 `platform-administrator-governance`、`module-registry-recovery` 和[节点控制面例外](scenarios/平台观测与语义生命周期.md#platform-node-metrics)。Repository／Migration 夹具只计 T2。源授权及恢复拓扑见[对应场景](../addp测试与验收规范.md#online-场景索引)。
 
 ## 数据、超时与清理
 
-夹具优先Owner正式API，API无法建立前提才用Owner专用helper。Hosted空库无User时System helper仅在GitHub Hosted Linux＋`addp_online` 调正式IAM Service创建本轮Tenant／User／Role／Session，禁SQL写Principal／Role／Assignment／Token。跨模块不得常规SQL造夹具；self-hosted永久Engine用[预置夹具](#专用环境)，Hosted当次Engine随卷销毁。
+夹具首选正式 Owner API。仅 Hosted Linux 当轮空 `addp_online` 可由 System 专用 helper 调正式 IAM Service 建 Tenant／User／Role／Session。禁止跨模块常规 SQL 造夹具或直写 IAM。self-hosted 用[预置夹具](#专用环境)，Hosted Engine 随卷销毁。
 
-- 资源名绑定Run ID，总场景／HTTP／路由和lease收敛均有明确期限；仅临时传输或规范允许的异步收敛可有界重试，业务冲突／权限／409不自动重试，专项更严要求优先。
-- 成功、失败、超时及中断均执行owner清理并核零残留；业务通过但清理失败仍失败。profile允许保留的专用Infra／历史不能为凑零残留直接删除。
-- 故障注入仅测试Transport／Provider／明确hook，不在生产留调试分支。场景内恢复、正式删除／登出、外层部署销毁分别取证，不互相替代。
+- Run ID 绑定资源，总场景、HTTP、路由和 lease 收敛分别限时。临时传输／契约允许的异步收敛可有界重试，业务冲突、权限、409 不重试，专项可更严。
+- 成败、中断、超时均核 Owner 清理和零残留。清理失败即失败，合法常驻 Infra／历史按 profile 保留。
+- 故障限测试 Transport／Provider／明确 hook，生产不留调试分支。场景内恢复、正式删除／登出和外层销毁分别取证。
 
 ## 报告
 
-分发器在仓外生成同结构成败 `addp.online-gate/v1`：suite／scenario／Run ID／commit／工作区状态，脱敏服务地址／构建身份，Tenant／数据库类别、阶段耗时／稳定码、owner创建／清理／零残留证据。报告、日志、Artifact不得含Token／Client Secret／完整敏感响应／可复用凭据，不提交仓库；专项私有材料及禁截图规定另行遵守。
+仓外 `addp.online-gate/v1` 对成败采用同结构，记录 suite、scenario、Run ID、commit、工作区、脱敏地址及构建身份、Tenant、库类别、阶段耗时／稳定码、创建／清理／零残留。报告、日志与 Artifact 禁 Token、Client Secret、可复用凭据及完整敏感响应，专项禁截图另行遵守。
 
 ## 触发策略
 
@@ -84,7 +79,7 @@ System AuthContext必须先证明principal／context／Tenant／client／token�
 
 ## Graph 与 Cleanup 执行生命周期专项
 
-仅人工Hosted Linux一次性部署，实际运行须单独授权，不以登记／runner／夜间或重跑代替。通用身份、同SHA健康／ready、私有目录和退出沿前文；固定源码结果与缺口沿[执行管理专题](../../next/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)，最小断言沿[Owner矩阵](Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵)。
+仅人工 Hosted Linux，实际运行单独授权。结果与缺口见[执行管理专题](../../plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境) · [Owner 矩阵](Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵)。
 
 | suite／范围 | 专项断言 |
 | --- | --- |
@@ -101,9 +96,9 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ## 平台三员治理隔离验收
 
-`platform-administrator-governance` 仅人工Hosted Linux x86_64，沿前文一次性准入／销毁，不支持个人部署、self-hosted、夜间或本机生命周期替代；独占Infra／addp_online／System／Gateway／Console及System页面。平台身份只用于此suite，不扩业务suite。
+`platform-administrator-governance` 仅人工 Hosted Linux x86_64，独占 Infra／addp_online／System／Gateway／Console。平台身份仅用于该 suite。
 
-正式能力沿[IAM治理与恢复规范](../../../system/docs/IAM数据模型与迁移规范.md#七bootstrap密码重置与灾难恢复)、[多标签协调](../addp登录认证的统一要求.md#四多标签页协调)；本节保留真实链路的特殊取证要求。
+规则见[IAM 治理与恢复](../../../system/docs/IAM数据模型与迁移规范.md#七bootstrap密码重置与灾难恢复)及[多标签协调](../addp登录认证的统一要求.md#四多标签页协调)。
 
 | 场景 | 必须实际证明与未覆盖边界 |
 | --- | --- |
@@ -115,13 +110,13 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 | 正式离线CLI | `make build-iam-recovery build-iam-bootstrap` 构建同部署CLI，真实PTY执行prepare/apply、隐藏密码、每人两个连续真实TOTP窗口，不加非交互参数／固定码／测试时钟。全部持有人替换凭据、旧会话失效、角色与暂停保留、Secret不可复用／Bootstrap不能重建、完整脱敏审计；暂停恢复仍按原审批。 |
 | 退出后跨进程核清 | 中断后新进程仅prepared、错编号unknown；四人Apply完成且原进程退出，另进程 `status <attempt-id> <submission-id>` 不输Secret／密码／码，须 `completed_this_submission`、同提交号／四历史Principal岗位／恢复时版本，异提交号只 `completed_other_submission`。后来恢复暂停／撤岗不改旧回执，重复查询不改审计完整行／当前会话。仅证明CLI退出后核清，不代已提交成功响应截断的PG T2或跨进程网络确认丢失T4。 |
 
-凭据／PTY内容仅进程内存，子进程退出关终端并清引用，禁参数／环境／文件／URL／日志／报告；浏览器禁截图／Trace／视频／Storage State。报告只留固定布尔／脱敏身份，恢复非敏感编号也不作为凭据副本保存。准入、业务或清理任一失败均失败，未实际Hosted不计通过。
+凭据／PTY内容仅进程内存，子进程退出关终端并清引用，禁参数／环境／文件／URL／日志／报告；浏览器禁截图／Trace／视频／Storage State。报告只留固定布尔／脱敏身份，恢复非敏感编号也不作为凭据副本保存。准入、业务和清理均须通过。
 
 ### 原生 Cleanup 的独立有限验收
 
 `cleanup-native-effects` 为独立人工Hosted，逻辑回执／浏览器 `cleanup-execution` 不代原生效果。六个基础case：`manager-success`、`manager-object-unknown`、`manager-index-unknown`、`transfer-engine`、`transfer-dlq-unknown`、`transfer-capture-unknown`，由 `ADDP_ONLINE_NATIVE_CASE` 显式选一个，无默认／全矩阵，每case新部署；新运行／切环境另行确认。额外晚写case单列于下。
 
-`make test-cleanup-native-online-runner` 仅验证编排；普通User权限及case checks唯一见[机器契约](../../../scripts/test/execution-online-contract.json)，缺失／重复／跨case／伪造通过拒绝。产品归属与删除语义见[Cleanup职责](../addp-cleanup体系规范.md#三职责边界)；登记不表示Hosted已跑。
+`make test-cleanup-native-online-runner` 验编排。普通 User 权限及 case checks 见[机器契约](../../../scripts/test/execution-online-contract.json)，缺失／重复／跨case／伪造通过拒绝。产品归属与删除语义见[Cleanup职责](../addp-cleanup体系规范.md#三职责边界)。
 
 #### 身份、来源准备与实际效果
 
@@ -136,7 +131,7 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 #### 期限、阶段与读取约束
 
-所有新增诊断只复用下表允许的原窗口内请求，禁止扩权／加窗／补读隐藏Owner或私表，失败不改变原物理成功谓词。
+读取限下表时窗与原权限，禁止补读隐藏 Owner 或私表。物理成功判据保持。
 
 | 环节 | 保留预算、绑定及失败条件 |
 | --- | --- |
@@ -150,7 +145,7 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 #### 失败诊断的唯一投影
 
-字段仅相应阶段失败时允许，成功报告即使空值/null也拒绝；只分类既有异常／回执及上表明确许可的窗内读取，不加请求／身份／重试／等待，不覆盖首败。禁止原错误正文、URL/query/路径、连接配置／凭据／敏感标识；未知只闭集归一。
+只在对应阶段失败时输出。成功报告中字段即使为 null 也拒绝。按已有异常、回执或上表允许的读取闭集归类，保留首败；禁止新增请求、身份、重试或等待，禁止原错误正文、URL／query／路径、连接配置、凭据或敏感标识。
 
 | 字段／阶段 | 唯一投影与白名单 |
 | --- | --- |
@@ -205,8 +200,8 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ## Redis R1 固定产品隔离验收
 
-`infra-redis-core` 仅人工 Hosted Linux x86_64，固定产品 `690754af4890f493e5ec3fe560e7a5d12ba60c9d` 与验收检出分离；编排、Owner identity 补丁和观察器不得进入产品服务。详细阶段、35 秒原窗口截止、权限和拒绝谓词见[解耦设计第 4.6 节](../../next/平台数据库与对象存储解耦设计.md#r1-固定版本隔离-http-t4-编排已审核编排实施中未实跑)。
+`infra-redis-core` 仅人工 Hosted Linux x86_64，固定产品 `690754af4890f493e5ec3fe560e7a5d12ba60c9d` 与验收检出分离；编排、Owner identity 补丁和观察器不得进入产品服务。详细阶段、35 秒原窗口截止、权限和拒绝谓词见[解耦设计第 4.6 节](../../plan/平台数据库与对象存储解耦设计.md#r1-固定版本隔离-http-t4-编排已审核编排实施中未实跑)。
 
 System 专用准备夹具调用固定产品现有领域服务创建零 Role／Permission 的 Tenant Service Account 和精确 Query Consumer；不发行管理员 Token、不 SQL 写 IAM。Query 普通准备用户沿既有源 Grant、Meta 和 Security 链路；C 配额2、原固定60秒窗口、Gateway与System分别断Redis、原Token复用与窗口到期不变均须真实HTTP证明。HTTP透传只计实际request_id／方法／路径，不模拟Backend或放宽Ready；后台无ID请求与必需探针分开，重复相同响应ID只核成同一身份，不接受不同ID。
 
-`make test-redis-core-online-runner` 为确定性编排／固定身份编译门禁；`make test-redis-core-wiring` 为复用独占Redis和标准IAM PG锁的局部T2，完整门禁归 `make test-common-redis-core`。T2在独立子进程运行固定源码的System／Gateway生产Router，证明身份与代理接线，不代表产品main启动、真实Service Query或完整T4通过。新Hosted workflow仅手工派发，实际运行须另行批准，不登记夜间计划。业务清理、历史随自有Infra销毁及外层零残留分别报告；不得接管个人环境或执行keepalive。
+`make test-redis-core-online-runner` 为确定性编排／固定身份编译门禁；`make test-redis-core-wiring` 为复用独占Redis和标准IAM PG锁的局部T2，完整门禁归 `make test-common-redis-core`。T2在独立子进程运行固定源码的System／Gateway生产Router，证明身份与代理接线，不代表产品main启动、真实Service Query或完整T4通过。仅手工 Hosted，实际运行另行授权。业务清理、历史随自有 Infra 销毁及外层零残留分别报告。禁接管个人环境或执行 keepalive。

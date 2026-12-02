@@ -24,10 +24,10 @@ const guardedTableCatalogSQL = `SELECT c.relkind='r' AND c.relpersistence IN ('p
    JOIN pg_catalog.pg_type t ON t.oid=a.atttypid
    JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace
    WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
-    AND (tn.nspname<>'pg_catalog' OR t.typtype<>'b'
-     OR EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef d WHERE d.adrelid=a.attrelid AND d.adnum=a.attnum AND d.adgencol<>'')
+    AND (EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef d WHERE d.adrelid=a.attrelid AND d.adnum=a.attnum AND d.adgencol<>'')
+     OR ($3::boolean AND (tn.nspname<>'pg_catalog' OR t.typtype<>'b'
      OR (t.typelem<>0 AND NOT EXISTS
        (SELECT 1 FROM pg_catalog.pg_type elem JOIN pg_catalog.pg_namespace en ON en.oid=elem.typnamespace
-        WHERE elem.oid=t.typelem AND en.nspname='pg_catalog' AND elem.typtype='b'))))
+        WHERE elem.oid=t.typelem AND en.nspname='pg_catalog' AND elem.typtype='b'))))))
  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname=$1 AND c.relname=$2`

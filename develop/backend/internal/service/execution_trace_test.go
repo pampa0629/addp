@@ -165,7 +165,7 @@ func (*traceQueryProvider) IsRuntime(context.Context, uint, uint) bool { return 
 func (*traceQueryProvider) FreezeBinding(_ context.Context, _ uint, selected uint, _ string) (*devmodels.FederatedQueryBinding, error) {
 	return &devmodels.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, SelectedEngineID: selected, RuntimeEngineID: selected, Audience: "duckdb", SourceEngineIDs: []uint{12}}, nil
 }
-func (p *traceQueryProvider) ExecuteQuery(ctx context.Context, tenant uint, binding *devmodels.FederatedQueryBinding, id uuid.UUID, authorization int64, query string, timeout, limit int) (*FederatedQueryResult, error) {
+func (p *traceQueryProvider) ExecuteQuery(ctx context.Context, tenant uint, binding *devmodels.FederatedQueryBinding, id uuid.UUID, authorization int64, query string, timeout, limit int, _ string) (*FederatedQueryResult, error) {
 	p.calls++
 	if httptrace.CurrentTraceReference(ctx) != nil {
 		p.t.Error("query inherited a live execution phase")

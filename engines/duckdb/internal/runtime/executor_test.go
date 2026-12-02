@@ -56,7 +56,7 @@ func TestExecutorRejectsExecutionAuthorizationForAnotherAudience(t *testing.T) {
 	systemClient := commonclient.NewSystemServiceClient(systemServer.URL, tokens, systemServer.Client())
 	metaClient := commonclient.NewMetaClient("http://meta.invalid", tokens)
 	executor := NewExecutor(systemClient, metaClient, 100, "128MB", 1, time.Second, "")
-	_, err := executor.Execute(context.Background(), 3, plugin.FederatedQueryRequest{
+	_, err := executor.Prepare(context.Background(), 3, plugin.FederatedQueryRequest{
 		ExecutionID:              "45b4db3c-cd45-493c-9d0d-02538ab94f81",
 		ExecutionAuthorizationID: "19",
 		SourceEngineIDs:          []uint{7},
@@ -88,7 +88,7 @@ func TestExecutorRejectsExternalComputeTargetBeforeAccessingSources(t *testing.T
 	tokens := &runtimeTestTokenSource{}
 	executor := NewExecutor(commonclient.NewSystemServiceClient(server.URL, tokens, server.Client()),
 		commonclient.NewMetaClient(server.URL, tokens), 100, "128MB", 1, time.Second, "")
-	_, err := executor.Execute(context.Background(), 3, plugin.FederatedQueryRequest{TargetEngineID: 41,
+	_, err := executor.Prepare(context.Background(), 3, plugin.FederatedQueryRequest{TargetEngineID: 41,
 		Language: "sql", Query: "SELECT 1", Options: plugin.QueryOptions{ReadOnly: true}})
 	if err == nil || !strings.Contains(err.Error(), "external compute target") {
 		t.Fatalf("error=%v", err)
@@ -109,7 +109,7 @@ func TestExecutorRejectsUnsafeSQLBeforeConsumingAuthorization(t *testing.T) {
 		commonclient.NewMetaClient("http://meta.invalid", tokens),
 		100, "128MB", 1, time.Second, "",
 	)
-	_, err := executor.Execute(context.Background(), 3, plugin.FederatedQueryRequest{
+	_, err := executor.Prepare(context.Background(), 3, plugin.FederatedQueryRequest{
 		ExecutionID:              "45b4db3c-cd45-493c-9d0d-02538ab94f81",
 		ExecutionAuthorizationID: "19",
 		SourceEngineIDs:          []uint{7},

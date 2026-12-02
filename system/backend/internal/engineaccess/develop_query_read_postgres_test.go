@@ -184,7 +184,8 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 		request := client.DevelopQueryReadRequest{AuthorizationID: strconv.FormatInt(issued.ID, 10), ExecutionID: issued.ExecutionID.String(), EngineID: strconv.FormatUint(uint64(path.EngineID), 10), EngineVersion: strconv.FormatInt(version, 10), ReadSet: set, SampleCredential: token}
 		metaCalls := 0
 		var afterMeta func()
-		service := NewService(NewRepository(db), nil).WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, actualTenant uint, _ string) (*authorizationfacts.AuthorizationFacts, error) {
+		other := plugin.TabularItemPath(path.EngineID, "schema", "public", "ungranted_query_join")
+		service := NewService(NewRepository(db), nil).WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, actualTenant uint, fingerprint string) (*authorizationfacts.AuthorizationFacts, error) {
 			metaCalls++
 			if actualTenant != uint(tenant) {
 				t.Fatal("wrong Meta tenant")
@@ -192,8 +193,14 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 			if afterMeta != nil {
 				afterMeta()
 			}
-			facts := testBindingFacts(path)
-			return &facts, nil
+			for _, target := range []plugin.EngineCatalogPath{path, other} {
+				facts := testBindingFacts(target)
+				if facts.ItemFingerprint == fingerprint {
+					return &facts, nil
+				}
+			}
+			t.Fatalf("unexpected query source fingerprint %q", fingerprint)
+			return nil, nil
 		}))
 		check := func(allowed bool) {
 			t.Helper()
@@ -230,6 +237,12 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 			}
 			check(false)
 		})
+		request.ReadSet, err = plugin.NewQueryReadSet(path, other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		request.ReadSet = set
 		revoke(t, id)
 		check(false)
 		id = grant(t, "user", user.PrincipalID, nil)
@@ -314,5 +327,95 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 				check(false, first)
 			})
 		}
+		t.Run("DuckDB runtime checks its original user's PG sources without an external target", func(t *testing.T) {
+			duck, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: token, Audience: "duckdb", ExecutionID: uuid.New(), Accesses: []iam.ExecutionEngineAccessScope{{EngineID: int64(path.EngineID), Effects: []string{"read"}}}, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: &requestID}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := request
+			defer func() { request = original }()
+			request.EngineID, request.EngineVersion = "", ""
+			request.SourceVersions = map[string]string{original.EngineID: original.EngineVersion}
+			request.ReadSet = set
+			read := grant(t, "user", user.PrincipalID, nil)
+			check(false) // A native execution cannot claim to be the source-only runtime.
+			request.AuthorizationID, request.ExecutionID = strconv.FormatInt(duck.ID, 10), duck.ExecutionID.String()
+			check(true)
+			request.ReadSet, _ = plugin.NewQueryReadSet(path, other)
+			check(false)
+			request.ReadSet = set
+			revoke(t, read)
+			check(false)
+
+			t.Run("expires before the next read", func(t *testing.T) {
+				until := time.Now().UTC().Add(time.Second).Truncate(time.Microsecond)
+				grant(t, "user", user.PrincipalID, &until)
+				observation, err := service.CheckDevelopQueryRead(ctx, tenant, request)
+				if err != nil || observation == nil || !observation.ExpiresAt.Equal(until) {
+					t.Fatalf("expected source grant deadline %s, got %+v, err=%v", until, observation, err)
+				}
+				time.Sleep(time.Until(until))
+				check(false)
+			})
+		})
+		t.Run("Spark authorizes all actual sources and observes revocation", func(t *testing.T) {
+			tenantID := uint(tenant)
+			cluster := models.Engine{Name: "Spark query source fixture", EngineType: "spark", TenantID: &tenantID, Version: 2, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"spark-query-grant.invalid","port":7077}`)}
+			mysql := models.Engine{Name: "Spark MySQL source fixture", EngineType: "mysql", TenantID: &tenantID, Version: 3, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"spark-mysql-grant.invalid","database":"fixture"}`)}
+			for _, engine := range []*models.Engine{&cluster, &mysql} {
+				if err := db.WithContext(ctx).Table("system.engines").Create(engine).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			accesses := []iam.ExecutionEngineAccessScope{
+				{EngineID: int64(cluster.ID), Effects: []string{"read"}},
+				{EngineID: int64(path.EngineID), Effects: []string{"read"}},
+				{EngineID: int64(mysql.ID), Effects: []string{"read"}},
+			}
+			issued, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: token, Audience: "spark", ExecutionID: uuid.New(), Accesses: accesses, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: &requestID}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			second := plugin.TabularItemPath(mysql.ID, "database", "fixture", "joined_source")
+			service := NewService(NewRepository(db), nil).WithAuthorizationFactsReader(testMetaFacts{paths: []plugin.EngineCatalogPath{path, second}})
+			set, err := plugin.NewQueryReadSet(path, second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mysqlID := strconv.FormatUint(uint64(mysql.ID), 10)
+			request := client.DevelopQueryReadRequest{AuthorizationID: strconv.FormatInt(issued.ID, 10), ExecutionID: issued.ExecutionID.String(), EngineID: strconv.FormatUint(uint64(cluster.ID), 10), EngineVersion: "2", SampleCredential: token, ReadSet: set,
+				SourceVersions: map[string]string{strconv.FormatUint(uint64(path.EngineID), 10): strconv.FormatInt(version, 10), mysqlID: "3"}}
+			check := func(allowed bool) {
+				t.Helper()
+				result, err := service.CheckDevelopQueryRead(ctx, tenant, request)
+				if allowed {
+					if err != nil || result == nil || !result.ExpiresAt.After(result.ObservedAt) {
+						t.Fatalf("Spark observation=%+v err=%v", result, err)
+					}
+				} else if err == nil || result != nil {
+					t.Fatalf("Spark uncovered source admitted: %+v %v", result, err)
+				}
+			}
+			pgGrant := grant(t, "user", user.PrincipalID, nil)
+			defer revoke(t, pgGrant)
+			check(false)
+			binding := testReadBindings(second)[0]
+			read, err := prepareIndependentGrant(CreateIndependentGrantInput{Actor: actor, EngineID: int64(mysql.ID), RequestID: uuid.New(), CatalogPath: second, ItemFingerprint: binding.ItemFingerprint, ExpectedBoundaryHash: binding.BoundaryHash, RecipientType: "user", RecipientID: user.PrincipalID, Action: "read", ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Spark joined source fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := NewRepository(db).insertSourceGrant(ctx, read); err != nil {
+				t.Fatal(err)
+			}
+			check(true)
+			request.SourceVersions[mysqlID] = "2"
+			check(false)
+			request.SourceVersions[mysqlID] = "3"
+			row := GrantRevocation{RequestID: read.RequestID, RevokedByPrincipalID: actor.PrincipalID, RevokedByMembershipID: actor.MembershipID, Reason: "Withdraw Spark joined source", RevokedRequestIDs: []uuid.UUID{read.RequestID}}
+			if err := db.WithContext(ctx).Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+		})
 	})
 }

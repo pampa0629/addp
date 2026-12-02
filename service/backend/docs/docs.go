@@ -3831,6 +3831,15 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_service_internal_models.TileServiceDTO"
                         }
+                    },
+                    "409": {
+                        "description": "瓦片服务名已被占用 | Tile service name already in use",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     }
                 },
                 "x-addp-auth-mode": "permission",

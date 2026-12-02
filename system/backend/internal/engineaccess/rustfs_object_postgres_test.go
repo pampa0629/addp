@@ -21,7 +21,7 @@ func exactNativeObjectFacts(t *testing.T, target plugin.EngineCatalogPath) autho
 	return authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: target.EngineID, ItemFingerprint: binding.ItemFingerprint, ItemType: "object", FullName: target.StringPath(), BasisState: authorizationfacts.AuthorizationBasisComplete, ObservedAt: time.Now(), Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: target}, BoundaryHash: &binding.BoundaryHash}
 }
 
-func exerciseRustFSExactSourceRead(t *testing.T, s *Service, ctx context.Context, actor Actor, reader userProvenance, credential string, target plugin.EngineCatalogPath, current *authorizationfacts.AuthorizationFacts) {
+func exerciseExactObjectSourceRead(t *testing.T, s *Service, ctx context.Context, actor Actor, reader userProvenance, credential string, target plugin.EngineCatalogPath, current *authorizationfacts.AuthorizationFacts) {
 	t.Helper()
 	read := func(p plugin.EngineCatalogPath, want bool) {
 		t.Helper()
@@ -31,13 +31,22 @@ func exerciseRustFSExactSourceRead(t *testing.T, s *Service, ctx context.Context
 		}
 	}
 	read(target, false)
-	input := CreateIndependentGrantInput{Actor: actor, EngineID: int64(target.EngineID), RequestID: uuid.New(), CatalogPath: target, ItemFingerprint: current.ItemFingerprint, ExpectedBoundaryHash: *current.BoundaryHash, RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Exact RustFS object preview"}
+	input := CreateIndependentGrantInput{Actor: actor, EngineID: int64(target.EngineID), RequestID: uuid.New(), CatalogPath: target, ItemFingerprint: current.ItemFingerprint, ExpectedBoundaryHash: *current.BoundaryHash, RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Exact object preview"}
 	grant, err := s.CreateIndependentGrant(ctx, input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	read(target, true)
 	approved := *current
+	if current.NativeObjectFormat == "parquet" {
+		// The same identity and active Grant must stop covering a changed
+		// observed format, even if the filename still ends in .parquet.
+		current.NativeObjectFormat = "csv"
+		read(target, false)
+		current.NativeObjectFormat = ""
+		read(target, false)
+		*current = approved
+	}
 	for _, p := range []plugin.EngineCatalogPath{plugin.ObjectItemPath(target.EngineID, "models", "future.csv"), plugin.ObjectItemPath(target.EngineID, "other", "scene.csv")} {
 		*current = exactNativeObjectFacts(t, p)
 		read(p, false)
@@ -51,5 +60,5 @@ func exerciseRustFSExactSourceRead(t *testing.T, s *Service, ctx context.Context
 	if current.Boundary.FileComposition != nil && execution.ManagerFileSourceComposition("rustfs", current.Boundary.FileComposition) {
 		t.Fatal("synchronous preview expanded background file task admission")
 	}
-	t.Log("RustFS exact read: metadata-only, explicit content, revoke, expire, sibling/bucket isolation; background file admission remains closed")
+	t.Log("Exact object read: metadata-only, explicit content, revoke, expire, sibling/bucket isolation; background file admission remains closed")
 }
