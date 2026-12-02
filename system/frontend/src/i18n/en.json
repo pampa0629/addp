@@ -809,6 +809,7 @@
           "sharing_fulfillment": "Persisted Fulfillment Basis",
           "event": "Audit Event",
           "export_provenance": "Export Execution Provenance",
+          "iceberg_read": "Iceberg Table Read Delegation",
           "import_provenance": "Import Staging Provenance",
           "execution": "Execution Record",
           "execution_authorization": "Execution Authorization",
