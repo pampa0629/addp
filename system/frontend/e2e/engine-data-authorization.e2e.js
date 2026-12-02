@@ -196,6 +196,9 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
       return reply({ data: data.slice((page-1)*size,page*size), total:data.length,page,page_size:size,total_pages:Math.ceil(data.length/size) })
     }
     const engine = { id: '2', name: collection ? '授权验证 MongoDB' : '授权验证 PostgreSQL', engine_type: ftp ? sourceType : collection ? 'mongodb' : ['gaussdb','highgo','mysql','tidb','oceanbase','mongodb'].includes(sourceType) ? sourceType : 'postgresql', node_grant_root: ftp ? modelRoot : rootPath, engine_origin: 'general', lifecycle_state: 'active', connection_status: 'online', is_builtin: false, capabilities: { schema_version: 'engine.capabilities/v1', storage: {} } }
+    if (sourceType === 'iceberg_rest') {
+      Object.assign(engine, { engine_type: sourceType, name: 'Polaris', node_grant_root: undefined })
+    }
     if (path.endsWith('/engine-types')) return reply([])
     if (path.endsWith('/engines/2')) return reply(engine)
     if (path.endsWith('/engines')) return reply([engine])
@@ -635,6 +638,33 @@ async function grantDraft(page, action = '读取数据（含元数据）') {
   await page.getByRole('option', { name: '长期有效，直到撤销', exact: true }).click()
   await page.getByTestId('source-grant-reason').fill('Explicit read permission')
 }
+test('Iceberg table grant binds the current UUID and preserves native namespace segments', async ({ page }) => {
+  const parts = [['server',''], ['namespace','a.b'], ['namespace','team/data'], ['table','表']]
+  const target = {...rootPath, segments:parts.map(([term,name]) => ({term,kind:term,name}))}
+  const fullName = 'a.b/team%2Fdata/%E8%A1%A8'
+  const fingerprint = createHash('sha256').update('2:' + fullName).digest('hex')
+  const identityRows = [{engine_id:'2',name:'表',full_name:fullName,item_type:'table',item_fingerprint:fingerprint,
+    ancestors:parts.slice(0,-1).map(([node_type,name],i)=>({id:String(i+1),node_type,name}))}]
+  const {writes} = await fixture(page,{sourceType:'iceberg_rest',allowed:grantPermissions,identityRows})
+  await page.route('**/authorization-facts', async route => {
+    expect(new URL(route.request().url()).pathname.split('/').at(-2)).toBe(fingerprint)
+    await route.fulfill({json:{schema_version:'meta.data_item_authorization_facts/v1',engine_id:2,item_type:'table',
+      full_name:fullName,item_fingerprint:fingerprint,table_uuid:'dde411fb-82fa-468f-991c-c524eeeabf25',
+      basis_state:'complete',boundary_hash:'b'.repeat(64),boundary:{layout:'single',native_target:target}}})
+  })
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  const tree = page.getByTestId('approval-resource-tree')
+  await expandSchema(tree,'a.b')
+  await expandSchema(tree,'team/data')
+  await resourceOption(tree,'表').click()
+  await grantDraft(page,'读取数据（含元数据）')
+  await confirmGrant(page)
+  await expect(page.getByTestId('engine-source-grants')).toContainText('访问授权已签发')
+  expect(writes).toHaveLength(1)
+  expect(writes[0].body).toMatchObject({catalog_path:target,item_fingerprint:fingerprint,expected_boundary_hash:'b'.repeat(64),action:'read'})
+  expect(writes[0].body).not.toHaveProperty('node_recursive')
+})
 async function selectCollection(page) {
   await page.goto('/engines/2?tab=data-authorization'); await openNewAuthorization(page)
   const tree = page.getByTestId('approval-resource-tree')

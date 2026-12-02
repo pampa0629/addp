@@ -4307,6 +4307,10 @@ const docTemplate = `{
                 },
                 "scope": {
                     "$ref": "#/definitions/authorizationfacts.ScopeBoundary"
+                },
+                "table_uuid": {
+                    "type": "string",
+                    "format": "uuid"
                 }
             }
         },

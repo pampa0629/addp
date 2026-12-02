@@ -84,6 +84,21 @@ describe('Meta DataItem authorization picker', () => {
     expect(await adapter.search('2','test')).toEqual([])
     expect(list).toHaveBeenCalledTimes(2)
   })
+  it('selects the exact Iceberg table with an escaped nested namespace and current UUID', async () => {
+    const tableUUID = 'd1347968-9698-4dad-bfa2-da902f9be027'
+    const parts = [['server',''], ['namespace','a.b'], ['namespace','team/data'], ['table','表']]
+    const native = { ...path, segments: parts.map(([term,name]) => ({ term, kind:term, name })) }
+    const fullName = 'a.b/team%2Fdata/%E8%A1%A8'
+    const row = { ...item, name:'表', full_name:fullName, item_fingerprint:fingerprint(fullName), item_type:'table',
+      ancestors:parts.slice(0,-1).map(([node_type,name],i)=>({id:String(i+1),name:name || 'Polaris',node_type})) }
+    const {adapter,read} = fixture([row])
+    const fact = { ...facts, item_fingerprint:row.item_fingerprint, item_type:'table', full_name:fullName, table_uuid:tableUUID, boundary:{layout:'single',native_target:native} }
+    read.mockResolvedValue(fact)
+    const [leaf] = await adapter.search('2','表')
+    expect(await adapter.resolveTarget(leaf)).toEqual({...native,engine_id:'2'})
+    read.mockResolvedValue({...fact,table_uuid:undefined})
+    await expect(adapter.resolveTarget(leaf)).rejects.toThrow()
+  })
   it('preserves schema and table names with separators, using Meta facts for the typed path', async () => {
     const tablePath = { ...path, segments: [{ term: 'server', kind: 'server', name: '' }, { term: 'schema', kind: 'namespace', name: 'a.b' }, { term: 'table', kind: 'table', name: 'x/y' }] }
     const row = { ...item, item_type: 'table', name: 'x/y', full_name: 'a.b.x/y', item_fingerprint: fingerprint('a.b.x/y'), ancestors: [{ id: '1', name: 'PG', node_type: 'database' }, { id: '2', name: 'a.b', node_type: 'schema' }] }

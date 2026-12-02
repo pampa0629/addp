@@ -12,6 +12,7 @@ export function serializeEngineCatalogTarget(target) {
 // Protocol validation only. Owner facts are always fetched by the caller;
 // neither a browser candidate fingerprint nor a tree selection proves access.
 export function approvedBoundaryFields(target, binding) {
+  if (icebergPath(target) ? !validTableUUID(binding?.table_uuid) || !metadataPath(target) || !binding?.native_target : binding?.table_uuid !== undefined) throw new Error('invalidDataItemBoundary')
   if (binding?.metadata_target !== undefined) {
     const metadata = binding.metadata_target
     if (!/^[0-9a-f]{64}$/.test(binding.item_fingerprint || '') || !/^[0-9a-f]{64}$/.test(binding.boundary_hash || '') ||
@@ -32,14 +33,26 @@ export function approvedBoundaryFields(target, binding) {
 }
 
 const boundaryError = () => { throw new Error('invalidDataItemBoundary') }
+const icebergPath = path => path?.segments?.[1]?.term === 'namespace'
+const validTableUUID = value => typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value) && value !== '00000000-0000-0000-0000-000000000000'
+
+// Match net/url.PathEscape, which escapes literal '/' inside a namespace.
+function escapeCatalogSegment(name) {
+  return Array.from(new TextEncoder().encode(name), byte => {
+    const char = String.fromCharCode(byte)
+    return /^[A-Za-z0-9$&+.\-:=@_~]$/.test(char) ? char : '%' + byte.toString(16).toUpperCase().padStart(2, '0')
+  }).join('')
+}
 function metadataPath(path) {
   const id = typeof path?.engine_id === 'number' ? Number.isSafeInteger(path.engine_id) ? String(path.engine_id) : '' : path?.engine_id
   return path?.version === 'catalog.path/v1' && typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id) && BigInt(id)<=9223372036854775807n &&
     Array.isArray(path.segments) && path.segments.length>=2 && path.segments.length<=64 &&
+    (!icebergPath(path) || (path.segments[0]?.term === 'server' && path.segments.at(-1)?.term === 'table' &&
+      path.segments.at(-1)?.kind === 'table' && path.segments.slice(1,-1).every(part => part?.term === 'namespace' && part.kind === 'namespace'))) &&
     path.segments.every((p,i) => p && Object.keys(p).sort().join(',')==='kind,name,term' && typeof p.name==='string' && !p.name.includes('\0') && p.name.isWellFormed() &&
       (i===0 ? ['server','service','root'].includes(p.term) && p.kind===p.term && p.name==='' : p.name.length>0 && new TextEncoder().encode(p.name).length<=4096 &&
         (i===path.segments.length-1 ? ['table','collection','graph','index','keyspace','topic','file','object','directory','bucket','prefix'].includes(p.term) && (p.kind===p.term || (p.term==='table' && ['view','materialized_view','external_table'].includes(p.kind))) :
-          ['schema','database','catalog'].includes(p.term) ? p.kind==='namespace' : ['directory','bucket','prefix'].includes(p.term) && p.kind===p.term)))
+          ['schema','database','catalog','namespace'].includes(p.term) ? p.kind==='namespace' && (p.term!=='namespace' || icebergPath(path)) : ['directory','bucket','prefix'].includes(p.term) && p.kind===p.term)))
 }
 function metadataBoundary(value) {
   return value && Object.keys(value).sort().join(',')==='composition_digest,data_type,format,layout,target' &&
@@ -118,7 +131,8 @@ export async function readNativeApprovalFacts(target, readFacts) {
   const file = ['file', 'object'].includes(target.segments.at(-1)?.term)
   const whole = ['directory','bucket','prefix'].includes(target.segments.at(-1)?.term)
   if (!metadataPath(target)) throw new Error('invalidDataItemBoundary')
-  const name = target.segments.slice(1).map(part => part.name).join(file || whole ? '/' : '.')
+  const iceberg = icebergPath(target)
+  const name = target.segments.slice(1).map(part => iceberg ? escapeCatalogSegment(part.name) : part.name).join(file || whole || iceberg ? '/' : '.')
   const key = `${target.engine_id}:${name}`
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
   const candidate = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -129,6 +143,7 @@ export async function readNativeApprovalFacts(target, readFacts) {
     if (facts.boundary !== null || facts.boundary_hash !== null) throw new Error('invalidDataItemBoundary')
     return Object.freeze({ state: facts.basis_state, binding: null })
   }
+  if (iceberg && (!validTableUUID(facts.table_uuid) || String(facts.engine_id) !== target.engine_id || facts.item_type !== 'table' || facts.full_name !== name || facts.boundary?.layout !== 'single' || Object.keys(facts.boundary).sort().join(',') !== 'layout,native_target')) throw new Error('invalidDataItemBoundary')
   if (facts.boundary?.metadata_target !== undefined) {
     const metadata=facts.boundary.metadata_target
     if (Object.keys(facts.boundary).sort().join(',')!=='layout,metadata_target' || !metadataBoundary(metadata) || facts.boundary.layout!==metadata.layout ||
@@ -145,6 +160,7 @@ export async function readNativeApprovalFacts(target, readFacts) {
       (!nativeObject && facts.boundary?.native_target !== undefined))) throw new Error('invalidDataItemBoundary')
   if (whole && (String(facts.engine_id) !== target.engine_id || facts.item_type !== 'file' || facts.full_name !== name || facts.boundary?.layout !== 'whole' || facts.boundary?.native_target !== undefined || facts.boundary?.file_composition !== undefined)) throw new Error('invalidDataItemBoundary')
   const binding = { item_fingerprint: facts.item_fingerprint, boundary_hash: facts.boundary_hash,
+    ...(iceberg ? {table_uuid: facts.table_uuid} : {}),
     ...(whole ? {scope: structuredClone(facts.boundary?.scope)} : file && !nativeObject ? { file_composition: structuredClone(facts.boundary?.file_composition) } : { native_target: structuredClone(facts.boundary?.native_target) }) }
   approvedBoundaryFields(target, binding)
   return Object.freeze({ state: 'complete', binding: freeze(binding) })

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/datatype"
 	plugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/models"
@@ -55,7 +56,7 @@ func TestIndependentReadTargetVerifiesExactLeafAndEngineState(t *testing.T) {
 						}
 						return entry, tc.sourceErr
 					}}
-					version, err := verifier.VerifyIndependentReadTarget(context.Background(), int64(tenant), path, "")
+					version, err := verifier.VerifyIndependentReadTarget(context.Background(), int64(tenant), path, engineaccess.IndependentReadIdentity{})
 					if !errors.Is(err, tc.errorWant) {
 						t.Fatalf("version=%d err=%v want=%v", version, err, tc.errorWant)
 					}
@@ -104,7 +105,7 @@ func TestIndependentWholeFileGDBTargetRequiresExactNFSDirectory(t *testing.T) {
 				calls++
 				return entry, nil
 			}}
-			version, err := verifier.VerifyIndependentReadTarget(context.Background(), 7, root, "")
+			version, err := verifier.VerifyIndependentReadTarget(context.Background(), 7, root, engineaccess.IndependentReadIdentity{})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got version=%d err=%v want=%v", version, err, tc.want)
 			}
@@ -160,7 +161,7 @@ func TestRustFSIndependentReadTargetRequiresExactObjectAndCurrentEngine(t *testi
 					}
 					return entry, nil
 				}}
-				version, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, "")
+				version, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, engineaccess.IndependentReadIdentity{})
 				if !errors.Is(err, scenario.want) {
 					t.Fatalf("version=%d err=%v want=%v", version, err, scenario.want)
 				}
@@ -185,14 +186,35 @@ func TestS3IndependentTargetRequiresObservedParquet(t *testing.T) {
 		return &plugin.EngineCatalogEntry{Path: p, Term: "object", Kind: "object", Role: "leaf"}, nil
 	}}
 	for _, format := range []string{"", "csv", "tiff"} {
-		if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, format); !errors.Is(err, commonapi.ErrForbidden) {
+		if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, engineaccess.IndependentReadIdentity{NativeObjectFormat: format}); !errors.Is(err, commonapi.ErrForbidden) {
 			t.Fatal(format, err)
 		}
 	}
 	if calls != 0 {
 		t.Fatal("ineligible target contacted storage")
 	}
-	if v, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, "parquet"); err != nil || v != 3 || calls != 1 {
+	if v, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, engineaccess.IndependentReadIdentity{NativeObjectFormat: "parquet"}); err != nil || v != 3 || calls != 1 {
 		t.Fatal(v, err, calls)
+	}
+}
+
+func TestIndependentReadGrantRequiresLiveIcebergUUID(t *testing.T) {
+	tenant := uint(7)
+	engine := &models.Engine{ID: 3, TenantID: &tenant, EngineType: "iceberg_rest", Version: 21, LifecycleState: models.EngineLifecycleActive}
+	path := plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: 3, Segments: []plugin.EngineCatalogSegment{
+		{Term: "server", Kind: "server"}, {Term: "namespace", Kind: "namespace", Name: "a.b"}, {Term: "table", Kind: "table", Name: "events"}}}
+	liveID := "86077f42-3c32-45a5-8827-05e5d33e707a"
+	verifier := &IndependentGrantTargetVerifier{engines: independentEngineLookup{engine: engine}, resolve: func(context.Context, *models.Engine, plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+		return &plugin.EngineCatalogEntry{Path: path, Role: "leaf", Kind: "table", Term: "table", Table: &datatype.TableInfo{Native: map[string]any{"table_uuid": liveID}}}, nil
+	}}
+	for _, id := range []string{liveID, "e213d1b7-37f4-4bd8-ad92-385db2f58d73", ""} {
+		version, err := verifier.VerifyIndependentReadTarget(t.Context(), int64(tenant), path, engineaccess.IndependentReadIdentity{TableUUID: id})
+		if id == liveID {
+			if err != nil || version != 21 {
+				t.Fatalf("live table: %d %v", version, err)
+			}
+		} else if !errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged) {
+			t.Fatalf("replaced table: %v", err)
+		}
 	}
 }

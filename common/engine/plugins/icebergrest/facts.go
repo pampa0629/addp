@@ -99,13 +99,15 @@ func (p *Plugin) ResolvePath(ctx context.Context, info plugin.ConnectionInfo, pa
 		return nil, err
 	}
 	last := path.Segments[len(path.Segments)-1]
-	role := plugin.EngineCatalogRoleLeaf
+	entry := &plugin.EngineCatalogEntry{Name: last.Name, Path: path, Term: last.Term, Kind: last.Kind, Role: plugin.EngineCatalogRoleLeaf}
 	if table != "" {
-		if _, err = c.LoadTable(ctx, Identifier{ns, table}); err != nil {
+		loaded, err := c.LoadTable(ctx, Identifier{ns, table})
+		if err != nil {
 			return nil, err
 		}
+		entry.Table = &datatype.TableInfo{Name: table, Kind: last.Kind, Native: map[string]any{"table_uuid": loaded.Metadata.UUID.String()}}
 	} else {
-		role = plugin.EngineCatalogRoleBranch
+		entry.Role = plugin.EngineCatalogRoleBranch
 		children, err := c.Namespaces(ctx, ns[:len(ns)-1])
 		if err != nil {
 			return nil, err
@@ -114,7 +116,7 @@ func (p *Plugin) ResolvePath(ctx context.Context, info plugin.ConnectionInfo, pa
 			return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorNotFound, errors.New("Iceberg namespace not found"))
 		}
 	}
-	return &plugin.EngineCatalogEntry{Name: last.Name, Path: path, Term: last.Term, Kind: last.Kind, Role: role}, nil
+	return entry, nil
 }
 
 type field struct {

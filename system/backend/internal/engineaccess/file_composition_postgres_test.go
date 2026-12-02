@@ -30,7 +30,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 		t.Run("STL single-primary SQL contract", func(t *testing.T) { exerciseSTLCompositionSQL(t, db) })
 		t.Run("glTF multi SQL contract", func(t *testing.T) { exerciseGLTFCompositionSQL(t, db) })
 		t.Run("TIFF PAM SQL contract", func(t *testing.T) { exerciseTIFFCompositionSQL(t, db) })
-		for _, fixture := range []struct{ kind, format string }{{"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}} {
+		for _, fixture := range []struct{ kind, format string }{{"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
 			kind, format := fixture.kind, fixture.format
 			t.Run(kind+"/"+format, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -38,10 +38,24 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				tenant := uint(tenantID)
 				engine := models.Engine{Name: "File composition fixture " + format, EngineType: kind, TenantID: &tenant, Version: 1,
 					LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": format + ".file-composition.invalid"}, IdentityKey: models.JSONString(`{"host":"` + format + `.file-composition.invalid"}`)}
+				if kind == "iceberg_rest" {
+					storage := models.Engine{Name: "Iceberg warehouse storage", EngineType: "minio", TenantID: &tenant, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"endpoint": "warehouse.invalid"}, IdentityKey: models.JSONString(`{"endpoint":"warehouse.invalid"}`)}
+					if err := db.Table("system.engines").Create(&storage).Error; err != nil {
+						t.Fatal(err)
+					}
+					engine.ConnectionInfo = models.ConnectionInfo{"catalog_uri": "https://polaris.invalid/api/catalog", "warehouse": "lake", "storage_engine_id": storage.ID, "bucket": "iceberg", "prefix": "warehouse"}
+				}
 				if err := db.Table("system.engines").Create(&engine).Error; err != nil {
 					t.Fatal(err)
 				}
 				targetFor := func(name string) plugin.EngineCatalogPath {
+					if kind == "iceberg_rest" {
+						p := plugin.EngineCatalogRootPath(plugin.IcebergCatalogModel(), engine.ID)
+						for _, seg := range []plugin.EngineCatalogSegment{{Term: "namespace", Kind: "namespace", Name: "团.队"}, {Term: "namespace", Kind: "namespace", Name: "science/data"}, {Term: "table", Kind: "table", Name: name}} {
+							p.Segments = append(p.Segments, seg)
+						}
+						return p
+					}
 					if kind == "minio" || kind == "rustfs" || kind == "s3" {
 						return plugin.ObjectItemPath(engine.ID, "models", name)
 					}
@@ -65,6 +79,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					primary = plugin.FileDirectoryPath(engine.ID, "models/scene.gdb")
 				}
 				factsFor := func(texture string) authorizationfacts.AuthorizationFacts {
+					if kind == "iceberg_rest" {
+						return icebergGrantFacts(t, primary)
+					}
 					if kind == "s3" {
 						facts := exactNativeObjectFacts(t, primary)
 						facts.NativeObjectFormat = format
@@ -221,6 +238,31 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				}
 				if err != nil || session == nil {
 					t.Fatal("real User session missing", err)
+				}
+				if kind == "iceberg_rest" {
+					command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: primary, ItemFingerprint: current.ItemFingerprint, ExpectedBoundaryHash: *current.BoundaryHash, RecipientType: "user", RecipientID: reader.PrincipalID, Action: "read", ExpiryMode: "until_revoked", Reason: "read this Iceberg table"}
+					read := func(want bool) {
+						t.Helper()
+						_, err := service.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, service, session.AccessToken), session.AccessToken, SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{primary}})
+						if (err == nil) != want {
+							t.Fatalf("Iceberg read want %v, got %v", want, err)
+						}
+					}
+					read(false)
+					grant, err := service.CreateIndependentGrant(ctx, command)
+					if err != nil {
+						t.Fatal(err)
+					}
+					read(true)
+					current = factsFor("replacement")
+					read(false)
+					current = original
+					read(true)
+					if _, err = service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "withdraw Iceberg read"}); err != nil {
+						t.Fatal(err)
+					}
+					read(false)
+					return
 				}
 				if kind == "s3" {
 					exerciseExactObjectSourceRead(t, service, ctx, actor, reader, session.AccessToken, primary, &current)
@@ -523,4 +565,19 @@ func exerciseDevelopFileGrant(t *testing.T, db *gorm.DB, service *Service, ctx c
 	verify(prepared, commonapi.ErrForbidden)
 
 	return stored
+}
+
+func icebergGrantFacts(t *testing.T, path plugin.EngineCatalogPath) authorizationfacts.AuthorizationFacts {
+	t.Helper()
+	kind, name, err := authorizationfacts.MetadataTargetIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, TableUUID: uuid.NewString(), EngineID: path.EngineID, ItemType: kind, FullName: name, ItemFingerprint: commonmodels.GenerateItemFingerprint(path.EngineID, name), ObservedAt: time.Now(), BasisState: authorizationfacts.AuthorizationBasisComplete, Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: path}}
+	hash, err := facts.ComputeBoundaryHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts.BoundaryHash = &hash
+	return facts
 }

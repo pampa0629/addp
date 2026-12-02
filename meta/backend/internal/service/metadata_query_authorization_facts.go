@@ -58,6 +58,23 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 		if layout == "" || item.Name == "" {
 			return projectMetadataAuthorizationFacts(lookup, item, facts)
 		}
+		if item.ItemType == "table" && commonjson.String(item.Attributes, "item", "format") == "iceberg" {
+			target, err := metadataItemTarget(lookup, item)
+			if err != nil && !errors.Is(err, errMetadataItemIdentity) {
+				return err
+			}
+			id := commonjson.String(item.Attributes, "type_info.table.native", "table_uuid")
+			if err == nil && authorizationfacts.IsIcebergTarget(target) {
+				facts.TableUUID = id
+				facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: target}
+				if hash, err := facts.ComputeBoundaryHash(); err == nil {
+					facts.BoundaryHash, facts.BasisState = &hash, authorizationfacts.AuthorizationBasisComplete
+					return facts.Validate()
+				}
+			}
+			facts.TableUUID, facts.Boundary, facts.BasisState = "", nil, authorizationfacts.AuthorizationBasisNeedsRefresh
+			return facts.Validate()
+		}
 		parent, err := lookup(item.TenantID, item.EngineID, item.NodeID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return projectMetadataAuthorizationFacts(lookup, item, facts)

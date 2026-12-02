@@ -34,6 +34,14 @@ func TabularCatalogModel(namespaceTerm string) EngineCatalogModelSpec {
 	}
 }
 
+// IcebergCatalogModel preserves each native namespace segment.
+func IcebergCatalogModel() EngineCatalogModelSpec {
+	return EngineCatalogModelSpec{PathVersion: EngineCatalogPathVersion, RootTerm: EngineCatalogTermServer, Levels: []EngineCatalogLevelSpec{
+		{Term: "namespace", Kinds: []string{"namespace"}, Role: EngineCatalogRoleBranch, Repeated: true, I18nKey: "engine.term.namespace"},
+		{Term: EngineCatalogTermTable, Kinds: []string{EngineCatalogKindTable}, Role: EngineCatalogRoleLeaf},
+	}}
+}
+
 type TabularCatalogCallbacks struct {
 	NamespaceTerm         string
 	ListNamespaces        func(ctx context.Context, db *gorm.DB, root EngineCatalogPath) ([]EngineCatalogEntry, error)

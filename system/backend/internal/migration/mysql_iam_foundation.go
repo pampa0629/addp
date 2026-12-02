@@ -94,7 +94,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 6
+const mysqlSourceGrantCatalogVersion = 7
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -214,18 +214,26 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			for _, grant := range []bool{false, true} {
+			var oldItem string
+			for _, mode := range []struct{ Grant, Iceberg bool }{{}, {Grant: true}, {Grant: true, Iceberg: true}} {
 				var trigger strings.Builder
-				if err := identity.Execute(&trigger, struct{ Grant bool }{grant}); err != nil {
+				if err := identity.Execute(&trigger, mode); err != nil {
 					return err
+				}
+				if mode.Grant && !mode.Iceberg {
+					oldItem = trigger.String()
+					continue
+				}
+				if mode.Iceberg {
+					triggers = append(triggers, mysqlSourceGrantNode)
 				}
 				triggers = append(triggers, trigger.String())
 			}
-			triggers = append(triggers, mysqlSourceGrantNode)
-			// Check the installed guards in their original order before retiring any.
+			// Install the replacement guards before retiring the old guards.
 			withOld := append([]string{}, triggers...)
 			var retireNames []string
 			for _, old := range []struct{ name, ddl string }{
+				{"source_grant_item_target", oldItem},
 				{"source_grant_node_target", mysqlSourceGrantNodeV4},
 				{"source_grant_catalog_node", mysqlSourceGrantNodeV5},
 			} {
@@ -234,7 +242,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					return err
 				}
 				if present {
-					position := len(withOld) - 1
+					position := len(withOld) - 2
 					if old.name == "source_grant_node_target" {
 						position = oldPosition
 					}

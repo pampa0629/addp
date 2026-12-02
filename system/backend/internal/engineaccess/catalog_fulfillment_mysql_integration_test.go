@@ -281,6 +281,39 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 			}
 		}
 	})
+	t.Run("exact Iceberg UUID grant", func(t *testing.T) {
+		path := engineplugin.EngineCatalogRootPath(engineplugin.IcebergCatalogModel(), 86)
+		path.Segments = append(path.Segments, engineplugin.EngineCatalogSegment{Term: "namespace", Kind: "namespace", Name: "team/data"}, engineplugin.EngineCatalogSegment{Term: "table", Kind: "table", Name: "表"})
+		facts, replacement := icebergGrantFacts(t, path), icebergGrantFacts(t, path)
+		current, err := facts.ApprovedBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		recreated, err := replacement.ApprovedBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		operator, reason := actorFor(50001), "read one Iceberg table"
+		grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID), CatalogPath: raw, ItemFingerprint: current.ItemFingerprint, BoundaryHash: current.BoundaryHash, RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason, OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
+		db := repo.db.Begin()
+		if db.Error != nil {
+			t.Fatal(db.Error)
+		}
+		defer db.Rollback()
+		tx := NewRepository(db)
+		if err := tx.insertSourceGrant(ctx, &grant); err != nil {
+			t.Fatal(err)
+		}
+		source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
+		rules, err := tx.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead}, []engineplugin.EngineCatalogPath{path, path}, []sourceRuleTarget{{Binding: current, Action: shared.SourceAccessRead}, {Binding: recreated, Action: shared.SourceAccessRead}})
+		if err != nil || len(rules.Targets) != 2 || !rules.Targets[0].Covered || rules.Targets[1].Covered {
+			t.Fatalf("original and recreated table: %+v, %v", rules, err)
+		}
+	})
 	checkVisibility("grant")
 	for _, sample := range []struct {
 		name           string

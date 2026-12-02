@@ -7,7 +7,7 @@ system_backend="$(cd "$(dirname "$0")/../../system/backend" && pwd)"
 runtime_password=$(openssl rand -hex 24)
 export ADDP_DATABASE_RUNTIME_USER=system_gate ADDP_DATABASE_RUNTIME_PASSWORD="$runtime_password"
 admin() {
-    docker exec -i "$container" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql --protocol=TCP -h127.0.0.1 -uroot -NB system'
+    docker exec -i "$container" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql --default-character-set=utf8mb4 --protocol=TCP -h127.0.0.1 -uroot -NB system'
 }
 export ADDP_INFRA_DATABASE_PROVIDER=mysql ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$ADDP_TEST_MYSQL_PORT"
 export ADDP_DATABASE_DEPLOY_USER=source_installer
@@ -27,20 +27,34 @@ admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
 # Reconstruct each previously deployed guard in the gate-owned database.
-for revision in 4 5; do
-    old_guard=source_grant_catalog_node
-    if [ "$revision" = 4 ]; then old_guard=source_grant_node_target; fi
+# Recover the v6 item guard body from the emitted DDL without the new table branch.
+awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/{emit=1}
+    emit && /IF JSON_EXTRACT\(v_path,.*segments\[1\].term/{skip=1}
+    emit && /target_loop: LOOP/{skip=0}
+    emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
+    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/old-item.sql"
+test -s "$work/old-item.sql"
+for revision in 4 5 6; do
+    admin <<<"DROP TRIGGER source_grant_native_item_target"
     admin <<<"DROP TRIGGER source_grant_namespace_node"
-    {
-        echo 'DELIMITER $$'
-        awk -v revision="$revision" '
-            NR==1 { sub("CREATE TRIGGER","CREATE DEFINER=`source_installer`@`%` TRIGGER") }
-            { print }
-            NR==2 && revision==4 { print "PRECEDES source_grant_item_target" }
-            END { print "$$" }
-        ' "$system_backend/internal/migration/mysql_source_grant_node_v${revision}.sql"
-        echo 'DELIMITER ;'
-    } | admin
+    old_guard=source_grant_item_target
+    { echo 'DELIMITER $$'; cat "$work/old-item.sql"; } | admin
+    if [ "$revision" = 6 ]; then
+        { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
+    else
+        old_guard=source_grant_catalog_node
+        if [ "$revision" = 4 ]; then old_guard=source_grant_node_target; fi
+        {
+            echo 'DELIMITER $$'
+            awk -v revision="$revision" '
+                NR==1 { sub("CREATE TRIGGER","CREATE DEFINER=`source_installer`@`%` TRIGGER") }
+                { print }
+                NR==2 && revision==4 { print "PRECEDES source_grant_item_target" }
+                END { print "$$" }
+            ' "$system_backend/internal/migration/mysql_source_grant_node_v${revision}.sql"
+            echo 'DELIMITER ;'
+        } | admin
+    fi
     admin <<<"UPDATE startup_schema_revision SET version=$revision,pending_version=0 WHERE owner='system_source_grant_catalog'"
     result=0
     "$work/system-server" prepare-database system > "$work/node-upgrade.sql" || result=$?
@@ -48,16 +62,16 @@ for revision in 4 5; do
     guard_count="SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='system' AND trigger_name='$old_guard'"
     test "$(admin <<<"$guard_count")" = 1
     admin < "$work/node-upgrade.sql"
-    result=0
-    "$work/system-server" prepare-database system > "$work/node-retire.sql" || result=$?
-    if [ "$result" = 3 ]; then
+    for attempt in 1 2 3; do
+        result=0
+        "$work/system-server" prepare-database system > "$work/node-retire.sql" || result=$?
+        if [ "$result" = 0 ]; then break; fi
+        test "$result" = 3
         admin < "$work/node-retire.sql"
-        "$work/system-server" prepare-database system
-    else
-        test "$result" = 0
-    fi
+    done
+    test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 6
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 7
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -80,6 +94,7 @@ VALUES (12,7,'Grant records','postgresql',JSON_OBJECT(),JSON_OBJECT('id',12)),
        (82,7,'Catalog directory','ftp',JSON_OBJECT(),JSON_OBJECT('id',82)),
        (83,7,'Catalog prefix','rustfs',JSON_OBJECT(),JSON_OBJECT('id',83)),
        (84,7,'Catalog database','mysql',JSON_OBJECT(),JSON_OBJECT('id',84)),
+       (86,7,'Iceberg warehouse','iceberg_rest',JSON_OBJECT('storage_engine_id',98,'bucket','iceberg','prefix','warehouse'),JSON_OBJECT('id',86)),
        (85,7,'Document database','mongodb',JSON_OBJECT(),JSON_OBJECT('id',85));
 CREATE TABLE sample_audit (id INT PRIMARY KEY);
 SQL
@@ -98,7 +113,7 @@ human_version=$(admin <<<"SELECT authorization_version FROM principals WHERE id=
 caller() {
     local user=$1
     shift
-    MYSQL_PWD="$runtime_password" docker exec -i -e MYSQL_PWD "$container" mysql --protocol=TCP -h127.0.0.1 -u"$user" -NB "$@"
+    MYSQL_PWD="$runtime_password" docker exec -i -e MYSQL_PWD "$container" mysql --default-character-set=utf8mb4 --protocol=TCP -h127.0.0.1 -u"$user" -NB "$@"
 }
 
 # --force keeps the same connection for the explicit post-error COMMIT or ROLLBACK.
@@ -207,6 +222,8 @@ CALL system.persist_source_grant('independent',$(uuid 125),7,$engine,$path,NULL,
     NULL,40001,50001,$human_version,'target fixture',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
 SQL
 }
+iceberg="JSON_ARRAY_INSERT(JSON_SET($table_path,'$.engine_id',86,'$.segments[1].term','namespace','$.segments[1].name','a.b','$.segments[2].name','表'),'$.segments[2]',JSON_OBJECT('term','namespace','kind','namespace','name','team/data'))"
+iceberg_fp="SHA2('86:a.b/team%2Fdata/%E8%A1%A8',256)"
 filegdb="JSON_SET($directory,'$.segments[1].name','survey.gdb')"
 whole="JSON_OBJECT('format','filegdb','rule_version',1,'root',$filegdb)"
 object="JSON_ARRAY_APPEND($bucket,'$.segments',JSON_OBJECT('kind','object','term','object','name','data.bin'))"
@@ -216,6 +233,7 @@ sidecar="JSON_SET($file_path,'$.segments[1].name','scene.tif.msk')"
 refs="JSON_ARRAY(JSON_OBJECT('target',$raster,'primary',true,'required',true,'role','image'),JSON_OBJECT('target',$sidecar,'primary',false,'required',false,'role','mask'))"
 tiff="JSON_OBJECT('format','tiff','source_layout','multi','refs',$refs)"
 for target_call in \
+    "$(precise_call 86 "$iceberg" "$iceberg_fp" NULL NULL NULL read)" \
     "$(precise_call 99 "$filegdb" "SHA2('99:survey.gdb',256)" NULL "$whole" NULL read)" \
     "$(precise_call 98 "$object" "SHA2('98:reports/data.bin',256)" NULL NULL NULL read)" \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL NULL "$metadata" metadata_read)" \
@@ -223,6 +241,7 @@ for target_call in \
     test "$(caller system_gate <<<"START TRANSACTION; $target_call; SELECT COUNT(*) FROM system.engine_access_grants WHERE request_id=$(uuid 125); ROLLBACK;")" = 1
 done
 for target_call in \
+    "$(precise_call 86 "$iceberg" "SHA2('86:a.b/team/data/表',256)" NULL NULL NULL read)" \
     "$(precise_call 99 "$filegdb" "SHA2('99:survey.gdb',256)" NULL NULL NULL read)" \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL NULL "$metadata" read)" \
     "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($tiff,'$.refs[1].target',$raster)" NULL NULL read)" \

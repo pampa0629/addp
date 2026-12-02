@@ -10,6 +10,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	commonjson "github.com/addp/common/jsonmap"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
 )
@@ -74,10 +75,18 @@ func metadataItemTarget(lookup metadataNodeLookup, item models.MetaItem) (plugin
 		if kind == "catalog" || kind == "schema" || kind == "database" {
 			kind = "namespace"
 		}
-		if n.FullName != strings.Join(names, sep) {
+		p.Segments = append(p.Segments, plugin.EngineCatalogSegment{Term: term, Kind: kind, Name: n.Name})
+		expected := strings.Join(names, sep)
+		if term == "namespace" {
+			var err error
+			expected, err = resourcetree.CatalogFullName(plugin.IcebergCatalogModel(), p)
+			if err != nil {
+				return plugin.EngineCatalogPath{}, invalid
+			}
+		}
+		if n.FullName != expected {
 			return plugin.EngineCatalogPath{}, invalid
 		}
-		p.Segments = append(p.Segments, plugin.EngineCatalogSegment{Term: term, Kind: kind, Name: n.Name})
 	}
 	whole := commonjson.String(item.Attributes, "item", "layout") == "whole"
 	if whole && (ancestors[0].Name != item.Name || ancestors[0].FullName != item.FullName || !authorizationfacts.ValidMetadataScopeRoot(p)) {

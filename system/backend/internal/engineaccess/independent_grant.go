@@ -24,10 +24,15 @@ var (
 	ErrIndependentGrantSourceUnavailable = errors.New("independent grant source structure unavailable")
 )
 
-// The verifier reads structure only, outside IAM locks, and returns the Engine
-// aggregate version used for discovery. No sample read, Catalog or Meta RPC.
+// IndependentReadIdentity contains the format or native table identity observed by Meta.
+type IndependentReadIdentity struct {
+	NativeObjectFormat string
+	TableUUID          string
+}
+
+// IndependentTargetVerifier resolves source structure outside IAM locks.
 type IndependentTargetVerifier interface {
-	VerifyIndependentReadTarget(context.Context, int64, engineplugin.EngineCatalogPath, string) (int64, error)
+	VerifyIndependentReadTarget(context.Context, int64, engineplugin.EngineCatalogPath, IndependentReadIdentity) (int64, error)
 }
 
 func (s *Service) WithIndependentTargetVerifier(verifier IndependentTargetVerifier) *Service {
@@ -219,6 +224,12 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 				engine, err := tx.engine(ctx, row.TenantID, row.EngineID, false)
 				if err != nil {
 					return err
+				}
+				if engine.EngineType == "iceberg_rest" && (row.NodeRecursive != nil || !authorizationfacts.IsIcebergTarget(input.CatalogPath)) {
+					return commonapi.ErrBadRequest
+				}
+				if authorizationfacts.IsIcebergTarget(input.CatalogPath) && engine.EngineType != "iceberg_rest" {
+					return commonapi.ErrBadRequest
 				}
 				if !sourceAccessActionSupported(row.Action, engine.EngineType) || (row.NodeRecursive != nil && !authorizationfacts.NodeIdentityMatchesEngine(engine.EngineType, input.CatalogPath)) {
 					return commonapi.ErrBadRequest

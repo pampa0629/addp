@@ -15,6 +15,7 @@ func mysqlSourceReadTargets(paths []plugin.EngineCatalogPath, rules []sourceRule
 		Direct bool                     `json:"direct"`
 	}
 	type target struct {
+		Iceberg     bool       `json:"iceberg"`
 		EngineID    uint       `json:"engine_id"`
 		Term        string     `json:"term"`
 		Action      string     `json:"action"`
@@ -25,7 +26,7 @@ func mysqlSourceReadTargets(paths []plugin.EngineCatalogPath, rules []sourceRule
 	targets := make([]target, len(paths))
 	for i, path := range paths {
 		b := rules[i].Binding
-		t := target{EngineID: path.EngineID, Term: path.Segments[len(path.Segments)-1].Term, Action: rules[i].Action, Fingerprint: b.ItemFingerprint, Hash: b.BoundaryHash}
+		t := target{Iceberg: b.TableUUID != "", EngineID: path.EngineID, Term: path.Segments[len(path.Segments)-1].Term, Action: rules[i].Action, Fingerprint: b.ItemFingerprint, Hash: b.BoundaryHash}
 		covers := func(scope authorization.SourceNodeScope) bool {
 			if !scope.Covers(path) {
 				return false
@@ -39,7 +40,7 @@ func mysqlSourceReadTargets(paths []plugin.EngineCatalogPath, rules []sourceRule
 			}
 			return true
 		}
-		for depth := 1; depth < len(path.Segments); depth++ {
+		for depth := 1; !t.Iceberg && depth < len(path.Segments); depth++ {
 			node := path
 			node.Segments = path.Segments[:depth]
 			if covers(authorization.SourceNodeScope{Target: node, Recursive: true}) {
@@ -63,11 +64,11 @@ WITH input AS (
 
 const mysqlCurrentSourceReadRulesSQL = mysqlSourceSubjectInput + sourceReadSubjectCTEs + `, expanded AS (
  SELECT t.* FROM JSON_TABLE(CAST(? AS JSON),'$[*]' COLUMNS (
-   position FOR ORDINALITY, engine_id BIGINT PATH '$.engine_id', term VARCHAR(64) PATH '$.term',
+   position FOR ORDINALITY, engine_id BIGINT PATH '$.engine_id', term VARCHAR(64) PATH '$.term', iceberg BOOLEAN PATH '$.iceberg',
    action VARCHAR(32) PATH '$.action', fingerprint CHAR(64) PATH '$.fingerprint', boundary_hash CHAR(64) PATH '$.hash',
    NESTED PATH '$.nodes[*]' COLUMNS (path JSON PATH '$.path', direct BOOLEAN PATH '$.direct'))) t
 ), targets AS (
- SELECT DISTINCT position,engine_id,term,action,fingerprint,boundary_hash FROM expanded
+ SELECT DISTINCT position,engine_id,term,iceberg,action,fingerprint,boundary_hash FROM expanded
 ), candidates AS (
  SELECT t.position, (g.node_recursive IS NOT NULL) AS is_node,
    COALESCE(LEAST(g.expires_at,s.membership_expires_at),g.expires_at,s.membership_expires_at) AS deadline
@@ -88,7 +89,7 @@ const mysqlCurrentSourceReadRulesSQL = mysqlSourceSubjectInput + sourceReadSubje
  SELECT t.position,input.observed_at,d.expires_at,
  CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
       WHEN NOT EXISTS (SELECT 1 FROM system.engines e WHERE e.tenant_id=input.tenant_id AND e.id=t.engine_id
-        AND e.lifecycle_state='active' AND (t.action='metadata_read' OR
+        AND e.lifecycle_state='active' AND (e.engine_type='iceberg_rest')=t.iceberg AND (t.action='metadata_read' OR
         ((t.term<>'file' OR e.engine_type IN ('ftp','nfs')) AND (t.term<>'object' OR e.engine_type IN ('minio','rustfs'))))) THEN 'target_unavailable'
       WHEN d.position IS NOT NULL THEN 'grant' ELSE 'no_grant' END AS reason
  FROM targets t CROSS JOIN input LEFT JOIN deadlines d ON d.position=t.position

@@ -82,7 +82,7 @@ export function createApprovalCatalogAdapter(engine, listItems, readFacts) {
       const query = keyword.trim().toLocaleLowerCase()
       if (!query) return []
       return [...nodes.values()].filter(node => isApprovalSelection(node) &&
-        (node.metadata.data_item?.full_name || node.label).toLocaleLowerCase().includes(query)).slice(0, Math.min(limit, 20))
+        (node.label.toLocaleLowerCase().includes(query) || node.metadata.data_item?.full_name?.toLocaleLowerCase().includes(query))).slice(0, Math.min(limit, 20))
     }
   }
 }

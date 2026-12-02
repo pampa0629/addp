@@ -581,6 +581,11 @@ definitions:
         type: string
       schema_version:
         type: string
+      table_uuid:
+        description: TableUUID identifies the native Iceberg table across snapshot
+          commits.
+        format: uuid
+        type: string
       whole_table_read:
         $ref: '#/definitions/authorizationfacts.Binding'
     type: object
@@ -598,6 +603,9 @@ definitions:
         $ref: '#/definitions/plugin.EngineCatalogPath'
       scope:
         $ref: '#/definitions/authorizationfacts.ScopeBoundary'
+      table_uuid:
+        format: uuid
+        type: string
     type: object
   authorizationfacts.DataItemIdentity:
     properties:

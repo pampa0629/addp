@@ -277,6 +277,7 @@ const sourceReadRuleCTEs = `, targets AS (
   LEAST(g.expires_at, (SELECT membership_expires_at FROM current_source)) AS effective_expires_at
  FROM targets target CROSS JOIN input
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
+  AND NOT jsonb_exists(target.proven_boundary,'table_uuid')
   AND g.node_recursive IS NOT NULL AND system.source_node_covers(g.catalog_path,g.node_recursive,target.path)
   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(target.proven_boundary->'file_composition'->'refs','[]'::jsonb)) AS ref
     WHERE system.source_node_covers(g.catalog_path,g.node_recursive,ref->'target') IS NOT TRUE)
@@ -304,6 +305,7 @@ SELECT target.position, input.observed_at,
 CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
      WHEN NOT EXISTS (SELECT 1 FROM system.engines e WHERE e.tenant_id = input.tenant_id
                       AND e.id = target.engine_id AND e.lifecycle_state = 'active'
+                      AND (e.engine_type='iceberg_rest') = jsonb_exists(target.proven_boundary,'table_uuid')
                       AND (target.requested_action = 'metadata_read' OR
                        ((target.path->'segments'->-1->>'term' <> 'file' OR e.engine_type IN ('ftp','nfs'))
                        AND (target.path->'segments'->-1->>'term' <> 'object' OR e.engine_type IN ('minio','rustfs') OR (e.engine_type='s3' AND target.native_object_format='parquet' AND target.proven_boundary->'native_target' IS NOT NULL))))) THEN 'target_unavailable'

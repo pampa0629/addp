@@ -12,6 +12,7 @@ import (
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metatest"
 	"github.com/addp/meta/internal/models"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -37,6 +38,70 @@ func seedAuthorizationFacts(t *testing.T, db *gorm.DB, namespaceTerm, itemType s
 
 func exerciseAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	t.Run("Iceberg table UUID", func(t *testing.T) {
+		item := seedAuthorizationFacts(t, db, "namespace", "table", 407)
+		// One literal dot in the first native namespace and a slash in the second.
+		child := models.MetaNode{TenantID: item.TenantID, EngineID: item.EngineID, ParentNodeID: &item.NodeID, NodeType: "namespace", Name: "research/team", FullName: "Out.door/research%2Fteam", Depth: 2}
+		if err := db.Create(&child).Error; err != nil {
+			t.Fatal(err)
+		}
+		item.NodeID = child.ID
+		item.Name = "记录"
+		item.FullName = child.FullName + "/%E8%AE%B0%E5%BD%95"
+		item.Fingerprint = commonModels.GenerateItemFingerprint(item.EngineID, item.FullName)
+		id := uuid.NewString()
+		native := map[string]any{"table_uuid": id}
+		item.Attributes = models.JSONMap{"item": map[string]any{"layout": "single", "data_type": "table", "format": "iceberg"}, "type_info": map[string]any{"table": map[string]any{"kind": "table", "native": native}}}
+		if err := db.Save(&item).Error; err != nil {
+			t.Fatal(err)
+		}
+		service := NewMetadataQueryService(db)
+		read := func() *authorizationfacts.AuthorizationFacts {
+			t.Helper()
+			f, err := service.GetDataItemAuthorizationFacts(t.Context(), item.TenantID, item.Fingerprint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return f
+		}
+		facts := read()
+		if facts.TableUUID != id || facts.BoundaryHash == nil {
+			t.Fatalf("missing scanned identity: %+v", facts)
+		}
+		approved, err := facts.ApprovedBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(approved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded authorizationfacts.Binding
+		if err = json.Unmarshal(body, &decoded); err != nil || decoded.TableUUID != id {
+			t.Fatalf("invalid grant binding: %s, %v", body, err)
+		}
+		native["snapshot_id"] = "224"
+		if err = db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
+			t.Fatal(err)
+		}
+		if fresh := read(); fresh.BoundaryHash == nil || *fresh.BoundaryHash != approved.BoundaryHash {
+			t.Fatalf("a new snapshot changed the grant: %+v", fresh)
+		}
+		native["table_uuid"] = uuid.NewString()
+		if err = db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
+			t.Fatal(err)
+		}
+		if fresh := read(); fresh.BoundaryHash == nil || *fresh.BoundaryHash == approved.BoundaryHash {
+			t.Fatalf("replacement retained the old grant: %+v", fresh)
+		}
+		delete(native, "table_uuid")
+		if err = db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
+			t.Fatal(err)
+		}
+		if fresh := read(); fresh.Boundary != nil || fresh.BasisState != authorizationfacts.AuthorizationBasisNeedsRefresh {
+			t.Fatalf("missing UUID authorized: %+v", fresh)
+		}
+	})
 	exerciseMetadataItemFacts(t, db)
 	for index, target := range []struct{ namespace, itemType string }{{"schema", "table"}, {"database", "table"}, {"database", "collection"}} {
 		t.Run(target.namespace+"/"+target.itemType, func(t *testing.T) {

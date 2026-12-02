@@ -20,7 +20,7 @@ import (
 
 type independentVerifierFunc func(context.Context, int64, engineplugin.EngineCatalogPath) (int64, error)
 
-func (f independentVerifierFunc) VerifyIndependentReadTarget(c context.Context, id int64, p engineplugin.EngineCatalogPath, _ string) (int64, error) {
+func (f independentVerifierFunc) VerifyIndependentReadTarget(c context.Context, id int64, p engineplugin.EngineCatalogPath, _ IndependentReadIdentity) (int64, error) {
 	return f(c, id, p)
 }
 

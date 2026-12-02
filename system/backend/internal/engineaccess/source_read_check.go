@@ -179,13 +179,17 @@ func qualifyDevelopWorkflowResultRead(current commonauth.AuthContext) error {
 	return nil
 }
 
+func transferFieldTable(path engineplugin.EngineCatalogPath) bool {
+	segments := path.Segments
+	return len(segments) == 3 && (segments[1].Term == engineplugin.EngineCatalogTermSchema || segments[1].Term == engineplugin.EngineCatalogTermDatabase) && segments[2].Term == engineplugin.EngineCatalogTermTable
+}
+
 // CheckTransferFieldRecommendationRead covers only the native table being scanned.
 func (s *Service) CheckTransferFieldRecommendationRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
 	if request.ExpectedSource != nil || len(request.Targets) != 1 {
 		return nil, commonapi.ErrBadRequest
 	}
-	segments := request.Targets[0].Segments
-	if len(segments) != 3 || segments[2].Term != engineplugin.EngineCatalogTermTable {
+	if !transferFieldTable(request.Targets[0]) {
 		return nil, commonapi.ErrBadRequest
 	}
 	return s.checkSourceRead(ctx, credential, request, false, qualifyTransferFieldUser)
@@ -199,7 +203,7 @@ func qualifyTransferFieldUser(current commonauth.AuthContext) error {
 // same snapshot as the user's current source Grant. The handler decrypts on success.
 func (s *Service) AuthorizeTransferFieldConnection(ctx context.Context, tenantID int64, request client.TransferFieldConnectionRequest) (*models.Engine, error) {
 	path := request.Target
-	if request.EngineVersion <= 0 || len(path.Segments) != 3 || path.Segments[2].Term != engineplugin.EngineCatalogTermTable {
+	if request.EngineVersion <= 0 || !transferFieldTable(path) {
 		return nil, commonapi.ErrBadRequest
 	}
 	paths, _, err := encodeSourceReadTargets([]engineplugin.EngineCatalogPath{path})

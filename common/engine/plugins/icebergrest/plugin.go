@@ -37,10 +37,7 @@ func (p *Plugin) RequiredFields() []string           { return p.ConnectionSpec()
 func (p *Plugin) SensitiveFields() []string          { return p.ConnectionSpec().SensitiveFields() }
 func (p *Plugin) ConnectionIdentityFields() []string { return p.ConnectionSpec().IdentityFields() }
 func (p *Plugin) EngineCatalogModel() plugin.EngineCatalogModelSpec {
-	return plugin.EngineCatalogModelSpec{PathVersion: plugin.EngineCatalogPathVersion, RootTerm: plugin.EngineCatalogTermServer, Levels: []plugin.EngineCatalogLevelSpec{
-		{Term: "namespace", Kinds: []string{"namespace"}, Role: plugin.EngineCatalogRoleBranch, Repeated: true, I18nKey: "engine.term.namespace"},
-		{Term: plugin.EngineCatalogTermTable, Kinds: []string{plugin.EngineCatalogKindTable}, Role: plugin.EngineCatalogRoleLeaf},
-	}}
+	return plugin.IcebergCatalogModel()
 }
 func (p *Plugin) Capabilities() plugin.EngineCapabilities {
 	model := p.EngineCatalogModel()

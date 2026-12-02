@@ -16,6 +16,7 @@ import (
 // FileComposition, Scope and MetadataTarget are mutually exclusive representations, not separate ACLs.
 // Observation time and mutable metadata never belong to an approval binding.
 type Binding struct {
+	TableUUID       string                   `json:"table_uuid,omitempty" format:"uuid"`
 	MetadataTarget  *MetadataBoundary        `json:"metadata_target,omitempty"`
 	ItemFingerprint string                   `json:"item_fingerprint"`
 	BoundaryHash    string                   `json:"boundary_hash"`
@@ -60,7 +61,7 @@ func (b Binding) Validate() error {
 	}
 	f := AuthorizationFacts{SchemaVersion: AuthorizationFactsSchemaV1, EngineID: p.EngineID,
 		ItemFingerprint: b.ItemFingerprint, ItemType: itemType, FullName: fullName,
-		Boundary: boundary}
+		Boundary: boundary, TableUUID: b.TableUUID}
 	hash, err := f.ComputeBoundaryHash()
 	if err != nil || hash != b.BoundaryHash {
 		return errors.New("invalid DataItem authorization binding")
@@ -72,7 +73,7 @@ func (f AuthorizationFacts) ApprovedBinding() (Binding, error) {
 	if f.Validate() != nil || f.BasisState != AuthorizationBasisComplete || f.Boundary.MetadataTarget != nil {
 		return Binding{}, errors.New("complete DataItem boundary required")
 	}
-	b := Binding{ItemFingerprint: f.ItemFingerprint, BoundaryHash: *f.BoundaryHash, NativeTarget: f.Boundary.NativeTarget}
+	b := Binding{TableUUID: f.TableUUID, ItemFingerprint: f.ItemFingerprint, BoundaryHash: *f.BoundaryHash, NativeTarget: f.Boundary.NativeTarget}
 	b.NativeTarget.Segments = append([]plugin.EngineCatalogSegment(nil), b.NativeTarget.Segments...)
 	b.FileComposition = f.Boundary.FileComposition.Clone()
 	b.Scope = f.Boundary.Scope.Clone()
@@ -126,14 +127,23 @@ func (b Binding) MarshalJSON() ([]byte, error) {
 		ItemFingerprint string                   `json:"item_fingerprint"`
 		BoundaryHash    string                   `json:"boundary_hash"`
 		NativeTarget    plugin.EngineCatalogPath `json:"native_target"`
-	}{b.ItemFingerprint, b.BoundaryHash, b.NativeTarget})
+		TableUUID       string                   `json:"table_uuid,omitempty"`
+	}{b.ItemFingerprint, b.BoundaryHash, b.NativeTarget, b.TableUUID})
 }
 
 func (b *Binding) UnmarshalJSON(raw []byte) error {
 	// The complete composition has its own 64 KiB budget. Leave room for the
 	// immutable identity/hash envelope instead of truncating a valid snapshot.
 	fields, err := jsonmap.DecodeObjectStrict(raw, MaxAuthorizationFactsBytes, 64)
-	if err != nil || len(fields) != 3 || fields["item_fingerprint"] == nil || fields["boundary_hash"] == nil ||
+	wantFields := 3
+	if _, present := fields["table_uuid"]; present {
+		id, ok := fields["table_uuid"].(string)
+		if fields["native_target"] == nil || !ok || id == "" {
+			return errors.New("invalid table UUID binding")
+		}
+		wantFields++
+	}
+	if err != nil || len(fields) != wantFields || fields["item_fingerprint"] == nil || fields["boundary_hash"] == nil ||
 		(fields["native_target"] == nil && fields["file_composition"] == nil && fields["scope"] == nil && fields["metadata_target"] == nil) {
 		return errors.New("invalid approved boundary JSON")
 	}

@@ -50,6 +50,12 @@ func TestPolarisMetaScan(t *testing.T) {
 		}
 		if i == 0 {
 			fingerprint, tableUUID = item.Fingerprint, uuid
+			target := root
+			target.Segments = append(target.Segments, plugin.EngineCatalogSegment{Term: "namespace", Kind: "namespace", Name: "science"}, plugin.EngineCatalogSegment{Term: "table", Kind: "table", Name: "observations"})
+			live, err := catalog.ResolvePath(t.Context(), plugin.ConnectionInfo(resource.ConnectionInfo), target)
+			if err != nil || live == nil || live.Table == nil || live.Table.Native["table_uuid"] != tableUUID {
+				t.Fatalf("live grant verification and stored table UUID differ: %v", err)
+			}
 			if native["schema"] != nil || item.ScannedDepth != "basic" {
 				t.Fatal("basic scan persisted deep schema")
 			}

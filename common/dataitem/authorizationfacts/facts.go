@@ -16,6 +16,8 @@ import (
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
+	"github.com/google/uuid"
 )
 
 const AuthorizationFactsSchemaV1 = "meta.data_item_authorization_facts/v1"
@@ -55,6 +57,8 @@ type AuthorizationFacts struct {
 	WholeTableRead  *Binding                `json:"whole_table_read,omitempty"`
 	ObservedAt      time.Time               `json:"observed_at"`
 
+	// TableUUID identifies the native Iceberg table across snapshot commits.
+	TableUUID string `json:"table_uuid,omitempty" format:"uuid"`
 	// NativeObjectFormat is the current scanned format of an exact native object.
 	// It is descriptive evidence, separate from the stable physical identity.
 	NativeObjectFormat     string `json:"native_object_format,omitempty"`
@@ -109,7 +113,7 @@ func (f AuthorizationFacts) Validate() error {
 			}
 		}
 	case AuthorizationBasisIncomplete, AuthorizationBasisNeedsRefresh, AuthorizationBasisUnsupported:
-		if f.Boundary != nil || f.BoundaryHash != nil || f.WholeTableRead != nil {
+		if f.Boundary != nil || f.BoundaryHash != nil || f.WholeTableRead != nil || f.TableUUID != "" {
 			return errors.New("unresolved authorization facts must not declare a boundary")
 		}
 	default:
@@ -205,6 +209,14 @@ func (f AuthorizationFacts) ComputeBoundaryHash() (string, error) {
 	if f.Boundary == nil {
 		return "", errors.New("unsupported authorization boundary")
 	}
+	if IsIcebergTarget(f.Boundary.NativeTarget) {
+		id, err := uuid.Parse(f.TableUUID)
+		if err != nil || id == uuid.Nil || id.String() != f.TableUUID {
+			return "", errors.New("invalid Iceberg table UUID")
+		}
+	} else if f.TableUUID != "" {
+		return "", errors.New("table UUID requires an Iceberg boundary")
+	}
 	if f.Boundary.MetadataTarget != nil {
 		m := f.Boundary.MetadataTarget
 		kind, name, err := MetadataTargetIdentity(m.Target)
@@ -239,7 +251,8 @@ func (f AuthorizationFacts) ComputeBoundaryHash() (string, error) {
 		ItemType        string                 `json:"item_type"`
 		FullName        string                 `json:"full_name"`
 		Boundary        *AuthorizationBoundary `json:"boundary"`
-	}{f.SchemaVersion, f.ItemFingerprint, f.EngineID, f.ItemType, f.FullName, f.Boundary}
+		TableUUID       string                 `json:"table_uuid,omitempty"`
+	}{f.SchemaVersion, f.ItemFingerprint, f.EngineID, f.ItemType, f.FullName, f.Boundary, f.TableUUID}
 	encoded, err := json.Marshal(canonical)
 	if err != nil {
 		return "", err
@@ -248,10 +261,31 @@ func (f AuthorizationFacts) ComputeBoundaryHash() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// IsIcebergTarget identifies the native namespace grammar. Shape, table UUID
+// and the complete path are verified when resolving the boundary.
+func IsIcebergTarget(path plugin.EngineCatalogPath) bool {
+	return len(path.Segments) >= 3 && path.Segments[1].Term == "namespace"
+}
+
 // nativeSingleIdentity validates exact typed coordinates. A dotted full name is
 // an identity input, never a substitute for comparing the complete native path.
 func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 	invalid := errors.New("unsupported native authorization target")
+	if IsIcebergTarget(p) {
+		if len(p.Segments) > 64 || p.Segments[0] != (plugin.EngineCatalogSegment{Term: "server", Kind: "server"}) {
+			return "", "", invalid
+		}
+		for i, seg := range p.Segments[1:] {
+			if seg.Term != seg.Kind || seg.Name == "" || !utf8.ValidString(seg.Name) || strings.ContainsRune(seg.Name, 0) || (i < len(p.Segments)-2 && seg.Term != "namespace") {
+				return "", "", invalid
+			}
+		}
+		identity, err := resourcetree.DataItemIdentityFromCatalogPath(plugin.IcebergCatalogModel(), p)
+		if err != nil || len(identity.FullName) > 4096 {
+			return "", "", invalid
+		}
+		return identity.ItemType, identity.FullName, nil
+	}
 	if p.EngineID != 0 && len(p.Segments) >= 3 && p.Segments[len(p.Segments)-1].Term == plugin.EngineCatalogTermObject {
 		if validateFileCompositionTarget(p) != nil {
 			return "", "", invalid

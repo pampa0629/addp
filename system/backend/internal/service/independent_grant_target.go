@@ -29,7 +29,7 @@ func NewIndependentGrantTargetVerifier(engines *EngineService) *IndependentGrant
 	return &IndependentGrantTargetVerifier{engines: engines, resolve: dbbridge.ResolveEngineCatalogPath}
 }
 
-func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context.Context, tenantID int64, path engineplugin.EngineCatalogPath, nativeObjectFormat string) (int64, error) {
+func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context.Context, tenantID int64, path engineplugin.EngineCatalogPath, identity engineaccess.IndependentReadIdentity) (int64, error) {
 	engine, err := v.engines.GetForConnection(path.EngineID, uint(tenantID))
 	if err != nil {
 		return 0, engineaccess.ErrIndependentGrantSourceUnavailable
@@ -44,7 +44,7 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 	file := len(path.Segments) > 0 && (path.Segments[len(path.Segments)-1].Term == engineplugin.EngineCatalogTermFile || path.Segments[len(path.Segments)-1].Term == engineplugin.EngineCatalogTermObject)
 	// Complete Meta binding was resolved before this independent structure
 	// check. ENVI has no unique raw extension; never infer its identity here.
-	if engine.EngineType == "s3" && (!file || nativeObjectFormat != "parquet") {
+	if engine.EngineType == "s3" && (!file || identity.NativeObjectFormat != "parquet") {
 		return 0, commonapi.ErrForbidden
 	}
 	objectEngine := engine.EngineType == "minio" || engine.EngineType == "rustfs" || engine.EngineType == "s3"
@@ -73,6 +73,9 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 	last := path.Segments[len(path.Segments)-1]
 	if actualErr != nil || !bytes.Equal(wanted, actual) || last.Term != entry.Term || last.Kind != entry.Kind {
 		return 0, commonapi.ErrBadRequest
+	}
+	if engine.EngineType == "iceberg_rest" && (entry.Table == nil || identity.TableUUID == "" || entry.Table.Native["table_uuid"] != identity.TableUUID) {
+		return 0, engineaccess.ErrAuthorizationBoundaryChanged
 	}
 	return engine.Version, nil
 }

@@ -4812,6 +4812,11 @@ const docTemplate = `{
                 "schema_version": {
                     "type": "string"
                 },
+                "table_uuid": {
+                    "description": "TableUUID identifies the native Iceberg table across snapshot commits.",
+                    "type": "string",
+                    "format": "uuid"
+                },
                 "whole_table_read": {
                     "$ref": "#/definitions/authorizationfacts.Binding"
                 }
@@ -4870,6 +4875,10 @@ const docTemplate = `{
                 },
                 "scope": {
                     "$ref": "#/definitions/authorizationfacts.ScopeBoundary"
+                },
+                "table_uuid": {
+                    "type": "string",
+                    "format": "uuid"
                 }
             }
         },

@@ -26,6 +26,9 @@ type MetadataBoundary struct {
 // prove the actual parent chain and the engine's declared catalog model.
 func MetadataTargetIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 	invalid := errors.New("invalid metadata item target")
+	if IsIcebergTarget(p) {
+		return nativeSingleIdentity(p)
+	}
 	if p.Version != plugin.EngineCatalogPathVersion || p.EngineID == 0 || len(p.Segments) < 2 || len(p.Segments) > 64 || !plugin.IsEngineCatalogRootSegment(p.Segments[0]) {
 		return "", "", invalid
 	}

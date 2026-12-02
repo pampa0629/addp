@@ -1,4 +1,4 @@
-CREATE TRIGGER IF NOT EXISTS {{if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
+CREATE TRIGGER IF NOT EXISTS {{if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
 BEFORE INSERT ON {{if .Grant}}engine_access_grants{{else}}engine_access_fulfillment_outcomes{{end}} FOR EACH ROW
 item_guard: BEGIN
     DECLARE v_path, v_parts, v_part, v_leaf, v_refs, v_ref, v_meta, v_comp, v_scope JSON;
@@ -25,6 +25,42 @@ item_guard: BEGIN
             AND NEW.action='metadata_read' AND NEW.approval_mode IN ('independent','upload_creation'){{end}}) IS NOT TRUE THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_grant_metadata_target';
         END IF;
+    END IF;
+    {{end}}{{if .Iceberg}}IF JSON_EXTRACT(v_path,'$.segments[1].term')=CAST('"namespace"' AS JSON) THEN
+        BEGIN
+            DECLARE byte_index, byte_value INT;
+            DECLARE name_bytes BLOB;
+            SET v_parts=JSON_EXTRACT(v_path,'$.segments'), v_count=JSON_LENGTH(v_parts), v_full_name='';
+            IF (NEW.approval_mode='independent' AND v_meta IS NULL AND v_comp IS NULL AND v_scope IS NULL
+                AND JSON_LENGTH(v_path)=3 AND JSON_EXTRACT(v_path,'$.version')=CAST('"catalog.path/v1"' AS JSON)
+                AND JSON_TYPE(JSON_EXTRACT(v_path,'$.engine_id'))='INTEGER' AND JSON_EXTRACT(v_path,'$.engine_id')=NEW.engine_id
+                AND JSON_TYPE(v_parts)='ARRAY' AND v_count BETWEEN 3 AND 64
+                AND JSON_EXTRACT(v_parts,'$[0]')=JSON_OBJECT('term','server','kind','server','name','')) IS NOT TRUE THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_grant_iceberg_path';
+            END IF;
+            SET v_idx=1;
+            WHILE v_idx<v_count DO
+                SET v_part=JSON_EXTRACT(v_parts,CONCAT('$[',v_idx,']')), v_term=IF(v_idx=v_count-1,'table','namespace'),
+                    v_name=JSON_UNQUOTE(JSON_EXTRACT(v_part,'$.name'));
+                IF (JSON_TYPE(JSON_EXTRACT(v_part,'$.name'))='STRING' AND OCTET_LENGTH(v_name) BETWEEN 1 AND 4096
+                    AND LOCATE(CHAR(0),v_name)=0 AND v_part=JSON_OBJECT('term',v_term,'kind',v_term,'name',v_name)) IS NOT TRUE THEN
+                    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_grant_iceberg_segment';
+                END IF;
+                SET name_bytes=CAST(v_name AS BINARY), byte_index=1, v_full_name=CONCAT(v_full_name,IF(v_idx=1,'','/'));
+                WHILE byte_index<=OCTET_LENGTH(name_bytes) DO
+                    SET byte_value=ORD(SUBSTRING(name_bytes,byte_index,1));
+                    SET v_full_name=CONCAT(v_full_name,IF(byte_value BETWEEN 48 AND 57 OR byte_value BETWEEN 65 AND 90
+                        OR byte_value BETWEEN 97 AND 122 OR byte_value IN (36,38,43,45,46,58,61,64,95,126),
+                        CHAR(byte_value USING ascii),CONCAT('%',LPAD(HEX(byte_value),2,'0')))), byte_index=byte_index+1;
+                END WHILE;
+                IF OCTET_LENGTH(v_full_name)>4096 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_item_path_length'; END IF;
+                SET v_idx=v_idx+1;
+            END WHILE;
+            IF (v_fingerprint=SHA2(CONCAT(NEW.engine_id,':',v_full_name),256)) IS NOT TRUE THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_item_fingerprint';
+            END IF;
+        END;
+        LEAVE item_guard;
     END IF;
     {{end}}target_loop: LOOP
         SET v_parts=JSON_EXTRACT(v_path,'$.segments'), v_count=JSON_LENGTH(v_parts),

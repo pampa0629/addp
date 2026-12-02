@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/addp/system/internal/engineaccess"
 	"os"
 	"testing"
 
@@ -79,15 +80,15 @@ func TestIntegrationRustFSSystemConnection(t *testing.T) {
 	}
 	verifier := NewIndependentGrantTargetVerifier(service)
 	target := engineplugin.ObjectItemPath(id, os.Getenv("ADDP_RUSTFS_TEST_BUCKET"), "样例/订单.csv")
-	version, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, "")
+	version, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, engineaccess.IndependentReadIdentity{})
 	if err != nil || version <= 0 {
 		t.Fatalf("real RustFS independent Grant target rejected: version=%d error=%v", version, err)
 	}
-	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, engineplugin.FileItemPath(id, target.StringPath()), ""); err == nil {
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, engineplugin.FileItemPath(id, target.StringPath()), engineaccess.IndependentReadIdentity{}); err == nil {
 		t.Fatal("RustFS admitted the file path model")
 	}
 	missing := engineplugin.ObjectItemPath(id, os.Getenv("ADDP_RUSTFS_TEST_BUCKET"), "样例/not-present.csv")
-	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, missing, ""); err == nil {
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, missing, engineaccess.IndependentReadIdentity{}); err == nil {
 		t.Fatal("RustFS authorized a missing physical object")
 	}
 	t.Log("real IndependentGrantTargetVerifier resolved the exact RustFS object; wrong path model and missing object were rejected")
