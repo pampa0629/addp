@@ -5,7 +5,7 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 export ADDP_REDIS_T2_PROJECT="addp-redis-t2-${PPID}-$$"
 export BUSINESS_REDIS_ADMIN_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
 export BUSINESS_REDIS_READER_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
-compose() { docker compose --profile redis-core-source --profile redis-observation --profile valkey-core -p "$ADDP_REDIS_T2_PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.redis-t2.yml" "$@"; }
+compose() { docker compose --profile redis-core-source --profile redis-observation --profile redis-cutover --profile valkey-core -p "$ADDP_REDIS_T2_PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.redis-t2.yml" "$@"; }
 cleanup() {
     local status=$?
     trap - EXIT INT TERM
@@ -27,7 +27,15 @@ if [[ "${1:-}" == --valkey || "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
   DEVELOP_ADMISSION_REDIS_PASSWORD=$(openssl rand -hex 32)
   export DEVELOP_ADMISSION_REDIS_PASSWORD
 fi
-if [[ "${1:-}" == --valkey ]]; then
+if [[ "${1:-}" == --cutover ]]; then
+  shift
+  compose up -d --wait --wait-timeout 120 redis-cutover valkey
+  export ADDP_REDIS_CUTOVER_SOURCE_ID="$(compose ps -q redis-cutover)"
+  export ADDP_REDIS_CUTOVER_TARGET_ID="$(compose ps -q valkey)"
+  export ADDP_REDIS_CUTOVER_SOURCE_ENDPOINT="$(compose port redis-cutover 6379)"
+  export ADDP_REDIS_CUTOVER_TARGET_ENDPOINT="$(compose port valkey 6379)"
+  export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
+elif [[ "${1:-}" == --valkey ]]; then
   shift
   compose up -d --wait --wait-timeout 120 valkey
   compose exec -T valkey sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" valkey-cli --raw info server' | tr -d '\r' | grep -Fx 'valkey_version:8.1.9'

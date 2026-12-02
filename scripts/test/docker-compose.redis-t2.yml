@@ -41,6 +41,12 @@ services:
       retries: 30
     mem_limit: 256m
     restart: "no"
+  redis-cutover:
+    profiles: [redis-cutover]
+    extends:
+      file: docker-compose.redis-t2.yml
+      service: redis-infra
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
   valkey:
     profiles: [valkey-core]
     image: ghcr.io/valkey-io/valkey:8.1.9-alpine@sha256:4934d214fd7e091d4ee77b398945b3fd62c6dd0ac71d8b79e2e3cbad8364f3b1

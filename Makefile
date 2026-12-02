@@ -1912,8 +1912,8 @@ test-redis-core-wiring: ## 只预验固定产品身份与跨进程接线，完�
 	@ADDP_REDIS_CORE_T2=1 bash scripts/test/redis-owned-fixture.sh $(MAKE) test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--test redis-core-wiring"
 
 .PHONY: test-common-redis-core
-test-common-redis-core: ## 独占 Infra Redis 验证核心装配、就绪、限流拒绝与原状态重连
-	@bash scripts/test/common-redis-core-gate.sh
+test-common-redis-core: ## 独占验证 Redis、Valkey 核心语义及选定状态的停写迁移
+	@bash scripts/test/common-redis-core-gate.sh $(REDIS_CORE_TEST_ARGS)
 
 test-common-redis: ## 独占 Redis 验证 Common、System、Meta、Manager 键值数据集消费链路
 	@bash scripts/test/common-redis-gate.sh

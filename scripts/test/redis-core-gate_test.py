@@ -65,7 +65,7 @@ if [ "$PROBE_RESULT" = missing-pg ]; then echo PASS; else echo '    --- PASS: Te
                             self.assertIn("--- PASS: TestDevelopAdmissionACLAgainstRedis ", run.stdout)
                             self.assertIn("--- PASS: TestPlatformCacheNotificationsAgainstRedis ", run.stdout)
 
-    def test_gate_enables_admission_for_both_providers_and_keeps_source_on_redis(self):
+    def test_gate_requires_cutover_before_both_existing_provider_runs(self):
         with tempfile.TemporaryDirectory(prefix="redis-core-providers-") as directory:
             scripts = Path(directory) / "scripts/test"
             scripts.mkdir(parents=True)
@@ -74,7 +74,12 @@ if [ "$PROBE_RESULT" = missing-pg ]; then echo PASS; else echo '    --- PASS: Te
             (scripts / "redis-owned-fixture.sh").write_text("""#!/usr/bin/env bash
 set -eu
 test "$ADDP_REDIS_CORE_T2" = 1
-if [[ "$1" == --valkey ]]; then
+if [[ "$1" == --cutover ]]; then
+    test "${ADDP_REDIS_CORE_SOURCE_T2:-0}" = 0
+    test "$4" = --cutover
+    if [[ "${PROBE_CUTOVER_FAIL:-}" == 1 ]]; then exit 42; fi
+    echo cutover
+elif [[ "$1" == --valkey ]]; then
     test "${ADDP_REDIS_CORE_SOURCE_T2:-0}" = 0
     test "$4" = --client-only
     echo valkey
@@ -89,7 +94,16 @@ fi
             env.pop("ADDP_REDIS_CORE_SOURCE_T2", None)
             run = subprocess.run(["bash", str(gate)], env=env, capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertEqual(run.stdout.splitlines(), ["valkey", "redis"])
+            self.assertEqual(run.stdout.splitlines(), ["cutover", "valkey", "redis"])
+            cutover = subprocess.run(["bash", str(gate), "--cutover-only"],
+                                     env={k: v for k, v in env.items() if k != "ADDP_SYSTEM_POSTGRES_TEST_DSN"},
+                                     capture_output=True, text=True)
+            self.assertEqual(cutover.returncode, 0, cutover.stdout + cutover.stderr)
+            self.assertEqual(cutover.stdout.splitlines(), ["cutover"])
+            failed = subprocess.run(["bash", str(gate)], env={**env, "PROBE_CUTOVER_FAIL": "1"},
+                                    capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 42, failed.stdout + failed.stderr)
+            self.assertEqual(failed.stdout, "")
 
     def test_missing_pg_configuration_fails_before_docker(self):
         env=dict(os.environ);env.pop("ADDP_SYSTEM_POSTGRES_TEST_DSN",None)

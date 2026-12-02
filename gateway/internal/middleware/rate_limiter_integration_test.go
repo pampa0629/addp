@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,11 +18,12 @@ import (
 func TestConsumerRateLimitAgainstRedis(t *testing.T) {
 	cfg := redistest.Config(t)
 	admin := redistest.Open(t, cfg)
-	proxy := redistest.NewProxy(t, net.JoinHostPort(cfg.Host, cfg.Port))
-	connection := redistest.Open(t, proxy.Config(cfg))
 	id := uint(time.Now().UnixNano() & 0x7fffffff)
+	cutover := os.Getenv("ADDP_REDIS_CUTOVER_PHASE")
+	if cutover != "" {
+		id = 421
+	}
 	key := fmt.Sprintf("ratelimit:api-consumer:%d", id)
-	t.Cleanup(func() { _ = admin.Del(t.Context(), key).Err() })
 	calls := 0
 	route := func(client *redis.Client) *gin.Engine {
 		r := gin.New()
@@ -40,7 +42,23 @@ func TestConsumerRateLimitAgainstRedis(t *testing.T) {
 			t.Fatalf("got %d %s want %d", w.Code, w.Body.String(), want)
 		}
 	}
-	r := route(connection)
+	if cutover == "source" {
+		request(route(admin), 204)
+		return
+	}
+	if cutover == "target" {
+		r := route(admin)
+		request(r, 204)
+		request(r, 429)
+		if calls != 1 {
+			t.Fatal("migrated Gateway window did not reject the third request")
+		}
+		t.Log("Gateway continued the migrated window: 204 then 429, one downstream call")
+		return
+	}
+	t.Cleanup(func() { _ = admin.Del(t.Context(), key).Err() })
+	proxy := redistest.NewProxy(t, net.JoinHostPort(cfg.Host, cfg.Port))
+	r := route(redistest.Open(t, proxy.Config(cfg)))
 	request(r, 204)
 	ttl, err := admin.TTL(t.Context(), key).Result()
 	if err != nil || ttl <= 0 || ttl > time.Minute {

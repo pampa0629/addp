@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -15,8 +16,6 @@ import (
 func TestOAuthRateLimitAgainstRedis(t *testing.T) {
 	cfg := redistest.Config(t)
 	admin := redistest.Open(t, cfg)
-	proxy := redistest.NewProxy(t, net.JoinHostPort(cfg.Host, cfg.Port))
-	client := redistest.Open(t, proxy.Config(cfg))
 	calls := 0
 	router := func(client *redis.Client) *gin.Engine {
 		r := gin.New()
@@ -35,7 +34,22 @@ func TestOAuthRateLimitAgainstRedis(t *testing.T) {
 			t.Fatal("unavailable token handler called")
 		}
 	}
-	r := router(client)
+	switch os.Getenv("ADDP_REDIS_CUTOVER_PHASE") {
+	case "source":
+		request(router(admin), 200)
+		return
+	case "target":
+		r := router(admin)
+		request(r, 200)
+		request(r, 429)
+		if calls != 1 {
+			t.Fatal("migrated OAuth window did not reject the third request")
+		}
+		t.Log("System continued the migrated OAuth window: 200 then 429, one downstream call")
+		return
+	}
+	proxy := redistest.NewProxy(t, net.JoinHostPort(cfg.Host, cfg.Port))
+	r := router(redistest.Open(t, proxy.Config(cfg)))
 	request(r, 200)
 	proxy.SetAvailable(false)
 	request(r, 503)
