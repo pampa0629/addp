@@ -54,6 +54,8 @@
 
 | 英文术语 | 中文术语 | 定义 | 备注 |
 | --- | --- | --- | --- |
+| SuperMap workspace | SuperMap 工作空间 | SMWU 文档保存地图配置、图层关系和数据源连接信息。 | 工作空间中的一张地图是地图服务的发布单位。地图引用的来源按独立数据项核验读取权限。 |
+| SuperMap UDB datasource | SuperMap UDB 数据源 | 同目录同名的 UDB 空间数据文件与 UDD 属性文件组成一个多文件数据项。 | 数据项以 UDB 为主文件，两个成员均为必需；一个 UDB 数据源可以供多张地图使用。 |
 | File Geodatabase | 文件地理数据库 | ArcGIS `.gdb` 目录承载的多图层矢量容器格式；ADDP 使用 `format=filegdb + layout=whole + data_type=container` 表达，feature class / table 是容器 child。 | 内置开源数据面使用 GDAL OpenFileGDB；普通图层读写不等同 Enterprise Geodatabase、SDE 注册、拓扑或版本化支持。 |
 | Microsoft Access Database | Microsoft Access 数据库 | Microsoft Jet / Access `.mdb` 承载的通用数据库容器格式；ADDP 使用 `format=access + layout=single + data_type=container` 表达。 | `.mdb` 后缀和 `application/x-msaccess` MIME 只证明 Access 容器候选，不能证明它是 ArcGIS Personal Geodatabase。 |
 | Personal Geodatabase | 个人地理数据库 | Microsoft Access `.mdb` 承载、且经 ArcGIS PGeo 驱动确定性识别的旧 ArcGIS 地理数据库容器格式；ADDP 使用 `format=pgeo + layout=single + data_type=container` 表达。 | Meta 深度扫描从 `access` 候选精化为 `pgeo`；内置开源数据面只允许作为只读 source，通过 GDAL PGeo + unixODBC / MDB Tools 抽取，不提供 `.mdb` 写回。 |

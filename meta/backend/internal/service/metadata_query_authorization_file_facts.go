@@ -114,7 +114,7 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 			return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 		}
 	}
-	if !hasRefs && layout == "single" && (format == "ifc" || format == "geojson" || format == "grib" || identity.ImageFormat()) {
+	if !hasRefs && layout == "single" && (format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.ImageFormat()) {
 		required := true
 		refs = []fileAuthorizationRef{{Path: item.FullName, Role: identity.PrimaryRole(), Required: &required, Primary: true}}
 	}
@@ -152,7 +152,7 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 			if ref.Path != item.FullName || ref.Role != identity.PrimaryRole() {
 				return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 			}
-		} else if ref.Role != "texture" && format != "obj" && format != "gltf" && format != "envi" && format != "tiff" {
+		} else if ref.Role != "texture" && format != "obj" && format != "gltf" && format != "envi" && format != "tiff" && format != "udb" {
 			suffix := strings.TrimPrefix(ref.Role, "texture_")
 			n, err := strconv.Atoi(suffix)
 			if !strings.HasPrefix(ref.Role, "texture_") || err != nil || n < 2 || strconv.Itoa(n) != suffix {

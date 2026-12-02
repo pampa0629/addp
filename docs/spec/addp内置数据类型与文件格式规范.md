@@ -71,6 +71,7 @@
 | Avro whole scope 声明 | `whole` | `table` | `avro` | descriptor 已声明此布局，但当前 plugin 未实现 scope table provider / reader；不能据静态声明认定目录表可读取 |
 | SQLite | `single` | `container` | `sqlite` | 内部表先写入 `type_info.container.children` |
 | GeoPackage | `single` | `container` | `geopackage` | 内部 layer 先写入 `type_info.container.children` |
+| SuperMap UDB 数据源 | `multi` | `container` | `udb` | 同目录同名的 .udb 与 .udd 共同构成来源数据项 |
 | UDBX | `single` | `container` | `udbx` | 复用 SQLite 容器与内部表读取；不代表已完整解释 SuperMap 原生空间语义 |
 | Microsoft Access | `single` | `container` | `access` | 当前仅注册识别声明；`.mdb` 与 MIME 不能直接证明 PGeo，深扫确认后精化为 pgeo；不提供通用 Access 内容 reader |
 | File Geodatabase | `whole` | `container` | `filegdb` | `.gdb` 目录整体构成容器，内部 feature class / table 为 child |
@@ -92,6 +93,7 @@
 | 音频 | `single` | `media` | `mp3` / `wav` / `flac` / `aac` / `ogg` / `audio` | 当前 plugin 仅注册静态身份；`.m4a` 归 aac，`.opus` 归 ogg；内容播放不等于已实现 Go 媒体元信息解析 |
 | 纯文本 / Markdown | `single` | `document` | `text` / `markdown` | 提供 UTF-8 文档信息与有界文本读取；Markdown 保留独立格式身份 |
 | XML | `single` | `document` | `xml` | 提供 UTF-8 文档信息与有界文本读取，不代表 XML Schema 或领域语义解析；已确认的 KML / GML 使用其独立身份 |
+| SuperMap 工作空间文档 | `single` | `document` | `smwu` | 地图定义及数据源引用由 SuperMap 解释 |
 | PDF | `single` | `document` | `pdf` | 文档元信息和提取状态分区写入 |
 | DOC | `single` | `document` | `doc` | Word 97-2003 二进制文档；浏览器端统一 Office 预览 |
 | DOCX | `single` | `document` | `docx` | 已提供文档信息与有界正文读取；浏览器预览通过原始内容通道消费 |

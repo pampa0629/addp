@@ -40,7 +40,7 @@ func (b *FileCompositionBoundary) Layout() string {
 	if b != nil && b.Format == "tiff" {
 		return b.SourceLayout
 	}
-	if b != nil && (b.Format == "gltf" || b.Format == "envi") {
+	if b != nil && (b.Format == "gltf" || b.Format == "envi" || b.Format == "udb") {
 		return "multi"
 	}
 	return "single"
@@ -53,6 +53,9 @@ func (b *FileCompositionBoundary) ImageFormat() bool {
 
 // PrimaryRole accompanies the same fixed model identity in owner projections.
 func (b *FileCompositionBoundary) PrimaryRole() string {
+	if b != nil && (b.Format == "smwu" || b.Format == "udb") {
+		return "main"
+	}
 	if b != nil && b.Format == "geojson" {
 		return "data"
 	}
@@ -80,7 +83,9 @@ func (b *FileCompositionBoundary) DataType() string {
 	switch b.Format {
 	case "geojson":
 		return "table"
-	case "geopackage", "grib":
+	case "smwu":
+		return "document"
+	case "geopackage", "grib", "udb":
 		return "container"
 	case "envi", "jpeg", "tiff":
 		return "media"
@@ -197,6 +202,21 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 				default:
 					return errFileComposition
 				}
+			}
+		}
+		if b.Format == "smwu" {
+			if len(b.Refs) != 1 || ref.Role != b.PrimaryRole() || !strings.EqualFold(path.Ext(ref.Target.StringPath()), ".smwu") {
+				return errFileComposition
+			}
+		}
+		if b.Format == "udb" {
+			primaryName, memberName := primary.StringPath(), target.StringPath()
+			primaryExt, memberExt := path.Ext(primaryName), path.Ext(memberName)
+			if len(b.Refs) != 2 || !ref.Required || !strings.EqualFold(primaryExt, ".udb") ||
+				(ref.Primary && ref.Role != b.PrimaryRole()) ||
+				(!ref.Primary && (ref.Role != "attributes" || !strings.EqualFold(memberExt, ".udd") ||
+					strings.TrimSuffix(primaryName, primaryExt) != strings.TrimSuffix(memberName, memberExt))) {
+				return errFileComposition
 			}
 		}
 		if b.Format == "envi" {

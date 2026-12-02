@@ -16,6 +16,7 @@ const (
 	FormatExcel FormatType = "excel"
 	FormatTSV   FormatType = "tsv"
 
+	FormatSMWU     FormatType = "smwu"
 	FormatPDF      FormatType = "pdf"
 	FormatDOC      FormatType = "doc"
 	FormatDOCX     FormatType = "docx"
@@ -42,6 +43,7 @@ const (
 
 	FormatSQLite   FormatType = "sqlite"
 	FormatAccess   FormatType = "access"
+	FormatUDB      FormatType = "udb"
 	FormatUDBX     FormatType = "udbx"
 	FormatFileGDB  FormatType = "filegdb"
 	FormatPGeo     FormatType = "pgeo"
