@@ -24,14 +24,25 @@ const (
 	GRIBPrecipitationMapProfile     = "ecmwf_ifs_01_precipitation/v1"
 	GRIBNOAAPrecipitationMapProfile = "noaa_gfs_025_precipitation/v1"
 	GRIBStageIVMapProfile           = "noaa_stage_iv_conus_apcp/v1"
+	GRIBStageIVAlaskaMapProfile     = "noaa_stage_iv_ak_apcp/v1"
 )
+
+var gribStageIVMapGrids = map[string]struct {
+	width, height int64
+	crs           string
+	west, north   float64
+}{
+	GRIBStageIVMapProfile:       {1121, 881, "ADDP:NOAA_STAGE_IV_CONUS", -1904912.9243569847, -3424223.68005048},
+	GRIBStageIVAlaskaMapProfile: {460, 530, "ADDP:NOAA_STAGE_IV_AK", -3290844.638124831, -1004979.8863076605},
+}
 
 func IsGRIBMapProfile(profile string) bool {
 	switch profile {
-	case GRIBTemperatureMapProfile, GRIBPrecipitationMapProfile, GRIBNOAAPrecipitationMapProfile, GRIBStageIVMapProfile:
+	case GRIBTemperatureMapProfile, GRIBPrecipitationMapProfile, GRIBNOAAPrecipitationMapProfile:
 		return true
 	}
-	return false
+	_, ok := gribStageIVMapGrids[profile]
+	return ok
 }
 
 func validGRIBMapMessage(name string) bool {
@@ -62,11 +73,12 @@ func GRIBRasterQuickViewSource(attrs map[string]interface{}, message string) *Ra
 			source := &RasterQuickViewSource{Format: "grib", Layout: "single", Profile: profile,
 				Message: message, SourceVersion: version, Width: 4096, Height: 2048, BandCount: 1,
 				SourceCRS: "ADDP:ECMWF_SPHERE_6371229", Extent: []float64{-180, -90, 180, 90}}
-			if profile == GRIBStageIVMapProfile {
-				source.Width, source.Height = 1121, 881
-				source.SourceCRS = "ADDP:NOAA_STAGE_IV_CONUS"
-				const west, north, spacing = -1904912.9243569847, -3424223.68005048, 4762.5
-				source.Extent = []float64{west, north - float64(source.Height)*spacing, west + float64(source.Width)*spacing, north}
+			if grid, regional := gribStageIVMapGrids[profile]; regional {
+				source.Width, source.Height = grid.width, grid.height
+				source.SourceCRS = grid.crs
+				const spacing = 4762.5
+				source.Extent = []float64{grid.west, grid.north - float64(grid.height)*spacing,
+					grid.west + float64(grid.width)*spacing, grid.north}
 			}
 			return source
 		}

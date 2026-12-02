@@ -99,7 +99,7 @@ import GeoTIFFSource from 'ol/source/GeoTIFF'
 import XYZ from 'ol/source/XYZ.js'
 import TileLayer from 'ol/layer/Tile.js'
 import WebGLTileLayer from 'ol/layer/WebGLTile.js'
-import { GRIB_STAGE_IV_MAP, gribPrecipitationSourceUnitsPerMillimetre, isGRIBMapProfile } from '@/utils/gribMapProfile'
+import { gribPrecipitationSourceUnitsPerMillimetre, gribRegionalProjectionCode, isGRIBMapProfile } from '@/utils/gribMapProfile'
 import TileState from 'ol/TileState.js'
 import { defaults as defaultControls, ZoomToExtent } from 'ol/control.js'
 import { defaults as defaultInteractions, MouseWheelZoom } from 'ol/interaction.js'
@@ -164,7 +164,8 @@ let viewInitialized = false
 
 const quickViewInfo = computed(() => props.status?.quick_view || {})
 const isGRIBMap = computed(() => isGRIBMapProfile(quickViewInfo.value.map_profile))
-const isStageIVMap = computed(() => quickViewInfo.value.map_profile === GRIB_STAGE_IV_MAP)
+const regionalGRIBProjection = computed(() => gribRegionalProjectionCode(quickViewInfo.value.map_profile))
+const isStageIVMap = computed(() => Boolean(regionalGRIBProjection.value))
 const precipitationUnitsPerMM = computed(() => gribPrecipitationSourceUnitsPerMillimetre(quickViewInfo.value.map_profile))
 const isGRIBPrecipitationMap = computed(() => precipitationUnitsPerMM.value !== undefined)
 const precipitationBins = computed(() => [
@@ -243,7 +244,7 @@ function formatBytes(bytes) {
 }
 
 function gribMapProjection() {
-  const code = isStageIVMap.value ? 'ADDP:NOAA_STAGE_IV_CONUS' : 'ADDP:ECMWF_SPHERE_6371229'
+  const code = regionalGRIBProjection.value ?? 'ADDP:ECMWF_SPHERE_6371229'
   const existing = getProjection(code)
   if (existing) return existing
   const projection = new Projection(isStageIVMap.value ? {

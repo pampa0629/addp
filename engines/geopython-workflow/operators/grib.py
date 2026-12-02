@@ -29,20 +29,31 @@ MAP_PROFILE = 'ecmwf_ifs_01_temperature/v1'
 PRECIPITATION_MAP_PROFILE = 'ecmwf_ifs_01_precipitation/v1'
 NOAA_PRECIPITATION_MAP_PROFILE = 'noaa_gfs_025_precipitation/v1'
 STAGE_IV_MAP_PROFILE = 'noaa_stage_iv_conus_apcp/v1'
+STAGE_IV_AK_MAP_PROFILE = 'noaa_stage_iv_ak_apcp/v1'
 MAP_UNITS = {MAP_PROFILE: 'K', PRECIPITATION_MAP_PROFILE: 'm',
-             NOAA_PRECIPITATION_MAP_PROFILE: 'kg/m²', STAGE_IV_MAP_PROFILE: 'kg/m²'}
+             NOAA_PRECIPITATION_MAP_PROFILE: 'kg/m²', STAGE_IV_MAP_PROFILE: 'kg/m²',
+             STAGE_IV_AK_MAP_PROFILE: 'kg/m²'}
 MAP_GRIDS = {
     MAP_PROFILE: (179.95, .1, 0, 90.05, 0, -.1),
     PRECIPITATION_MAP_PROFILE: (179.95, .1, 0, 90.05, 0, -.1),
     NOAA_PRECIPITATION_MAP_PROFILE: (-.125, .25, 0, 90.125, 0, -.25),
 }
-# Template 3.20 fields, from shape through scan. First point is
-# 23.117°N, 240.976992°E on the 6371200 m sphere.
-STAGE_IV_CONUS_GRID = bytes.fromhex(
-    '01 00 00613780 0000000000 0000000000 '
-    '00000461 00000371 0160bcc8 0e5d0460 08 03938700 0f32fdc0 0048ab84 0048ab84 00 40'
-)
-STAGE_IV_CONUS_TRANSFORM = (-1904912.9243569847, 4762.5, 0, -3424223.68005048, 0, -4762.5)
+# Each Stage IV region binds its exact template 3.20 bytes, decoded affine
+# transform, and operational accumulation durations.
+STAGE_IV_GRIDS = {
+    STAGE_IV_MAP_PROFILE: (
+        bytes.fromhex('01 00 00613780 0000000000 0000000000 '
+                      '00000461 00000371 0160bcc8 0e5d0460 08 03938700 0f32fdc0 0048ab84 0048ab84 00 40'),
+        (-1904912.9243569847, 4762.5, 0, -3424223.68005048, 0, -4762.5),
+        (1, 6, 24),
+    ),
+    STAGE_IV_AK_MAP_PROFILE: (
+        bytes.fromhex('01 00 00613780 0000000000 0000000000 '
+                      '000001cc 00000212 02bb8d5c 0ca2e5d0 08 03938700 0f32fdc0 0048ab84 0048ab84 00 40'),
+        (-3290844.638124831, 4762.5, 0, -1004979.8863076605, 0, -4762.5),
+        (6, 24),
+    ),
+}
 
 
 class SliceSelectionError(ValueError):
@@ -268,8 +279,10 @@ def _grib2_fields(raw):
         if position != end-4 or len(sections[1]) != 21:
             raise ValueError('unexplained GRIB2 message bytes')
         grid = sections[3]
-        stage_iv = (len(grid) == 65 and grid[12:14] == b'\x00\x14'
-                    and grid[14:] == STAGE_IV_CONUS_GRID)
+        stage_iv = None
+        if len(grid) == 65 and grid[12:14] == b'\x00\x14':
+            stage_iv = next((profile for profile, (signature, _, _) in STAGE_IV_GRIDS.items()
+                             if grid[14:] == signature), None)
         regular = len(grid) == 72 and grid[12:14] == b'\x00\x00'
         if not (regular or stage_iv) or grid[5] != 0 or grid[10:12] != b'\x00\x00':
             raise ValueError('unsupported GRIB grid template')
@@ -345,9 +358,9 @@ def _grib2_fields(raw):
             facts = _grib2_complex_facts(identification, product, representation, raw[offset+6])
             fields[-1]['facts'] = facts
             if stage_iv:
-                if facts['time']['interval_length'] not in (1, 6, 24):
+                if facts['time']['interval_length'] not in STAGE_IV_GRIDS[stage_iv][2]:
                     raise ValueError('unsupported NOAA Stage IV accumulation duration')
-                facts['map_profile'] = STAGE_IV_MAP_PROFILE
+                facts['map_profile'] = stage_iv
             # NCEP GFS forecast process 96, standard surface APCP on the
             # unrotated pole-to-pole 0.25° grid, with no missing data.
             if (pdt == 8 and facts['element'] == 'APCP' and facts['level']['type_code'] == 1
@@ -603,14 +616,14 @@ def _description(dataset, field):
         value_mode='decoded_native_units',grid=dict(transform=list(transform),crs_wkt=dataset.GetProjectionRef(),longitude_policy='unchanged'),
         message=message)
     profile = field.get('facts', {}).get('map_profile')
-    if profile == STAGE_IV_MAP_PROFILE:
+    if profile in STAGE_IV_GRIDS:
         crs = dataset.GetSpatialRef()
         if (not crs or not crs.IsProjected() or crs.GetAttrValue('PROJECTION') != 'Polar_Stereographic'
                 or crs.GetSemiMajor() != 6371200 or crs.GetSemiMinor() != 6371200 or crs.GetLinearUnits() != 1
                 or crs.GetProjParm('latitude_of_origin') != 60 or crs.GetProjParm('central_meridian') % 360 != 255
                 or crs.GetProjParm('false_easting') != 0 or crs.GetProjParm('false_northing') != 0
-                or not np.allclose(transform, STAGE_IV_CONUS_TRANSFORM, rtol=0, atol=1e-7)):
-            raise ValueError('GRIB decoded grid conflicts with NOAA Stage IV CONUS')
+                or not np.allclose(transform, STAGE_IV_GRIDS[profile][1], rtol=0, atol=1e-7)):
+            raise ValueError('GRIB decoded grid conflicts with NOAA Stage IV')
         description['map_profile'] = profile
     elif profile in MAP_GRIDS:
         crs = osr.SpatialReference(wkt=dataset.GetProjectionRef())
@@ -691,7 +704,7 @@ def _write_map_geotiff(access_plan, source_version, message, path):
             values = source.GetRasterBand(1).ReadAsArray()
             if values is None or values.shape != (field['height'], field['width']):
                 raise ValueError('GRIB map field is incomplete')
-            stage_iv = profile == STAGE_IV_MAP_PROFILE
+            stage_iv = profile in STAGE_IV_GRIDS
             if stage_iv:
                 valid = _field_validity(field)
                 if not np.isfinite(values[valid]).all():

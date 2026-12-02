@@ -210,7 +210,8 @@ def test_grib_precipitation_map_keeps_original_metres_and_valid_zero(tmp_path):
 
 
 @pytest.mark.parametrize(("kind", "updated"),
-    [('noaa-precipitation', False), ('noaa-precipitation', True), ('stage-iv', False), ('stage-iv-hourly', False)])
+    [('noaa-precipitation', False), ('noaa-precipitation', True), ('stage-iv', False),
+     ('stage-iv-hourly', False), ('stage-iv-alaska', False)])
 def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, kind, updated):
     from operators.raster_compute import raster_to_cog
 
@@ -243,7 +244,7 @@ def test_noaa_grib_map_preserves_distinct_intervals_and_source_units(tmp_path, k
         result = raster_to_cog(access, {'grib_map_selection': selection})
         assert result['map_profile'] == spec['profile'] and result['grib_map_selection'] == selection
         payload = target.read_bytes()
-        expected_count = 1121 * 881 if regional else 4096 * 2048
+        expected_count = spec['shape'][0] * spec['shape'][1] if regional else 4096 * 2048
         assert FIXTURE.inspect_map_pixels(payload, message, kind, updated)['verified_pixels'] == expected_count
         other = 'message-2' if message == 'message-1' else 'message-1'
         with pytest.raises(AssertionError):

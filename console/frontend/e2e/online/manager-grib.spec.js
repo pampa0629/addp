@@ -390,7 +390,7 @@ async function verifyGRIBMaps(page, storage, kind, updated = false) {
 }
 
 for (const storage of ['minio', 'nfs']) {
-  for (const kind of ['temperature', 'precipitation', 'noaa-precipitation', 'stage-iv', 'stage-iv-hourly']) {
+  for (const kind of ['temperature', 'precipitation', 'noaa-precipitation', 'stage-iv', 'stage-iv-hourly', 'stage-iv-alaska']) {
     test(`ordinary user generates two ${kind} maps and reuses each interval from ${storage}`, async ({ page }) => {
       test.setTimeout(240000)
       await verifyGRIBMaps(page, storage, kind)

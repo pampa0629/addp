@@ -43,16 +43,18 @@ func TestIntegrationPostgresManagerGRIBStageIVPersistsCOGProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := repository.NewRasterCOGRepository(tx)
-	pending := &models.RasterCOG{
-		TenantID: 1, ItemFingerprint: uuid.NewString(), SourceEngineID: 1, SourceProfile: GRIBStageIVMapProfile,
-		TargetKind: models.RasterCOGTargetKindMinIO, StorageRef: "stage-iv-test", Status: models.RasterCOGStatusBuilding,
-	}
-	if err := repo.Create(t.Context(), pending); err != nil {
-		t.Fatalf("persist Stage IV generation: %v", err)
-	}
-	stored, err := repo.GetByID(t.Context(), pending.ID, pending.TenantID)
-	if err != nil || stored.SourceProfile != GRIBStageIVMapProfile {
-		t.Fatalf("read Stage IV generation: %+v, %v", stored, err)
+	for _, profile := range []string{GRIBStageIVMapProfile, GRIBStageIVAlaskaMapProfile} {
+		pending := &models.RasterCOG{
+			TenantID: 1, ItemFingerprint: uuid.NewString(), SourceEngineID: 1, SourceProfile: profile,
+			TargetKind: models.RasterCOGTargetKindMinIO, StorageRef: "stage-iv-test", Status: models.RasterCOGStatusBuilding,
+		}
+		if err := repo.Create(t.Context(), pending); err != nil {
+			t.Fatalf("persist Stage IV generation: %v", err)
+		}
+		stored, err := repo.GetByID(t.Context(), pending.ID, pending.TenantID)
+		if err != nil || stored.SourceProfile != profile {
+			t.Fatalf("read Stage IV generation: %+v, %v", stored, err)
+		}
 	}
 }
 
@@ -67,6 +69,7 @@ func TestGRIBMapCacheIdentityIncludesProfileMessageAndCurrentSourceVersion(t *te
 			{"name": "message-2", "format": "grib", "child_kind": "array", "native": map[string]interface{}{"map_profile": GRIBPrecipitationMapProfile}},
 			{"name": "message-3", "format": "grib", "child_kind": "array", "native": map[string]interface{}{}},
 			{"name": "message-4", "format": "grib", "child_kind": "array", "native": map[string]interface{}{"map_profile": GRIBStageIVMapProfile}},
+			{"name": "message-5", "format": "grib", "child_kind": "array", "native": map[string]interface{}{"map_profile": GRIBStageIVAlaskaMapProfile}},
 		}}},
 	}
 	first := GRIBRasterQuickViewSource(attrs, "message-1")
@@ -105,6 +108,20 @@ func TestGRIBMapCacheIdentityIncludesProfileMessageAndCurrentSourceVersion(t *te
 	if rasterCOGFactsMatch(result, QuickViewIdentity{}, stageIV, 14) {
 		t.Fatal("existing precipitation COG matched Stage IV")
 	}
+	alaska := GRIBRasterQuickViewSource(attrs, "message-5")
+	if alaska == nil || alaska.Width != 460 || alaska.Height != 530 || alaska.ExtentSRID != 0 ||
+		alaska.SourceCRS != "ADDP:NOAA_STAGE_IV_AK" || len(alaska.Extent) != 4 ||
+		alaska.Extent[0] != -3290844.638124831 || alaska.Extent[3] != -1004979.8863076605 ||
+		alaska.Extent[2]-alaska.Extent[0] != 460*4762.5 || alaska.Extent[3]-alaska.Extent[1] != 530*4762.5 {
+		t.Fatalf("unexpected Alaska Stage IV grid: %+v", alaska)
+	}
+	result.SourceProfile = GRIBStageIVAlaskaMapProfile
+	result.Metadata["grib_map"] = commonModels.JSONMap{"message": alaska.Message, "source_version": version}
+	if !rasterCOGFactsMatch(result, QuickViewIdentity{}, alaska, 14) || rasterCOGFactsMatch(result, QuickViewIdentity{}, stageIV, 14) {
+		t.Fatal("Stage IV COG crossed regional profiles")
+	}
+	result.SourceProfile = GRIBPrecipitationMapProfile
+	result.Metadata["grib_map"] = commonModels.JSONMap{"message": second.Message, "source_version": version}
 	info["source_version"] = "sha256:" + strings.Repeat("b", 64)
 	if rasterCOGFactsMatch(result, QuickViewIdentity{}, GRIBRasterQuickViewSource(attrs, "message-2"), 14) {
 		t.Fatal("raster COG crossed committed GRIB source version")

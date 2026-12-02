@@ -114,7 +114,7 @@ class GRIBOracleTest(unittest.TestCase):
                     SCENE.map_browser_artifacts(bad,'run','item',root,'minio-temperature',FIXTURE.MAP_SOURCES['temperature'])
 
     def test_noaa_map_proof_rejects_swapped_intervals_or_missing_projected_extent(self):
-        for kind in ('noaa-precipitation', 'stage-iv', 'stage-iv-hourly'):
+        for kind in ('noaa-precipitation', 'stage-iv', 'stage-iv-hourly', 'stage-iv-alaska'):
             with self.subTest(kind=kind):
                 self.check_map_intervals(kind)
 

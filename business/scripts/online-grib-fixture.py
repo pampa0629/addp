@@ -397,7 +397,18 @@ MAP_SOURCES = {
         windows=[
             [979, 63, ['NaN', 'NaN', '0.0', '0.09999999403953552']],
             [208, 104, ['0.0', '0.0', '0.5', 'NaN']]],
-        extent=[-1904912.9243569847, -7619986.18005048, 3433849.575643015, -3424223.68005048]),
+        extent=[-1904912.9243569847, -7619986.18005048, 3433849.575643015, -3424223.68005048],
+        shape=[1121, 881], missing_pixels=397045),
+    'stage-iv-alaska': dict(key='grib-map/noaa-stage-iv-ak-06h-24h.grib2', size_bytes=146054,
+        sha256='6046e7fee97295ebd9a8bfc9adcbbfe367940f7764d467443510a62c4ff86529',
+        profile='noaa_stage_iv_ak_apcp/v1', intervals=[
+            ['2026-11-30T06:00:00+00:00', '2026-11-30T12:00:00+00:00', 6],
+            ['2026-11-29T12:00:00+00:00', '2026-11-30T12:00:00+00:00', 24]],
+        windows=[
+            [39, 213, ['31.75', '40.13199996948242', '39.115997314453125', '28.95599937438965']],
+            [163, 240, ['67.05599975585938', '70.10399627685547', '59.689998626708984', '43.6879997253418']]],
+        extent=[-3290844.638124831, -3529104.8863076605, -1100094.638124831, -1004979.8863076605],
+        shape=[460, 530], missing_pixels=0),
 }
 
 
@@ -456,9 +467,11 @@ def inspect_map_pixels(raw, message, kind, updated=False):
     try:
         ds = gdal.Open(path)
         assert ds.GetDriver().ShortName == 'GTiff' and ds.GetMetadataItem('LAYOUT', 'IMAGE_STRUCTURE') == 'COG'
-        if 'extent' in MAP_SOURCES[kind]:
-            assert (ds.RasterXSize, ds.RasterYSize, ds.RasterCount) == (1121, 881, 1)
-            assert np.allclose(ds.GetGeoTransform(), (-1904912.9243569847, 4762.5, 0, -3424223.68005048, 0, -4762.5),
+        spec = MAP_SOURCES[kind]
+        if 'extent' in spec:
+            assert [ds.RasterXSize, ds.RasterYSize] == spec['shape'] and ds.RasterCount == 1
+            west, _, _, north = spec['extent']
+            assert np.allclose(ds.GetGeoTransform(), (west, 4762.5, 0, north, 0, -4762.5),
                                atol=1e-7, rtol=0)
             crs = ds.GetSpatialRef()
             assert crs.IsProjected() and crs.GetAttrValue('PROJECTION') == 'Polar_Stereographic'
@@ -484,9 +497,13 @@ def inspect_map_pixels(raw, message, kind, updated=False):
                     'message-1': ('f096351c98e1739714e1815a42ff098e1764a8a0eccaf555588813b082107e59', 559325, 31231),
                     'message-2': six_hour,
                 },
+                'stage-iv-alaska': {
+                    'message-1': ('8bffde46f1c3a4376f057327ae96681c50cfe03c1ac2a7397ec0ae224ecd39ce', 233071, 10729),
+                    'message-2': ('70805b3fccb792c3a6b0c1694c51cba2b546c4fc897accf494dbeb494a01f482', 219526, 24274),
+                },
             }
             zero, positive, missing = (int(criterion.sum()) for criterion in (pixels == 0, pixels > 0, ~valid))
-            assert (digest, zero, positive) == expected[kind][message] and missing == 397045
+            assert (digest, zero, positive) == expected[kind][message] and missing == spec['missing_pixels']
             return dict(size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(), unit='kg/m²',
                         verified_pixels=pixels.size, pixels_sha256=digest, projected_grid_verified=True,
                         zero_pixels=zero, positive_pixels=positive, missing_pixels=missing)

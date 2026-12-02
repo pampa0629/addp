@@ -306,7 +306,15 @@ def test_complex_spatial_values_constant_scale_mask_and_interval(tmp_path,revers
         assert json.loads(result['variable']['attributes']['GRIB2_'+key.upper()]['values'][0])==m[key]
 
 
-def stage_iv_message(hours):
+@pytest.fixture(params=[
+    ('noaa_stage_iv_conus_apcp/v1', (1121, 881, 23117000, 240976992), (1, 6, 24), 2),
+    ('noaa_stage_iv_ak_apcp/v1', (460, 530, 45845852, 212002256), (6, 24), 1),
+])
+def stage_iv_region(request):
+    return request.param
+
+
+def stage_iv_message(hours, dimensions=(1121, 881, 23117000, 240976992)):
     def section(number, body):
         return struct.pack('>IB', len(body) + 5, number) + body
 
@@ -314,8 +322,9 @@ def stage_iv_message(hours):
     elapsed_days, end_hour = divmod(hours, 24)
     end_day = 2 + elapsed_days
     identification = bytes.fromhex('00070004020100 07ea0102000000 0000')
-    grid = (struct.pack('>BIBBHBBI', 0, 1121*881, 0, 0, 20, 1, 0, 6371200)
-            + bytes(10) + struct.pack('>IIIIBIIIIBB', 1121, 881, 23117000, 240976992,
+    width, height, _, _ = dimensions
+    grid = (struct.pack('>BIBBHBBI', 0, width*height, 0, 0, 20, 1, 0, 6371200)
+            + bytes(10) + struct.pack('>IIIIBIIIIBB', *dimensions,
                                       8, 60000000, 255000000, 4762500, 4762500, 0, 64))
     product = (bytes.fromhex('0000 0008 0108 0200b6 00000001 00000000 010000000000 ff0000000000')
                + struct.pack('>HBBBBB', 2026, 1, end_day, end_hour, 0, 0)
@@ -324,26 +333,27 @@ def stage_iv_message(hours):
     # [0, 6, 0] restore [0, 3, 0]. The fourth grid cell is missing.
     packing = bytes.fromhex('00000003 0003 00000000 0000 0000 00000100 '
                             '00000000 00000000 00000001 0300 00000003 01 00000003 000101')
-    bitmap = bytes.fromhex('00e0') + bytes((1121*881+7)//8 - 1)
+    bitmap = bytes.fromhex('00e0') + bytes((width*height+7)//8 - 1)
     payload = bytes.fromhex('0083 1800')
     body = b''.join(section(i, part) for i, part in zip((1, 3, 4, 5, 6, 7),
         (identification, grid, product, packing, bitmap, payload))) + b'7777'
     return b'GRIB\0\0\0\x02' + struct.pack('>Q', 16 + len(body)) + body
 
 
-def test_stage_iv_conus_uses_projected_grid_and_bitmap_in_slice_and_cog(tmp_path):
+def test_stage_iv_uses_projected_grid_and_bitmap_in_slice_and_cog(tmp_path, stage_iv_region):
     from osgeo import gdal
     from operators import raster_compute
 
-    durations = (1, 6, 24)
-    plan = source(tmp_path, b''.join(stage_iv_message(hours) for hours in durations))
+    profile, dimensions, durations, _ = stage_iv_region
+    width, height, _, _ = dimensions
+    plan = source(tmp_path, b''.join(stage_iv_message(hours, dimensions) for hours in durations))
     inspection = grib.inspect(plan)
     version = inspection['format_info']['source_version']
     for number, hours in enumerate(durations, 1):
         name = f'message-{number}'
-        result = grib.read_slice(plan, version, dict(variable=name, indices=[], x=0, y=880, width=4, height=1))
+        result = grib.read_slice(plan, version, dict(variable=name, indices=[], x=0, y=height-1, width=4, height=1))
         native = result['variable']
-        assert native['map_profile'] == 'noaa_stage_iv_conus_apcp/v1'
+        assert native['map_profile'] == profile
         assert native['message']['time']['interval_length'] == hours
         assert native['message']['packing']['order'] == 1
         assert native['grid']['transform'][1::4] == [4762.5, -4762.5]
@@ -354,18 +364,19 @@ def test_stage_iv_conus_uses_projected_grid_and_bitmap_in_slice_and_cog(tmp_path
                       access=dict(method='mounted_path', path=str(output)))
         facts = raster_compute.raster_to_cog({**plan, 'target': target}, {
             'grib_map_selection': {'message': name, 'source_version': version}})
-        assert (facts['width'], facts['height'], facts['extent_srid']) == (1121, 881, 0)
+        assert (facts['width'], facts['height'], facts['extent_srid']) == (width, height, 0)
         assert facts['transform'] == native['grid']['transform']
         with gdal.Open(str(output)) as cog:
             assert cog.GetSpatialRef().IsProjected()
             band = cog.GetRasterBand(1)
             assert band.GetUnitType() == 'kg/m²'
-            assert np.array_equal(band.ReadAsArray(0, 880, 4, 1), [[0., 3., 0., np.nan]], equal_nan=True)
+            assert np.array_equal(band.ReadAsArray(0, height-1, 4, 1), [[0., 3., 0., np.nan]], equal_nan=True)
 
 
-def test_stage_iv_rejects_other_accumulation_durations(tmp_path):
+def test_stage_iv_rejects_other_accumulation_durations(tmp_path, stage_iv_region):
+    _, dimensions, _, invalid_hours = stage_iv_region
     with pytest.raises(ValueError, match='unsupported NOAA Stage IV accumulation duration'):
-        grib.inspect(source(tmp_path, stage_iv_message(2)))
+        grib.inspect(source(tmp_path, stage_iv_message(invalid_hours, dimensions)))
 
 
 @pytest.mark.parametrize('section,relative,value', [(1, 8, 0), (3, 64, 0), (4, 13, 96), (5, 47, 2), (6, 5, 255)])
