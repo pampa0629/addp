@@ -31,7 +31,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 		t.Run("STL single-primary SQL contract", func(t *testing.T) { exerciseSTLCompositionSQL(t, db) })
 		t.Run("glTF multi SQL contract", func(t *testing.T) { exerciseGLTFCompositionSQL(t, db) })
 		t.Run("TIFF PAM SQL contract", func(t *testing.T) { exerciseTIFFCompositionSQL(t, db) })
-		for _, fixture := range []struct{ kind, format string }{{"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
+		for _, fixture := range []struct{ kind, format string }{{"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "smwu"}, {"nfs", "udb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
 			kind, format := fixture.kind, fixture.format
 			t.Run(kind+"/"+format, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -100,6 +100,15 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					}
 					if format == "stl" || format == "glb" || format == "fbx" {
 						refs = refs[:1]
+					}
+					switch format {
+					case "smwu":
+						refs = refs[:1]
+						refs[0].Role = "main"
+					case "udb":
+						refs[0].Role = "main"
+						refs[1].Role = "attributes"
+						refs[1].Target = targetFor("scene.udd")
 					}
 					if format == "obj" {
 						refs = append(refs, authorizationfacts.FileCompositionRef{Target: targetFor("model.mtl"), Role: "material_library", Required: true})
@@ -327,7 +336,8 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					return
 				}
 				request := SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{primary}}
-				if current.Boundary.FileComposition != nil {
+				superMap := format == "smwu" || format == "udb"
+				if current.Boundary.FileComposition != nil && !superMap {
 					request.ExpectedSource = &client.ManagerFileExpectedSource{EngineVersion: "1", FileComposition: *current.Boundary.FileComposition.Clone()}
 				}
 				read := func(request SourceReadCheckRequest, want bool) {
@@ -353,7 +363,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				if format == "gltf" {
 					expectedRefs = 3
 				}
-				if format == "stl" || format == "glb" || format == "fbx" || format == "tiff" || format == "geojson" {
+				if format == "stl" || format == "glb" || format == "fbx" || format == "tiff" || format == "geojson" || format == "smwu" {
 					expectedRefs = 1
 				}
 				if format == "obj" {
@@ -368,6 +378,31 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					t.Fatal("approved composition not persisted")
 				}
 				read(request, true)
+				if superMap {
+					if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grantA.RequestID, Reason: "Withdraw map source"}); err != nil {
+						t.Fatal(err)
+					}
+					read(request, false)
+					input.RequestID = uuid.New()
+					if _, err := service.CreateIndependentGrant(ctx, input); err != nil {
+						t.Fatal(err)
+					}
+					read(request, true)
+					if format == "udb" {
+						for index := range stored.Refs {
+							if !stored.Refs[index].Primary {
+								stored.Refs[index].Target = targetFor("other.udd")
+							}
+						}
+						memberJSON, _ := json.Marshal(stored)
+						primaryJSON, _ := json.Marshal(primary)
+						var valid bool
+						if err := db.Raw("SELECT system.valid_source_file_composition(?::jsonb,?::jsonb,?)", string(memberJSON), string(primaryJSON), engine.ID).Scan(&valid).Error; err != nil || valid {
+							t.Fatalf("unrelated UDD accepted or check failed: valid=%v err=%v", valid, err)
+						}
+					}
+					return
+				}
 				if format == "geojson" {
 					exerciseDevelopGeoJSONFileSource(t, db, service, tenantID, reader, current)
 					return
