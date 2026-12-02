@@ -2,19 +2,17 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { createAuthGuard } from '@common-ui'
 import { resolveModuleLandingRoute } from '../../../../common-frontend/basic/src/authorization/consoleRouteAccess.js'
 import { useAuthStore } from '../store/auth'
-import Layout from '../components/Layout.vue'
-import Login from '../views/Login.vue'
 
 const routes = [
   {
     path: '/login',
     name: 'Login',
-    component: Login,
+    component: () => import('../views/Login.vue'),
     meta: { requiresAuth: false }
   },
   {
     path: '/',
-    component: Layout,
+    component: () => import('../components/Layout.vue'),
     meta: { requiresAuth: true },
     children: [
       {

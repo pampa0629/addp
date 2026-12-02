@@ -23,11 +23,11 @@ const routeTable = routerSource.slice(routerSource.indexOf('const routes ='), ro
 
 function createModelRouter(permissions, contextType = 'tenant') {
   const authStore = { contextType, permissions }
-  const routes = new Function('Layout', 'Login', 'useAuthStore', 'resolveModuleLandingRoute', `${routeTable}; return routes`)(
-    {}, {}, () => authStore, resolveModuleLandingRoute
+  const routes = new Function('useAuthStore', 'resolveModuleLandingRoute', `${routeTable}; return routes`)(
+    () => authStore, resolveModuleLandingRoute
   )
-  for (const child of routes[1].children) {
-    if (child.component) child.component = {}
+  for (const route of [...routes, ...routes[1].children]) {
+    if (route.component) route.component = {}
   }
   routes.push({ path: '/forbidden', component: {} })
   return createRouter({ history: createMemoryHistory(), routes })
