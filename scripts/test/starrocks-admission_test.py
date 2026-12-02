@@ -82,7 +82,7 @@ class StarRocksAdmissionTest(unittest.TestCase):
                         self.assertEqual(run.call_args.args[:4], ('docker', 'exec', '-i', 'owned-business'))
                         statement = run.call_args.kwargs['input']
                         self.assertIn(f'CREATE TABLE {database}.{table}', statement)
-                        self.assertIn(f'GRANT SELECT ON TABLE {database}.{table} TO USER business_reader', statement)
+                        self.assertIn(f'GRANT SELECT ON TABLE {database}.{table} TO USER {FIXTURE.HOSTED_SOURCE_USER}', statement)
                         self.assertNotIn('GRANT ALL', statement)
                 with patch.dict(os.environ, ONLINE_SUITE='opengauss-consumer-flow'):
                     run.reset_mock()

@@ -117,6 +117,13 @@ class StarRocksConsumerTest(unittest.TestCase):
                         for key, table in targets.items())
         self.assertEqual(FLOW.audit_business_selects('', log), ['outside', 'namespace-future', 'root-future'])
 
+    def test_hosted_reader_window_excludes_concurrent_business_health_probe(self):
+        log = (
+            '|User=business_reader|QueryId=health|Stmt=SELECT COUNT(*) FROM business.source\n'
+            '|User=admission_reader|QueryId=consumer|Stmt=SELECT id FROM business.source'
+        )
+        self.assertEqual(FLOW.audit_business_selects('', log, source_user='admission_reader'), ['consumer'])
+
     def test_one_shared_consumer_and_browser_implementation(self):
         root = Path(__file__).resolve().parents[2]
         for old in ('scripts/test/gaussdb-consumer-flow-online.py', 'console/frontend/e2e/online/gaussdb-consumer-flow.spec.js'):

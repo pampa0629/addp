@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from dataclasses import dataclass
+from functools import partial
 import argparse
 from importlib import import_module
 import json
@@ -481,12 +482,12 @@ STARROCKS_JOIN = ("SELECT a.name FROM business.source a "
                   "JOIN business.customers b ON a.id = b.customer_id")
 
 
-def audit_business_selects(before, after):
+def audit_business_selects(before, after, *, source_user='business_reader'):
     require(after.startswith(before), 'FE audit window was replaced or rotated')
     ids = []
     for line in after[len(before):].splitlines():
         metadata, separator, statement = line.partition('|Stmt=')
-        if not separator or '|User=business_reader|' not in metadata:
+        if not separator or f'|User={source_user}|' not in metadata:
             continue
         normalized = statement.replace('`', '').lower()
         if not re.match(r"^\s*select\b", normalized) or not re.search(
@@ -544,7 +545,9 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
     outside = ('node_control', existing[1])
     if kind == 'starrocks':
         fixture = import_module('business.starrocks.admission')
-        read_audit, audit_delta = fixture.read_business_audit, audit_business_selects
+        read_audit = fixture.read_business_audit
+        audit_delta = partial(audit_business_selects, source_user=fixture.HOSTED_SOURCE_USER)
+        evidence['source_user'] = fixture.HOSTED_SOURCE_USER
         field, row_id, existing_value = 'optional_text', 2, ''
         outside_value, future_value, root_value = 'SR-OUTSIDE', 'SR-NODE-FUTURE', 'SR-ROOT-FUTURE'
         future = (profile.namespace, 'node_grant_future')
@@ -665,6 +668,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
 
 
 def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
+    audit_reader = 'business_reader'
     if profile.engine_type == 'opengauss':
         read_audit = opengauss_business_audit
         join = ('SELECT a.id FROM public.addp_online_consumer_source a '
@@ -681,7 +685,8 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
                 ['bash', f'scripts/test/common-{profile.engine_type}-decimal-gate.sh', 'online-audit'], text=True, timeout=30)
         join = "SELECT a.id FROM business.source a JOIN business.customers b ON a.id=b.id"
     else:
-        read_audit = import_module('business.starrocks.admission').read_business_audit
+        fixture = import_module('business.starrocks.admission')
+        read_audit, audit_reader = fixture.read_business_audit, fixture.HOSTED_SOURCE_USER
         join = STARROCKS_JOIN
     identity = API.validate_user_identity(client, tenant, PERMISSIONS)
     context = client.request('GET', '/api/v1/system/auth/context', (200,)).payload
@@ -735,7 +740,7 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
             elif profile.engine_type in ('oracle', 'highgo', 'opengauss'):
                 ids = audit_native_record_delta(before, after)
             else:
-                ids = audit_business_selects(before, after)
+                ids = audit_business_selects(before, after, source_user=audit_reader)
             details = result.get('error_details') or {}
             diagnostic = details.get('diagnostic') or {}
             checks[phase] = dict(execution_id=execution_id, status=result.get('status'),

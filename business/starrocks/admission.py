@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 from business.starrocks.config import image
 IMAGE = image()
 LABEL = 'com.addp.starrocks-admission'
+HOSTED_SOURCE_USER = 'admission_reader'
 
 
 def run(*args, evidence=None, **kwargs):
@@ -74,10 +75,14 @@ def read_business_audit():
     return run('docker', 'exec', name, 'cat', '/data/deploy/starrocks/fe/log/fe.audit.log')
 
 
+def hosted_consumer():
+    return (os.environ.get('ADDP_ONLINE_HOSTED') == '1' and os.environ.get('GITHUB_ACTIONS') == 'true'
+            and os.environ.get('ONLINE_SUITE') == 'starrocks-consumer-flow')
+
+
 def create_node_grant_table(phase):
     """Seed one fixed test table in the owned Hosted Business fixture."""
-    if (os.environ.get('ADDP_ONLINE_HOSTED') != '1' or os.environ.get('GITHUB_ACTIONS') != 'true'
-            or os.environ.get('ONLINE_SUITE') != 'starrocks-consumer-flow'):
+    if not hosted_consumer():
         raise RuntimeError('StarRocks Grant fixture requires its Hosted suite')
     state = json.loads((directory() / 'state.json').read_text())
     name = state['business_name']
@@ -97,7 +102,7 @@ def create_node_grant_table(phase):
 CREATE TABLE {target} (id BIGINT, optional_text VARCHAR(32))
 DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES('replication_num'='1');
 INSERT INTO {target} VALUES (2, '{value}');
-GRANT SELECT ON TABLE {target} TO USER business_reader;
+GRANT SELECT ON TABLE {target} TO USER {HOSTED_SOURCE_USER};
 """, timeout=30)
 
 
@@ -296,6 +301,14 @@ def persistence():
         # Restore only this synthetic fixture's modified sample for T4 readers.
         business_sql("UPDATE business.source SET optional_text='' WHERE id=2;")
         business_sql("UPDATE business.customers SET customer_name='湘江环境监测中心' WHERE customer_id=1001;")
+        consumer_user, consumer_password = 'business_reader', reader
+        if hosted_consumer():
+            # The Business health probe reads the source table as business_reader.
+            # A separate native identity makes every audited consumer read attributable.
+            consumer_user, consumer_password = HOSTED_SOURCE_USER, 'Sr8_' + secrets.token_hex(18)
+            business_sql(
+                f"CREATE USER {consumer_user} IDENTIFIED BY '{consumer_password}';\n"
+                f'GRANT SELECT ON ALL TABLES IN DATABASE business TO USER {consumer_user};')
         value = owned('container', state['business_name'], state)
         mapping = value['NetworkSettings']['Ports']['9030/tcp']
         if len(mapping) != 1 or mapping[0]['HostIp'] != '127.0.0.1':
@@ -303,7 +316,7 @@ def persistence():
         private(path / 'starrocks-engine.json', {'name': 'Hosted StarRocks read-only', 'engine_type': 'starrocks',
                 'engine_origin': 'general', 'description': 'Disposable SELECT-only Business consumer',
                 'connection_info': {'host': '127.0.0.1', 'port': int(mapping[0]['HostPort']), 'database': 'business',
-                                    'user': 'business_reader', 'password': reader}})
+                                    'user': consumer_user, 'password': consumer_password}})
         private(path / 'business-lifecycle.json', {'result': 'passed', 'backend_id_preserved': True,
                 'user_change_preserved': True, 'example_rows': 2, 'reader_write_denied': True,
                 'precise_bigint_decimal': True,
