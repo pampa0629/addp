@@ -91,7 +91,7 @@ def prepare_exact_read_grants(profile, tenant, engine, private, journal, prepare
         checkpoint()
     if profile.engine_type == 'gaussdb':
         verify_gaussdb_future_table(preparer, consumer, engine, private, participants, journal)
-    if profile.engine_type in ('opengauss', 'starrocks'):
+    if profile.engine_type in ('opengauss', 'starrocks', 'doris'):
         verify_node_grants(profile, preparer, consumer, engine, participants, journal)
     REGISTRATION.initialize_exact_record_read_grants(preparer, consumer, tenant,
         [(engine, profile.namespace_term, profile.namespace, profile.catalog_tables[0])], scan_preparation=True, on_pending=on_pending)
@@ -491,7 +491,7 @@ def audit_business_selects(before, after, *, source_user='business_reader'):
             continue
         normalized = statement.replace('`', '').lower()
         if not re.match(r"^\s*select\b", normalized) or not re.search(
-                r"\b(?:from|join)\s+(?:default_catalog\.)?"
+                r"\b(?:from|join)\s+(?:(?:default_catalog|internal)\.)?"
                 r"(?:(?:business\.)?(?:source|customers)|node_control\.source|"
                 r"(?:business|node_future)\.node_grant_future)(?![\w$])", normalized):
             continue
@@ -535,6 +535,11 @@ def calibrate_opengauss_audit():
     require(len(ids) == 1, 'openGauss calibration did not observe exactly one source business SELECT')
 
 
+def analytic_source_audit(kind):
+    return subprocess.check_output(
+        ['bash', f'scripts/test/common-{kind}-decimal-gate.sh', 'online-audit'], text=True, timeout=30)
+
+
 def verify_node_grants(profile, preparer, consumer, engine, participants, journal):
     operator, recipient = participants
     directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
@@ -543,15 +548,25 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
     kind, namespace = profile.engine_type, profile.namespace_term
     existing = (profile.namespace, profile.catalog_tables[0])
     outside = ('node_control', existing[1])
-    if kind == 'starrocks':
-        fixture = import_module('business.starrocks.admission')
-        read_audit = fixture.read_business_audit
-        audit_delta = partial(audit_business_selects, source_user=fixture.HOSTED_SOURCE_USER)
-        evidence['source_user'] = fixture.HOSTED_SOURCE_USER
+    if kind in ('starrocks', 'doris'):
+        if kind == 'starrocks':
+            fixture = import_module('business.starrocks.admission')
+            read_audit, reader = fixture.read_business_audit, fixture.HOSTED_SOURCE_USER
+            create_table = fixture.create_node_grant_table
+            outside_value, future_value, root_value = 'SR-OUTSIDE', 'SR-NODE-FUTURE', 'SR-ROOT-FUTURE'
+        else:
+            reader = 'business_reader'
+            read_audit = partial(analytic_source_audit, kind)
+            outside_value, future_value, root_value = 'DORIS-OUTSIDE', 'DORIS-NODE-FUTURE', 'DORIS-ROOT-FUTURE'
+
+            def create_table(phase):
+                subprocess.run(['bash', 'scripts/test/common-doris-decimal-gate.sh', f'online-node-{phase}'],
+                               check=True, timeout=30)
+
+        audit_delta = partial(audit_business_selects, source_user=reader)
+        evidence['source_user'] = reader
         field, row_id, existing_value = 'optional_text', 2, ''
-        outside_value, future_value, root_value = 'SR-OUTSIDE', 'SR-NODE-FUTURE', 'SR-ROOT-FUTURE'
         future = (profile.namespace, 'node_grant_future')
-        create_table = fixture.create_node_grant_table
     else:
         read_audit, audit_delta = opengauss_business_audit, audit_native_record_delta
         field, row_id, existing_value = 'item_code', 1, 'OG-1001'
@@ -630,7 +645,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
             require(len(ids) == 1, f'authorized {kind} node execution must issue one business SELECT')
 
     try:
-        if kind == 'starrocks':
+        if kind in ('doris', 'starrocks'):
             create_table('outside')
         scan(outside)
         grant(namespace, existing)
@@ -680,9 +695,7 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
             return '\n'.join(fixture.source_audit())
         join = 'SELECT a.id FROM addp_business.addp_engine_probe a JOIN addp_business.customers b ON a.id=b.id'
     elif profile.engine_type in ('clickhouse', 'doris', 'oracle'):
-        def read_audit():
-            return subprocess.check_output(
-                ['bash', f'scripts/test/common-{profile.engine_type}-decimal-gate.sh', 'online-audit'], text=True, timeout=30)
+        read_audit = partial(analytic_source_audit, profile.engine_type)
         join = "SELECT a.id FROM business.source a JOIN business.customers b ON a.id=b.id"
     else:
         fixture = import_module('business.starrocks.admission')

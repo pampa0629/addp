@@ -13,7 +13,7 @@ MODE=${1:-test}
 
 case "$MODE" in
     test) ;;
-    online-start|online-stop|online-audit)
+    online-start|online-stop|online-audit|online-node-outside|online-node-namespace|online-node-root)
         [ "${GITHUB_ACTIONS:-}/${RUNNER_OS:-}/${ADDP_ONLINE_HOST:-}/${ONLINE_SUITE_INPUT:-}" = "true/Linux/1/doris-consumer-flow" ] ||
             { echo "disposable Hosted Doris required" >&2; exit 1; }
         CONTAINER_NAME=addp-doris-source-online
@@ -38,6 +38,25 @@ if [ "$MODE" = online-stop ]; then
     echo 'Doris Hosted source cleanup passed'
     exit 0
 fi
+case "$MODE" in
+    online-node-outside|online-node-namespace|online-node-root)
+        check_owned
+        case "$MODE" in
+            online-node-outside) db=node_control; table=source; value=DORIS-OUTSIDE ;;
+            online-node-namespace) db=business; table=node_grant_future; value=DORIS-NODE-FUTURE ;;
+            online-node-root) db=node_future; table=node_grant_future; value=DORIS-ROOT-FUTURE ;;
+        esac
+        if [ "$db" != business ]; then
+            docker exec "$CONTAINER_NAME" mysql -h127.0.0.1 -P9030 -uroot -e "CREATE DATABASE $db"
+        fi
+        docker exec -i "$CONTAINER_NAME" mysql -h127.0.0.1 -P9030 -uroot <<SQL
+CREATE TABLE $db.$table LIKE business.source;
+INSERT INTO $db.$table VALUES (2, '$value');
+GRANT SELECT_PRIV ON $db.$table TO business_reader;
+SQL
+        exit 0
+        ;;
+esac
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-common-doris-decimal.XXXXXX")
 
 cleanup() {

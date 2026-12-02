@@ -218,7 +218,7 @@ class GaussDBConsumerTest(unittest.TestCase):
                     self.assertEqual((root/'gaussdb-node-read.json').exists(), expected)
 
     def test_exact_preparation_scopes_and_private_intents(self):
-        for profile in (FLOW.PROFILES[name] for name in ('gaussdb', 'starrocks', 'oracle')):
+        for profile in (FLOW.PROFILES[name] for name in ('gaussdb', 'starrocks', 'doris', 'oracle')):
             for fail_after_intent in (False,True):
                 with tempfile.TemporaryDirectory() as temp:
                     root=Path(temp)
@@ -226,7 +226,7 @@ class GaussDBConsumerTest(unittest.TestCase):
                     metadata=Mock()
                     metadata.target.side_effect=FLOW.REGISTRATION.ExactRecordGrants.target
                     def reads(authorizer,recipient,tenant,targets,**options):
-                        self.assertEqual(node_scope.call_count, int(profile.engine_type == 'starrocks'))
+                        self.assertEqual(node_scope.call_count, int(profile.engine_type in ('starrocks','doris')))
                         self.assertIs(authorizer,preparer);self.assertIs(recipient,consumer)
                         self.assertEqual(targets,[(17,profile.namespace_term,profile.namespace,profile.catalog_tables[0])])
                         self.assertTrue(options['scan_preparation'])
@@ -257,7 +257,7 @@ class GaussDBConsumerTest(unittest.TestCase):
                             with self.assertRaisesRegex(RuntimeError,'unknown write'): FLOW.prepare(profile,2,17)
                         else: FLOW.prepare(profile,2,17)
                         self.assertEqual(future.call_count, int(profile.engine_type == 'gaussdb'))
-                        if profile.engine_type == 'starrocks':
+                        if profile.engine_type in ('starrocks','doris'):
                             node_scope.assert_called_once_with(profile,preparer,consumer,17,('101','102'),root/'readonly-sql-grants.json')
                     self.assertIs(scan.call_args.args[0],preparer)
                     self.assertEqual(scan.call_args.kwargs,dict(scan_depth='deep',targets=[f'addp://engine/17/path/{profile.namespace}/{n}?type=table' for n in profile.catalog_tables]))

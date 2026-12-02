@@ -108,6 +108,7 @@ class StarRocksConsumerTest(unittest.TestCase):
     def test_node_audit_matches_new_tables_and_the_same_name_in_a_second_database(self):
         targets = {
             'outside': '`default_catalog`.`node_control`.`source`',
+            'doris-outside': '`internal`.`node_control`.`source`',
             'namespace-future': 'business.node_grant_future',
             'root-future': 'node_future.node_grant_future',
             'unrelated': 'unrelated.source',
@@ -115,7 +116,7 @@ class StarRocksConsumerTest(unittest.TestCase):
         }
         log = '\n'.join(f'|User=business_reader|QueryId={key}|Stmt=SELECT a.id FROM {table} a'
                         for key, table in targets.items())
-        self.assertEqual(FLOW.audit_business_selects('', log), ['outside', 'namespace-future', 'root-future'])
+        self.assertEqual(FLOW.audit_business_selects('', log), ['outside', 'doris-outside', 'namespace-future', 'root-future'])
 
     def test_hosted_reader_window_excludes_concurrent_business_health_probe(self):
         log = (
