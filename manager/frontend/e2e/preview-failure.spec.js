@@ -5,6 +5,17 @@ const itemLocator = name => `addp://engine/2/path/example/${name}?type=table&ite
 const itemNode = name => ({ id: itemLocator(name), locator: itemLocator(name), label: name, type: 'table', hasChildren: false })
 
 for (const locale of ['zh-cn', 'en']) {
+  for (const [firstColumn, zh, en] of [
+    [undefined, '第 2 列的表头为空。', 'Column 2 has an empty header.'],
+    [1, '第 2 列与第 1 列的表头重名。', 'Column 2 repeats the header in column 1.']
+  ]) {
+    test(`shows the column of a ${firstColumn ? 'duplicate' : 'missing'} header in ${locale}`, async ({ page }) => {
+      await installBackend(page, locale, 422, 'preview_delimited_header_invalid', undefined, { column: 2, first_column: firstColumn })
+      await page.goto(`/data-explorer?locator=${encodeURIComponent(itemLocator('first'))}`)
+      await expect(page.getByTestId('preview-failure')).toContainText(locale === 'zh-cn' ? zh : en)
+      await expect(page.getByTestId('preview-failure')).not.toContainText('Preview request failed')
+    })
+  }
   test(`shows loading until the preview response arrives in ${locale}`, async ({ page }) => {
     let releasePreview
     const previewPending = new Promise(resolve => { releasePreview = resolve })
@@ -78,7 +89,7 @@ for (const locale of ['zh-cn', 'en']) {
   }
 }
 
-async function installBackend(page, locale, status, code, previewPending) {
+async function installBackend(page, locale, status, code, previewPending, details = {}) {
   const rootLocator = 'addp://engine/2/path/?type=server&node_id=1'
   const root = { id: rootLocator, locator: rootLocator, label: 'Preview test engine', type: 'server', hasChildren: true, children: [itemNode('first'), itemNode('second')] }
   await page.addInitScript(lang => localStorage.setItem('addp-lang', lang), locale)
@@ -95,7 +106,7 @@ async function installBackend(page, locale, status, code, previewPending) {
     if (path.endsWith('/manager/preview')) {
       if (url.searchParams.get('locator') === itemLocator('first')) {
         if (previewPending) await previewPending
-        if (status !== 200) return json(route, { error: 'Preview request failed', error_code: code }, status)
+        if (status !== 200) return json(route, { error: 'Preview request failed', error_code: code, ...details }, status)
       }
       return json(route, { preview_type: 'table', data: { mode: 'table', columns: ['id'], rows: [], total: 0 } })
     }

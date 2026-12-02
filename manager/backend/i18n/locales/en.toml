@@ -348,6 +348,12 @@ other = "The database SQL execution timed out."
 [manager.error.preview_source_unavailable]
 other = "The source version cannot be verified. Preview is paused; please retry later."
 
+[manager.error.preview_empty_header]
+other = "Column {{.column}} has an empty header."
+
+[manager.error.preview_duplicate_header]
+other = "Column {{.column}} repeats the header in column {{.first_column}}."
+
 [manager.error.preview_text_encoding_invalid]
 other = "The ClickHouse preview contains invalid UTF-8 text. Check the source column encoding or binary type declaration."
 

@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/addp/common/format/plugins/csv"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -70,6 +73,50 @@ func TestPreviewSourceErrorsPauseWithoutPublishingPrivateFacts(t *testing.T) {
 			if tc.status == 409 && !strings.Contains(body, map[string]string{"zh-cn": "刷新元数据", "en": "Refresh metadata"}[lang]) {
 				t.Fatalf("missing localized refresh instruction: %s", body)
 			}
+		}
+	}
+}
+
+func TestDelimitedPreviewReturnsOnlyLocalizedColumnPositions(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		provider     *csv.Plugin
+		data, zh, en string
+		first        int
+	}{
+		{"empty", csv.NewPlugin(nil), "private_name,,also_private\n1,2,3\n", "第 2 列的表头为空。", "Column 2 has an empty header.", 0},
+		{"duplicate", csv.NewTSVPlugin(nil), "private_name\tprivate_name\n1\t2\n", "第 2 列与第 1 列的表头重名。", "Column 2 repeats the header in column 1.", 1},
+	} {
+		for _, lang := range []string{"en", "zh-cn"} {
+			t.Run(tc.name+"/"+lang, func(t *testing.T) {
+				router := gin.New()
+				router.Use(commoni18n.I18nMiddleware())
+				router.GET("/preview", func(c *gin.Context) {
+					_, err := tc.provider.SampleTable(c.Request.Context(), strings.NewReader(tc.data), 0, 1, nil)
+					if err == nil || !writePreviewSourceError(c, fmt.Errorf("private-storage-path: %w", err)) {
+						t.Fatal("unhandled header")
+					}
+				})
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest("GET", "/preview", nil)
+				r.Header.Set("Accept-Language", lang)
+				router.ServeHTTP(w, r)
+				var response map[string]any
+				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				want := tc.en
+				if lang == "zh-cn" {
+					want = tc.zh
+				}
+				if w.Code != 422 || response["error_code"] != "preview_delimited_header_invalid" || response["column"] != float64(2) || response["error"] != want || strings.Contains(w.Body.String(), "private") {
+					t.Fatalf("status %d: %s", w.Code, w.Body)
+				}
+				first, ok := response["first_column"]
+				if ok != (tc.first > 0) || ok && first != float64(tc.first) {
+					t.Fatal(response)
+				}
+			})
 		}
 	}
 }

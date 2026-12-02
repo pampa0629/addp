@@ -26,6 +26,13 @@ const failureKind = computed(() => {
   return 'failed'
 })
 const failureText = computed(() => {
+  if (props.failure.code === 'preview_delimited_header_invalid' && props.failure.column) {
+    const key = 'manager.explorer.previewFailure.delimitedHeader'
+    return {
+      title: t(`${key}.title`),
+      description: t(`${key}.${props.failure.firstColumn ? 'duplicate' : 'empty'}`, props.failure)
+    }
+  }
   const reason = props.failure?.timeoutReason
   if (reason) {
     return {

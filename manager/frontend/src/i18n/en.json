@@ -1609,6 +1609,11 @@
           "title": "Source version temporarily unverifiable",
           "description": "Preview is paused. Please retry later. No data from this page has been returned."
         },
+        "delimitedHeader": {
+          "title": "Check the file header",
+          "empty": "Column {column} has an empty header.",
+          "duplicate": "Column {column} repeats the header in column {firstColumn}."
+        },
         "textEncoding": {
           "title": "Invalid text encoding",
           "description": "Check the source column encoding or its binary type declaration before previewing again."

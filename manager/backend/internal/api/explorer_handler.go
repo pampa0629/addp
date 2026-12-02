@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/addp/common/format"
 	"github.com/addp/common/opaquetoken"
 	"io"
 	"mime"
@@ -119,6 +120,7 @@ func bearerToken(c *gin.Context) string {
 // @Param locator query string true "资源定位符URI | Resource locator URI"
 // @Description 表格 total 仅表示精确总行数（含 0）；未知为 null，此时 has_more 根据额外读取的一行控制下一页，探测行不返回 | Table total is an exact count including zero, or null when unknown; has_more then comes from one lookahead row excluded from the response
 // @Description 文件表始终多读一行核对真实 has_more，防止扫描后增长的源被误认为完整；探测行不返回 | File tables always probe one extra row for real has_more, including when a scanned exact count exists; the probe row is excluded
+// @Description CSV/TSV 表头为空或重名时返回 422/preview_delimited_header_invalid，column 为从 1 起算的列号，重名时 first_column 为首次出现的列号 | Empty or duplicate CSV/TSV headers return 422/preview_delimited_header_invalid with a one-based column and, for duplicates, first_column
 // @Description CSV/TSV 已扫描稀疏索引在读前和读后核对源版本；变化或绑定不完整返回 409/preview_source_refresh_required，提示刷新元数据；源事实不可读返回 503/preview_source_unavailable，不返回部分数据 | CSV/TSV sparse indexes verify source versions before and after reading; changed or incomplete bindings return 409/preview_source_refresh_required; unavailable source facts return 503/preview_source_unavailable; no partial data is returned
 // @Description 表格 rows 始终为数组，空结果为 []；空单元格为 null；空页仍执行字段保护并保留保护后的列结构 | Table rows is always an array, empty results use []; null cells remain null; empty pages still apply field protection and retain the protected column structure
 // @Description bigint 单元格统一为十进制字符串，列类型仍为 bigint；decimal 保持精确字符串，null 不变，保护后的文本不重新转为数值 | Bigint cells use decimal strings while column types remain bigint; decimal strings and null remain exact, and protected text is not reinterpreted as numeric
@@ -402,7 +404,17 @@ func writePreviewTimeout(c *gin.Context, err error) bool {
 }
 
 func writePreviewSourceError(c *gin.Context, err error) bool {
+	var header *format.DelimitedHeaderError
 	switch {
+	case errors.As(err, &header):
+		data := gin.H{"column": header.Column, "error_code": "preview_delimited_header_invalid"}
+		key := manageri18n.MsgPreviewEmptyHeader
+		if header.FirstColumn > 0 {
+			key = manageri18n.MsgPreviewDuplicateHeader
+			data["first_column"] = header.FirstColumn
+		}
+		data["error"] = commoni18n.TWithData(c, key, data)
+		c.JSON(http.StatusUnprocessableEntity, data)
 	case errors.Is(err, preview.ErrPreviewSourceRefreshRequired), errors.Is(err, commonClient.ErrIcebergReadChanged):
 		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, manageri18n.MsgPreviewSourceRefreshRequired), "error_code": "preview_source_refresh_required"})
 	case errors.Is(err, preview.ErrPreviewSourceUnavailable):

@@ -58,6 +58,8 @@ const (
 	MsgPreviewSQLTimeout                     = "manager.error.preview_sql_execution_timeout"
 	MsgPreviewSourceRefreshRequired          = "manager.error.preview_source_refresh_required"
 	MsgPreviewSourceUnavailable              = "manager.error.preview_source_unavailable"
+	MsgPreviewEmptyHeader                    = "manager.error.preview_empty_header"
+	MsgPreviewDuplicateHeader                = "manager.error.preview_duplicate_header"
 	MsgPreviewTextEncodingInvalid            = "manager.error.preview_text_encoding_invalid"
 	MsgPreviewResourceNotFound               = "manager.error.preview_resource_not_found"
 	MsgPreviewUnsupported                    = "manager.error.preview_unsupported"

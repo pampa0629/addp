@@ -716,10 +716,10 @@ func normalizedHeaders(headers []string) ([]string, error) {
 	for i, header := range headers {
 		name := strings.TrimSpace(header)
 		if name == "" {
-			return nil, fmt.Errorf("empty table header at column %d", i+1)
+			return nil, &format.DelimitedHeaderError{Column: i + 1}
 		}
 		if first, exists := firstColumn[name]; exists {
-			return nil, fmt.Errorf("duplicate table header at column %d (first at column %d)", i+1, first)
+			return nil, &format.DelimitedHeaderError{Column: i + 1, FirstColumn: first}
 		}
 		firstColumn[name] = i + 1
 		headers[i] = name

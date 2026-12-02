@@ -1,6 +1,9 @@
 package format
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // DefinitiveParseError marks a format parse failure that must not be reduced to
 // descriptor-only metadata. Plugins use it after deterministic in-content
@@ -66,4 +69,17 @@ func NewProviderNotApplicableError(err error) error {
 func IsProviderNotApplicableError(err error) bool {
 	var target *ProviderNotApplicableError
 	return errors.As(err, &target)
+}
+
+// DelimitedHeaderError identifies the columns without retaining source names or cell values.
+type DelimitedHeaderError struct {
+	Column      int
+	FirstColumn int
+}
+
+func (e *DelimitedHeaderError) Error() string {
+	if e.FirstColumn > 0 {
+		return fmt.Sprintf("duplicate table header at column %d (first at column %d)", e.Column, e.FirstColumn)
+	}
+	return fmt.Sprintf("empty table header at column %d", e.Column)
 }

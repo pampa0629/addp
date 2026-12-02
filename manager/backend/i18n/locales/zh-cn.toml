@@ -46,6 +46,12 @@ other = "数据库 SQL 执行超时"
 [manager.error.preview_source_unavailable]
 other = "暂时无法核验源文件版本，已暂停预览，请稍后重试"
 
+[manager.error.preview_empty_header]
+other = "第 {{.column}} 列的表头为空。"
+
+[manager.error.preview_duplicate_header]
+other = "第 {{.column}} 列与第 {{.first_column}} 列的表头重名。"
+
 [manager.error.preview_text_encoding_invalid]
 other = "ClickHouse 预览包含无效的 UTF-8 文本，请核对源列的文本编码或二进制类型声明"
 
