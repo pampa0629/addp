@@ -67,7 +67,7 @@ func TestSharedSQLPoolConfigValidatesNumbersAndPreservesZero(t *testing.T) {
 		{poolMaxIdle: -1}, {poolMaxIdle: 1.25},
 		{poolIdleSeconds: "0"}, {poolIdleSeconds: nil},
 		{poolLifeSeconds: 86401}, {poolLifeSeconds: json.Number("1.5")},
-		{poolInitial: -1}, {poolMaxIdle: 1, poolInitial: 2},
+		{poolValidation: "SELECT * FROM t"}, {poolValidation: nil}, {poolInitial: -1}, {poolMaxIdle: 1, poolInitial: 2},
 	} {
 		if err := ValidateSharedSQLPoolSettings(p.Type(), info); err == nil {
 			t.Errorf("accepted invalid settings: %v", info)
@@ -119,7 +119,26 @@ func TestSharedSQLPoolPrewarmCreatesDistinctIdleConnections(t *testing.T) {
 	if got, err := pm.GetOrCreatePool(engine, nil); err != nil || got != pool {
 		t.Fatalf("business lookup bypassed prewarmed pool: %v", err)
 	}
-	changed := &Engine{ID: engine.ID, EngineType: engine.EngineType, Version: 2,
+	// This fixture's driver accepts Ping but cannot execute SQL. Changing only
+	// the validation mode must invalidate Manager readiness without replacing the pool.
+	revised := &Engine{ID: engine.ID, EngineType: engine.EngineType, Version: 2,
+		ConnectionInfo: ConnectionInfo{poolMaxIdle: 2, poolInitial: 2, poolValidation: "select_1"}}
+	if !OnlySharedSQLPoolSettingsChanged(engine.ConnectionInfo, revised.ConnectionInfo) {
+		t.Fatal("validation change lost its pool-only identity")
+	}
+	if _, err := pm.getOrCreatePool(ctx, revised, nil, requirePrewarmedPool); !errors.Is(err, ErrSharedSQLPoolNotPrewarmed) {
+		t.Fatalf("new validation reused previous readiness: %v", err)
+	}
+	if got, err := pm.GetOrCreatePool(revised, nil); err != nil || got != pool {
+		t.Fatalf("mode change replaced ordinary consumer pool: %v", err)
+	}
+	if _, err := pm.getOrCreatePool(ctx, revised, nil, prewarmPool); err == nil {
+		t.Fatal("SQL validation silently used Ping")
+	}
+	if _, err := pm.getOrCreatePool(ctx, revised, nil, requirePrewarmedPool); !errors.Is(err, ErrSharedSQLPoolNotPrewarmed) || native.Stats().InUse != 0 {
+		t.Fatalf("failed validation leaked readiness or connections: %v", err)
+	}
+	changed := &Engine{ID: engine.ID, EngineType: engine.EngineType, Version: 3,
 		ConnectionInfo: ConnectionInfo{poolMaxIdle: 2, poolInitial: 1}}
 	if _, err := pm.getOrCreatePool(ctx, changed, nil, requirePrewarmedPool); !errors.Is(err, ErrSharedSQLPoolNotPrewarmed) {
 		t.Fatalf("different prewarm count used previous readiness: %v", err)

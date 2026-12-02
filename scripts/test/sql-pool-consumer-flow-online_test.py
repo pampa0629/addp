@@ -118,7 +118,7 @@ run_daemon_launcher_logged() (
                 ("--exact-process -manager", 49999), ("-manager", 8082), ("-develop", 8082))])
 
     def test_verified_browser_output_is_returned_to_online_dispatcher(self):
-        evidence = {"schema_version": "addp.sql-pool-console/v14", "run_id": "run-pool", "cases": []}
+        evidence = {"schema_version": "addp.sql-pool-console/v15", "run_id": "run-pool", "cases": []}
         processes = {"system": [19, "9"], "develop": [23, "12"], "manager": [40, "89"]}
         with tempfile.TemporaryDirectory() as tmp:
             private = Path(tmp)
@@ -173,7 +173,7 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
 
     def connection_evidence(self):
         expected = {"run_id": "run-pool", "principal_id": "4", "operator_principal_id": "6", "cases": []}
-        evidence = {"schema_version": "addp.sql-pool-console/v14", "run_id": "run-pool",
+        evidence = {"schema_version": "addp.sql-pool-console/v15", "run_id": "run-pool",
                     "consumer_principal_id": "4", "operator_principal_id": "6", "cases": []}
         for engine_id, engine in ((5, "postgresql"), (8, "mysql")):
             source = {"container_id": engine, "database": "pool_fixture", "native_id": "native-" + engine}
@@ -185,12 +185,12 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 "enabled": {"version": 2, "initial": 2, "idle": 2, "reader": POOL.PREWARM_READER},
                 "reset": {"version": 3, "initial": 0, "idle": 1, "reader": POOL.READER},
                 "cold": {**native, "active_ids": [], "idle_ids": [], "statement_counts": {}},
-                "before": {**native, "active_ids": [95, 96], "idle_ids": [95, 96], "statement_counts": {}},
-                "after": {**native, "active_ids": [95, 96], "idle_ids": [95, 96], "statement_counts": {"96": 1}},
+                "before": {**native, "active_ids": [95, 96], "idle_ids": [95, 96], "validated_idle_ids": [95, 96], "statement_counts": {}},
+                "after": {**native, "active_ids": [95, 96], "idle_ids": [95, 96], "validated_idle_ids": [95, 96], "statement_counts": {"96": 1}},
                 "reused": [96], "rows": 1, "requests_before": 0, "requests_after": 1,
             }
             case["cold_start"] = {
-                "version": 1, "before": {**native, "active_ids": [77, 78], "idle_ids": [77, 78], "statement_counts": {}},
+                "version": 1, "before": {**native, "active_ids": [77, 78], "idle_ids": [77, 78], "validated_idle_ids": [77, 78], "statement_counts": {}},
                 "after": {**native, "statement_counts": {"78": 1}}, "requests_before": 0, "requests_after": 1, "rows": 1,
             }
             for stage in ("cold", "before", "after"):
@@ -369,6 +369,7 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
     def test_cold_start_rejects_early_reads_missing_sessions_and_fresh_business_connections(self):
         evidence, expected = self.connection_evidence()
         for mutation in (
+            lambda p: p["before"].update(validated_idle_ids=[77]),
             lambda p: p.update(requests_before=1),
             lambda p: p["before"].update(idle_ids=[77]),
             lambda p: p["before"].update(statement_counts={"77": 1}),
@@ -383,6 +384,7 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
     def test_prewarm_requires_two_prior_idle_sessions_and_actual_reuse(self):
         evidence, expected = self.connection_evidence()
         for mutation in (
+            lambda proof: proof["before"].update(validated_idle_ids=[99, 100]),
             lambda proof: proof["cold"].update(active_ids=[81]),
             lambda proof: proof["before"].update(active_ids=[95, 96], idle_ids=[95, 95]),
             lambda proof: proof["before"].update(statement_counts={"95": 1}),

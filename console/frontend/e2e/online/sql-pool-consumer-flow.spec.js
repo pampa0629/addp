@@ -10,6 +10,7 @@ const frameOf = page => page.frameLocator('iframe[data-testid="module-iframe"]')
 const previewRoute = sample => `/manager/data-explorer?locator=${encodeURIComponent(sample.locator)}`
 const openKey = 'pool_max_open_conns'
 const idleKey = 'pool_max_idle_conns'
+const validationKey = 'pool_prewarm_validation'
 const initialKey = 'pool_initial_conns'
 const idleSecondsKey = 'pool_max_idle_seconds'
 const lifetimeKey = 'pool_max_lifetime_seconds'
@@ -149,8 +150,8 @@ async function saveChange(page, sample, phase, credentials) {
     lifetime_expiry: { [lifetimeKey]: lifetimeSeconds },
     manager_lifetime_expiry: { [lifetimeKey]: managerLifetimeSeconds },
     prewarm_reader: { user: prewarmReader, password: credentials.warm },
-    prewarm_enable: { [initialKey]: 2, [idleKey]: 2 },
-    prewarm_reset: { user: readers[0], password: credentials.initial, [initialKey]: 0, [idleKey]: 1 },
+    prewarm_enable: { [validationKey]: 'select_1', [initialKey]: 2, [idleKey]: 2 },
+    prewarm_reset: { [validationKey]: 'ping', user: readers[0], password: credentials.initial, [initialKey]: 0, [idleKey]: 1 },
   }[phase]
   const before = await readSystemEngine(page, sample, 'System config before edit')
   const durationKey = { idle_expiry: idleSecondsKey, lifetime_expiry: lifetimeKey, manager_lifetime_expiry: lifetimeKey }[phase]
@@ -165,8 +166,13 @@ async function saveChange(page, sample, phase, credentials) {
   for (const [key, value] of Object.entries(patch)) {
     const label = { host: '主机地址', user: '用户名', password: '密码', [idleKey]: '最大空闲连接数',
       [openKey]: '最大连接数', [idleSecondsKey]: '最长空闲时间（秒）', [lifetimeKey]: '最长连接寿命（秒）',
-      [initialKey]: '初始连接数' }[key]
+      [initialKey]: '初始连接数', [validationKey]: '预热验证方式' }[key]
     const item = dialog.locator('.el-form-item').filter({ hasText: label })
+    if (key === validationKey) {
+      await item.getByRole('combobox').click()
+      await frame.getByRole('option', { name: value === 'select_1' ? 'SELECT 1' : '驱动探活', exact: true }).click()
+      continue
+    }
     const input = [idleKey, openKey, idleSecondsKey, lifetimeKey, initialKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
     if (key === 'password') {
       try { await input.fill(value) } catch { throw new Error('System sensitive input was unavailable') }
@@ -234,8 +240,8 @@ async function idleWarmPool(sample, priorCounts) {
   let before
   await expect.poll(() => {
     before = observe(sample.engine_type, prewarmReader)
-    return { sessions: before.active_ids.length, idle: before.idle_ids.length }
-  }, { timeout: 65_000, intervals: [1000] }).toEqual({ sessions: 2, idle: 2 })
+    return { sessions: before.active_ids.length, idle: before.idle_ids.length, validated: before.validated_idle_ids.length }
+  }, { timeout: 65_000, intervals: [1000] }).toEqual({ sessions: 2, idle: 2, validated: 2 })
   expect(before.source_identity).toEqual(sample.source_identity)
   expect(before.active_ids).toEqual(before.idle_ids)
   expect(before.statement_counts).toEqual(priorCounts)
@@ -256,7 +262,7 @@ async function coldStartPreviews(page, operatorPage, samples) {
   try {
     for (const sample of samples) {
       const engine = await readSystemEngine(operatorPage, sample, 'Saved settings on Manager startup')
-      expect(engine.connection_info).toMatchObject({ user: prewarmReader, [initialKey]: 2, [idleKey]: 2 })
+      expect(engine.connection_info).toMatchObject({ user: prewarmReader, [initialKey]: 2, [idleKey]: 2, [validationKey]: 'select_1' })
       const before = await idleWarmPool(sample, {})
       proofs[sample.engine_type] = { before, version: engine.version }
     }
@@ -955,7 +961,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         saturation, idle, lifetime, in_flight_lifetime: inFlight, manager_in_flight_lifetime: managerInFlight, prewarm, cold_start: coldStart })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v14', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v15', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()

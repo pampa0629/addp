@@ -13,12 +13,18 @@ import (
 const (
 	poolMaxOpen     = "pool_max_open_conns"
 	poolMaxIdle     = "pool_max_idle_conns"
+	poolValidation  = "pool_prewarm_validation"
 	poolInitial     = "pool_initial_conns"
 	poolIdleSeconds = "pool_max_idle_seconds"
 	poolLifeSeconds = "pool_max_lifetime_seconds"
 )
 
 var ErrStalePoolConfiguration = errors.New("SQL pool engine configuration is stale")
+
+type poolPrewarmPolicy struct {
+	count     int
+	verifySQL bool
+}
 
 type poolField struct {
 	key, label, hint   string
@@ -43,6 +49,12 @@ func WithSharedSQLPoolFields(spec ConnectionSpec) ConnectionSpec {
 			Default: field.fallback, Min: Int(field.min), Max: Int(field.max),
 		})
 	}
+	spec.Fields = append(spec.Fields, ConnectionFieldSpec{
+		Key: poolValidation, LabelKey: "storageEngine.poolValidation", GroupKey: "storageEngine.poolSettings",
+		Input: ConnectionFieldSelect, Default: "ping", Options: []ConnectionFieldOption{
+			{Value: "ping", LabelKey: "storageEngine.poolValidationPing"}, {Value: "select_1", Label: "SELECT 1"},
+		},
+	})
 	return spec
 }
 
@@ -62,6 +74,8 @@ func OnlySharedSQLPoolSettingsChanged(before, after ConnectionInfo) bool {
 		return false
 	}
 	left, right := maps.Clone(before), maps.Clone(after)
+	delete(left, poolValidation)
+	delete(right, poolValidation)
 	for _, field := range sharedSQLPoolFields {
 		delete(left, field.key)
 		delete(right, field.key)
@@ -71,15 +85,20 @@ func OnlySharedSQLPoolSettingsChanged(before, after ConnectionInfo) bool {
 
 // ValidateSharedSQLPoolSettings is used by System before saving connection_info.
 func ValidateSharedSQLPoolSettings(engineType string, info ConnectionInfo) error {
+	_, configured := info[poolValidation]
 	for _, field := range sharedSQLPoolFields {
 		if _, present := info[field.key]; present {
-			engine, err := Get(engineType)
-			if err != nil || !SupportsSharedSQLPoolPolicy(engine) {
-				return errors.New("engine does not support configurable shared SQL pools")
-			}
-			_, err = sharedSQLPoolConfig(info)
-			return err
+			configured = true
+			break
 		}
+	}
+	if configured {
+		engine, err := Get(engineType)
+		if err != nil || !SupportsSharedSQLPoolPolicy(engine) {
+			return errors.New("engine does not support configurable shared SQL pools")
+		}
+		_, err = sharedSQLPoolConfig(info)
+		return err
 	}
 	return nil
 }
@@ -90,7 +109,7 @@ func SharedSQLPoolInitialConnections(info ConnectionInfo) (int, error) {
 		return 0, nil
 	}
 	config, err := sharedSQLPoolConfig(info)
-	return config.initialConns, err
+	return config.prewarm.count, err
 }
 
 func sharedSQLPoolConfig(info ConnectionInfo) (PoolConfig, error) {
@@ -132,8 +151,18 @@ func sharedSQLPoolConfig(info ConnectionInfo) (PoolConfig, error) {
 	if values[poolInitial] > values[poolMaxIdle] {
 		return PoolConfig{}, fmt.Errorf("%s must not exceed %s", poolInitial, poolMaxIdle)
 	}
+	policy := poolPrewarmPolicy{count: values[poolInitial]}
+	if value, present := info[poolValidation]; present {
+		switch value {
+		case "ping":
+		case "select_1":
+			policy.verifySQL = true
+		default:
+			return PoolConfig{}, fmt.Errorf("%s must be ping or select_1", poolValidation)
+		}
+	}
 	return PoolConfig{MaxOpenConns: values[poolMaxOpen], MaxIdleConns: values[poolMaxIdle],
-		initialConns:    values[poolInitial],
+		prewarm:         policy,
 		ConnMaxIdleTime: time.Duration(values[poolIdleSeconds]) * time.Second,
 		ConnMaxLifetime: time.Duration(values[poolLifeSeconds]) * time.Second}, nil
 }

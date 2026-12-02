@@ -323,14 +323,14 @@ def configure_cold(private, artifacts, run_id):
         original = operator.request("GET", path, (200,)).payload
         secret = json.loads((private / f"{engine}-credentials.json").read_text())["warm"]
         info = dict(original["connection_info"], user=PREWARM_READER, password=secret,
-                    pool_initial_conns=2, pool_max_idle_conns=2)
+                    pool_initial_conns=2, pool_max_idle_conns=2, pool_prewarm_validation="select_1")
         saved = operator.request("PUT", path, (200,), {"version": original["version"], "connection_info": info}).payload
         require(operator.request("POST", path + "/test", (200,)).payload.get("success") is True,
                 "cold-start source connection test failed")
         current = operator.request("GET", path, (200,)).payload
         require(current["version"] == saved["version"] > original["version"] and current["connection_status"] == "online"
                 and all(current["connection_info"].get(key) == info[key] for key in
-                        ("user", "database", "pool_initial_conns", "pool_max_idle_conns", "pool_max_open_conns")),
+                        ("user", "database", "pool_initial_conns", "pool_prewarm_validation", "pool_max_idle_conns", "pool_max_open_conns")),
                 "cold-start saved connection policy readback differs")
         stopped = observe(engine, run_id, PREWARM_READER)
         require(stopped["source_identity"] == sample["source_identity"] and not stopped["active_ids"]
@@ -557,6 +557,9 @@ def observe(engine, run_id, reader=READER):
         counts = pg_statement_counts(native_log, reader)
         reader_ids = sorted({int(match[1]) for match in re.finditer(r"(?m)^pid=(\d+) user=" + re.escape(reader) + r"(?=\s|$)", native_log)})
         if reader == PREWARM_READER:
+            validated = {int(pid) for pid in re.findall(
+                rf"^pid=(\d+) user={reader} LOG:[ \t]+(?:statement:|execute [^:\n]+:)[ \t]+SELECT 1[ \t]*$",
+                native_log, re.MULTILINE)}
             sessions = sql(engine, f"SELECT pid, state FROM pg_stat_activity WHERE usename='{reader}';").stdout
             session_states = dict(line.split("|", 1) for line in sessions.splitlines())
             active = session_states.keys()
@@ -575,6 +578,9 @@ def observe(engine, run_id, reader=READER):
             GROUP BY thread_id;""").stdout
         counts = dict(tuple(map(int, line.split())) for line in logged.splitlines())
         if reader == PREWARM_READER:
+            validated = set(map(int, sql(engine, f"""SELECT DISTINCT thread_id FROM mysql.general_log
+                WHERE SUBSTRING_INDEX(user_host, '[', 1) = '{reader}' AND command_type IN ('Query','Execute')
+                AND BINARY argument = BINARY 'SELECT 1';""").stdout.split()))
             sessions = sql(engine, f"SELECT ID, COMMAND FROM information_schema.PROCESSLIST WHERE USER='{reader}';").stdout
             session_states = dict(line.split("\t", 1) for line in sessions.splitlines())
             active = session_states.keys()
@@ -596,6 +602,7 @@ def observe(engine, run_id, reader=READER):
         observation["native_log_contract"] = log_contract
     if reader == PREWARM_READER:
         observation["idle_ids"] = idle_ids
+        observation["validated_idle_ids"] = sorted(validated.intersection(idle_ids))
     artifact = Path(SUPPORT.required_environment("ADDP_ONLINE_ARTIFACT_DIR")) / "sql-pool-observations.jsonl"
     with artifact.open("a") as stream:
         stream.write(json.dumps({"run_id": run_id, "engine": engine, **observation}) + "\n")
@@ -930,6 +937,7 @@ def validate_prewarm(proof, sample, baseline_version, prior_counts):
             "prewarm evidence did not capture exactly the first Manager preview with a successful row")
     require(len(set(before["idle_ids"])) == 2 and before["active_ids"] == before["idle_ids"] and before["statement_counts"] == prior_counts,
             "two distinct idle source connections were required before any preview or content read")
+    require(before["validated_idle_ids"] == before["idle_ids"], "not every prewarmed connection executed SELECT 1")
     reused = {int(session) for session, count in after["statement_counts"].items() if count > prior_counts.get(session, 0)}
     require(reused and reused <= set(before["idle_ids"]) and sorted(reused) == sorted(proof["reused"]),
             "first Manager content read did not reuse pre-established source sessions")
@@ -943,6 +951,7 @@ def validate_cold(proof, sample):
                 for obs in (before, after)), "cold-start source identity changed")
     require(len(set(before["idle_ids"])) == 2 and before["idle_ids"] == before["active_ids"]
             and not before["statement_counts"], "cold start did not establish two idle sessions before the first read")
+    require(before["validated_idle_ids"] == before["idle_ids"], "not every cold-start connection executed SELECT 1")
     counts = after["statement_counts"]
     require(counts and all(int(k) in before["idle_ids"] and v > 0 for k, v in counts.items()),
             "cold-start content read used a different session")
@@ -952,7 +961,7 @@ def validate_cold(proof, sample):
 def validate_browser(evidence, expected):
     require(set(evidence) == {"schema_version", "run_id", "consumer_principal_id", "operator_principal_id", "cases"},
             "unexpected Console report fields")
-    require(evidence.get("schema_version") == "addp.sql-pool-console/v14"
+    require(evidence.get("schema_version") == "addp.sql-pool-console/v15"
             and evidence.get("run_id") == expected["run_id"], "wrong Console evidence identity")
     require(evidence.get("consumer_principal_id") == expected["principal_id"], "wrong Console consumer")
     require(evidence.get("operator_principal_id") == expected["operator_principal_id"]

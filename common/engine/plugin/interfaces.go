@@ -124,11 +124,11 @@ type ConnectionPoolPlugin interface {
 
 // PoolConfig 连接池配置
 type PoolConfig struct {
-	MaxOpenConns    int           // 最大打开连接数，默认10
-	MaxIdleConns    int           // 最大空闲连接数，默认5
-	ConnMaxIdleTime time.Duration // 物理连接最大空闲时间，默认不限
-	ConnMaxLifetime time.Duration // 连接最大生命周期，默认1小时
-	initialConns    int           // 由 Manager 主动建立，不参与连接池配置摘要
+	MaxOpenConns    int               // 最大打开连接数，默认10
+	MaxIdleConns    int               // 最大空闲连接数，默认5
+	ConnMaxIdleTime time.Duration     // 物理连接最大空闲时间，默认不限
+	ConnMaxLifetime time.Duration     // 连接最大生命周期，默认1小时
+	prewarm         poolPrewarmPolicy // 仅供 Manager 使用，不参与连接池配置摘要
 	initialization  context.Context
 }
 

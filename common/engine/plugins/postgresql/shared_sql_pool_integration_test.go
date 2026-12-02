@@ -21,6 +21,7 @@ func TestIntegrationPostgresSharedSQLPool(t *testing.T) {
 		t.Cleanup(func() { _ = plugin.ClosePool(id) })
 		settings := maps.Clone(info)
 		settings["pool_initial_conns"] = 2
+		settings["pool_prewarm_validation"] = "select_1"
 		engine := &plugin.Engine{ID: id, Version: 1, EngineType: provider.Type(), ConnectionInfo: settings}
 		if err := plugin.PrewarmSharedSQLPool(t.Context(), engine); err != nil {
 			t.Fatal(err)

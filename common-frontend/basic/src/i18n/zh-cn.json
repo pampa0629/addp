@@ -1381,6 +1381,8 @@
     "poolMaxOpenHint": "按引擎实例分别限制每个服务进程的连接数。",
     "poolMaxIdle": "最大空闲连接数",
     "poolMaxIdleHint": "不得超过最大连接数。填 0 时不保留空闲连接。",
+    "poolValidation": "预热验证方式",
+    "poolValidationPing": "驱动探活",
     "poolInitial": "初始连接数",
     "poolInitialHint": "仅用于数据探查预热。不得超过最大空闲连接数，填 0 时按需建连。",
     "poolIdleSeconds": "最长空闲时间（秒）",

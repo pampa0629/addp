@@ -35,7 +35,7 @@ type ManagedPool struct {
 	LastAccess time.Time
 	CreateTime time.Time
 	signature  [sha256.Size]byte
-	prewarmed  int
+	prewarmed  poolPrewarmPolicy
 }
 
 var globalPoolManager = &PoolManager{}
@@ -109,11 +109,12 @@ func (pm *PoolManager) getOrCreatePool(ctx context.Context, resource *Engine, co
 		for key, value := range resource.ConnectionInfo {
 			connection[key] = value
 		}
+		delete(connection, poolValidation)
 		for _, field := range sharedSQLPoolFields {
 			delete(connection, field.key)
 		}
 	}
-	if operation != usePool && (!configurable || settings.initialConns == 0) {
+	if operation != usePool && (!configurable || settings.prewarm.count == 0) {
 		return nil, nil
 	}
 	encoded, err := json.Marshal(struct {
@@ -129,7 +130,7 @@ func (pm *PoolManager) getOrCreatePool(ctx context.Context, resource *Engine, co
 		pm.mu.RLock()
 		defer pm.mu.RUnlock()
 		pool := pm.pools[resource.ID]
-		if pool == nil || pool.signature != signature || pool.prewarmed != settings.initialConns ||
+		if pool == nil || pool.signature != signature || pool.prewarmed != settings.prewarm ||
 			resource.Version < pm.versions[resource.ID].version {
 			return nil, ErrSharedSQLPoolNotPrewarmed
 		}
@@ -164,18 +165,18 @@ func (pm *PoolManager) getOrCreatePool(ctx context.Context, resource *Engine, co
 	}
 	if pool != nil && pool.signature == signature {
 		pool.LastAccess = time.Now()
-		needsWarm := operation == prewarmPool && pool.prewarmed != settings.initialConns
+		needsWarm := operation == prewarmPool && pool.prewarmed != settings.prewarm
 		pm.mu.Unlock()
 		if needsWarm {
 			native, err := pool.DB.(*gorm.DB).DB()
 			if err != nil {
 				return nil, err
 			}
-			if err := warmSQLConnections(ctx, native, settings.initialConns); err != nil {
+			if err := warmSQLConnections(ctx, native, settings.prewarm); err != nil {
 				return nil, err
 			}
 			pm.mu.Lock()
-			pool.prewarmed = settings.initialConns
+			pool.prewarmed = settings.prewarm
 			pm.mu.Unlock()
 		}
 		return pool.DB, nil
@@ -208,12 +209,12 @@ func (pm *PoolManager) getOrCreatePool(ctx context.Context, resource *Engine, co
 		}
 		return nil, gorm.ErrInvalidDB
 	}
-	warmed := 0
+	var warmed poolPrewarmPolicy
 	if operation == prewarmPool {
-		if err := warmSQLConnections(ctx, native, settings.initialConns); err != nil {
+		if err := warmSQLConnections(ctx, native, settings.prewarm); err != nil {
 			return nil, errors.Join(err, native.Close())
 		}
-		warmed = settings.initialConns
+		warmed = settings.prewarm
 	}
 	now := time.Now()
 	pm.mu.Lock()
@@ -232,20 +233,28 @@ func (pm *PoolManager) getOrCreatePool(ctx context.Context, resource *Engine, co
 	return db, nil
 }
 
-func warmSQLConnections(ctx context.Context, db *sql.DB, count int) (err error) {
-	connections := make([]*sql.Conn, 0, count)
+func warmSQLConnections(ctx context.Context, db *sql.DB, policy poolPrewarmPolicy) (err error) {
+	connections := make([]*sql.Conn, 0, policy.count)
 	defer func() {
 		for _, conn := range connections {
 			err = errors.Join(err, conn.Close())
 		}
 	}()
-	for range count {
+	for range policy.count {
 		conn, err := db.Conn(ctx)
 		if err != nil {
 			return err
 		}
 		connections = append(connections, conn)
-		if err := conn.PingContext(ctx); err != nil {
+		if policy.verifySQL {
+			var result int
+			if err := conn.QueryRowContext(ctx, "SELECT 1").Scan(&result); err != nil {
+				return err
+			}
+			if result != 1 {
+				return errors.New("SQL pool validation query returned an unexpected value")
+			}
+		} else if err := conn.PingContext(ctx); err != nil {
 			return err
 		}
 	}
@@ -277,7 +286,7 @@ func (pm *PoolManager) closePool(engineID uint, prewarmedOnly bool) error {
 	defer release()
 	pm.mu.Lock()
 	pool := pm.pools[engineID]
-	if pool == nil || prewarmedOnly && pool.prewarmed == 0 {
+	if pool == nil || prewarmedOnly && pool.prewarmed.count == 0 {
 		pm.mu.Unlock()
 		return nil
 	}
