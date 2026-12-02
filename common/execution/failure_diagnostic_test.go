@@ -425,6 +425,9 @@ func TestLineWorkflowDiagnosticSurvivesObservationWithOnlyFixedContext(t *testin
 		{"split_line_intersections", "operator_field_conflict", "input_gdf", "segment_no"},
 		{"merge_line_chains", "operator_match_fields_invalid", "match_fields", ""},
 		{"merge_line_chains", "operator_field_conflict", "input_gdf", "member_no"},
+		{"raster_sample_lines", "operator_raster_line_sample_spacing", "spacing_metres", ""},
+		{"raster_sample_lines", "operator_raster_sample_alpha", "band", ""},
+		{"raster_sample_points", "operator_raster_sample_method", "method", ""},
 	} {
 		operator := map[string]interface{}{"node_index": 1, "operator_id": tc.id, "parameter": tc.parameter}
 		if tc.field != "" {

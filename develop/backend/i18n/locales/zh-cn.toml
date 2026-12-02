@@ -424,6 +424,33 @@ other = "点位栅格采样不能选择alpha作为数据波段"
 [develop.workflow.operator_raster_sample_numeric]
 other = "有效采样值无法由Float64精确表示"
 
+[develop.workflow.operator_raster_sample_method]
+other = "点位栅格采样方法必须为cell或bilinear"
+
+[develop.workflow.operator_raster_line_sample_method]
+other = "沿线栅格采样方法必须为cell或bilinear"
+
+[develop.workflow.operator_raster_line_sample_spacing]
+other = "沿线采样间距须为可精确表示的有限正实数米值，不能为布尔值"
+
+[develop.workflow.operator_raster_line_sample_gdf]
+other = "沿线栅格采样需要具有唯一活动几何列的GeoDataFrame"
+
+[develop.workflow.operator_raster_line_sample_geometry]
+other = "沿线栅格采样仅接受非空、有效、有限XY的二维非零长度LineString"
+
+[develop.workflow.operator_raster_line_sample_columns]
+other = "沿线采样结果字段不能覆盖原字段或活动几何列"
+
+[develop.workflow.operator_raster_line_sample_id]
+other = "沿线采样须显式指定现有非几何、非空且唯一的标量编号字段"
+
+[develop.workflow.operator_raster_line_sample_crs]
+other = "线与栅格须具有相同明确的二维投影CRS及相同已知有限正水平线性单位"
+
+[develop.workflow.operator_raster_line_sample_numeric]
+other = "沿线采样长度、里程或坐标超出有限Float64范围，非零距离及不同里程须可区分"
+
 [develop.workflow.result_unavailable]
 other = "当次工作流结果不可用或已过期，请重新执行后读取"
 

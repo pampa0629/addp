@@ -52,7 +52,24 @@ def test_exact_bilingual_failures_publish_nothing_and_remove_workspaces(complete
   return original(operator,params)
  monkeypatch.setattr(workflow_engine,'_execute_operator',track)
  with pytest.raises(WorkflowExecutionError)as error:GeoPythonWorkflowRunner(language=language).execute(dag)
- assert error.value.error_code=='EXECUTION_FAILED'and str(error.value)=='任务 sample 执行失败: '+m.MESSAGES[problem][language=='en']
+ assert error.value.error_code=='INVALID_PARAMS' and str(error.value)=='任务 sample 执行失败: '+m.MESSAGES[problem][language=='en']
+ groups = (
+  ('operator_raster_sample_band', 'band', {'band_zero', 'band_high', 'band_boolean', 'band_string', 'band_null'}),
+  ('operator_raster_sample_alpha', 'band', {'alpha'}),
+  ('operator_raster_line_sample_method', 'method', {'method_null', 'method_unknown'}),
+  ('operator_raster_line_sample_spacing', 'spacing_metres', {'spacing_zero', 'spacing_negative', 'spacing_boolean', 'spacing_string', 'spacing_null', 'spacing_list'}),
+  ('operator_raster_line_sample_id', 'id_field', {'id_geometry', 'id_null', 'id_unknown', 'id_duplicate'}),
+  ('operator_raster_line_sample_crs', '', {'different_crs', 'geographic'}),
+  ('operator_raster_line_sample_geometry', 'input_gdf', {'point', 'polygon', 'multiline', 'zero_line', 'z_line'}),
+  ('operator_raster_line_sample_columns', 'input_gdf', {'collision_distance', 'collision_value', 'collision_status'}),
+ )
+ (reason, parameter), = ((reason, parameter) for reason, parameter, cases in groups if problem in cases)
+ index, = (idx for idx, task in enumerate(dag['tasks'], 1) if task['id'] == 'sample')
+ operator = {'operator_id': 'raster_sample_lines', 'node_index': index}
+ if parameter:
+  operator['parameter'] = parameter
+ assert error.value.diagnostic == {'schema_version': 'addp.execution-failure/v3', 'stage': 'execution',
+                                   'reason': reason, 'operator': operator}
  assert work and all(not w.exists()for w in work)and not target.exists()and list(tmp_path.iterdir())==[]
  assert f.verify(root,list(f.CASES),expected)['sources']==initial['sources']
 

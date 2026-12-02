@@ -424,6 +424,33 @@ other = "Raster point sampling cannot select alpha as data"
 [develop.workflow.operator_raster_sample_numeric]
 other = "A valid sampled value cannot be represented exactly as Float64"
 
+[develop.workflow.operator_raster_sample_method]
+other = "Raster point sampling method must be cell or bilinear"
+
+[develop.workflow.operator_raster_line_sample_method]
+other = "Raster line sampling method must be cell or bilinear"
+
+[develop.workflow.operator_raster_line_sample_spacing]
+other = "Line sampling spacing must be a representable finite positive real number of metres, not a boolean"
+
+[develop.workflow.operator_raster_line_sample_gdf]
+other = "Raster line sampling requires a GeoDataFrame with one active geometry column"
+
+[develop.workflow.operator_raster_line_sample_geometry]
+other = "Raster line sampling requires non-empty valid finite XY nonzero-length two-dimensional LineStrings"
+
+[develop.workflow.operator_raster_line_sample_columns]
+other = "Line sampling result columns must not overwrite source fields or active geometry"
+
+[develop.workflow.operator_raster_line_sample_id]
+other = "Line sampling requires an explicit existing non-geometry, non-null unique scalar identifier field"
+
+[develop.workflow.operator_raster_line_sample_crs]
+other = "Lines and raster require the same explicit two-dimensional projected CRS with matching known finite positive horizontal linear units"
+
+[develop.workflow.operator_raster_line_sample_numeric]
+other = "Line sampling length, chainage or coordinates exceed finite Float64 range; nonzero distances and distinct chainages must remain representable"
+
 [develop.workflow.result_unavailable]
 other = "The current workflow result is unavailable or expired; execute again before reading"
 

@@ -39,7 +39,7 @@ func TestWorkflowParameterDiagnosticRequiresMatchingFrozenDefinition(t *testing.
 	}
 }
 
-func TestVectorPreparationDiagnosticsBindFrozenDefinition(t *testing.T) {
+func TestPreparationDiagnosticsBindFrozenDefinition(t *testing.T) {
 	for _, test := range []struct{ operator, reason, parameter string }{
 		{"vector_reproject", "operator_input_invalid", "input_gdf"},
 		{"vector_reproject", "operator_crs_invalid", ""},
@@ -51,6 +51,11 @@ func TestVectorPreparationDiagnosticsBindFrozenDefinition(t *testing.T) {
 		{"load_from_wkt", "operator_wkt_properties_invalid", "properties"},
 		{"load_from_wkt", "operator_crs_invalid", "crs"},
 		{"export_to_wkt", "operator_input_invalid", "input_gdf"},
+		{"raster_sample_points", "operator_raster_sample_method", "method"},
+		{"raster_sample_lines", "operator_raster_sample_band", "band"},
+		{"raster_sample_lines", "operator_raster_line_sample_spacing", "spacing_metres"},
+		{"raster_sample_lines", "operator_raster_line_sample_id", "id_field"},
+		{"raster_sample_lines", "operator_raster_line_sample_crs", ""},
 	} {
 		context := map[string]interface{}{"node_index": 2, "operator_id": test.operator}
 		if test.parameter != "" {
@@ -60,7 +65,7 @@ func TestVectorPreparationDiagnosticsBindFrozenDefinition(t *testing.T) {
 		raw := map[string]interface{}{"runtime_status": map[string]interface{}{"status": "failed", "error_code": "INVALID_PARAMS", "diagnostic": diagnostic}}
 		frozen := map[string]interface{}{"tasks": []interface{}{map[string]interface{}{"operator": "load"}, map[string]interface{}{"operator": test.operator}}}
 		if got := executionFailureDetails("workflow", "execution_failed", "PRIVATE", raw, frozen); got["code"] != "develop.workflow.invalid_params" || got["diagnostic"] == nil {
-			t.Fatalf("lost vector preparation diagnostic: %+v", got)
+			t.Fatalf("lost preparation diagnostic: %+v", got)
 		}
 		context["node_index"] = 1
 		if got := executionFailureDetails("workflow", "execution_failed", "PRIVATE", raw, frozen); got["diagnostic"] != nil {

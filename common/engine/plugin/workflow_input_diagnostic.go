@@ -344,6 +344,26 @@ func (o *WorkflowOperatorFailure) Valid(reason string) bool {
 			parameter, ok = "band", true
 		case "operator_raster_sample_numeric":
 			parameter, ok = "input_raster", true
+		case "operator_raster_sample_method":
+			parameter, ok = "method", true
+		}
+
+	case "raster_sample_lines":
+		switch reason {
+		case "operator_raster_sample_band", "operator_raster_sample_alpha":
+			parameter, ok = "band", true
+		case "operator_raster_sample_grid", "operator_raster_sample_numeric":
+			parameter, ok = "input_raster", true
+		case "operator_raster_line_sample_method":
+			parameter, ok = "method", true
+		case "operator_raster_line_sample_spacing":
+			parameter, ok = "spacing_metres", true
+		case "operator_raster_line_sample_gdf", "operator_raster_line_sample_geometry", "operator_raster_line_sample_columns":
+			parameter, ok = "input_gdf", true
+		case "operator_raster_line_sample_id":
+			parameter, ok = "id_field", true
+		case "operator_raster_line_sample_crs", "operator_raster_line_sample_numeric":
+			ok = true
 		}
 
 	case "extract_polygon_rings":

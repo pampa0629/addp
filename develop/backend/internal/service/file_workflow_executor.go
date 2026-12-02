@@ -382,8 +382,11 @@ func (s *ExecutionService) executePrivateFileWorkflow(ctx context.Context, item 
 		}
 		details := executionFailureDetails(item.TaskType, suffix, message, result, definition)
 		if diagnostic, ok := details["diagnostic"].(*execution.FailureDiagnostic); ok &&
-			diagnostic.Operator != nil && diagnostic.Operator.OperatorID == "raster_sample_points" {
-			details["message"] = commoni18n.ForLanguage(language, "develop.workflow."+diagnostic.Reason)
+			diagnostic.Operator != nil {
+			switch diagnostic.Operator.OperatorID {
+			case "raster_sample_points", "raster_sample_lines":
+				details["message"] = commoni18n.ForLanguage(language, "develop.workflow."+diagnostic.Reason)
+			}
 		}
 		fields["error_details"] = details
 	}

@@ -1131,7 +1131,7 @@ _SAMPLE_POINTS_MESSAGES = {
 
 def _sample_points_error(code):
     message = _SAMPLE_POINTS_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0]
-    if code in ("band", "geometry", "columns", "crs", "grid", "alpha", "numeric"):
+    if code in ("band", "geometry", "columns", "crs", "grid", "alpha", "numeric", "method"):
         return OperatorInputError("operator_raster_sample_" + code, message)
     return ValueError(message)
 
@@ -1266,7 +1266,8 @@ _SAMPLE_LINES_MESSAGES = {
 
 
 def _sample_lines_error(code):
-    return ValueError(_SAMPLE_LINES_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
+    message = _SAMPLE_LINES_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0]
+    return OperatorInputError('operator_raster_line_sample_' + code, message)
 
 
 def _line_sample_positions(line, spacing, units):

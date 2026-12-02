@@ -228,6 +228,19 @@ OPERATOR_INPUT_RULES = {
     ('raster_sample_points', 'operator_raster_sample_grid', ''): 'input_raster',
     ('raster_sample_points', 'operator_raster_sample_alpha', ''): 'band',
     ('raster_sample_points', 'operator_raster_sample_numeric', ''): 'input_raster',
+    ('raster_sample_points', 'operator_raster_sample_method', ''): 'method',
+    ('raster_sample_lines', 'operator_raster_sample_band', ''): 'band',
+    ('raster_sample_lines', 'operator_raster_sample_alpha', ''): 'band',
+    ('raster_sample_lines', 'operator_raster_sample_grid', ''): 'input_raster',
+    ('raster_sample_lines', 'operator_raster_sample_numeric', ''): 'input_raster',
+    ('raster_sample_lines', 'operator_raster_line_sample_method', ''): 'method',
+    ('raster_sample_lines', 'operator_raster_line_sample_spacing', ''): 'spacing_metres',
+    ('raster_sample_lines', 'operator_raster_line_sample_gdf', ''): 'input_gdf',
+    ('raster_sample_lines', 'operator_raster_line_sample_geometry', ''): 'input_gdf',
+    ('raster_sample_lines', 'operator_raster_line_sample_columns', ''): 'input_gdf',
+    ('raster_sample_lines', 'operator_raster_line_sample_id', ''): 'id_field',
+    ('raster_sample_lines', 'operator_raster_line_sample_crs', ''): '',
+    ('raster_sample_lines', 'operator_raster_line_sample_numeric', ''): '',
 }
 
 
