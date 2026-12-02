@@ -5,7 +5,7 @@ export default defineConfig(withBrowserTestIsolation('system', {
   testDir: './e2e',
   testMatch: '**/*.e2e.js',
   fullyParallel: false,
-  workers: 1,
+  workers: 2,
   reporter: 'line',
   use: {
     headless: true,
