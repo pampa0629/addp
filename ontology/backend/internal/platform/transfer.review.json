@@ -424,11 +424,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_config_check.go",
       "anchor": "func (s *TaskConfigCheckService) Check(",
-      "commit": "8f29a50c1f8f596cd70bb6341c3dfa999955c2d6",
-      "sha256": "5b6aff569147fffd48f4f6596e1526ac6baf8d461ce5a7adb2cbffc911d27b88",
+      "commit": "4a9042346cc7a5862b5169094a5b4f4f2bd3888a",
+      "sha256": "820fb520495896ff6e3c5714fd8411408a1cbcfe7d59d537a75cd3c58a9a4a1b",
       "use": {
-        "zh-cn": "只用 RustFS 精确对象的已保存深扫结构及已登记读取能力检查 PostgreSQL 定义。原生和采样结构检查保留三态；业务内容在运行时读取。源、目标分别读取租户单项描述，允许已启用的离线实例，报告绑定正整数修订号。",
-        "en": "Checks PostgreSQL definitions against exact RustFS object deep snapshots and registered read support. Native and sampled checks retain their three states; business content is read at execution. Both endpoints use tenant-scoped single descriptors and bind positive revisions, including active offline engines."
+        "zh-cn": "只读预检要求同一租户的任务创建、目录读取和引擎读取权限。源和目标各按登记引擎的 Catalog Model 保留完整 namespace，核对 Meta 快照的租户、引擎、全名、类型和指定的数据项 ID。核对 RustFS 单 Parquet 的登记读取能力，并用同一全名验证深扫对象指纹，再对照 PostgreSQL 目标定义。报告保留三态并绑定引擎修订；业务数据读写另在执行时授权。",
+        "en": "Read-only preflight requires task creation, catalog read and engine read in the tenant. Each endpoint uses its registered Catalog Model to preserve the full namespace and match the Meta snapshot by tenant, engine, full name, type and any supplied item ID. For RustFS Parquet it checks read support and the exact deep-scan fingerprint before comparing schemas with PostgreSQL. Reports retain three states and bind engine revisions. Data access is authorized at execution."
       }
     },
     {
