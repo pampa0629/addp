@@ -255,6 +255,53 @@ class SurfaceAreaPersistenceTest(unittest.TestCase):
                 with self.assertRaises(m.SuiteError):
                     m.validate_preview(value, name, geometry)
 
+    def test_int64_preview_failure_preserves_the_current_csv_and_numeric_evidence(self):
+        field = 'surface_area_mean_m2'
+        class BadPreview(Client):
+            def request(self, method, path, expected, body=None, headers=None):
+                response = super().request(method, path, expected, body, headers)
+                if path == '/api/v1/develop/executions/exec-int64.csv':
+                    row = response.payload['metadata']['result']['final_result']['preview_rows'][0]
+                    row[field] = math.nextafter(row[field], math.inf)
+                return response
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            client = BadPreview()
+            env = dict(ENV, ADDP_ONLINE_ARTIFACT_DIR=folder)
+            def lineage(_, identifier, tenant, principal, workflow):
+                return copy.deepcopy(client.executions[identifier]['metadata']['lineage_facts'])
+            with self.assertRaisesRegex(m.SuiteError, field):
+                run_prepared(env, client, physical, lineage)
+            manifest = json.loads((root/'surface-area-csv-manifest.json').read_text())
+            self.assertEqual(set(manifest), set(m.fixture.TARGETS[:10]))
+            expected_csv = payload('int64.csv')
+            receipt = manifest['int64.csv']
+            self.assertEqual((root/receipt['path']).read_bytes(), expected_csv)
+            self.assertEqual(receipt['size_bytes'],len(expected_csv))
+            self.assertEqual(receipt['sha256'],hashlib.sha256(expected_csv).hexdigest())
+            evidence = json.loads((root/'surface-area-preview-int64.csv.json').read_text())
+            expected = m.fixture.expected_row('int64.csv')
+            self.assertEqual(evidence['execution_id'], 'exec-int64.csv')
+            self.assertEqual(evidence['csv_sha256'],receipt['sha256'])
+            self.assertEqual(evidence['expected'], expected)
+            self.assertEqual(evidence['observed'], {**expected, field:math.nextafter(expected[field],math.inf)})
+            self.assertEqual(set(client.revoked),set(m.fixture.SOURCES)|{'outputs/'+n for n in m.fixture.TARGETS[:9]})
+            self.assertFalse((root/'surface-area-persistence.json').exists())
+
+    def test_malformed_preview_text_is_rejected_without_archiving_its_content(self):
+        name, field = 'mixed.csv', 'surface_area_high_m2'
+        result = preview(name)
+        result['preview_rows'][0][field] = 'unexpected response content'
+        geometry = physical(None, ENV, [name])['targets'][name]
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with self.assertRaisesRegex(m.SuiteError, 'finite numbers'):
+                m.validate_preview(result, name, geometry, archive_directory=directory, execution_id='owned')
+            raw = (directory/f'surface-area-preview-{name}.json').read_bytes()
+            self.assertNotIn(b'unexpected response content', raw)
+            self.assertEqual(json.loads(raw)['observed'][field], {'invalid_type':'str'})
+
     def test_csv_meta_sizes_must_be_strict_positive_equal_ints(self):
         native=physical(None,ENV,['mixed.csv'])['targets']['mixed.csv']
         for field,bad in [('size_bytes',True),('size_bytes',0),('size_bytes','123'),('size_bytes',1),('scanned_at',None),('full_name','outputs/other.csv')]:

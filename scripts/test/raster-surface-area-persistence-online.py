@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two registered DEMs -> complete CSV -> exact scans/current-input lineage + raw CSV archive."""
+"""DEM surface area statistics with original CSVs, exact scans and current execution lineage."""
 from __future__ import annotations
 import base64,hashlib,importlib,json,math,os,re,subprocess,sys,time
 from pathlib import Path
@@ -188,7 +188,7 @@ def verify_lineage_archive(env,cases):
     lineage_observer.verify_archive(env,SUITE,cases)
 
 
-def validate_preview(result,name,geometry=None):
+def validate_preview(result,name,geometry=None,*,archive_directory=None,execution_id=None):
     preview=obj(result,'table preview');schema=[{'name':n,'type':'int64' if i<3 else 'Float64'} for i,n in enumerate(fixture.COLUMNS)]
     if (preview.get('type')!='pandas_dataframe' or preview.get('schema')!=schema or type(preview.get('row_count')) is not int or preview['row_count']!=1
         or type(preview.get('preview_limit')) is not int or preview['preview_limit']!=50 or preview.get('truncated') is not False):raise SuiteError('table preview schema or bounds differ')
@@ -197,6 +197,18 @@ def validate_preview(result,name,geometry=None):
     if expected is None or set(expected)!=set(fixture.COLUMNS):raise SuiteError('serialized preview reference schema differs')
     if len(rows)!=1 or obj(rows[0],'serialized preview row').keys()!=expected.keys():
         raise SuiteError('exact contracted serialized preview row differs')
+    if archive_directory is not None:
+        # Keep only the eight declared numeric fields. Never archive unexpected response content.
+        observed = {}
+        for key, value in rows[0].items():
+            if type(value) is int or (type(value) is float and math.isfinite(value)):
+                observed[key] = value
+            else:
+                observed[key] = {'invalid_type': type(value).__name__}
+        view.immutable(archive_directory/f'surface-area-preview-{name}.json', view.encoded({
+            'execution_id':execution_id, 'name':name, 'csv_sha256':geometry['sha256'],
+            'observed':observed, 'expected':expected,
+        }))
     for i,key in enumerate(fixture.COLUMNS):
         value,target=rows[0][key],expected[key]
         if i<3:
@@ -266,7 +278,10 @@ def _run_scenario(repository,env,client,identity,tenant,physical_runner,diagnost
         names.append(name);native=physical_runner(repository,producer_env,names,timeout=remaining());check_physical(native,previous)
         physical_calls+=1;full_checks+=len(names)
         if set(native['targets'])!=set(names):raise SuiteError('physical CSV target inventory differs')
-        validate_preview(result.get('final_result'),name,native['targets'][name]);archived=archive_csv(env,native);previous=native['targets'].copy()
+        archived=archive_csv(env,native)
+        validate_preview(result.get('final_result'),name,native['targets'][name],
+                         archive_directory=directory,execution_id=identifier)
+        previous=native['targets'].copy()
         target_item=metadata.find('outputs/'+name,binding={'execution':identifier,'scan':scan,'locator':target})
         item=metadata.snapshot(target_item['id'])
         target_meta[item['id']]=item

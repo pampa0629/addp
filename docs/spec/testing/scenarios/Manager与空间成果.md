@@ -252,9 +252,9 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 
 ## DEM 三维表面积统计独立 Hosted 验收
 
-`raster-surface-area-persistence` 用 `make test-raster-surface-area-online-runner`，沿[本组边界](#本组独立专项的核验与证据边界)。12 CSV 链含平地／斜面／非共面双对角／跨块、三水平垂直单位、填洼／重分类、Int64／UInt64 微差及最小 2×2，18 类双语 36 拒绝。8 列 Float64 精确核，预览另核 double_precision=15。独立高精度叉积双对角平均，禁补外缘或跨孔，核计数、平方米及无量纲比，极限限 Native。
+`raster-surface-area-persistence` 用 `make test-raster-surface-area-online-runner`，沿[本组边界](#本组独立专项的核验与证据边界)。12 CSV 链含平地／斜面／非共面双对角／跨块、三水平垂直单位、填洼／重分类、Int64／UInt64 微差及最小 2×2，18 类双语 36 拒绝。三列面片计数按 int64 精确核对，四列面积及一列比值按 Float64 核对；预览另核 double_precision=15。独立高精度叉积双对角平均，禁补外缘或跨孔，核计数、平方米及无量纲比，极限限 Native。
 
-78＋432＝510 次 CSV 全检／48 调用，留 12 原 CSV。标准库周期计数及异常面片修正保独立叉积，宿主不增 NumPy／pandas／GDAL。准备、执行与业务收尾纳 600 秒。本地专项、Runner 与 Hosted 各自取证。
+78＋432＝510 次 CSV 全检／48 调用，留 12 原 CSV。每条保存链先归档经全表核验的 CSV，再比较预览行的数值。按当次执行 ID 和 CSV 摘要关联八列实值与期望值；出现数值差异时保留两份证据，该链判失败。标准库周期计数及异常面片修正保独立叉积，宿主不增 NumPy／pandas／GDAL。准备、执行与业务收尾纳 600 秒。本地专项、Runner 与 Hosted 各自取证。
 
 准备者限首扫固定源，签本轮指定源及 12 份成果的限时元数据读授权。普通 User 12 权限，扫描、血缘和原字节沿本组，末段留 45 秒逐笔撤权并核到期前不可见。
 
