@@ -13,6 +13,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dbbridge"
 	engineplugin "github.com/addp/common/engine/plugin"
+	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
 	engineselection "github.com/addp/common/engine/selection"
 	"github.com/addp/common/events"
@@ -100,6 +101,9 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 	if req == nil {
 		return nil, false, errors.New("无效的请求数据")
 	}
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) {
+		return nil, false, ErrResourceForbidden
+	}
 	identityKey, err := buildConnectionIdentityKey(req.EngineType, req.ConnectionInfo)
 	if err != nil {
 		return nil, false, err
@@ -185,6 +189,9 @@ func (s *EngineService) CreateInternal(req *models.EngineCreateRequest, tenantID
 		return nil, errors.New("无效的请求数据")
 	}
 
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) {
+		return nil, ErrResourceForbidden
+	}
 	identityKey, err := buildConnectionIdentityKey(req.EngineType, req.ConnectionInfo)
 	if err != nil {
 		return nil, err
@@ -462,6 +469,9 @@ func (s *EngineService) Update(id, tenantID uint, req *models.EngineUpdateReques
 
 	if err := s.authorizeResourceAccess(engine, tenantID); err != nil {
 		return nil, err
+	}
+	if engine.EngineType == nativeserving.Type && engine.IsBuiltin {
+		return nil, ErrResourceForbidden
 	}
 	if engine.LifecycleState == models.EngineLifecycleDeleting {
 		return nil, ErrEngineDeleting

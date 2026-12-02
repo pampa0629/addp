@@ -184,6 +184,7 @@ func SetupRouter(
 		// 瓦片服务管理 API
 		tileAPI := api.Group("/tile")
 		{
+			tileAPI.GET("/serving-engines", permission(serviceauthorization.PermissionServiceDefinitionCreate), tileServiceHandler.ListServingEngines)
 			tileAPI.POST("", permission(serviceauthorization.PermissionServiceDefinitionCreate), tileServiceHandler.CreateTileService)
 			tileAPI.GET("", permission(serviceauthorization.PermissionServiceDefinitionRead), tileServiceHandler.ListTileServices)
 			tileAPI.GET("/search", permission(serviceauthorization.PermissionServiceDefinitionRead), tileServiceHandler.SearchTileServices)

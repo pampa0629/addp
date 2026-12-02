@@ -983,11 +983,14 @@ definitions:
         type: object
       service_name:
         type: string
+      serving_engine_id:
+        type: integer
       title:
         type: string
     required:
     - first_layer
     - service_name
+    - serving_engine_id
     - title
     type: object
   github_com_addp_service_internal_models.DataQueryRequest:
@@ -1722,6 +1725,8 @@ definitions:
       protocols: {}
       service_name:
         type: string
+      serving_engine_id:
+        type: integer
       status:
         type: string
       tenant_id:
@@ -1897,6 +1902,19 @@ definitions:
         type: boolean
       version:
         type: integer
+    type: object
+  github_com_addp_service_internal_service.TileServingEngineOption:
+    properties:
+      connection_status:
+        type: string
+      id:
+        type: integer
+      name:
+        type: string
+      publications:
+        items:
+          $ref: '#/definitions/plugin.ServingPublication'
+        type: array
     type: object
   github_com_addp_service_internal_service.UpdateRuntimePolicyInput:
     properties:
@@ -2386,6 +2404,23 @@ definitions:
       name:
         type: string
       term:
+        type: string
+    type: object
+  plugin.ServingPublication:
+    properties:
+      object_type:
+        type: string
+      operations:
+        items:
+          type: string
+        type: array
+      protocol:
+        type: string
+      service_type:
+        type: string
+      source_type:
+        type: string
+      version:
         type: string
     type: object
   plugin.SourceBinding:
@@ -5220,6 +5255,12 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "503":
+          description: 绑定服务引擎不可用 | Bound serving engine unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
       summary: 创建瓦片服务 | Create tile service
       tags:
       - TileService
@@ -5279,6 +5320,12 @@ paths:
             $ref: '#/definitions/github_com_addp_service_internal_models.TileServiceLayerDTO'
         "404":
           description: 当前租户中服务不存在 | Service not found in current tenant
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: 绑定服务引擎不可用 | Bound serving engine unavailable
           schema:
             additionalProperties:
               type: string
@@ -5379,6 +5426,12 @@ paths:
             $ref: '#/definitions/github_com_addp_service_internal_models.TileServiceLayerDTO'
         "404":
           description: 当前租户中图层不存在 | Layer not found in current tenant
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: 绑定服务引擎不可用 | Bound serving engine unavailable
           schema:
             additionalProperties:
               type: string
@@ -5527,6 +5580,32 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - service.definition.read
+  /tile/serving-engines:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            properties:
+              data:
+                items:
+                  $ref: '#/definitions/github_com_addp_service_internal_service.TileServingEngineOption'
+                type: array
+            type: object
+        "503":
+          description: 服务引擎目录不可用 | Serving engine catalog unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 列出瓦片服务引擎 | List tile serving engines
+      tags:
+      - TileService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.definition.create
   /tiles/{serviceName}/{layerName}/{z}/{x}/{y}.{format}:
     get:
       description: 仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party

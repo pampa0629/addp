@@ -13,6 +13,9 @@ func ValidatePluginCapabilities(p EnginePlugin) error {
 		return fmt.Errorf("plugin cannot be nil")
 	}
 	caps := p.Capabilities()
+	if err := caps.Serving.validate(); err != nil {
+		return err
+	}
 	if err := validateWorkflowAccessCapabilities(caps.Compute); err != nil {
 		return err
 	}

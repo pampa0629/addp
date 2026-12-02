@@ -379,3 +379,41 @@ func TestRegisterRuntimeEngineReadDuringConnectionObservation(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisterNativeServingRequiresServiceRuntime(t *testing.T) {
+	db := newRuntimeRegistrationTestDB(t)
+	handler := NewEngineHandler(service.NewEngineService(repository.NewEngineRepository(db), nil, nil))
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"module":"service","status":"ready"}`))
+	}))
+	defer runtime.Close()
+	for _, tc := range []struct {
+		client  string
+		builtin bool
+		want    int
+	}{
+		{"addp-meta", true, 403}, {"addp-service", false, 403}, {"addp-service", true, 202},
+	} {
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			if err := sharedauth.SetAuthContextForGin(c, testIAMServiceActorContext("platform", tc.client)); err != nil {
+				t.Fatal(err)
+			}
+			c.Next()
+		})
+		router.POST("/runtime/engines", handler.RegisterRuntimeEngine)
+		body, err := json.Marshal(map[string]any{"engine_type": "native_serving", "name": "Native Serving", "is_builtin": tc.builtin, "connection_info": systemTestWorkflowConnectionInfo(t, runtime.URL)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/runtime/engines", bytes.NewReader(body)))
+		if rec.Code != tc.want {
+			t.Fatalf("registration %s builtin=%v: %d %s", tc.client, tc.builtin, rec.Code, rec.Body.String())
+		}
+	}
+	var stored models.Engine
+	if err := db.Where("engine_type = ?", "native_serving").First(&stored).Error; err != nil || stored.TenantID != nil || !stored.IsBuiltin || stored.RuntimeRegistrar != "addp-service" {
+		t.Fatalf("stored native instance: %#v %v", stored, err)
+	}
+}

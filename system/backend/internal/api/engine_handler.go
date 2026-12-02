@@ -13,6 +13,7 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
+	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	engineselection "github.com/addp/common/engine/selection"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	sysi18n "github.com/addp/system/i18n"
@@ -997,13 +998,24 @@ func (h *EngineHandler) RegisterRuntimeEngine(c *gin.Context) {
 	}
 
 	registrar := ""
-	if req.EngineType == "spark_workflow" && req.IsBuiltin {
-		auth, ok := middleware.IAMAuthContextFromGin(c)
-		if !ok || auth.Client.ClientID == nil || *auth.Client.ClientID != "addp-spark" {
+	requiredRegistrar := ""
+	switch {
+	case strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type):
+		if req.EngineType != nativeserving.Type || !req.IsBuiltin {
 			respondIAMError(c, commonapi.ErrForbidden)
 			return
 		}
-		registrar = *auth.Client.ClientID
+		requiredRegistrar = "addp-service"
+	case req.EngineType == "spark_workflow" && req.IsBuiltin:
+		requiredRegistrar = "addp-spark"
+	}
+	if requiredRegistrar != "" {
+		auth, ok := middleware.IAMAuthContextFromGin(c)
+		if !ok || auth.Client.ClientID == nil || *auth.Client.ClientID != requiredRegistrar {
+			respondIAMError(c, commonapi.ErrForbidden)
+			return
+		}
+		registrar = requiredRegistrar
 	}
 
 	fmt.Printf("[RegisterEngine] 📥 收到引擎注册请求: type=%s, name=%s\n", req.EngineType, req.Name)

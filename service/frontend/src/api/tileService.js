@@ -3,6 +3,10 @@ import client from './client'
 export default {
   // 瓦片服务管理 API
 
+  listServingEngines() {
+    return client.get('/service/tile/serving-engines')
+  },
+
   // 获取瓦片服务列表
   listServices(params) {
     return client.get('/service/tile', { params })

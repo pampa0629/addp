@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -36,6 +36,9 @@ func PrepareDatabase(db *gorm.DB, validate func(*models.QueryService) error) err
 		if err := AutoMigrate(tx); err != nil {
 			return err
 		}
+		if err := tx.Exec("UPDATE service.tile_services SET protocols = protocols - 'tms' WHERE jsonb_exists(protocols, 'tms')").Error; err != nil {
+			return err
+		}
 		if _, err := projectionstore.Migrate(tx, "service", "service", nil); err != nil {
 			return err
 		}
@@ -52,6 +55,14 @@ func prepareMySQL(db *gorm.DB) error {
 		if err := db.Exec(stmt).Error; err != nil {
 			return err
 		}
+	}
+	if !db.Migrator().HasColumn("tile_services", "serving_engine_id") {
+		if err := db.Exec("ALTER TABLE tile_services ADD COLUMN serving_engine_id bigint unsigned NULL").Error; err != nil {
+			return err
+		}
+	}
+	if err := db.Exec("UPDATE tile_services SET protocols = JSON_REMOVE(protocols, '$.tms') WHERE JSON_CONTAINS_PATH(protocols, 'one', '$.tms')").Error; err != nil {
+		return err
 	}
 	var legacyColumnCount int
 	if err := db.Raw("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tile_services' AND column_name = 'public_access'").Scan(&legacyColumnCount).Error; err != nil {

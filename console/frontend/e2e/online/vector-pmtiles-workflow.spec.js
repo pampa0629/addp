@@ -9,8 +9,12 @@ test.use({ locale: 'zh-CN' })
 async function verifyTileService(page, api, evidence) {
   const serviceName = evidence.run_id.replaceAll('-', '_')
   const locator = `${evidence.target_locator}&item_id=${evidence.target_item_id}`
+  const choices = await json(await api.get('/api/v1/service/tile/serving-engines'), 'list tile serving engines')
+  const native = choices.data.filter(engine => engine.connection_status === 'online' &&
+    engine.publications.some(p => p.source_type === 'pmtiles' && p.protocol === 'xyz'))
+  expect(native).toHaveLength(1)
   const published = await json(await api.post('/api/v1/service/tile', { data: {
-    service_name: serviceName, title: 'PMTiles 验收',
+    serving_engine_id: native[0].id, service_name: serviceName, title: 'PMTiles 验收',
     protocols: { xyz: { enabled: true }, ogc_tiles: { enabled: true } },
     first_layer: { layer_name: evidence.layer, title: evidence.layer, layer_type: 'static', layer_config: { source: { locator } } }
   } }), 'publish PMTiles')

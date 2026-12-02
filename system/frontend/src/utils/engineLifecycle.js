@@ -2,7 +2,7 @@
 export function canDisableExtensionEngine(engine, permitted) {
   return Boolean(permitted && engine && /^[1-9]\d*$/.test(String(engine.id)) &&
     Number.isSafeInteger(engine.version) && engine.version > 0 &&
-    engine.engine_origin === 'extension' && engine.lifecycle_state === 'active')
+    engine.engine_type !== 'native_serving' && engine.engine_origin === 'extension' && engine.lifecycle_state === 'active')
 }
 
 export function disabledEngineReadbackMatches(target, detail, listed) {

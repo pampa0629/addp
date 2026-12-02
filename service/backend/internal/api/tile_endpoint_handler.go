@@ -26,6 +26,7 @@ type TileEndpointHandler struct {
 }
 
 type tileServiceLookup interface {
+	CheckServingEngine(context.Context, *models.TileService, string) error
 	GetServiceForConsumption(serviceName string) (*models.TileService, error)
 }
 

@@ -3,10 +3,16 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
+	native "github.com/addp/common/engine/plugins/native_serving"
+	commonmodels "github.com/addp/common/models"
+	"gorm.io/gorm"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,7 +136,7 @@ func TestTilePublicationLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	svc := serviceInternal.NewTileServiceService(repository.NewTileServiceRepository(db), nil, "")
+	svc, setOnline := nativeTileTestService(t, db)
 	reader := &protocolStaticTileReader{}
 	router := tileProtocolRouter(t, svc, reader)
 	changeService := func(body string) {
@@ -180,7 +186,25 @@ func TestTilePublicationLifecycle(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	get(xyz, 200)
+	baseline := get(xyz, 200)
+	setOnline(false)
+	get(xyz, 503)
+	get(sets, 503)
+	setOnline(true)
+	if restored := get(xyz, 200); restored != baseline {
+		t.Fatal("tile changed after engine restored")
+	}
+	if err := db.Exec("UPDATE service.tile_services SET serving_engine_id = 73 WHERE id = ?", serviceID).Error; err != nil {
+		t.Fatal(err)
+	}
+	get(xyz, 503)
+	if err := svc.AttachNativeServingEngine(context.Background(), 72); err != nil {
+		t.Fatal(err)
+	}
+	get(xyz, 503)
+	if err := db.Exec("UPDATE service.tile_services SET serving_engine_id = 72 WHERE id = ?", serviceID).Error; err != nil {
+		t.Fatal(err)
+	}
 	get(ogc, 200)
 	if body := get(wmts, 200); !strings.Contains(body, "https://tiles.example.test/tiles/map/layer/") || strings.Contains(body, "internal-proxy") {
 		t.Fatalf("WMTS did not publish the configured origin: %s", body)
@@ -305,4 +329,36 @@ func protocolAuthContext(tenantID uint) commonAuth.AuthContext {
 			Type: "first_party_access_token", IssuedAt: issuedAt, ExpiresAt: issuedAt.Add(time.Hour),
 		},
 	}
+}
+
+func (s *protocolTileServiceLookup) CheckServingEngine(context.Context, *models.TileService, string) error {
+	return nil
+}
+
+func nativeTileTestService(t *testing.T, db *gorm.DB) (*serviceInternal.TileServiceService, func(bool)) {
+	var online atomic.Bool
+	online.Store(true)
+	t.Helper()
+	caps, err := plugin.MarshalEngineCapabilities((&native.Plugin{}).Capabilities())
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := commonmodels.JSONString(caps)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/system/runtime/engine-descriptors/72" {
+			http.NotFound(w, r)
+			return
+		}
+		status := "offline"
+		if online.Load() {
+			status = "online"
+		}
+		_ = json.NewEncoder(w).Encode(commonmodels.EngineRuntimeDescriptor{ID: 72, EngineType: native.Type, Name: "Native serving", IsBuiltin: true, LifecycleState: "active", ConnectionStatus: status, Capabilities: &value})
+	}))
+	t.Cleanup(server.Close)
+	svc := serviceInternal.NewTileServiceService(repository.NewTileServiceRepository(db), nil, "", client.NewSystemServiceClient(server.URL, apiRoleTestTokens{}, server.Client()))
+	if err := svc.AttachNativeServingEngine(context.Background(), 72); err != nil {
+		t.Fatal(err)
+	}
+	return svc, online.Store
 }

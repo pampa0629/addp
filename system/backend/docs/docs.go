@@ -28764,6 +28764,9 @@ const docTemplate = `{
                 "schema_version": {
                     "type": "string"
                 },
+                "serving": {
+                    "$ref": "#/definitions/plugin.ServingCapabilities"
+                },
                 "storage": {
                     "$ref": "#/definitions/plugin.StorageCapabilities"
                 }
@@ -29275,6 +29278,43 @@ const docTemplate = `{
                 },
                 "supported": {
                     "type": "boolean"
+                }
+            }
+        },
+        "plugin.ServingCapabilities": {
+            "type": "object",
+            "properties": {
+                "publications": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.ServingPublication"
+                    }
+                }
+            }
+        },
+        "plugin.ServingPublication": {
+            "type": "object",
+            "properties": {
+                "object_type": {
+                    "type": "string"
+                },
+                "operations": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "service_type": {
+                    "type": "string"
+                },
+                "source_type": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
                 }
             }
         },

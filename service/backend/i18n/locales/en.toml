@@ -22,6 +22,12 @@ other = "Service not found"
 [service.err.lookup_failed]
 other = "Failed to read service"
 
+[service.err.serving_unavailable]
+other = "The bound serving engine is unavailable"
+
+[service.err.invalid_tile_protocol]
+other = "Invalid tile protocol configuration"
+
 [service.err.inactive]
 other = "Service is not active"
 

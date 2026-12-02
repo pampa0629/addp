@@ -350,6 +350,9 @@ test('tile preview requests OGC tiles when XYZ is off and skips disabled layers'
 })
 
 async function mockPMTilesTree(page) {
+  await page.route('**/api/v1/service/tile/serving-engines', route => route.fulfill({ json: { data: [
+    { id: 72, name: 'ADDP Native Serving', connection_status: 'online' }
+  ] } }))
   const root = 'addp://engine/9/path/?type=root&node_id=2'
   const locator = 'addp://engine/9/path/roads.pmtiles?type=file&item_id=71'
   const file = { id: locator, locator, label: 'roads.pmtiles', type: 'file',
@@ -398,6 +401,7 @@ test('tile wizard submits a PMTiles locator from the structural resource tree', 
   expect(writes[0].first_layer).toMatchObject({
     layer_name: 'roads_pmtiles', title: 'Road tiles', layer_type: 'static'
   })
+  expect(writes[0].serving_engine_id).toBe(72)
   expect(writes[0].first_layer.layer_config).toEqual({ source: { locator: file.locator } })
   expect(writes[1]).toEqual(writes[0])
 })

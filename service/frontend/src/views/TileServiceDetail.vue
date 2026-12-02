@@ -14,9 +14,6 @@
             <el-tag v-if="isProtocolEnabled('ogc_tiles')" size="small" type="info">
               OGC Tiles
             </el-tag>
-            <el-tag v-if="isProtocolEnabled('tms')" size="small" type="warning">
-              TMS
-            </el-tag>
           </div>
         </div>
       </div>

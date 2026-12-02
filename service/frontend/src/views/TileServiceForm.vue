@@ -14,10 +14,20 @@
     <el-alert v-else-if="loadError" type="error" :closable="false" :title="loadError" />
 
     <!-- Step 0: 添加第一个图层 -->
-    <el-card v-if="!isEditing && currentStep === 0" class="form-card" shadow="never">
+    <el-card v-if="!isEditing && !loading && !loadError && currentStep === 0" class="form-card" shadow="never">
       <template #header>
         <span>{{ $t('service.tile.selectLayerType') }}</span>
       </template>
+
+      <el-form label-position="top">
+        <el-form-item :label="$t('service.tile.servingEngine')" required>
+          <el-select v-model="servingEngineId" :no-data-text="$t('service.tile.noServingEngines')">
+            <el-option v-for="engine in servingEngines" :key="engine.id" :value="engine.id"
+              :disabled="engine.connection_status !== 'online'"
+              :label="engine.connection_status === 'online' ? engine.name : engine.name + ' · ' + $t('service.tile.engineUnavailable')" />
+          </el-select>
+        </el-form-item>
+      </el-form>
 
       <el-radio-group v-model="layerType" class="layer-type-selector">
         <div
@@ -171,6 +181,9 @@
           <el-input v-model="form.keywords" :placeholder="$t('service.tile.keywordsPlaceholder')" />
         </el-form-item>
 
+        <el-form-item v-if="isEditing && loadedService" :label="$t('service.tile.servingEngine')">
+          <span>{{ loadedService.serving_engine_id }}</span>
+        </el-form-item>
         <el-form-item v-if="isEditing" :label="$t('service.tile.serviceEnabled')">
           <el-switch v-model="serviceEnabled" :aria-label="$t('service.tile.serviceEnabled')" />
         </el-form-item>
@@ -180,7 +193,6 @@
           <div class="protocols-config">
             <el-checkbox v-model="protocols.xyz.enabled">{{ $t('service.tile.xyzProtocol') }}</el-checkbox>
             <el-checkbox v-model="protocols.ogc_tiles.enabled">OGC Tiles API</el-checkbox>
-            <el-checkbox v-if="!isEditing" v-model="protocols.tms.enabled">TMS</el-checkbox>
           </div>
         </el-form-item>
 
@@ -286,6 +298,8 @@ export default {
   data() {
     return {
       currentStep: 0,
+      servingEngines: [],
+      servingEngineId: null,
       loading: false,
       loadError: '',
       identity: 0,
@@ -313,8 +327,7 @@ export default {
       },
       protocols: {
         xyz: { enabled: true },
-        ogc_tiles: { enabled: false },
-        tms: { enabled: false }
+        ogc_tiles: { enabled: false }
       },
       spatialMetadata: null,
       submitting: false,
@@ -337,10 +350,17 @@ export default {
         this.createAnother()
         this.submitting = false
         this.loadError = ''
-        this.loading = Boolean(id)
-        if (!id) return
-        this.currentStep = 1
+        this.loading = true
         try {
+          if (!id) {
+            const response = await tileServiceAPI.listServingEngines()
+            if (identity !== this.identity) return
+            this.servingEngines = response.data
+            const available = this.servingEngines.filter(engine => engine.connection_status === 'online')
+            this.servingEngineId = available.length === 1 ? available[0].id : null
+            return
+          }
+          this.currentStep = 1
           const service = await tileServiceAPI.getService(id)
           if (identity !== this.identity) return
           this.loadedService = service
@@ -435,7 +455,7 @@ export default {
     },
 
     validateStep0() {
-      if (!this.form.layerName || !this.form.layerTitle) {
+      if (!this.servingEngineId || !this.form.layerName || !this.form.layerTitle) {
         return false
       }
       if (this.layerType === 'dynamic') {
@@ -523,6 +543,7 @@ export default {
 
         // 构建请求数据
         const requestData = {
+          serving_engine_id: this.servingEngineId,
           service_name: this.form.serviceName,
           ...fields,
           protocols: this.protocols,
@@ -589,8 +610,7 @@ export default {
       }
       this.protocols = {
         xyz: { enabled: true },
-        ogc_tiles: { enabled: false },
-        tms: { enabled: false }
+        ogc_tiles: { enabled: false }
       }
       this.spatialMetadata = null
     },

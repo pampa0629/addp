@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"sync/atomic"
+
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/infra/database/dbtypes"
 	commonJSON "github.com/addp/common/jsonmap"
@@ -17,14 +19,16 @@ import (
 // ============================================================================
 
 type TileServiceService struct {
+	nativeID   atomic.Uint64
+	system     *commonClient.SystemServiceClient
 	repo       *repository.TileServiceRepository
 	metaClient *commonClient.MetaClient
 	baseURL    string // 服务的基础URL（用于构建端点）
 }
 
-func NewTileServiceService(repo *repository.TileServiceRepository, metaClient *commonClient.MetaClient, baseURL string) *TileServiceService {
+func NewTileServiceService(repo *repository.TileServiceRepository, metaClient *commonClient.MetaClient, baseURL string, system *commonClient.SystemServiceClient) *TileServiceService {
 	return &TileServiceService{
-		repo:       repo,
+		repo: repo, system: system,
 		metaClient: metaClient,
 		baseURL:    baseURL,
 	}
@@ -38,6 +42,12 @@ func NewTileServiceService(repo *repository.TileServiceRepository, metaClient *c
 func (s *TileServiceService) CreateService(ctx context.Context, req *models.CreateTileServiceRequest, tenantID uint, createdBy uint) (*models.TileServiceDTO, error) {
 	if req.FirstLayer == nil {
 		return nil, errors.New("first_layer is required")
+	}
+	if err := validateTileSwitches(req.Protocols); err != nil {
+		return nil, err
+	}
+	if err := s.requireLayerEngine(ctx, tenantID, req.ServingEngineID, req.FirstLayer.LayerType); err != nil {
+		return nil, err
 	}
 	if err := s.normalizeLayerConfig(ctx, tenantID, req.FirstLayer.LayerType, req.FirstLayer.LayerConfig); err != nil {
 		return nil, fmt.Errorf("invalid first layer config: %w", err)
@@ -58,13 +68,14 @@ func (s *TileServiceService) CreateService(ctx context.Context, req *models.Crea
 
 	// 创建服务模型
 	service := &models.TileService{
-		TenantID:    tenantID,
-		ServiceName: req.ServiceName,
-		Title:       req.Title,
-		Description: req.Description,
-		Keywords:    dbtypes.StringArray(req.Keywords),
-		DefaultSRID: defaultSRID,
-		Protocols:   protocols,
+		ServingEngineID: req.ServingEngineID,
+		TenantID:        tenantID,
+		ServiceName:     req.ServiceName,
+		Title:           req.Title,
+		Description:     req.Description,
+		Keywords:        dbtypes.StringArray(req.Keywords),
+		DefaultSRID:     defaultSRID,
+		Protocols:       protocols,
 
 		Status:    "active",
 		CreatedBy: createdBy,
@@ -172,6 +183,9 @@ func (s *TileServiceService) UpdateService(id, tenantID uint, req *models.Update
 		updates["keywords"] = dbtypes.StringArray(req.Keywords)
 	}
 	if req.Protocols != nil {
+		if err := validateTileSwitches(req.Protocols); err != nil {
+			return nil, err
+		}
 		// 合并现有协议配置和新配置
 		currentProtocols := service.Protocols
 		if currentProtocols == nil {
@@ -230,6 +244,9 @@ func (s *TileServiceService) AddLayer(ctx context.Context, serviceID, tenantID u
 	}
 
 	// 3. 验证图层配置
+	if err := s.requireLayerEngine(ctx, tenantID, serviceModel.ServingEngineID, req.LayerType); err != nil {
+		return nil, err
+	}
 	if err := s.normalizeLayerConfig(ctx, serviceModel.TenantID, req.LayerType, req.LayerConfig); err != nil {
 		return nil, fmt.Errorf("invalid layer config: %w", err)
 	}
@@ -309,6 +326,9 @@ func (s *TileServiceService) UpdateLayer(ctx context.Context, layerID, serviceID
 		serviceModel, err := s.repo.GetServiceByIDAndTenant(serviceID, tenantID)
 		if err != nil {
 			return nil, fmt.Errorf("get layer service failed: %w", err)
+		}
+		if err := s.requireLayerEngine(ctx, tenantID, serviceModel.ServingEngineID, layer.LayerType); err != nil {
+			return nil, err
 		}
 		if err := s.normalizeLayerConfig(ctx, serviceModel.TenantID, layer.LayerType, req.LayerConfig); err != nil {
 			return nil, fmt.Errorf("invalid layer config: %w", err)
@@ -402,9 +422,6 @@ func (s *TileServiceService) buildProtocolsConfig(userProtocols map[string]inter
 			"enabled": false,
 			"version": "1.0",
 		},
-		"tms": map[string]interface{}{
-			"enabled": false,
-		},
 	}
 
 	// 用户自定义的协议配置覆盖默认值
@@ -428,15 +445,16 @@ func (s *TileServiceService) buildProtocolsConfig(userProtocols map[string]inter
 // convertToDTO 将服务模型转换为 DTO
 func (s *TileServiceService) convertToDTO(service *models.TileService) *models.TileServiceDTO {
 	dto := &models.TileServiceDTO{
-		ID:          service.ID,
-		TenantID:    service.TenantID,
-		ServiceName: service.ServiceName,
-		Title:       service.Title,
-		Description: service.Description,
-		Keywords:    []string(service.Keywords),
-		DefaultSRID: service.DefaultSRID,
-		Extent:      service.Extent,
-		Protocols:   service.Protocols,
+		ServingEngineID: service.ServingEngineID,
+		ID:              service.ID,
+		TenantID:        service.TenantID,
+		ServiceName:     service.ServiceName,
+		Title:           service.Title,
+		Description:     service.Description,
+		Keywords:        []string(service.Keywords),
+		DefaultSRID:     service.DefaultSRID,
+		Extent:          service.Extent,
+		Protocols:       service.Protocols,
 
 		Status:       service.Status,
 		ErrorMessage: service.ErrorMessage,

@@ -33,7 +33,7 @@
 - 恢复 `deleted` Engine Instance 必须由用户显式确认并提交完整连接配置，确认仍为同一实际引擎；System 检查地址未被其他非删除实例占用，使用新凭据重新生成能力，将生命周期置为 `active`、连通性置为 `unknown`，再异步检测。恢复沿用原 `engine_id`，因此仍引用该 ID 的旧任务和配置可在实例重新 `online` 后恢复可执行。若用户要绑定不同实际引擎，必须创建新 Engine Instance，再由 owner 校验能力并原子重绑。ResourceLocator 重绑定保留 path/type，清除旧 Meta `node_id/item_id`。
 - 用户登记的 Engine Instance 归当前 Tenant，不归登记人。`created_by` 只记录审计来源，不能成为后续读取、写入、DDL 或执行授权依据。
 - 物理表、文件或对象的访问规则归 System 引擎访问控制领域唯一维护，作为已确认、待实现的职责扩展；不是 System IAM 的全平台中央业务 ACL。访问模块执行同一源数据规则，专业业务对象的授权仍归各自 owner。接入主体、业务确认、授权办理及责任移交的目标规则见 [授权上下文规范 5.5](../spec/addp授权上下文规范.md#55-目录责任业务授权决定与源数据授权)。
-- `tenant_id=NULL` 只允许平台共享的内置计算或服务引擎实例。共享实例按调用归属使用当前 Tenant 的授权；实例登记不授予源数据访问权。ADDP 原生服务引擎首期与 Service 同进程部署，由 System 登记实例身份。项目采购和自建的服务引擎按 Tenant 登记。
+- `tenant_id=NULL` 只允许平台共享的内置计算或服务引擎实例。共享实例按调用归属使用当前 Tenant 的授权；实例登记不授予源数据访问权。ADDP 原生服务引擎首期与 Service 同进程部署，由 System 登记实例身份。项目采购和自建的服务引擎按 Tenant 登记。共享原生服务引擎由 Service 的平台运行身份登记，全局启停归平台运维。租户可以查看并使用该实例，只能通过本租户的 Service 管理入口停用自己有管理权的服务；租户管理接口拒绝改写共享原生实例。
 - `inference_runtime` Engine Instance 绑定一个确定的 Inference Runtime 服务端点，而不是一个在线厂商账号或模型端点。Provider Connection、Model Deployment 和 Model Profile 归 Inference owner，不进入 `system.engines`。
 
 ### 模块启动独立性

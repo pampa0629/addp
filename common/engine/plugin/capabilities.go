@@ -33,6 +33,7 @@ type EngineCapabilities struct {
 	EngineFamily     string                 `json:"engine_family"`
 	InstanceOverview bool                   `json:"instance_overview,omitempty"`
 	Storage          *StorageCapabilities   `json:"storage,omitempty"`
+	Serving          *ServingCapabilities   `json:"serving,omitempty"`
 	Compute          *ComputeCapabilities   `json:"compute,omitempty"`
 	Limits           *EngineLimits          `json:"limits,omitempty"`
 	Extensions       map[string]interface{} `json:"extensions,omitempty"`
@@ -385,6 +386,9 @@ type InferenceCapability struct {
 }
 
 func MarshalEngineCapabilities(capabilities EngineCapabilities) (string, error) {
+	if err := capabilities.Serving.validate(); err != nil {
+		return "", err
+	}
 	if err := validateWorkflowAccessCapabilities(capabilities.Compute); err != nil {
 		return "", err
 	}
@@ -408,6 +412,9 @@ func ParseEngineCapabilities(capabilitiesJSON string) (*EngineCapabilities, erro
 
 	var capabilities EngineCapabilities
 	if err := json.Unmarshal([]byte(capabilitiesJSON), &capabilities); err != nil {
+		return nil, err
+	}
+	if err := capabilities.Serving.validate(); err != nil {
 		return nil, err
 	}
 	if err := validateWorkflowAccessCapabilities(capabilities.Compute); err != nil {

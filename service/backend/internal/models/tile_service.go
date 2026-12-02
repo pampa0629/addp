@@ -12,20 +12,21 @@ import (
 
 // TileService 瓦片服务主表模型
 type TileService struct {
-	ID           uint                `gorm:"primarykey" json:"id"`
-	TenantID     uint                `gorm:"not null;index:idx_tile_services_tenant" json:"tenant_id"`
-	ServiceName  string              `gorm:"type:varchar(255);not null;uniqueIndex:unique_tile_service_name" json:"service_name"`
-	Title        string              `gorm:"type:varchar(255);not null" json:"title"`
-	Description  string              `gorm:"type:text" json:"description"`
-	Keywords     dbtypes.StringArray `gorm:"type:text[]" json:"keywords"`
-	DefaultSRID  int                 `gorm:"column:default_srid;type:integer;default:3857" json:"default_srid"`
-	Extent       JSONB               `gorm:"type:jsonb" json:"extent"`
-	Protocols    JSONB               `gorm:"type:jsonb;not null" json:"protocols"`
-	Status       string              `gorm:"type:varchar(50);default:'active'" json:"status"`
-	ErrorMessage string              `gorm:"type:text" json:"error_message"`
-	CreatedBy    uint                `gorm:"not null" json:"created_by"`
-	CreatedAt    time.Time           `json:"created_at"`
-	UpdatedAt    time.Time           `json:"updated_at"`
+	ServingEngineID uint                `gorm:"column:serving_engine_id" json:"serving_engine_id"`
+	ID              uint                `gorm:"primarykey" json:"id"`
+	TenantID        uint                `gorm:"not null;index:idx_tile_services_tenant" json:"tenant_id"`
+	ServiceName     string              `gorm:"type:varchar(255);not null;uniqueIndex:unique_tile_service_name" json:"service_name"`
+	Title           string              `gorm:"type:varchar(255);not null" json:"title"`
+	Description     string              `gorm:"type:text" json:"description"`
+	Keywords        dbtypes.StringArray `gorm:"type:text[]" json:"keywords"`
+	DefaultSRID     int                 `gorm:"column:default_srid;type:integer;default:3857" json:"default_srid"`
+	Extent          JSONB               `gorm:"type:jsonb" json:"extent"`
+	Protocols       JSONB               `gorm:"type:jsonb;not null" json:"protocols"`
+	Status          string              `gorm:"type:varchar(50);default:'active'" json:"status"`
+	ErrorMessage    string              `gorm:"type:text" json:"error_message"`
+	CreatedBy       uint                `gorm:"not null" json:"created_by"`
+	CreatedAt       time.Time           `json:"created_at"`
+	UpdatedAt       time.Time           `json:"updated_at"`
 
 	// 关联：图层列表（用于 Preload）
 	Layers []TileServiceLayer `gorm:"foreignKey:ServiceID" json:"layers,omitempty"`
@@ -115,22 +116,23 @@ func (tsl *TileServiceLayer) GetEngineID() uint {
 
 // TileServiceDTO 瓦片服务响应 DTO
 type TileServiceDTO struct {
-	ID           uint                  `json:"id"`
-	TenantID     uint                  `json:"tenant_id"`
-	ServiceName  string                `json:"service_name"`
-	Title        string                `json:"title"`
-	Description  string                `json:"description"`
-	Keywords     []string              `json:"keywords"`
-	DefaultSRID  int                   `json:"default_srid"`
-	Extent       interface{}           `json:"extent"`
-	Protocols    interface{}           `json:"protocols"`
-	Status       string                `json:"status"`
-	ErrorMessage string                `json:"error_message,omitempty"`
-	CreatedBy    uint                  `json:"created_by"`
-	CreatedAt    time.Time             `json:"created_at"`
-	UpdatedAt    time.Time             `json:"updated_at"`
-	Layers       []TileServiceLayerDTO `json:"layers,omitempty"`
-	Endpoints    map[string]string     `json:"endpoints,omitempty"` // 服务端点 URL
+	ServingEngineID uint                  `json:"serving_engine_id"`
+	ID              uint                  `json:"id"`
+	TenantID        uint                  `json:"tenant_id"`
+	ServiceName     string                `json:"service_name"`
+	Title           string                `json:"title"`
+	Description     string                `json:"description"`
+	Keywords        []string              `json:"keywords"`
+	DefaultSRID     int                   `json:"default_srid"`
+	Extent          interface{}           `json:"extent"`
+	Protocols       interface{}           `json:"protocols"`
+	Status          string                `json:"status"`
+	ErrorMessage    string                `json:"error_message,omitempty"`
+	CreatedBy       uint                  `json:"created_by"`
+	CreatedAt       time.Time             `json:"created_at"`
+	UpdatedAt       time.Time             `json:"updated_at"`
+	Layers          []TileServiceLayerDTO `json:"layers,omitempty"`
+	Endpoints       map[string]string     `json:"endpoints,omitempty"` // 服务端点 URL
 }
 
 // TileServiceLayerDTO 瓦片服务图层响应 DTO
@@ -154,13 +156,14 @@ type TileServiceLayerDTO struct {
 
 // CreateTileServiceRequest 创建瓦片服务请求
 type CreateTileServiceRequest struct {
-	ServiceName string                  `json:"service_name" binding:"required"`
-	Title       string                  `json:"title" binding:"required"`
-	Description string                  `json:"description"`
-	Keywords    []string                `json:"keywords"`
-	DefaultSRID int                     `json:"default_srid"` // 默认 3857
-	Protocols   map[string]interface{}  `json:"protocols"`
-	FirstLayer  *CreateTileLayerRequest `json:"first_layer" binding:"required"` // 第一个图层（必需）
+	ServingEngineID uint                    `json:"serving_engine_id" binding:"required"`
+	ServiceName     string                  `json:"service_name" binding:"required"`
+	Title           string                  `json:"title" binding:"required"`
+	Description     string                  `json:"description"`
+	Keywords        []string                `json:"keywords"`
+	DefaultSRID     int                     `json:"default_srid"` // 默认 3857
+	Protocols       map[string]interface{}  `json:"protocols"`
+	FirstLayer      *CreateTileLayerRequest `json:"first_layer" binding:"required"` // 第一个图层（必需）
 }
 
 // CreateTileLayerRequest 创建图层请求

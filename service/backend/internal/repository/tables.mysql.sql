@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS tile_services (
     `created_by` bigint NOT NULL,
     `created_at` datetime(6),
     `updated_at` datetime(6),
+    `serving_engine_id` bigint unsigned NULL,
     PRIMARY KEY (id),
     KEY idx_tile_services_tenant (tenant_id),
     UNIQUE KEY unique_tile_service_name (service_name)

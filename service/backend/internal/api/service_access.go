@@ -93,5 +93,8 @@ func publishedTileService(c *gin.Context, lookup tileServiceLookup, protocol til
 		return reject(http.StatusNotFound, "ServiceNotFound", servicei18n.MsgServiceNotFound)
 	}
 
+	if err := lookup.CheckServingEngine(c.Request.Context(), svc, string(protocol)); err != nil {
+		return reject(http.StatusServiceUnavailable, "ServiceUnavailable", servicei18n.MsgServingUnavailable)
+	}
 	return svc, true
 }

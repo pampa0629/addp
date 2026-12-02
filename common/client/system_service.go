@@ -277,15 +277,18 @@ func (c *SystemServiceClient) RegisterRuntimeEngine(ctx context.Context, request
 }
 
 // RegisterRuntimeEngineWithRetry starts a non-blocking registration loop and stops after
-// the first successful idempotent registration or when ctx is cancelled.
+// the first successful idempotent registration or when ctx is cancelled. The buffered
+// channel returns the registered instance ID once, then closes.
 func (c *SystemServiceClient) RegisterRuntimeEngineWithRetry(
 	ctx context.Context,
 	request *models.CapabilityRegistrationRequest,
 	initialRetryInterval time.Duration,
 	maxRetryInterval time.Duration,
-) {
+) <-chan uint {
+	registered := make(chan uint, 1)
 	started := time.Now().UTC()
 	go func() {
+		defer close(registered)
 		if request == nil {
 			return
 		}
@@ -298,6 +301,7 @@ func (c *SystemServiceClient) RegisterRuntimeEngineWithRetry(
 		retryInterval := initialRetryInterval
 		for {
 			if engineID, err := c.RegisterRuntimeEngine(ctx, request); err == nil {
+				registered <- engineID
 				log.Printf("%s runtime engine registration succeeded", request.EngineType)
 				kind := strings.TrimSuffix(request.EngineType, "_runtime")
 				if kind == "inference" || kind == "duckdb" {
@@ -328,6 +332,7 @@ func (c *SystemServiceClient) RegisterRuntimeEngineWithRetry(
 			}
 		}
 	}()
+	return registered
 }
 
 func (c *SystemServiceClient) renewComputeMetrics(ctx context.Context, engineID uint, kind string, started time.Time) {

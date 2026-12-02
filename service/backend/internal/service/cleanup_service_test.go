@@ -231,6 +231,7 @@ func newServiceCleanupTestDB(t *testing.T) *gorm.DB {
 			updated_at DATETIME
 		)`,
 		`CREATE TABLE service.tile_services (
+			serving_engine_id INTEGER,
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			tenant_id INTEGER NOT NULL,
 			service_name TEXT NOT NULL,

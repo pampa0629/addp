@@ -6529,6 +6529,8 @@ definitions:
         $ref: '#/definitions/plugin.EngineLimits'
       schema_version:
         type: string
+      serving:
+        $ref: '#/definitions/plugin.ServingCapabilities'
       storage:
         $ref: '#/definitions/plugin.StorageCapabilities'
     type: object
@@ -6864,6 +6866,30 @@ definitions:
         type: array
       supported:
         type: boolean
+    type: object
+  plugin.ServingCapabilities:
+    properties:
+      publications:
+        items:
+          $ref: '#/definitions/plugin.ServingPublication'
+        type: array
+    type: object
+  plugin.ServingPublication:
+    properties:
+      object_type:
+        type: string
+      operations:
+        items:
+          type: string
+        type: array
+      protocol:
+        type: string
+      service_type:
+        type: string
+      source_type:
+        type: string
+      version:
+        type: string
     type: object
   plugin.StorageCapabilities:
     properties:

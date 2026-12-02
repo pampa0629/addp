@@ -28,6 +28,8 @@ const (
 	MsgInvalidRefID                  = "service.err.invalid_ref_id"
 	MsgServiceNotFound               = "service.err.not_found"
 	MsgServiceLookupFailed           = "service.err.lookup_failed"
+	MsgTileProtocolInvalid           = "service.err.invalid_tile_protocol"
+	MsgServingUnavailable            = "service.err.serving_unavailable"
 	MsgServiceInactive               = "service.err.inactive"
 	MsgRESTAPIDisabled               = "service.err.rest_api_disabled"
 	MsgSnapshotCheckFailed           = "service.err.snapshot_check_failed"

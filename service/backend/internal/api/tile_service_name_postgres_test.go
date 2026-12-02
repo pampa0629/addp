@@ -84,7 +84,8 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 	// request back to a savepoint to inspect the winner in the test transaction.
 	rollback := errors.New("roll back request")
 	err = tx.Transaction(func(requestDB *gorm.DB) error {
-		h := NewTileServiceHandler(service.NewTileServiceService(repository.NewTileServiceRepository(requestDB), nil, ""))
+		svc, _ := nativeTileTestService(t, requestDB)
+		h := NewTileServiceHandler(svc)
 		r := gin.New()
 		r.POST("/tile", func(c *gin.Context) {
 			if err := authmiddleware.SetAuthContextForGin(c, testTenantUserAuthContext(t, 8)); err != nil {
@@ -92,7 +93,7 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 			}
 			h.CreateTileService(c)
 		})
-		req := httptest.NewRequest(http.MethodPost, "/tile", strings.NewReader(`{"service_name":"roads","title":"New","first_layer":{"layer_name":"new","title":"New","layer_type":"dynamic","layer_config":{"source":{"engine_id":1,"schema":"s","table":"t","geometry_column":"geom","srid":3857}}}}`))
+		req := httptest.NewRequest(http.MethodPost, "/tile", strings.NewReader(`{"serving_engine_id":72,"service_name":"roads","title":"New","first_layer":{"layer_name":"new","title":"New","layer_type":"dynamic","layer_config":{"source":{"engine_id":1,"schema":"s","table":"t","geometry_column":"geom","srid":3857}}}}`))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)

@@ -52,9 +52,6 @@
                 <span v-if="isProtocolEnabled(service, 'ogc_tiles')" class="badge badge-info" title="OGC Tiles API">
                   OGC
                 </span>
-                <span v-if="isProtocolEnabled(service, 'tms')" class="badge badge-info" title="TMS">
-                  TMS
-                </span>
               </div>
             </td>
             <td>

@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	authmiddleware "github.com/addp/common/middleware/auth"
-	"github.com/addp/service/internal/repository"
-	"github.com/addp/service/internal/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -29,7 +27,7 @@ func tileProtocolTestDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { connection.Close() })
 	for _, statement := range []string{
 		`ATTACH DATABASE ':memory:' AS service`,
-		`CREATE TABLE service.tile_services (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, service_name TEXT NOT NULL, title TEXT NOT NULL, protocols JSON, status TEXT, public_access BOOLEAN, created_by INTEGER, updated_at DATETIME)`,
+		`CREATE TABLE service.tile_services (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, serving_engine_id INTEGER, service_name TEXT NOT NULL, title TEXT NOT NULL, protocols JSON, status TEXT, public_access BOOLEAN, created_by INTEGER, updated_at DATETIME)`,
 		`CREATE TABLE service.tile_service_layers (id INTEGER PRIMARY KEY, service_id INTEGER NOT NULL, layer_name TEXT NOT NULL, title TEXT NOT NULL, layer_type TEXT NOT NULL, layer_config JSON, enabled BOOLEAN, updated_at DATETIME)`,
 	} {
 		if err := db.Exec(statement).Error; err != nil {
@@ -49,7 +47,7 @@ func TestTileManagementChecksTenantAndLayerParent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	svc := service.NewTileServiceService(repository.NewTileServiceRepository(db), nil, "")
+	svc, _ := nativeTileTestService(t, db)
 	handler := NewTileServiceHandler(svc)
 	reader := &protocolStaticTileReader{}
 	tiles := NewTileEndpointHandler(svc, reader, nil, nil)

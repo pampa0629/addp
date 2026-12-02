@@ -1825,6 +1825,7 @@
           "mongodbExtendedJsonl": "MongoDB Canonical Extended JSON Lines"
         },
         "engineFamily": {
+          "serving": "服务发布",
           "compute": "计算引擎",
           "tabular": "表格数据",
           "object": "对象存储",

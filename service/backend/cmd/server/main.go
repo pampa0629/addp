@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -15,10 +16,12 @@ import (
 	commonConfig "github.com/addp/common/config"
 	"github.com/addp/common/dataprotection/projectionstore"
 	_ "github.com/addp/common/engine/plugins/builtin/general"
+	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	"github.com/addp/common/events"
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/database"
 	"github.com/addp/common/logger"
+	commonmodels "github.com/addp/common/models"
 	"github.com/addp/common/modulelifecycle"
 	commonScheduler "github.com/addp/common/scheduler"
 	"github.com/addp/common/schema"
@@ -164,7 +167,7 @@ func main() {
 	registeredServiceService := serviceInternal.NewRegisteredServiceService(registeredServiceRepo, publishedOrigin)
 
 	// 瓦片服务
-	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin)
+	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin, systemServiceClient)
 
 	// 初始化 MinIO 客户端（用于瓦片存储）
 	minioClient, err := minio.New(cfg.MinioEndpoint, &minio.Options{
@@ -250,6 +253,20 @@ func main() {
 				},
 			},
 		})
+		if port, err := strconv.Atoi(cfg.Port); err == nil {
+			registeredEngine := systemServiceClient.RegisterRuntimeEngineWithRetry(runtimeContext, &commonmodels.CapabilityRegistrationRequest{
+				Name: "ADDP Native Serving", EngineType: nativeserving.Type, IsBuiltin: true,
+				ConnectionInfo: map[string]interface{}{"protocol": "http", "host": serviceHost, "port": port},
+			}, time.Second, 30*time.Second)
+			go func() {
+				if id, ok := <-registeredEngine; ok {
+					if err := tileServiceService.AttachNativeServingEngine(runtimeContext, id); err != nil {
+						log.Printf("native serving binding initialization failed: %v", err)
+					}
+				}
+			}()
+		}
+
 		lifecycleController.AttachRegistration(registration)
 		modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
 	}

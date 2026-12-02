@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -230,4 +231,9 @@ func (r *TileServiceRepository) CountLayersByService(serviceID uint) (int64, err
 	var count int64
 	err := r.db.Model(&models.TileServiceLayer{}).Where("service_id = ?", serviceID).Count(&count).Error
 	return count, err
+}
+
+// BindUnassignedNativeServices writes the first native serving binding for historical tile definitions.
+func (r *TileServiceRepository) BindUnassignedNativeServices(ctx context.Context, id uint) error {
+	return r.db.WithContext(ctx).Model(&models.TileService{}).Where("serving_engine_id IS NULL").UpdateColumn("serving_engine_id", id).Error
 }

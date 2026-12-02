@@ -22,6 +22,12 @@ other = "服务不存在"
 [service.err.lookup_failed]
 other = "读取服务失败"
 
+[service.err.serving_unavailable]
+other = "绑定的服务引擎当前不可用"
+
+[service.err.invalid_tile_protocol]
+other = "无效的瓦片协议配置"
+
 [service.err.inactive]
 other = "服务当前未启用"
 

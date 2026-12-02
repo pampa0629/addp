@@ -1753,3 +1753,31 @@ func TestConnectionSpecRemovalDoesNotExposeOrReintroduceOldFields(t *testing.T) 
 		t.Fatal("read or merge changed stored configuration")
 	}
 }
+
+func TestNativeServingVisibleAcrossTenantsAndImmutableToTenants(t *testing.T) {
+	repo := newEngineServiceTestRepository(t)
+	s := NewEngineService(repo, nil, nil)
+	engine := &models.Engine{
+		Name: "ADDP Native Serving", EngineType: "native_serving", EngineOrigin: "extension",
+		IsBuiltin: true, LifecycleState: models.EngineLifecycleActive, ConnectionStatus: "online",
+	}
+	if err := repo.Create(engine); err != nil {
+		t.Fatal(err)
+	}
+	disabled := models.EngineLifecycleDisabled
+	for _, tenant := range []uint{7, 8} {
+		if _, err := s.GetRuntimeDescriptor(engine.ID, tenant); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Update(engine.ID, tenant, &models.EngineUpdateRequest{Version: 1, LifecycleState: &disabled}); !errors.Is(err, ErrResourceForbidden) {
+			t.Fatalf("tenant %d update: %v", tenant, err)
+		}
+		if _, _, err := s.Create(&models.EngineCreateRequest{EngineType: "native_serving"}, 1, tenant); !errors.Is(err, ErrResourceForbidden) {
+			t.Fatalf("tenant %d create: %v", tenant, err)
+		}
+	}
+	stored, err := repo.GetByID(engine.ID)
+	if err != nil || stored.LifecycleState != models.EngineLifecycleActive || stored.Version != engine.Version {
+		t.Fatalf("shared state after tenant update: %#v, %v", stored, err)
+	}
+}

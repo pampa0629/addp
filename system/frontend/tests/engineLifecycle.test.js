@@ -4,6 +4,7 @@ import { canDisableExtensionEngine, disabledEngineReadbackMatches } from '../src
 const engine = { id: '9007199254740993', name: 'Math', engine_origin: 'extension', lifecycle_state: 'active', version: 7 }
 describe('extension lifecycle confirmation boundary', () => {
   it('allows built-in extensions while preserving the existing permission and registration boundaries', () => {
+    expect(canDisableExtensionEngine({ ...engine, engine_type: 'native_serving', is_builtin: true }, true)).toBe(false)
     expect(canDisableExtensionEngine({ ...engine, is_builtin: true }, true)).toBe(true)
     expect(canDisableExtensionEngine({ ...engine, is_builtin: false }, true)).toBe(true)
     expect(canDisableExtensionEngine(engine, false)).toBe(false)

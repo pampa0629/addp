@@ -4191,6 +4191,15 @@ const docTemplate = `{
                                 "type": "string"
                             }
                         }
+                    },
+                    "503": {
+                        "description": "绑定服务引擎不可用 | Bound serving engine unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     }
                 },
                 "x-addp-auth-mode": "permission",
@@ -4280,6 +4289,15 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "当前租户中服务不存在 | Service not found in current tenant",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "绑定服务引擎不可用 | Bound serving engine unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -4386,6 +4404,15 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "当前租户中图层不存在 | Layer not found in current tenant",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "绑定服务引擎不可用 | Bound serving engine unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -4519,6 +4546,46 @@ const docTemplate = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "service.definition.read"
+                ]
+            }
+        },
+        "/tile/serving-engines": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "TileService"
+                ],
+                "summary": "列出瓦片服务引擎 | List tile serving engines",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/definitions/github_com_addp_service_internal_service.TileServingEngineOption"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "服务引擎目录不可用 | Serving engine catalog unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.create"
                 ]
             }
         },
@@ -6240,6 +6307,7 @@ const docTemplate = `{
             "required": [
                 "first_layer",
                 "service_name",
+                "serving_engine_id",
                 "title"
             ],
             "properties": {
@@ -6270,6 +6338,9 @@ const docTemplate = `{
                 },
                 "service_name": {
                     "type": "string"
+                },
+                "serving_engine_id": {
+                    "type": "integer"
                 },
                 "title": {
                     "type": "string"
@@ -7348,6 +7419,9 @@ const docTemplate = `{
                 "service_name": {
                     "type": "string"
                 },
+                "serving_engine_id": {
+                    "type": "integer"
+                },
                 "status": {
                     "type": "string"
                 },
@@ -7597,6 +7671,26 @@ const docTemplate = `{
                 },
                 "version": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_service_internal_service.TileServingEngineOption": {
+            "type": "object",
+            "properties": {
+                "connection_status": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "publications": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.ServingPublication"
+                    }
                 }
             }
         },
@@ -8354,6 +8448,32 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "term": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.ServingPublication": {
+            "type": "object",
+            "properties": {
+                "object_type": {
+                    "type": "string"
+                },
+                "operations": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "service_type": {
+                    "type": "string"
+                },
+                "source_type": {
+                    "type": "string"
+                },
+                "version": {
                     "type": "string"
                 }
             }

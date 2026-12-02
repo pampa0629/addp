@@ -39,6 +39,7 @@ func NewTileServiceHandler(tileServiceService *service.TileServiceService) *Tile
 // @Param body body models.CreateTileServiceRequest true "创建瓦片服务请求 | Create tile service request"
 // @Success 201 {object} models.TileServiceDTO "已创建的瓦片服务 | Created tile service"
 // @Failure 409 {object} map[string]string "瓦片服务名已被占用 | Tile service name already in use"
+// @Failure 503 {object} map[string]string "绑定服务引擎不可用 | Bound serving engine unavailable"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["service.definition.create"]
 // @Router /tile [post]
@@ -58,12 +59,20 @@ func (h *TileServiceHandler) CreateTileService(c *gin.Context) {
 	)
 	if err != nil {
 		// 根据错误类型返回不同状态码
+		if errors.Is(err, service.ErrTileProtocol) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgTileProtocolInvalid)})
+			return
+		}
 		if errors.Is(err, commonapi.ErrConflict) {
 			c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, servicei18n.MsgServiceNameExists)})
 			return
 		}
 		if err.Error() == "first_layer is required" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgLayerRequired)})
+			return
+		}
+		if errors.Is(err, service.ErrServingUnavailable) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, servicei18n.MsgServingUnavailable)})
 			return
 		}
 		// 其他错误返回 500
@@ -250,6 +259,10 @@ func (h *TileServiceHandler) UpdateTileService(c *gin.Context) {
 	// 3. 调用服务层更新瓦片服务
 	tileServiceDTO, err := h.tileServiceService.UpdateService(uint(id), tenantIDValue(c), &req)
 	if err != nil {
+		if errors.Is(err, service.ErrTileProtocol) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgTileProtocolInvalid)})
+			return
+		}
 		if errors.Is(err, commonapi.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Service not found"})
 			return
@@ -308,6 +321,7 @@ func (h *TileServiceHandler) DeleteTileService(c *gin.Context) {
 // @Param body body models.CreateTileLayerRequest true "创建图层请求 | Create layer request"
 // @Success 201 {object} models.TileServiceLayerDTO "已创建的图层 | Created layer"
 // @Failure 404 {object} map[string]string "当前租户中服务不存在 | Service not found in current tenant"
+// @Failure 503 {object} map[string]string "绑定服务引擎不可用 | Bound serving engine unavailable"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["service.definition.update"]
 // @Router /tile-layers/{serviceId} [post]
@@ -330,6 +344,10 @@ func (h *TileServiceHandler) AddLayer(c *gin.Context) {
 	// 3. 调用服务层添加图层
 	layerDTO, err := h.tileServiceService.AddLayer(c.Request.Context(), uint(serviceID), tenantIDValue(c), &req)
 	if err != nil {
+		if errors.Is(err, service.ErrServingUnavailable) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, servicei18n.MsgServingUnavailable)})
+			return
+		}
 		if errors.Is(err, commonapi.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Service not found"})
 			return
@@ -421,6 +439,7 @@ func (h *TileServiceHandler) ListLayers(c *gin.Context) {
 // @Param body body models.UpdateTileLayerRequest true "更新图层请求 | Update layer request"
 // @Success 200 {object} models.TileServiceLayerDTO "已更新的图层 | Updated layer"
 // @Failure 404 {object} map[string]string "当前租户中图层不存在 | Layer not found in current tenant"
+// @Failure 503 {object} map[string]string "绑定服务引擎不可用 | Bound serving engine unavailable"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["service.definition.update"]
 // @Router /tile-layers/{serviceId}/{layerId} [put]
@@ -447,6 +466,10 @@ func (h *TileServiceHandler) UpdateLayer(c *gin.Context) {
 	// 3. 调用服务层更新图层
 	layerDTO, err := h.tileServiceService.UpdateLayer(c.Request.Context(), uint(layerID), serviceID, tenantIDValue(c), &req)
 	if err != nil {
+		if errors.Is(err, service.ErrServingUnavailable) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, servicei18n.MsgServingUnavailable)})
+			return
+		}
 		if errors.Is(err, commonapi.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Layer not found"})
 			return
@@ -504,4 +527,22 @@ func tileServiceID(c *gin.Context) (uint, bool) {
 		return 0, false
 	}
 	return uint(id), true
+}
+
+// ListServingEngines lists tile publishing choices for the current tenant.
+// @Summary 列出瓦片服务引擎 | List tile serving engines
+// @Tags TileService
+// @Produce json
+// @Success 200 {object} object{data=[]service.TileServingEngineOption}
+// @Failure 503 {object} map[string]string "服务引擎目录不可用 | Serving engine catalog unavailable"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.create"]
+// @Router /tile/serving-engines [get]
+func (h *TileServiceHandler) ListServingEngines(c *gin.Context) {
+	options, err := h.tileServiceService.ListServingEngines(c.Request.Context(), tenantIDValue(c))
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, servicei18n.MsgServingUnavailable)})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": options})
 }
