@@ -54,6 +54,27 @@ func TestModuleRegistryAgainstMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Run("upgrade registry and report log sources", func(t *testing.T) {
+		// Recreate the v2 catalog with an existing routing revision.
+		for _, stmt := range []string{
+			"DROP TABLE module_log_sources, module_log_source_nodes, module_log_source_boots",
+			"UPDATE startup_schema_revision SET version=2 WHERE owner='system_module_registry'",
+			"UPDATE module_registry_state SET revision=17 WHERE id=1",
+		} {
+			if err := db.Exec(stmt).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := migration.MigrateMySQLModuleRegistry(db); err != nil {
+			t.Fatal(err)
+		}
+		var revision int64
+		if err := db.Raw("SELECT revision FROM module_registry_state WHERE id=1").Scan(&revision).Error; err != nil || revision != 17 {
+			t.Fatalf("routing revision after upgrade: %d, %v", revision, err)
+		}
+		exerciseLogSourceCatalog(t, db)
+	})
+
 	ctx := context.Background()
 	repo := repository.NewModuleRegistryRepository(db)
 	route := "/meta"

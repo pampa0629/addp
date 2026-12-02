@@ -31,7 +31,7 @@ func MigrateMySQLIAMFoundation(db *gorm.DB) error {
 }
 
 const mysqlModuleRegistryOwner = "system_module_registry"
-const mysqlModuleRegistryVersion int64 = 2
+const mysqlModuleRegistryVersion int64 = 3
 
 // CheckMySQLSystemStartup verifies the installed owners using the runtime connection.
 func CheckMySQLSystemStartup(db *gorm.DB) error {
@@ -156,7 +156,10 @@ func MigrateMySQLExecutionAuthorization(db *gorm.DB) error {
 
 // MigrateMySQLModuleRegistry installs the System registry and its first routing revision.
 func MigrateMySQLModuleRegistry(db *gorm.DB) error {
-	return migrateSystemMySQL(db, mysqlModuleRegistryOwner, mysqlModuleRegistryVersion, "mysql_module_registry", func(tx *gorm.DB, _ int64) error {
+	return migrateSystemMySQL(db, mysqlModuleRegistryOwner, mysqlModuleRegistryVersion, "mysql_module_registry", func(tx *gorm.DB, previous int64) error {
+		if previous != 0 {
+			return nil
+		}
 		return tx.Exec("INSERT INTO module_registry_state (id, revision) VALUES (1,1)").Error
 	})
 }

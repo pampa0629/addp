@@ -22,7 +22,7 @@ func (r *ModuleRegistryRepository) SaveLogSources(ctx context.Context, report ru
 	body, _ := json.Marshal(report)
 	hash := fmt.Sprintf("%x", sha256.Sum256(body))
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		node := models.ModuleLogSourceNode{Node: report.Node}
+		node := models.ModuleLogSourceNode{Node: report.Node, SampledAt: report.SampledAt, ReceivedAt: now}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&node).Error; err != nil {
 			return err
 		}
