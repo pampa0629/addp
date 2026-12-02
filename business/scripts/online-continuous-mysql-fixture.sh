@@ -66,17 +66,31 @@ PY
     ;;
   verify-mysql-empty)
     [[ $(mysql_query "$mysql_db" -e "SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='$mysql_table')+(SELECT COUNT(*) FROM _addp_transfer_cdc_approvals)") == 0 ]] ;;
-  verify-mysql-initial|verify-mysql-mutated|verify-mysql-resumed)
+  verify-mysql-initial|verify-mysql-mutated|verify-mysql-resumed|verify-mysql-replayed)
     columns=id,label
     case "$action" in
       verify-mysql-initial) expected=$'1\tbusiness-value-sentinel-initial\n2\tbusiness-value-sentinel-delete' ;;
       verify-mysql-mutated) expected=$'1\tbusiness-value-sentinel-updated\n3\tbusiness-value-sentinel-inserted' ;;
+      verify-mysql-replayed) columns="id,label,COALESCE(scan_extra,'')"; expected=$'1\tbusiness-value-sentinel-revoked\tbusiness-value-sentinel-added\n4\tbusiness-value-sentinel-revoked\t' ;;
       verify-mysql-resumed) columns="id,label,COALESCE(scan_extra,'')"; expected=$'1\tbusiness-value-sentinel-updated\tbusiness-value-sentinel-added\n3\tbusiness-value-sentinel-inserted\t' ;;
     esac
     actual=$(mysql_query "$mysql_db" -e "SELECT $columns FROM $mysql_table ORDER BY id") || exit 1
     [[ "$actual" == "$expected" ]] ;;
   verify-mysql-blocked)
     [[ $(mysql_query "$mysql_db" -e "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='$mysql_table' AND column_name='scan_extra'") == 0 ]] ;;
+  emit-mysql-revoked|emit-mysql-expired)
+    case "$action" in
+      emit-mysql-revoked) marker=revoked; removed=3; inserted=4 ;;
+      emit-mysql-expired) marker=expired; removed=4; inserted=5 ;;
+    esac
+    psql_owned -c "BEGIN; UPDATE public.continuous_source SET label='business-value-sentinel-$marker' WHERE id=1;
+      DELETE FROM public.continuous_source WHERE id=$removed;
+      INSERT INTO public.continuous_source(id,label) VALUES ($inserted,'business-value-sentinel-$marker'); COMMIT;" >/dev/null ;;
+  verify-mysql-position)
+    [[ "${2:-}" =~ ^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$ && "${3:-}" =~ ^[0-9]+$ ]] || fail 'exact task apply identity and offset required'
+    [[ $(mysql_query "$mysql_db" -e "SELECT next_offset FROM _addp_transfer_apply_positions
+      WHERE apply_identity='$2' AND partition_key='0' AND target_identity='$mysql_db.$mysql_table'
+        AND position_type='kafka_offset' AND position_version='v1'") == "$3" ]] ;;
   verify-mysql-bound)
     [[ "${2:-}" =~ ^[1-9][0-9]*$ && "${3:-}" =~ ^[1-9][0-9]*$ && "${4:-}" =~ ^[1-9][0-9]*$ && "${5:-}" =~ ^[1-9][0-9]*$ && "${6:-}" =~ ^[1-9][0-9]*$ ]] || fail 'exact approval binding required'
     [[ $(mysql_query "$mysql_db" -e "SELECT COUNT(*) FROM _addp_transfer_cdc_approvals a JOIN information_schema.innodb_tables t ON t.table_id=a.innodb_table_id AND BINARY t.name=a.innodb_name WHERE a.tenant_id=$2 AND a.task_id=$3 AND a.engine_id=$4 AND a.engine_version=$5 AND a.revision=$6 AND a.target_name='$mysql_table' AND a.server_uuid=@@server_uuid AND t.name='$mysql_db/$mysql_table' AND a.expires_at>UTC_TIMESTAMP(6)") == 1 ]] ;;

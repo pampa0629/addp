@@ -30,7 +30,7 @@ if [ "${ONLINE_SUITE:-}" = cleanup-native-effects ]; then
   case "${ADDP_ONLINE_NATIVE_CASE:-}" in transfer-engine|transfer-dlq-unknown|transfer-capture-unknown) native_network=1 ;; *) fail 'explicit Transfer native case required' ;; esac
 fi
 action=${1:-}
-if [[ "$action" == *-mysql || "$action" == verify-mysql-* ]]; then
+if [[ "$action" == *-mysql || "$action" == verify-mysql-* || "$action" == emit-mysql-* ]]; then
   [[ "${ONLINE_SUITE:-}" == transfer-continuous-events && "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == mysql-target ]] || fail 'isolated MySQL CDC case required'
   ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
   source "$ROOT_DIR/business/scripts/online-continuous-mysql-fixture.sh"

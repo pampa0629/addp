@@ -90,7 +90,7 @@ MySQL 的逐表批准仅覆盖已准备好的目标 database 中指定的业务�
 
 System 从仅挂载给本进程的 `SYSTEM_MYSQL_CDC_REGISTRAR_DIR` 读取 `<租户ID>-<引擎ID>-<引擎版本>.json`，例如 `3-17-2.json`。内容形如 `{"user":"cdc_registrar","password":"<登记账号口令>","tls":true}`，启用 TLS 时校验服务器证书。只从已登记引擎取主机和端口，数据库名来自已批准的目标。引擎版本变化后需重新核对端点并配置对应文件。凭据不通过引擎连接接口下发。凭据缺失、账号与 Worker 相同或目标库拒绝登记均阻断准备。加列审批账号按相同格式放入仅 Transfer API 可读的 `TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR`。
 
-Hosted 场景 `transfer-continuous-events` 的 `native_case=mysql-target` 使用临时 PostgreSQL 源和 MySQL 业务目标。它通过 Gateway 完成逐表审批、首次写入、源端加列后的阻断和批准恢复，并从目标库核对登记版本、物理表身份和业务行。System 和 Transfer API 容器分别只读挂载本身份的凭据，continuous Worker 验证两个挂载点均不可见。是否通过以该次固定源码的 Hosted 报告和清理结果为准。
+Hosted 场景 `transfer-continuous-events` 的 `native_case=mysql-target` 使用临时 PostgreSQL 源和 MySQL 业务目标。它通过 Gateway 完成逐表审批、首次写入、源端加列后的阻断和批准恢复，并从目标库核对登记版本、物理表身份和业务行。System 和 Transfer API 容器分别只读挂载本身份的凭据，continuous Worker 验证两个挂载点均不可见。运行中的撤权和自然到期分别验收。以已追平目标行、目标库位点和 Transfer 位点为基线，批准失效后在源端提交更新、按主键删除和插入。须在本任务 Kafka 分区读回这三条事件，并核对原执行因目标写入权限被拒而失败，目标行与两个位点保持基线。是否通过以该次固定源码的 Hosted 报告和清理结果为准。
 
 管理员在确认的目标 database/schema 内使用原生 SQL 客户端执行对应的初始化脚本：[PostgreSQL](../../../common/engine/plugins/postgresql/cdc_target_init.sql)、[MySQL](../../../common/engine/plugins/mysql/cdc_target_init.sql)、[Oracle](../../../common/engine/plugins/oracle/cdc_target_init.sql)。Oracle 使用 SQL*Plus 或 SQLcl 脚本模式。已确定用途的目标可在部署时执行；以后接入的目标在启用时执行。运行账号需要位点表 SELECT、INSERT、UPDATE（PostgreSQL 还需要 schema USAGE）。存量表在运行时核验，初始化脚本保留历史位点。
 

@@ -60,6 +60,27 @@ class ContinuousRunnerTest(unittest.TestCase):
         self.assertEqual(M.approve_cdc_target(client, 2, 3, 4, 'orders', namespace='cdc_business',
                                               namespace_type='database'), response)
 
+    def test_cdc_transaction_requires_exact_partition_offset_operation_and_key(self):
+        expected = [('u', 1), ('d', 3), ('c', 4)]
+        watermark = self.enterContext(patch.object(M, 'cdc_broker_partition', return_value={'high_watermark': 9}))
+        consume = self.enterContext(patch.object(M, 'infra_broker_command'))
+        self.assertIsNone(M.read_cdc_transaction('owned', 7, expected))
+        consume.assert_not_called()
+        watermark.return_value = {'high_watermark': 10}
+        for change in (None, 'partition', 'offset', 'operation', 'key'):
+            with self.subTest(change=change):
+                lines = []
+                for n, (op, key) in enumerate(expected):
+                    event = {'op': 'c' if change == 'operation' and n == 0 else op,
+                             'before': {'id': key}, 'after': {'id': key + int(change == 'key')}}
+                    lines.append(f"{int(change == 'partition')}\t{7+n+int(change == 'offset')}\t{json.dumps(event)}")
+                consume.return_value = '\n'.join(lines)
+                if change:
+                    with self.assertRaises(M.SuiteError):
+                        M.read_cdc_transaction('owned', 7, expected)
+                else:
+                    self.assertEqual(len(M.read_cdc_transaction('owned', 7, expected)), 3)
+
     def mock_scan_observer(self, snapshot):
         self.enterContext(patch.dict(os.environ, {
             'ONLINE_SUITE': M.SUITE, 'ADDP_ONLINE_TEST_TENANT_ID': '2',

@@ -230,7 +230,7 @@ def lifecycle_events(items, terminal=None):
         require(kinds[-1] == terminal, 'events appeared after the terminal fact')
 
 
-def approve_cdc_target(approver, tenant, task_id, engine, target_name, *, namespace='public', namespace_type='schema'):
+def approve_cdc_target(approver, tenant, task_id, engine, target_name, *, namespace='public', namespace_type='schema', lifetime=timedelta(hours=1)):
     path = f'{OWNER}/task-definitions/{task_id}/cdc-target-approval'
     review = approver.request('GET', path, (200,)).payload
     target = review['target']
@@ -239,7 +239,7 @@ def approve_cdc_target(approver, tenant, task_id, engine, target_name, *, namesp
     require(all(target.get(k) == v for k, v in expected.items()), 'unexpected CDC approval target')
     revision = (review.get('approval') or {}).get('revision', 0)
     decision = {'target': target, 'decision': 'approve', 'reviewed_revision': revision,
-                'expires_at': (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+                'expires_at': (datetime.now(timezone.utc) + lifetime).isoformat()}
     result = approver.request('POST', path, (200,), decision).payload
     require(result['target'] == target and result['approval']['revision'] == revision + 1,
             'CDC approval did not bind the reviewed target revision')
@@ -302,6 +302,81 @@ def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mu
     report['checks'].extend(['separate_mysql_api_credential_mounts', 'exact_mysql_registration_and_table_identity',
                              'mysql_snapshot_insert_update_pk_delete', 'mysql_add_column_approval_and_resumed_write'])
     checkpoint()
+
+    verify_mysql_approval_loss(client, preparer, tenant, task, pg, approved, resumed,
+                              mutate, launch, verify, report, checkpoint)
+
+
+def verify_mysql_approval_loss(client, approver, tenant, task, pg, approved, execution,
+                              mutate, launch, verify, report, checkpoint):
+    require_transfer_fixture(tenant, task)
+    target = approved['target']
+    apply_id = canonical_uuid(target['apply_identity'])
+    topic = cdc_capture_binding(tenant, task, pg, 1)['topic']
+    path = f'{OWNER}/task-definitions/{task}'
+    platform = import_module('scripts.test.execution-retention-readonly-online')
+
+    def facts():
+        # Return only the decision and position facts for this execution. Raw errors stay private.
+        sql = """BEGIN READ ONLY;
+SELECT jsonb_build_object('offset',(s.position->'values'->>'next_offset')::bigint,
+  'revision',a.revision, 'expired',a.expires_at <= clock_timestamp(), 'revoked',a.revoked_at IS NOT NULL,
+  'apply_denied',e.status='failed' AND e.error_details->>'message'='apply continuous partition "0": 没有权限访问该资源')
+FROM transfer.capture_resources r JOIN transfer.sync_states s ON s.task_id=r.task_id AND s.source_identity=r.source_identity
+ JOIN transfer.cdc_target_approvals a ON a.task_id=r.task_id AND a.tenant_id=r.tenant_id
+ JOIN common.task_executions e ON e.tenant_id=r.tenant_id AND e.module='transfer' AND e.source_task_id=r.task_id::text
+WHERE r.tenant_id=:'tenant'::bigint AND r.task_id=:'task'::bigint AND r.topic_name=:'topic' AND s.partition='0'
+ AND a.apply_identity=:'apply' AND e.execution_id=:'execution';
+COMMIT;"""
+        result = platform.sql(sql, expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID'],
+                              variables={'tenant': tenant, 'task': task, 'topic': topic, 'apply': apply_id,
+                                         'execution': execution})
+        return json.loads(result)
+
+    evidence = report['mysql_target']['approval_loss'] = {}
+    for mode, deleted, inserted, rows in [('revoked', 3, 4, 'verify-mysql-resumed'),
+                                          ('expired', 4, 5, 'verify-mysql-replayed')]:
+        report['mysql_target']['approval_loss_stage'] = mode
+        checkpoint()
+        if mode == 'expired':
+            # Quiesce automatic recovery before a new approval allows replay.
+            mutate(client, path + '/pause')
+            until(lambda: all(item['status'] in TERMINAL for item in history(client, task)))
+            approved = approve_cdc_target(approver, tenant, task, target['engine_id'], target['table_name'],
+                                          namespace='cdc_business', namespace_type='database',
+                                          lifetime=timedelta(seconds=90))
+            execution = launch(task, 'resume')
+            until(lambda: verify(rows))
+        require(verify(rows), 'MySQL approval loss baseline rows differ')
+        offset = cdc_broker_partition(topic)['high_watermark']
+        require(type(offset) is int and offset > 0, 'invalid MySQL CDC topic baseline')
+        until(lambda: facts()['offset'] == offset and verify('verify-mysql-position', apply_id, offset))
+        wait_status(client, execution, 'running')
+        revision = approved['approval']['revision']
+        before = facts()
+        require(before['revision'] == revision and not before['expired'] and not before['revoked'],
+                'MySQL CDC approval was not active at baseline')
+        if mode == 'revoked':
+            decision = mutate(approver, path + '/cdc-target-approval',
+                              {'target': target, 'decision': 'revoke', 'reviewed_revision': revision})
+            revision += 1
+            require(decision['target'] == target and decision['approval']['revision'] == revision
+                    and decision['approval']['revoked_at'], 'revocation receipt differs')
+        until(lambda: facts()[mode])
+        wait_status(client, execution, 'running')
+        require(verify('emit-mysql-' + mode), 'PostgreSQL source transaction failed')
+        delivered = until(lambda: read_cdc_transaction(topic, offset, [('u', 1), ('d', deleted), ('c', inserted)]))
+        wait_status(client, execution, 'failed')
+        state = facts()
+        require(state['revision'] == revision and state[mode] and state['apply_denied'] is True,
+                'Worker failure did not identify the rejected target write')
+        require(state['offset'] == offset and verify('verify-mysql-position', apply_id, offset) and verify(rows),
+                'MySQL rows or committed positions changed after approval loss')
+        evidence[mode] = {'baseline_next_offset': offset, 'execution': execution, 'revision': revision, 'broker_events': delivered,
+                          'target_next_offset': offset, 'platform_next_offset': state['offset'],
+                          'worker_apply_denied': True, 'rows_unchanged': True}
+        report['checks'].append('mysql_target_' + mode + '_write_denied_without_position_advance')
+        checkpoint()
 
 
 def task_config(kind, pg, kafka):
@@ -2334,6 +2409,9 @@ def failure_diagnostic(phase, error):
                'physical scan sibling is missing': 'source_catalog_sibling_unavailable',
                'Meta target identity is duplicated': 'source_catalog_identity_duplicated',
                'Meta target identity changed': 'source_catalog_identity_invalid',
+               'Worker failure did not identify the rejected target write': 'mysql_target_denial_not_observed',
+               'MySQL rows or committed positions changed after approval loss': 'mysql_target_changed_after_denial',
+               'native broker did not deliver the exact CDC transaction': 'cdc_transaction_mismatch',
                'continuous task cleanup failed': 'cleanup_incomplete',
                'continuous Hosted acceptance interrupted': 'interrupted'}
     reason = reasons.get(str(error)) if isinstance(error, SuiteError) else None
@@ -2456,6 +2534,26 @@ def cdc_broker_partition(topic):
     return topics[0]['partitions'][0]
 
 
+def read_cdc_transaction(topic, initial_offset, operations):
+    latest = cdc_broker_partition(topic)['high_watermark']
+    if latest < initial_offset + len(operations):
+        return None
+    require(latest == initial_offset + len(operations), 'unexpected messages in the owned CDC transaction')
+    raw = infra_broker_command('topic', 'consume', topic, '--partitions', '0', '--offset', str(initial_offset),
+                             '--num', str(len(operations)), '--format', '%p\\t%o\\t%v\\n')
+    events = []
+    for line in raw.splitlines():
+        partition, offset, payload = line.split('\t', 2)
+        decoded = json.loads(payload)
+        operation = decoded['op']
+        record_value = decoded['before'] if operation == 'd' else decoded['after']
+        events.append(dict(partition=int(partition), offset=int(offset), op=operation, key=record_value['id']))
+    require(events == [dict(partition=0, offset=initial_offset + n, op=op, key=key)
+                       for n, (op, key) in enumerate(operations)],
+            'native broker did not deliver the exact CDC transaction')
+    return events
+
+
 def selected_infra_broker_image():
     provider, broker_id = (os.environ[name] for name in ('ADDP_INFRA_MESSAGE_PROVIDER', 'ADDP_ONLINE_SELECTED_BROKER_ID'))
     broker, = json.loads(subprocess.check_output(['docker', 'inspect', broker_id], text=True, timeout=10))
@@ -2521,28 +2619,9 @@ COMMIT;
            topic_sha256=hashlib.sha256(topic.encode()).hexdigest(), group_sha256=hashlib.sha256(group.encode()).hexdigest(),
            initial={**before, 'platform_next_offset': initial_offset, 'target_next_offset': initial_offset})
 
-    def read_new_records():
-        latest = cdc_broker_partition(topic)['high_watermark']
-        if latest < initial_offset + 3:
-            return None
-        require(latest == initial_offset + 3, 'unexpected CDC messages after Worker exit')
-        raw = infra_broker_command('topic', 'consume', topic, '--partitions', '0', '--offset', str(initial_offset),
-                                 '--num', '3', '--format', '%p\\t%o\\t%v\\n')
-        events = []
-        for line in raw.splitlines():
-            partition, offset, payload = line.split('\t', 2)
-            decoded = json.loads(payload)
-            operation = decoded['op']
-            record_value = decoded['before'] if operation == 'd' else decoded['after']
-            events.append(dict(partition=int(partition), offset=int(offset), op=operation, key=record_value['id']))
-        require(events == [dict(partition=0, offset=initial_offset + n, op=op, key=key)
-                           for n, (op, key) in enumerate([('u', 1), ('d', 2), ('c', 3)])],
-                'native broker did not deliver the exact CDC transaction')
-        return events
-
     def commit_while_offline():
         require(physical('mutate-cdc'), 'exclusive PostgreSQL mutation failed')
-        delivered = until(read_new_records)
+        delivered = until(lambda: read_cdc_transaction(topic, initial_offset, [('u', 1), ('d', 2), ('c', 3)]))
         stopped = platform_facts()
         require(stopped and stopped['apply'] == initial_facts['apply']
                 and stopped['updated_execution'] == initial and kafka_checkpoint_offset(stopped) == initial_offset
