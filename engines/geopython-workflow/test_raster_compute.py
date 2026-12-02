@@ -4963,7 +4963,9 @@ def test_zonal_statistics_async_full_table_save_and_bounded_preview(tmp_path,mon
         zones = tmp_path/'zones.tif'
         dataset = gdal.GetDriverByName('GTiff').Create(str(zones), width, 1, 1, gdal.GDT_Int64)
         dataset.SetGeoTransform((0, 1, 0, 4, 0, -1))
-        dataset.SetProjection(osr.SpatialReference('EPSG:4326').ExportToWkt())
+        reference = osr.SpatialReference()
+        assert reference.ImportFromEPSG(4326) == 0
+        dataset.SetProjection(reference.ExportToWkt())
         dataset.GetRasterBand(1).WriteArray(np.array([zone_ids], dtype=np.int64))
         dataset = None
         values = create_raster(tmp_path/'value.tif', np.array([[0.5, -0.5, 1.25, -9999, 2.5, -2.5, 2.**53, 42.]]))

@@ -123,7 +123,7 @@ def validate_preview(preview, expected, name):
     for row in displayed:
         for key in ('min', 'max'):
             if row[key] is not None and abs(row[key]) >= 1e16: row[key] = float(format(row[key], '.15g'))
-    actual = legacy.checked_preview_rows(array(preview.get('preview_rows'), 'preview rows'), displayed)
+    actual = legacy.checked_preview_rows(array(preview.get('preview_rows'), 'preview rows'), displayed, schema)
     try: fixture.validate_records(actual, displayed, name)
     except fixture.FixtureError as error: raise SuiteError(str(error)) from error
 

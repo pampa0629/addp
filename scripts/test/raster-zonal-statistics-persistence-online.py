@@ -66,19 +66,26 @@ def validate_success(execution,sources,target):
     return facts,scans[0]['execution_id'],result
 
 
-def checked_preview_rows(rows, expected):
-    """Check exact wire types before comparing against the independent CSV oracle."""
+def checked_preview_rows(rows, expected, schema):
+    """Restore declared numeric types before checking the independent preview oracle."""
     if len(rows) != len(expected):
         raise SuiteError('bounded table preview row count differs')
     checked = []
+    float_columns = {column['name'] for column in schema if column['type'] == 'Float64'}
     for row, wanted in zip(rows, expected):
         row = obj(row, 'table preview row').copy()
         for key, target in wanted.items():
-            if type(target) is int and abs(target) > 9_007_199_254_740_991:
-                value = row.get(key)
+            value = row.get(key)
+            if key not in float_columns and type(target) is int and abs(target) > 9_007_199_254_740_991:
                 if type(value) is not str or value != str(target):
                     raise SuiteError('unsafe preview integer must be exact decimal text')
                 row[key] = target
+            elif key in float_columns and type(value) is int:
+                # JSON can render Float64 using an integer token, without changing its binary value.
+                try:
+                    row[key] = float(value)
+                except OverflowError as error:
+                    raise SuiteError('preview number cannot be represented as Float64') from error
         checked.append(row)
     return checked
 
@@ -91,7 +98,7 @@ def validate_preview(result,name):
         or type(preview.get('preview_limit')) is not int or preview['preview_limit']!=50
         or type(preview.get('truncated')) is not bool or preview['truncated']!=(len(rows)>50)):
         raise SuiteError('bounded table preview metadata differs')
-    actual = checked_preview_rows(array(preview.get('preview_rows'), 'preview rows'), rows[:50])
+    actual = checked_preview_rows(array(preview.get('preview_rows'), 'preview rows'), rows[:50], expected_schema)
     try:fixture.validate_records(actual,rows[:50])
     except fixture.FixtureError as error:raise SuiteError(str(error)) from error
 

@@ -2,6 +2,7 @@ import copy
 import hashlib
 import importlib
 import json
+import math
 import tempfile
 import time
 from pathlib import Path
@@ -273,8 +274,31 @@ class ZonalPercentilesWorkflowTest(unittest.TestCase):
         preview=client.preview('int64.csv')
         preview['preview_rows'][0]['max']=float(format(expected[0]['max'],'.15g'))
         m.validate_preview(preview,expected,'int64.csv')
-        preview['preview_rows'][0]['max']+=1e10
-        with self.assertRaises(m.SuiteError):m.validate_preview(preview,expected,'int64.csv')
+        # encoding/json emits an integral Float64 below 1e21 as a plain number.
+        projected = preview['preview_rows'][0]['max']
+        wire_integer = 9223372036854780000
+        self.assertNotEqual(wire_integer, projected)
+        self.assertEqual(float(wire_integer), projected)
+        preview['preview_rows'][0]['max'] = wire_integer
+        m.validate_preview(preview, expected, 'int64.csv')
+        for wrong in (int(math.nextafter(projected, math.inf)), str(wire_integer), True, 10**400):
+            preview['preview_rows'][0]['max'] = wrong
+            with self.subTest(wrong=wrong), self.assertRaises(m.SuiteError):
+                m.validate_preview(preview, expected, 'int64.csv')
+
+    def test_original_terminal_response_is_retained_when_preview_fails(self):
+        class WrongPreview(Client):
+            def preview(self, name):
+                preview = super().preview(name)
+                preview['schema'][0]['type'] = 'string'
+                return preview
+
+        client = WrongPreview()
+        with self.assertRaisesRegex(m.SuiteError, 'bounded table preview differs'):
+            self.run_case(client)
+        archived = self.root/'evidence/zonal-percentiles-terminal-responses/01-develop.json'
+        execution, = client.executions.values()
+        self.assertEqual(archived.read_bytes(), json.dumps(execution).encode())
 
     def test_fixed_case_dags_roles_and_complete_preview(self):
         sources={n:n for n in m.fixture.SOURCES}
