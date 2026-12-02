@@ -289,6 +289,61 @@ services:
       - business-network
     restart: unless-stopped
 
+  polaris-db:
+    profiles: [polaris]
+    image: postgres:15@sha256:8cf673eb99f8b9042c9078ee4ca0e775428c77097e9d999bfc9ba4b4347f5733
+    environment:
+      POSTGRES_USER: polaris
+      POSTGRES_DB: polaris
+      POSTGRES_PASSWORD: ${POLARIS_DB_PASSWORD:-}
+    volumes:
+      - polaris_data:/var/lib/postgresql/data
+      - ./polaris/initialize.sql:/docker-entrypoint-initdb.d/initialize.sql:ro
+    networks: [business-network]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "polaris", "-d", "polaris"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  polaris-bootstrap:
+    profiles: [polaris]
+    image: apache/polaris-admin-tool:1.9.1@sha256:813fddcd6e335e31e754d50fd47c3a3fb3e7fbbd20f015556a45990152c57e56
+    environment:
+      <<: &polaris_db_connection
+        POLARIS_PERSISTENCE_TYPE: relational-jdbc
+        POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+        QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-db:5432/polaris
+        QUARKUS_DATASOURCE_USERNAME: polaris
+        QUARKUS_DATASOURCE_PASSWORD: ${POLARIS_DB_PASSWORD:-}
+      POLARIS_BOOTSTRAP_SECRET: ${POLARIS_BOOTSTRAP_SECRET:-}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - 'exec java -jar /deployments/polaris-admin-tool.jar bootstrap --realm=POLARIS --credential="POLARIS,root,$$POLARIS_BOOTSTRAP_SECRET"'
+    depends_on:
+      polaris-db: {condition: service_healthy}
+    networks: [business-network]
+
+  polaris:
+    profiles: [polaris]
+    image: apache/polaris:1.9.1@sha256:f2a9a03f4e6ef40045c629bbd0d83d404f638e5900759438f5f4b6711a93d61c
+    environment:
+      <<: *polaris_db_connection
+      POLARIS_REALM_CONTEXT_REALMS: POLARIS
+      QUARKUS_OTEL_SDK_DISABLED: "true"
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${POLARIS_STORAGE_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${POLARIS_STORAGE_SECRET_KEY:-}
+    ports: ["127.0.0.1:${POLARIS_PORT:-18181}:8181"]
+    depends_on:
+      polaris-bootstrap: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8182/q/health/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [business-network]
+
   # RustFS：独立业务对象存储，本地单节点单磁盘实验。
   rustfs:
     image: rustfs/rustfs:1.0.5@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74
@@ -845,6 +900,7 @@ services:
           memory: 2G
 
 volumes:
+  polaris_data:
   ftp_state:
   falkordb_data:
   hdfs_name:

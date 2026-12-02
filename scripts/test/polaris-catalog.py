@@ -1,0 +1,55 @@
+"""Exercise authenticated, persisted Polaris catalog state on the disposable MinIO warehouse."""
+import json
+import os
+import sys
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+uri = os.environ["POLARIS_TEST_URI"]
+credential = urlencode(dict(grant_type="client_credentials", client_id="root",
+                            client_secret=os.environ["POLARIS_BOOTSTRAP_SECRET"], scope="PRINCIPAL_ROLE:ALL")).encode()
+with urlopen(Request(uri + "/api/catalog/v1/oauth/tokens", data=credential), timeout=15) as response:
+    token = json.load(response)["access_token"]
+
+
+def request(method, path, body=None):
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    data = json.dumps(body).encode() if body is not None else None
+    with urlopen(Request(uri + path, data=data, headers=headers, method=method), timeout=20) as response:
+        raw = response.read()
+        return json.loads(raw) if raw else None
+
+
+management = "/api/management/v1/catalogs"
+if sys.argv[1] == "create":
+    request("POST", management, {"catalog": {
+        "name": "lake-fixture", "type": "INTERNAL", "readOnly": False,
+        "properties": {"default-base-location": "s3://lake-fixture/warehouse"},
+        "storageConfigInfo": {"storageType": "S3", "allowedLocations": ["s3://lake-fixture/warehouse"],
+                              "endpoint": "http://minio:9000", "pathStyleAccess": True, "region": "us-east-1"}}})
+config = request("GET", "/api/catalog/v1/config?warehouse=lake-fixture")
+prefix = config["overrides"]["prefix"]
+namespaces = "/api/catalog/v1/" + prefix + "/namespaces"
+if sys.argv[1] == "create":
+    request("POST", namespaces, {"namespace": ["science"]})
+tables = namespaces + "/science/tables"
+if sys.argv[1] == "create":
+    request("POST", tables, {"name": "observations", "schema": {"type": "struct", "schema-id": 0,
+            "fields": [{"id": 1, "name": "station", "required": False, "type": "string"}]},
+            "properties": {"format-version": "2"}})
+table = request("GET", tables + "/observations")
+metadata = table["metadata"]
+if (metadata["format-version"] != 2 or not metadata["table-uuid"] or metadata.get("snapshots")
+        or not table["metadata-location"].startswith("s3://lake-fixture/warehouse/")):
+    raise RuntimeError("expected an empty v2 Iceberg table in the bound warehouse")
+identity = {"uuid": metadata["table-uuid"], "metadata": table["metadata-location"]}
+receipt = Path(sys.argv[2])
+if sys.argv[1] == "create":
+    receipt.write_text(json.dumps(identity))
+elif json.loads(receipt.read_text()) != identity:
+    raise RuntimeError("persisted table identity or metadata location changed")
+result = request("GET", namespaces)
+if ["science"] not in result["namespaces"]:
+    raise RuntimeError("persisted namespace missing")
+print("Verified authenticated namespace, table UUID and metadata location:", sys.argv[1])

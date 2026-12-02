@@ -298,6 +298,10 @@ test-deployment-discovery: ## 校验 Infra/Business 只读部署发现与原子�
 	@python3 scripts/test/container-proofs_test.py
 	@bash -n scripts/infra/up.sh scripts/infra/down.sh scripts/dev/start.sh business/scripts/start.sh business/scripts/stop.sh
 
+.PHONY: test-common-iceberg-rest
+test-common-iceberg-rest: ## 独占 Polaris REST Catalog 与 MinIO 的持久化协议验证
+	@bash scripts/test/common-iceberg-rest-gate.sh
+
 .PHONY: test-common-rustfs test-common-rustfs-unit
 test-common-rustfs-unit: ## RustFS 连接、部署与独立插件契约
 	@bash -n business/scripts/rustfs.sh scripts/test/common-rustfs-gate.sh
@@ -425,6 +429,7 @@ test-business-config: ## 校验 Business Compose 和服务管理脚本（不启�
 
 test-integration: ## 严格串行运行所有本地可执行的 disposable 基础设施集成门禁
 	@$(MAKE) test-common-rustfs
+	@$(MAKE) test-common-iceberg-rest
 	@$(MAKE) test-agent-postgres
 	@$(MAKE) test-agent-platform-database
 	@$(MAKE) test-business-redis

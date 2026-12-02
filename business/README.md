@@ -692,3 +692,9 @@ Graph 中的“工作关系示例（Neo4j）”和“工作关系示例（Falkor
 唯一 `ftp/entrypoint.sh` 只检查可读根目录和账号状态后启动服务。账号变化或未受管理的既有数据库拒绝隐式初始化；启动不会轮换密码或删除数据。后续平台登记使用独立 `engine_type=ftp`、本机回环地址与只读账号；根固定为账号虚拟 `/`，不提供客户端 `root_path`；需要子目录隔离时由服务端配置独立账号与根目录，与 NFS 导出根的模型对齐。只拒绝 MLST 明确公布的链接／未知类型，不承诺识别服务端已解引用的链接。只读 `ftp` 插件现已加入 builtin；普通 User Hosted 页面验收使用独占夹具，个人环境登记须单独验收。Business 不调用 System API。
 
 协议准入与持久化使用 `make test-common-ftp` 的独占资源，不连接个人部署。初次创建与同卷重建统一等待真实 FTP `220` 欢迎响应，随后一次性严格核验 TLS、认证与目录；不能将容器 `Running` 当作服务就绪。启动阶段报告可公开，原始服务日志和外部命令 stderr 仅保存在私有临时目录，失败仍清理当次容器与卷；正式插件和跨模块页面支持以数据引擎扩展指南中的实际验收状态为准，不能从镜像已启动推导平台功能已经通过。
+
+## Apache Polaris（Iceberg REST Catalog）
+
+独立 profile 使用 Apache Polaris 1.9.1，数据库容器仅在 Business 网络中提供 Polaris 元数据持久化。仓库数据使用 Business MinIO 的专用 bucket/prefix，Catalog 和计算端必须能够到达同一个对象存储。先准备该范围的专用存储账号，在 Business 环境文件中配置 `POLARIS_STORAGE_ACCESS_KEY` 与 `POLARIS_STORAGE_SECRET_KEY`，另设 `POLARIS_DB_PASSWORD`、`POLARIS_BOOTSTRAP_SECRET`。通过 `bash business/scripts/start.sh -polaris` 启动目录服务，默认回环端口 18181。使用 `bash business/scripts/stop.sh -polaris` 停止服务并保留卷。首次引导的 root 仅用于 Catalog 管理，System 登记时使用有读取权限的独立 principal。
+
+服务启动后，管理员使用 Polaris Management API 创建 INTERNAL Catalog，配置 S3 endpoint、path-style 和 warehouse 的默认及允许位置，并授予只读 principal 对应的 catalog role。管理 API 在 `/api/management/v1`；System 使用 REST 地址 `/api/catalog` 和该 Catalog 名称作为 warehouse。创建 Catalog 的[官方示例](https://polaris.apache.org/guides/rest-api/)。

@@ -1117,6 +1117,19 @@ jobs:
           ADDP_KAFKA_T2_ARCHIVE: ${{ runner.temp }}/addp-kafka-distribution.tgz
         run: make test-common-apache-kafka
 
+  common-iceberg-rest:
+    name: Iceberg REST Catalog (Polaris and MinIO)
+    needs: selection
+    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify persisted warehouse discovery
+        run: make test-common-iceberg-rest
+
   common-ftp:
     name: FTP protocol admission (${{ matrix.arch }})
     needs: selection

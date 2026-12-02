@@ -26,6 +26,10 @@ if [ -f "$(addp_business_network_override)" ]; then
 fi
 
 for arg in "$@"; do
+    if [ "$arg" = "-polaris" ]; then
+        [ "$#" -eq 1 ] || { echo "-polaris 必须独立使用" >&2; exit 1; }
+        exec bash "$SCRIPT_DIR/polaris.sh" stop
+    fi
     if [ "$arg" = "-rustfs" ]; then
         [ "$#" -eq 1 ] || { echo "-rustfs 必须独立使用" >&2; exit 1; }
         exec bash "$SCRIPT_DIR/rustfs.sh" stop
