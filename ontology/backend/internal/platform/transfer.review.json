@@ -125,11 +125,11 @@
       "kind": "normative",
       "path": "transfer/docs/transfer-任务语义与同步模式.md",
       "anchor": "## 三、当前支持矩阵",
-      "commit": "d5735f191f208cfccee82b73547587903a1b09d2",
-      "sha256": "adbb226885062a6aa78a0027e2b03a41d79258e85c244d679dd75d4eba251c44",
+      "commit": "f484eb7b3e0608d1392435dc53b6badf1c21efda",
+      "sha256": "ca261cab2adc4cff8941dcb0794aa30a660788ce39d9dbbc7862344a4bca3c1c",
       "use": {
-        "zh-cn": "复核现有持续同步的 Infra 消息流可在部署时选择 Kafka 或 Redpanda。两种部署使用相同的任务定义和授权，创建能力的支持矩阵及 snapshot replace/append 规则沿用原修订。",
-        "en": "Reviewed the deployment choice of Kafka or Redpanda for existing continuous streams. Both use the same task definition and authorization. The create capability retains its support matrix and snapshot replace/append rules."
+        "zh-cn": "复核后续能力清单迁入 docs/plan 的导航。任务支持矩阵、创建权限及 bounded snapshot 的 replace/append 规则沿用原修订。持续同步的 Kafka／Redpanda 部署共用原定义和授权。",
+        "en": "Reviewed the roadmap link moved to docs/plan. The support matrix, create permissions, and bounded snapshot replace/append rules are unchanged. Continuous Kafka and Redpanda deployments retain the same task definition and authorization."
       }
     },
     {
