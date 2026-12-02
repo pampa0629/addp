@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=minio,polaris,polaris-bootstrap,polaris-db
 # ADDP_T2_COMPOSE_FILE=business/docker-compose.yml
-# ADDP_T2_INPUT_FILES=business/polaris/initialize.sql business/docker-compose.yml business/scripts/polaris.sh business/.env.example scripts/test/polaris-catalog.py scripts/infra/Dockerfile.minio scripts/infra/minio-observation/ common/format/plugins/iceberg/ common/engine/plugins/icebergrest/
+# ADDP_T2_INPUT_FILES=engines/duckdb/ engines/spark-workflow/spark_dependencies.py scripts/test/iceberg-spark-reader.py business/polaris/initialize.sql business/docker-compose.yml business/scripts/polaris.sh business/.env.example scripts/test/polaris-catalog.py scripts/infra/Dockerfile.minio scripts/infra/minio-observation/ common/format/plugins/iceberg/ common/engine/plugins/icebergrest/
 # Exercise the Business definitions in a disposable project with private credentials.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -37,6 +37,7 @@ for name,svc in services.items():
     svc.pop("container_name",None)
     svc.pop("profiles",None)
     svc.pop("ports",None)
+services["minio"]["ports"]=["127.0.0.1::9000"]
 services["polaris"]["ports"]=["127.0.0.1::8181"]
 json.dump({"services":services,"networks":{"business-network":{}},"volumes":{"polaris_data":{},"minio_data":{}}},sys.stdout)' >"$work/compose.json"
 if ! docker image inspect addp-minio:RELEASE.2025-10-15T17-29-55Z >/dev/null 2>&1; then
@@ -53,3 +54,26 @@ compose up -d --wait --wait-timeout 150 polaris
 export POLARIS_TEST_URI="http://$(compose port polaris 8181)"
 python3 scripts/test/polaris-catalog.py verify "$work/table.json"
 (cd common && go test -count=1 -v ./engine/plugins/icebergrest)
+
+# Load the same Java 11 / Scala 2.12 artifacts that are resolved by the runtime.
+jar_cache=${ADDP_ICEBERG_TEST_JARS:-$work/jars}
+mkdir -m 755 "$work/spark-jars"
+jars=$(PYTHONPATH=engines/spark-workflow python3 -c 'import shutil,sys
+from pathlib import Path
+from spark_dependencies import ensure_iceberg_jars
+jars = ensure_iceberg_jars(sys.argv[1])
+for jar in jars:
+    target = Path(sys.argv[2]) / jar.name
+    shutil.copyfile(jar, target)
+    target.chmod(0o644)
+print(",".join("/opt/iceberg/" + jar.name for jar in jars))' "$jar_cache" "$work/spark-jars")
+spark_image=$(docker compose --env-file /dev/null -f business/docker-compose.yml config --format json |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["spark-master"]["image"])')
+docker run --rm --network "${project}_business-network" \
+    -e AWS_REGION=us-east-1 -e AWS_ACCESS_KEY_ID="$MINIO_ROOT_USER" -e AWS_SECRET_ACCESS_KEY="$MINIO_ROOT_PASSWORD" \
+    -e POLARIS_BOOTSTRAP_SECRET -v "$work/spark-jars:/opt/iceberg:ro" -v "$ROOT_DIR/scripts/test/iceberg-spark-reader.py:/opt/probe.py:ro" \
+    "$spark_image" /opt/spark/bin/spark-submit --jars "$jars" /opt/probe.py | tee "$work/spark.log"
+export ADDP_ICEBERG_READ_RECEIPT=$(sed -n 's/^ADDP_ICEBERG_READ_RECEIPT=//p' "$work/spark.log")
+: "${ADDP_ICEBERG_READ_RECEIPT:?missing Spark snapshot receipt}"
+export ADDP_ICEBERG_MINIO_ENDPOINT=$(compose port minio 9000)
+(cd engines/duckdb && go test -count=1 -run '^TestIcebergSnapshotReads$' -v ./internal/duckdb)

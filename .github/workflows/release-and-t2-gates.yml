@@ -1118,11 +1118,11 @@ jobs:
         run: make test-common-apache-kafka
 
   common-iceberg-rest:
-    name: Iceberg REST Catalog (Polaris and MinIO)
+    name: Iceberg v2 reads (Polaris, MinIO, Spark and DuckDB)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true'
+    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.engines == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1131,7 +1131,7 @@ jobs:
         with:
           go-version-file: common/go.mod
           cache: false
-      - name: Verify persisted warehouse discovery
+      - name: Verify persisted discovery and pinned snapshot reads
         run: make test-common-iceberg-rest
 
   common-ftp:

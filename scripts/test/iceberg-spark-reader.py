@@ -1,0 +1,61 @@
+import uuid
+import json
+import os
+from pyspark.sql import SparkSession
+
+spark = (SparkSession.builder.master("local[2]").appName("addp-iceberg-v2")
+         .config("spark.ui.enabled", "false")
+         .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+         .config("spark.sql.catalog.lake", "org.apache.iceberg.spark.SparkCatalog")
+         .config("spark.sql.catalog.lake.type", "rest")
+         .config("spark.sql.catalog.lake.uri", "http://polaris:8181/api/catalog")
+         .config("spark.sql.catalog.lake.warehouse", "lake-fixture")
+         .config("spark.sql.catalog.lake.credential", "root:" + os.environ["POLARIS_BOOTSTRAP_SECRET"])
+         .config("spark.sql.catalog.lake.scope", "PRINCIPAL_ROLE:ALL")
+         .config("spark.sql.catalog.lake.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
+         .config("spark.sql.catalog.lake.s3.endpoint", "http://minio:9000")
+         .config("spark.sql.catalog.lake.s3.path-style-access", "true").getOrCreate())
+spark.sparkContext.setLogLevel("ERROR")
+table = "lake.science.observations"
+def rows(sql):
+    return [r[0] for r in spark.sql(sql).collect()]
+def values(col, at=""):
+    return rows(f"SELECT {col} FROM {table} {at} ORDER BY {col}")
+assert values("station")==[]
+spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('write.delete.mode'='merge-on-read')")
+spark.sql(f"INSERT INTO {table} SELECT /*+ COALESCE(1) */ * FROM VALUES ('A'), ('B') AS t(station)")
+first=rows(f"SELECT snapshot_id FROM {table}.snapshots")[0]
+first_metadata = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
+    spark._jsparkSession, table).operations().current().metadataFileLocation()
+spark.sql(f"ALTER TABLE {table} RENAME COLUMN station TO name")
+spark.sql(f"INSERT INTO {table} VALUES ('C')")
+spark.sql(f"DELETE FROM {table} WHERE name='B'")
+assert values("name")==["A","C"]
+assert values("station",f"VERSION AS OF {first}")==["A","B"]
+assert rows(f"SELECT DISTINCT content FROM {table}.delete_files")==[1]
+# Spark SQL normally writes position deletes. Produce a real equality delete with
+# Iceberg's native Java API against the same table, keyed by the stable field ID.
+iceberg = spark._jvm.org.apache.iceberg
+native = iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, table)
+schema = native.schema()
+field_ids = spark.sparkContext._gateway.new_array(spark._jvm.int, 1)
+field_ids[0] = schema.findField("name").fieldId()
+factory = iceberg.data.GenericAppenderFactory(schema, native.spec(), field_ids, schema, None)
+path = native.locationProvider().newDataLocation(str(uuid.uuid4()) + ".parquet")
+output = iceberg.encryption.EncryptedFiles.plainAsEncryptedOutput(native.io().newOutputFile(path))
+writer = factory.newEqDeleteWriter(output, iceberg.FileFormat.PARQUET, None)
+record = iceberg.data.GenericRecord.create(schema)
+record.setField("name", "C")
+writer.write(record)
+writer.close()
+native.newRowDelta().addDeletes(writer.toDeleteFile()).commit()
+spark.catalog.refreshTable(table)
+assert values("name") == ["A"]
+assert sorted(rows(f"SELECT DISTINCT content FROM {table}.delete_files")) == [1, 2]
+assert values("station", f"VERSION AS OF {first}") == ["A", "B"]
+native.refresh()
+receipt = {"first_metadata": first_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
+           "metadata": native.operations().current().metadataFileLocation()}
+print("ADDP_ICEBERG_READ_RECEIPT=" + json.dumps(receipt), flush=True)
+print("Verified Spark read of renamed field, position/equality deletes and original snapshot")
+spark.stop()

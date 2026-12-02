@@ -19,6 +19,8 @@ var officialExtensions = []struct {
 	fileName string
 }{
 	{loadName: "httpfs", fileName: "httpfs"},
+	{loadName: "avro", fileName: "avro"},
+	{loadName: "iceberg", fileName: "iceberg"},
 	{loadName: "mysql", fileName: "mysql_scanner"},
 	{loadName: "spatial", fileName: "spatial"},
 }

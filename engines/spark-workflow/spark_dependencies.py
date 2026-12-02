@@ -88,6 +88,20 @@ def ensure_doris_jar(directory=None):
     return _ensure_jar(DORIS_JAR_NAME, DORIS_JAR_URL, DORIS_JAR_SHA256, directory)
 
 
+def ensure_iceberg_jars(directory=None):
+    # Spark 3.5 / Scala 2.12 / Java 11 uses the 1.10 Iceberg release line.
+    artifacts = {
+        "iceberg-spark-runtime-3.5_2.12": "c562d482dcd16b666e808b755469fbc4b2604284b41622c9d87e2c02b7cc6c5f",
+        "iceberg-aws-bundle": "a2395ab49bf87e971e5588db644194ac18e9c0e0b44a7ad5a422a97648a38415",
+    }
+    jars = []
+    for artifact, checksum in artifacts.items():
+        name = f"{artifact}-1.10.2.jar"
+        url = f"https://repo.maven.apache.org/maven2/org/apache/iceberg/{artifact}/1.10.2/{name}"
+        jars.append(_ensure_jar(name, url, checksum, directory))
+    return jars
+
+
 def _ensure_jar(name, url, checksum, directory):
     directory = Path(directory) if directory is not None else Path(sys.prefix) / "share" / "addp-spark"
     with _lock:

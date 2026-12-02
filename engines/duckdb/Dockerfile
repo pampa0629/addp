@@ -29,7 +29,7 @@ RUN --mount=type=cache,id=duckdb-scanner-${TARGETOS}-${TARGETARCH},target=/nativ
     && CGO_ENABLED=1 go build -ldflags="$flags" -o /out/prepare-extensions ./cmd/prepare-extensions
 RUN --mount=type=cache,id=duckdb-extensions-${TARGETOS}-${TARGETARCH}-v1.4.5,target=/extension-cache \
     /out/prepare-extensions --output /extension-cache --verify=false \
-    && cp /extension-cache/httpfs.duckdb_extension /extension-cache/mysql_scanner.duckdb_extension /extension-cache/spatial.duckdb_extension /out/extensions/ \
+    && cp /extension-cache/avro.duckdb_extension /extension-cache/iceberg.duckdb_extension /extension-cache/httpfs.duckdb_extension /extension-cache/mysql_scanner.duckdb_extension /extension-cache/spatial.duckdb_extension /out/extensions/ \
     && /out/prepare-extensions --output /out/extensions
 
 FROM ${RUNTIME_IMAGE}
