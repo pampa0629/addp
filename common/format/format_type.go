@@ -4,6 +4,7 @@ package format
 type FormatType string
 
 const (
+	FormatIceberg    FormatType = "iceberg"
 	FormatShapefile  FormatType = "shapefile"
 	FormatGeoPackage FormatType = "geopackage"
 	FormatKML        FormatType = "kml"

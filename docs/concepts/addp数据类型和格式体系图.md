@@ -47,7 +47,7 @@ ADDP 只维护一套稳定的数据类型和类型信息语义。各模块不得
 
 | 数据类型 | 原生 / 承载引擎示例 | 当前内置格式与容器 child | 说明 |
 |---|---|---|---|
-| `table` | 原生表格引擎：PostgreSQL、MySQL、Doris、ClickHouse、Spark SQL。动态 schema 引擎：MongoDB collection。文件 / 对象承载：NFS、S3、MinIO。 | `csv`、`tsv`、`geojson`、`shapefile`、`parquet`、`feather`、`orc`、`avro`；严格记录集合型 `json` / JSON Lines 按内容归为 table。容器 child 可归一为 table：Excel sheet、SQLite / GeoPackage / UDBX 内部表、FileGDB / PGeo 内部 feature class / table、KML / GML / TopoJSON 图层、ZIP 内部表格文件。 | 表格数据可以来自引擎原生 catalog leaf，也可以来自文件格式。空间语义通过 `capabilities.spatial` 表达，不新增空间表 data type。Feather V2 与 Arrow IPC file 使用同一 `feather` 身份，当前只读，不支持 Feather V1 或 IPC stream。 |
+| `table` | 原生表格引擎：PostgreSQL、MySQL、Doris、ClickHouse、Spark SQL。动态 schema 引擎：MongoDB collection。文件 / 对象承载：NFS、S3、MinIO。 | `csv`、`tsv`、`geojson`、`shapefile`、`parquet`、`iceberg`、`feather`、`orc`、`avro`；严格记录集合型 `json` / JSON Lines 按内容归为 table。容器 child 可归一为 table：Excel sheet、SQLite / GeoPackage / UDBX 内部表、FileGDB / PGeo 内部 feature class / table、KML / GML / TopoJSON 图层、ZIP 内部表格文件。 | 表格数据可以来自引擎原生 catalog leaf，也可以来自文件格式。空间语义通过 `capabilities.spatial` 表达，不新增空间表 data type。Feather V2 与 Arrow IPC file 使用同一 `feather` 身份，当前只读，不支持 Feather V1 或 IPC stream。 |
 | `key_value` | 原生键值引擎：Redis 的已连接逻辑数据库。 | 不定义 Redis 文件格式。 | keyspace 是数据项，key/value 是实时内容；原生值结构不扩展为独立 datatype。 |
 | `document` | 文件 / 对象承载：NFS、S3、MinIO。当前没有专用原生 document catalog 引擎。 | `pdf`、`doc`、`docx`、`rtf`、`pptx`、`wps`、`text`、`markdown`、`xml`、默认文档型 `json`。ZIP 内部文档文件可作为 container child 被识别。 | MongoDB query 可以返回 document 形态结果，但 MongoDB collection data item 在当前语义中仍按动态 schema 记录集合归为 `table`。 |
 | `media` | 文件 / 对象承载：NFS、S3、MinIO。当前没有专用原生 media catalog 引擎。 | 图片：`image`、`jpeg`、`png`、`gif`、`tiff`、`webp`、`bmp`、`svg`、`avif`、`heic`。栅格：`img`、`jpeg2000`、`envi`、`grd`。地图数据集：`pmtiles`、`raster_mosaic`。视频：`video`、`mp4`、`mov`、`mkv`、`avi`、`webm`。音频：`audio`、`mp3`、`wav`、`flac`、`aac`、`ogg`。ZIP 内部媒体文件可作为 container child 被识别。 | ENVI 为数据文件与头文件组成的双文件 item；GRD 限 Surfer 7 / 6 Binary / 6 ASCII 数值网格。SVG / AVIF / HEIC 及音视频当前仅注册静态格式身份，不能据此推断 Go 元信息解析能力。`pmtiles` 为 PMTiles v3 矢量瓦片归档；`raster_mosaic` 为 manifest 声明的 whole-scope 栅格镶嵌数据集。 |
@@ -59,7 +59,7 @@ ADDP 只维护一套稳定的数据类型和类型信息语义。各模块不得
 | `gaussian_splat` | 文件 / 对象承载：NFS、S3、MinIO。当前没有专用原生高斯泼溅 catalog 引擎。 | `splat`、`ksplat`；3DGS 型 `ply` 按内容归类，含受支持的 SuperSplat 压缩 PLY。 | 高斯泼溅虽然通常由 PLY vertex 或 splat record 承载，但每条记录表示可渲染高斯基元，不是普通点云采样点；尺度、旋转、不透明度、球谐颜色等进入 `type_info.gaussian_splat`，格式私有事实进入 `format_info.<format>`。 |
 | `unknown` | 文件 / 对象承载：NFS、S3、MinIO；其他存储扫描中无法判断内容语义的叶子也可落为 `unknown`。 | `unknown`、`mongodb_extended_jsonl`。 | `unknown` format 提供原始二进制兜底。`mongodb_extended_jsonl` 是 MongoDB Canonical Extended JSON Lines 的专用导出编码身份，descriptor 默认 data type 为 unknown，当前不提供通用 table / document reader 或 writer；这不改变源 MongoDB collection 的 table 语义。 |
 
-未计入上述内置清单的范围：`kmz` 只有 fallback 扩展名 / MIME 识别，未加载内置格式 plugin；Iceberg、RDF / GraphML / GEXF、Revit RVT / 3MX / SLPK、Potree、SPZ、RAR / TAR 等仍是规范示例或后续方向。`postgres` / `mysql` 格式常量也不等于已注册文件格式；原生数据库表、键值和图数据可以没有文件 `format`。下文的“典型来源”用于解释类型边界，当前实现范围以上表及逐格式规范为准。
+未计入上述内置清单的范围：`kmz` 只有 fallback 扩展名 / MIME 识别，未加载内置格式 plugin；RDF / GraphML / GEXF、Revit RVT / 3MX / SLPK、Potree、SPZ、RAR / TAR 等仍是规范示例或后续方向。`postgres` / `mysql` 格式常量也不等于已注册文件格式；原生数据库表、键值和图数据可以没有文件 `format`。下文的“典型来源”用于解释类型边界，当前实现范围以上表及逐格式规范为准。
 
 ### table
 
@@ -73,7 +73,7 @@ ADDP 只维护一套稳定的数据类型和类型信息语义。各模块不得
 - GeoJSON FeatureCollection。
 - Shapefile。
 - Parquet / ORC / Avro。
-- Iceberg 等目录型表格式。
+- Iceberg REST Catalog 的原生表。
 - MongoDB collection 等动态 schema 的 JSON/BSON 记录集合。
 
 CSV 和 JSON 虽然有文本属性，但只要平台把它们作为行列数据处理，就应归为 `table`。文本属性属于文件格式或读取方式，不应把 CSV 放进 `document`。
@@ -235,7 +235,7 @@ PLY 是内容敏感格式：同一个 `format=ply` 可以根据 header 分别落
 - Raster mosaic = `data_type=media` + `layout=whole` + `format=raster_mosaic` + `capabilities.spatial`。
 - 业务矢量瓦片集 = `data_type=media` + `layout=single` + `format=pmtiles` + `capabilities.spatial`；PMTiles v3 header、层级与压缩信息进入 `format_info.pmtiles`。
 - Excel = `data_type=container` + `layout=single` + `format=excel`。
-- Iceberg = `data_type=table` + `layout=whole` + `format=iceberg`。
+- Iceberg REST Catalog 原生表 = `data_type=table` + `layout=single` + `format=iceberg`。
 - GLB = `data_type=model_3d` + `layout=single` + `format=glb`。
 - glTF = `data_type=model_3d` + `layout=multi` + `format=gltf`，`.gltf` manifest 为 primary ref，`buffers[].uri` / `images[].uri` 中命中的本地相对资源作为 related refs。
 - OBJ / STL / FBX = `data_type=model_3d` + `layout=single` + 对应 `format`，普通单体网格语义由 `model_kind=mesh_scene` 表达；三者均可生成 GLB 快显。

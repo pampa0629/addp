@@ -17,7 +17,7 @@
 | [PLY 与高斯泼溅](builtin-formats/PLY与高斯泼溅.md) | PLY 内容分类、SPLAT、KSPLAT |
 | [点云](builtin-formats/点云.md) | LAS、LAZ、COPC、E57、PCD、XYZ、EPT |
 | [表格与矢量交换](builtin-formats/表格与矢量交换.md) | CSV / TSV、JSON、GeoJSON、Shapefile、KML / GML / TopoJSON |
-| [列式文件与数据容器](builtin-formats/列式文件与数据容器.md) | Excel、Parquet / ORC / Avro / Feather、SQLite / GeoPackage、FileGDB / PGeo、ZIP；Iceberg 为尚未内置注册的规范示例 |
+| [列式文件与数据容器](builtin-formats/列式文件与数据容器.md) | Excel、Parquet / ORC / Avro / Feather、SQLite / GeoPackage、FileGDB / PGeo、ZIP；Iceberg 为 REST Catalog 原生表格式 |
 | [媒体与地图数据集](builtin-formats/媒体与地图数据集.md) | 图片、ENVI、Surfer GRD、NetCDF、GRIB1／GRIB2、JPEG EXIF / GPS、GIF / WebP 动画、TIFF 分页、PMTiles、Raster mosaic、视频、音频 |
 | [文档](builtin-formats/文档.md) | PDF、DOC / DOCX / RTF / PPTX / WPS |
 
@@ -63,6 +63,7 @@
 | GeoJSON / FeatureCollection | `single` | `table` | `geojson` | GeoJSON 格式；spatial 为解析后的横切能力 |
 | 文档型 JSON / 配置 JSON | `single` | `document` | `json` | 当前 JSON 默认类型；不满足严格记录集合条件时保留 document，未提供容器信息 provider |
 | Shapefile | `multi` | `table` | `shapefile` | 同目录或同 prefix 的同 basename refs |
+| Iceberg REST Catalog 原生表 | `single` | `table` | `iceberg` | 已登记格式身份，目录发现与内容读取按各 Provider 单独验证 |
 | 单个 Parquet / GeoParquet | `single` | `table` | `parquet` | 单文件表；GeoParquet 仍使用 `format=parquet`，空间语义进入 `capabilities.spatial` |
 | Parquet 分区表目录 | `whole` | `table` | `parquet` | 当前 descriptor 声明 single / whole；只有满足 whole scope 探测和组成规则时才归并，不声明 multi 文件组路径 |
 | Feather V2 / Arrow IPC file | `single` | `table` | `feather` | 同一静态格式；基础标量、日期、定点小数、时刻和时间戳只读，支持分页与连续读取，拒绝V1及IPC stream |
@@ -129,7 +130,7 @@
 
 ## 尚未内置注册的规范示例与识别候选
 
-- Iceberg 的 `whole + table + iceberg` 仍是整体表目录的规范示例，当前没有内置 format descriptor 或 plugin，不能计作已接入格式。
+- Iceberg 格式登记只表达 REST Catalog 原生表身份。元数据目录名、元数据文件编号与对象后缀均不能确定当前提交。计算端按固定版本实测分别声明读写能力。
 - JSON 作为 container 在概念上可表达，但当前内置 JSON plugin 未提供容器信息 provider；已接入路径为默认 document 与严格记录集合 table。
 - KMZ 只有 `common/format/detection_fallback.go` 中的扩展名 / MIME 识别，未加载内置 plugin，不代表可读取其图层或写出 KMZ。
 - RDF / GraphML / GEXF、Revit RVT / 3MX / SLPK、Potree、SPZ、RAR / TAR 等未在当前内置插件中注册。存在格式名称、概念示例或规划，不等于实现支持。

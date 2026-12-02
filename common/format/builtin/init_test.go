@@ -256,3 +256,17 @@ func TestFeatherRuntimeIdentityIsSingleReadOnlyFile(t *testing.T) {
 		t.Fatal("Arrow file signature missing")
 	}
 }
+
+func TestIcebergFormatRequiresCatalogEvidence(t *testing.T) {
+	if got := format.NormalizeFormat("iceberg"); got != format.FormatIceberg {
+		t.Fatalf("catalog format = %s", got)
+	}
+	for _, path := range []string{"orders.iceberg", "warehouse/metadata/v1.metadata.json", "data/part-0.parquet"} {
+		if got := format.DetectFormat(path, nil); got == format.FormatIceberg {
+			t.Fatalf("%s identified as a catalog table", path)
+		}
+	}
+	if _, err := format.GetScopeTableReaderProvider(format.FormatIceberg); err == nil {
+		t.Fatal("directory reader advertised for catalog table")
+	}
+}

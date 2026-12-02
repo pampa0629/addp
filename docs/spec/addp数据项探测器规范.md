@@ -106,7 +106,7 @@ detector 必须先确定 data item 边界，再提取类型信息、格式信息
 | `layout=single` 对象 / 文件资源 | 入口资源名，保留扩展名 | 入口资源完整路径 | MinIO / S3 中 `item_type=object`；NFS / 本地文件系统中 `item_type=file` |
 | `layout=single` 引擎原生资源 | 引擎原生名称 | 引擎内唯一逻辑全名 | PostgreSQL table、MongoDB collection 等 |
 | `layout=multi` | primary content 名，保留扩展名 | primary content 完整路径 | Shapefile 使用 `.shp` 作为 primary content；item_type 仍跟随承载引擎的叶子术语 |
-| `layout=whole` | 根目录、prefix、schema 名，或格式规范定义的数据集名 | whole scope 根范围完整路径 | Iceberg 表目录、OSGB Scene 场景目录等 |
+| `layout=whole` | 根目录、prefix、schema 名，或格式规范定义的数据集名 | whole scope 根范围完整路径 | 普通 Parquet 表目录、OSGB Scene 场景目录等 |
 
 规则：
 
@@ -153,7 +153,7 @@ item refresh 只允许刷新该 item 自身的 attributes、字段、format info
 | Single-resource detector | CSV、PDF、图片、SQLite、Excel、ZIP | `single` | 不独占目录 |
 | CAD single-resource detector | DWG | `single` | 不独占目录；Xref 不改变源 DWG item 边界 |
 | Sibling multi-resource detector | Shapefile、主文件 + 索引文件 + 元数据文件 | `multi` | 只认领匹配 ref，不独占目录 |
-| Whole-scope detector | Iceberg 表目录、OSGB Scene 场景目录、完整数据集 prefix | `whole` | 强匹配时可独占扫描范围 |
+| Whole-scope detector | 普通 Parquet 表目录、OSGB Scene 场景目录、完整数据集 prefix | `whole` | 强匹配时可独占扫描范围 |
 
 容器文件是 `data_type=container`，不是单独内容布局。SQLite、GeoPackage、Excel、ZIP 等通常由 single-resource detector 识别为 `layout=single`、`data_type=container`，内部对象先写入 attributes。
 

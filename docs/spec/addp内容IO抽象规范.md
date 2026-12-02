@@ -168,7 +168,7 @@ Manager、Transfer 面向的是 `data_type=table`，不应把 `filetable`、`lak
 | 来源形态 | 典型场景 | 读取抽象 | 是否经过 FormatPlugin |
 |---|---|---|---|
 | single / multi content table | CSV、JSON、Excel、Shapefile、单 Parquet | `Reader`，多 content 时另传 `[]format.RelatedRef` | 是 |
-| scope 表 | Parquet 目录、Iceberg/Delta/Hudi 类目录表 | `Reader` + `Lister` + scope ref，必要时加 manifest ref | 是 |
+| scope 表 | 普通 Parquet 分区表目录 | `Reader` + `Lister` + scope ref，必要时加 manifest ref | 是 |
 | engine-native 表 | PostgreSQL、MySQL、MongoDB collection、Neo4j 查询结果 | engine-native batch/session | 通常否 |
 
 上层统一调用 `TableInfoProvider` / `TableSampleReader` / `TableReaderProvider` 获取字段信息、样本、分页、空间字段等平台语义或内容数据。
