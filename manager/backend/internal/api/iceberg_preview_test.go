@@ -1,0 +1,92 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"testing"
+
+	"github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/opaquetoken"
+	"github.com/addp/manager/internal/models"
+	"github.com/addp/manager/internal/preview"
+	"github.com/google/uuid"
+)
+
+type icebergPreviewTokens struct{}
+
+func (icebergPreviewTokens) Token(context.Context, uint) (string, error) {
+	return "manager-service", nil
+}
+func (icebergPreviewTokens) PlatformToken(context.Context) (string, error) {
+	return "", errors.New("tenant required")
+}
+
+func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
+	table := uuid.NewString()
+	version := plugin.IcebergReadVersion{MetadataLocation: "s3://warehouse/table/metadata/v1.json", SnapshotID: 9007199254740993}
+	var intent client.IcebergReadIntent
+	issues, pages := 0, 0
+	denied := false
+	var port int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer manager-service" {
+			t.Error("wrong service identity")
+		}
+		encode := json.NewEncoder(w)
+		switch r.URL.Path {
+		case "/api/v1/system/runtime/engine-descriptors":
+			encode.Encode(map[string]any{"page": 1, "page_size": 100, "total": 1, "data": []any{map[string]any{"id": 9, "engine_type": "duckdb", "lifecycle_state": "active", "is_builtin": true, "runtime_endpoint": map[string]any{"protocol": "http", "host": "127.0.0.1", "port": port}}}})
+		case "/api/v1/system/engine-access/iceberg-reads/issue":
+			issues++
+			intent = client.IcebergReadIntent{}
+			if json.NewDecoder(r.Body).Decode(&intent) != nil || intent.TableUUID != table || intent.RuntimeEngineID != 9 || intent.UserCredential != "original" || intent.EngineVersion != 3 {
+				t.Error("wrong original operation")
+			}
+			if denied {
+				w.WriteHeader(403)
+				return
+			}
+			encode.Encode(client.IcebergReadReference{ExecutionID: intent.ExecutionID, Reference: "runtime-reference"})
+		case "/api/v1/iceberg/pages":
+			var req client.IcebergPageRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.ExecutionID != intent.ExecutionID || req.Reference != "runtime-reference" || req.Offset != pages {
+				t.Error("runtime received wrong page")
+			}
+			pages++
+			encode.Encode(client.IcebergPage{TableUUID: table, Version: version, HasMore: true, Query: plugin.QueryResult{Rows: []map[string]any{{}}}})
+		default:
+			t.Error("unexpected endpoint", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	port, _ = strconv.Atoi(endpoint.Port())
+	handler := ExplorerHandler{tableReadSystem: client.NewSystemServiceClient(server.URL, icebergPreviewTokens{}, server.Client()), tableCursors: opaquetoken.New([]byte("test-only-key"), "manager.preview")}
+	req := &preview.PreviewRequest{Engine: &models.Engine{ID: 11, Version: 3}, Page: 1, PageSize: 1, ItemFingerprint: "table-fingerprint", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": table}}}}}
+	call := func(who, cursor string) (*models.TablePreview, error) {
+		return handler.icebergPreview(7, who, "original", cursor)(t.Context(), req)
+	}
+	first, err := call("alice", "")
+	if err != nil || first.NextPageCursor == "" || intent.Version != nil {
+		t.Fatalf("first page %v", err)
+	}
+	req.Page = 2
+	if _, err = call("bob", first.NextPageCursor); !errors.Is(err, preview.ErrTablePageCursor) || issues != 1 {
+		t.Fatal("subject accepted", err)
+	}
+	second, err := call("alice", first.NextPageCursor)
+	if err != nil || intent.Version == nil || *intent.Version != version {
+		t.Fatalf("lost pinned snapshot: %v", err)
+	}
+	req.Page = 3
+	denied = true
+	if _, err = call("alice", second.NextPageCursor); !errors.Is(err, client.ErrManagerPreviewReadDenied) || pages != 2 {
+		t.Fatal("revoked page delivered", err)
+	}
+}

@@ -235,6 +235,9 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 	}); err != nil {
 		panic(err)
 	}
+	if err := registerIcebergReads(api, runtime, icebergReadHandler{service.NewIcebergReadService(engineService, redisClient, fulfillmentService)}); err != nil {
+		panic(err)
+	}
 	if err := RegisterDevelopQueryReadRoutes(api, runtime, &DevelopQueryReadHandler{
 		service: engineaccess.NewService(engineaccess.NewRepository(db), nil).WithAuthorizationFactsReader(metaFacts),
 	}); err != nil {

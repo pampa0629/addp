@@ -63,12 +63,11 @@ func TestFulfillmentArbitrationAgainstPostgres(t *testing.T) {
 		ctx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
-	setupCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	if err := migration.NewRunner(dsn).Run(setupCtx); err != nil {
+	// Both full-catalog passes use the gate deadline, including its checksum phase.
+	if err := migration.NewRunner(dsn).Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := migration.NewRunner(dsn).Run(setupCtx); err != nil {
+	if err := migration.NewRunner(dsn).Run(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := schema.InitializeCommon(db); err != nil {

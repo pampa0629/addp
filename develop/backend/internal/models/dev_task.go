@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database/dbtypes"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/taskprovider"
@@ -55,12 +56,20 @@ type DevTask struct {
 
 // FederatedQueryBinding belongs to an execution snapshot, never a task definition.
 // It contains identities only; connections and credentials remain in System.
+type IcebergQueryTable struct {
+	Target        plugin.EngineCatalogPath `json:"target"`
+	TableUUID     string                   `json:"table_uuid"`
+	EngineVersion int64                    `json:"engine_version"`
+	Alias         string                   `json:"alias"`
+}
+
 type FederatedQueryBinding struct {
-	SchemaVersion    string `json:"schema_version"`
-	SelectedEngineID uint   `json:"selected_engine_id"`
-	RuntimeEngineID  uint   `json:"runtime_engine_id"`
-	Audience         string `json:"audience"`
-	SourceEngineIDs  []uint `json:"source_engine_ids"`
+	Iceberg          *IcebergQueryTable `json:"iceberg,omitempty"`
+	SchemaVersion    string             `json:"schema_version"`
+	SelectedEngineID uint               `json:"selected_engine_id"`
+	RuntimeEngineID  uint               `json:"runtime_engine_id"`
+	Audience         string             `json:"audience"`
+	SourceEngineIDs  []uint             `json:"source_engine_ids"`
 }
 
 type QueryParameterDefinition struct {

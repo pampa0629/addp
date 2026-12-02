@@ -7,10 +7,12 @@ Runtime 使用 `addp-duckdb` Service Principal 消费 Execution Authorization，
 Source Engine ID 从 System 获取短期连接信息。当前可挂载 PostgreSQL、MySQL、MinIO 和 S3；
 对象表读取格式只支持 Parquet。Runtime 解析查询实际引用的对象表，在准备阶段列出目录下本次匹配的 Parquet 文件。读取表达式和会话的允许路径均使用这份文件清单；准备后新增的文件由下次查询处理。
 
+Manager 和 Develop 通过 `POST /api/v1/iceberg/pages` 读取固定快照，每页最多 2,000 行。请求包含执行引用、偏移量和页大小。运行时向 System 兑换该表的临时凭据，在独立数据库连接上读取。DuckDB 1.4.5 至少需要两个线程才能正确覆盖同时包含等值删除和位置删除的快照。
+
 ## 扩展生命周期
 
-固定依赖 `httpfs`、`postgres_scanner`、`mysql_scanner` 和 `spatial`。开发环境由
-`scripts/dev/start.sh` 在 Runtime 启动前准备并验证扩展；生产镜像在 builder 阶段构建 PostgreSQL 扫描器、下载其余三个官方扩展，并随镜像写入 `/opt/addp/duckdb/extensions`。Builder 和 Runtime 固定使用
+固定依赖 `httpfs`、`postgres_scanner`、`mysql_scanner`、`spatial`、`avro` 和 `iceberg`。开发环境由
+`scripts/dev/start.sh` 在 Runtime 启动前准备并验证扩展；生产镜像在 builder 阶段构建 PostgreSQL 扫描器、下载其余五个官方扩展，并随镜像写入 `/opt/addp/duckdb/extensions`。Builder 和 Runtime 固定使用
 Debian Bookworm，保证 DuckDB CGO 链接的 glibc 版本一致。请求处理阶段关闭 DuckDB 自动安装
 和自动加载，不下载扩展。调用方通过 `QueryOptions.Spatial` 声明当前查询需要空间类型或函数；
 Runtime 只在这类独立查询会话锁定配置前从上述目录显式加载 `spatial`，普通查询不承担该加载成本。

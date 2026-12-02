@@ -44,6 +44,7 @@ while [ "$#" -gt 0 ]; do
             echo "Current source visibility rules: --package engineaccess --test source-visibility" >&2
             echo "PG production source observation: --package engineaccess --test production-sources" >&2
             echo "Meta PG basic centralized scanning: --package engineaccess|migration --test meta-collection" >&2
+            echo "Iceberg exact table Grant and Manager/Develop delegation: --package engineaccess --test iceberg-read" >&2
             echo "FTP/NFS file composition Grant/current read: --package engineaccess --test file-composition" >&2
             echo "TIFF mask upgrade from applied 285: --package migration --test tiff-mask" >&2
             echo "Unified human data authorizer: --package migration --test unified-data-authorizer" >&2
@@ -402,6 +403,10 @@ case "$TEST_FILTER" in
             migration) test_pattern='^TestMetaCollectionRetirementForwardMigrationAgainstPostgres$' ;;
             *) echo "meta-collection requires --package engineaccess or migration" >&2; exit 2 ;;
         esac
+        ;;
+    iceberg-read)
+        [ "$PACKAGE_FILTER" = engineaccess ] || { echo "iceberg-read requires --package engineaccess" >&2; exit 2; }
+        test_pattern='^TestFulfillmentArbitrationAgainstPostgres$/^production_first_acceptance_and_historical_retry$/^file_composition_source_grants$/^iceberg_rest$/^iceberg$'
         ;;
     file-composition)
         case "$PACKAGE_FILTER" in

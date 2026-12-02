@@ -32,7 +32,7 @@ func (p *Plugin) RequiredFields() []string           { return p.ConnectionSpec()
 func (p *Plugin) SensitiveFields() []string          { return p.ConnectionSpec().SensitiveFields() }
 func (p *Plugin) ConnectionIdentityFields() []string { return p.ConnectionSpec().IdentityFields() }
 func (p *Plugin) Capabilities() plugin.EngineCapabilities {
-	capabilities := plugin.NewFederatedQueryCapabilities(p.Type(), "addp.query-runtime/v1", []string{"postgresql", "mysql"}, nil)
+	capabilities := plugin.NewFederatedQueryCapabilities(p.Type(), "addp.query-runtime/v1", []string{"postgresql", "mysql", "iceberg_rest"}, nil)
 	capabilities.EngineFamily = "compute"
 	capabilities.Compute.Query.IdentifierQuotes = map[string]string{"sql": "`"}
 	capabilities.Compute.Query.Federation.RuntimeEngineType = "spark_workflow"

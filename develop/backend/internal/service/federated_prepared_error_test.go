@@ -36,7 +36,7 @@ func TestFederatedPreparedExecutionErrorPropagatesAndClosesWithoutNilResultPanic
 		t.Fatal(err)
 	}
 	targetCaps := spark.Capabilities()
-	actorCaps := plugin.NewFederatedQueryCapabilities("spark_workflow", "addp.query-runtime/v1", []string{"postgresql", "mysql"}, nil)
+	actorCaps := plugin.NewFederatedQueryCapabilities("spark_workflow", "addp.query-runtime/v1", spark.Capabilities().Compute.Query.Federation.SourceEngineTypes, nil)
 	actorCaps.Compute.Query.Federation.ExecutionAudience = "spark"
 	actorCaps.Compute.Query.Federation.TargetEngineTypes = []string{"spark"}
 	descriptor := func(id uint, kind string, caps plugin.EngineCapabilities) commonModels.EngineRuntimeDescriptor {

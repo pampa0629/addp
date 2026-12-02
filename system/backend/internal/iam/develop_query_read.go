@@ -175,6 +175,11 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 			continue
 		}
 		switch kind {
+		case "iceberg_rest":
+			if (audience != execution.AudienceSpark && audience != execution.AudienceDuckDB) || request.SourceVersions[id] == "" || request.NotebookSessionID != "" {
+				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			}
+			namespaces[uint(engineID)] = "namespace"
 		case "postgresql":
 			namespaces[uint(engineID)] = plugin.EngineCatalogTermSchema
 		case "mysql":

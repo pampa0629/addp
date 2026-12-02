@@ -538,6 +538,15 @@ other = "暂时无法读取实例概况；请检查连接和账号权限"
 [system.search.context_changed]
 other = "检索依据已变化，请重新检索"
 
+[permissions.system.iceberg_read.create.name]
+other = "签发 Iceberg 表读取引用"
+[permissions.system.iceberg_read.create.description]
+other = "核验原用户和精确表授权后向指定计算运行时委托读取。"
+[permissions.system.iceberg_read.read.name]
+other = "兑换 Iceberg 表读取引用"
+[permissions.system.iceberg_read.read.description]
+other = "以计算运行时服务身份兑换本次执行的单表只读凭据。"
+
 [permissions.system.manager_pg_read_check.execute.name]
 other = "核验 Manager PostgreSQL 读取范围"
 [permissions.system.manager_pg_read_check.execute.description]

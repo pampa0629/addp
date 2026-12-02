@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"github.com/addp/common/modulelifecycle"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,11 +11,14 @@ import (
 	"sync"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/buildinfo"
+	commonclient "github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	authmiddleware "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
+	"github.com/addp/common/modulelifecycle"
 	"github.com/addp/engines/duckdb/internal/runtime"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -34,6 +37,38 @@ func NewRouter(cfg RouterConfig, executor *runtime.Executor) (*gin.Engine, error
 	router := modulelifecycle.NewRouter()
 	router.Use(commoni18n.I18nMiddleware())
 	router.GET("/health", func(c *gin.Context) { c.JSON(http.StatusOK, buildinfo.Health("duckdb")) })
+	router.POST("/api/v1/iceberg/pages", authn, func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		auth, ok := authmiddleware.AuthContextFromGin(c)
+		tenant, hasTenant := authmiddleware.TenantIDFromGin(c)
+		if !ok || !hasTenant || auth.Principal.Type != "service_principal" || auth.Client.ClientID == nil || (*auth.Client.ClientID != "addp-manager" && *auth.Client.ClientID != "addp-develop") {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		var request commonclient.IcebergPageRequest
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
+		if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil || request.Limit < 1 || request.Limit > 2000 || request.Offset < 0 {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		result, err := executor.ReadIcebergPage(c.Request.Context(), uint(tenant), *auth.Client.ClientID, request)
+		if err != nil {
+			if errors.Is(err, commonclient.ErrManagerPreviewReadDenied) {
+				c.AbortWithStatus(http.StatusForbidden)
+			} else if errors.Is(err, commonclient.ErrIcebergReadChanged) {
+				c.AbortWithStatus(http.StatusConflict)
+			} else {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+			}
+			return
+		}
+		result.Query.Rows, err = datatype.QueryRowsForJSON(result.Query.Fields, result.Query.Rows)
+		if err != nil {
+			c.AbortWithStatus(http.StatusInternalServerError)
+			return
+		}
+		c.JSON(http.StatusOK, result)
+	})
 	queries := router.Group("/api/v1/queries", authn)
 	sessions := &querySessions{entries: make(map[string]*querySession)}
 	queries.Use(func(c *gin.Context) {

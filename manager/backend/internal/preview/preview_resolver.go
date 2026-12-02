@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -125,6 +126,7 @@ type PreviewResolverRequest struct {
 	TrajectorySelection     *models.TrajectorySelection
 	CheckTrajectoryRead     func() error
 	CheckWholeContainerRead func(context.Context, plugin.EngineCatalogPath) error
+	IcebergPage             func(context.Context, *PreviewRequest) (*models.TablePreview, error)
 	CheckNativeTableRead    func(context.Context, plugin.EngineCatalogPath) error
 	CheckTableSchema        func([]datatype.FieldInfo) error
 	Locator                 *resourcetree.ResourceLocator // 资源定位符
@@ -464,6 +466,12 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 	if metaClient != nil {
 		if !identityResolved && len(loc.Path) > 0 {
 			catalogPath := strings.Join(loc.Path, "/")
+			if engine.EngineType == "iceberg_rest" {
+				catalogPath, err = loc.FullNameForEngine(engine.EngineType)
+				if err != nil {
+					return nil, ErrPreviewRequiresScannedMeta
+				}
+			}
 			if isPreviewItemLocator(loc) {
 				item, err := metaClient.GetItemByCatalogPath(ctx, loc.EngineID, catalogPath)
 				if err == nil && item != nil {
@@ -496,6 +504,29 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 		return nil, ErrPreviewRequiresScannedMeta
 	}
 
+	if metaItem != nil && engine.EngineType == "iceberg_rest" {
+		facts, err := metaClient.GetItemAncestors(ctx, metaItem.ID)
+		if err != nil {
+			return nil, previewMetadataLookupError(err)
+		}
+		path, err := resourcetree.CatalogPathFromMetaItem(plugin.IcebergCatalogModel(), engine.ID, *tenantID, metaItem.ID, facts)
+		if err != nil {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		identity, err := resourcetree.DataItemIdentityFromCatalogPath(plugin.IcebergCatalogModel(), path)
+		if err != nil || identity.FullName != facts.Item.FullName || identity.FullName != metaItem.FullName {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		names := make([]string, 0, len(path.Segments)-1)
+		for _, segment := range path.Segments[1:] {
+			names = append(names, segment.Name)
+		}
+		if len(loc.Path) > 0 && !slices.Equal(names, loc.Path) {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		loc.Path = names
+		metaItem = &facts.Item
+	}
 	// 对文件系统类型，用 metaItem.FullName 修正 locator 路径（前端传来的路径可能缺少根目录）
 	if metaItem != nil && isFileSystemType(engine.EngineType) && metaItem.FullName != "" {
 		parts := strings.Split(strings.Trim(metaItem.FullName, "/"), "/")
@@ -741,6 +772,7 @@ func (r *PreviewResolver) buildProviderRequest(ctx context.Context, req *Preview
 		CheckTrajectoryRead:  req.CheckTrajectoryRead,
 		CheckTableSchema:     req.CheckTableSchema,
 		CheckNativeTableRead: req.CheckNativeTableRead,
+		IcebergPage:          req.IcebergPage,
 		Engine:               managerEngine,
 		EnginePlugin:         plug,
 		Schema:               schema,

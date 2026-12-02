@@ -1848,6 +1848,152 @@
                 ]
             }
         },
+        "/engine-access/iceberg-reads/issue": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Manager 或 Develop 以原操作证明核实精确 Grant 和表 UUID。 | Manager or Develop presents the original operation proof and current table identity.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Iceberg"
+                ],
+                "summary": "为指定运行时签发单表读取引用 | Issue an exact table read reference for one runtime",
+                "parameters": [
+                    {
+                        "description": "源表与操作证明 | Source table and operation proof",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.IcebergReadIntent"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.IcebergReadReference"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.iceberg_read.create"
+                ]
+            }
+        },
+        "/engine-access/iceberg-reads/redeem": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时重新核验原权限。 | Only the nominated DuckDB or Spark service may redeem the reference after a fresh authorization check.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Iceberg"
+                ],
+                "summary": "计算运行时兑换单表凭据 | Redeem an exact table lease as the nominated runtime",
+                "parameters": [
+                    {
+                        "description": "本次执行的引用 | Execution-bound reference",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.IcebergReadRedemption"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.IcebergRuntimeRead"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.iceberg_read.read"
+                ]
+            }
+        },
         "/engine-access/metadata-checks/develop-navigation": {
             "post": {
                 "security": [
@@ -20497,6 +20643,104 @@
                 }
             }
         },
+        "client.IcebergReadIntent": {
+            "type": "object",
+            "properties": {
+                "develop": {
+                    "$ref": "#/definitions/client.DevelopQueryReadRequest"
+                },
+                "engine_version": {
+                    "type": "integer"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "runtime_engine_id": {
+                    "type": "integer"
+                },
+                "table_uuid": {
+                    "type": "string"
+                },
+                "target": {
+                    "$ref": "#/definitions/plugin.EngineCatalogPath"
+                },
+                "user_credential": {
+                    "type": "string"
+                },
+                "version": {
+                    "$ref": "#/definitions/plugin.IcebergReadVersion"
+                }
+            }
+        },
+        "client.IcebergReadRedemption": {
+            "type": "object",
+            "properties": {
+                "execution_id": {
+                    "type": "string"
+                },
+                "owner_client_id": {
+                    "type": "string"
+                },
+                "reference": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.IcebergReadReference": {
+            "type": "object",
+            "properties": {
+                "execution_id": {
+                    "type": "string"
+                },
+                "reference": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.IcebergRuntimeRead": {
+            "type": "object",
+            "properties": {
+                "access_key": {
+                    "type": "string"
+                },
+                "authorization_id": {
+                    "type": "string"
+                },
+                "endpoint": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "location": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "secret_key": {
+                    "type": "string"
+                },
+                "session_token": {
+                    "type": "string"
+                },
+                "table_uuid": {
+                    "type": "string"
+                },
+                "target_engine_id": {
+                    "type": "string"
+                },
+                "target_version": {
+                    "type": "string"
+                },
+                "tls": {
+                    "type": "boolean"
+                },
+                "version": {
+                    "$ref": "#/definitions/plugin.IcebergReadVersion"
+                }
+            }
+        },
         "client.ImageSegmentationAccessObservation": {
             "type": "object",
             "properties": {
@@ -29044,6 +29288,18 @@
                 },
                 "type": {
                     "type": "string"
+                }
+            }
+        },
+        "plugin.IcebergReadVersion": {
+            "type": "object",
+            "properties": {
+                "metadata_location": {
+                    "type": "string"
+                },
+                "snapshot_id": {
+                    "type": "string",
+                    "example": "0"
                 }
             }
         },

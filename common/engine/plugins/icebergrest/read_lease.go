@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/engine/plugin"
 	"github.com/google/uuid"
 )
 
@@ -15,7 +16,8 @@ import (
 // Polaris must authenticate an identity provisioned for table reads only.
 type ReadLease struct {
 	Table                              *Table
-	Version                            ReadVersion
+	Version                            plugin.IcebergReadVersion
+	Region                             string
 	ExpiresAt                          time.Time
 	accessKey, secretKey, sessionToken string
 }
@@ -24,37 +26,31 @@ func (l *ReadLease) S3Credentials() (string, string, string) {
 	return l.accessKey, l.secretKey, l.sessionToken
 }
 
-// ReadVersion is established by the service on the first read and retained
-// for later pages. Empty tables have no snapshot. MetadataLocation preserves
-// the field names and field IDs that were observed for this version.
-type ReadVersion struct {
-	MetadataLocation string
-	SnapshotID       int64
-}
+var ErrReadVersionChanged = errors.New("Iceberg table or snapshot changed")
 
-func (t *Table) bindReadVersion(approved uuid.UUID, pinned *ReadVersion) (ReadVersion, error) {
+func (t *Table) bindReadVersion(approved uuid.UUID, pinned *plugin.IcebergReadVersion) (plugin.IcebergReadVersion, error) {
 	m := &t.Metadata
 	if approved == uuid.Nil || approved != m.UUID {
-		return ReadVersion{}, errors.New("Iceberg table identity changed")
+		return plugin.IcebergReadVersion{}, ErrReadVersionChanged
 	}
-	version := ReadVersion{MetadataLocation: t.MetadataLocation, SnapshotID: -1}
+	version := plugin.IcebergReadVersion{MetadataLocation: t.MetadataLocation, SnapshotID: -1}
 	if m.Snapshot != nil {
 		version.SnapshotID = *m.Snapshot
 	}
 	if pinned != nil {
 		version = *pinned
 		if version.MetadataLocation != t.MetadataLocation && !slices.ContainsFunc(m.MetadataLog, func(e metadataLogEntry) bool { return e.Location == version.MetadataLocation }) {
-			return ReadVersion{}, errors.New("pinned Iceberg metadata is no longer available")
+			return plugin.IcebergReadVersion{}, ErrReadVersionChanged
 		}
 	}
 	if !strings.HasPrefix(version.MetadataLocation, strings.TrimSuffix(m.Location, "/")+"/") ||
 		(version.SnapshotID != -1 && !slices.ContainsFunc(m.Snapshots, func(s snapshotRef) bool { return s.ID == version.SnapshotID })) {
-		return ReadVersion{}, errors.New("pinned Iceberg snapshot is unavailable")
+		return plugin.IcebergReadVersion{}, ErrReadVersionChanged
 	}
 	return version, nil
 }
 
-func (c *Catalog) LoadReadLease(ctx context.Context, id Identifier, approved uuid.UUID, pinned *ReadVersion) (*ReadLease, error) {
+func (c *Catalog) LoadReadLease(ctx context.Context, id Identifier, approved uuid.UUID, pinned *plugin.IcebergReadVersion) (*ReadLease, error) {
 	var response struct {
 		Table
 		Credentials []struct {
@@ -87,5 +83,18 @@ func (c *Catalog) LoadReadLease(ctx context.Context, id Identifier, approved uui
 	if err != nil || remaining <= 0 || remaining > time.Hour || config["s3.access-key-id"] == "" || config["s3.secret-access-key"] == "" || config["s3.session-token"] == "" {
 		return nil, errors.New("Iceberg requires expiring S3 session credentials")
 	}
-	return &ReadLease{Table: &response.Table, Version: version, ExpiresAt: expires, accessKey: config["s3.access-key-id"], secretKey: config["s3.secret-access-key"], sessionToken: config["s3.session-token"]}, nil
+	return &ReadLease{Table: &response.Table, Version: version, Region: config["s3.region"], ExpiresAt: expires, accessKey: config["s3.access-key-id"], secretKey: config["s3.secret-access-key"], sessionToken: config["s3.session-token"]}, nil
+}
+
+// ReadTableLease loads a single native table from the registered Catalog connection.
+func (p *Plugin) ReadTableLease(ctx context.Context, info plugin.ConnectionInfo, target plugin.EngineCatalogPath, approved uuid.UUID, pinned *plugin.IcebergReadVersion) (*ReadLease, error) {
+	ns, name, err := p.coordinates(target)
+	if err != nil || name == "" {
+		return nil, errors.New("Iceberg table required")
+	}
+	catalog, err := Open(ctx, catalogConnection(info))
+	if err != nil {
+		return nil, err
+	}
+	return catalog.LoadReadLease(ctx, Identifier{Namespace: ns, Name: name}, approved, pinned)
 }

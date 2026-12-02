@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/icebergrest"
 	"github.com/google/uuid"
 )
@@ -71,7 +73,24 @@ func TestIcebergSnapshotReads(t *testing.T) {
 	if err != nil || lease.Version.SnapshotID != versions.Last {
 		t.Fatalf("current version: %v", err)
 	}
-	if err = mountIcebergReadLease(ctx, conn, lease, os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), "us-east-1", false); err != nil {
+	access, key, token := lease.S3Credentials()
+	read := &client.IcebergRuntimeRead{TableUUID: approved.String(), Version: lease.Version, Location: lease.Table.Metadata.Location, ExpiresAt: lease.ExpiresAt, AccessKey: access, SecretKey: key, SessionToken: token, Endpoint: os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), Region: "us-east-1"}
+	if source := os.Getenv("ADDP_ICEBERG_LEASE_FILE"); source != "" {
+		data, err := os.ReadFile(source)
+		if err != nil || json.Unmarshal(data, read) != nil || read.TableUUID != approved.String() || read.Version != lease.Version {
+			t.Fatal("invalid delegated lease")
+		}
+	}
+	if page, err := ReadIcebergPage(ctx, read, 0, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 1}); err == nil || page != nil {
+		t.Fatal("single-thread reader should be unavailable")
+	}
+	for _, threads := range []int{2, 4} {
+		page, err := ReadIcebergPage(ctx, read, 0, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: threads})
+		if err != nil || len(page.Query.Rows) != 1 || page.Query.Rows[0]["name"] != "A" || page.HasMore || page.Version != lease.Version {
+			t.Fatalf("snapshot page with %d threads: %v", threads, err)
+		}
+	}
+	if err = mountIcebergReadLease(ctx, conn, read); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -83,9 +102,19 @@ func TestIcebergSnapshotReads(t *testing.T) {
 		{versions.FirstMetadata, versions.First, "station", []string{"A", "B"}},
 		{versions.Metadata, versions.Last, "name", []string{"A"}},
 	} {
-		bound, err := catalog.LoadReadLease(ctx, id, approved, &icebergrest.ReadVersion{SnapshotID: tc.snapshot, MetadataLocation: tc.metadata})
+		bound, err := catalog.LoadReadLease(ctx, id, approved, &plugin.IcebergReadVersion{SnapshotID: tc.snapshot, MetadataLocation: tc.metadata})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if tc.snapshot == versions.First {
+			past := *read
+			past.Version = bound.Version
+			for offset, want := range tc.values {
+				page, err := ReadIcebergPage(ctx, &past, offset, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2})
+				if err != nil || len(page.Query.Rows) != 1 || page.Query.Rows[0][tc.field] != want || page.HasMore != (offset+1 < len(tc.values)) {
+					t.Fatalf("historical page %d: %v", offset, err)
+				}
+			}
 		}
 		rows, err := conn.QueryContext(ctx, "SELECT "+tc.field+" FROM iceberg_scan(?,snapshot_from_id=?) ORDER BY 1", bound.Version.MetadataLocation, bound.Version.SnapshotID)
 		if err != nil {

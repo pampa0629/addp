@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/addp/common/dataitem/authorizationfacts"
 	commonExecution "github.com/addp/common/execution"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	developi18n "github.com/addp/develop/backend/i18n"
 	"github.com/addp/develop/backend/internal/models"
+	"github.com/google/uuid"
 )
 
 const federatedBindingSchema = "addp.federated_query_binding/v1"
@@ -27,6 +30,15 @@ func validateFederatedBinding(binding *models.FederatedQueryBinding, selectedID 
 		binding.SelectedEngineID != selectedID || binding.RuntimeEngineID == 0 ||
 		binding.Audience == "" || strings.TrimSpace(binding.Audience) != binding.Audience || len(binding.SourceEngineIDs) == 0 {
 		return errFederatedBindingInvalid
+	}
+	if table := binding.Iceberg; table != nil {
+		id, err := uuid.Parse(table.TableUUID)
+		if err != nil || id == uuid.Nil || id.String() != table.TableUUID || table.Alias == "" || table.EngineVersion <= 0 || len(binding.SourceEngineIDs) != 1 || binding.SourceEngineIDs[0] != table.Target.EngineID || !authorizationfacts.IsIcebergTarget(table.Target) {
+			return errFederatedBindingInvalid
+		}
+		if _, _, err := authorizationfacts.MetadataTargetIdentity(table.Target); err != nil {
+			return errFederatedBindingInvalid
+		}
 	}
 	seen := map[uint]bool{}
 	for _, id := range binding.SourceEngineIDs {
@@ -44,6 +56,11 @@ func cloneFederatedBinding(binding *models.FederatedQueryBinding) *models.Federa
 	}
 	copy := *binding
 	copy.SourceEngineIDs = append([]uint(nil), binding.SourceEngineIDs...)
+	if table := binding.Iceberg; table != nil {
+		native := *table
+		native.Target.Segments = slices.Clone(table.Target.Segments)
+		copy.Iceberg = &native
+	}
 	return &copy
 }
 

@@ -306,6 +306,125 @@
           }
         }
       }
+    },
+    "/api/v1/iceberg/pages": {
+      "post": {
+        "operationId": "readIcebergPage",
+        "summary": "读取指定 Iceberg 快照的一页 | Read a page of the authorized Iceberg snapshot",
+        "description": "租户内 Develop 将单次执行引用交给指定 Spark 运行时，Spark 向 System 兑换临时只读凭据。 | The Spark runtime redeems the Develop execution reference with System.",
+        "x-addp-auth-mode": "internal",
+        "security": [
+          {
+            "serviceBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "execution_id",
+                  "reference",
+                  "offset",
+                  "limit"
+                ],
+                "properties": {
+                  "execution_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "reference": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pinned result page | 固定快照的数据页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "table_uuid",
+                    "version",
+                    "has_more",
+                    "query"
+                  ],
+                  "properties": {
+                    "table_uuid": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "version": {
+                      "type": "object",
+                      "required": [
+                        "metadata_location",
+                        "snapshot_id"
+                      ],
+                      "properties": {
+                        "metadata_location": {
+                          "type": "string"
+                        },
+                        "snapshot_id": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "query": {
+                      "$ref": "#/components/schemas/QueryResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page | 无效分页"
+          },
+          "401": {
+            "description": "Authentication required | 需要认证"
+          },
+          "403": {
+            "description": "Access denied | 授权已拒绝"
+          },
+          "409": {
+            "description": "Table version changed | 表版本已变化"
+          },
+          "413": {
+            "description": "Request too large | 请求过大"
+          },
+          "502": {
+            "description": "Driver error | 读取失败"
+          },
+          "503": {
+            "description": "Service unavailable | 服务不可用"
+          },
+          "504": {
+            "description": "Deadline expired | 执行超时"
+          }
+        }
+      }
     }
   },
   "components": {

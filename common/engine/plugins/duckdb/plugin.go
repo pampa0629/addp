@@ -33,7 +33,7 @@ func (p *Plugin) ConnectionIdentityFields() []string {
 func (p *Plugin) Capabilities() plugin.EngineCapabilities {
 	return plugin.NewFederatedQueryCapabilities(
 		p.Type(), RuntimeAPI,
-		[]string{"postgresql", "mysql", "minio", "s3"},
+		[]string{"postgresql", "mysql", "iceberg_rest", "minio", "s3"},
 		[]string{"parquet"},
 	)
 }

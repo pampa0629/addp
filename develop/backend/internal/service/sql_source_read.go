@@ -25,14 +25,22 @@ func (s *SQLEngineService) observeSQLSourceRead(ctx context.Context, tenantID ui
 }
 
 func observeSQLSourceRead(ctx context.Context, system *client.SystemServiceClient, tenantID uint, request client.DevelopQueryReadRequest) (*client.DevelopQueryReadObservation, error) {
+	proof, err := sqlSourceReadProof(ctx, tenantID, request)
+	if err != nil {
+		return nil, err
+	}
+	return system.WithTenantID(tenantID).CheckDevelopQueryRead(ctx, proof)
+}
+
+func sqlSourceReadProof(ctx context.Context, tenantID uint, request client.DevelopQueryReadRequest) (client.DevelopQueryReadRequest, error) {
 	if request.SampleCredential == "" {
 		lease, ok := execution.LeaseFromContext(ctx)
 		if !ok || lease.ExecutionID != request.ExecutionID || lease.TenantID != int(tenantID) {
-			return nil, client.ErrDevelopQueryReadDenied
+			return request, client.ErrDevelopQueryReadDenied
 		}
 		request.Attempt, request.LeaseToken = lease.Attempt, lease.Token
 	}
-	return system.WithTenantID(tenantID).CheckDevelopQueryRead(ctx, request)
+	return request, nil
 }
 
 // Both async execution and synchronous sample trial reads use this single

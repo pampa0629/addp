@@ -52,6 +52,25 @@ func (p *DatabaseTablePreviewProvider) Preview(ctx context.Context, req *Preview
 	if plug == nil {
 		return nil, fmt.Errorf("resolved engine provider is required for database table preview")
 	}
+	if plug.Type() == "iceberg_rest" {
+		if req.IcebergPage == nil || req.CheckNativeTableRead == nil {
+			return nil, ErrSourceAuthorizationRequired
+		}
+		page, err := req.IcebergPage(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if req.CheckTableSchema != nil {
+			if err := req.CheckTableSchema(page.Fields); err != nil {
+				return nil, err
+			}
+		}
+		if err := req.CheckNativeTableRead(ctx, req.ProviderPath); err != nil {
+			return nil, err
+		}
+		page.ColumnMetadata = databasePreviewColumnMetadata(page.Fields)
+		return page, nil
+	}
 	// Every native table route must check current User source access.
 	// PostgreSQL instead authorizes the exact PreparedQuery read set.
 	checkNativeRead := plug.Type() != "postgresql"

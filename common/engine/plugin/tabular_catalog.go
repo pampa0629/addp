@@ -377,3 +377,11 @@ func (a TabularCatalogCallbacks) isSystemNamespace(namespace string) bool {
 	}
 	return a.IsSystemNamespaceFunc(namespace)
 }
+
+// IcebergReadVersion is established by the service on the first read and retained
+// for later pages. Empty tables have no snapshot. MetadataLocation preserves
+// the field names and field IDs that were observed for this version.
+type IcebergReadVersion struct {
+	MetadataLocation string `json:"metadata_location"`
+	SnapshotID       int64  `json:"snapshot_id,string"`
+}

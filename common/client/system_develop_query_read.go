@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/addp/common/authorization"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/google/uuid"
 )
@@ -69,7 +70,11 @@ func (r DevelopQueryReadRequest) Validate() error {
 	referenced := make(map[string]bool)
 	for _, path := range r.ReadSet.Paths {
 		source := strconv.FormatUint(uint64(path.EngineID), 10)
-		if len(path.Segments) != 3 || (path.Segments[1].Term != plugin.EngineCatalogTermSchema && path.Segments[1].Term != plugin.EngineCatalogTermDatabase) || path.Segments[2].Term != plugin.EngineCatalogTermTable {
+		if authorizationfacts.IsIcebergTarget(path) {
+			if _, _, err := authorizationfacts.MetadataTargetIdentity(path); err != nil {
+				return invalid
+			}
+		} else if len(path.Segments) != 3 || (path.Segments[1].Term != plugin.EngineCatalogTermSchema && path.Segments[1].Term != plugin.EngineCatalogTermDatabase) || path.Segments[2].Term != plugin.EngineCatalogTermTable {
 			return invalid
 		}
 		if len(r.SourceVersions) == 0 {

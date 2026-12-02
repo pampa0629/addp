@@ -206,9 +206,33 @@ class QueryHTTPTest(unittest.TestCase):
         self.assertIs(type(nested['ratios'][0]), float)
         self.assertIs(type(nested['ids'][0]), str)
 
+    def test_iceberg_page_accepts_only_develop_reference_and_bound_compute_target(self):
+        payload = {'reference': 'opaque-reference', 'execution_id': self.body['execution_id'], 'offset': 0, 'limit': 1}
+        lease = {'target_engine_id': '4', 'target_version': '1', 'authorization_id': self.body['execution_authorization_id'],
+                 'expires_at': (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
+                 'endpoint': '127.0.0.1:9002', 'session_token': 'private-sts', 'table_uuid': 'selected-table', 'version': {'snapshot_id': '1'}}
+        expected = {'query': self.result, 'table_uuid': lease['table_uuid'], 'version': lease['version'], 'has_more': False}
+        def post(data):
+            return self.client.post('/api/v1/iceberg/pages', json=data, headers={'Authorization': 'Bearer caller'})
+        with patch.object(query_http, 'redeem_iceberg_page', return_value=lease) as redeem, patch.object(query_http, 'run_driver', return_value=deepcopy(expected)) as driver:
+            self.assertEqual(post(dict(payload, sql='SELECT *')).status_code, 400)
+            redeem.assert_not_called()
+            response = post(payload)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json, expected)
+            self.assertNotIn('private-sts', response.get_data(as_text=True))
+            redeem.assert_called_once_with(7, self.body['execution_id'], 'opaque-reference')
+            self.assertEqual(driver.call_args.args[1]['lease']['endpoint'], 'host.docker.internal:9002')
+            self.assertEqual(driver.call_args.args[1]['master'], 'spark://cluster:7077')
+            lease['target_version'] = '2'
+            self.assertEqual(post(payload).status_code, 403)
+            self.auth.return_value = AuthorizationContext(**(dict(self.context.__dict__) | {'client_id': 'addp-manager'}))
+            self.assertEqual(post(payload).status_code, 403)
+            self.assertEqual(driver.call_count, 1)
+
     def test_query_openapi_describes_the_actual_service_route_and_bounds(self):
         schema = json.loads(Path(__file__).with_name('query_openapi.json').read_text())
-        self.assertEqual(set(schema['paths']), {'/api/v1/queries', '/api/v1/queries/{query_id}', '/api/v1/queries/{query_id}/execute'})
+        self.assertEqual(set(schema['paths']), {'/api/v1/iceberg/pages', '/api/v1/queries', '/api/v1/queries/{query_id}', '/api/v1/queries/{query_id}/execute'})
         operation = schema['paths']['/api/v1/queries']['post']
         self.assertEqual(operation['x-addp-auth-mode'], 'internal')
         self.assertEqual(set(operation['responses']), {'201', '400', '401', '403', '413', '415', '502', '503', '504'})
@@ -222,7 +246,7 @@ class QueryHTTPTest(unittest.TestCase):
         result = schema['components']['schemas']['QueryResult']
         self.assertEqual(set(result['required']), set(self.result))
         actual = {(rule.rule.replace('<query_id>', '{query_id}'), method)
-                  for rule in api_server.app.url_map.iter_rules() if rule.rule.startswith('/api/v1/queries')
+                  for rule in api_server.app.url_map.iter_rules() if rule.rule.startswith(('/api/v1/queries', '/api/v1/iceberg/'))
                   for method in rule.methods if method not in {'HEAD', 'OPTIONS'}}
         documented = {(path, method.upper()) for path, methods in schema['paths'].items() for method in methods}
         self.assertEqual(actual, documented)

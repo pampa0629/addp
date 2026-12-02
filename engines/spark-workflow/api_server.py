@@ -439,7 +439,7 @@ def register_to_system():
                         "runtime_api": "addp.query-runtime/v1",
                         "execution_audience": "spark",
                         "target_engine_types": ["spark"],
-                        "source_engine_types": ["postgresql", "mysql"]
+                        "source_engine_types": ["postgresql", "mysql", "iceberg_rest"]
                     }
                 },
                 "workflow": {

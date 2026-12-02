@@ -122,6 +122,8 @@ const (
 	PermissionSystemEngineRasterPolicyRuntimeRead       = "system.engine_raster_policy_runtime.read"
 	PermissionSystemExecutionAuthorizationCreate        = "system.execution_authorization.create"
 	PermissionSystemExecutionAuthorizationExecute       = "system.execution_authorization.execute"
+	PermissionSystemIcebergReadCreate                   = "system.iceberg_read.create"
+	PermissionSystemIcebergReadRead                     = "system.iceberg_read.read"
 	PermissionSystemInfraConfigurationRead              = "system.infra_configuration.read"
 	PermissionSystemInfraConfigurationUpdate            = "system.infra_configuration.update"
 	PermissionSystemManagerPgReadCheckExecute           = "system.manager_pg_read_check.execute"
@@ -259,6 +261,8 @@ var permissionKeys = [...]string{
 	"system.engine_raster_policy_runtime.read",
 	"system.execution_authorization.create",
 	"system.execution_authorization.execute",
+	"system.iceberg_read.create",
+	"system.iceberg_read.read",
 	"system.infra_configuration.read",
 	"system.infra_configuration.update",
 	"system.manager_pg_read_check.execute",

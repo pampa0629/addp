@@ -12,18 +12,21 @@
 | 两个 Catalog 争用一个范围 | 在同租户、同存储引擎和同桶上拒绝相同或祖先、后代前缀。兄弟前缀可分别绑定 | Common 已覆盖边界；System PostgreSQL 已验证重叠并发注册仅一方成功，兄弟前缀独立注册 |
 | 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 已验证现有 Grant 触发路径冲突，原用户仍可读取，显式撤销后解除冲突 |
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
-| 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 隔离 Polaris、Meta、Spark、DuckDB 门禁 |
-| 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | Meta PostgreSQL 已验证新快照保留授权边界、同名重建改变边界。System PostgreSQL、MySQL 均已验证旧 Grant 无法读取新表；Common 拒绝过期快照和缺失元数据。产品分页待接入 |
-| Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览、Develop 用户查询仍待接入和验收 |
+| 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
+| 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | Meta PostgreSQL 已验证新快照保留授权边界、同名重建改变边界。System PostgreSQL、MySQL 均已验证旧 Grant 无法读取新表；Common 拒绝过期快照和缺失元数据。Manager 与 Develop 的入口回归覆盖固定快照分页，经过 Gateway 的现场验收待执行 |
+| Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署下的页面验收待执行 |
 | System 平台数据库使用 MySQL | 通过标准部署入口升级授权触发器，保留原有授权记录 | 独占 MySQL 已覆盖第 4、5、6 版触发器升级、重放、含中文和斜线的路径写入及同名重建后的读判定 |
 | 选择其他计算引擎 | 按运行时、原生连接器和凭据能力逐一验收 | 当前原生读取覆盖 Spark 3.5.0、DuckDB 1.4.5 和 Iceberg v2，其他计算引擎尚无本轮读取证据 |
-| 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PostgreSQL 已验证撤销后拒绝读取。Manager 分页及 Develop 新执行待接入和验收 |
+| 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PostgreSQL 已用真实用户会话覆盖 Manager、Develop→DuckDB 和 Develop→Spark，各自验证授权前拒绝、授权后允许、同名重建拒绝和撤销后拒绝。Manager 回归覆盖每页重新核验，Develop 回归覆盖交付前撤权时丢弃结果；完整部署下的撤权操作待联验 |
+| Develop 希望做筛选、投影或跨表 JOIN | 当前执行已选单表的全列查询，可以指定 LIMIT。超出范围的语句在准备阶段拒绝。每个引擎使用自身的标识符引用方式 | 分段名、SQL 完整匹配及跨页快照固定由 Develop 回归覆盖 |
+| DuckDB 只配置一个执行线程 | DuckDB 1.4.5 在同时存在位置删除和等值删除的实测快照中遗漏有效行。该配置下关闭 Iceberg 内容读取，管理员可配置至少两个线程 | 同表对照中，一个线程返回零行，两个和四个线程均正确返回一行 |
+| Notebook 或其他模块请求底层凭据 | System 仅接受 Manager 和 Develop 的授权操作证明，一次性引用绑定租户、执行和指定运行时。每次兑换重新检查用户权限 | System 回归已拒绝过期、重复、跨租户以及调用方或执行不符的兑换。独占 Polaris 门禁已为两个运行时分别兑换凭据 |
 
-远端 CI 按本次提交的 Platform CI 和 Release and T2 gates 分别核对。隔离门禁入口为 `make test-common-iceberg-rest`。
+隔离协议和计算引擎门禁使用 `make test-common-iceberg-rest`。System 表级授权可用 `bash scripts/test/system-iam-postgres-gate.sh --package engineaccess --test iceberg-read` 单独复核。该入口使用标准的 `ADDP_SYSTEM_POSTGRES_TEST_DSN`，本地连接已登记的 `addp_iam_test`。远端按提交分别核对 Platform CI 和 Release and T2 gates。
 
 现场还应核对两项与凭据有关的条件。
 
 - 为 Catalog 配置只读服务身份和相应的 OAuth scope，验证存储签发策略只覆盖单表，并将凭据有效期限制在一小时以内。登记时按名称绑定的 MinIO 实例只用于定位物理范围。
 - 核对底层存储是否已经向 Notebook、工作流或平台外用户发过整库凭据，以及这些凭据能否直接读取该前缀。DataItem Grant 冲突检查只覆盖 ADDP 已登记的授权。已经交付的长期存储凭据需要由存储管理员处理。
 
-产品内容读取仍需确定服务间委托。建议由 System 在每次 Manager 分页或 Develop 执行时核实当前 Grant、表 UUID 和版本，将 Polaris 的临时凭据仅交给此次受信任的计算运行时。验收覆盖撤权后的下一页、同名新表、快照过期，以及浏览器和用户代码无法取得凭据。
+已确认产品内容读取的服务间委托。由 System 在每次 Manager 分页或 Develop 执行时核实当前 Grant、表 UUID 和版本，将 Polaris 的临时凭据仅交给此次受信任的计算运行时。验收覆盖撤权后的下一页、同名新表、快照过期，以及浏览器和用户代码无法取得凭据。

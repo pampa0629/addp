@@ -38,6 +38,7 @@ type PreviewRequest struct {
 	// CheckTableSchema validates live native-table facts before reading rows.
 	// The HTTP owner binds local protection; providers do not own its rules.
 	CheckTableSchema func([]datatype.FieldInfo) error
+	IcebergPage      func(context.Context, *PreviewRequest) (*models.TablePreview, error)
 	// CheckNativeTableRead binds the current User source check for every native table preview.
 	CheckNativeTableRead func(context.Context, plugin.EngineCatalogPath) error
 	Locator              string

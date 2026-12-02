@@ -171,3 +171,19 @@ func runtimeQuery(rewrittenSQL string, options plugin.QueryOptions, maxRows int)
 	}
 	return fmt.Sprintf("SELECT * FROM (%s) AS addp_query LIMIT %d OFFSET %d", inner, limit, max(options.Offset, 0))
 }
+
+func (e *Executor) ReadIcebergPage(ctx context.Context, tenant uint, owner string, request commonclient.IcebergPageRequest) (*commonclient.IcebergPage, error) {
+	if request.Limit < 1 || request.Limit > 2000 || request.Offset < 0 {
+		return nil, errors.New("invalid Iceberg page")
+	}
+	ctx, cancel := context.WithTimeout(ctx, e.defaultTimeout)
+	defer cancel()
+	lease, err := e.system.RedeemIcebergRead(ctx, tenant, commonclient.IcebergReadRedemption{IcebergReadReference: request.IcebergReadReference, OwnerClientID: owner})
+	if err != nil {
+		return nil, err
+	}
+	if e.sourceLoopbackHost != "" {
+		lease.Endpoint = mapLoopbackEndpoint(lease.Endpoint, e.sourceLoopbackHost)
+	}
+	return duckdb.ReadIcebergPage(ctx, lease, request.Offset, request.Limit, e.sessionOptions(plugin.QueryOptions{}))
+}

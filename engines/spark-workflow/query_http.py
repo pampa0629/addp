@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from uuid import UUID, uuid4
+from urllib.parse import urlsplit
 
 from addp_common.auth import resolve_authorization_context
 from flask import jsonify, request
@@ -21,10 +22,10 @@ import requests
 
 from query_guard import MAX_QUERY_BYTES
 from query_messages import MESSAGES, message
-from query_process import QueryDriverError, PreparedDriver
+from query_process import QueryDriverError, PreparedDriver, run_driver
 from spark_connector import cluster_master_url
 from storage_adapters import DatabaseAdapter, resolve_storage_host
-from system_client import ExecutionAccessError, get_execution_engine_access
+from system_client import ExecutionAccessError, get_execution_engine_access, redeem_iceberg_page
 
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TIMEOUT = 120
@@ -249,7 +250,52 @@ def _release(query_id):
             _slots.release()
 
 
+def iceberg_page(tenant):
+    if request.args or request.mimetype != 'application/json':
+        raise QueryRequestError('query_invalid')
+    raw = request.stream.read(MAX_BODY_BYTES + 1)
+    if len(raw) > MAX_BODY_BYTES:
+        raise QueryRequestError('query_invalid', 413)
+    try:
+        body = json.loads(raw, object_pairs_hook=_object)
+        if (set(body) != {'execution_id', 'reference', 'offset', 'limit'}
+                or str(UUID(body['execution_id'])) != body['execution_id']
+                or not isinstance(body['reference'], str) or not body['reference']
+                or type(body['limit']) is not int or not 1 <= body['limit'] <= 2000
+                or type(body['offset']) is not int or not 0 <= body['offset'] <= 2147483647):
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise QueryRequestError('query_invalid') from None
+    lease = redeem_iceberg_page(tenant, body['execution_id'], body['reference'])
+    access = get_execution_engine_access(lease['authorization_id'], body['execution_id'], int(lease['target_engine_id']), tenant, timeout=10)
+    target = access['engine']
+    if target['engine_type'] != 'spark' or str(target['version']) != lease['target_version']:
+        raise QueryRequestError('query_permission_denied', 403)
+    host = os.getenv('SPARK_WORKFLOW_SHARED_HOST', '').strip()
+    if not host:
+        raise QueryRequestError('query_runtime_unavailable', 503)
+    expires = min(datetime.fromisoformat(v.replace('Z', '+00:00')) for v in (access['expires_at'], lease['expires_at']))
+    timeout = min(MAX_TIMEOUT, (expires - datetime.now(timezone.utc)).total_seconds())
+    if timeout <= 0:
+        raise QueryRequestError('query_permission_denied', 403)
+    endpoint = urlsplit('//' + lease['endpoint'])
+    storage_host = resolve_storage_host(endpoint.hostname)
+    if ':' in storage_host:
+        storage_host = '[' + storage_host + ']'
+    lease['endpoint'] = storage_host + (':' + str(endpoint.port) if endpoint.port else '')
+    result = run_driver([sys.executable, str(Path(__file__).with_name('iceberg_driver.py').resolve())],
+                        {'master': cluster_master_url(target['connection_info']), 'driver_host': host,
+                         'lease': lease, 'offset': body['offset'], 'limit': body['limit']}, timeout=timeout)
+    result['query'] = _http_result(result['query'], body['limit'])
+    if expires <= datetime.now(timezone.utc):
+        raise QueryRequestError('query_permission_denied', 403)
+    response = jsonify(result)
+    response.headers['Cache-Control'] = 'no-store'
+    return response, 200
+
+
 def register_query_routes(app):
+    @app.post('/api/v1/iceberg/pages')
     @app.post('/api/v1/queries')
     @app.post('/api/v1/queries/<query_id>/execute')
     @app.delete('/api/v1/queries/<query_id>')
@@ -277,6 +323,11 @@ def register_query_routes(app):
         acquired = False
         entry = None
         try:
+            if request.path == '/api/v1/iceberg/pages':
+                acquired = _slots.acquire(blocking=False)
+                if not acquired:
+                    raise QueryRequestError('query_runtime_busy', 503)
+                return iceberg_page(context.tenant_id)
             if query_id is not None:
                 try:
                     if str(UUID(query_id)) != query_id:

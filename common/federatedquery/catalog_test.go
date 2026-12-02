@@ -1,6 +1,7 @@
 package federatedquery
 
 import (
+	_ "github.com/addp/common/engine/plugins/icebergrest"
 	_ "github.com/addp/common/engine/plugins/postgresql"
 	"github.com/addp/common/models"
 	"strings"
@@ -60,5 +61,24 @@ func TestCandidatesPreservePhysicalNamesAndEscapeNativeQuote(t *testing.T) {
 	}
 	if _, err := Candidates(nil, 10, ""); err == nil {
 		t.Fatal("missing grammar quote accepted")
+	}
+}
+
+func TestIcebergCandidatesKeepEachNamespaceSegment(t *testing.T) {
+	parent := uint(7)
+	tree := &models.MetadataTree{
+		TopNodes:   []models.MetaNode{{ID: parent, EngineID: 11, TenantID: 9, NodeType: "namespace", Name: "a.b", FullName: "a.b"}},
+		ChildNodes: []models.MetaNode{{ID: 8, EngineID: 11, TenantID: 9, ParentNodeID: &parent, NodeType: "namespace", Name: "c", FullName: "a.b/c"}},
+		Items: []models.MetaItem{{ID: 17, EngineID: 11, TenantID: 9, NodeID: 8, ItemType: "table", Name: "events", FullName: "a.b/c/events", Attributes: map[string]any{
+			"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": "076d5cfb-edc6-4fdd-892c-934a9ee7007f"}}},
+		}}},
+	}
+	source := Source{EngineName: "Lake", Tables: relationalTables("Lake", "iceberg_rest", tree)}
+	for _, quote := range []string{"\"", "`"} {
+		got, err := Candidates([]Source{source}, 10, quote)
+		want := "SELECT *\nFROM " + quote + strings.Join([]string{"Lake", "a.b", "c", "events"}, quote+"."+quote) + quote + "\nLIMIT 10"
+		if err != nil || len(got) != 1 || got[0].Query != want {
+			t.Fatalf("candidates %+v, want %s: %v", got, want, err)
+		}
 	}
 }

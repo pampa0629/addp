@@ -230,7 +230,7 @@ func (s *Service) AuthorizeTransferFieldConnection(ctx context.Context, tenantID
 		return nil, commonapi.ErrForbidden
 	}
 	batch := []sourceRuleTarget{{Binding: bindings[0], Action: commonauth.SourceAccessRead}}
-	observation, err := s.repository.observePreparedSourceRules(ctx, commonauth.SourceAccessRead, paths, bindings, batch, tenantID, resolve, qualifyTransferFieldUser, &sourceReadEngineVersion{ID: path.EngineID, Version: request.EngineVersion, transferTable: func(engine *models.Engine) { table = engine }})
+	observation, err := s.repository.observePreparedSourceRules(ctx, commonauth.SourceAccessRead, paths, bindings, batch, tenantID, resolve, qualifyTransferFieldUser, &sourceReadEngineVersion{ID: path.EngineID, Version: request.EngineVersion, captureTable: func(engine *models.Engine) { table = engine }})
 	if err != nil {
 		return nil, err
 	}

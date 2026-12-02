@@ -45,8 +45,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 559 {
-		t.Fatalf("descriptor count = %d, want 559", len(descriptors))
+	if len(descriptors) != 561 {
+		t.Fatalf("descriptor count = %d, want 561", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -99,6 +99,9 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			}
 			if key == "system.engine_access_initial_grant.execute" && role.Key != "tenant.transfer_runtime" && role.Key != "tenant.manager_runtime" && role.Key != "tenant.develop_runtime" {
 				t.Fatalf("unexpected initial production runtime role %q", role.Key)
+			}
+			if key == "system.iceberg_read.create" && role.Key != "tenant.manager_runtime" && role.Key != "tenant.develop_runtime" || key == "system.iceberg_read.read" && role.Key != "tenant.spark_runtime" && role.Key != "tenant.duckdb_runtime" {
+				t.Fatalf("unexpected Iceberg runtime permission %s in %s", key, role.Key)
 			}
 			if key == "system.manager_pg_read_check.execute" && role.Key != "tenant.manager_runtime" {
 				t.Fatal("PG handoff permission escaped Manager runtime")
@@ -219,7 +222,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePermissions(t, roles, "tenant.system_runtime", []string{"catalog.sharing_fulfillment.read", "develop.file_execution.read", "develop.production_receipt.read", "manager.upload_receipt.read", "meta.authorization_facts.read", "meta.data_item_identity.read", "meta.node_identity.read", "meta.task_provider.read", "transfer.cdc_target.read", "transfer.production_receipt.read"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.system_runtime", []string{"service_principal"})
 	assertRepositoryRolePermissions(t, roles, "platform.duckdb_runtime", []string{"system.runtime_metrics.update", "system.runtime_registry.update"})
-	assertRepositoryRolePermissions(t, roles, "tenant.duckdb_runtime", []string{"system.execution_authorization.execute"})
+	assertRepositoryRolePermissions(t, roles, "tenant.duckdb_runtime", []string{"system.execution_authorization.execute", "system.iceberg_read.read"})
 	assertRepositoryRolePermissions(t, roles, "tenant.ontology_runtime", []string{"service.ontology_fact.read", "system.execution_authorization.execute"})
 	assertRepositoryRolePermissions(t, roles, "platform.ontology_runtime", []string{PlatformDefinitionPublishPermission, "system.runtime_registry.update"})
 	assertRepositoryRolePrincipalTypes(t, roles, "platform.ontology_runtime", []string{"service_principal"})
@@ -280,7 +283,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		"system.engine_access_initial_grant.execute",
 		"system.engine_catalog.read",
 		"system.engine_descriptor.read",
-		"system.execution_authorization.execute",
+		"system.execution_authorization.execute", "system.iceberg_read.create",
 		"system.manager_pg_read_check.execute",
 		"transfer.execution.create",
 		"transfer.execution.read",
@@ -371,7 +374,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePermissions(t, roles, "tenant.document_runtime", []string{"manager.derived_artifact.create"})
 	assertRepositoryRolePermissions(t, roles, "tenant.model3d_runtime", []string{"manager.derived_artifact.create"})
 	assertRepositoryRolePermissions(t, roles, "tenant.pointcloud_runtime", []string{"manager.derived_artifact.create"})
-	assertRepositoryRolePermissions(t, roles, "tenant.spark_runtime", []string{"system.engine_catalog.read", "system.execution_authorization.execute"})
+	assertRepositoryRolePermissions(t, roles, "tenant.spark_runtime", []string{"system.engine_catalog.read", "system.execution_authorization.execute", "system.iceberg_read.read"})
 	assertRepositoryRolePermissions(t, roles, "tenant.monitor_runtime", []string{
 		"audit.tenant_event.create",
 		"meta.scan_task.read",
@@ -536,7 +539,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		"system.develop_query_read_check.execute",
 		"system.engine_access_initial_grant.execute",
 		"system.engine_descriptor.read",
-		"system.execution_authorization.execute",
+		"system.execution_authorization.execute", "system.iceberg_read.create",
 		"system.notebook_session_authorization.execute",
 		"system.workflow_private_files.execute",
 		"transfer.execution.create",

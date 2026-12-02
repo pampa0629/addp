@@ -124,6 +124,18 @@ VALUES ('transfer.cdc_target.approve','transfer','approve','high',JSON_ARRAY('te
 			return err
 		}
 	}
+	if from < 32 {
+		for _, rule := range []struct{ action, owners string }{{"create", "'tenant.manager_runtime','tenant.develop_runtime'"}, {"read", "'tenant.duckdb_runtime','tenant.spark_runtime'"}} {
+			key := "system.iceberg_read." + rule.action
+			if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+				VALUES (?,'system',?,'high',JSON_ARRAY('tenant'),false,false,'active',?,?)`, key, rule.action, "permissions."+key+".name", "permissions."+key+".description").Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type) SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key=? WHERE r.tenant_id IS NULL AND r.role_key IN (`+rule.owners+`)`, key).Error; err != nil {
+				return err
+			}
+		}
+	}
 	if from < 24 {
 		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
 VALUES ('system.transfer_field_connection.read','system','read','high',JSON_ARRAY('tenant'),false,false,'active','permissions.system.transfer_field_connection.read.name','permissions.system.transfer_field_connection.read.description')`).Error; err != nil {

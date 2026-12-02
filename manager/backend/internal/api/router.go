@@ -306,7 +306,7 @@ func SetupRouter(
 		previewResolver := preview.NewPreviewResolver(previewRegistry, systemClient, metaClient, systemServiceClient)
 		explorerService := service.NewExplorerService(systemClient, metaClient, previewResolver)
 		explorerHandler := NewExplorerHandler(explorerService, previewResolver, metadataService, protectionStore, systemServiceClient)
-		explorerHandler.SetPGSourceChecker(systemServiceClient)
+		explorerHandler.SetTableReadSystem(systemServiceClient)
 		if len(cfg.TableCursorKey) != 0 {
 			explorerHandler.tableCursors = opaquetoken.New(cfg.TableCursorKey, "manager.table-preview.v1")
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
+	"github.com/google/uuid"
 )
 
 var ErrSourceItemInvalid = errors.New("invalid federated source item")
@@ -34,14 +36,17 @@ type Source struct {
 }
 
 type TableRef struct {
-	EngineName   string   `json:"engine_name"`
-	Schema       string   `json:"schema,omitempty"`
-	Table        string   `json:"table"`
-	ItemType     string   `json:"item_type"`
-	Fields       []string `json:"fields,omitempty"`
-	PhysicalPath string   `json:"physical_path,omitempty"`
-	Format       string   `json:"format,omitempty"`
-	Layout       string   `json:"layout,omitempty"`
+	EngineName   string                   `json:"engine_name"`
+	Namespace    []string                 `json:"namespace,omitempty"`
+	NativeTarget plugin.EngineCatalogPath `json:"-"`
+	TableUUID    string                   `json:"-"`
+	Schema       string                   `json:"schema,omitempty"`
+	Table        string                   `json:"table"`
+	ItemType     string                   `json:"item_type"`
+	Fields       []string                 `json:"fields,omitempty"`
+	PhysicalPath string                   `json:"physical_path,omitempty"`
+	Format       string                   `json:"format,omitempty"`
+	Layout       string                   `json:"layout,omitempty"`
 }
 
 type Candidate struct {
@@ -90,11 +95,19 @@ func (c *Catalog) SourceForItem(ctx context.Context, tenantID, targetID uint, pr
 	if !ok || facts == nil || string(locator.Type) != facts.Item.ItemType {
 		return nil, ErrSourceItemInvalid
 	}
+	source := Source{EngineID: descriptor.ID, EngineName: descriptor.Name, EngineType: descriptor.EngineType}
+	if descriptor.EngineType == "iceberg_rest" {
+		table, err := icebergTableRef(descriptor.Name, locator.EngineID, tenantID, *locator.ItemID, facts)
+		if err != nil {
+			return nil, ErrSourceItemInvalid
+		}
+		source.Tables = []TableRef{*table}
+		return []Source{source}, nil
+	}
 	if _, err := resourcetree.CatalogPathFromMetaItem(model.EngineCatalogModel(), locator.EngineID, tenantID, *locator.ItemID, facts); err != nil {
 		return nil, ErrSourceItemInvalid
 	}
 	tree := &models.MetadataTree{ChildNodes: facts.Ancestors, Items: []models.MetaItem{facts.Item}}
-	source := Source{EngineID: descriptor.ID, EngineName: descriptor.Name, EngineType: descriptor.EngineType}
 	if descriptor.EngineType == "minio" || descriptor.EngineType == "s3" {
 		source.Tables = objectTables(descriptor.Name, tree)
 	} else {
@@ -170,6 +183,9 @@ func Candidates(sources []Source, limit int, quote string) ([]Candidate, error) 
 	for _, source := range sources {
 		for _, table := range source.Tables {
 			parts := []string{quoted(SanitizeIdentifier(source.EngineName))}
+			for _, segment := range table.Namespace {
+				parts = append(parts, quoted(segment))
+			}
 			if table.Schema != "" {
 				parts = append(parts, quoted(table.Schema))
 			}
@@ -244,6 +260,26 @@ func relationalTables(engineName, engineType string, tree *models.MetadataTree) 
 		if item.ItemType != "table" {
 			continue
 		}
+		if engineType == "iceberg_rest" {
+			var ancestors []models.MetaNode
+			for id := item.NodeID; id != 0 && len(ancestors) <= 128; {
+				node, exists := nodes[id]
+				if !exists {
+					break
+				}
+				ancestors = append(ancestors, node)
+				if node.ParentNodeID == nil {
+					break
+				}
+				id = *node.ParentNodeID
+			}
+			slices.Reverse(ancestors)
+			table, err := icebergTableRef(engineName, item.EngineID, item.TenantID, item.ID, &models.MetaItemAncestors{Item: item, Ancestors: ancestors})
+			if err == nil {
+				tables = append(tables, *table)
+			}
+			continue
+		}
 		namespace, exists := nodes[item.NodeID]
 		if namespaceTerm == "" || !exists || namespace.NodeType != namespaceTerm || namespace.Name == "" {
 			continue
@@ -275,4 +311,49 @@ func SanitizeIdentifier(value string) string {
 		return "_" + value
 	}
 	return value
+}
+
+func icebergTableRef(engineName string, engineID, tenantID, itemID uint, facts *models.MetaItemAncestors) (*TableRef, error) {
+	model := plugin.IcebergCatalogModel()
+	target, err := resourcetree.CatalogPathFromMetaItem(model, engineID, tenantID, itemID, facts)
+	if err != nil {
+		return nil, err
+	}
+	identity, err := resourcetree.DataItemIdentityFromCatalogPath(model, target)
+	item := facts.Item
+	id, uuidErr := uuid.Parse(commonJSON.String(item.Attributes, "type_info.table.native", "table_uuid"))
+	if err != nil || identity.FullName != item.FullName || uuidErr != nil || id == uuid.Nil {
+		return nil, ErrSourceItemInvalid
+	}
+	table := TableRef{EngineName: engineName, Table: item.Name, ItemType: "table", Format: "iceberg", NativeTarget: target, TableUUID: id.String()}
+	for _, segment := range target.Segments[1 : len(target.Segments)-1] {
+		table.Namespace = append(table.Namespace, segment.Name)
+	}
+	return &table, nil
+}
+
+// IcebergTable resolves the exact selected table without enumerating the warehouse.
+func (c *Catalog) IcebergTable(ctx context.Context, tenant uint, engine *models.EngineRuntimeDescriptor, names []string) (*TableRef, error) {
+	locator := resourcetree.ResourceLocator{EngineID: engine.ID, Type: resourcetree.ResourceType("table"), Path: names}
+	fullName, err := locator.FullNameForEngine(engine.EngineType)
+	if err != nil {
+		return nil, err
+	}
+	meta := c.meta.WithTenantID(tenant)
+	item, err := meta.GetItemByCatalogPath(ctx, engine.ID, fullName)
+	if err != nil {
+		return nil, err
+	}
+	if item == nil || item.FullName != fullName || item.EngineID != engine.ID || item.TenantID != tenant {
+		return nil, ErrSourceItemInvalid
+	}
+	facts, err := meta.GetItemAncestors(ctx, item.ID)
+	if err != nil {
+		return nil, err
+	}
+	table, err := icebergTableRef(engine.Name, engine.ID, tenant, item.ID, facts)
+	if err != nil || len(names) != len(table.Namespace)+1 || !slices.Equal(names[:len(names)-1], table.Namespace) || names[len(names)-1] != table.Table {
+		return nil, ErrSourceItemInvalid
+	}
+	return table, nil
 }

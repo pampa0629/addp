@@ -5,6 +5,28 @@ import sys
 from pathlib import Path
 from pyspark.sql import SparkSession
 
+if sys.argv[1:] == ["verify-runtime"]:
+    from iceberg_driver import snapshot_page
+    leases = json.loads(Path("/tmp/lease.json").read_text())
+    # Exercise serialization of the authorized table and FileIO into a separate executor JVM.
+    spark = (SparkSession.builder.master("local-cluster[1,1,768]")
+             .config("spark.executor.memory", "512m")
+             .config("spark.rpc.netty.dispatcher.numThreads", "2")
+             .config("spark.ui.enabled", "false").getOrCreate())
+    try:
+        page = snapshot_page(spark, leases["current"], 0, 1)
+        assert page["query"]["rows"] == [{"name": "A"}] and not page["has_more"]
+        assert snapshot_page(spark, leases["current"], 1, 1)["query"]["rows"] == []
+        first = snapshot_page(spark, leases["first"], 0, 1)
+        assert first["has_more"] and first["query"]["rows"] == [{"station": "A"}]
+        assert snapshot_page(spark, leases["first"], 1, 1)["query"]["rows"] == [{"station": "B"}]
+        empty = snapshot_page(spark, leases["empty"], 0, 1)
+        assert not empty["has_more"] and not empty["query"]["rows"] and empty["query"]["columns"] == ["station"]
+        print("Verified fixed Spark runtime reads using only System lease fields", flush=True)
+    finally:
+        spark.stop()
+    sys.exit(0)
+
 verify_reader = sys.argv[1:] == ["verify-reader"]
 builder = (SparkSession.builder.master("local[2]").appName("addp-iceberg-v2")
            .config("spark.ui.enabled", "false")

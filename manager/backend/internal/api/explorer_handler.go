@@ -59,7 +59,7 @@ type ExplorerHandler struct {
 	metadataService      *service.MetadataService
 	protectionStore      explorerProtectionStore
 	previewSourceChecker managerprotection.PreviewSourceChecker
-	pgSourceChecker      *commonClient.SystemServiceClient
+	tableReadSystem      *commonClient.SystemServiceClient
 	objectPreviewChecker objectPreviewVisibilityChecker
 }
 
@@ -86,8 +86,8 @@ func NewExplorerHandler(
 	}
 }
 
-func (h *ExplorerHandler) SetPGSourceChecker(checker *commonClient.SystemServiceClient) {
-	h.pgSourceChecker = checker
+func (h *ExplorerHandler) SetTableReadSystem(checker *commonClient.SystemServiceClient) {
+	h.tableReadSystem = checker
 }
 
 func (h *ExplorerHandler) SetObjectPreviewChecker(checker objectPreviewVisibilityChecker) {
@@ -285,6 +285,8 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 		cursor := c.Query("page_cursor")
 		if req.Engine.EngineType == "postgresql" && req.ItemType == "table" && protectionSubject.ID != "" && tenant != 0 {
 			req.TablePage = &preview.TablePageRequest{Codec: h.tableCursors, Cursor: cursor, Subject: protectionSubject, Rules: protectionRules}
+		} else if req.Engine.EngineType == "iceberg_rest" && req.ItemType == "table" && tenant != 0 && protectionSubject.ID != "" {
+			req.IcebergPage = h.icebergPreview(tenant, protectionSubject.ID, bearerToken(c), cursor)
 		} else if cursor != "" {
 			writeCatalogPreviewError(c, preview.ErrTablePageCursor)
 			return
@@ -292,14 +294,14 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 		checker := h.previewSourceChecker
 		if req.Engine.EngineType == "postgresql" {
 			checker = managerprotection.PreviewSourceCheckFunc(func(ctx context.Context, credential string, paths []plugin.EngineCatalogPath) error {
-				if h.pgSourceChecker == nil {
+				if h.tableReadSystem == nil {
 					return managerprotection.ErrRequired
 				}
 				bindings, err := h.previewResolver.PGReadBindings(ctx, req, paths)
 				if err != nil {
 					return err
 				}
-				return h.pgSourceChecker.CheckManagerPGPreviewRead(ctx, tenant, credential, bindings)
+				return h.tableReadSystem.CheckManagerPGPreviewRead(ctx, tenant, credential, bindings)
 			})
 		}
 		execute := managerprotection.PreviewQueryExecutor(checker, h.protectionStore, tenant, req.Engine.ID, commonauth.CanonicalBearerToken(c.GetHeader("Authorization")), protectionSubject)
@@ -401,7 +403,7 @@ func writePreviewTimeout(c *gin.Context, err error) bool {
 
 func writePreviewSourceError(c *gin.Context, err error) bool {
 	switch {
-	case errors.Is(err, preview.ErrPreviewSourceRefreshRequired):
+	case errors.Is(err, preview.ErrPreviewSourceRefreshRequired), errors.Is(err, commonClient.ErrIcebergReadChanged):
 		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, manageri18n.MsgPreviewSourceRefreshRequired), "error_code": "preview_source_refresh_required"})
 	case errors.Is(err, preview.ErrPreviewSourceUnavailable):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, manageri18n.MsgPreviewSourceUnavailable), "error_code": "preview_source_unavailable"})

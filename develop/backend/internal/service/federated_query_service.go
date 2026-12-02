@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -110,13 +111,14 @@ func (s *FederatedQueryService) ReferencedEngineIDs(
 	if err != nil {
 		return nil, err
 	}
-	return s.referencedEngineIDs(ctx, tenantID, runtimeEngineID, query, provider)
+	ids, _, err := s.referencedSources(ctx, tenantID, runtimeEngineID, query, provider)
+	return ids, err
 }
 
-func (s *FederatedQueryService) referencedEngineIDs(ctx context.Context, tenantID, runtimeEngineID uint, query string, provider plugin.FederatedQueryRuntimeProvider) ([]uint, error) {
+func (s *FederatedQueryService) referencedSources(ctx context.Context, tenantID, runtimeEngineID uint, query string, provider plugin.FederatedQueryRuntimeProvider) ([]uint, *commonModels.EngineRuntimeDescriptor, error) {
 	descriptors, err := s.systemClient.WithTenantID(tenantID).ListEngineRuntimeDescriptors(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("获取源引擎列表失败: %w", err)
+		return nil, nil, fmt.Errorf("获取源引擎列表失败: %w", err)
 	}
 	candidates := make([]plugin.FederatedQuerySource, 0, len(descriptors))
 	for _, descriptor := range descriptors {
@@ -130,9 +132,17 @@ func (s *FederatedQueryService) referencedEngineIDs(ctx context.Context, tenantI
 	}
 	ids := provider.ResolveSourceEngineIDs(query, candidates)
 	if len(ids) == 0 {
-		return nil, fmt.Errorf("联邦查询必须引用至少一个当前可用的源引擎")
+		return nil, nil, fmt.Errorf("联邦查询必须引用至少一个当前可用的源引擎")
 	}
-	return ids, nil
+	for i := range descriptors {
+		if descriptors[i].EngineType == "iceberg_rest" && slices.Contains(ids, descriptors[i].ID) {
+			if len(ids) != 1 {
+				return nil, nil, plugin.ErrQueryReadSetUnresolved
+			}
+			return ids, &descriptors[i], nil
+		}
+	}
+	return ids, nil, nil
 }
 
 // FreezeBinding resolves identities before enqueueing, without storing connections.
@@ -141,11 +151,29 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 	if err != nil {
 		return nil, err
 	}
-	sources, err := s.referencedEngineIDs(ctx, tenantID, selectedID, query, provider)
+	sources, native, err := s.referencedSources(ctx, tenantID, selectedID, query, provider)
 	if err != nil {
 		return nil, err
 	}
 	frozen := &models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, SelectedEngineID: selectedID, RuntimeEngineID: binding.Runtime.ID, Audience: binding.Audience, SourceEngineIDs: append([]uint(nil), sources...)}
+	if native != nil {
+		names, _, err := icebergQueryParts(query, binding.Audience)
+		if err != nil || names[0] != federatedquery.SanitizeIdentifier(native.Name) {
+			return nil, plugin.ErrQueryReadSetUnresolved
+		}
+		descriptor, err := s.systemClient.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, native.ID)
+		if err != nil {
+			return nil, err
+		}
+		if descriptor.Version <= 0 || descriptor.ID != native.ID || descriptor.EngineType != "iceberg_rest" || descriptor.Name != native.Name {
+			return nil, plugin.ErrQueryReadSetUnresolved
+		}
+		table, err := s.catalog.IcebergTable(ctx, tenantID, descriptor, names[1:])
+		if err != nil {
+			return nil, err
+		}
+		frozen.Iceberg = &models.IcebergQueryTable{Target: table.NativeTarget, TableUUID: table.TableUUID, EngineVersion: descriptor.Version, Alias: names[0]}
+	}
 	if err := validateFederatedBinding(frozen, selectedID); err != nil {
 		return nil, federatedBindingError(ctx)
 	}
@@ -231,6 +259,11 @@ func (s *FederatedQueryService) ExecuteQuery(
 	if limit <= 0 {
 		limit = 1
 	}
+	if frozen.Iceberg != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		defer cancel()
+	}
 	callerToken, err := s.systemClient.TenantServiceAccessToken(ctx, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("获取 Develop Runtime 凭据失败: %w", err)
@@ -244,7 +277,7 @@ func (s *FederatedQueryService) ExecuteQuery(
 		CallerAccessToken: callerToken,
 	}
 	var result *plugin.QueryResult
-	if preparer, ok := provider.(plugin.PreparedFederatedQueryProvider); ok {
+	if preparer, ok := provider.(plugin.PreparedFederatedQueryProvider); ok || frozen.Iceberg != nil {
 		gate, ok := s.protectionGate.(interface {
 			BeginFederatedQuery(context.Context, uint, func(context.Context) (plugin.PreparedFederatedQuery, error)) (plugin.PreparedFederatedQuery, func(), error)
 		})
@@ -252,6 +285,9 @@ func (s *FederatedQueryService) ExecuteQuery(
 			return nil, fmt.Errorf("%w: prepared federation gate unavailable", protection.ErrRequired)
 		}
 		prepared, finish, prepareErr := gate.BeginFederatedQuery(ctx, tenantID, func(ctx context.Context) (plugin.PreparedFederatedQuery, error) {
+			if frozen.Iceberg != nil {
+				return prepareIcebergQuery(query, limit, frozen, binding)
+			}
 			return preparer.PrepareFederatedQuery(ctx, plugin.ConnectionInfo(binding.Runtime.AsEngine().ConnectionInfo), req)
 		})
 		if prepareErr != nil {
@@ -287,8 +323,26 @@ func (s *FederatedQueryService) ExecuteQuery(
 			return nil, err
 		}
 		executeCtx, cancel := context.WithDeadline(ctx, decision.ExpiresAt)
+		if native, ok := prepared.(*icebergQuery); ok {
+			proof, proofErr := sqlSourceReadProof(ctx, tenantID, observation)
+			if proofErr != nil {
+				cancel()
+				return nil, proofErr
+			}
+			native.read = func(ctx context.Context, version *plugin.IcebergReadVersion, offset, size int) (*commonClient.IcebergPage, error) {
+				system := s.systemClient.WithTenantID(tenantID)
+				ref, err := system.IssueIcebergRead(ctx, tenantID, commonClient.IcebergReadIntent{ExecutionID: req.ExecutionID, RuntimeEngineID: binding.Runtime.ID, EngineVersion: frozen.Iceberg.EngineVersion, Target: frozen.Iceberg.Target, TableUUID: frozen.Iceberg.TableUUID, Version: version, Develop: &proof})
+				if err != nil {
+					return nil, err
+				}
+				return system.FetchIcebergPage(ctx, tenantID, binding.Runtime, commonClient.IcebergPageRequest{IcebergReadReference: *ref, Offset: offset, Limit: size})
+			}
+		}
 		result, err = prepared.Execute(executeCtx)
 		cancel()
+		if errors.Is(err, commonClient.ErrManagerPreviewReadDenied) {
+			err = plugin.NewQueryError("develop.query.source_read_denied", err)
+		}
 		if err != nil {
 			return nil, err
 		}

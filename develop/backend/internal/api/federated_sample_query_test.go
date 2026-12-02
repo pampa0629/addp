@@ -62,7 +62,7 @@ func TestSelectedFederatedSamplePreservesSourceAndUsesAuthorizationProtectionAnd
 				return &result
 			}
 			target := commonModels.EngineRuntimeDescriptor{ID: 90, Name: "Spark Cluster", EngineType: "spark", LifecycleState: "active", ConnectionStatus: "online", Capabilities: encodeCaps(spark.Capabilities())}
-			actorCaps := plugin.NewFederatedQueryCapabilities("spark_workflow", "addp.query-runtime/v1", []string{"postgresql", "mysql"}, nil)
+			actorCaps := plugin.NewFederatedQueryCapabilities("spark_workflow", "addp.query-runtime/v1", spark.Capabilities().Compute.Query.Federation.SourceEngineTypes, nil)
 			actorCaps.Compute.Query.Federation.ExecutionAudience = "spark"
 			actorCaps.Compute.Query.Federation.TargetEngineTypes = []string{"spark"}
 			actor := commonModels.EngineRuntimeDescriptor{ID: 99, EngineType: "spark_workflow", IsBuiltin: true, LifecycleState: "active", ConnectionStatus: "online", Capabilities: encodeCaps(actorCaps)}

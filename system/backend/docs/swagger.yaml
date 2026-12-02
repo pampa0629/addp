@@ -1013,6 +1013,70 @@ definitions:
       source_read_scope:
         $ref: '#/definitions/execution.FileGDBExportReadScope'
     type: object
+  client.IcebergReadIntent:
+    properties:
+      develop:
+        $ref: '#/definitions/client.DevelopQueryReadRequest'
+      engine_version:
+        type: integer
+      execution_id:
+        type: string
+      runtime_engine_id:
+        type: integer
+      table_uuid:
+        type: string
+      target:
+        $ref: '#/definitions/plugin.EngineCatalogPath'
+      user_credential:
+        type: string
+      version:
+        $ref: '#/definitions/plugin.IcebergReadVersion'
+    type: object
+  client.IcebergReadRedemption:
+    properties:
+      execution_id:
+        type: string
+      owner_client_id:
+        type: string
+      reference:
+        type: string
+    type: object
+  client.IcebergReadReference:
+    properties:
+      execution_id:
+        type: string
+      reference:
+        type: string
+    type: object
+  client.IcebergRuntimeRead:
+    properties:
+      access_key:
+        type: string
+      authorization_id:
+        type: string
+      endpoint:
+        type: string
+      expires_at:
+        type: string
+      location:
+        type: string
+      region:
+        type: string
+      secret_key:
+        type: string
+      session_token:
+        type: string
+      table_uuid:
+        type: string
+      target_engine_id:
+        type: string
+      target_version:
+        type: string
+      tls:
+        type: boolean
+      version:
+        $ref: '#/definitions/plugin.IcebergReadVersion'
+    type: object
   client.ImageSegmentationAccessObservation:
     properties:
       observed_at:
@@ -6709,6 +6773,14 @@ definitions:
       type:
         type: string
     type: object
+  plugin.IcebergReadVersion:
+    properties:
+      metadata_location:
+        type: string
+      snapshot_id:
+        example: "0"
+        type: string
+    type: object
   plugin.IndexFacts:
     properties:
       fields:
@@ -8394,6 +8466,103 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - system.transfer_field_connection.read
+  /engine-access/iceberg-reads/issue:
+    post:
+      consumes:
+      - application/json
+      description: Manager 或 Develop 以原操作证明核实精确 Grant 和表 UUID。 | Manager or Develop
+        presents the original operation proof and current table identity.
+      parameters:
+      - description: 源表与操作证明 | Source table and operation proof
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.IcebergReadIntent'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.IcebergReadReference'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 为指定运行时签发单表读取引用 | Issue an exact table read reference for one runtime
+      tags:
+      - Iceberg
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.iceberg_read.create
+  /engine-access/iceberg-reads/redeem:
+    post:
+      consumes:
+      - application/json
+      description: 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时重新核验原权限。 | Only the nominated
+        DuckDB or Spark service may redeem the reference after a fresh authorization
+        check.
+      parameters:
+      - description: 本次执行的引用 | Execution-bound reference
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.IcebergReadRedemption'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.IcebergRuntimeRead'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 计算运行时兑换单表凭据 | Redeem an exact table lease as the nominated runtime
+      tags:
+      - Iceberg
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.iceberg_read.read
   /engine-access/metadata-checks/develop-navigation:
     post:
       consumes:

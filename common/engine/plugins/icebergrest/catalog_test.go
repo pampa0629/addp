@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/addp/common/engine/plugin"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -209,7 +210,7 @@ func TestPinnedReadRequiresOriginalTableSnapshotAndMetadata(t *testing.T) {
 	snap := int64(2)
 	table.Metadata.Snapshot = &snap
 	table.Metadata.Snapshots = []snapshotRef{{1}, {2}}
-	old := ReadVersion{SnapshotID: 1, MetadataLocation: "s3://b/t/metadata/one.json"}
+	old := plugin.IcebergReadVersion{SnapshotID: 1, MetadataLocation: "s3://b/t/metadata/one.json"}
 	table.Metadata.MetadataLog = []metadataLogEntry{{old.MetadataLocation}}
 	if got, err := table.bindReadVersion(approved, &old); err != nil || got != old {
 		t.Fatal(got, err)

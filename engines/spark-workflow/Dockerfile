@@ -68,7 +68,8 @@ RUN python -m pip check \
     && python -c "from api_server import app; assert app.test_client().get('/health').status_code == 200" \
     && python - <<'PY'
 from pyspark.sql import SparkSession
-from spark_dependencies import configure_spark_dependencies
+from spark_dependencies import configure_spark_dependencies, ensure_iceberg_jars
+ensure_iceberg_jars()
 
 # Build-only local computation checks the exact production dependencies.
 # Execution Drivers accept only a registered Standalone Master.

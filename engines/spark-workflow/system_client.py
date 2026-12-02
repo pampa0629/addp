@@ -81,3 +81,15 @@ def _service_token_source() -> SyncOAuthServiceTokenSource:
             os.getenv("SPARK_WORKFLOW_SERVICE_CLIENT_SECRET", ""),
         )
     return _token_source
+
+
+def redeem_iceberg_page(tenant_id, execution_id, reference):
+    base = os.getenv('SYSTEM_URL', 'http://localhost:8180').rstrip('/')
+    response = requests.post(base + '/api/v1/system/engine-access/iceberg-reads/redeem',
+                             headers={'Authorization': 'Bearer ' + _service_token_source().token(tenant_id)},
+                             json={'execution_id': execution_id, 'reference': reference, 'owner_client_id': 'addp-develop'},
+                             allow_redirects=False, timeout=10)
+    if response.status_code != 200:
+        status = response.status_code
+        raise ExecutionAccessError('Iceberg read unavailable', status if status in {403, 409} else 503)
+    return response.json()

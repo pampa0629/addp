@@ -25,8 +25,8 @@ func TestRunCheckWritesCanonicalCatalogReport(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatalf("decode report: %v", err)
 	}
-	if len(report.Permissions) != 559 || len(report.Roles) != 79 {
-		t.Fatalf("report counts = permissions:%d roles:%d, want permissions:559 roles:79", len(report.Permissions), len(report.Roles))
+	if len(report.Permissions) != 561 || len(report.Roles) != 79 {
+		t.Fatalf("report counts = permissions:%d roles:%d, want permissions:561 roles:79", len(report.Permissions), len(report.Roles))
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())

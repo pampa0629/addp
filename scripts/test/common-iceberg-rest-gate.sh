@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=minio,polaris,polaris-bootstrap,polaris-db
 # ADDP_T2_COMPOSE_FILE=business/docker-compose.yml
-# ADDP_T2_INPUT_FILES=engines/duckdb/ engines/spark-workflow/spark_dependencies.py scripts/test/iceberg-spark-reader.py business/polaris/initialize.sql business/docker-compose.yml business/scripts/polaris.sh business/.env.example scripts/test/polaris-catalog.py scripts/infra/Dockerfile.minio scripts/infra/minio-observation/ common/format/plugins/iceberg/ common/engine/plugins/icebergrest/ meta/backend/internal/scanruntime/native_table_catalog.go meta/backend/internal/scanruntime/native_table_catalog_test.go
+# ADDP_T2_INPUT_FILES=engines/duckdb/ engines/spark-workflow/spark_dependencies.py engines/spark-workflow/iceberg_driver.py engines/spark-workflow/query_driver.py engines/spark-workflow/query_http.py engines/spark-workflow/system_client.py common/client/system_iceberg_read.go system/backend/internal/service/iceberg_read.go system/backend/internal/service/iceberg_read_test.go scripts/test/iceberg-spark-reader.py business/polaris/initialize.sql business/docker-compose.yml business/scripts/polaris.sh business/.env.example scripts/test/polaris-catalog.py scripts/infra/Dockerfile.minio scripts/infra/minio-observation/ common/format/plugins/iceberg/ common/engine/plugins/icebergrest/ meta/backend/internal/scanruntime/native_table_catalog.go meta/backend/internal/scanruntime/native_table_catalog_test.go
 # Exercise the Business definitions in a disposable project with private credentials.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -88,4 +88,13 @@ docker run --rm -i --network "${project}_business-network" \
     -v "$work/spark-jars:/opt/iceberg:ro" -v "$ROOT_DIR/scripts/test/iceberg-spark-reader.py:/opt/probe.py:ro" \
     "$spark_image" /bin/sh -ec 'umask 077; cat > /tmp/reader.json; exec /opt/spark/bin/spark-submit --jars "$1" /opt/probe.py verify-reader' \
     sh "$jars" < "$ADDP_ICEBERG_READER"
+export ADDP_ICEBERG_LEASE_FILE="$work/system-lease.json"
+(cd system/backend && go test -count=1 -run '^TestIcebergReadHandoff$' -v ./internal/service)
 (cd engines/duckdb && go test -count=1 -run '^TestIcebergSnapshotReads$' -v ./internal/duckdb)
+
+docker run --rm -i --network "${project}_business-network" -e PYTHONPATH=/opt/addp-reader \
+    -v "$work/spark-jars:/opt/iceberg:ro" \
+    -v "$ROOT_DIR/engines/spark-workflow:/opt/addp-reader:ro" \
+    -v "$ROOT_DIR/scripts/test/iceberg-spark-reader.py:/opt/probe.py:ro" \
+    "$spark_image" /bin/sh -ec 'umask 077; cat > /tmp/lease.json; exec /opt/spark/bin/spark-submit --jars "$1" /opt/probe.py verify-runtime' \
+    sh "$jars" < "$work/spark-lease.json"

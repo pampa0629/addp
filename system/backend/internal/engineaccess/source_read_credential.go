@@ -20,8 +20,8 @@ type sourceReadEngineVersion struct {
 	ID      uint
 	Version int64
 	PG      bool
-	// Capture the versioned, still-encrypted source row for a single authorized Transfer handoff.
-	transferTable func(*models.Engine)
+	// Capture the versioned, still-encrypted source row for a single authorized table operation.
+	captureTable func(*models.Engine)
 }
 
 func (r *Repository) observeSourceRules(ctx context.Context, credential, action string, targets []engineplugin.EngineCatalogPath, bindings []authorizationfacts.Binding, formats map[string]string, expectedTenantID int64, resolve func(*iam.AuthContextService) (*commonauth.AuthContext, error), qualify func(commonauth.AuthContext) error, expectedEngine *sourceReadEngineVersion) (*sourceReadRules, error) {
@@ -92,7 +92,7 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 			if err != nil {
 				return err
 			}
-			if expectedEngine.transferTable != nil {
+			if expectedEngine.captureTable != nil {
 				if engine.Version != expectedEngine.Version || engine.LifecycleState != "active" || engine.DeletedAt != nil {
 					return commonapi.ErrForbidden
 				}
@@ -150,7 +150,7 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 			if observation.ExpiresAt != nil && !observation.ExpiresAt.After(now) {
 				return commonapi.ErrForbidden
 			}
-			expectedEngine.transferTable(table)
+			expectedEngine.captureTable(table)
 		}
 		result = observation
 		return nil

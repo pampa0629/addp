@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -198,7 +199,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID, AuthorizationVersion: principal.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
 				reader, _ := newUser(t, time.Hour)
 				readerPermissions := []string{ManagerPreviewReadPermission, "manager.derived_artifact.create"}
-				if format == "geojson" {
+				if format == "geojson" || kind == "iceberg_rest" {
 					readerPermissions = append(readerPermissions, "develop.task.execute", "develop.data_read.execute")
 				}
 				if kind == "rustfs" && format == "parquet" {
@@ -241,11 +242,56 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				}
 				if kind == "iceberg_rest" {
 					command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: primary, ItemFingerprint: current.ItemFingerprint, ExpectedBoundaryHash: *current.BoundaryHash, RecipientType: "user", RecipientID: reader.PrincipalID, Action: "read", ExpiryMode: "until_revoked", Reason: "read this Iceberg table"}
+					executions, err := iam.NewExecutionAuthorizationService(iam.NewRepository(db))
+					if err != nil {
+						t.Fatal(err)
+					}
+					cluster := models.Engine{Name: "Iceberg Spark cluster", EngineType: "spark", TenantID: &tenant, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"spark-iceberg"}`)}
+					if err := db.WithContext(ctx).Table("system.engines").Create(&cluster).Error; err != nil {
+						t.Fatal(err)
+					}
+					var proofs []client.DevelopQueryReadRequest
+					for _, audience := range []string{"duckdb", "spark"} {
+						scopes := []iam.ExecutionEngineAccessScope{{EngineID: int64(engine.ID), Effects: []string{"read"}}}
+						proof := client.DevelopQueryReadRequest{SampleCredential: session.AccessToken, ReadSet: &plugin.QueryReadSet{Paths: []plugin.EngineCatalogPath{primary}}, SourceVersions: map[string]string{strconv.Itoa(int(engine.ID)): strconv.FormatInt(engine.Version, 10)}}
+						if audience == "spark" {
+							scopes = append(scopes, iam.ExecutionEngineAccessScope{EngineID: int64(cluster.ID), Effects: []string{"read"}})
+							proof.EngineID = strconv.Itoa(int(cluster.ID))
+							proof.EngineVersion = strconv.FormatInt(cluster.Version, 10)
+						}
+						trace := "iceberg-" + audience
+						issued, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: session.AccessToken, Audience: audience, ExecutionID: uuid.New(), Accesses: scopes, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: &trace}})
+						if err != nil {
+							t.Fatal(err)
+						}
+						proof.AuthorizationID = strconv.FormatInt(issued.ID, 10)
+						proof.ExecutionID = issued.ExecutionID.String()
+						proofs = append(proofs, proof)
+					}
 					read := func(want bool) {
 						t.Helper()
 						_, err := service.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, service, session.AccessToken), session.AccessToken, SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{primary}})
 						if (err == nil) != want {
 							t.Fatalf("Iceberg read want %v, got %v", want, err)
+						}
+						intent := client.IcebergReadIntent{ExecutionID: uuid.NewString(), Target: primary, TableUUID: original.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken}
+						expires, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-manager", "addp-duckdb", intent)
+						if (err == nil) != want || (want && !expires.After(time.Now())) {
+							t.Fatalf("Iceberg read delegation want %v, got %v", want, err)
+						}
+						if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-manager", "addp-spark", intent); err == nil {
+							t.Fatal("Manager delegated to unexpected runtime")
+						}
+						for _, proof := range proofs {
+							runtime := "addp-duckdb"
+							if proof.EngineID != "" {
+								runtime = "addp-spark"
+							}
+							intent.ExecutionID, intent.Develop, intent.UserCredential = proof.ExecutionID, &proof, ""
+							expires, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, intent)
+							if (err == nil) != want || (want && !expires.After(time.Now())) {
+								t.Fatalf("Develop %s want %v, got %v", runtime, want, err)
+							}
 						}
 					}
 					read(false)

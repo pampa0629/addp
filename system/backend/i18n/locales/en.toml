@@ -538,6 +538,15 @@ other = "Instance overview is unavailable; check the connection and account perm
 [system.search.context_changed]
 other = "Search context changed. Start a new search."
 
+[permissions.system.iceberg_read.create.name]
+other = "Issue an Iceberg table read reference"
+[permissions.system.iceberg_read.create.description]
+other = "Delegate one authorized table read to the nominated compute runtime."
+[permissions.system.iceberg_read.read.name]
+other = "Redeem an Iceberg table read reference"
+[permissions.system.iceberg_read.read.description]
+other = "Redeem the current execution reference for a table-scoped read-only lease."
+
 [permissions.system.manager_pg_read_check.execute.name]
 other = "Check Manager PostgreSQL read coverage"
 [permissions.system.manager_pg_read_check.execute.description]

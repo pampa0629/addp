@@ -482,7 +482,7 @@ func respondExecutionAuthorizationError(c *gin.Context, err error) {
 	messageID := sysi18n.MsgInternalError
 	errorCode := "execution_authorization_internal_error"
 	switch {
-	case errors.Is(err, iam.ErrDevelopFileDependencyUnavailable):
+	case errors.Is(err, iam.ErrDevelopFileDependencyUnavailable), errors.Is(err, systemservice.ErrIcebergReadUnavailable):
 		status = http.StatusServiceUnavailable
 		messageID = sysi18n.MsgExecutionAuthorizationUnavailable
 		errorCode = "execution_authorization_unavailable"
