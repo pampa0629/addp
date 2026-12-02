@@ -227,9 +227,11 @@ test('text filters debounce the latest value and selections commit immediately w
 
 test('one automatic service cycle advances its selected trend and closing the dialog stops trend reads', async ({ page }) => {
   const state = await backend(page)
+  const servicePage = page.locator('.process-resources')
   await page.clock.install()
   await page.goto('/service-resources?instance_id=1&role=worker')
   await expect(page.getByTestId('process-trend-memory').locator('canvas')).toBeVisible()
+  await expect(servicePage).toHaveAttribute('aria-busy', 'false')
   const url = page.url()
   state.setEnd('2026-10-10T00:00:15Z')
   await page.clock.fastForward(15001)
@@ -241,9 +243,12 @@ test('one automatic service cycle advances its selected trend and closing the di
   await page.locator('.el-dialog__headerbtn').click()
   await expect(page).toHaveURL(url => !url.searchParams.has('instance_id'))
   await expect(page.getByTestId('process-list')).toContainText('1.50 核')
+  // The list may render before totals finish and reload schedules the next cycle.
+  await expect(servicePage).toHaveAttribute('aria-busy', 'false')
   const listCount = state.listCalls.length
   await page.clock.fastForward(15001)
   await expect.poll(() => state.listCalls.length).toBe(listCount + 1)
+  await expect(servicePage).toHaveAttribute('aria-busy', 'false')
   expect(state.trendCalls).toHaveLength(2)
 })
 
