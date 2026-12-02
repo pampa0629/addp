@@ -62,7 +62,7 @@ func serverCatalogPathFromLocator(model plugin.EngineCatalogModelSpec, loc *Reso
 		return plugin.EngineCatalogPath{}, fmt.Errorf("invalid or oversized server catalog model/path")
 	}
 	for i, level := range model.Levels {
-		if level.Term == "" || len(level.Kinds) == 0 || (level.Role != plugin.EngineCatalogRoleBranch && level.Role != plugin.EngineCatalogRoleLeaf) || (level.Role == plugin.EngineCatalogRoleLeaf && i != len(model.Levels)-1) {
+		if (level.Repeated && level.Role != plugin.EngineCatalogRoleBranch) || level.Term == "" || len(level.Kinds) == 0 || (level.Role != plugin.EngineCatalogRoleBranch && level.Role != plugin.EngineCatalogRoleLeaf) || (level.Role == plugin.EngineCatalogRoleLeaf && i != len(model.Levels)-1) {
 			return plugin.EngineCatalogPath{}, fmt.Errorf("invalid server catalog level")
 		}
 		for _, kind := range level.Kinds {
@@ -113,6 +113,15 @@ func serverCatalogPathFromLocator(model plugin.EngineCatalogModelSpec, loc *Reso
 			child := resolve(levelIndex+1, pathIndex+1)
 			if child.count > 0 {
 				found = match{head: &matchedLevel{index: levelIndex, next: child.head}, count: child.count}
+			}
+		}
+		if level.Repeated && pathIndex < len(loc.Path)-1 {
+			child := resolve(levelIndex, pathIndex+1)
+			if child.count > 0 {
+				if found.count == 0 {
+					found.head = &matchedLevel{index: levelIndex, next: child.head}
+				}
+				found.count = min(2, found.count+child.count)
 			}
 		}
 		if level.Optional {

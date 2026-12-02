@@ -96,6 +96,10 @@ fingerprint := commonModels.GenerateItemFingerprint(engineID, fullName)
 // SHA256("2:public.buildings")
 ```
 
+### Iceberg REST Catalog 原生表
+
+Catalog Model 的结构根为 `server`，业务路径为一个或多个 `namespace` 段和一个 `table` 叶子。生成 `full_name` 时分别对各段执行 URL path segment 转义，再用 `/` 连接。反向定位先拆分再解码。例如 `["a.b","sales"]` 得到 `a.b/sales`，`["a","b","sales"]` 得到 `a/b/sales`，段内的斜杠编码为 `%2F`。指纹仍使用 `GenerateItemFingerprint(engineID, fullName)`。表及 namespace 的身份解析依赖当前引擎的 Catalog Model，数据库引擎继续使用原有命名规则。
+
 ## 三、文件系统
 
 文件系统包括：NFS、本地文件系统（Linux/macOS/Windows）、SFTP 等。

@@ -2,6 +2,7 @@ package resourcetree
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/addp/common/engine/plugin"
@@ -112,5 +113,25 @@ func TestPhysicalWhitespaceNamesRemainDistinctAcrossCatalogLocatorAndIdentity(t 
 				seen[identity.Fingerprint] = true
 			})
 		}
+	}
+}
+
+func TestRepeatedNamespaceIdentity(t *testing.T) {
+	model := plugin.EngineCatalogModelSpec{PathVersion: plugin.EngineCatalogPathVersion, RootTerm: plugin.EngineCatalogTermServer, Levels: []plugin.EngineCatalogLevelSpec{
+		{Term: "namespace", Kinds: []string{"namespace"}, Role: plugin.EngineCatalogRoleBranch, Repeated: true},
+		{Term: "table", Kinds: []string{"table"}, Role: plugin.EngineCatalogRoleLeaf},
+	}}
+	known := map[string]bool{}
+	for _, segments := range [][]string{{"a.b", "t"}, {"a", "b", "t"}, {"A/b", "%2F", "x y"}, {"%", "t"}} {
+		loc := &ResourceLocator{EngineID: 81, Type: TypeTable, Path: segments}
+		path, err := EngineCatalogPathFromLocator(model, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := DataItemIdentityFromCatalogPath(model, path)
+		if err != nil || known[id.Fingerprint] || !slices.Equal(parseNamespaceFullName(id.FullName), segments) {
+			t.Fatalf("lossy identity %v => %v: %v", segments, id, err)
+		}
+		known[id.Fingerprint] = true
 	}
 }

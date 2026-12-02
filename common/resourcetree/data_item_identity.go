@@ -2,6 +2,7 @@ package resourcetree
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/addp/common/engine/plugin"
@@ -34,21 +35,9 @@ func DataItemIdentityFromCatalogPath(model plugin.EngineCatalogModelSpec, path p
 	if !segmentMatchesCatalogLevel(last, leafLevel) || last.Name == "" {
 		return DataItemIdentity{}, fmt.Errorf("catalog path does not identify the model leaf")
 	}
-	names := make([]string, 0, len(path.Segments)-1)
-	for _, segment := range path.Segments[1:] {
-		name := segment.Name
-		if name == "" {
-			return DataItemIdentity{}, fmt.Errorf("catalog path contains an empty business segment")
-		}
-		names = append(names, name)
-	}
-	separator := "."
-	if UsesSlashFullName("", leafLevel.Term) || UsesSlashFullName("", last.Kind) {
-		separator = "/"
-	}
-	fullName := strings.Join(names, separator)
-	if fullName == "" {
-		return DataItemIdentity{}, fmt.Errorf("catalog leaf full_name is empty")
+	fullName, err := CatalogFullName(model, path)
+	if err != nil {
+		return DataItemIdentity{}, err
 	}
 	itemType := strings.TrimSpace(last.Kind)
 	if itemType == "" {
@@ -82,4 +71,56 @@ func segmentMatchesCatalogLevel(segment plugin.EngineCatalogSegment, level plugi
 		}
 	}
 	return false
+}
+
+// CatalogFullName formats the typed business segments for Meta identity lookups.
+// The structural root and a connection's warehouse are never business segments.
+func CatalogFullName(model plugin.EngineCatalogModelSpec, path plugin.EngineCatalogPath) (string, error) {
+	if len(path.Segments) == 0 || !plugin.IsEngineCatalogRootSegment(path.Segments[0]) || path.Segments[0].Term != model.RootTerm || path.Version != model.PathVersion || path.EngineID == 0 {
+		return "", fmt.Errorf("invalid catalog path for full name")
+	}
+	if len(path.Segments) == 1 {
+		return "", nil
+	}
+	names := make([]string, 0, len(path.Segments)-1)
+	for _, segment := range path.Segments[1:] {
+		names = append(names, segment.Name)
+	}
+	return formatBusinessNames(model, names)
+}
+
+func formatBusinessNames(model plugin.EngineCatalogModelSpec, names []string) (string, error) {
+	separator := "."
+	if model.RootTerm == plugin.EngineCatalogTermRoot || model.RootTerm == plugin.EngineCatalogTermService {
+		separator = "/"
+	}
+	if model.RepeatedNamespaces() {
+		separator = "/"
+		escaped := make([]string, len(names))
+		for i, name := range names {
+			escaped[i] = url.PathEscape(name)
+		}
+		names = escaped
+	}
+	for _, name := range names {
+		if name == "" {
+			return "", fmt.Errorf("catalog contains an empty business segment")
+		}
+	}
+	return strings.Join(names, separator), nil
+}
+
+// FullNameForEngine resolves a locator against the registered engine's catalog model.
+func (r *ResourceLocator) FullNameForEngine(engineType string) (string, error) {
+	p, err := plugin.Get(engineType)
+	if err != nil {
+		return "", err
+	}
+	provider, ok := p.(plugin.EngineCatalogModelProvider)
+	if !ok {
+		return "", fmt.Errorf("engine %s has no catalog model", engineType)
+	}
+	// This is a lookup candidate. Native path admission and item identity checks
+	// remain at the consumer, including config checks on unsupported leaf kinds.
+	return formatBusinessNames(provider.EngineCatalogModel(), r.Path)
 }

@@ -428,7 +428,7 @@ func parsePathForEngine(engineType string, fullName string, nodeType string) []s
 		// PostgreSQL: schema 只有一级路径
 		// MongoDB: database 只有一级路径
 		return []string{fullName}
-	case "table":
+	case "table", "namespace":
 		return ParseFullNamePath(engineType, nodeType, fullName)
 	case "collection", "graph":
 		// MongoDB 集合/图整体: database.name
@@ -458,6 +458,7 @@ func convertNodeType(metaNodeType string) ResourceType {
 	mapping := map[string]ResourceType{
 		"database":   TypeDatabase,
 		"schema":     TypeSchema,
+		"namespace":  TypeNamespace,
 		"bucket":     TypeBucket,
 		"prefix":     TypePrefix,
 		"directory":  TypeDirectory,

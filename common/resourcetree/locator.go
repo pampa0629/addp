@@ -2,10 +2,11 @@ package resourcetree
 
 import (
 	"fmt"
-	"github.com/addp/common/engine/plugin"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/addp/common/engine/plugin"
 )
 
 // ResourceType 资源类型
@@ -24,6 +25,7 @@ const (
 	TypePrefix     ResourceType = "prefix"
 	TypeDatabase   ResourceType = "database"
 	TypeSchema     ResourceType = "schema"
+	TypeNamespace  ResourceType = "namespace"
 	TypeBucket     ResourceType = "bucket"  // 对象存储桶
 	TypeRoot       ResourceType = "root"    // 文件系统结构根
 	TypeServer     ResourceType = "server"  // 数据库/namespace 引擎结构根
@@ -100,6 +102,9 @@ func ParseFullNamePath(engineType, resourceType, fullName string) []string {
 	if registered, err := plugin.Get(engineType); err == nil {
 		if provider, ok := registered.(plugin.EngineCatalogModelProvider); ok {
 			model := provider.EngineCatalogModel()
+			if model.RepeatedNamespaces() {
+				return parseNamespaceFullName(fullName)
+			}
 			if model.RootTerm == plugin.EngineCatalogTermServer && len(model.Levels) == 1 && model.Levels[0].Role == plugin.EngineCatalogRoleLeaf && resourceTypeMatchesLevel(ResourceType(resourceType), model.Levels[0]) {
 				return []string{fullName}
 			}
@@ -109,6 +114,18 @@ func ParseFullNamePath(engineType, resourceType, fullName string) []string {
 		return splitLocatorSlashPath(fullName)
 	}
 	return splitLocatorDotPath(fullName)
+}
+
+func parseNamespaceFullName(fullName string) []string {
+	parts := strings.Split(fullName, "/")
+	for i, part := range parts {
+		name, err := url.PathUnescape(part)
+		if err != nil || part == "" || url.PathEscape(name) != part {
+			return nil
+		}
+		parts[i] = name
+	}
+	return parts
 }
 
 // UsesSlashFullName 判断 catalog full_name 是否使用 slash 路径语义。

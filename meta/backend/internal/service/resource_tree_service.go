@@ -261,7 +261,11 @@ func (s *ResourceTreeService) getNodeAncestors(tenantID uint, engine *commonMode
 	if loc == nil || loc.NodeID == nil || *loc.NodeID == 0 {
 		return nil, fmt.Errorf("resource tree ancestors requires locator node_id")
 	}
-	currentNode, err := s.metadataQueryService.GetNodeByCatalogPath(tenantID, engine.ID, loc.FullName())
+	fullName, err := loc.FullNameForEngine(engine.EngineType)
+	if err != nil {
+		return nil, err
+	}
+	currentNode, err := s.metadataQueryService.GetNodeByCatalogPath(tenantID, engine.ID, fullName)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to resolve meta node by locator path: %v", metaErrors.ErrNodeNotFound, err)
 	}
@@ -288,7 +292,11 @@ func (s *ResourceTreeService) getItemAncestors(tenantID uint, engine *commonMode
 	if loc == nil || loc.ItemID == nil || *loc.ItemID == 0 {
 		return nil, fmt.Errorf("resource tree ancestors requires locator item_id")
 	}
-	currentItem, err := s.metadataQueryService.GetItemByCatalogPath(tenantID, engine.ID, loc.FullName())
+	fullName, err := loc.FullNameForEngine(engine.EngineType)
+	if err != nil {
+		return nil, err
+	}
+	currentItem, err := s.metadataQueryService.GetItemByCatalogPath(tenantID, engine.ID, fullName)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to resolve meta item by locator path: %v", metaErrors.ErrItemNotFound, err)
 	}

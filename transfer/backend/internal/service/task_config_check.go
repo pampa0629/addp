@@ -433,12 +433,16 @@ func (s *TaskConfigCheckService) facts(ctx context.Context, tenantID uint, role 
 	if locator.ItemID != nil {
 		itemID = *locator.ItemID
 	}
-	item, err := s.metadata.GetItemSnapshot(ctx, tenantID, locator.EngineID, itemID, locator.FullName())
+	fullName, err := locator.FullNameForEngine(engine.EngineType)
+	if err != nil {
+		return nil, nil, fact, nil, ErrConfigCheckDependency
+	}
+	item, err := s.metadata.GetItemSnapshot(ctx, tenantID, locator.EngineID, itemID, fullName)
 	if errors.Is(err, commonapi.ErrNotFound) {
 		fact.SnapshotHash = configCheckHash(nil)
 		return nil, nil, fact, registered, nil
 	}
-	if err != nil || item == nil || item.ID == 0 || (itemID != 0 && item.ID != itemID) || item.TenantID != tenantID || item.EngineID != locator.EngineID || item.FullName != locator.FullName() || item.ItemType != string(locator.Type) {
+	if err != nil || item == nil || item.ID == 0 || (itemID != 0 && item.ID != itemID) || item.TenantID != tenantID || item.EngineID != locator.EngineID || item.FullName != fullName || item.ItemType != string(locator.Type) {
 		return nil, nil, fact, nil, ErrConfigCheckDependency
 	}
 	fact.MetaItemID, fact.ScannedAt = item.ID, item.ScannedAt
@@ -456,7 +460,7 @@ func (s *TaskConfigCheckService) facts(ctx context.Context, tenantID uint, role 
 	if info != nil && len(info.Fields) > 0 && item.ScannedAt != nil && item.ScannedDepth != "" && item.ScannedDepth != "none" && capabilities != nil {
 		if objectSource {
 			if item.ScannedDepth == "deep" && objectKind["layout"] == "single" && objectKind["data_type"] == "table" && objectKind["format"] == "parquet" &&
-				item.Fingerprint == commonmodels.GenerateItemFingerprint(locator.EngineID, locator.FullName()) {
+				item.Fingerprint == commonmodels.GenerateItemFingerprint(locator.EngineID, fullName) {
 				fact.Coverage = "complete"
 			}
 		} else if capabilities.EngineFamily == "dynamic_schema" {

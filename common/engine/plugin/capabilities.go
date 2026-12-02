@@ -116,12 +116,18 @@ type EngineCatalogLevelSpec struct {
 	Kinds    []string `json:"kinds"`
 	Role     string   `json:"role"`
 	Optional bool     `json:"optional,omitempty"`
+	Repeated bool     `json:"repeated,omitempty"`
 	I18nKey  string   `json:"i18n_key,omitempty"`
 }
 
 const (
 	EngineCatalogTermServer = "server"
 )
+
+// RepeatedNamespaces identifies native multipart namespaces in a server catalog.
+func (model EngineCatalogModelSpec) RepeatedNamespaces() bool {
+	return model.RootTerm == EngineCatalogTermServer && len(model.Levels) > 0 && model.Levels[0].Term == "namespace" && model.Levels[0].Repeated
+}
 
 func EngineCatalogTermI18nKey(term string) string {
 	if term == "" {

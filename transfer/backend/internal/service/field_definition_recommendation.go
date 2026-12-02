@@ -115,6 +115,10 @@ func (s *FieldDefinitionRecommendationService) Recommend(
 		return nil, fmt.Errorf("%w: %v", ErrFieldRecommendationInvalid, err)
 	}
 
+	fullName, err := resourcetree.CatalogFullName(modelProvider.EngineCatalogModel(), path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrFieldRecommendationInvalid, err)
+	}
 	sourceFingerprint, err := authorizationfacts.PrimaryCandidateFingerprint(path)
 	if err != nil || len(path.Segments) != 3 || path.Segments[2].Term != plugin.EngineCatalogTermTable {
 		return nil, client.ErrManagerPreviewReadDenied
@@ -123,7 +127,7 @@ func (s *FieldDefinitionRecommendationService) Recommend(
 	defer cancel()
 	// Resolve the numeric DataItem and check the same native path used by the reader.
 	checkItem := func() error {
-		item, err := s.metadata.GetItemSnapshot(analysisCtx, tenantID, locator.EngineID, *locator.ItemID, locator.FullName())
+		item, err := s.metadata.GetItemSnapshot(analysisCtx, tenantID, locator.EngineID, *locator.ItemID, fullName)
 		if errors.Is(err, commonapi.ErrNotFound) {
 			return client.ErrManagerPreviewReadDenied
 		}
