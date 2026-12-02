@@ -229,6 +229,7 @@ class LocalMacOSCiTest(unittest.TestCase):
               "${ADDP_TEST_MYSQL_PORT-UNSET}" \
               "${ADDP_TEST_MYSQL_USER-UNSET}" \
               "${ADDP_TEST_MYSQL_PASSWORD-UNSET}" >> "$GO_LOG"
+            case "$*" in *CDCExactTargetCreation*) printf '%s\n' '--- PASS: TestIntegrationMySQLCDCExactTargetCreation (0.01s)' ;; esac
             case "$*" in *SharedSQLPool*) printf '%s\n' '--- PASS: TestIntegrationMySQLSharedSQLPool (0.01s)' ;; esac
             case "$*" in *OutputRewrite*) printf '%s\n' '--- PASS: TestIntegrationMySQLOutputRewrite (0.01s)' ;; esac
             case "$*" in *GuardedSpatialTableRead*) printf '%s\n' '--- PASS: TestIntegrationMySQLGuardedSpatialTableRead (0.01s)' ;; esac
@@ -437,6 +438,7 @@ class LocalMacOSCiTest(unittest.TestCase):
 
     def test_mysql_gate_requires_pass_evidence_for_each_native_contract(self) -> None:
         required = {
+            "TestIntegrationMySQLCDCExactTargetCreation": "MySQL CDC exact target creation test did not pass",
             "TestIntegrationMySQLSharedSQLPool": "MySQL gate requires the native shared SQL pool test",
             "TestIntegrationMySQLGuardedSpatialTableRead": "MySQL guarded spatial table read test did not pass",
             "TestIntegrationMySQLFileGDBSourceShapes": "MySQL FileGDB source shapes test did not pass",

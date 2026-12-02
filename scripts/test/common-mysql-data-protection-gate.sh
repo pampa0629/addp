@@ -607,7 +607,10 @@ if grep -q -- '--- SKIP:' "$WORK_DIR/common-mysql-data-protection.log"; then
 fi
 
 if [ "$test_group" = all ] || [ "$test_group" = cdc-target ]; then
-    grep -q -- '--- PASS: TestIntegrationMySQLCDCExactTargetCreation ' "$WORK_DIR/common-mysql-data-protection.log" || exit 1
+    grep -q -- '--- PASS: TestIntegrationMySQLCDCExactTargetCreation ' "$WORK_DIR/common-mysql-data-protection.log" || {
+        echo 'MySQL CDC exact target creation test did not pass' >&2
+        exit 1
+    }
 fi
 
 if [ "$test_group" = all ] || [ "$test_group" = shared-sql-pool ]; then
