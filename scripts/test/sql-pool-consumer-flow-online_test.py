@@ -118,7 +118,7 @@ run_daemon_launcher_logged() (
                 ("--exact-process -manager", 49999), ("-manager", 8082), ("-develop", 8082))])
 
     def test_verified_browser_output_is_returned_to_online_dispatcher(self):
-        evidence = {"schema_version": "addp.sql-pool-console/v15", "run_id": "run-pool", "cases": []}
+        evidence = {"schema_version": "addp.sql-pool-console/v16", "run_id": "run-pool", "cases": []}
         processes = {"system": [19, "9"], "develop": [23, "12"], "manager": [40, "89"]}
         with tempfile.TemporaryDirectory() as tmp:
             private = Path(tmp)
@@ -173,7 +173,7 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
 
     def connection_evidence(self):
         expected = {"run_id": "run-pool", "principal_id": "4", "operator_principal_id": "6", "cases": []}
-        evidence = {"schema_version": "addp.sql-pool-console/v15", "run_id": "run-pool",
+        evidence = {"schema_version": "addp.sql-pool-console/v16", "run_id": "run-pool",
                     "consumer_principal_id": "4", "operator_principal_id": "6", "cases": []}
         for engine_id, engine in ((5, "postgresql"), (8, "mysql")):
             source = {"container_id": engine, "database": "pool_fixture", "native_id": "native-" + engine}
@@ -195,6 +195,18 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
             }
             for stage in ("cold", "before", "after"):
                 case["prewarm"][stage]["statement_counts"]["78"] = 1
+            anchor = {"engine": engine, "run_id": "run-pool", "source_identity": source, "holder_id": 101}
+            waiters = [{"id": pid, "phase": "native"} for pid in [95, 96]]
+            case["prewarm"]["capacity"] = {
+                "acquired": {**anchor, "stage": "acquire", "held": True, "waiters": []},
+                "snapshots": [{"elapsed_ms": interval * 1500, "active_ids": [95, 96], "sent": [1]*4, "rows": [0]*4,
+                               "lock": {**anchor, "stage": "observe", "held": True, "waiters": waiters}}
+                              for interval in range(4)],
+                "released": {**anchor, "stage": "release", "held": False, "waiters": []},
+                "sent": [4]*4, "rows": [4]*4, "recovery_rows": 1,
+                "final": {**native, "active_ids": [95, 96], "idle_ids": [95, 96],
+                          "statement_counts": {"78": 1, "95": 9, "96": 9}},
+            }
             previous_ids = {"manager": [1], "develop": [2]}
             previous_execution = f"{engine}-initial"
             for index, phase in enumerate(POOL.PHASES):
@@ -394,6 +406,24 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
         ):
             invalid = deepcopy(evidence)
             mutation(invalid["cases"][0]["prewarm"])
+            with self.assertRaises(POOL.SUPPORT.SuiteError):
+                POOL.validate_browser(invalid, expected)
+
+    def test_manager_capacity_requires_pending_pages_bounded_sessions_and_recovery(self):
+        evidence, expected = self.connection_evidence()
+        for change in (
+            lambda cap: cap["snapshots"].pop(),
+            lambda cap: cap["snapshots"][1].update(active_ids=[95, 96, 97]),
+            lambda cap: cap["snapshots"][2]["lock"].update(holder_id=102),
+            lambda cap: cap["snapshots"][3].update(sent=[1, 1, 1, 0]),
+            lambda cap: cap["snapshots"][3].update(elapsed_ms=3001),
+            lambda cap: cap.update(rows=[4, 4, 3, 4]),
+            lambda cap: cap.update(recovery_rows=0),
+            lambda cap: cap["final"]["statement_counts"].update({"97": 1, "95": 8}),
+            lambda cap: cap["final"]["statement_counts"].update({"95": 8}),
+        ):
+            invalid = deepcopy(evidence)
+            change(invalid["cases"][0]["prewarm"]["capacity"])
             with self.assertRaises(POOL.SUPPORT.SuiteError):
                 POOL.validate_browser(invalid, expected)
 

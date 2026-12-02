@@ -449,7 +449,7 @@ def credential_fault(engine, private, artifacts, run_id, restore):
     print(json.dumps(proof))
 
 
-BARRIER_SUFFIXES = {"concurrency": "", "queue": "_q", "native": "_n", "lifetime-develop": "_ld", "lifetime-manager": "_lm"}
+BARRIER_SUFFIXES = {"concurrency": "", "queue": "_q", "native": "_n", "capacity": "_c", "lifetime-develop": "_ld", "lifetime-manager": "_lm"}
 
 
 def concurrency_barrier(engine, private, artifacts, run_id, operation, purpose="concurrency"):
@@ -458,6 +458,7 @@ def concurrency_barrier(engine, private, artifacts, run_id, operation, purpose="
     require(local or re.fullmatch(r"run-[a-z0-9-]+", run_id), "invalid barrier run identity")
     marker = "addp_pool_" + (run_id[-32:] if local else run_id) + BARRIER_SUFFIXES[purpose]
     journal = private / f"{engine}-{purpose}-barrier.json"
+    reader = PREWARM_READER if purpose == "capacity" else READERS[1]
     hold_seconds = 220 if purpose in ("queue", "native") else 90
     if engine == "postgresql":
         # Admission can block while locking the relation, before the user SELECT
@@ -471,14 +472,14 @@ def concurrency_barrier(engine, private, artifacts, run_id, operation, purpose="
         inspection = f"""SELECT json_build_object('holder_id', {holder}, 'waiters', COALESCE(json_agg(
             json_build_object('id',pid,'phase',{phase})
             ORDER BY pid),'[]'::json)) FROM pg_stat_activity
-            WHERE usename='{READERS[1]}' AND datname='{DATABASE}' AND state='active' AND wait_event_type='Lock'
+            WHERE usename='{reader}' AND datname='{DATABASE}' AND state='active' AND wait_event_type='Lock'
               AND {holder}=ANY(pg_blocking_pids(pid)) AND {table_read}
               {predicate};"""
     else:
         holder = f"(SELECT ID FROM information_schema.PROCESSLIST WHERE ID=IS_USED_LOCK('{marker}') AND USER='root' AND DB='{DATABASE}' AND STATE='User sleep')"
         inspection = f"""SELECT JSON_OBJECT('holder_id',{holder},'waiters',COALESCE(JSON_ARRAYAGG(
             JSON_OBJECT('id',ID,'phase','reader')),JSON_ARRAY()))
-            FROM information_schema.PROCESSLIST WHERE USER='{READERS[1]}' AND DB='{DATABASE}'
+            FROM information_schema.PROCESSLIST WHERE USER='{reader}' AND DB='{DATABASE}'
               AND STATE='Waiting for table metadata lock' AND INFO REGEXP '[[:space:]]FROM[[:space:]]+(`?{DATABASE}`?[.])?`?{TABLE}`?([^a-z_0-9]|$)';"""
 
     def snapshot():
@@ -506,7 +507,7 @@ def concurrency_barrier(engine, private, artifacts, run_id, operation, purpose="
         require(state["holder_id"] == receipt["holder_id"], "owned native barrier disappeared")
         if operation == "observe":
             waiters = state["waiters"]
-            if purpose in ("native", "lifetime-develop", "lifetime-manager"):
+            if purpose in ("native", "capacity", "lifetime-develop", "lifetime-manager"):
                 for waiter in waiters:
                     waiter["phase"] = "native"
             else:
@@ -917,9 +918,9 @@ def validate_in_flight_read(observed, source, lifetime_seconds, executions, *, m
         executions.add(execution)
 
 
-def validate_prewarm(proof, sample, baseline_version, prior_counts):
+def validate_prewarm(proof, sample, baseline_version, prior_counts, run_id):
     require(set(proof) == {"disabled", "enabled", "reset", "cold", "before", "after", "reused", "rows",
-                           "requests_before", "requests_after"}, "unexpected Manager prewarm evidence fields")
+                           "requests_before", "requests_after", "capacity"}, "unexpected Manager prewarm evidence fields")
     disabled, enabled, reset = (proof[stage] for stage in ("disabled", "enabled", "reset"))
     for config, count, idle, reader in ((disabled, 0, 1, PREWARM_READER), (enabled, 2, 2, PREWARM_READER),
                                         (reset, 0, 1, READER)):
@@ -942,6 +943,36 @@ def validate_prewarm(proof, sample, baseline_version, prior_counts):
     require(reused and reused <= set(before["idle_ids"]) and sorted(reused) == sorted(proof["reused"]),
             "first Manager content read did not reuse pre-established source sessions")
 
+    capacity = proof["capacity"]
+    acquired = capacity["acquired"]
+    anchors = {"engine": sample["engine_type"], "run_id": run_id, "source_identity": sample["source_identity"],
+               "holder_id": acquired["holder_id"]}
+    require(type(anchors["holder_id"]) is int and anchors["holder_id"] > 0
+            and acquired == {**anchors, "stage": "acquire", "held": True, "waiters": []},
+            "capacity lock did not belong to the isolated source")
+    ids = before["idle_ids"]
+    snapshots = capacity["snapshots"]
+    require(len(snapshots) == 4, "missing capacity observation windows")
+    for index, point in enumerate(snapshots):
+        require(point["active_ids"] == ids and point["sent"] == [1] * 4 and point["rows"] == [0] * 4
+                and point["lock"] == {**anchors, "stage": "observe", "held": True,
+                                      "waiters": [{"phase": "native", "id": pid} for pid in ids]},
+                "four pending page previews must share two live native waiters")
+        require(index == 0 or point["elapsed_ms"] - snapshots[index-1]["elapsed_ms"] >= 1000,
+                "capacity observations do not cover distinct intervals")
+    require(capacity["released"] == {**anchors, "stage": "release", "held": False, "waiters": []}
+            and capacity["sent"] == capacity["rows"] == [4] * 4 and capacity["recovery_rows"] == 1,
+            "pending previews or the final recovery page did not return the fixture row")
+    final = capacity["final"]
+    counts = final["statement_counts"]
+    original = after["statement_counts"]
+    require(final["reader"] == PREWARM_READER and final["source_identity"] == sample["source_identity"]
+            and final["active_ids"] == final["idle_ids"] == ids and original.keys() <= counts.keys(),
+            "capacity recovery used a different source or pool")
+    delta = {int(pid): count - original.get(pid, 0) for pid, count in counts.items() if count != original.get(pid, 0)}
+    require(set(delta) == set(ids) and min(delta.values()) > 0 and sum(delta.values()) == 17,
+            "native content reads must account for all 17 previews on the two warmed connections")
+
 
 def validate_cold(proof, sample):
     before, after = proof["before"], proof["after"]
@@ -961,7 +992,7 @@ def validate_cold(proof, sample):
 def validate_browser(evidence, expected):
     require(set(evidence) == {"schema_version", "run_id", "consumer_principal_id", "operator_principal_id", "cases"},
             "unexpected Console report fields")
-    require(evidence.get("schema_version") == "addp.sql-pool-console/v15"
+    require(evidence.get("schema_version") == "addp.sql-pool-console/v16"
             and evidence.get("run_id") == expected["run_id"], "wrong Console evidence identity")
     require(evidence.get("consumer_principal_id") == expected["principal_id"], "wrong Console consumer")
     require(evidence.get("operator_principal_id") == expected["operator_principal_id"]
@@ -980,7 +1011,7 @@ def validate_browser(evidence, expected):
         changes = case["changes"]
         require([change["phase"] for change in changes] == list(PHASES), "missing or reordered configuration phases")
         prior_counts = validate_cold(case["cold_start"], sample)
-        validate_prewarm(case["prewarm"], sample, changes[0]["before_version"], prior_counts)
+        validate_prewarm(case["prewarm"], sample, changes[0]["before_version"], prior_counts, expected["run_id"])
         version, previous, previous_execution = None, None, None
         for change in changes:
             phase = change["phase"]

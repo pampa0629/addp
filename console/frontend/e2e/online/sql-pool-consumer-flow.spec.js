@@ -286,6 +286,70 @@ async function coldStartPreviews(page, operatorPage, samples) {
   }
 }
 
+async function managerCapacity(page, sample, warm) {
+  const engine = sample.engine_type
+  // Separate Chromium caches let identical preview GETs reach Manager concurrently.
+  const contexts = await Promise.all(Array.from({ length: 4 }, () =>
+    page.context().browser().newContext({ baseURL: process.env.CONSOLE_URL })))
+  const pages = await Promise.all(contexts.map(async context => {
+    await context.addInitScript(setChineseLocale)
+    return context.newPage()
+  }))
+  const sent = pages.map(() => 0)
+  const rows = pages.map(() => 0)
+  const snapshots = []
+  const workers = []
+  let acquired, released
+  try {
+    for (const worker of pages) {
+      await login(worker, process.env.ADDP_ONLINE_TEST_USER_USERNAME, process.env.ADDP_ONLINE_TEST_USER_PASSWORD, '/')
+    }
+    acquired = barrierAction(engine, 'acquire', 'capacity')
+    for (const [index, worker] of pages.entries()) {
+      worker.on('request', req => {
+        const url = new URL(req.url())
+        if (url.pathname === '/api/v1/manager/preview' && url.searchParams.get('locator') === sample.locator) sent[index]++
+      })
+      const run = async () => {
+        for (let round = 0; round < 4; round++) {
+          await managerPreview(worker, sample, () => worker.goto(previewRoute(sample)))
+          rows[index]++
+        }
+      }
+      const pending = run()
+      pending.catch(() => {})
+      workers.push(pending)
+    }
+    await expect.poll(() => [...sent], { timeout: 15_000 }).toEqual([1, 1, 1, 1])
+    await waitForNativeReaders(engine, 'capacity', ['native', 'native'])
+    const start = performance.now()
+    for (let i = 0; i < 4; i++) {
+      if (i) await new Promise(resolve => setTimeout(resolve, 1500))
+      const lock = barrierAction(engine, 'observe', 'capacity')
+      const state = observe(engine, prewarmReader)
+      expect(lock.waiters.map(w => w.id)).toEqual(warm.idle_ids)
+      expect(state.active_ids).toEqual(warm.idle_ids)
+      expect(sent).toEqual([1, 1, 1, 1])
+      expect(rows).toEqual([0, 0, 0, 0])
+      snapshots.push({ elapsed_ms: Math.round(performance.now() - start), lock, active_ids: state.active_ids,
+        sent: [...sent], rows: [...rows] })
+    }
+    released = barrierAction(engine, 'release', 'capacity')
+    await Promise.all(workers)
+    expect(sent).toEqual([4, 4, 4, 4])
+    await managerPreview(page, sample, () => page.goto(previewRoute(sample)))
+    const final = observe(engine, prewarmReader)
+    return { acquired, snapshots, released, sent, rows, recovery_rows: 1, final }
+  } finally {
+    try {
+      if (acquired && !released) barrierAction(engine, 'release', 'capacity')
+    } finally {
+      await Promise.all(contexts.map(context => context.close()))
+      await Promise.allSettled(workers)
+    }
+  }
+}
+
 async function managerPrewarm(page, operatorPage, sample, credentials, priorCounts) {
   const source = sample.source_identity
   let requests = 0
@@ -317,9 +381,11 @@ async function managerPrewarm(page, operatorPage, sample, credentials, priorCoun
     expect(after.source_identity).toEqual(source)
     expect(requests).toBe(1)
     await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${sample.engine_type}-manager-prewarm.png`) })
+    const firstRequests = requests
+    const capacity = await managerCapacity(page, sample, before)
     const reset = await saveChange(operatorPage, sample, 'prewarm_reset', credentials)
     expect(reset).toMatchObject({ initial: 0, idle: 1, reader: readers[0] })
-    return { disabled, enabled, reset, cold, before, after, reused, rows: 1, requests_before: requestsBefore, requests_after: requests }
+    return { disabled, enabled, reset, cold, before, after, reused, rows: 1, requests_before: requestsBefore, requests_after: firstRequests, capacity }
   } finally {
     page.off('request', countPreview)
   }
@@ -961,7 +1027,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         saturation, idle, lifetime, in_flight_lifetime: inFlight, manager_in_flight_lifetime: managerInFlight, prewarm, cold_start: coldStart })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v15', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v16', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()
