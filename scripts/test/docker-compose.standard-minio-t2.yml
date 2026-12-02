@@ -1,4 +1,21 @@
 services:
+  postgres-cutover:
+    profiles: [objectstore-cutover]
+    image: postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c
+    environment:
+      POSTGRES_USER: standard_cutover
+      POSTGRES_PASSWORD: ${STANDARD_T2_POSTGRES_PASSWORD:?owned PostgreSQL password is required}
+      POSTGRES_DB: addp_test
+    ports:
+      - "127.0.0.1::5432"
+    volumes:
+      - postgres_cutover_data:/var/lib/postgresql/data
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "standard_cutover", "-d", "addp_test"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
   minio:
     image: ${STANDARD_MINIO_TEST_IMAGE:?owned test image is required}
     build:
@@ -20,3 +37,4 @@ services:
       retries: 30
 volumes:
   minio_data:
+  postgres_cutover_data:

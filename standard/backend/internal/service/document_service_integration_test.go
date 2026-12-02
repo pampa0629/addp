@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/events"
 	"github.com/addp/common/infra/objectstore"
 	"github.com/addp/common/infra/objectstore/bootstrap"
@@ -24,6 +25,216 @@ import (
 
 // Physical bucket selected by the gate's remapped deployment.
 const documentTestBucket = "project-a-standard-docs"
+
+func TestStandardObjectstoreCutoverAgainstPostgres(t *testing.T) {
+	if os.Getenv("ADDP_STANDARD_OBJECTSTORE_CUTOVER") != "1" {
+		t.Skip("requires the Standard object-store cutover gate")
+	}
+	const targetBucket = "project-b-standard-docs"
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+	defer cancel()
+	type objectEndpoint struct{ provider, endpoint, accessKey, secretKey, bucket string }
+	source := objectEndpoint{"minio", os.Getenv("STANDARD_MINIO_TEST_ENDPOINT"), os.Getenv("STANDARD_MINIO_TEST_ACCESS_KEY"),
+		os.Getenv("STANDARD_MINIO_TEST_SECRET_KEY"), documentTestBucket}
+	target := objectEndpoint{"rustfs", os.Getenv("ADDP_RUSTFS_TEST_ENDPOINT"), os.Getenv("ADDP_RUSTFS_TEST_ACCESS_KEY"),
+		os.Getenv("ADDP_RUSTFS_TEST_SECRET_KEY"), targetBucket}
+	if source.endpoint == target.endpoint || source.accessKey == target.accessKey || source.secretKey == target.secretKey {
+		t.Fatal("source and target must be independent object-store deployments")
+	}
+	connect := func(endpoint objectEndpoint) *minio.Client {
+		t.Helper()
+		if endpoint.endpoint == "" || endpoint.accessKey == "" || endpoint.secretKey == "" {
+			t.Fatal("missing owned " + endpoint.provider + " S3 connection")
+		}
+		client, err := minio.New(endpoint.endpoint, &minio.Options{
+			Creds: credentials.NewStaticV4(endpoint.accessKey, endpoint.secretKey, ""),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+	bind := func(endpoint objectEndpoint) objectstore.Area {
+		t.Helper()
+		t.Setenv("ADDP_INFRA_OBJECTSTORE_PROVIDER", endpoint.provider)
+		t.Setenv("ADDP_INFRA_OBJECTSTORE_BINDINGS", "standard="+endpoint.bucket)
+		t.Setenv("MINIO_ENDPOINT", endpoint.endpoint)
+		t.Setenv("MINIO_ROOT_USER", endpoint.accessKey)
+		t.Setenv("MINIO_ROOT_PASSWORD", endpoint.secretKey)
+		t.Setenv("MINIO_USE_SSL", "false")
+		area, err := bootstrap.OpenObjectArea(ctx, objectstore.Standard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return area
+	}
+	src, dst := connect(source), connect(target)
+	db := openStandardReferenceDeletionPostgres(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	openStandard := func(area objectstore.Area) *DocumentService {
+		return NewDocumentService(repository.NewDocumentRepository(db), repository.NewTenantReferenceRepository(db),
+			area, DocumentStorageOptions{MaxFileSize: 1024, Timeout: 10 * time.Second})
+	}
+	sourceArea := bind(source)
+	tenant := time.Now().UnixNano()
+	const actor int64 = 1
+	const name, media = "migration.bin", "application/octet-stream"
+	content := []byte("Standard MinIO to RustFS\x00\xff\n")
+	var id, revision, version, revisionNo int64
+	var key string
+	func() {
+		// Seal the original uploader before touching the target. All later source reads use new bindings.
+		original := openStandard(sourceArea)
+		defer original.Stop()
+		from := time.Now().UTC().Add(-time.Hour)
+		doc, err := original.CreateDocument(&models.CreateDocumentRequest{ScopeType: models.StandardScopeTenantCommon,
+			Code: "objectstore_provider_cutover", DocType: "reference", Name: "Object-store cutover", EffectiveFrom: &from}, tenant, actor, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, revision = doc.ID, doc.DraftRevision.ID
+		version, revisionNo = doc.Version+1, doc.DraftRevision.RevisionNo
+		t.Cleanup(func() {
+			var count int64
+			if err := db.Model(&models.Document{}).Where("id=? AND tenant_id=?", id, tenant).Count(&count).Error; err != nil {
+				t.Error(err)
+			} else if count != 0 {
+				recovery := openStandard(sourceArea)
+				defer recovery.Stop()
+				if err := recovery.DeleteDocument(id, tenant); err != nil {
+					t.Error(err)
+				}
+			}
+			if key != "" {
+				cleanupCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+				defer stop()
+				for _, owned := range []struct {
+					client *minio.Client
+					bucket string
+				}{{src, source.bucket}, {dst, target.bucket}} {
+					if err := owned.client.RemoveObject(cleanupCtx, owned.bucket, key, minio.RemoveObjectOptions{}); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+		})
+		uploaded, err := original.UploadFile(id, revision, tenant, actor, doc.Version, name, bytes.NewReader(content), int64(len(content)), media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key = uploaded.DraftRevision.FileKey
+	}()
+	type reference struct {
+		TenantID, DocumentID, RevisionID, Version, RevisionNo, FileSize int64
+		FileKey, FileName, MediaType, ContentSHA256, Status             string
+	}
+	readReference := func() reference {
+		t.Helper()
+		var row reference
+		query := db.WithContext(ctx).Raw(`SELECT d.tenant_id, d.id AS document_id, r.id AS revision_id,
+			d.version, r.revision_no, r.file_size, r.file_key, r.file_name, r.media_type, r.content_sha256, r.status
+			FROM standard.documents AS d JOIN standard.document_revisions AS r ON r.document_id = d.id
+			WHERE d.id = ? AND d.tenant_id = ? AND d.draft_revision_id = r.id AND r.id = ?`, id, tenant, revision).Scan(&row)
+		if query.Error != nil || query.RowsAffected != 1 {
+			t.Fatalf("committed document reference missing: %v", query.Error)
+		}
+		return row
+	}
+	digest := sha256.Sum256(content)
+	frozen := readReference()
+	if frozen != (reference{tenant, id, revision, version, revisionNo, int64(len(content)), key, name, media,
+		hex.EncodeToString(digest[:]), models.RevisionStatusDraft}) {
+		t.Fatalf("unexpected committed source reference: %+v", frozen)
+	}
+	readObject := func(client *minio.Client, bucket string) []byte {
+		t.Helper()
+		info, err := client.StatObject(ctx, bucket, key, minio.StatObjectOptions{})
+		if err != nil || info.Size != frozen.FileSize || info.ContentType != frozen.MediaType {
+			t.Fatalf("physical object metadata in %s: bytes=%d media=%q err=%v", bucket, info.Size, info.ContentType, err)
+		}
+		r, err := client.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, readErr := io.ReadAll(r)
+		if closeErr := r.Close(); readErr != nil || closeErr != nil || !bytes.Equal(actual, content) {
+			t.Fatalf("physical bytes differ in %s: read=%v close=%v", bucket, readErr, closeErr)
+		}
+		return actual
+	}
+	missing := func(client *minio.Client, bucket string) {
+		t.Helper()
+		_, err := client.StatObject(ctx, bucket, key, minio.StatObjectOptions{})
+		if minio.ToErrorResponse(err).Code != "NoSuchKey" {
+			t.Fatalf("expected no object in %s, got %v", bucket, err)
+		}
+	}
+	originalBytes := readObject(src, source.bucket)
+	missing(dst, target.bucket)
+	if _, err := dst.PutObject(ctx, target.bucket, key, bytes.NewReader(originalBytes), frozen.FileSize, minio.PutObjectOptions{ContentType: frozen.MediaType}); err != nil {
+		t.Fatal(err)
+	}
+	readObject(dst, target.bucket)
+	if after := readReference(); after != frozen {
+		t.Fatalf("migration changed the authoritative reference: before=%+v after=%+v", frozen, after)
+	}
+	assertDownload := func(svc *DocumentService) {
+		t.Helper()
+		r, fileName, contentType, size, err := svc.DownloadFile(id, revision, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, readErr := io.ReadAll(r)
+		if closeErr := r.Close(); readErr != nil || closeErr != nil || fileName != name || contentType != media || size != frozen.FileSize || !bytes.Equal(data, content) {
+			t.Fatalf("original revision download changed: name=%q media=%q size=%d read=%v close=%v", fileName, contentType, size, readErr, closeErr)
+		}
+	}
+	current := openStandard(bind(target))
+	defer current.Stop()
+	assertDownload(current)
+	r, _, _, _, err := current.DownloadFile(id, revision, tenant+1)
+	if r != nil {
+		_ = r.Close()
+	}
+	if !errors.Is(err, commonapi.ErrNotFound) || r != nil {
+		t.Fatalf("wrong tenant obtained an original revision: %v", err)
+	}
+	func() {
+		rollback := openStandard(bind(source))
+		defer rollback.Stop()
+		assertDownload(rollback)
+	}()
+	if after := readReference(); after != frozen {
+		t.Fatalf("original reference changed after reads: before=%+v after=%+v", frozen, after)
+	}
+	if err := current.DeleteDocument(id, tenant); err != nil {
+		t.Fatal(err)
+	}
+	missing(dst, target.bucket)
+	readObject(src, source.bucket)
+	if err := src.RemoveObject(ctx, source.bucket, key, minio.RemoveObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	missing(src, source.bucket)
+	var remaining int64
+	check := db.Raw(`SELECT
+		(SELECT count(*) FROM standard.documents WHERE id=? AND tenant_id=?)
+		+ (SELECT count(*) FROM standard.document_revisions WHERE document_id=?)
+		+ (SELECT count(*) FROM standard.document_file_cleanups WHERE object_key=?)`, id, tenant, id, key).Scan(&remaining)
+	if check.Error != nil || remaining != 0 {
+		t.Fatalf("cutover residue: rows=%d err=%v", remaining, check.Error)
+	}
+	t.Logf("MinIO %s -> RustFS %s: tenant=%d document=%d revision=%d key=%s bytes=%d SHA256=%s; same reference, download, wrong-tenant denial, source rollback read, and exact cleanup passed",
+		source.bucket, target.bucket, tenant, id, revision, key, frozen.FileSize, frozen.ContentSHA256)
+}
 
 func TestDocumentFileLifecycleAgainstPostgresAndS3(t *testing.T) {
 	provider := os.Getenv("ADDP_STANDARD_S3_TEST_PROVIDER")

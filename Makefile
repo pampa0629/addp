@@ -661,8 +661,8 @@ test-security-postgres: ## 使用一次性 PostgreSQL 数据库运行 Security �
 test-service-postgres: ## 使用一次性 PostgreSQL 数据库运行 Service 数据保护与 Consumer Catalog 集成门禁
 	@bash scripts/test/service-postgres-gate.sh
 
-test-standard-postgres: ## 使用测试 PostgreSQL 与独立临时 MinIO 运行 Standard 集成门禁
-	@bash scripts/test/standard-postgres-gate.sh
+test-standard-postgres: ## 使用测试 PostgreSQL 与独占对象存储运行 Standard 集成门禁
+	@bash scripts/test/standard-postgres-gate.sh $(STANDARD_POSTGRES_TEST_ARGS)
 
 .PHONY: test-ontology-postgres
 test-ontology-postgres: ## 验证 Ontology 修订、发布事务、并发与撤回

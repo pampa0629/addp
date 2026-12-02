@@ -11,14 +11,14 @@ SOURCE_ROOT=$ROOT_DIR
 test_group=all
 if [ "$#" -eq 2 ] && [ "$1" = --test ]; then
     case "$2" in
-        platform-object-area|platform-standard|platform-notebook|platform-export) test_group=$2 ;;
+        platform-object-area|platform-standard|platform-standard-cutover|platform-notebook|platform-export) test_group=$2 ;;
         *) echo "unknown RustFS test group" >&2; exit 2 ;;
     esac
     shift 2
 fi
 if [ "$#" -ne 0 ]; then
     if [ "$#" -ne 2 ] || [ "$1" != --source-root ]; then
-        echo "usage: $0 [--source-root checkout|--test platform-object-area|platform-standard|platform-notebook|platform-export]" >&2
+        echo "usage: $0 [--test platform-object-area|platform-standard|platform-standard-cutover|platform-notebook|platform-export] [--source-root checkout]" >&2
         exit 2
     fi
     SOURCE_ROOT=$(cd "$2" && pwd -P)
@@ -28,6 +28,13 @@ if [ "$#" -ne 0 ]; then
         echo "--source-root must be an ADDP checkout whose commit belongs to this repository" >&2
         exit 2
     fi
+fi
+if [[ "$test_group" == platform-standard-cutover ]]; then
+    [[ "${ADDP_STANDARD_MINIO_INTEGRATION:-}" == 1 ]] || { echo 'Standard cutover requires the owned MinIO gate' >&2; exit 2; }
+    : "${STANDARD_POSTGRES_TEST_DSN:?owned Standard PostgreSQL DSN required}"
+    : "${STANDARD_MINIO_TEST_ENDPOINT:?owned source MinIO endpoint required}"
+    : "${STANDARD_MINIO_TEST_ACCESS_KEY:?owned source MinIO access key required}"
+    : "${STANDARD_MINIO_TEST_SECRET_KEY:?owned source MinIO secret required}"
 fi
 if [ "$test_group" = all ] || [ "$test_group" = platform-standard ] || [ "$test_group" = platform-export ]; then
     : "${ADDP_TEST_POSTGRES_PORT:?verified PostgreSQL test mapping required}"
@@ -49,12 +56,19 @@ cleanup() {
     if [ -f "$WORK_DIR/compose.json" ]; then
         compose down --volumes --remove-orphans >/dev/null 2>&1 || status=1
     fi
+    local remaining
     for kind in container volume network; do
-        if [ -n "$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$RUSTFS_T2_PROJECT")" ]; then
+        local flags=(-q)
+        if [[ "$kind" == container ]]; then flags=(-aq); fi
+        remaining=$(docker "$kind" ls "${flags[@]}" --filter "label=com.docker.compose.project=$RUSTFS_T2_PROJECT") || status=1
+        if [ -n "$remaining" ]; then
             echo "RustFS T2 cleanup left $kind resources" >&2; status=1
         fi
     done
     rm -rf "$WORK_DIR"
+    if [[ "$test_group" == platform-standard-cutover && "$status" == 0 ]]; then
+        echo 'Standard cutover RustFS containers, volumes and networks: zero residue'
+    fi
     exit "$status"
 }
 trap cleanup EXIT
@@ -96,6 +110,19 @@ start_rustfs() {
 start_rustfs
 export ADDP_RUSTFS_INTEGRATION=1 ADDP_RUSTFS_TEST_BUCKET=addp-rustfs-contract
 export ADDP_RUSTFS_TEST_ACCESS_KEY="$RUSTFS_ACCESS_KEY" ADDP_RUSTFS_TEST_SECRET_KEY="$RUSTFS_SECRET_KEY"
+if [[ "$test_group" == platform-standard-cutover ]]; then
+    export ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs MINIO_USE_SSL=false
+    export MINIO_ENDPOINT="$ADDP_RUSTFS_TEST_ENDPOINT"
+    export ADDP_INFRA_OBJECTSTORE_BINDINGS='standard=project-b-standard-docs'
+    ADDP_INFRA_RESOLVED=1 COMPOSE_PROJECT_NAME="$RUSTFS_T2_PROJECT" \
+        bash "$SOURCE_ROOT/scripts/infra/init-minio.sh" --compose-file "$WORK_DIR/compose.json"
+    export ADDP_STANDARD_OBJECTSTORE_CUTOVER=1
+    (cd "$SOURCE_ROOT/standard/backend" && GOWORK=off go test ./internal/service \
+        -run '^TestStandardObjectstoreCutoverAgainstPostgres$' -count=1 -timeout=120s -v) | tee "$WORK_DIR/standard-cutover.log"
+    ! grep -q -- '--- SKIP:' "$WORK_DIR/standard-cutover.log"
+    grep -q '^--- PASS: TestStandardObjectstoreCutoverAgainstPostgres ' "$WORK_DIR/standard-cutover.log"
+    exit 0
+fi
 (cd "$SOURCE_ROOT/common" && GOWORK=off go test ./infra/objectstore/s3 -run '^TestPlatformAreaAgainstRustFS$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-s3.log"
 grep -q '^--- PASS: TestPlatformAreaAgainstRustFS ' "$WORK_DIR/platform-s3.log"
 if [ "$test_group" = platform-object-area ]; then

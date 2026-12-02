@@ -897,6 +897,8 @@ Standard 浏览器门禁使用独立的 Vite 依赖缓存，测试模式关闭 H
 
 该 T2 核对服务层下载字节，不证明真实 HTTP 身份与 Permission、资源票据、multipart 请求、响应头、代理传输或浏览器下载。真实入口验收还须核对认证、当前权限、客户端响应完整性和中断结果；HTTP 成功状态不能代替这些断言。
 
+`make test-standard-postgres STANDARD_POSTGRES_TEST_ARGS=--objectstore-cutover` 可用独占 PostgreSQL、MinIO 与 RustFS 仅验跨实现的原引用。Standard 向 MinIO 上传一次，验收客户端将物理对象按原键复制到 RustFS。重新装配的 Standard 从同库读取同一租户、文档及修订，核对字节、跨租户拒绝与旧源读回，再精确清理。常规 Standard PostgreSQL 门禁也执行这一用例。
+
 ## 业务域总览与五类标准接入
 
 Standard 五类标准统一按稳定身份进入企业目录，专业定义和修订唯一归 Standard，Catalog 不维护可编辑名称/定义副本。来源接入与动态引用按[五类专业资源变化与动态引用](../docs/spec/addp企业资源目录实现规范.md#55-standard-五类专业资源变化与动态引用)执行。
