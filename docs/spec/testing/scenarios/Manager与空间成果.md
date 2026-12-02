@@ -268,6 +268,8 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 
 同一固定提交的[平台一致性](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398616)实际运行 `make test-platform-preflight` 和 `make test-platform-checks` 并通过。原始 Job 日志 SHA-256 为 `50f2ac4103e0d6ea3a4550194bf4d405f7f9f16fee04e8bae4174ed1183ada67`。
 
+后续取证夹具 `4b73cb7f1` 在比对预览前保留当次 CSV 原字节及八列实值。其[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46919316169/job/143596027893) 通过 160 项登记，表面积专项 31 项和隔离身份 Go 均有完成回执（原日志第 1038–1041 行）。共享作业随后达到 10 分钟上限并取消；12 条保存链、36 次双语拒绝、510 次全检仍待正式 Hosted。原日志 SHA-256 为 `55534ecfcdf99b114ab6c9a841638a8a584425955ad4e18f21aaaf71b048d143`。
+
 ## TWI／SPI 地形水文指数
 
 两套沿[本组边界](#本组独立专项的核验与证据边界)。519×515 方格、第二波段跨 512，双源独立 mask／NoData／alpha。一源无效不屏蔽另一源非法值，极限／异构复数 alpha 限 Native。
