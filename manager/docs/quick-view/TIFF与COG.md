@@ -38,6 +38,8 @@ NOAA Stage IV 美国本土 1／6／24 小时累计降水估计使用 `noaa_stage
 
 阿拉斯加场景沿用 `native-grib`，在 NFS 和 MinIO 各使用一份由 [06 小时](https://nomads.ncep.noaa.gov/pub/data/nccf/com/pcpanl/prod/pcpanl.20261130/st4_ak.2026113012.06h.grb2)和 [24 小时](https://nomads.ncep.noaa.gov/pub/data/nccf/com/pcpanl/prod/pcpanl.20261130/st4_ak.2026113012.24h.grb2)原始报文拼接的文件。两场同止于 2026-11-30 12:00 UTC，分别起于当日 06:00 和前一日 12:00。夹具中的显式位图全有效，数值、网格、有效零、独立缓存和撤权按原验收路径检查。带实际缺测格的阿拉斯加原件仍待取样，确定性测试另以合成位图验证缺测处理。
 
+2026-12-02 的[正式 Hosted 验收](https://github.com/pampa0629/addp/actions/runs/46812739980/job/143226784049)固定源码 `e14ed3c97e8568ea82c3a2930438c7ccd1edc5d9`。NFS 和 MinIO 均按 6h、24h、6h、24h 切换并分别复用两份 COG。逐场核对 243800 格，双存储对应场的完整像元哈希一致，6h 和 24h 有效零分别为 233071 格和 219526 格。MinIO 完整原件下载 146054 字节，SHA-256 一致，NFS 按原件策略返回 403。四份 COG 在源版本不符时拒绝 Range，撤权后 Range 从 206 变为 403。任务、成果、源文件、临时对象和部署均已清理，Infra 零残留。CONUS 的 6／24 小时和 1／6 小时场景同轮通过。[验收产物](https://github.com/pampa0629/addp/actions/runs/46812739980/artifacts/15575542345)
+
 所有降水时刻共用毫米图例。ECMWF 的颜色阈值按米值映射，NOAA 每 1 kg/m² 水当量对应 1 mm。有效 0 使用独立颜色，缺测透明。全球降水场按全有效场处理。Stage IV 先按原件位图剔除缺测格并填入 NaN，所有有效格均须为有限非负值。COG 声明 NaN 缺测。
 
 ### 能力判断与响应
