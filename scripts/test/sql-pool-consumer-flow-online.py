@@ -302,11 +302,42 @@ def prepare(private, run_id, *, local=False):
             "source_identity": fixture_identity(engine, run_id),
             "read_target": next(entry["target"] for entry in grants if entry["engine_id"] == engine_id),
         })
+    if not local:
+        private_write(private / "pool-processes-before-stop.json", json.dumps(process_identity()))
     private_write(private / "pool-expectations.json", json.dumps({
         "run_id": run_id, "tenant_id": str(tenant), "principal_id": str(context["principal"]["id"]),
         "permissions": sorted(PERMISSIONS), "cases": cases, "operator_principal_id": operator_id,
         "operator_role": PROVISIONER_ROLE, "operator_permissions": sorted(set(roles[0]["permissions"])),
     }))
+
+
+def configure_cold(private, artifacts, run_id):
+    require(not (ROOT / ".dev-pids/manager.pid").exists(), "Manager must be stopped before saving the policy")
+    previous = json.loads((private / "pool-processes-before-stop.json").read_text())
+    operator = client("ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")
+    expected = json.loads((private / "pool-expectations.json").read_text())
+    cases = {}
+    for sample in expected["cases"]:
+        engine = sample["engine_type"]
+        path = f"/api/v1/system/engines/{sample['engine_id']}"
+        original = operator.request("GET", path, (200,)).payload
+        secret = json.loads((private / f"{engine}-credentials.json").read_text())["warm"]
+        info = dict(original["connection_info"], user=PREWARM_READER, password=secret,
+                    pool_initial_conns=2, pool_max_idle_conns=2)
+        saved = operator.request("PUT", path, (200,), {"version": original["version"], "connection_info": info}).payload
+        require(operator.request("POST", path + "/test", (200,)).payload.get("success") is True,
+                "cold-start source connection test failed")
+        current = operator.request("GET", path, (200,)).payload
+        require(current["version"] == saved["version"] > original["version"] and current["connection_status"] == "online"
+                and all(current["connection_info"].get(key) == info[key] for key in
+                        ("user", "database", "pool_initial_conns", "pool_max_idle_conns", "pool_max_open_conns")),
+                "cold-start saved connection policy readback differs")
+        stopped = observe(engine, run_id, PREWARM_READER)
+        require(stopped["source_identity"] == sample["source_identity"] and not stopped["active_ids"]
+                and not stopped["statement_counts"], "cold-start source has existing sessions or content reads")
+        cases[engine] = {"engine_id": sample["engine_id"], "version": saved["version"], "stopped": stopped}
+    (artifacts / "sql-pool-cold-config.json").write_text(json.dumps({
+        "run_id": run_id, "before_stop": previous, "cases": cases}))
 
 
 def cleanup(private, artifacts, run_id):
@@ -879,7 +910,7 @@ def validate_in_flight_read(observed, source, lifetime_seconds, executions, *, m
         executions.add(execution)
 
 
-def validate_prewarm(proof, sample, baseline_version):
+def validate_prewarm(proof, sample, baseline_version, prior_counts):
     require(set(proof) == {"disabled", "enabled", "reset", "cold", "before", "after", "reused", "rows",
                            "requests_before", "requests_after"}, "unexpected Manager prewarm evidence fields")
     disabled, enabled, reset = (proof[stage] for stage in ("disabled", "enabled", "reset"))
@@ -893,21 +924,35 @@ def validate_prewarm(proof, sample, baseline_version):
     for observation in (cold, before, after):
         require(observation["source_identity"] == sample["source_identity"] and observation["reader"] == PREWARM_READER,
                 "prewarm observation used a different native source or account")
-    require(cold["active_ids"] == cold["idle_ids"] == [] and cold["statement_counts"] == {},
+    require(cold["active_ids"] == cold["idle_ids"] == [] and cold["statement_counts"] == prior_counts,
             "zero initial connections had a pre-existing source session or read")
     require(proof["requests_before"] == 0 and proof["requests_after"] == proof["rows"] == 1,
             "prewarm evidence did not capture exactly the first Manager preview with a successful row")
-    require(len(set(before["idle_ids"])) == 2 and before["active_ids"] == before["idle_ids"] and not before["statement_counts"],
+    require(len(set(before["idle_ids"])) == 2 and before["active_ids"] == before["idle_ids"] and before["statement_counts"] == prior_counts,
             "two distinct idle source connections were required before any preview or content read")
-    reused = {int(session) for session, count in after["statement_counts"].items() if count > 0}
+    reused = {int(session) for session, count in after["statement_counts"].items() if count > prior_counts.get(session, 0)}
     require(reused and reused <= set(before["idle_ids"]) and sorted(reused) == sorted(proof["reused"]),
             "first Manager content read did not reuse pre-established source sessions")
+
+
+def validate_cold(proof, sample):
+    before, after = proof["before"], proof["after"]
+    require(proof["version"] > 0 and proof["requests_before"] == 0 and proof["requests_after"] == proof["rows"] == 1,
+            "cold start requires one successful preview after the source measurement")
+    require(all(obs["source_identity"] == sample["source_identity"] and obs["reader"] == PREWARM_READER
+                for obs in (before, after)), "cold-start source identity changed")
+    require(len(set(before["idle_ids"])) == 2 and before["idle_ids"] == before["active_ids"]
+            and not before["statement_counts"], "cold start did not establish two idle sessions before the first read")
+    counts = after["statement_counts"]
+    require(counts and all(int(k) in before["idle_ids"] and v > 0 for k, v in counts.items()),
+            "cold-start content read used a different session")
+    return counts
 
 
 def validate_browser(evidence, expected):
     require(set(evidence) == {"schema_version", "run_id", "consumer_principal_id", "operator_principal_id", "cases"},
             "unexpected Console report fields")
-    require(evidence.get("schema_version") == "addp.sql-pool-console/v13"
+    require(evidence.get("schema_version") == "addp.sql-pool-console/v14"
             and evidence.get("run_id") == expected["run_id"], "wrong Console evidence identity")
     require(evidence.get("consumer_principal_id") == expected["principal_id"], "wrong Console consumer")
     require(evidence.get("operator_principal_id") == expected["operator_principal_id"]
@@ -918,14 +963,15 @@ def validate_browser(evidence, expected):
     executions = set()
     for case, sample in zip(cases, expected["cases"], strict=True):
         require(set(case) == {"engine_id", "engine_type", "source_identity", "changes", "recovery", "concurrency",
-                              "saturation", "idle", "lifetime", "in_flight_lifetime", "manager_in_flight_lifetime", "prewarm"},
+                              "saturation", "idle", "lifetime", "in_flight_lifetime", "manager_in_flight_lifetime", "prewarm", "cold_start"},
                 "unexpected Console case fields")
         require(case["engine_type"] == sample["engine_type"] and case["source_identity"] == sample["source_identity"],
                 "Console source identity changed")
         require(set(case["source_identity"]) == {"container_id", "database", "native_id"}, "unexpected source identity fields")
         changes = case["changes"]
         require([change["phase"] for change in changes] == list(PHASES), "missing or reordered configuration phases")
-        validate_prewarm(case["prewarm"], sample, changes[0]["before_version"])
+        prior_counts = validate_cold(case["cold_start"], sample)
+        validate_prewarm(case["prewarm"], sample, changes[0]["before_version"], prior_counts)
         version, previous, previous_execution = None, None, None
         for change in changes:
             phase = change["phase"]
@@ -1012,6 +1058,10 @@ def run(private, artifacts):
     report.unlink(missing_ok=True)
     source = private / "pool-expectations.json"
     before = process_identity()
+    startup = json.loads((artifacts / "sql-pool-cold-config.json").read_text())
+    previous = startup["before_stop"]
+    require(startup["run_id"] == os.environ["ADDP_ONLINE_TEST_RUN_ID"] and before["manager"] != previous["manager"]
+            and all(previous[m] == before[m] for m in ("system", "develop")), "unexpected cold-start process identities")
     result = subprocess.run(
         ["npm", "exec", "--", "playwright", "test", "e2e/online/sql-pool-consumer-flow.spec.js",
          "--config=playwright.online.config.js"],
@@ -1022,6 +1072,10 @@ def run(private, artifacts):
     require(result.returncode == 0 and report.is_file(), "SQL pool Console flow failed or omitted evidence")
     evidence = json.loads(report.read_text())
     validate_browser(evidence, json.loads(source.read_text()))
+    for case in evidence["cases"]:
+        config = startup["cases"][case["engine_type"]]
+        require(config["engine_id"] == case["engine_id"] and config["version"] == case["cold_start"]["version"],
+                "first preview used a different configuration than the one saved before startup")
     require(process_identity() == before, "System, Manager or Develop restarted during the flow")
     (artifacts / "sql-pool-processes.json").write_text(json.dumps({"unchanged": True, "processes": before}))
     print(json.dumps(evidence, sort_keys=True))
@@ -1029,7 +1083,7 @@ def run(private, artifacts):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", nargs="?", default="run", choices=("start", "stop", "prepare", "cleanup", "observe", "rotate-password", "invalidate-password", "restore-password", "barrier", "run"))
+    parser.add_argument("action", nargs="?", default="run", choices=("start", "stop", "prepare", "configure-cold", "cleanup", "observe", "rotate-password", "invalidate-password", "restore-password", "barrier", "run"))
     parser.add_argument("--engine", choices=PROFILES)
     parser.add_argument("--reader", choices=(*READERS, PREWARM_READER), default=READER)
     parser.add_argument("--barrier-operation", choices=("acquire", "observe", "release"))
@@ -1057,6 +1111,8 @@ def main():
         stop(artifacts, run_id)
     elif args.action == "prepare":
         prepare(private, run_id, local=bool(local))
+    elif args.action == "configure-cold":
+        configure_cold(private, artifacts, run_id)
     elif args.action == "cleanup":
         cleanup(private, artifacts, run_id)
     elif args.action == "observe":

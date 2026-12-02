@@ -85,8 +85,11 @@ PGPASSWORD="$ADDP_DATABASE_RUNTIME_PASSWORD" run_logged docker exec -e PGPASSWOR
     -c 'SELECT current_user, version AS security_schema_version FROM security.startup_schema_revision WHERE singleton'
 run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
 run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite sql-pool-consumer-flow --wait-protection-owners manager,develop --output "$1"' _ "$IDENTITY_ENV"
+(source "$IDENTITY_ENV"; run_logged python3 -m scripts.test.sql-pool-consumer-flow-online prepare)
+run_logged bash scripts/dev/stop-exact-process.sh -manager
+(source "$IDENTITY_ENV"; run_logged python3 -m scripts.test.sql-pool-consumer-flow-online configure-cold)
+run_daemon_launcher_logged env META_BACKEND_PORT="${proxy_url##*:}" SKIP_MODTIDY=1 bash scripts/dev/start.sh --exact-process -manager
 source "$IDENTITY_ENV"
-run_logged python3 -m scripts.test.sql-pool-consumer-flow-online prepare
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
 # The browser allows 1440 seconds for both engines, including in-flight lifetime observations.
 export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=1560

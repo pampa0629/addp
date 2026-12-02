@@ -230,7 +230,57 @@ async function saveChange(page, sample, phase, credentials) {
   }
 }
 
-async function managerPrewarm(page, operatorPage, sample, credentials) {
+async function idleWarmPool(sample, priorCounts) {
+  let before
+  await expect.poll(() => {
+    before = observe(sample.engine_type, prewarmReader)
+    return { sessions: before.active_ids.length, idle: before.idle_ids.length }
+  }, { timeout: 65_000, intervals: [1000] }).toEqual({ sessions: 2, idle: 2 })
+  expect(before.source_identity).toEqual(sample.source_identity)
+  expect(before.active_ids).toEqual(before.idle_ids)
+  expect(before.statement_counts).toEqual(priorCounts)
+  return before
+}
+
+async function coldStartPreviews(page, operatorPage, samples) {
+  const requests = new Map()
+  const count = request => {
+    const url = new URL(request.url())
+    if (url.pathname === '/api/v1/manager/preview') {
+      const locator = url.searchParams.get('locator')
+      requests.set(locator, (requests.get(locator) ?? 0) + 1)
+    }
+  }
+  page.on('request', count)
+  const proofs = {}
+  try {
+    for (const sample of samples) {
+      const engine = await readSystemEngine(operatorPage, sample, 'Saved settings on Manager startup')
+      expect(engine.connection_info).toMatchObject({ user: prewarmReader, [initialKey]: 2, [idleKey]: 2 })
+      const before = await idleWarmPool(sample, {})
+      proofs[sample.engine_type] = { before, version: engine.version }
+    }
+    expect(requests.size).toBe(0)
+    for (const sample of samples) {
+      const proof = proofs[sample.engine_type]
+      proof.requests_before = requests.get(sample.locator) ?? 0
+      await managerPreview(page, sample, () => page.goto(previewRoute(sample)))
+      proof.after = observe(sample.engine_type, prewarmReader)
+      proof.rows = 1
+      proof.requests_after = requests.get(sample.locator)
+      expect(proof.requests_after).toBe(1)
+      const reads = Object.keys(proof.after.statement_counts).map(Number)
+      expect(reads.length).toBeGreaterThan(0)
+      expect(reads.every(id => proof.before.idle_ids.includes(id))).toBe(true)
+      await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${sample.engine_type}-manager-cold-start.png`) })
+    }
+    return proofs
+  } finally {
+    page.off('request', count)
+  }
+}
+
+async function managerPrewarm(page, operatorPage, sample, credentials, priorCounts) {
   const source = sample.source_identity
   let requests = 0
   const countPreview = request => {
@@ -241,20 +291,16 @@ async function managerPrewarm(page, operatorPage, sample, credentials) {
   try {
     const disabled = await saveChange(operatorPage, sample, 'prewarm_reader', credentials)
     expect(disabled).toMatchObject({ initial: 0, idle: 1, reader: prewarmReader })
-    const cold = observe(sample.engine_type, prewarmReader)
+    let cold
+    await expect.poll(() => {
+      cold = observe(sample.engine_type, prewarmReader)
+      return cold.active_ids
+    }, { timeout: 45_000 }).toEqual([])
     expect(cold.source_identity).toEqual(source)
-    expect(cold.active_ids).toEqual([])
-    expect(cold.statement_counts).toEqual({})
+    expect(cold.statement_counts).toEqual(priorCounts)
     const enabled = await saveChange(operatorPage, sample, 'prewarm_enable', credentials)
     expect(enabled).toMatchObject({ initial: 2, idle: 2, reader: prewarmReader })
-    let before
-    await expect.poll(() => {
-      before = observe(sample.engine_type, prewarmReader)
-      return { sessions: before.active_ids.length, idle: before.idle_ids.length }
-    }, { timeout: 65_000, intervals: [1000] }).toEqual({ sessions: 2, idle: 2 })
-    expect(before.source_identity).toEqual(source)
-    expect(before.active_ids).toEqual(before.idle_ids)
-    expect(before.statement_counts).toEqual({})
+    const before = await idleWarmPool(sample, priorCounts)
     const requestsBefore = requests
     expect(requestsBefore).toBe(0)
     await managerPreview(page, sample, () => page.goto(previewRoute(sample)))
@@ -842,13 +888,16 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
     consumer = await checkIdentity(token, expected.tenant_id, expected.permissions)
     expect(consumer.principalID).toBe(expected.principal_id)
     expect(operator.principalID).not.toBe(consumer.principalID)
+    const coldStarts = await test.step('First previews after Manager cold start', () => coldStartPreviews(page, operatorPage, expected.cases))
     for (const sample of expected.cases) {
       const engine = sample.engine_type
       const credentials = JSON.parse(readFileSync(resolve(process.env.ADDP_ONLINE_POOL_PRIVATE, `${engine}-credentials.json`), 'utf8'))
       let reader = readers[0]
       const source = sample.source_identity
+      const coldStart = coldStarts[engine]
+      await saveChange(operatorPage, sample, 'prewarm_reset', credentials)
       const prewarm = await test.step(`${engine} Manager reuses connections opened before its first preview`, () =>
-        managerPrewarm(page, operatorPage, sample, credentials))
+        managerPrewarm(page, operatorPage, sample, credentials, coldStart.after.statement_counts))
       const start = observe(engine, reader)
       expect(start.source_identity).toEqual(source)
       await test.step(`${engine} Manager baseline`, () => managerPreview(page, sample, () => page.goto(previewRoute(sample))))
@@ -903,10 +952,10 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         return { configuration, ...observation }
       })
       cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency,
-        saturation, idle, lifetime, in_flight_lifetime: inFlight, manager_in_flight_lifetime: managerInFlight, prewarm })
+        saturation, idle, lifetime, in_flight_lifetime: inFlight, manager_in_flight_lifetime: managerInFlight, prewarm, cold_start: coldStart })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v13', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v14', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()

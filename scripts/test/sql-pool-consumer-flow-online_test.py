@@ -1,3 +1,4 @@
+import os
 from copy import deepcopy
 from contextlib import redirect_stdout
 from importlib import import_module
@@ -117,18 +118,21 @@ run_daemon_launcher_logged() (
                 ("--exact-process -manager", 49999), ("-manager", 8082), ("-develop", 8082))])
 
     def test_verified_browser_output_is_returned_to_online_dispatcher(self):
-        evidence = {"schema_version": "addp.sql-pool-console/v12", "run_id": "run-pool", "cases": []}
-        processes = {"system": [19, "9"]}
+        evidence = {"schema_version": "addp.sql-pool-console/v14", "run_id": "run-pool", "cases": []}
+        processes = {"system": [19, "9"], "develop": [23, "12"], "manager": [40, "89"]}
         with tempfile.TemporaryDirectory() as tmp:
             private = Path(tmp)
             (private / "pool-expectations.json").write_text("{}")
+            (private / "sql-pool-cold-config.json").write_text(json.dumps({
+                "run_id": "run-pool", "before_stop": {**processes, "manager": [24, "13"]}, "cases": {},
+            }))
 
             def browser(*args, env, **kwargs):
                 Path(env["ADDP_ONLINE_POOL_REPORT"]).write_text(json.dumps(evidence))
                 return POOL.subprocess.CompletedProcess(args, 0)
 
             stdout = StringIO()
-            with patch.object(POOL, "process_identity", return_value=processes), \
+            with patch.dict(os.environ, {"ADDP_ONLINE_TEST_RUN_ID": "run-pool"}), patch.object(POOL, "process_identity", return_value=processes), \
                  patch.object(POOL, "validate_browser") as validate, \
                  patch.object(POOL.subprocess, "run", side_effect=browser), redirect_stdout(stdout):
                 POOL.run(private, private)
@@ -169,7 +173,7 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
 
     def connection_evidence(self):
         expected = {"run_id": "run-pool", "principal_id": "4", "operator_principal_id": "6", "cases": []}
-        evidence = {"schema_version": "addp.sql-pool-console/v13", "run_id": "run-pool",
+        evidence = {"schema_version": "addp.sql-pool-console/v14", "run_id": "run-pool",
                     "consumer_principal_id": "4", "operator_principal_id": "6", "cases": []}
         for engine_id, engine in ((5, "postgresql"), (8, "mysql")):
             source = {"container_id": engine, "database": "pool_fixture", "native_id": "native-" + engine}
@@ -185,6 +189,12 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 "after": {**native, "active_ids": [95, 96], "idle_ids": [95, 96], "statement_counts": {"96": 1}},
                 "reused": [96], "rows": 1, "requests_before": 0, "requests_after": 1,
             }
+            case["cold_start"] = {
+                "version": 1, "before": {**native, "active_ids": [77, 78], "idle_ids": [77, 78], "statement_counts": {}},
+                "after": {**native, "statement_counts": {"78": 1}}, "requests_before": 0, "requests_after": 1, "rows": 1,
+            }
+            for stage in ("cold", "before", "after"):
+                case["prewarm"][stage]["statement_counts"]["78"] = 1
             previous_ids = {"manager": [1], "develop": [2]}
             previous_execution = f"{engine}-initial"
             for index, phase in enumerate(POOL.PHASES):
@@ -355,6 +365,20 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 POOL.validate_browser(invalid, expected)
         with self.assertRaisesRegex(POOL.SUPPORT.SuiteError, "registration user"):
             POOL.validate_browser({**evidence, "operator_principal_id": "7"}, expected)
+
+    def test_cold_start_rejects_early_reads_missing_sessions_and_fresh_business_connections(self):
+        evidence, expected = self.connection_evidence()
+        for mutation in (
+            lambda p: p.update(requests_before=1),
+            lambda p: p["before"].update(idle_ids=[77]),
+            lambda p: p["before"].update(statement_counts={"77": 1}),
+            lambda p: p["after"].update(statement_counts={"79": 1}),
+            lambda p: p["after"].update(statement_counts={}),
+        ):
+            invalid = deepcopy(evidence)
+            mutation(invalid["cases"][0]["cold_start"])
+            with self.assertRaises(POOL.SUPPORT.SuiteError):
+                POOL.validate_browser(invalid, expected)
 
     def test_prewarm_requires_two_prior_idle_sessions_and_actual_reuse(self):
         evidence, expected = self.connection_evidence()
