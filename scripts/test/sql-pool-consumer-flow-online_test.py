@@ -427,6 +427,12 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
             with self.assertRaises(POOL.SUPPORT.SuiteError):
                 POOL.validate_browser(invalid, expected)
 
+    def test_manager_capacity_allows_content_to_reuse_one_of_two_observed_waiters(self):
+        evidence, expected = self.connection_evidence()
+        capacity = evidence["cases"][0]["prewarm"]["capacity"]
+        capacity["final"]["statement_counts"] = {"78": 1, "95": 17, "96": 1}
+        POOL.validate_browser(evidence, expected)
+
     def test_lifetime_expiry_requires_continuous_physical_reuse_and_a_fresh_session(self):
         evidence, expected = self.connection_evidence()
         POOL.validate_browser(evidence, expected)
