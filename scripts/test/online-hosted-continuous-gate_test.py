@@ -155,6 +155,31 @@ class HostedContinuousGateTest(unittest.TestCase):
                     capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, int(bool(altered)), result.stdout + result.stderr)
 
+    def test_mysql_compose_publishes_selected_routes_before_dependent_services(self):
+        script = SCRIPT.read_text()
+        startup = script[script.index('  run_logged compose_mysql_cdc up'):script.index('  for service in system-backend')]
+        services = next(line for line in script.splitlines() if line.startswith('  services=('))
+        modules = ['system', 'security', 'gateway', 'meta', 'monitor', 'transfer']
+        for fail_publish in (False, True):
+            with self.subTest(fail_publish=fail_publish):
+                result = subprocess.run(['bash', '-euc', """
+ROOT_DIR=/repo SCRIPT_DIR=/repo/scripts/test
+run_logged() {
+    printf '%s\n' "$*"
+    if [[ "$1" = python3 && "$*" != *--provision* ]]; then return "$FAIL_PUBLISH"; fi
+}
+""" + services + '\n' + startup], env={**os.environ, 'FAIL_PUBLISH': str(int(fail_publish))},
+                                        capture_output=True, text=True, timeout=10)
+                calls = result.stdout.splitlines()
+                self.assertEqual(result.returncode, int(fail_publish), result.stderr)
+                self.assertEqual(calls[0], 'compose_mysql_cdc up -d --no-deps --wait system-backend')
+                self.assertEqual(calls[1].split()[-7:], ['--provision', *modules])
+                self.assertEqual(calls[2].split()[-6:], modules)
+                self.assertIn('scripts/prod/publish-module-declarations.py', calls[2])
+                self.assertEqual(calls[3:] == [], fail_publish)
+                if not fail_publish:
+                    self.assertTrue(any(c.endswith(' transfer-continuous-worker') for c in calls[3:]))
+
     def test_suite_failure_still_destroys_owned_application_business_and_infra(self):
         result = self.gate(ADDP_TEST_SUITE_FAIL='1')
         self.assertNotEqual(result.returncode, 0)

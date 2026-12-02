@@ -119,7 +119,18 @@ if [[ "$continuous_case" == mysql-target ]]; then
   application_owned=1
   run_logged hosted_prepare_compose_database compose_mysql_cdc "$service_list"
   unset hosted_deploy_password
-  for service in "${services[@]}"; do run_logged compose_mysql_cdc up -d --no-deps --wait "$service"; done
+  run_logged compose_mysql_cdc up -d --no-deps --wait system-backend
+  declaration_modules=()
+  for service in "${services[@]}"; do
+    case "$service" in
+      gateway|*-backend) declaration_modules+=("${service%-backend}") ;;
+    esac
+  done
+  publisher=(python3 scripts/prod/publish-module-declarations.py --compose-file "$ROOT_DIR/docker-compose.yml"
+             --compose-file "$SCRIPT_DIR/docker-compose.continuous-mysql-t4.yml")
+  run_logged "${publisher[@]}" --provision "${declaration_modules[@]}"
+  run_logged "${publisher[@]}" "${declaration_modules[@]}"
+  for service in "${services[@]:1}"; do run_logged compose_mysql_cdc up -d --no-deps --wait "$service"; done
   for service in system-backend transfer-backend transfer-continuous-worker; do
     cid=$(compose_mysql_cdc ps -q "$service")
     [[ -n "$cid" ]] || fail "missing $service"
