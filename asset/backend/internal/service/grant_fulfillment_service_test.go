@@ -143,6 +143,43 @@ func TestGrantFulfillmentEmptyQueueDoesNotEmitRecordNotFound(t *testing.T) {
 	}
 }
 
+func TestGrantFulfillmentClaimAgainstPostgres(t *testing.T) {
+	db := openAssetServicePostgresTestDB(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	want, _ := seedPendingApplicationAuthorization(t, db, now)
+	clock := func() time.Time { return now }
+	second := &GrantFulfillmentService{db: db, now: clock}
+	var retryAt time.Time
+
+	// Keep the first claim uncommitted so the second connection encounters its row lock.
+	err := db.Transaction(func(tx *gorm.DB) error {
+		first := &GrantFulfillmentService{db: tx, now: clock}
+		claimed, err := first.claimOne(t.Context())
+		if err != nil || claimed == nil || claimed.ID != want.ID || claimed.FulfillmentAttempt != 1 || claimed.NextAttemptAt == nil {
+			t.Fatalf("first claim = %+v, err = %v", claimed, err)
+		}
+		retryAt = *claimed.NextAttemptAt
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if duplicate, err := second.claimOne(ctx); err != nil || duplicate != nil {
+			t.Fatalf("claim while locked = %+v, err = %v", duplicate, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = retryAt.Add(-time.Microsecond)
+	if early, err := second.claimOne(t.Context()); err != nil || early != nil {
+		t.Fatalf("claim before retry time = %+v, err = %v", early, err)
+	}
+	now = retryAt
+	retried, err := second.claimOne(t.Context())
+	if err != nil || retried == nil || retried.ID != want.ID || retried.FulfillmentAttempt != 2 {
+		t.Fatalf("claim at retry time = %+v, err = %v", retried, err)
+	}
+}
+
 func seedPendingApplicationAuthorization(t *testing.T, db *gorm.DB, now time.Time) (models.Authorization, int64) {
 	t.Helper()
 	typeDefinition := models.TypeDefinition{TenantID: 0, Name: "Data application", Code: "application", Enabled: true}
