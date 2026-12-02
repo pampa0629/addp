@@ -260,6 +260,7 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 			"system.engine_catalog.read",
 			"system.engine_descriptor.read",
 			"system.execution_authorization.execute",
+			"system.iceberg_read.create",
 			"system.manager_pg_read_check.execute",
 			"transfer.execution.create",
 			"transfer.execution.read",
@@ -273,6 +274,7 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 		t.Fatal("Manager runtime lacks its approved upload initial Grant permission")
 	}
 	for _, permission := range []string{
+		"system.iceberg_read.read",
 		"system.engine_access_grant.create",
 		"system.engine_access_delegation.create",
 		"system.engine_access_fulfillment.create",
