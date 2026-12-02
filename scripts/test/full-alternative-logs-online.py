@@ -41,6 +41,19 @@ def completed_event(entries, instance, request_id, node):
             return {key: entry[key] for key in ("entry_id", "timestamp", "module_name", "instance_id", "role", "node_name", "request_id")}
 
 
+def system_source_receipt(page, node):
+    observation = page.get("observation")
+    if observation is None:
+        return None
+    assert observation["node"] == node, "System returned another observer's receipt"
+    if not observation.get("received_at"):
+        return None
+    received = datetime.fromisoformat(observation["received_at"].replace("Z", "+00:00"))
+    if datetime.now(timezone.utc) - received > timedelta(seconds=120):
+        return None
+    return {key: observation[key] for key in ("node", "sampled_at", "received_at", "complete")}
+
+
 def verify(work, artifacts, origin, endpoint, proxy):
     from minio import Minio
 
@@ -143,6 +156,18 @@ def verify(work, artifacts, origin, endpoint, proxy):
         time.sleep(2)
     report["observer"] = {key: observation[key] for key in ("node", "boot_id", "sequence", "sampled_at")}
     report["observer"]["received_at"] = row["received_at"]
+    output.write_text(json.dumps(report, indent=2) + "\n")
+
+    source_query = urlencode({"node_name": runtime["node"], "page_size": 1})
+    deadline = time.monotonic() + 120
+    while True:
+        page = client.request("GET", "/api/v1/system/platform/module-log-sources?" + source_query, (200,)).payload
+        receipt = system_source_receipt(page, runtime["node"])
+        if receipt:
+            break
+        assert time.monotonic() < deadline, "System has no fresh source receipt from this deployment's log observer"
+        time.sleep(2)
+    report["system_source_observation"] = dict(receipt, discovery_state=page["discovery_state"])
     output.write_text(json.dumps(report, indent=2) + "\n")
 
 

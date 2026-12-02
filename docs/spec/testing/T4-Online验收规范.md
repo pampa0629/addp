@@ -208,7 +208,7 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 `full-alternative-logs` 在独占 Runner 选用相同的五项 Infra，开启正式集中日志，完成 full 新装和健康检查。系统管理员通过 Gateway 完成 MFA，在读取本人认证上下文时取得响应的 `X-Request-ID`。从 System 实例的正式日志查询入口以该 ID 检索，逐项核对实例、请求 ID、路由和 HTTP 200 的完成事件。
 
-通过本轮私有日志网络刷出 Loki chunk，再用 Loki 专桶身份从 RustFS 独立读取新增对象，记录桶、键、字节数、SHA-256 及覆盖事件时间的区间。日志 API 提供单条事件证据，对象读取证明该时间段存在物理 chunk。观察器通过同部署的 System 和 Monitor 内网地址上报；核对日志事件的节点名，并从 Monitor 正式查询入口读取本轮节点的观测序号和接收时间。原始凭据与日志正文仅在运行时使用。归档包含 `central-logs.json`、full 健康报告和清理结果。
+通过本轮私有日志网络刷出 Loki chunk，再用 Loki 专桶身份从 RustFS 独立读取新增对象，记录桶、键、字节数、SHA-256 及覆盖事件时间的区间。日志 API 提供单条事件证据，对象读取证明该时间段存在物理 chunk。观察器通过同部署的 System 和 Monitor 内网地址上报；核对日志事件的节点名，从 Monitor 正式查询入口读取本轮节点的观测序号和接收时间，再从 System 来源列表按节点读回最近一次来源上报的采样时间和接收时间。原始凭据与日志正文仅在运行时使用。归档包含 `central-logs.json`、full 健康报告和清理结果。
 
 ## Manager 两张表检索投影跨后端重建
 

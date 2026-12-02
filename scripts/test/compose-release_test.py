@@ -430,6 +430,19 @@ esac""",
                       {"message": json.dumps(dict(message, status=403))}):
             self.assertIsNone(observer.completed_event([dict(event, **wrong)], "instance", "request", "node"))
 
+    def test_full_logs_requires_system_observation_from_selected_node(self):
+        from datetime import datetime, timezone
+        observer = importlib.import_module("scripts.test.full-alternative-logs-online")
+        now = datetime.now(timezone.utc).isoformat()
+        receipt = {"node": "hosted", "sampled_at": now, "received_at": now, "complete": True}
+        page = {"observation": receipt, "data": []}
+        self.assertEqual(observer.system_source_receipt(page, "hosted"), receipt)
+        self.assertIsNone(observer.system_source_receipt({"observation": None}, "hosted"))
+        self.assertIsNone(observer.system_source_receipt({"observation": dict(receipt, received_at=None)}, "hosted"))
+        self.assertIsNone(observer.system_source_receipt({"observation": dict(receipt, received_at="2000-01-01T00:00:00Z")}, "hosted"))
+        with self.assertRaisesRegex(AssertionError, "another observer"):
+            observer.system_source_receipt(page, "other")
+
     def test_manager_search_cutover_prebuild_uses_target_deployment_file_and_restores_source(self):
         source = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()
         start = "prepare_manager_search_cutover_release() {\n"
