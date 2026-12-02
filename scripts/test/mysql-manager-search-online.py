@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 import runpy
-import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -235,16 +235,10 @@ def verify_search_cutover(work, reader, operator, search, scan, documents, engin
     record(cutover_stage="source_ingress_closed")
     account = (work / "search-deployment-account").read_text().splitlines()
     assert len(account) == 2 and all(account)
-    deployment = {key: os.environ[key] for key in
-                  ("ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_MANAGER_USER", "ADDP_ELASTICSEARCH_MANAGER_PASSWORD")}
     maintenance_origin = "http://127.0.0.1:18081"
-    deployment.update(ADDP_INFRA_SEARCH_PROVIDER="elasticsearch", NGINX_PORT="18081",
-                      ADDP_PUBLIC_ORIGIN=maintenance_origin, ALLOWED_ORIGINS=maintenance_origin,
-                      CONSOLE_URL=maintenance_origin, PUBLIC_API_URL=maintenance_origin)
-    env_file = Path(".env")
-    lines = [line for line in env_file.read_text().splitlines() if line.partition("=")[0] not in deployment]
-    env_file.write_text("\n".join(lines + [f"{key}={shlex.quote(value)}" for key, value in deployment.items()]) + "\n")
-    env = dict(os.environ, **deployment, ADDP_DATABASE_DEPLOY_USER=account[0], ADDP_DATABASE_DEPLOY_PASSWORD=account[1])
+    shutil.copyfile(work / "search-cutover-target.env", ".env")
+    env = dict(os.environ, ADDP_INFRA_SEARCH_PROVIDER="elasticsearch",
+               ADDP_DATABASE_DEPLOY_USER=account[0], ADDP_DATABASE_DEPLOY_PASSWORD=account[1])
     # Reuse the prebuilt immutable release without rebuilding during the cursor window.
     subprocess.run(["bash", "scripts/prod/deploy.sh", os.environ["ADDP_MYSQL_PRODUCT_COMMIT"]],
                    input="2\n", env=env, text=True, check=True, timeout=200)
@@ -268,7 +262,8 @@ def verify_search_cutover(work, reader, operator, search, scan, documents, engin
     assert all(rebound_rows.get(id_) == row for id_, row in previous_rows.items())
 
     os.environ["ADDP_MYSQL_SEARCH_FIXTURE_HTTP"] = os.environ["ADDP_MYSQL_CUTOVER_ES_HTTP"]
-    user, secret = deployment["ADDP_ELASTICSEARCH_MANAGER_USER"], deployment["ADDP_ELASTICSEARCH_MANAGER_PASSWORD"]
+    user = os.environ["ADDP_ELASTICSEARCH_MANAGER_USER"]
+    secret = os.environ["ADDP_ELASTICSEARCH_MANAGER_PASSWORD"]
     path = "/" + quote(index, safe="")
     mapping = manager_elasticsearch_index(index)
     assert mapping == {"owner": "manager", "schema": "content-v1"}

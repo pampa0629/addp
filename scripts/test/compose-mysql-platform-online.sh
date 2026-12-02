@@ -82,6 +82,36 @@ mask_hosted_secrets() {
   if [[ "$hosted" == true ]]; then printf '::add-mask::%s\n' "$@"; fi
 }
 
+prepare_manager_search_cutover_release() {
+  # The production launcher reloads .env, so build from the exact target
+  # deployment file that will be installed after the original ingress closes.
+  cp -p .env "$work/search-cutover-source.env"
+  python3 - <<'PYCUTOVERENV'
+import os
+from pathlib import Path
+import shlex
+
+env_file = Path(".env")
+target = {key: os.environ[key] for key in
+          ("ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_MANAGER_USER", "ADDP_ELASTICSEARCH_MANAGER_PASSWORD")}
+origin = "http://127.0.0.1:18081"
+target.update(ADDP_INFRA_SEARCH_PROVIDER="elasticsearch", NGINX_PORT="18081",
+              ADDP_PUBLIC_ORIGIN=origin, ALLOWED_ORIGINS=origin, CONSOLE_URL=origin, PUBLIC_API_URL=origin)
+lines = [line for line in env_file.read_text().splitlines() if line.partition("=")[0] not in target]
+lines.extend(f"{key}={shlex.quote(value)}" for key, value in target.items())
+env_file.write_text("\n".join(lines) + "\n")
+PYCUTOVERENV
+  (
+    set -a
+    source .env
+    set +a
+    bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" --skip-deploy <<<2
+    python3 scripts/prod/release-images.py verify > "$work/search-cutover-es-manifest"
+  )
+  mv .env "$work/search-cutover-target.env"
+  mv "$work/search-cutover-source.env" .env
+}
+
 export ADDP_DEPLOYMENT_SCOPE=system-meta-gateway ADDP_DEPLOYMENT_MODULES=
 export ADDP_MYSQL_ONLINE_SUITE="${ADDP_MYSQL_ONLINE_SUITE:-gateway}"
 export ADDP_MYSQL_PRODUCT_COMMIT="$harness_commit"
@@ -933,8 +963,7 @@ else
   # The image builder offers option 2 to use the Runner's existing Docker configuration.
   if [[ "$manager_cutover" == true ]]; then
     # Build both immutable releases before obtaining the short-lived search cursor.
-    ADDP_INFRA_SEARCH_PROVIDER=elasticsearch bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" --skip-deploy <<<2
-    env ADDP_INFRA_SEARCH_PROVIDER=elasticsearch python3 scripts/prod/release-images.py verify > "$work/search-cutover-es-manifest"
+    prepare_manager_search_cutover_release
   fi
   bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" <<<2
   if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance || "$manager_cutover" == true ]]; then

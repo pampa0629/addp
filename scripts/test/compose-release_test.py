@@ -388,6 +388,56 @@ esac""",
             self.assertEqual(path.read_text().count("ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs"), 1)
             self.assertIn("ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents", path.read_text())
 
+    def test_manager_search_cutover_prebuild_uses_target_deployment_file_and_restores_source(self):
+        source = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()
+        start = "prepare_manager_search_cutover_release() {\n"
+        prepare = start + source.split(start, 1)[1].split("\n}", 1)[0] + "\n}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / "work"
+            scratch.mkdir(mode=0o700)
+            for name in ("scripts/prod/deploy.sh", "scripts/utils/observability-env.sh"):
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, target)
+            (root / "scripts/prod/setup-env.sh").write_text("test -f .env\n")
+            (root / "scripts/prod/release-images.py").write_text(r"""
+import json, os, sys
+from pathlib import Path
+keys = ("ADDP_INFRA_SEARCH_PROVIDER", "MANAGER_SEARCH_CONTENT_INDEX", "NGINX_PORT",
+        "ADDP_PUBLIC_ORIGIN", "ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_MANAGER_USER",
+        "ADDP_ELASTICSEARCH_MANAGER_PASSWORD")
+with Path("calls.jsonl").open("a") as log:
+    log.write(json.dumps([sys.argv[1], [os.environ.get(key) for key in keys]]) + "\n")
+if sys.argv[1] == "verify":
+    print("/fixtures/target/manifest.json")
+""")
+            env_file = root / ".env"
+            original = ("ADDP_INFRA_SEARCH_PROVIDER=meilisearch\nMANAGER_SEARCH_CONTENT_INDEX=existing_index\n"
+                        "NGINX_PORT=18080\nADDP_PUBLIC_ORIGIN=http://127.0.0.1:18080\n")
+            env_file.write_text(original)
+            env_file.chmod(0o600)
+            git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip()
+            env = dict(os.environ, ENV="production", GIT_DIR=git_dir, ADDP_ONLINE_HOST="0", ADDP_MYSQL_PRODUCT_COMMIT="a" * 40,
+                       ADDP_INFRA_SEARCH_PROVIDER="elasticsearch", ADDP_ELASTICSEARCH_URL="http://elasticsearch:9200",
+                       ADDP_ELASTICSEARCH_MANAGER_USER="manager-runtime", ADDP_ELASTICSEARCH_MANAGER_PASSWORD="test key",
+                       ADDP_DATABASE_DEPLOY_PASSWORD="deploy-fixture", work=str(scratch))
+            subprocess.run(["bash", "scripts/prod/deploy.sh", "fixture", "--skip-deploy"], cwd=root, env=env, check=True)
+            subprocess.run(["bash", "-euc", "umask 077\n" + prepare + "\nprepare_manager_search_cutover_release"],
+                           cwd=root, env=env, check=True)
+            calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+            self.assertEqual(calls[0][1][:4], ["meilisearch", "existing_index", "18080", "http://127.0.0.1:18080"])
+            target_values = ["elasticsearch", "existing_index", "18081", "http://127.0.0.1:18081",
+                             "http://elasticsearch:9200", "manager-runtime", "test key"]
+            self.assertEqual(calls[1:], [["prepare", target_values], ["verify", target_values]])
+            self.assertEqual(env_file.read_text(), original)
+            target_file = scratch / "search-cutover-target.env"
+            self.assertTrue(target_file.is_file())
+            self.assertNotIn("ADDP_DATABASE_DEPLOY_", target_file.read_text())
+            self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(target_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual((scratch / "search-cutover-es-manifest").read_text().strip(), "/fixtures/target/manifest.json")
+
     def test_hosted_runtime_accepts_the_normalized_multi_module_manifest(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
         check = entry.read_text().split("inspect_runtime() {\n", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
