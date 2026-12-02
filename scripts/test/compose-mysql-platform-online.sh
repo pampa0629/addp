@@ -120,6 +120,7 @@ full_elasticsearch=false
 full_kafka=false
 standard_restart=false
 search_owner=
+combined=false
 manager_cutover=false
 case "$ADDP_MYSQL_ONLINE_SUITE" in
   gateway) ;;
@@ -134,10 +135,18 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
     ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
-  full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart)
+  full-alternative-infra|full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart)
     export ADDP_DEPLOYMENT_SCOPE=full TZ=UTC POSTGRES_HOST=unavailable.invalid
     export ADDP_SUPERMAP_WORKFLOW_ENABLED=false INFRA_BIND_HOST=127.0.0.1
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" != full-system-diagnostic ]]; then full_restart=true; fi
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-infra ]]; then
+      combined=true
+      full_elasticsearch=true
+      full_kafka=true
+      standard_restart=true
+      export ADDP_INFRA_CACHE_PROVIDER=valkey ADDP_INFRA_MESSAGE_PROVIDER=kafka ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs
+      export ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents
+    fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-elasticsearch-release ]]; then full_elasticsearch=true; fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-cache-providers ]]; then
       export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}"
@@ -185,7 +194,11 @@ if [[ -n "$search_owner" || "$full_elasticsearch" == true ]]; then
   if [[ -n "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:-}" ]]; then
     export ADDP_MYSQL_PRODUCT_COMMIT="$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
     [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-    cd "${RUNNER_TEMP:?}/mysql-search-product"
+    if [[ "$combined" == true ]]; then
+      cd "${RUNNER_TEMP:?}/mysql-standard-product"
+    else
+      cd "${RUNNER_TEMP:?}/mysql-search-product"
+    fi
     [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
   fi
   export ADDP_INFRA_SEARCH_PROVIDER="$search_provider"
@@ -264,7 +277,7 @@ fi
 if [[ "$standard_restart" == true ]]; then
   infra+=(-f scripts/infra/rustfs-platform.yml)
 fi
-if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-cache-providers && "$ADDP_INFRA_CACHE_PROVIDER" == valkey ]]; then
+if [[ "${ADDP_INFRA_CACHE_PROVIDER:-}" == valkey && "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   infra+=(-f scripts/infra/valkey-platform.yml)
 fi
 if [[ -n "$ADDP_DEPLOYMENT_MODULES" ]]; then
@@ -470,14 +483,14 @@ if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "all-modules":
     keys += ("POSTGRES_HOST",)
 if full:
     keys += ("ADDP_SUPERMAP_WORKFLOW_ENABLED", "INFRA_BIND_HOST")
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restart":
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"standard-rustfs-restart", "full-alternative-infra"}:
     keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-kafka-cdc-restart":
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-kafka-cdc-restart", "full-alternative-infra"}:
     keys += ("ADDP_INFRA_MESSAGE_PROVIDER",)
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-cache-providers":
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-cache-providers", "full-alternative-infra"}:
     keys += ("ADDP_INFRA_CACHE_PROVIDER",)
 search_owner = os.environ.get("ADDP_MYSQL_SEARCH_OWNER")
-if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-elasticsearch-release":
+if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-elasticsearch-release", "full-alternative-infra"}:
     indexes = {"catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX",
                "manager": "MANAGER_SEARCH_CONTENT_INDEX"}
     if search_owner == "asset":
@@ -540,7 +553,7 @@ fi
 if [[ -n "$search_owner" && "$search_provider" == meilisearch ]]; then
   fixture_compose+=(--profile search-meilisearch)
 fi
-if [[ "$search_owner" == manager ]]; then
+if [[ "$search_owner" == manager || "$combined" == true ]]; then
   SEARCH_SOURCE_ADMIN_PASSWORD=$(openssl rand -hex 24)
   export ADDP_TEST_MYSQL_SEARCH_OPERATOR_PASSWORD SEARCH_SOURCE_READER_PASSWORD
   ADDP_TEST_MYSQL_SEARCH_OPERATOR_PASSWORD=$(openssl rand -hex 24)
@@ -793,7 +806,11 @@ if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
   external_services=(mysql registry)
   if [[ "$full_elasticsearch" == true ]]; then external_services+=(elasticsearch); fi
   if [[ "$full_kafka" == true ]]; then external_services+=(cdc-source); fi
+  if [[ "$combined" == true ]]; then external_services+=(search-source); fi
   fixture up -d --wait --wait-timeout 180 "${external_services[@]}"
+  if [[ "$combined" == true ]]; then
+    docker network connect --alias search-source "$full_network_id" "$(fixture ps -q search-source)"
+  fi
   docker network connect --alias "$ADDP_MYSQL_HOST" "$full_network_id" "$(fixture ps -q mysql)"
   if [[ "$full_elasticsearch" == true ]]; then
     docker network connect --alias elasticsearch "$full_network_id" "$(fixture ps -q elasticsearch)"
@@ -1094,11 +1111,13 @@ if all_modules:
     assert attachments["Labels"]["com.docker.compose.project"] == ("addp-infra" if full else fixture_project)
     fixture_services = project_containers(fixture_project)
     expected_fixtures = {"mysql", "registry"}
-    full_search = suite == "full-elasticsearch-release"
+    full_search = suite in {"full-elasticsearch-release", "full-alternative-infra"}
     if full_search:
         expected_fixtures.add("elasticsearch")
-    if suite == "full-kafka-cdc-restart":
+    if suite in {"full-kafka-cdc-restart", "full-alternative-infra"}:
         expected_fixtures.add("cdc-source")
+    if suite == "full-alternative-infra":
+        expected_fixtures.add("search-source")
     if not full:
         expected_fixtures.update({"redis", "minio", "meilisearch", "manager-search-redis", "falkordb", "redpanda"})
     assert set(fixture_services) == expected_fixtures
@@ -1125,7 +1144,7 @@ if all_modules:
                       platform_processes={name: item["Id"] for name, item in services.items()},
                       runtime_processes={name: item["Id"] for name, item in runtimes.items()},
                       mysql_container=fixture_services["mysql"]["Id"])
-        if suite == "full-cache-providers":
+        if suite in {"full-cache-providers", "full-alternative-infra"}:
             provider = os.environ["ADDP_INFRA_CACHE_PROVIDER"]
             assert manifest["selection"]["ADDP_INFRA_CACHE_PROVIDER"] == provider
             owner = services["system-backend"]["Config"]["Env"]
@@ -1156,11 +1175,13 @@ if all_modules:
                                "data_volume": data, "release_image": manifest["projects"]["infra"]["redis"],
                                "sidecars": {name: {"container": infra[name]["Id"], "image": infra[name]["Image"]}
                                             for name in ("manager-search-redis", "falkordb")}}
-        if suite == "full-kafka-cdc-restart":
+        if suite in {"full-kafka-cdc-restart", "full-alternative-infra"}:
             assert manifest["selection"]["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka"
             assert {"kafka", "kafka-init", "kafka-connect"} <= infra.keys()
             assert not {"redpanda", "redpanda-init"} & infra.keys()
             attached = (*attached, fixture_services["cdc-source"])
+        if suite == "full-alternative-infra":
+            attached = (*attached, fixture_services["search-source"])
         if full_search:
             assert manifest["selection"]["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch"
             assert "meilisearch" not in infra
@@ -1193,7 +1214,7 @@ if all_modules:
                     assert (os.environ[prefix + "_USER"] in settings.values()) == (name == f"{owner}-backend"), name
             attached = (*attached, elastic)
             report.update(search_provider="elasticsearch", external_search_container=elastic["Id"], search_owners=owner_facts)
-        if suite == "standard-rustfs-restart":
+        if suite in {"standard-rustfs-restart", "full-alternative-infra"}:
             assert manifest["selection"]["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs"
             assert "rustfs" in infra and "minio" not in infra
             standard_env = dict(value.split("=", 1) for value in services["standard-backend"]["Config"]["Env"])
@@ -1374,17 +1395,37 @@ if [[ "$full_restart" == true ]]; then
       printf '%s\t%s\n' "$schema" "${digest%% *}"
     done
   }
-  if [[ "$standard_restart" == true ]]; then
-    stage=standard-identity
+  if [[ "$standard_restart" == true || "$full_kafka" == true ]]; then
+    stage=identity
     record_standard_progress
-    export ADDP_TEST_MYSQL_MEMBER_PASSWORD ADDP_TEST_MYSQL_STANDARD_PASSWORD
+    export ADDP_TEST_MYSQL_MEMBER_PASSWORD
     ADDP_TEST_MYSQL_MEMBER_PASSWORD=$(openssl rand -hex 24)
-    ADDP_TEST_MYSQL_STANDARD_PASSWORD=$(openssl rand -hex 24)
+    identity_source="$HARNESS"
+    identity_cases=()
+    if [[ "$standard_restart" == true ]]; then
+      export ADDP_TEST_MYSQL_STANDARD_PASSWORD ADDP_TEST_MYSQL_STANDARD_FACTS="$work/standard-tenant.json"
+      ADDP_TEST_MYSQL_STANDARD_PASSWORD=$(openssl rand -hex 24)
+      identity_source="$RUNNER_TEMP/mysql-standard-identity"
+      identity_cases+=(StandardDocumentRestartTenant)
+    fi
+    if [[ "$full_kafka" == true ]]; then
+      export ADDP_TEST_MYSQL_CDC_FACTS="$work/kafka-cdc-tenant.json"
+      for role in ACTOR PREPARER REGISTRAR; do
+        name="ADDP_TEST_MYSQL_CDC_${role}_PASSWORD"
+        value=$(openssl rand -hex 24)
+        export "$name=$value"
+        mask_hosted_secrets "$value"
+      done
+      unset value name role
+      identity_cases+=(KafkaCDCRestartTenant)
+    fi
     bootstrap_mysql_iam
-    ADDP_TEST_MYSQL_USER=root ADDP_TEST_MYSQL_PASSWORD="$MYSQL_ROOT_PASSWORD" \
-      ADDP_TEST_MYSQL_TENANT_FACTS="$work/tenant.json" ADDP_TEST_MYSQL_STANDARD_FACTS="$work/standard-tenant.json" \
-      GOWORK=off go -C "$RUNNER_TEMP/mysql-standard-identity/system/backend" test ./internal/migration \
-      -run '^TestPrepareMySQLGatewayTenant$/^StandardDocumentRestartTenant$' -count=1 -v
+    identity_pattern=$(IFS='|'; echo "${identity_cases[*]}")
+    ADDP_TEST_MYSQL_USER=root ADDP_TEST_MYSQL_PASSWORD="$MYSQL_ROOT_PASSWORD" ADDP_TEST_MYSQL_TENANT_FACTS="$work/tenant.json" \
+      GOWORK=off go -C "$identity_source/system/backend" test ./internal/migration \
+      -run "^TestPrepareMySQLGatewayTenant$/^($identity_pattern)$" -count=1 -v
+  fi
+  if [[ "$standard_restart" == true ]]; then
     [[ -s "$work/standard-tenant.json" ]]
     source scripts/infra/ports.sh
     addp_infra_verify_container rustfs addp-rustfs
@@ -1395,20 +1436,6 @@ if [[ "$full_restart" == true ]]; then
     standard_document_restart_observe seed
   fi
   if [[ "$full_kafka" == true ]]; then
-    stage=kafka-cdc-identity
-    export ADDP_TEST_MYSQL_MEMBER_PASSWORD ADDP_TEST_MYSQL_CDC_FACTS="$work/kafka-cdc-tenant.json"
-    ADDP_TEST_MYSQL_MEMBER_PASSWORD=$(openssl rand -hex 24)
-    for role in ACTOR PREPARER REGISTRAR; do
-      name="ADDP_TEST_MYSQL_CDC_${role}_PASSWORD"
-      value=$(openssl rand -hex 24)
-      export "$name=$value"
-      mask_hosted_secrets "$value"
-    done
-    unset value name role
-    bootstrap_mysql_iam
-    ADDP_TEST_MYSQL_USER=root ADDP_TEST_MYSQL_PASSWORD="$MYSQL_ROOT_PASSWORD" ADDP_TEST_MYSQL_TENANT_FACTS="$work/tenant.json" \
-      GOWORK=off go -C "$HARNESS/system/backend" test ./internal/migration \
-      -run '^TestPrepareMySQLGatewayTenant$/^KafkaCDCRestartTenant$' -count=1 -v
     [[ -s "$ADDP_TEST_MYSQL_CDC_FACTS" ]]
     stage=kafka-cdc-seed
     kafka_cdc_observe seed
@@ -1481,49 +1508,53 @@ PY
     record_standard_progress
     standard_document_restart_observe verify
   fi
-  stage=complete
-  record_standard_progress
-  exit 0
+  if [[ "$combined" != true ]]; then
+    stage=complete
+    record_standard_progress
+    exit 0
+  fi
 fi
 
-stage=identity
-export ADDP_TEST_MYSQL_MEMBER_PASSWORD
-ADDP_TEST_MYSQL_MEMBER_PASSWORD=$(openssl rand -hex 24)
-if [[ "$ADDP_DEPLOYMENT_MODULES" == service ]]; then
-  export ADDP_TEST_LINEAGE_PUBLISHER_PASSWORD
-  ADDP_TEST_LINEAGE_PUBLISHER_PASSWORD=$(openssl rand -hex 24)
-fi
-if [[ "$ADDP_DEPLOYMENT_MODULES" == develop,security ]]; then
-  export ADDP_TEST_MYSQL_DEVELOP_FILE_FACTS="$work/develop-file-tenant.json"
-  export ADDP_TEST_MYSQL_DEVELOP_ACTOR_PASSWORD ADDP_TEST_MYSQL_DEVELOP_APPROVER_PASSWORD ADDP_TEST_MYSQL_DEVELOP_REGISTRAR_PASSWORD
-  ADDP_TEST_MYSQL_DEVELOP_ACTOR_PASSWORD=$(openssl rand -hex 24)
-  ADDP_TEST_MYSQL_DEVELOP_APPROVER_PASSWORD=$(openssl rand -hex 24)
-  ADDP_TEST_MYSQL_DEVELOP_REGISTRAR_PASSWORD=$(openssl rand -hex 24)
-fi
-if [[ "$ADDP_DEPLOYMENT_MODULES" == quality,monitor ]]; then
-  export ADDP_TEST_MYSQL_QUALITY_FACTS="$work/quality-tenant.json"
-  export ADDP_TEST_MYSQL_QUALITY_ACTOR_PASSWORD ADDP_TEST_MYSQL_QUALITY_AUTHOR_PASSWORD ADDP_TEST_MYSQL_QUALITY_REGISTRAR_PASSWORD
-  ADDP_TEST_MYSQL_QUALITY_ACTOR_PASSWORD=$(openssl rand -hex 24)
-  ADDP_TEST_MYSQL_QUALITY_AUTHOR_PASSWORD=$(openssl rand -hex 24)
-  ADDP_TEST_MYSQL_QUALITY_REGISTRAR_PASSWORD=$(openssl rand -hex 24)
-fi
-bootstrap_mysql_iam
-identity_source="$ADDP_MYSQL_PRODUCT_DIR"
-if [[ "$search_owner" == catalog ]]; then
-  export ADDP_TEST_MYSQL_CATALOG_SEARCH_FACTS="$work/catalog-search-tenant.json"
-  export "ADDP_TEST_MYSQL_CATALOG_AUTHOR_PASSWORD=$(openssl rand -hex 24)"
-  export "ADDP_TEST_MYSQL_CATALOG_READER_PASSWORD=$(openssl rand -hex 24)"
-  identity_source="$HARNESS"
-elif [[ "$search_owner" == asset ]]; then
-  export ADDP_TEST_MYSQL_ASSET_SEARCH_FACTS="$work/asset-search-tenant.json"
-  for actor in AUTHOR READER OUTSIDER; do export "ADDP_TEST_MYSQL_ASSET_${actor}_PASSWORD=$(openssl rand -hex 24)"; done
-  identity_source="$HARNESS"
-fi
-ADDP_TEST_MYSQL_USER=root ADDP_TEST_MYSQL_PASSWORD="$MYSQL_ROOT_PASSWORD" ADDP_TEST_MYSQL_TENANT_FACTS="$work/tenant.json" \
-  GOWORK=off go -C "$identity_source/system/backend" test ./internal/migration -run '^TestPrepareMySQLGatewayTenant$' -count=1 -v
-[[ -s "$work/tenant.json" ]]
+if [[ "$combined" != true ]]; then
+  stage=identity
+  export ADDP_TEST_MYSQL_MEMBER_PASSWORD
+  ADDP_TEST_MYSQL_MEMBER_PASSWORD=$(openssl rand -hex 24)
+  if [[ "$ADDP_DEPLOYMENT_MODULES" == service ]]; then
+    export ADDP_TEST_LINEAGE_PUBLISHER_PASSWORD
+    ADDP_TEST_LINEAGE_PUBLISHER_PASSWORD=$(openssl rand -hex 24)
+  fi
+  if [[ "$ADDP_DEPLOYMENT_MODULES" == develop,security ]]; then
+    export ADDP_TEST_MYSQL_DEVELOP_FILE_FACTS="$work/develop-file-tenant.json"
+    export ADDP_TEST_MYSQL_DEVELOP_ACTOR_PASSWORD ADDP_TEST_MYSQL_DEVELOP_APPROVER_PASSWORD ADDP_TEST_MYSQL_DEVELOP_REGISTRAR_PASSWORD
+    ADDP_TEST_MYSQL_DEVELOP_ACTOR_PASSWORD=$(openssl rand -hex 24)
+    ADDP_TEST_MYSQL_DEVELOP_APPROVER_PASSWORD=$(openssl rand -hex 24)
+    ADDP_TEST_MYSQL_DEVELOP_REGISTRAR_PASSWORD=$(openssl rand -hex 24)
+  fi
+  if [[ "$ADDP_DEPLOYMENT_MODULES" == quality,monitor ]]; then
+    export ADDP_TEST_MYSQL_QUALITY_FACTS="$work/quality-tenant.json"
+    export ADDP_TEST_MYSQL_QUALITY_ACTOR_PASSWORD ADDP_TEST_MYSQL_QUALITY_AUTHOR_PASSWORD ADDP_TEST_MYSQL_QUALITY_REGISTRAR_PASSWORD
+    ADDP_TEST_MYSQL_QUALITY_ACTOR_PASSWORD=$(openssl rand -hex 24)
+    ADDP_TEST_MYSQL_QUALITY_AUTHOR_PASSWORD=$(openssl rand -hex 24)
+    ADDP_TEST_MYSQL_QUALITY_REGISTRAR_PASSWORD=$(openssl rand -hex 24)
+  fi
+  bootstrap_mysql_iam
+  identity_source="$ADDP_MYSQL_PRODUCT_DIR"
+  if [[ "$search_owner" == catalog ]]; then
+    export ADDP_TEST_MYSQL_CATALOG_SEARCH_FACTS="$work/catalog-search-tenant.json"
+    export "ADDP_TEST_MYSQL_CATALOG_AUTHOR_PASSWORD=$(openssl rand -hex 24)"
+    export "ADDP_TEST_MYSQL_CATALOG_READER_PASSWORD=$(openssl rand -hex 24)"
+    identity_source="$HARNESS"
+  elif [[ "$search_owner" == asset ]]; then
+    export ADDP_TEST_MYSQL_ASSET_SEARCH_FACTS="$work/asset-search-tenant.json"
+    for actor in AUTHOR READER OUTSIDER; do export "ADDP_TEST_MYSQL_ASSET_${actor}_PASSWORD=$(openssl rand -hex 24)"; done
+    identity_source="$HARNESS"
+  fi
+  ADDP_TEST_MYSQL_USER=root ADDP_TEST_MYSQL_PASSWORD="$MYSQL_ROOT_PASSWORD" ADDP_TEST_MYSQL_TENANT_FACTS="$work/tenant.json" \
+    GOWORK=off go -C "$identity_source/system/backend" test ./internal/migration -run '^TestPrepareMySQLGatewayTenant$' -count=1 -v
+  [[ -s "$work/tenant.json" ]]
 
-if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security ]]; then
+fi
+if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security || "$combined" == true ]]; then
   stage=manager-protection
   tenant_id=$(python3 -c 'import json, sys; print(int(json.load(sys.stdin)["tenant_id"]))' < "$work/tenant.json")
   for ((attempt=0; attempt<45; attempt++)); do
@@ -1605,7 +1636,7 @@ assert after["id"] == initial["id"] and after["local_account"] == initial["local
 Path(sys.argv[2], "gateway.json").write_text(json.dumps(checks))
 if os.environ["ADDP_DEPLOYMENT_MODULES"] == "service":
     Path(sys.argv[1]).with_name("lineage-reader.token").write_text(replacement)
-if os.environ["ADDP_DEPLOYMENT_MODULES"] == "manager,security":
+if os.environ["ADDP_DEPLOYMENT_MODULES"] == "manager,security" or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-alternative-infra":
     permissions = identity["authorization"]["role_assignments"][0]["permissions"]
     assert {"manager.data_item.read", "manager.search.execute"} <= set(permissions)
     engines = call("manager_engines", "GET", "/engines", 200, token=replacement, module="manager")
@@ -1629,7 +1660,7 @@ if [[ "$ADDP_DEPLOYMENT_MODULES" == service ]]; then
   stage=service-lineage
   python3 scripts/test/mysql-service-lineage-online.py "$work" "$(fixture ps -q mysql)" "$artifacts"
 fi
-if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security ]]; then
+if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security || "$combined" == true ]]; then
   stage=manager-search-cursor
   if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
     stage=manager-search-maintenance

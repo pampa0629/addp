@@ -388,6 +388,23 @@ esac""",
             self.assertEqual(path.read_text().count("ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs"), 1)
             self.assertIn("ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents", path.read_text())
 
+            # A single full deployment must persist all five selections across reloading .env.
+            selected = {"ADDP_INFRA_DATABASE_PROVIDER": "mysql", "ADDP_INFRA_CACHE_PROVIDER": "valkey",
+                        "ADDP_INFRA_OBJECTSTORE_PROVIDER": "rustfs", "ADDP_INFRA_SEARCH_PROVIDER": "elasticsearch",
+                        "ADDP_INFRA_MESSAGE_PROVIDER": "kafka"}
+            env.update(selected, ADDP_MYSQL_ONLINE_SUITE="full-alternative-infra",
+                       ADDP_ELASTICSEARCH_URL="http://elasticsearch:9200", MANAGER_SEARCH_CONTENT_INDEX="manager_docs",
+                       CATALOG_SEARCH_INDEX="catalog_docs", ASSET_SEARCH_INDEX="asset_docs")
+            for owner in ("MANAGER", "CATALOG", "ASSET"):
+                env[f"ADDP_ELASTICSEARCH_{owner}_USER"] = owner.lower()
+                env[f"ADDP_ELASTICSEARCH_{owner}_PASSWORD"] = f"fixture-{owner}"
+            subprocess.run([sys.executable, "-c", env_writer], cwd=work, env=env, check=True)
+            persisted = dict(line.split("=", 1) for line in path.read_text().splitlines())
+            self.assertEqual({key: persisted[key] for key in selected}, selected)
+            for owner in ("MANAGER", "CATALOG", "ASSET"):
+                self.assertEqual(persisted[f"ADDP_ELASTICSEARCH_{owner}_USER"], owner.lower())
+            self.assertNotIn("ADDP_DATABASE_DEPLOY_PASSWORD", persisted)
+
     def test_manager_search_cutover_prebuild_uses_target_deployment_file_and_restores_source(self):
         source = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()
         start = "prepare_manager_search_cutover_release() {\n"
@@ -539,15 +556,15 @@ if sys.argv[1] == "verify":
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, manager-search-cutover, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, manager-search-cutover, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-alternative-infra, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
         self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
         self.assertIn("""fromJSON(inputs.suite == 'full-cache-providers' && '["redis","valkey"]' || '["redis"]')""", workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-cache-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
-        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
-        self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ inputs.suite == 'full-elasticsearch-release' && 'elasticsearch' || matrix.search_provider }}", workflow)
+        self.assertIn("timeout-minutes: ${{ inputs.suite == 'full-alternative-infra' && 240 || (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
+        self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-elasticsearch-release') && 'elasticsearch' || matrix.search_provider }}", workflow)
         self.assertIn("ADDP_MYSQL_CACHE_PROVIDER_INPUT: ${{ matrix.cache_provider }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
         self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)

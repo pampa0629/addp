@@ -198,6 +198,12 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 通过正式 `stop.sh` 与不带数据库准备参数的 `start.sh` 重启。核对平台和 Runtime 容器换代、MySQL 实例及 RustFS 数据卷连续、运行身份无部署凭据、库版本和结构摘要不变。重启后由同一普通用户读回同一修订，Gateway 下载字节、MySQL 引用及同一 S3 原对象均须匹配。最后经正式接口删除草稿，确认 MySQL 文档与修订、物理对象消失，再销毁本轮独占资源。
 
+## Full 部署同时选择五项备选 Infra
+
+在 `Online MySQL platform` 选择 `full-alternative-infra` 并传入完整 `product_commit`。一个独占 Runner 完成正式 full 安装，平台使用外置 MySQL 和 Elasticsearch，受管 Infra 使用 Valkey、RustFS 和 Apache Kafka。两套业务 PostgreSQL 分别提供 Meta 检索样本和 CDC 源与目标表。
+
+首装后冻结 Standard 文档修订、RustFS 物理对象和 CDC 双账本。Transfer 探针执行一次正式停启，在应用停机期间写一条源标记，恢复后核原任务续传且目标恰有一条。Standard 经 Gateway 下载原修订并核对象字节，普通租户完成登录、密码轮换和旧会话拒绝，Meta 扫描两张表供 Manager 验证检索分页、撤权与旧游标拒绝。归档保留两轮健康检查、各数据库版本与结构摘要、Worker 换代、ES 三个索引、Valkey 与 RustFS 卷身份，以及逐业务和最终清理结果。本场景沿用 full Hosted 的开源 Runtime 和应用本地日志接收器。集中日志、商业 SDK、Quality 业务与缓存限流由各自专项验收。
+
 ## Manager 两张表检索投影跨后端重建
 
 在 `Online MySQL platform` 选择 `manager-search-cutover`，用 `product_commit` 固定完整产品提交。独占 Runner 先准备两种不可变发布清单，再用同一个 MySQL 平台库、同一逻辑索引名和两个独立检索后端。沿原测试租户、两张表和权限发起 Meilisearch 检索，取有效游标并核对旧投递已经终结。正式停服关闭原业务入口，正式发布将同名目标改为 Elasticsearch，验收只使用本机维护入口。

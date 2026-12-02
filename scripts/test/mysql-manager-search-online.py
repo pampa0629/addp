@@ -52,7 +52,7 @@ def prepare_elasticsearch(work, artifacts, owner="manager"):
     role = "addp_hosted_" + owner
     privileges = ELASTICSEARCH_INDEX_PRIVILEGES if owner == "manager" else ELASTICSEARCH_BASE_INDEX_PRIVILEGES
     other_indexes = ["unrelated_hosted_content_documents"]
-    if os.environ.get("ADDP_MYSQL_ONLINE_SUITE") == "full-elasticsearch-release":
+    if os.environ.get("ADDP_MYSQL_ONLINE_SUITE") in {"full-elasticsearch-release", "full-alternative-infra"}:
         other_indexes.extend(os.environ[variable] for peer, variable in SEARCH_INDEX_ENV.items() if peer != owner)
     elif os.environ.get("ADDP_MYSQL_SEARCH_OWNER") == "asset":
         other_indexes = [os.environ[SEARCH_INDEX_ENV["catalog" if owner == "asset" else "asset"]]]

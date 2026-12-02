@@ -104,7 +104,7 @@ WHERE d.tenant_id = {tenant} AND d.id = {document} AND r.id = {revision}
 
 def mysql_restart(phase, facts_path, container, report_path):
     require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("ADDP_MYSQL_ONLINE_SUITE") == "standard-rustfs-restart"
+            and os.environ.get("ADDP_MYSQL_ONLINE_SUITE") in {"standard-rustfs-restart", "full-alternative-infra"}
             and os.environ.get("ADDP_INFRA_DATABASE_PROVIDER") == "mysql"
             and os.environ.get("ADDP_INFRA_OBJECTSTORE_PROVIDER") == "rustfs"
             and re.fullmatch("[0-9a-f]{64}", container), "fixed Hosted MySQL and RustFS required")
