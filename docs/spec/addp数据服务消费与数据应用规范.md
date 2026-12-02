@@ -372,7 +372,7 @@ System 已提供面向租户管理员的外部 OAuth Client 注册治理：客�
 
 #### 5.9.2 Python Service Consumer SDK
 
-通用 SDK 的唯一位置为 `common-python/addp_common/client/service.py`，公开类型由 `client/__init__.py` 导出，测试位于 `common-python/tests/test_service_client.py`。SDK 分页读取 Consumer Catalog、校验 Descriptor 与冻结指纹、调用声明的同源 POST query operation，并按不透明 cursor 返回契约类型及原始 records；不依赖 pandas、GeoPandas 或具体业务字段。
+通用 SDK 的唯一位置为 `common-python/addp_common/client/service.py`，公开类型由 `client/__init__.py` 导出，测试位于 `common-python/tests/test_service_client.py`。SDK 分页读取 Consumer Catalog、校验 Descriptor 与冻结指纹、在配置的服务调用入口执行 Descriptor 声明的相对 POST query 路径。平台入口提供目录和 Descriptor，Descriptor 顶层的 `published_origin` 来自 Service 部署配置，独立于契约指纹。SDK 在发送用户凭据前核对该值和客户端指定的服务调用 origin，并按不透明 cursor 返回契约类型及原始 records；不依赖 pandas、GeoPandas 或具体业务字段。
 
 `ServiceConsumerClient.from_cli_session()` 按需加载 CLI Browser Login、OS Keychain 与轮换会话能力，不顶层加载桌面认证依赖。SDK 已取得真实普通表、空间表和多服务只读消费证据；它不替代 Power Query 宿主、callback state、外部 Client 生命周期及真实 BI 产品验收。
 

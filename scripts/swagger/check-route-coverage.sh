@@ -171,7 +171,7 @@ main_text = Path(main_file).read_text(encoding="utf-8")
 base_match = re.search(r"^\s*//\s*@BasePath\s+(\S+)", main_text, re.MULTILINE)
 base_path = clean_path(base_match.group(1)) if base_match else ""
 extra_base_paths_by_module = {
-    "service": ["/tiles", "/wmts", "/ogc/tiles", "/ogc/features", "/api/query", "/api/gquery"],
+    "service": ["/tiles", "/wmts", "/ogc/tiles", "/ogc/features", "/api/query", "/api/gquery", "/api/service/registered/proxy"],
 }
 documented_base_paths = [base_path] + [clean_path(p) for p in extra_base_paths_by_module.get(module, [])]
 
@@ -182,7 +182,7 @@ statement_re = re.compile(
     r'^\s*(?:'
     r'(\w+)\s*:=\s*(\w+)\.Group\(\s*"([^"]*)"\s*\)'
     r'|'
-    r'(\w+)\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\(\s*"([^"]*)"'
+    r'(\w+)\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|Any)\(\s*"([^"]*)"'
     r')',
     re.MULTILINE,
 )
@@ -215,7 +215,12 @@ for route_file in route_files:
             continue
         if documented_base_paths and not any(full == p or full.startswith(p + "/") for p in documented_base_paths):
             continue
-        routes.setdefault(full, set()).add(method.lower())
+        if method == "Any":
+            # Published protocol proxies expose every method representable in Swagger 2.
+            if any(full.startswith(p + "/") for p in extra_base_paths_by_module.get(module, [])):
+                routes.setdefault(full, set()).update({"get", "post", "put", "delete", "patch", "head", "options"})
+        else:
+            routes.setdefault(full, set()).add(method.lower())
 
 if not base_path:
     print(f"  ❌ [{module}] main.go 缺少 @BasePath")

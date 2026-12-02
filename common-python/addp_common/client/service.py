@@ -172,6 +172,7 @@ class TabularOutputContract(_ContractModel):
 
 
 class ConsumerDescriptor(_ContractModel):
+    published_origin: str
     schema_version: Literal[CONSUMER_DESCRIPTOR_SCHEMA_VERSION]
     ref: ServiceReference
     title: str
@@ -271,6 +272,7 @@ class ServiceConsumerClient:
     def __init__(
         self,
         base_url: str,
+        published_origin: str,
         *,
         user_token: str | None = None,
         timeout: float = 30.0,
@@ -290,6 +292,11 @@ class ServiceConsumerClient:
         if bool(user_token) == bool(_token_loader):
             raise ValueError("service consumer client requires exactly one user authentication source")
 
+        published = urlsplit(published_origin)
+        if (published.scheme not in {"http", "https"} or not published.hostname or published.username is not None
+                or published.password is not None or published.path not in {"", "/"} or published.query or published.fragment):
+            raise ValueError("published service origin must be an absolute HTTP(S) origin")
+        self._published_origin = published_origin.rstrip("/")
         self._base_url = normalized_url
         self._static_user_token = user_token
         self._token_loader = _token_loader
@@ -299,7 +306,7 @@ class ServiceConsumerClient:
             base_url=normalized_url,
             headers={"Content-Type": "application/json"},
             timeout=timeout,
-            transport=trace_transport(normalized_url, transport),
+            transport=trace_transport(normalized_url, transport, additional_origins=(self._published_origin,)),
             trust_env=False,
         )
 
@@ -307,6 +314,7 @@ class ServiceConsumerClient:
     def from_cli_session(
         cls,
         base_url: str,
+        published_origin: str,
         *,
         timeout: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -324,6 +332,7 @@ class ServiceConsumerClient:
 
         return cls(
             normalized_url,
+            published_origin,
             timeout=timeout,
             transport=transport,
             _token_loader=load_token,
@@ -409,6 +418,8 @@ class ServiceConsumerClient:
         *,
         intent: Literal["query", "export"] = "query",
     ) -> QueryResult:
+        if descriptor.published_origin != self._published_origin:
+            raise ServiceConsumerContractError("consumer descriptor published origin differs from configured origin")
         operation = descriptor.query_operation()
         contract = descriptor.input_contract
         if "json" not in contract.formats:
@@ -420,7 +431,7 @@ class ServiceConsumerClient:
 
         payload = await self._request_json(
             operation.method,
-            operation.path,
+            self._published_origin + operation.path,
             json=request.payload(),
             headers={contract.intent.header: intent},
         )

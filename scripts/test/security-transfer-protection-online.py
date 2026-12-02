@@ -81,8 +81,9 @@ class GatewayClient:
         if language is not None and language not in {"zh-CN", "en"}:
             raise SuiteError("unsupported acceptance response language")
         data = None if body is None else json.dumps(body).encode()
+        origin = os.environ["ADDP_PUBLISHED_SERVICE_ORIGIN"].rstrip("/") if path.startswith("/api/query/") else self.base_url
         request = urllib.request.Request(
-            self.base_url + path,
+            origin + path,
             data=data,
             method=method,
             headers={

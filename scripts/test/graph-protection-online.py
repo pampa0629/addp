@@ -63,17 +63,17 @@ def verify_service_graph_foreign(report, definition, tenant_id, body, public_acc
     require(report["identities"].get("service_foreign", user) == user, "Foreign Service identity changed between checks")
     report["identities"]["service_foreign"] = user
     path = "/api/gquery/" + definition["service_name"]
+    execution = Client(env("ADDP_PUBLISHED_SERVICE_ORIGIN"), token, 30).request("POST", path, (404,), body)
+    require(execution.status == 404 and execution.payload == {"error": f"service '{definition['service_name']}' not found"},
+            "Foreign Service execution must return only the Tenant-scoped not-found error")
     checks = []
     for entry, origin in (("dto_gateway", env("GATEWAY_URL")), ("console_http", env("CONSOLE_URL"))):
         client = Client(origin, token, 30)
         management = client.request("GET", f"/api/v1/service/graph/{definition['id']}", (404,))
         require(management.status == 404 and management.payload == {"error": "Service not found"},
                 "Foreign Service detail must be absent without exposing its DTO")
-        execution = client.request("POST", path, (404,), body)
-        require(execution.status == 404 and execution.payload == {"error": f"service '{definition['service_name']}' not found"},
-                "Foreign Service execution must return only the Tenant-scoped not-found error")
         checks.append({"entry": entry, "public_access": public_access, "management_status": 404,
-                       "execution_status": 404, "result_absent": True})
+                       "execution_entry": "published", "execution_status": execution.status, "result_absent": True})
     return checks
 
 
@@ -119,25 +119,27 @@ def run_service_graph_phase(preparer, anonymous, report, definition, tenant_id, 
     dto = reader.request("GET", f"/api/v1/service/graph/{definition['id']}", (200,)).payload
     path = "/api/gquery/" + definition["service_name"]
     endpoint = dto["endpoints"]["execute"]
-    require(endpoint == env("GATEWAY_URL").rstrip("/") + path, "DTO must preserve the configured Gateway address and canonical path")
+    require(endpoint == env("ADDP_PUBLISHED_SERVICE_ORIGIN").rstrip("/") + path, "DTO must preserve the configured Gateway address and canonical path")
     require(dto["id"] == definition["id"] and dto["service_name"] == definition["service_name"], "Service definition identity changed")
     require(dto.get("public_access") is False, "Service phase must begin with the saved private access state")
     body = {"parameters": {}, "page": 1, "page_size": 20}
     expected_status = 200 if phase == "unmanaged" else 500
     check = verify_service_graph_result if phase == "unmanaged" else verify_service_graph_denial
-    check(reader.request("POST", path, (expected_status,), body).payload)
+    published_reader = Client(env("ADDP_PUBLISHED_SERVICE_ORIGIN"), reader.token, 30)
+    published_anonymous = Client(env("ADDP_PUBLISHED_SERVICE_ORIGIN"), "", 30)
+    check(published_reader.request("POST", path, (expected_status,), body).payload)
     foreign_checks = verify_service_graph_foreign(report, dto, tenant_id, body, False)
     if phase == "unmanaged":
-        anonymous.request("POST", path, (401,), body)
-        Client(env("GATEWAY_URL"), "invalid-service-graph-token", 30).request("POST", path, (401,), body)
+        published_anonymous.request("POST", path, (401,), body)
+        Client(env("ADDP_PUBLISHED_SERVICE_ORIGIN"), "invalid-service-graph-token", 30).request("POST", path, (401,), body)
         for alias in ("/api/v1/gquery/", "/api/v1/service/gquery/"):
             Client(env("SERVICE_URL"), reader.token, 30).request("POST", alias + dto["service_name"], (404,), body, raw_response=True)
         preparer.request("PUT", f"/api/v1/service/graph/{dto['id']}", (200,), {"status": "inactive"})
-        reader.request("POST", path, (400,), body)
+        published_reader.request("POST", path, (400,), body)
         preparer.request("PUT", f"/api/v1/service/graph/{dto['id']}", (200,), {"status": "active"})
     enabled = preparer.request("PUT", f"/api/v1/service/graph/{dto['id']}", (200,), {"public_access": True}).payload
     require(enabled.get("public_access") is True, "Service public access state was not saved")
-    check(anonymous.request("POST", path, (expected_status,), body).payload)
+    check(published_anonymous.request("POST", path, (expected_status,), body).payload)
     foreign_checks.extend(verify_service_graph_foreign(report, dto, tenant_id, body, True))
     require(len(foreign_checks) == 4 and {(item["entry"], item["public_access"]) for item in foreign_checks} ==
             {(entry, public) for entry in ("dto_gateway", "console_http") for public in (False, True)},

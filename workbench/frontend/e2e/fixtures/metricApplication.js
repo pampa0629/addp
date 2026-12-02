@@ -12,6 +12,7 @@ function descriptor(id, rebound) {
   const fields = [{ name: 'bucket', type: 'date' }, { name: 'value', type: 'double' }]
   if (id === 71) fields.push({ name: 'direction', type: 'string' })
   return {
+    published_origin: 'http://published.test',
     ref: { service_type: 'query', service_id: id },
     title: id === 71 ? '定向重叠率服务' : '计数服务',
     contract_fingerprint: `sha256:${String(rebound ? id + 10 : id).repeat(32)}`,

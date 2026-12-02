@@ -79,7 +79,7 @@ class HostedPMTilesGateTest(unittest.TestCase):
             [ -z "${POSTGRES_PASSWORD:-}" ]
             [ "$ADDP_ONLINE_TEST_TIMEOUT_SECONDS" = 1740 ] || exit 1
             [ "${SECURITY_URL:-}" = http://127.0.0.1:8194 ] || exit 1
-            [ "$ADDP_TILE_PUBLIC_ORIGIN" = https://127.0.0.1:18446 ] || exit 1
+            [ "$ADDP_PUBLISHED_SERVICE_ORIGIN" = https://127.0.0.1:18446 ] || exit 1
             [ -s "$NODE_EXTRA_CA_CERTS" ] || exit 1
             if [ "${ADDP_ONLINE_PMTILES_CASE:-workflow}" = service-lifecycle ]; then
               [ -z "${ADDP_ONLINE_PMTILES_SOURCE_ENGINE_ID:-}" ] || exit 1

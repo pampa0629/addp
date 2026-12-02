@@ -166,6 +166,7 @@ export POSTGRES_DB=addp_online
 export SERVICE_HOST=127.0.0.1
 export SYSTEM_URL=http://127.0.0.1:8180
 export GATEWAY_URL=http://127.0.0.1:8000
+export ADDP_PUBLISHED_SERVICE_ORIGIN=http://127.0.0.1:8046
 export META_URL=http://127.0.0.1:8082
 export MANAGER_URL=http://127.0.0.1:8081
 export TRANSFER_URL=http://127.0.0.1:8083

@@ -14,9 +14,8 @@ type Config struct {
 	// Service 模块特有配置
 	Port string
 
-	// Gateway URL (用于生成对外服务端点)
-	GatewayURL       string
-	TilePublicOrigin string
+	// 独立服务调用入口
+	PublishedServiceOrigin string
 
 	// 模块集成配置
 	ManagerServiceURL   string
@@ -48,14 +47,13 @@ func Load() *Config {
 	metaURL := commonConfig.GetEnv("META_URL", "http://localhost:8082")
 
 	cfg := &Config{
-		Port:                commonConfig.GetEnv("SERVICE_BACKEND_PORT", "8086"),
-		GatewayURL:          commonConfig.GetEnv("GATEWAY_URL", "http://localhost:8000"),
-		TilePublicOrigin:    commonConfig.GetEnv("ADDP_TILE_PUBLIC_ORIGIN", "http://localhost:8046"),
-		ManagerServiceURL:   managerURL,
-		MetaServiceURL:      metaURL,
-		ModelServiceURL:     commonConfig.GetEnv("MODEL_URL", "http://localhost:8181"),
-		SecurityServiceURL:  commonConfig.GetEnv("SECURITY_URL", "http://localhost:8194"),
-		ServiceClientSecret: commonConfig.GetEnv("SERVICE_SERVICE_CLIENT_SECRET", ""),
+		Port:                   commonConfig.GetEnv("SERVICE_BACKEND_PORT", "8086"),
+		PublishedServiceOrigin: commonConfig.GetEnv("ADDP_PUBLISHED_SERVICE_ORIGIN", "http://localhost:8046"),
+		ManagerServiceURL:      managerURL,
+		MetaServiceURL:         metaURL,
+		ModelServiceURL:        commonConfig.GetEnv("MODEL_URL", "http://localhost:8181"),
+		SecurityServiceURL:     commonConfig.GetEnv("SECURITY_URL", "http://localhost:8194"),
+		ServiceClientSecret:    commonConfig.GetEnv("SERVICE_SERVICE_CLIENT_SECRET", ""),
 	}
 
 	// 设置 BaseConfig 字段
@@ -82,13 +80,13 @@ func Load() *Config {
 	return cfg
 }
 
-// NormalizeTilePublicOrigin validates the deployment value once at startup.
-func NormalizeTilePublicOrigin(value string) (string, error) {
+// NormalizePublishedServiceOrigin validates the deployment value once at startup.
+func NormalizePublishedServiceOrigin(value string) (string, error) {
 	u, err := url.Parse(value)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
 		u.User != nil || (u.EscapedPath() != "" && u.EscapedPath() != "/") ||
 		strings.ContainsAny(value, "?#") {
-		return "", fmt.Errorf("ADDP_TILE_PUBLIC_ORIGIN must be an HTTP or HTTPS origin")
+		return "", fmt.Errorf("ADDP_PUBLISHED_SERVICE_ORIGIN must be an HTTP or HTTPS origin")
 	}
 	return u.Scheme + "://" + u.Host, nil
 }

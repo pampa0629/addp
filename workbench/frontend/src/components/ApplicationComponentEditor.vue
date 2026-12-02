@@ -735,11 +735,10 @@ async function executeAtCursor(cursor, nextCursorIndex = cursorIndex.value, next
   const targetServiceKey = serviceKey.value
   const request = operationRequests.begin(targetServiceKey)
   const currentDescriptor = descriptor.value
-  const operation = currentDescriptor.operations.find((item) => item.key === 'query')
   const requestBody = buildQueryRequest(currentDescriptor, draft, cursor)
   querying.value = true
   try {
-    const { data } = await executeDescriptorOperation(operation, requestBody)
+    const { data } = await executeDescriptorOperation(currentDescriptor, requestBody)
     if (!operationRequests.isCurrent(request, serviceKey.value)) return
     resultRows.value = data.data || []
     resultParameters.value = structuredClone(requestBody.parameters || {})
@@ -782,12 +781,11 @@ async function exportResult() {
   const targetServiceKey = serviceKey.value
   const request = operationRequests.begin(targetServiceKey)
   const currentDescriptor = descriptor.value
-  const operation = currentDescriptor.operations.find((item) => item.key === 'query')
   const requestBody = buildQueryRequest(currentDescriptor, draft, '', format)
   exporting.value = true
   try {
     const response = await executeDescriptorOperation(
-      operation,
+      currentDescriptor,
       requestBody,
       { intent: 'export', responseType: 'blob' },
     )

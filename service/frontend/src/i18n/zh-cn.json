@@ -635,7 +635,7 @@
       "updatedAt": "更新时间",
       "originalEndpoint": "原始端点",
       "proxyEndpoint": "代理端点",
-      "proxyHelp": "通过 ADDP 代理访问，支持认证和审计",
+      "proxyHelp": "仅登记人可使用自己的 ADDP 登录会话测试此代理。",
       "authCredentials": "认证凭据",
       "configured": "已配置",
       "healthStatusTitle": "健康状态",

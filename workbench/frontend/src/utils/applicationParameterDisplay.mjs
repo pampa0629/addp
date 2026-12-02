@@ -1,5 +1,4 @@
 import { buildComponentQuery } from './dataApplicationRuntime.mjs'
-import { assertQueryOperation } from './serviceOperation.mjs'
 
 export function parameterDisplayFields(snapshot, descriptors, parameterKey, sourceID) {
   const component = snapshot.components.find(c => c.id === sourceID)
@@ -37,7 +36,7 @@ export function buildParameterDisplayQuery(snapshot, descriptors, parameterKey, 
   } }, JSON.parse(JSON.stringify(values)), '', 'json')
   const identityFilter = { field: assignment.source_field, op: 'eq', value }
   body.filter = body.filter ? { and: [body.filter, identityFilter] } : identityFilter
-  return { operation: assertQueryOperation(descriptor.operations.find(op => op.key === 'query')), body,
+  return { descriptor, body,
     fingerprint: component.contract_fingerprint, valueField: assignment.source_field, labelField: display.label_field, value }
 }
 

@@ -68,7 +68,7 @@ func main() {
 
 	// 加载配置
 	cfg := config.Load()
-	tileOrigin, err := config.NormalizeTilePublicOrigin(cfg.TilePublicOrigin)
+	publishedOrigin, err := config.NormalizePublishedServiceOrigin(cfg.PublishedServiceOrigin)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -140,9 +140,8 @@ func main() {
 	protectionGate := serviceprotection.NewGate(protectionStore)
 	logger.L().Info("MetaClient 已初始化", "meta_url", cfg.MetaServiceURL)
 
-	// 构建服务基础URL用于查询服务
-	// 使用 Gateway URL 作为对外服务端点的基础地址
-	queryServiceService := serviceInternal.NewQueryServiceService(queryServiceRepo, systemClient, metaClient, cfg.GatewayURL)
+	// 各类发布端点统一使用服务调用入口。
+	queryServiceService := serviceInternal.NewQueryServiceService(queryServiceRepo, systemClient, metaClient, publishedOrigin)
 	queryExecutorService := serviceInternal.NewQueryExecutorService(systemClient, systemServiceClient, cfg.EncryptionKey)
 	queryExecutorService.SetProtectionGate(protectionGate)
 	queryServiceService.SetRoleProtection(queryExecutorService)
@@ -157,16 +156,15 @@ func main() {
 	querySampleService.SetProtectionGate(protectionGate)
 
 	// 图查询服务
-	graphQueryServiceService := serviceInternal.NewGraphQueryServiceService(graphQueryServiceRepo, cfg.GatewayURL)
+	graphQueryServiceService := serviceInternal.NewGraphQueryServiceService(graphQueryServiceRepo, publishedOrigin)
 	graphQueryExecutor := data.NewGraphQueryExecutor(graphQueryServiceRepo, systemClient)
 	graphQueryExecutor.SetProtectionGate(protectionGate)
 
-	// 注册服务使用 Gateway URL 作为代理端点的基础地址
-	// 这样用户可以通过统一的 Gateway 访问代理服务
-	registeredServiceService := serviceInternal.NewRegisteredServiceService(registeredServiceRepo, cfg.GatewayURL)
+	// 注册服务代理
+	registeredServiceService := serviceInternal.NewRegisteredServiceService(registeredServiceRepo, publishedOrigin)
 
-	// 瓦片服务使用 Gateway URL 作为服务端点的基础地址
-	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, tileOrigin)
+	// 瓦片服务
+	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin)
 
 	// 初始化 MinIO 客户端（用于瓦片存储）
 	minioClient, err := minio.New(cfg.MinioEndpoint, &minio.Options{
@@ -200,16 +198,16 @@ func main() {
 	// 初始化 handlers
 	queryServiceHandler := api.NewQueryServiceHandler(queryServiceService, queryExecutorService)
 	queryServiceHandler.SetExecutionAuditWriter(api.NewQueryExecutionAuditWriter(systemServiceClient))
-	ogcFeaturesHandler := api.NewOGCFeaturesHandler(queryServiceService, queryExecutorService, cfg.GatewayURL)
+	ogcFeaturesHandler := api.NewOGCFeaturesHandler(queryServiceService, queryExecutorService, publishedOrigin)
 	registeredServiceHandler := api.NewRegisteredServiceHandler(registeredServiceService)
 	tileServiceHandler := api.NewTileServiceHandler(tileServiceService)
 	tileEndpointHandler := api.NewTileEndpointHandler(tileServiceService, staticTileService, dynamicTileService, tileCacheService)
-	wmtsHandler := api.NewWMTSHandler(tileServiceService, tileOrigin)
-	ogcTilesHandler := api.NewOGCTilesHandler(tileServiceService, tileEndpointHandler, tileOrigin)
+	wmtsHandler := api.NewWMTSHandler(tileServiceService, publishedOrigin)
+	ogcTilesHandler := api.NewOGCTilesHandler(tileServiceService, tileEndpointHandler, publishedOrigin)
 	dataServiceHandler := api.NewDataServiceHandler(queryService)
 	resourceCapabilityHandler := api.NewResourceCapabilityHandler(systemClient, metaClient)
 	resourceCapabilityHandler.SetQuerySampleService(querySampleService)
-	consumerCatalogService := serviceInternal.NewConsumerCatalogService(queryServiceRepo, systemClient)
+	consumerCatalogService := serviceInternal.NewConsumerCatalogService(queryServiceRepo, systemClient, publishedOrigin)
 	consumerCatalogHandler := api.NewConsumerCatalogHandler(consumerCatalogService)
 	catalogResourceService := serviceInternal.NewCatalogResourceService(repository.NewCatalogResourceRepository(db))
 	catalogResourceHandler := api.NewCatalogResourceHandler(catalogResourceService)

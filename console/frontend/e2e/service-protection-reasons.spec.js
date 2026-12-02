@@ -5,7 +5,7 @@ import en from '../../../service/frontend/src/i18n/en.json' with { type: 'json' 
 
 test.use({ locale: 'en-US' })
 
-const definition = { id: 41, version: 1, title: 'Protected Service fixture', service_name: 'protected_reason_fixture', status: 'active', config_type: 'sql', engine_id: 1, sql_query: 'SELECT id, phone FROM public.persons', named_parameters: [], stable_key: ['id'], max_features: 100, protocols: {rest_api:{enabled:true}}, data_config: {protection_choices:[]}, output_contract: {table:{fields:[{name:'id',type:'bigint',nullable:false},{name:'phone',type:'string'}],primary_key:['id']}} }
+const definition = { id: 41, version: 1, title: 'Protected Service fixture', service_name: 'protected_reason_fixture', endpoints: {rest_api:'http://published.test/api/query/protected_reason_fixture/query'}, status: 'active', config_type: 'sql', engine_id: 1, sql_query: 'SELECT id, phone FROM public.persons', named_parameters: [], stable_key: ['id'], max_features: 100, protocols: {rest_api:{enabled:true}}, data_config: {protection_choices:[]}, output_contract: {table:{fields:[{name:'id',type:'bigint',nullable:false},{name:'phone',type:'string'}],primary_key:['id']}} }
 
 for (const language of ['zh-cn', 'en']) {
   test(`Service preview preserves precise protection refusals and clears stale rows (${language})`, async ({ page }) => {

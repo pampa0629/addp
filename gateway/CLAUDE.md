@@ -4,6 +4,7 @@ Gateway 是 ADDP 的统一网络入口，负责模块动态路由、正式数据
 
 ## 强制边界
 
+- 默认 8000 承载平台管理路由，默认 8046 承载查询、图查询、OGC Features、瓦片与注册代理。部署地址与各协议身份见[路由平面](docs/gateway架构说明.md#2-路由平面)。
 - `/api/v1/:module/*` 是控制面和 owner 管理 API，只接受各 owner 声明的 Bearer Credential；携带 `X-API-Key` 必须直接拒绝。
 - `/api/query/:serviceName/query` 是首期 API Consumer 数据面入口。未携带 `X-API-Key` 时保留公开访问或 User Bearer 主路径；携带时只接受 `addp_api_` 消费凭据。
 - API Consumer 不生成 Principal、Role Assignment 或 AuthContext，不得模拟 User、Service Principal 或 OAuth Client。

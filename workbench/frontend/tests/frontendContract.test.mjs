@@ -16,7 +16,7 @@ function productionFiles(directory) {
   })
 }
 
-test('uses full Axios responses with the same-origin root for canonical API and Descriptor operation paths', () => {
+test('uses full Axios responses with separate management and published origins', () => {
   const client = readSource('../src/api/client.js')
   const services = readSource('../src/api/services.js')
   const applications = readSource('../src/api/dataApplications.js')
@@ -32,7 +32,7 @@ test('uses full Axios responses with the same-origin root for canonical API and 
     /['"]\/api\/v1\/service\/consumer\/services['"]/,
     'Service Consumer APIs must keep the canonical route'
   )
-  assert.match(services, /client\.post\(queryOperation\.path/)
+  assert.match(services, /new URL\(queryOperation\.path, descriptor\.published_origin\)/)
   assert.match(applications, /['"]\/api\/v1\/workbench\/data_applications['"]/)
   assert.match(applications, /\/runtime`/)
 })
@@ -130,7 +130,7 @@ test('data application components own service selection, rendering, parameters, 
   assert.match(editor, /:disabled="parameterizableFields\.length === 0"/)
   assert.match(draft, /export function createParameterDraft/)
   assert.match(editor, /const requestBody = buildQueryRequest/)
-  assert.match(editor, /executeDescriptorOperation\(operation, requestBody\)/)
+  assert.match(editor, /executeDescriptorOperation\(currentDescriptor, requestBody\)/)
   assert.match(editor, /:result-ready="queryCompleted"/)
   assert.match(canvas, /:result-ready="state\(placement\.component_id\)\.query_completed"/)
   assert.match(rendererHost, /rendererType === 'value' \|\| config\.total_as_value/)

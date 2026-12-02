@@ -56,53 +56,12 @@ export default {
 
   // REST 查询端点测试 API
 
-  testQuery(serviceName, request) {
-    return queryExecutionClient.post(`/api/query/${serviceName}/query`, request)
+  testQuery(endpoint, request) {
+    return queryExecutionClient.post(endpoint, request)
   },
 
-  // 测试查询端点（导出 CSV）
-  testQueryCSV(serviceName, request) {
-    return queryExecutionClient.post(`/api/query/${serviceName}/query`, {
-      ...request,
-      format: 'csv'
-    }, {
-      responseType: 'blob'
-    })
-  },
-
-  // 测试查询端点（导出 GeoJSON）
-  testQueryGeoJSON(serviceName, request) {
-    return queryExecutionClient.post(`/api/query/${serviceName}/query`, {
-      ...request,
-      format: 'geojson'
-    })
-  },
-
-  // OGC API Features 端点测试 API
-
-  // 测试 OGC Features Landing Page
-  testOGCFeaturesLanding(serviceName) {
-    return queryExecutionClient.get(`/ogc/features/${serviceName}`)
-  },
-
-  // 测试 OGC Features Conformance
-  testOGCFeaturesConformance(serviceName) {
-    return queryExecutionClient.get(`/ogc/features/${serviceName}/conformance`)
-  },
-
-  // 测试 OGC Features Collections
-  testOGCFeaturesCollections(serviceName) {
-    return queryExecutionClient.get(`/ogc/features/${serviceName}/collections`)
-  },
-
-  // 测试 OGC Features Items
-  testOGCFeaturesItems(serviceName, collectionId, params) {
-    return queryExecutionClient.get(`/ogc/features/${serviceName}/collections/${collectionId}/items`, { params })
-  },
-
-  // 测试 OGC Features Single Item
-  testOGCFeaturesItem(serviceName, collectionId, featureId) {
-    return queryExecutionClient.get(`/ogc/features/${serviceName}/collections/${collectionId}/items/${featureId}`)
+  testFeatures(endpoint) {
+    return queryExecutionClient.get(endpoint)
   },
 
   // 数据源相关 API

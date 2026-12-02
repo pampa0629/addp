@@ -8,7 +8,7 @@ Service 负责将受管数据或确定计算来源发布为可消费服务，并
 | --- | --- | --- |
 | QueryService | 表、普通/联邦 SQL 或确定指标实现修订的查询与有界导出。 | [查询发布与执行](architecture/查询发布与执行.md)、[指标来源与版本](architecture/指标来源与版本.md) |
 | TileService / TileServiceLayer | 多图层二维动态 MVT 或业务 PMTiles 发布。 | [瓦片发布与缓存](architecture/瓦片发布与缓存.md) |
-| RegisteredService / RegisteredServiceLayer | 第三方端点、上游认证配置和能力解析结果；公开代理有独立的访问边界。 | [注册服务](tables/registered_services表.md)、[注册图层](tables/registered_service_layers表.md) |
+| RegisteredService / RegisteredServiceLayer | 第三方端点、上游认证配置和能力解析结果；登记人可通过独立入口自测代理。 | [注册服务](tables/registered_services表.md)、[注册图层](tables/registered_service_layers表.md) |
 | GraphQueryService | 图引擎的 shape / cypher 查询定义与输出配置。 | [当前图服务模型](../backend/internal/models/graph_query_service.go)、[模块契约](../CLAUDE.md)、[验收入口与边界](testing/验收方法与排查.md#图查询服务验收入口) |
 
 服务分类不等于所有协议、格式和权限路径均已接通。当前入口、Consumer Descriptor 与未决消费边界以各专题及模块契约为准。
@@ -47,6 +47,6 @@ Service 负责将受管数据或确定计算来源发布为可消费服务，并
 
 启动迁移按上述说明分阶段执行，各阶段没有共同事务；后续失败不代表此前已落库变更已回滚。结构迁移、数据迁移与接口验收分别判定，未运行或未覆盖不计通过。
 
-固定协议和能力以当前路由、模型及实现为据。字段/来源不完整、修订撤回、依赖漂移或版本冲突按 owner 契约拒绝；未接通的栅格渲染、TMS 路由、缓存 TTL 判定和公开代理控制不计为已实现或已验收。
+固定协议和能力以当前路由、模型及实现为据。字段/来源不完整、修订撤回、依赖漂移或版本冲突按 owner 契约拒绝；未接通的栅格渲染、TMS 路由、缓存 TTL 判定和注册代理的外部应用授权不计为已实现或已验收。
 
 管理 API 使用当前 Tenant AuthContext 与精确 Permission；公开消费、源数据和数据保护仍各自核验，不从服务状态、目录可见或配置保存推导已获授权。实现验证沿上述门禁与证据入口，指标选择及编译预览的独有约束见[指标来源与版本](architecture/指标来源与版本.md)。

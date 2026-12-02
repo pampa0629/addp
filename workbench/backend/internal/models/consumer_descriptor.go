@@ -6,6 +6,7 @@ import commonquery "github.com/addp/common/query"
 const ConsumerDescriptorSchemaVersion = "addp.service_consumer/v1"
 
 type ConsumerDescriptor struct {
+	PublishedOrigin     string                       `json:"published_origin"`
 	SchemaVersion       string                       `json:"schema_version"`
 	Ref                 ServiceReference             `json:"ref"`
 	Title               string                       `json:"title"`

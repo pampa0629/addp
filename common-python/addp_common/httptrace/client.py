@@ -44,12 +44,12 @@ class _End:
         self.span.end()
 
 
-def _prepare(request: httpx.Request, origin):
+def _prepare(request: httpx.Request, origins):
     headers = request.headers.copy()
     for name in _HEADERS:
         headers.pop(name, None)
     active = None
-    if origin is not None and _origin(request.url) == origin:
+    if _origin(request.url) in origins:
         parent = trace.get_current_span()
         # ASGI background tasks can inherit a request context after the final
         # body. Do not revive that ended HTTP operation or its correlation ID.
@@ -127,12 +127,12 @@ class _SyncStream(httpx.SyncByteStream):
 
 
 class _AsyncTransport(httpx.AsyncBaseTransport):
-    def __init__(self, origin: str, transport) -> None:
-        self.origin = _origin(origin)
+    def __init__(self, origins: tuple[str, ...], transport) -> None:
+        self.origins = {parsed for value in origins if (parsed := _origin(value)) is not None}
         self.transport = transport if transport is not None else httpx.AsyncHTTPTransport(trust_env=False)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        request, end = _prepare(request, self.origin)
+        request, end = _prepare(request, self.origins)
         if end is None:
             return await self.transport.handle_async_request(request)
         try:
@@ -154,11 +154,11 @@ class _AsyncTransport(httpx.AsyncBaseTransport):
 
 class _SyncTransport(httpx.BaseTransport):
     def __init__(self, origin: str, transport) -> None:
-        self.origin = _origin(origin)
+        self.origins = {_origin(origin)} - {None}
         self.transport = transport if transport is not None else httpx.HTTPTransport(trust_env=False)
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        request, end = _prepare(request, self.origin)
+        request, end = _prepare(request, self.origins)
         if end is None:
             return self.transport.handle_request(request)
         try:
@@ -178,8 +178,9 @@ class _SyncTransport(httpx.BaseTransport):
         self.transport.close()
 
 
-def trace_transport(origin: str, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncBaseTransport:
-    return _AsyncTransport(origin, transport)
+def trace_transport(origin: str, transport: httpx.AsyncBaseTransport | None = None, *,
+                    additional_origins: tuple[str, ...] = ()) -> httpx.AsyncBaseTransport:
+    return _AsyncTransport((origin, *additional_origins), transport)
 
 
 def trace_sync_transport(origin: str, transport: httpx.BaseTransport | None = None) -> httpx.BaseTransport:

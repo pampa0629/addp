@@ -8,10 +8,12 @@ Gateway 提供统一入口、System 注册表驱动的模块代理，以及 API 
 | --- | --- | --- |
 | `/api/v1/:module/*` | 控制面与 owner 管理 API | Bearer；拒绝 `X-API-Key` |
 | `/api/query/:serviceName/query` | Query Service 数据面 | 公开、Bearer 或 API Consumer Credential |
-| `/api/gquery/:serviceName` | 旧有图查询入口 | 由 Service 判断 |
-| `/ogc/*`、`/wmts/*`、`/tiles/*` | 服务协议入口 | 由 Service 判断 |
+| `/api/gquery/:serviceName` | 已发布图查询 | 由 Service 判断 |
+| `/ogc/features/*` | OGC API Features | 由 Service 判断 |
+| `/ogc/tiles/*`、`/wmts/*`、`/tiles/*` | 已发布瓦片 | 发布人的第一方会话 |
+| `/api/service/registered/proxy/:id/*path` | 注册服务代理 | 登记人的第一方会话 |
 
-表中协议路径为 Gateway 路由组概览；瓦片端点与入口边界统一见[Service 专题](../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)。仓库根 Nginx 尚未转发 `/wmts`、`/tiles`、`/ogc/tiles` 协议路径；直连 Gateway 成功不代表统一公开入口可用，验收见[瓦片协议入口核对](docs/gateway运维手册.md#瓦片协议入口核对)。
+查询、图查询、OGC Features、瓦片和注册服务代理统一走独立服务调用入口（默认 8046）。平台入口仅提供模块 API 与平台路由。详见[路由平面](docs/gateway架构说明.md#2-路由平面)。
 
 API Consumer Credential 使用 `X-API-Key: addp_api_*`。它不是 User、Service Principal、Tenant Service Account 或 OAuth Client，不能访问 `/api/v1/*`。
 

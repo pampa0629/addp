@@ -27,11 +27,6 @@ import (
 
 func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *gin.Engine, *commonClient.SystemServiceClient) {
 	httptrace.MarkIngressBoundary()
-	router := modulelifecycle.NewRouter()
-
-	// CORS 中间件
-	router.Use(cors.CORS())
-	router.Use(i18nmiddleware.I18nMiddleware())
 
 	// 初始化数据库连接
 	db := initDatabase(cfg)
@@ -63,11 +58,21 @@ func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *g
 		}
 		return modulelifecycle.CheckResult{Name: "system_registry_snapshot", Status: modulelifecycle.CheckNotReady, ErrorCode: "system_registry_snapshot_unavailable"}
 	}, modulelifecycle.RedisCheck(redisClient))
-	lifecycle.RegisterHealthRoutes(router)
-	router.Use(lifecycle.RequireReady())
+	router := newPlatformRouter(cfg, moduleDiscovery, lifecycle)
+	serviceHandler := registeredModuleHandler("service", moduleDiscovery)
+	published := newPublishedRouter(serviceHandler, lifecycle.RequireReady(),
+		apiConsumerAuthMiddleware.Handler(), accessLoggerMiddleware.Handler(), rateLimiterMiddleware.Handler())
+	return router, published, systemServiceClient
+}
+
+func newPlatformRouter(cfg *config.Config, moduleDiscovery *internal.ModuleDiscovery, lifecycle *modulelifecycle.Controller) *gin.Engine {
+	router := modulelifecycle.NewRouter()
+	platform := router.Group("", cors.CORS(), i18nmiddleware.I18nMiddleware())
+	lifecycle.RegisterHealthRoutes(platform)
+	platform.Use(lifecycle.RequireReady())
 
 	// 网关首页（无需鉴权）
-	router.GET("/", func(c *gin.Context) {
+	platform.GET("/", func(c *gin.Context) {
 		response := gin.H{
 			"message": "全域数据平台 API Gateway",
 			"version": "1.0.0",
@@ -82,42 +87,34 @@ func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *g
 
 	// System 是模块注册表和认证上下文的 bootstrap 权威。
 	systemProxy := proxy.NewServiceProxy(cfg.SystemServiceURL)
-	serviceHandler := registeredModuleHandler("service", moduleDiscovery)
-
-	// Query Service 是首期 API Consumer 数据面。公开请求或 Bearer 请求仍由 Service 判断；
-	// 携带 X-API-Key 时，Gateway 先完成调用方认证、限流和访问日志。
-	query := router.Group("/api/query")
-	query.Use(apiConsumerAuthMiddleware.Handler())
-	query.Use(accessLoggerMiddleware.Handler())
-	query.Use(rateLimiterMiddleware.Handler())
-	query.POST("/:serviceName/query", serviceHandler)
-	router.POST("/api/gquery/:serviceName", serviceHandler)
-
-	// OGC API Features 公开路由（不接受 API Consumer Credential）
-	ogc := router.Group("/ogc")
-	{
-		ogc.GET("/features/:serviceName", serviceHandler)
-		ogc.GET("/features/:serviceName/conformance", serviceHandler)
-		ogc.GET("/features/:serviceName/collections", serviceHandler)
-		ogc.GET("/features/:serviceName/collections/:collectionId/items", serviceHandler)
-		ogc.GET("/features/:serviceName/collections/:collectionId/items/:featureId", serviceHandler)
-	}
 
 	// 控制面只接受各 owner 路由声明的 Bearer Credential，显式拒绝 API Consumer Credential。
-	api := router.Group("/api/v1")
+	api := platform.Group("/api/v1")
 	api.Use(middleware.RejectAPIConsumerCredentialOnControlPlane())
 	{
 		registerModuleRoutes(api, systemProxy, moduleDiscovery)
 	}
 
-	return router, newTileRouter(serviceHandler, lifecycle.RequireReady()), systemServiceClient
+	return router
 }
 
-// newTileRouter registers the published tile protocols on a separate listener.
-func newTileRouter(serviceHandler gin.HandlerFunc, ready gin.HandlerFunc) *gin.Engine {
+func newPublishedRouter(serviceHandler, ready gin.HandlerFunc, queryMiddleware ...gin.HandlerFunc) *gin.Engine {
 	router := modulelifecycle.NewRouter()
 	routes := router.Group("", cors.CORS(), i18nmiddleware.I18nMiddleware(), ready)
+	query := routes.Group("/api/query", queryMiddleware...)
+	query.Match([]string{http.MethodPost, http.MethodOptions}, "/:serviceName/query", serviceHandler)
+	routes.Match([]string{http.MethodPost, http.MethodOptions}, "/api/gquery/:serviceName", serviceHandler)
+	routes.Any("/api/service/registered/proxy/:id/*path", serviceHandler)
 	methods := []string{http.MethodGet, http.MethodOptions}
+	ogc := routes.Group("/ogc")
+	{
+		ogc.Match(methods, "/features/:serviceName", serviceHandler)
+		ogc.Match(methods, "/features/:serviceName/conformance", serviceHandler)
+		ogc.Match(methods, "/features/:serviceName/collections", serviceHandler)
+		ogc.Match(methods, "/features/:serviceName/collections/:collectionId/items", serviceHandler)
+		ogc.Match(methods, "/features/:serviceName/collections/:collectionId/items/:featureId", serviceHandler)
+	}
+
 	routes.Match(methods, "/wmts/:serviceName", serviceHandler)
 
 	ogcTiles := routes.Group("/ogc/tiles")

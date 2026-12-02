@@ -361,7 +361,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Link } from '@element-plus/icons-vue'
 import tileServiceAPI from '@/api/tileService'
 import { TilePreview } from '@common-ui-map'
-import { copyToClipboard } from '../utils/serviceHelper'
+import { canTestOwnService, copyToClipboard } from '../utils/serviceHelper'
 import { navigateServiceRoute } from '@/utils/moduleNavigation'
 import { tileReadTemplate, tilePreviewConfig, tilePreviewCoordinate } from '../utils/tileServicePreview'
 import { useAuthStore } from '../store/auth'
@@ -385,11 +385,7 @@ const canDelete = computed(() => authStore.hasPermission('service.definition.del
 
 // 状态
 const service = ref(null)
-const canTest = computed(() => {
-  const user = authStore.authContext?.principal
-  return authStore.authContext?.token?.type === 'first_party_access_token' && user?.type === 'user' && String(service.value?.created_by) === user.id &&
-    String(service.value?.tenant_id) === authStore.authContext?.context?.tenant_id
-})
+const canTest = computed(() => canTestOwnService(authStore.authContext, service.value))
 const authenticatedFetch = createAuthenticatedFetch(useAuthStore, { moduleName: 'Service' })
 const fetchTile = (url, options) => authenticatedFetch(url, { ...options, redirect: 'error' })
 const testResultVisible = ref(false)

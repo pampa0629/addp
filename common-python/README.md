@@ -122,7 +122,7 @@ from addp_common.client import (
     StructuredQueryRequest,
 )
 
-client = ServiceConsumerClient.from_cli_session("http://localhost:8000")
+client = ServiceConsumerClient.from_cli_session("http://localhost:8000", "http://localhost:8046")
 
 catalog = await client.list_services(service_type="query")
 summary = catalog.data[0]

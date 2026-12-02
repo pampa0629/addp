@@ -2214,7 +2214,7 @@ def verify_nginx_routes(life, image):
     entry=life.run_id+'-route-entry'
     root=life.checkout if life.checkout.exists() else ROOT
     configuration=life.work/'route-echo.conf'
-    configuration.write_text('events {}\nhttp { server { listen 80; listen 8000; return 200 "$request_uri"; } server { listen 8046; return 200 "tiles:$request_uri"; } }\n')
+    configuration.write_text('events {}\nhttp { server { listen 80; listen 8000; return 200 "$request_uri"; } server { listen 8046; return 200 "published:$request_uri"; } }\n')
     life.docker('network','create','--internal','--label',LABEL+'='+life.run_id,network)
     aliases=('console','gateway','system-frontend','manager-frontend','meta-frontend',
              'transfer-frontend','orchestrator-frontend','develop-frontend','monitor-frontend')
@@ -2239,12 +2239,17 @@ def verify_nginx_routes(life, image):
         life.phase='nginx_route_contract_case_'+str(index)
         actual=life.docker('exec',entry,'wget','-qO-','http://127.0.0.1'+path,timeout=10)
         require(actual.strip()==expected,'nginx_proxy_uri_or_query_changed')
-    for path in ('/wmts/demo?request=GetCapabilities','/tiles/demo/roads/0/0/0.mvt','/ogc/tiles/demo'):
+    for path in ('/wmts/demo?request=GetCapabilities','/tiles/demo/roads/0/0/0.mvt','/ogc/tiles/demo',
+                 '/api/query/demo/query','/api/gquery/demo','/ogc/features/demo/collections',
+                 '/api/service/registered/proxy/1/path?key=value'):
         body=life.docker('exec',entry,'wget','-qO-','http://127.0.0.1:8046'+path,timeout=10)
-        require(body.strip()=='tiles:'+path,'nginx_tile_listener_target_changed')
+        require(body.strip()=='published:'+path,'nginx_tile_listener_target_changed')
         status=life.docker('exec',entry,'sh','-ec',
             'wget -S -O /dev/null "$1" 2>&1 || true','_','http://127.0.0.1'+path,timeout=10)
         require(re.search(r'HTTP/1\.[01] 404(?: |\r|\n)',status) is not None,'nginx_platform_tile_route_must_return_404')
+    management=life.docker('exec',entry,'sh','-ec',
+        'wget -S -O /dev/null http://127.0.0.1:8046/api/v1/service/tile/1 2>&1 || true',timeout=10)
+    require(re.search(r'HTTP/1\.[01] 404\b',management) is not None,'nginx_published_management_route_must_return_404')
     missing=life.docker('exec',entry,'sh','-ec',
         'wget -S -O /dev/null http://127.0.0.1/module-ui/service/missing 2>&1 || true',timeout=15)
     require(re.search(r'HTTP/1\.[01] 502(?: |\r|\n)',missing) is not None,'nginx_missing_module_must_return_502')
@@ -2254,7 +2259,7 @@ def verify_nginx_routes(life, image):
     life.docker('kill','--signal=QUIT',entry,echo)
     require(life.docker('wait',entry,echo,timeout=15).split()==['0','0'],'nginx_route_probe_exit_failed')
     life.sample()
-    life.nginx_route_assertions={'uri_and_query_cases':len(cases),'missing_module_502':True,'selected_module_remains_readable':True,'tile_listener_isolated':True}
+    life.nginx_route_assertions={'uri_and_query_cases':len(cases),'missing_module_502':True,'selected_module_remains_readable':True,'published_listener_isolated':True}
 
 
 def nginx_route_contract():

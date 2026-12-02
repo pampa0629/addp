@@ -573,6 +573,8 @@ definitions:
         type: array
       output_contract:
         $ref: '#/definitions/github_com_addp_service_internal_models.TabularOutputContract'
+      published_origin:
+        type: string
       ref:
         $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerServiceReference'
       schema_version:
@@ -2605,6 +2607,238 @@ paths:
       tags:
       - QueryExecution
       x-addp-auth-mode: public
+  /api/service/registered/proxy/{id}/{path}:
+    delete:
+      description: 服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests
+        for the registering user with a first-party session
+      parameters:
+      - description: 注册服务 ID | Registered service ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 上游子路径 | Upstream subpath
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: 上游响应 | Upstream response
+          schema:
+            type: file
+        "401":
+          description: 需要认证 | Authentication required
+        "403":
+          description: 仅限登记人 | Registering user required
+        "404":
+          description: 注册服务不存在 | Registered service not found
+        "502":
+          description: 上游请求失败 | Upstream request failed
+      security:
+      - BearerAuth: []
+      summary: 测试注册服务代理 | Test a registered service proxy
+      tags:
+      - RegisteredService
+      x-addp-auth-mode: authenticated
+    get:
+      description: 服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests
+        for the registering user with a first-party session
+      parameters:
+      - description: 注册服务 ID | Registered service ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 上游子路径 | Upstream subpath
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: 上游响应 | Upstream response
+          schema:
+            type: file
+        "401":
+          description: 需要认证 | Authentication required
+        "403":
+          description: 仅限登记人 | Registering user required
+        "404":
+          description: 注册服务不存在 | Registered service not found
+        "502":
+          description: 上游请求失败 | Upstream request failed
+      security:
+      - BearerAuth: []
+      summary: 测试注册服务代理 | Test a registered service proxy
+      tags:
+      - RegisteredService
+      x-addp-auth-mode: authenticated
+    head:
+      description: 服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests
+        for the registering user with a first-party session
+      parameters:
+      - description: 注册服务 ID | Registered service ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 上游子路径 | Upstream subpath
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: 上游响应 | Upstream response
+          schema:
+            type: file
+        "401":
+          description: 需要认证 | Authentication required
+        "403":
+          description: 仅限登记人 | Registering user required
+        "404":
+          description: 注册服务不存在 | Registered service not found
+        "502":
+          description: 上游请求失败 | Upstream request failed
+      security:
+      - BearerAuth: []
+      summary: 测试注册服务代理 | Test a registered service proxy
+      tags:
+      - RegisteredService
+      x-addp-auth-mode: authenticated
+    options:
+      description: 服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests
+        for the registering user with a first-party session
+      parameters:
+      - description: 注册服务 ID | Registered service ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 上游子路径 | Upstream subpath
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: 上游响应 | Upstream response
+          schema:
+            type: file
+        "401":
+          description: 需要认证 | Authentication required
+        "403":
+          description: 仅限登记人 | Registering user required
+        "404":
+          description: 注册服务不存在 | Registered service not found
+        "502":
+          description: 上游请求失败 | Upstream request failed
+      security:
+      - BearerAuth: []
+      summary: 测试注册服务代理 | Test a registered service proxy
+      tags:
+      - RegisteredService
+      x-addp-auth-mode: authenticated
+    patch:
+      description: 服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests
+        for the registering user with a first-party session
+      parameters:
+      - description: 注册服务 ID | Registered service ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 上游子路径 | Upstream subpath
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: 上游响应 | Upstream response
+          schema:
+            type: file
+        "401":
+          description: 需要认证 | Authentication required
+        "403":
+          description: 仅限登记人 | Registering user required
+        "404":
+          description: 注册服务不存在 | Registered service not found
+        "502":
+          description: 上游请求失败 | Upstream request failed
+      security:
+      - BearerAuth: []
+      summary: 测试注册服务代理 | Test a registered service proxy
+      tags:
+      - RegisteredService
+      x-addp-auth-mode: authenticated
+    post:
+      description: 服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests
+        for the registering user with a first-party session
+      parameters:
+      - description: 注册服务 ID | Registered service ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 上游子路径 | Upstream subpath
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: 上游响应 | Upstream response
+          schema:
+            type: file
+        "401":
+          description: 需要认证 | Authentication required
+        "403":
+          description: 仅限登记人 | Registering user required
+        "404":
+          description: 注册服务不存在 | Registered service not found
+        "502":
+          description: 上游请求失败 | Upstream request failed
+      security:
+      - BearerAuth: []
+      summary: 测试注册服务代理 | Test a registered service proxy
+      tags:
+      - RegisteredService
+      x-addp-auth-mode: authenticated
+    put:
+      description: 服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests
+        for the registering user with a first-party session
+      parameters:
+      - description: 注册服务 ID | Registered service ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 上游子路径 | Upstream subpath
+        in: path
+        name: path
+        required: true
+        type: string
+      responses:
+        "200":
+          description: 上游响应 | Upstream response
+          schema:
+            type: file
+        "401":
+          description: 需要认证 | Authentication required
+        "403":
+          description: 仅限登记人 | Registering user required
+        "404":
+          description: 注册服务不存在 | Registered service not found
+        "502":
+          description: 上游请求失败 | Upstream request failed
+      security:
+      - BearerAuth: []
+      summary: 测试注册服务代理 | Test a registered service proxy
+      tags:
+      - RegisteredService
+      x-addp-auth-mode: authenticated
   /catalog-resources/changes:
     get:
       description: 按不透明游标返回 QueryService 的最小检索摘要变化，仅供 Catalog 服务消费 | Return QueryService

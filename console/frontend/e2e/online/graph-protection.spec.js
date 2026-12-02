@@ -46,7 +46,7 @@ test('ordinary Service graph reader verifies the real page and original DTO addr
   })
   const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
   await expect(frame.locator('.graph-service-detail .endpoint')).toHaveText(`POST ${expected.dto_endpoint}`)
-  // Follow the unmodified absolute DTO address separately from the page's same-origin request.
+  // Follow the unmodified absolute DTO address separately from the page's authenticated request.
   try {
     const direct = await api.post(definition.endpoints.execute, { data: body })
     expect(direct.status()).toBe(protectedPhase ? 500 : 200)
@@ -56,7 +56,7 @@ test('ordinary Service graph reader verifies the real page and original DTO addr
     const pending = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === path)
     await runQuery.click()
     const executed = await pending
-    expect(new URL(executed.url()).origin).toBe(required('CONSOLE_URL'))
+    expect(executed.url()).toBe(definition.endpoints.execute)
     expect(executed.status()).toBe(protectedPhase ? 500 : 200)
     const payload = await executed.json()
     if (protectedPhase) {

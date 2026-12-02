@@ -18,7 +18,7 @@ test('a new preview clears previous rows and cursor metadata even when it fails 
     })
     const state = {
       previewSequence: 0,
-      service: { value: { service_name: 'metric', config_type: 'sql', named_parameters: [] } },
+      service: { value: { service_name: 'metric', endpoints: { rest_api: 'https://published.test/api/query/metric/query' }, config_type: 'sql', named_parameters: [] } },
       previewError: { value: 'previous failure' },
       previewData: { value: [{ subject_id: 'previous-person', value: 224 }] },
       previewLoading: { value: false },
@@ -55,7 +55,7 @@ test('a handled protection refusal stays visible without a runtime console error
     const error = { message: 'request failed', response: status ? { status, data: { error_code: code, error: 'controlled reason' } } : undefined }
     const state = {
       previewSequence: 0,
-      service: { value: { service_name: 'protected', named_parameters: [] } },
+      service: { value: { service_name: 'protected', endpoints: { rest_api: 'https://published.test/api/query/protected/query' }, named_parameters: [] } },
       previewError: { value: 'previous failure' },
       previewData: { value: [{ id: 'old-result' }] }, previewLoading: { value: false },
       previewPagination: { value: { hasMore: true, nextCursor: 'old-cursor' } },
@@ -217,7 +217,7 @@ async function pendingPreview() {
   const notices = []
   const state = {
     previewSequence: 0,
-    service: { value: { service_name: 'protected', version: 1, named_parameters: [] } },
+    service: { value: { service_name: 'protected', endpoints: { rest_api: 'https://published.test/api/query/protected/query' }, version: 1, named_parameters: [] } },
     previewError: { value: '' }, previewData: { value: [] }, previewLoading: { value: false },
     previewPagination: { value: { page: 1, pageSize: 20, cursors: [''], hasMore: false, nextCursor: '' } },
     queryUnavailable: { value: false }, previewNamedParameterValues: {}, buildPreviewRequest: () => ({}),

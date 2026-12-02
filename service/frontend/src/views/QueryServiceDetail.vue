@@ -370,6 +370,9 @@
         </div>
       </div>
 
+      <el-dialog v-model="featuresResultVisible" title="OGC API Features">
+        <pre>{{ featuresResult }}</pre>
+      </el-dialog>
       <div v-if="!isProtocolEnabled('rest_api') && !isProtocolEnabled('ogc_features')" class="no-endpoints">
         <el-empty :description="t('service.query.noProtocols')" />
       </div>
@@ -568,36 +571,11 @@ const filterableFields = computed(() => {
 })
 
 // 计算属性：服务端点
-const baseURL = computed(() => {
-  // 开发环境和生产环境的基础URL
-  return window.location.origin
-})
-
-const restApiEndpoint = computed(() => {
-  if (!service.value) return ''
-  return `${baseURL.value}/api/query/${service.value.service_name}/query`
-})
-
-const ogcFeaturesLandingPage = computed(() => {
-  if (!service.value) return ''
-  return `${baseURL.value}/ogc/features/${service.value.service_name}`
-})
-
-const ogcFeaturesCollections = computed(() => {
-  if (!service.value) return ''
-  return `${baseURL.value}/ogc/features/${service.value.service_name}/collections`
-})
-
-const ogcFeaturesConformance = computed(() => {
-  if (!service.value) return ''
-  return `${baseURL.value}/ogc/features/${service.value.service_name}/conformance`
-})
-
-const ogcFeaturesItems = computed(() => {
-  if (!service.value) return ''
-  // collectionId 使用服务名称
-  return `${baseURL.value}/ogc/features/${service.value.service_name}/collections/${service.value.service_name}/items?limit=10`
-})
+const restApiEndpoint = computed(() => service.value?.endpoints?.rest_api || '')
+const ogcFeaturesLandingPage = computed(() => service.value?.endpoints?.ogc_features || '')
+const ogcFeaturesCollections = computed(() => `${ogcFeaturesLandingPage.value}/collections`)
+const ogcFeaturesConformance = computed(() => `${ogcFeaturesLandingPage.value}/conformance`)
+const ogcFeaturesItems = computed(() => `${ogcFeaturesCollections.value}/${service.value?.service_name}/items?limit=10`)
 
 // 方法：检查协议是否启用
 const isProtocolEnabled = (protocolName) => {
@@ -643,8 +621,18 @@ const copyEndpoint = async (url) => {
 }
 
 // 方法：测试端点
-const testEndpoint = (url) => {
-  window.open(url, '_blank')
+const featuresResultVisible = ref(false)
+const featuresResult = ref('')
+const testEndpoint = async (url) => {
+  const definition = service.value
+  try {
+    const result = await queryServiceAPI.testFeatures(url)
+    if (service.value !== definition) return
+    featuresResult.value = JSON.stringify(result, null, 2)
+    featuresResultVisible.value = true
+  } catch (error) {
+    if (service.value === definition) ElMessage.error(error.response?.data?.error || error.message)
+  }
 }
 
 // 方法：测试 REST API
@@ -873,7 +861,7 @@ const loadPreviewData = async () => {
 	}
     const request = buildPreviewRequest()
 
-    const response = await queryServiceAPI.testQuery(definition.service_name, request)
+    const response = await queryServiceAPI.testQuery(definition.endpoints.rest_api, request)
     if (sequence !== previewSequence || definition !== service.value || queryUnavailable.value) return
 
     if (response && Array.isArray(response.data)) {

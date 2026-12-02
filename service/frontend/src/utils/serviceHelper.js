@@ -31,25 +31,6 @@ export function getEnabledProtocols(service) {
 }
 
 /**
- * 获取查询服务端点 URL
- * @param {Object} service - 查询服务对象
- * @param {String} baseURL - 基础 URL (默认为当前域名)
- * @returns {Object} 端点对象 {rest_api, ogc_features}
- */
-export function getQueryServiceEndpoints(service, baseURL = '') {
-  if (!service) return {}
-
-  const endpoints = {}
-  if (isProtocolEnabled(service, 'rest_api')) {
-    endpoints.rest_api = `${baseURL}/api/query/${service.service_name}/query`
-  }
-  if (isProtocolEnabled(service, 'ogc_features')) {
-    endpoints.ogc_features = `${baseURL}/ogc/features/${service.service_name}`
-  }
-  return endpoints
-}
-
-/**
  * 检查查询服务是否有几何字段
  * @param {Object} service - 查询服务对象
  * @returns {Boolean} 是否有几何字段
@@ -102,36 +83,6 @@ export function getProtocolText(protocolKey) {
     ogc_features: 'OGC API Features'
   }
   return protocolMap[protocolKey] || protocolKey
-}
-
-/**
- * 格式化查询服务的端点列表（用于详情页展示）
- * @param {Object} service - 查询服务对象
- * @param {String} baseURL - 基础 URL
- * @returns {Array} 端点列表 [{protocol, name, url, description}, ...]
- */
-export function formatServiceEndpoints(service, baseURL = '') {
-  const endpoints = []
-
-  if (isProtocolEnabled(service, 'rest_api')) {
-    endpoints.push({
-      protocol: 'rest_api',
-      name: 'REST API',
-      url: `${baseURL}/api/query/${service.service_name}/query`,
-      description: '结构化查询请求'
-    })
-  }
-
-  if (isProtocolEnabled(service, 'ogc_features')) {
-    endpoints.push({
-      protocol: 'ogc_features',
-      name: 'OGC API Features',
-      url: `${baseURL}/ogc/features/${service.service_name}`,
-      description: 'OGC API - Features Part 1: Core 1.0 标准'
-    })
-  }
-
-  return endpoints
 }
 
 export const SERVICE_NAME_PATTERN = /^[a-z0-9_-]+$/
@@ -200,4 +151,9 @@ export function getTileProtocolTypes(service) {
   if (service.protocols?.xyz?.enabled) types.push('xyz', 'wmts')
   if (service.protocols?.ogc_tiles?.enabled) types.push('ogc_api')
   return types
+}
+
+export function canTestOwnService(auth, service) {
+  return auth?.token?.type === 'first_party_access_token' && auth.principal?.type === 'user' &&
+    String(service?.created_by) === auth.principal.id && String(service?.tenant_id) === auth.context?.tenant_id
 }

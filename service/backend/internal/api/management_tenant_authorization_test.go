@@ -1,9 +1,12 @@
 package api
 
 import (
+	"github.com/addp/common/modulelifecycle"
+	"github.com/addp/service/internal/config"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	authmiddleware "github.com/addp/common/middleware/auth"
@@ -86,5 +89,74 @@ func TestGraphAndRegisteredManagementHideOtherTenants(t *testing.T) {
 		if title != "Theirs" {
 			t.Fatalf("other tenant %s changed to %q", table, title)
 		}
+	}
+}
+
+func TestRegisteredProxyRequiresRegisteringUser(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.RequestURI() != "/upstream?layer=roads" || r.Header.Get("Authorization") != "Bearer upstream-secret" ||
+			r.Header.Get("Cookie") != "" || r.Header.Get("X-API-Key") != "" {
+			t.Error("unexpected upstream path or credentials")
+		}
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Cache-Control", "public")
+		w.Header().Set("Set-Cookie", "upstream=session")
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer upstream.Close()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	for _, statement := range []string{
+		`ATTACH DATABASE ':memory:' AS service`,
+		`CREATE TABLE service.registered_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, created_by INTEGER, endpoint_url TEXT, auth_type TEXT, auth_config JSON)`,
+		`CREATE TABLE service.registered_service_layers (id INTEGER PRIMARY KEY, service_id INTEGER)`,
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Exec(`INSERT INTO service.registered_services VALUES(1, 7, 1, ?, 'bearer', CAST('{"token":"upstream-secret"}' AS BLOB))`, upstream.URL+"/upstream").Error; err != nil {
+		t.Fatal(err)
+	}
+	auth := newProtocolAuthSystemServer(t)
+	defer auth.Close()
+	cfg := &config.Config{}
+	cfg.SystemServiceURL = auth.URL
+	handler := NewRegisteredServiceHandler(service.NewRegisteredServiceService(repository.NewRegisteredServiceRepository(db), ""))
+	router := SetupRouter(cfg, db, nil, nil, nil, handler, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, modulelifecycle.NewStandalone("service"))
+	for _, test := range []struct {
+		token  string
+		status int
+	}{
+		{"", 401}, {"other-7", 403}, {"tenant-8", 403}, {"oauth-7", 403}, {"tenant-7", 202},
+	} {
+		req := httptest.NewRequest("GET", "/api/service/registered/proxy/1/?layer=roads", nil)
+		if test.token != "" {
+			req.Header.Set("Authorization", "Bearer "+test.token)
+		}
+		req.Header.Set("Cookie", "client=private")
+		req.Header.Set("X-API-Key", "caller-key")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != test.status {
+			t.Errorf("token %q: %d, want %d", test.token, w.Code, test.status)
+		}
+		if w.Code == http.StatusAccepted && (w.Header().Get("Access-Control-Allow-Origin") != "" ||
+			w.Header().Get("Set-Cookie") != "" || w.Header().Get("Cache-Control") != "private, no-store") {
+			t.Errorf("unexpected proxy response headers: %v", w.Header())
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream called %d times, want only the owner request", calls.Load())
 	}
 }

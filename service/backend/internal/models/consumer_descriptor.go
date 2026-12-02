@@ -43,6 +43,7 @@ type ConsumerServiceListResponse struct {
 // ConsumerDescriptor is the public, read-only service consumption contract.
 // It intentionally excludes management DTO fields and internal execution facts.
 type ConsumerDescriptor struct {
+	PublishedOrigin     string                       `json:"published_origin"`
 	SchemaVersion       string                       `json:"schema_version"`
 	Ref                 ConsumerServiceReference     `json:"ref"`
 	Title               string                       `json:"title"`

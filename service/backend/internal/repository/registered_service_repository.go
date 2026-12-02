@@ -22,7 +22,7 @@ func (r *RegisteredServiceRepository) Create(service *models.RegisteredService) 
 	return r.db.Create(service).Error
 }
 
-// GetByID 仅供公开代理端点按 ID 获取服务；租户管理 API 必须使用 GetByIDAndTenant。
+// GetByID 供注册代理解析记录后校验 Tenant 和登记人；租户管理 API 必须使用 GetByIDAndTenant。
 func (r *RegisteredServiceRepository) GetByID(id uint) (*models.RegisteredService, error) {
 	var service models.RegisteredService
 	err := r.db.Preload("Layers").Where("id = ?", id).First(&service).Error

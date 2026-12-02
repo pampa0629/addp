@@ -44,7 +44,7 @@ source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=1740
 export MONITOR_URL=http://127.0.0.1:8100 CONSOLE_URL=http://127.0.0.1:5170
 export SECURITY_URL=http://127.0.0.1:8194
-export ADDP_TILE_PUBLIC_ORIGIN=https://127.0.0.1:18446
+export ADDP_PUBLISHED_SERVICE_ORIGIN=https://127.0.0.1:18446
 export ADDP_ONLINE_PMTILES_PLATFORM_ORIGIN=http://127.0.0.1:18046
 export NODE_EXTRA_CA_CERTS="$ADDP_ONLINE_SECRET_DIR/tiles.crt"
 for port in 8046 18046 18446; do
@@ -90,7 +90,7 @@ run_logged docker run -d --name addp-pmtiles-nginx --network host \
   --mount "type=bind,source=$ADDP_ONLINE_SECRET_DIR/tiles.key,target=/fixture/tiles.key,readonly" \
   "$nginx_image"
 run_logged curl -sS --retry 5 --retry-connrefused --max-time 5 --cacert "$NODE_EXTRA_CA_CERTS" \
-  --output /dev/null "$ADDP_TILE_PUBLIC_ORIGIN/"
+  --output /dev/null "$ADDP_PUBLISHED_SERVICE_ORIGIN/"
 start_online_geopython_runtime "$RUNTIME_TAG"
 seed=seed
 roles=(source target)

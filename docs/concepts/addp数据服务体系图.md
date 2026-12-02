@@ -8,7 +8,7 @@
 
 平台控制面承载模块管理、服务定义与启停、消费方和授权管理。已发布服务数据面承载按发布契约执行查询或读取数据的请求，外部应用与 ADDP 页面按同一份发布契约消费。System 管理 API Consumer 与其凭据和服务授权，Service 按实际服务、Tenant、调用身份、发布状态、协议和数据保护条件做最终判定。Gateway 可在同一进程监听两个入口，数据面只注册明确的协议路由。发布端点使用部署指定的公开 origin。
 
-首期迁移 WMTS、XYZ、OGC Tiles，三个协议共用瓦片入口。Query、Graph、OGC Features 和注册服务代理仍按各自当前契约接入，后续逐项迁移。当前瓦片入口仅接受同租户发布人的第一方登录身份，用于发布后自测。外部应用鉴权由 IAM 后续接入，限流和计量另行实施。运行边界见 [Gateway 架构](../../gateway/docs/gateway架构说明.md#2-路由平面)。
+查询、图查询、OGC Features、瓦片和注册代理统一走服务调用入口（默认 8046）。瓦片仅供同租户发布人用第一方会话自测，注册代理仅供同租户登记人自测。其他协议沿用各自的调用规则。外部应用统一鉴权由 IAM 后续接入。[Gateway 路由平面](../../gateway/docs/gateway架构说明.md#2-路由平面)
 
 ## 目录
 
@@ -37,7 +37,7 @@ graph TB
     QS --> QS_OGC[OGC API Features 1.0<br/>/ogc/features/:serviceName/]
     QS -. 规划协议投影 .-> QS_WFS[WFS 2.0<br/>独立发布路由未挂载]
 
-    RS --> RS_PROXY[注册公开代理<br/>独立消费入口]
+    RS --> RS_PROXY[注册服务代理<br/>独立消费入口]
     RS --> RS_HEALTH[健康检查 + 自动刷新]
 
     TS --> TS_XYZ[XYZ Tiles<br/>/tiles/:name/:layer/:z/:x/:y.mvt]
@@ -201,7 +201,7 @@ graph TB
         ExtREST[外部 REST 服务]
     end
 
-    User[客户端] --> Proxy[注册公开代理<br/>独立消费入口]
+    User[客户端] --> Proxy[注册服务代理<br/>独立消费入口]
     Proxy --> RS
     RS --> ExtWMS & ExtWFS & ExtWMTS & ExtOGC & ExtXYZ & ExtREST
 
@@ -243,7 +243,7 @@ WMS / WFS / WMTS 读取 GetCapabilities 并将有限解析结果写入图层表�
 
 注册管理使用 `/api/v1/service/registered`，具体方法与 Permission 统一见[注册服务契约](../../service/docs/tables/registered_services表.md#健康管理与消费)。创建、刷新与图层解析边界见上文；上游健康检查和公开代理消费仍须独立验证。
 
-公开代理独立挂载 `ANY /api/service/registered/proxy/:id/*path`，不属于管理 API。当前 Gateway 未转发该路径，Service 直连成功或 DTO 展示代理 URL 不代表统一入口可达；上游凭据装配也不证明平台已校验调用者身份、租户范围或服务停用效果。完整边界见[外部服务入口与请求链路](../../service/docs/外部服务架构设计.md#当前入口与请求链路)及[代理验证](../../service/docs/testing/注册服务与代理.md#代理读取与错误)。
+Gateway 仅在服务调用入口转发 `/api/service/registered/proxy/:id/*path`。Service 校验登记人的第一方会话和 Tenant 后，才使用登记的凭据请求上游。[代理请求链路](../../service/docs/外部服务架构设计.md#当前入口与请求链路) · [代理验证](../../service/docs/testing/注册服务与代理.md#代理读取与错误)
 
 ### 自动化任务
 
@@ -344,7 +344,7 @@ graph TB
 | --- | --- |
 | 查询与要素协议 | 具体协议、当前挂载范围及 User / API Consumer 访问规则见[查询发布与执行](../../service/docs/architecture/查询发布与执行.md)，实际请求沿[查询与要素测试](../../service/docs/testing/查询与要素协议.md)验证。 |
 | XYZ、WMTS 与 OGC Tiles | 沿[瓦片入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)区分 Service / Gateway 直连与根 Nginx 统一入口；管理 API 可用不证明协议转发和元数据链接正确。 |
-| 注册服务公开代理 | 当前没有复用管理面的 Tenant 与 Permission 保证，消费授权、Gateway 转发与直连条件统一见[外部服务边界](../../service/docs/外部服务架构设计.md#认证租户与传输边界)；不能由上游认证成功推导平台消费授权成立。 |
+| 注册服务代理 | 登记人在当前 Tenant 使用第一方会话自测。上游认证配置与访问边界见[外部服务架构](../../service/docs/外部服务架构设计.md#认证租户与传输边界)。 |
 
 实际验证从[API 测试指南](../../service/docs/API测试指南.md#公共准备)确认部署、身份、入口和受控资源，再执行对应专题；报告分别记录直连、统一公开入口及客户端结果。路由存在、目录可见、配置保存、健康检查或 HTTP 200 不代替完整业务与 T4 验收；未实现、未运行、失败和跳过项分别说明。
 

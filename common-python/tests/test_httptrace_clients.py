@@ -86,7 +86,7 @@ async def test_registry_and_service_consumer_requests_use_configured_origins():
             return "addp_at_registry"
 
     registry = ModuleRegistryClient("http://system", TokenSource(), transport=httpx.MockTransport(handler))
-    consumer = ServiceConsumerClient("http://gateway", user_token="addp_at_user", transport=httpx.MockTransport(handler))
+    consumer = ServiceConsumerClient("http://gateway", "http://published", user_token="addp_at_user", transport=httpx.MockTransport(handler))
     try:
         with traced_request() as (parent, exporter):
             await registry.register(ModuleRegistration(module_name="agent", module_url="http://agent"))

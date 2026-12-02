@@ -31,12 +31,13 @@ type consumerEngineClient interface {
 }
 
 type ConsumerCatalogService struct {
-	systemClient consumerEngineClient
-	repo         consumerQueryServiceRepository
+	publishedOrigin string
+	systemClient    consumerEngineClient
+	repo            consumerQueryServiceRepository
 }
 
-func NewConsumerCatalogService(repo *repository.QueryServiceRepository, systemClient *client.SystemClient) *ConsumerCatalogService {
-	return &ConsumerCatalogService{repo: repo, systemClient: systemClient}
+func NewConsumerCatalogService(repo *repository.QueryServiceRepository, systemClient *client.SystemClient, publishedOrigin string) *ConsumerCatalogService {
+	return &ConsumerCatalogService{repo: repo, systemClient: systemClient, publishedOrigin: publishedOrigin}
 }
 
 func (s *ConsumerCatalogService) ListQueryServices(ctx context.Context, filter models.ConsumerServiceListFilter) ([]models.ConsumerServiceSummary, int64, error) {
@@ -73,7 +74,12 @@ func (s *ConsumerCatalogService) GetQueryService(ctx context.Context, tenantID, 
 	if err != nil {
 		return nil, err
 	}
-	return BuildQueryConsumerDescriptor(service, supported)
+	descriptor, err := BuildQueryConsumerDescriptor(service, supported)
+	if err != nil {
+		return nil, err
+	}
+	descriptor.PublishedOrigin = s.publishedOrigin
+	return descriptor, nil
 }
 
 func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains bool) (*models.ConsumerDescriptor, error) {

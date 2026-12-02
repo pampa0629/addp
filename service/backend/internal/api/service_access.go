@@ -42,6 +42,13 @@ func requireJSONServiceAccess(c *gin.Context, publicAccess bool, serviceTenantID
 	return false
 }
 
+// Protocol routes require authenticated middleware before checking the publisher identity.
+func firstPartyUser(c *gin.Context) (uint, uint, bool) {
+	auth, ok := authMiddleware.AuthContextFromGin(c)
+	tenantID, userID := tenantIDValue(c), userIDValue(c)
+	return tenantID, userID, ok && auth.Token.Type == "first_party_access_token" && tenantID != 0 && userID != 0
+}
+
 type tileProtocol string
 
 const (
@@ -63,12 +70,8 @@ func publishedTileService(c *gin.Context, lookup tileServiceLookup, protocol til
 		return nil, false
 	}
 
-	auth, ok := authMiddleware.AuthContextFromGin(c)
+	tenantID, userID, ok := firstPartyUser(c)
 	if !ok {
-		return reject(http.StatusUnauthorized, "Unauthorized", servicei18n.MsgAuthenticationRequired)
-	}
-	tenantID, userID := tenantIDValue(c), userIDValue(c)
-	if auth.Token.Type != "first_party_access_token" || userID == 0 || tenantID == 0 {
 		return reject(http.StatusForbidden, "Forbidden", commoni18n.MsgForbidden)
 	}
 	name := c.Param("serviceName")

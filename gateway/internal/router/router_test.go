@@ -9,6 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/addp/common/modulelifecycle"
+	"github.com/addp/gateway/internal"
+	"github.com/addp/gateway/internal/config"
 	"github.com/addp/gateway/internal/proxy"
 	"github.com/gin-gonic/gin"
 )
@@ -109,8 +112,7 @@ func TestQueryServiceRouteProxiesCanonicalPostOnly(t *testing.T) {
 	discovery := &fakeModuleProxyLookup{proxies: map[string]*proxy.ServiceProxy{
 		"service": proxy.NewServiceProxy(upstream.URL),
 	}}
-	r := gin.New()
-	r.POST("/api/query/:serviceName/query", registeredModuleHandler("service", discovery))
+	r := newPublishedRouter(registeredModuleHandler("service", discovery), func(c *gin.Context) { c.Next() })
 	gateway := httptest.NewServer(r)
 	defer gateway.Close()
 
@@ -209,30 +211,46 @@ func TestCatalogReadSwitchesOnlyBeforeDispatch(t *testing.T) {
 	}
 }
 
-func TestTileListenerRoutesOnlyPublishedTileProtocols(t *testing.T) {
-	read := func(c *gin.Context) {
-		c.String(http.StatusOK, c.Param("serviceName"))
-	}
-	r := newTileRouter(read, func(c *gin.Context) { c.Next() })
-	for _, path := range []string{"/wmts/example", "/tiles/example/roads/0/0/0.mvt", "/ogc/tiles/example/tiles/roads/WebMercatorQuad/0/0/0"} {
-		response := httptest.NewRecorder()
-		r.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
-		if response.Code != http.StatusOK || response.Body.String() != "example" {
-			t.Fatalf("%s: status %d, body %q", path, response.Code, response.Body.String())
+func TestPublishedListenerIsolation(t *testing.T) {
+	read := func(c *gin.Context) { c.Status(http.StatusOK) }
+	published := newPublishedRouter(read, func(c *gin.Context) { c.Next() })
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(202) }))
+	defer upstream.Close()
+	platform := newPlatformRouter(&config.Config{SystemServiceURL: upstream.URL}, internal.NewModuleDiscovery(nil), modulelifecycle.NewStandalone("gateway"))
+	platformHTTP := httptest.NewServer(platform)
+	defer platformHTTP.Close()
+	publishedHTTP := httptest.NewServer(published)
+	defer publishedHTTP.Close()
+	check := func(server *httptest.Server, method, path string, want int) {
+		t.Helper()
+		req, err := http.NewRequest(method, server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		response = httptest.NewRecorder()
-		r.ServeHTTP(response, httptest.NewRequest(http.MethodOptions, path, nil))
-		if response.Code != http.StatusNoContent || response.Header().Get("Access-Control-Allow-Origin") != "*" {
-			t.Fatalf("%s: preflight status %d, headers %v", path, response.Code, response.Header())
+		response, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("%s %s = %d, want %d", method, path, response.StatusCode, want)
 		}
 	}
-	for _, path := range []string{"/", "/api/v1/system/auth/context", "/api/v1/service/tile/1", "/api/query/example/query", "/ogc/features/example"} {
-		for _, method := range []string{http.MethodGet, http.MethodOptions, http.MethodPost} {
-			response := httptest.NewRecorder()
-			r.ServeHTTP(response, httptest.NewRequest(method, path, nil))
-			if response.Code != http.StatusNotFound {
-				t.Fatalf("%s %s: status %d", method, path, response.Code)
-			}
+	check(platformHTTP, "GET", "/api/v1/system/auth/context", 202)
+	for _, route := range []struct{ method, path string }{
+		{"POST", "/api/query/example/query"}, {"POST", "/api/gquery/example"},
+		{"GET", "/ogc/features/example/collections/roads/items"},
+		{"PATCH", "/api/service/registered/proxy/1/layer"}, {"GET", "/wmts/example"},
+		{"GET", "/tiles/example/roads/0/0/0.mvt"}, {"GET", "/ogc/tiles/example/tiles/roads/WebMercatorQuad/0/0/0"},
+	} {
+		check(publishedHTTP, route.method, route.path, 200)
+		check(publishedHTTP, "OPTIONS", route.path, 204)
+		check(platformHTTP, route.method, route.path, 404)
+		check(platformHTTP, "OPTIONS", route.path, 404)
+	}
+	for _, path := range []string{"/", "/api/v1/service/tile/1", "/api/v1/system/auth/context", "/api/query/example"} {
+		for _, method := range []string{"GET", "POST", "OPTIONS"} {
+			check(publishedHTTP, method, path, 404)
 		}
 	}
 }

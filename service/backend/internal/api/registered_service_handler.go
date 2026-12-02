@@ -325,7 +325,25 @@ func (h *RegisteredServiceHandler) HealthCheck(c *gin.Context) {
 }
 
 // ProxyService 代理转发外部服务请求
-// ANY /api/service/proxy/:id/*path
+// @Summary 测试注册服务代理 | Test a registered service proxy
+// @Description 服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests for the registering user with a first-party session
+// @Tags RegisteredService
+// @Security BearerAuth
+// @Param id path int true "注册服务 ID | Registered service ID"
+// @Param path path string true "上游子路径 | Upstream subpath"
+// @Success 200 {file} binary "上游响应 | Upstream response"
+// @Failure 401 "需要认证 | Authentication required"
+// @Failure 403 "仅限登记人 | Registering user required"
+// @Failure 404 "注册服务不存在 | Registered service not found"
+// @Failure 502 "上游请求失败 | Upstream request failed"
+// @x-addp-auth-mode "authenticated"
+// @Router /api/service/registered/proxy/{id}/{path} [get]
+// @Router /api/service/registered/proxy/{id}/{path} [post]
+// @Router /api/service/registered/proxy/{id}/{path} [put]
+// @Router /api/service/registered/proxy/{id}/{path} [patch]
+// @Router /api/service/registered/proxy/{id}/{path} [delete]
+// @Router /api/service/registered/proxy/{id}/{path} [head]
+// @Router /api/service/registered/proxy/{id}/{path} [options]
 func (h *RegisteredServiceHandler) ProxyService(c *gin.Context) {
 	idStr := c.Param("id")
 	id, err := strconv.ParseUint(idStr, 10, 32)
@@ -334,14 +352,19 @@ func (h *RegisteredServiceHandler) ProxyService(c *gin.Context) {
 		return
 	}
 
-	// 获取租户 ID 和用户 ID（用于审计，如果没有认证则为 0）
-	tenantID := tenantIDValue(c)
-	userID := userIDValue(c)
+	c.Header("Cache-Control", "private, no-store")
+	tenantID, userID, ok := firstPartyUser(c)
+	if !ok {
+		c.Status(http.StatusForbidden)
+		return
+	}
 
 	// 代理请求到外部服务
 	err = h.svc.ProxyServiceRequest(uint(id), tenantID, userID, c)
 	if err != nil {
-		if errors.Is(err, commonapi.ErrNotFound) {
+		if errors.Is(err, commonapi.ErrForbidden) {
+			c.Status(http.StatusForbidden)
+		} else if errors.Is(err, commonapi.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Service not found"})
 		} else {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "Proxy request failed: " + err.Error()})

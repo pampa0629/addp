@@ -80,6 +80,27 @@ for (const [button, entry] of [['查询服务管理', entries[0]], ['注册服�
   })
 }
 
+test('only the registering user tests the published proxy using the first-party session', async ({ page }) => {
+  const endpoint = 'https://published.example.test/api/service/registered/proxy/49/'
+  const definition = { ...registered, created_by: 3, tenant_id: 7, endpoints: { proxy: endpoint } }
+  let calls = 0
+  await page.route('**/api/v1/service/registered/49', route => route.fulfill({ json: definition }))
+  await page.route(endpoint, route => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-publisher-token')
+    calls++
+    return route.fulfill({ status: 202, body: 'accepted' })
+  })
+  await page.goto(`${standaloneURL}#/services/49`)
+  const testProxy = page.getByRole('button', { name: '测试', exact: true })
+  await testProxy.click()
+  await expect(page.locator('output')).toHaveText('HTTP 202')
+  expect(calls).toBe(1)
+  definition.created_by = 4
+  await page.reload()
+  await expect(page.getByText(endpoint, { exact: true })).toBeVisible()
+  await expect(testProxy).toHaveCount(0)
+})
+
 test('registered catalog card opens the real detail under the registry menu and returns to its canonical list', async ({ page }) => {
   await page.goto(`${hostURL}#/service/catalog`)
   const frame = await expectEmbedded(page, entries[4])

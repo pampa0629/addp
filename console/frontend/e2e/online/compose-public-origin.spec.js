@@ -197,7 +197,8 @@ test.describe('production public login', () => {
       const responseFor = (tab, path, method = 'GET', documentPath) => tab.waitForResponse(response => {
         const url = new URL(response.url())
         const request = response.request()
-        if (url.origin !== origin || url.pathname !== path || request.method() !== method) return false
+        const expectedOrigin = path === published?.query_path ? process.env.ADDP_PUBLISHED_SERVICE_ORIGIN : origin
+        if (url.origin !== expectedOrigin || url.pathname !== path || request.method() !== method) return false
         const referer = request.headers().referer
         return !documentPath || Boolean(referer && new URL(referer).pathname === documentPath)
       }, { timeout: 20000 })

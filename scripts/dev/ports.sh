@@ -4,7 +4,7 @@
 addp_dev_port_specs() {
   cat <<'EOF'
 gateway GATEWAY_PORT 8000
-gateway-tiles GATEWAY_TILE_PORT 8046
+gateway-published GATEWAY_PUBLISHED_PORT 8046
 system SYSTEM_BACKEND_PORT 8180
 manager MANAGER_BACKEND_PORT 8081
 meta META_BACKEND_PORT 8082
@@ -86,7 +86,7 @@ addp_dev_owned_listener() {
   local name="$1" port="$2" pidfile owner listener listeners
   pidfile="${ROOT_DIR}/.dev-pids/${name}.pid"
   case "$name" in
-    gateway-tiles) pidfile="${ROOT_DIR}/.dev-pids/gateway.pid" ;;
+    gateway-published) pidfile="${ROOT_DIR}/.dev-pids/gateway.pid" ;;
     supermap-workflow|jupyter-api-server)
       local container="${name}-engine" labels mapping mode
       [ "$name" != jupyter-api-server ] || container=jupyter-engine
@@ -211,7 +211,7 @@ addp_dev_load_saved_ports() {
 addp_dev_apply_endpoints() {
   local host="${SERVICE_HOST:-localhost}" name variable preferred origin port origin_url origins="${ALLOWED_ORIGINS:-}"
   export PUBLIC_API_URL="http://${host}:${GATEWAY_PORT:-8000}"
-  export ADDP_TILE_PUBLIC_ORIGIN="${ADDP_TILE_PUBLIC_ORIGIN:-http://${host}:${GATEWAY_TILE_PORT:-8046}}"
+  export ADDP_PUBLISHED_SERVICE_ORIGIN="${ADDP_PUBLISHED_SERVICE_ORIGIN:-http://${host}:${GATEWAY_PUBLISHED_PORT:-8046}}"
   export CONSOLE_URL="http://${host}:${CONSOLE_FE_PORT:-5170}"
   export MONITOR_CONSOLE_BASE_URL="$CONSOLE_URL"
   export VITE_ADDP_GATEWAY_PORT="${GATEWAY_PORT:-8000}"

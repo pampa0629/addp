@@ -10,7 +10,7 @@ import (
 
 type Config struct {
 	Port             string
-	TileListen       string
+	PublishedListen  string
 	Env              string
 	SystemServiceURL string
 
@@ -44,7 +44,7 @@ func Load() *Config {
 
 	return &Config{
 		Port:             port,
-		TileListen:       net.JoinHostPort("", getEnv("GATEWAY_TILE_PORT", "8046")),
+		PublishedListen:  net.JoinHostPort("", getEnv("GATEWAY_PUBLISHED_PORT", "8046")),
 		Env:              getEnv("ENV", "development"),
 		SystemServiceURL: getEnv("SYSTEM_URL", "http://localhost:8180"),
 

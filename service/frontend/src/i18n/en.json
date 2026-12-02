@@ -635,7 +635,7 @@
       "updatedAt": "Updated At",
       "originalEndpoint": "Original Endpoint",
       "proxyEndpoint": "Proxy Endpoint",
-      "proxyHelp": "Access via ADDP proxy, supports auth and auditing",
+      "proxyHelp": "Only the user who registered this service can test its proxy with their ADDP session.",
       "authCredentials": "Auth Credentials",
       "configured": "Configured",
       "healthStatusTitle": "Health Status",

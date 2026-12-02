@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/infra/database/dbtypes"
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/repository"
@@ -844,7 +845,7 @@ func (s *RegisteredServiceService) buildEndpoints(service *models.RegisteredServ
 	endpoints := make(map[string]string)
 
 	// 代理端点
-	endpoints["proxy"] = fmt.Sprintf("%s/api/service/registered/proxy/%d", s.baseURL, service.ID)
+	endpoints["proxy"] = fmt.Sprintf("%s/api/service/registered/proxy/%d/", s.baseURL, service.ID)
 
 	// 原始端点
 	endpoints["original"] = service.EndpointURL
@@ -861,17 +862,21 @@ func (s *RegisteredServiceService) ProxyServiceRequest(serviceID uint, tenantID 
 		return fmt.Errorf("failed to get service: %w", err)
 	}
 
+	if service.TenantID != tenantID || service.CreatedBy != userID {
+		return commonapi.ErrForbidden
+	}
+
 	// 2. 获取请求路径
 	path := c.Param("path")
 
 	// 3. 构建目标 URL
 	targetURL := service.EndpointURL
-	if path != "" {
-		targetURL = targetURL + path
+	if path != "" && path != "/" {
+		targetURL = strings.TrimRight(targetURL, "/") + path
 	}
 
 	// 4. 创建代理请求
-	proxyReq, err := http.NewRequest(c.Request.Method, targetURL, nil)
+	proxyReq, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, targetURL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create proxy request: %w", err)
 	}
@@ -892,7 +897,7 @@ func (s *RegisteredServiceService) ProxyServiceRequest(serviceID uint, tenantID 
 	// 7. 复制客户端请求头（过滤掉某些敏感头）
 	for key, values := range c.Request.Header {
 		// 跳过某些不应该传递的头
-		if key == "Authorization" || key == "Host" || key == "Cookie" {
+		if strings.EqualFold(key, "X-API-Key") || key == "Authorization" || key == "Host" || key == "Cookie" {
 			continue
 		}
 		for _, value := range values {
@@ -920,12 +925,14 @@ func (s *RegisteredServiceService) ProxyServiceRequest(serviceID uint, tenantID 
 	responseTime := time.Since(startTime).Milliseconds()
 
 	// 10. 记录审计日志（异步）
-	go func() {
-		s.logProxyRequest(serviceID, tenantID, userID, c.Request.Method, targetURL, resp.StatusCode, responseTime)
-	}()
+	go s.logProxyRequest(serviceID, tenantID, userID, c.Request.Method, targetURL, resp.StatusCode, responseTime)
 
 	// 11. 复制响应头到客户端
 	for key, values := range resp.Header {
+		// Gateway owns CORS for the published origin.
+		if key == "Cache-Control" || key == "Set-Cookie" || strings.HasPrefix(key, "Access-Control-") {
+			continue
+		}
 		for _, value := range values {
 			c.Header(key, value)
 		}

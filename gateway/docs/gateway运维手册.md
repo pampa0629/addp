@@ -17,7 +17,7 @@ curl -i "${GATEWAY_ORIGIN:?设置实际 Gateway origin}/health/ready"
 
 ## 瓦片协议入口核对
 
-先按[Service 入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)区分直连 Service Backend、直连 Gateway 与根 Nginx 统一入口。仓库根 Nginx 尚未转发 `/wmts`、`/tiles`、`/ogc/tiles`，这些路径落入指向 Console 的 `/`；给协议 URL 添加 `/api` 不能视为已挂载的替代入口。
+先按[Service 入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)区分直连 Service Backend、直连 Gateway 与根 Nginx 统一入口。生产根 Nginx 将服务调用端口转发至 Gateway 独立监听。使用 `ADDP_PUBLISHED_SERVICE_ORIGIN` 核对返回的端点。
 
 实际验收统一沿[公开入口核对](../../service/docs/testing/瓦片协议.md#元数据链接与公开入口核对)，分别留存原始元数据链接、各入口响应和客户端访问结果。直连成功不证明公开入口可达；HTTP 200 可能是 Console 页面，健康或配置检查通过也不能代替 XML/JSON 元数据、实际瓦片及 HTTPS 链路验收。未运行项单独注明。
 
@@ -30,7 +30,7 @@ curl -i \
   -H "X-API-Key: ${API_CONSUMER_CREDENTIAL:?设置测试消费凭据}" \
   -H 'Content-Type: application/json' \
   -d '{"page":{"limit":1},"format":"json"}' \
-  "${GATEWAY_ORIGIN:?设置实际 Gateway origin}/api/query/${QUERY_SERVICE_NAME:?设置真实服务程序标识}/query"
+  "${ADDP_PUBLISHED_SERVICE_ORIGIN:?设置服务调用入口}/api/query/${QUERY_SERVICE_NAME:?设置真实服务程序标识}/query"
 ```
 
 | 状态 | 当前响应与排查方向 |

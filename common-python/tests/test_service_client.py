@@ -52,6 +52,7 @@ def descriptor_payload(
         }
     return {
         "schema_version": "addp.service_consumer/v1",
+        "published_origin": "http://published",
         "ref": {"service_type": "query", "service_id": 41},
         "title": "Generic records",
         "description": "Contract fixture without domain assumptions",
@@ -156,7 +157,7 @@ async def test_lists_catalog_and_freezes_descriptor_fingerprint():
         return httpx.Response(200, json=descriptor_payload())
 
     client = ServiceConsumerClient(
-        "http://gateway",
+        "http://gateway", "http://published",
         user_token="user-access-token",
         transport=httpx.MockTransport(handler),
     )
@@ -190,7 +191,7 @@ async def test_descriptor_rejects_changed_fingerprint_and_cross_origin_operation
         return httpx.Response(200, json=responses.pop(0))
 
     client = ServiceConsumerClient(
-        "http://gateway",
+        "http://gateway", "http://published",
         user_token="user-access-token",
         transport=httpx.MockTransport(handler),
     )
@@ -209,7 +210,7 @@ async def test_executes_only_descriptor_query_operation_with_canonical_body():
     descriptor = ConsumerDescriptor.model_validate(descriptor_payload())
 
     async def handler(request):
-        assert request.url.path == "/api/query/generic_records/query"
+        assert str(request.url) == "http://published/api/query/generic_records/query"
         assert request.method == "POST"
         assert request.headers["Authorization"] == "Bearer user-access-token"
         assert request.headers["X-ADDP-Query-Intent"] == "query"
@@ -231,7 +232,7 @@ async def test_executes_only_descriptor_query_operation_with_canonical_body():
         )
 
     client = ServiceConsumerClient(
-        "http://gateway",
+        "http://gateway", "http://published",
         user_token="user-access-token",
         transport=httpx.MockTransport(handler),
     )
@@ -243,6 +244,8 @@ async def test_executes_only_descriptor_query_operation_with_canonical_body():
         page=QueryPageRequest(limit=2),
     )
     try:
+        with pytest.raises(ServiceConsumerContractError, match="configured origin"):
+            await client.execute_query(descriptor.model_copy(update={"published_origin": "https://wrong.example"}), request)
         result = await client.execute_query(descriptor, request)
     finally:
         await client.close()
@@ -280,7 +283,7 @@ async def test_iterates_query_pages_with_opaque_cursor_and_stable_service_versio
         )
 
     client = ServiceConsumerClient(
-        "http://gateway",
+        "http://gateway", "http://published",
         user_token="user-access-token",
         transport=httpx.MockTransport(handler),
     )
@@ -319,7 +322,7 @@ async def test_cli_session_refreshes_once_after_unauthorized(monkeypatch):
 
     monkeypatch.setattr("addp_common.oauth.refresh_access_token", load_token)
     client = ServiceConsumerClient.from_cli_session(
-        "http://gateway",
+        "http://gateway", "http://published",
         transport=httpx.MockTransport(handler),
     )
     try:
@@ -337,7 +340,7 @@ async def test_preserves_stable_service_api_error():
         return httpx.Response(403, json={"error": "Forbidden", "error_code": "permission_denied"})
 
     client = ServiceConsumerClient(
-        "http://gateway",
+        "http://gateway", "http://published",
         user_token="user-access-token",
         transport=httpx.MockTransport(handler),
     )
@@ -367,14 +370,14 @@ def test_rejects_query_operation_path_traversal():
 
 def test_rejects_ambiguous_or_missing_authentication_source():
     with pytest.raises(ValueError, match="exactly one"):
-        ServiceConsumerClient("http://gateway")
+        ServiceConsumerClient("http://gateway", "http://published")
 
     async def load_token():
         return "user-access-token"
 
     with pytest.raises(ValueError, match="exactly one"):
         ServiceConsumerClient(
-            "http://gateway",
+            "http://gateway", "http://published",
             user_token="user-access-token",
             _token_loader=load_token,
         )

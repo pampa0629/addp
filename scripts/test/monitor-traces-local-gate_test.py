@@ -1164,11 +1164,11 @@ class NginxRouteContractTests(unittest.TestCase):
             if args[0]=='exec':
                 if args[2]=='sh':
                     if 'n=0;' in args[-1]:return '/route-ready'
-                    if args[-2]=='_':return 'HTTP/1.1 404 Not Found\n'
+                    if args[-2]=='_' or ':8046/api/v1/' in args[-1]:return 'HTTP/1.1 404 Not Found\n'
                     return 'HTTP/1.1 502 Bad Gateway\n'
                 url=urllib.parse.urlsplit(args[-1]);path=url.path
                 if path.startswith('/module-ui/'):path='/'+path.split('/',3)[3]
-                prefix='tiles:' if url.port==8046 else ''
+                prefix='published:' if url.port==8046 else ''
                 return prefix+path+('?' + url.query if url.query and not strip_query else '')
             raise AssertionError(args)
         life.docker=docker
@@ -1177,7 +1177,7 @@ class NginxRouteContractTests(unittest.TestCase):
     def test_real_probe_is_bounded_isolated_and_rejects_missing_modules(self):
         with tempfile.TemporaryDirectory() as directory:
             life,calls=self.probe(directory);m.verify_nginx_routes(life,'sha256:product-nginx')
-            self.assertEqual(life.nginx_route_assertions,{'uri_and_query_cases':11,'missing_module_502':True,'selected_module_remains_readable':True,'tile_listener_isolated':True})
+            self.assertEqual(life.nginx_route_assertions,{'uri_and_query_cases':11,'missing_module_502':True,'selected_module_remains_readable':True,'published_listener_isolated':True})
             self.assertEqual(life.sample.call_count,2)
             self.assertIn('--internal',calls[0])
             for args in (call for call in calls if call[0]=='run'):

@@ -263,6 +263,351 @@
                 "x-addp-auth-mode": "public"
             }
         },
+        "/api/service/registered/proxy/{id}/{path}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests for the registering user with a first-party session",
+                "tags": [
+                    "RegisteredService"
+                ],
+                "summary": "测试注册服务代理 | Test a registered service proxy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "注册服务 ID | Registered service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上游子路径 | Upstream subpath",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上游响应 | Upstream response",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "401": {
+                        "description": "需要认证 | Authentication required"
+                    },
+                    "403": {
+                        "description": "仅限登记人 | Registering user required"
+                    },
+                    "404": {
+                        "description": "注册服务不存在 | Registered service not found"
+                    },
+                    "502": {
+                        "description": "上游请求失败 | Upstream request failed"
+                    }
+                },
+                "x-addp-auth-mode": "authenticated"
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests for the registering user with a first-party session",
+                "tags": [
+                    "RegisteredService"
+                ],
+                "summary": "测试注册服务代理 | Test a registered service proxy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "注册服务 ID | Registered service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上游子路径 | Upstream subpath",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上游响应 | Upstream response",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "401": {
+                        "description": "需要认证 | Authentication required"
+                    },
+                    "403": {
+                        "description": "仅限登记人 | Registering user required"
+                    },
+                    "404": {
+                        "description": "注册服务不存在 | Registered service not found"
+                    },
+                    "502": {
+                        "description": "上游请求失败 | Upstream request failed"
+                    }
+                },
+                "x-addp-auth-mode": "authenticated"
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests for the registering user with a first-party session",
+                "tags": [
+                    "RegisteredService"
+                ],
+                "summary": "测试注册服务代理 | Test a registered service proxy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "注册服务 ID | Registered service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上游子路径 | Upstream subpath",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上游响应 | Upstream response",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "401": {
+                        "description": "需要认证 | Authentication required"
+                    },
+                    "403": {
+                        "description": "仅限登记人 | Registering user required"
+                    },
+                    "404": {
+                        "description": "注册服务不存在 | Registered service not found"
+                    },
+                    "502": {
+                        "description": "上游请求失败 | Upstream request failed"
+                    }
+                },
+                "x-addp-auth-mode": "authenticated"
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests for the registering user with a first-party session",
+                "tags": [
+                    "RegisteredService"
+                ],
+                "summary": "测试注册服务代理 | Test a registered service proxy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "注册服务 ID | Registered service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上游子路径 | Upstream subpath",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上游响应 | Upstream response",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "401": {
+                        "description": "需要认证 | Authentication required"
+                    },
+                    "403": {
+                        "description": "仅限登记人 | Registering user required"
+                    },
+                    "404": {
+                        "description": "注册服务不存在 | Registered service not found"
+                    },
+                    "502": {
+                        "description": "上游请求失败 | Upstream request failed"
+                    }
+                },
+                "x-addp-auth-mode": "authenticated"
+            },
+            "options": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests for the registering user with a first-party session",
+                "tags": [
+                    "RegisteredService"
+                ],
+                "summary": "测试注册服务代理 | Test a registered service proxy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "注册服务 ID | Registered service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上游子路径 | Upstream subpath",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上游响应 | Upstream response",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "401": {
+                        "description": "需要认证 | Authentication required"
+                    },
+                    "403": {
+                        "description": "仅限登记人 | Registering user required"
+                    },
+                    "404": {
+                        "description": "注册服务不存在 | Registered service not found"
+                    },
+                    "502": {
+                        "description": "上游请求失败 | Upstream request failed"
+                    }
+                },
+                "x-addp-auth-mode": "authenticated"
+            },
+            "head": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests for the registering user with a first-party session",
+                "tags": [
+                    "RegisteredService"
+                ],
+                "summary": "测试注册服务代理 | Test a registered service proxy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "注册服务 ID | Registered service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上游子路径 | Upstream subpath",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上游响应 | Upstream response",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "401": {
+                        "description": "需要认证 | Authentication required"
+                    },
+                    "403": {
+                        "description": "仅限登记人 | Registering user required"
+                    },
+                    "404": {
+                        "description": "注册服务不存在 | Registered service not found"
+                    },
+                    "502": {
+                        "description": "上游请求失败 | Upstream request failed"
+                    }
+                },
+                "x-addp-auth-mode": "authenticated"
+            },
+            "patch": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "服务调用入口使用登记人的第一方会话转发请求到已配置上游 | The published ingress forwards requests for the registering user with a first-party session",
+                "tags": [
+                    "RegisteredService"
+                ],
+                "summary": "测试注册服务代理 | Test a registered service proxy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "注册服务 ID | Registered service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上游子路径 | Upstream subpath",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上游响应 | Upstream response",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "401": {
+                        "description": "需要认证 | Authentication required"
+                    },
+                    "403": {
+                        "description": "仅限登记人 | Registering user required"
+                    },
+                    "404": {
+                        "description": "注册服务不存在 | Registered service not found"
+                    },
+                    "502": {
+                        "description": "上游请求失败 | Upstream request failed"
+                    }
+                },
+                "x-addp-auth-mode": "authenticated"
+            }
+        },
         "/catalog-resources/changes": {
             "get": {
                 "security": [
@@ -5315,6 +5660,9 @@
                 },
                 "output_contract": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.TabularOutputContract"
+                },
+                "published_origin": {
+                    "type": "string"
                 },
                 "ref": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerServiceReference"

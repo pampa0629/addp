@@ -222,7 +222,7 @@ const runTest = async () => {
   testResult.value = null
   testError.value = ''
   try {
-    const result = await graphApi.executeQuery(service.value.service_name, {
+    const result = await graphApi.executeQuery(service.value.endpoints.execute, {
       parameters: { ...testParams.value },
       page: testPage.value,
       page_size: testPageSize.value

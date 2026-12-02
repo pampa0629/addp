@@ -812,7 +812,7 @@ registry = subprocess.check_output(
     text=True,
 )
 port_specs = [entry.split() for entry in registry.splitlines()]
-assert ['gateway-tiles', 'GATEWAY_TILE_PORT', '8046'] in port_specs, port_specs
+assert ['gateway-published', 'GATEWAY_PUBLISHED_PORT', '8046'] in port_specs, port_specs
 port_variables = {variable for _, variable, _ in port_specs}
 ports_by_name = {name: port for name, _, port in port_specs}
 manager_ports = [ports_by_name[name] for name in ('manager', 'manager-frontend', 'raster-mosaic-runtime')]

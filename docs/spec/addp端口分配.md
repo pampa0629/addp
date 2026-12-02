@@ -164,8 +164,8 @@ System 连接测试只验证发起方在当时配置下的连接结果；其他 
 | **Nginx Gateway**     | **80**   | **80**      | **统一入口 (推荐)**        |
 | **Console Frontend**   | **5170** | 80 | **经 Nginx 路径访问** |
 | Gateway               | 8000     | 8000        | API Gateway (后端路由)     |
-| Gateway 瓦片监听       | 8046     | 8046        | 开发用 `GATEWAY_TILE_PORT`，Compose 仅容器网络可达 |
-| Nginx 瓦片入口         | —        | 8046        | Compose 宿主机映射 `NGINX_TILE_PORT`，默认回环 8046 |
+| Gateway 服务调用监听       | 8046     | 8046        | 开发用 `GATEWAY_PUBLISHED_PORT`，Compose 仅容器网络可达 |
+| Nginx 服务调用入口         | —        | 8046        | Compose 宿主机映射 `NGINX_PUBLISHED_PORT`，默认回环 8046 |
 | System Backend        | 8180     | 8180        | 认证、用户、日志 |
 | System Frontend       | 5173     | 80 | 经 Nginx 路径访问                   |
 | Manager Backend       | 8081     | 8081        | 数据源、文件               |
@@ -256,7 +256,7 @@ Console 与各模块 Frontend 的开发首选端口统一见[端口分配](#端�
 
 | 部署方式 | 宿主机端口 | 公开访问入口 |
 | --- | --- | --- |
-| 根 `docker-compose.yml`（`addp-platform`） | 模块 Frontend 不单独发布端口，Nginx 通过 `NGINX_PORT`、`NGINX_TILE_PORT` 分别发布平台与瓦片入口；模块间使用容器网络与固定内部端口。 | Console、模块页面与平台 API 使用 `ADDP_PUBLIC_ORIGIN`，WMTS、XYZ、OGC Tiles 使用 `ADDP_TILE_PUBLIC_ORIGIN`。 |
+| 根 `docker-compose.yml`（`addp-platform`） | 模块 Frontend 不单独发布端口，Nginx 通过 `NGINX_PORT`、`NGINX_PUBLISHED_PORT` 分别发布平台与服务调用入口；模块间使用容器网络与固定内部端口。 | Console、模块页面与平台 API 使用 `ADDP_PUBLIC_ORIGIN`，已发布服务协议与注册服务代理使用 `ADDP_PUBLISHED_SERVICE_ORIGIN`。 |
 | 模块单独部署 | 宿主机映射由该部署显式配置，不能从开发首选端口或镜像内部监听端口推断。 | 使用该部署实际可达的 origin 与正式模块路径；standalone 模式不意味着根 Compose 会另外发布模块端口。 |
 
 [前端开发端口](#前端开发端口规则)是本地开发首选值，实际值取标准启动输出与 `.dev-state/ports.env`；开发入口的端口避让不适用于生产部署，部署端口冲突应失败。

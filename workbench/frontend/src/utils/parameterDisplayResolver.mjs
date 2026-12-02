@@ -10,7 +10,7 @@ export function createParameterDisplayResolver(execute, commit) {
       commit({ status: query ? 'loading' : initialStatus, label: '' })
       if (!query) return
       try {
-        const response = await execute(query.operation, query.body)
+        const response = await execute(query.descriptor, query.body)
         if (requests.isCurrent(request, 'parameter-name')) commit(parameterDisplayResult(query, response.data))
       } catch {
         if (requests.isCurrent(request, 'parameter-name')) commit({ status: 'failed', label: '' })

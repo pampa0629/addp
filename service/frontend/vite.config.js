@@ -30,10 +30,6 @@ export default defineConfig(withModuleFrontend('service', withFrontendTestIsolat
       '/api': {
         target: `http://localhost:${process.env.GATEWAY_PORT || 8000}`,
         changeOrigin: true
-      },
-      '/ogc': {
-        target: `http://localhost:${process.env.GATEWAY_PORT || 8000}`,
-        changeOrigin: true
       }
     }
   },

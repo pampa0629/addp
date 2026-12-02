@@ -550,10 +550,10 @@ class GraphProtectionOnlineTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(SUITE.SuiteError): SUITE.verify_service_graph_denial(bad)
 
     def test_service_browser_requires_current_identity_original_address_and_actual_evidence(self):
-        definition = {'id': 31, 'service_name': 'service_graph_run', 'endpoints': {'execute': 'http://127.0.0.1:8000/api/gquery/service_graph_run'}}
+        definition = {'id': 31, 'service_name': 'service_graph_run', 'endpoints': {'execute': 'http://127.0.0.1:8046/api/gquery/service_graph_run'}}
         with tempfile.TemporaryDirectory() as folder:
             environment = {'ADDP_ONLINE_ARTIFACT_DIR': folder, 'ADDP_ONLINE_TEST_RUN_ID': 'graph-run',
-                           'GATEWAY_URL': 'http://127.0.0.1:8000', 'CONSOLE_URL': 'http://127.0.0.1:18080',
+                           'GATEWAY_URL': 'http://127.0.0.1:8000', 'ADDP_PUBLISHED_SERVICE_ORIGIN': 'http://127.0.0.1:8046', 'CONSOLE_URL': 'http://127.0.0.1:18080',
                            'ADDP_ONLINE_GRAPH_SERVICE_ACCESS_TOKEN': 'service-secret', 'ADDP_ONLINE_GRAPH_ENGINE': 'neo4j'}
             user = {'principal_id': '5', 'permissions': ['service.definition.read'], 'administrator': False}
             def launch(command, **kwargs):
@@ -581,7 +581,7 @@ class GraphProtectionOnlineTest(unittest.TestCase):
                         else: self.assertTrue(SUITE.run_service_graph_browser(report, definition, 2, phase)['user_bearer'])
 
     def test_service_graph_phase_checks_auth_state_aliases_and_unmodified_dto_address(self):
-        definition = {'id': 31, 'service_name': 'service_graph_run', 'public_access': False, 'endpoints': {'execute': 'http://127.0.0.1:8000/api/gquery/service_graph_run'}}
+        definition = {'id': 31, 'service_name': 'service_graph_run', 'public_access': False, 'endpoints': {'execute': 'http://127.0.0.1:8046/api/gquery/service_graph_run'}}
         rows = {'rows_count': 3, 'columns': ['id', 'name'], 'rows': [
             {'id': 'p1', 'name': 'Fixture one'}, {'id': 'p2', 'name': 'Fixture two'}, {'id': 'p3', 'name': 'Fixture three'}]}
         for phase in ('unmanaged', 'protected'):
@@ -595,7 +595,7 @@ class GraphProtectionOnlineTest(unittest.TestCase):
                     if method == 'POST' and expected in ((200,), (500,)):
                         value = rows if phase == 'unmanaged' else {'error': 'service data protection gate is required: protected resource read set is unresolved'}
                     return SUITE.SUPPORT.Response(expected[0], value)
-            environment = {'GATEWAY_URL': 'http://127.0.0.1:8000', 'SERVICE_URL': 'http://127.0.0.1:8086',
+            environment = {'GATEWAY_URL': 'http://127.0.0.1:8000', 'ADDP_PUBLISHED_SERVICE_ORIGIN': 'http://127.0.0.1:8046', 'SERVICE_URL': 'http://127.0.0.1:8086',
                            'ADDP_ONLINE_GRAPH_SERVICE_ACCESS_TOKEN': 'service-secret'}
             def foreign(report, dto, tenant, body, public):
                 return [dict(entry=entry, public_access=public, management_status=404, execution_status=404, result_absent=True)
@@ -619,7 +619,7 @@ class GraphProtectionOnlineTest(unittest.TestCase):
 
     def test_service_foreign_checks_require_valid_separate_identity_and_both_exact_http_boundaries(self):
         definition = {'id': 31, 'service_name': 'service_graph_run'}
-        environment = {'GATEWAY_URL': 'http://127.0.0.1:8000', 'CONSOLE_URL': 'http://127.0.0.1:18080',
+        environment = {'GATEWAY_URL': 'http://127.0.0.1:8000', 'ADDP_PUBLISHED_SERVICE_ORIGIN': 'http://127.0.0.1:8046', 'CONSOLE_URL': 'http://127.0.0.1:18080',
                        'ADDP_ONLINE_GRAPH_SERVICE_FOREIGN_TENANT_ID': '3', 'ADDP_ONLINE_GRAPH_SERVICE_FOREIGN_ACCESS_TOKEN': 'foreign-token'}
         user = {'principal_id': '6', 'permissions': ['service.definition.read'], 'administrator': False}
         for public in (False, True):
@@ -644,10 +644,11 @@ class GraphProtectionOnlineTest(unittest.TestCase):
                         self.assertEqual(identity.call_args.args[1:], (3, SUITE.SERVICE_READER_PERMISSIONS))
                         self.assertEqual([r['entry'] for r in result], ['dto_gateway', 'console_http'])
                         self.assertTrue(all(r['public_access'] is public and r['result_absent'] is True for r in result))
+                        self.assertTrue(all(r['execution_entry'] == 'published' for r in result))
                         self.assertEqual([c[:5] for c in calls], [
-                            (origin, 'foreign-token', method, path, (404,))
-                            for origin in ('http://127.0.0.1:8000', 'http://127.0.0.1:18080')
-                            for method, path in [('GET', '/api/v1/service/graph/31'), ('POST', '/api/gquery/service_graph_run')]])
+                            (environment['ADDP_PUBLISHED_SERVICE_ORIGIN'], 'foreign-token', 'POST', '/api/gquery/service_graph_run', (404,)),
+                            (environment['GATEWAY_URL'], 'foreign-token', 'GET', '/api/v1/service/graph/31', (404,)),
+                            (environment['CONSOLE_URL'], 'foreign-token', 'GET', '/api/v1/service/graph/31', (404,))])
                         self.assertEqual(report['identities']['service_foreign']['tenant_id'], '3')
         for value in ('1', '2', '0', 'invalid'):
             with patch.dict(SUITE.os.environ, dict(environment, ADDP_ONLINE_GRAPH_SERVICE_FOREIGN_TENANT_ID=value)), patch.object(SUITE, 'Client') as client:

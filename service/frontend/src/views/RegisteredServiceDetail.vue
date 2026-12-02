@@ -100,6 +100,10 @@
                   </button>
                 </div>
                 <div class="help-text">{{ $t('service.registered.proxyHelp') }}</div>
+                <button v-if="canTest" :disabled="proxyTesting" class="btn btn-sm btn-secondary" @click="testProxy">
+                  {{ $t('service.common.test') }}
+                </button>
+                <output v-if="canTest && proxyResult">{{ proxyResult }}</output>
               </td>
             </tr>
             <tr v-if="service.health_check_url">
@@ -207,14 +211,15 @@
 <script>
 import { ElMessage, ElMessageBox } from 'element-plus'
 import registeredServiceAPI from '@/api/registeredService'
-import { copyToClipboard as copyTextToClipboard } from '../utils/serviceHelper'
+import { canTestOwnService, copyToClipboard as copyTextToClipboard } from '../utils/serviceHelper'
 import { navigateServiceRoute } from '@/utils/moduleNavigation'
-import { publishConsolePageDescriptor } from '@common-ui'
+import { createAuthenticatedFetch, publishConsolePageDescriptor } from '@common-ui'
 import { useAuthStore } from '../store/auth'
 
 export default {
   name: 'RegisteredServiceDetail',
   computed: {
+    canTest() { return canTestOwnService(useAuthStore().authContext, this.service) },
     canUpdate() { return useAuthStore().hasPermission('service.external_registration.update') },
     canDelete() { return useAuthStore().hasPermission('service.external_registration.delete') }
   },
@@ -224,6 +229,8 @@ export default {
       handler() {
         this.detailEpoch++
         this.service = null
+        this.proxyResult = ''
+        this.proxyTesting = false
         this.deleting = false
         this.refreshing = false
         this.checking = false
@@ -237,6 +244,8 @@ export default {
   data() {
     return {
       service: null,
+      proxyResult: '',
+      proxyTesting: false,
       detailEpoch: 0,
       loadSequence: 0,
       deleting: false,
@@ -250,6 +259,21 @@ export default {
     this.loadSequence++
   },
   methods: {
+    async testProxy() {
+      const epoch = this.detailEpoch
+      this.proxyTesting = true
+      this.proxyResult = ''
+      try {
+        const fetch = createAuthenticatedFetch(useAuthStore, { moduleName: 'Service' })
+        const response = await fetch(this.service.endpoints.proxy, { redirect: 'error', credentials: 'omit' })
+        if (this.detailEpoch === epoch) this.proxyResult = `HTTP ${response.status}`
+        await response.body?.cancel()
+      } catch (error) {
+        if (this.detailEpoch === epoch) this.proxyResult = error.message
+      } finally {
+        if (this.detailEpoch === epoch) this.proxyTesting = false
+      }
+    },
     isCurrentService(id, epoch) {
       return this.detailEpoch === epoch && String(this.$route.params.id) === String(id)
     },

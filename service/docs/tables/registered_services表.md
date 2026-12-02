@@ -29,7 +29,7 @@
 | `created_at` | `time.Time` | 创建时间。 |
 | `updated_at` | `time.Time` | 更新时间。 |
 
-`endpoint_url` 与可选的 `health_check_url` 是持久字段，后者用于专用健康探测，不是另一个消费端点。管理 DTO 的 `endpoint_url` 和 `endpoints.original` 均取自保存的上游端点；`endpoints.proxy` 则由启动时注入的 `cfg.GatewayURL`、代理路径和注册服务 ID 拼接。整个 `endpoints` 是响应投影，不保存为本表的列，也不因投影成功而验证网络或消费授权。
+`endpoint_url` 与可选的 `health_check_url` 是持久字段，后者用于专用健康探测，不是另一个消费端点。管理 DTO 的 `endpoint_url` 和 `endpoints.original` 均取自保存的上游端点；`endpoints.proxy` 则由启动时注入的 `cfg.PublishedServiceOrigin`、代理路径和注册服务 ID 拼接。整个 `endpoints` 是响应投影，不保存为本表的列，也不因投影成功而验证网络或消费授权。
 
 原始地址、上游认证和 CORS 按[浏览器直连核对](../testing/注册服务与代理.md#原始端点与浏览器直连核对)验收；代理配置来源、Gateway 转发缺口与各入口按[代理读取与错误](../testing/注册服务与代理.md#代理读取与错误)核对。地址展示不表示浏览器已取得上游认证资格。
 
@@ -65,7 +65,7 @@ Basic、Bearer、API Key 参数、装配和更新语义统一见[上游认证配
 | DELETE | `/api/v1/service/registered/:id` | 删除注册配置。 |
 | POST | `/api/v1/service/registered/:id/refresh` | 显式刷新；图层、部分失败与状态回写按[元数据刷新核对](../testing/注册服务与代理.md#元数据刷新核对)验证。 |
 | POST | `/api/v1/service/registered/:id/health` | 手动探测；结果与持久状态按[健康结果与状态回写核对](../testing/注册服务与代理.md#健康结果与状态回写核对)分别验证。 |
-| ANY | `/api/service/registered/proxy/:id/*path` | 独立的公开代理边界；不继承管理 API 的身份与 Tenant 保证。 |
+| ANY | `/api/service/registered/proxy/:id/*path` | 独立服务调用入口；仅同一 Tenant 的登记人可使用第一方会话测试。 |
 
 公开代理的请求链路、60 秒超时、消费授权与网络保护缺口统一见[外部服务架构](../外部服务架构设计.md#当前入口与请求链路)；管理隔离不延伸为代理授权或安全白名单。验证结果按[统一验收边界](../API测试指南.md#能力与验收边界)记录。
 

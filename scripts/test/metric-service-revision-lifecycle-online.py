@@ -91,7 +91,7 @@ def assert_query(client, name, query, expected, service_version):
         raise SuiteError("metric query did not return the complete expected data and service version")
 
 
-def run_suite(client, tenant_id, run_id, template_id, template_revision_id, query, expected,
+def run_suite(client, published_client, tenant_id, run_id, template_id, template_revision_id, query, expected,
               report, checkpoint=lambda: None):
     validate_fixture_query(query, expected)
     template_path = f"{MODEL}/{template_id}"
@@ -154,7 +154,7 @@ def run_suite(client, tenant_id, run_id, template_id, template_revision_id, quer
         checkpoint()
         assert_binding(service, implementation_id, old_revision, tenant_id, name)
         version = require_positive_int(service, "version")
-        assert_query(client, name, query, expected, service.get("service_version"))
+        assert_query(published_client, name, query, expected, service.get("service_version"))
         report["checks"].append("initial_query")
 
         item, new_revision = publish_revision(item)
@@ -164,7 +164,7 @@ def run_suite(client, tenant_id, run_id, template_id, template_revision_id, quer
         assert_binding(unchanged, implementation_id, old_revision, tenant_id, name)
         if unchanged.get("version") != version or unchanged.get("service_version") != service.get("service_version"):
             raise SuiteError("publishing a new revision mutated the bound Service")
-        assert_query(client, name, query, expected, service.get("service_version"))
+        assert_query(published_client, name, query, expected, service.get("service_version"))
         report["checks"].append("no_automatic_rebinding")
 
         withdrawn = client.request("POST", f"{path}/revisions/{old_revision}/withdraw", (200,), {
@@ -175,7 +175,7 @@ def run_suite(client, tenant_id, run_id, template_id, template_revision_id, quer
         denied = client.request("POST", f"{path}/revisions/{old_revision}/plan", (409,), {}).payload
         if denied.get("error_code") != "metric_implementation_state_conflict":
             raise SuiteError("withdrawn Model revision did not return its state conflict")
-        denied = client.request("POST", f"/api/query/{name}/query", (500,), query).payload
+        denied = published_client.request("POST", f"/api/query/{name}/query", (500,), query).payload
         if denied.get("error_code") != "query_execution_failed" or "data" in denied:
             raise SuiteError("withdrawn revision query did not fail closed")
         unchanged = client.request("GET", service_path, (200,)).payload
@@ -192,7 +192,7 @@ def run_suite(client, tenant_id, run_id, template_id, template_revision_id, quer
         assert_binding(rebound, implementation_id, new_revision, tenant_id, name)
         if rebound.get("id") != service_id or require_positive_int(rebound, "version") <= version:
             raise SuiteError("explicit rebinding did not preserve identity and advance version")
-        assert_query(client, name, query, expected, rebound.get("service_version"))
+        assert_query(published_client, name, query, expected, rebound.get("service_version"))
         report["checks"].append("explicit_rebinding_restores_query")
         # Read back the fixture to prove this run has not changed its lifecycle/version.
         final_template = client.request("GET", template_path, (200,)).payload
@@ -274,16 +274,17 @@ def main():
         preparing_token = os.environ["ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN"]
         if not preparing_token or preparing_token == token:
             raise SuiteError("metric source preparation requires a separate User")
+        published_client = GatewayClient(os.environ["ADDP_PUBLISHED_SERVICE_ORIGIN"], token, timeout)
         initializer = GatewayClient(os.environ["GATEWAY_URL"], preparing_token, timeout)
         with FIXTURE.source_access(initializer, client, engine_id, tenant_id, engine_type, report, checkpoint):
             template_id, revision_id = FIXTURE.prepare(client, engine_id, tenant_id, engine_type, report, checkpoint)
             grouped = report["grouped_fixture"]
             report["cases"] = {"count_distinct": {}, "sum_decimal_by_group": {}}
             checkpoint()
-            run_suite(client, tenant_id, run_id, template_id, revision_id,
+            run_suite(client, published_client, tenant_id, run_id, template_id, revision_id,
                       FIXTURE.QUERY, FIXTURE.EXPECTED_DATA, report["cases"]["count_distinct"], checkpoint)
             grouped_run_id = run_id[:40] + "_area_" + hashlib.sha256(run_id.encode()).hexdigest()[:12]
-            run_suite(client, tenant_id, grouped_run_id, grouped["implementation_id"], grouped["revision_id"],
+            run_suite(client, published_client, tenant_id, grouped_run_id, grouped["implementation_id"], grouped["revision_id"],
                       FIXTURE.GROUPED_QUERY, FIXTURE.GROUPED_EXPECTED_DATA,
                       report["cases"]["sum_decimal_by_group"], checkpoint)
         report["result"] = "passed"

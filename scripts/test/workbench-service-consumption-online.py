@@ -101,8 +101,9 @@ def _http_request(
     body: dict[str, object] | None = None,
 ) -> Response:
     data = None if body is None else json.dumps(body).encode()
+    origin = os.environ["ADDP_PUBLISHED_SERVICE_ORIGIN"].rstrip("/") if path.startswith("/api/query/") else base_url
     request = urllib.request.Request(
-        base_url + path,
+        origin + path,
         data=data,
         method=method,
         headers=dict(headers),

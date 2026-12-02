@@ -18,7 +18,7 @@ async function verifyTileService(page, api, evidence) {
   expect(published.status).toBe('active')
   expect(published.layers[0].layer_name).toBe(evidence.layer)
   const gateway = process.env.GATEWAY_URL
-  const tileOrigin = process.env.ADDP_TILE_PUBLIC_ORIGIN
+  const tileOrigin = process.env.ADDP_PUBLISHED_SERVICE_ORIGIN
   const tileURLs = {
     xyz: new URL(`/tiles/${serviceName}/${evidence.layer}/5/26/13.mvt`, tileOrigin).href,
     ogc_tiles: new URL(`/ogc/tiles/${serviceName}/tiles/${evidence.layer}/WebMercatorQuad/5/13/26`, tileOrigin).href

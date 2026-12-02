@@ -72,11 +72,9 @@ func SetupRouter(
 	router.GET("/ogc/features/:serviceName/collections/:collectionId/items", optionalAuth, ogcFeaturesHandler.GetItems)
 	router.GET("/ogc/features/:serviceName/collections/:collectionId/items/:featureId", optionalAuth, ogcFeaturesHandler.GetItem)
 
-	// 代理服务端点（公开访问，无需认证）
-	router.Any("/api/service/registered/proxy/:id/*path", registeredServiceHandler.ProxyService)
-
-	// 瓦片协议仅接受已认证的发布人自测请求。
 	requiredAuth := authMiddleware.MustNewMiddleware(authMiddleware.MiddlewareConfig{SystemURL: cfg.SystemServiceURL})
+	router.Any("/api/service/registered/proxy/:id/*path", requiredAuth, registeredServiceHandler.ProxyService)
+
 	// XYZ Tiles 端点
 	// 注意：使用通配符捕获 y.format，在 handler 中解析
 	router.GET("/tiles/:serviceName/:layerName/:z/:x/*yformat", requiredAuth, tileEndpointHandler.GetXYZTile)

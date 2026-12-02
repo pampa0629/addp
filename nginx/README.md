@@ -47,7 +47,7 @@ location /api/ {
 }
 ```
 
-瓦片消费使用独立监听。Compose 将 Nginx 瓦片监听映射到 `NGINX_TILE_BIND_HOST:NGINX_TILE_PORT`，默认 `127.0.0.1:8046`，转发到 Gateway 瓦片监听。若上级代理提供公开 HTTPS，分别将平台域名和瓦片域名代理到对应端口，配置 `ADDP_PUBLIC_ORIGIN` 与 `ADDP_TILE_PUBLIC_ORIGIN` 为客户端实际使用的 origin。瓦片入口仅提供 WMTS、XYZ 和 OGC Tiles，平台入口对其返回 404。Features 的路径转发仍待接通。
+查询、图查询、OGC Features、瓦片和注册服务代理统一从独立监听转发到 Gateway 服务调用入口。Compose 使用 `NGINX_PUBLISHED_BIND_HOST:NGINX_PUBLISHED_PORT`，默认 `127.0.0.1:8046`。HTTPS 部署分别配置平台 `ADDP_PUBLIC_ORIGIN` 和服务调用 `ADDP_PUBLISHED_SERVICE_ORIGIN`。
 
 验收应经真实 TLS 入口读取协议元数据，再使用原始链接取数，参见 [瓦片公开入口核对](../service/docs/testing/瓦片协议.md#元数据链接与公开入口核对)。
 

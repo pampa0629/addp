@@ -380,7 +380,7 @@ class MetricLifecycleTest(unittest.TestCase):
             postgres_initial_seed_sql(source + "\npsql <<'SQL'\n" + initialization + "SQL\n")
 
     def run_scenario(self, gateway, report):
-        return ONLINE.run_suite(gateway, 42, "run-42", 10, 100, QUERY, DATA, report)
+        return ONLINE.run_suite(gateway, gateway, 42, "run-42", 10, 100, QUERY, DATA, report)
 
     def test_exact_binding_withdrawal_rebind_and_cleanup_preserve_history(self):
         client, report = Gateway(), {}
@@ -406,7 +406,7 @@ class MetricLifecycleTest(unittest.TestCase):
             "operation": "sum_decimal_by_group", "group": {"field_id": 21},
             "measure": {"field_id": 22},
         }
-        ONLINE.run_suite(client, 42, "run-42-area", 10, 100,
+        ONLINE.run_suite(client, client, 42, "run-42-area", 10, 100,
                          ONLINE.FIXTURE.GROUPED_QUERY, expected, report)
         self.assertEqual(report["result"], "passed")
         self.assertEqual(report["row_count"], 3)
@@ -422,7 +422,7 @@ class MetricLifecycleTest(unittest.TestCase):
             "measure": {"field_id": 22},
         }
         with self.assertRaisesRegex(SuiteError, "complete expected data"):
-            ONLINE.run_suite(client, 42, "run-42-area", 10, 100,
+            ONLINE.run_suite(client, client, 42, "run-42-area", 10, 100,
                              ONLINE.FIXTURE.GROUPED_QUERY, expected, {})
         self.assertIsNone(client.service)
 

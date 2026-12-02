@@ -25,8 +25,8 @@ export default {
   },
 
   // 图查询执行端点
-  executeQuery(serviceName, data) {
-    return queryExecutionClient.post(`/api/gquery/${serviceName}`, data)
+  executeQuery(endpoint, data) {
+    return queryExecutionClient.post(endpoint, data)
   },
 
   // 获取 Neo4j 引擎列表（通过 system 模块）

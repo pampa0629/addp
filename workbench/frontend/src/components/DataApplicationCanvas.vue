@@ -348,9 +348,8 @@ async function queryComponent(componentID, cursor = '', cursorIndex = 0, cursors
   current.query_error = ''
   try {
     assertComponentOptions(item)
-    const operation = current.descriptor.operations.find((candidate) => candidate.key === 'query')
-    const requestBody = buildComponentQuery(application.value.snapshot, item, parameterValues, cursor)
-    const { data } = await executeDescriptorOperation(operation, requestBody)
+      const requestBody = buildComponentQuery(application.value.snapshot, item, parameterValues, cursor)
+    const { data } = await executeDescriptorOperation(current.descriptor, requestBody)
     if (!current.requests.isCurrent(request, componentID)) return
     current.rows = data.data || []
     current.result_parameters = structuredClone(requestBody.parameters || {})
@@ -414,12 +413,11 @@ async function exportComponent(componentID) {
   if (!descriptorSupportsExport(current.descriptor, item.renderer_type)) return ElMessage.warning(t('workbench.exportUnsupported'))
   const request = current.requests.begin(componentID)
   const descriptor = current.descriptor
-  const operation = descriptor.operations.find((candidate) => candidate.key === 'query')
   try { assertComponentOptions(item) } catch { return ElMessage.error(t('workbench.parameterOptionsInvalid')) }
   const requestBody = buildComponentQuery(application.value.snapshot, item, parameterValues, '', format)
   current.exporting = true
   try {
-    const response = await executeDescriptorOperation(operation, requestBody, { intent: 'export', responseType: 'blob' })
+    const response = await executeDescriptorOperation(descriptor, requestBody, { intent: 'export', responseType: 'blob' })
     const outcome = downloadCurrentBoundedExport(
       response,
       `workbench-${item.service_ref.service_type}-${item.service_ref.service_id}.${format}`,

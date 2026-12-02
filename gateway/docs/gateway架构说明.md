@@ -15,12 +15,12 @@ Gateway 是统一入口和路由边界，不是业务资源授权 owner。它负
 | --- | --- | --- | --- |
 | 控制面 | `/api/v1/:module/*` | 各 owner 声明的 Bearer Credential | 目标模块 |
 | Query 数据面 | `/api/query/:serviceName/query` | 公开、User Bearer 或 `X-API-Key: addp_api_*` | Service |
-| OGC Features | `/ogc/features/*` | 由 Service 协议实现决定 | Service |
-| 瓦片数据面 | 独立监听上的 `/wmts/*`、`/tiles/*`、`/ogc/tiles/*` | 公开或 User Bearer | Service |
+| 图查询 | `/api/gquery/:serviceName` | 由 Service 判断 | Service |
+| OGC Features | `/ogc/features/*` | 由 Service 判断 | Service |
+| 瓦片 | `/wmts/*`、`/tiles/*`、`/ogc/tiles/*` | 发布人第一方会话 | Service |
+| 注册服务代理 | `/api/service/registered/proxy/:id/*path` | 登记人第一方会话 | Service |
 
-瓦片数据面监听只注册以上明确的瓦片协议路由，管理 API 和未登记的路径返回 404。平台监听不注册瓦片消费路由。Compose 根 Nginx 分别通过独立端口转发平台与瓦片流量，Service Backend 保持内部可达。部署可在上级 HTTPS 代理使用独立域名并分别指向两个入口。
-
-Features 尚未从仓库根 Nginx 转发。Features 的路由与验证见 [Service 协议测试专题](../../service/docs/testing/查询与要素协议.md#元数据链接与公开入口核对)。瓦片 HTTP 原始链接和验收见 [瓦片入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)。
+平台监听（默认 8000）承载模块管理 API。服务调用监听（默认 8046）承载以上五类消费协议。两个监听分别注册路由，跨入口请求返回 404。Compose 根 Nginx 按端口分别转发；部署可为两个入口指定不同 HTTPS 域名。Service 根据 `ADDP_PUBLISHED_SERVICE_ORIGIN` 生成消费地址，管理、目录和登录继续使用平台地址。注册服务保存的上游地址仅由代理访问，调用者的 ADDP 凭据不转发给上游。
 
 API Consumer Credential 仅进入 Query 数据面。任何 `/api/v1/*` 请求只要携带 `X-API-Key` 就返回 `api_consumer_control_plane_denied`，不得把机器消费凭据解释为 Principal 或 AuthContext。
 

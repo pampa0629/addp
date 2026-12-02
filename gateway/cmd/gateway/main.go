@@ -71,18 +71,18 @@ func main() {
 		logger.L().Error("Gateway 监听失败", "error", err)
 		return
 	}
-	tileListener, err := net.Listen("tcp", cfg.TileListen)
+	publishedListener, err := net.Listen("tcp", cfg.PublishedListen)
 	if err != nil {
 		listener.Close()
-		logger.L().Error("Gateway 瓦片入口监听失败", "error", err)
+		logger.L().Error("Gateway 服务调用入口监听失败", "error", err)
 		os.Exit(1)
 	}
 
-	r, tileRouter, systemClient := router.SetupRouter(cfg, redisClient)
+	r, publishedRouter, systemClient := router.SetupRouter(cfg, redisClient)
 	server := &http.Server{Handler: r}
-	tileServer := &http.Server{Handler: tileRouter}
+	publishedServer := &http.Server{Handler: publishedRouter}
 	serverDone := make(chan error, 2)
-	go func() { serverDone <- tileServer.Serve(tileListener) }()
+	go func() { serverDone <- publishedServer.Serve(publishedListener) }()
 	go func() { serverDone <- server.Serve(listener) }()
 	control, controlErr := metricscontrol.Start(cfg, r)
 	if controlErr != nil {
@@ -116,8 +116,8 @@ func main() {
 	if err := server.Shutdown(shutdownContext); err != nil {
 		logger.L().Error("Gateway 服务关闭失败", "error", err)
 	}
-	if err := tileServer.Shutdown(shutdownContext); err != nil {
-		logger.L().Error("Gateway 瓦片入口关闭失败", "error", err)
+	if err := publishedServer.Shutdown(shutdownContext); err != nil {
+		logger.L().Error("Gateway 服务调用入口关闭失败", "error", err)
 	}
 	<-registration.Done()
 }
