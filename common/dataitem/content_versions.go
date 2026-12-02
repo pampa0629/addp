@@ -19,13 +19,15 @@ type ContentVersion struct {
 	SHA256    string `json:"sha256"`
 }
 
-// TIFFContentVersionsFromAttributes binds versions to the exact persisted item
-// composition. It does not discover files or decide whether they may be read.
-func TIFFContentVersionsFromAttributes(attrs map[string]interface{}) ([]ContentVersion, error) {
+// ComponentContentVersionsFromAttributes returns versions for the exact persisted
+// file composition of the requested format. Authorization is checked separately.
+func ComponentContentVersionsFromAttributes(attrs map[string]interface{}, expected string) ([]ContentVersion, error) {
 	descriptor := DescriptorFromAttributes(attrs)
-	if descriptor.Format != "tiff" || descriptor.PhysicalPath == "" ||
-		(descriptor.Layout != format.LayoutSingle && descriptor.Layout != format.LayoutMulti) {
-		return nil, fmt.Errorf("TIFF content versions require a scanned file item")
+	if descriptor.Format != expected || descriptor.PhysicalPath == "" ||
+		(expected != "tiff" && expected != "udb") ||
+		(descriptor.Layout != format.LayoutSingle && descriptor.Layout != format.LayoutMulti) ||
+		(expected == "udb" && (descriptor.Layout != format.LayoutMulti || len(descriptor.Refs) != 2)) {
+		return nil, fmt.Errorf("incomplete %s file composition", expected)
 	}
 	paths := map[string]bool{descriptor.PhysicalPath: true}
 	for _, ref := range descriptor.Refs {
@@ -39,14 +41,14 @@ func TIFFContentVersionsFromAttributes(attrs map[string]interface{}) ([]ContentV
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&versions) != nil || len(versions) != len(paths) {
-		return nil, fmt.Errorf("TIFF content versions do not cover the scanned composition")
+		return nil, fmt.Errorf("%s content versions do not cover the scanned composition", expected)
 	}
 	previous := ""
 	for _, version := range versions {
 		digest, err := hex.DecodeString(version.SHA256)
 		if !paths[version.Path] || version.Path <= previous || version.SizeBytes < 0 ||
 			err != nil || len(digest) != sha256.Size || version.SHA256 != strings.ToLower(version.SHA256) {
-			return nil, fmt.Errorf("invalid TIFF component content version")
+			return nil, fmt.Errorf("invalid %s component content version", expected)
 		}
 		previous = version.Path
 	}

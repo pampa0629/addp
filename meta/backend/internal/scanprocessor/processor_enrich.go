@@ -2,6 +2,7 @@ package scanprocessor
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/format"
@@ -115,11 +116,14 @@ func (p Processor) enrichKnownMultiTable(ctx context.Context, input *input, attr
 }
 
 func (p Processor) extractDeepContent(ctx context.Context, input *input, attrs models.JSONMap, isDeepScan bool) (documentExtractionResult, error) {
+	if isDeepScan && input.ContentReader == nil && (input.Detected.Format == "udb" || input.Detected.Format == "smwu") {
+		return documentExtractionResult{}, fmt.Errorf("SuperMap source version requires a readable file")
+	}
 	if !isDeepScan || input.ContentReader == nil {
 		return documentExtractionResult{}, nil
 	}
-	if input.Detected.Format == "tiff" {
-		return documentExtractionResult{}, collectTIFFContentVersions(ctx, input, attrs)
+	if input.Detected.Format == "tiff" || (input.Detected.Format == "udb" && input.Detected.Layout == format.LayoutMulti) {
+		return documentExtractionResult{}, collectComponentContentVersions(ctx, input, attrs)
 	}
 	if input.Detected.Layout != format.LayoutSingle {
 		return documentExtractionResult{}, nil
@@ -128,12 +132,22 @@ func (p Processor) extractDeepContent(ctx context.Context, input *input, attrs m
 	progress.Operation("hashing", input.PhysicalPath)
 	progress.Update(func(p *models.ScanProgress) { p.CurrentBytesTotal = max(int64(0), input.SizeBytes) })
 	if contentHash, err := computeContentSHA256(ctx, input.ContentReader, input.ConnInfo, input.EngineCatalogPathFor(input.PhysicalPath)); err != nil {
-		if input.StrictDeepEnrich {
+		if input.StrictDeepEnrich || input.Detected.Format == "smwu" {
 			return documentExtractionResult{}, err
 		}
 		p.warnPath("计算内容指纹失败", input.PhysicalPath, err)
 	} else {
 		setStorageContentHash(attrs, contentHash)
+		if input.Detected.Format == "smwu" && input.Resource.EngineType == "nfs" {
+			if p.workspaceInspector == nil {
+				return documentExtractionResult{}, fmt.Errorf("NFS SMWU deep scan requires a workspace inspector")
+			}
+			facts, err := p.workspaceInspector.InspectWorkspace(ctx, input.Resource, input.TenantID, input.PhysicalPath, contentHash)
+			if err != nil {
+				return documentExtractionResult{}, err
+			}
+			metaattr.ReplaceAttributeNamespace(attrs, "format_info", "smwu", facts)
+		}
 	}
 	progress.Operation("extracting", input.PhysicalPath)
 	return extractCatalogDocumentText(ctx, attrs, input.ContentReader, input.ConnInfo, input.EngineID, catalogResource(input), input.Detected), nil

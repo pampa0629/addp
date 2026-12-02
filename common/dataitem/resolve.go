@@ -214,6 +214,12 @@ func matchMultiRule(candidates []Candidate, rule FormatRule, claims map[string]b
 		return nil
 	}
 
+	// UDB sidecars replace the primary extension, including when the basename
+	// itself ends in ".udb". Other formats can append a sidecar extension.
+	stripPrimarySuffixes := primaryExts
+	if rule.Format == string(format.FormatUDB) {
+		stripPrimarySuffixes = nil
+	}
 	groups := map[string]map[string]Candidate{}
 	for _, candidate := range candidates {
 		if claims[candidate.Path] {
@@ -223,7 +229,7 @@ func matchMultiRule(candidates []Candidate, rule FormatRule, claims map[string]b
 		if !ok || spec.Extension == "" {
 			continue
 		}
-		groupKey := multiGroupKey(candidate, matchedExt, primaryExts)
+		groupKey := multiGroupKey(candidate, matchedExt, stripPrimarySuffixes)
 		if groupKey == "" {
 			continue
 		}

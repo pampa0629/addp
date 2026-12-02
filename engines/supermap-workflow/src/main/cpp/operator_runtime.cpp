@@ -4,6 +4,7 @@
 #include "s3m_runtime.hpp"
 #include "sgm_runtime.hpp"
 #include "udbx_runtime.hpp"
+#include "workspace_inspect.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -295,6 +296,7 @@ std::string asset_ref_for(const Json& task) {
 
 OperatorRuntime::OperatorRuntime(addp::workflow::OperatorCatalog catalog)
     : catalog_(std::move(catalog)) {
+  direct_handlers_.emplace("workspace.inspect", inspect_workspace);
   direct_handlers_.emplace("datasource.upgrade_udbx", upgrade_udbx);
   direct_handlers_.emplace(
       "datasource.enable_postgis",

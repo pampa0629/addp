@@ -92,7 +92,7 @@ func (s *RasterCOGTaskService) CheckResultRead(ctx context.Context, result *mode
 			return ErrFileSourceAuthorizationRequired
 		}
 	} else if actual == "tiff" {
-		versions, err := dataitem.TIFFContentVersionsFromAttributes(item.Attributes)
+		versions, err := dataitem.ComponentContentVersionsFromAttributes(item.Attributes, "tiff")
 		if err != nil || !tiffRasterCOGVersionMatches(result, versions) {
 			return ErrFileSourceAuthorizationRequired
 		}

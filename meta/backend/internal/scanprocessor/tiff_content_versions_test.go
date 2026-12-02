@@ -217,7 +217,7 @@ func TestTIFFContentVersionsRefreshAgainstPostgres(t *testing.T) {
 	if commonJSON.InterfaceInt64(spatial["srid"]) != 4326 || len(commonJSON.InterfaceFloat64Slice(spatial["extent"])) != 4 {
 		t.Fatalf("committed auxiliary spatial facts missing: %#v", spatial)
 	}
-	versions, err := dataitem.TIFFContentVersionsFromAttributes(stored.Attributes)
+	versions, err := dataitem.ComponentContentVersionsFromAttributes(stored.Attributes, "tiff")
 	if err != nil || len(versions) != 5 || versions[3].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(reader.files[pam]))) || versions[4].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(reader.files[mask]))) {
 		t.Fatalf("persisted versions=%#v, err=%v", versions, err)
 	}
@@ -232,7 +232,7 @@ func TestTIFFContentVersionsRefreshAgainstPostgres(t *testing.T) {
 	if err := db.First(&changed, item.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	current, err := dataitem.TIFFContentVersionsFromAttributes(changed.Attributes)
+	current, err := dataitem.ComponentContentVersionsFromAttributes(changed.Attributes, "tiff")
 	if err != nil || !reflect.DeepEqual(current[:3], versions[:3]) || current[3].SHA256 == versions[3].SHA256 {
 		t.Fatal("PAM-only edit did not change the persisted version")
 	}

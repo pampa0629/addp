@@ -15,6 +15,7 @@ func TestSuperMapWorkspaceAndUDBHaveIndependentIdentities(t *testing.T) {
 		complete         bool
 	}{
 		{"complete", "maps/source.udd", true}, {"missing", "", false},
+		{"appended extension", "maps/source.udb.udd", false}, {"different case", "maps/Source.udd", false},
 		{"other directory", "other/source.udd", false}, {"other basename", "maps/project.udd", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

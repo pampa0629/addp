@@ -42,6 +42,8 @@ SuperMap C++ SDK、native `.so` 和许可文件不进入 ADDP 代码仓库。完
 
 这些算子运行在同一个 C++ 进程和同一次执行上下文内，DAG 边上传递 `UGDataSource`、`UGDatasetVector` 等对象的类型化共享句柄；输出到外部时再写入 UDBX 数据源。
 
+Meta 对 NFS 上的 SMWU 执行深扫时，通过 direct 算子 `workspace.inspect` 读取工作空间定义。算子在同一份文档快照上计算 SHA-256、读取地图和直接图层引用，通过 SDK 的数据源定义回调取得 UDB 相对路径、别名与只读标志。来源须能定位到同一导出目录内的普通文件。Meta 将引用关联到受管数据项，Service 的发布和渲染由 iServer 执行。
+
 HTTP 层使用独立线程池，确保长时间 SuperMap 算子执行期间，`/health`、算子发现和执行状态接口仍可响应。SuperMap 算子执行通过进程内统一锁串行化，DAG 节点也按稳定拓扑顺序串行执行，避免并发访问非线程安全的 Workspace、Datasource 或 Map 对象；HTTP 并发不等于 SuperMap 计算并发。
 
 算子元数据使用 `param_type=input` 标识由工作流连线传入的参数，并用 `supermap.datasource`、`supermap.dataset`、`supermap.query_result` 等细分类型描述 DAG 内部对象，避免多个通用 `object` 输入只能按连线顺序推断。

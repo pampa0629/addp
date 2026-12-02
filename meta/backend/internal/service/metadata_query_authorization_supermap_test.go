@@ -1,10 +1,18 @@
 package service
 
 import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"os"
+	"strings"
 	"testing"
 
+	"github.com/addp/common/dataitem"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
+	commonjson "github.com/addp/common/jsonmap"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/metatest"
@@ -66,7 +74,28 @@ func TestSuperMapSourcesProjectIndependentReadBoundaries(t *testing.T) {
 	}
 }
 
-func TestSuperMapBasicScanPreservesWorkspaceAndSource(t *testing.T) {
+type superMapTestInspector struct{ *WorkflowContainerInspector }
+
+func (superMapTestInspector) InspectWorkspace(_ context.Context, source *commonmodels.Engine, _ uint, file, digest string) (map[string]interface{}, error) {
+	return bindWorkspaceSources(source.ID, file, digest, map[string]interface{}{"workspace_sha256": digest, "maps": []map[string]interface{}{{"name": "China", "resolved": true, "sources": []map[string]interface{}{{"alias": "Land", "file": "./land.udb", "read_only": true, "datasets": []string{"parcels"}}}}}})
+}
+
+type superMapScanReader struct {
+	plugin.EnginePlugin
+	files map[string]string
+}
+
+func (*superMapScanReader) Type() string                          { return "nfs" }
+func (*superMapScanReader) StoreSemantics() plugin.StoreSemantics { return plugin.StoreSemantics{} }
+func (r *superMapScanReader) OpenContent(_ context.Context, _ plugin.ConnectionInfo, path plugin.EngineCatalogPath, _ plugin.ReadOptions) (io.ReadCloser, error) {
+	data, ok := r.files[path.StringPath()]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return io.NopCloser(strings.NewReader(data)), nil
+}
+
+func TestSuperMapScanPreservesWorkspaceAndSource(t *testing.T) {
 	db := metatest.OpenMetadataDB(t)
 	resource := &commonmodels.Engine{ID: 856, EngineType: "nfs"}
 	root := models.MetaNode{TenantID: 7, EngineID: resource.ID, NodeType: "root", Name: "NFS"}
@@ -87,7 +116,7 @@ func TestSuperMapBasicScanPreservesWorkspaceAndSource(t *testing.T) {
 		t.Fatalf("expected two DataItems, got %+v, %v", found, err)
 	}
 	expected := map[string]int{"maps/atlas.smwu": 1, "maps/land.udb": 2}
-	processor := scanprocessor.New(repository.NewScanRepository(db), nil, nil)
+	processor := scanprocessor.New(repository.NewScanRepository(db), nil, nil).WithContainerInspector(superMapTestInspector{})
 	svc := NewMetadataQueryService(db)
 	for _, item := range found.Items {
 		plan, ok := scanresource.PlanFileDetectedItem(resource.ID, dir.FullName, item, "file")
@@ -109,9 +138,104 @@ func TestSuperMapBasicScanPreservesWorkspaceAndSource(t *testing.T) {
 		if facts.Boundary == nil || facts.Boundary.FileComposition == nil || len(facts.Boundary.FileComposition.Refs) != expected[plan.FullName] {
 			t.Fatalf("scan of %s produced invalid boundary: %+v (attributes %+v)", plan.FullName, facts, result.Item.Attributes)
 		}
+		reader := &superMapScanReader{files: map[string]string{"maps/atlas.smwu": "definition", "maps/land.udb": "land", "maps/land.udd": "old", "other/land.udd": "other"}}
+		input.ContentReader = reader
+		input.ScanDepth = "deep"
+		refresh := func() (*models.MetaItem, error) {
+			result, err := processor.Process(t.Context(), input)
+			if err != nil {
+				return nil, err
+			}
+			var stored models.MetaItem
+			err = db.First(&stored, result.Item.ID).Error
+			return &stored, err
+		}
+		stored, err := refresh()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.ID != result.Item.ID {
+			t.Fatal("deep scan replaced identity")
+		}
+		if item.Format == "smwu" {
+			expected := commonmodels.GenerateItemFingerprint(resource.ID, "maps/land.udb")
+			if got := commonjson.String(stored.Attributes, "format_info.smwu.maps.China.sources.Land", "data_item_fingerprint"); got != expected {
+				t.Fatalf("bound source %q, want %q", got, expected)
+			}
+			if got := commonjson.String(stored.Attributes, "storage", "content_hash"); got != fmt.Sprintf("%x", sha256.Sum256([]byte("definition"))) {
+				t.Fatal("workspace digest", got)
+			}
+		} else {
+			first, err := dataitem.ComponentContentVersionsFromAttributes(stored.Attributes, "udb")
+			if err != nil || len(first) != 2 {
+				t.Fatal(first, err)
+			}
+			reader.files["maps/land.udd"] = "new"
+			changed, err := refresh()
+			if err != nil {
+				t.Fatal(err)
+			}
+			versions, err := dataitem.ComponentContentVersionsFromAttributes(changed.Attributes, "udb")
+			if err != nil || len(versions) != 2 || changed.Fingerprint != stored.Fingerprint ||
+				versions[0] != first[0] || versions[1].Path != "maps/land.udd" || versions[1].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("new"))) || first[1].SHA256 == versions[1].SHA256 {
+				t.Fatal("unexpected UDB versions", versions, err)
+			}
+			delete(reader.files, "maps/land.udd")
+			if _, err := refresh(); err == nil {
+				t.Fatal("missing companion accepted despite other same-name file")
+			}
+			var latest models.MetaItem
+			if err := db.First(&latest, stored.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			afterFailure, err := dataitem.ComponentContentVersionsFromAttributes(latest.Attributes, "udb")
+			if err != nil || len(afterFailure) != 2 || afterFailure[0] != versions[0] || afterFailure[1] != versions[1] {
+				t.Fatal("partial version persisted", afterFailure, err)
+			}
+		}
 		delete(expected, plan.FullName)
 	}
 	if len(expected) != 0 {
 		t.Fatal("missing scanned sources", expected)
+	}
+}
+
+func TestWorkspaceMapBindingsRequireMatchingVersionAndManagedLocation(t *testing.T) {
+	const digest = "same observed version"
+	for _, tc := range []struct{ dir, file, expectedPath string }{
+		{"east", "./land.udb", "east/land.udb"},
+		{"west", "./land.udb", "west/land.udb"},
+		{"east", "../shared/land.udb", "shared/land.udb"},
+		{"east", "../../land.udb", ""},
+		{"east", "/outside/land.udb", ""},
+		{"east", "https://example.com/land.udb", ""},
+	} {
+		input := map[string]any{"workspace_sha256": digest, "maps": []any{
+			map[string]any{"name": "China", "resolved": true, "sources": []any{
+				map[string]any{"file": tc.file, "alias": "China400", "datasets": []string{"land"}, "read_only": true},
+			}},
+			map[string]any{"name": "Other", "resolved": false, "sources": []any{}},
+		}}
+		facts, err := bindWorkspaceSources(31, tc.dir+"/atlas.smwu", digest, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		china := commonjson.Section(facts, "maps.China")
+		if china["direct_sources_resolved"] != (tc.expectedPath != "") {
+			t.Fatal(tc, china)
+		}
+		if tc.expectedPath == "" {
+			if _, exists := china["sources"]; exists {
+				t.Fatal("unresolved map retained partial sources", tc)
+			}
+		} else if got := commonjson.String(china, "sources.China400", "data_item_fingerprint"); got != commonmodels.GenerateItemFingerprint(31, tc.expectedPath) {
+			t.Fatal(tc, got)
+		}
+		if other := commonjson.Section(facts, "maps.Other"); other["direct_sources_resolved"] != false || other["sources"] != nil {
+			t.Fatal(other)
+		}
+		if _, err := bindWorkspaceSources(31, tc.dir+"/atlas.smwu", "changed version", input); err == nil {
+			t.Fatal("stale version admitted")
+		}
 	}
 }

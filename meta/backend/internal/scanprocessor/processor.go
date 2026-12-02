@@ -72,7 +72,12 @@ type documentExtractionResult struct {
 	Counts    scanflow.ExtractionCounts
 }
 
+type WorkspaceInspector interface {
+	InspectWorkspace(ctx context.Context, source *commonModels.Engine, tenantID uint, path, sha256 string) (map[string]interface{}, error)
+}
+
 type Processor struct {
+	workspaceInspector WorkspaceInspector
 	repo               *metaRepo.ScanRepository
 	indexer            AssetIndexer
 	log                *slog.Logger
@@ -83,6 +88,7 @@ type Processor struct {
 }
 
 func (p Processor) WithContainerInspector(inspector metaenrich.ContainerInspector) Processor {
+	p.workspaceInspector, _ = inspector.(WorkspaceInspector)
 	p.containerInspector = inspector
 	if tables, ok := inspector.(metaenrich.RuntimeTableInspector); ok {
 		p.tableInspector = tables
@@ -161,8 +167,8 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 			attrs = preserved
 		}
 		metaitem.ApplyContainerSummary(attrs, input.Detected)
-		if input.Detected.Format == "tiff" {
-			if _, err := dataitem.TIFFContentVersionsFromAttributes(attrs); err != nil {
+		if input.Detected.Format == "tiff" || input.Detected.Format == "udb" {
+			if _, err := dataitem.ComponentContentVersionsFromAttributes(attrs, input.Detected.Format); err != nil {
 				delete(metaattr.Section(attrs, "storage"), "content_versions")
 			}
 		}

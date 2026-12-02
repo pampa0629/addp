@@ -2,6 +2,41 @@
   "status": "success",
   "operators": [
     {
+      "id": "workspace.inspect",
+      "name": "workspace.inspect",
+      "display_name": "读取工作空间地图来源",
+      "engine_type": "supermap_workflow",
+      "category": "数据源",
+      "category_path": [
+        "数据源"
+      ],
+      "description": "读取 SMWU 地图定义及其直接图层引用的 UDB 来源。",
+      "brief_description": "工作空间地图来源",
+      "execution_modes": [
+        "direct"
+      ],
+      "effects": [
+        "read"
+      ],
+      "parameters": [
+        {
+          "name": "access_plan",
+          "type": "object",
+          "param_type": "param",
+          "required": true,
+          "description": "受管工作空间文件的访问计划。"
+        }
+      ],
+      "output_ports": [
+        {
+          "name": "workspace",
+          "type": "object",
+          "description": "工作空间内容摘要和地图来源。",
+          "is_default": true
+        }
+      ]
+    },
+    {
       "id": "overlay.clip",
       "name": "overlay.clip",
       "display_name": "叠加裁剪",
@@ -1645,5 +1680,5 @@
       ]
     }
   ],
-  "count": 34
+  "count": 35
 }

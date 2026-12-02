@@ -3082,7 +3082,7 @@ func RasterQuickViewSourceFromAttributes(attrs map[string]interface{}, locator s
 		ClientRenderLibrary: "geotiff.js",
 	}
 	if sourceFormat == "tiff" {
-		raster.ContentVersions, _ = dataitem.TIFFContentVersionsFromAttributes(attrs)
+		raster.ContentVersions, _ = dataitem.ComponentContentVersionsFromAttributes(attrs, "tiff")
 	}
 	if raster.ExtentSRID == 0 {
 		raster.ExtentSRID = raster.SourceSRID

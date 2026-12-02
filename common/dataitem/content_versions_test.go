@@ -19,7 +19,7 @@ func TestTIFFContentVersionsRequireTheExactCommittedSet(t *testing.T) {
 		}},
 		"storage": map[string]interface{}{"physical_path": "images/a.tif", "content_versions": versions},
 	}
-	if _, err := dataitem.TIFFContentVersionsFromAttributes(attrs); err != nil {
+	if _, err := dataitem.ComponentContentVersionsFromAttributes(attrs, "tiff"); err != nil {
 		t.Fatal(err)
 	}
 	for _, invalid := range [][]dataitem.ContentVersion{nil, versions[:1], {versions[1], versions[0]},
@@ -28,7 +28,7 @@ func TestTIFFContentVersionsRequireTheExactCommittedSet(t *testing.T) {
 		{versions[0], {Path: versions[1].Path, SHA256: strings.Repeat("B", 64)}},
 	} {
 		attrs["storage"].(map[string]interface{})["content_versions"] = invalid
-		if _, err := dataitem.TIFFContentVersionsFromAttributes(attrs); err == nil {
+		if _, err := dataitem.ComponentContentVersionsFromAttributes(attrs, "tiff"); err == nil {
 			t.Fatalf("accepted incomplete or changed version set: %#v", invalid)
 		}
 	}

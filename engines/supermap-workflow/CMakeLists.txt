@@ -38,6 +38,7 @@ if(SUPERMAP_SDK_ROOT)
     src/main/cpp/sgm_runtime.cpp
     src/main/cpp/supermap_runtime.cpp
     src/main/cpp/table_session_runtime.cpp
+    src/main/cpp/workspace_inspect.cpp
     src/main/cpp/udbx_runtime.cpp
   )
   target_include_directories(addp_supermap_runtime PUBLIC src/main/cpp)
@@ -80,6 +81,7 @@ if(SUPERMAP_SDK_ROOT)
       SuTopoBase
       SuTileStorage
       SuWorkspace
+      "${SUPERMAP_SDK_ROOT}/bin/bin/libcrypto.so.3"
       SuBase
       SuBase3D
       SuOGDC

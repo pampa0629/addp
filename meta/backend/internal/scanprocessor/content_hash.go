@@ -43,7 +43,7 @@ func computeContentVersion(ctx context.Context, readableProvider plugin.ContentR
 	return dataitem.ContentVersion{Path: catalogPath.StringPath(), SizeBytes: size, SHA256: hex.EncodeToString(hash.Sum(nil))}, nil
 }
 
-func collectTIFFContentVersions(ctx context.Context, input *input, attrs models.JSONMap) error {
+func collectComponentContentVersions(ctx context.Context, input *input, attrs models.JSONMap) error {
 	paths := map[string]bool{input.PhysicalPath: true}
 	for _, ref := range input.Detected.RefList {
 		paths[ref.Path] = true
@@ -58,7 +58,7 @@ func collectTIFFContentVersions(ctx context.Context, input *input, attrs models.
 		scanflow.FileProgressFrom(ctx).Operation("hashing", path)
 		version, err := computeContentVersion(ctx, input.ContentReader, input.ConnInfo, input.EngineCatalogPathFor(path))
 		if err != nil {
-			return fmt.Errorf("TIFF source component version: %w", err)
+			return fmt.Errorf("%s source component %q: %w", input.Detected.Format, path, err)
 		}
 		versions = append(versions, version)
 	}

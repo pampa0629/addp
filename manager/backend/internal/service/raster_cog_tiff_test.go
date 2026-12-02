@@ -163,7 +163,7 @@ func TestTIFFCOGFreezesFormalMetaCompositionAndEveryContentVersion(t *testing.T)
 
 func TestTIFFCacheRequiresCompleteCurrentComponentVersions(t *testing.T) {
 	meta, _, _, _ := tiffCOGFixture(t, "nfs", true)
-	versions, err := dataitem.TIFFContentVersionsFromAttributes(meta.item.Attributes)
+	versions, err := dataitem.ComponentContentVersionsFromAttributes(meta.item.Attributes, "tiff")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestTIFFCacheRequiresCompleteCurrentComponentVersions(t *testing.T) {
 
 func TestTIFFCacheIncludesNonPAMAuxiliaryVersions(t *testing.T) {
 	meta, _, _, _ := tiffCOGFixture(t, "nfs", true, "world_file", "header")
-	versions, err := dataitem.TIFFContentVersionsFromAttributes(meta.item.Attributes)
+	versions, err := dataitem.ComponentContentVersionsFromAttributes(meta.item.Attributes, "tiff")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestTIFFCOGReadRechecksCurrentHumanAndMetaVersions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			versions, _ := dataitem.TIFFContentVersionsFromAttributes(meta.item.Attributes)
+			versions, _ := dataitem.ComponentContentVersionsFromAttributes(meta.item.Attributes, "tiff")
 			itemID := uint(100)
 			result := &models.RasterCOG{TenantID: 7, SourceEngineID: 26, ItemID: &itemID, ItemFingerprint: meta.item.Fingerprint,
 				Locator: config["target"].(commonModels.JSONMap)["locator"].(string), Metadata: commonModels.JSONMap{
