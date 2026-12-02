@@ -12,15 +12,15 @@ import (
 )
 
 func (p *MySQLPlugin) PrepareTableUpsert(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableUpsertOptions) error {
-	return p.prepareTableUpsert(ctx, connInfo, path, opts, false)
+	return p.prepareTableUpsert(ctx, connInfo, path, opts, shared.MySQLUpsertTargetPolicy{})
 }
 
-func (p *MySQLPlugin) prepareTableUpsert(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableUpsertOptions, requireTargetAbsent bool) error {
+func (p *MySQLPlugin) prepareTableUpsert(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableUpsertOptions, policy shared.MySQLUpsertTargetPolicy) error {
 	if err := p.CheckTableWriteDefinition(plugin.TableWriteDefinitionFromOptions(plugin.TableWriteOptions{Fields: opts.Fields, SpatialInfo: opts.SpatialInfo})).UnsupportedError(); err != nil {
 		return err
 	}
 	if !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) {
-		return p.nonSpatialTableWriter().PrepareTableUpsertWithTargetPolicy(ctx, connInfo, path, opts, requireTargetAbsent)
+		return p.nonSpatialTableWriter().PrepareTableUpsertWithTargetPolicy(ctx, connInfo, path, opts, policy)
 	}
 	keys, err := validateMySQLUpsertOptions(opts)
 	if err != nil {
@@ -44,7 +44,7 @@ func (p *MySQLPlugin) prepareTableUpsert(ctx context.Context, connInfo plugin.Co
 	if err != nil {
 		return err
 	}
-	if requireTargetAbsent && exists {
+	if policy.RequireTargetAbsent && exists {
 		return fmt.Errorf("mysql replay target %s.%s already exists", database, table)
 	}
 	fields := append([]datatype.FieldInfo(nil), opts.Fields...)
@@ -60,7 +60,7 @@ func (p *MySQLPlugin) prepareTableUpsert(ctx context.Context, connInfo plugin.Co
 			}
 		}
 	}
-	if err := createMySQLTableIfNotExists(ctx, db, database, table, fields, opts.SpatialInfo); err != nil {
+	if err := prepareMySQLTable(ctx, db, database, table, fields, opts.SpatialInfo, policy, exists); err != nil {
 		return err
 	}
 	if err := validateMySQLUpsertTarget(ctx, db, database, table, keys); err != nil {

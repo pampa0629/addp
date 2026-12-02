@@ -30,12 +30,18 @@ func (reference MySQLCompatibleUpsertValueReference) Valid() bool {
 // PrepareTableUpsert prepares a non-spatial MySQL-compatible target whose only
 // unique constraints exactly match the configured stable keys.
 func (w MySQLCompatibleTableWriter) PrepareTableUpsert(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableUpsertOptions) error {
-	return w.PrepareTableUpsertWithTargetPolicy(ctx, connInfo, path, opts, false)
+	return w.PrepareTableUpsertWithTargetPolicy(ctx, connInfo, path, opts, MySQLUpsertTargetPolicy{})
+}
+
+// MySQLUpsertTargetPolicy limits which objects target preparation may create.
+type MySQLUpsertTargetPolicy struct {
+	RequireTargetAbsent bool
+	ExistingDatabase    bool
 }
 
 // PrepareTableUpsertWithTargetPolicy exposes the target-absence guard needed by
 // replay targets while keeping preparation and validation on the shared path.
-func (w MySQLCompatibleTableWriter) PrepareTableUpsertWithTargetPolicy(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableUpsertOptions, requireTargetAbsent bool) error {
+func (w MySQLCompatibleTableWriter) PrepareTableUpsertWithTargetPolicy(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableUpsertOptions, policy MySQLUpsertTargetPolicy) error {
 	if err := w.validate(); err != nil {
 		return err
 	}
@@ -70,7 +76,7 @@ func (w MySQLCompatibleTableWriter) PrepareTableUpsertWithTargetPolicy(ctx conte
 	if err != nil {
 		return err
 	}
-	if requireTargetAbsent && exists {
+	if policy.RequireTargetAbsent && exists {
 		return fmt.Errorf("%s replay target %s.%s already exists", w.engineType(), database, table)
 	}
 	fields := append([]datatype.FieldInfo(nil), opts.Fields...)
@@ -88,7 +94,7 @@ func (w MySQLCompatibleTableWriter) PrepareTableUpsertWithTargetPolicy(ctx conte
 	if exists {
 		err = w.evolveTableSchema(ctx, db, database, table, mysqlCompatibleWriteFields(fields))
 	} else {
-		err = w.createTableIfNotExistsWithPrimaryKeys(ctx, db, database, table, fields, keys)
+		err = w.createTable(ctx, db, database, table, fields, keys, policy)
 	}
 	if err != nil {
 		return err

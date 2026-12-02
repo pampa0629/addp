@@ -75,6 +75,8 @@ Oracle 单表 -> Debezium Oracle Connector -> Infra Kafka
 
 启动前由 System 按租户和任务 ID 向 Transfer 回查当前有效的逐表批准，再按批准中的引擎版本和精确目标核验位点设施，首次捕获另检查同名对象。回查绑定任务定义、批准版本及有效期；批准变更或查询不确定均停止。Transfer 捕获端只接收检查结果。
 
+MySQL 的逐表批准仅覆盖已准备好的目标 database 中指定的业务表。CDC 建表不得执行数据库级 DDL；发现名称空闲后的建表须使用严格 CREATE，以数据库返回的对象冲突为准。目标表归属的权限设计要求 System 以独立的目标库登记身份写入逐表批准绑定，凭据仅供 System 使用。Worker 通过限定至该绑定的例程核验物理表归属；登记权限和读取全实例 InnoDB 元数据的权限均由独立身份持有。
+
 管理员在确认的目标 database/schema 内使用原生 SQL 客户端执行对应的初始化脚本：[PostgreSQL](../../../common/engine/plugins/postgresql/cdc_target_init.sql)、[MySQL](../../../common/engine/plugins/mysql/cdc_target_init.sql)、[Oracle](../../../common/engine/plugins/oracle/cdc_target_init.sql)。Oracle 使用 SQL*Plus 或 SQLcl 脚本模式。已确定用途的目标可在部署时执行；以后接入的目标在启用时执行。运行账号需要位点表 SELECT、INSERT、UPDATE（PostgreSQL 还需要 schema USAGE）。存量表在运行时核验，初始化脚本保留历史位点。
 
 CDC 数据 Worker 从已登记的捕获代次取得源引擎、数据库、源表和连接身份指纹。在取得写目标连接前，以同租户 `addp-transfer` 和 `system.engine_descriptor.read` 请求 System 将该代次的源身份与当前引擎登记比对。System 只返回是否匹配。端口、主机、数据库或 Oracle 服务发生变化时停止，口令轮换不改变身份。MySQL 以源 locator 指定的数据库为准。Worker 从 Infra Kafka 消费事件，源表结构、主键和实际捕获连接仍由捕获端负责。

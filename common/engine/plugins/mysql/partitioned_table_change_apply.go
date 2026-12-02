@@ -64,7 +64,7 @@ func (p *MySQLPlugin) PreparePartitionedTableChangeApply(ctx context.Context, co
 	}
 	if err := p.prepareTableUpsert(ctx, connInfo, path, plugin.TableUpsertOptions{
 		Fields: opts.Fields, SpatialInfo: opts.SpatialInfo, Keys: opts.Keys,
-	}, opts.RequireTargetAbsent); err != nil {
+	}, pluginshared.MySQLUpsertTargetPolicy{RequireTargetAbsent: opts.RequireTargetAbsent, ExistingDatabase: opts.RequireExistingLedger}); err != nil {
 		return err
 	}
 	return nil

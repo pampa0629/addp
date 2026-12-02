@@ -220,17 +220,19 @@ func (w MySQLCompatibleTableWriter) tablePathParts(path plugin.EngineCatalogPath
 }
 
 func (w MySQLCompatibleTableWriter) createTableIfNotExists(ctx context.Context, db *sql.DB, database, table string, fields []datatype.FieldInfo) error {
-	return w.createTableIfNotExistsWithPrimaryKeys(ctx, db, database, table, fields, nil)
+	return w.createTable(ctx, db, database, table, fields, nil, MySQLUpsertTargetPolicy{})
 }
 
-func (w MySQLCompatibleTableWriter) createTableIfNotExistsWithPrimaryKeys(ctx context.Context, db *sql.DB, database, table string, fields []datatype.FieldInfo, explicitPrimaryKeys []string) error {
+func (w MySQLCompatibleTableWriter) createTable(ctx context.Context, db *sql.DB, database, table string, fields []datatype.FieldInfo, explicitPrimaryKeys []string, policy MySQLUpsertTargetPolicy) error {
 	writeFields := mysqlCompatibleWriteFields(fields)
 	if len(writeFields) == 0 {
 		return fmt.Errorf("%s table write prepare requires at least one named field", w.engineType())
 	}
 	dialect := mysqlCompatibleDialect()
-	if _, err := db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS "+dialect.QuoteIdentifier(database)+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
-		return fmt.Errorf("create %s database %s: %w", w.engineType(), database, err)
+	if !policy.ExistingDatabase {
+		if _, err := db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS "+dialect.QuoteIdentifier(database)+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
+			return fmt.Errorf("create %s database %s: %w", w.engineType(), database, err)
+		}
 	}
 
 	definitions := make([]string, 0, len(writeFields)+1)
@@ -254,7 +256,11 @@ func (w MySQLCompatibleTableWriter) createTableIfNotExistsWithPrimaryKeys(ctx co
 		definitions = append(definitions, "PRIMARY KEY ("+strings.Join(primaryKeys, ", ")+")")
 	}
 
-	createSQL := fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci", dialect.QualifiedTable(database, table), strings.Join(definitions, ", "))
+	create := "CREATE TABLE IF NOT EXISTS"
+	if policy.ExistingDatabase || policy.RequireTargetAbsent {
+		create = "CREATE TABLE"
+	}
+	createSQL := fmt.Sprintf("%s %s (%s) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci", create, dialect.QualifiedTable(database, table), strings.Join(definitions, ", "))
 	if _, err := db.ExecContext(ctx, createSQL); err != nil {
 		return fmt.Errorf("create %s table %s.%s: %w", w.engineType(), database, table, err)
 	}

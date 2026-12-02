@@ -18,8 +18,8 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --test)
-            [ "$#" -eq 2 ] || { echo 'expected --test all|shared-sql-pool|typed-write|guarded-spatial-read|platform-database|platform-execution|platform-common-install|platform-projection-store|platform-export-store|platform-manager-storage|platform-standard-repository|platform-model-repository|platform-service-repository|platform-orchestrator-execution|platform-monitor-runtime|platform-monitor-install|platform-standard-install|platform-model-install|platform-service-install|platform-asset-install|platform-catalog-install|platform-graph-install|platform-ontology-install|platform-develop-install|platform-quality-install|platform-transfer-install|platform-cleanup-results|platform-system-request|platform-source-grant-boundary|platform-system-iam-foundation|platform-system-registry|platform-system-install|platform-gateway-install|platform-inference-install|platform-workbench-install|platform-meta-scan' >&2; exit 2; }
-            case "$2" in all|shared-sql-pool|typed-write|guarded-spatial-read|platform-database|platform-execution|platform-common-install|platform-projection-store|platform-export-store|platform-manager-storage|platform-standard-repository|platform-model-repository|platform-service-repository|platform-orchestrator-execution|platform-monitor-runtime|platform-monitor-install|platform-standard-install|platform-model-install|platform-service-install|platform-asset-install|platform-catalog-install|platform-graph-install|platform-ontology-install|platform-develop-install|platform-quality-install|platform-transfer-install|platform-cleanup-results|platform-system-request|platform-source-grant-boundary|platform-system-iam-foundation|platform-system-registry|platform-system-install|platform-gateway-install|platform-inference-install|platform-workbench-install|platform-meta-scan) test_group="$2" ;; *) echo 'unknown MySQL test group' >&2; exit 2 ;; esac
+            [ "$#" -eq 2 ] || { echo 'expected --test all|shared-sql-pool|cdc-target|typed-write|guarded-spatial-read|platform-database|platform-execution|platform-common-install|platform-projection-store|platform-export-store|platform-manager-storage|platform-standard-repository|platform-model-repository|platform-service-repository|platform-orchestrator-execution|platform-monitor-runtime|platform-monitor-install|platform-standard-install|platform-model-install|platform-service-install|platform-asset-install|platform-catalog-install|platform-graph-install|platform-ontology-install|platform-develop-install|platform-quality-install|platform-transfer-install|platform-cleanup-results|platform-system-request|platform-source-grant-boundary|platform-system-iam-foundation|platform-system-registry|platform-system-install|platform-gateway-install|platform-inference-install|platform-workbench-install|platform-meta-scan' >&2; exit 2; }
+            case "$2" in all|shared-sql-pool|cdc-target|typed-write|guarded-spatial-read|platform-database|platform-execution|platform-common-install|platform-projection-store|platform-export-store|platform-manager-storage|platform-standard-repository|platform-model-repository|platform-service-repository|platform-orchestrator-execution|platform-monitor-runtime|platform-monitor-install|platform-standard-install|platform-model-install|platform-service-install|platform-asset-install|platform-catalog-install|platform-graph-install|platform-ontology-install|platform-develop-install|platform-quality-install|platform-transfer-install|platform-cleanup-results|platform-system-request|platform-source-grant-boundary|platform-system-iam-foundation|platform-system-registry|platform-system-install|platform-gateway-install|platform-inference-install|platform-workbench-install|platform-meta-scan) test_group="$2" ;; *) echo 'unknown MySQL test group' >&2; exit 2 ;; esac
             shift 2
             ;;
         --inspect-owned-databases)
@@ -567,9 +567,12 @@ if [ "$recovery_mode" = cleanup ]; then
     exit 0
 fi
 
-test_pattern='^TestIntegrationMySQL(TypedJSONWrites|AnalyticalInstance|AnalyticalText|AnalyticalDateBuckets|AnalyticalScan|AnalyticalRelations|AnalyticalCalendar|AnalyticalExpressions|AnalyticalArithmetic|LosslessAnalyticalInteger|BoundedWatermarkResumeAndIdempotentUpsert|DataProtectionReadContracts|GuardedSpatialTableRead|FileGDBSourceShapes|ResultSchema|SharedSQLPool|OutputRewrite|QueryReadSession)$'
+test_pattern='^TestIntegrationMySQL(CDCExactTargetCreation|TypedJSONWrites|AnalyticalInstance|AnalyticalText|AnalyticalDateBuckets|AnalyticalScan|AnalyticalRelations|AnalyticalCalendar|AnalyticalExpressions|AnalyticalArithmetic|LosslessAnalyticalInteger|BoundedWatermarkResumeAndIdempotentUpsert|DataProtectionReadContracts|GuardedSpatialTableRead|FileGDBSourceShapes|ResultSchema|SharedSQLPool|OutputRewrite|QueryReadSession)$'
 if [ "$test_group" = shared-sql-pool ]; then
     test_pattern='^TestIntegrationMySQLSharedSQLPool$'
+fi
+if [ "$test_group" = cdc-target ]; then
+    test_pattern='^TestIntegrationMySQLCDCExactTargetCreation$'
 fi
 if [ "$test_group" = typed-write ]; then
     test_pattern='^TestIntegrationMySQLTypedJSONWrites$'
@@ -587,6 +590,10 @@ ADDP_MYSQL_INTEGRATION=1 \
 if grep -q -- '--- SKIP:' "$WORK_DIR/common-mysql-data-protection.log"; then
     echo "MySQL data protection provider gate refuses skipped tests" >&2
     exit 1
+fi
+
+if [ "$test_group" = all ] || [ "$test_group" = cdc-target ]; then
+    grep -q -- '--- PASS: TestIntegrationMySQLCDCExactTargetCreation ' "$WORK_DIR/common-mysql-data-protection.log" || exit 1
 fi
 
 if [ "$test_group" = all ] || [ "$test_group" = shared-sql-pool ]; then

@@ -44,7 +44,7 @@ func (p *MySQLPlugin) PrepareTableWrite(ctx context.Context, connInfo plugin.Con
 	}
 	defer db.Close()
 
-	return createMySQLTableIfNotExists(ctx, db, database, table, opts.Fields, opts.SpatialInfo)
+	return prepareMySQLTable(ctx, db, database, table, opts.Fields, opts.SpatialInfo, shared.MySQLUpsertTargetPolicy{}, false)
 }
 
 func (p *MySQLPlugin) DeleteResource(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath) error {
@@ -64,7 +64,7 @@ func (p *MySQLPlugin) serverDSN(connInfo plugin.ConnectionInfo) (string, error) 
 	}), nil
 }
 
-func createMySQLTableIfNotExists(ctx context.Context, db *sql.DB, database, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo) error {
+func prepareMySQLTable(ctx context.Context, db *sql.DB, database, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo, policy shared.MySQLUpsertTargetPolicy, exists bool) error {
 	if err := (&MySQLPlugin{}).CheckTableWriteDefinition(plugin.TableWriteDefinitionFromOptions(plugin.TableWriteOptions{Fields: fields, SpatialInfo: spatialInfo})).UnsupportedError(); err != nil {
 		return err
 	}
@@ -72,33 +72,41 @@ func createMySQLTableIfNotExists(ctx context.Context, db *sql.DB, database, tabl
 		return fmt.Errorf("mysql table write prepare requires table fields")
 	}
 	dialect := mysqlDialect()
-	if _, err := db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS "+dialect.QuoteIdentifier(database)+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
-		return fmt.Errorf("create mysql database %s: %w", database, err)
+	if !policy.ExistingDatabase {
+		if _, err := db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS "+dialect.QuoteIdentifier(database)+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
+			return fmt.Errorf("create mysql database %s: %w", database, err)
+		}
 	}
 
 	writeFields := mysqlWriteFields(fields)
-	definitions := make([]string, 0, len(writeFields)+1)
-	primaryKeys := make([]string, 0)
-	for _, field := range writeFields {
-		definition, err := mysqlColumnDefinition(field, spatialInfo)
-		if err != nil {
-			return err
+	if !exists {
+		definitions := make([]string, 0, len(writeFields)+1)
+		primaryKeys := make([]string, 0)
+		for _, field := range writeFields {
+			definition, err := mysqlColumnDefinition(field, spatialInfo)
+			if err != nil {
+				return err
+			}
+			definitions = append(definitions, definition)
+			if field.PrimaryKey {
+				primaryKeys = append(primaryKeys, dialect.QuoteIdentifier(field.Name))
+			}
 		}
-		definitions = append(definitions, definition)
-		if field.PrimaryKey {
-			primaryKeys = append(primaryKeys, dialect.QuoteIdentifier(field.Name))
+		if len(definitions) == 0 {
+			return fmt.Errorf("mysql table write prepare requires at least one named field")
 		}
-	}
-	if len(definitions) == 0 {
-		return fmt.Errorf("mysql table write prepare requires at least one named field")
-	}
-	if len(primaryKeys) > 0 {
-		definitions = append(definitions, "PRIMARY KEY ("+strings.Join(primaryKeys, ", ")+")")
-	}
+		if len(primaryKeys) > 0 {
+			definitions = append(definitions, "PRIMARY KEY ("+strings.Join(primaryKeys, ", ")+")")
+		}
 
-	createSQL := fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci", dialect.QualifiedTable(database, table), strings.Join(definitions, ", "))
-	if _, err := db.ExecContext(ctx, createSQL); err != nil {
-		return fmt.Errorf("create mysql table %s.%s: %w", database, table, err)
+		create := "CREATE TABLE IF NOT EXISTS"
+		if policy.ExistingDatabase || policy.RequireTargetAbsent {
+			create = "CREATE TABLE"
+		}
+		createSQL := fmt.Sprintf("%s %s (%s) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci", create, dialect.QualifiedTable(database, table), strings.Join(definitions, ", "))
+		if _, err := db.ExecContext(ctx, createSQL); err != nil {
+			return fmt.Errorf("create mysql table %s.%s: %w", database, table, err)
+		}
 	}
 	if err := evolveMySQLTableSchema(ctx, db, database, table, writeFields, spatialInfo); err != nil {
 		return err

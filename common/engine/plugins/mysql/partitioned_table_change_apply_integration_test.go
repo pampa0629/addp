@@ -13,6 +13,60 @@ import (
 	"github.com/google/uuid"
 )
 
+// The CDC approval grants CREATE on the exact (as yet absent) target, not its database.
+func TestIntegrationMySQLCDCExactTargetCreation(t *testing.T) {
+	db, provider, conn, database := openMySQLUpsertIntegration(t)
+	defer db.Close()
+	defer dropMySQLIntegrationDatabase(db, database)
+	ctx := context.Background()
+	if err := ensureMySQLTransferApplyLedger(ctx, db, database); err != nil {
+		t.Fatal(err)
+	}
+	user := "addp_t2_" + strings.TrimPrefix(database, "addp_common_mysql_it_")
+	account := "'" + user + "'@'%'"
+	password := uuid.NewString()
+	if _, err := db.ExecContext(ctx, "CREATE USER "+account+" IDENTIFIED BY '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := db.ExecContext(ctx, "DROP USER "+account); err != nil {
+			t.Error(err)
+		}
+	}()
+	ledger := mysqlDialect().QualifiedTable(database, mysqlTransferApplyLedgerTable)
+	target := mysqlDialect().QualifiedTable(database, "orders")
+	spatialTarget := mysqlDialect().QualifiedTable(database, "parcels")
+	for _, grant := range []string{"SELECT,INSERT,UPDATE ON " + ledger, "CREATE,SELECT,INSERT,UPDATE,DELETE ON " + target, "CREATE,SELECT ON " + spatialTarget} {
+		if _, err := db.ExecContext(ctx, "GRANT "+grant+" TO "+account); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn["user"], conn["password"] = user, password
+	opts := mysqlPartitionedApplyOptions()
+	opts.RequireExistingLedger = true
+	path := mysqlIntegrationTablePath(database, "orders")
+	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, path, opts); err != nil {
+		t.Fatalf("prepare approved table with exact privileges: %v", err)
+	}
+	if _, err := provider.ApplyPartitionedTableChanges(ctx, conn, path, mysqlPartitionedApplyBatch("0", 0, 1, mysqlPositionedChange(1, 1, "approved")), opts); err != nil {
+		t.Fatal(err)
+	}
+	assertMySQLPartitionedApplyRow(t, ctx, db, database, "orders", 1, "approved")
+	spatialOpts := opts
+	spatialOpts.Fields = append(append([]datatype.FieldInfo(nil), opts.Fields...), datatype.FieldInfo{Name: "shape", Type: datatype.FieldTypeGeometry})
+	spatialOpts.SpatialInfo = datatype.NewSingleGeometrySpatialInfo("shape", "Polygon", 4326, 2)
+	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, mysqlIntegrationTablePath(database, "parcels"), spatialOpts); err != nil {
+		t.Fatalf("prepare spatial table with exact privileges: %v", err)
+	}
+	opts.RequireTargetAbsent = true
+	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, path, opts); err == nil {
+		t.Fatal("existing target accepted for strict creation")
+	}
+	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, mysqlIntegrationTablePath(database, "other"), opts); err == nil {
+		t.Fatal("created a table outside the approved scope")
+	}
+}
+
 func TestIntegrationMySQLPartitionedTableChangeApplyIsMonotonic(t *testing.T) {
 	db, mysqlPlugin, connInfo, database := openMySQLUpsertIntegration(t)
 	defer db.Close()
