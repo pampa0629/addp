@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,31 @@ func TestIntegrationMySQLSharedSQLPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	info["database"] = database
+	t.Run("prewarm keeps two MySQL sessions before a borrow", func(t *testing.T) {
+		const id = 8414
+		t.Cleanup(func() { _ = plugin.ClosePool(id) })
+		settings := maps.Clone(info)
+		settings["pool_initial_conns"] = 2
+		engine := &plugin.Engine{ID: id, Version: 1, EngineType: provider.Type(), ConnectionInfo: settings}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		if err := plugin.PrewarmSharedSQLPool(ctx, engine); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		cancel()
+		pool, err := plugin.GetOrCreatePoolFromFactory(engine, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		native, err := pool.DB()
+		if err != nil || native.Stats().Idle != 2 {
+			t.Fatalf("prewarm did not retain two idle sessions: %v", err)
+		}
+		var idAfter int
+		if err := pool.Raw("SELECT id FROM " + table).Row().Scan(&idAfter); err != nil || idAfter != 42 {
+			t.Fatalf("business SQL inherited the cancelled prewarm context: id=%d, error=%v", idAfter, err)
+		}
+	})
 	info["pool_max_open_conns"] = 1
 	info["pool_max_idle_conns"] = 0
 	pool, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{

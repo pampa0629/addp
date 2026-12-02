@@ -2,6 +2,8 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -249,8 +251,34 @@ func (p *MySQLPlugin) CreateConnectionPool(connInfo plugin.ConnectionInfo, poolC
 		return nil, fmt.Errorf("failed to build connection string: %w", err)
 	}
 
-	return plugin.OpenGORMPool(mysql.Open(connStr), poolConfig)
+	native, err := sql.Open("mysql", connStr)
+	if err != nil {
+		return nil, err
+	}
+	// GORM's version probe otherwise uses context.Background(). Keep its
+	// dialect detection and bind only the initialization query.
+	connection := &poolInitializationConnection{DB: native, ctx: poolConfig.InitializationContext()}
+	pool, err := plugin.OpenGORMPool(mysql.New(mysql.Config{Conn: connection}), poolConfig)
+	connection.ctx = nil
+	if err != nil {
+		return nil, errors.Join(err, native.Close())
+	}
+	return pool, nil
 }
+
+type poolInitializationConnection struct {
+	*sql.DB
+	ctx context.Context
+}
+
+func (c *poolInitializationConnection) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if c.ctx != nil {
+		ctx = c.ctx
+	}
+	return c.DB.QueryRowContext(ctx, query, args...)
+}
+
+func (c *poolInitializationConnection) GetDBConn() (*sql.DB, error) { return c.DB, nil }
 
 // GetDialect 获取数据库方言
 func (p *MySQLPlugin) GORMDialect() string {

@@ -169,19 +169,29 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
 
     def connection_evidence(self):
         expected = {"run_id": "run-pool", "principal_id": "4", "operator_principal_id": "6", "cases": []}
-        evidence = {"schema_version": "addp.sql-pool-console/v12", "run_id": "run-pool",
+        evidence = {"schema_version": "addp.sql-pool-console/v13", "run_id": "run-pool",
                     "consumer_principal_id": "4", "operator_principal_id": "6", "cases": []}
         for engine_id, engine in ((5, "postgresql"), (8, "mysql")):
             source = {"container_id": engine, "database": "pool_fixture", "native_id": "native-" + engine}
             expected["cases"].append({"engine_id": engine_id, "engine_type": engine, "source_identity": source, "item_id": engine_id + 20})
             case = {"engine_id": engine_id, "engine_type": engine, "source_identity": source, "changes": []}
+            native = {"source_identity": source, "reader": POOL.PREWARM_READER}
+            case["prewarm"] = {
+                "disabled": {"version": 1, "initial": 0, "idle": 1, "reader": POOL.PREWARM_READER},
+                "enabled": {"version": 2, "initial": 2, "idle": 2, "reader": POOL.PREWARM_READER},
+                "reset": {"version": 3, "initial": 0, "idle": 1, "reader": POOL.READER},
+                "cold": {**native, "active_ids": [], "idle_ids": [], "statement_counts": {}},
+                "before": {**native, "active_ids": [95, 96], "idle_ids": [95, 96], "statement_counts": {}},
+                "after": {**native, "active_ids": [95, 96], "idle_ids": [95, 96], "statement_counts": {"96": 1}},
+                "reused": [96], "rows": 1, "requests_before": 0, "requests_after": 1,
+            }
             previous_ids = {"manager": [1], "develop": [2]}
             previous_execution = f"{engine}-initial"
             for index, phase in enumerate(POOL.PHASES):
                 reader = POOL.READERS[0] if phase == "address" else POOL.READERS[1]
                 old_reader = POOL.READERS[0] if phase in ("address", "account") else POOL.READERS[1]
                 fields = {"address": ["host"], "account": ["password", "user"], "password": ["password"], "pool": ["pool_max_idle_conns"]}[phase]
-                change = {"phase": phase, "before_version": index + 1, "after_version": index + 2,
+                change = {"phase": phase, "before_version": index + 3, "after_version": index + 4,
                           "changed_fields": fields, "same_engine_confirmed": phase == "address",
                           "host": "localhost", "database": "pool_fixture", "reader": reader,
                           "max_open": 2, "max_idle": 0 if phase == "pool" else 1,
@@ -212,11 +222,11 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 recovery[stage] = {"engine": engine, "run_id": "run-pool", "stage": stage, "reader": POOL.READERS[1],
                                    "source_identity": source, "configured_password_accepted": restored,
                                    "alternative_password_accepted": not restored}
-                recovery["online" if restored else "offline"] = {"engine_version": 5,
+                recovery["online" if restored else "offline"] = {"engine_version": 7,
                     "connection_status": "online" if restored else "offline", "probe_success": restored}
             case["recovery"] = recovery
             concurrency = {"source_identity": source,
-                "configuration": {**deepcopy(case["changes"][-1]), "before_version": 5, "after_version": 6,
+                "configuration": {**deepcopy(case["changes"][-1]), "before_version": 7, "after_version": 8,
                                   "phase": "concurrent", "max_idle": 1},
                 "old_id": 14, "new_id": 15, "old_execution_id": f"{engine}-concurrent-old",
                 "new_execution_id": f"{engine}-concurrent-new", "query_active_after": [15],
@@ -234,7 +244,7 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
             holders = {**queue, "stage": "observe", "waiters": [{"id": 102, "phase": "holder"}, {"id": 103, "phase": "manager"}]}
             native = {**holders, "holder_id": 104, "waiters": [{"id": 105, "phase": "native"}]}
             case["saturation"] = {
-                "configuration": {**concurrency["configuration"], "before_version": 6, "after_version": 7,
+                "configuration": {**concurrency["configuration"], "before_version": 8, "after_version": 9,
                                   "phase": "saturation", "changed_fields": ["pool_max_open_conns"], "max_open": 1},
                 "queue": queue, "holders": holders, "queue_terminal": {
                     **holders, "waiters": deepcopy(holders["waiters"][:1]),
@@ -252,8 +262,8 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 "recovered_manager_rows": 1,
             }
             case["idle"] = {"configuration": {
-                "before_version": 7, "after_version": 8, "before_idle_seconds": 0, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
-            }, "final_version": 8, "consumers": {}}
+                "before_version": 9, "after_version": 10, "before_idle_seconds": 0, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
+            }, "final_version": 10, "consumers": {}}
             for owner, old, new in (("manager", 106, 107), ("develop", 108, 109)):
                 case["idle"]["consumers"][owner] = {
                     "old_id": old, "new_id": new, "reuse_ms": 1200, "expired_ms": 20_500,
@@ -265,9 +275,9 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                     "executions": [f"{engine}-idle-{index}" for index in range(3)] if owner == "develop" else [],
                 }
             case["lifetime"] = {"configuration": {
-                "before_version": 8, "after_version": 9, "before_lifetime_seconds": 3600,
+                "before_version": 10, "after_version": 11, "before_lifetime_seconds": 3600,
                 "lifetime_seconds": 30, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
-            }, "final_version": 9, "consumers": {}}
+            }, "final_version": 11, "consumers": {}}
             for owner, old, new in (("manager", 110, 111), ("develop", 112, 113)):
                 reads = []
                 for index, start in enumerate((0, 7_000, 14_000, 21_000, 28_000, 35_000)):
@@ -282,7 +292,7 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
             old, new, holder = 113, 116, 117
             barrier = {**anchors, "holder_id": holder, "held": True}
             waiting = {**barrier, "stage": "observe", "waiters": [{"id": old, "phase": "native"}]}
-            case["in_flight_lifetime"] = {"final_version": 9, "develop": {
+            case["in_flight_lifetime"] = {"final_version": 11, "develop": {
                 "acquired": {**barrier, "stage": "acquire", "waiters": []},
                 "first_blocked": waiting, "still_blocked": deepcopy(waiting),
                 "released": {**barrier, "stage": "release", "held": False, "waiters": []},
@@ -295,8 +305,8 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
             manager = deepcopy(case["in_flight_lifetime"]["develop"])
             del manager["executions"]
             manager.update(wait_ms=14_000, meta_response=f"/api/v1/meta/items/{engine_id + 20}/spatial")
-            case["manager_in_flight_lifetime"] = {"final_version": 10, "manager": manager, "configuration": {
-                "before_version": 9, "after_version": 10, "before_lifetime_seconds": 30,
+            case["manager_in_flight_lifetime"] = {"final_version": 12, "manager": manager, "configuration": {
+                "before_version": 11, "after_version": 12, "before_lifetime_seconds": 30,
                 "lifetime_seconds": 12, "idle_seconds": 20, "max_open": 1, "max_idle": 1,
             }}
             evidence["cases"].append(case)
@@ -345,6 +355,21 @@ pid=44 user=pool_reader_next LOG:  statement: SELECT id FROM public.pool_source_
                 POOL.validate_browser(invalid, expected)
         with self.assertRaisesRegex(POOL.SUPPORT.SuiteError, "registration user"):
             POOL.validate_browser({**evidence, "operator_principal_id": "7"}, expected)
+
+    def test_prewarm_requires_two_prior_idle_sessions_and_actual_reuse(self):
+        evidence, expected = self.connection_evidence()
+        for mutation in (
+            lambda proof: proof["cold"].update(active_ids=[81]),
+            lambda proof: proof["before"].update(active_ids=[95, 96], idle_ids=[95, 95]),
+            lambda proof: proof["before"].update(statement_counts={"95": 1}),
+            lambda proof: proof.update(requests_before=1),
+            lambda proof: proof["after"].update(statement_counts={"97": 1}),
+            lambda proof: proof["after"].update(statement_counts={}),
+        ):
+            invalid = deepcopy(evidence)
+            mutation(invalid["cases"][0]["prewarm"])
+            with self.assertRaises(POOL.SUPPORT.SuiteError):
+                POOL.validate_browser(invalid, expected)
 
     def test_lifetime_expiry_requires_continuous_physical_reuse_and_a_fresh_session(self):
         evidence, expected = self.connection_evidence()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -15,6 +16,24 @@ import (
 func TestIntegrationPostgresSharedSQLPool(t *testing.T) {
 	db, provider, info := openPostgresPrepareIntegration(t, true)
 	t.Cleanup(func() { _ = db.Close() })
+	t.Run("prewarm keeps two PostgreSQL sessions before a borrow", func(t *testing.T) {
+		const id = 8412
+		t.Cleanup(func() { _ = plugin.ClosePool(id) })
+		settings := maps.Clone(info)
+		settings["pool_initial_conns"] = 2
+		engine := &plugin.Engine{ID: id, Version: 1, EngineType: provider.Type(), ConnectionInfo: settings}
+		if err := plugin.PrewarmSharedSQLPool(t.Context(), engine); err != nil {
+			t.Fatal(err)
+		}
+		pool, err := plugin.GetOrCreatePoolFromFactory(engine, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		native, err := pool.DB()
+		if err != nil || native.Stats().Idle != 2 {
+			t.Fatalf("prewarm did not retain two idle sessions: %v", err)
+		}
+	})
 	t.Run("guarded query borrows and returns the registered native connection", func(t *testing.T) {
 		const id = 8411
 		t.Cleanup(func() { _ = plugin.ClosePool(id) })

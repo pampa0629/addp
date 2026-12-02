@@ -10,6 +10,7 @@ const frameOf = page => page.frameLocator('iframe[data-testid="module-iframe"]')
 const previewRoute = sample => `/manager/data-explorer?locator=${encodeURIComponent(sample.locator)}`
 const openKey = 'pool_max_open_conns'
 const idleKey = 'pool_max_idle_conns'
+const initialKey = 'pool_initial_conns'
 const idleSecondsKey = 'pool_max_idle_seconds'
 const lifetimeKey = 'pool_max_lifetime_seconds'
 const idleSeconds = 20
@@ -17,6 +18,7 @@ const lifetimeSeconds = 30
 const managerLifetimeSeconds = 12
 const responseTimeout = 30_000
 const readers = ['pool_reader', 'pool_reader_next']
+const prewarmReader = 'pool_reader_warm'
 const phases = ['address', 'account', 'password', 'pool']
 
 function observe(engine, reader) {
@@ -146,11 +148,15 @@ async function saveChange(page, sample, phase, credentials) {
     idle_expiry: { [idleSecondsKey]: idleSeconds },
     lifetime_expiry: { [lifetimeKey]: lifetimeSeconds },
     manager_lifetime_expiry: { [lifetimeKey]: managerLifetimeSeconds },
+    prewarm_reader: { user: prewarmReader, password: credentials.warm },
+    prewarm_enable: { [initialKey]: 2, [idleKey]: 2 },
+    prewarm_reset: { user: readers[0], password: credentials.initial, [initialKey]: 0, [idleKey]: 1 },
   }[phase]
   const before = await readSystemEngine(page, sample, 'System config before edit')
   const durationKey = { idle_expiry: idleSecondsKey, lifetime_expiry: lifetimeKey, manager_lifetime_expiry: lifetimeKey }[phase]
   const open = durationKey ? 1 : 2
-  expect(before.connection_info).toMatchObject({ database: 'pool_fixture', [openKey]: open, [idleKey]: phase === 'concurrent' ? 0 : 1 })
+  const beforeIdle = { concurrent: 0, prewarm_reset: 2 }[phase] ?? 1
+  expect(before.connection_info).toMatchObject({ database: 'pool_fixture', [openKey]: open, [idleKey]: beforeIdle })
   if (phase === 'idle_expiry') expect(before.connection_info[idleSecondsKey]).toBe(0)
   if (phase === 'lifetime_expiry') expect(before.connection_info).toMatchObject({ [idleSecondsKey]: idleSeconds, [lifetimeKey]: 3600 })
   if (phase === 'manager_lifetime_expiry') expect(before.connection_info).toMatchObject({ [idleSecondsKey]: idleSeconds, [lifetimeKey]: lifetimeSeconds })
@@ -158,9 +164,10 @@ async function saveChange(page, sample, phase, credentials) {
   const dialog = frame.getByRole('dialog', { name: '编辑引擎', exact: true })
   for (const [key, value] of Object.entries(patch)) {
     const label = { host: '主机地址', user: '用户名', password: '密码', [idleKey]: '最大空闲连接数',
-      [openKey]: '最大连接数', [idleSecondsKey]: '最长空闲时间（秒）', [lifetimeKey]: '最长连接寿命（秒）' }[key]
+      [openKey]: '最大连接数', [idleSecondsKey]: '最长空闲时间（秒）', [lifetimeKey]: '最长连接寿命（秒）',
+      [initialKey]: '初始连接数' }[key]
     const item = dialog.locator('.el-form-item').filter({ hasText: label })
-    const input = [idleKey, openKey, idleSecondsKey, lifetimeKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
+    const input = [idleKey, openKey, idleSecondsKey, lifetimeKey, initialKey].includes(key) ? item.getByRole('spinbutton') : item.locator('input')
     if (key === 'password') {
       try { await input.fill(value) } catch { throw new Error('System sensitive input was unavailable') }
     } else {
@@ -198,6 +205,10 @@ async function saveChange(page, sample, phase, credentials) {
   }
   const online = await connectionObservation(page, sample, true, credentials)
   expect(online.engine_version).toBe(after.version)
+  if (phase.startsWith('prewarm_')) {
+    return { version: after.version, initial: after.connection_info[initialKey] ?? 0,
+      idle: after.connection_info[idleKey], reader: after.connection_info.user }
+  }
   if (durationKey) {
     const { [durationKey]: previous, ...previousSettings } = before.connection_info
     const { [durationKey]: configured, ...configuredSettings } = after.connection_info
@@ -216,6 +227,49 @@ async function saveChange(page, sample, phase, credentials) {
     host: after.connection_info.host, database: after.connection_info.database,
     reader: after.connection_info.user, max_open: after.connection_info[openKey],
     max_idle: after.connection_info[idleKey], connection_online: true,
+  }
+}
+
+async function managerPrewarm(page, operatorPage, sample, credentials) {
+  const source = sample.source_identity
+  let requests = 0
+  const countPreview = request => {
+    const url = new URL(request.url())
+    if (url.pathname === '/api/v1/manager/preview' && url.searchParams.get('locator') === sample.locator) requests++
+  }
+  page.on('request', countPreview)
+  try {
+    const disabled = await saveChange(operatorPage, sample, 'prewarm_reader', credentials)
+    expect(disabled).toMatchObject({ initial: 0, idle: 1, reader: prewarmReader })
+    const cold = observe(sample.engine_type, prewarmReader)
+    expect(cold.source_identity).toEqual(source)
+    expect(cold.active_ids).toEqual([])
+    expect(cold.statement_counts).toEqual({})
+    const enabled = await saveChange(operatorPage, sample, 'prewarm_enable', credentials)
+    expect(enabled).toMatchObject({ initial: 2, idle: 2, reader: prewarmReader })
+    let before
+    await expect.poll(() => {
+      before = observe(sample.engine_type, prewarmReader)
+      return { sessions: before.active_ids.length, idle: before.idle_ids.length }
+    }, { timeout: 65_000, intervals: [1000] }).toEqual({ sessions: 2, idle: 2 })
+    expect(before.source_identity).toEqual(source)
+    expect(before.active_ids).toEqual(before.idle_ids)
+    expect(before.statement_counts).toEqual({})
+    const requestsBefore = requests
+    expect(requestsBefore).toBe(0)
+    await managerPreview(page, sample, () => page.goto(previewRoute(sample)))
+    const after = observe(sample.engine_type, prewarmReader)
+    const reused = readingSessions({ counts: before.statement_counts }, { counts: after.statement_counts })
+    expect(reused.length).toBeGreaterThan(0)
+    expect(reused.every(id => before.idle_ids.includes(id))).toBe(true)
+    expect(after.source_identity).toEqual(source)
+    expect(requests).toBe(1)
+    await page.screenshot({ path: resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `${sample.engine_type}-manager-prewarm.png`) })
+    const reset = await saveChange(operatorPage, sample, 'prewarm_reset', credentials)
+    expect(reset).toMatchObject({ initial: 0, idle: 1, reader: readers[0] })
+    return { disabled, enabled, reset, cold, before, after, reused, rows: 1, requests_before: requestsBefore, requests_after: requests }
+  } finally {
+    page.off('request', countPreview)
   }
 }
 
@@ -784,23 +838,20 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
       }))
       return
     }
+    const token = await login(page, process.env.ADDP_ONLINE_TEST_USER_USERNAME, process.env.ADDP_ONLINE_TEST_USER_PASSWORD, '/')
+    consumer = await checkIdentity(token, expected.tenant_id, expected.permissions)
+    expect(consumer.principalID).toBe(expected.principal_id)
+    expect(operator.principalID).not.toBe(consumer.principalID)
     for (const sample of expected.cases) {
       const engine = sample.engine_type
       const credentials = JSON.parse(readFileSync(resolve(process.env.ADDP_ONLINE_POOL_PRIVATE, `${engine}-credentials.json`), 'utf8'))
       let reader = readers[0]
       const source = sample.source_identity
+      const prewarm = await test.step(`${engine} Manager reuses connections opened before its first preview`, () =>
+        managerPrewarm(page, operatorPage, sample, credentials))
       const start = observe(engine, reader)
       expect(start.source_identity).toEqual(source)
-      await test.step(`${engine} Manager baseline`, async () => {
-        const token = await managerPreview(page, sample, () => consumer
-          ? page.goto(previewRoute(sample))
-          : login(page, process.env.ADDP_ONLINE_TEST_USER_USERNAME, process.env.ADDP_ONLINE_TEST_USER_PASSWORD, previewRoute(sample)))
-        if (!consumer) {
-          consumer = await checkIdentity(token, expected.tenant_id, expected.permissions)
-          expect(consumer.principalID).toBe(expected.principal_id)
-          expect(operator.principalID).not.toBe(consumer.principalID)
-        }
-      })
+      await test.step(`${engine} Manager baseline`, () => managerPreview(page, sample, () => page.goto(previewRoute(sample))))
       let managerBefore = baseline(engine, reader, start, source)
       let originalExecution = await test.step(`${engine} Develop baseline`, () => developQuery(page, sample, 'initial', consumer))
       let developBefore = baseline(engine, reader, managerBefore.state, source)
@@ -852,10 +903,10 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         return { configuration, ...observation }
       })
       cases.push({ engine_id: sample.engine_id, engine_type: engine, source_identity: source, changes, recovery, concurrency,
-        saturation, idle, lifetime, in_flight_lifetime: inFlight, manager_in_flight_lifetime: managerInFlight })
+        saturation, idle, lifetime, in_flight_lifetime: inFlight, manager_in_flight_lifetime: managerInFlight, prewarm })
     }
     writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
-      schema_version: 'addp.sql-pool-console/v12', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
+      schema_version: 'addp.sql-pool-console/v13', run_id: expected.run_id, consumer_principal_id: consumer.principalID, operator_principal_id: operator.principalID, cases,
     }))
   } finally {
     if (!operatorPage.isClosed()) await operatorContext.close()

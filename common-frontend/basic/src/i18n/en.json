@@ -1193,6 +1193,8 @@
     "poolMaxOpenHint": "The limit applies per engine instance in each service process.",
     "poolMaxIdle": "Maximum idle connections",
     "poolMaxIdleHint": "Must not exceed the open connection limit. Zero retains no idle connections.",
+    "poolInitial": "Initial connections",
+    "poolInitialHint": "Prewarms Data Explorer connections. Use zero for on-demand connections. Must not exceed the idle connection limit.",
     "poolIdleSeconds": "Maximum idle time (seconds)",
     "poolLifetimeSeconds": "Maximum connection lifetime (seconds)",
     "poolTimeoutHint": "Zero disables this time limit.",

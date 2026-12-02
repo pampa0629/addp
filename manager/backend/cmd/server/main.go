@@ -649,6 +649,7 @@ func main() {
 			stopRuntime()
 		}
 	}()
+	go service.RunSQLPoolPrewarm(runtimeContext, systemServiceClient, logger.With("component", "sql_pool_prewarm"))
 	<-runtimeContext.Done()
 	logger.L().Info("收到关闭信号，正在清理资源...")
 

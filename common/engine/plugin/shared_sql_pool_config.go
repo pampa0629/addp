@@ -13,6 +13,7 @@ import (
 const (
 	poolMaxOpen     = "pool_max_open_conns"
 	poolMaxIdle     = "pool_max_idle_conns"
+	poolInitial     = "pool_initial_conns"
 	poolIdleSeconds = "pool_max_idle_seconds"
 	poolLifeSeconds = "pool_max_lifetime_seconds"
 )
@@ -27,6 +28,7 @@ type poolField struct {
 var sharedSQLPoolFields = [...]poolField{
 	{poolMaxOpen, "poolMaxOpen", "poolMaxOpenHint", 1, 1000, 10},
 	{poolMaxIdle, "poolMaxIdle", "poolMaxIdleHint", 0, 1000, 5},
+	{poolInitial, "poolInitial", "poolInitialHint", 0, 1000, 0},
 	{poolIdleSeconds, "poolIdleSeconds", "poolTimeoutHint", 0, 86400, 0},
 	{poolLifeSeconds, "poolLifetimeSeconds", "poolTimeoutHint", 0, 86400, 3600},
 }
@@ -82,6 +84,15 @@ func ValidateSharedSQLPoolSettings(engineType string, info ConnectionInfo) error
 	return nil
 }
 
+// SharedSQLPoolInitialConnections reads the Manager prewarm policy for a registered engine.
+func SharedSQLPoolInitialConnections(info ConnectionInfo) (int, error) {
+	if _, configured := info[poolInitial]; !configured {
+		return 0, nil
+	}
+	config, err := sharedSQLPoolConfig(info)
+	return config.initialConns, err
+}
+
 func sharedSQLPoolConfig(info ConnectionInfo) (PoolConfig, error) {
 	values := make(map[string]int, len(sharedSQLPoolFields))
 	for _, field := range sharedSQLPoolFields {
@@ -118,7 +129,11 @@ func sharedSQLPoolConfig(info ConnectionInfo) (PoolConfig, error) {
 	if values[poolMaxIdle] > values[poolMaxOpen] {
 		return PoolConfig{}, fmt.Errorf("%s must not exceed %s", poolMaxIdle, poolMaxOpen)
 	}
+	if values[poolInitial] > values[poolMaxIdle] {
+		return PoolConfig{}, fmt.Errorf("%s must not exceed %s", poolInitial, poolMaxIdle)
+	}
 	return PoolConfig{MaxOpenConns: values[poolMaxOpen], MaxIdleConns: values[poolMaxIdle],
+		initialConns:    values[poolInitial],
 		ConnMaxIdleTime: time.Duration(values[poolIdleSeconds]) * time.Second,
 		ConnMaxLifetime: time.Duration(values[poolLifeSeconds]) * time.Second}, nil
 }

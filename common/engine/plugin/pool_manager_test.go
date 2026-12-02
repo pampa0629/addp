@@ -67,6 +67,7 @@ func TestSharedSQLPoolConfigValidatesNumbersAndPreservesZero(t *testing.T) {
 		{poolMaxIdle: -1}, {poolMaxIdle: 1.25},
 		{poolIdleSeconds: "0"}, {poolIdleSeconds: nil},
 		{poolLifeSeconds: 86401}, {poolLifeSeconds: json.Number("1.5")},
+		{poolInitial: -1}, {poolMaxIdle: 1, poolInitial: 2},
 	} {
 		if err := ValidateSharedSQLPoolSettings(p.Type(), info); err == nil {
 			t.Errorf("accepted invalid settings: %v", info)
@@ -84,6 +85,53 @@ func TestSharedSQLPoolConfigValidatesNumbersAndPreservesZero(t *testing.T) {
 	})
 	if err != nil || config != (PoolConfig{MaxOpenConns: 1, ConnMaxIdleTime: 7 * time.Second}) {
 		t.Fatalf("explicit settings lost: %+v (%v)", config, err)
+	}
+}
+
+func TestSharedSQLPoolPrewarmCreatesDistinctIdleConnections(t *testing.T) {
+	var native *sql.DB
+	p := &configuredPoolTestPlugin{poolLifecyclePlugin{create: func(_ ConnectionInfo, settings *PoolConfig) (*gorm.DB, error) {
+		pool, db := poolTestDB()
+		native = db
+		db.SetMaxOpenConns(settings.MaxOpenConns)
+		db.SetMaxIdleConns(settings.MaxIdleConns)
+		return pool, nil
+	}}}
+	Register(p)
+	pm := &PoolManager{}
+	t.Cleanup(func() { pm.CloseAll(); Unregister(p.Type()) })
+	ctx := t.Context()
+	engine := &Engine{ID: 8403, EngineType: p.Type(), Version: 1,
+		ConnectionInfo: ConnectionInfo{poolMaxIdle: 2, poolInitial: 2}}
+	if _, err := pm.getOrCreatePool(ctx, engine, nil, requirePrewarmedPool); !errors.Is(err, ErrSharedSQLPoolNotPrewarmed) || native != nil {
+		t.Fatalf("readiness check opened a cold pool or accepted it: %v", err)
+	}
+	pool, err := pm.getOrCreatePool(ctx, engine, nil, prewarmPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats := native.Stats(); stats.OpenConnections != 2 || stats.Idle != 2 {
+		t.Fatalf("prewarm did not retain two distinct connections: %+v", stats)
+	}
+	if got, err := pm.getOrCreatePool(ctx, engine, nil, requirePrewarmedPool); err != nil || got != pool {
+		t.Fatalf("prewarmed pool is not ready: %v", err)
+	}
+	if got, err := pm.GetOrCreatePool(engine, nil); err != nil || got != pool {
+		t.Fatalf("business lookup bypassed prewarmed pool: %v", err)
+	}
+	changed := &Engine{ID: engine.ID, EngineType: engine.EngineType, Version: 2,
+		ConnectionInfo: ConnectionInfo{poolMaxIdle: 2, poolInitial: 1}}
+	if _, err := pm.getOrCreatePool(ctx, changed, nil, requirePrewarmedPool); !errors.Is(err, ErrSharedSQLPoolNotPrewarmed) {
+		t.Fatalf("different prewarm count used previous readiness: %v", err)
+	}
+	if got, err := pm.GetOrCreatePool(changed, nil); err != nil || got != pool {
+		t.Fatalf("ordinary consumer switched pools for a Manager-only setting: %v", err)
+	}
+	if _, err := pm.getOrCreatePool(ctx, engine, nil, prewarmPool); !errors.Is(err, ErrStalePoolConfiguration) {
+		t.Fatalf("late prewarm bypassed the version fence: %v", err)
+	}
+	if err := pm.closePool(engine.ID, true); err != nil || native.Stats().OpenConnections != 0 {
+		t.Fatalf("prewarmed pool was not retired: %v", err)
 	}
 }
 

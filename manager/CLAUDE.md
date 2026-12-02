@@ -39,6 +39,8 @@ Manager 导入使用持久 Transfer `sync` 任务并保持上传者私有来源�
 
 引擎缓存服务在 Service Token Source 就绪后只创建一个实例，其 Redis 引擎事件订阅由该实例持有，并在进程退出时调用 `Stop()`。当前变更事件只清除引擎配置缓存，不代表跨进程连接池回收或热生效已完成。
 
+Manager 后端定期按现有租户服务身份预热显式配置了初始连接数的 PostgreSQL、MySQL 共享池。启动和健康检查不等待源库；启用预热的表预览在连接就绪后才开始原生读取。凭据只在选中当前引擎配置时从 System 取得，用户读取仍独立授权。见[共享 SQL 连接池生命周期](../docs/spec/addp引擎插件接口规范.md#共享-sql-连接池生命周期)。
+
 - 后端：Go + Gin + GORM，默认端口 `8081`，环境变量 `MANAGER_BACKEND_PORT`。
 - 前端：Vue 3 + Element Plus + OpenLayers，开发端口 `5174`，启动脚本环境变量 `MANAGER_FE_PORT`。
 - 数据库：PostgreSQL `manager` schema。

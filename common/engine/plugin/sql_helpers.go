@@ -131,7 +131,7 @@ func OpenGORMPool(dialector gorm.Dialector, poolConfig *PoolConfig) (*gorm.DB, e
 	}
 
 	db, err := gorm.Open(dialector, &gorm.Config{
-		DisableAutomaticPing: false,
+		DisableAutomaticPing: poolConfig.InitializationContext() != nil,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gorm connection: %w", err)

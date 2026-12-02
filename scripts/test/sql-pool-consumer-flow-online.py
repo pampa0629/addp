@@ -21,6 +21,7 @@ DATABASE = "pool_fixture"
 TABLE = "pool_source"
 READER = "pool_reader"
 READERS = (READER, "pool_reader_next")
+PREWARM_READER = "pool_reader_warm"
 PHASES = ("address", "account", "password", "pool")
 LABEL = "addp.online.sql-pool"
 LOCAL_RUN = "ADDP_SQL_POOL_LOCAL_RUN_ID"
@@ -78,10 +79,10 @@ def start(private, run_id, *, local=False):
         service, port, namespace, _ = PROFILES[engine]
         match = re.search(rf"(?m)^  {service}:\n    image: ([\w:.-]+@sha256:[0-9a-f]{{64}})$", pins)
         require(match, f"fixed {service} fixture image is missing")
-        admin, password, next_password, rotated_password, invalidated_password = (secrets.token_hex(24) for _ in range(5))
+        admin, password, next_password, rotated_password, invalidated_password, warm_password = (secrets.token_hex(24) for _ in range(6))
         private_write(private / f"{engine}-credentials.json", json.dumps({
             "initial": password, "account": next_password, "rotated": rotated_password,
-            "invalidated": invalidated_password,
+            "invalidated": invalidated_password, "warm": warm_password,
         }))
         settings = (
             f"POSTGRES_DB={DATABASE}\nPOSTGRES_USER=fixture_admin\nPOSTGRES_PASSWORD={admin}\n"
@@ -123,6 +124,14 @@ def start(private, run_id, *, local=False):
                 f"GRANT SELECT ON {DATABASE}.node_existing TO '{READER}'@'%';"
                 "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON;"
             )
+        if not local:
+            if engine == "postgresql":
+                account = PREWARM_READER
+                statement += f"CREATE ROLE {account} LOGIN PASSWORD '{warm_password}';"
+            else:
+                account = f"'{PREWARM_READER}'@'%'"
+                statement += f"CREATE USER {account} IDENTIFIED BY '{warm_password}';"
+            statement += f"GRANT SELECT ON {namespace}.{TABLE} TO {account};"
         sql(engine, statement)
         if local:
             host, connection_port, reader, secret = container(engine), port, READERS[1], next_password
@@ -315,7 +324,7 @@ def cleanup(private, artifacts, run_id):
 
 
 def pg_statement_counts(log, reader=READER):
-    require(reader in READERS, "unknown SQL pool fixture reader")
+    require(reader in (*READERS, PREWARM_READER), "unknown SQL pool fixture reader")
     entries = re.split(r"(?m)(?=^pid=)", log)
     table = r'\bFROM\s+(?:ONLY\s+)?(?:"?public"?\.)?"?pool_source"?(?![a-z_0-9])'
     cursor = r'(?:DECLARE\s+addp_(?:query|transfer)_read_cursor\s+NO\s+SCROLL\s+CURSOR\s+FOR\s+)?'
@@ -324,6 +333,7 @@ def pg_statement_counts(log, reader=READER):
         int(match.group(1)) for entry in entries
         if (match := header.match(entry))
         and re.search(table, entry, re.I)
+        and (reader != PREWARM_READER or '"label"' in entry)
     ))
 
 
@@ -508,24 +518,38 @@ def mysql_log_contract():
 
 
 def observe(engine, run_id, reader=READER):
-    require(reader in READERS, "unknown SQL pool fixture reader")
+    require(reader in (*READERS, PREWARM_READER), "unknown SQL pool fixture reader")
     source = fixture_identity(engine, run_id)
     if engine == "postgresql":
         result = docker("logs", container(engine))
         native_log = result.stdout + "\n" + result.stderr
         counts = pg_statement_counts(native_log, reader)
         reader_ids = sorted({int(match[1]) for match in re.finditer(r"(?m)^pid=(\d+) user=" + re.escape(reader) + r"(?=\s|$)", native_log)})
-        active = sql(engine, f"SELECT pid FROM pg_stat_activity WHERE usename='{reader}';").stdout
+        if reader == PREWARM_READER:
+            sessions = sql(engine, f"SELECT pid, state FROM pg_stat_activity WHERE usename='{reader}';").stdout
+            session_states = dict(line.split("|", 1) for line in sessions.splitlines())
+            active = session_states.keys()
+            idle_ids = sorted(int(pid) for pid, state in session_states.items() if state == "idle")
+        else:
+            active = sql(engine, f"SELECT pid FROM pg_stat_activity WHERE usename='{reader}';").stdout.split()
     else:
         log_contract = mysql_log_contract()
+        content_only = "AND CONVERT(argument USING utf8mb4) LIKE '%`label`%'" if reader == PREWARM_READER else ""
         logged = sql(engine, f"""SELECT thread_id, COUNT(*) FROM mysql.general_log
             WHERE SUBSTRING_INDEX(user_host, '[', 1) = '{reader}' AND command_type IN ('Query','Execute')
             AND BINARY argument <> BINARY 'SELECT 1 FROM `{DATABASE}`.`{TABLE}` LIMIT 0'
             AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '^[[:space:]]*(select|with)[[:space:]]'
             AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '[[:space:]]from[[:space:]]+(`?{DATABASE}`?[.])?`?{TABLE}`?([^a-z_0-9]|$)'
+            {content_only}
             GROUP BY thread_id;""").stdout
         counts = dict(tuple(map(int, line.split())) for line in logged.splitlines())
-        active = sql(engine, f"SELECT ID FROM information_schema.PROCESSLIST WHERE USER='{reader}';").stdout
+        if reader == PREWARM_READER:
+            sessions = sql(engine, f"SELECT ID, COMMAND FROM information_schema.PROCESSLIST WHERE USER='{reader}';").stdout
+            session_states = dict(line.split("\t", 1) for line in sessions.splitlines())
+            active = session_states.keys()
+            idle_ids = sorted(int(pid) for pid, state in session_states.items() if state == "Sleep")
+        else:
+            active = sql(engine, f"SELECT ID FROM information_schema.PROCESSLIST WHERE USER='{reader}';").stdout.split()
         reader_log = sql(engine, f"""SELECT JSON_OBJECT('thread_id', thread_id, 'command_type', command_type,
             'reader', SUBSTRING_INDEX(user_host, '[', 1) = '{reader}',
             'select', LOWER(CONVERT(argument USING utf8mb4)) REGEXP '^[[:space:]]*(select|with)[[:space:]]',
@@ -534,11 +558,13 @@ def observe(engine, run_id, reader=READER):
         log_entries = [json.loads(line) for line in reader_log.splitlines()]
         reader_ids = sorted({entry["thread_id"] for entry in log_entries if entry["reader"]})
     observation = {"reader": reader, "source_identity": source, "statement_ids": sorted(counts),
-                   "statement_counts": counts, "active_ids": sorted(int(value) for value in active.split()),
+                   "statement_counts": counts, "active_ids": sorted(int(value) for value in active),
                    "reader_ids": reader_ids}
     if engine == "mysql":
         observation["native_log_filters"] = log_entries
         observation["native_log_contract"] = log_contract
+    if reader == PREWARM_READER:
+        observation["idle_ids"] = idle_ids
     artifact = Path(SUPPORT.required_environment("ADDP_ONLINE_ARTIFACT_DIR")) / "sql-pool-observations.jsonl"
     with artifact.open("a") as stream:
         stream.write(json.dumps({"run_id": run_id, "engine": engine, **observation}) + "\n")
@@ -853,10 +879,35 @@ def validate_in_flight_read(observed, source, lifetime_seconds, executions, *, m
         executions.add(execution)
 
 
+def validate_prewarm(proof, sample, baseline_version):
+    require(set(proof) == {"disabled", "enabled", "reset", "cold", "before", "after", "reused", "rows",
+                           "requests_before", "requests_after"}, "unexpected Manager prewarm evidence fields")
+    disabled, enabled, reset = (proof[stage] for stage in ("disabled", "enabled", "reset"))
+    for config, count, idle, reader in ((disabled, 0, 1, PREWARM_READER), (enabled, 2, 2, PREWARM_READER),
+                                        (reset, 0, 1, READER)):
+        require(config == {"version": config["version"], "initial": count, "idle": idle, "reader": reader},
+                "prewarm configuration differs from the saved source policy")
+    require(0 < disabled["version"] < enabled["version"] < reset["version"] == baseline_version,
+            "prewarm configuration versions did not advance")
+    cold, before, after = (proof[stage] for stage in ("cold", "before", "after"))
+    for observation in (cold, before, after):
+        require(observation["source_identity"] == sample["source_identity"] and observation["reader"] == PREWARM_READER,
+                "prewarm observation used a different native source or account")
+    require(cold["active_ids"] == cold["idle_ids"] == [] and cold["statement_counts"] == {},
+            "zero initial connections had a pre-existing source session or read")
+    require(proof["requests_before"] == 0 and proof["requests_after"] == proof["rows"] == 1,
+            "prewarm evidence did not capture exactly the first Manager preview with a successful row")
+    require(len(set(before["idle_ids"])) == 2 and before["active_ids"] == before["idle_ids"] and not before["statement_counts"],
+            "two distinct idle source connections were required before any preview or content read")
+    reused = {int(session) for session, count in after["statement_counts"].items() if count > 0}
+    require(reused and reused <= set(before["idle_ids"]) and sorted(reused) == sorted(proof["reused"]),
+            "first Manager content read did not reuse pre-established source sessions")
+
+
 def validate_browser(evidence, expected):
     require(set(evidence) == {"schema_version", "run_id", "consumer_principal_id", "operator_principal_id", "cases"},
             "unexpected Console report fields")
-    require(evidence.get("schema_version") == "addp.sql-pool-console/v12"
+    require(evidence.get("schema_version") == "addp.sql-pool-console/v13"
             and evidence.get("run_id") == expected["run_id"], "wrong Console evidence identity")
     require(evidence.get("consumer_principal_id") == expected["principal_id"], "wrong Console consumer")
     require(evidence.get("operator_principal_id") == expected["operator_principal_id"]
@@ -867,13 +918,14 @@ def validate_browser(evidence, expected):
     executions = set()
     for case, sample in zip(cases, expected["cases"], strict=True):
         require(set(case) == {"engine_id", "engine_type", "source_identity", "changes", "recovery", "concurrency",
-                              "saturation", "idle", "lifetime", "in_flight_lifetime", "manager_in_flight_lifetime"},
+                              "saturation", "idle", "lifetime", "in_flight_lifetime", "manager_in_flight_lifetime", "prewarm"},
                 "unexpected Console case fields")
         require(case["engine_type"] == sample["engine_type"] and case["source_identity"] == sample["source_identity"],
                 "Console source identity changed")
         require(set(case["source_identity"]) == {"container_id", "database", "native_id"}, "unexpected source identity fields")
         changes = case["changes"]
         require([change["phase"] for change in changes] == list(PHASES), "missing or reordered configuration phases")
+        validate_prewarm(case["prewarm"], sample, changes[0]["before_version"])
         version, previous, previous_execution = None, None, None
         for change in changes:
             phase = change["phase"]
@@ -979,7 +1031,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", nargs="?", default="run", choices=("start", "stop", "prepare", "cleanup", "observe", "rotate-password", "invalidate-password", "restore-password", "barrier", "run"))
     parser.add_argument("--engine", choices=PROFILES)
-    parser.add_argument("--reader", choices=READERS, default=READER)
+    parser.add_argument("--reader", choices=(*READERS, PREWARM_READER), default=READER)
     parser.add_argument("--barrier-operation", choices=("acquire", "observe", "release"))
     parser.add_argument("--barrier-purpose", choices=BARRIER_SUFFIXES, default="concurrency")
     args = parser.parse_args()

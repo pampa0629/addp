@@ -128,6 +128,16 @@ type PoolConfig struct {
 	MaxIdleConns    int           // 最大空闲连接数，默认5
 	ConnMaxIdleTime time.Duration // 物理连接最大空闲时间，默认不限
 	ConnMaxLifetime time.Duration // 连接最大生命周期，默认1小时
+	initialConns    int           // 由 Manager 主动建立，不参与连接池配置摘要
+	initialization  context.Context
+}
+
+// InitializationContext bounds provider initialization during active prewarm.
+func (c *PoolConfig) InitializationContext() context.Context {
+	if c == nil {
+		return nil
+	}
+	return c.initialization
 }
 
 // DefaultPoolConfig 返回默认连接池配置

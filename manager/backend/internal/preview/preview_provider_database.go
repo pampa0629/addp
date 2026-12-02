@@ -66,6 +66,12 @@ func (p *DatabaseTablePreviewProvider) Preview(ctx context.Context, req *Preview
 	if plug.Type() == "postgresql" && req.executePrepared == nil {
 		return nil, ErrSourceAuthorizationRequired
 	}
+	if err := plugin.RequirePrewarmedSharedSQLPool(&plugin.Engine{
+		ID: req.Engine.ID, Version: req.Engine.Version, EngineType: plug.Type(),
+		ConnectionInfo: plugin.ConnectionInfo(req.Engine.ConnectionInfo),
+	}); err != nil {
+		return nil, ErrPreviewSourceUnavailable
+	}
 	batchReader, ok := plug.(plugin.BatchReadableProvider)
 	pageReader, hasPageReader := plug.(plugin.CatalogTablePageReader)
 	sessionReader, hasSession := plug.(plugin.TableReadSessionProvider)

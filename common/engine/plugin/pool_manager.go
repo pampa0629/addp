@@ -1,7 +1,9 @@
 package plugin
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,12 +35,23 @@ type ManagedPool struct {
 	LastAccess time.Time
 	CreateTime time.Time
 	signature  [sha256.Size]byte
+	prewarmed  int
 }
 
 var globalPoolManager = &PoolManager{}
 
+var ErrSharedSQLPoolNotPrewarmed = errors.New("shared SQL pool prewarm is not ready")
+
+type poolOperation uint8
+
+const (
+	usePool poolOperation = iota
+	prewarmPool
+	requirePrewarmedPool
+)
+
 // acquire 串行化单个引擎的生命周期操作；CloseAll 期间不接纳新操作。
-func (pm *PoolManager) acquire(id uint) func() {
+func (pm *PoolManager) acquire(ctx context.Context, id uint) (func(), error) {
 	for {
 		pm.mu.Lock()
 		wait := pm.closing
@@ -47,7 +60,11 @@ func (pm *PoolManager) acquire(id uint) func() {
 		}
 		if wait != nil {
 			pm.mu.Unlock()
-			<-wait
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 			continue
 		}
 		if pm.pending == nil {
@@ -61,13 +78,17 @@ func (pm *PoolManager) acquire(id uint) func() {
 			delete(pm.pending, id)
 			close(done)
 			pm.mu.Unlock()
-		}
+		}, nil
 	}
 }
 
 // GetOrCreatePool 仅复用类型、完整连接配置和池参数都一致的连接池。
 // ConnMaxLifetime 由 database/sql 管理，不用于连接池缓存淘汰。
 func (pm *PoolManager) GetOrCreatePool(resource *Engine, config *PoolConfig) (interface{}, error) {
+	return pm.getOrCreatePool(context.Background(), resource, config, usePool)
+}
+
+func (pm *PoolManager) getOrCreatePool(ctx context.Context, resource *Engine, config *PoolConfig, operation poolOperation) (interface{}, error) {
 	if resource == nil {
 		return nil, errors.New("engine cannot be nil")
 	}
@@ -92,6 +113,9 @@ func (pm *PoolManager) GetOrCreatePool(resource *Engine, config *PoolConfig) (in
 			delete(connection, field.key)
 		}
 	}
+	if operation != usePool && (!configurable || settings.initialConns == 0) {
+		return nil, nil
+	}
 	encoded, err := json.Marshal(struct {
 		EngineType     string
 		ConnectionInfo ConnectionInfo
@@ -101,8 +125,24 @@ func (pm *PoolManager) GetOrCreatePool(resource *Engine, config *PoolConfig) (in
 		return nil, errors.New("cannot encode connection pool configuration")
 	}
 	signature := sha256.Sum256(encoded)
-	release := pm.acquire(resource.ID)
+	if operation == requirePrewarmedPool {
+		pm.mu.RLock()
+		defer pm.mu.RUnlock()
+		pool := pm.pools[resource.ID]
+		if pool == nil || pool.signature != signature || pool.prewarmed != settings.initialConns ||
+			resource.Version < pm.versions[resource.ID].version {
+			return nil, ErrSharedSQLPoolNotPrewarmed
+		}
+		return pool.DB, nil
+	}
+	release, err := pm.acquire(ctx, resource.ID)
+	if err != nil {
+		return nil, err
+	}
 	defer release()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	pm.mu.Lock()
 	pool := pm.pools[resource.ID]
@@ -124,7 +164,20 @@ func (pm *PoolManager) GetOrCreatePool(resource *Engine, config *PoolConfig) (in
 	}
 	if pool != nil && pool.signature == signature {
 		pool.LastAccess = time.Now()
+		needsWarm := operation == prewarmPool && pool.prewarmed != settings.initialConns
 		pm.mu.Unlock()
+		if needsWarm {
+			native, err := pool.DB.(*gorm.DB).DB()
+			if err != nil {
+				return nil, err
+			}
+			if err := warmSQLConnections(ctx, native, settings.initialConns); err != nil {
+				return nil, err
+			}
+			pm.mu.Lock()
+			pool.prewarmed = settings.initialConns
+			pm.mu.Unlock()
+		}
 		return pool.DB, nil
 	}
 	delete(pm.pools, resource.ID)
@@ -135,6 +188,9 @@ func (pm *PoolManager) GetOrCreatePool(resource *Engine, config *PoolConfig) (in
 		}
 	}
 
+	if operation == prewarmPool {
+		settings.initialization = ctx
+	}
 	db, err := CreateConnectionPoolDirect(resource, &settings)
 	if err != nil {
 		if db != nil {
@@ -145,11 +201,19 @@ func (pm *PoolManager) GetOrCreatePool(resource *Engine, config *PoolConfig) (in
 	if db == nil || db.Config == nil {
 		return nil, gorm.ErrInvalidDB
 	}
-	if native, err := db.DB(); err != nil || native == nil {
+	native, err := db.DB()
+	if err != nil || native == nil {
 		if err != nil {
 			return nil, err
 		}
 		return nil, gorm.ErrInvalidDB
+	}
+	warmed := 0
+	if operation == prewarmPool {
+		if err := warmSQLConnections(ctx, native, settings.initialConns); err != nil {
+			return nil, errors.Join(err, native.Close())
+		}
+		warmed = settings.initialConns
 	}
 	now := time.Now()
 	pm.mu.Lock()
@@ -162,9 +226,30 @@ func (pm *PoolManager) GetOrCreatePool(resource *Engine, config *PoolConfig) (in
 		LastAccess: now,
 		CreateTime: now,
 		signature:  signature,
+		prewarmed:  warmed,
 	}
 	pm.mu.Unlock()
 	return db, nil
+}
+
+func warmSQLConnections(ctx context.Context, db *sql.DB, count int) (err error) {
+	connections := make([]*sql.Conn, 0, count)
+	defer func() {
+		for _, conn := range connections {
+			err = errors.Join(err, conn.Close())
+		}
+	}()
+	for range count {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		connections = append(connections, conn)
+		if err := conn.PingContext(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func closeManagedPool(value interface{}) error {
@@ -184,15 +269,20 @@ func closeManagedPool(value interface{}) error {
 
 // ClosePool 等待该引擎的创建或替换完成，移除缓存并关闭底层 sql.DB。
 func (pm *PoolManager) ClosePool(engineID uint) error {
-	release := pm.acquire(engineID)
+	return pm.closePool(engineID, false)
+}
+
+func (pm *PoolManager) closePool(engineID uint, prewarmedOnly bool) error {
+	release, _ := pm.acquire(context.Background(), engineID)
 	defer release()
 	pm.mu.Lock()
 	pool := pm.pools[engineID]
-	delete(pm.pools, engineID)
-	pm.mu.Unlock()
-	if pool == nil {
+	if pool == nil || prewarmedOnly && pool.prewarmed == 0 {
+		pm.mu.Unlock()
 		return nil
 	}
+	delete(pm.pools, engineID)
+	pm.mu.Unlock()
 	return closeManagedPool(pool.DB)
 }
 
@@ -265,6 +355,26 @@ func GetOrCreatePool(resource *Engine, config *PoolConfig) (interface{}, error) 
 		config = DefaultPoolConfig()
 	}
 	return globalPoolManager.GetOrCreatePool(resource, config)
+}
+
+// PrewarmSharedSQLPool prepares the same pool the registered engine's business reads use.
+func PrewarmSharedSQLPool(ctx context.Context, resource *Engine) error {
+	_, err := globalPoolManager.getOrCreatePool(ctx, resource, nil, prewarmPool)
+	return err
+}
+
+// RequirePrewarmedSharedSQLPool checks an enabled prewarm policy without opening a connection.
+func RequirePrewarmedSharedSQLPool(resource *Engine) error {
+	if _, configured := resource.ConnectionInfo[poolInitial]; !configured {
+		return nil
+	}
+	_, err := globalPoolManager.getOrCreatePool(context.Background(), resource, nil, requirePrewarmedPool)
+	return err
+}
+
+// ClosePrewarmedSharedSQLPool removes a pool that Manager previously prewarmed.
+func ClosePrewarmedSharedSQLPool(engineID uint) error {
+	return globalPoolManager.closePool(engineID, true)
 }
 
 // ClosePool 全局函数：关闭指定引擎的连接池
