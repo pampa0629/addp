@@ -2,6 +2,7 @@
 """Sixteen complete CSVs, 80 exact failures, 1416 real CSV rereads, fixed 600s."""
 from __future__ import annotations
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib
 import json
@@ -339,8 +340,14 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                     failure.update(rejection_stage='analysis_node', execution_id=identifier,
                                    diagnostic=diagnostic, internal_execution_identity=failed_identity)
                 if base.scan_ids(client) != sorted(scans): raise SuiteError('failed execution added scan')
-                if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
-                native = physical_runner(repository, producer_env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)
+                # Both checks observe this terminal rejection. Join them before issuing the next workflow.
+                with ThreadPoolExecutor(max_workers=1) as physical_audit:
+                    verified = physical_audit.submit(physical_runner, repository, producer_env, 'verify', names, remaining())
+                    if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()):
+                        raise SuiteError('failed execution added derived lineage')
+                    native = verified.result()
+                remaining()
+                check_physical(native, baseline['sources'], previous, anchor, names)
                 physical_calls += 1; full_checks += len(names)
                 failures.append(failure)
                 stages[-1]['status'] = 'passed'; progress('running')

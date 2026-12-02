@@ -5,6 +5,7 @@ import json
 import tempfile
 import time
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 import unittest
 import uuid
@@ -171,6 +172,41 @@ class ZonalWeightedWorkflowTest(unittest.TestCase):
               patch.object(m, 'PreparedMetadata', return_value=metadata)):
             return m.run_scenario(self.root,env,client,worker,diagnostic_runner,reader,
                                   failed_reader=failed_reader,inventory_reader=inventory_reader)
+
+    def test_failed_case_joins_physical_and_lineage_checks_before_next_submission(self):
+        client = Client()
+        evidence = self.root/'evidence/zonal-weighted-progress.json'
+        physical_started, graph_started = Event(), Event()
+        lookup = m.source_edges
+        cleanup = []
+
+        def in_rejection():
+            stages = json.loads(evidence.read_bytes())['stages']
+            return bool(stages and 'problem' in stages[-1])
+
+        def worker(repository, env, action, names, timeout):
+            if action == 'cleanup-oracle':
+                cleanup.append(action)
+            elif action == 'verify' and in_rejection():
+                physical_started.set()
+                self.assertTrue(graph_started.wait(3), 'lineage did not overlap the physical audit')
+                raise m.SuiteError('physical CSV changed during rejection')
+            return physical(repository, env, action, names, timeout)
+
+        def graph(actor, identifier):
+            if in_rejection():
+                self.assertTrue(physical_started.wait(3), 'physical audit had not started')
+                graph_started.set()
+            return lookup(actor, identifier)
+
+        with patch.object(m, 'source_edges', side_effect=graph):
+            with self.assertRaisesRegex(m.SuiteError, 'physical CSV changed during rejection'):
+                self.run_case(client, worker)
+        stages = json.loads(evidence.read_bytes())['stages']
+        self.assertEqual([(s['problem'], s['language']) for s in stages if 'problem' in s],
+                         [(m.FAILURES[0], 'zh-cn')])
+        self.assertEqual(cleanup, ['cleanup-oracle'])
+        self.assertEqual(set(client.revoked), set(m.fixture.SOURCES) | {'outputs/'+n for n in m.fixture.CASES})
 
     def test_full_matrix_16_success_80_failures_1416_checks_and_cleanup(self):
         client=Client();calls=[]
