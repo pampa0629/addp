@@ -123,7 +123,7 @@ def validate_target_item(item,expectation,physical):
     if (obj(attrs.get('item'),'item').get('format')!='tiff' or (media.get('width'),media.get('height'))!=(expectation['width'],expectation['height'])
         or tiff.get('profile')!='cog' or tiff.get('is_cloud_optimized')is not True or tiff.get('cog_check_level')!='heuristic'
         or tiff.get('is_tiled')is not True or tiff.get('has_overviews')is not True):raise SuiteError('unlocated TIFF structure differs')
-    capabilities=obj(attrs.get('capabilities'),'capabilities')
+    capabilities=obj(attrs.get('capabilities', {}), 'capabilities')
     if capabilities.get('spatial')is not None:raise SuiteError('Meta fabricated missing spatial facts')
 
 

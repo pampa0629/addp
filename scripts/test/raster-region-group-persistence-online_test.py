@@ -24,7 +24,7 @@ def target_item(name,identifier):
     return {'id':identifier,'full_name':'outputs/'+name,'item_type':'file','size_bytes':256,'fingerprint':name,'scanned_at':'now','attributes':{
         'item':{'format':'tiff'},'type_info':{'media':{'width':spec['width'],'height':spec['height']}},
         'format_info':{'tiff':{'profile':'cog','is_cloud_optimized':True,'cog_check_level':'heuristic','is_tiled':True,'has_overviews':True}},
-        'capabilities':{'spatial':{'srid':spec['extent_srid'],'extent':spec['extent']}} if spec['extent_srid'] else {}}}
+        **({'capabilities': {'spatial': {'srid': spec['extent_srid'], 'extent': spec['extent']}}} if spec['extent_srid'] else {})}}
 
 def physical(repository,env,action,names,timeout):
     assert 0<timeout<=600
@@ -280,6 +280,19 @@ class FrozenExpectedReceiptTest(unittest.TestCase):
 
 
 class RegionContractTest(ZonalPercentileWorkflowTest):
+
+    def test_unlocated_target_capabilities(self):
+        name = 'unlocated.cog.tif'
+        item = target_item(name, 1)
+        expectation = m.fixture.artifact_expectation(name)
+        physical = {'cog_valid': True, 'has_overviews': True}
+        self.assertNotIn('capabilities', item['attributes'])
+        m.validate_target_item(item, expectation, physical)
+        for capabilities in (None, [], {'spatial': {'srid': 3857}}):
+            with self.subTest(capabilities=capabilities):
+                item['attributes']['capabilities'] = capabilities
+                with self.assertRaisesRegex(m.SuiteError, 'capabilities must be an object|fabricated missing spatial facts'):
+                    m.validate_target_item(item, expectation, physical)
     def test_exact_18_18_matrix_region_parameters_and_csv_routes(self):
         self.assertEqual((len(m.fixture.CASES),len(m.FAILURES),len(m.MESSAGES)),(18,18,18))
         sources={n:n for n in m.fixture.SOURCES}
