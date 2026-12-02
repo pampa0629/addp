@@ -60,6 +60,36 @@ class StarRocksAdmissionTest(unittest.TestCase):
                 FIXTURE.owned('container', 'owned', {'run_id': 'expected'})
             run.assert_not_called()
 
+    def test_node_grant_tables_use_only_the_owned_hosted_fixture(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp).resolve()
+            path.chmod(0o700)
+            (path / 'state.json').write_text(json.dumps({'run_id': 'test', 'business_name': 'owned-business'}))
+            with patch.dict(os.environ, ADDP_STARROCKS_ADMISSION_DIR=str(path),
+                            ADDP_ONLINE_HOSTED='1', GITHUB_ACTIONS='true', ONLINE_SUITE='starrocks-consumer-flow'), \
+                    patch.object(FIXTURE, 'owned', return_value=None) as owned, patch.object(FIXTURE, 'run') as run:
+                with self.assertRaisesRegex(RuntimeError, 'disposable StarRocks'):
+                    FIXTURE.create_node_grant_table('outside')
+                run.assert_not_called()
+                owned.return_value = {'State': {'Running': True}}
+                for phase, database, table in (
+                    ('outside', 'node_control', 'source'),
+                    ('namespace', 'business', 'node_grant_future'),
+                    ('root', 'node_future', 'node_grant_future'),
+                ):
+                    with self.subTest(phase=phase):
+                        FIXTURE.create_node_grant_table(phase)
+                        self.assertEqual(run.call_args.args[:4], ('docker', 'exec', '-i', 'owned-business'))
+                        statement = run.call_args.kwargs['input']
+                        self.assertIn(f'CREATE TABLE {database}.{table}', statement)
+                        self.assertIn(f'GRANT SELECT ON TABLE {database}.{table} TO USER business_reader', statement)
+                        self.assertNotIn('GRANT ALL', statement)
+                with patch.dict(os.environ, ONLINE_SUITE='opengauss-consumer-flow'):
+                    run.reset_mock()
+                    with self.assertRaisesRegex(RuntimeError, 'requires its Hosted suite'):
+                        FIXTURE.create_node_grant_table('root')
+                    run.assert_not_called()
+
     def test_cleanup_checks_every_owned_resource_and_removes_only_owned_state(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp).resolve()

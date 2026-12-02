@@ -406,7 +406,7 @@ PG 的 `query-read-set` 门禁验证管理员维护的索引存在时普通来�
 
 分引擎、按真实消费验收精确项、获权空节点、未来项、撤根保留独立项与到期。预览、查询和下载在读前核规则，任一实际依赖无权须拒绝，清理独立留证。
 
-节点签发按插件路径定位：PostgreSQL／GaussDB／HighGo／openGauss 用根及 schema，NFS／FTP 用根及普通目录，MinIO／RustFS 用服务根、bucket、普通 prefix。Business MySQL／TiDB／OceanBase（MySQL 模式）用 `server → database → table`；MongoDB 用 database 节点、递归根及 collection。System 查 Meta 子节点时传插件声明的 namespace 类型，不跨 database 匹配同名项，也不按 Infra 元数据库种类推断。
+节点签发按插件路径定位：PostgreSQL／GaussDB／HighGo／openGauss 用根及 schema，NFS／FTP 用根及普通目录，MinIO／RustFS 用服务根、bucket、普通 prefix。Business MySQL／TiDB／OceanBase（MySQL 模式）／StarRocks 用 `server → database → table`；MongoDB 用 database 节点、递归根及 collection。StarRocks 的节点及整引擎读取仍限现有受控的 `default_catalog` 内部普通表。System 查 Meta 子节点时传插件声明的 namespace 类型，不跨 database 匹配同名项，也不按 Infra 元数据库种类推断。
 
 System Runtime 经统一 Meta Client 核当前 Engine、插件模型与同租户节点事实，候选树沿 `meta.node_identity.read` 按层只取普通直属节点。PG schema 接口不返回项，whole 及内部节点不列入。网页查询跨服务前后核功能权限与管理范围，写入前再核目标。缺失、不符或依赖故障即拒绝。
 

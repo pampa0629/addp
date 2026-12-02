@@ -74,6 +74,33 @@ def read_business_audit():
     return run('docker', 'exec', name, 'cat', '/data/deploy/starrocks/fe/log/fe.audit.log')
 
 
+def create_node_grant_table(phase):
+    """Seed one fixed test table in the owned Hosted Business fixture."""
+    if (os.environ.get('ADDP_ONLINE_HOSTED') != '1' or os.environ.get('GITHUB_ACTIONS') != 'true'
+            or os.environ.get('ONLINE_SUITE') != 'starrocks-consumer-flow'):
+        raise RuntimeError('StarRocks Grant fixture requires its Hosted suite')
+    state = json.loads((directory() / 'state.json').read_text())
+    name = state['business_name']
+    if not owned('container', name, state):
+        raise RuntimeError('disposable StarRocks Business fixture required for Grant tables')
+    database, table, value = {
+        'outside': ('node_control', 'source', 'SR-OUTSIDE'),
+        'namespace': ('business', 'node_grant_future', 'SR-NODE-FUTURE'),
+        'root': ('node_future', 'node_grant_future', 'SR-ROOT-FUTURE'),
+    }[phase]
+    target = f'{database}.{table}'
+    create_database = '' if database == 'business' else f'CREATE DATABASE {database};'
+    run('docker', 'exec', '-i', name, 'bash', '-ec',
+        'export MYSQL_PWD="$STARROCKS_PASSWORD"; exec mysql --default-character-set=utf8mb4 '
+        '--batch -h127.0.0.1 -P9030 -uroot',
+        input=f"""{create_database}
+CREATE TABLE {target} (id BIGINT, optional_text VARCHAR(32))
+DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES('replication_num'='1');
+INSERT INTO {target} VALUES (2, '{value}');
+GRANT SELECT ON TABLE {target} TO USER business_reader;
+""", timeout=30)
+
+
 def backend_ready(rows):
     # A heartbeat can be Alive before the first disk report. StarRocks refuses
     # tablet creation while Backend.disksRef is empty; do not race that report.

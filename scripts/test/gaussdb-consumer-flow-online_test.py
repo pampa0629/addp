@@ -226,6 +226,7 @@ class GaussDBConsumerTest(unittest.TestCase):
                     metadata=Mock()
                     metadata.target.side_effect=FLOW.REGISTRATION.ExactRecordGrants.target
                     def reads(authorizer,recipient,tenant,targets,**options):
+                        self.assertEqual(node_scope.call_count, int(profile.engine_type == 'starrocks'))
                         self.assertIs(authorizer,preparer);self.assertIs(recipient,consumer)
                         self.assertEqual(targets,[(17,profile.namespace_term,profile.namespace,profile.catalog_tables[0])])
                         self.assertTrue(options['scan_preparation'])
@@ -247,14 +248,17 @@ class GaussDBConsumerTest(unittest.TestCase):
                         return metadata
                     with patch.object(FLOW,'private_directory',return_value=root), patch.object(FLOW.SUPPORT,'required_environment',return_value='token'), \
                          patch.object(FLOW.SUPPORT,'GatewayClient',side_effect=[consumer,preparer]), patch.object(FLOW.API,'validate_user_identity'), \
-                         patch.object(FLOW.REGISTRATION,'source_grant_participants'), patch.object(FLOW.SUPPORT,'wait_for_scan',return_value='scan-id') as scan, \
+                         patch.object(FLOW.REGISTRATION,'source_grant_participants',return_value=('101','102')), patch.object(FLOW.SUPPORT,'wait_for_scan',return_value='scan-id') as scan, \
                          patch.object(FLOW,'verify_gaussdb_future_table') as future, \
+                         patch.object(FLOW,'verify_node_grants') as node_scope, \
                          patch.object(FLOW.REGISTRATION,'initialize_exact_record_read_grants',side_effect=reads), \
                          patch.object(FLOW.REGISTRATION,'ExactRecordGrants',side_effect=create_metadata):
                         if fail_after_intent:
                             with self.assertRaisesRegex(RuntimeError,'unknown write'): FLOW.prepare(profile,2,17)
                         else: FLOW.prepare(profile,2,17)
                         self.assertEqual(future.call_count, int(profile.engine_type == 'gaussdb'))
+                        if profile.engine_type == 'starrocks':
+                            node_scope.assert_called_once_with(profile,preparer,consumer,17,('101','102'),root/'readonly-sql-grants.json')
                     self.assertIs(scan.call_args.args[0],preparer)
                     self.assertEqual(scan.call_args.kwargs,dict(scan_depth='deep',targets=[f'addp://engine/17/path/{profile.namespace}/{n}?type=table' for n in profile.catalog_tables]))
                     pending=json.loads((root/'readonly-sql-grants.json').read_text())

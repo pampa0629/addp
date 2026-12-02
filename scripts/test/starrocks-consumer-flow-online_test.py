@@ -105,6 +105,18 @@ class StarRocksConsumerTest(unittest.TestCase):
         with self.assertRaises(FLOW.API.SuiteError):
             FLOW.audit_business_selects(before, after.replace("|QueryId=fixture-id", ""))
 
+    def test_node_audit_matches_new_tables_and_the_same_name_in_a_second_database(self):
+        targets = {
+            'outside': '`default_catalog`.`node_control`.`source`',
+            'namespace-future': 'business.node_grant_future',
+            'root-future': 'node_future.node_grant_future',
+            'unrelated': 'unrelated.source',
+            'similar': 'node_future.node_grant_future_other',
+        }
+        log = '\n'.join(f'|User=business_reader|QueryId={key}|Stmt=SELECT a.id FROM {table} a'
+                        for key, table in targets.items())
+        self.assertEqual(FLOW.audit_business_selects('', log), ['outside', 'namespace-future', 'root-future'])
+
     def test_one_shared_consumer_and_browser_implementation(self):
         root = Path(__file__).resolve().parents[2]
         for old in ('scripts/test/gaussdb-consumer-flow-online.py', 'console/frontend/e2e/online/gaussdb-consumer-flow.spec.js'):

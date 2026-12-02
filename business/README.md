@@ -24,13 +24,13 @@ bash business/scripts/restart.sh -rustfs
 
 | 接入进度 | 存储引擎 | 先验证的读取范围 |
 | --- | --- | --- |
-| 已接入持续节点授权（12 类） | PostgreSQL、GaussDB、HighGo、openGauss、MySQL、TiDB、OceanBase、MongoDB、NFS、FTP、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定 |
-| 优先待接入（7 类） | StarRocks、Doris、ClickHouse、Oracle、KingbaseES、达梦、SuperMap SDX+ for PostgreSQL | 逐类核对插件声明的目录、扫描落库的节点和普通表读取入口。协议相同的引擎仍各自验收 |
+| 已接入持续节点授权（13 类） | PostgreSQL、GaussDB、HighGo、openGauss、MySQL、TiDB、OceanBase、StarRocks、MongoDB、NFS、FTP、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定 |
+| 优先待接入（6 类） | Doris、ClickHouse、Oracle、KingbaseES、达梦、SuperMap SDX+ for PostgreSQL | 逐类核对插件声明的目录、扫描落库的节点和普通表读取入口。协议相同的引擎仍各自验收 |
 | 后续待接入（6 类） | HDFS、Elasticsearch、Neo4j、FalkorDB、Redis、Kafka | 从现有文件、索引、图、键空间或 Topic 的 DataItem 身份及消费入口开始，先验证真实可授权范围，再验节点继承 |
 
 每类使用隔离账号核对有效节点下现有项、以后新增项、范围外拒绝、撤权及清理。对已经提供内容读取的入口，记录成功读取和拒绝时的源端观测。详细用例和运行结果分别维护在[测试与验收规范](../docs/spec/addp测试与验收规范.md)所指的场景和证据页。
 
-Business MySQL、TiDB 和 OceanBase（MySQL 模式）的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
+Business MySQL、TiDB、OceanBase（MySQL 模式）和 StarRocks 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
 
 Develop 原生 SQL 优先核对各表的来源授权。MySQL、TiDB、OceanBase 的固定零行探测与业务读取分别记录，PG 协议读取还需观察承载用户查询的游标。余下原生入口按能力推进：HighGo 和 openGauss 通过 PG 协议的原生只读事务接入逐表核权，KingbaseES 可复用 PG 查询准备；StarRocks 已提供来源解析。OceanBase 工作台在普通只读事务逐表核权，源库 DBA 将改名、同名重建和表视图互换与查询错峰；跨服务验收核对每次执行的源端业务读取。Oracle 在只读事务中核对普通关系表和已验证的 MDSYS 空间查询来源。达梦、Doris 还需为原生查询提供可核对的表来源。ClickHouse 通过受控只读连接逐表核对本地普通 MergeTree，沿同一 DataItem Grant 链路执行；SuperMap SDX+ 的 PostgreSQL 原生 SQL 与 SDX SDK 读取分别验收。统一口径见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
 
