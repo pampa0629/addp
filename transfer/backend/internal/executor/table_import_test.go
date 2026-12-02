@@ -152,6 +152,32 @@ func TestEncodedSourceRejectsFieldConflictBeforeAnyTargetEffects(t *testing.T) {
 	}
 }
 
+func TestDelimitedAmbiguousHeadersStopBeforeTargetChanges(t *testing.T) {
+	for _, tc := range []struct {
+		provider      *csvformat.Plugin
+		content, want string
+	}{
+		{csvformat.NewPlugin(nil), "a,,c\nleft,middle,right\n", "empty table header at column 2"},
+		{csvformat.NewTSVPlugin(nil), "id\tid\nfirst\tsecond\n", "duplicate table header at column 2 (first at column 1)"},
+	} {
+		t.Run(string(tc.provider.Format()), func(t *testing.T) {
+			source := &headerTrackedContent{fakeContentReader: fakeContentReader{content: tc.content}}
+			target := &fakeNativeTableWriter{}
+			exec := &TableTransferExecutor{SourceContentReader: source, SourceTableReadProvider: tc.provider, TargetNativePreparer: target, TargetNativeWriter: target, TargetDeleteProvider: target}
+			_, err := exec.Execute(t.Context(), TableTransferPlan{
+				Source: TableSourcePlan{Kind: TableEndpointEncoded, Format: tc.provider.Format()},
+				Target: TableTargetPlan{Kind: TableEndpointNative, DeleteBeforeWrite: true},
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("unexpected source diagnostic: %v", err)
+			}
+			if target.deleted || len(target.preparedFields) > 0 || len(target.batches) > 0 || source.closed != 1 {
+				t.Fatalf("target changed or source not closed: target=%+v source closes=%d", target, source.closed)
+			}
+		})
+	}
+}
+
 func TestEncodedDelimitedHeaderOnlyPreservesDeclaredEmptyTable(t *testing.T) {
 	for _, tsv := range []bool{false, true} {
 		provider := csvformat.NewPlugin(nil)

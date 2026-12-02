@@ -932,3 +932,77 @@ func TestDelimitedGB18030HeaderlessFirstRecord(t *testing.T) {
 		})
 	}
 }
+
+func TestDelimitedReadRejectsAmbiguousHeaders(t *testing.T) {
+	for _, delimiter := range []string{",", "\t"} {
+		plugin := NewPlugin(nil)
+		if delimiter == "\t" {
+			plugin = NewTSVPlugin(nil)
+		}
+		for _, tc := range []struct {
+			names []string
+			want  string
+		}{
+			{[]string{"", "b", "c"}, "empty table header at column 1"},
+			{[]string{"a", "", "c"}, "empty table header at column 2"},
+			{[]string{"a", "b", "  "}, "empty table header at column 3"},
+			{[]string{"id", "b", "id "}, "duplicate table header at column 3 (first at column 1)"},
+		} {
+			t.Run(string(plugin.Format())+"/"+tc.want, func(t *testing.T) {
+				raw := "\ufeff" + strings.Join(tc.names, delimiter) + "\n" + strings.Join([]string{"left", "middle", "right"}, delimiter) + "\n"
+				check := func(entry string, err error) {
+					t.Helper()
+					if err == nil || err.Error() != tc.want {
+						t.Errorf("%s: got %v, want %s", entry, err, tc.want)
+					}
+				}
+				ctx := t.Context()
+				_, err := plugin.DescribeFormat(ctx, strings.NewReader(raw), nil)
+				check("format", err)
+				_, err = plugin.DescribeTable(ctx, strings.NewReader(raw), nil)
+				check("table", err)
+				_, err = plugin.SampleTable(ctx, strings.NewReader(raw), 0, 1, nil)
+				check("page", err)
+				_, err = plugin.OpenTableReader(ctx, strings.NewReader(raw), nil)
+				check("reader", err)
+				opts := format.DefaultParseOptions()
+				opts.Delimiter = []rune(delimiter)[0]
+				opts.TableSample = &format.TableSampleOptions{InputIsPositioned: true, InputHasHeader: true}
+				_, err = plugin.SampleTable(ctx, strings.NewReader(strings.TrimPrefix(raw, "\ufeff")), 0, 1, opts)
+				check("positioned header", err)
+				opts.TableSample.InputHasHeader = false
+				for _, name := range tc.names {
+					opts.TableSample.Fields = append(opts.TableSample.Fields, datatype.FieldInfo{Name: name})
+				}
+				_, err = plugin.SampleTable(ctx, strings.NewReader(""), 0, 1, opts)
+				check("indexed page", err)
+			})
+		}
+	}
+}
+
+func TestDelimitedColumnIdentity(t *testing.T) {
+	for _, delimiter := range []string{",", "\t"} {
+		plugin := NewPlugin(nil)
+		if delimiter == "\t" {
+			plugin = NewTSVPlugin(nil)
+		}
+		raw := strings.Join([]string{" id ", "ID", "last"}, delimiter) + "\n" + strings.Join([]string{"left", "", "right"}, delimiter) + "\n"
+		want := []map[string]interface{}{{"id": "left", "ID": nil, "last": "right"}}
+		rows, err := plugin.SampleTable(t.Context(), strings.NewReader(raw), 0, 1, nil)
+		if err != nil || !reflect.DeepEqual(rows, want) {
+			t.Fatalf("%s sample = %v, %v", plugin.Format(), rows, err)
+		}
+		r, err := plugin.OpenTableReader(t.Context(), strings.NewReader(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err = r.ReadRows(t.Context(), 1)
+		if err != nil || !reflect.DeepEqual(rows, want) {
+			t.Fatalf("%s reader = %v, %v", plugin.Format(), rows, err)
+		}
+		if err = r.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

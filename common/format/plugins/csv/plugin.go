@@ -117,9 +117,9 @@ func (p *Plugin) DescribeFormat(ctx context.Context, input io.Reader, options *f
 	if err != nil {
 		return nil, err
 	}
-	headers, err := reader.Read()
+	headers, _, err := tableHeadersAndRecords(reader, opts.HasHeader)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read CSV headers: %w", err)
+		return nil, err
 	}
 	attrs := (&Info{
 		Encoding:   encoding,
@@ -199,7 +199,7 @@ func (p *Plugin) DescribeTable(ctx context.Context, input io.Reader, options *fo
 	for i, header := range headers {
 		fieldType := p.inferColumnType(sampleRows, i)
 		fields[i] = datatype.FieldInfo{
-			Name:     strings.TrimSpace(header),
+			Name:     header,
 			Type:     fieldType,
 			Nullable: true, // CSV 默认允许 NULL
 		}
@@ -360,20 +360,13 @@ func (p *Plugin) OpenTableReader(ctx context.Context, input io.Reader, options *
 	if err != nil {
 		return nil, err
 	}
-	fields := make([]datatype.FieldInfo, 0, len(headers))
-	for _, header := range headers {
-		name := strings.TrimSpace(header)
-		if name == "" {
-			continue
-		}
-		fields = append(fields, datatype.FieldInfo{
-			Name:     name,
+	fields := make([]datatype.FieldInfo, len(headers))
+	for i, header := range headers {
+		fields[i] = datatype.FieldInfo{
+			Name:     header,
 			Type:     datatype.FieldTypeString,
 			Nullable: true,
-		})
-	}
-	if len(fields) == 0 {
-		return nil, fmt.Errorf("csv table reader requires at least one field")
+		}
 	}
 
 	tableInfo, err := format.ApplyFieldSelectionToTableInfo(&datatype.TableInfo{
@@ -386,7 +379,7 @@ func (p *Plugin) OpenTableReader(ctx context.Context, input io.Reader, options *
 	return &tableReader{
 		reader:    records,
 		plugin:    p,
-		headers:   fieldNames(fields),
+		headers:   headers,
 		tableInfo: tableInfo,
 	}, nil
 }
@@ -599,7 +592,8 @@ func (p *Plugin) newReader(input io.Reader, opts *format.ParseOptions) (*csv.Rea
 // configureReaderWithOptions 配置 CSV reader（使用指定 options）
 func (p *Plugin) configureReaderWithOptions(reader *csv.Reader, opts *format.ParseOptions) {
 	reader.Comma = opts.Delimiter
-	reader.TrimLeadingSpace = true
+	// A tab at the beginning of a TSV field delimits an empty cell.
+	reader.TrimLeadingSpace = opts.Delimiter != '\t'
 	reader.LazyQuotes = true
 	reader.FieldsPerRecord = -1 // 允许可变字段数
 
@@ -632,7 +626,8 @@ func tableHeadersAndRecords(reader *csv.Reader, hasHeader bool) ([]string, *tabl
 	}
 	records := &tableRecords{reader: reader}
 	if hasHeader {
-		return normalizedHeaders(first), records, nil
+		headers, err := normalizedHeaders(first)
+		return headers, records, err
 	}
 	headers := make([]string, len(first))
 	for i := range first {
@@ -647,18 +642,24 @@ func (p *Plugin) sampleHeadersAndLocalSkip(reader *csv.Reader, offset int64, opt
 		if opts.TableSample.InputStartsAtRow > offset {
 			return nil, nil, 0, fmt.Errorf("positioned CSV reader starts at row %d after requested offset %d", opts.TableSample.InputStartsAtRow, offset)
 		}
-		headers := fieldNames(opts.TableSample.Fields)
-		if len(headers) == 0 && opts.TableSample.InputHasHeader {
+		var names []string
+		switch {
+		case len(opts.TableSample.Fields) > 0:
+			names = make([]string, len(opts.TableSample.Fields))
+			for i, field := range opts.TableSample.Fields {
+				names[i] = field.Name
+			}
+		case opts.TableSample.InputHasHeader:
 			record, err := reader.Read()
 			if err != nil {
 				return nil, nil, 0, fmt.Errorf("failed to read positioned CSV headers: %w", err)
 			}
-			headers = normalizedHeaders(record)
-		}
-		if len(headers) == 0 {
+			names = record
+		default:
 			return nil, nil, 0, fmt.Errorf("positioned CSV sample requires field metadata")
 		}
-		return headers, &tableRecords{reader: reader}, offset - opts.TableSample.InputStartsAtRow, nil
+		headers, err := normalizedHeaders(names)
+		return headers, &tableRecords{reader: reader}, offset - opts.TableSample.InputStartsAtRow, err
 	}
 
 	headers, records, err := tableHeadersAndRecords(reader, opts.HasHeader)
@@ -703,24 +704,20 @@ func (p *Plugin) recordSparseRowAnchor(index *datatype.AccessIndex, nextRow int6
 	})
 }
 
-func fieldNames(fields []datatype.FieldInfo) []string {
-	names := make([]string, 0, len(fields))
-	for _, field := range fields {
-		name := strings.TrimSpace(field.Name)
-		if name == "" {
-			continue
-		}
-		names = append(names, name)
-	}
-	return names
-}
-
-func normalizedHeaders(headers []string) []string {
-	normalized := make([]string, len(headers))
+func normalizedHeaders(headers []string) ([]string, error) {
+	firstColumn := make(map[string]int, len(headers))
 	for i, header := range headers {
-		normalized[i] = strings.TrimSpace(header)
+		name := strings.TrimSpace(header)
+		if name == "" {
+			return nil, fmt.Errorf("empty table header at column %d", i+1)
+		}
+		if first, exists := firstColumn[name]; exists {
+			return nil, fmt.Errorf("duplicate table header at column %d (first at column %d)", i+1, first)
+		}
+		firstColumn[name] = i + 1
+		headers[i] = name
 	}
-	return normalized
+	return headers, nil
 }
 
 // inferColumnType 推断列的数据类型
