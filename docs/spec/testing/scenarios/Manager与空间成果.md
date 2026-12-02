@@ -262,6 +262,8 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 
 `1aecd3e3d051c6c13611cd31a658c90dbff01eaf` 执行 `make test-execution-online-ci-runner`，表面积准备、Online 登记及隔离身份通过。修复后的 12 链 Hosted 待验。[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398252)
 
+同一固定版本在本地实际生成 12 份 CSV，独立复核八列及 25 源 TIFF 摘要。预览经 Node 24.11.1 解析重编码后 12 条全部通过，Int64 和 UInt64 样例均覆盖三列 Float64 面积以无指数数字表示的情形。12 条均拒绝相邻一个 ULP 的变更。取证 SHA-256 `aec5245f38974efe7cfcee7eec39392a827d4f1023482ab7b30b6538757330de`，平台扫描与当前执行血缘仍待正式 Hosted 原件。
+
 同提交 Ubuntu 24.04 x86_64／GDAL 3.8.4 全量过 22,141 项、141 警告、1,530.34 秒，NetCDF 另过 109 项。日志 SHA-256 `9f351968660da877769fe6844b8b8fa6ef2d4040cb01ccea4343d1459fcb4c1b`。[GeoPython GDAL](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398613)
 
 同一固定提交的[平台一致性](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398616)实际运行 `make test-platform-preflight` 和 `make test-platform-checks` 并通过。原始 Job 日志 SHA-256 为 `50f2ac4103e0d6ea3a4550194bf4d405f7f9f16fee04e8bae4174ed1183ada67`。
