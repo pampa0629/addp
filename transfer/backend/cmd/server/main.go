@@ -233,7 +233,7 @@ func main() {
 			if initial {
 				phase = "initial"
 			}
-			return systemRuntimeClient.WithTenantID(task.TenantID).CheckCDCTarget(ctx, task.ID, commonClient.CDCTargetCheck{DefinitionHash: digest, ApplyIdentity: task.ApplyIdentity, EngineVersion: version, Phase: phase})
+			return systemRuntimeClient.WithTenantID(task.TenantID).PrepareCDCTarget(ctx, task.ID, commonClient.CDCTargetCheck{DefinitionHash: digest, ApplyIdentity: task.ApplyIdentity, EngineVersion: version, Phase: phase})
 		})
 		captureSupervisor, err := capture.NewSupervisor(
 			transferRepo.NewCaptureRepository(db),

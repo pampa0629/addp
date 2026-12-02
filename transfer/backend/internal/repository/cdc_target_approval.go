@@ -72,31 +72,37 @@ func (r *TaskRepository) WithCDCTargetWrite(ctx context.Context, task *models.Tr
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ? AND tenant_id = ?", task.ID, task.TenantID).Take(&current).Error; err != nil {
 			return err
 		}
-		digest, err := current.DefinitionAuthorizationHash()
-		if err != nil {
-			return err
-		}
-		claimed, err := task.DefinitionAuthorizationHash()
-		if err != nil {
-			return err
-		}
-		var approval models.CDCTargetApproval
-		err = tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("task_id = ? AND tenant_id = ?", task.ID, task.TenantID).Take(&approval).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return commonapi.ErrForbidden
-		}
-		if err != nil {
-			return err
-		}
-		now, err := execution.DatabaseNow(tx)
-		if err != nil {
-			return err
-		}
-		if approval.FirstStartedAt == nil || approval.RevokedAt != nil || !approval.ExpiresAt.After(now) || current.ApplyIdentity != task.ApplyIdentity || current.ApplyIdentity != approval.ApplyIdentity || claimed != digest || digest != approval.DefinitionHash || engineID != approval.EngineID || approval.EngineVersion <= 0 {
-			return commonapi.ErrForbidden
-		}
-		writeCtx, cancel := context.WithTimeout(ctx, approval.ExpiresAt.Sub(now))
-		defer cancel()
-		return operation(writeCtx, approval.EngineVersion)
+		return WithLockedCDCTargetWrite(ctx, tx, &current, task, engineID, operation)
 	})
+}
+
+// WithLockedCDCTargetWrite shares the live grant check with the schema approval transaction,
+// which already holds the task row exclusively.
+func WithLockedCDCTargetWrite(ctx context.Context, tx *gorm.DB, current, task *models.TransferTask, engineID uint, operation func(context.Context, int64) error) error {
+	digest, err := current.DefinitionAuthorizationHash()
+	if err != nil {
+		return err
+	}
+	claimed, err := task.DefinitionAuthorizationHash()
+	if err != nil {
+		return err
+	}
+	var approval models.CDCTargetApproval
+	err = tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("task_id = ? AND tenant_id = ?", task.ID, task.TenantID).Take(&approval).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return commonapi.ErrForbidden
+	}
+	if err != nil {
+		return err
+	}
+	now, err := execution.DatabaseNow(tx)
+	if err != nil {
+		return err
+	}
+	if approval.FirstStartedAt == nil || approval.RevokedAt != nil || !approval.ExpiresAt.After(now) || current.ApplyIdentity != task.ApplyIdentity || current.ApplyIdentity != approval.ApplyIdentity || claimed != digest || digest != approval.DefinitionHash || engineID != approval.EngineID || approval.EngineVersion <= 0 {
+		return commonapi.ErrForbidden
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, approval.ExpiresAt.Sub(now))
+	defer cancel()
+	return operation(writeCtx, approval.EngineVersion)
 }

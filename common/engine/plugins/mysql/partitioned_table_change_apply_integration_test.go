@@ -3,17 +3,23 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/mysql/mysqlcdctest"
 	pluginshared "github.com/addp/common/engine/plugins/shared"
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 )
 
-// The CDC approval grants CREATE on the exact (as yet absent) target, not its database.
+// Exercise the exact privileges assigned to the worker and the independent schema approver.
 func TestIntegrationMySQLCDCExactTargetCreation(t *testing.T) {
 	db, provider, conn, database := openMySQLUpsertIntegration(t)
 	defer db.Close()
@@ -22,6 +28,12 @@ func TestIntegrationMySQLCDCExactTargetCreation(t *testing.T) {
 	if err := ensureMySQLTransferApplyLedger(ctx, db, database); err != nil {
 		t.Fatal(err)
 	}
+	if err := provider.CheckCDCTarget(ctx, conn, database, "orders", true); err == nil {
+		t.Fatal("accepted a CDC target without preinstalled routines")
+	}
+	const spatialName = "地块-é"
+	cleanup := mysqlcdctest.Install(t, db, ".", database, "orders", spatialName)
+	defer cleanup()
 	user := "addp_t2_" + strings.TrimPrefix(database, "addp_common_mysql_it_")
 	account := "'" + user + "'@'%'"
 	password := uuid.NewString()
@@ -35,28 +47,129 @@ func TestIntegrationMySQLCDCExactTargetCreation(t *testing.T) {
 	}()
 	ledger := mysqlDialect().QualifiedTable(database, mysqlTransferApplyLedgerTable)
 	target := mysqlDialect().QualifiedTable(database, "orders")
-	spatialTarget := mysqlDialect().QualifiedTable(database, "parcels")
-	for _, grant := range []string{"SELECT,INSERT,UPDATE ON " + ledger, "CREATE,SELECT,INSERT,UPDATE,DELETE ON " + target, "CREATE,SELECT ON " + spatialTarget} {
+	spatialTarget := mysqlDialect().QualifiedTable(database, spatialName)
+	// MySQL permits granting DML on an absent table only together with CREATE.
+	// Revoke CREATE before connecting the worker.
+	for _, grant := range []string{"SELECT,INSERT,UPDATE ON " + ledger, "CREATE,SELECT,INSERT,UPDATE,DELETE ON " + target, "CREATE,SELECT ON " + spatialTarget,
+		"EXECUTE ON PROCEDURE " + mysqlDialect().QualifiedTable(database, "_addp_transfer_cdc_prepare"), "EXECUTE ON PROCEDURE " + mysqlDialect().QualifiedTable(database, "_addp_transfer_cdc_check")} {
 		if _, err := db.ExecContext(ctx, "GRANT "+grant+" TO "+account); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ref := range []string{target, spatialTarget} {
+		if _, err := db.ExecContext(ctx, "REVOKE CREATE ON "+ref+" FROM "+account); err != nil {
 			t.Fatal(err)
 		}
 	}
 	conn["user"], conn["password"] = user, password
 	opts := mysqlPartitionedApplyOptions()
 	opts.RequireExistingLedger = true
+	register := func(id, name string) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, "INSERT INTO "+mysqlDialect().QualifiedTable(database, "_addp_transfer_cdc_approvals")+
+			" (apply_identity,tenant_id,task_id,engine_id,target_name,server_uuid,engine_version,definition_hash,revision,expires_at) VALUES (?,3,7,17,?,@@server_uuid,2,REPEAT('a',64),1,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)", id, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	register(opts.ApplyIdentity, "orders")
 	path := mysqlIntegrationTablePath(database, "orders")
+	if err := provider.CheckCDCTarget(ctx, conn, database, "orders", true); err != nil {
+		t.Fatalf("approved initial preflight: %v", err)
+	}
 	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, path, opts); err != nil {
 		t.Fatalf("prepare approved table with exact privileges: %v", err)
+	}
+	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, path, opts); err != nil {
+		t.Fatalf("resume before first position: %v", err)
 	}
 	if _, err := provider.ApplyPartitionedTableChanges(ctx, conn, path, mysqlPartitionedApplyBatch("0", 0, 1, mysqlPositionedChange(1, 1, "approved")), opts); err != nil {
 		t.Fatal(err)
 	}
 	assertMySQLPartitionedApplyRow(t, ctx, db, database, "orders", 1, "approved")
 	spatialOpts := opts
+	spatialOpts.ApplyIdentity = uuid.NewString()
+	register(spatialOpts.ApplyIdentity, spatialName)
 	spatialOpts.Fields = append(append([]datatype.FieldInfo(nil), opts.Fields...), datatype.FieldInfo{Name: "shape", Type: datatype.FieldTypeGeometry})
 	spatialOpts.SpatialInfo = datatype.NewSingleGeometrySpatialInfo("shape", "Polygon", 4326, 2)
-	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, mysqlIntegrationTablePath(database, "parcels"), spatialOpts); err != nil {
+	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, mysqlIntegrationTablePath(database, spatialName), spatialOpts); err != nil {
 		t.Fatalf("prepare spatial table with exact privileges: %v", err)
+	}
+	approverName, secret, dropApprover := mysqlcdctest.SchemaApprover(t, db, database, "orders")
+	defer dropApprover()
+	dir := t.TempDir()
+	credentials, _ := json.Marshal(map[string]string{"user": approverName, "password": secret})
+	if err := os.WriteFile(filepath.Join(dir, "3-17-2.json"), credentials, 0600); err != nil {
+		t.Fatal(err)
+	}
+	approver, err := OpenCDCIdentity(dir, 3, 17, 2, database, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer approver.Close()
+	schema := opts
+	schema.Fields = append(append([]datatype.FieldInfo(nil), opts.Fields...), datatype.FieldInfo{Name: "approved_note", Type: datatype.FieldTypeString, Nullable: true})
+	t.Run("rename cannot pass an in-flight schema approval", func(t *testing.T) {
+		lockCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		blocker, err := db.Conn(lockCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer blocker.Close()
+		if _, err = blocker.ExecContext(lockCtx, "LOCK TABLES "+mysqlDialect().QualifiedTable(database, "_addp_transfer_cdc_approvals")+" WRITE"); err != nil {
+			t.Fatal(err)
+		}
+		defer blocker.ExecContext(ctx, "UNLOCK TABLES")
+		done := make(chan error, 1)
+		go func() {
+			done <- ApplyApprovedCDCColumns(lockCtx, approver, path, schema, map[string]bool{"approved_note": true})
+		}()
+		// Wait for the production DDL session to own the target lock, while
+		// its independent verifier is blocked on the registration record.
+		for {
+			var held int
+			if err := db.QueryRowContext(lockCtx, `SELECT COUNT(*) FROM performance_schema.metadata_locks l
+              JOIN performance_schema.threads t ON t.thread_id=l.owner_thread_id
+              WHERE l.object_schema=? AND l.object_name='orders' AND l.lock_status='GRANTED'
+                AND t.processlist_user=?`, database, approverName).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			if held > 0 {
+				break
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("approval finished before lock: %v", err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		mover, err := db.Conn(lockCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mover.Close()
+		if _, err = mover.ExecContext(lockCtx, "SET SESSION lock_wait_timeout=1"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = mover.ExecContext(lockCtx, "RENAME TABLE "+target+" TO "+mysqlDialect().QualifiedTable(database, "unexpected_rename"))
+		var native *mysqldriver.MySQLError
+		if !errors.As(err, &native) || native.Number != 1205 {
+			t.Fatalf("concurrent rename should time out: %v", err)
+		}
+		if _, err = blocker.ExecContext(lockCtx, "UNLOCK TABLES"); err != nil {
+			t.Fatal(err)
+		}
+		if err = <-done; err != nil {
+			t.Fatalf("approved DDL with scoped account: %v", err)
+		}
+	})
+
+	if err := ApplyApprovedCDCColumns(ctx, approver, path, schema, map[string]bool{"approved_note": true}); err != nil {
+		t.Fatalf("repeat approved columns: %v", err)
+	}
+	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, path, schema); err != nil {
+		t.Fatalf("worker verify extended original: %v", err)
 	}
 	opts.RequireTargetAbsent = true
 	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, path, opts); err == nil {
@@ -65,6 +178,36 @@ func TestIntegrationMySQLCDCExactTargetCreation(t *testing.T) {
 	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, mysqlIntegrationTablePath(database, "other"), opts); err == nil {
 		t.Fatal("created a table outside the approved scope")
 	}
+	opts.RequireTargetAbsent = false
+	if _, err := db.ExecContext(ctx, "RENAME TABLE "+target+" TO "+mysqlDialect().QualifiedTable(database, "saved_orders")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "CREATE TABLE "+target+" LIKE "+mysqlDialect().QualifiedTable(database, "saved_orders")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO "+target+" (id,name) VALUES(1,'replacement')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.PreparePartitionedTableChangeApply(ctx, conn, path, opts); err == nil {
+		t.Fatal("resumed on replacement table")
+	}
+	if _, err := provider.ApplyPartitionedTableChanges(ctx, conn, path, mysqlPartitionedApplyBatch("0", 1, 2, mysqlPositionedChange(2, 1, "wrong")), opts); err == nil {
+		t.Fatal("applied to replacement")
+	}
+	schema.Fields = append(schema.Fields, datatype.FieldInfo{Name: "forbidden_note", Type: datatype.FieldTypeString, Nullable: true})
+	if err := ApplyApprovedCDCColumns(ctx, approver, path, schema, map[string]bool{"forbidden_note": true}); err == nil {
+		t.Fatal("approved DDL on replacement")
+	}
+	var added int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=? AND table_name='orders' AND column_name='forbidden_note'", database).Scan(&added); err != nil || added != 0 {
+		t.Fatalf("replacement column count %d: %v", added, err)
+	}
+	assertMySQLPartitionedApplyRow(t, ctx, db, database, "orders", 1, "replacement")
+	var offset int
+	if err := db.QueryRowContext(ctx, "SELECT next_offset FROM "+ledger+" WHERE apply_identity=?", opts.ApplyIdentity).Scan(&offset); err != nil || offset != 1 {
+		t.Fatalf("replacement advanced offset: %d, %v", offset, err)
+	}
+
 }
 
 func TestIntegrationMySQLPartitionedTableChangeApplyIsMonotonic(t *testing.T) {

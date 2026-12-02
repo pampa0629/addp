@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/addp/common/engine/plugins/mysql/mysqlcdctest"
 	"github.com/addp/common/infra/message"
+	"github.com/google/uuid"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -146,7 +149,7 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	if err != nil {
 		t.Fatal(err)
 	}
-	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), enginetest.CDCTarget(resolver))
+	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), target.prepareTarget(infraDB, resolver))
 	captureSupervisor, err := capture.NewSupervisor(
 		captureRepo, capturePlanResolver, connectClient, topicAdmin,
 		capture.DatabaseSourceResources{}, capture.SupervisorConfig{
@@ -172,7 +175,8 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 	stateRepo := repository.NewSyncStateRepository(infraDB)
 	executionService := service.NewExecutionService(infraDB, commonExecution.NewTaskExecutionRepository(infraDB))
 	taskService := service.NewTaskService(infraDB, nil, &transferconfig.Config{
-		ContinuousRuntimeStopTimeout: 5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond,
+		MySQLCDCSchemaApproverDirectory: target.schemaApproverDir,
+		ContinuousRuntimeStopTimeout:    5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond,
 	})
 	taskService.SetEngineDescriptorLookup(enginetest.Descriptors(resolver))
 	taskService.SetEngineResolver(resolver)
@@ -399,6 +403,10 @@ func runIntegrationMySQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T, targ
 }
 
 type cdcDataE2ETarget struct {
+	schemaApproverDir    string
+	schemaApproverSecret []byte
+	cleanupMySQL         func()
+
 	EngineID      uint
 	Type          string
 	Namespace     string
@@ -427,6 +435,36 @@ func openCDCDataE2ETarget(
 		}
 		if _, err := target.DB.ExecContext(ctx, strings.TrimSuffix(strings.TrimSpace(string(script)), "/")); err != nil {
 			t.Fatalf("prepare %s target test fixture: %v", target.Type, err)
+		}
+		if target.Type == "mysql" {
+			clean := mysqlcdctest.Install(t, target.DB, "../../../../common/engine/plugins/mysql", target.Namespace, target.Table)
+			name, password, dropApprover := mysqlcdctest.SchemaApprover(t, target.DB, target.Namespace, target.Table)
+			target.schemaApproverDir = t.TempDir()
+			target.schemaApproverSecret, _ = json.Marshal(map[string]string{"user": name, "password": password})
+			worker := "cdc_w_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20]
+			workerSecret := uuid.NewString()
+			account := "'" + worker + "'@'%'"
+			tableRef := mysqlCDCQuoteIdentifier(target.Table)
+			for _, q := range []string{
+				"CREATE USER " + account + " IDENTIFIED BY '" + workerSecret + "'",
+				"GRANT SELECT,INSERT,UPDATE ON _addp_transfer_apply_positions TO " + account,
+				"GRANT CREATE,SELECT,INSERT,UPDATE,DELETE ON " + tableRef + " TO " + account,
+				"REVOKE CREATE ON " + tableRef + " FROM " + account,
+				"GRANT EXECUTE ON PROCEDURE _addp_transfer_cdc_prepare TO " + account,
+				"GRANT EXECUTE ON PROCEDURE _addp_transfer_cdc_check TO " + account,
+			} {
+				if _, err := target.DB.Exec(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			target.ConnInfo["user"], target.ConnInfo["password"] = worker, workerSecret
+			target.cleanupMySQL = func() {
+				if _, err := target.DB.Exec("DROP USER " + account); err != nil {
+					t.Error(err)
+				}
+				dropApprover()
+				clean()
+			}
 		}
 	}()
 	switch targetType {
@@ -481,6 +519,33 @@ func openCDCDataE2ETarget(
 	}
 }
 
+// The fake System client projects the live Transfer approval into the private
+// business fixture, just as the independently tested System registrar does.
+func (target *cdcDataE2ETarget) prepareTarget(infra *gorm.DB, resolver planner.StaticEngineResolver) capture.TargetCheck {
+	probe := enginetest.CDCTarget(resolver)
+	if target.Type != "mysql" {
+		return probe
+	}
+	reader := service.NewTaskService(infra, nil, nil)
+	return func(ctx context.Context, task *models.TransferTask, version int64, initial bool) error {
+		if err := probe(ctx, task, version, initial); err != nil {
+			return err
+		}
+		a, err := reader.ReadApprovedCDCTarget(ctx, task.TenantID, task.ID)
+		if err != nil {
+			return err
+		}
+		if a.Table != target.Table || a.Namespace != target.Namespace || a.EngineID != target.EngineID || a.EngineVersion != version {
+			return fmt.Errorf("unexpected fixture approval target")
+		}
+		if err := os.WriteFile(filepath.Join(target.schemaApproverDir, fmt.Sprintf("%d-%d-%d.json", task.TenantID, a.EngineID, version)), target.schemaApproverSecret, 0600); err != nil {
+			return err
+		}
+		_, err = target.DB.ExecContext(ctx, `INSERT INTO _addp_transfer_cdc_approvals (apply_identity,tenant_id,task_id,engine_id,target_name,server_uuid,engine_version,definition_hash,revision,expires_at) VALUES (?,?,?,?,?,@@server_uuid,?,?,?,?) ON DUPLICATE KEY UPDATE definition_hash=VALUES(definition_hash),revision=VALUES(revision),expires_at=VALUES(expires_at)`, a.ApplyIdentity, a.TenantID, a.TaskID, a.EngineID, a.Table, version, a.DefinitionHash, a.Revision, a.ExpiresAt.UTC())
+		return err
+	}
+}
+
 func (target *cdcDataE2ETarget) Close() {
 	if target == nil || target.DB == nil {
 		return
@@ -489,6 +554,7 @@ func (target *cdcDataE2ETarget) Close() {
 	case "postgresql":
 		_, _ = target.DB.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+pq.QuoteIdentifier(target.Namespace)+` CASCADE`)
 	case "mysql":
+		target.cleanupMySQL()
 		_, _ = target.DB.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+mysqlCDCQuoteIdentifier(target.Namespace))
 	case "oracle":
 		_, _ = target.DB.ExecContext(context.Background(), "DROP TABLE "+oracleSpatialCDCQuoteIdentifier(target.Table)+" PURGE")

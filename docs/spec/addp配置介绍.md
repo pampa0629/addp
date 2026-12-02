@@ -21,3 +21,7 @@
 1. 先按[配置归属与生效](configuration/配置归属与生效.md)确认 owner、事实来源、范围、权限与生效方式。
 2. 部署、密钥和端口配置按部署专题维护；环境变量示例配合对应专题阅读。
 3. 模块普通运行配置由 owner 持久化管理，不能以环境变量建立第二条读取路径。
+
+System 使用的 MySQL CDC 登记账号通过 `SYSTEM_MYSQL_CDC_REGISTRAR_DIR` 指定的专用凭据目录提供。文件名、格式与最小数据库权限见[Transfer 数据库 CDC](tasks/Transfer数据库CDC.md)。
+
+Transfer API 的 `TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR` 使用相同的租户、引擎、版本文件命名和凭据格式，保存独立加列审批账号。部署时只向 Transfer API 挂载此目录。

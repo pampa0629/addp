@@ -570,6 +570,13 @@ other = "基础设施配置暂不可用"
 [system.infra_configuration.audit_failed]
 other = "无法记录配置变更审计"
 
+[permissions.system.transfer_cdc_target.execute.name]
+other = "准备 Transfer CDC 获批目标"
+[permissions.system.transfer_cdc_target.execute.description]
+other = "复核已保存的逐表批准，在获批的 MySQL 目标库登记绑定。"
+[system.cdc_target.registration_failed]
+other = "无法登记获批的 MySQL CDC 目标，请检查 System 登记身份及目标库设施。"
+
 [permissions.system.transfer_field_connection.read.name]
 other = "读取 Transfer 字段推荐专用连接"
 [permissions.system.transfer_field_connection.read.description]

@@ -48,23 +48,30 @@ func (p *MySQLPlugin) PreparePartitionedTableChangeApply(ctx context.Context, co
 		return fmt.Errorf("open mysql transfer apply ledger: %w", err)
 	}
 	defer db.Close()
-	exists, err := mysqlBaseTableExists(ctx, db, database, table)
-	if err != nil {
-		return err
-	}
-	if opts.RequireTargetAbsent && exists {
-		return fmt.Errorf("mysql replay target %s.%s already exists", database, table)
-	}
 	if opts.RequireExistingLedger {
+		if err := p.CheckTableWriteDefinition(plugin.TableWriteDefinitionFromOptions(plugin.TableWriteOptions{Fields: opts.Fields, SpatialInfo: opts.SpatialInfo})).UnsupportedError(); err != nil {
+			return err
+		}
 		if err := checkMySQLCDCApplyLedger(ctx, db, database); err != nil {
 			return err
 		}
-	} else if err := ensureMySQLTransferApplyLedger(ctx, db, database); err != nil {
+		return prepareMySQLCDCTarget(ctx, db, database, table, opts)
+	}
+	if opts.RequireTargetAbsent {
+		exists, err := mysqlBaseTableExists(ctx, db, database, table)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return fmt.Errorf("mysql replay target %s.%s already exists", database, table)
+		}
+	}
+	if err := ensureMySQLTransferApplyLedger(ctx, db, database); err != nil {
 		return fmt.Errorf("prepare mysql transfer apply ledger: %w", err)
 	}
 	if err := p.prepareTableUpsert(ctx, connInfo, path, plugin.TableUpsertOptions{
 		Fields: opts.Fields, SpatialInfo: opts.SpatialInfo, Keys: opts.Keys,
-	}, pluginshared.MySQLUpsertTargetPolicy{RequireTargetAbsent: opts.RequireTargetAbsent, ExistingDatabase: opts.RequireExistingLedger}); err != nil {
+	}, pluginshared.MySQLUpsertTargetPolicy{RequireTargetAbsent: opts.RequireTargetAbsent}); err != nil {
 		return err
 	}
 	return nil
@@ -109,6 +116,12 @@ func (p *MySQLPlugin) ApplyPartitionedTableChanges(ctx context.Context, connInfo
 		return nil, fmt.Errorf("begin mysql partitioned change apply: %w", err)
 	}
 	defer tx.Rollback()
+
+	if opts.RequireExistingLedger {
+		if err := verifyMySQLCDCWrite(ctx, tx, database, table, opts.ApplyIdentity); err != nil {
+			return nil, fmt.Errorf("verify approved MySQL CDC target: %w", err)
+		}
+	}
 
 	if err := insertMySQLApplyLedgerStart(ctx, tx, database, opts, targetIdentity, batch.Partition, startOffset); err != nil {
 		return nil, err
@@ -360,8 +373,18 @@ func (p *MySQLPlugin) CheckCDCTarget(ctx context.Context, conn plugin.Connection
 		return err
 	}
 	defer db.Close()
-	if err := checkMySQLCDCApplyLedger(ctx, db, database); err != nil || !requireAbsent {
+	if err := checkMySQLCDCApplyLedger(ctx, db, database); err != nil {
 		return err
+	}
+	var routines int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema=? AND routine_type='PROCEDURE' AND routine_name IN ('_addp_transfer_cdc_prepare','_addp_transfer_cdc_check')`, database).Scan(&routines); err != nil {
+		return err
+	}
+	if routines != 2 {
+		return fmt.Errorf("required MySQL CDC prepare/check procedures unavailable in %s", database)
+	}
+	if !requireAbsent {
+		return nil
 	}
 	// A filtered information_schema result cannot prove absence for this account.
 	// Resolve the exact quoted name without retrieving any business rows.

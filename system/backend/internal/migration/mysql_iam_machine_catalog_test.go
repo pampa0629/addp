@@ -104,7 +104,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 			slices.Sort(r.Permissions)
 		}
 		if r.Key == "tenant.transfer_runtime" {
-			r.Permissions = append(r.Permissions, "system.transfer_field_connection.read")
+			r.Permissions = append(r.Permissions, "system.transfer_field_connection.read", "system.transfer_cdc_target.execute")
 			slices.Sort(r.Permissions)
 		}
 		if r.Key == "tenant.spark_runtime" {

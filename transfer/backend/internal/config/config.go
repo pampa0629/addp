@@ -13,6 +13,7 @@ import (
 )
 
 type Config struct {
+	MySQLCDCSchemaApproverDirectory string
 	commonConfig.BaseConfig
 
 	// Transfer 模块特有配置
@@ -115,6 +116,7 @@ func Load() *Config {
 	metaURL := commonConfig.GetEnv("META_URL", "http://localhost:8082")
 
 	cfg := &Config{
+		MySQLCDCSchemaApproverDirectory:    commonConfig.GetEnv("TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR", ""),
 		Port:                               commonConfig.GetEnv("TRANSFER_BACKEND_PORT", "8083"),
 		DBSchema:                           commonConfig.GetEnv("DB_SCHEMA", "transfer"),
 		MetaServiceURL:                     metaURL,

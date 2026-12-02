@@ -33,8 +33,9 @@ type EngineHandler struct {
 	cdcTargets interface {
 		ReadApprovedCDCTarget(context.Context, uint, uint) (*commonClient.ApprovedCDCTarget, error)
 	}
-	engineService        *service.EngineService
-	storageEngineService *service.StorageEngineService
+	mysqlCDCRegistrarDirectory string
+	engineService              *service.EngineService
+	storageEngineService       *service.StorageEngineService
 }
 
 func NewEngineHandler(engineService *service.EngineService) *EngineHandler {
@@ -1068,9 +1069,9 @@ func (h *EngineHandler) RegisterRuntimeEngine(c *gin.Context) {
 	})
 }
 
-// CheckCDCTarget godoc
-// @Summary 核验 CDC 获批目标 | Check an approved CDC target
-// @Description 向 Transfer 核对有效批准，仅检查目标位点设施和指定对象 | Verify Transfer approval and probe only its ledger and approved object
+// PrepareCDCTarget godoc
+// @Summary 准备 CDC 获批目标 | Prepare an approved CDC target
+// @Description 复核 Transfer 逐表批准和位点设施；MySQL 由 System 独立登记批准绑定，仅返回准备结果 | Recheck Transfer approval and target facilities. System independently registers the approved MySQL binding. Only readiness is returned.
 // @Tags 运行时控制面 | Runtime Control Plane
 // @Accept json
 // @Produce json
@@ -1080,9 +1081,9 @@ func (h *EngineHandler) RegisterRuntimeEngine(c *gin.Context) {
 // @Success 200 {object} commonClient.CDCTargetCheckResult
 // @Failure 400,401,403,404,409,503 {object} models.ErrorResponse
 // @x-addp-auth-mode "permission"
-// @x-addp-required-permissions ["system.engine_catalog.read"]
-// @Router /runtime/cdc-tasks/{id}/target-check [post]
-func (h *EngineHandler) CheckCDCTarget(c *gin.Context) {
+// @x-addp-required-permissions ["system.transfer_cdc_target.execute"]
+// @Router /runtime/cdc-tasks/{id}/target-prepare [post]
+func (h *EngineHandler) PrepareCDCTarget(c *gin.Context) {
 	task, err := commonapi.BindIDParam(c, "id")
 	if err != nil {
 		return
@@ -1165,6 +1166,22 @@ func (h *EngineHandler) CheckCDCTarget(c *gin.Context) {
 	if probeErr != nil {
 		commonapi.RespondError(c, 503, commoni18n.T(c, "system.cdc_target.probe_failed"))
 		return
+	}
+	if engine.EngineType == "mysql" {
+		if err := service.RegisterMySQLCDCTarget(probeCtx, h.mysqlCDCRegistrarDirectory, engineplugin.ConnectionInfo(engine.ConnectionInfo), binding); err != nil {
+			commonapi.RespondError(c, 503, commoni18n.T(c, "system.cdc_target.registration_failed"))
+			return
+		}
+		// Registration is only a copy of the approval. A concurrent revocation
+		// must also prevent a successful start response.
+		current := read(ctx)
+		if current == nil {
+			return
+		}
+		if *current != *binding {
+			commonapi.RespondError(c, 409, commoni18n.T(c, "system.cdc_target.changed"))
+			return
+		}
 	}
 	c.Header("Cache-Control", "no-store")
 	commonapi.RespondSuccess(c, commonClient.CDCTargetCheckResult{Ready: true})

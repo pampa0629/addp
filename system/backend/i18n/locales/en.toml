@@ -570,6 +570,13 @@ other = "Infrastructure configuration is unavailable"
 [system.infra_configuration.audit_failed]
 other = "Could not record the configuration change audit"
 
+[permissions.system.transfer_cdc_target.execute.name]
+other = "Prepare an approved Transfer CDC target"
+[permissions.system.transfer_cdc_target.execute.description]
+other = "Verify the saved per-table approval and register it on the approved MySQL target."
+[system.cdc_target.registration_failed]
+other = "Cannot register the approved MySQL CDC target. Check the System registrar identity and database setup."
+
 [permissions.system.transfer_field_connection.read.name]
 other = "Read Transfer field recommendation connection"
 [permissions.system.transfer_field_connection.read.description]

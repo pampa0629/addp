@@ -177,7 +177,17 @@ func mysqlTableColumns(ctx context.Context, db interface {
 }
 
 func mysqlSchemaEvolutionStatements(database, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo, existingColumns []mysqlColumnInfo) ([]string, error) {
-	dialect := mysqlDialect()
+	additions, err := mysqlSchemaAdditions(fields, spatialInfo, existingColumns)
+	if err != nil {
+		return nil, err
+	}
+	for i, addition := range additions {
+		additions[i] = "ALTER TABLE " + mysqlDialect().QualifiedTable(database, table) + " " + addition
+	}
+	return additions, nil
+}
+
+func mysqlSchemaAdditions(fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo, existingColumns []mysqlColumnInfo) ([]string, error) {
 	existingByName := make(map[string]mysqlColumnInfo, len(existingColumns))
 	for _, column := range existingColumns {
 		existingByName[column.Name] = column
@@ -206,7 +216,7 @@ func mysqlSchemaEvolutionStatements(database, table string, fields []datatype.Fi
 		if err != nil {
 			return nil, err
 		}
-		statements = append(statements, "ALTER TABLE "+dialect.QualifiedTable(database, table)+" ADD COLUMN "+definition)
+		statements = append(statements, "ADD COLUMN "+definition)
 	}
 	return statements, nil
 }

@@ -73,9 +73,22 @@ Oracle 单表 -> Debezium Oracle Connector -> Infra Kafka
 | 已记录建表，原对象缺失、被兼容的同名表替换，或现有表的归属无法确认 | 在业务行写入和位点推进前拒绝；缺失的原表不得按首次建表处理。 |
 | 准备后、下一批写入前发生替换，或结构变更审批要修改现有目标表 | 业务 DML 和审批触发的目标 DDL 都必须作用于核验过的对象；替换表的字段和记录保持原样。 |
 
-启动前由 System 按租户和任务 ID 向 Transfer 回查当前有效的逐表批准，再按批准中的引擎版本和精确目标核验位点设施，首次捕获另检查同名对象。回查绑定任务定义、批准版本及有效期；批准变更或查询不确定均停止。Transfer 捕获端只接收检查结果。
+启动前由 System 按租户和任务 ID 向 Transfer 回查当前有效的逐表批准，再按批准中的引擎版本和精确目标核验位点设施，首次捕获另检查同名对象。回查绑定任务定义、批准版本及有效期；批准变更或查询不确定均停止。Transfer 捕获端只接收准备结果。该操作使用同租户 addp-transfer 的专用 system.transfer_cdc_target.execute 权限。
 
 MySQL 的逐表批准仅覆盖已准备好的目标 database 中指定的业务表。CDC 建表不得执行数据库级 DDL；发现名称空闲后的建表须使用严格 CREATE，以数据库返回的对象冲突为准。目标表归属的权限设计要求 System 以独立的目标库登记身份写入逐表批准绑定，凭据仅供 System 使用。Worker 通过限定至该绑定的例程核验物理表归属；登记权限和读取全实例 InnoDB 元数据的权限均由独立身份持有。
+
+目标库 DBA 先准备共用位点表、私有数据库 `addp_transfer_cdc_stage` 和锁定登录的账号 `'addp_cdc_owner'@'localhost'`。在每个获批业务 database 中依次执行[登记表 SQL](../../../common/engine/plugins/mysql/cdc_target_registration.sql) 和[受限例程 SQL](../../../common/engine/plugins/mysql/cdc_target_routines.sql)。同一 MySQL 实例共用私有库。各身份由 DBA 分别配置。
+
+| 身份 | MySQL 授权范围 |
+| --- | --- |
+| System 登记账号 | 登记表 SELECT；仅对 apply_identity、tenant_id、task_id、engine_id、target_name、server_uuid、engine_version、definition_hash、revision、expires_at 授 INSERT；仅对 engine_version、definition_hash、revision、expires_at 授 UPDATE。 |
+| 锁定的例程定义者 | 全实例 PROCESS 用于读取 InnoDB 字典；私有库 CREATE、DROP、ALTER、INSERT、SELECT；每个获批业务表 CREATE、INSERT 用于改名；登记表 SELECT 及 innodb_table_id、innodb_name 两列 UPDATE；三个受限例程的 EXECUTE。 |
+| 数据 Worker | 每个获批业务表 SELECT、INSERT、UPDATE、DELETE；预建位点表 SELECT、INSERT、UPDATE；仅对目标库的 `_addp_transfer_cdc_prepare` 和 `_addp_transfer_cdc_check` 授 EXECUTE。 |
+| 加列审批连接 | 目标 database 的 LOCK TABLES、指定表的 SELECT 和 ALTER，以及目标库的 `_addp_transfer_cdc_check` EXECUTE。 |
+
+首次创建时例程在私有库按任务身份建表并记录 InnoDB TABLE_ID，随后原子改名到获批业务表。重入必须匹配服务器和物理对象；同名替换或登记不完整会中止操作。升级前已经存在且没有物理身份登记的业务表同样中止；应保留原表和位点，使用新任务获批的新表重新初始化。数据事务在目标表元数据锁内复核归属，然后写业务行和位点。Worker 和审批账号均不应拥有 CREATE TEMPORARY TABLES、登记表写入或私有库权限。业务表尚未建立时，MySQL 可要求将逐表 DML 与 CREATE 一并授予，DBA 应在交付账号前撤回多余 CREATE。
+
+System 从仅挂载给本进程的 `SYSTEM_MYSQL_CDC_REGISTRAR_DIR` 读取 `<租户ID>-<引擎ID>-<引擎版本>.json`，例如 `3-17-2.json`。内容形如 `{"user":"cdc_registrar","password":"<登记账号口令>","tls":true}`，启用 TLS 时校验服务器证书。只从已登记引擎取主机和端口，数据库名来自已批准的目标。引擎版本变化后需重新核对端点并配置对应文件。凭据不通过引擎连接接口下发。凭据缺失、账号与 Worker 相同或目标库拒绝登记均阻断准备。加列审批账号按相同格式放入仅 Transfer API 可读的 `TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR`。
 
 管理员在确认的目标 database/schema 内使用原生 SQL 客户端执行对应的初始化脚本：[PostgreSQL](../../../common/engine/plugins/postgresql/cdc_target_init.sql)、[MySQL](../../../common/engine/plugins/mysql/cdc_target_init.sql)、[Oracle](../../../common/engine/plugins/oracle/cdc_target_init.sql)。Oracle 使用 SQL*Plus 或 SQLcl 脚本模式。已确定用途的目标可在部署时执行；以后接入的目标在启用时执行。运行账号需要位点表 SELECT、INSERT、UPDATE（PostgreSQL 还需要 schema USAGE）。存量表在运行时核验，初始化脚本保留历史位点。
 
@@ -227,7 +240,7 @@ CDC 数据 Worker 从已登记的捕获代次取得源引擎、数据库、源�
 
 #### DDL 与 Infra 事务边界
 
-- 目标 PostgreSQL/MySQL DDL 必须复用各自 `PartitionedTableChangeApplyProvider` 的 prepare/evolution 主路径，只允许幂等新增 nullable 列并验证既有列兼容，不能建立 Transfer 私有 DDL 通道。
+- PostgreSQL 加列审批复用目标 provider 的 schema evolution。MySQL 加列审批使用 Transfer API 专属数据库身份，在逐表写批准有效期内锁定具体业务表、复核登记物理身份并一次性执行 INSTANT 加列，复用 provider 的列定义与兼容性检查。数据库不能原地完成时审批失败，Worker 只能核验现有结构。
 - Oracle target 虽实现同一 Provider 的 prepare/evolution 能力，但 Oracle source schema drift 第一期仍不开放 additive inspection/approval，不得因此新增审批分支。
 - 外部 DDL 与 Infra 状态无法组成分布式事务，因此审批使用 Infra request/task 行锁串行执行；若目标 DDL 已提交但 Infra 事务回滚，重试必须先验证已存在目标列完全兼容，再完成同一 request，不能创建补偿列或第二条恢复路径。
 

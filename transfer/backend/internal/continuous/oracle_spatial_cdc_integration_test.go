@@ -167,7 +167,7 @@ func TestIntegrationOracleSpatialCDCSchemaDriftBlocksAndStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), enginetest.CDCTarget(resolver))
+	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), target.prepareTarget(infraDB, resolver))
 	captureSupervisor, err := capture.NewSupervisor(captureRepo, capturePlanResolver, connectClient, topicAdmin, capture.DatabaseSourceResources{}, capture.SupervisorConfig{
 		TopicRetention: time.Hour, TopicReplication: cdcDataEnvInt16("ADDP_TEST_INFRA_KAFKA_REPLICATION_FACTOR", 1),
 		ConnectLoopbackHost:     cdcDataEnv("ADDP_TEST_KAFKA_CONNECT_LOOPBACK_HOST", "host.docker.internal"),
@@ -181,7 +181,7 @@ func TestIntegrationOracleSpatialCDCSchemaDriftBlocksAndStops(t *testing.T) {
 	leaseRepo := repository.NewRuntimeLeaseRepository(infraDB, repository.ContinuousRecoveryPolicy{InitialBackoff: time.Second, MaxBackoff: 4 * time.Second, MaxFailures: 3, CircuitOpenTime: 10 * time.Second, StabilityWindow: 30 * time.Second})
 	stateRepo := repository.NewSyncStateRepository(infraDB)
 	executionService := service.NewExecutionService(infraDB, commonExecution.NewTaskExecutionRepository(infraDB))
-	taskService := service.NewTaskService(infraDB, nil, &transferconfig.Config{ContinuousRuntimeStopTimeout: 5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond})
+	taskService := service.NewTaskService(infraDB, nil, &transferconfig.Config{MySQLCDCSchemaApproverDirectory: target.schemaApproverDir, ContinuousRuntimeStopTimeout: 5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond})
 	taskService.SetEngineDescriptorLookup(enginetest.Descriptors(resolver))
 	taskService.SetEngineResolver(resolver)
 	taskService.SetExecutionService(executionService)
@@ -379,7 +379,7 @@ func runIntegrationOracleCDCNativeTypeMatrix(t *testing.T, targetType string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), enginetest.CDCTarget(resolver))
+	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), target.prepareTarget(infraDB, resolver))
 	captureSupervisor, err := capture.NewSupervisor(captureRepo, capturePlanResolver, connectClient, topicAdmin, capture.DatabaseSourceResources{}, capture.SupervisorConfig{
 		TopicRetention: time.Hour, TopicReplication: cdcDataEnvInt16("ADDP_TEST_INFRA_KAFKA_REPLICATION_FACTOR", 1),
 		ConnectLoopbackHost:          cdcDataEnv("ADDP_TEST_KAFKA_CONNECT_LOOPBACK_HOST", "host.docker.internal"),
@@ -397,7 +397,7 @@ func runIntegrationOracleCDCNativeTypeMatrix(t *testing.T, targetType string) {
 	leaseRepo := repository.NewRuntimeLeaseRepository(infraDB, repository.ContinuousRecoveryPolicy{InitialBackoff: time.Second, MaxBackoff: 4 * time.Second, MaxFailures: 3, CircuitOpenTime: 10 * time.Second, StabilityWindow: 30 * time.Second})
 	stateRepo := repository.NewSyncStateRepository(infraDB)
 	executionService := service.NewExecutionService(infraDB, commonExecution.NewTaskExecutionRepository(infraDB))
-	taskService := service.NewTaskService(infraDB, nil, &transferconfig.Config{ContinuousRuntimeStopTimeout: 5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond})
+	taskService := service.NewTaskService(infraDB, nil, &transferconfig.Config{MySQLCDCSchemaApproverDirectory: target.schemaApproverDir, ContinuousRuntimeStopTimeout: 5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond})
 	taskService.SetEngineDescriptorLookup(enginetest.Descriptors(resolver))
 	taskService.SetEngineResolver(resolver)
 	taskService.SetExecutionService(executionService)
@@ -585,7 +585,7 @@ func runIntegrationOracleSpatialCDCGeometryCase(t *testing.T, geometryCase oracl
 	if err != nil {
 		t.Fatal(err)
 	}
-	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), enginetest.CDCTarget(resolver))
+	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), target.prepareTarget(infraDB, resolver))
 	captureSupervisor, err := capture.NewSupervisor(
 		captureRepo, capturePlanResolver, connectClient, topicAdmin, capture.DatabaseSourceResources{},
 		capture.SupervisorConfig{
@@ -611,7 +611,8 @@ func runIntegrationOracleSpatialCDCGeometryCase(t *testing.T, geometryCase oracl
 	stateRepo := repository.NewSyncStateRepository(infraDB)
 	executionService := service.NewExecutionService(infraDB, commonExecution.NewTaskExecutionRepository(infraDB))
 	taskService := service.NewTaskService(infraDB, nil, &transferconfig.Config{
-		ContinuousRuntimeStopTimeout: 5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond,
+		MySQLCDCSchemaApproverDirectory: target.schemaApproverDir,
+		ContinuousRuntimeStopTimeout:    5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond,
 	})
 	taskService.SetEngineDescriptorLookup(enginetest.Descriptors(resolver))
 	taskService.SetEngineResolver(resolver)

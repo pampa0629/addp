@@ -100,6 +100,15 @@ func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
 			return err
 		}
 	}
+	if from < 31 {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+VALUES ('system.transfer_cdc_target.execute','system','execute','high',JSON_ARRAY('tenant'),false,false,'active','permissions.system.transfer_cdc_target.execute.name','permissions.system.transfer_cdc_target.execute.description')`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type) SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='system.transfer_cdc_target.execute' WHERE r.tenant_id IS NULL AND r.role_key='tenant.transfer_runtime'`).Error; err != nil {
+			return err
+		}
+	}
 	if from < 30 {
 		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
 VALUES ('transfer.cdc_target.read','transfer','read','low',JSON_ARRAY('tenant'),false,false,'active','permissions.transfer.cdc_target.read.name','permissions.transfer.cdc_target.read.description')`).Error; err != nil {

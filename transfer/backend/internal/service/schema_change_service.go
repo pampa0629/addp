@@ -14,6 +14,7 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	engineplugin "github.com/addp/common/engine/plugin"
+	mysqlprovider "github.com/addp/common/engine/plugins/mysql"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
@@ -196,12 +197,32 @@ func (s *TaskService) ApproveSchemaChange(ctx context.Context, taskID, tenantID,
 		if target.EngineID != bindings.Target.EngineID || target.EngineVersion != bindings.Target.EngineVersion {
 			return fmt.Errorf("%w: target engine changed since inspection", ErrSchemaChangeApprovalConflict)
 		}
-		if err := preparer.PreparePartitionedTableChangeApply(ctx, target.ConnInfo, continuousPlan.Target.Path, engineplugin.PartitionedTableChangeApplyOptions{
+		options := engineplugin.PartitionedTableChangeApplyOptions{
 			RequireExistingLedger: true,
 			ApplyIdentity:         task.ApplyIdentity, SourceIdentity: resource.SourceIdentity,
 			Fields: continuousPlan.Target.Fields, SpatialInfo: continuousPlan.Target.SpatialInfo,
 			Keys: continuousPlan.Target.Keys, RequireTargetAbsent: false,
-		}); err != nil {
+		}
+		if continuousPlan.TargetType == "mysql" {
+			err = repository.WithLockedCDCTargetWrite(ctx, tx, &task, &task, target.EngineID, func(writeCtx context.Context, version int64) error {
+				if version != target.EngineVersion || s.cfg == nil {
+					return ErrSchemaChangeApprovalConflict
+				}
+				db, err := mysqlprovider.OpenCDCIdentity(s.cfg.MySQLCDCSchemaApproverDirectory, tenantID, target.EngineID, version, continuousPlan.Target.Path.Segments[0].Name, target.ConnInfo)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				approved := make(map[string]bool, len(fields))
+				for _, f := range fields {
+					approved[f.Target] = true
+				}
+				return mysqlprovider.ApplyApprovedCDCColumns(writeCtx, db, continuousPlan.Target.Path, options, approved)
+			})
+		} else {
+			err = preparer.PreparePartitionedTableChangeApply(ctx, target.ConnInfo, continuousPlan.Target.Path, options)
+		}
+		if err != nil {
 			return fmt.Errorf("%w: prepare target additive schema: %v", ErrSchemaChangeApprovalConflict, err)
 		}
 

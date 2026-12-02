@@ -49,7 +49,7 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 	raw := commonmodels.JSONString(caps)
 	const sourcePath = "/api/v1/system/engines/12"
 	const targetDescriptorPath = "/api/v1/system/runtime/engine-descriptors/20"
-	const targetPath = "/api/v1/system/runtime/cdc-tasks/1/target-check"
+	const targetPath = "/api/v1/system/runtime/cdc-tasks/1/target-prepare"
 	for i, tc := range []struct {
 		name, source, target, wantError string
 		requestTarget                   bool
@@ -116,7 +116,7 @@ func TestIntegrationPostgresCaptureTargetConnectionAfterSourceChecks(t *testing.
 				if err != nil {
 					return err
 				}
-				err = system.WithTenantID(7).CheckCDCTarget(ctx, task.ID, client.CDCTargetCheck{DefinitionHash: hash, ApplyIdentity: task.ApplyIdentity, EngineVersion: version, Phase: "initial"})
+				err = system.WithTenantID(7).PrepareCDCTarget(ctx, task.ID, client.CDCTargetCheck{DefinitionHash: hash, ApplyIdentity: task.ApplyIdentity, EngineVersion: version, Phase: "initial"})
 				if status, ok := client.SystemAPIStatusCode(err); ok {
 					return fmt.Errorf("target check HTTP %d", status)
 				}

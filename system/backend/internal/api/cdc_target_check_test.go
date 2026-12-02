@@ -91,7 +91,7 @@ func TestCDCPreflightUsesApprovedTableAndRechecksBeforeDisclosure(t *testing.T) 
 				}
 				c.Next()
 			})
-			router.POST("/tasks/:id", h.CheckCDCTarget)
+			router.POST("/tasks/:id", h.PrepareCDCTarget)
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/tasks/17", strings.NewReader(`{"phase":"`+tc.phase+`","apply_identity":"`+binding.value.ApplyIdentity+`","engine_version":2,"definition_hash":"`+binding.value.DefinitionHash+`"}`)))
 			if w.Code != tc.want || p.calls != tc.calls || (p.calls > 0 && p.initial != (tc.phase == "initial")) || binding.reads != tc.calls+1 || strings.Contains(w.Body.String(), "driver secret") || (tc.want == 200 && w.Body.String() != `{"ready":true}`) {

@@ -120,7 +120,7 @@ func RegisterIAMServiceRuntimeRoutes(
 	{
 		platformTenantRoutes.GET("/tenants", runtime.PlatformTenantHandler.ListRuntime)
 	}
-	runtimeRoutes.POST("/cdc-tasks/:id/target-check", tenantContext, sharedauth.MustNewServiceClientGuard("addp-transfer"), sharedauth.MustNewPermissionGuard("system.engine_catalog.read"), engineHandler.CheckCDCTarget)
+	runtimeRoutes.POST("/cdc-tasks/:id/target-prepare", tenantContext, sharedauth.MustNewServiceClientGuard("addp-transfer"), sharedauth.MustNewPermissionGuard("system.transfer_cdc_target.execute"), engineHandler.PrepareCDCTarget)
 	tenantEngineRoutes := runtimeRoutes.Group("/engine-descriptors")
 	tenantEngineRoutes.Use(tenantContext, engineDescriptorRead)
 	{

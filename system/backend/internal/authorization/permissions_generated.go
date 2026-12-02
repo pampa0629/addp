@@ -135,6 +135,7 @@ const (
 	PermissionSystemRuntimeRegistryRead                 = "system.runtime_registry.read"
 	PermissionSystemRuntimeRegistryUpdate               = "system.runtime_registry.update"
 	PermissionSystemTaskAuthorizationExecute            = "system.task_authorization.execute"
+	PermissionSystemTransferCdcTargetExecute            = "system.transfer_cdc_target.execute"
 	PermissionSystemTransferFieldConnectionRead         = "system.transfer_field_connection.read"
 	PermissionSystemWorkflowPrivateFilesExecute         = "system.workflow_private_files.execute"
 )
@@ -271,6 +272,7 @@ var permissionKeys = [...]string{
 	"system.runtime_registry.read",
 	"system.runtime_registry.update",
 	"system.task_authorization.execute",
+	"system.transfer_cdc_target.execute",
 	"system.transfer_field_connection.read",
 	"system.workflow_private_files.execute",
 }

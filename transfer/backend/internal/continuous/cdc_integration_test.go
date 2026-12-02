@@ -165,7 +165,7 @@ func runIntegrationPostgreSQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T,
 	if err != nil {
 		t.Fatal(err)
 	}
-	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), enginetest.CDCTarget(resolver))
+	capturePlanResolver := capture.NewDatabasePlanResolver(resolver, enginetest.Descriptors(resolver), target.prepareTarget(infraDB, resolver))
 	captureSupervisor, err := capture.NewSupervisor(
 		captureRepo, capturePlanResolver, connectClient, topicAdmin,
 		capture.DatabaseSourceResources{}, capture.SupervisorConfig{
@@ -214,7 +214,8 @@ func runIntegrationPostgreSQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T,
 	}))
 	defer systemServer.Close()
 	taskConfig := &transferconfig.Config{
-		ContinuousRuntimeStopTimeout: 5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond,
+		MySQLCDCSchemaApproverDirectory: target.schemaApproverDir,
+		ContinuousRuntimeStopTimeout:    5 * time.Second, ContinuousRuntimeStopPollInterval: 50 * time.Millisecond,
 		MetaServiceURL: metaServer.URL, ServiceClientSecret: serviceClientSecret,
 		MetaScanClaimTTL: 2 * time.Minute,
 	}

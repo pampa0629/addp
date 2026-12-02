@@ -466,6 +466,20 @@ if [ "$test_group" = platform-system-iam-foundation ]; then
     (cd "$ROOT_DIR/system/backend" && ADDP_TEST_MYSQL_SYSTEM_IAM_FOUNDATION=1 GOWORK=off go test ./internal/migration \
         -run '^TestMySQLIAMFoundation$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-system-iam-foundation.log"
     grep -q '^--- PASS: TestMySQLIAMFoundation ' "$WORK_DIR/platform-system-iam-foundation.log"
+    mysql_compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot' <<'SQL'
+CREATE DATABASE cdc_business;
+CREATE USER 'cdc_registrar'@'%' IDENTIFIED BY 'registrar-test-only';
+CREATE USER 'cdc_worker'@'%' IDENTIFIED BY 'worker-test-only';
+SQL
+    mysql_compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot cdc_business' < "$ROOT_DIR/common/engine/plugins/mysql/cdc_target_registration.sql"
+    mysql_compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot' <<'SQL'
+GRANT SELECT, INSERT(apply_identity,tenant_id,task_id,engine_id,target_name,server_uuid,engine_version,definition_hash,revision,expires_at), UPDATE(revision,engine_version,definition_hash,expires_at) ON cdc_business._addp_transfer_cdc_approvals TO 'cdc_registrar'@'%';
+GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cdc_business.orders TO 'cdc_worker'@'%';
+REVOKE CREATE ON cdc_business.orders FROM 'cdc_worker'@'%';
+SQL
+    (cd "$ROOT_DIR/system/backend" && ADDP_TEST_MYSQL_CDC_REGISTRATION=1 GOWORK=off go test ./internal/service \
+        -run '^TestMySQLCDCTargetRegistrar$' -count=1 -timeout=60s -v) | tee "$WORK_DIR/cdc-registration.log"
+    grep -q '^--- PASS: TestMySQLCDCTargetRegistrar ' "$WORK_DIR/cdc-registration.log"
     exit 0
 fi
 

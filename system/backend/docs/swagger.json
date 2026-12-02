@@ -12066,14 +12066,14 @@
                 ]
             }
         },
-        "/runtime/cdc-tasks/{id}/target-check": {
+        "/runtime/cdc-tasks/{id}/target-prepare": {
             "post": {
                 "security": [
                     {
                         "BearerAuth": []
                     }
                 ],
-                "description": "向 Transfer 核对有效批准，仅检查目标位点设施和指定对象 | Verify Transfer approval and probe only its ledger and approved object",
+                "description": "复核 Transfer 逐表批准和位点设施；MySQL 由 System 独立登记批准绑定，仅返回准备结果 | Recheck Transfer approval and target facilities. System independently registers the approved MySQL binding. Only readiness is returned.",
                 "consumes": [
                     "application/json"
                 ],
@@ -12083,7 +12083,7 @@
                 "tags": [
                     "运行时控制面 | Runtime Control Plane"
                 ],
-                "summary": "核验 CDC 获批目标 | Check an approved CDC target",
+                "summary": "准备 CDC 获批目标 | Prepare an approved CDC target",
                 "parameters": [
                     {
                         "type": "integer",
@@ -12148,7 +12148,7 @@
                 },
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
-                    "system.engine_catalog.read"
+                    "system.transfer_cdc_target.execute"
                 ]
             }
         },

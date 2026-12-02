@@ -1394,6 +1394,14 @@ permissions:
     status: active
     name_i18n_key: permissions.system.task_authorization.execute.name
     description_i18n_key: permissions.system.task_authorization.execute.description
+  - key: system.transfer_cdc_target.execute
+    allowed_scope_types: [tenant]
+    risk_level: high
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.system.transfer_cdc_target.execute.name
+    description_i18n_key: permissions.system.transfer_cdc_target.execute.description
   - key: system.transfer_field_connection.read
     allowed_scope_types: [tenant]
     risk_level: high

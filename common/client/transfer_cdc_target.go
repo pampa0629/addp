@@ -46,9 +46,9 @@ type CDCTargetCheckResult struct {
 	Ready bool `json:"ready"`
 }
 
-func (c *SystemServiceClient) CheckCDCTarget(ctx context.Context, task uint, request CDCTargetCheck) error {
+func (c *SystemServiceClient) PrepareCDCTarget(ctx context.Context, task uint, request CDCTargetCheck) error {
 	var result CDCTargetCheckResult
-	if err := c.doTenantJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/system/runtime/cdc-tasks/%d/target-check", task), request, &result); err != nil {
+	if err := c.doTenantJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/system/runtime/cdc-tasks/%d/target-prepare", task), request, &result); err != nil {
 		return err
 	}
 	if !result.Ready {
