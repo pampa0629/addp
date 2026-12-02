@@ -207,16 +207,17 @@ def cleanup_exact_read_grants(profile, journal, directory, preparer, consumer, *
     revoked, expired, errors = [], [], []
     for row in pending:
         try:
+            expires_at = row.get('expires_at')
             response = preparer.request(
                 'POST', f"/api/v1/system/engines/{row['engine']}/access_grants/{row['request_id']}/revoke",
-                (200,404,409) if row.get('expires_at') else (200,404),
+                (200,404,409) if expires_at else (200,404),
                 {'reason':'Disposable read-only SQL acceptance finished'})
             observed=consumer.request('POST', '/api/v1/system/engine-access/metadata-checks/meta-query', (200,), {'targets':[row['target']]}).payload
             require(isinstance(observed,dict) and observed.get('observed_at') and observed.get('targets')==[dict(target=row['target'],visible=False)], 'revoked record remains visible')
             consumer.request('POST', '/api/v1/system/engine-access/read-observations/current-source', (403,), {'targets':[row['target']]})
-            if response.status == 409:
+            if expires_at and response.status == 409:
                 require(response.payload.get('error_code') == 'engine_access_grant_expired'
-                        and datetime.fromisoformat(observed['observed_at']) >= datetime.fromisoformat(row['expires_at']),
+                        and datetime.fromisoformat(observed['observed_at']) >= datetime.fromisoformat(expires_at),
                         'expected System to confirm natural expiry during Grant cleanup')
                 expired.append(row)
             else:
