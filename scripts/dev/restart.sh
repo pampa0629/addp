@@ -1,6 +1,8 @@
 #!/bin/bash
 set -e
 
+restart_started_at=$(date +%s)
+
 # 使用说明
 show_usage() {
   echo "用法: $0 [-all] [-system] [-manager] [-meta] [-transfer] [-orchestrator] [-develop] [-service] [-monitor] [-gateway] [-model] [-quality] [-security] [-asset] [-catalog] [-ontology] [-workbench] [-portal] [-inference] [-geopython-workflow] [-math-workflow] [-model3d-workflow] [-pointcloud-workflow] [-document-workflow] [-supermap-workflow] [-copilot] [-agent] [-spark-workflow] [-jupyter] [-duckdb]"
@@ -238,4 +240,5 @@ START_ARGS=()
 if [ "$RESTART_ALL" = false ]; then
   START_ARGS=("${STOP_ARGS[@]}")
 fi
+export ADDP_DEV_RESTART_STARTED_AT="$restart_started_at"
 exec env SKIP_MODTIDY=1 "${SCRIPT_DIR}/start.sh" "${START_ARGS[@]}"

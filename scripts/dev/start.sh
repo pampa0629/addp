@@ -1,6 +1,9 @@
 #!/bin/bash
 set -e
 
+restart_started_at=${ADDP_DEV_RESTART_STARTED_AT:-}
+unset ADDP_DEV_RESTART_STARTED_AT
+
 # 使用说明
 show_usage() {
   echo "用法: $0 [选项]"
@@ -2667,5 +2670,11 @@ if [[ "$START_ALL" == true && "${ADDP_ONLINE_HOST:-0}" != 1 ]]; then
     done
     echo '启动命令因上述步骤返回非零退出码。采集容器的当前状态见上方只读摘要。' >&2
   fi
+fi
+
+if [ -n "$restart_started_at" ]; then
+  IFS=' ' read -r restart_finished_at restart_finished_local <<< "$(date '+%s %Y-%m-%d %H:%M:%S')"
+  echo "🕒 重启完成时间：$restart_finished_local"
+  echo "⏱ 重启总耗时：$((restart_finished_at - restart_started_at)) 秒"
 fi
 exit "$infra_optional_result"
