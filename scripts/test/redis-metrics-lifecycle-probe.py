@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Owned Redis persistence, real mTLS source and failure/stop/restart proof."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -193,6 +194,141 @@ def probe(scope,service,provider,docker,root,tls):
         finally:manager.stop_sources();assert_clean(docker,manager)
 
 
+def provider_cutover(docker, root, tls):
+    project = PROJECT + '-provider-switch'
+    metrics_project = project + '-metrics'
+    password = os.environ['BUSINESS_REDIS_ADMIN_PASSWORD']
+    models = ['compose', '--env-file', '/dev/null', '-p', project,
+              '-f', str(ROOT/'scripts/test/docker-compose.system-infra-configuration-t2.yml')]
+    overlay = ['-f', str(ROOT/'scripts/infra/valkey-platform.yml')]
+    fixture_env = {'ADDP_INFRA_GATE_PASSWORD': password,
+                   'ADDP_INFRA_GATE_MANAGER_PASSWORD': os.environ['BUSINESS_REDIS_READER_PASSWORD']}
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    env = dict(os.environ, REDIS_PASSWORD=password, ADDP_REDIS_METRICS_ENABLED='true',
+               ADDP_REDIS_METRICS_LISTEN=f'127.0.0.1:{port}', ADDP_REDIS_METRICS_TLS_DIR=str(tls))
+    original = dict(env, ADDP_INFRA_CACHE_PROVIDER='redis', ADDP_REDIS_METRICS_STATE_DIR=str(root/'before-switch'))
+    selected = dict(env, ADDP_INFRA_CACHE_PROVIDER='valkey', ADDP_REDIS_METRICS_STATE_DIR=str(root/'after-switch'))
+    previous_state = module.state_directory(original, 'infra')/'owner.json'
+    current_state = module.state_directory(selected, 'infra')/'owner.json'
+    expected_ids = {'docker_engine_id': docker.info['id'], 'project': project, 'service': 'redis'}
+
+    def compose(model, *args):
+        return docker.run([*model, *args], timeout=130, extra_env=fixture_env)
+
+    def database(provider):
+        return module.Database(docker, 'infra', project, ROOT/'scripts/test', password, provider=provider)
+
+    def redis_state(path):
+        return module.decode(module.private.read(path, 0o600)[0])
+
+    def server_version(db, expected):
+        info = docker.run(['exec', db.identity, 'sh', '-ec',
+                           'REDISCLI_AUTH="$REDIS_PASSWORD" exec redis-cli --raw INFO server'])
+        assert info.splitlines().count(expected) == 1, expected
+
+    def observer(db, secret, *args):
+        # Observer credentials enter only the isolated client via stdin.
+        return docker.run(['exec', '-i', db.identity, 'sh', '-ec',
+                           'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec redis-cli -e --user addp_infra_observer "$@"',
+                           'cutover-observer', *args], input=secret+'\n', check=False)
+
+    ctx = context(root)
+    active = original
+    with mock.patch.dict(module.inventory.SCOPES, {'infra': (project, ROOT/'scripts/test')}), \
+            mock.patch.object(module.inventory, 'redis_metrics_project', return_value=metrics_project):
+        source_lifecycle = module.Lifecycle(docker, 'infra', previous_state.parent, lambda: database('redis'))
+        try:
+            compose(models, 'up', '-d', '--wait', '--wait-timeout', '100', 'redis')
+            server_version(database('redis'), 'redis_version:7.4.12')
+            module.run('up', 'infra', original)
+            ready(port, ctx)
+            source_saved = redis_state(previous_state)
+            source_volume = database('redis').volume
+            assert source_saved['source_key'] == expected_ids and source_saved['volume'] == source_volume
+            assert observer(database('redis'), source_saved['password'], 'PING').stdout.strip() == 'PONG'
+            module.run('down', 'infra', original)
+            assert_clean(docker, source_lifecycle)
+            disabled = database('redis')
+            assert module.matches(disabled.account(), '', False) and ' reset off\n' in disabled.record()
+            assert observer(disabled, source_saved['password'], 'PING').returncode != 0
+            frozen = previous_state.read_bytes()
+            active = selected
+            compose(models + overlay, 'up', '-d', '--wait', '--wait-timeout', '100', '--force-recreate', 'redis')
+            target = database('valkey')
+            server_version(target, 'valkey_version:8.1.9')
+            assert target.identity != disabled.identity and target.volume == project + '_valkey_data'
+            assert source_volume == project + '_redis_config_data'
+            assert docker.run(['volume', 'inspect', '--format', '{{.Name}}', source_volume]).strip() == source_volume
+            assert target.facts['labels']['com.docker.compose.project'] == expected_ids['project']
+            assert target.facts['labels']['com.docker.compose.service'] == expected_ids['service']
+            assert target.account() is None and target.record() == ''
+            try:
+                module.run('recover', 'infra', dict(selected, ADDP_REDIS_METRICS_STATE_DIR=original['ADDP_REDIS_METRICS_STATE_DIR']))
+            except module.Error as error:
+                assert str(error) == 'Redis source private state missing or drifted'
+                assert getattr(error, 'observation_stage', '') == 'private-state'
+            else:
+                raise AssertionError('old observer state was accepted against the new volume')
+            assert previous_state.read_bytes() == frozen and target.account() is None and target.record() == ''
+            assert_clean(docker, source_lifecycle)
+            module.run('up', 'infra', selected)
+            installed = redis_state(current_state)
+            assert installed['source_key'] == expected_ids and installed['volume'] == target.volume
+            assert installed['password'] != source_saved['password'] and installed['owner'] != source_saved['owner']
+            assert module.matches(target.account(), hashlib.sha256(installed['password'].encode()).hexdigest(), True)
+            for credentials in (context(root, client=False), context(root, wrong=True)):
+                try:
+                    request(port, credentials)
+                except (OSError, urllib.error.URLError):
+                    pass
+                else:
+                    raise AssertionError('Valkey metrics accepted a client without the correct mTLS identity')
+            before = ready(port, ctx)
+            assert observer(target, installed['password'], 'PING').stdout.strip() == 'PONG'
+            assert 'valkey_version:8.1.9' in observer(target, installed['password'], 'INFO', 'server').stdout
+            for command_args in [('GET', 'unrelated'), ('CONFIG', 'GET', 'maxmemory'), ('PUBLISH', 'unrelated', 'fixture')]:
+                refused = observer(target, installed['password'], *command_args)
+                assert refused.returncode and 'NOPERM' in refused.stdout + refused.stderr, command_args[0]
+            compose(models + overlay, 'restart', 'redis')
+            after = ready(port, ctx)
+            epoch = re.search(r'counter_epoch="([0-9a-f]{64})"', before)
+            assert epoch and epoch[1] not in after
+            restarted = database('valkey')
+            assert restarted.volume == target.volume and restarted.identity == target.identity
+            assert restarted.facts['started_at'] != target.facts['started_at']
+            module.run('recover', 'infra', selected)
+            assert redis_state(current_state) == installed
+            ready(port, ctx)
+            module.run('down', 'infra', selected)
+            assert_clean(docker, source_lifecycle)
+            disabled_target = database('valkey')
+            assert module.matches(disabled_target.account(), '', False) and ' reset off\n' in disabled_target.record()
+            assert observer(disabled_target, installed['password'], 'PING').returncode != 0
+            assert previous_state.read_bytes() == frozen
+            print(f'Redis 7.4.12 -> Valkey 8.1.9 Monitor cutover: {source_volume} -> {target.volume}; '
+                  'old account disabled, cross-volume recovery refused, new private state and credential, '
+                  'mTLS, command refusals, same-volume restart/recover, and target account disabled PASS', flush=True)
+        finally:
+            try:
+                try:
+                    if (module.state_directory(active, 'infra')/'owner.json').exists():
+                        module.run('down', 'infra', active)
+                finally:
+                    source_lifecycle.stop_sources()
+                    assert_clean(docker, source_lifecycle)
+            finally:
+                # Each model owns a different /data volume even after its container is retired.
+                try:
+                    compose(models + overlay, 'down', '--volumes', '--remove-orphans')
+                finally:
+                    compose(models, 'down', '--volumes', '--remove-orphans')
+                for args in (['ps', '-aq'], ['volume', 'ls', '-q'], ['network', 'ls', '-q']):
+                    assert not docker.run([*args, '--filter', 'label=com.docker.compose.project='+project]).strip(), args
+                print('Redis Monitor cutover cleanup: zero owned containers, volumes and networks', flush=True)
+
+
 def main():
     docker=module.deployment.Docker(os.environ)
     with tempfile.TemporaryDirectory(prefix='addp-redis-lifecycle-t2-') as temporary:
@@ -207,6 +343,14 @@ def main():
             for scope, service, provider in (('infra','redis-infra','redis'), ('infra','valkey','valkey'),
                                               ('business','redis','redis')):
                 probe(scope,service,provider,docker,root,tls)
+            def business():
+                db = module.Database(docker, 'business', PROJECT, ROOT/'scripts/test',
+                                     os.environ['BUSINESS_REDIS_ADMIN_PASSWORD'])
+                return db.identity, db.facts['started_at'], db.volume, db.record(), db.account(), db.cli(['GET','addp:observation:preserve'])
+            before = business()
+            provider_cutover(docker,root,tls)
+            assert before[-1] == 'retained' and business() == before, 'Infra cutover changed the Business Redis source'
+            print('Redis Monitor cutover preserved Business Redis identity, volume, observer ACL and marker', flush=True)
     print('Redis: real source installation and recovery do not use engine images PASS')
     print('Redis lifecycle T2: zero owned sources and configuration volumes; private temporary files removed')
 
@@ -216,6 +360,6 @@ if __name__=='__main__':
     except (AssertionError,ValueError,OSError,KeyError,subprocess.SubprocessError) as error:
         # Raw command/TLS/Redis data and credentials are never printed.
         frames=traceback.extract_tb(error.__traceback__)
-        stage=' > '.join(Path(frame.filename).name+':'+str(frame.lineno)+':'+frame.name for frame in frames[-4:])
+        stage=' > '.join(Path(frame.filename).name+':'+str(frame.lineno)+':'+frame.name for frame in frames[-7:])
         reason=str(error) if isinstance(error,(module.Error,module.private.PrivateStateError,AssertionError)) else type(error).__name__
         raise SystemExit('Redis lifecycle T2 failed ['+stage+']: '+reason)

@@ -5,14 +5,23 @@
 # Own a disposable Compose project for cluster-wide changes.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+if [[ $# == 0 ]]; then
+    work=$(mktemp -d "${TMPDIR:-/tmp}/addp-infra-configuration-cutover.XXXXXX")
+    trap 'rm -rf -- "$work"' EXIT
+    export ADDP_INFRA_GATE_SETTINGS_PATH="$work/cache-settings.json"
+    bash "$0" redis
+    bash "$0" valkey
+    exit 0
+fi
+: "${ADDP_INFRA_GATE_SETTINGS_PATH:?isolated configuration handoff required}"
 PROJECT="addp-infra-config-t2-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 export ADDP_INFRA_GATE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 export ADDP_INFRA_GATE_MANAGER_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
-export ADDP_INFRA_CACHE_PROVIDER="${ADDP_INFRA_GATE_CACHE_PROVIDER:-redis}"
+export ADDP_INFRA_CACHE_PROVIDER="$1"
 model=(-f "$ROOT_DIR/scripts/test/docker-compose.system-infra-configuration-t2.yml")
 case "$ADDP_INFRA_CACHE_PROVIDER" in
-    redis) ;;
-    valkey) model+=(-f "$ROOT_DIR/scripts/infra/valkey-platform.yml") ;;
+    redis) expected_version=redis_version:7.4.12 ;;
+    valkey) model+=(-f "$ROOT_DIR/scripts/infra/valkey-platform.yml"); expected_version=valkey_version:8.1.9 ;;
     *) echo "Unsupported cache provider for infrastructure configuration" >&2; exit 2 ;;
 esac
 printf 'Infra configuration T2 cache provider: %s\n' "$ADDP_INFRA_CACHE_PROVIDER"
@@ -41,6 +50,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 compose up -d --wait --wait-timeout 100
+compose exec -T redis sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" exec redis-cli --raw INFO server' |
+    tr -d '\r' | grep -Fx "$expected_version"
+cache_identity() {
+    docker inspect --format '{{.Id}} {{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$(compose ps -q redis)"
+}
+read -r before_id before_volume <<< "$(cache_identity)"
+expected_volume="$PROJECT"_redis_config_data
+if [[ "$ADDP_INFRA_CACHE_PROVIDER" == valkey ]]; then expected_volume="$PROJECT"_valkey_data; fi
+[[ "$before_volume" == "$expected_volume" ]]
 compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U infra_test -d addp_test <<SQL
 CREATE ROLE addp_infra_config LOGIN PASSWORD '$ADDP_INFRA_GATE_MANAGER_PASSWORD';
 GRANT ALTER SYSTEM ON PARAMETER work_mem, maintenance_work_mem, log_min_duration_statement, log_lock_waits TO addp_infra_config;
@@ -59,10 +77,24 @@ run_case() {
     printf '%s\n' "$result"
     grep -Fq -- "--- PASS: $test " <<< "$result"
 }
-run_case apply
+if [[ "$ADDP_INFRA_CACHE_PROVIDER" == redis ]]; then
+    run_case apply
+else
+    run_case apply-database
+    run_case audit-import ./internal/api TestInfraConfigurationAudit
+fi
 compose exec -T --user root redis chmod 0555 /data
 run_case persistence-failure
 compose exec -T --user root redis chmod 0755 /data
 compose up -d --wait --wait-timeout 100 --force-recreate
-run_case restart
-run_case audit ./internal/api TestInfraConfigurationAudit
+read -r after_id after_volume <<< "$(cache_identity)"
+[[ "$after_id" != "$before_id" && "$after_volume" == "$before_volume" ]]
+printf 'Infra configuration T2 %s: cache container recreated with the original volume %s\n' "$ADDP_INFRA_CACHE_PROVIDER" "$after_volume"
+if [[ "$ADDP_INFRA_CACHE_PROVIDER" == redis ]]; then
+    run_case restart
+    run_case audit-export ./internal/api TestInfraConfigurationAudit
+else
+    run_case restart-database
+    run_case read-import ./internal/api TestInfraConfigurationAudit
+    run_case audit-database ./internal/api TestInfraConfigurationAudit
+fi

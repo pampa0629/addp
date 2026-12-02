@@ -1859,9 +1859,8 @@ test-system-runtime-log: ## 隔离验证模块运行日志采集、授权、持�
 	@bash scripts/test/system-runtime-log-gate.sh
 
 .PHONY: test-system-infra-configuration
-test-system-infra-configuration: ## 独占 PG、Redis 和 Valkey 验证基础设施参数在线应用和持久化
-	@ADDP_INFRA_GATE_CACHE_PROVIDER=redis bash scripts/test/system-infra-configuration-gate.sh
-	@ADDP_INFRA_GATE_CACHE_PROVIDER=valkey bash scripts/test/system-infra-configuration-gate.sh
+test-system-infra-configuration: ## 独占验证基础设施配置、安全审计和 Redis 到 Valkey 的参数迁移
+	@bash scripts/test/system-infra-configuration-gate.sh
 
 .PHONY: test-common-hdfs-unit test-common-hdfs
 .PHONY: test-common-parquet

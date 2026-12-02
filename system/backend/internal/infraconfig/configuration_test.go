@@ -70,7 +70,7 @@ func TestInfraConfigurationNative(t *testing.T) {
 		return out
 	}
 	switch phase := os.Getenv("ADDP_INFRA_GATE_PHASE"); phase {
-	case "apply":
+	case "apply", "apply-database":
 		cfg.PostgresUser, cfg.PostgresPassword = "infra_test", os.Getenv("ADDP_INFRA_GATE_PASSWORD")
 		verifyPermissionMigration(t, ctx, cfg.PostgreSQLDSN())
 		work := lookup(0, "work_mem")
@@ -88,10 +88,18 @@ func TestInfraConfigurationNative(t *testing.T) {
 		for _, sample := range [][3]string{
 			{"database", "work_mem", "40960"}, {"database", "maintenance_work_mem", "196608"},
 			{"database", "log_min_duration_statement", "850"}, {"database", "log_lock_waits", "on"},
-			{"redis", "slowlog-log-slower-than", "24000"}, {"redis", "slowlog-max-len", "192"}, {"redis", "latency-monitor-threshold", "250"},
 		} {
 			if result := apply(sample[0], sample[1], sample[2]); result.Persistence != "confirmed" {
 				t.Fatalf("%s not persisted: %+v", sample[1], result)
+			}
+		}
+		if phase == "apply" {
+			for _, sample := range [][2]string{
+				{"slowlog-log-slower-than", "24000"}, {"slowlog-max-len", "192"}, {"latency-monitor-threshold", "250"},
+			} {
+				if result := apply("redis", sample[0], sample[1]); result.Persistence != "confirmed" {
+					t.Fatalf("%s not persisted: %+v", sample[0], result)
+				}
 			}
 		}
 		settings = s.Read(ctx)
@@ -108,11 +116,12 @@ func TestInfraConfigurationNative(t *testing.T) {
 		if _, err := s.Apply(ctx, "redis", "maxmemory-policy", "allkeys-lru", nil); !errors.Is(err, ErrReadOnly) {
 			t.Fatalf("read-only Redis setting was accepted: %v", err)
 		}
+		t.Logf("%s denied writes to read-only maxmemory-policy", provider)
 	case "persistence-failure":
 		if result := apply("redis", "slowlog-log-slower-than", "25300"); result.Persistence != "unconfirmed" || result.FailureStage != "persist" {
 			t.Fatalf("persistence failure mislabeled: %+v", result)
 		}
-	case "restart":
+	case "restart", "restart-database":
 		for name, value := range map[string]string{
 			"work_mem": "40960", "maintenance_work_mem": "196608", "log_min_duration_statement": "850", "log_lock_waits": "on",
 		} {
@@ -120,11 +129,13 @@ func TestInfraConfigurationNative(t *testing.T) {
 				t.Fatalf("PG parameter missing after recreation: %+v", p)
 			}
 		}
-		for name, value := range map[string]string{
-			"slowlog-log-slower-than": "24000", "slowlog-max-len": "192", "latency-monitor-threshold": "250",
-		} {
-			if p := lookup(1, name); p.Value != value {
-				t.Fatalf("Redis parameter missing after recreation: %+v", p)
+		if phase == "restart" {
+			for name, value := range map[string]string{
+				"slowlog-log-slower-than": "24000", "slowlog-max-len": "192", "latency-monitor-threshold": "250",
+			} {
+				if p := lookup(1, name); p.Value != value {
+					t.Fatalf("Redis parameter missing after recreation: %+v", p)
+				}
 			}
 		}
 	default:

@@ -17,8 +17,7 @@ services:
       timeout: 3s
       retries: 45
   redis:
-    # GitHub-hosted runners can pull public Docker Hub images without its pull quota.
-    image: docker.io/library/redis:7.2.13@sha256:37aa82f9fdff30517603b2e2c5376b34b106d353c2b508262260d3bb0d2c21ba
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command: ["sh", "/addp/redis-authentication.sh", "infra"]
     environment:
       REDIS_PASSWORD: ${ADDP_INFRA_GATE_PASSWORD:?disposable gate password required}
