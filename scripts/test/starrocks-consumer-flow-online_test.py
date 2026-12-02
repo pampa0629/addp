@@ -91,6 +91,14 @@ class StarRocksConsumerTest(unittest.TestCase):
         self.assertEqual(len(output.getvalue().splitlines()), 1)
         self.assertEqual(FLOW.json.loads(output.getvalue()), report)
 
+    def test_clickhouse_audit_requires_the_current_execution_and_retained_history(self):
+        previous = 'previous\n'
+        self.assertEqual(FLOW.clickhouse_audit_delta(previous, previous, 'current'), [])
+        self.assertEqual(FLOW.clickhouse_audit_delta(previous, previous + 'current\n', 'current'), ['current'])
+        for after in ('current\n', previous + 'other\n'):
+            with self.assertRaises(FLOW.API.SuiteError):
+                FLOW.clickhouse_audit_delta(previous, after, 'current')
+
     def test_native_audit_window_matches_reader_selects_and_requires_retained_anchor(self):
         before = "previous audit line"
         metadata = "|User=business_reader|Db=business|State=EOF|QueryId=fixture-id"

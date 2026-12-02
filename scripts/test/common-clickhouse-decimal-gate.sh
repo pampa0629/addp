@@ -13,7 +13,7 @@ MODE=${1:-test}
 OWNER=clickhouse-native-test
 case "$MODE" in
     test) ;;
-    online-start|online-stop|online-audit)
+    online-start|online-stop|online-audit|online-node-outside|online-node-namespace|online-node-root)
         [ "${GITHUB_ACTIONS:-}/${RUNNER_OS:-}/${ADDP_ONLINE_HOST:-}/${ONLINE_SUITE_INPUT:-}" = "true/Linux/1/clickhouse-consumer-flow" ] ||
             { echo "disposable Hosted ClickHouse required" >&2; exit 1; }
         CONTAINER_NAME=addp-clickhouse-source-online
@@ -45,6 +45,26 @@ admin_sql() {
     docker exec -i "$CONTAINER_NAME" sh -c 'exec clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database "$CLICKHOUSE_DB" --multiquery'
 }
 
+case "$MODE" in
+    online-node-outside|online-node-namespace|online-node-root)
+        check_owned
+        case "$MODE" in
+            online-node-outside) db=node_control; table=source; value=CLICKHOUSE-OUTSIDE ;;
+            online-node-namespace) db=business; table=node_grant_future; value=CLICKHOUSE-NODE-FUTURE ;;
+            online-node-root) db=node_future; table=node_grant_future; value=CLICKHOUSE-ROOT-FUTURE ;;
+        esac
+        if [ "$db" != business ]; then
+            admin_sql <<<"CREATE DATABASE $db"
+        fi
+        admin_sql <<SQL
+CREATE TABLE $db.$table (id UInt64, optional_text String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.$table VALUES (2, '$value');
+GRANT SELECT ON $db.$table TO business_reader;
+SQL
+        exit 0
+        ;;
+esac
+
 if [ "$MODE" = online-audit ]; then
     check_owned
     admin_sql <<'SQL'
@@ -52,11 +72,13 @@ SYSTEM FLUSH LOGS;
 SELECT query_id
 FROM system.query_log
 WHERE initial_user = 'business_reader' AND query_kind = 'Select'
-AND ((type = 'QueryStart' AND query IN (
-    'SELECT optional_text FROM business.source WHERE id = 2',
-    'SELECT a.id FROM business.source a JOIN business.customers b ON a.id=b.id'
-)) OR (type IN ('QueryFinish','ExceptionWhileProcessing')
-    AND hasAny(tables, ['business.source','business.customers'])))
+AND (
+    startsWith(query, 'SELECT a.optional_text AS optional_text FROM ')
+    OR query IN ('SELECT optional_text FROM business.source WHERE id = 2',
+                 'SELECT a.id FROM business.source a JOIN business.customers b ON a.id=b.id')
+    OR hasAny(tables, ['business.source', 'business.customers', 'business.node_grant_future',
+                       'node_control.source', 'node_future.node_grant_future'])
+)
 GROUP BY query_id
 ORDER BY min(query_start_time_microseconds), query_id
 FORMAT TSVRaw;

@@ -91,7 +91,7 @@ def prepare_exact_read_grants(profile, tenant, engine, private, journal, prepare
         checkpoint()
     if profile.engine_type == 'gaussdb':
         verify_gaussdb_future_table(preparer, consumer, engine, private, participants, journal)
-    if profile.engine_type in ('opengauss', 'starrocks', 'doris'):
+    if profile.engine_type in ('opengauss', 'starrocks', 'doris', 'clickhouse'):
         verify_node_grants(profile, preparer, consumer, engine, participants, journal)
     REGISTRATION.initialize_exact_record_read_grants(preparer, consumer, tenant,
         [(engine, profile.namespace_term, profile.namespace, profile.catalog_tables[0])], scan_preparation=True, on_pending=on_pending)
@@ -535,6 +535,14 @@ def calibrate_opengauss_audit():
     require(len(ids) == 1, 'openGauss calibration did not observe exactly one source business SELECT')
 
 
+def clickhouse_audit_delta(before, after, execution_id):
+    require(after.startswith(before), 'ClickHouse audit window changed')
+    ids = after[len(before):].splitlines()
+    require(all(query_id == execution_id for query_id in ids),
+            'ClickHouse source query ID did not match the Develop execution')
+    return ids
+
+
 def analytic_source_audit(kind):
     return subprocess.check_output(
         ['bash', f'scripts/test/common-{kind}-decimal-gate.sh', 'online-audit'], text=True, timeout=30)
@@ -548,7 +556,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
     kind, namespace = profile.engine_type, profile.namespace_term
     existing = (profile.namespace, profile.catalog_tables[0])
     outside = ('node_control', existing[1])
-    if kind in ('starrocks', 'doris'):
+    if kind in ('starrocks', 'doris', 'clickhouse'):
         if kind == 'starrocks':
             fixture = import_module('business.starrocks.admission')
             read_audit, reader = fixture.read_business_audit, fixture.HOSTED_SOURCE_USER
@@ -557,10 +565,11 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
         else:
             reader = 'business_reader'
             read_audit = partial(analytic_source_audit, kind)
-            outside_value, future_value, root_value = 'DORIS-OUTSIDE', 'DORIS-NODE-FUTURE', 'DORIS-ROOT-FUTURE'
+            prefix = kind.upper()
+            outside_value, future_value, root_value = f'{prefix}-OUTSIDE', f'{prefix}-NODE-FUTURE', f'{prefix}-ROOT-FUTURE'
 
             def create_table(phase):
-                subprocess.run(['bash', 'scripts/test/common-doris-decimal-gate.sh', f'online-node-{phase}'],
+                subprocess.run(['bash', f'scripts/test/common-{kind}-decimal-gate.sh', f'online-node-{phase}'],
                                check=True, timeout=30)
 
         audit_delta = partial(audit_business_selects, source_user=reader)
@@ -631,7 +640,11 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
                     f'{kind} node checks must have distinct Develop execution IDs')
             record['execution_id'] = execution_id
         result = sql_execution(consumer, engine, query, locator(table), on_submitted=submitted)
-        ids = audit_delta(before, read_audit())
+        after = read_audit()
+        if kind == 'clickhouse':
+            ids = clickhouse_audit_delta(before, after, result['execution_id'])
+        else:
+            ids = audit_delta(before, after)
         details = result.get('error_details') or {}
         record.update(status=result.get('status'), source_selects=len(ids), native_query_ids=ids,
                       code=details.get('code'), diagnostic=details.get('diagnostic'))
@@ -645,7 +658,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
             require(len(ids) == 1, f'authorized {kind} node execution must issue one business SELECT')
 
     try:
-        if kind in ('doris', 'starrocks'):
+        if kind in ('doris', 'starrocks', 'clickhouse'):
             create_table('outside')
         scan(outside)
         grant(namespace, existing)
@@ -746,10 +759,7 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
                     'expected a new Develop execution ID')
             after = read_audit()
             if profile.engine_type == 'clickhouse':
-                require(after.startswith(before), 'ClickHouse audit window changed')
-                ids = after[len(before):].splitlines()
-                require(all(query_id == execution_id for query_id in ids),
-                        'ClickHouse source query ID did not match the Develop execution')
+                ids = clickhouse_audit_delta(before, after, execution_id)
             elif profile.engine_type in ('oracle', 'highgo', 'opengauss'):
                 ids = audit_native_record_delta(before, after)
             else:

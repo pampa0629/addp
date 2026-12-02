@@ -21,6 +21,7 @@ func TestBusinessCatalogNodeScopes(t *testing.T) {
 		{"oceanbase", "database", "table", []string{"a.b"}},
 		{"starrocks", "database", "table", []string{"a.b"}},
 		{"doris", "database", "table", []string{"a.b"}},
+		{"clickhouse", "database", "table", []string{"a.b"}},
 		{"gaussdb", "schema", "table", []string{"a.b"}},
 		{"highgo", "schema", "table", []string{"a.b"}},
 		{"opengauss", "schema", "table", []string{"a.b"}},

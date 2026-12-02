@@ -281,7 +281,7 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, a
 	for _, kind := range []string{"gaussdb", "highgo", "opengauss"} {
 		t.Run(kind+" catalog node grant", func(t *testing.T) { namespaceScope(t, kind, "schema") })
 	}
-	for _, kind := range []string{"mysql", "tidb", "oceanbase", "starrocks", "doris", "mongodb"} {
+	for _, kind := range []string{"mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb"} {
 		t.Run(kind+" database node grant", func(t *testing.T) { namespaceScope(t, kind, "database") })
 	}
 	directoryScope := func(t *testing.T, kind string) {
