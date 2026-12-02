@@ -221,6 +221,8 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
         if left <= 0: raise SuiteError('zonal weighted business budget exhausted')
         return left
     client = BudgetClient(client, remaining); directory = Path(env['ADDP_ONLINE_ARTIFACT_DIR']); directory.mkdir(parents=True, exist_ok=True)
+    responses = directory/'zonal-weighted-terminal-responses'
+    responses.mkdir()
     stages = []; primary = cleanup_error = report = metadata = None
     metadata_cleanup_error = None
     def progress(status):
@@ -262,7 +264,9 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
             stages.append({'case': name, 'status': 'running'}); progress('running')
             language = 'zh-cn' if index % 2 else 'en'; dag = definition(sources, parent, name); target = parent.replace('/outputs?type=directory', '/outputs/'+name+'?type=file')
             identifier = raster.submit(SubmittedLanguageClient(client, language), runtime, dag, execution_timeout=min(180, max(1, int(remaining()))))
-            execution = raster.wait_execution(client, 'develop', identifier, remaining()); current(execution, identity, identifier, dag, runtime, language, 'success')
+            label = f'{index:02}'
+            execution = base.archive_develop_terminal(client, identifier, remaining(), responses, label+'-develop')
+            current(execution, identity, identifier, dag, runtime, language, 'success')
             wanted = expected_lineage(sources, name, target)
             evidence = lineage.collect(env, SUITE, identifier, name, wanted, execution, tenant, int(identity['principal_id']), dag, lineage_reader); remaining()
             facts, output_scan, result = legacy.validate_success(execution, [value['locator'] for value in wanted['inputs']], target)
@@ -270,7 +274,9 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
             if output_scan == scan or output_scan in scans: raise SuiteError('duplicate automatic CSV scan')
             scans.append(output_scan)
             scan_identity = base.validate_scan(raster.wait_execution(client, 'meta', output_scan, remaining()), output_scan, identifier, tenant, int(identity['principal_id']), engine)
-            monitor = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,)).payload
+            monitor_response = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,))
+            archive_response(responses, label+'-monitor', monitor_response)
+            monitor = monitor_response.payload
             readonly.actor(monitor, identity, 'develop')
             if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'success' or obj(monitor.get('metadata'), 'metadata').get('lineage_facts') != facts: raise SuiteError('Monitor current output lineage differs')
             names.append(name); native = physical_runner(repository, producer_env, 'verify', names, remaining()); remaining()
@@ -314,14 +320,18 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                 else:
                     identifier = raster.submit(SubmittedLanguageClient(client, language), runtime, dag, execution_timeout=min(180, max(1, int(remaining()))))
                     known_executions.append(identifier)
-                    execution = raster.wait_execution(client, 'develop', identifier, remaining(), expected='failed'); current(execution, identity, identifier, dag, runtime, language, 'failed')
+                    label = f'failed-{problem}-{language}'
+                    execution = base.archive_develop_terminal(client, identifier, remaining(), responses, label+'-develop', expected='failed')
+                    current(execution, identity, identifier, dag, runtime, language, 'failed')
                     if obj(execution.get('error_details'), 'error details').get('category') != 'execution_failed': raise SuiteError('wrong failure category')
                     failed_identity = failed_reader(env, identifier, tenant, int(identity['principal_id']), dag)
                     remaining()
                     diagnostic = diagnostic_runner(repository, producer_env, identifier, problem, language, remaining()); remaining()
                     if diagnostic != {'execution_id': identifier, 'task': 'analysis', 'problem': problem, 'language': language, 'exact_cause': MESSAGES[problem][language == 'en'], 'source': 'develop_runtime_log'}: raise SuiteError('wrong exact failure task/cause')
                     readonly.no_publication(execution)
-                    monitor = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,)).payload
+                    monitor_response = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,))
+                    archive_response(responses, label+'-monitor', monitor_response)
+                    monitor = monitor_response.payload
                     readonly.actor(monitor, identity, 'develop'); readonly.no_publication(monitor)
                     if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or obj(monitor.get('error_details'), 'Monitor error').get('category') != 'execution_failed': raise SuiteError('Monitor failed identity/category differs')
                     queried = SubmittedLanguageClient(client, 'en' if language == 'zh-cn' else 'zh-cn').request('GET', '/api/v1/develop/executions/'+identifier, (200,)).payload

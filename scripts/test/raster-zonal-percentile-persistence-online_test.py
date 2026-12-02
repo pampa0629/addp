@@ -167,6 +167,15 @@ class ZonalPercentileWorkflowTest(unittest.TestCase):
         client=Client();calls=[]
         def worker(*args): calls.append((args[2],list(args[3]))); return physical(*args)
         report=self.run_case(client,worker)
+        raw_dir = self.root/'evidence/zonal-percentile-terminal-responses'
+        labels = {f'{index:02}-{module}.json' for index in range(1, 17) for module in ('develop','monitor')}
+        labels.update(f"failed-{case['problem']}-{case['language']}-{module}.json"
+                      for case in report['failed_parameters'] if case['rejection_stage']=='analysis_node'
+                      for module in ('develop','monitor'))
+        self.assertEqual({path.name for path in raw_dir.iterdir()}, labels)
+        for index, case in enumerate(report['cases'], 1):
+            actual = (raw_dir/f'{index:02}-develop.json').read_bytes()
+            self.assertEqual(actual, json.dumps(client.executions[case['execution_id']]).encode())
         self.assertEqual((len(report['cases']),len(report['failed_parameters']),report['full_target_checks'],report['physical_verification_calls']),(16,56,1032,73))
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),1032)
         self.assertEqual(len(self.relations),32);self.assertTrue(report['oracle_cache_removed'])

@@ -246,6 +246,11 @@ def archive_response(directory, label, response):
     return {**receipt, 'http_status': response.status}
 
 
+def archive_develop_terminal(client, identifier, timeout, directory, label, *, expected='success'):
+    return raster.wait_execution(client, 'develop', identifier, timeout, expected=expected,
+                                 on_terminal_response=lambda response: archive_response(directory, label, response))
+
+
 class BudgetClient:
     def __init__(self, client, remaining): self.client, self.remaining = client, remaining
 

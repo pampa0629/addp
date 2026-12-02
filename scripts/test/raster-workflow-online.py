@@ -58,16 +58,19 @@ def validate_identity(client, tenant_id, *, required_permissions=PERMISSIONS):
             'principal_type': 'user', 'permissions_verified': sorted(required_permissions)}
 
 
-def wait_execution(client, module, execution_id, timeout, expected='success', *, on_observation=None):
+def wait_execution(client, module, execution_id, timeout, expected='success', *, on_observation=None,
+                   on_terminal_response=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        response = client.request('GET', f'/api/v1/{module}/executions/{urllib.parse.quote(execution_id)}', (200,)).payload
+        response = client.request('GET', f'/api/v1/{module}/executions/{urllib.parse.quote(execution_id)}', (200,))
         if on_observation is not None:
-            on_observation(response)
-        execution = obj(response, 'execution')
+            on_observation(response.payload)
+        execution = obj(response.payload, 'execution')
         if execution.get('status') in support.TERMINAL_STATUSES:
             if execution['status'] != expected:
                 raise SuiteError(f'{module} execution ended with status {execution["status"]}, expected {expected}')
+            if on_terminal_response is not None:
+                on_terminal_response(response)
             return execution
         time.sleep(1)
     raise SuiteError(f'{module} execution convergence timed out')
