@@ -26,7 +26,18 @@
 
 邻域单百分位、分类种类数及三种加权方窗由隔离准备者只扫描指定 NFS 源，对普通 User 签发指定源及本次 COG 成果的限时元数据读授权。保留每套完整像元／掩膜、原始 COG、对照、双语拒绝及当前执行血缘；各在原 600 秒内预留 45 秒逐笔撤权、核不可见并清理参考缓存。
 
-固定 `50aaac142` 的 [Execution Runner](https://github.com/pampa0629/addp/actions/runs/46220758003/job/141214671496) 实际运行了种类数、加权均值、加权总体标准差及加权求和的隔离准备门禁，各有 21、21、21、22 项 Python 检查及对应的 Go 身份回归通过。同版[平台一致性](https://github.com/pampa0629/addp/actions/runs/46220758003/job/141214671067)通过；[Linux GDAL 全量](https://github.com/pampa0629/addp/actions/runs/46220758003/job/141214671423) 22,120 项通过，NetCDF 专项 109 项通过。四套的普通用户业务矩阵仍须取相应 Hosted 原件。
+固定 `50aaac142` 的 [Execution Runner](https://github.com/pampa0629/addp/actions/runs/46220758003/job/141214671496) 实际运行了种类数、加权均值、加权总体标准差及加权求和的隔离准备门禁，各有 21、21、21、22 项 Python 检查及对应的 Go 身份回归通过。同版[平台一致性](https://github.com/pampa0629/addp/actions/runs/46220758003/job/141214671067)通过；[Linux GDAL 全量](https://github.com/pampa0629/addp/actions/runs/46220758003/job/141214671423) 22,120 项通过，NetCDF 专项 109 项通过。
+
+同版四套普通用户 Hosted 首跑均失败于 `unlocated-row.cog.tif` 的 Meta 检查。无定位成果允许省略空的 `capabilities` 分区，夹具已在 `4aa64e2e6` 修正，仍拒绝非法类型及伪造空间定位。按失败归档逐件复核如下。
+
+| 固定首跑 | 完整保存链 | 已核原 COG 与当次血缘 | 已撤权且复核不可见 |
+| --- | ---: | ---: | ---: |
+| [种类数](https://github.com/pampa0629/addp/actions/runs/46910208415/job/143563298277) | 6／16 | 7 | 17 |
+| [加权均值](https://github.com/pampa0629/addp/actions/runs/46910266248/job/143563485735) | 12／16 | 13 | 23 |
+| [加权总体标准差](https://github.com/pampa0629/addp/actions/runs/46910304778/job/143563635492) | 12／16 | 13 | 23 |
+| [加权求和](https://github.com/pampa0629/addp/actions/runs/46910345267/job/143563770671) | 12／16 | 13 | 23 |
+
+46 份原 COG 的全部 5,979,786 个基础像元、掩膜、概览、仿射、CRS 及大小和 SHA-256 已核。三种加权方法的 3×3、5×5 全 1 权重与同次普通方法的实际 COG 逐像元相同。每套最后一件成果已归档，保存链尚未核完；四套双语拒绝均未开始，清理零残留。
 
 ### 邻域参数与专项范围
 
@@ -42,7 +53,7 @@ DAG 仅用非空严格递增的 `percentiles`，单项传 `[p]`，旧 `percentil
 
 三种方法各 16 COG（14 加权＋2 原方法对照）、28 类双语 56 拒绝、136＋896＝1032 全检／73 物理轮（含空基线）。全 1 须逐像元及 mask 等于对应原方法；独立 Decimal oracle，末次 Float64 舍入后精确比较，禁产品算法、抽样和额外容差。核缺定位、清源编码，留 10 源、16 COG、16 冻结期望及大小／SHA-256。[共用核验与退出](#邻域与-idw-专项共同要求)
 
-固定 `50132db0b` 的本地 Native 保存矩阵覆盖加权均值、加权总体标准差、加权求和与种类数，每套 16 份 COG。共核 8,542,158 个像元、完整掩膜及 126 层概览。3×3 和 5×5 全 1 权重均与原方法一致；权重放大 8 倍时，均值和总体标准差相同，求和放大 8 倍。种类数实测最大值分别为 9 和 25，全零分类的有效窗口计为 1。种类数专项的旧标准差对照按原误差规则通过，最大绝对差为 `4.55e-13`。含源、原 COG、冻结期望与逐件摘要的归档 SHA-256 为 `130545d7195364cd0e7492423837da3e952367509a86ef448cb09781fed8d2a9`。普通用户 Hosted 的正式扫描、当次血缘与清理仍待验。
+固定 `50132db0b` 的本地 Native 保存矩阵覆盖加权均值、加权总体标准差、加权求和与种类数，每套 16 份 COG。共核 8,542,158 个像元、完整掩膜及 126 层概览。3×3 和 5×5 全 1 权重均与原方法一致；权重放大 8 倍时，均值和总体标准差相同，求和放大 8 倍。种类数实测最大值分别为 9 和 25，全零分类的有效窗口计为 1。种类数专项的旧标准差对照按原误差规则通过，最大绝对差为 `4.55e-13`。含源、原 COG、冻结期望与逐件摘要的归档 SHA-256 为 `130545d7195364cd0e7492423837da3e952367509a86ef448cb09781fed8d2a9`。普通用户 Hosted 已核的原件、血缘和撤权见上表，完整矩阵待验。
 
 #### 三种加权方法的矩阵与拒绝条件
 
@@ -68,7 +79,7 @@ DAG 仅用非空严格递增的 `percentiles`，单项传 `[p]`，旧 `percentil
 
 ### 邻域加权均值独立 Hosted 验收
 
-`raster-focal-weighted-mean-persistence`，`make test-raster-focal-weighted-mean-online-runner`。[共用矩阵与全检](#三种邻域加权方法的共同复核) 逐位置 2000 位 Decimal；同比例放大权重应逐像元／mask 相等，保合法零负。原九方法及极限归 Native。本地 Runner 19 项过（含清理失败反例），旧 60 秒清理超时未复现，真实 Hosted 待验。
+`raster-focal-weighted-mean-persistence`，`make test-raster-focal-weighted-mean-online-runner`。[共用矩阵与全检](#三种邻域加权方法的共同复核) 逐位置 2000 位 Decimal；同比例放大权重应逐像元／mask 相等，保合法零负。原九方法及极限归 Native。本地 Runner 19 项过（含清理失败反例），旧 60 秒清理超时未复现，Hosted 首跑见上表。
 
 ## raster-focal-statistics-persistence
 
