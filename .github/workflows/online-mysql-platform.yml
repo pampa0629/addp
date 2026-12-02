@@ -7,7 +7,7 @@ on:
         description: Isolated release scenario
         type: choice
         default: gateway
-        options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]
+        options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, manager-search-cutover, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]
       product_commit:
         description: Full product SHA for the fixed release and provider suites
         type: string
@@ -24,7 +24,7 @@ jobs:
       matrix:
         search_provider: ${{ fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]') }}
         cache_provider: ${{ fromJSON(inputs.suite == 'full-cache-providers' && '["redis","valkey"]' || '["redis"]') }}
-    timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}
+    timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -52,7 +52,7 @@ jobs:
           git -C "$RUNNER_TEMP/mysql-standard-identity" apply --ignore-space-change "$GITHUB_WORKSPACE/scripts/test/standard-document-mysql-identity.patch"
 
       - name: Check out the fixed search product
-        if: endsWith(inputs.suite, '-search-providers') || inputs.suite == 'full-elasticsearch-release'
+        if: endsWith(inputs.suite, '-search-providers') || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release'
         env:
           ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
         run: |

@@ -90,10 +90,12 @@ full_elasticsearch=false
 full_kafka=false
 standard_restart=false
 search_owner=
+manager_cutover=false
 case "$ADDP_MYSQL_ONLINE_SUITE" in
   gateway) ;;
   service-lineage) ADDP_DEPLOYMENT_MODULES=service ;;
   manager|manager-maintenance) ADDP_DEPLOYMENT_MODULES=manager,security; search_owner=manager ;;
+  manager-search-cutover) ADDP_DEPLOYMENT_MODULES=manager,security; search_owner=manager; manager_cutover=true ;;
   catalog-search) ADDP_DEPLOYMENT_MODULES=catalog,standard; search_owner=catalog ;;
   asset-search) ADDP_DEPLOYMENT_MODULES=asset,catalog,portal,standard; search_owner=asset ;;
   develop-file) ADDP_DEPLOYMENT_MODULES=develop,security ;;
@@ -146,6 +148,9 @@ esac
 if [[ "$full_elasticsearch" == true ]]; then
   [[ "$search_provider" == elasticsearch && -n "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:-}" ]]
 fi
+if [[ "$manager_cutover" == true ]]; then
+  [[ "$search_provider" == meilisearch && -n "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:-}" ]]
+fi
 if [[ -n "$search_owner" || "$full_elasticsearch" == true ]]; then
   if [[ -n "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:-}" ]]; then
     export ADDP_MYSQL_PRODUCT_COMMIT="$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
@@ -169,7 +174,7 @@ for owner in "${search_runtime_owners[@]}"; do
     catalog) export CATALOG_SEARCH_INDEX=catalog_entries_hosted_search ;;
     asset) export ASSET_SEARCH_INDEX=asset_published_hosted_search ;;
   esac
-  if [[ "$search_provider" == elasticsearch ]]; then
+  if [[ "$search_provider" == elasticsearch || "$manager_cutover" == true ]]; then
     export ADDP_ELASTICSEARCH_URL=http://elasticsearch:9200
     export "ADDP_ELASTICSEARCH_${owner^^}_USER=${owner}_runtime"
     export "ADDP_ELASTICSEARCH_${owner^^}_PASSWORD=$(openssl rand -hex 24)"
@@ -672,7 +677,7 @@ networks:
   default:
     name: ${ADDP_MYSQL_FIXTURE_NETWORK:?}
 YAML
-if [[ "$search_provider" == elasticsearch ]]; then
+if [[ "$search_provider" == elasticsearch || "$manager_cutover" == true ]]; then
   printf 'ELASTICSEARCH_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$work/elasticsearch.env"
   cat > "$work/elasticsearch.yml" <<'YAML'
 services:
@@ -690,7 +695,8 @@ volumes:
   elasticsearch_data:
 YAML
   fixture_compose+=(--env-file "$work/elasticsearch.env" -f "$work/elasticsearch.yml")
-elif [[ "$search_owner" == catalog || "$search_owner" == asset || "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
+fi
+if [[ "$search_provider" == meilisearch && ( "$search_owner" == catalog || "$search_owner" == asset || "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance || "$manager_cutover" == true ) ]]; then
   cat > "$work/search-observer.yml" <<'YAML'
 services:
   meilisearch:
@@ -768,12 +774,16 @@ if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
 else
   fixture up -d --build --wait --wait-timeout 180
 fi
-if [[ "$search_provider" == elasticsearch ]]; then
+if [[ "$search_provider" == elasticsearch || "$manager_cutover" == true ]]; then
   stage=search-bootstrap
   export ADDP_MYSQL_SEARCH_FIXTURE_HTTP="http://$(fixture port elasticsearch 9200)"
   for owner in "${search_runtime_owners[@]}"; do
     python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" --prepare-elasticsearch "$work" "$artifacts" "$owner"
   done
+  if [[ "$manager_cutover" == true ]]; then
+    export ADDP_MYSQL_CUTOVER_ES_HTTP="$ADDP_MYSQL_SEARCH_FIXTURE_HTTP"
+    export ADDP_MYSQL_SEARCH_FIXTURE_HTTP="http://$(fixture port meilisearch 7700)"
+  fi
   stage=fixture
 elif [[ "$search_owner" == catalog || "$search_owner" == asset ]]; then
   stage=search-bootstrap
@@ -921,8 +931,13 @@ YAML
   fi
 else
   # The image builder offers option 2 to use the Runner's existing Docker configuration.
+  if [[ "$manager_cutover" == true ]]; then
+    # Build both immutable releases before obtaining the short-lived search cursor.
+    ADDP_INFRA_SEARCH_PROVIDER=elasticsearch bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" --skip-deploy <<<2
+    env ADDP_INFRA_SEARCH_PROVIDER=elasticsearch python3 scripts/prod/release-images.py verify > "$work/search-cutover-es-manifest"
+  fi
   bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" <<<2
-  if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance ]]; then
+  if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance || "$manager_cutover" == true ]]; then
     printf '%s\n' "$ADDP_DATABASE_DEPLOY_USER" "$ADDP_DATABASE_DEPLOY_PASSWORD" > "$work/search-deployment-account"
   fi
   unset ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
@@ -1000,6 +1015,8 @@ if search_owner := os.environ.get("ADDP_MYSQL_SEARCH_OWNER"):
     assert manifest["selection"]["ADDP_INFRA_SEARCH_PROVIDER"] == search_provider
     search_fixtures = project_containers(os.environ["ADDP_MYSQL_FIXTURE_PROJECT"])
     expected = {"mysql", "registry", "redis", "minio", search_provider}
+    if suite == "manager-search-cutover":
+        expected.add("elasticsearch")
     if search_owner == "manager":
         expected.update({"manager-search-redis", "search-source"})
     if suite == "manager-maintenance":
@@ -1589,6 +1606,10 @@ if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security ]]; then
     stage=manager-search-maintenance
     export ADDP_MANAGER_MAINTENANCE_MYSQL="$(fixture ps -q mysql)"
     export ADDP_MANAGER_MAINTENANCE_PROXY="$(fixture ps -q search-maintenance-fault)"
+  elif [[ "$manager_cutover" == true ]]; then
+    stage=manager-search-cutover
+    export ADDP_MANAGER_MAINTENANCE_MYSQL="$(fixture ps -q mysql)"
+    export ADDP_MYSQL_CUTOVER_CACHE="$(fixture ps -q manager-search-redis)"
   fi
   python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" "$work" "$artifacts"
 fi

@@ -198,6 +198,12 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 通过正式 `stop.sh` 与不带数据库准备参数的 `start.sh` 重启。核对平台和 Runtime 容器换代、MySQL 实例及 RustFS 数据卷连续、运行身份无部署凭据、库版本和结构摘要不变。重启后由同一普通用户读回同一修订，Gateway 下载字节、MySQL 引用及同一 S3 原对象均须匹配。最后经正式接口删除草稿，确认 MySQL 文档与修订、物理对象消失，再销毁本轮独占资源。
 
+## Manager 两张表检索投影跨后端重建
+
+在 `Online MySQL platform` 选择 `manager-search-cutover`，用 `product_commit` 固定完整产品提交。独占 Runner 先准备两种不可变发布清单，再用同一个 MySQL 平台库、同一逻辑索引名和两个独立检索后端。沿原测试租户、两张表和权限发起 Meilisearch 检索，取有效游标并核对旧投递已经终结。正式停服关闭原业务入口，正式发布将同名目标改为 Elasticsearch，验收只使用本机维护入口。
+
+在未投递的空目标核旧游标仍在有效期内并返回 409。Meta 从既有表重新投递技术元数据，Manager 的原维护命令对两条现存目标投影重建。核对两指纹、原序号、可见结果、撤权过滤和新后端原生凭据，与旧端原始回执分开核验。验收后清理独占资源。本场景的范围为两张表的技术元数据，确定性登记沿 `make test-compose-release`。
+
 ## Redis R1 固定产品隔离验收
 
 `infra-redis-core` 仅人工 Hosted Linux x86_64，固定产品 `690754af4890f493e5ec3fe560e7a5d12ba60c9d` 与验收检出分离；编排、Owner identity 补丁和观察器不得进入产品服务。详细阶段、35 秒原窗口截止、权限和拒绝谓词见[解耦设计第 4.6 节](../../plan/平台数据库与对象存储解耦设计.md#r1-固定版本隔离-http-t4-编排已审核编排实施中未实跑)。

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
+import socket
 import subprocess
 import sys
 import time
@@ -141,6 +143,208 @@ def verify_keyword_cursor(search, documents, engine_id, revoke, record):
     fresh = search(4)
     assert keyword_hits(fresh, documents, engine_id) == [retained] and fresh["exhausted"] and not fresh.get("next_cursor")
     record(fresh_search_http_status=200, fresh_documents=[retained], fresh_tables=[documents[retained]])
+
+
+def verify_search_cutover(work, reader, operator, search, scan, documents, engine_id, revoke, record):
+    from scripts.utils.hosted_mysql_platform import mysql_read, owned_container
+
+    index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
+    mysql = os.environ["ADDP_MANAGER_MAINTENANCE_MYSQL"]
+    cache = os.environ["ADDP_MYSQL_CUTOVER_CACHE"]
+    network = os.environ["ADDP_MYSQL_FIXTURE_NETWORK"]
+    fixtures = os.environ["ADDP_MYSQL_FIXTURE_PROJECT"]
+    project = os.environ["ADDP_DEPLOYMENT_PROJECT"]
+    source_http = os.environ["ADDP_MYSQL_SEARCH_FIXTURE_HTTP"]
+    assert (os.environ.get("GITHUB_ACTIONS"), os.environ.get("RUNNER_ENVIRONMENT"), os.environ.get("GITHUB_EVENT_NAME")) == (
+        "true", "github-hosted", "workflow_dispatch"), "search cutover requires the isolated Hosted workflow"
+    assert re.fullmatch(r"addp-mysql-platform-[0-9]+-[0-9]+", project) and fixtures == project + "-infra"
+    assert network == project and Path.cwd().resolve() == (Path(os.environ["RUNNER_TEMP"]) / "mysql-search-product").resolve()
+    assert re.fullmatch(r"[a-z0-9_-]+", index) and set(documents.values()) == set(TABLES)
+    assert all(re.fullmatch(r"[a-f0-9]{64}", document) for document in documents)
+    owned_container(mysql, fixtures, "mysql", network)
+    checkpoint = owned_container(cache, fixtures, "manager-search-redis", network)
+    source_ready_at = checkpoint["State"]["StartedAt"]
+    source_secret = os.environ["MEILISEARCH_MASTER_KEY"]
+
+    def meili(path):
+        with urlopen(Request(source_http + path, headers={"Authorization": "Bearer " + source_secret}), timeout=10) as response:
+            return json.load(response)
+
+    def ordinals():
+        output = mysql_read(mysql, "SELECT document_id,search_ordinal FROM manager.search_document_ordinals "
+                            f"WHERE index_name='{index}' ORDER BY document_id")
+        return {doc: int(ordinal) for doc, ordinal in (row.split("\t") for row in output.splitlines())}
+
+    def outlet():
+        output = mysql_read(mysql, "SELECT JSON_OBJECT('epoch',epoch,'endpoint',endpoint_id,'isolated',isolated,"
+                            "'hold',cleanup_hold_id,'high_water',next_search_ordinal) "
+                            f"FROM manager.content_index_outlets WHERE index_name='{index}'")
+        return json.loads(output)
+
+    def ledger():
+        output = mysql_read(mysql, "SELECT JSON_OBJECT('id',id,'endpoint',endpoint_id,'status',status,'kind',kind,"
+                            "'documents',document_ids,'uid',task_uid,'at',task_enqueued_at,'correlation',task_correlation) "
+                            f"FROM manager.content_index_deliveries WHERE index_name='{index}' ORDER BY id")
+        return {row["id"]: row for row in map(json.loads, output.splitlines())}
+
+    def closed_public_origin():
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            assert probe.connect_ex(("127.0.0.1", 18080)) != 0, "the original business ingress is still listening"
+
+    def application_container(service):
+        identity = subprocess.check_output(["docker", "ps", "-q", "--no-trunc", "--filter",
+                                            f"label=com.docker.compose.project={project}", "--filter",
+                                            f"label=com.docker.compose.service={service}"], text=True, timeout=10).strip()
+        return owned_container(identity, project, service, network)
+
+    assigned = ordinals()
+    assert assigned.keys() == documents.keys() and set(assigned.values()) == {1, 2}
+    source_docs = {doc: meili(f"/indexes/{index}/documents/{doc}") for doc in documents}
+    assert all(row["document_id"] == doc and row["search_ordinal"] == assigned[doc]
+               for doc, row in source_docs.items())
+    before = outlet()
+    assert before["isolated"] == 0 and before["hold"] == "" and before["high_water"] == 2
+    deadline = time.monotonic() + 35
+    while True:
+        previous_rows = ledger()
+        if previous_rows and all(row["status"] in {"succeeded", "failed", "canceled"} for row in previous_rows.values()):
+            break
+        assert time.monotonic() < deadline, "source still has unresolved delivery operations"
+        time.sleep(1)
+    assert any(row["kind"] == "write" and row["status"] == "succeeded" for row in previous_rows.values())
+    for row in previous_rows.values():
+        assert row["status"] in {"succeeded", "failed", "canceled"} and row["endpoint"] == before["endpoint"]
+        assert row["uid"] is not None and row["at"]
+        assert meili(f'/tasks/{row["uid"]}')["status"] == row["status"]
+    source_manager = application_container("manager-backend")
+    before_runtime = {value.split("=", 1)[0]: value.split("=", 1)[1] for value in source_manager["Config"]["Env"]}
+    assert before_runtime.get("ADDP_INFRA_SEARCH_PROVIDER", "meilisearch") == "meilisearch"
+    record(cutover_stage="source_drained", source_epoch=before["epoch"], source_endpoint=before["endpoint"],
+           source_ordinals=assigned, original_delivery_ids=sorted(previous_rows))
+    first = search(1)
+    cursor = first["next_cursor"]
+    assert cursor and len(keyword_hits(first, documents, engine_id)) == 1
+    assert set(keyword_hits(first, documents, engine_id) + keyword_hits(search(1, cursor), documents, engine_id)) == documents.keys()
+    # Take a fresh cursor after the source checks and retain it only in memory.
+    started = time.monotonic()
+    cursor = search(1)["next_cursor"]
+    assert cursor
+    subprocess.run(["bash", "scripts/prod/stop.sh"], check=True, timeout=90)
+    closed_public_origin()
+    record(cutover_stage="source_ingress_closed")
+    account = (work / "search-deployment-account").read_text().splitlines()
+    assert len(account) == 2 and all(account)
+    deployment = {key: os.environ[key] for key in
+                  ("ADDP_ELASTICSEARCH_URL", "ADDP_ELASTICSEARCH_MANAGER_USER", "ADDP_ELASTICSEARCH_MANAGER_PASSWORD")}
+    maintenance_origin = "http://127.0.0.1:18081"
+    deployment.update(ADDP_INFRA_SEARCH_PROVIDER="elasticsearch", NGINX_PORT="18081",
+                      ADDP_PUBLIC_ORIGIN=maintenance_origin, ALLOWED_ORIGINS=maintenance_origin,
+                      CONSOLE_URL=maintenance_origin, PUBLIC_API_URL=maintenance_origin)
+    env_file = Path(".env")
+    lines = [line for line in env_file.read_text().splitlines() if line.partition("=")[0] not in deployment]
+    env_file.write_text("\n".join(lines + [f"{key}={shlex.quote(value)}" for key, value in deployment.items()]) + "\n")
+    env = dict(os.environ, **deployment, ADDP_DATABASE_DEPLOY_USER=account[0], ADDP_DATABASE_DEPLOY_PASSWORD=account[1])
+    # Reuse the prebuilt immutable release without rebuilding during the cursor window.
+    subprocess.run(["bash", "scripts/prod/deploy.sh", os.environ["ADDP_MYSQL_PRODUCT_COMMIT"]],
+                   input="2\n", env=env, text=True, check=True, timeout=200)
+    expected_manifest = Path((work / "search-cutover-es-manifest").read_text().strip())
+    assert Path("dist/compose-release/manifest.json").resolve() == expected_manifest.resolve()
+    manifest = json.loads(expected_manifest.read_text())
+    assert manifest["source_commit"] == os.environ["ADDP_MYSQL_PRODUCT_COMMIT"]
+    assert manifest["selection"]["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch"
+    closed_public_origin()
+    manager = application_container("manager-backend")
+    assert manager["Id"] != source_manager["Id"] and manager["State"]["Health"]["Status"] == "healthy"
+    nginx = application_container("nginx")
+    assert nginx["HostConfig"]["PortBindings"] == {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18081"}]}
+    settings = dict(value.split("=", 1) for value in manager["Config"]["Env"])
+    assert settings["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch" and settings["MANAGER_SEARCH_CONTENT_INDEX"] == index
+    assert not settings.get("MEILISEARCH_URL") and not settings.get("MEILISEARCH_MASTER_KEY")
+    assert not any(key.startswith("ADDP_DATABASE_DEPLOY_") for key in settings)
+    after = outlet()
+    assert after["epoch"] != before["epoch"] and after["endpoint"] != before["endpoint"] and after["high_water"] == 2
+    rebound_rows = ledger()
+    assert all(rebound_rows.get(id_) == row for id_, row in previous_rows.items())
+
+    os.environ["ADDP_MYSQL_SEARCH_FIXTURE_HTTP"] = os.environ["ADDP_MYSQL_CUTOVER_ES_HTTP"]
+    user, secret = deployment["ADDP_ELASTICSEARCH_MANAGER_USER"], deployment["ADDP_ELASTICSEARCH_MANAGER_PASSWORD"]
+    path = "/" + quote(index, safe="")
+    mapping = manager_elasticsearch_index(index)
+    assert mapping == {"owner": "manager", "schema": "content-v1"}
+
+    def native_documents():
+        page = elasticsearch_request("POST", path + "/_search?allow_partial_search_results=false", user, secret,
+                                     {"track_total_hits": True, "size": 3, "query": {"exists": {"field": "document_id"}}})
+        hits = page["hits"]["hits"]
+        assert not page["timed_out"] and page["_shards"]["failed"] == 0 and page["hits"]["total"] == {"value": len(hits), "relation": "eq"}
+        return {row["_id"]: row["_source"] for row in hits}
+
+    assert native_documents() == {}, "target already held business documents"
+    record(cutover_stage="target_empty", target_epoch=after["epoch"], target_endpoint=after["endpoint"], target_initial_documents=0)
+    for actor in (reader, operator):
+        actor.base_url = maintenance_origin
+    assert owned_container(cache, fixtures, "manager-search-redis", network)["State"]["StartedAt"] == source_ready_at
+    assert time.monotonic() - started < 300, "the old cursor could have expired during cutover"
+    stale = search(1, cursor, expected=409)
+    assert stale["error_code"] == "search_context_changed" and "data" not in stale
+    record(old_cursor_status=409, cursor_age_s=round(time.monotonic() - started, 2))
+    recovery_execution = scan(False)
+    deadline = time.monotonic() + 35
+    while True:
+        new_rows = ledger()
+        target_writes = [row for id_, row in new_rows.items() if id_ not in previous_rows and row["kind"] == "write"]
+        assert all(row["status"] not in {"failed", "canceled"} for row in target_writes), "Meta replay delivery failed"
+        if (target_writes and all(row["status"] == "succeeded" for row in target_writes)
+                and native_documents().keys() == documents.keys()):
+            break
+        assert time.monotonic() < deadline, "Meta did not complete delivery of both original documents"
+        time.sleep(1)
+    assert all(new_rows.get(id_) == row for id_, row in previous_rows.items())
+    assert {doc for row in target_writes for doc in row["documents"]} == documents.keys()
+    assert all(row["endpoint"] == after["endpoint"] and row["uid"] is not None
+               and row["at"] and row["correlation"] == row["id"] for row in target_writes)
+
+    def receipt_path(delivery):
+        return path + "/_doc/" + quote("addp:delivery:" + delivery, safe="") + "?routing=addp-manager-deliveries"
+
+    for id_ in previous_rows:
+        elasticsearch_request("GET", receipt_path(id_), user, secret, expected=404)
+    for row in target_writes:
+        proof = elasticsearch_request("GET", receipt_path(row["id"]), user, secret)
+        native = proof["_source"]["addp_receipt"]
+        binding = {"operation": row["id"], "tenant": source_docs[row["documents"][0]]["tenant_id"],
+                   "epoch": after["epoch"], "index": index, "kind": "write", "members": sorted(row["documents"])}
+        digest = hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+        assert proof["found"] and proof["_seq_no"] == row["uid"] and native["created"] == row["at"] and native["digest"] == digest
+    record(cutover_stage="producer_replayed", meta_replay_execution_id=recovery_execution,
+           target_delivery_ids=sorted(row["id"] for row in target_writes))
+
+    operation = str(uuid4())
+    app = ["docker", "compose", "--env-file", ".env", "-f", "scripts/prod/system-meta-gateway.yml",
+           "-f", "scripts/prod/platform-elasticsearch.yml", "-f", "dist/compose-release/platform-images.yml",
+           "--profile", "module-manager"]
+    result = subprocess.run([*app, "run", "--rm", "--no-deps", "-T", "--pull", "never", "--entrypoint", "/app/server",
+                             "-e", "ADDP_DATABASE_DEPLOY_USER", "-e", "ADDP_DATABASE_DEPLOY_PASSWORD",
+                             "manager-backend", "maintain-search", "rebuild", operation],
+                            env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, f"Manager Elasticsearch rebuild exited {result.returncode}"
+    assert f"Manager index maintenance {operation} completed" in result.stdout + result.stderr
+    assert mysql_read(mysql, "SELECT action,phase,document_count FROM manager.search_maintenance "
+                      f"WHERE id='{operation}' AND index_name='{index}'") == "rebuild\tdone\t2"
+    rebuilt = native_documents()
+    assert rebuilt.keys() == documents.keys() and ordinals() == assigned and outlet()["high_water"] == 2
+    assert all(row["document_id"] == doc and row["search_ordinal"] == assigned[doc] for doc, row in rebuilt.items())
+    assert set(keyword_hits(search(4), documents, engine_id)) == documents.keys()
+    withdrawn, = (doc for doc, table in documents.items() if table == WITHDRAWN_TABLE)
+    retained, = documents.keys() - {withdrawn}
+    revoke(withdrawn)
+    assert keyword_hits(search(4), documents, engine_id) == [retained]
+    assert {doc: meili(f"/indexes/{index}/documents/{doc}") for doc in documents} == source_docs
+    closed_public_origin()
+    record(cutover_stage="verified", result="passed", target_ordinals=assigned, rebuild_uuid=operation,
+           rebuilt_documents=2,
+           post_revoke_visible=[retained], old_native_receipts_preserved=True, original_business_ingress_closed=True)
 
 
 def verify_search_maintenance(work, search, documents, engine_id, revoke, record):
@@ -386,6 +590,7 @@ def run(work, artifacts):
     search_provider = os.environ["ADDP_INFRA_SEARCH_PROVIDER"]
     search_index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
     maintenance = os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "manager-maintenance"
+    cutover = os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "manager-search-cutover"
     reader_file = work / "manager-reader.token"
     origin = os.environ["ADDP_PUBLIC_ORIGIN"]
     reader = client(origin, reader_file.read_text(), 15)
@@ -412,12 +617,13 @@ def run(work, artifacts):
                 "tenant_id": facts["tenant_id"], "reader_principal_id": facts["principal_id"],
                 "operator_principal_id": operator_id,
                 "reader_roles": ["tenant.data_steward"], "operator_roles": sorted(OPERATOR_ROLES)}
-    if maintenance:
+    if maintenance or cutover:
         evidence["result"] = "failed"
 
     def record(**observations):
         evidence.update(observations)
-        filename = "manager-search-maintenance.json" if maintenance else "manager-search-cursor.json"
+        filename = ("manager-search-cutover.json" if cutover else
+                    "manager-search-maintenance.json" if maintenance else "manager-search-cursor.json")
         (artifacts / filename).write_text(json.dumps(evidence, indent=2) + "\n")
 
     engine = operator.request("POST", "/api/v1/system/engines", (201,), {
@@ -429,20 +635,23 @@ def run(work, artifacts):
     engine_id = int(engine["id"])
     assert engine_id > 0 and engine["engine_type"] == "postgresql"
     record(engine_id=engine_id)
-    execution = operator.request("POST", "/api/v1/meta/scan/run/manual", (201,), {
-        "engine_id": engine_id, "catalog_paths": ["public"], "scan_depth": "basic",
-        "trigger_type": "manual", "force": True,
-    }).payload["execution_id"]
+    def scan(force=True):
+        execution = operator.request("POST", "/api/v1/meta/scan/run/manual", (201,), {
+            "engine_id": engine_id, "catalog_paths": ["public"], "scan_depth": "basic",
+            "trigger_type": "manual", "force": force,
+        }).payload["execution_id"]
+        deadline = time.monotonic() + 90
+        while True:
+            status = operator.request("GET", f"/api/v1/meta/executions/{execution}", (200,)).payload["status"]
+            if status == "success":
+                return execution
+            if status not in {"pending", "running"} or time.monotonic() >= deadline:
+                raise RuntimeError(f"Meta source scan {execution} ended at {status}")
+            time.sleep(1)
+
+    execution = scan()
     record(meta_execution_id=execution)
-    deadline = time.monotonic() + 90
-    while True:
-        status = operator.request("GET", f"/api/v1/meta/executions/{execution}", (200,)).payload["status"]
-        if status == "success":
-            break
-        if status not in {"pending", "running"} or time.monotonic() >= deadline:
-            raise RuntimeError(f"Meta source scan {execution} ended at {status}")
-        time.sleep(1)
-    record(meta_scan_status=status)
+    record(meta_scan_status="success")
 
     grants = {}
     endpoint = f"/api/v1/system/engines/{engine_id}/access_grants"
@@ -507,7 +716,10 @@ def run(work, artifacts):
             if time.monotonic() >= deadline:
                 raise RuntimeError("Manager index did not return the two scanned source documents")
             time.sleep(1)
-        if maintenance:
+        if cutover:
+            sys.path.insert(0, str(directory.parents[1]))
+            verify_search_cutover(work, reader, operator, search, scan, documents, engine_id, revoke, record)
+        elif maintenance:
             sys.path.insert(0, str(directory.parents[1]))
             verify_search_maintenance(work, search, documents, engine_id, revoke, record)
         else:
@@ -522,12 +734,14 @@ def run(work, artifacts):
                 revoke(document)
             except Exception as error:
                 failed_cleanup.append(type(error).__name__)
-        if maintenance and failed_cleanup:
+        if (maintenance or cutover) and failed_cleanup:
             evidence["result"] = "failed"
         record(grant_cleanup="failed" if failed_cleanup else "passed")
         if failed_cleanup and primary is None:
             raise RuntimeError(f"failed to clean {len(failed_cleanup)} exact search grants")
-    if maintenance:
+    if cutover:
+        print("Manager search cutover: original delivery receipts preserved, two republished ordinals and old cursor 409")
+    elif maintenance:
         print("Manager search maintenance: original ordinals, stale cursor 409, isolated clear recovered under one UUID")
     else:
         print("Manager keyword search: two documents, real next page, stale cursor 409, one visible document after revocation")

@@ -267,6 +267,7 @@ esac""",
         source = entry.read_text()
         fixture = source.split("<<'YAML'\n", 1)[1].split("\nYAML\n", 1)[0]
         elasticsearch = source.split('cat > "$work/elasticsearch.yml" <<\'YAML\'\n', 1)[1].split("\nYAML\n", 1)[0]
+        meilisearch_observer = source.split('cat > "$work/search-observer.yml" <<\'YAML\'\n', 1)[1].split("\nYAML\n", 1)[0]
         env = dict(os.environ, ADDP_MYSQL_FIXTURE_PROJECT="hosted-infra-test", ADDP_MYSQL_FIXTURE_NETWORK="hosted-net",
                    MYSQL_FIXTURE_IMAGE="mysql:8.0", MYSQL_ROOT_PASSWORD="fixture", REDIS_PASSWORD="fixture",
                    MINIO_ROOT_USER="fixture", MINIO_ROOT_PASSWORD="fixture", INFRA_FALKORDB_PASSWORD="fixture",
@@ -287,6 +288,13 @@ esac""",
             elasticsearch_credentials.write_text("ELASTICSEARCH_PASSWORD=bootstrap-fixture\n")
             manager_elasticsearch = json.loads(subprocess.check_output(
                 [*command, "--profile", "manager", "--env-file", elasticsearch_credentials, "-f", elasticsearch_override,
+                 "config", "--format", "json"], env=env,
+            ))
+            meilisearch_override = Path(directory, "search-observer.yml")
+            meilisearch_override.write_text(meilisearch_observer)
+            cutover = json.loads(subprocess.check_output(
+                [*command, "--profile", "manager", "--profile", "search-meilisearch",
+                 "--env-file", elasticsearch_credentials, "-f", elasticsearch_override, "-f", meilisearch_override,
                  "config", "--format", "json"], env=env,
             ))
             develop = json.loads(subprocess.check_output(
@@ -320,6 +328,11 @@ esac""",
         manager_base = {"mysql", "redis", "minio", "registry", "manager-search-redis", "search-source"}
         self.assertEqual(set(manager["services"]), manager_base | {"meilisearch"})
         self.assertEqual(set(manager_elasticsearch["services"]), manager_base | {"elasticsearch"})
+        self.assertEqual(set(cutover["services"]), manager_base | {"meilisearch", "elasticsearch"})
+        self.assertEqual(cutover["networks"]["default"]["name"], "hosted-net")
+        self.assertEqual(cutover["services"]["meilisearch"]["ports"],
+                         [{"mode": "ingress", "host_ip": "127.0.0.1", "target": 7700, "protocol": "tcp"}])
+        self.assertEqual(cutover["services"]["elasticsearch"], manager_elasticsearch["services"]["elasticsearch"])
         search = manager_elasticsearch["services"]["elasticsearch"]
         self.assertEqual(search["ports"], [{"mode": "ingress", "host_ip": "127.0.0.1", "target": 9200, "protocol": "tcp"}])
         self.assertEqual(search["environment"]["ELASTIC_PASSWORD"], "bootstrap-fixture")
@@ -476,14 +489,14 @@ esac""",
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, manager-search-cutover, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]", events)
         self.assertIn("product_commit:", events)
         self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
         self.assertIn("""fromJSON(inputs.suite == 'full-cache-providers' && '["redis","valkey"]' || '["redis"]')""", workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-cache-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
-        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
         self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ inputs.suite == 'full-elasticsearch-release' && 'elasticsearch' || matrix.search_provider }}", workflow)
         self.assertIn("ADDP_MYSQL_CACHE_PROVIDER_INPUT: ${{ matrix.cache_provider }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
