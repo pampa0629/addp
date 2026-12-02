@@ -125,7 +125,7 @@ done
     exit 1
 }
 
-fixture_output=$(dameng_disql "$CONTAINER_NAME" < "$ROOT_DIR/business/dameng/init.sql" 2>&1)
+fixture_output=$(printf '%s\n' "$DAMENG_BUSINESS_PASSWORD" | bash "$ROOT_DIR/business/dameng/render-init.sh" | dameng_disql "$CONTAINER_NAME" 2>&1)
 if printf '%s\n' "$fixture_output" | grep -Eiq 'error\[|\[-[0-9]+\]'; then
     printf '%s\n' "$fixture_output" >&2
     exit 1

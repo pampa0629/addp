@@ -156,6 +156,26 @@ bash business/scripts/k3s-kingbase-trial.sh verify "$SITE_NAMESPACE"
 
 System 以 `engine_type=kingbase` 登记。填写集群内 `kingbase.<namespace>.svc.cluster.local:54321`、数据库 `business` 和只读账号 `addp_reader`，在 NetworkPolicy 允许的范围内进行保存后的连接测试。重建验收使用同一 PVC，比较 Pod UID、试用有效期、样例记录数和连接结果。
 
+### 达梦 ARM64 业务试用库
+
+在有本地持久存储的 ARM64 节点预载本次站点冻结的 DM8 镜像。校验节点 CRI 中的配置摘要，再固定该镜像缓存。保管校验过的离线 OCI 包，供节点重装使用。站点在目标命名空间交付 `dameng-fixture-login` Secret，键 `SYSDBA` 对应当前镜像的引导管理员口令，`ADDP_BUSINESS` 对应站点的业务口令。以下两个密码文件由交付人员私下提供。
+
+```bash
+# 在目标 K3s 节点执行
+DM_IMAGE=addp-k3s.local/site/dameng:00909555fe1309423229c78aaf1b64711ec82f25fe9734c8b9e8ebcaa46051cd
+test "$(sudo k3s crictl inspecti "$DM_IMAGE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["id"])')" = "sha256:${DM_IMAGE##*:}" &&
+  sudo k3s ctr images label "$DM_IMAGE" io.cri-containerd.pinned=pinned
+
+# 在持有业务命名空间部署权限的终端、仓库根目录执行
+kubectl -n "$SITE_NAMESPACE" create secret generic dameng-fixture-login \
+  --from-file=SYSDBA="$DM_ADMIN_PASSWORD_FILE" --from-file=ADDP_BUSINESS="$DM_BUSINESS_PASSWORD_FILE"
+kubectl -n "$SITE_NAMESPACE" apply -k business/dameng
+kubectl -n "$SITE_NAMESPACE" rollout status deploy/dameng --timeout=5m
+kubectl -n "$SITE_NAMESPACE" exec deploy/dameng -- bash /etc/addp-dameng/k3s-sql.sh verify
+```
+
+首装预留至少 16 GiB 本地空间。空卷从镜像自带的离线数据库开始，启动后用站点业务口令创建账号和标准样本，通过业务 SQL 后在卷内记录完成状态。后续 Pod 复用同一 PVC，直接打开已有库。账号轮换须同步数据库与站点 Secret。由旧的无卷 Deployment 迁入时，须先导出需要保留的数据，或明确允许初始化历史数据。验收时通过 `dameng.<namespace>.svc:5236` 写入一条独立验证记录，重建 Pod，核对新 Pod UID、同一 PVC 与验证记录，再清理该记录。节点整机丢失后的恢复另需数据库备份。
+
 ## 唯一控制节点失联后的隔离恢复演练
 
 主机仍可用时，将快照、站点配置、验证账号、原域名的 TLS 证书和原生镜像存到另一台机器。故障发生后，恢复入口仅使用备用机的 Docker Engine 和 Compose v2，无需原 K3s API、镜像仓库或源码。此入口恢复 Console、System 登录、Gateway、Catalog 前后端、平台 PostgreSQL、一个独立 Business PostgreSQL、Catalog 搜索和指定的业务 Bucket。Redis 从空缓存启动。其他业务引擎、Worker、监控、对象历史版本和对象访问策略有各自的恢复范围。

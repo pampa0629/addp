@@ -1,0 +1,97 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dameng-data
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 16Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dameng
+spec:
+  selector:
+    app.kubernetes.io/name: dameng
+  ports:
+    - name: tcp-5236
+      port: 5236
+      targetPort: 5236
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dameng
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dameng
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dameng
+        app.kubernetes.io/part-of: addp-business
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: dameng-data
+        - name: fixture
+          configMap:
+            name: dameng-fixture
+        - name: credentials
+          secret:
+            secretName: dameng-fixture-login
+      initContainers:
+        - name: prepare-data
+          image: &dmImage addp-k3s.local/site/dameng:00909555fe1309423229c78aaf1b64711ec82f25fe9734c8b9e8ebcaa46051cd
+          imagePullPolicy: IfNotPresent
+          command: [/bin/bash, -ec]
+          args:
+            - |
+              if [[ -d /volume/DAMENG ]]; then test -s /volume/DAMENG/dm.ini; exit; fi
+              mkdir -p /volume/.seed
+              cp -a --sparse=always /opt/dmdata/DAMENG/. /volume/.seed/
+              mv /volume/.seed /volume/DAMENG
+          volumeMounts:
+            - name: data
+              mountPath: /volume
+      containers:
+        - name: dameng
+          image: *dmImage
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: tcp-5236
+              containerPort: 5236
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - name: data
+              mountPath: /opt/dmdata
+            - name: fixture
+              mountPath: /etc/addp-dameng
+              readOnly: true
+            - name: credentials
+              mountPath: /run/addp-dameng
+              readOnly: true
+          lifecycle:
+            postStart:
+              exec:
+                command: [/bin/bash, /etc/addp-dameng/k3s-sql.sh, initialize]
+          readinessProbe:
+            exec:
+              command: [/bin/bash, /etc/addp-dameng/k3s-sql.sh, verify]
+            periodSeconds: 30
+            timeoutSeconds: 8

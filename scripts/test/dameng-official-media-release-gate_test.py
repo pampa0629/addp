@@ -2,6 +2,7 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from pathlib import Path
@@ -13,6 +14,41 @@ CONTAINERFILE = Path(__file__).parents[2] / "business/dameng/Containerfile"
 
 
 class DamengOfficialMediaReleaseGateTest(unittest.TestCase):
+    def test_fixture_sql_uses_supplied_password_for_create_and_alter(self) -> None:
+        script = CONTAINERFILE.with_name("render-init.sh")
+        result = subprocess.run(["bash", str(script)], input="a'B\"Cd&$9\n",
+                                capture_output=True, text=True, check=True)
+        self.assertIn("""CREATE USER ADDP_BUSINESS IDENTIFIED BY "a''B""Cd&$9"';""", result.stdout)
+        self.assertIn("""ALTER USER ADDP_BUSINESS IDENTIFIED BY "a'B""Cd&$9";""", result.stdout)
+        self.assertIn("SET DEFINE OFF", result.stdout)
+        self.assertIn("ADDP_RELATIONAL_SAMPLE", result.stdout)
+        for value in ("", "first\nsecond", "first\rsecond"):
+            invalid = subprocess.run(["bash", str(script)], input=value, capture_output=True, text=True)
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertEqual(invalid.stdout, "")
+
+    def test_k3s_seed_preserves_existing_database_on_recreate(self) -> None:
+        manifest = CONTAINERFILE.with_name("k3s-trial.yaml").read_text()
+        seed = textwrap.dedent(manifest.split("            - |\n", 1)[1].split("          volumeMounts:", 1)[0])
+        self.assertIn("mountPath: /opt/dmdata", manifest)
+        self.assertIn("claimName: dameng-data", manifest)
+        self.assertIn("/etc/addp-dameng/k3s-sql.sh, verify", manifest)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image = root / "image" / "DAMENG"
+            image.mkdir(parents=True)
+            (image / "dm.ini").write_text("image")
+            volume = root / "pvc"
+            volume.mkdir()
+            seed = seed.replace("/volume", str(volume)).replace("/opt/dmdata", str(image.parent))
+            (volume / "DAMENG").mkdir()
+            database = volume / "DAMENG" / "dm.ini"
+            database.write_text("site")
+            subprocess.run(["bash", "-ec", seed], check=True)
+            self.assertEqual(database.read_text(), "site")
+            database.unlink()
+            self.assertNotEqual(subprocess.run(["bash", "-ec", seed]).returncode, 0)
+
     def test_provider_recovery_refuses_active_test_container_before_sql(self) -> None:
         with tempfile.TemporaryDirectory(prefix="addp-dameng-recovery-owner-") as temporary:
             root = Path(temporary)

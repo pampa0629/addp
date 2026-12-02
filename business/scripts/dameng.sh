@@ -63,11 +63,10 @@ validate_container_ownership() {
     fi
 }
 
-run_sql_file() {
-    local sql_file=$1
+run_fixture_sql() {
     local output
 
-    output=$(dameng_disql "$CONTAINER_NAME" < "$sql_file" 2>&1) || {
+    output=$(printf '%s\n' "$DAMENG_BUSINESS_PASSWORD" | bash "$ROOT_DIR/business/dameng/render-init.sh" | dameng_disql "$CONTAINER_NAME" 2>&1) || {
         printf '%s\n' "$output" >&2
         return 1
     }
@@ -104,7 +103,7 @@ business_query_contains() {
 }
 
 initialize_sample() {
-    run_sql_file "$ROOT_DIR/business/dameng/init.sql"
+    run_fixture_sql
     business_query_contains "SELECT ENGINE_NAME FROM ADDP_ENGINE_PROBE WHERE ID = 1;" "DM8 ARM64 technical fixture" ||
         fail "DM8 Business sample probe is missing"
     business_query_contains "SELECT COUNT(*) FROM ADDP_RELATIONAL_SAMPLE;" "3" ||
