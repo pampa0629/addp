@@ -252,6 +252,19 @@ func TestObjectScanRefGroupsRejectsUnknownBucketWithoutPersistingItem(t *testing
 	}
 }
 
+func TestObjectScanRefGroupRejectsSidecarInWarehouse(t *testing.T) {
+	provider := &objectRefGroupScanTestProvider{buckets: []string{"gis"}}
+	pluginRegisterForTest(t, provider)
+	db := openObjectCatalogScanTestDB(t)
+	repo := metaRepo.NewScanRepository(db)
+	runtime := NewObjectStorageCatalogRuntime(db, slog.New(slog.NewTextHandler(io.Discard, nil)), repo, nil)
+	store := &commonModels.Engine{ID: 39, EngineType: provider.Type(), CatalogWarehouses: []plugin.WarehouseBinding{{StorageEngineID: 39, Bucket: "gis", Prefix: "reserved"}}}
+	group := models.ScanRefGroup{Primary: "gis/outside.shp", Refs: []models.ScanRef{{Path: "gis/reserved/sidecar.shx", Required: true}}}
+	if _, err := runtime.ScanRefGroups(t.Context(), store, 1, []models.ScanRefGroup{group}, "deep", true, nil); err == nil || !strings.Contains(err.Error(), "warehouse") {
+		t.Fatalf("a reserved sidecar must reject the group before reading it: %v", err)
+	}
+}
+
 func TestFileScanRefGroupsPersistsSingleShapefileItem(t *testing.T) {
 	provider := filesystemScanTestProvider{contentByPath: map[string]string{"shp/a5.shp": "shape", "shp/a5.shx": "index", "shp/a5.dbf": "attributes", "shp/a5.cpg": "UTF-8"}}
 	pluginRegisterForTest(t, provider)

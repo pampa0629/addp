@@ -2,13 +2,17 @@ package engineaccess
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/icebergrest"
 	"github.com/addp/common/execution"
+	"github.com/addp/system/internal/models"
 	"github.com/google/uuid"
 )
 
@@ -36,6 +40,12 @@ func exerciseExactObjectSourceRead(t *testing.T, s *Service, ctx context.Context
 	if err != nil {
 		t.Fatal(err)
 	}
+	bucket, _, _ := strings.Cut(target.StringPath(), "/")
+	bound := plugin.WarehouseBinding{StorageEngineID: target.EngineID, Bucket: bucket}
+	var conflict *WarehouseGrantConflict
+	if err := s.repository.CheckWarehouseGrants(ctx, uint(actor.TenantID), bound); !errors.As(err, &conflict) || conflict.Path != target.StringPath() {
+		t.Fatalf("active physical grant must identify its conflicting path: %v", err)
+	}
 	read(target, true)
 	approved := *current
 	if current.NativeObjectFormat == "parquet" {
@@ -57,6 +67,22 @@ func exerciseExactObjectSourceRead(t *testing.T, s *Service, ctx context.Context
 		t.Fatal(err)
 	}
 	read(target, false)
+	if err := s.repository.CheckWarehouseGrants(ctx, uint(actor.TenantID), bound); err != nil {
+		t.Fatalf("revoked grant still blocks warehouse registration: %v", err)
+	}
+	if current.NativeObjectFormat == "parquet" {
+		tenant := uint(actor.TenantID)
+		catalog := models.Engine{TenantID: &tenant, Name: "Dedicated warehouse", EngineType: icebergrest.Type, LifecycleState: models.EngineLifecycleActive,
+			ConnectionInfo: models.ConnectionInfo{"catalog_uri": "https://fixture.invalid", "warehouse": "iceberg-grant-fixture", "bucket": bucket, "storage_engine_id": target.EngineID}}
+		if err := s.repository.db.WithContext(ctx).Table("system.engines").Create(&catalog).Error; err != nil {
+			t.Fatal(err)
+		}
+		input.RequestID = uuid.New()
+		if _, err := s.CreateIndependentGrant(ctx, input); !errors.As(err, &conflict) {
+			t.Fatalf("reserved warehouse allowed a new raw grant: %v", err)
+		}
+		read(target, false)
+	}
 	if current.Boundary.FileComposition != nil && execution.ManagerFileSourceComposition("rustfs", current.Boundary.FileComposition) {
 		t.Fatal("synchronous preview expanded background file task admission")
 	}

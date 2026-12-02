@@ -8,7 +8,7 @@
             <el-button :icon="Refresh" :loading="loading" @click="refreshEngines">
               {{ t('system.engine.actions.refresh') }}
             </el-button>
-            <el-button type="primary" :icon="Plus" :disabled="engineTypeDescriptors.length === 0" @click="showAddStorageDialog">{{ t('system.engine.addStorage') }}</el-button>
+            <el-button type="primary" :icon="Plus" :disabled="storageEngineTypeOptions.length === 0" @click="showAddStorageDialog">{{ t('system.engine.addStorage') }}</el-button>
             <el-button type="warning" :icon="Plus" @click="showAddExtensionDialog">{{ t('system.engine.addExtension') }}</el-button>
           </div>
         </div>
@@ -263,6 +263,7 @@
             v-model="form"
             :is-edit="isEdit"
             :engine-type-descriptors="engineTypeDescriptors"
+            :storage-engines="warehouseStorageEngines"
             :show-type-selector="false"
           />
 
@@ -1014,7 +1015,9 @@ const dialogTitle = computed(() => {
 
 const engineTypeDescriptors = ref([])
 
-const storageEngineTypeOptions = computed(() => engineTypeDescriptors.value.map(descriptor => {
+const storageEngineTypeOptions = computed(() => engineTypeDescriptors.value.filter(descriptor =>
+  descriptor.type !== 'iceberg_rest' || authStore.hasPermission('system.engine_access_delegation.create')
+).map(descriptor => {
   const descriptionKey = `system.engine.registerPanel.types.${descriptor.type}`
   const translatedDescription = t(descriptionKey)
   return {
@@ -1236,8 +1239,12 @@ const getEngineTypeColor = (type) => {
 }
 
 const canEditEngine = (row) => {
-	return authStore.hasPermission('system.engine.update') && !row.is_builtin && row.engine_origin === 'general' && !['deleting', 'deleted'].includes(row.lifecycle_state)
+	return (row.engine_type !== 'iceberg_rest' || authStore.hasPermission('system.engine_access_delegation.create')) && authStore.hasPermission('system.engine.update') && !row.is_builtin && row.engine_origin === 'general' && !['deleting', 'deleted'].includes(row.lifecycle_state)
 }
+
+const warehouseStorageEngines = computed(() => allEngines.value.filter(engine =>
+  !engine.is_builtin && engine.lifecycle_state === 'active' && ['minio', 's3', 'rustfs'].includes(engine.engine_type)
+))
 
 const getLifecycleTagType = (state) => ({
 	active: 'success',
@@ -1522,7 +1529,7 @@ const showAddStorageDialog = () => {
   resetForm()
   form.value = {
     ...form.value,
-    engine_type: engineTypeDescriptors.value[0]?.type || ''
+    engine_type: storageEngineTypeOptions.value[0]?.value || ''
   }
   dialogVisible.value = true
 }

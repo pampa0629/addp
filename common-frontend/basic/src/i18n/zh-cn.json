@@ -112,6 +112,7 @@
   },
   "engine": {
     "term": {
+      "namespace": "命名空间",
       "index": "索引",
       "keyspace": "键值数据集"
     }
@@ -1370,6 +1371,14 @@
     }
   },
   "storageEngine": {
+    "icebergUri": "REST Catalog 地址",
+    "icebergWarehouse": "Warehouse 名称",
+    "icebergClientID": "OAuth 客户端标识",
+    "icebergClientSecret": "OAuth 客户端密钥",
+    "icebergOAuthURI": "OAuth 令牌地址",
+    "icebergOAuthScope": "OAuth 授权范围",
+    "icebergStorageEngine": "底层存储引擎",
+    "icebergPrefix": "Warehouse 前缀",
     "type": "标准引擎类型",
     "typePlaceholder": "请选择标准引擎类型",
     "name": "名称",

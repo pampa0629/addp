@@ -52,6 +52,9 @@ func (s *ObjectStorageCatalogRuntime) ScanLeaf(ctx context.Context, resource *co
 	if err != nil {
 		return scanflow.DispatchResult{}, err
 	}
+	if resource.CatalogOwnsObject(bucket, key) {
+		return scanflow.DispatchResult{}, fmt.Errorf("storage path belongs to a catalog warehouse")
+	}
 	if err := checkParquetScanScope(s.repo, tenantID, resource.ID, bucket, scanresource.ParentObjectPath(key), true); err != nil {
 		return scanflow.DispatchResult{}, err
 	}

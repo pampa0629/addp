@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -166,7 +167,11 @@ func TestPolarisReadOnlyLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := c.LoadReadLease(ctx, Identifier{[]string{"science"}, "observations"})
+	approved, err := uuid.Parse(reader["table_uuid"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := c.LoadReadLease(ctx, Identifier{[]string{"science"}, "observations"}, approved, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,5 +191,39 @@ func TestPolarisReadOnlyLease(t *testing.T) {
 	_, err = store.PutObject(ctx, "lake-fixture", strings.TrimPrefix(lease.Table.Metadata.Location, "s3://lake-fixture/")+"/write-probe", strings.NewReader("x"), 1, minio.PutObjectOptions{})
 	if minio.ToErrorResponse(err).StatusCode != 403 {
 		t.Fatalf("write to own table: want 403, got %v", err)
+	}
+}
+
+func TestInvalidPhysicalBindingCannotWidenTheWarehouse(t *testing.T) {
+	for _, prefix := range []any{nil, 0, true, "one//two", "../outside"} {
+		if _, err := Binding(map[string]any{"storage_engine_id": 3, "bucket": "lake", "prefix": prefix}); err == nil {
+			t.Errorf("accepted invalid prefix %#v", prefix)
+		}
+	}
+}
+
+func TestPinnedReadRequiresOriginalTableSnapshotAndMetadata(t *testing.T) {
+	table := Table{MetadataLocation: "s3://b/t/metadata/two.json"}
+	approved := uuid.New()
+	table.Metadata.UUID, table.Metadata.Location = approved, "s3://b/t"
+	snap := int64(2)
+	table.Metadata.Snapshot = &snap
+	table.Metadata.Snapshots = []snapshotRef{{1}, {2}}
+	old := ReadVersion{SnapshotID: 1, MetadataLocation: "s3://b/t/metadata/one.json"}
+	table.Metadata.MetadataLog = []metadataLogEntry{{old.MetadataLocation}}
+	if got, err := table.bindReadVersion(approved, &old); err != nil || got != old {
+		t.Fatal(got, err)
+	}
+	if _, err := table.bindReadVersion(uuid.New(), &old); err == nil {
+		t.Fatal("accepted replacement table")
+	}
+	table.Metadata.MetadataLog = nil
+	if _, err := table.bindReadVersion(approved, &old); err == nil {
+		t.Fatal("accepted removed metadata")
+	}
+	table.Metadata.MetadataLog = []metadataLogEntry{{old.MetadataLocation}}
+	table.Metadata.Snapshots = []snapshotRef{{2}}
+	if _, err := table.bindReadVersion(approved, &old); err == nil {
+		t.Fatal("accepted expired snapshot")
 	}
 }

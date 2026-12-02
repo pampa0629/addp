@@ -12,6 +12,8 @@ import (
 
 const Type = "iceberg_rest"
 
+func init() { plugin.Register(&Plugin{}) }
+
 type Plugin struct{}
 
 func (*Plugin) Type() string         { return Type }
@@ -24,7 +26,7 @@ func (*Plugin) ConnectionSpec() plugin.ConnectionSpec {
 		plugin.ConnectionFieldSpec{Key: "client_id", LabelKey: "storageEngine.icebergClientID", Input: plugin.ConnectionFieldText, Required: true},
 		plugin.ConnectionFieldSpec{Key: "client_secret", LabelKey: "storageEngine.icebergClientSecret", Input: plugin.ConnectionFieldPassword, Required: true, Sensitive: true},
 		plugin.ConnectionFieldSpec{Key: "oauth_uri", LabelKey: "storageEngine.icebergOAuthURI", Input: plugin.ConnectionFieldText},
-		plugin.ConnectionFieldSpec{Key: "oauth_scope", LabelKey: "storageEngine.icebergOAuthScope", Input: plugin.ConnectionFieldText, Default: "PRINCIPAL_ROLE:ALL"},
+		plugin.ConnectionFieldSpec{Key: "oauth_scope", LabelKey: "storageEngine.icebergOAuthScope", Input: plugin.ConnectionFieldText},
 		plugin.ConnectionFieldSpec{Key: "storage_engine_id", LabelKey: "storageEngine.icebergStorageEngine", Input: plugin.ConnectionFieldStorageEngine, Required: true},
 		plugin.ConnectionFieldSpec{Key: "bucket", LabelKey: "storageEngine.bucket", Input: plugin.ConnectionFieldText, Required: true},
 		plugin.ConnectionFieldSpec{Key: "prefix", LabelKey: "storageEngine.icebergPrefix", Input: plugin.ConnectionFieldText},
@@ -48,9 +50,10 @@ func (p *Plugin) Capabilities() plugin.EngineCapabilities {
 	}}
 }
 
-type WarehouseBinding struct {
-	StorageEngineID uint
-	Bucket, Prefix  string
+type WarehouseBinding = plugin.WarehouseBinding
+
+func SupportsStorage(engineType string) bool {
+	return engineType == "minio" || engineType == "s3" || engineType == "rustfs"
 }
 
 func Binding(info plugin.ConnectionInfo) (WarehouseBinding, error) {
@@ -68,8 +71,11 @@ func Binding(info plugin.ConnectionInfo) (WarehouseBinding, error) {
 		}
 	}
 	bucket, ok := info["bucket"].(string)
-	prefix, _ := info["prefix"].(string)
-	if id == 0 || !ok || bucket == "" || strings.ContainsAny(bucket, "/\\?#\x00") || strings.TrimSpace(bucket) != bucket {
+	prefix, isText := info["prefix"].(string)
+	if _, supplied := info["prefix"]; supplied && !isText {
+		return WarehouseBinding{}, errors.New("invalid Iceberg warehouse prefix")
+	}
+	if id == 0 || id > math.MaxUint32 || !ok || bucket == "" || strings.ContainsAny(bucket, "/\\?#\x00") || strings.TrimSpace(bucket) != bucket {
 		return WarehouseBinding{}, errors.New("invalid Iceberg storage engine or bucket")
 	}
 	if prefix != "" {
@@ -79,11 +85,7 @@ func Binding(info plugin.ConnectionInfo) (WarehouseBinding, error) {
 			}
 		}
 	}
-	return WarehouseBinding{id, bucket, prefix}, nil
-}
-
-func (b WarehouseBinding) Overlaps(other WarehouseBinding) bool {
-	return b.StorageEngineID == other.StorageEngineID && b.Bucket == other.Bucket && (b.Prefix == "" || other.Prefix == "" || b.Prefix == other.Prefix || strings.HasPrefix(b.Prefix, other.Prefix+"/") || strings.HasPrefix(other.Prefix, b.Prefix+"/"))
+	return WarehouseBinding{StorageEngineID: id, Bucket: bucket, Prefix: prefix}, nil
 }
 
 func (p *Plugin) ValidateConnectionInfo(info plugin.ConnectionInfo) error {

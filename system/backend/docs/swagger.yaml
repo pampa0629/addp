@@ -1866,6 +1866,10 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_addp_common_models.CapabilitiesView'
         description: System 后端生成的能力展示模型
+      catalog_warehouses:
+        items:
+          $ref: '#/definitions/plugin.WarehouseBinding'
+        type: array
       check_message:
         description: 检测结果消息（错误信息等）
         type: string
@@ -2852,6 +2856,10 @@ definitions:
         allOf:
         - $ref: '#/definitions/github_com_addp_common_models.CapabilitiesView'
         description: System 后端生成的能力展示模型
+      catalog_warehouses:
+        items:
+          $ref: '#/definitions/plugin.WarehouseBinding'
+        type: array
       check_message:
         description: 检测结果消息（错误信息等）
         type: string
@@ -3327,6 +3335,10 @@ definitions:
         type: object
       capabilities_view:
         $ref: '#/definitions/github_com_addp_system_internal_models.CapabilitiesView'
+      catalog_warehouses:
+        items:
+          $ref: '#/definitions/plugin.WarehouseBinding'
+        type: array
       check_message:
         description: 检测结果消息（错误信息等）
         type: string
@@ -6613,6 +6625,8 @@ definitions:
         type: array
       optional:
         type: boolean
+      repeated:
+        type: boolean
       role:
         type: string
       term:
@@ -7011,6 +7025,15 @@ definitions:
         items:
           type: integer
         type: array
+    type: object
+  plugin.WarehouseBinding:
+    properties:
+      bucket:
+        type: string
+      prefix:
+        type: string
+      storage_engine_id:
+        type: integer
     type: object
   plugin.WorkflowCapability:
     properties:
@@ -9300,6 +9323,11 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data
+            authorization administration
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "409":
           description: Conflict
           schema:
@@ -9426,6 +9454,11 @@ paths:
             $ref: '#/definitions/github_com_addp_system_internal_models.EngineResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data
+            authorization administration
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "404":
@@ -10602,6 +10635,11 @@ paths:
             $ref: '#/definitions/github_com_addp_system_internal_models.EngineResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data
+            authorization administration
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "404":

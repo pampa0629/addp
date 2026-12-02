@@ -11,6 +11,7 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/instanceprovider"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/icebergrest"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
 	engineselection "github.com/addp/common/engine/selection"
 	"github.com/addp/common/logger"
@@ -134,7 +135,10 @@ func (s *EngineService) GetResourceByIDWithContext(ctx context.Context, engineID
 	if s.rootReconciler != nil {
 		s.rootReconciler.Reconcile(resource)
 	}
-	s.cacheEngine(tenantID, resource)
+	// A catalog binding can change without updating the underlying engine's version.
+	if !icebergrest.SupportsStorage(resource.EngineType) {
+		s.cacheEngine(tenantID, resource)
+	}
 	s.log.Info("通过 Service Access Token 获取引擎连接信息成功", append(connectionLogFields(resource),
 		"tenant_id", tenantID, "source", "system_service_api",
 	)...)

@@ -58,6 +58,15 @@ func scanObjectRefGroups(
 		if err != nil {
 			return result, err
 		}
+		resources, err := scanflow.ObjectResourcesFromScanRefGroup(resource.ID, bucket, group)
+		if err != nil {
+			return result, err
+		}
+		for _, ref := range resources {
+			if resource.CatalogOwnsObject(bucket, ref.Path) {
+				return result, fmt.Errorf("object reference belongs to a catalog warehouse")
+			}
+		}
 		if err := ensureObjectRefGroupBucket(ctx, catalogProvider, connInfo, resource.ID, bucket); err != nil {
 			return result, err
 		}
@@ -76,10 +85,6 @@ func scanObjectRefGroups(
 			result.CatalogNodes++
 		}
 
-		resources, err := scanflow.ObjectResourcesFromScanRefGroup(resource.ID, bucket, group)
-		if err != nil {
-			return result, err
-		}
 		for j, ref := range resources {
 			entry, err := resolveRefGroupSource(ctx, catalogProvider, connInfo, ref.EngineCatalogPath)
 			if err != nil {

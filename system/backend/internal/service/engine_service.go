@@ -13,6 +13,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dbbridge"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/icebergrest"
 	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
 	engineselection "github.com/addp/common/engine/selection"
@@ -104,13 +105,19 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 	if strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) {
 		return nil, false, ErrResourceForbidden
 	}
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) {
+		req.EngineType = icebergrest.Type
+		if err := (&icebergrest.Plugin{}).ValidateConnectionInfo(engineplugin.ConnectionInfo(req.ConnectionInfo)); err != nil {
+			return nil, false, err
+		}
+	}
 	identityKey, err := buildConnectionIdentityKey(req.EngineType, req.ConnectionInfo)
 	if err != nil {
 		return nil, false, err
 	}
 	tenantPtr := &tenantID
 	if existing, err := s.repo.FindByIdentityKey(req.EngineType, tenantPtr, identityKey); err == nil {
-		return s.resolveIdempotentRegistration(existing)
+		return s.resolveRequestedRegistration(existing, req)
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, false, err
 	}
@@ -156,7 +163,7 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 	if err := s.repo.Create(engine); err != nil {
 		// 唯一索引解决并发注册竞争；输掉竞争的一方读取并返回永久实例。
 		if existing, findErr := s.repo.FindByIdentityKey(req.EngineType, tenantPtr, identityKey); findErr == nil {
-			return s.resolveIdempotentRegistration(existing)
+			return s.resolveRequestedRegistration(existing, req)
 		}
 		return nil, false, err
 	}
@@ -167,6 +174,23 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 	}
 
 	return s.sanitizeResource(engine), true, nil
+}
+
+func (s *EngineService) resolveRequestedRegistration(existing *models.Engine, req *models.EngineCreateRequest) (*models.Engine, bool, error) {
+	if req.EngineType == icebergrest.Type {
+		bound, err := icebergrest.Binding(engineplugin.ConnectionInfo(existing.ConnectionInfo))
+		if err != nil {
+			return nil, false, err
+		}
+		requested, err := icebergrest.Binding(engineplugin.ConnectionInfo(req.ConnectionInfo))
+		if err != nil {
+			return nil, false, err
+		}
+		if requested != bound {
+			return nil, false, ErrEngineAddressConflict
+		}
+	}
+	return s.resolveIdempotentRegistration(existing)
 }
 
 func (s *EngineService) resolveIdempotentRegistration(existing *models.Engine) (*models.Engine, bool, error) {
@@ -189,7 +213,7 @@ func (s *EngineService) CreateInternal(req *models.EngineCreateRequest, tenantID
 		return nil, errors.New("无效的请求数据")
 	}
 
-	if strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) {
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) || strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) {
 		return nil, ErrResourceForbidden
 	}
 	identityKey, err := buildConnectionIdentityKey(req.EngineType, req.ConnectionInfo)
@@ -1067,6 +1091,23 @@ func (s *EngineService) GetForConnection(id, tenantID uint) (*models.Engine, err
 	return &engineCopy, nil
 }
 
+// GetForServiceDetail keeps catalog OAuth secrets away from general service clients.
+func (s *EngineService) GetForServiceDetail(ctx context.Context, id, tenant uint, isMeta bool) (*models.Engine, error) {
+	engine, err := s.GetForConnection(id, tenant)
+	if err != nil {
+		return nil, err
+	}
+	if !isMeta && engine.EngineType == icebergrest.Type {
+		return s.sanitizeResource(engine), nil
+	}
+	if isMeta {
+		if err := s.repo.PopulateCatalogWarehouses(ctx, engine); err != nil {
+			return nil, err
+		}
+	}
+	return engine, nil
+}
+
 // GetForExecution returns decrypted connection information only for an active,
 // currently online engine inside the already-authorized execution tenant boundary.
 func (s *EngineService) GetForExecution(id, tenantID uint) (*models.Engine, error) {
@@ -1074,7 +1115,7 @@ func (s *EngineService) GetForExecution(id, tenantID uint) (*models.Engine, erro
 	if err != nil {
 		return nil, err
 	}
-	if !engineselection.IsAvailable(engine) {
+	if engine.EngineType == icebergrest.Type || !engineselection.IsAvailable(engine) {
 		return nil, ErrResourceForbidden
 	}
 	return engine, nil
@@ -1647,6 +1688,9 @@ func (s *EngineService) RecordConnectionStatusForAddress(engineID uint, addressK
 func (s *EngineService) CreateEngine(engine *models.Engine) (*models.Engine, bool, error) {
 	if engine == nil {
 		return nil, false, errors.New("无效的引擎数据")
+	}
+	if strings.EqualFold(strings.TrimSpace(engine.EngineType), icebergrest.Type) {
+		return nil, false, ErrResourceForbidden
 	}
 	if strings.TrimSpace(engine.LifecycleState) == "" {
 		engine.LifecycleState = models.EngineLifecycleActive

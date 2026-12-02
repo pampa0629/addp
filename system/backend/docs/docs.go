@@ -3173,6 +3173,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
                     },
+                    "403": {
+                        "description": "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
                         "schema": {
@@ -3333,6 +3339,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
@@ -5103,6 +5115,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
@@ -21783,6 +21801,12 @@ const docTemplate = `{
                         }
                     ]
                 },
+                "catalog_warehouses": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.WarehouseBinding"
+                    }
+                },
                 "check_message": {
                     "description": "检测结果消息（错误信息等）",
                     "type": "string"
@@ -23211,6 +23235,12 @@ const docTemplate = `{
                         }
                     ]
                 },
+                "catalog_warehouses": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.WarehouseBinding"
+                    }
+                },
                 "check_message": {
                     "description": "检测结果消息（错误信息等）",
                     "type": "string"
@@ -23911,6 +23941,12 @@ const docTemplate = `{
                 },
                 "capabilities_view": {
                     "$ref": "#/definitions/github_com_addp_system_internal_models.CapabilitiesView"
+                },
+                "catalog_warehouses": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.WarehouseBinding"
+                    }
                 },
                 "check_message": {
                     "description": "检测结果消息（错误信息等）",
@@ -28892,6 +28928,9 @@ const docTemplate = `{
                 "optional": {
                     "type": "boolean"
                 },
+                "repeated": {
+                    "type": "boolean"
+                },
                 "role": {
                     "type": "string"
                 },
@@ -29500,6 +29539,20 @@ const docTemplate = `{
                     "items": {
                         "type": "integer"
                     }
+                }
+            }
+        },
+        "plugin.WarehouseBinding": {
+            "type": "object",
+            "properties": {
+                "bucket": {
+                    "type": "string"
+                },
+                "prefix": {
+                    "type": "string"
+                },
+                "storage_engine_id": {
+                    "type": "integer"
                 }
             }
         },

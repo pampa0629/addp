@@ -11,6 +11,9 @@ var localeFS embed.FS
 
 // 消息 key 常量
 const (
+	MsgIcebergGrantConflict                          = "system.engine.iceberg_grant_conflict"
+	MsgIcebergBindingManagement                      = "system.engine.iceberg_binding_management"
+	MsgIcebergBindingOverlap                         = "system.engine.iceberg_binding_overlap"
 	MsgSearchContextChanged                          = "system.search.context_changed"
 	MsgInstanceOverviewUnsupported                   = "system.engine.overview_unsupported"
 	MsgInstanceOverviewUnavailable                   = "system.engine.overview_unavailable"

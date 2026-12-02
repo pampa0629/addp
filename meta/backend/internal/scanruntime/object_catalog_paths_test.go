@@ -70,7 +70,11 @@ func (p objectScanTargetProvider) EngineCatalogModel() plugin.EngineCatalogModel
 	return plugin.ObjectCatalogModel()
 }
 func (p objectScanTargetProvider) ListChildren(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath, plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
-	return nil, nil
+	var entries []plugin.EngineCatalogEntry
+	for _, n := range p.items {
+		entries = append(entries, n)
+	}
+	return entries, nil
 }
 func (p objectScanTargetProvider) ResolvePath(_ context.Context, _ plugin.ConnectionInfo, path plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
 	node, ok := p.items[path.StringPath()]
@@ -78,4 +82,27 @@ func (p objectScanTargetProvider) ResolvePath(_ context.Context, _ plugin.Connec
 		return nil, nil
 	}
 	return &node, nil
+}
+
+func TestWarehouseExcludedFromObjectScan(t *testing.T) {
+	const bucket = "lake"
+	store := &commonModels.Engine{ID: 9, CatalogWarehouses: []plugin.WarehouseBinding{{StorageEngineID: 9, Bucket: bucket, Prefix: "sales"}}}
+	provider := objectScanTargetProvider{items: map[string]plugin.EngineCatalogEntry{}}
+	for _, key := range []string{"sales/part.parquet", "sales_old/part.parquet"} {
+		p := plugin.ObjectItemPath(store.ID, bucket, key)
+		provider.items[key] = plugin.EngineCatalogEntry{Role: plugin.EngineCatalogRoleLeaf, Path: p}
+	}
+	got, err := listObjectCatalogLeaves(t.Context(), store, provider, bucket, "", true)
+	if err != nil || len(got) != 1 || got[0].Path.StringPath() != "lake/sales_old/part.parquet" {
+		t.Fatalf("physical scan returned %v, %v", got, err)
+	}
+	for _, raw := range []string{"lake/sales/", "lake/sales/part.parquet"} {
+		if _, err := resolveObjectCatalogTarget(t.Context(), store, provider, raw); err == nil {
+			t.Fatalf("accepted explicit path %s", raw)
+		}
+	}
+	var rt ObjectStorageCatalogRuntime
+	if _, err := rt.ScanLeaf(t.Context(), store, 1, provider.items["sales/part.parquet"], "deep", true); err == nil {
+		t.Fatal("exact leaf escaped the catalog binding")
+	}
 }

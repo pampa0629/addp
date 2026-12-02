@@ -602,3 +602,12 @@ other = "无法确认 CDC 目标库的位点设施或指定表状态"
 
 [system.cdc_target.exists]
 other = "CDC 首次捕获要求目标表名尚未使用"
+
+[system.engine.iceberg_binding_management]
+other = "只有本租户的数据授权管理员可以配置 Iceberg warehouse 绑定。"
+
+[system.engine.iceberg_binding_overlap]
+other = "Catalog {{.Catalog}} 已占用 {{.Bucket}}/{{.Prefix}}，请选择独立的 warehouse 前缀。"
+
+[system.engine.iceberg_grant_conflict]
+other = "底层存储路径 {{.Path}} 已有有效授权。请在该引擎的数据授权页面核对并处理后重试。"

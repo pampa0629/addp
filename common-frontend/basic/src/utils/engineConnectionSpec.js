@@ -49,7 +49,7 @@ export function buildConnectionRules(connectionSpec, connectionInfo, translate) 
     rules[`connection_info.${field.key}`] = [{
       required: true,
       message: translate('storageEngine.valid.requiredField', { field: translate(field.label_key) }),
-      trigger: field.input === 'select' || field.input === 'number' || field.input === 'boolean' ? 'change' : 'blur'
+      trigger: ['select', 'storage_engine', 'number', 'boolean'].includes(field.input) ? 'change' : 'blur'
     }]
   }
   for (const constraint of connectionSpec?.constraints || []) {

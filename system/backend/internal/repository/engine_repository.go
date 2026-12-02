@@ -23,7 +23,7 @@ func NewEngineRepository(db *gorm.DB) *EngineRepository {
 }
 
 func (r *EngineRepository) Create(engine *models.Engine) error {
-	return r.db.Create(engine).Error
+	return r.saveCatalogBinding(engine, func(tx *gorm.DB) error { return tx.Create(engine).Error })
 }
 
 func (r *EngineRepository) GetByID(id uint) (*models.Engine, error) {
@@ -116,24 +116,26 @@ func (r *EngineRepository) Update(engine *models.Engine) error {
 	if engine == nil || engine.ID == 0 || engine.Version < 1 {
 		return ErrEngineVersionConflict
 	}
-	engine.PoolOnlySinceVersion = nil
-	expectedVersion := engine.Version
-	engine.Version = expectedVersion + 1
-	engine.UpdatedAt = time.Now()
-	result := r.db.Model(&models.Engine{}).
-		Where("id = ? AND version = ?", engine.ID, expectedVersion).
-		Select("*").
-		Omit("id", "created_at", "server_version", "server_version_checked_at").
-		Updates(engine)
-	if result.Error != nil {
-		engine.Version = expectedVersion
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		engine.Version = expectedVersion
-		return ErrEngineVersionConflict
-	}
-	return nil
+	return r.saveCatalogBinding(engine, func(tx *gorm.DB) error {
+		engine.PoolOnlySinceVersion = nil
+		expectedVersion := engine.Version
+		engine.Version = expectedVersion + 1
+		engine.UpdatedAt = time.Now()
+		result := tx.Model(&models.Engine{}).
+			Where("id = ? AND version = ?", engine.ID, expectedVersion).
+			Select("*").
+			Omit("id", "created_at", "server_version", "server_version_checked_at").
+			Updates(engine)
+		if result.Error != nil {
+			engine.Version = expectedVersion
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			engine.Version = expectedVersion
+			return ErrEngineVersionConflict
+		}
+		return nil
+	})
 }
 
 // UpdatePoolPolicy preserves the first revision of a continuous run of pool-only edits.
@@ -252,7 +254,7 @@ func (r *EngineRepository) FindByFilters(ctx context.Context, filters map[string
 
 // CreateWithContext 创建资源（带 context）
 func (r *EngineRepository) CreateWithContext(ctx context.Context, engine *models.Engine) error {
-	return r.db.WithContext(ctx).Create(engine).Error
+	return NewEngineRepository(r.db.WithContext(ctx)).Create(engine)
 }
 
 // FindByNameAndTenant 根据名称和租户查找资源

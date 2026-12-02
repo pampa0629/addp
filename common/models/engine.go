@@ -162,6 +162,18 @@ type Engine struct {
 	// 时间戳字段
 	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
 	UpdatedAt time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
+
+	CatalogWarehouses []engineplugin.WarehouseBinding `gorm:"-" json:"catalog_warehouses,omitempty"`
+}
+
+// CatalogOwnsObject applies System's current warehouse ownership projection for Meta scanning.
+func (e *Engine) CatalogOwnsObject(bucket, key string) bool {
+	for _, b := range e.CatalogWarehouses {
+		if b.Contains(e.ID, bucket, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) BeforeCreate(_ *gorm.DB) error {

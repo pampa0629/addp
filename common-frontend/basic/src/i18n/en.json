@@ -112,6 +112,7 @@
   },
   "engine": {
     "term": {
+      "namespace": "Namespace",
       "index": "Index",
       "keyspace": "Key-value dataset"
     }
@@ -1370,6 +1371,14 @@
     }
   },
   "storageEngine": {
+    "icebergUri": "REST Catalog URL",
+    "icebergWarehouse": "Warehouse",
+    "icebergClientID": "OAuth client ID",
+    "icebergClientSecret": "OAuth client secret",
+    "icebergOAuthURI": "OAuth token URL",
+    "icebergOAuthScope": "OAuth scope",
+    "icebergStorageEngine": "Storage engine",
+    "icebergPrefix": "Warehouse prefix",
     "type": "Engine Type",
     "typePlaceholder": "Select engine type",
     "name": "Name",

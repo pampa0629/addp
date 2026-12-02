@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,12 +14,17 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/icebergrest"
 	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	engineselection "github.com/addp/common/engine/selection"
+	commonauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	sysi18n "github.com/addp/system/i18n"
+	"github.com/addp/system/internal/authorization"
+	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/middleware"
 	"github.com/addp/system/internal/models"
+	"github.com/addp/system/internal/repository"
 	"github.com/addp/system/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -79,6 +85,7 @@ func (h *EngineHandler) ListEngineTypes(c *gin.Context) {
 // @Success      200 {object} models.EngineResponse "相同永久身份的幂等注册 | Idempotent registration of the same permanent identity"
 // @Success      201 {object} models.EngineResponse
 // @Failure      400 {object} models.ErrorResponse
+// @Failure      403 {object} models.ErrorResponse "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration"
 // @Failure      409 {object} models.ErrorResponse
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["system.engine.create"]
@@ -98,6 +105,10 @@ func (h *EngineHandler) Create(c *gin.Context) {
 	actorID, tenantID, err := iamTenantUserActor(c)
 	if err != nil {
 		respondIAMError(c, err)
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) && !isWarehouseAdministrator(c, tenantID) {
+		commonapi.RespondError(c, http.StatusForbidden, commoni18n.T(c, sysi18n.MsgIcebergBindingManagement))
 		return
 	}
 	engine, created, err := h.engineService.Create(&req, actorID, tenantID)
@@ -376,7 +387,7 @@ func (h *EngineHandler) GetByID(c *gin.Context) {
 	}
 	var engine *models.Engine
 	if principalType == "service_principal" {
-		engine, err = h.engineService.GetForConnection(id, tenantID)
+		engine, err = h.engineService.GetForServiceDetail(c.Request.Context(), id, tenantID, iamServiceOwnsModule(c, "meta") == nil)
 	} else {
 		engine, err = h.engineService.GetByID(id, tenantID)
 	}
@@ -399,6 +410,7 @@ func (h *EngineHandler) GetByID(c *gin.Context) {
 // @Param        request body models.EngineUpdateRequest true "引擎更新信息 | Engine update info"
 // @Success      200 {object} models.EngineResponse
 // @Failure      400 {object} models.ErrorResponse
+// @Failure      403 {object} models.ErrorResponse "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration"
 // @Failure      404 {object} models.ErrorResponse
 // @Failure      409 {object} models.ErrorResponse
 // @x-addp-auth-mode "permission"
@@ -419,6 +431,9 @@ func (h *EngineHandler) Update(c *gin.Context) {
 	_, tenantID, err := iamTenantUserActor(c)
 	if err != nil {
 		respondIAMError(c, err)
+		return
+	}
+	if req.ConnectionInfo != nil && !h.allowWarehouseConfiguration(c, id, tenantID) {
 		return
 	}
 	engine, err := h.engineService.Update(id, tenantID, &req)
@@ -599,6 +614,7 @@ func (h *EngineHandler) Delete(c *gin.Context) {
 // @Param        request body models.EngineRestoreRequest true "恢复信息 | Restore info"
 // @Success      200 {object} models.EngineResponse
 // @Failure      400 {object} models.ErrorResponse
+// @Failure      403 {object} models.ErrorResponse "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration"
 // @Failure      404 {object} models.ErrorResponse
 // @Failure      409 {object} models.ErrorResponse
 // @x-addp-auth-mode "permission"
@@ -619,6 +635,9 @@ func (h *EngineHandler) Restore(c *gin.Context) {
 		respondIAMError(c, err)
 		return
 	}
+	if !h.allowWarehouseConfiguration(c, id, tenantID) {
+		return
+	}
 	engine, err := h.engineService.Restore(id, tenantID, actorID, &req)
 	if err != nil {
 		h.respondWithResourceError(c, err)
@@ -627,13 +646,47 @@ func (h *EngineHandler) Restore(c *gin.Context) {
 	commonapi.RespondSuccess(c, toEngineResponse(engine))
 }
 
+func isWarehouseAdministrator(c *gin.Context, tenant uint) bool {
+	id := strconv.FormatUint(uint64(tenant), 10)
+	for _, scope := range commonauth.RolePermissionScopes(c, authorization.PermissionSystemEngineAccessDelegationCreate) {
+		if scope.Type == "tenant" && scope.TenantID != nil && *scope.TenantID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Changing a catalog binding changes which objects can be granted independently.
+// Use the existing tenant data-authorization administrator permission.
+func (h *EngineHandler) allowWarehouseConfiguration(c *gin.Context, id, tenant uint) bool {
+	if isWarehouseAdministrator(c, tenant) {
+		return true
+	}
+	engine, err := h.engineService.GetByID(id, tenant)
+	if err != nil {
+		h.respondWithResourceError(c, err)
+		return false
+	}
+	if engine.EngineType == icebergrest.Type {
+		commonapi.RespondError(c, http.StatusForbidden, commoni18n.T(c, sysi18n.MsgIcebergBindingManagement))
+		return false
+	}
+	return true
+}
+
 func (h *EngineHandler) respondWithResourceError(c *gin.Context, err error) {
+	var overlap *repository.WarehouseOverlap
+	var grantConflict *engineaccess.WarehouseGrantConflict
 	switch {
+	case errors.As(err, &grantConflict):
+		commonapi.RespondError(c, http.StatusConflict, commoni18n.TWithData(c, sysi18n.MsgIcebergGrantConflict, map[string]interface{}{"Path": grantConflict.Path}))
+	case errors.As(err, &overlap):
+		commonapi.RespondError(c, http.StatusConflict, commoni18n.TWithData(c, sysi18n.MsgIcebergBindingOverlap, map[string]interface{}{"Catalog": overlap.Catalog, "Bucket": overlap.Bucket, "Prefix": overlap.Prefix}))
 	case errors.Is(err, commonClient.ErrExecutionOwnerUnavailable):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error_code": "execution_owner_unavailable", "error": commoni18n.T(c, commoni18n.MsgAuthorizationServiceUnavailable)})
 	case errors.Is(err, service.ErrResourceNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	case errors.Is(err, service.ErrResourceForbidden):
+	case errors.Is(err, commonapi.ErrForbidden), errors.Is(err, service.ErrResourceForbidden):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 	case errors.Is(err, service.ErrBuiltinResourceImmutable):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -710,6 +763,9 @@ func (h *EngineHandler) TestConnection(c *gin.Context) {
 	_, tenantID, err := iamTenantUserActor(c)
 	if err != nil {
 		respondIAMError(c, err)
+		return
+	}
+	if override != nil && !h.allowWarehouseConfiguration(c, id, tenantID) {
 		return
 	}
 	engine, err := h.engineService.BuildConnectionTestEngine(id, tenantID, override)

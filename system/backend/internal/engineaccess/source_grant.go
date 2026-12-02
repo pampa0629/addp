@@ -82,6 +82,9 @@ func (r *Repository) persistSourceGrant(ctx context.Context, grant *sourceGrant,
 		if err := validateSourceGrantTarget(grant); err != nil {
 			return err
 		}
+		if err := r.checkObjectWarehouse(ctx, grant); err != nil {
+			return err
+		}
 	}
 	if mysql {
 		return mapError(r.persistMySQLSourceGrant(ctx, grant, outcome))

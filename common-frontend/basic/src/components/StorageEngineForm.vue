@@ -40,6 +40,9 @@
           :min="field.min"
           :max="field.max"
         />
+        <el-select v-else-if="field.input === 'storage_engine'" v-model="formState.connection_info[field.key]" filterable>
+          <el-option v-for="engine in storageEngines" :key="engine.id" :label="engine.name" :value="Number(engine.id)" />
+        </el-select>
         <el-select v-else-if="field.input === 'select'" v-model="formState.connection_info[field.key]">
           <el-option
             v-for="option in field.options || []"
@@ -164,6 +167,7 @@ import {
 const { t } = useI18n()
 
 const props = defineProps({
+  storageEngines: { type: Array, default: () => [] },
   modelValue: {
     type: Object,
     default: () => ({})

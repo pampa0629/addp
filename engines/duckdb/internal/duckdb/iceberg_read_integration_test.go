@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/addp/common/engine/plugins/icebergrest"
+	"github.com/google/uuid"
 )
 
 func TestIcebergSnapshotReads(t *testing.T) {
@@ -61,9 +62,14 @@ func TestIcebergSnapshotReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := catalog.LoadReadLease(ctx, icebergrest.Identifier{Namespace: []string{"science"}, Name: "observations"})
+	approved, err := uuid.Parse(reader["table_uuid"])
 	if err != nil {
 		t.Fatal(err)
+	}
+	id := icebergrest.Identifier{Namespace: []string{"science"}, Name: "observations"}
+	lease, err := catalog.LoadReadLease(ctx, id, approved, nil)
+	if err != nil || lease.Version.SnapshotID != versions.Last {
+		t.Fatalf("current version: %v", err)
 	}
 	if err = mountIcebergReadLease(ctx, conn, lease, os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), "us-east-1", false); err != nil {
 		t.Fatal(err)
@@ -77,7 +83,11 @@ func TestIcebergSnapshotReads(t *testing.T) {
 		{versions.FirstMetadata, versions.First, "station", []string{"A", "B"}},
 		{versions.Metadata, versions.Last, "name", []string{"A"}},
 	} {
-		rows, err := conn.QueryContext(ctx, "SELECT "+tc.field+" FROM iceberg_scan(?,snapshot_from_id=?) ORDER BY 1", tc.metadata, tc.snapshot)
+		bound, err := catalog.LoadReadLease(ctx, id, approved, &icebergrest.ReadVersion{SnapshotID: tc.snapshot, MetadataLocation: tc.metadata})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := conn.QueryContext(ctx, "SELECT "+tc.field+" FROM iceberg_scan(?,snapshot_from_id=?) ORDER BY 1", bound.Version.MetadataLocation, bound.Version.SnapshotID)
 		if err != nil {
 			t.Fatal(err)
 		}

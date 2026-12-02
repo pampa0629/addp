@@ -2,6 +2,7 @@ package scanruntime
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/addp/common/engine/plugin"
@@ -38,6 +39,9 @@ func listObjectCatalogLeaves(
 	bucketName, prefix string,
 	recursive bool,
 ) ([]plugin.EngineCatalogEntry, error) {
+	if resource.CatalogOwnsObject(bucketName, prefix) {
+		return nil, nil
+	}
 	nodes, err := catalogProvider.ListChildren(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), plugin.ObjectDirectoryPath(resource.ID, bucketName, prefix), plugin.ListOptions{Recursive: recursive})
 	if err != nil {
 		return nil, err
@@ -45,7 +49,7 @@ func listObjectCatalogLeaves(
 
 	objects := make([]plugin.EngineCatalogEntry, 0, len(nodes))
 	for _, node := range nodes {
-		if node.Role == plugin.EngineCatalogRoleLeaf {
+		if node.Role == plugin.EngineCatalogRoleLeaf && !resource.CatalogOwnsObject(bucketName, strings.TrimPrefix(node.Path.StringPath(), bucketName+"/")) {
 			objects = append(objects, node)
 		}
 	}
@@ -60,6 +64,9 @@ func resolveObjectCatalogTarget(
 ) (objectCatalogPathTarget, error) {
 	bucketName, objectPath := metapath.SplitObjectPath(rawPath)
 	target := objectCatalogPathTarget{Bucket: bucketName}
+	if objectPath != "" && resource.CatalogOwnsObject(bucketName, strings.TrimSuffix(objectPath, "/")) {
+		return target, fmt.Errorf("storage path belongs to a catalog warehouse")
+	}
 	if bucketName == "" {
 		return target, nil
 	}

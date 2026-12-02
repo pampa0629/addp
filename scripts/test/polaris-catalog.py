@@ -74,4 +74,4 @@ if sys.argv[1] == "reader":
         "type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "type": "long", "required": True}]},
         "properties": {"format-version": "2"}})
     receipt.write_text(json.dumps({"client_id": credentials["clientId"], "client_secret": credentials["clientSecret"],
-                                   "sibling": sibling["metadata-location"]}))
+                                   "sibling": sibling["metadata-location"], "table_uuid": metadata["table-uuid"]}))

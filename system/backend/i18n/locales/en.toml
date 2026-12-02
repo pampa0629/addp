@@ -602,3 +602,12 @@ other = "CDC target check unavailable"
 
 [system.cdc_target.exists]
 other = "database CDC initial snapshot target table must not already exist"
+
+[system.engine.iceberg_binding_management]
+other = "Only tenant data authorization administrators can configure an Iceberg warehouse binding."
+
+[system.engine.iceberg_binding_overlap]
+other = "Catalog {{.Catalog}} already occupies {{.Bucket}}/{{.Prefix}}. Choose a non-overlapping warehouse prefix."
+
+[system.engine.iceberg_grant_conflict]
+other = "An active grant covers storage path {{.Path}}. Resolve it in the storage engine authorization page before retrying."

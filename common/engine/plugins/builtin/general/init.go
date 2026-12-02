@@ -10,6 +10,7 @@ import (
 	_ "github.com/addp/common/engine/plugins/gaussdb"
 	_ "github.com/addp/common/engine/plugins/hdfs"
 	_ "github.com/addp/common/engine/plugins/highgo"
+	_ "github.com/addp/common/engine/plugins/icebergrest"
 	_ "github.com/addp/common/engine/plugins/kafka"
 	_ "github.com/addp/common/engine/plugins/kingbase"
 	_ "github.com/addp/common/engine/plugins/minio"

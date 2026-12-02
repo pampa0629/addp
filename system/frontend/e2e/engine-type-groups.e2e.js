@@ -37,7 +37,7 @@ const descriptors = [
   descriptor('kafka', 'Apache Kafka', 'event_stream', 9092)
 ]
 
-async function fixture(page, language = 'zh-cn', typeDescriptors = descriptors, engineFacts = {}) {
+async function fixture(page, language = 'zh-cn', typeDescriptors = descriptors, engineFacts = {}, extraPermissions = []) {
   const writes = []
   // List refreshes also update the open detail projection: both endpoints must
   // describe the same immutable engine type and current instance facts.
@@ -59,7 +59,7 @@ async function fixture(page, language = 'zh-cn', typeDescriptors = descriptors, 
     if (path.endsWith('/auth/context')) return reply({ principal: { id: '1', principal_type: 'user' },
       context: { type: 'tenant', tenant_id: '2', tenant_membership_id: '4' },
       authorization: { role_assignments: [{ scope: { type: 'tenant', tenant_id: '2' },
-        permissions: ['system.engine.read', 'system.engine.create', 'system.engine.update'] }] } })
+        permissions: ['system.engine.read', 'system.engine.create', 'system.engine.update', ...extraPermissions] }] } })
     if (request.method() !== 'GET') writes.push({ path, body: request.postDataJSON() })
     if (path.endsWith('/engine-types')) return reply(typeDescriptors)
     if (path.endsWith('/engines') && request.method() === 'POST') {
@@ -301,4 +301,20 @@ test('compute registration uses Master fields and never offers a metadata scan',
   expect(writes[0].body.connection_info).toEqual({ host: 'localhost', port: 7077, web_ui_url: 'http://localhost:18088' })
   expect(writes[0].body).not.toHaveProperty('scan_config')
   await expect(page.getByText(/扫描计划同步失败/)).toHaveCount(0)
+})
+
+test('Iceberg warehouse registration selects the named storage engine and submits its numeric ID', async ({ page }) => {
+  const catalog = { ...descriptor('iceberg_rest', 'Iceberg REST Catalog', 'tabular'), connection_spec: {
+    fields: [{ key: 'storage_engine_id', label_key: 'storageEngine.icebergStorageEngine', input: 'storage_engine', required: true }]
+  } }
+  const writes = await fixture(page, 'zh-cn', [catalog], { engine_type: 'minio', name: '科研对象存储' },
+    ['system.engine_access_delegation.create'])
+  await page.getByRole('button', { name: '注册通用引擎', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '新建通用引擎', exact: true })
+  await sidebar(dialog).getByRole('button', { name: 'Iceberg REST Catalog' }).click()
+  await dialog.locator('.el-form-item').filter({ hasText: /^名称/ }).getByRole('textbox').fill('实验湖仓')
+  await dialog.locator('.el-form-item').filter({ hasText: '底层存储引擎' }).locator('.el-select__wrapper').click()
+  await page.getByRole('option', { name: '科研对象存储' }).click()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect.poll(() => writes.find(w => w.path.endsWith('/engines'))?.body.connection_info.storage_engine_id).toBe(2)
 })

@@ -225,19 +225,28 @@ func (c *Catalog) Tables(ctx context.Context, ns []string) ([]Identifier, error)
 	return entries, nil
 }
 
+type snapshotRef struct {
+	ID int64 `json:"snapshot-id"`
+}
+type metadataLogEntry struct {
+	Location string `json:"metadata-file"`
+}
+
 // Table projects native catalog facts only. LoadTable may also return temporary
 // credentials and reader configuration, which must never enter metadata storage.
 type Table struct {
 	MetadataLocation string `json:"metadata-location"`
 	Metadata         struct {
-		Version  int               `json:"format-version"`
-		UUID     uuid.UUID         `json:"table-uuid"`
-		Location string            `json:"location"`
-		Snapshot *int64            `json:"current-snapshot-id"`
-		SchemaID int               `json:"current-schema-id"`
-		Schemas  []json.RawMessage `json:"schemas"`
-		SpecID   int               `json:"default-spec-id"`
-		Specs    []json.RawMessage `json:"partition-specs"`
+		Version     int                `json:"format-version"`
+		UUID        uuid.UUID          `json:"table-uuid"`
+		Location    string             `json:"location"`
+		Snapshot    *int64             `json:"current-snapshot-id"`
+		Snapshots   []snapshotRef      `json:"snapshots"`
+		MetadataLog []metadataLogEntry `json:"metadata-log"`
+		SchemaID    int                `json:"current-schema-id"`
+		Schemas     []json.RawMessage  `json:"schemas"`
+		SpecID      int                `json:"default-spec-id"`
+		Specs       []json.RawMessage  `json:"partition-specs"`
 	} `json:"metadata"`
 }
 
