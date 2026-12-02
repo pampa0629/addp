@@ -428,10 +428,17 @@ func TestLineWorkflowDiagnosticSurvivesObservationWithOnlyFixedContext(t *testin
 		{"raster_sample_lines", "operator_raster_line_sample_spacing", "spacing_metres", ""},
 		{"raster_sample_lines", "operator_raster_sample_alpha", "band", ""},
 		{"raster_sample_points", "operator_raster_sample_method", "method", ""},
+		{"raster_interpolate_idw", "operator_raster_idw_radius", "radius_metres", ""},
+		{"raster_interpolate_idw", "operator_raster_idw_grid", "reference_raster", ""},
+		{"raster_point_density", "operator_raster_point_density_weight", "input_gdf", ""},
+		{"raster_line_density", "operator_raster_line_density_crs", "", ""},
 		{"raster_vector_zonal_statistics", "operator_vector_zonal_weight_grid", "weights_raster", ""},
 		{"raster_vector_zonal_statistics", "operator_vector_zonal_summary_percentiles", "percentiles", ""},
 	} {
-		operator := map[string]interface{}{"node_index": 1, "operator_id": tc.id, "parameter": tc.parameter}
+		operator := map[string]interface{}{"node_index": 1, "operator_id": tc.id}
+		if tc.parameter != "" {
+			operator["parameter"] = tc.parameter
+		}
 		if tc.field != "" {
 			operator["field"] = tc.field
 		}

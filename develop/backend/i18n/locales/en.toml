@@ -451,6 +451,90 @@ other = "Lines and raster require the same explicit two-dimensional projected CR
 [develop.workflow.operator_raster_line_sample_numeric]
 other = "Line sampling length, chainage or coordinates exceed finite Float64 range; nonzero distances and distinct chainages must remain representable"
 
+[develop.workflow.operator_raster_idw_power]
+other = "IDW distance power must be the integer 1, 2 or 3, excluding booleans"
+
+[develop.workflow.operator_raster_idw_max_points]
+other = "IDW maximum support count must be a positive integer, excluding booleans; omit it for unlimited support"
+
+[develop.workflow.operator_raster_idw_point_counts]
+other = "IDW maximum support count must not be less than minimum support count"
+
+[develop.workflow.operator_raster_idw_min_points]
+other = "IDW minimum support count must be a positive integer, excluding booleans"
+
+[develop.workflow.operator_raster_idw_radius]
+other = "IDW search radius must be a finite positive number of metres, excluding booleans"
+
+[develop.workflow.operator_raster_idw_gdf]
+other = "IDW requires a GeoDataFrame with an active geometry column and unique columns"
+
+[develop.workflow.operator_raster_idw_field]
+other = "IDW requires an explicit existing non-geometry numeric field"
+
+[develop.workflow.operator_raster_idw_geometry]
+other = "IDW requires non-empty valid finite XY two-dimensional Points"
+
+[develop.workflow.operator_raster_idw_duplicate]
+other = "IDW forbids duplicate XY coordinates, including duplicate points with equal values"
+
+[develop.workflow.operator_raster_idw_value]
+other = "IDW samples must be finite non-boolean real numbers with integers exactly representable as Float64"
+
+[develop.workflow.operator_raster_idw_crs]
+other = "IDW points and template must share an explicit two-dimensional projected CRS with equal known horizontal linear units"
+
+[develop.workflow.operator_raster_idw_grid]
+other = "IDW template requires a complete finite invertible affine grid"
+
+[develop.workflow.operator_raster_point_density_weight_field]
+other = "Point density weight field must name an existing non-geometry numeric column"
+
+[develop.workflow.operator_raster_point_density_weight]
+other = "Point density weights must be finite non-boolean nonnegative real numbers; missing values cannot be skipped"
+
+[develop.workflow.operator_raster_point_density_method]
+other = "Point density method must be uniform or quartic"
+
+[develop.workflow.operator_raster_point_density_radius]
+other = "Point density search radius must be a finite positive number of metres, excluding booleans"
+
+[develop.workflow.operator_raster_point_density_gdf]
+other = "Point density requires a GeoDataFrame with unique columns and an active geometry column"
+
+[develop.workflow.operator_raster_point_density_geometry]
+other = "Point density requires non-empty valid finite XY two-dimensional Points"
+
+[develop.workflow.operator_raster_point_density_crs]
+other = "Point density points and template must share an explicit two-dimensional projected CRS with equal known horizontal linear units"
+
+[develop.workflow.operator_raster_point_density_grid]
+other = "Point density template requires a complete finite invertible affine grid"
+
+[develop.workflow.operator_raster_line_density_weight_field]
+other = "Line density weight field must name an existing non-geometry numeric column"
+
+[develop.workflow.operator_raster_line_density_weight]
+other = "Line density weights must be finite non-boolean nonnegative real numbers; missing values cannot be skipped"
+
+[develop.workflow.operator_raster_line_density_method]
+other = "Line density method must be uniform or quartic"
+
+[develop.workflow.operator_raster_line_density_radius]
+other = "Line density search radius must be a finite positive number of metres, excluding booleans"
+
+[develop.workflow.operator_raster_line_density_gdf]
+other = "Line density requires a GeoDataFrame with unique columns and an active geometry column"
+
+[develop.workflow.operator_raster_line_density_geometry]
+other = "Line density requires non-empty valid finite XY two-dimensional LineStrings or MultiLineStrings with positive length in every component"
+
+[develop.workflow.operator_raster_line_density_crs]
+other = "Line density lines and template must share an explicit two-dimensional projected CRS with equal known horizontal linear units"
+
+[develop.workflow.operator_raster_line_density_grid]
+other = "Line density template requires a complete finite invertible affine grid"
+
 [develop.workflow.operator_vector_zonal_summary_crs_missing]
 other = "CRS must be explicit and non-empty"
 

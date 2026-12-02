@@ -54,7 +54,13 @@ def test_exact_bilingual_failures_publish_nothing_and_remove_workspaces(complete
   return original(operator,params)
  monkeypatch.setattr(workflow_engine,'_execute_operator',track)
  with pytest.raises(WorkflowExecutionError)as error:GeoPythonWorkflowRunner(language=language).execute(dag)
- assert error.value.error_code=='EXECUTION_FAILED'and str(error.value)=='任务 interpolate 执行失败: '+m.MESSAGES[problem][language=='en']
+ assert error.value.error_code=='INVALID_PARAMS'and str(error.value)=='任务 interpolate 执行失败: '+m.MESSAGES[problem][language=='en']
+ diagnostic=error.value.diagnostic
+ assert diagnostic['schema_version']=='addp.execution-failure/v3'and diagnostic['stage']=='execution'
+ assert diagnostic['reason'].startswith('operator_raster_idw_')
+ node_index,=(i for i,task in enumerate(dag['tasks'],1)if task['id']=='interpolate')
+ assert diagnostic['operator']['node_index']==node_index
+ assert diagnostic['operator']['operator_id']=='raster_interpolate_idw'and 'field'not in diagnostic['operator']
  assert work and all(not w.exists()for w in work)and not target.exists()and list(tmp_path.iterdir())==[]
  assert f.verify(root,list(f.CASES),expected)['sources']==initial['sources']
 

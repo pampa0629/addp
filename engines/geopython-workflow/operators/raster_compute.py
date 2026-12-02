@@ -1422,8 +1422,15 @@ _IDW_MESSAGES = {
 }
 
 
+def _continuous_surface_error(messages, reason_prefix, code):
+    message = messages[code][_DISK_LANGUAGE.get() == 'en']
+    if code in ('write', 'result'):
+        return ValueError(message)
+    return OperatorInputError(reason_prefix + code, message)
+
+
 def _idw_error(code):
-    return ValueError(_IDW_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
+    return _continuous_surface_error(_IDW_MESSAGES, 'operator_raster_idw_', code)
 
 
 def _point_radius(radius_metres, error):
@@ -1689,7 +1696,7 @@ _POINT_DENSITY_MESSAGES = {
 
 
 def _point_density_error(code):
-    return ValueError(_POINT_DENSITY_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
+    return _continuous_surface_error(_POINT_DENSITY_MESSAGES, 'operator_raster_point_density_', code)
 
 
 def _point_density_value(mass, area):
@@ -1776,7 +1783,7 @@ _LINE_DENSITY_MESSAGES = {
 
 
 def _line_density_error(code):
-    return ValueError(_LINE_DENSITY_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
+    return _continuous_surface_error(_LINE_DENSITY_MESSAGES, 'operator_raster_line_density_', code)
 
 
 def _line_density_parts(geometries):

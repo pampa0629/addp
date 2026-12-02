@@ -19,6 +19,10 @@ test('failure diagnostics use only closed shared vocabulary in both languages', 
       assert.ok(messages.reasons[reason])
       assert.ok(messages.actions[reason])
     }
+    for (const [operator, , parameter] of operatorInputRules.filter(([operator]) => operator.startsWith('raster_'))) {
+      assert.ok(messages.operatorNames[operator])
+      if (parameter) assert.ok(messages.operatorParameters[parameter])
+    }
   }
   const presentation = executionFailurePresentation({ code: 'develop.query.snapshot_invalid', message: 'secret runtime body',
     diagnostic: { schema_version: 'addp.execution-failure/v3', stage: 'validation', reason: 'query_template_invalid' } }, key => key)
@@ -154,7 +158,7 @@ test('protection refusals remain distinct from data permissions without exposing
 test('operator input contract matches the canonical runtime tuples and rejects unproven fields', () => {
   const source = read('../../../common-python/addp_common/workflow_runtime/errors.py')
   const canonical = [...source.matchAll(/\('([^']+)', '([^']+)', '([^']*)'\): '([^']*)'/g)].map(match => [match[1],match[2],match[4],match[3]])
-  assert.equal(canonical.length, 198)
+  assert.equal(canonical.length, 283)
   const actual = operatorInputRules.map(rule => [...rule])
   assert.deepEqual(actual.sort(), canonical.sort())
   for (const [operator_id, reason, parameter, field] of canonical) {

@@ -366,6 +366,66 @@ func (o *WorkflowOperatorFailure) Valid(reason string) bool {
 			ok = true
 		}
 
+	case "raster_interpolate_idw":
+		switch reason {
+		case "operator_raster_idw_power":
+			parameter, ok = "power", true
+		case "operator_raster_idw_max_points":
+			parameter, ok = "max_points", true
+		case "operator_raster_idw_point_counts",
+			"operator_raster_idw_crs":
+			ok = true
+		case "operator_raster_idw_min_points":
+			parameter, ok = "min_points", true
+		case "operator_raster_idw_radius":
+			parameter, ok = "radius_metres", true
+		case "operator_raster_idw_gdf",
+			"operator_raster_idw_geometry",
+			"operator_raster_idw_duplicate",
+			"operator_raster_idw_value":
+			parameter, ok = "input_gdf", true
+		case "operator_raster_idw_field":
+			parameter, ok = "field", true
+		case "operator_raster_idw_grid":
+			parameter, ok = "reference_raster", true
+		}
+
+	case "raster_point_density":
+		switch reason {
+		case "operator_raster_point_density_weight_field":
+			parameter, ok = "weight_field", true
+		case "operator_raster_point_density_weight",
+			"operator_raster_point_density_gdf",
+			"operator_raster_point_density_geometry":
+			parameter, ok = "input_gdf", true
+		case "operator_raster_point_density_method":
+			parameter, ok = "method", true
+		case "operator_raster_point_density_radius":
+			parameter, ok = "radius_metres", true
+		case "operator_raster_point_density_crs":
+			ok = true
+		case "operator_raster_point_density_grid":
+			parameter, ok = "reference_raster", true
+		}
+
+	case "raster_line_density":
+		switch reason {
+		case "operator_raster_line_density_weight_field":
+			parameter, ok = "weight_field", true
+		case "operator_raster_line_density_weight",
+			"operator_raster_line_density_gdf",
+			"operator_raster_line_density_geometry":
+			parameter, ok = "input_gdf", true
+		case "operator_raster_line_density_method":
+			parameter, ok = "method", true
+		case "operator_raster_line_density_radius":
+			parameter, ok = "radius_metres", true
+		case "operator_raster_line_density_crs":
+			ok = true
+		case "operator_raster_line_density_grid":
+			parameter, ok = "reference_raster", true
+		}
+
 	case "raster_vector_zonal_statistics":
 		switch reason {
 		case "operator_vector_zonal_summary_crs_missing",

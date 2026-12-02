@@ -260,7 +260,7 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 四套 IDW 使用 NFS GeoPackage 点源和自包含 NFS TIFF 模板，同一受控执行按完整 DataItem 逐源封存，`raster_save` 的新建 COG 目标走独立批准、无覆盖提交和正式扫描。混合执行实现固定于 `617135d3`，Linux 与数据库门禁已通过。四套 Hosted 仍待适配实际批准、发布回执与本次血缘，继续沿原用例及授权范围。[受控文件授权](../../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写) · [固定 Linux 全量](https://github.com/pampa0629/addp/actions/runs/46227028155/job/141234288084)及 [IAM／Develop 数据库门禁](https://github.com/pampa0629/addp/actions/runs/46227028104)
 
-**四套 IDW 共用。** 沿[入口与节点拒绝判据](#邻域参数与专项范围)，节点为 `interpolate`。归档原 COG、全源、冻结只读期望、大小／SHA-256、入口原响应和当轮 Develop／Monitor 原终态。期望文件名须可归档，绑定本轮，核原字节，拒可写／已变缓存。基础专项另拒重复列。
+**四套 IDW 共用。** 沿[入口与节点拒绝判据](#邻域参数与专项范围)，节点为 `interpolate`。节点输入拒绝须核 `INVALID_PARAMS`、v3 实际节点／原因／参数和冻结语言。四套共 180 次节点拒绝已用真实 Native 输入逐次核原文、源摘要和零产物。归档原 COG、全源、冻结只读期望、大小／SHA-256、入口原响应和当轮 Develop／Monitor 原终态。期望文件名须可归档，绑定本轮，核原字节，拒可写／已变缓存。基础专项另拒重复列。
 
 `raster-interpolate-idw-persistence`，`make test-raster-interpolate-idw-online-runner`。四套沿[共同要求](#邻域与-idw-专项共同要求)，限 4 CPU／2 GiB／无额外 swap。点源、模板分别核内外血缘；模板只供网格及 CRS，隔离数据、NoData、mask、alpha 和 scale-offset。独立 oracle 以原坐标、仿射及 CRS 单位核精确米制距离，禁产品插值、索引或 GDAL 插值。平方反比用 Fraction 穷举，其他幂次见专节。难固定的非法网格、非标准 JSON、混合类型、极限／注入限 Native。
 

@@ -213,6 +213,8 @@ Manifest 固定 `schema_version=addp.workflow.private-files/v2`，包含十进�
 
 矢量面分区统计（`raster_vector_zonal_statistics`）按同一契约报告分类频数、百分位、外部权重和面积权重的已知输入拒绝。波段与数据源按实际角色绑定，统计列冲突绑定 `input_gdf`，跨输入 CRS 或互斥关系省略 `parameter`。输出字段仍由固定原因及登记参数描述。Develop 按冻结提交语言解析原节点消息，完整组合以 OpenAPI 的 `WorkflowInputDiagnostic` 为准。
 
+IDW、点密度和线密度的参数与源数据拒绝使用同一节点诊断。半径、方法、支撑点数及距离幂次绑定各自参数，样本值、重复点和几何问题绑定 `input_gdf`，模板网格问题绑定 `reference_raster`。跨输入 CRS 或支撑点上下限冲突省略 `parameter`。原生块写入和结果数值极限沿原执行错误。完整绑定以 OpenAPI 的 `WorkflowInputDiagnostic` 为准。
+
 ## 标准错误码
 
 扩展工作流引擎返回失败时应使用对应的 HTTP 4xx/5xx 状态码，并在响应体中提供 `status="failed"`、`error_code` 和 `error`。调用方仍必须把标准响应体中的 `status="failed"` 或 `status="error"` 视为失败，即使运行时错误地返回了 HTTP 2xx；不得仅凭 HTTP 2xx 将工作流或 direct 调用标记为成功。

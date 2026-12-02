@@ -451,6 +451,90 @@ other = "线与栅格须具有相同明确的二维投影CRS及相同已知有�
 [develop.workflow.operator_raster_line_sample_numeric]
 other = "沿线采样长度、里程或坐标超出有限Float64范围，非零距离及不同里程须可区分"
 
+[develop.workflow.operator_raster_idw_power]
+other = "IDW距离幂次必须为非布尔整数1、2或3"
+
+[develop.workflow.operator_raster_idw_max_points]
+other = "IDW最多支撑点数必须为非布尔正整数，省略时不限"
+
+[develop.workflow.operator_raster_idw_point_counts]
+other = "IDW最多支撑点数不得小于最少支撑点数"
+
+[develop.workflow.operator_raster_idw_min_points]
+other = "IDW最少支撑点数必须为非布尔正整数"
+
+[develop.workflow.operator_raster_idw_radius]
+other = "IDW搜索半径必须为有限正米数且不能为布尔值"
+
+[develop.workflow.operator_raster_idw_gdf]
+other = "IDW需要具有活动几何列且列名唯一的GeoDataFrame"
+
+[develop.workflow.operator_raster_idw_field]
+other = "IDW必须显式选择一个现有非几何数值字段"
+
+[develop.workflow.operator_raster_idw_geometry]
+other = "IDW仅接受非空、有效、有限XY的二维Point"
+
+[develop.workflow.operator_raster_idw_duplicate]
+other = "IDW不允许重复XY坐标，包括相同数值的重复点"
+
+[develop.workflow.operator_raster_idw_value]
+other = "IDW样本必须为有限非布尔实数，整数须能由Float64精确表示"
+
+[develop.workflow.operator_raster_idw_crs]
+other = "IDW点和模板必须具有相同的明确二维投影CRS及相同已知水平线性单位"
+
+[develop.workflow.operator_raster_idw_grid]
+other = "IDW模板必须具有有限可逆的完整仿射网格"
+
+[develop.workflow.operator_raster_point_density_weight_field]
+other = "点密度权重字段必须显式选择现有非几何数值列名"
+
+[develop.workflow.operator_raster_point_density_weight]
+other = "点密度权重必须为有限非布尔非负实数，缺失值不可跳过"
+
+[develop.workflow.operator_raster_point_density_method]
+other = "点密度方法必须为uniform或quartic"
+
+[develop.workflow.operator_raster_point_density_radius]
+other = "点密度搜索半径必须为有限非布尔正米数"
+
+[develop.workflow.operator_raster_point_density_gdf]
+other = "点密度需要列名唯一且具有活动几何列的GeoDataFrame"
+
+[develop.workflow.operator_raster_point_density_geometry]
+other = "点密度仅接受非空、有效、有限XY的二维Point"
+
+[develop.workflow.operator_raster_point_density_crs]
+other = "点密度点与模板必须具有相同的明确二维投影CRS及相同已知水平线性单位"
+
+[develop.workflow.operator_raster_point_density_grid]
+other = "点密度模板必须具有有限可逆的完整仿射网格"
+
+[develop.workflow.operator_raster_line_density_weight_field]
+other = "线密度权重字段必须显式选择现有非几何数值列名"
+
+[develop.workflow.operator_raster_line_density_weight]
+other = "线密度权重必须为有限非布尔非负实数，缺失值不可跳过"
+
+[develop.workflow.operator_raster_line_density_method]
+other = "线密度方法必须为uniform或quartic"
+
+[develop.workflow.operator_raster_line_density_radius]
+other = "线密度搜索半径必须为有限非布尔正米数"
+
+[develop.workflow.operator_raster_line_density_gdf]
+other = "线密度需要列名唯一且具有活动几何列的GeoDataFrame"
+
+[develop.workflow.operator_raster_line_density_geometry]
+other = "线密度仅接受非空、有效、有限XY且每个分量具有正长度的二维LineString或MultiLineString"
+
+[develop.workflow.operator_raster_line_density_crs]
+other = "线密度线与模板必须具有相同的明确二维投影CRS及相同已知水平线性单位"
+
+[develop.workflow.operator_raster_line_density_grid]
+other = "线密度模板必须具有有限可逆的完整仿射网格"
+
 [develop.workflow.operator_vector_zonal_summary_crs_missing]
 other = "CRS must be explicit and non-empty"
 
