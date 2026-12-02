@@ -139,7 +139,7 @@ def verify_multicluster():
     engines = {key: {'id': key, 'version': 1, 'tenant_id': 7, 'engine_type': 'spark', 'name': 'Cluster ' + str(key),
                     'connection_info': {'host': host, 'port': 7077, 'web_ui_url': 'http://' + host + ':8080'}}
                for key, host in hosts.items()}
-    engines[11] = {'id': 11, 'version': 1, 'tenant_id': 7, 'engine_type': 'postgresql', 'name': 'Business PostgreSQL',
+    engines[11] = {'id': 11, 'version': 7, 'tenant_id': 7, 'engine_type': 'postgresql', 'name': 'Business PostgreSQL',
                    'connection_info': {'host': 'postgres', 'port': 5432, 'database': 'addp_test',
                                        'user': 'reader', 'password': 'admission-reader-only'}}
     context = AuthorizationContext(principal_id=19, principal_type='service_principal',
@@ -236,7 +236,11 @@ def verify_multicluster():
             assert response.status_code == 400 and response.json['error_code'] == 'query_source_not_supported', response.json
             return None
         assert response.status_code == 201, response.json
-        assert set(response.json) == {'query_id', 'sources', 'engine_read_scope', 'read_set'}, response.json
+        assert set(response.json) == {'query_id', 'target_engine_version', 'sources', 'engine_read_scope', 'read_set'}, response.json
+        assert response.json['target_engine_version'] == str(engines[key]['version'])
+        assert response.json['sources'] == [
+            {'engine_id': 11, 'engine_type': 'postgresql', 'version': str(engines[11]['version'])}
+        ]
         return response.json['query_id']
 
     def execute(query_id):
