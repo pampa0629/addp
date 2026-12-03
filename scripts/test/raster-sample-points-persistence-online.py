@@ -140,14 +140,14 @@ class SamplingFilePublication:
         if observed != {'preparation': sorted(preparation), 'production': sorted(production)}:
             raise SuiteError(message)
 
-    def prepare(self, scopes):
+    def prepare(self, scopes, *, expires_at=None):
         scan = support.wait_for_meta_scan(self.issuer, self.engine, time.monotonic()+self.remaining(),
                                           depth='basic', scope={'targets': list(scopes.values())})
         self.evidence['source_scan'] = scan
         self.write()
         for name in scopes:
             self.evidence['source_grants'][name] = self.grants.grant(
-                self.engine, name, file_format='tiff' if name in self.fixture.RASTERS else 'geopackage')
+                self.engine, name, file_format='tiff' if name in self.fixture.RASTERS else 'geopackage', expires_at=expires_at)
             self.file_fingerprints[name] = self.evidence['source_grants'][name]['item_fingerprint']
             self.write()
         return scan

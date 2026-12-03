@@ -387,7 +387,7 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
             raise MetadataGrantError(phase, 'read_observation_invalid')
         return response.payload
 
-    def grant(self, engine, full_name, *, storage='nfs', file_format=None):
+    def grant(self, engine, full_name, *, storage='nfs', file_format=None, expires_at=None):
         if file_format is None:
             file_format = {'nfs': 'geopackage', 'minio': 'geojson'}.get(storage)
         target = self.target(engine, full_name, storage)
@@ -407,6 +407,8 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
         body = dict(request_id=command, catalog_path=target, item_fingerprint=fingerprint,
                     expected_boundary_hash=facts['boundary_hash'], recipient_type='user', recipient_id=self.recipient,
                     action='read', expiry_mode='until_revoked', reason=f'Disposable Online exact {file_format} source read')
+        if expires_at is not None:
+            body.update(expiry_mode='at_time', expires_at=expires_at.isoformat())
         pending = dict(engine=engine, request_id=command, target=target, confirmed=False)
         self.pending.append(pending)
         self.checkpoint()
@@ -414,7 +416,16 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
         receipt = self.authorizer.request('POST', f'/api/v1/system/engines/{engine}/access_grants', (201,), body).payload
         expected = {k:body[k] for k in ('request_id', 'catalog_path', 'item_fingerprint', 'recipient_type', 'recipient_id', 'action', 'expiry_mode')}
         expected.update(engine_id=str(engine), boundary_hash=facts['boundary_hash'], file_composition=composition,
-                        approval_mode='independent', operator_principal_id=self.operator, revocation=None, expires_at=None)
+                        approval_mode='independent', operator_principal_id=self.operator, revocation=None)
+        if expires_at is None:
+            expected['expires_at'] = None
+        else:
+            try:
+                observed_expiry = datetime.fromisoformat(receipt['expires_at'].replace('Z', '+00:00'))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                raise MetadataGrantError('receipt_validate', 'read_expiry_mismatch') from None
+            if observed_expiry != expires_at:
+                raise MetadataGrantError('receipt_validate', 'read_expiry_mismatch')
         if (not isinstance(receipt, dict) or any(receipt.get(k) != v for k,v in expected.items())
             or receipt.get('node_recursive') is not None or receipt.get('metadata_target') or receipt.get('scope')):
             raise MetadataGrantError('receipt_validate', 'file_boundary_mismatch')

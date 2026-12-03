@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib
 import json
@@ -52,6 +53,7 @@ class NewHostedWorkflowTest(unittest.TestCase):
     def test_full_matrix_16_success_56_failures_1032_checks_and_cleanup(self):
         client=Client();calls=[]
         def worker(*args): calls.append((args[2],list(args[3]))); return physical(*args)
+        began = datetime.now(timezone.utc)
         report=self.run_case(client,worker)
         self.assertEqual((len(report['cases']),len(report['failed_parameters']),report['full_target_checks'],report['physical_verification_calls']),(16,56,1032,73))
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),1032)
@@ -60,6 +62,13 @@ class NewHostedWorkflowTest(unittest.TestCase):
         self.assertEqual(len(client.approval),54)
         publication=json.loads((self.root/'evidence/raster-sample-lines-publication.json').read_bytes())
         self.assertEqual(len(publication['productions']),16)
+        self.assertEqual(set(publication['source_grants']), set(m.fixture.SOURCES))
+        self.assertEqual({grant['action'] for grant in publication['source_grants'].values()}, {'read'})
+        self.assertEqual({grant['expiry_mode'] for grant in publication['source_grants'].values()}, {'at_time'})
+        expiry, = {grant['expires_at'] for grant in publication['source_grants'].values()}
+        deadline = datetime.fromisoformat(expiry)
+        self.assertGreater(deadline, began)
+        self.assertLessEqual(deadline, datetime.now(timezone.utc) + timedelta(seconds=600))
         self.assertEqual(len(publication['revocations']),92)
         self.assertFalse(publication['pending'])
         self.assertEqual(report['grant_cleanup'],'passed')

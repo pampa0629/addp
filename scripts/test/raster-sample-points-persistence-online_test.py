@@ -105,7 +105,7 @@ class Client:
             receipt = dict(body, file_composition=m.registration.ExactFileReadGrants._composition(
                 'nfs', 'tiff' if name.endswith('.tif') else 'geopackage', body['catalog_path']),
                 engine_id='3', boundary_hash='a'*64, approval_mode='independent',
-                operator_principal_id='8', revocation=None, expires_at=None)
+                operator_principal_id='8', revocation=None, expires_at=body.get('expires_at'))
             self.grants[body['request_id']] = receipt
             return self.reply(receipt, 201)
         if path.endswith('/revoke'):

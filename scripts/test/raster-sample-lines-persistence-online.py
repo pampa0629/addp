@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Sixteen complete GeoPackages, 52 exact failures, 968 real GeoPackage rereads, fixed 600s."""
+"""Sixteen GeoPackages, 56 exact failures, 1032 GeoPackage checks, fixed 600s."""
 from __future__ import annotations
 import copy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib
 import json
@@ -155,6 +156,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
                  inventory_reader=lineage.check_execution_inventory):
     env = dict(env); started = time.monotonic(); budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
     if not math.isfinite(budget) or budget != 600: raise SuiteError('line sampling business budget must be exactly 600 seconds')
+    source_expiry = (datetime.now(timezone.utc) + timedelta(seconds=budget)).replace(microsecond=0)
     def cleanup_remaining():
         left = budget-(time.monotonic()-started)
         if left <= 0: raise SuiteError('line sampling business budget exhausted')
@@ -193,7 +195,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
         principal = int(identity['principal_id'])
         publication = sampling.SamplingFilePublication(env, client, tenant, principal, engine, directory, remaining, cleanup_remaining, fixture)
-        scan = publication.prepare(scopes)
+        scan = publication.prepare(scopes, expires_at=source_expiry)
         items = {name: support.find_fixture_item(client, engine, name, 'line sampling source') for name in fixture.SOURCES}
         sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
         source_scan_identity = base.validate_scan(raster.wait_execution(publication.issuer, 'meta', scan, remaining()), scan, None, tenant, int(publication.grants.operator), engine)
@@ -366,6 +368,9 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         if cleanup_error is not None: raise SuiteError(str(primary)+'; grant or oracle cleanup also failed: '+type(cleanup_error).__name__) from primary
         raise primary
     if cleanup_error is not None: progress('failed'); raise cleanup_error
+    if datetime.now(timezone.utc) >= source_expiry:
+        progress('failed')
+        raise SuiteError('source Grant cleanup was not confirmed before its expiry')
     report['oracle_cache_removed'] = True; report['grant_cleanup'] = publication.evidence['cleanup']
     cleanup_remaining(); progress('passed'); cleanup_remaining()
     report.update(elapsed_ms=round((time.monotonic()-started)*1000), business_budget_ms=600000)
