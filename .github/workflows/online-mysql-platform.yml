@@ -11,6 +11,9 @@ on:
       product_commit:
         description: Full product SHA for the fixed release and provider suites
         type: string
+      upgrade_commit:
+        description: Target full product SHA for the full-alternative-logs upgrade
+        type: string
 
 permissions:
   contents: read
@@ -24,7 +27,7 @@ jobs:
       matrix:
         search_provider: ${{ fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]') }}
         cache_provider: ${{ fromJSON(inputs.suite == 'full-cache-providers' && '["redis","valkey"]' || '["redis"]') }}
-    timeout-minutes: ${{ (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs') && 240 || (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}
+    timeout-minutes: ${{ inputs.suite == 'full-alternative-logs' && inputs.upgrade_commit != '' && 360 || (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs') && 240 || (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -96,6 +99,7 @@ jobs:
         env:
           ADDP_MYSQL_ONLINE_SUITE: ${{ inputs.suite == 'manager-search-providers' && 'manager' || inputs.suite == 'manager-maintenance-search-providers' && 'manager-maintenance' || inputs.suite == 'catalog-search-providers' && 'catalog-search' || inputs.suite == 'asset-search-providers' && 'asset-search' || inputs.suite }}
           ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs' || inputs.suite == 'full-elasticsearch-release') && 'elasticsearch' || matrix.search_provider }}
+          ADDP_MYSQL_UPGRADE_COMMIT: ${{ inputs.upgrade_commit }}
           ADDP_MYSQL_CACHE_PROVIDER_INPUT: ${{ matrix.cache_provider }}
           ADDP_MYSQL_PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
           ADDP_ONLINE_ARTIFACT_DIR: ${{ runner.temp }}/addp-mysql-platform-evidence

@@ -54,7 +54,19 @@ def system_source_receipt(page, node):
     return {key: observation[key] for key in ("node", "sampled_at", "received_at", "complete")}
 
 
-def verify(work, artifacts, origin, endpoint, proxy):
+def verify_upgrade(source_runtime, target_runtime, old, new, recovered):
+    assert source_runtime["release_commit"] != target_runtime["release_commit"], "source and target releases match"
+    assert source_runtime["system_image"] != target_runtime["system_image"], "System image did not change"
+    assert source_runtime["central_logs"]["node"] == target_runtime["central_logs"]["node"]
+    assert source_runtime["provider_images"] == target_runtime["provider_images"], "provider images changed"
+    assert source_runtime["persistent_volumes"] == target_runtime["persistent_volumes"], "provider storage was replaced"
+    assert old["reader_principal_id"] == new["reader_principal_id"], "reader changed during upgrade"
+    assert old["request"]["request_id"] != new["request"]["request_id"], "upgrade reused the source request"
+    assert old["event"]["instance_id"] != new["event"]["instance_id"], "System instance did not change"
+    assert recovered == old["event"], "historical entry differs from the source event"
+
+
+def verify(work, artifacts, origin, endpoint, proxy, phase="install"):
     from minio import Minio
 
     assert re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]*", endpoint)
@@ -67,7 +79,14 @@ def verify(work, artifacts, origin, endpoint, proxy):
     s3 = Minio(endpoint, access_key=os.environ["LOKI_S3_ACCESS_KEY"], secret_key=os.environ["LOKI_S3_SECRET_KEY"],
                region="us-east-1", secure=False)
     bootstrap = runpy.run_path(str(ROOT / "system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py"))
-    admin = bootstrap["main"](work, return_system_admin=True)
+    admin_file = work / "upgrade-log-reader.json"
+    if phase == "upgraded":
+        admin = json.loads(admin_file.read_text())
+    else:
+        admin = bootstrap["main"](work, return_system_admin=True)
+        if phase == "source":
+            with admin_file.open("x", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+                json.dump(admin, stream)
     identity = import_module("scripts.test.platform-node-metrics-online")
     keys = ("LOG_READER_USERNAME", "LOG_READER_PASSWORD", "LOG_READER_TOTP")
     os.environ.update(zip(keys, admin))
@@ -96,21 +115,35 @@ def verify(work, artifacts, origin, endpoint, proxy):
     assert actor["authentication"]["assurance_level"] in {"aal2", "aal3"}
     assert {a["role_key"] for a in actor["authorization"]["role_assignments"]} == {"platform.system_administrator"}
     assert "platform.module_log.read" in identity.permissions(actor)
-    route = f"/api/v1/system/platform/modules/system/instances/{instance}/logs"
+    def read_event(selected_instance, selected_request, since, until):
+        route = f"/api/v1/system/platform/modules/system/instances/{selected_instance}/logs"
+        params = urlencode({"from": since.isoformat(), "to": until.isoformat(), "keyword": selected_request})
+        result = client.request("GET", route + "?" + params, (200,)).payload
+        return completed_event(result["entries"], selected_instance, selected_request, runtime["node"])
+
     deadline = time.monotonic() + 120
     while True:
-        params = urlencode({"from": start.isoformat(), "to": datetime.now(timezone.utc).isoformat(), "keyword": request_id})
-        result = client.request("GET", route + "?" + params, (200,)).payload
-        event = completed_event(result["entries"], instance, request_id, runtime["node"])
+        event = read_event(instance, request_id, start, datetime.now(timezone.utc))
         if event:
             break
         assert time.monotonic() < deadline, "System log API did not return the matching completed Gateway request"
         time.sleep(2)
     report = {"request": {"method": "GET", "path": CONTEXT, "status": 200, "request_id": request_id},
-              "reader_role": "platform.system_administrator", "permission": "platform.module_log.read",
+              "reader_principal_id": actor["principal"]["id"], "reader_role": "platform.system_administrator", "permission": "platform.module_log.read",
               "event": event, "query_status": 200}
     output = artifacts / "central-logs.json"
     output.write_text(json.dumps(report, indent=2) + "\n")
+
+    if phase == "upgraded":
+        source = json.loads((artifacts.parent / "central-logs.json").read_text())
+        old = source["event"]
+        stamp = datetime.fromisoformat(old["timestamp"].replace("Z", "+00:00"))
+        recovered = read_event(old["instance_id"], old["request_id"], stamp - timedelta(seconds=1), stamp + timedelta(seconds=1))
+        verify_upgrade(json.loads((artifacts.parent / "runtime.json").read_text()),
+                       json.loads((artifacts / "runtime.json").read_text()), source, report, recovered)
+        report["historical_event"] = recovered
+        report["historical_query_status"] = 200
+        output.write_text(json.dumps(report, indent=2) + "\n")
 
     # Flush only the ingester reached on this runner's private log network.
     subprocess.run(["docker", "exec", proxy, "wget", "-q", "-O", "/dev/null", "--post-data=",

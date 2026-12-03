@@ -430,6 +430,28 @@ esac""",
                       {"message": json.dumps(dict(message, status=403))}):
             self.assertIsNone(observer.completed_event([dict(event, **wrong)], "instance", "request", "node"))
 
+    def test_full_logs_upgrade_requires_original_event_and_distinct_instance(self):
+        observer = importlib.import_module("scripts.test.full-alternative-logs-online")
+        runtime = dict(release_commit="before", system_image="old", central_logs={"node": "same-node"},
+                       provider_images={"mysql": "unchanged"}, persistent_volumes={"mysql": {"name": "v", "created_at": "old"}})
+        target = dict(runtime, release_commit="after", system_image="new")
+        old_event = dict(instance_id="old", entry_id="old:17", timestamp="2026-12-01T00:00:00Z")
+        old = dict(request={"request_id": "old-id"}, reader_principal_id=13, event=old_event)
+        new = dict(request={"request_id": "new-id"}, reader_principal_id=13, event={"instance_id": "new"})
+        observer.verify_upgrade(runtime, target, old, new, old_event)
+        for changed_runtime, changed_new, recovered in [
+            (dict(target, system_image="old"), new, old_event),
+            (dict(target, provider_images={"mysql": "different"}), new, old_event),
+            (dict(target, persistent_volumes={"mysql": {"name": "v", "created_at": "new"}}), new, old_event),
+            (target, dict(new, reader_principal_id=14), old_event),
+            (target, dict(new, event=old_event), old_event),
+            (target, dict(new, request=old["request"]), old_event),
+            (target, new, dict(old_event, entry_id="old:18")),
+            (target, new, None),
+        ]:
+            with self.assertRaises(AssertionError):
+                observer.verify_upgrade(runtime, changed_runtime, old, changed_new, recovered)
+
     def test_full_logs_requires_system_observation_from_selected_node(self):
         from datetime import datetime, timezone
         observer = importlib.import_module("scripts.test.full-alternative-logs-online")
@@ -601,7 +623,7 @@ if sys.argv[1] == "verify":
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-cache-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
-        self.assertIn("timeout-minutes: ${{ (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs') && 240 || (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ inputs.suite == 'full-alternative-logs' && inputs.upgrade_commit != '' && 360 || (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs') && 240 || (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
         self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs' || inputs.suite == 'full-elasticsearch-release') && 'elasticsearch' || matrix.search_provider }}", workflow)
         self.assertIn("ADDP_MYSQL_CACHE_PROVIDER_INPUT: ${{ matrix.cache_provider }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())

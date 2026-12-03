@@ -115,6 +115,13 @@ PYCUTOVERENV
 export ADDP_DEPLOYMENT_SCOPE=system-meta-gateway ADDP_DEPLOYMENT_MODULES=
 export ADDP_MYSQL_ONLINE_SUITE="${ADDP_MYSQL_ONLINE_SUITE:-gateway}"
 export ADDP_MYSQL_PRODUCT_COMMIT="$harness_commit"
+upgrade_commit=${ADDP_MYSQL_UPGRADE_COMMIT:-}
+if [[ -n "$upgrade_commit" ]]; then
+  [[ "$hosted" == true && "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs &&
+     "$upgrade_commit" =~ ^[0-9a-f]{40}$ && "$upgrade_commit" != "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}" ]]
+  git merge-base --is-ancestor "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT" "$upgrade_commit"
+  git merge-base --is-ancestor "$upgrade_commit" "$harness_commit"
+fi
 full_restart=false
 full_elasticsearch=false
 full_kafka=false
@@ -399,7 +406,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   if [[ "$status" != 0 && "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
-    case "$stage" in deploy|restart-start) full_startup_diagnostics || true ;; esac
+    case "$stage" in deploy|restart-start|upgrade-deploy) full_startup_diagnostics || true ;; esac
   fi
   if [[ "$release_started" == true && "$full_restart" == true ]]; then
     docker compose --env-file .env -f docker-compose.runtimes.yml down --volumes --remove-orphans || cleanup_status=failed
@@ -461,6 +468,7 @@ for message in sorted(messages):
   if [[ "$status" == 0 && "$cleanup_status" == passed ]]; then result=passed; fi
   printf 'source_commit=%s\nharness_commit=%s\nprovider=mysql\nstage=%s\nresult=%s\ncleanup=%s\n' \
     "$ADDP_MYSQL_PRODUCT_COMMIT" "$harness_commit" "$stage" "$result" "$cleanup_status" | tee "$artifacts/summary.txt"
+  if [[ -n "$upgrade_commit" ]]; then printf 'target_commit=%s\n' "$upgrade_commit" >> "$artifacts/summary.txt"; fi
   [[ "$cleanup_status" == passed ]] || exit 1
   exit "$status"
 }
@@ -894,6 +902,9 @@ done
 stage=deploy
 record_standard_progress
 release_started=true
+if [[ -n "$upgrade_commit" ]]; then
+  df -Pk "$PWD" "$(docker info --format '{{.DockerRootDir}}')" > "$artifacts/space-before-install.txt"
+fi
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-system-diagnostic ]]; then
   # Reproduce the System bootstrap command with the root Compose environment.
   # The full manifest is required by prod/start.sh and includes every Runtime.
@@ -995,6 +1006,10 @@ else
   bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" <<<2
   if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance || "$manager_cutover" == true ]]; then
     printf '%s\n' "$ADDP_DATABASE_DEPLOY_USER" "$ADDP_DATABASE_DEPLOY_PASSWORD" > "$work/search-deployment-account"
+  fi
+  if [[ -n "$upgrade_commit" ]]; then
+    upgrade_db_user=$ADDP_DATABASE_DEPLOY_USER
+    upgrade_db_password=$ADDP_DATABASE_DEPLOY_PASSWORD
   fi
   unset ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
 fi
@@ -1157,6 +1172,23 @@ if all_modules:
                       runtime_processes={name: item["Id"] for name, item in runtimes.items()},
                       mysql_container=fixture_services["mysql"]["Id"])
         if suite == "full-alternative-logs":
+            if os.environ.get("ADDP_MYSQL_UPGRADE_COMMIT"):
+                mounts = {}
+                images = {}
+                for name, container, path in (
+                    ("mysql", fixture_services["mysql"], "/var/lib/mysql"), ("valkey", infra["redis"], "/data"),
+                    ("rustfs", infra["rustfs"], "/data"), ("kafka", infra["kafka"], "/var/lib/kafka/data"),
+                    ("elasticsearch", fixture_services["elasticsearch"], "/usr/share/elasticsearch/data"),
+                ):
+                    volume, = [m["Name"] for m in container["Mounts"] if m["Type"] == "volume" and m["Destination"] == path]
+                    created = subprocess.check_output(["docker", "volume", "inspect", "--format", "{{.CreatedAt}}", volume], text=True).strip()
+                    assert created
+                    mounts[name] = {"name": volume, "created_at": created}
+                    images[name] = container["Image"]
+                report["provider_images"] = images
+                report["persistent_volumes"] = mounts
+                report["system_image"] = services["system-backend"]["Image"]
+                report["release_commit"] = manifest["source_commit"]
             required = {"runtime-log-store-init", "runtime-log-api", "runtime-log-observer", "alloy", "loki"}
             assert required <= infra.keys()
             backend = infra["loki"]["NetworkSettings"]["Networks"]
@@ -1376,8 +1408,11 @@ bootstrap_mysql_iam() {
   mapping=$(fixture port mysql 3306)
   [[ "$mapping" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
   export ADDP_TEST_MYSQL_PORT="${BASH_REMATCH[1]}"
-  make build-iam-bootstrap GOOS=linux "GOARCH=$native_arch"
-  ln -s "$PWD/dist/release-linux-$native_arch/addp-iam-bootstrap" "$work/iam-bootstrap"
+  local phase=${1:-install} destination=${2:-${artifacts:-}}
+  if [[ "$phase" != upgraded ]]; then
+    make build-iam-bootstrap GOOS=linux "GOARCH=$native_arch"
+    ln -s "$PWD/dist/release-linux-$native_arch/addp-iam-bootstrap" "$work/iam-bootstrap"
+  fi
   if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs ]]; then
     (
       source .env
@@ -1390,8 +1425,9 @@ bootstrap_mysql_iam() {
       export ADDP_INFRA_DATABASE_PROVIDER=mysql ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$ADDP_TEST_MYSQL_PORT"
       export ADDP_MYSQL_SSLMODE=disable ADDP_DATABASE_RUNTIME_USER ADDP_DATABASE_RUNTIME_PASSWORD IAM_MFA_ENCRYPTION_KEY
       export LOKI_S3_ACCESS_KEY LOKI_S3_SECRET_KEY
+      cd "$HARNESS"
       "$work/log-observer/bin/python" -m scripts.test.full-alternative-logs-online \
-        "$work" "$artifacts" "$ADDP_PUBLIC_ORIGIN" "$endpoint" "$proxy"
+        "$work" "$destination" "$ADDP_PUBLIC_ORIGIN" "$endpoint" "$proxy" "$phase"
     )
     return
   fi
@@ -1449,7 +1485,37 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs ]]; then
   addp_infra_verify_container rustfs addp-rustfs
   python3 -m venv "$work/log-observer"
   "$work/log-observer/bin/python" -m pip install "$PWD/common-python[infra-minio]"
-  bootstrap_mysql_iam
+  if [[ -z "$upgrade_commit" ]]; then
+    bootstrap_mysql_iam
+  else
+    bootstrap_mysql_iam source
+    upgrade_artifacts="$artifacts/upgraded"
+    mkdir "$upgrade_artifacts"
+    cp dist/compose-release/manifest.json "$artifacts/source-manifest.json"
+    stage=upgrade-stop
+    record_standard_progress
+    bash scripts/prod/stop.sh
+    df -Pk "$PWD" "$(docker info --format '{{.DockerRootDir}}')" > "$artifacts/space-before-upgrade.txt"
+    docker system df >> "$artifacts/space-before-upgrade.txt"
+    stage=upgrade-deploy
+    record_standard_progress
+    (umask 022; git checkout --detach "$upgrade_commit")
+    [[ $(git rev-parse HEAD) == "$upgrade_commit" ]]
+    ADDP_DATABASE_DEPLOY_USER="$upgrade_db_user" ADDP_DATABASE_DEPLOY_PASSWORD="$upgrade_db_password" \
+      bash scripts/prod/deploy.sh "$upgrade_commit" <<<2
+    unset upgrade_db_user upgrade_db_password
+    stage=upgrade-verify
+    record_standard_progress
+    bash scripts/prod/health-check.sh | tee "$upgrade_artifacts/health.txt"
+    cp dist/compose-release/manifest.json "$upgrade_artifacts/target-manifest.json"
+    ADDP_MYSQL_PRODUCT_COMMIT="$upgrade_commit" inspect_runtime "$upgrade_artifacts/runtime.json"
+    verify_system_log_receiver "$upgrade_artifacts/system-log-receiver.json"
+    verify_schema_versions "$upgrade_artifacts/mysql-versions.txt"
+    grep -Fx $'system_iam_foundation\t31\t0' "$artifacts/mysql-versions.txt"
+    grep -Fx $'system_iam_foundation\t32\t0' "$upgrade_artifacts/mysql-versions.txt"
+    bootstrap_mysql_iam upgraded "$upgrade_artifacts"
+    df -Pk "$PWD" "$(docker info --format '{{.DockerRootDir}}')" > "$artifacts/space-after-upgrade.txt"
+  fi
   stage=complete
   exit 0
 fi
