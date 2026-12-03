@@ -152,8 +152,11 @@ def run_protected_cog_scenario(repository, env, client, *, fixture, matrix, defi
     responses.mkdir()
     stages = []; primary = cleanup_error = report = publication = None
     def progress(status):
-        (directory/(fixture.PREFIX+'-progress.json')).write_bytes(encoded({'suite': suite, 'result': status,
-            'budget_ms': 600000, 'elapsed_ms': round((time.monotonic()-started)*1000), 'stages': stages}))
+        evidence = {'suite': suite, 'result': status, 'budget_ms': 600000,
+                    'elapsed_ms': round((time.monotonic()-started)*1000), 'stages': stages}
+        if status == 'failed' and isinstance(primary, registration.MetadataGrantError):
+            evidence['failure'] = registration.metadata_error_evidence(primary)
+        (directory/(fixture.PREFIX+'-progress.json')).write_bytes(encoded(evidence))
     try:
         tenant = positive(env['ADDP_ONLINE_TEST_TENANT_ID'], 'tenant')
         if tenant <= 1: raise SuiteError('IDW acceptance forbids default tenant')

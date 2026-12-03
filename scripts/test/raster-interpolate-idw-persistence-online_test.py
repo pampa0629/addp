@@ -407,6 +407,38 @@ class IDWWorkflowTest(unittest.TestCase):
             raise m.SuiteError('cleanup also failed')
         with self.assertRaisesRegex(m.SuiteError,'first oracle failed; grant or oracle cleanup also failed'):self.run_case(worker=broken)
         self.assertEqual(actions,['oracle','cleanup-oracle'])
+
+    def test_grant_history_failure_keeps_scoped_diagnostic_and_cleanup(self):
+        client = Client()
+        history_reads = []
+
+        def prepare(method, path, expected, body=None):
+            response = client.prepare(method, path, expected, body)
+            if '/access_grants/history?' in path:
+                history_reads.append(response.payload['total'])
+                if len(history_reads) == 1:
+                    self.assertEqual(len(response.payload['data']), 1)
+                    return client.reply({'data': response.payload['data'], 'total': 0})
+            return response
+
+        client.issuer.request = prepare
+        with self.assertRaisesRegex(m.registration.MetadataGrantError, 'initial_grant_history.history_incomplete'):
+            self.run_case(client)
+        self.assertEqual(history_reads, [1, 1])
+        self.assertEqual(len(client.executions), 1)
+        directory = Path(self.env['ADDP_ONLINE_ARTIFACT_DIR'])
+        progress = json.loads((directory / f'{m.fixture.PREFIX}-progress.json').read_bytes())
+        self.assertEqual(progress['result'], 'failed')
+        self.assertEqual(progress['stages'], [{'case': 'base.cog.tif', 'status': 'running'}])
+        self.assertEqual(progress['failure'], {
+            'error_type': 'MetadataGrantError', 'stage': 'initial_grant_history', 'code': 'history_incomplete',
+            'message_sha256': hashlib.sha256(b'metadata_grant.initial_grant_history.history_incomplete').hexdigest(),
+        })
+        publication = json.loads((directory / f'{m.fixture.PREFIX}-publication.json').read_bytes())
+        self.assertEqual(publication['productions'], {})
+        self.assertEqual(publication['unresolved_executions'], list(client.executions))
+        self.assertEqual(publication['cleanup'], 'passed')
+
     def test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced(self):
         for fault in ('diagnostic','query','scan','edge','identity','tenant-projection','parent','budget','cleanup'):
             with self.subTest(fault=fault),tempfile.TemporaryDirectory() as directory:
