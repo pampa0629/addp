@@ -64,6 +64,68 @@ def dump_evidence(path):
             "dump_task_uid": 0, "dump_task_enqueued_at": TASK_TIME, "indexes": 1, "tasks": 1}
 
 
+class MySQLRustFSBackupTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.path = Path(self.root.name)
+        (self.path / "mysql.sql").write_bytes(b"SELECT 1;")
+        (self.path / "source.env").touch()
+        (self.path / "objects").mkdir()
+        (self.path / "objects/0").write_bytes(b"fixture")
+        self.manifest = {"format": BACKUP.MYSQL_RUSTFS_FORMAT, "schemas": ["system", "standard"],
+                         "buckets": ["standard-documents"], "files": BACKUP.files_under(self.path),
+                         "source": {"mysql": {"image": IMAGE, "container": "1" * 64},
+                                    "rustfs": {"image": IMAGE, "container": "2" * 64}}}
+        self.manifest["objects"] = [{"bucket": "standard-documents", "key": "a/b", "file": "objects/0",
+                                     "content_type": "text/plain", **self.manifest["files"]["objects/0"]}]
+        self.targets = [{"Id": value * 64, "Image": IMAGE, "Config": {"Labels": {"addp.restore-target": "true"}}}
+                        for value in ("3", "4")]
+
+    def save(self):
+        (self.path / "manifest.json").write_text(json.dumps(self.manifest))
+
+    def test_manifest_binds_hash_and_never_uses_object_key_as_path(self):
+        self.manifest["objects"][0]["key"] = "../an-object-key"
+        self.save()
+        self.assertEqual(BACKUP.validate(self.path), self.manifest)
+        self.manifest["objects"][0]["file"] = "../source.env"
+        self.save()
+        with self.assertRaisesRegex(BACKUP.BackupError, "object inventory"):
+            BACKUP.validate(self.path)
+
+    def test_cleanup_checks_anonymous_volume_removal(self):
+        import subprocess
+        info = {"Config": {"Labels": {"addp.restore-drill": "fixture"}},
+                "Mounts": [{"Type": "volume", "Name": "fixture-volume"}]}
+        inspected = subprocess.CompletedProcess([], 0, stdout=json.dumps([info]).encode())
+        empty = subprocess.CompletedProcess([], 0, stdout=b"")
+        still_present = subprocess.CompletedProcess([], 0, stdout=b"fixture-volume\n")
+        with patch.object(BACKUP.subprocess, "run", return_value=inspected), \
+             patch.object(BACKUP, "run", side_effect=[empty, empty, still_present]) as run:
+            with self.assertRaisesRegex(BACKUP.BackupError, "restore volumes remain"):
+                BACKUP.cleanup_owned("fixture", "fixture", remove_volumes=True)
+            self.assertEqual(run.call_args_list[0].args[0], ["docker", "rm", "-fv", "fixture"])
+
+    def test_restore_preflight_refuses_source_and_nonempty_targets(self):
+        mysql, rustfs = self.targets
+        with patch.object(BACKUP, "mysql_command") as command, patch.object(BACKUP, "rustfs_client") as client:
+            with self.assertRaisesRegex(BACKUP.BackupError, "dedicated restore target"):
+                BACKUP.populate_mysql_rustfs(self.path, self.manifest,
+                                             mysql | {"Id": "1" * 64}, rustfs, explicit=True)
+            with patch.object(BACKUP, "mysql_inventory", return_value={"tables": [["system", "principals"]]}):
+                with self.assertRaisesRegex(BACKUP.BackupError, "MySQL schemas must be empty"):
+                    BACKUP.populate_mysql_rustfs(self.path, self.manifest, mysql, rustfs, explicit=True)
+            with patch.object(BACKUP, "mysql_inventory", return_value={"tables": []}):
+                from types import SimpleNamespace
+                client.return_value.list_buckets.return_value = [SimpleNamespace(name="standard-documents")]
+                client.return_value.list_objects.return_value = iter([object()])
+                with self.assertRaisesRegex(BACKUP.BackupError, "target bucket must be empty"):
+                    BACKUP.populate_mysql_rustfs(self.path, self.manifest, mysql, rustfs, explicit=True)
+            command.assert_not_called()
+            client.return_value.fput_object.assert_not_called()
+
+
 class InfraBackupSafetyTest(unittest.TestCase):
     def test_mc_selects_the_client_entrypoint_without_exposing_credentials(self):
         env = {"MC_HOST_src": "http://user:private-password@minio:9000"}

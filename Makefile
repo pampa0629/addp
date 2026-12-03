@@ -118,13 +118,15 @@ infra-restart: ## 重启系统库基础设施（先停再启）
 infra-status: ## 查看系统库基础设施状态与健康
 	@bash scripts/infra/status.sh
 
+INFRA_BACKUP_PYTHON ?= python3
+
 infra-backup: ## 只读备份本地 ADDP Infra；需 BACKUP_ROOT=/绝对路径
 	@test -n "$(BACKUP_ROOT)" || (echo "BACKUP_ROOT is required" >&2; exit 2)
-	@python3 scripts/infra/backup.py create --output-root "$(BACKUP_ROOT)" $(if $(MEILISEARCH_DUMP),--meilisearch-dump "$(MEILISEARCH_DUMP)") $(if $(MEILISEARCH_DUMP_TASK),--meilisearch-dump-task "$(MEILISEARCH_DUMP_TASK)")
+	@"$(INFRA_BACKUP_PYTHON)" scripts/infra/backup.py create --output-root "$(BACKUP_ROOT)" $(if $(MEILISEARCH_DUMP),--meilisearch-dump "$(MEILISEARCH_DUMP)") $(if $(MEILISEARCH_DUMP_TASK),--meilisearch-dump-task "$(MEILISEARCH_DUMP_TASK)") $(if $(BACKUP_MYSQL_CONTAINER),--mysql-container "$(BACKUP_MYSQL_CONTAINER)") $(if $(BACKUP_MYSQL_SCHEMAS),--mysql-schemas "$(BACKUP_MYSQL_SCHEMAS)") $(if $(BACKUP_RUSTFS_BUCKETS),--rustfs-buckets "$(BACKUP_RUSTFS_BUCKETS)")
 
-infra-restore-drill: ## 在无端口、无持久卷的隔离容器中演练；需 BACKUP_DIR=/绝对路径
+infra-restore-drill: ## 从私有备份演练恢复；需 BACKUP_DIR=/绝对路径
 	@test -n "$(BACKUP_DIR)" || (echo "BACKUP_DIR is required" >&2; exit 2)
-	@python3 scripts/infra/backup.py drill --backup-dir "$(BACKUP_DIR)" $(if $(MEILISEARCH_RESTORE_IMAGE),--meilisearch-restore-image "$(MEILISEARCH_RESTORE_IMAGE)") $(if $(filter 1,$(MEILISEARCH_ACCEPT_CONTENT_DRIFT)),--accept-meilisearch-content-drift)
+	@"$(INFRA_BACKUP_PYTHON)" scripts/infra/backup.py drill --backup-dir "$(BACKUP_DIR)" $(if $(MEILISEARCH_RESTORE_IMAGE),--meilisearch-restore-image "$(MEILISEARCH_RESTORE_IMAGE)") $(if $(filter 1,$(MEILISEARCH_ACCEPT_CONTENT_DRIFT)),--accept-meilisearch-content-drift) $(if $(RESTORE_MYSQL_CONTAINER),--mysql-target "$(RESTORE_MYSQL_CONTAINER)") $(if $(RESTORE_RUSTFS_CONTAINER),--rustfs-target "$(RESTORE_RUSTFS_CONTAINER)")
 
 infra-cloud-backup: ## 备份并隔离演练后加密到本地网盘监视目录；需 BACKUP_ROOT、EXPORT_ROOT、PRIVATE_ROOT
 	@test -n "$(BACKUP_ROOT)" -a -n "$(EXPORT_ROOT)" -a -n "$(PRIVATE_ROOT)" || (echo "BACKUP_ROOT, EXPORT_ROOT and PRIVATE_ROOT are required" >&2; exit 2)

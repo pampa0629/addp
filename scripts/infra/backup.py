@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import shutil
+import shlex
 import stat
 import subprocess
 import tarfile
@@ -23,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+MYSQL_RUSTFS_FORMAT = "addp-infra-mysql-rustfs-backup/v1"
 COUNTS = {
     "engines": "SELECT count(*) FROM system.engines",
     "meta_items": "SELECT count(*) FROM meta.meta_item",
@@ -416,10 +418,13 @@ def validate(path: Path) -> dict:
     if path.name.endswith(".incomplete"):
         raise BackupError("incomplete backups cannot be restored")
     manifest = json.loads((path / "manifest.json").read_text())
-    if manifest.get("format") != "addp-infra-local-backup/v1":
+    if manifest.get("format") not in {"addp-infra-local-backup/v1", MYSQL_RUSTFS_FORMAT}:
         raise BackupError("unsupported backup format")
     if manifest.get("files") != files_under(path):
         raise BackupError("backup contents or SHA-256 checksums differ from manifest")
+    if manifest.get("format") == MYSQL_RUSTFS_FORMAT:
+        validate_mysql_rustfs(manifest)
+        return manifest
     meili = manifest.get("meilisearch")
     if (meili is None) != (not (path / "meilisearch.dump").exists()):
         raise BackupError("Meilisearch backup scope differs from manifest")
@@ -458,7 +463,7 @@ def wait_postgres_initialized(name: str, timeout: int = 90) -> None:
     raise BackupError(f"isolated PostgreSQL initialization did not finish: {name}")
 
 
-def cleanup_owned(name: str, token: str) -> None:
+def cleanup_owned(name: str, token: str, *, remove_volumes: bool = False) -> None:
     result = subprocess.run(["docker", "inspect", name], capture_output=True)
     if result.returncode:
         if run(["docker", "ps", "-aq", "--filter", f"name=^/{name}$"]).stdout.strip():
@@ -472,9 +477,12 @@ def cleanup_owned(name: str, token: str) -> None:
     labels = info["Config"].get("Labels") or {}
     if labels.get("addp.restore-drill") != token:
         raise BackupError(f"refusing to remove an unowned container: {name}")
-    run(["docker", "rm", "-f", name])
+    volumes = {mount["Name"] for mount in info.get("Mounts", []) if mount["Type"] == "volume"} if remove_volumes else set()
+    run(["docker", "rm", "-fv" if remove_volumes else "-f", name])
     if run(["docker", "ps", "-aq", "--filter", f"name=^/{name}$"]).stdout.strip():
         raise BackupError(f"restore container remains after cleanup: {name}")
+    if volumes and volumes.intersection(run(["docker", "volume", "ls", "-q"]).stdout.decode().splitlines()):
+        raise BackupError(f"restore volumes remain after cleanup: {name}")
 
 
 def settings_preserved(expected, actual) -> bool:
@@ -605,9 +613,16 @@ def drill_meili(path: Path, evidence: dict, name: str, token: str,
 
 
 def drill(path: Path, *, meilisearch_restore_image: str | None = None,
-          accept_meilisearch_content_drift: bool = False) -> None:
+          accept_meilisearch_content_drift: bool = False, mysql_target=None, rustfs_target=None) -> None:
     path = private_directory(path, create=False)
     manifest = validate(path)
+    if manifest.get("format") == MYSQL_RUSTFS_FORMAT:
+        if meilisearch_restore_image or accept_meilisearch_content_drift:
+            raise BackupError("Meilisearch options require a PostgreSQL/MinIO backup")
+        drill_mysql_rustfs(path, manifest, mysql_target, rustfs_target)
+        return
+    if mysql_target or rustfs_target:
+        raise BackupError("explicit targets require a MySQL/RustFS backup")
     if meilisearch_restore_image is not None:
         if ("meilisearch" not in manifest or not re.fullmatch(
                 r"getmeili/meilisearch:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}",
@@ -694,6 +709,267 @@ def drill(path: Path, *, meilisearch_restore_image: str | None = None,
     print("PASS: restore drill containers have zero remaining owned resources")
 
 
+def selected_providers() -> tuple[str, str]:
+    keys = {"ADDP_INFRA_DATABASE_PROVIDER": "postgres", "ADDP_INFRA_OBJECTSTORE_PROVIDER": "minio"}
+    env_file = ROOT / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text().splitlines():
+            key, _, value = line.strip().removeprefix("export ").partition("=")
+            if key in keys:
+                parts = shlex.split(value, comments=True)
+                keys[key] = parts[0] if len(parts) == 1 else ""
+    return tuple(os.environ.get(key, value) for key, value in keys.items())
+
+
+def backup_names(names, pattern, excluded=()):
+    if (not isinstance(names, list) or not names or
+            any(not isinstance(name, str) or not re.fullmatch(pattern, name) or name in excluded for name in names) or
+            len(set(names)) != len(names)):
+        raise BackupError("backup scope must contain distinct valid names")
+    return names
+
+
+def mysql_schemas(names):
+    return backup_names(names, r"[a-z][a-z0-9_]{0,63}", {"mysql", "sys", "performance_schema", "information_schema"})
+
+
+def fixed_container(reference):
+    if not re.fullmatch(r"[a-f0-9]{64}", reference or ""):
+        raise BackupError("provide a full local Docker container ID")
+    info = inspect(reference)
+    if info["Id"] != reference or not info["State"]["Running"]:
+        raise BackupError("selected container is not running")
+    return info
+
+
+def mysql_command(container, tool="mysql", args=(), *, query=None, stdin=None, stdout=None):
+    # Avoid printing SQL or a child exception containing credentials on a failing import.
+    result = subprocess.run(["docker", "exec", "-i", container["Id"], "sh", "-ec",
+                             'export MYSQL_PWD="${MYSQL_ROOT_PASSWORD:?}"; exec "$@"',
+                             "backup", tool, "--protocol=tcp", "-h127.0.0.1", "-uroot", *args],
+                            input=query.encode() if query is not None else None, stdin=stdin,
+                            stdout=stdout if stdout is not None else subprocess.PIPE,
+                            stderr=subprocess.PIPE, timeout=3600, check=False)
+    if result.returncode:
+        raise BackupError(f"{tool} failed in selected MySQL container (exit {result.returncode})")
+    return result.stdout.decode() if stdout is None else None
+
+
+def mysql_inventory(container, schemas):
+    scope = ",".join(f"'{name}'" for name in schemas)
+    queries = {
+        "tables": f"SELECT JSON_ARRAY(TABLE_SCHEMA,TABLE_NAME) FROM information_schema.tables WHERE TABLE_SCHEMA IN ({scope}) ORDER BY 1;",
+        "routines": f"SELECT JSON_ARRAY(ROUTINE_SCHEMA,ROUTINE_NAME) FROM information_schema.routines WHERE ROUTINE_SCHEMA IN ({scope}) ORDER BY 1;",
+        "events": f"SELECT JSON_ARRAY(EVENT_SCHEMA,EVENT_NAME) FROM information_schema.events WHERE EVENT_SCHEMA IN ({scope}) ORDER BY 1;",
+        "triggers": f"SELECT JSON_ARRAY(TRIGGER_SCHEMA,TRIGGER_NAME) FROM information_schema.triggers WHERE TRIGGER_SCHEMA IN ({scope}) ORDER BY 1;",
+    }
+    return {name: [json.loads(row) for row in mysql_command(container, args=("-NBr",), query=query).splitlines()]
+            for name, query in queries.items()}
+
+
+def mysql_row_counts(container, inventory):
+    def quoted(name):
+        return "`" + name.replace("`", "``") + "`"
+
+    statements = "\n".join(f"SELECT COUNT(*) FROM {quoted(schema)}.{quoted(table)};"
+                           for schema, table in inventory["tables"])
+    return [int(line) for line in mysql_command(container, args=("-NBr",), query=statements).splitlines()] if statements else []
+
+
+def rustfs_client(container):
+    try:
+        from minio import Minio
+        from minio.error import MinioException
+        from urllib3.exceptions import HTTPError
+        from urllib3 import PoolManager, Timeout
+    except ImportError:
+        raise BackupError("install common-python[infra-minio] in the backup Python environment") from None
+    addresses = {item["HostPort"] for item in container["NetworkSettings"]["Ports"].get("9000/tcp") or []
+                 if item["HostIp"] in {"127.0.0.1", "0.0.0.0"}}
+    if len(addresses) != 1:
+        raise BackupError("RustFS needs a unique locally reachable published S3 port")
+    env = dict(line.split("=", 1) for line in container["Config"]["Env"] if "=" in line)
+    class BackupClient(Minio):
+        def _execute(self, *args, **kwargs):
+            try:
+                return super()._execute(*args, **kwargs)
+            except (MinioException, HTTPError) as error:
+                raise BackupError(f"RustFS S3 operation failed ({type(error).__name__})") from None
+
+    return BackupClient(f"127.0.0.1:{addresses.pop()}", access_key=env["RUSTFS_ACCESS_KEY"],
+                 secret_key=env["RUSTFS_SECRET_KEY"], secure=False, region="us-east-1",
+                 http_client=PoolManager(timeout=Timeout(connect=5, read=60), retries=False))
+
+
+def object_stream(client, bucket, key, destination=None):
+    response = client.get_object(bucket, key)
+    content_hash = hashlib.sha256()
+    count = 0
+    try:
+        for chunk in response.stream(1024 * 1024):
+            content_hash.update(chunk)
+            count += len(chunk)
+            if destination is not None:
+                destination.write(chunk)
+        return {"size": count, "sha256": content_hash.hexdigest(),
+                "content_type": response.headers.get("Content-Type") or "application/octet-stream"}
+    finally:
+        response.close()
+        response.release_conn()
+
+
+def create_mysql_rustfs(root, reference, schemas, buckets):
+    schemas = mysql_schemas(schemas)
+    buckets = backup_names(buckets, BUCKET_RE)
+    mysql = fixed_container(reference)
+    rustfs = owned_source("addp-rustfs", "rustfs")
+    client = rustfs_client(rustfs)
+    root = private_directory(root, create=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = root / f"addp-infra-{stamp}-{secrets.token_hex(3)}.incomplete"
+    target.mkdir(mode=0o700)
+    try:
+        inventory = mysql_inventory(mysql, schemas)
+        if {schema for schema, _ in inventory["tables"]} != set(schemas):
+            raise BackupError("every selected source database must have installed tables")
+        with (target / "mysql.sql").open("xb") as stream:
+            mysql_command(mysql, "mysqldump", ("--single-transaction", "--routines", "--triggers", "--events",
+                          "--hex-blob", "--no-tablespaces", "--set-gtid-purged=OFF", "--skip-add-drop-table",
+                          "--databases", *schemas), stdout=stream)
+        env_file = ROOT / ".env"
+        if env_file.is_symlink() or not env_file.is_file():
+            raise BackupError("root .env is unavailable")
+        shutil.copyfile(env_file, target / "source.env")
+        (target / "source.env").chmod(0o600)
+        (target / "mysql.sql").chmod(0o600)
+        (target / "objects").mkdir(mode=0o700)
+        objects = []
+        for bucket in buckets:
+            for item in client.list_objects(bucket, recursive=True):
+                file = f"objects/{len(objects)}"
+                with (target / file).open("xb") as stream:
+                    facts = object_stream(client, bucket, item.object_name, stream)
+                if facts["size"] != item.size:
+                    raise BackupError("source object size changed during backup")
+                objects.append({"bucket": bucket, "key": item.object_name, "file": file, **facts})
+        manifest = {
+            "format": MYSQL_RUSTFS_FORMAT, "created_at": stamp,
+            "source": {name: {"container": item["Id"], "image": image_id(item)}
+                       for name, item in (("mysql", mysql), ("rustfs", rustfs))},
+            "schemas": schemas, "inventory": inventory, "row_counts": mysql_row_counts(mysql, inventory),
+            "buckets": buckets, "objects": objects, "files": files_under(target),
+        }
+        validate_mysql_rustfs(manifest)
+        (target / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        (target / "manifest.json").chmod(0o600)
+        final = target.with_name(target.name.removesuffix(".incomplete"))
+        target.rename(final)
+        return final
+    except Exception:
+        print(f"Incomplete backup retained for inspection: {target}")
+        raise
+
+
+def validate_mysql_rustfs(manifest):
+    mysql_schemas(manifest["schemas"])
+    buckets = backup_names(manifest["buckets"], BUCKET_RE)
+    for name in ("mysql", "rustfs"):
+        identity = manifest["source"][name]
+        if not (re.fullmatch(r"[a-f0-9]{64}", identity["container"]) and
+                re.fullmatch(r"sha256:[a-f0-9]{64}", identity["image"])):
+            raise BackupError("invalid source container or image in backup")
+    files = {"mysql.sql", "source.env"}
+    keys = set()
+    for index, item in enumerate(manifest["objects"]):
+        file = f"objects/{index}"
+        key = (item["bucket"], item["key"])
+        if (key in keys or key[0] not in buckets or not isinstance(key[1], str) or not key[1] or
+                item["file"] != file or not isinstance(item["content_type"], str) or
+                manifest["files"].get(file) != {"size": item["size"], "sha256": item["sha256"]}):
+            raise BackupError("object inventory differs from backup files")
+        files.add(file)
+        keys.add(key)
+    if files != set(manifest["files"]) or not manifest["files"]["mysql.sql"]["size"]:
+        raise BackupError("unexpected or empty MySQL/RustFS backup files")
+
+
+def populate_mysql_rustfs(path, manifest, mysql, rustfs, *, explicit):
+    for name, target in (("mysql", mysql), ("rustfs", rustfs)):
+        source = manifest["source"][name]
+        if (target["Id"] == source["container"] or image_id(target) != source["image"] or
+                (explicit and (target["Config"].get("Labels") or {}).get("addp.restore-target") != "true")):
+            raise BackupError(f"{name} must be a dedicated restore target using the source image")
+    client = rustfs_client(rustfs)
+    if any(mysql_inventory(mysql, manifest["schemas"]).values()):
+        raise BackupError("target MySQL schemas must be empty")
+    existing = {bucket.name for bucket in client.list_buckets()}
+    for bucket in set(manifest["buckets"]) & existing:
+        if any(client.list_objects(bucket, recursive=True)):
+            raise BackupError(f"target bucket must be empty: {bucket}")
+    print("PASS: target MySQL schemas and RustFS buckets are empty", flush=True)
+    if manifest["inventory"]["events"] and mysql_command(mysql, args=("-NBr",), query="SELECT @@event_scheduler;").strip() not in {"OFF", "DISABLED"}:
+        raise BackupError("disable the target MySQL event scheduler before importing scheduled events")
+    with (path / "mysql.sql").open("rb") as stream:
+        mysql_command(mysql, stdin=stream)
+    inventory = mysql_inventory(mysql, manifest["schemas"])
+    if inventory != manifest["inventory"] or mysql_row_counts(mysql, inventory) != manifest["row_counts"]:
+        raise BackupError("restored MySQL inventory or row counts differ from backup")
+    for bucket in manifest["buckets"]:
+        if bucket not in existing:
+            client.make_bucket(bucket)
+    for obj in manifest["objects"]:
+        client.fput_object(obj["bucket"], obj["key"], str(path / obj["file"]), content_type=obj["content_type"])
+        if object_stream(client, obj["bucket"], obj["key"]) != {key: obj[key] for key in ("size", "sha256", "content_type")}:
+            raise BackupError("restored RustFS content differs from backup")
+    validate(path)
+    print(f"PASS: restored MySQL schemas {', '.join(manifest['schemas'])} and {len(manifest['objects'])} RustFS objects")
+
+
+def wait_restore_target(probe):
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            return probe()
+        except (BackupError, OSError):
+            if time.monotonic() >= deadline:
+                raise BackupError("isolated restore target did not become ready") from None
+            time.sleep(1)
+
+
+def drill_mysql_rustfs(path, manifest, mysql_ref, rustfs_ref):
+    if mysql_ref or rustfs_ref:
+        populate_mysql_rustfs(path, manifest, fixed_container(mysql_ref), fixed_container(rustfs_ref), explicit=True)
+        return
+    token = secrets.token_hex(8)
+    mysql = f"addp-restore-drill-mysql-{token}"
+    rustfs = f"addp-restore-drill-rustfs-{token}"
+    label = f"addp.restore-drill={token}"
+    source = manifest["source"]
+    password = secrets.token_urlsafe(24)
+    try:
+        run(["docker", "run", "--rm", "-d", "--name", mysql, "--label", label, "--network", "none",
+             "-e", "MYSQL_ROOT_PASSWORD", source["mysql"]["image"], "--log-bin-trust-function-creators=ON", "--event-scheduler=OFF"],
+            env={**os.environ, "MYSQL_ROOT_PASSWORD": password})
+        run(["docker", "run", "--rm", "-d", "--name", rustfs, "--label", label,
+             "-p", "127.0.0.1::9000", "-e", "RUSTFS_ACCESS_KEY=drilladmin", "-e", "RUSTFS_SECRET_KEY",
+             "-e", "RUSTFS_VOLUMES=/data", source["rustfs"]["image"]],
+            env={**os.environ, "RUSTFS_SECRET_KEY": password})
+        mysql_target, rustfs_target = inspect(mysql), inspect(rustfs)
+        wait_restore_target(lambda: mysql_command(mysql_target, query="SELECT 1;"))
+        wait_restore_target(lambda: rustfs_client(rustfs_target).list_buckets())
+        populate_mysql_rustfs(path, manifest, mysql_target, rustfs_target, explicit=False)
+    finally:
+        failures = []
+        for name in (rustfs, mysql):
+            try:
+                cleanup_owned(name, token, remove_volumes=True)
+            except (BackupError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+                failures.append(str(error))
+        if failures:
+            raise BackupError("restore drill cleanup not proven: " + "; ".join(failures))
+    print("PASS: restore drill containers have zero remaining owned resources")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_subparsers(dest="action", required=True)
@@ -701,17 +977,37 @@ def main() -> None:
     create_parser.add_argument("--output-root", required=True, type=Path)
     create_parser.add_argument("--meilisearch-dump", type=Path)
     create_parser.add_argument("--meilisearch-dump-task", type=int)
+    create_parser.add_argument("--mysql-container")
+    create_parser.add_argument("--mysql-schemas")
+    create_parser.add_argument("--rustfs-buckets")
     drill_parser = action.add_parser("drill")
     drill_parser.add_argument("--backup-dir", required=True, type=Path)
     drill_parser.add_argument("--meilisearch-restore-image")
     drill_parser.add_argument("--accept-meilisearch-content-drift", action="store_true")
+    drill_parser.add_argument("--mysql-target")
+    drill_parser.add_argument("--rustfs-target")
     args = parser.parse_args()
+    os.umask(0o077)
     try:
         if args.action == "create":
-            print(f"Backup created: {create(args.output_root, meilisearch_dump=args.meilisearch_dump, meilisearch_dump_task=args.meilisearch_dump_task)}")
+            providers = selected_providers()
+            if providers == ("mysql", "rustfs"):
+                if not all((args.mysql_container, args.mysql_schemas, args.rustfs_buckets)) or args.meilisearch_dump is not None or args.meilisearch_dump_task is not None:
+                    raise BackupError("MySQL and RustFS backup requires explicit source and scope")
+                result = create_mysql_rustfs(args.output_root, args.mysql_container,
+                                             args.mysql_schemas.split(","), args.rustfs_buckets.split(","))
+            elif providers == ("postgres", "minio"):
+                if args.mysql_container or args.mysql_schemas or args.rustfs_buckets:
+                    raise BackupError("MySQL/RustFS options require that deployment selection")
+                result = create(args.output_root, meilisearch_dump=args.meilisearch_dump,
+                                meilisearch_dump_task=args.meilisearch_dump_task)
+            else:
+                raise BackupError("supported backup pairs are PostgreSQL/MinIO and MySQL/RustFS")
+            print(f"Backup created: {result}")
         else:
             drill(args.backup_dir, meilisearch_restore_image=args.meilisearch_restore_image,
-                  accept_meilisearch_content_drift=args.accept_meilisearch_content_drift)
+                  accept_meilisearch_content_drift=args.accept_meilisearch_content_drift,
+                  mysql_target=args.mysql_target, rustfs_target=args.rustfs_target)
     except (BackupError, OSError, KeyError, ValueError, tarfile.TarError, EOFError,
             subprocess.TimeoutExpired) as error:
         raise SystemExit(f"Backup operation failed: {error}") from None
