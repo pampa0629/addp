@@ -317,6 +317,10 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 - **27 类／54 拒绝。** 原 18 类加 min_points 的 null／true／false／零／负／1.5／字符串／列表／对象。双语入口 18、节点 36。
 - **回读及范围。** 实存比默认 1 与逆序；136＋864＝1000 全检／71 物理调用。留 16 原 COG、52 次执行的 104 份原终态及 18 份入口原件。1.0 与 1、numpy 整数限 Native，Hosted 待验。
 
+**固定 Hosted 首跑失败。** 业务和编排均为 `5dac2a3f025df141dfd20da4b4905e50f53c527e`，attempt 1，业务进度记录为 113.588／600 秒。16 条保存阶段通过。独立重开 16 份原 COG，核完整像元、掩膜、布局、三方大小、16 次正式 Basic 扫描和每条执行的内外血缘。31 份源原件已核，47 笔临时或初始成果授权逐笔撤销并复核拒读，基础设施零残留。首条中文 `radius_zero` 已取得正确的 Develop 节点诊断，随后只读观察器拒绝未登记的本地化比较。该条缺完整双语拒绝证据，54 次拒绝、1,000 次全检和最终 Meta 稳定性待验。[原始 Job](https://github.com/pampa0629/addp/actions/runs/47196100752/job/144574547489) · [原始 ZIP](https://github.com/pampa0629/addp/actions/runs/47196100752/artifacts/15771667764)，SHA-256 `d83cbbbb2936b334845f510c0f9dcbd5467c0070118500c09855cec54273b5da`。
+
+三个 IDW 扩展和六个点线密度套件补齐同租户观察器的本地化比较登记。仍按原执行、用户、租户和工作流查询，数据库只返回消息相等的布尔回执。普通账号权限、双语断言及 600 秒预算保持原范围。
+
 ## IDW距离幂次独立 Hosted 验收
 
 `raster-interpolate-idw-power-persistence`，`make test-raster-interpolate-idw-power-online-runner`。[共同要求](#邻域与-idw-专项共同要求) · [IDW 原件核验](#点数据idw插值独立-hosted-验收)

@@ -36,6 +36,15 @@ class RasterLineageTest(unittest.TestCase):
                       'vector-zonal-area-weighted-stddev-persistence',
                       'vector-zonal-area-weighted-persistence',
                       'raster-interpolate-idw-persistence',
+                      'raster-interpolate-idw-min-points-persistence',
+                      'raster-interpolate-idw-max-points-persistence',
+                      'raster-interpolate-idw-power-persistence',
+                      'raster-point-density-persistence',
+                      'raster-point-density-weighted-persistence',
+                      'raster-point-kernel-density-persistence',
+                      'raster-line-density-persistence',
+                      'raster-line-density-weighted-persistence',
+                      'raster-line-kernel-density-persistence',
                       'vector-zonal-class-frequency-persistence'):
             env = dict(self.env, ONLINE_SUITE=suite)
             for matches in (True, False):

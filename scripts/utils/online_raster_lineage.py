@@ -171,6 +171,15 @@ def read_failed_execution(env, identifier, tenant, principal, workflow, *, expec
                                          'vector-zonal-area-weighted-stddev-persistence',
                                          'vector-zonal-area-weighted-persistence',
                                          'raster-interpolate-idw-persistence',
+                                         'raster-interpolate-idw-min-points-persistence',
+                                         'raster-interpolate-idw-max-points-persistence',
+                                         'raster-interpolate-idw-power-persistence',
+                                         'raster-point-density-persistence',
+                                         'raster-point-density-weighted-persistence',
+                                         'raster-point-kernel-density-persistence',
+                                         'raster-line-density-persistence',
+                                         'raster-line-density-weighted-persistence',
+                                         'raster-line-kernel-density-persistence',
                                          'vector-zonal-class-frequency-persistence')
                 and isinstance(expected_message, str) and 0 < len(expected_message.encode()) <= 512,
                 'localized failure comparison requires a scoped raster or zonal fixture')
