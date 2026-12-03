@@ -36,6 +36,7 @@ if [[ ${ADDP_SQL_POOL_CASE:-} == manager-preview-load-crossover && $# == 0 ]]; t
     ADDP_SQL_POOL_CASE="${cases[index]}" \
       ADDP_ONLINE_ARTIFACT_DIR="${ADDP_ONLINE_ARTIFACT_DIR:?}/$round" \
       ADDP_ONLINE_SECRET_DIR="${ADDP_ONLINE_SECRET_DIR:?}-$round" bash "$checkout/scripts/test/online-hosted-sql-pool-gate.sh"
+    GOWORK=off GOMODCACHE="$checkout/.gomodcache" go clean -modcache
     rm -rf -- "$checkout"
   done
   exit 0
