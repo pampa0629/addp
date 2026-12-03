@@ -4,6 +4,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import select
 import subprocess
 import sys
@@ -111,7 +112,8 @@ class Probe:
             encoding="utf-8",
         )
         save_json(directory / "compose.json", {"services": {
-            "postgres": {"image": POSTGRES, "environment": {"POSTGRES_DB": "addp_test", "POSTGRES_PASSWORD": ADMIN}},
+            "postgres": {"image": POSTGRES, "environment": {"POSTGRES_DB": "addp_test", "POSTGRES_PASSWORD": ADMIN},
+                         "command": ["postgres", "-c", "logging_collector=on", "-c", "log_destination=jsonlog"]},
             "mysql": {"image": MYSQL, "environment": {"MYSQL_DATABASE": "addp_test", "MYSQL_ROOT_PASSWORD": ADMIN}},
             "policy": {"image": PYTHON, "command": ["python", "/probe.py", "--policy"],
                        "volumes": [f"{Path(__file__).resolve()}:/probe.py:ro"]},
@@ -393,10 +395,15 @@ import io.trino.plugin.jdbc.JdbcRelationHandle;""")
         aggregate = self.query("SELECT count(*) FROM pg_source.public.orders")[1]
         assert aggregate == [[2]], aggregate
         assert self.query(JOIN)[1] == ROWS
-        pg_log = self.compose("logs", "--no-color", "postgres", capture_output=True).stdout
-        source_statements = [line for line in pg_log.splitlines() if ' FROM ONLY "public"."orders"' in line
-                             and ("statement:" in line or "execute " in line)]
-        assert source_statements, "missing PostgreSQL statement evidence"
+        def source_reads():
+            log = self.sql(PG_SQL, "SELECT pg_read_file(pg_current_logfile('jsonlog'));")
+            messages = [record["message"] for line in log.splitlines() if line.strip()
+                        and (record := json.loads(line)).get("user") == "reader" and record.get("dbname") == "addp_test"]
+            reads = [msg for msg in messages if re.search(r'\bFROM\s+ONLY\s+(?:"addp_test"\.)?"public"\."orders"', msg)]
+            if not reads:
+                save_json(self.output / "pg-reader-statements.json", [msg for msg in messages if "orders" in msg])
+            return reads
+        source_statements = self.wait(source_reads, "PostgreSQL reader's logged FROM ONLY on public.orders")
         save_json(self.output / "pg-only.json", {
             "upstream_source_sha256": source_hash, "stock_rows": stock, "only_rows": physical,
             "only_aggregate": aggregate, "source_statements": source_statements,
