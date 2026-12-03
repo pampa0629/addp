@@ -132,7 +132,7 @@ func (h *EngineHandler) Create(c *gin.Context) {
 // @Produce      json
 // @Security     BearerAuth
 // @Param        engine_type query string false "引擎类型 | Engine type"
-// @Param        capability_groups query string false "能力分组，逗号分隔：storage,compute | Comma-separated capability groups: storage,compute"
+// @Param        capability_groups query string false "能力分组，逗号分隔：storage,compute,serving | Comma-separated capability groups: storage,compute,serving"
 // @Param        engine_origins query string false "引擎来源，逗号分隔：general,extension | Comma-separated engine origins: general,extension"
 // @Param        include_builtin query bool false "是否包含内置引擎 | Whether to include builtin engines" default(true)
 // @Param        lifecycle_states query string false "生命周期，逗号分隔：active,disabled,deleting,deleted | Comma-separated lifecycle states: active,disabled,deleting,deleted" default(active)
@@ -246,7 +246,7 @@ func requireLiveEngineCatalogCapability(engine *models.Engine) error {
 // @Param        page query int false "页码 | Page number" default(1)
 // @Param        page_size query int false "每页数量 | Page size" default(10)
 // @Param        engine_type query string false "引擎类型 | Engine type"
-// @Param        capability_groups query string false "能力分组，逗号分隔：storage,compute | Comma-separated capability groups: storage,compute"
+// @Param        capability_groups query string false "能力分组，逗号分隔：storage,compute,serving | Comma-separated capability groups: storage,compute,serving"
 // @Param        engine_origins query string false "引擎来源，逗号分隔：general,extension | Comma-separated engine origins: general,extension"
 // @Success      200 {object} object{data=[]models.EngineRuntimeDescriptor,total=int,page=int,page_size=int}
 // @Failure      400 {object} models.ErrorResponse
@@ -362,7 +362,7 @@ func splitCommaSeparatedQuery(value string) []string {
 
 // GetByID godoc
 // @Summary      获取引擎详情 | Get engine detail
-// @Description  User 返回脱敏连接信息；具有 system.engine.read 的 Tenant Service Principal 返回同 Tenant 的解密连接信息 | Return masked connection details to users and decrypted same-tenant details to tenant service principals with system.engine.read
+// @Description  User 返回脱敏连接信息；具有 system.engine.read 的 Tenant Service Principal 返回同租户连接信息；iServer 密码仅向 Service 返回，Iceberg 凭据仅向 Meta 返回 | Return masked details to users and same-tenant details to authorized service principals. iServer credentials are restricted to Service and Iceberg credentials to Meta
 // @Tags         引擎管理 | Engine Management
 // @Produce      json
 // @Security     BearerAuth
@@ -387,7 +387,12 @@ func (h *EngineHandler) GetByID(c *gin.Context) {
 	}
 	var engine *models.Engine
 	if principalType == "service_principal" {
-		engine, err = h.engineService.GetForServiceDetail(c.Request.Context(), id, tenantID, iamServiceOwnsModule(c, "meta") == nil)
+		auth, _ := middleware.IAMAuthContextFromGin(c)
+		clientID := ""
+		if auth.Client.ClientID != nil {
+			clientID = *auth.Client.ClientID
+		}
+		engine, err = h.engineService.GetForServiceDetail(c.Request.Context(), id, tenantID, clientID)
 	} else {
 		engine, err = h.engineService.GetByID(id, tenantID)
 	}

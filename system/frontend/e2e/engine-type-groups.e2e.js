@@ -318,3 +318,29 @@ test('Iceberg warehouse registration selects the named storage engine and submit
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await expect.poll(() => writes.find(w => w.path.endsWith('/engines'))?.body.connection_info.storage_engine_id).toBe(2)
 })
+
+test('project iServer registration submits the dedicated account and role with its service endpoint', async ({ page }) => {
+  const iserver = {
+    ...descriptor('supermap_iserver', 'SuperMap iServer', 'serving'),
+    connection_spec: { fields: [
+      { key: 'base_url', label_key: 'storageEngine.endpoint', input: 'text', required: true },
+      { key: 'user', label_key: 'storageEngine.username', input: 'text', required: true },
+      { key: 'password', label_key: 'storageEngine.password', input: 'password', required: true, sensitive: true },
+      { key: 'publication_role', label_key: 'storageEngine.iServerPublicationRole', input: 'text', required: true }
+    ] }
+  }
+  const writes = await fixture(page, 'zh-cn', [iserver])
+  await page.getByRole('button', { name: '注册通用引擎', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '新建通用引擎', exact: true })
+  await group(dialog, '服务引擎').getByRole('button', { name: 'SuperMap iServer', exact: true }).click()
+  await dialog.getByRole('textbox', { name: /^\*?\s*名称$/ }).fill('项目地图')
+  await dialog.getByRole('textbox', { name: /端点地址/ }).fill('https://gis.example/iserver')
+  await dialog.getByRole('textbox', { name: /用户名/ }).fill('map-publisher')
+  await dialog.locator('input[type=password]').fill('fixture-only')
+  await dialog.getByRole('textbox', { name: /专用发布角色/ }).fill('project-maps')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(writes.map(write => write.body.connection_info)).toEqual([{
+    base_url: 'https://gis.example/iserver', user: 'map-publisher', password: 'fixture-only', publication_role: 'project-maps'
+  }])
+})

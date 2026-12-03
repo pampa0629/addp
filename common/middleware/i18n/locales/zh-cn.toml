@@ -40,6 +40,15 @@ other = "资源回收结果不存在。"
 [cleanup.result.not_ready]
 other = "模块尚未提交资源回收结果。"
 
+["engine.iserver.configuration"]
+other = "请填写 iServer 根地址、专用账号、密码和发布角色。根地址请勿带凭据、查询参数或片段。"
+
+["engine.iserver.unavailable"]
+other = "无法连接 iServer，请检查服务地址和网络连接。"
+
+["engine.iserver.login_failed"]
+other = "iServer 未建立登录会话，请检查服务地址和账号凭据。"
+
 ["engine.spark.configuration"]
 other = "Spark 集群配置无效：请填写 Master 主机、计算端口和 Web UI 地址，不使用旧 Thrift 字段。"
 

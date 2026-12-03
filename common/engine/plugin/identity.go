@@ -3,6 +3,7 @@ package plugin
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -80,6 +81,13 @@ func NormalizeConnectionIdentityValue(field string, connInfo ConnectionInfo, eng
 		default:
 			return value
 		}
+	case "base_url":
+		raw := strings.TrimRight(strings.TrimSpace(GetString(connInfo, field)), "/")
+		if u, err := url.Parse(raw); err == nil {
+			u.Host = strings.ToLower(u.Host)
+			return u.String()
+		}
+		return raw
 	case "endpoint":
 		return strings.ToLower(strings.TrimRight(strings.TrimSpace(GetString(connInfo, field)), "/"))
 	case "export_path":

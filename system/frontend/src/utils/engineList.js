@@ -1,4 +1,4 @@
-export const ENGINE_CAPABILITY_GROUPS = ['storage', 'compute']
+export const ENGINE_CAPABILITY_GROUPS = ['storage', 'compute', 'serving']
 export const ENGINE_ORIGINS = ['general', 'extension']
 export const ENGINE_LIFECYCLE_STATES = ['active', 'disabled', 'deleting', 'deleted']
 

@@ -1371,6 +1371,7 @@
     }
   },
   "storageEngine": {
+    "iServerPublicationRole": "iServer 专用发布角色",
     "icebergUri": "REST Catalog 地址",
     "icebergWarehouse": "Warehouse 名称",
     "icebergClientID": "OAuth 客户端标识",

@@ -1781,3 +1781,56 @@ func TestNativeServingVisibleAcrossTenantsAndImmutableToTenants(t *testing.T) {
 		t.Fatalf("shared state after tenant update: %#v, %v", stored, err)
 	}
 }
+
+func TestProjectIServerRegistration(t *testing.T) {
+	repo := newEngineServiceTestRepository(t)
+	s := NewEngineService(repo, []byte("0123456789abcdef0123456789abcdef"), nil)
+	req := &models.EngineCreateRequest{Name: "Project maps", EngineType: "supermap_iserver", EngineOrigin: "general",
+		ConnectionInfo: models.ConnectionInfo{"base_url": "https://gis.example/Maps", "user": "publisher", "password": "test-secret"}}
+	if _, _, err := s.Create(req, 1, 7); err == nil {
+		t.Fatal("registration accepted a missing private publication role")
+	}
+	req.ConnectionInfo["publication_role"] = "addp_private"
+	entry, created, err := s.Create(req, 1, 7)
+	if err != nil || !created {
+		t.Fatalf("register: %v", err)
+	}
+	stored, err := repo.GetByID(entry.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.ConnectionInfo["password"] == "test-secret" || stored.ConnectionInfo["password"] == "test-secret" || stored.TenantID == nil || *stored.TenantID != 7 || stored.IsBuiltin {
+		t.Fatal("project registration exposed the credential or lost the tenant")
+	}
+	if !matchesCapabilityGroup(stored.Capabilities, map[string]struct{}{"serving": {}}) || matchesCapabilityGroup(stored.Capabilities, map[string]struct{}{"storage": {}, "compute": {}}) {
+		t.Fatal("iServer was not classified as a serving engine")
+	}
+	for _, client := range []string{"addp-service", "addp-meta", "addp-develop", ""} {
+		detail, err := s.GetForServiceDetail(t.Context(), entry.ID, 7, client)
+		if err != nil || (detail.ConnectionInfo["password"] == "test-secret") != (client == "addp-service") {
+			t.Fatalf("unexpected iServer credential visibility for %q: %v", client, err)
+		}
+	}
+	for _, password := range []string{"", "******", "new-account-password"} {
+		override := models.ConnectionInfo{"base_url": "https://replacement.example/iserver"}
+		if password != "" {
+			override["password"] = password
+		}
+		target, err := s.BuildConnectionTestEngine(entry.ID, 7, &override)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := target.ConnectionInfo["password"]
+		if password == "new-account-password" && got != password || password != "new-account-password" && got != nil {
+			t.Fatal("replacement endpoint did not require its own credential")
+		}
+	}
+	req.ConnectionInfo["base_url"] = "https://GIS.example/Maps/"
+	again, created, err := s.Create(req, 1, 7)
+	if err != nil || created || again.ID != entry.ID {
+		t.Fatal("same iServer registered twice", err)
+	}
+	if _, err := s.CreateInternal(req, 7, nil); !errors.Is(err, ErrResourceForbidden) {
+		t.Fatal("internal registration accepted project iServer", err)
+	}
+}

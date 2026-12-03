@@ -30,7 +30,7 @@ describe('engine management filters', () => {
     expect(ids({})).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     const first = createEngineFilters()
     first.capabilityGroups.pop()
-    expect(createEngineFilters().capabilityGroups).toEqual(['storage', 'compute'])
+    expect(createEngineFilters().capabilityGroups).toEqual(['storage', 'compute', 'serving'])
   })
 
   it('unions capabilities and matches a dual-capability engine once, independently of its type name', () => {
@@ -39,6 +39,12 @@ describe('engine management filters', () => {
     expect(ids({ capabilityGroups: ['storage', 'compute'] })).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     expect(filterEngineList([engine(10, { compute: {} })], { ...createEngineFilters(), capabilityGroups: ['storage'] })).toEqual([])
     expect(filterEngineList([{ ...snapshot[0], capabilities: null }], createEngineFilters())).toEqual([])
+  })
+
+  it('includes serving engines in the default list and supports serving-only filtering', () => {
+    const mapEngine = engine(12, { serving: { publications: [] } })
+    expect(filterEngineList([mapEngine], createEngineFilters())).toEqual([mapEngine])
+    expect(filterEngineList([...snapshot, mapEngine], { ...createEngineFilters(), capabilityGroups: ['serving'] })).toEqual([mapEngine])
   })
 
   it.each(['capabilityGroups', 'engineOrigins', 'lifecycleStates'])('returns no engines when %s is empty', key => {

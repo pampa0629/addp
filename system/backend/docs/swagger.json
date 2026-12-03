@@ -3212,7 +3212,7 @@
                     },
                     {
                         "type": "string",
-                        "description": "能力分组，逗号分隔：storage,compute | Comma-separated capability groups: storage,compute",
+                        "description": "能力分组，逗号分隔：storage,compute,serving | Comma-separated capability groups: storage,compute,serving",
                         "name": "capability_groups",
                         "in": "query"
                     },
@@ -3386,7 +3386,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "User 返回脱敏连接信息；具有 system.engine.read 的 Tenant Service Principal 返回同 Tenant 的解密连接信息 | Return masked connection details to users and decrypted same-tenant details to tenant service principals with system.engine.read",
+                "description": "User 返回脱敏连接信息；具有 system.engine.read 的 Tenant Service Principal 返回同租户连接信息；iServer 密码仅向 Service 返回，Iceberg 凭据仅向 Meta 返回 | Return masked details to users and same-tenant details to authorized service principals. iServer credentials are restricted to Service and Iceberg credentials to Meta",
                 "produces": [
                     "application/json"
                 ],
@@ -12766,7 +12766,7 @@
                     },
                     {
                         "type": "string",
-                        "description": "能力分组，逗号分隔：storage,compute | Comma-separated capability groups: storage,compute",
+                        "description": "能力分组，逗号分隔：storage,compute,serving | Comma-separated capability groups: storage,compute,serving",
                         "name": "capability_groups",
                         "in": "query"
                     },

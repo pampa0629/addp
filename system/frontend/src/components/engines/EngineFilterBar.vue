@@ -4,7 +4,7 @@
       <span class="filter-label">{{ t('system.engine.filters.capabilities') }}</span>
       <el-checkbox-group :model-value="modelValue.capabilityGroups" @update:model-value="update('capabilityGroups', $event)">
         <el-checkbox v-for="group in ENGINE_CAPABILITY_GROUPS" :key="group" :value="group">
-          {{ t(group === 'storage' ? 'system.engine.filterStorage' : 'system.engine.filterCompute') }}
+          {{ t(`system.engine.capabilityFilter.${group}`) }}
         </el-checkbox>
       </el-checkbox-group>
     </div>

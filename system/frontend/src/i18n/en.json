@@ -1317,8 +1317,11 @@
       "typeNfs": "NFS Filesystem",
       "addStorage": "Register General Engine",
       "addExtension": "Register Extension Engine",
-      "filterStorage": "Storage",
-      "filterCompute": "Compute",
+      "capabilityFilter": {
+        "storage": "Storage",
+        "compute": "Compute",
+        "serving": "Serving"
+      },
       "filters": {
         "capabilities": "Capabilities",
         "origin": "Origin",
@@ -1529,6 +1532,7 @@
         "search": "Search engine name or type",
         "noResults": "No matching engine types",
         "groups": {
+          "serving": "Serving engines",
           "tabular": "Relational databases",
           "compute": "Compute engines",
           "dynamic_schema": "Documents & search",

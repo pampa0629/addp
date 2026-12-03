@@ -1371,6 +1371,7 @@
     }
   },
   "storageEngine": {
+    "iServerPublicationRole": "Dedicated iServer publication role",
     "icebergUri": "REST Catalog URL",
     "icebergWarehouse": "Warehouse",
     "icebergClientID": "OAuth client ID",

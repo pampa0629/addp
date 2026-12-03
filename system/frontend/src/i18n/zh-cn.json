@@ -1317,8 +1317,11 @@
       "typeNfs": "NFS 文件系统",
       "addStorage": "注册通用引擎",
       "addExtension": "注册扩展引擎",
-      "filterStorage": "存储",
-      "filterCompute": "计算",
+      "capabilityFilter": {
+        "storage": "存储",
+        "compute": "计算",
+        "serving": "服务发布"
+      },
       "filters": {
         "capabilities": "能力",
         "origin": "来源",
@@ -1529,6 +1532,7 @@
         "search": "搜索引擎名称或类型",
         "noResults": "没有匹配的引擎类型",
         "groups": {
+          "serving": "服务引擎",
           "tabular": "关系型数据库",
           "compute": "计算引擎",
           "dynamic_schema": "文档与搜索",

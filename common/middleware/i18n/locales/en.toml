@@ -40,6 +40,15 @@ other = "The cleanup result was not found."
 [cleanup.result.not_ready]
 other = "The module has not committed a cleanup result yet."
 
+["engine.iserver.configuration"]
+other = "Supply the iServer base URL, account, password and publication role. Omit credentials, query parameters and fragments from the URL."
+
+["engine.iserver.unavailable"]
+other = "Cannot reach iServer. Check the endpoint and network connection."
+
+["engine.iserver.login_failed"]
+other = "iServer did not establish a session. Check the endpoint and credentials."
+
 ["engine.spark.configuration"]
 other = "Invalid Spark cluster configuration. Supply the Master host, compute port and Web UI URL without legacy Thrift fields."
 
