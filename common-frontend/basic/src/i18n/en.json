@@ -1375,6 +1375,8 @@
     }
   },
   "storageEngine": {
+    "iServerNFSEngine": "NFS engine ID for the shared directory",
+    "iServerWorkspaceRoot": "Read-only mount root on iServer",
     "iServerPublicationRole": "Dedicated iServer publication role",
     "icebergUri": "REST Catalog URL",
     "icebergWarehouse": "Warehouse",

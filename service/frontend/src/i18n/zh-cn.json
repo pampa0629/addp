@@ -1,11 +1,31 @@
 {
   "service": {
+    "map": {
+      "title": "地图服务",
+      "create": "新建地图服务",
+      "serviceTitle": "服务标题",
+      "mapName": "工作空间地图",
+      "status": "状态",
+      "published": "已发布",
+      "draft": "草稿",
+      "address": "WMS 地址",
+      "actions": "操作",
+      "publish": "发布",
+      "preview": "自测",
+      "name": "服务名称",
+      "workspace": "SMWU 工作空间",
+      "noMaps": "没有满足发布条件的地图，请刷新工作空间元数据",
+      "save": "保存定义",
+      "failed": "地图服务操作失败",
+      "denied": "当前用户没有此地图的自测权限"
+    },
     "layout": {
       "title": "Service 数据服务",
       "user": "用户",
       "logout": "退出登录"
     },
     "nav": {
+      "mapService": "地图服务",
       "queryService": "查询服务",
       "registeredService": "服务注册",
       "catalog": "服务目录",

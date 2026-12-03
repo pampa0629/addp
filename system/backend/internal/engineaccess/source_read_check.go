@@ -176,6 +176,16 @@ const ServiceMapPreviewReadPermission = "service.data_read.execute"
 // CheckServiceMapPreviewRead observes the current User's workspace and all
 // bound datasource grants before the publication can serve a map.
 func (s *Service) CheckServiceMapPreviewRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
+	return s.checkServiceMapRead(ctx, credential, request, ServiceMapPreviewReadPermission)
+}
+
+const ServiceMapPublishPermission = "service.definition.publish"
+
+func (s *Service) CheckServiceMapPublishRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
+	return s.checkServiceMapRead(ctx, credential, request, ServiceMapPublishPermission)
+}
+
+func (s *Service) checkServiceMapRead(ctx context.Context, credential string, request SourceReadCheckRequest, permission string) (*SourceReadCheck, error) {
 	if request.ExpectedSource != nil || len(request.Targets) < 2 {
 		return nil, commonapi.ErrBadRequest
 	}
@@ -189,7 +199,12 @@ func (s *Service) CheckServiceMapPreviewRead(ctx context.Context, credential str
 			return nil, commonapi.ErrBadRequest
 		}
 	}
-	return s.checkSourceRead(ctx, credential, request, false, qualifyServiceMapPreviewRead, s.checkServiceMapBindings)
+	return s.checkSourceRead(ctx, credential, request, false, func(current commonauth.AuthContext) error {
+		if current.Token.Type != "first_party_access_token" {
+			return commonapi.ErrForbidden
+		}
+		return qualifyOrdinarySourceUser(current, permission)
+	}, s.checkServiceMapBindings)
 }
 
 func (s *Service) checkServiceMapBindings(ctx context.Context, tenantID int64, bindings []authorizationfacts.Binding) error {
@@ -214,13 +229,6 @@ func (s *Service) checkServiceMapBindings(ctx context.Context, tenantID int64, b
 		return commonapi.ErrForbidden
 	}
 	return nil
-}
-
-func qualifyServiceMapPreviewRead(current commonauth.AuthContext) error {
-	if current.Token.Type != "first_party_access_token" {
-		return commonapi.ErrForbidden
-	}
-	return qualifyOrdinarySourceUser(current, ServiceMapPreviewReadPermission)
 }
 
 // CheckDevelopWorkflowResultRead rechecks all actual sources as the current human.

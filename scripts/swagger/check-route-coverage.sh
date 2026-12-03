@@ -171,7 +171,7 @@ main_text = Path(main_file).read_text(encoding="utf-8")
 base_match = re.search(r"^\s*//\s*@BasePath\s+(\S+)", main_text, re.MULTILINE)
 base_path = clean_path(base_match.group(1)) if base_match else ""
 extra_base_paths_by_module = {
-    "service": ["/tiles", "/wmts", "/ogc/tiles", "/ogc/features", "/api/query", "/api/gquery", "/api/service/registered/proxy"],
+    "service": ["/wms", "/tiles", "/wmts", "/ogc/tiles", "/ogc/features", "/api/query", "/api/gquery", "/api/service/registered/proxy"],
 }
 documented_base_paths = [base_path] + [clean_path(p) for p in extra_base_paths_by_module.get(module, [])]
 

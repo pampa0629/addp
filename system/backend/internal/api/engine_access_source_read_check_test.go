@@ -341,3 +341,7 @@ func TestServiceMapPreviewReadRequiresCurrentFirstPartyPermission(t *testing.T) 
 		})
 	}
 }
+
+func (f *sourceReadCheckFixture) CheckServiceMapPublishRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
+	return f.CheckServiceMapPreviewRead(ctx, credential, request)
+}

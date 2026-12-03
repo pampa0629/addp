@@ -201,9 +201,10 @@ if [[ $owner == service && $provider == mysql ]]; then
   }
   snapshot >service-fresh.sql
   service_mysql <<'SQL'
+DROP TABLE map_services;
 ALTER TABLE tile_services DROP COLUMN serving_engine_id, ADD COLUMN public_access BOOLEAN NOT NULL DEFAULT TRUE;
 INSERT INTO tile_services (tenant_id,service_name,title,protocols,created_by) VALUES (7,'legacy-tiles','Legacy tiles',JSON_OBJECT('tms',JSON_OBJECT(),'xyz',JSON_OBJECT('enabled',true)),42);
-UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=4;
+UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=5;
 SQL
   "${prepare[@]}"
   [[ $(service_mysql <<<"SELECT created_by FROM tile_services WHERE tenant_id=7 AND service_name='legacy-tiles'") == 42 ]]

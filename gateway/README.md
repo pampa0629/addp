@@ -10,6 +10,7 @@ Gateway 提供统一入口、System 注册表驱动的模块代理，以及 API 
 | `/api/query/:serviceName/query` | Query Service 数据面 | 公开、Bearer 或 API Consumer Credential |
 | `/api/gquery/:serviceName` | 已发布图查询 | 由 Service 判断 |
 | `/ogc/features/*` | OGC API Features | 由 Service 判断 |
+| `/wms/{serviceName}` | 已发布地图 WMS | 发布人的第一方会话及当前来源读权 |
 | `/ogc/tiles/*`、`/wmts/*`、`/tiles/*` | 已发布瓦片 | 发布人的第一方会话 |
 | `/api/service/registered/proxy/:id/*path` | 注册服务代理 | 登记人的第一方会话 |
 

@@ -1,0 +1,250 @@
+package api
+
+import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	commonapi "github.com/addp/common/api"
+	auth "github.com/addp/common/middleware/auth"
+	i18n "github.com/addp/common/middleware/i18n"
+	"github.com/addp/service/internal/iserver"
+	"github.com/addp/service/internal/models"
+	"github.com/addp/service/internal/service"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+type mapServiceHandler struct{ maps *service.MapService }
+
+type mapServiceDTO struct {
+	models.MapService
+	URL           string `json:"wms_url,omitempty"`
+	PublisherSelf bool   `json:"publisher_self"`
+}
+
+// @Summary 列出地图定义 | List map definitions
+// @Tags MapService
+// @Success 200 {object} object{data=[]mapServiceDTO}
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.read"]
+// @Router /maps [get]
+func (h mapServiceHandler) List(c *gin.Context) {
+	items, err := h.maps.List(c.Request.Context(), tenantIDValue(c))
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	data := make([]mapServiceDTO, 0, len(items))
+	for _, item := range items {
+		data = append(data, h.dto(c, item))
+	}
+	c.JSON(http.StatusOK, gin.H{"data": data})
+}
+
+// @Summary 保存地图定义 | Save a map definition
+// @Tags MapService
+// @Param request body models.MapDefinition true "地图定义 | Map definition"
+// @Success 201 {object} mapServiceDTO
+// @Failure 400,409 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.create"]
+// @Router /maps [post]
+func (h mapServiceHandler) Create(c *gin.Context) {
+	var input models.MapDefinition
+	if c.ShouldBindJSON(&input) != nil {
+		mapError(c, service.ErrMapDefinition)
+		return
+	}
+	row, err := h.maps.Create(c.Request.Context(), tenantIDValue(c), input)
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, h.dto(c, *row))
+}
+
+// @Summary 以当前用户发布私有 WMS | Publish a private WMS as the current user
+// @Tags MapService
+// @Param id path string true "定义 ID | Definition ID"
+// @Success 200 {object} mapServiceDTO
+// @Failure 400,403,404,409,503 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.publish"]
+// @Router /maps/{id}/publish [post]
+func (h mapServiceHandler) Publish(c *gin.Context) {
+	tenant, user, ok := firstPartyUser(c)
+	if !ok {
+		mapError(c, service.ErrMapDenied)
+		return
+	}
+	id, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return
+	}
+	row, err := h.maps.Publish(c.Request.Context(), tenant, user, id, auth.CanonicalBearerToken(c.GetHeader("Authorization")))
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, h.dto(c, *row))
+}
+
+func (h mapServiceHandler) dto(c *gin.Context, item models.MapService) mapServiceDTO {
+	dto := mapServiceDTO{MapService: item}
+	if item.Published {
+		dto.URL = h.maps.URL(item.Name)
+		_, user, ok := firstPartyUser(c)
+		dto.PublisherSelf = ok && user == item.PublisherID
+	}
+	return dto
+}
+
+// @Summary 调用私有地图 WMS 1.1.1 | Call a private map WMS 1.1.1
+// @Tags MapService
+// @Param serviceName path string true "地图服务名 | Map service name"
+// @Param REQUEST query string true "WMS 操作 | WMS operation" Enums(GetCapabilities,GetMap)
+// @Success 200 {string} string "WMS XML 或 PNG | WMS XML or PNG"
+// @Failure 400,401,403,404,503 {object} map[string]string
+// @x-addp-auth-mode "authenticated"
+// @Router /wms/{serviceName} [get]
+func (h mapServiceHandler) WMS(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	tenant, user, ok := firstPartyUser(c)
+	if !ok {
+		mapError(c, service.ErrMapDenied)
+		return
+	}
+	query, err := parseMapQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	row, publication, conn, release, err := h.maps.Access(ctx, tenant, user, c.Param("serviceName"), auth.CanonicalBearerToken(c.GetHeader("Authorization")))
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	defer release()
+	if strings.EqualFold(query["REQUEST"], "GetCapabilities") {
+		extent, err := publication.MapExtent(ctx, conn)
+		if err != nil {
+			mapError(c, err)
+			return
+		}
+		c.Data(http.StatusOK, "application/vnd.ogc.wms_xml", mapCapabilities(row.Title, h.maps.URL(row.Name), extent))
+		return
+	}
+	view, err := parseMapView(query)
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	image, err := publication.GetMap(ctx, conn, view)
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	c.Data(http.StatusOK, "image/png", image)
+}
+
+func parseMapQuery(raw string) (map[string]string, error) {
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return nil, service.ErrMapDefinition
+	}
+	query := make(map[string]string, len(values))
+	for key, val := range values {
+		key = strings.ToUpper(key)
+		if _, exists := query[key]; exists || len(val) != 1 {
+			return nil, service.ErrMapDefinition
+		}
+		switch key {
+		case "SERVICE", "REQUEST", "VERSION", "LAYERS", "STYLES", "SRS", "BBOX", "WIDTH", "HEIGHT", "FORMAT":
+			query[key] = val[0]
+		default:
+			return nil, service.ErrMapDefinition
+		}
+	}
+	if !strings.EqualFold(query["SERVICE"], "WMS") {
+		return nil, service.ErrMapDefinition
+	}
+	switch strings.ToUpper(query["REQUEST"]) {
+	case "GETCAPABILITIES":
+		for key := range query {
+			if key != "SERVICE" && key != "REQUEST" && key != "VERSION" {
+				return nil, service.ErrMapDefinition
+			}
+		}
+	case "GETMAP":
+		if query["VERSION"] != "1.1.1" {
+			return nil, service.ErrMapDefinition
+		}
+	default:
+		return nil, service.ErrMapDefinition
+	}
+	return query, nil
+}
+
+func parseMapView(query map[string]string) (iserver.MapView, error) {
+	var view iserver.MapView
+	format, _, _ := mime.ParseMediaType(query["FORMAT"])
+	bounds := strings.Split(query["BBOX"], ",")
+	if query["LAYERS"] != "map" || query["STYLES"] != "" || format != "image/png" || len(bounds) != 4 {
+		return view, service.ErrMapDefinition
+	}
+	for index, value := range bounds {
+		number, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return view, service.ErrMapDefinition
+		}
+		view.Bounds[index] = number
+	}
+	width, werr := strconv.Atoi(query["WIDTH"])
+	height, herr := strconv.Atoi(query["HEIGHT"])
+	if werr != nil || herr != nil {
+		return view, service.ErrMapDefinition
+	}
+	view.SRS, view.Width, view.Height = query["SRS"], width, height
+	return view, nil
+}
+
+func mapCapabilities(title, address string, extent iserver.Extent) []byte {
+	escape := func(value string) string {
+		var buffer bytes.Buffer
+		_ = xml.EscapeText(&buffer, []byte(value))
+		return buffer.String()
+	}
+	resource := `<OnlineResource xmlns:xlink="http://www.w3.org/1999/xlink" xlink:type="simple" xlink:href="` + escape(address) + `"/>`
+	httpGet := `<DCPType><HTTP><Get>` + resource + `</Get></HTTP></DCPType>`
+	return fmt.Appendf(nil, `<?xml version="1.0" encoding="UTF-8"?>
+<WMT_MS_Capabilities version="1.1.1">
+<Service><Name>OGC:WMS</Name><Title>%s</Title>%s</Service>
+<Capability><Request><GetCapabilities><Format>application/vnd.ogc.wms_xml</Format>%s</GetCapabilities><GetMap><Format>image/png</Format>%s</GetMap></Request>
+<Exception><Format>application/vnd.ogc.se_xml</Format></Exception>
+<Layer queryable="0"><Name>map</Name><Title>%s</Title><SRS>EPSG:4326 EPSG:3857</SRS><LatLonBoundingBox minx="%g" miny="%g" maxx="%g" maxy="%g"/></Layer>
+</Capability></WMT_MS_Capabilities>`,
+		escape(title), resource, httpGet, httpGet, escape(title), extent.MinX, extent.MinY, extent.MaxX, extent.MaxY)
+}
+
+func mapError(c *gin.Context, err error) {
+	status, key := http.StatusServiceUnavailable, "service.map.unavailable"
+	switch {
+	case errors.Is(err, service.ErrMapDefinition), errors.Is(err, iserver.ErrConfiguration):
+		status, key = http.StatusBadRequest, "service.map.invalid_definition"
+	case errors.Is(err, service.ErrMapDenied):
+		status, key = http.StatusForbidden, i18n.MsgForbidden
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		status, key = http.StatusNotFound, "service.map.not_found"
+	case errors.Is(err, service.ErrMapInProgress), errors.Is(err, gorm.ErrDuplicatedKey), strings.Contains(err.Error(), "idx_map_services_name"):
+		status, key = http.StatusConflict, "service.map.conflict"
+	}
+	commonapi.RespondError(c, status, i18n.T(c, key))
+}

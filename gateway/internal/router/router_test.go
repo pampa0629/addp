@@ -240,7 +240,7 @@ func TestPublishedListenerIsolation(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{"POST", "/api/query/example/query"}, {"POST", "/api/gquery/example"},
 		{"GET", "/ogc/features/example/collections/roads/items"},
-		{"PATCH", "/api/service/registered/proxy/1/layer"}, {"GET", "/wmts/example"},
+		{"PATCH", "/api/service/registered/proxy/1/layer"}, {"GET", "/wmts/example"}, {"GET", "/wms/example"},
 		{"GET", "/tiles/example/roads/0/0/0.mvt"}, {"GET", "/ogc/tiles/example/tiles/roads/WebMercatorQuad/0/0/0"},
 	} {
 		check(publishedHTTP, route.method, route.path, 200)

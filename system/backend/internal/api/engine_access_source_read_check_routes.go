@@ -22,6 +22,7 @@ type sourceReadCheckService interface {
 	CheckTransferFieldRecommendationRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	ObserveCurrentSourceRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckManagerPGRead(context.Context, int64, client.ManagerPGReadCheckRequest, bool) (*engineaccess.SourceReadCheck, error)
+	CheckServiceMapPublishRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapPreviewRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckDevelopWorkflowResultRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 }
@@ -97,6 +98,12 @@ func RegisterEngineAccessSourceReadCheckRoutes(api *gin.RouterGroup, runtime *IA
 		return err
 	}
 	routes.POST("/service-map-preview", runtime.Authentication, firstParty, tenant, mapPreviewPermission, handler.CheckServiceMapPreview)
+	mapPublishPermission, err := middleware.NewIAMPermissionGuard(engineaccess.ServiceMapPublishPermission)
+	if err != nil {
+		return err
+	}
+	routes.POST("/service-map-publish", runtime.Authentication, firstParty, tenant, mapPublishPermission, handler.CheckServiceMapPublish)
+
 	return nil
 }
 
@@ -263,4 +270,21 @@ func (h *EngineAccessSourceReadCheckHandler) OpenTransferFieldConnection(c *gin.
 // @Router /engine-access/read-checks/service-map-preview [post]
 func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapPreview(c *gin.Context) {
 	h.check(c, h.service.CheckServiceMapPreviewRead)
+}
+
+// CheckServiceMapPublish godoc
+// @Summary 核验地图服务发布的来源读取权 | Check sources for map service publication
+// @Description 第一方租户用户提交已绑定的工作空间和全部 UDB 目标。复核当前功能权限及完整来源读权。 | Check the first-party tenant user's current function permission and read access to every bound workspace and UDB source.
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body engineaccess.SourceReadCheckRequest true "工作空间目标在首位且至少包含一个 UDB 目标 | Workspace target first, followed by at least one UDB target"
+// @Success 200 {object} engineaccess.SourceReadCheck
+// @Failure 400,401,403,409,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.publish"]
+// @Router /engine-access/read-checks/service-map-publish [post]
+func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapPublish(c *gin.Context) {
+	h.check(c, h.service.CheckServiceMapPublishRead)
 }

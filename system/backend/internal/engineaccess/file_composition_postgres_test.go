@@ -234,7 +234,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				reader, _ := newUser(t, time.Hour)
 				readerPermissions := []string{ManagerPreviewReadPermission, "manager.derived_artifact.create"}
 				if dataSource != nil {
-					readerPermissions = append(readerPermissions, ServiceMapPreviewReadPermission)
+					readerPermissions = append(readerPermissions, ServiceMapPreviewReadPermission, ServiceMapPublishPermission)
 				}
 				if format == "geojson" || kind == "iceberg_rest" {
 					readerPermissions = append(readerPermissions, "develop.task.execute", "develop.data_read.execute")
@@ -424,6 +424,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 						t.Fatal(err)
 					}
 					preview(true)
+					if observed, err := service.CheckServiceMapPublishRead(authenticatedManagerReadRequest(ctx, service, session.AccessToken), session.AccessToken, request); err != nil || observed == nil {
+						t.Fatalf("map publish source check: result=%v, err=%v", observed, err)
+					}
 					if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "Withdraw UDB read"}); err != nil {
 						t.Fatal(err)
 					}

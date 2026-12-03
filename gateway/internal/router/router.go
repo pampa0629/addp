@@ -115,6 +115,7 @@ func newPublishedRouter(serviceHandler, ready gin.HandlerFunc, queryMiddleware .
 		ogc.Match(methods, "/features/:serviceName/collections/:collectionId/items/:featureId", serviceHandler)
 	}
 
+	routes.Match(methods, "/wms/:serviceName", serviceHandler)
 	routes.Match(methods, "/wmts/:serviceName", serviceHandler)
 
 	ogcTiles := routes.Group("/ogc/tiles")

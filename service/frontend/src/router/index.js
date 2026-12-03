@@ -118,6 +118,13 @@ const routes = [
         meta: { requiresAuth: true, title: '服务目录' }
       },
 
+      {
+        path: 'maps',
+        name: 'MapServices',
+        component: () => import('../views/MapServices.vue'),
+        meta: { requiresAuth: true, title: '地图服务' }
+      },
+
       // === 瓦片服务路由 ===
       {
         path: 'tile',

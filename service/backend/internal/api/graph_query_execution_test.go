@@ -98,7 +98,7 @@ func TestGraphQueryDTOExecutesThroughCanonicalRouteWithAccessBoundaries(t *testi
 				nil, nil, nil, nil,
 				nil, nil, nil, nil,
 				nil, nil, nil, handler,
-				nil, nil, nil, nil, modulelifecycle.NewStandalone("service"))
+				nil, nil, nil, nil, nil, modulelifecycle.NewStandalone("service"))
 			request := httptest.NewRequest(http.MethodPost, endpoint.String(), strings.NewReader(`{"parameters":{"city":"北京"},"page":2,"page_size":5}`))
 			request.Header.Set("Content-Type", "application/json")
 			if tt.token != "" {

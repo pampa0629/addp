@@ -9,7 +9,7 @@ import { renderToString } from '@vue/server-renderer'
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const layout = read('../src/components/Layout.vue')
 const consoleConfig = read('../../../console/frontend/src/config/portalConfig.js')
-const consoleMenu = consoleConfig.match(/service: \{\s*label: 'console\.menus\.service\.label'[\s\S]*?items: \[([\s\S]*?)\]/)[1]
+const consoleMenu = consoleConfig.match(/service: \{\s*label: 'console\.menus\.service\.label'[\s\S]*?items: \[([\s\S]*?)\n    \]/)[1]
 const expected = [...consoleMenu.matchAll(/index: '\/service([^']+)',\s*icon: (\w+),\s*label: 'console\.menus\.service\.(\w+)'/g)]
   .map(([, path, icon, label]) => ({ path, icon, label }))
 
@@ -23,7 +23,7 @@ test('Service navigation has one layout owner', () => {
 test('standalone menu routes, order, icons and translations match Console', () => {
   const actual = [...layout.matchAll(/<el-menu-item [^>]*index="([^"]+)">\s*<el-icon><(\w+)\s*\/><\/el-icon>\s*<span>\{\{ t\('service\.nav\.(\w+)'\) \}\}<\/span>/g)]
     .map(([, path, icon, label]) => ({ path, icon, label }))
-  assert.equal(expected.length, 5)
+  assert.equal(expected.length, 6)
   assert.deepEqual(actual.map(({ path, icon }) => ({ path, icon })), expected.map(({ path, icon }) => ({ path, icon })))
   for (const locale of ['zh-cn', 'en']) {
     const serviceLabels = JSON.parse(read(`../src/i18n/${locale}.json`)).service.nav

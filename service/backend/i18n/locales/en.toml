@@ -145,3 +145,15 @@ other = "The computed or combined output uses protected fields and cannot yet be
 
 [service.err.protection_operation_unsupported]
 other = "This operation does not yet support the required data masking protection. The query was blocked. Use a supported execution method, or ask an administrator to check protection support for this engine and operation."
+
+[service.map.invalid_definition]
+other = "The map definition or source is invalid. Check the workspace, map, read-only data sources, and engine mount, then refresh workspace metadata."
+
+[service.map.conflict]
+other = "The map service name is in use or publication is in progress."
+
+[service.map.unavailable]
+other = "The map service is temporarily unavailable."
+
+[service.map.not_found]
+other = "Map service not found."

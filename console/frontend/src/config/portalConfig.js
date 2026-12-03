@@ -280,6 +280,7 @@ export const SIDEBAR_MENUS = {
     label: 'console.menus.service.label', icon: Link,
     items: [
       { index: '/service/query-services',  icon: Upload,       label: 'console.menus.service.queryServices' },
+      { index: '/service/maps', icon: MapLocation, label: 'console.menus.service.maps', permissions: ['service.definition.read'] },
       { index: '/service/tile',            icon: Grid,         label: 'console.menus.service.tile' },
       { index: '/service/graph-services',  icon: Share,        label: 'console.menus.service.graphServices' },
       { index: '/service/services',        icon: Connection,   label: 'console.menus.service.services' },

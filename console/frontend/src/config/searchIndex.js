@@ -44,6 +44,7 @@ export const SEARCH_INDEX = [
   { labelKey: 'console.menus.develop.tasks',    module: 'develop', route: '/develop/tasks',     keywords: ['开发任务', '查询任务', '脚本任务', 'development task'] },
   // 数据服务
   { labelKey: 'console.menus.service.queryServices', module: 'service', route: '/service/query-services', keywords: ['查询服务', '发布API', 'API', '接口', 'query service', 'publish'] },
+  { labelKey: 'console.menus.service.maps', module: 'service', route: '/service/maps', keywords: ['地图服务', 'WMS', 'iServer'], permissions: ['service.definition.read'] },
   { labelKey: 'console.menus.service.tile',          module: 'service', route: '/service/tile',           keywords: ['瓦片服务', '地图瓦片', 'tile', 'map tile', 'OGC'] },
   { labelKey: 'console.menus.service.services',      module: 'service', route: '/service/services',       keywords: ['服务注册', '外部服务', 'service registry'] },
   { labelKey: 'console.menus.service.catalog',       module: 'service', route: '/service/catalog',        keywords: ['服务目录', '服务列表', 'catalog'] },

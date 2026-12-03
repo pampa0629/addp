@@ -244,6 +244,10 @@ func TestWorkspaceMapBindingsRequireMatchingVersionAndManagedLocation(t *testing
 		} else if got := commonjson.String(china, "sources.China400", "data_item_fingerprint"); got != commonmodels.GenerateItemFingerprint(31, tc.expectedPath) {
 			t.Fatal(tc, got)
 		}
+		if got := commonjson.String(china, "sources.China400", "catalog_path"); got != tc.expectedPath {
+			t.Fatalf("workspace source path %q, want %q", got, tc.expectedPath)
+		}
+
 		if other := commonjson.Section(facts, "maps.Other"); other["direct_sources_resolved"] != false || other["sources"] != nil {
 			t.Fatal(other)
 		}

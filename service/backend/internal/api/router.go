@@ -38,6 +38,7 @@ func SetupRouter(
 	systemServiceClient *commonClient.SystemServiceClient,
 	runtimePolicyService *service.RuntimePolicyService,
 	servingEngines *service.ServingEngineCatalog,
+	mapServices *service.MapService,
 	lifecycle *modulelifecycle.Controller,
 ) *gin.Engine {
 	router := modulelifecycle.NewRouter()
@@ -76,6 +77,10 @@ func SetupRouter(
 	requiredAuth := authMiddleware.MustNewMiddleware(authMiddleware.MiddlewareConfig{SystemURL: cfg.SystemServiceURL})
 	router.Any("/api/service/registered/proxy/:id/*path", requiredAuth, registeredServiceHandler.ProxyService)
 
+	if mapServices != nil {
+		router.GET("/wms/:serviceName", requiredAuth, mapServiceHandler{mapServices}.WMS)
+	}
+
 	// XYZ Tiles 端点
 	// 注意：使用通配符捕获 y.format，在 handler 中解析
 	router.GET("/tiles/:serviceName/:layerName/:z/:x/*yformat", requiredAuth, tileEndpointHandler.GetXYZTile)
@@ -112,6 +117,13 @@ func SetupRouter(
 	permission := func(keys ...string) gin.HandlerFunc {
 		return authMiddleware.MustNewPermissionGuard(keys...)
 	}
+	if mapServices != nil {
+		maps := mapServiceHandler{mapServices}
+		api.GET("/maps", permission(serviceauthorization.PermissionServiceDefinitionRead), maps.List)
+		api.POST("/maps", permission(serviceauthorization.PermissionServiceDefinitionCreate), maps.Create)
+		api.POST("/maps/:id/publish", permission(serviceauthorization.PermissionServiceDefinitionPublish), maps.Publish)
+	}
+
 	if systemServiceClient != nil {
 		facts := ontologyRuleFactsHandler{query: queryServiceHandler, system: systemServiceClient}
 		api.POST("/runtime/ontology-facts/:service_name", authMiddleware.MustNewServiceClientGuard("addp-ontology"), permission(serviceauthorization.PermissionServiceOntologyFactRead), facts.ReadOntologyRuleFacts)

@@ -1375,6 +1375,8 @@
     }
   },
   "storageEngine": {
+    "iServerNFSEngine": "共享目录对应的 NFS 引擎 ID",
+    "iServerWorkspaceRoot": "iServer 只读挂载根目录",
     "iServerPublicationRole": "iServer 专用发布角色",
     "icebergUri": "REST Catalog 地址",
     "icebergWarehouse": "Warehouse 名称",

@@ -1,0 +1,224 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/addp/common/client"
+	"github.com/addp/common/dataprotection"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/supermap_iserver"
+	commonmodels "github.com/addp/common/models"
+	"github.com/addp/service/internal/iserver"
+	"github.com/addp/service/internal/models"
+	"github.com/addp/service/internal/protection"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+var (
+	ErrMapDefinition  = errors.New("invalid map definition or unresolved source")
+	ErrMapDenied      = errors.New("map access denied")
+	ErrMapUnavailable = errors.New("map unavailable")
+	ErrMapInProgress  = errors.New("map publication changed")
+)
+
+var mapServiceName = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")
+
+type MapService struct {
+	db         *gorm.DB
+	system     *client.SystemServiceClient
+	meta       *client.MetaClient
+	protection *protection.Gate
+	origin     string
+}
+
+func NewMapService(db *gorm.DB, system *client.SystemServiceClient, meta *client.MetaClient, gate *protection.Gate, origin string) *MapService {
+	return &MapService{db: db, system: system, meta: meta, protection: gate, origin: origin}
+}
+
+func (s *MapService) URL(name string) string { return s.origin + "/wms/" + name }
+
+func (s *MapService) List(ctx context.Context, tenant uint) ([]models.MapService, error) {
+	items := []models.MapService{}
+	err := s.db.WithContext(ctx).Where("tenant_id = ?", tenant).Order("id DESC").Find(&items).Error
+	return items, err
+}
+
+func (s *MapService) Create(ctx context.Context, tenant uint, definition models.MapDefinition) (*models.MapService, error) {
+	if !mapServiceName.MatchString(definition.Name) || strings.TrimSpace(definition.Title) == "" || !iserver.ValidMapName(definition.MapName) {
+		return nil, ErrMapDefinition
+	}
+	row := models.MapService{TenantID: tenant, MapDefinition: definition}
+	err := s.db.WithContext(ctx).Create(&row).Error
+	return &row, err
+}
+
+type mapSourceFacts struct {
+	Resolved bool `json:"direct_sources_resolved"`
+	Sources  map[string]struct {
+		Path        string `json:"catalog_path"`
+		Fingerprint string `json:"data_item_fingerprint"`
+		ReadOnly    bool   `json:"read_only"`
+	} `json:"sources"`
+}
+
+func (s *MapService) bind(ctx context.Context, row *models.MapService, conn plugin.ConnectionInfo) error {
+	item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.WorkspaceItemID)
+	if err != nil {
+		return fmt.Errorf("%w: workspace metadata", ErrMapUnavailable)
+	}
+	root := plugin.GetString(conn, "workspace_root")
+	engine, err := strconv.ParseUint(plugin.GetString(conn, "nfs_engine_id"), 10, 64)
+	if item == nil || item.TenantID != row.TenantID || item.ID != row.WorkspaceItemID || item.ItemType != "file" ||
+		err != nil || uint64(item.EngineID) != engine || !path.IsAbs(root) || path.Clean(root) != root ||
+		!validMapSourcePath(item.FullName, ".smwu") {
+		return ErrMapDefinition
+	}
+	info, _ := item.Attributes["format_info"].(map[string]any)
+	raw, err := json.Marshal(info["smwu"])
+	if err != nil {
+		return ErrMapDefinition
+	}
+	var manifest struct {
+		Maps map[string]mapSourceFacts `json:"maps"`
+	}
+	if json.Unmarshal(raw, &manifest) != nil {
+		return ErrMapDefinition
+	}
+	facts := manifest.Maps[row.MapName]
+	if !facts.Resolved || len(facts.Sources) == 0 || len(facts.Sources) > 199 {
+		return ErrMapDefinition
+	}
+	files := make([]string, 0, len(facts.Sources))
+	for _, fact := range facts.Sources {
+		if !fact.ReadOnly || !validMapSourcePath(fact.Path, ".udb") || commonmodels.GenerateItemFingerprint(item.EngineID, fact.Path) != fact.Fingerprint {
+			return ErrMapDefinition
+		}
+		files = append(files, fact.Path)
+	}
+	slices.Sort(files)
+	row.WorkspacePath = path.Join(root, item.FullName)
+	row.Targets = []plugin.EngineCatalogPath{plugin.FileItemPath(item.EngineID, item.FullName)}
+	for _, file := range slices.Compact(files) {
+		row.Targets = append(row.Targets, plugin.FileItemPath(item.EngineID, file))
+	}
+	return nil
+}
+
+func validMapSourcePath(value, ext string) bool {
+	return !path.IsAbs(value) && path.Clean(value) == value && !strings.HasPrefix(value, "../") &&
+		strings.EqualFold(path.Ext(value), ext) && !strings.ContainsAny(value, "\\\x00\r\n")
+}
+
+func (s *MapService) engine(ctx context.Context, row *models.MapService) (plugin.ConnectionInfo, error) {
+	engine, err := s.system.WithTenantID(row.TenantID).GetEngine(ctx, row.ServingEngineID)
+	if err != nil || engine == nil || engine.ID != row.ServingEngineID || engine.TenantID == nil || *engine.TenantID != row.TenantID ||
+		engine.EngineType != supermap_iserver.Type || engine.EngineOrigin != "general" || engine.IsBuiltin ||
+		engine.LifecycleState != commonmodels.EngineLifecycleActive || engine.ConnectionStatus != commonmodels.EngineConnectionOnline {
+		return nil, ErrMapUnavailable
+	}
+	return plugin.ConnectionInfo(engine.ConnectionInfo), nil
+}
+
+func (s *MapService) allowSources(ctx context.Context, row *models.MapService, credential string, publish bool) (func(), error) {
+	system := s.system.WithTenantID(row.TenantID)
+	check := system.CheckServiceMapPreviewRead
+	if publish {
+		check = system.CheckServiceMapPublishRead
+	}
+	if err := check(ctx, credential, row.Targets); err != nil {
+		if errors.Is(err, client.ErrManagerPreviewReadDenied) || errors.Is(err, client.ErrManagerPreviewCredentialRejected) {
+			return nil, ErrMapDenied
+		}
+		return nil, ErrMapUnavailable
+	}
+	nfs, err := plugin.Get("nfs")
+	if err != nil {
+		return nil, ErrMapUnavailable
+	}
+	release, err := s.protection.BeginCatalogPaths(ctx, row.TenantID, nfs, row.Targets)
+	if errors.Is(err, dataprotection.ErrDenied) {
+		return nil, ErrMapDenied
+	}
+	if err != nil {
+		return nil, ErrMapUnavailable
+	}
+	return release, nil
+}
+
+func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, credential string) (*models.MapService, error) {
+	var row models.MapService
+	db := s.db.WithContext(ctx)
+	if err := db.Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	if row.PublisherID != 0 && row.PublisherID != actor {
+		return nil, ErrMapDenied
+	}
+	if row.Published {
+		return &row, nil
+	}
+	connection, err := s.engine(ctx, &row)
+	if err != nil {
+		return nil, err
+	}
+	initial := row.RemoteName == ""
+	if initial {
+		if err := s.bind(ctx, &row, connection); err != nil {
+			return nil, err
+		}
+	}
+	release, err := s.allowSources(ctx, &row, credential, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if initial {
+		row.RemoteName = "addp-" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		row.PublisherID = actor
+		result := db.Model(&row).Where("remote_name = ''").Select("PublisherID", "RemoteName", "WorkspacePath", "Targets").Updates(&row)
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		if result.RowsAffected != 1 {
+			return nil, ErrMapInProgress
+		}
+	}
+	publication := iserver.Publication{Name: row.RemoteName, Workspace: row.WorkspacePath, Map: row.MapName}
+	if err := publication.Publish(ctx, connection); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrMapUnavailable, err)
+	}
+	if err := db.Model(&row).Update("published", true).Error; err != nil {
+		return nil, err
+	}
+	row.Published = true
+	return &row, nil
+}
+
+func (s *MapService) Access(ctx context.Context, tenant, actor uint, name, credential string) (*models.MapService, iserver.Publication, plugin.ConnectionInfo, func(), error) {
+	var row models.MapService
+	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND name = ? AND published = ?", tenant, name, true).Take(&row).Error; err != nil {
+		return nil, iserver.Publication{}, nil, nil, err
+	}
+	if row.PublisherID != actor {
+		return nil, iserver.Publication{}, nil, nil, ErrMapDenied
+	}
+	release, err := s.allowSources(ctx, &row, credential, false)
+	if err != nil {
+		return nil, iserver.Publication{}, nil, nil, err
+	}
+	conn, err := s.engine(ctx, &row)
+	if err != nil {
+		release()
+		return nil, iserver.Publication{}, nil, nil, err
+	}
+	return &row, iserver.Publication{Name: row.RemoteName, Workspace: row.WorkspacePath, Map: row.MapName}, conn, release, nil
+}

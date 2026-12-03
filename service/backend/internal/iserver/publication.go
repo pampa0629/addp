@@ -71,8 +71,13 @@ type accessSetting struct {
 func (p Publication) valid() bool {
 	return remoteName.MatchString(p.Name) && strings.HasPrefix(p.Workspace, "/") &&
 		path.Clean(p.Workspace) == p.Workspace && strings.EqualFold(path.Ext(p.Workspace), ".smwu") &&
-		p.Map != "" && p.Map == strings.TrimSpace(p.Map) && p.Map != "." && p.Map != ".." &&
-		!strings.ContainsAny(p.Map, ",;:/\\%\x00\r\n") && !strings.ContainsAny(p.Workspace, "\x00\r\n")
+		ValidMapName(p.Map) && !strings.ContainsAny(p.Workspace, "\x00\r\n")
+}
+
+// ValidMapName accepts a single, literal workspace map identifier.
+func ValidMapName(name string) bool {
+	return name != "" && name == strings.TrimSpace(name) && name != "." && name != ".." &&
+		!strings.ContainsAny(name, ",;:/\\%\x00\r\n")
 }
 
 // Publish creates or resumes a WMS for one map. The component stays disabled

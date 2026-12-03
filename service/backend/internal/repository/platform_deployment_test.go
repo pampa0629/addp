@@ -42,6 +42,7 @@ func TestInstalledServiceCatalog(t *testing.T) {
 			t.Fatalf("tile lookup: %+v %v", got, err)
 		}
 	})
+	t.Run("map publication binding", func(t *testing.T) { checkMapPublicationBinding(t, db) })
 	checkConsumerCatalog(t, db)
 	repo := NewQueryServiceRepository(db)
 	item := consumerCatalogService("roundtrip", "Query 服务", 17, "active", true, false)

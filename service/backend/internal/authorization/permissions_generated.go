@@ -11,6 +11,7 @@ const (
 	PermissionServiceDataReadExecute            = "service.data_read.execute"
 	PermissionServiceDefinitionCreate           = "service.definition.create"
 	PermissionServiceDefinitionDelete           = "service.definition.delete"
+	PermissionServiceDefinitionPublish          = "service.definition.publish"
 	PermissionServiceDefinitionRead             = "service.definition.read"
 	PermissionServiceDefinitionUpdate           = "service.definition.update"
 	PermissionServiceExternalRegistrationCreate = "service.external_registration.create"
@@ -28,6 +29,7 @@ var permissionKeys = [...]string{
 	"service.data_read.execute",
 	"service.definition.create",
 	"service.definition.delete",
+	"service.definition.publish",
 	"service.definition.read",
 	"service.definition.update",
 	"service.external_registration.create",

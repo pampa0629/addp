@@ -41,6 +41,11 @@
             <span>{{ t('service.nav.queryService') }}</span>
           </el-menu-item>
 
+          <el-menu-item v-if="authStore.hasPermission('service.definition.read')" index="/maps">
+            <el-icon><MapLocation /></el-icon>
+            <span>{{ t('service.nav.mapService') }}</span>
+          </el-menu-item>
+
           <el-menu-item v-if="authStore.hasPermission('service.definition.read')" index="/tile">
             <el-icon><Grid /></el-icon>
             <span>{{ t('service.nav.tileService') }}</span>
@@ -83,7 +88,8 @@ import {
   Connection,
   Share,
   FolderOpened,
-  Grid
+  Grid,
+  MapLocation
 } from '@element-plus/icons-vue'
 
 const { t } = useI18n()

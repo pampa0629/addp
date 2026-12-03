@@ -326,7 +326,7 @@ Catalog 可选；System 启动、既有 Grant 读取及其他模块 Ready 均不
 
 普通 User 的独立观察入口为 `POST /engine-access/read-observations/current-source`，也接受上述精确预览委托；System 自行取得 Meta 事实，不接受客户端提供可信 DataItem Binding。源离线不撤销 Grant。SQL 连接池等可用此入口观察当前规则，消费方另行执行 Security 与同一 Provider 计划。PG 预览／剖析结果只走前述机器交接；旧 `/engine-access/read-checks/manager-preview` 与普通用户 `/engine-access/read-checks/manager-profile-result` 已删除。
 
-**Service 地图自测。** `POST /engine-access/read-checks/service-map-preview` 沿第一方 Tenant User 凭据检查 `service.data_read.execute` 和同一 NFS 引擎内已绑定的 SMWU、UDB 数据项的当前读取规则。System 按 Meta 正式事实核验完整文件组成，Service 负责发布人身份、发布绑定以及出图和数据保护。源读取检查无连接、令牌或持久许可返回。
+**Service 地图发布与自测。** `POST /engine-access/read-checks/service-map-publish` 沿发布人的第一方会话检查 `service.definition.publish` 和本次选择的完整来源读权。 `POST /engine-access/read-checks/service-map-preview` 沿第一方 Tenant User 凭据检查 `service.data_read.execute` 和同一 NFS 引擎内已绑定的 SMWU、UDB 数据项的当前读取规则。System 按 Meta 正式事实核验完整文件组成，Service 负责发布人身份、发布绑定以及出图和数据保护。源读取检查无连接、令牌或持久许可返回。
 
 ##### Develop 原生查询的来源授权与执行绑定
 

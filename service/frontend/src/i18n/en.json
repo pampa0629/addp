@@ -1,11 +1,31 @@
 {
   "service": {
+    "map": {
+      "title": "Map services",
+      "create": "New map service",
+      "serviceTitle": "Service title",
+      "mapName": "Workspace map",
+      "status": "Status",
+      "published": "Published",
+      "draft": "Draft",
+      "address": "WMS URL",
+      "actions": "Actions",
+      "publish": "Publish",
+      "preview": "Preview",
+      "name": "Service name",
+      "workspace": "SMWU workspace",
+      "noMaps": "No publishable maps. Refresh the workspace metadata.",
+      "save": "Save definition",
+      "failed": "The map service operation failed.",
+      "denied": "You do not have permission to preview this map."
+    },
     "layout": {
       "title": "Service Data Services",
       "user": "User",
       "logout": "Logout"
     },
     "nav": {
+      "mapService": "Map services",
       "queryService": "Query Services",
       "registeredService": "Service Registry",
       "catalog": "Service Catalog",

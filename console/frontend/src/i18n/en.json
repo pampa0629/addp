@@ -536,6 +536,7 @@
       "service": {
         "label": "Data Services",
         "queryServices": "Query Services",
+        "maps": "Map services",
         "tile": "Tile Services",
         "graphServices": "Graph Services",
         "services": "Service Registry",

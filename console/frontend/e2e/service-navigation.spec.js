@@ -4,6 +4,7 @@ const hostURL = '/e2e/fixtures/leave-guard.html?editor=service-navigation'
 const standaloneURL = '/e2e/service-fixture/e2e/navigation.html'
 const entries = [
   { label: '查询服务', path: '/query-services', heading: '查询服务' },
+  { label: '地图服务', path: '/maps', heading: '地图服务' },
   { label: '瓦片服务', path: '/tile', heading: '瓦片服务' },
   { label: '图查询服务', path: '/graph-services', heading: '图查询服务' },
   { label: '服务注册', path: '/services', heading: '注册服务' },
@@ -23,7 +24,7 @@ test.beforeEach(async ({ page }) => {
     const path = new URL(request.url()).pathname
     if (request.method() === 'GET') {
       if (path === '/api/v1/service/registered/49') return route.fulfill({ json: registered })
-      if (['query', 'tile', 'graph', 'registered'].some(kind => path === `/api/v1/service/${kind}`)) {
+      if (['query', 'maps', 'tile', 'graph', 'registered'].some(kind => path === `/api/v1/service/${kind}`)) {
         const data = path.endsWith('/registered') ? [registered] : []
         return route.fulfill({ json: { data, total: data.length, page: 1, limit: 20, offset: 0 } })
       }
@@ -48,7 +49,7 @@ async function expectEmbedded(page, entry, path = entry.path, heading = entry.he
 
 for (const entry of entries) {
   test(`Console ${entry.label} menu keeps one navigation through reload, back and forward`, async ({ page }) => {
-    const start = entries[entry.path === '/catalog' ? 0 : 4]
+    const start = entries.find(item => item.path === (entry.path === '/catalog' ? '/query-services' : '/catalog'))
     await page.goto(`${hostURL}#/service${start.path}`)
     await expectEmbedded(page, start)
     await page.getByRole('menuitem', { name: entry.label, exact: true }).click()
@@ -62,10 +63,10 @@ for (const entry of entries) {
   })
 }
 
-for (const [button, entry] of [['查询服务管理', entries[0]], ['注册服务管理', entries[3]]]) {
+for (const [button, entry] of [['查询服务管理', entries[0]], ['注册服务管理', entries.find(item => item.path === '/services')]]) {
   test(`catalog ${button} uses the canonical route without reloading the iframe or duplicating history`, async ({ page }) => {
     await page.goto(`${hostURL}#/service/catalog`)
-    const frame = await expectEmbedded(page, entries[4])
+    const frame = await expectEmbedded(page, entries.find(item => item.path === '/catalog'))
     // A document marker survives router navigation but not a hidden iframe reload.
     await frame.locator('body').evaluate(element => element.dataset.navigationDocument = 'catalog')
     const historyLength = await page.evaluate(() => history.length)
@@ -74,7 +75,7 @@ for (const [button, entry] of [['查询服务管理', entries[0]], ['注册服�
     await expect(frame.locator('body')).toHaveAttribute('data-navigation-document', 'catalog')
     expect(await page.evaluate(() => history.length)).toBe(historyLength + 1)
     await page.goBack()
-    await expectEmbedded(page, entries[4])
+    await expectEmbedded(page, entries.find(item => item.path === '/catalog'))
     await page.goForward()
     await expectEmbedded(page, entry)
   })
@@ -103,16 +104,16 @@ test('only the registering user tests the published proxy using the first-party 
 
 test('registered catalog card opens the real detail under the registry menu and returns to its canonical list', async ({ page }) => {
   await page.goto(`${hostURL}#/service/catalog`)
-  const frame = await expectEmbedded(page, entries[4])
+  const frame = await expectEmbedded(page, entries.find(item => item.path === '/catalog'))
   await frame.getByRole('heading', { name: registered.title, exact: true }).click()
-  await expectEmbedded(page, entries[3], '/services/49', registered.title)
+  await expectEmbedded(page, entries.find(item => item.path === '/services'), '/services/49', registered.title)
   await page.reload()
-  await expectEmbedded(page, entries[3], '/services/49', registered.title)
+  await expectEmbedded(page, entries.find(item => item.path === '/services'), '/services/49', registered.title)
   await frame.getByRole('button', { name: '← 返回', exact: true }).click()
-  await expectEmbedded(page, entries[3])
+  await expectEmbedded(page, entries.find(item => item.path === '/services'))
 })
 
-test('standalone Service renders exactly the five Console entries and supports both catalog management buttons', async ({ page }) => {
+test('standalone Service renders the Console entries and supports both catalog management buttons', async ({ page }) => {
   await page.goto(`${standaloneURL}#/catalog`)
   for (const entry of entries) {
     await expect(page.getByRole('menubar')).toHaveCount(1)
@@ -122,7 +123,7 @@ test('standalone Service renders exactly the five Console entries and supports b
     await expect(page.getByRole('heading', { name: entry.heading, exact: true })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: entry.label, exact: true })).toHaveClass(/is-active/)
   }
-  for (const [button, entry] of [['查询服务管理', entries[0]], ['注册服务管理', entries[3]]]) {
+  for (const [button, entry] of [['查询服务管理', entries[0]], ['注册服务管理', entries.find(item => item.path === '/services')]]) {
     await page.getByRole('button', { name: button, exact: true }).click()
     await expect(page).toHaveURL(`${standaloneURL}#${entry.path}`)
     await expect(page.getByRole('heading', { name: entry.heading, exact: true })).toBeVisible()
@@ -449,4 +450,78 @@ test('tile detail adds, edits and deletes a layer under its original parent', as
   await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
   await expect(changed).toHaveCount(0)
   expect(methods).toEqual(['POST', 'PUT', 'DELETE'])
+})
+
+test('map workspace draft publishes and previews through its fixed WMS URL', async ({ page }) => {
+  const root = 'addp://engine/9/path/?type=root&node_id=2'
+  const locator = 'addp://engine/9/path/China.smwu?type=file&item_id=71'
+  const file = { id: locator, locator, label: 'China.smwu', type: 'file',
+    metadata: { item_id: 71, data_type: 'document', format: 'smwu', layout: 'single' } }
+  await page.route('**/api/v1/meta/engines', route => route.fulfill({ json: [
+    { id: 9, name: 'China share', engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online',
+      capabilities: { engine_family: 'file', storage: {} } }
+  ] }))
+  await page.route('**/api/v1/meta/resource-tree/9**', route => route.fulfill({ json: {
+    id: root, locator: root, label: 'China share', type: 'root', hasChildren: true, children: [file]
+  } }))
+  await page.route('**/api/v1/meta/items/71', route => route.fulfill({ json: {
+    attributes: { format_info: { smwu: { maps: {
+      China: { direct_sources_resolved: true, sources: { primary: { read_only: true, catalog_path: 'China.udb' } } },
+      Other: { direct_sources_resolved: false }
+    } } } }
+  } }))
+  await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [
+    { id: 8, name: 'Project iServer', connection_status: 'online' }
+  ] } }))
+  const calls = []
+  let allowed = true
+  let draft
+  const wmsURL = 'https://publish.example.test/wms/china'
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=', 'base64')
+  await page.route('**/api/v1/service/maps', async route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
+    draft = { ...route.request().postDataJSON(), id: 1, published: false }
+    expect(draft).toMatchObject({ name: 'china', title: 'China 地图', serving_engine_id: 8, workspace_item_id: 71, map_name: 'China' })
+    return route.fulfill({ status: 201, json: draft })
+  })
+  await page.route('**/api/v1/service/maps/1/publish', route => {
+    draft = { ...draft, published: true, publisher_self: true, wms_url: wmsURL }
+    return route.fulfill({ json: draft })
+  })
+  await page.route(wmsURL + '?*', route => {
+    const query = new URL(route.request().url()).searchParams
+    calls.push(query.get('REQUEST'))
+    const headers = { 'Access-Control-Allow-Origin': route.request().headers().origin || '*',
+      'Access-Control-Allow-Headers': 'authorization,accept-language,content-type' }
+    if (route.request().method() === 'OPTIONS') {
+      calls.pop()
+      return route.fulfill({ status: 204, headers })
+    }
+    if (!allowed) return route.fulfill({ status: 403, headers, json: { error: 'forbidden' } })
+    if (query.get('REQUEST') === 'GetCapabilities') return route.fulfill({ headers, body:
+      '<WMT_MS_Capabilities><Capability><Layer><LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/></Layer></Capability></WMT_MS_Capabilities>' })
+    expect(query.get('LAYERS')).toBe('map')
+    return route.fulfill({ headers, contentType: 'image/png', body: png })
+  })
+  await page.goto(`${standaloneURL}#/maps`)
+  await page.getByRole('button', { name: '新建地图服务' }).click()
+  await page.getByRole('textbox', { name: '服务名称' }).fill('china')
+  await page.getByRole('textbox', { name: '服务标题' }).fill('China 地图')
+  await page.getByText('请选择存储引擎', { exact: true }).click()
+  await page.getByRole('option', { name: /China share/ }).click()
+  await page.getByText('China.smwu', { exact: true }).click()
+  await page.getByRole('button', { name: '保存定义' }).click()
+  await expect(page.getByText('草稿', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await expect(page.getByRole('row', { name: /China 地图/ }).getByRole('textbox')).toHaveValue(wmsURL)
+  await page.getByRole('button', { name: '自测' }).click()
+  await expect(page.getByRole('img', { name: 'China 地图' })).toBeVisible()
+  await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
+  allowed = false
+  await page.getByRole('button', { name: '自测' }).click()
+  await expect(page.getByRole('alert')).toContainText('当前用户没有此地图的自测权限')
+  allowed = true
+  await page.getByRole('button', { name: '自测' }).click()
+  await expect(page.getByRole('img', { name: 'China 地图' })).toBeVisible()
+  expect(calls).toEqual(['GetCapabilities', 'GetMap', 'GetCapabilities', 'GetCapabilities', 'GetMap'])
 })

@@ -86,7 +86,7 @@ func bindWorkspaceSources(engineID uint, workspace, digest string, result map[st
 				resolved = false
 				break
 			}
-			sources[s.Alias] = map[string]interface{}{"data_item_fingerprint": models.GenerateItemFingerprint(engineID, target), "datasets": s.Datasets, "read_only": *s.ReadOnly}
+			sources[s.Alias] = map[string]interface{}{"data_item_fingerprint": models.GenerateItemFingerprint(engineID, target), "catalog_path": target, "datasets": s.Datasets, "read_only": *s.ReadOnly}
 		}
 		entry := map[string]interface{}{"direct_sources_resolved": resolved}
 		if resolved {

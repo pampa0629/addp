@@ -59,6 +59,10 @@ func (g *Gate) BeginPreparedQuery(ctx context.Context, tenantID uint, enginePlug
 }
 
 func (g *Gate) BeginCatalogPath(ctx context.Context, tenantID uint, enginePlugin plugin.EnginePlugin, path plugin.EngineCatalogPath) (func(), error) {
+	return g.BeginCatalogPaths(ctx, tenantID, enginePlugin, []plugin.EngineCatalogPath{path})
+}
+
+func (g *Gate) BeginCatalogPaths(ctx context.Context, tenantID uint, enginePlugin plugin.EnginePlugin, paths []plugin.EngineCatalogPath) (func(), error) {
 	end, err := g.begin(tenantID)
 	if err != nil {
 		return nil, err
@@ -68,7 +72,17 @@ func (g *Gate) BeginCatalogPath(ctx context.Context, tenantID uint, enginePlugin
 		end()
 		return nil, fmt.Errorf("%w: source provider has no catalog model", ErrRequired)
 	}
-	if err := g.store.RequireCatalogPathUnmanaged(ctx, int64(tenantID), modelProvider.EngineCatalogModel(), path, time.Now().UTC()); err != nil {
+	targets := make([]dataprotection.ResourceReference, 0, len(paths))
+	model := modelProvider.EngineCatalogModel()
+	for _, path := range paths {
+		target, err := dataprotection.DataItemTargetFromCatalogPath(model, path)
+		if err != nil {
+			end()
+			return nil, fmt.Errorf("%w: %w", ErrRequired, err)
+		}
+		targets = append(targets, target)
+	}
+	if err := g.store.RequireUnmanaged(ctx, int64(tenantID), targets, time.Now().UTC()); err != nil {
 		end()
 		return nil, fmt.Errorf("%w: %w", ErrRequired, err)
 	}

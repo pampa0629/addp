@@ -2239,7 +2239,7 @@ def verify_nginx_routes(life, image):
         life.phase='nginx_route_contract_case_'+str(index)
         actual=life.docker('exec',entry,'wget','-qO-','http://127.0.0.1'+path,timeout=10)
         require(actual.strip()==expected,'nginx_proxy_uri_or_query_changed')
-    for path in ('/wmts/demo?request=GetCapabilities','/tiles/demo/roads/0/0/0.mvt','/ogc/tiles/demo',
+    for path in ('/wms/demo?request=GetCapabilities','/wmts/demo?request=GetCapabilities','/tiles/demo/roads/0/0/0.mvt','/ogc/tiles/demo',
                  '/api/query/demo/query','/api/gquery/demo','/ogc/features/demo/collections',
                  '/api/service/registered/proxy/1/path?key=value'):
         body=life.docker('exec',entry,'wget','-qO-','http://127.0.0.1:8046'+path,timeout=10)

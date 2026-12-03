@@ -167,6 +167,7 @@ func main() {
 	registeredServiceService := serviceInternal.NewRegisteredServiceService(registeredServiceRepo, publishedOrigin)
 
 	// 瓦片服务
+	mapServices := serviceInternal.NewMapService(db, systemServiceClient, metaClient, protectionGate, publishedOrigin)
 	servingEngines := serviceInternal.NewServingEngineCatalog(systemServiceClient)
 	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin, servingEngines)
 
@@ -219,7 +220,7 @@ func main() {
 
 	// 设置路由（传递 systemClient 用于审计日志）
 	lifecycleController := modulelifecycle.NewBusiness("service", commonClient.ModuleRuntimeRoleBackend)
-	router := api.SetupRouter(cfg, db, dataServiceHandler, queryServiceHandler, ogcFeaturesHandler, registeredServiceHandler, tileServiceHandler, tileEndpointHandler, wmtsHandler, ogcTilesHandler, resourceCapabilityHandler, consumerCatalogHandler, catalogResourceHandler, graphQueryHandler, systemClient, systemServiceClient, runtimePolicyService, servingEngines, lifecycleController)
+	router := api.SetupRouter(cfg, db, dataServiceHandler, queryServiceHandler, ogcFeaturesHandler, registeredServiceHandler, tileServiceHandler, tileEndpointHandler, wmtsHandler, ogcTilesHandler, resourceCapabilityHandler, consumerCatalogHandler, catalogResourceHandler, graphQueryHandler, systemClient, systemServiceClient, runtimePolicyService, servingEngines, mapServices, lifecycleController)
 	addr := ":" + cfg.Port
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

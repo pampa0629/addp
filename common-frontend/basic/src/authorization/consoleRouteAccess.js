@@ -46,6 +46,8 @@ export const CONSOLE_ROUTE_ACCESS = {
   '/develop/workflow': [tenant('develop.task.read', 'meta.catalog.read')],
   '/develop/tasks': [tenant('develop.task.read')],
   '/service/query-services': [tenant('service.definition.read')],
+  '/service/maps': [tenant('service.definition.read')],
+
   '/service/tile': [tenant('service.definition.read')],
   '/service/graph-services': [tenant('service.definition.read')],
   '/service/services': [tenant('service.external_registration.read')],

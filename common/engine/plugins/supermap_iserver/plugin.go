@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +34,8 @@ func (*Plugin) ConnectionSpec() plugin.ConnectionSpec {
 		plugin.ConnectionFieldSpec{Key: "base_url", LabelKey: "storageEngine.endpoint", Input: plugin.ConnectionFieldText, Required: true, Identity: true, Placeholder: "https://gis.example.com/iserver"},
 		plugin.ConnectionFieldSpec{Key: "user", LabelKey: "storageEngine.username", Input: plugin.ConnectionFieldText, Required: true},
 		plugin.ConnectionFieldSpec{Key: "password", LabelKey: "storageEngine.password", Input: plugin.ConnectionFieldPassword, Required: true, Sensitive: true},
+		plugin.ConnectionFieldSpec{Key: "nfs_engine_id", LabelKey: "storageEngine.iServerNFSEngine", Input: plugin.ConnectionFieldText},
+		plugin.ConnectionFieldSpec{Key: "workspace_root", LabelKey: "storageEngine.iServerWorkspaceRoot", Input: plugin.ConnectionFieldText},
 		plugin.ConnectionFieldSpec{Key: "publication_role", LabelKey: "storageEngine.iServerPublicationRole", Input: plugin.ConnectionFieldText, Required: true},
 	)
 }
@@ -66,6 +70,15 @@ func (p *Plugin) ValidateConnectionInfo(info plugin.ConnectionInfo) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
 		return i18n.NewMessageError("engine.iserver.configuration")
 	}
+	engineID, root := plugin.GetString(info, "nfs_engine_id"), plugin.GetString(info, "workspace_root")
+	if engineID != "" || root != "" {
+		id, err := strconv.ParseUint(engineID, 10, 64)
+		if err != nil || id == 0 || !path.IsAbs(root) || path.Clean(root) != root ||
+			strings.ContainsAny(root, "\\\x00\r\n") {
+			return i18n.NewMessageError("engine.iserver.mount_configuration")
+		}
+	}
+
 	return nil
 }
 

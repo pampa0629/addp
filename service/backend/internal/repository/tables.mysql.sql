@@ -182,3 +182,20 @@ CREATE TABLE IF NOT EXISTS tile_service_layers (
     KEY idx_tile_service_layers_service (service_id),
     CONSTRAINT fk_service_tile_services_layers FOREIGN KEY (service_id) REFERENCES tile_services(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS map_services (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    tenant_id BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(63) NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    serving_engine_id BIGINT UNSIGNED NOT NULL,
+    workspace_item_id BIGINT UNSIGNED NOT NULL,
+    map_name VARCHAR(200) NOT NULL,
+    publisher_id BIGINT UNSIGNED NOT NULL,
+    remote_name VARCHAR(37) NOT NULL DEFAULT '',
+    workspace_path TEXT NOT NULL DEFAULT (''),
+    targets JSON,
+    published BOOLEAN NOT NULL DEFAULT FALSE,
+    UNIQUE KEY idx_map_services_name (name),
+    INDEX idx_map_services_tenant_id (tenant_id)
+);

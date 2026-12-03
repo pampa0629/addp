@@ -1137,6 +1137,27 @@ definitions:
       status_code:
         type: integer
     type: object
+  github_com_addp_service_internal_models.MapDefinition:
+    properties:
+      map_name:
+        maxLength: 200
+        type: string
+      name:
+        type: string
+      serving_engine_id:
+        type: integer
+      title:
+        maxLength: 200
+        type: string
+      workspace_item_id:
+        type: integer
+    required:
+    - map_name
+    - name
+    - serving_engine_id
+    - title
+    - workspace_item_id
+    type: object
   github_com_addp_service_internal_models.MetricSourceRequest:
     properties:
       implementation_id:
@@ -2114,6 +2135,35 @@ definitions:
         items:
           $ref: '#/definitions/datatype.FieldInfo'
         type: array
+    type: object
+  internal_api.mapServiceDTO:
+    properties:
+      id:
+        type: integer
+      map_name:
+        maxLength: 200
+        type: string
+      name:
+        type: string
+      published:
+        type: boolean
+      publisher_self:
+        type: boolean
+      serving_engine_id:
+        type: integer
+      title:
+        maxLength: 200
+        type: string
+      wms_url:
+        type: string
+      workspace_item_id:
+        type: integer
+    required:
+    - map_name
+    - name
+    - serving_engine_id
+    - title
+    - workspace_item_id
     type: object
   plan.Aggregate:
     properties:
@@ -3513,6 +3563,104 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - service.definition.read
+  /maps:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            properties:
+              data:
+                items:
+                  $ref: '#/definitions/internal_api.mapServiceDTO'
+                type: array
+            type: object
+      summary: 列出地图定义 | List map definitions
+      tags:
+      - MapService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.definition.read
+    post:
+      parameters:
+      - description: 地图定义 | Map definition
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_service_internal_models.MapDefinition'
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/internal_api.mapServiceDTO'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 保存地图定义 | Save a map definition
+      tags:
+      - MapService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.definition.create
+  /maps/{id}/publish:
+    post:
+      parameters:
+      - description: 定义 ID | Definition ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.mapServiceDTO'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 以当前用户发布私有 WMS | Publish a private WMS as the current user
+      tags:
+      - MapService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.definition.publish
   /ogc/features/{serviceName}:
     get:
       parameters:
@@ -5698,6 +5846,61 @@ paths:
       summary: 获取 XYZ 瓦片 | Get XYZ tile
       tags:
       - Tiles
+      x-addp-auth-mode: authenticated
+  /wms/{serviceName}:
+    get:
+      parameters:
+      - description: 地图服务名 | Map service name
+        in: path
+        name: serviceName
+        required: true
+        type: string
+      - description: WMS 操作 | WMS operation
+        enum:
+        - GetCapabilities
+        - GetMap
+        in: query
+        name: REQUEST
+        required: true
+        type: string
+      responses:
+        "200":
+          description: WMS XML 或 PNG | WMS XML or PNG
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 调用私有地图 WMS 1.1.1 | Call a private map WMS 1.1.1
+      tags:
+      - MapService
       x-addp-auth-mode: authenticated
   /wmts/{serviceName}:
     get:

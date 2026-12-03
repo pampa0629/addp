@@ -1582,6 +1582,155 @@ const docTemplate = `{
                 ]
             }
         },
+        "/maps": {
+            "get": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "列出地图定义 | List map definitions",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/definitions/internal_api.mapServiceDTO"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.read"
+                ]
+            },
+            "post": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "保存地图定义 | Save a map definition",
+                "parameters": [
+                    {
+                        "description": "地图定义 | Map definition",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.MapDefinition"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.mapServiceDTO"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.create"
+                ]
+            }
+        },
+        "/maps/{id}/publish": {
+            "post": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "以当前用户发布私有 WMS | Publish a private WMS as the current user",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "定义 ID | Definition ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.mapServiceDTO"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.publish"
+                ]
+            }
+        },
         "/ogc/features/{serviceName}": {
             "get": {
                 "produces": [
@@ -4851,6 +5000,88 @@ const docTemplate = `{
                 "x-addp-auth-mode": "authenticated"
             }
         },
+        "/wms/{serviceName}": {
+            "get": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "调用私有地图 WMS 1.1.1 | Call a private map WMS 1.1.1",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "地图服务名 | Map service name",
+                        "name": "serviceName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "GetCapabilities",
+                            "GetMap"
+                        ],
+                        "type": "string",
+                        "description": "WMS 操作 | WMS operation",
+                        "name": "REQUEST",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "WMS XML 或 PNG | WMS XML or PNG",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "authenticated"
+            }
+        },
         "/wmts/{serviceName}": {
             "get": {
                 "description": "仅供创建该服务的租户用户使用第一方会话测试 | Test access requires the publisher's first-party tenant session",
@@ -6577,6 +6808,35 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_addp_service_internal_models.MapDefinition": {
+            "type": "object",
+            "required": [
+                "map_name",
+                "name",
+                "serving_engine_id",
+                "title",
+                "workspace_item_id"
+            ],
+            "properties": {
+                "map_name": {
+                    "type": "string",
+                    "maxLength": 200
+                },
+                "name": {
+                    "type": "string"
+                },
+                "serving_engine_id": {
+                    "type": "integer"
+                },
+                "title": {
+                    "type": "string",
+                    "maxLength": 200
+                },
+                "workspace_item_id": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_service_internal_models.MetricSourceRequest": {
             "type": "object",
             "required": [
@@ -8021,6 +8281,47 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/datatype.FieldInfo"
                     }
+                }
+            }
+        },
+        "internal_api.mapServiceDTO": {
+            "type": "object",
+            "required": [
+                "map_name",
+                "name",
+                "serving_engine_id",
+                "title",
+                "workspace_item_id"
+            ],
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "map_name": {
+                    "type": "string",
+                    "maxLength": 200
+                },
+                "name": {
+                    "type": "string"
+                },
+                "published": {
+                    "type": "boolean"
+                },
+                "publisher_self": {
+                    "type": "boolean"
+                },
+                "serving_engine_id": {
+                    "type": "integer"
+                },
+                "title": {
+                    "type": "string",
+                    "maxLength": 200
+                },
+                "wms_url": {
+                    "type": "string"
+                },
+                "workspace_item_id": {
+                    "type": "integer"
                 }
             }
         },

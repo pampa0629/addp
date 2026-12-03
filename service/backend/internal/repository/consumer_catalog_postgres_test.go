@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/service/internal/models"
@@ -36,6 +37,8 @@ func TestConsumerCatalogAgainstPostgres(t *testing.T) {
 	if err := AutoMigrate(tx); err != nil {
 		t.Fatalf("AutoMigrate() error = %v", err)
 	}
+
+	t.Run("map publication binding", func(t *testing.T) { checkMapPublicationBinding(t, tx) })
 
 	checkConsumerCatalog(t, tx)
 }
@@ -165,5 +168,32 @@ func consumerCatalogService(
 		Protocols: models.JSONB{
 			"rest_api": map[string]interface{}{"enabled": restEnabled, "formats": []string{"json", "csv"}},
 		},
+	}
+}
+
+func checkMapPublicationBinding(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	row := models.MapService{TenantID: 7, MapDefinition: models.MapDefinition{
+		Name: "china-storage", Title: "China", ServingEngineID: 8, WorkspaceItemID: 9, MapName: "China",
+	}}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	row.Targets = []plugin.EngineCatalogPath{plugin.FileItemPath(12, "China.smwu"), plugin.FileItemPath(12, "China400.udb")}
+	row.RemoteName = "addp-0123456789abcdef0123456789abcdef"
+	row.WorkspacePath = "/readonly/China.smwu"
+	row.PublisherID = 15
+	if err := db.Model(&row).Select("PublisherID", "RemoteName", "WorkspacePath", "Targets").Updates(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&row).Update("published", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	var actual models.MapService
+	if err := db.Where("tenant_id = ? AND name = ?", 7, row.Name).Take(&actual).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !actual.Published || actual.RemoteName != row.RemoteName || actual.PublisherID != 15 || len(actual.Targets) != 2 || actual.Targets[1].StringPath() != "China400.udb" {
+		t.Fatalf("map publication binding did not round trip: %+v", actual)
 	}
 }

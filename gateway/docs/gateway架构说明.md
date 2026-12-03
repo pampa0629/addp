@@ -17,6 +17,7 @@ Gateway 是统一入口和路由边界，不是业务资源授权 owner。它负
 | Query 数据面 | `/api/query/:serviceName/query` | 公开、User Bearer 或 `X-API-Key: addp_api_*` | Service |
 | 图查询 | `/api/gquery/:serviceName` | 由 Service 判断 | Service |
 | OGC Features | `/ogc/features/*` | 由 Service 判断 | Service |
+| 地图 WMS | `/wms/{serviceName}` | 发布人第一方会话与当前来源读权 | Service |
 | 瓦片 | `/wmts/*`、`/tiles/*`、`/ogc/tiles/*` | 发布人第一方会话 | Service |
 | 注册服务代理 | `/api/service/registered/proxy/:id/*path` | 登记人第一方会话 | Service |
 

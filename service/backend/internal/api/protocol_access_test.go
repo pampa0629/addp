@@ -120,6 +120,7 @@ func tileProtocolRouter(t *testing.T, lookup tileServiceLookup, reader staticTil
 		nil,
 		nil,
 		nil,
+		nil,
 		modulelifecycle.NewStandalone("service"),
 	)
 }

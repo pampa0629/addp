@@ -75,3 +75,6 @@ other = "Spark 查询需要有效的计算集群和非空 SQL。"
 
 [rate_limit.unavailable]
 other = "限流服务暂时不可用"
+
+["engine.iserver.mount_configuration"]
+other = "请填写 NFS 引擎 ID 和 iServer 上对应的绝对挂载路径。"
