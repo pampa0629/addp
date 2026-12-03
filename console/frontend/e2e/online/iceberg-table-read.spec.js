@@ -62,10 +62,10 @@ async function bindWarehouse(browser, dir) {
         throw new Error('could not fill Warehouse form field ' + field)
       }
     }
-    const storage = dialog.locator('.el-form-item').filter({
+    const storage = dialog.locator('.el-form-item__label').filter({
       hasText: /^(底层存储引擎|Storage engine)$/
-    })
-    await storage.getByRole('combobox').click()
+    }).locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " el-form-item ")][1]')
+    await storage.locator('.el-select').click()
     await body.getByRole('option', { name: 'IcebergMinIO', exact: true }).click()
     console.log('Warehouse administrator selected IcebergMinIO')
 
