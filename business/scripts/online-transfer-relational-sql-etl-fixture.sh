@@ -39,8 +39,8 @@ database=transfer_fixture
 owner=transfer-relational-sql-etl
 action=${1:-}
 case "$action" in
-  start|evolve|write-failures|binary-roundtrip|manager-import|object-facts|rustfs-orders|rustfs-node-seed|rustfs-node-gets|verify|stop|status) ;;
-  *) fail "usage: bash business/scripts/online-transfer-relational-sql-etl-fixture.sh start|evolve|write-failures|binary-roundtrip|manager-import|object-facts|rustfs-orders|rustfs-node-seed|rustfs-node-gets|verify|stop|status" ;;
+  start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-node-gets|verify|stop|status) ;;
+  *) fail "usage: bash business/scripts/online-transfer-relational-sql-etl-fixture.sh start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-node-gets|verify|stop|status" ;;
 esac
 [ "$#" -eq 1 ] || fail "exactly one action is required"
 containers=("$container" "$mongodb_container" "$doris_container" "$clickhouse_container" "$minio_container" "$rustfs_container")
@@ -332,6 +332,8 @@ BEGIN
   EXECUTE 'CREATE TABLE public.${WIDE_SOURCE} (' || columns_sql || ')';
   EXECUTE 'INSERT INTO public.${WIDE_SOURCE} VALUES (' || values_sql || '),(' || values_sql || ')';
 END; \$wide\$;
+CREATE TABLE public.addp_online_transfer_header_guard (id integer PRIMARY KEY, label text NOT NULL);
+INSERT INTO public.addp_online_transfer_header_guard VALUES (1,'original A'),(2,'original B');
 CREATE TABLE public.${DIM_TARGET} (activity_id text PRIMARY KEY, activity_date date NOT NULL);
 CREATE TABLE public.${DWD_TARGET} (activity_id text PRIMARY KEY, activity_date date NOT NULL, person_nickname text NOT NULL, intensity text NOT NULL);
 CREATE TABLE public.${SOURCE_TABLE} (
@@ -418,9 +420,9 @@ from pathlib import Path
 shared = importlib.import_module('business.scripts.online-raster-minio-fixture')
 root = Path(os.environ['ADDP_ONLINE_SECRET_DIR'])
 name, owner, bucket = 'addp-transfer-upload-online-disposable', 'transfer-relational-sql-etl', 'transfer-upload'
-def mc(*arguments, binary=False):
-    result = subprocess.run(['docker', 'exec', name, 'sh', '-ec',
-        'export MC_HOST_fixture="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"; exec mc "$@"', '_', *arguments], capture_output=True, timeout=20)
+def mc(*arguments, binary=False, data=None):
+    result = subprocess.run(['docker', 'exec', '-i', name, 'sh', '-ec',
+        'export MC_HOST_fixture="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"; exec mc "$@"', '_', *arguments], input=data, capture_output=True, timeout=20)
     if result.returncode:
         raise shared.FixtureError('object storage physical command failed')
     return result.stdout if binary else result.stdout.decode()
@@ -430,6 +432,10 @@ if sys.argv[1] == 'start':
     entry = {'endpoint': f'127.0.0.1:{port}', 'access_key': 'transfer-upload', 'secret_key': secrets.token_hex(32), 'bucket': bucket}
     shared.start_minio(root, entry, name, owner)
     mc('mb', 'fixture/' + bucket)
+    mc('mb', 'fixture/transfer-header')
+    mc('pipe', 'fixture/transfer-header/empty.csv', data=b'id,,label\n3,1,new\n')
+    mc('pipe', 'fixture/transfer-header/duplicate.tsv', data=b'private_header_label\tprivate_header_label\n3\t4\n')
+
     shared.private_json(root / 'transfer-minio-engine.json', {
         'name': 'Hosted Transfer MinIO', 'engine_type': 'minio', 'engine_origin': 'general',
         'description': 'Disposable Manager object upload source facts acceptance',
@@ -546,6 +552,7 @@ case "$action" in
     reset_fixture
     if ! postgres_sql -v writer_password="$TRANSFER_FIXTURE_PASSWORD" >/dev/null 2>"$ADDP_ONLINE_SECRET_DIR/fixture-error.log" <<'SQL'
 CREATE ROLE transfer_writer LOGIN PASSWORD :'writer_password';
+ALTER TABLE public.addp_online_transfer_header_guard OWNER TO transfer_writer;
 GRANT CONNECT ON DATABASE transfer_fixture TO transfer_writer;
 GRANT USAGE, CREATE ON SCHEMA public TO transfer_writer;
 GRANT SELECT ON public.addp_online_transfer_sql_etl_source, public.addp_wide_source, public.addp_online_transfer_failure_source, public.addp_online_transfer_invalid_json_source TO transfer_writer;
@@ -570,6 +577,11 @@ PY_DESCRIPTOR
     object_storage_fixture start
     start_rustfs
     echo "Online Transfer relational SQL ETL fixture is ready"
+    ;;
+  header-target)
+    assert_owned
+    postgres_running || fail "source PostgreSQL is not running"
+    postgres_sql -Atc "SELECT json_build_object('oid', 'public.addp_online_transfer_header_guard'::regclass::oid, 'rows', json_agg(row_to_json(t) ORDER BY id)) FROM public.addp_online_transfer_header_guard t"
     ;;
   object-facts)
     assert_owned "$minio_container"

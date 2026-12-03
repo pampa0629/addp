@@ -1137,6 +1137,24 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         self.assertLessEqual(len(first), 50)
         self.assertNotEqual(first, ONLINE.task_name("run-456"))
 
+    def test_header_failure_requires_typed_columns_and_original_principal(self):
+        execution = {
+            "task_id": 42, "trigger_by": 7, "execution_id": "11111111-1111-4111-8111-111111111111",
+            "end_time": "2026-12-03T00:00:00Z", "status": "failed", "records_read": 0, "records_written": 0,
+        }
+        for fmt, (_, reason, columns) in ONLINE.HEADER_CASES.items():
+            with self.subTest(fmt=fmt):
+                details = {"category": "invalid_input", "code": "delimited_header_invalid",
+                           "diagnostic": {"schema_version": "addp.execution-failure/v3", "stage": "execution",
+                                          "reason": reason, "delimited_header": columns}}
+                valid = dict(execution, error_details=details)
+                self.assertEqual(ONLINE.validate_header_failure(valid, 42, 7, fmt)["error_details"], details)
+                with self.assertRaises(ONLINE.SuiteError):
+                    ONLINE.validate_header_failure(dict(valid, trigger_by=8), 42, 7, fmt)
+                with self.assertRaises(ONLINE.SuiteError):
+                    ONLINE.validate_header_failure(dict(valid, error_details=details | {
+                        "diagnostic": details["diagnostic"] | {"delimited_header": {"column": 3}}}), 42, 7, fmt)
+
     def test_validates_complete_browser_report(self) -> None:
         name = ONLINE.task_name("run-123")
         report = self.browser_report(name)
@@ -1185,7 +1203,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             with patch.dict(ONLINE.os.environ, environment, clear=False), patch.object(
                 ONLINE.subprocess, "run", side_effect=fake_run
             ):
-                self.assertEqual(ONLINE.run_browser(root, environment, name, {"target_item_id": 11}, {"target_item_id": 12}, {"target_item_id": 13}, {"target_item_id": 14}, {"proof": "failures"}), payload)
+                self.assertEqual(ONLINE.run_browser(root, environment, name, {"target_item_id": 11}, {"target_item_id": 12}, {"target_item_id": 13}, {"target_item_id": 14}, {"proof": "failures"}, {"cases": {"csv": {}, "tsv": {}}}), payload)
 
     @staticmethod
     def browser_report(name: str) -> dict[str, object]:
@@ -1217,6 +1235,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             "manager_evolved_schema_verified": True,
             "manager_wide_field_graph_verified": True,
             "write_failure_details_verified": 4,
+            "header_failure_details_verified": 2,
         }
 
     def test_browser_proofs_and_current_report_version_are_required(self):
@@ -1477,13 +1496,13 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         self.assertEqual((fields[1]["source"], fields[1]["target"]), ("region", "region_name"))
         self.assertEqual((fields[2]["precision"], fields[2]["scale"]), (8, 2))
         self.assertEqual((fields[3]["source"], fields[3]["default"]), ("", "online"))
-        self.assertEqual(ONLINE.owned_task_names(name), {name, name + "_native", name + "_replace", name + "_hop", name + "_mongodb", name + "_multi", name + "_wide", name + "_wide_hop", name + "_rustfs_orders", name + "_doris_late_execute_failure", name + "_doris_invalid_json", name + "_clickhouse_late_execute_failure", name + "_clickhouse_invalid_json", name + "_binary"})
+        self.assertEqual(ONLINE.owned_task_names(name), {name, name + "_native", name + "_replace", name + "_hop", name + "_mongodb", name + "_multi", name + "_wide", name + "_wide_hop", name + "_rustfs_orders", name + "_doris_late_execute_failure", name + "_doris_invalid_json", name + "_clickhouse_late_execute_failure", name + "_clickhouse_invalid_json", name + "_binary", name + "_header_csv", name + "_header_tsv"})
 
     def test_cleanup_selection_is_limited_to_the_exact_run_family(self):
         name = ONLINE.task_name("run-123")
         names = sorted(ONLINE.owned_task_names(name)) + [ONLINE.task_name("another-run"), name + "_unrelated"]
         client = SimpleNamespace(request=lambda *args: SimpleNamespace(payload={"items": [{"id": index + 1, "name": value} for index, value in enumerate(names)], "total": len(names)}))
-        self.assertEqual(ONLINE.suite_task_ids(client, exact_name=name), list(range(1, 15)))
+        self.assertEqual(ONLINE.suite_task_ids(client, exact_name=name), list(range(1, 17)))
 
     def test_online_identity_requires_lineage_and_manager_permissions(self):
         self.assertFalse(any(key.startswith("system.engine.") for key in ONLINE.REQUIRED_PERMISSIONS))
@@ -1537,6 +1556,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             stack.enter_context(patch.object(ONLINE, "run_binary_roundtrip"))
             stack.enter_context(patch.object(ONLINE, "find_item"))
             stack.enter_context(patch.object(ONLINE, "run_object_upload", return_value={"single_source_facts_verified": True}))
+            stack.enter_context(patch.object(ONLINE, "run_header_failures", return_value={"cases": {"csv": {}, "tsv": {}}}))
             stack.enter_context(patch.object(ONLINE, "run_manager_import_with_grant", side_effect=imported))
             stack.enter_context(patch.object(ONLINE, "record_manager_import_receipt"))
             stack.enter_context(patch.object(ONLINE, "record_scan_trace_receipt", return_value={"object_upload": {}, "bounded_import": {}}))
@@ -1634,6 +1654,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             stack.enter_context(patch.object(ONLINE, "run_browser", return_value={}))
             stack.enter_context(patch.object(ONLINE, "verify_browser_query_transformations"))
             stack.enter_context(patch.object(ONLINE, "run_object_upload", return_value={"single_source_facts_verified": True}))
+            stack.enter_context(patch.object(ONLINE, "run_header_failures", return_value={"cases": {"csv": {}, "tsv": {}}}))
             stack.enter_context(patch.object(ONLINE, "run_manager_import_with_grant", return_value={"automatic_scan_verified": True}))
             stack.enter_context(patch.object(ONLINE, "record_manager_import_receipt", side_effect=receipt))
             trace = stack.enter_context(patch.object(ONLINE, "record_scan_trace_receipt", side_effect=traced))
@@ -1651,9 +1672,9 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         self.assertIs(chain.call_args.kwargs["dwd_access"], dwd_receipt)
         self.assertEqual(report["dwd_table_access"], dwd_receipt)
         self.assertEqual(report["scan_trace_visibility"], {"object_upload": {}, "bounded_import": {}})
-        self.assertEqual(report["created_resources"], 20)
+        self.assertEqual(report["created_resources"], 22)
         self.assertEqual(report["rustfs_orders"], {"rows": 20})
-        self.assertEqual(report["deleted_resources"], 20)
+        self.assertEqual(report["deleted_resources"], 22)
         self.assertTrue(report["clickhouse_binary_roundtrip"]["task_deleted_and_read_back_404"])
         self.assertTrue(report["mongodb_field_lineage"]["rerun_verified"])
         self.assertEqual(report["mongodb_engine"]["engine_type"], "mongodb")

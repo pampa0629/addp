@@ -20,6 +20,10 @@ Console 选源，固定 SQL 用基础构造器投影及两参数过滤，写 PG 
 
 确定性入口 `make test-transfer-online-runner`、`make test-online-runner`、`make test-platform`。业务 `make test-online ONLINE_SUITE=transfer-relational-sql-etl`，阶段和回执 schema 按 Runner 登记。
 
+### CSV／TSV 非法表头
+
+复用本套件的 Business MinIO、PostgreSQL 和普通 User。只对两份单文件样例 basic 扫描并签精确元数据 Grant。普通 User 分别提交覆盖导入，核 CSV 第 2 列为空、TSV 第 2 列与第 1 列重名。专业 API 必须返回结构化列号及稳定码，真实执行详情核本地化提示并保留截图。每次拒绝后单独查询 PostgreSQL 目标表 OID 和两行完整标记数据，须与初始快照一致。执行结束撤销两项 Grant、删除指定任务，物理夹具随本轮独占容器清理。
+
 ### RustFS 单对象导入
 
 准备者 deep 扫 `addp-demo/tables/订单.parquet`、签精确读 Grant，独立检查者走正式只读预检。普通 User 手动一次 bounded snapshot，核 PG 新表及 Manager 预览 9 列／20 行／金额 33,880.00，物理日期为 `DATE`。核同 execution 初始读 Grant、旁观拒绝和源／目标撤权后拒绝。

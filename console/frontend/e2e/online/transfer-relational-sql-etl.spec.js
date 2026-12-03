@@ -798,6 +798,33 @@ async function verifyWriteFailureDetails(page, api, env) {
   return verified
 }
 
+async function verifyHeaderFailureDetails(page, api, env) {
+  const failures = JSON.parse(env.ADDP_ONLINE_TRANSFER_HEADER_FAILURES)
+  expect(Object.keys(failures).sort()).toEqual(['csv', 'tsv'])
+  const messages = {
+    csv: ['第 2 列的表头为空。', '为第 2 列补充列名后重试。'],
+    tsv: ['第 2 列与第 1 列的表头重名。', '为重名列使用不同的列名后重试。']
+  }
+  for (const [format, [title, action]] of Object.entries(messages)) {
+    const proof = failures[format]
+    const execution = await json(await api.get(`/api/v1/transfer/executions/${proof.execution_id}`), 'read failed header execution')
+    expect(execution).toMatchObject({
+      execution_id: proof.execution_id, task_id: proof.task_id, status: 'failed', records_written: 0
+    })
+    expect(execution.error_details).toEqual(proof.error_details)
+    await page.goto(`/transfer/executions/${proof.execution_id}`)
+    const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
+    const panel = frame.getByRole('alert', { name: '执行失败诊断' })
+    await expect(panel.locator('h4')).toHaveText(title)
+    await expect(panel).toContainText(action)
+    await expect(panel).toContainText(proof.execution_id)
+    await expect(panel).toContainText('delimited_header_invalid')
+    await expect(panel).not.toContainText('private_header_label')
+    await page.screenshot({ path: resolve(env.ADDP_ONLINE_ARTIFACT_DIR, `transfer-header-${format}.png`), fullPage: true })
+  }
+  return Object.keys(messages).length
+}
+
 test('browser executes SQL ETL and verifies native field lineage in Manager', async ({ page, browser }) => {
   test.setTimeout(360_000)
   await observeLineageCanvas(page)
@@ -983,6 +1010,7 @@ test('browser executes SQL ETL and verifies native field lineage in Manager', as
     taskDeleted = true
 
     const writeFailureDetailsVerified = await verifyWriteFailureDetails(page, api, env)
+    const headerFailureDetailsVerified = await verifyHeaderFailureDetails(page, api, env)
 
     const unexpectedResponses = failedResponses.filter(response => !(
       taskDeleted && response.status === 404 && response.pathname === `/api/v1/transfer/task-definitions/${taskID}`
@@ -1014,7 +1042,8 @@ test('browser executes SQL ETL and verifies native field lineage in Manager', as
         manager_orchestrated_field_graph_verified: true,
         manager_evolved_schema_verified: true,
         manager_wide_field_graph_verified: true,
-        write_failure_details_verified: writeFailureDetailsVerified
+        write_failure_details_verified: writeFailureDetailsVerified,
+        header_failure_details_verified: headerFailureDetailsVerified
       })}\n`,
       'utf8'
     )

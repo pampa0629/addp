@@ -214,7 +214,7 @@ case "$1" in
          if [[ "$input" == *"Manager import rows or geometry differ"* ]] && [ "${ADDP_TEST_IMPORT_GEOMETRY_FAIL:-0}" = 1 ]; then
            echo 'Manager import rows or geometry differ' >&2; exit 1
          fi
-         if [[ "$input" == *"ALTER TABLE"* ]]; then
+         if [[ "$input" == *"ALTER TABLE public.addp_online_transfer_dwd_activity RENAME COLUMN"* ]]; then
            [ "${ADDP_TEST_EVOLVE_FAIL:-0}" != 1 ] || exit 1
            touch "$ADDP_TEST_SCHEMA_STATE"
          fi
@@ -227,6 +227,8 @@ case "$1" in
       *"information_schema.columns"*"addp_online_transfer_binary_target"*) echo 'bytea:YES' ;;
       *"json_build_object"*"addp_online_transfer_binary_target"*)
         printf '%s\n' '{"id":4,"payload_hex":null,"byte_length":null,"is_null":true,"label":"null"}' ;;
+      *"json_build_object"*"addp_online_transfer_header_guard"*)
+        echo '{"oid":123,"rows":[{"id":1,"label":"original A"},{"id":2,"label":"original B"}]}' ;;
       *"to_regclass('public.addp_online_transfer_config_check')"*) echo "${ADDP_TEST_PRECHECK_TARGET_ABSENT:-t}" ;;
       *"information_schema.columns"*"addp_wide"*) echo "${ADDP_TEST_WIDE_COLUMNS:-500}" ;;
       *"differences"*) echo "${ADDP_TEST_WIDE_DIFFERENCES:-0}" ;;
@@ -394,6 +396,17 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('read-only configuration check created a target table', result.stderr)
         self.assertEqual(self.run_fixture('stop').returncode, 0)
+
+    def test_header_snapshot_requires_owned_postgres(self):
+        self.assertNotEqual(self.run_fixture('header-target').returncode, 0)
+        self.postgres_state.write_text('transfer-relational-sql-etl')
+        proof = self.run_fixture('header-target')
+        self.assertEqual(proof.returncode, 0, proof.stderr)
+        self.assertEqual(json.loads(proof.stdout), {
+            'oid': 123, 'rows': [{'id': 1, 'label': 'original A'}, {'id': 2, 'label': 'original B'}],
+        })
+        self.postgres_state.write_text('another-fixture')
+        self.assertNotEqual(self.run_fixture('header-target').returncode, 0)
 
     def test_owns_projection_filter_verification_and_cleanup(self):
         for action in ('start', 'status', 'evolve', 'verify', 'stop'):

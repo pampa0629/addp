@@ -105,7 +105,80 @@ def task_name(run_id: str) -> str:
 
 
 def owned_task_names(name: str) -> set[str]:
-    return {name, name + "_native", name + "_replace", name + "_hop", name + "_mongodb", name + "_multi", name + "_wide", name + "_wide_hop", name + "_binary", name + "_rustfs_orders"} | {name + "_" + engine + "_" + scenario for engine in WRITE_FAILURE_ENGINES for scenario in WRITE_FAILURE_CASES}
+    return {name, name + "_native", name + "_replace", name + "_hop", name + "_mongodb", name + "_multi", name + "_wide", name + "_wide_hop", name + "_binary", name + "_rustfs_orders"} | {f"{name}_header_{fmt}" for fmt in HEADER_CASES} | {name + "_" + engine + "_" + scenario for engine in WRITE_FAILURE_ENGINES for scenario in WRITE_FAILURE_CASES}
+
+
+HEADER_TARGET = "addp_online_transfer_header_guard"
+HEADER_CASES = {
+    "csv": ("empty.csv", "delimited_header_empty", {"column": 2}),
+    "tsv": ("duplicate.tsv", "delimited_header_duplicate", {"column": 2, "first_column": 1}),
+}
+
+
+def validate_header_failure(execution, task_id, principal_id, file_format):
+    assert_transfer_execution_projection(execution)
+    _, reason, columns = HEADER_CASES[file_format]
+    expected = {
+        "category": "invalid_input", "code": "delimited_header_invalid",
+        "diagnostic": {"schema_version": "addp.execution-failure/v3", "stage": "execution",
+                       "reason": reason, "delimited_header": columns},
+    }
+    identifier = execution.get("execution_id")
+    if (not isinstance(identifier, str) or str(uuid.UUID(identifier)) != identifier
+            or execution.get("task_id") != task_id or execution.get("trigger_by") != principal_id
+            or execution.get("status") != "failed" or not execution.get("end_time")
+            or execution.get("records_read") != 0 or execution.get("records_written") != 0
+            or execution.get("error_details") != expected or execution.get("metadata", {}).get("metadata_scan")):
+        raise SuiteError(f"{file_format} did not fail with the exact source header diagnostic")
+    return {"task_id": task_id, "execution_id": identifier, "error_details": expected}
+
+
+def header_target_snapshot(repository):
+    command = ["bash", "business/scripts/online-transfer-relational-sql-etl-fixture.sh", "header-target"]
+    result = subprocess.run(command, cwd=repository, capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        raise SuiteError("independent PostgreSQL header target observation failed")
+    proof = _object(json.loads(result.stdout), "header target snapshot")
+    expected_rows = [{"id": 1, "label": "original A"}, {"id": 2, "label": "original B"}]
+    if set(proof) != {"oid", "rows"} or type(proof["oid"]) is not int or proof["oid"] <= 0 or proof["rows"] != expected_rows:
+        raise SuiteError("PostgreSQL header target differs from the original rows")
+    return proof
+
+
+def run_header_failures(client, initializer, repository, identity, target_engine, name, timeout, owned_ids):
+    tenant = positive_int(identity["tenant_id"], "header test Tenant")
+    principal = positive_int(identity["principal_id"], "header test User")
+    source_engine = positive_int(required_environment("ADDP_ONLINE_TRANSFER_MINIO_ENGINE_ID"), "header source MinIO engine")
+    source_paths = {fmt: f"transfer-header/{case[0]}" for fmt, case in HEADER_CASES.items()}
+    locators = {fmt: f"addp://engine/{source_engine}/path/{path}?type=object" for fmt, path in source_paths.items()}
+    scan = wait_for_scan(initializer, source_engine, time.monotonic() + timeout,
+                         scan_depth="basic", targets=list(locators.values()))
+    grants = REGISTRATION.ExactFileMetadataGrants(initializer, client, tenant, scan_preparation=True)
+    baseline = header_target_snapshot(repository)
+    cases = {}
+    try:
+        for file_format, path in source_paths.items():
+            receipt = grants.grant(source_engine, path, "minio", data_type="table", format_name=file_format, layout="single")
+            item = find_item(client, source_engine, path, "object")
+            task = {"name": f"{name}_header_{file_format}", "task_type": "sync", "enabled": False, "schedule": "",
+                    "auto_scan_metadata": False, "config": {
+                        "runtime": {"boundary": "bounded"}, "load": {"mode": "snapshot"},
+                        "source": {"locator": f"{locators[file_format]}&item_id={item['id']}",
+                                   "data_type": "table", "representation": "encoded", "format": file_format},
+                        "target": {"parent_locator": f"addp://engine/{target_engine}/path/public?type=schema",
+                                   "name": HEADER_TARGET, "data_type": "table", "representation": "native",
+                                   "policy": {"apply_mode": "replace"}},
+                    }}
+            task_id, execution = SUPPORT.create_and_run_task(client, task, time.monotonic() + timeout, owned_ids,
+                                                            expected_status="failed")
+            cases[file_format] = validate_header_failure(execution, task_id, principal, file_format)
+            snapshot = header_target_snapshot(repository)
+            if snapshot != baseline:
+                raise SuiteError(f"{file_format} header rejection changed the PostgreSQL target identity or data")
+            cases[file_format].update(target_after=snapshot, source_item_id=item["id"], grant_request_id=receipt["request_id"])
+    finally:
+        cleanup = grants.cleanup()
+    return {"scan_execution_id": scan, "target_before": baseline, "cases": cases, "grant_cleanup": cleanup}
 
 
 WRITE_FAILURE_CASES = ("late_execute_failure", "invalid_json")
@@ -554,7 +627,7 @@ def assert_transfer_execution_projection(execution):
     fields(execution, "id execution_id task_id status start_time end_time records_read records_written bytes_read bytes_written error_details metadata trigger_type trigger_by", "Transfer execution")
     failure = fields(execution.get("error_details", {}), "category code error_code failed_targets_count diagnostic", "Transfer failure")
     if "diagnostic" in failure:
-        diagnostic = fields(failure["diagnostic"], "schema_version stage reason sql write target_change_possible", "Transfer failure diagnostic")
+        diagnostic = fields(failure["diagnostic"], "schema_version stage reason sql write target_change_possible delimited_header", "Transfer failure diagnostic")
         if diagnostic.get("schema_version") != "addp.execution-failure/v3":
             raise SuiteError("Transfer failure diagnostic uses an unknown contract")
         if "write" in diagnostic:
@@ -2585,6 +2658,7 @@ def validate_browser_report(report: object, run_id: str, tenant_id: str, expecte
         "manager_evolved_schema_verified": True,
         "manager_wide_field_graph_verified": True,
         "write_failure_details_verified": 4,
+        "header_failure_details_verified": 2,
     }
     mismatches = [key for key, value in expected.items() if payload.get(key) != value]
     if mismatches:
@@ -2592,7 +2666,7 @@ def validate_browser_report(report: object, run_id: str, tenant_id: str, expecte
     return payload
 
 
-def run_browser(repository: Path, environment: Mapping[str, str], expected_task_name: str, lineage: dict[str, object], mongodb_lineage: dict[str, object], orchestrated_lineage: dict[str, object], wide_lineage: dict[str, object], write_failures: dict[str, object]) -> dict[str, object]:
+def run_browser(repository: Path, environment: Mapping[str, str], expected_task_name: str, lineage: dict[str, object], mongodb_lineage: dict[str, object], orchestrated_lineage: dict[str, object], wide_lineage: dict[str, object], write_failures: dict[str, object], header_failures: dict[str, object]) -> dict[str, object]:
     artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
     report_path = artifact_dir / "transfer-relational-sql-etl-browser.json"
     report_path.unlink(missing_ok=True)
@@ -2608,6 +2682,7 @@ def run_browser(repository: Path, environment: Mapping[str, str], expected_task_
             "ADDP_ONLINE_ORCHESTRATED_FIELD_LINEAGE": json.dumps(orchestrated_lineage),
             "ADDP_ONLINE_WIDE_FIELD_LINEAGE": json.dumps(wide_lineage),
             "ADDP_ONLINE_TRANSFER_WRITE_FAILURES": json.dumps(write_failures),
+            "ADDP_ONLINE_TRANSFER_HEADER_FAILURES": json.dumps(header_failures["cases"]),
         }
     )
     result = subprocess.run(
@@ -2731,6 +2806,7 @@ def main() -> int:
                                       convergence_timeout, owned_ids)
         wait_manager_read_boundary(client, engine_id, time.monotonic() + convergence_timeout)
         object_upload = run_object_upload(client, initializer, repository, identity_report, convergence_timeout)
+        header_failures = run_header_failures(client, initializer, repository, identity_report, engine_id, owned_name, convergence_timeout, owned_ids)
         manager_import = run_manager_import_with_grant(client, engine_id, identity_report, convergence_timeout, owned_ids, outsider, initializer)
         record_manager_import_receipt(repository, required_environment("ADDP_ONLINE_ARTIFACT_DIR"), run_id, identity_report, engine_id, manager_import)
         trace_visibility = record_scan_trace_receipt(client, outsider, identity_report, outsider_identity, object_upload, manager_import)
@@ -2749,7 +2825,7 @@ def main() -> int:
                     chain = run_orchestrated_lineage(client, engine_id, tenant_id, mongodb_lineage, owned_name, convergence_timeout, owned_paths, dwd_access=dwd_access)
                     wide = run_wide_lineage(client, engine_id, owned_name, convergence_timeout, owned_ids)
                     write_failures = run_write_failures(client, engine_id, owned_name, convergence_timeout, owned_ids)
-                    browser = run_browser(repository, dict(os.environ), owned_name, lineage, mongodb_lineage, chain, wide, write_failures)
+                    browser = run_browser(repository, dict(os.environ), owned_name, lineage, mongodb_lineage, chain, wide, write_failures, header_failures)
                     verify_browser_query_transformations(client, engine_id, source, convergence_timeout)
                     multi = run_multi_source_lineage(client, engine_id, source, lineage, owned_name, convergence_timeout, owned_ids)
         cleanup_definitions(client, owned_paths)
@@ -2780,10 +2856,11 @@ def main() -> int:
             "manager_import": manager_import,
             "object_upload": object_upload,
             "write_failures": write_failures,
+            "header_failures": header_failures,
             "clickhouse_binary_roundtrip": binary,
             "rustfs_orders": rustfs_orders,
-            "created_resources": 20,
-            "deleted_resources": 20,
+            "created_resources": 20 + len(header_failures["cases"]),
+            "deleted_resources": 20 + len(header_failures["cases"]),
             "residual_resources": 0,
         }
         print(json.dumps(report, sort_keys=True))
