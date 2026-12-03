@@ -10,6 +10,38 @@ import unittest
 SCRIPT = Path(__file__).with_name("common-oracle-decimal-gate.sh")
 
 
+class OracleNodeFixtureTest(unittest.TestCase):
+    def test_hosted_node_tables_are_readable_and_audited_on_the_owned_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            docker = root / "docker"
+            docker.write_text('#!/bin/sh\ncase "$1" in\n'
+                              'inspect) echo "$LABEL" ;;\n'
+                              'exec) cat ;;\n*) exit 1 ;;\nesac\n')
+            docker.chmod(0o700)
+            env = dict(os.environ, PATH=temp + os.pathsep + os.environ["PATH"], GITHUB_ACTIONS="true",
+                       RUNNER_OS="Linux", ADDP_ONLINE_HOST="1", ONLINE_SUITE_INPUT="oracle-consumer-flow",
+                       GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT="1", LABEL="oracle-consumer-flow:42:1")
+            def run(mode):
+                return subprocess.run(["bash", str(SCRIPT), mode], env=env, capture_output=True, text=True)
+            audit = run("online-audit")
+            self.assertEqual(audit.returncode, 0, audit.stderr)
+            for phase, schema, table in (("outside", "NODE_CONTROL", "CUSTOMER_LOCATIONS"),
+                                         ("namespace", "ADDP", "NODE_GRANT_FUTURE"),
+                                         ("root", "NODE_FUTURE", "NODE_GRANT_FUTURE")):
+                result = run("online-node-" + phase)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"CREATE TABLE {schema}.{table}", result.stdout)
+                self.assertEqual("CREATE USER " in result.stdout, schema != "ADDP")
+                self.assertIn(f"GRANT SELECT ON {schema}.{table} TO BUSINESS_READER", result.stdout)
+                self.assertIn(f"ACTIONS SELECT ON {schema}.{table}", result.stdout)
+                self.assertIn(f"('{schema}','{table}')", audit.stdout)
+            env["LABEL"] = "unrelated"
+            denied = run("online-node-outside")
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertNotIn("CREATE TABLE", denied.stdout)
+
+
 class OracleReadOnlyGateTest(unittest.TestCase):
     def run_gate(self, *, missing_password=False, skipped=False, arguments=None):
         with tempfile.TemporaryDirectory(prefix="addp-oracle-readonly-gate-") as directory:

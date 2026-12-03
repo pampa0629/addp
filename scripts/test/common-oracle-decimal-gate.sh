@@ -93,6 +93,30 @@ case "${1:-}" in
         echo 'Oracle Hosted source cleanup passed'
         exit 0
         ;;
+    online-node-outside|online-node-namespace|online-node-root)
+        check_owned
+        case "$MODE" in
+            online-node-outside) schema=NODE_CONTROL; table=CUSTOMER_LOCATIONS; value=ORACLE-OUTSIDE ;;
+            online-node-namespace) schema=ADDP; table=NODE_GRANT_FUTURE; value=ORACLE-NODE-FUTURE ;;
+            online-node-root) schema=NODE_FUTURE; table=NODE_GRANT_FUTURE; value=ORACLE-ROOT-FUTURE ;;
+        esac
+        create_schema=''
+        if [ "$schema" != ADDP ]; then
+            create_schema="CREATE USER $schema NO AUTHENTICATION DEFAULT TABLESPACE USERS QUOTA 1M ON USERS;"
+        fi
+        admin_sql <<SQL
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+$create_schema
+CREATE TABLE $schema.$table (id NUMBER(10) PRIMARY KEY, name VARCHAR2(120 CHAR) NOT NULL);
+INSERT INTO $schema.$table VALUES (1, '$value');
+COMMIT;
+GRANT SELECT ON $schema.$table TO BUSINESS_READER;
+CREATE AUDIT POLICY ADDP_READ_${schema} ACTIONS SELECT ON $schema.$table;
+AUDIT POLICY ADDP_READ_${schema} BY BUSINESS_READER;
+EXIT SUCCESS
+SQL
+        exit
+        ;;
     online-audit)
         check_owned
         admin_sql <<'SQL'
@@ -101,7 +125,8 @@ SET PAGESIZE 0 HEADING OFF FEEDBACK OFF VERIFY OFF LINESIZE 200 TRIMOUT ON
 SELECT sessionid || ':' || statement_id
 FROM unified_audit_trail
 WHERE dbusername='BUSINESS_READER' AND action_name='SELECT'
-  AND object_schema='ADDP' AND object_name IN ('CUSTOMER_LOCATIONS','ORDERS')
+  AND (object_schema, object_name) IN (('ADDP','CUSTOMER_LOCATIONS'),('ADDP','ORDERS'),
+      ('NODE_CONTROL','CUSTOMER_LOCATIONS'),('ADDP','NODE_GRANT_FUTURE'),('NODE_FUTURE','NODE_GRANT_FUTURE'))
 GROUP BY sessionid, statement_id
 ORDER BY min(event_timestamp_utc), sessionid, statement_id;
 EXIT SUCCESS

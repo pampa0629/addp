@@ -91,7 +91,7 @@ def prepare_exact_read_grants(profile, tenant, engine, private, journal, prepare
         checkpoint()
     if profile.engine_type == 'gaussdb':
         verify_gaussdb_future_table(preparer, consumer, engine, private, participants, journal)
-    if profile.engine_type in ('opengauss', 'starrocks', 'doris', 'clickhouse'):
+    if profile.engine_type in ('opengauss', 'starrocks', 'doris', 'clickhouse', 'oracle'):
         verify_node_grants(profile, preparer, consumer, engine, participants, journal)
     REGISTRATION.initialize_exact_record_read_grants(preparer, consumer, tenant,
         [(engine, profile.namespace_term, profile.namespace, profile.catalog_tables[0])], scan_preparation=True, on_pending=on_pending)
@@ -555,8 +555,8 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
     base = f'/api/v1/system/engines/{engine}/access_grants'
     kind, namespace = profile.engine_type, profile.namespace_term
     existing = (profile.namespace, profile.catalog_tables[0])
-    outside = ('node_control', existing[1])
-    if kind in ('starrocks', 'doris', 'clickhouse'):
+    outside = ('NODE_CONTROL' if kind == 'oracle' else 'node_control', existing[1])
+    if kind in ('starrocks', 'doris', 'clickhouse', 'oracle'):
         if kind == 'starrocks':
             fixture = import_module('business.starrocks.admission')
             read_audit, reader = fixture.read_business_audit, fixture.HOSTED_SOURCE_USER
@@ -572,10 +572,16 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
                 subprocess.run(['bash', f'scripts/test/common-{kind}-decimal-gate.sh', f'online-node-{phase}'],
                                check=True, timeout=30)
 
-        audit_delta = partial(audit_business_selects, source_user=reader)
-        evidence['source_user'] = reader
-        field, row_id, existing_value = 'optional_text', 2, ''
-        future = (profile.namespace, 'node_grant_future')
+        if kind == 'oracle':
+            audit_delta = audit_native_record_delta
+            evidence['source_user'] = 'BUSINESS_READER'
+            field, row_id, existing_value = 'NAME', 1, 'ADDP Demo Campus'
+            future = (profile.namespace, 'NODE_GRANT_FUTURE')
+        else:
+            audit_delta = partial(audit_business_selects, source_user=reader)
+            evidence['source_user'] = reader
+            field, row_id, existing_value = 'optional_text', 2, ''
+            future = (profile.namespace, 'node_grant_future')
     else:
         read_audit, audit_delta = opengauss_business_audit, audit_native_record_delta
         field, row_id, existing_value = 'item_code', 1, 'OG-1001'
@@ -587,7 +593,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
             subprocess.run(['bash', 'business/scripts/online-opengauss-consumer-fixture.sh', action],
                            check=True, timeout=30)
 
-    root_future = ('node_future', future[1])
+    root_future = ('NODE_FUTURE' if kind == 'oracle' else 'node_future', future[1])
 
     def locator(table):
         return f'addp://engine/{engine}/path/{"/".join(table)}?type=table'
@@ -629,7 +635,8 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
         return target
 
     def check(phase, table, expected=None, *, join=None):
-        query = f'SELECT a.{field} AS optional_text FROM {".".join(table)} a'
+        alias = '"optional_text"' if kind == 'oracle' else 'optional_text'
+        query = f'SELECT a.{field} AS {alias} FROM {".".join(table)} a'
         if join:
             query += f' JOIN {".".join(join)} b ON a.id=b.id'
         query += f' WHERE a.id = {row_id}'
@@ -658,7 +665,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
             require(len(ids) == 1, f'authorized {kind} node execution must issue one business SELECT')
 
     try:
-        if kind in ('doris', 'starrocks', 'clickhouse'):
+        if kind in ('doris', 'starrocks', 'clickhouse', 'oracle'):
             create_table('outside')
         scan(outside)
         grant(namespace, existing)

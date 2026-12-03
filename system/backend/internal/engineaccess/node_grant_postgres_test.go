@@ -278,7 +278,7 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, a
 		service.WithNodeIdentityReader(nil)
 	}
 	t.Run("persistent PG node grants use current item facts and independent sources", func(t *testing.T) { namespaceScope(t, "postgresql", "schema") })
-	for _, kind := range []string{"gaussdb", "highgo", "opengauss"} {
+	for _, kind := range []string{"gaussdb", "highgo", "opengauss", "oracle"} {
 		t.Run(kind+" catalog node grant", func(t *testing.T) { namespaceScope(t, kind, "schema") })
 	}
 	for _, kind := range []string{"mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb"} {
