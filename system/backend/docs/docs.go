@@ -20620,7 +20620,7 @@ const docTemplate = `{
         "client.CDCSourceLease": {
             "type": "object",
             "properties": {
-                "expires_at": {
+                "assertion": {
                     "type": "string"
                 }
             }
@@ -20630,6 +20630,7 @@ const docTemplate = `{
             "required": [
                 "apply_identity",
                 "capture_id",
+                "challenge",
                 "definition_hash",
                 "generation"
             ],
@@ -20639,6 +20640,9 @@ const docTemplate = `{
                 },
                 "capture_id": {
                     "type": "integer"
+                },
+                "challenge": {
+                    "type": "string"
                 },
                 "definition_hash": {
                     "type": "string"

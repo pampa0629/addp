@@ -790,7 +790,7 @@ definitions:
     type: object
   client.CDCSourceLease:
     properties:
-      expires_at:
+      assertion:
         type: string
     type: object
   client.CDCSourceLeaseRequest:
@@ -799,6 +799,8 @@ definitions:
         type: string
       capture_id:
         type: integer
+      challenge:
+        type: string
       definition_hash:
         type: string
       generation:
@@ -810,6 +812,7 @@ definitions:
     required:
     - apply_identity
     - capture_id
+    - challenge
     - definition_hash
     - generation
     type: object

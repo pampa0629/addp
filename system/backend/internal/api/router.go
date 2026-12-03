@@ -54,6 +54,12 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 	apiConsumerRepo := repository.NewAPIConsumerRepository(db)
 	engineService := service.NewEngineService(engineRepo, cfg.EncryptionKey, redisClient)
 	engineHandler := NewEngineHandler(engineService)
+	if cfg.CDCSourceSigningKeyFile != "" {
+		engineHandler.cdcSigner, err = loadCDCSourceSigner(cfg.CDCSourceSigningKeyFile)
+		if err != nil {
+			panic(fmt.Errorf("CDC source signing key: %w", err))
+		}
+	}
 	executionAuthorizationHandler, err := NewIAMExecutionAuthorizationHandler(
 		runtime.ExecutionAuthorizationService,
 		engineService,

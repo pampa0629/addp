@@ -169,9 +169,14 @@ func (h *EngineHandler) RenewCDCSourceLease(c *gin.Context) {
 		}
 		return
 	}
-	if deadline == nil {
+	if deadline == nil || h.cdcSigner == nil {
 		unavailable()
 		return
 	}
-	commonapi.RespondSuccess(c, commonClient.CDCSourceLease{ExpiresAt: deadline.UTC()})
+	assertion, err := h.cdcSigner.sign(*saved, req.Challenge, *deadline)
+	if err != nil {
+		unavailable()
+		return
+	}
+	commonapi.RespondSuccess(c, commonClient.CDCSourceLease{Assertion: assertion})
 }

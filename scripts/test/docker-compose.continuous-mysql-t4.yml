@@ -6,8 +6,10 @@ services:
   system-backend:
     environment:
       <<: *hosted
+      SYSTEM_CDC_SOURCE_SIGNING_KEY_FILE: /run/cdc-signer/key.pem
       SYSTEM_MYSQL_CDC_REGISTRAR_DIR: /run/cdc-registrar
     volumes:
+      - ${ADDP_ONLINE_SECRET_DIR:?required}/cdc-signer:/run/cdc-signer:ro
       - ${ADDP_ONLINE_SECRET_DIR:?required}/mysql-system:/run/cdc-registrar:ro
     ports: !override ["127.0.0.1:8180:8180"]
   transfer-backend:

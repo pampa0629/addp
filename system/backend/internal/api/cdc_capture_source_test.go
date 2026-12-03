@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -87,11 +90,15 @@ func (f *runningCDCSourceFixture) RenewCDCSourceLease(_ context.Context, b clien
 	}
 	return &f.deadline, f.decisionErr
 }
-func TestCDCSourceLeaseRequiresExactBindingAndReturnsOnlyDeadline(t *testing.T) {
-	req := client.CDCSourceLeaseRequest{ApplyIdentity: "9d1e190a-283f-4fb2-8373-83741fe2d0e3", DefinitionHash: strings.Repeat("a", 64), CaptureID: 32, Generation: 1, PrincipalID: 63, MembershipID: 42}
+func TestCDCSourceLeaseSignsOnlyTheAuthorizedBindingAndDeadline(t *testing.T) {
+	req := client.CDCSourceLeaseRequest{Challenge: "5363f59a-e119-4534-8c01-083c5ef5b803", ApplyIdentity: "9d1e190a-283f-4fb2-8373-83741fe2d0e3", DefinitionHash: strings.Repeat("a", 64), CaptureID: 32, Generation: 1, PrincipalID: 63, MembershipID: 42}
 	f := &runningCDCSourceFixture{deadline: time.Now().UTC().Add(20 * time.Second)}
 	f.binding = client.CDCSourceBinding{TenantID: 3, TaskID: 17, ApplyIdentity: req.ApplyIdentity, DefinitionHash: req.DefinitionHash, Source: client.CDCCaptureSource{CaptureID: 32, Generation: 1, Subject: client.CDCCaptureSubject{PrincipalID: 63, MembershipID: 42, DefinitionHash: req.DefinitionHash}}}
-	h := &EngineHandler{cdcSources: f, cdcSourceAuth: f}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &EngineHandler{cdcSources: f, cdcSourceAuth: f, cdcSigner: &cdcSourceSigner{key: private}}
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		if err := sharedauth.SetAuthContextForGin(c, testIAMServiceActorContext("tenant", "addp-transfer")); err != nil {
@@ -112,9 +119,24 @@ func TestCDCSourceLeaseRequiresExactBindingAndReturnsOnlyDeadline(t *testing.T) 
 			t.Fatalf("status=%d checks=%d body=%s", w.Code, f.checks, w.Body.String())
 		}
 		if expected == 200 {
-			var data map[string]time.Time
-			if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || len(data) != 1 || !data["expires_at"].Equal(f.deadline) {
-				t.Fatalf("unexpected lease %s", w.Body.String())
+			var data map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || len(data) != 1 {
+				t.Fatal("unexpected lease fields")
+			}
+			parts := strings.Split(data["assertion"], ".")
+			if len(parts) != 3 {
+				t.Fatal("invalid JWS")
+			}
+			header, _ := base64.RawURLEncoding.DecodeString(parts[0])
+			body, _ := base64.RawURLEncoding.DecodeString(parts[1])
+			sig, _ := base64.RawURLEncoding.DecodeString(parts[2])
+			digest, err := f.binding.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decision cdcSourceDecision
+			if string(header) != cdcSourceProtectedHeader || !ed25519.Verify(public, []byte(parts[0]+"."+parts[1]), sig) || json.Unmarshal(body, &decision) != nil || decision.Binding != digest || decision.Challenge != req.Challenge || !decision.ExpiresAt.Equal(f.deadline) {
+				t.Fatal("incorrect signed decision")
 			}
 		}
 	}

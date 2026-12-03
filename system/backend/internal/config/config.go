@@ -25,6 +25,7 @@ type Config struct {
 	ProjectName                 string
 	ServiceClientSecrets        map[string]string
 
+	CDCSourceSigningKeyFile      string
 	MySQLCDCRegistrarDirectory   string
 	DeploymentDiscoveryDirectory string
 	InfraCacheProvider           string
@@ -134,6 +135,7 @@ func Load() *Config {
 		IAMMFAEncryptionKey:         LoadIAMMFAEncryptionKey(),
 		PublicAPIURL:                strings.TrimSuffix(getEnv("PUBLIC_API_URL", "http://localhost:8000"), "/"),
 		ConsoleURL:                  strings.TrimSuffix(getEnv("CONSOLE_URL", "http://localhost:5170"), "/"),
+		CDCSourceSigningKeyFile:     os.Getenv("SYSTEM_CDC_SOURCE_SIGNING_KEY_FILE"),
 		MySQLCDCRegistrarDirectory:  os.Getenv("SYSTEM_MYSQL_CDC_REGISTRAR_DIR"),
 		ProjectName:                 getEnv("PROJECT_NAME", "全域数据平台"),
 		ServiceClientSecrets: map[string]string{

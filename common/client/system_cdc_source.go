@@ -2,6 +2,9 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -84,6 +87,16 @@ type CDCSourceBinding struct {
 	Source         CDCCaptureSource `json:"source"`
 }
 
+// Digest is the SHA-256 of the serialized Transfer binding, in its declared field order.
+func (b CDCSourceBinding) Digest() (string, error) {
+	data, err := json.Marshal(b)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:]), nil
+}
+
 func (c *TransferClient) ReadRunningCDCSource(ctx context.Context, tenant, task uint) (*CDCSourceBinding, error) {
 	var result CDCSourceBinding
 	transport := newTenantHTTPClient(c.baseURL, c.tokenSource, c.httpClient).withTenantID(tenant)
@@ -98,6 +111,7 @@ func (c *TransferClient) ReadRunningCDCSource(ctx context.Context, tenant, task 
 
 // CDCSourceLeaseRequest pins the exact principal and generation under which the connector started.
 type CDCSourceLeaseRequest struct {
+	Challenge      string `json:"challenge" binding:"required,uuid4"`
 	ApplyIdentity  string `json:"apply_identity" binding:"required,uuid"`
 	DefinitionHash string `json:"definition_hash" binding:"required,len=64,hexadecimal"`
 	CaptureID      uint   `json:"capture_id" binding:"required"`
@@ -106,7 +120,7 @@ type CDCSourceLeaseRequest struct {
 	MembershipID   int64  `json:"membership_id" binding:"gt=0"`
 }
 type CDCSourceLease struct {
-	ExpiresAt time.Time `json:"expires_at"`
+	Assertion string `json:"assertion"`
 }
 
 func (c *SystemServiceClient) RenewCDCSourceLease(ctx context.Context, task uint, binding CDCSourceLeaseRequest) (*CDCSourceLease, error) {
@@ -114,8 +128,8 @@ func (c *SystemServiceClient) RenewCDCSourceLease(ctx context.Context, task uint
 	if err := c.doTenantJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/system/runtime/cdc-tasks/%d/source-lease", task), binding, &result); err != nil {
 		return nil, err
 	}
-	if result.ExpiresAt.IsZero() {
-		return nil, fmt.Errorf("missing CDC source lease deadline")
+	if result.Assertion == "" {
+		return nil, fmt.Errorf("missing signed CDC source lease")
 	}
 	return &result, nil
 }

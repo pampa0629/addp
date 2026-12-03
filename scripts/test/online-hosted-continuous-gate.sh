@@ -100,6 +100,10 @@ fi
 if [[ "$continuous_case" == full || "$continuous_case" == infra-broker-dlq ]]; then engines+=(kafka); fi
 run_logged python3 -c 'import importlib,sys; from pathlib import Path; module=importlib.import_module("scripts.test.online-engine-registration"); [module.load_descriptor(Path(sys.argv[1])/f"continuous-{kind}.json") for kind in sys.argv[2:]]' "$ADDP_ONLINE_SECRET_DIR" "${engines[@]}"
 if [[ "$continuous_case" == mysql-target ]]; then
+  mkdir -p "$ADDP_ONLINE_SECRET_DIR/cdc-signer" "$ADDP_ONLINE_SECRET_DIR/cdc-guard-classes"
+  run_logged javac --release 17 -d "$ADDP_ONLINE_SECRET_DIR/cdc-guard-classes" transfer/connect/src/io/addp/cdc/*.java transfer/connect/test/SourceLeaseProbe.java
+  (umask 077; openssl genpkey -algorithm ED25519 -out "$ADDP_ONLINE_SECRET_DIR/cdc-signer/key.pem")
+  openssl pkey -in "$ADDP_ONLINE_SECRET_DIR/cdc-signer/key.pem" -pubout -out "$ADDP_ONLINE_SECRET_DIR/cdc-source-public.pem"
   export REGISTRY=localhost:5001 IMAGE_TAG=latest
   export GOWORK="$ADDP_ONLINE_SECRET_DIR/go.work" GOMODCACHE="$ROOT_DIR/.gomodcache"
   cp "$ROOT_DIR/go.work.sum" "${GOWORK}.sum"
@@ -136,9 +140,9 @@ if [[ "$continuous_case" == mysql-target ]]; then
     [[ -n "$cid" ]] || fail "missing $service"
     # Test the filesystem of the actual receiver. The Worker must see neither identity.
     case "$service" in
-      system-backend) check='test -r /run/cdc-registrar/pending && test ! -e /run/cdc-approver' ;;
-      transfer-backend) check='test -r /run/cdc-approver/pending && test ! -e /run/cdc-registrar' ;;
-      transfer-continuous-worker) check='test ! -e /run/cdc-approver && test ! -e /run/cdc-registrar' ;;
+      system-backend) check='test -r /run/cdc-registrar/pending && test -r /run/cdc-signer/key.pem && test ! -e /run/cdc-approver' ;;
+      transfer-backend) check='test -r /run/cdc-approver/pending && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar' ;;
+      transfer-continuous-worker) check='test ! -e /run/cdc-approver && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar' ;;
     esac
     run_logged docker exec "$cid" sh -ec "$check"
   done

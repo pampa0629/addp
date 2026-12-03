@@ -1,0 +1,62 @@
+import io.addp.cdc.SourceLease;
+import io.addp.cdc.PostgresSourceSocketFactory;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.security.*;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.Base64;
+
+/** Hosted drives the production receiver with an actual System decision. */
+public final class SourceLeaseProbe {
+    static void rejected(Action action) throws Exception {
+        try { action.run(); } catch (IOException | GeneralSecurityException expected) { return; }
+        throw new AssertionError("Expected receiver rejection");
+    }
+    interface Action { void run() throws Exception; }
+
+    public static void main(String[] args) throws Exception {
+        String pem = Files.readString(Path.of(args[0]), StandardCharsets.US_ASCII);
+        byte[] der = Base64.getMimeDecoder().decode(pem.replace("-----BEGIN PUBLIC KEY-----","")
+                                                      .replace("-----END PUBLIC KEY-----",""));
+        PublicKey publicKey = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(der));
+        try (SourceLease lease = new SourceLease(publicKey, args[1]);
+             BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
+             ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            PostgresSourceSocketFactory factory = new PostgresSourceSocketFactory(args[1]);
+            rejected(factory::createSocket);
+            PostgresSourceSocketFactory.attach(args[1], lease);
+            rejected(factory::createSocket);
+            System.out.println(lease.challenge());
+            String assertion = commands.readLine();
+            String[] parts = assertion.split("\\.");
+            byte[] sig = Base64.getUrlDecoder().decode(parts[2]);
+            sig[0] ^= 1;
+            rejected(() -> lease.accept(parts[0]+"."+parts[1]+"."+Base64.getUrlEncoder().withoutPadding().encodeToString(sig)));
+            lease.accept(assertion);
+            rejected(() -> lease.accept(assertion));
+            try (Socket client = factory.createSocket()) {
+                client.connect(server.getLocalSocketAddress());
+                try (Socket peer = server.accept()) {
+                    peer.setSoTimeout(61000);
+                    client.getOutputStream().write(1);
+                    if (peer.getInputStream().read() != 1) throw new AssertionError("No authorized connection");
+                    System.out.println("connected");
+                    if (args[2].equals("expire")) {
+                        if (peer.getInputStream().read() != -1) throw new AssertionError("Peer failed to observe close");
+                        rejected(factory::createSocket);
+                    }
+                }
+            }
+            PostgresSourceSocketFactory.detach(lease);
+            rejected(factory::createSocket);
+            try (SourceLease fresh = new SourceLease(publicKey,args[1])) {
+                fresh.challenge();
+                rejected(() -> fresh.accept(assertion));
+                rejected(fresh::socket);
+            }
+            System.out.println("passed");
+        }
+    }
+}

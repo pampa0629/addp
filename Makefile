@@ -1389,7 +1389,13 @@ test-transfer-online-runner: test-transfer-online-syntax test-online-registratio
 	@cd transfer/backend && GOWORK=off go test ./internal/planner -run '^TestHostedWriteFailureTaskContract$$' -count=1
 
 .PHONY: test-transfer-continuous-online-runner
-test-transfer-continuous-online-runner: ## 验证连续任务 Hosted 生命周期、业务事实、事件与故障安全契约
+.PHONY: test-transfer-cdc-source-guard
+test-transfer-cdc-source-guard: ## 以真实 JVM 验证 CDC 签名、连接截止和重启防重放
+	@set -eu; classes=$$(mktemp -d); trap 'rm -rf "$$classes"' EXIT; \
+	javac --release 17 -d "$$classes" transfer/connect/src/io/addp/cdc/*.java transfer/connect/test/SourceLeaseProbe.java; \
+	cd system/backend && ADDP_TEST_CDC_CONNECT_CLASSPATH="$$classes" go test -count=1 -run '^TestCDCSourceConnectReceiver$$' ./internal/api
+
+test-transfer-continuous-online-runner: test-transfer-cdc-source-guard ## 验证连续任务 Hosted 生命周期、业务事实、事件与故障安全契约
 	@node --check --input-type=module < console/frontend/e2e/online/continuous-execution-events.spec.js
 	@bash -n business/scripts/online-continuous-fixture.sh scripts/test/online-hosted-continuous-gate.sh
 	@python3 -m unittest scripts/test/transfer-continuous-events-online_test.py scripts/test/continuous-execution-faults_test.py scripts/test/online-continuous-fixture_test.py scripts/test/online-hosted-continuous-gate_test.py scripts/test/online-engine-registration_test.py

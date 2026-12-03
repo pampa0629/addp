@@ -260,18 +260,57 @@ def cdc_source_lease_probe(tenant, task):
     require(binding['tenant_id'] == tenant and binding['task_id'] == task and source['generation'] == 1,
             'unexpected capture owner binding')
 
-    def check(expected, *, expires_at=None):
+    def decision(expected, challenge, expires_at):
+        request['challenge'] = challenge
         result = authorizer.request('POST', f'/api/v1/system/runtime/cdc-tasks/{task}/source-lease',
                                     (expected,), request).payload
         if expected == 403:
-            require('expires_at' not in result and 'connection_info' not in result, 'denied lease disclosed a result')
+            require(set(result).isdisjoint({'assertion', 'expires_at', 'connection_info'}), 'denied lease disclosed a result')
             return
-        require(set(result) == {'expires_at'}, 'CDC renewal must return only its deadline')
-        deadline = datetime.fromisoformat(result['expires_at'].replace('Z', '+00:00'))
+        require(set(result) == {'assertion'}, 'CDC renewal must return only the signed decision')
+        protected, payload, signature = result['assertion'].split('.')
+        def decode(part):
+            return base64.urlsafe_b64decode(part + '=' * (-len(part) % 4))
+        require(json.loads(decode(protected)) == {'alg': 'EdDSA', 'typ': 'addp-cdc-source+jws'},
+                'unexpected CDC signing profile')
+        with tempfile.TemporaryDirectory() as directory:
+            message = Path(directory, 'message')
+            sig = Path(directory, 'signature')
+            message.write_bytes(f'{protected}.{payload}'.encode('ascii'))
+            sig.write_bytes(decode(signature))
+            public = Path(os.environ['ADDP_ONLINE_SECRET_DIR'], 'cdc-source-public.pem')
+            verified = subprocess.run(['openssl', 'pkeyutl', '-verify', '-pubin', '-inkey', str(public),
+                                       '-rawin', '-in', str(message), '-sigfile', str(sig)], capture_output=True)
+            require(verified.returncode == 0, 'CDC decision signature failed independent verification')
+        decision = json.loads(decode(payload))
+        digest = hashlib.sha256(json.dumps(binding, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+        require(set(decision) == {'binding', 'challenge', 'expires_at'} and decision['binding'] == digest
+                and decision['challenge'] == request['challenge'], 'signed CDC decision binding mismatch')
+        deadline = datetime.fromisoformat(decision['expires_at'].replace('Z', '+00:00'))
         now = datetime.now(timezone.utc)
         require(now < deadline <= now + timedelta(seconds=60), 'CDC lease exceeded its authorized window')
         if expires_at is not None:
             require(deadline == expires_at, 'CDC lease exceeded or changed the earlier Grant expiry')
+        return result['assertion']
+
+    def check(expected, *, expires_at=None):
+        if expected != 200:
+            decision(expected, str(uuid.uuid4()), None)
+            return
+        secret = Path(os.environ['ADDP_ONLINE_SECRET_DIR'])
+        digest = hashlib.sha256(json.dumps(binding, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+        command = ['java', '-cp', str(secret / 'cdc-guard-classes'), 'SourceLeaseProbe',
+                   str(secret / 'cdc-source-public.pem'), digest, 'expire' if expires_at else 'verify']
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as guard:
+            try:
+                challenge = str(uuid.UUID(guard.stdout.readline().strip()))
+                assertion = decision(expected, challenge, expires_at)
+                output, _ = guard.communicate(assertion + '\n', timeout=65)
+                require(guard.returncode == 0 and output.splitlines() == ['connected', 'passed'],
+                        'signed CDC source socket verification failed')
+            finally:
+                if guard.poll() is None:
+                    guard.kill()
     return check
 
 

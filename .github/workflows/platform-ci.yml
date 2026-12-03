@@ -477,6 +477,9 @@ jobs:
           ADDP_CI_SUMMARY_FILE: ${{ runner.temp }}/go-workspace-summary.md
         run: make test-go
 
+      - name: Verify the CDC source lease with the JVM receiver
+        run: make test-transfer-cdc-source-guard
+
       - name: Summarize Go workspace gate
         if: always()
         uses: ./.github/actions/ci-gate-summary

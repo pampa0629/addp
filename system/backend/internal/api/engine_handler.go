@@ -37,6 +37,7 @@ type engineResponse struct {
 }
 
 type EngineHandler struct {
+	cdcSigner     *cdcSourceSigner
 	cdcSourceAuth cdcCaptureSourceAuthorizer
 	cdcSources    interface {
 		ReadRunningCDCSource(context.Context, uint, uint) (*commonClient.CDCSourceBinding, error)

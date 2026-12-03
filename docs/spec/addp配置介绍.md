@@ -23,5 +23,7 @@
 3. 模块普通运行配置由 owner 持久化管理，不能以环境变量建立第二条读取路径。
 
 System 使用的 MySQL CDC 登记账号通过 `SYSTEM_MYSQL_CDC_REGISTRAR_DIR` 指定的专用凭据目录提供。文件名、格式与最小数据库权限见[Transfer 数据库 CDC](tasks/Transfer数据库CDC.md)。
+System 通过 `SYSTEM_CDC_SOURCE_SIGNING_KEY_FILE` 读取专用 Ed25519 PKCS#8 PEM 私钥。部署将私钥只读挂载给 System，Connect 从部署取得相应公钥。缺少私钥时源授权续期返回 503；指定了无效密钥时 System 拒绝以该配置启动。普通用户令牌继续沿原有 opaque token 路径签发。
+
 
 Transfer API 的 `TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR` 使用相同的租户、引擎、版本文件命名和凭据格式，保存独立加列审批账号。部署时只向 Transfer API 挂载此目录。

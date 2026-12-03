@@ -20613,7 +20613,7 @@
         "client.CDCSourceLease": {
             "type": "object",
             "properties": {
-                "expires_at": {
+                "assertion": {
                     "type": "string"
                 }
             }
@@ -20623,6 +20623,7 @@
             "required": [
                 "apply_identity",
                 "capture_id",
+                "challenge",
                 "definition_hash",
                 "generation"
             ],
@@ -20632,6 +20633,9 @@
                 },
                 "capture_id": {
                     "type": "integer"
+                },
+                "challenge": {
+                    "type": "string"
                 },
                 "definition_hash": {
                     "type": "string"
