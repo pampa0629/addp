@@ -36,6 +36,18 @@
 
 手工 Hosted 场景 `iceberg-table-read` 使用本轮独占的 Polaris、MinIO warehouse 和租户。授权管理员准备一张 41 行的 Iceberg v2 表，Meta 扫描后按表 UUID 对普通用户授权。该用户通过 Console 和 Gateway 在 Manager 取得第一页和下一页游标，在 Develop 分别选择 DuckDB 和 Spark 查询同一张表。管理员撤销这条 Grant 后，保留原浏览器会话，点击下一页并分别重新执行两条查询。验收记录须区分权限拒绝、游标失效、会话过期和运行时错误，并核实本轮资源清理。浏览器实测及门禁结果如下。
 
+**验收通过。** [Hosted 47026169348](https://github.com/pampa0629/addp/actions/runs/47026169348/job/143979540392) 在提交 `a5e58a4cf` 上完成了全部页面断言、Online 回执校验和资源清理。独立租户在专用 MinIO warehouse 中使用 `science.observations`，表 UUID 为 `9972ca25-98fb-49c0-b0f0-38c92beb8945`，Meta 扫描执行为 `0e7430b4-1c9b-4c30-bf66-1121f588a17b`。授权管理员撤销的单表 Grant 请求 ID 为 `d2620d4e-fea6-436a-b98f-19eb302ad901`。以下操作均由同一已登录普通用户经 Console 和 Gateway 完成。
+
+| 页面与操作 | 有 Grant 时 | 撤销同一 Grant 后 |
+| --- | --- | --- |
+| Manager 预览 | 首屏显示 20 行，返回下一页游标 | 用原游标翻到第二页返回 HTTP 403，无数据行 |
+| Develop 选择 DuckDB | 返回全部 41 个预期站点值，执行 `c8e9ce75-1a50-4cad-a0d6-1f8c624ac0c2` | 新执行 `447d6879-e2de-407a-9c41-1cd4d4a327d1` 因 `permission_denied` 失败，无结果行 |
+| Develop 选择 Spark | 返回相同的 41 个站点值，执行 `b984036c-7b1d-45ba-9e9f-17208a454898`，独占集群应用 `app-20261203041424-0000` 已完成 | 新执行 `42aa8741-3314-4594-8d0c-9036a228ca69` 因 `permission_denied` 失败，无结果行 |
+
+Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状态为 `failed`，诊断阶段为 `authorization`。浏览器末次核对仍为原用户和原租户。Hosted 汇总为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。同一夹具版本的[独占协议与双引擎门禁](https://github.com/pampa0629/addp/actions/runs/47020141089/job/143967198787)也已通过。
+
+#### 前序实测记录
+
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
 
 第二轮 [Hosted 47005849061](https://github.com/pampa0629/addp/actions/runs/47005849061/job/143910675744) 完成 Polaris 空表、表 UUID 和只读身份准备。Spark 连接器下载收到 HTTP 429，作业止于样本写入之前。专用 warehouse 和 Infra 已清理，页面读取及撤权仍待验证。
