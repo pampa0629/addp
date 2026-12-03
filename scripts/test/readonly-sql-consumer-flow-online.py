@@ -510,6 +510,17 @@ def audit_native_record_delta(before, after):
     return ids
 
 
+def oracle_business_audit_delta(before, after):
+    previous, current = before.split(), after.split()
+    require(current[:len(previous)] == previous, 'Oracle audit window changed')
+    outcomes = {}
+    for row in current[len(previous):]:
+        match = re.fullmatch(r'([0-9]+:[0-9]+):([0-9]+)', row)
+        require(match and match[1] not in outcomes, 'invalid Oracle audit statement outcome')
+        outcomes[match[1]] = int(match[2])
+    return outcomes
+
+
 def opengauss_business_audit():
     log = subprocess.check_output(
         ['bash', 'business/scripts/online-opengauss-consumer-fixture.sh', 'online-audit'],
@@ -573,7 +584,6 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
                                check=True, timeout=30)
 
         if kind == 'oracle':
-            audit_delta = audit_native_record_delta
             evidence['source_user'] = 'BUSINESS_READER'
             field, row_id, existing_value = 'NAME', 1, 'ADDP Demo Campus'
             future = (profile.namespace, 'NODE_GRANT_FUTURE')
@@ -650,6 +660,10 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
         after = read_audit()
         if kind == 'clickhouse':
             ids = clickhouse_audit_delta(before, after, result['execution_id'])
+        elif kind == 'oracle':
+            outcomes = oracle_business_audit_delta(before, after)
+            record['oracle_return_codes'] = outcomes
+            ids = list(outcomes)
         else:
             ids = audit_delta(before, after)
         details = result.get('error_details') or {}
@@ -663,6 +677,8 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
             require(result.get('status') == 'success' and summary.get('preview_rows') == [{'optional_text': expected}],
                     f'{kind} node Grant did not return the expected row')
             require(len(ids) == 1, f'authorized {kind} node execution must issue one business SELECT')
+            if kind == 'oracle':
+                require(outcomes[ids[0]] == 0, 'Oracle rejected the authorized node query')
 
     try:
         if kind in ('doris', 'starrocks', 'clickhouse', 'oracle'):
@@ -767,7 +783,10 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
             after = read_audit()
             if profile.engine_type == 'clickhouse':
                 ids = clickhouse_audit_delta(before, after, execution_id)
-            elif profile.engine_type in ('oracle', 'highgo', 'opengauss'):
+            elif profile.engine_type == 'oracle':
+                outcomes = oracle_business_audit_delta(before, after)
+                ids = list(outcomes)
+            elif profile.engine_type in ('highgo', 'opengauss'):
                 ids = audit_native_record_delta(before, after)
             else:
                 ids = audit_business_selects(before, after, source_user=audit_reader)
@@ -778,6 +797,8 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
                                  audit_start_bytes=len(before.encode()), audit_end_bytes=len(after.encode()),
                                  code=details.get('code'), stage=diagnostic.get('stage'),
                                  reason=diagnostic.get('reason'))
+            if profile.engine_type == 'oracle':
+                checks[phase]['oracle_return_codes'] = outcomes
             if allowed:
                 summary = result.get('metadata', {}).get('result', {}).get('summary', {})
                 rows = summary.get('preview_rows')
@@ -788,6 +809,8 @@ def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):
                     matches = rows == [{'optional_text': expected_text}]
                 require(result.get('status') == 'success' and matches, 'authorized query did not return the fixture row')
                 require(len(ids) == 1, 'expected exactly one source business SELECT')
+                if profile.engine_type == 'oracle':
+                    require(outcomes[ids[0]] == 0, 'Oracle rejected the authorized query')
             else:
                 assert_source_read_denied(result)
                 require(not ids, 'denied execution emitted a business SELECT')

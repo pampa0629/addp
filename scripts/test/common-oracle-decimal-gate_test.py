@@ -17,7 +17,11 @@ class OracleNodeFixtureTest(unittest.TestCase):
             docker = root / "docker"
             docker.write_text('#!/bin/sh\ncase "$1" in\n'
                               'inspect) echo "$LABEL" ;;\n'
-                              'exec) cat ;;\n*) exit 1 ;;\nesac\n')
+                              'exec) query=$(cat); case "$query" in *"SET TRANSACTION READ ONLY"*) '
+                              'if [ -n "$FIRST_STALE" ] && [ ! -e "$FIRST_STALE" ]; then '
+                              'touch "$FIRST_STALE"; echo "ORA-01466: stale snapshot"; exit 1; fi; '
+                              'echo "$PROBE_RESULT"; exit "$PROBE_STATUS" ;; *) echo "$query" ;; esac ;;\n'
+                              '*) exit 1 ;;\nesac\n')
             docker.chmod(0o700)
             env = dict(os.environ, PATH=temp + os.pathsep + os.environ["PATH"], GITHUB_ACTIONS="true",
                        RUNNER_OS="Linux", ADDP_ONLINE_HOST="1", ONLINE_SUITE_INPUT="oracle-consumer-flow",
@@ -29,13 +33,20 @@ class OracleNodeFixtureTest(unittest.TestCase):
             for phase, schema, table in (("outside", "NODE_CONTROL", "CUSTOMER_LOCATIONS"),
                                          ("namespace", "ADDP", "NODE_GRANT_FUTURE"),
                                          ("root", "NODE_FUTURE", "NODE_GRANT_FUTURE")):
+                marker = {"outside": "OUTSIDE", "namespace": "NODE-FUTURE", "root": "ROOT-FUTURE"}[phase]
+                env.update(PROBE_RESULT="ORACLE-" + marker, PROBE_STATUS="0", FIRST_STALE=str(root / phase))
                 result = run("online-node-" + phase)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"CREATE TABLE {schema}.{table}", result.stdout)
+                self.assertTrue((root / phase).is_file())
+                self.assertEqual(result.stdout.count(f"CREATE TABLE {schema}.{table}"), 1)
                 self.assertEqual("CREATE USER " in result.stdout, schema != "ADDP")
                 self.assertIn(f"GRANT SELECT ON {schema}.{table} TO BUSINESS_READER", result.stdout)
                 self.assertIn(f"ACTIONS SELECT ON {schema}.{table}", result.stdout)
                 self.assertIn(f"('{schema}','{table}')", audit.stdout)
+            env.update(PROBE_RESULT="ORA-00942: missing table", PROBE_STATUS="1")
+            failure = run("online-node-root")
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("ORA-00942", failure.stderr)
             env["LABEL"] = "unrelated"
             denied = run("online-node-outside")
             self.assertNotEqual(denied.returncode, 0)
@@ -123,6 +134,7 @@ printf '%s\\n' "$*" >> "$DOCKER_CALLS"
 case "$*" in
   'container inspect '*) test -f "$OWNED_CONTAINER" ;;
   'run '*) touch "$OWNED_CONTAINER"; echo fixture-container ;;
+  'exec -i '*) query=$(cat); case "$query" in *'SET TRANSACTION READ ONLY'*) echo ORACLE-ROOT-FUTURE ;; esac ;;
   'exec '*) exit 0 ;;
   'port '*) echo 127.0.0.1:45678 ;;
   'rm '*) rm "$OWNED_CONTAINER" ;;

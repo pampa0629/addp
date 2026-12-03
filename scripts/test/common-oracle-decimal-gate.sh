@@ -33,6 +33,56 @@ admin_sql() {
     docker exec -i "$CONTAINER_NAME" sh -c 'exec sqlplus -s "system/$ORACLE_PASSWORD@//localhost:1521/FREEPDB1"'
 }
 
+create_node_table() {
+    local schema table value create_schema result
+    case "$1" in
+        online-node-outside) schema=NODE_CONTROL; table=CUSTOMER_LOCATIONS; value=ORACLE-OUTSIDE ;;
+        online-node-namespace) schema=ADDP; table=NODE_GRANT_FUTURE; value=ORACLE-NODE-FUTURE ;;
+        online-node-root) schema=NODE_FUTURE; table=NODE_GRANT_FUTURE; value=ORACLE-ROOT-FUTURE ;;
+    esac
+    create_schema=''
+    if [ "$schema" != ADDP ]; then
+        create_schema="CREATE USER $schema NO AUTHENTICATION DEFAULT TABLESPACE USERS QUOTA 1M ON USERS;"
+    fi
+    admin_sql <<SQL
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+$create_schema
+CREATE TABLE $schema.$table (id NUMBER(10) PRIMARY KEY, name VARCHAR2(120 CHAR) NOT NULL);
+INSERT INTO $schema.$table VALUES (1, '$value');
+COMMIT;
+GRANT SELECT ON $schema.$table TO BUSINESS_READER;
+CREATE AUDIT POLICY ADDP_READ_${schema} ACTIONS SELECT ON $schema.$table;
+AUDIT POLICY ADDP_READ_${schema} BY BUSINESS_READER;
+EXIT SUCCESS
+SQL
+
+    # A just-created Oracle table can still reject a read-only snapshot with ORA-01466.
+    # Measure fixture readiness as SYSTEM, outside the consumer's audit window.
+    local deadline=$((SECONDS + 15))
+    while true; do
+        if result=$(admin_sql <<SQL
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK
+SET PAGESIZE 0 HEADING OFF FEEDBACK OFF VERIFY OFF
+SET TRANSACTION READ ONLY;
+SELECT name FROM $schema.$table WHERE id=1;
+ROLLBACK;
+EXIT SUCCESS
+SQL
+        ); then
+            grep -Eq "^[[:space:]]*${value}[[:space:]]*$" <<< "$result" || {
+                echo "Oracle fixture row missing: $schema.$table" >&2
+                return 1
+            }
+            return 0
+        fi
+        if [[ "$result" != *ORA-01466:* || "$SECONDS" -ge "$deadline" ]]; then
+            echo "$result" >&2
+            return 1
+        fi
+        sleep 0.25
+    done
+}
+
 cleanup() {
     local status=$?
     trap - EXIT
@@ -95,26 +145,7 @@ case "${1:-}" in
         ;;
     online-node-outside|online-node-namespace|online-node-root)
         check_owned
-        case "$MODE" in
-            online-node-outside) schema=NODE_CONTROL; table=CUSTOMER_LOCATIONS; value=ORACLE-OUTSIDE ;;
-            online-node-namespace) schema=ADDP; table=NODE_GRANT_FUTURE; value=ORACLE-NODE-FUTURE ;;
-            online-node-root) schema=NODE_FUTURE; table=NODE_GRANT_FUTURE; value=ORACLE-ROOT-FUTURE ;;
-        esac
-        create_schema=''
-        if [ "$schema" != ADDP ]; then
-            create_schema="CREATE USER $schema NO AUTHENTICATION DEFAULT TABLESPACE USERS QUOTA 1M ON USERS;"
-        fi
-        admin_sql <<SQL
-WHENEVER SQLERROR EXIT FAILURE ROLLBACK
-$create_schema
-CREATE TABLE $schema.$table (id NUMBER(10) PRIMARY KEY, name VARCHAR2(120 CHAR) NOT NULL);
-INSERT INTO $schema.$table VALUES (1, '$value');
-COMMIT;
-GRANT SELECT ON $schema.$table TO BUSINESS_READER;
-CREATE AUDIT POLICY ADDP_READ_${schema} ACTIONS SELECT ON $schema.$table;
-AUDIT POLICY ADDP_READ_${schema} BY BUSINESS_READER;
-EXIT SUCCESS
-SQL
+        create_node_table "$MODE"
         exit
         ;;
     online-audit)
@@ -122,7 +153,7 @@ SQL
         admin_sql <<'SQL'
 WHENEVER SQLERROR EXIT FAILURE
 SET PAGESIZE 0 HEADING OFF FEEDBACK OFF VERIFY OFF LINESIZE 200 TRIMOUT ON
-SELECT sessionid || ':' || statement_id
+SELECT sessionid || ':' || statement_id || ':' || MAX(return_code)
 FROM unified_audit_trail
 WHERE dbusername='BUSINESS_READER' AND action_name='SELECT'
   AND (object_schema, object_name) IN (('ADDP','CUSTOMER_LOCATIONS'),('ADDP','ORDERS'),
@@ -248,6 +279,7 @@ PYTHON
         echo 'Oracle Hosted source ready'
         exit 0
     fi
+    create_node_table online-node-root
     sample_sql <<'SQL'
 WHENEVER SQLERROR EXIT FAILURE ROLLBACK
 UPDATE customers SET name = 'edited before reseeding' WHERE id = 1;

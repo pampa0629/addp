@@ -65,7 +65,8 @@ func TestIntegrationOracleGuardedQueryRead(t *testing.T) {
 			SELECT COUNT(*) FROM (
 				SELECT DISTINCT SESSIONID, STATEMENT_ID FROM UNIFIED_AUDIT_TRAIL
 				WHERE DBUSERNAME = 'BUSINESS_READER' AND ACTION_NAME = 'SELECT'
-				AND OBJECT_SCHEMA = :1 AND OBJECT_NAME IN ('CUSTOMER_LOCATIONS', 'ORDERS')
+				AND ((OBJECT_SCHEMA = :1 AND OBJECT_NAME IN ('CUSTOMER_LOCATIONS', 'ORDERS'))
+				     OR (OBJECT_SCHEMA = 'NODE_FUTURE' AND OBJECT_NAME = 'NODE_GRANT_FUTURE'))
 			)
 		`, schema).Scan(&count)
 		if err != nil {
@@ -88,6 +89,9 @@ func TestIntegrationOracleGuardedQueryRead(t *testing.T) {
 		{"spatial", "SELECT MDSYS.SDO_UTIL.TO_WKTGEOMETRY(MDSYS.SDO_CS.TRANSFORM(a.SHAPE, 3857)) AS WKT FROM " + source + " a WHERE a.ID = 1", nil, []plugin.EngineCatalogPath{locations}, nil, "WKT", "POINT ("},
 		{"spatial_sample", "SELECT * FROM " + source + " WHERE ID = 1", nil, []plugin.EngineCatalogPath{locations}, nil, "SHAPE", "{"},
 		{"cte", "WITH picked AS (SELECT ID FROM " + source + " WHERE ID = 1) SELECT ID FROM picked", nil, []plugin.EngineCatalogPath{locations}, nil, "ID", "1"},
+		{"new_schema_table", `SELECT a.NAME AS "optional_text" FROM NODE_FUTURE.NODE_GRANT_FUTURE a WHERE a.id = 1`, nil,
+			[]plugin.EngineCatalogPath{plugin.TabularItemPath(engineID, plugin.EngineCatalogTermSchema, "NODE_FUTURE", "NODE_GRANT_FUTURE")},
+			nil, "optional_text", "ORACLE-ROOT-FUTURE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := readAudit(t)

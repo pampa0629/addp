@@ -91,6 +91,15 @@ class StarRocksConsumerTest(unittest.TestCase):
         self.assertEqual(len(output.getvalue().splitlines()), 1)
         self.assertEqual(FLOW.json.loads(output.getvalue()), report)
 
+    def test_oracle_audit_distinguishes_source_errors_from_successful_selects(self):
+        previous = '91:2:0'
+        self.assertEqual(FLOW.oracle_business_audit_delta(previous, previous), {})
+        self.assertEqual(FLOW.oracle_business_audit_delta(previous, previous + ' 92:3:0 93:4:1466'),
+                         {'92:3': 0, '93:4': 1466})
+        for after in ('92:3:0', previous + ' 92:3', previous + ' 92:3:0 92:3:942'):
+            with self.assertRaises(FLOW.API.SuiteError):
+                FLOW.oracle_business_audit_delta(previous, after)
+
     def test_clickhouse_audit_requires_the_current_execution_and_retained_history(self):
         previous = 'previous\n'
         self.assertEqual(FLOW.clickhouse_audit_delta(previous, previous, 'current'), [])
