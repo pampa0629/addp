@@ -80,7 +80,10 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 	if request.EngineID == "" {
 		audience = execution.AudienceDuckDB
 	} else if len(request.SourceVersions) > 0 {
-		audience = execution.AudienceSpark
+		audience = a.Audience
+		if audience != execution.AudienceSpark && audience != execution.AudienceTrino {
+			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+		}
 	}
 	if a.Audience != audience || a.SourceType != executionAuthorizationSourceUser || a.TenantID != tenantID ||
 		a.ExecutionID.String() != request.ExecutionID || a.SealedAt == nil || a.RevokedAt != nil ||
@@ -168,8 +171,8 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		if request.NotebookSessionID != "" && kind != "postgresql" {
 			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
 		}
-		if audience == execution.AudienceSpark && id == request.EngineID {
-			if kind != "spark" {
+		if len(request.SourceVersions) > 0 && id == request.EngineID {
+			if kind != audience {
 				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
 			}
 			continue

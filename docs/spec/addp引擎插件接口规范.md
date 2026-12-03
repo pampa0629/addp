@@ -476,6 +476,8 @@ SQLQueryRuntimeProvider.ExecuteSQL() 是 SQL／batch read 适配 helper。新增
 
 `PreparedFederatedQueryProvider` 在受控会话交付 QueryReadPlan、各源实际 Catalog Model、单次 Execute 和 Close。Develop 不解析 SQL 或拿候选补证，来源未证拒绝。Spark 只走准备 → 保护 → 执行，首期拒绝已纳管计算目标，未承诺脱敏或跨请求缓存。
 
+**Trino 484。** Business Trino 为联邦计算目标。Develop 承接协调器的受认证回调，以原人员执行绑定签发独立的只读受众 `trino`。首版来源限已登记的 PostgreSQL、MySQL 普通表。准备阶段固定 SQL、来源实例版本和表列集合，执行回调须匹配该集合；实际读前与结果交付前均由 System 重新核验当前来源授权。表列证明还须通过共享数据保护。只有通过上述链路的目标才可在工作台开放。
+
 Spark 准备响应携带同次授权消费所得的目标和来源版本。PG 按实际关系类型、RLS、继承和持锁证明来源。未投影扩展列不阻断普通列，普通列与全列共用表级判权。JDBC 类型和 Catalyst 函数分别原生验证。
 
 ### SQL 文本筛选

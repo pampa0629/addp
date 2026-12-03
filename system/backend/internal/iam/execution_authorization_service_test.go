@@ -61,37 +61,39 @@ func TestNormalizeExecutionAuthorizationRequestAcceptsTransferAudience(t *testin
 	}
 }
 
-func TestSparkQueryAudienceUsesExistingMachineIdentityAndReadOnlyDevelopBoundary(t *testing.T) {
-	if executionAudienceClients[commonExecution.AudienceSpark] != "addp-spark" {
-		t.Fatal("Spark query must consume authorization as the existing Spark service client")
-	}
-	rows := []RoleAssignmentPermissionProjection{
-		{PermissionKey: developExecutionPermission},
-		{PermissionKey: executionEffectPermissions["read"]},
-		{PermissionKey: executionEffectPermissions["write"]},
-	}
-	if !containsAllExecutionPermissions(rows, commonExecution.AudienceSpark, []string{"read"}) {
-		t.Fatal("authorized Develop read was rejected")
-	}
-	for _, effects := range [][]string{{"write"}, {"read", "write"}, {"ddl"}, {}} {
-		if containsAllExecutionPermissions(rows, commonExecution.AudienceSpark, effects) {
-			t.Fatalf("Spark query accepted effects %v", effects)
+func TestFederatedQueryAudienceUsesExistingMachineIdentityAndReadOnlyDevelopBoundary(t *testing.T) {
+	for audience, consumer := range map[string]string{commonExecution.AudienceSpark: "addp-spark", commonExecution.AudienceTrino: "addp-develop"} {
+		if executionAudienceClients[audience] != consumer {
+			t.Fatalf("unexpected execution consumer for %s", audience)
 		}
-		if _, _, _, _, err := normalizeExecutionAuthorizationRequest(commonExecution.AudienceSpark,
-			uuid.New(), []ExecutionEngineAccessScope{{EngineID: 1, Effects: effects}}, time.Minute); err == nil {
-			t.Fatalf("Spark query normalized unsupported effects %v", effects)
+		rows := []RoleAssignmentPermissionProjection{
+			{PermissionKey: developExecutionPermission},
+			{PermissionKey: executionEffectPermissions["read"]},
+			{PermissionKey: executionEffectPermissions["write"]},
 		}
-	}
-	if containsAllExecutionPermissions(rows[1:], commonExecution.AudienceSpark, []string{"read"}) {
-		t.Fatal("data read permission alone must not permit Spark execution")
-	}
-	if _, _, _, _, err := normalizeExecutionAuthorizationRequest(commonExecution.AudienceSpark,
-		uuid.New(), []ExecutionEngineAccessScope{{EngineID: 1, Effects: []string{"read"}}}, time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, _, err := normalizeExecutionAuthorizationRequest("addp-spark",
-		uuid.New(), []ExecutionEngineAccessScope{{EngineID: 1, Effects: []string{"read"}}}, time.Minute); err == nil {
-		t.Fatal("OAuth client name must not be accepted as an audience alias")
+		if !containsAllExecutionPermissions(rows, audience, []string{"read"}) {
+			t.Fatal("authorized Develop read was rejected")
+		}
+		for _, effects := range [][]string{{"write"}, {"read", "write"}, {"ddl"}, {}} {
+			if containsAllExecutionPermissions(rows, audience, effects) {
+				t.Fatalf("query accepted effects %v", effects)
+			}
+			if _, _, _, _, err := normalizeExecutionAuthorizationRequest(audience,
+				uuid.New(), []ExecutionEngineAccessScope{{EngineID: 1, Effects: effects}}, time.Minute); err == nil {
+				t.Fatalf("query normalized unsupported effects %v", effects)
+			}
+		}
+		if containsAllExecutionPermissions(rows[1:], audience, []string{"read"}) {
+			t.Fatal("data read permission alone must not permit query execution")
+		}
+		if _, _, _, _, err := normalizeExecutionAuthorizationRequest(audience,
+			uuid.New(), []ExecutionEngineAccessScope{{EngineID: 1, Effects: []string{"read"}}}, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, _, err := normalizeExecutionAuthorizationRequest("addp-"+audience,
+			uuid.New(), []ExecutionEngineAccessScope{{EngineID: 1, Effects: []string{"read"}}}, time.Minute); err == nil {
+			t.Fatal("OAuth client name must not be accepted as an audience alias")
+		}
 	}
 }
 

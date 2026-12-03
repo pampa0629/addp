@@ -7327,7 +7327,7 @@ func TestExecutionAudienceSparkForwardMigrationAgainstPostgres(t *testing.T) {
 	for _, sample := range []struct {
 		audience string
 		allowed  bool
-	}{{"spark", true}, {"duckdb", true}, {"cleanup", true}, {"addp-spark", false}, {"unknown", false}} {
+	}{{"spark", true}, {"trino", true}, {"duckdb", true}, {"cleanup", true}, {"addp-spark", false}, {"addp-trino", false}, {"unknown", false}} {
 		tx, err := db.Begin()
 		if err != nil {
 			t.Fatal(err)

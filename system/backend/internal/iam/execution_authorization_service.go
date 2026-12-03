@@ -50,6 +50,7 @@ var executionAudienceClients = map[string]string{
 	commonExecution.AudienceTransfer: "addp-transfer",
 	commonExecution.AudienceDuckDB:   "addp-duckdb",
 	commonExecution.AudienceSpark:    "addp-spark",
+	commonExecution.AudienceTrino:    "addp-develop",
 	commonExecution.AudienceService:  "addp-service",
 	commonExecution.AudienceOntology: "addp-ontology",
 }
@@ -502,7 +503,9 @@ func (s *ExecutionAuthorizationService) AuthorizeEngineAccess(
 		}
 		// A physical source boundary can only be consumed with its complete
 		// immutable plan and current claim, never as engine-wide permission.
-		if snapshot.DevelopFileScope != nil || snapshot.SourceReadScope != nil || snapshot.Audience == "manager" {
+		// Trino uses a coordinator catalog. Its table grants cannot be
+		// exchanged for decrypted source-engine connections.
+		if snapshot.DevelopFileScope != nil || snapshot.SourceReadScope != nil || snapshot.Audience == "manager" || snapshot.Audience == commonExecution.AudienceTrino {
 			return ErrExecutionAuthorizationPermissionDenied
 		}
 		var authorization *ExecutionAuthorization
@@ -698,8 +701,8 @@ func normalizeExecutionAuthorizationRequest(
 	if err != nil {
 		return "", nil, nil, 0, err
 	}
-	if audience == commonExecution.AudienceSpark && (len(normalizedEffects) != 1 || normalizedEffects[0] != "read") {
-		return "", nil, nil, 0, fmt.Errorf("%w: Spark query authorization must be read-only", commonapi.ErrBadRequest)
+	if (audience == commonExecution.AudienceSpark || audience == commonExecution.AudienceTrino) && (len(normalizedEffects) != 1 || normalizedEffects[0] != "read") {
+		return "", nil, nil, 0, fmt.Errorf("%w: %s query authorization must be read-only", commonapi.ErrBadRequest, audience)
 	}
 	return audience, normalizedAccesses, normalizedEffects, expiresIn, nil
 }
@@ -879,7 +882,7 @@ func containsAllExecutionPermissions(
 		return containsServiceSampleBoundary()
 	case commonExecution.AudienceDuckDB:
 		return containsDevelopBoundary() || containsServiceSampleBoundary()
-	case commonExecution.AudienceSpark:
+	case commonExecution.AudienceSpark, commonExecution.AudienceTrino:
 		return len(effects) == 1 && effects[0] == "read" && containsDevelopBoundary()
 	default:
 		return false

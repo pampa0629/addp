@@ -30,6 +30,7 @@ import (
 	developprotection "github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/repository"
 	"github.com/addp/develop/backend/internal/service"
+	"github.com/addp/develop/backend/internal/trino"
 	"github.com/addp/develop/backend/internal/worker"
 	"github.com/google/uuid"
 )
@@ -217,6 +218,14 @@ func main() {
 	serviceURL := commonConfig.BuildServiceURL(serviceHost, cfg.ServerAddr)
 	runtimeContext, stopRuntime := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopRuntime()
+	trinoCallbacks := &trino.Callbacks{}
+	go func() {
+		if err := trinoCallbacks.Serve(runtimeContext, os.Getenv("DEVELOP_TRINO_CALLBACK_LISTEN"), os.Getenv("DEVELOP_TRINO_CALLBACK_TLS_DIR")); err != nil {
+			log.Printf("Trino callback listener unavailable: %v", err)
+			stopRuntime()
+		}
+	}()
+
 	executionSupervisor, err := worker.NewExecutionSupervisor(
 		executionQueue,
 		executionService,

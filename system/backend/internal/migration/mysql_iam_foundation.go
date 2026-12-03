@@ -120,7 +120,7 @@ func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 }
 
 const mysqlExecutionAuthorizationOwner = "system_execution_authorization"
-const mysqlExecutionAuthorizationVersion = 6
+const mysqlExecutionAuthorizationVersion = 7
 
 //go:embed mysql_execution_authorization_update_v1.sql
 var executionAuthorizationUpdateV1 string
@@ -206,7 +206,15 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 		}
 		if owner == mysqlExecutionAuthorizationOwner {
-			return installExecutionAuthorizationScope(conn, triggers)
+			if err := installExecutionAuthorizationScope(conn, triggers); err != nil {
+				return err
+			}
+			if conn.Migrator().HasConstraint("execution_authorizations", "ck_execution_authorization_audience_v3") {
+				return nil
+			}
+			return conn.Exec(`ALTER TABLE execution_authorizations DROP CHECK ck_execution_authorization_audience_v2,
+                ADD CONSTRAINT ck_execution_authorization_audience_v3 CHECK
+                (audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino'))`).Error
 		}
 		if owner == mysqlSourceGrantCatalogOwner {
 			oldPosition := len(triggers)

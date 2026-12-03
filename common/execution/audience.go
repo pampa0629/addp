@@ -10,5 +10,6 @@ const (
 	AudienceService  = "service"
 	AudienceDuckDB   = "duckdb"
 	AudienceSpark    = "spark"
+	AudienceTrino    = "trino"
 	AudienceOntology = "ontology"
 )
