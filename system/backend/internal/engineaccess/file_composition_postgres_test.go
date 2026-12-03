@@ -171,9 +171,34 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				}
 				current := factsFor("A.PNG")
 				original := current
+				var dataSource *authorizationfacts.AuthorizationFacts
+				dataSourceTarget := targetFor("map.udb")
+				if format == "smwu" {
+					composition, err := authorizationfacts.NewScannedFileCompositionBoundary("udb", "multi", []authorizationfacts.FileCompositionRef{
+						{Target: dataSourceTarget, Role: "main", Required: true, Primary: true},
+						{Target: targetFor("map.udd"), Role: "attributes", Required: true},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					dataSource = &authorizationfacts.AuthorizationFacts{
+						SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: engine.ID, ItemType: "file",
+						FullName: dataSourceTarget.StringPath(), ItemFingerprint: commonmodels.GenerateItemFingerprint(engine.ID, dataSourceTarget.StringPath()),
+						BasisState: authorizationfacts.AuthorizationBasisComplete, ObservedAt: time.Now(),
+						Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "multi", FileComposition: composition},
+					}
+					hash, err := dataSource.ComputeBoundaryHash()
+					if err != nil {
+						t.Fatal(err)
+					}
+					dataSource.BoundaryHash = &hash
+				}
 				offline := false
 				repo := NewRepository(db)
 				service := NewService(repo, func(engine *models.Engine) bool { return engine.EngineType == kind }).WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, wantedTenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+					if wantedTenant == tenant && dataSource != nil && fp == dataSource.ItemFingerprint {
+						return dataSource, nil
+					}
 					if wantedTenant != tenant || fp != current.ItemFingerprint {
 						t.Fatal("wrong trusted Meta lookup")
 					}
@@ -183,7 +208,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					copy := current
 					return &copy, nil
 				})).WithIndependentTargetVerifier(independentVerifierFunc(func(c context.Context, wanted int64, target plugin.EngineCatalogPath) (int64, error) {
-					if wanted != tenantID || target.StringPath() != primary.StringPath() {
+					if wanted != tenantID || (target.StringPath() != primary.StringPath() && (dataSource == nil || target.StringPath() != dataSourceTarget.StringPath())) {
 						t.Fatal("wrong exact Provider target")
 					}
 					actual, err := repo.engine(c, tenantID, int64(engine.ID), false)
@@ -208,6 +233,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID, AuthorizationVersion: principal.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
 				reader, _ := newUser(t, time.Hour)
 				readerPermissions := []string{ManagerPreviewReadPermission, "manager.derived_artifact.create"}
+				if dataSource != nil {
+					readerPermissions = append(readerPermissions, ServiceMapPreviewReadPermission)
+				}
 				if format == "geojson" || kind == "iceberg_rest" {
 					readerPermissions = append(readerPermissions, "develop.task.execute", "develop.data_read.execute")
 				}
@@ -378,6 +406,34 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					t.Fatal("approved composition not persisted")
 				}
 				read(request, true)
+				if dataSource != nil {
+					request := SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{primary, dataSourceTarget}}
+					preview := func(allowed bool) {
+						t.Helper()
+						result, err := service.CheckServiceMapPreviewRead(authenticatedManagerReadRequest(ctx, service, session.AccessToken), session.AccessToken, request)
+						if allowed && (err != nil || result == nil) || !allowed && (result != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+							t.Fatalf("map preview allowed=%t: result=%v err=%v", allowed, result, err)
+						}
+					}
+					preview(false)
+					sourceGrant := input
+					sourceGrant.RequestID, sourceGrant.CatalogPath = uuid.New(), dataSourceTarget
+					sourceGrant.ItemFingerprint, sourceGrant.ExpectedBoundaryHash = dataSource.ItemFingerprint, *dataSource.BoundaryHash
+					grant, err := service.CreateIndependentGrant(ctx, sourceGrant)
+					if err != nil {
+						t.Fatal(err)
+					}
+					preview(true)
+					if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "Withdraw UDB read"}); err != nil {
+						t.Fatal(err)
+					}
+					preview(false)
+					sourceGrant.RequestID = uuid.New()
+					if _, err := service.CreateIndependentGrant(ctx, sourceGrant); err != nil {
+						t.Fatal(err)
+					}
+					preview(true)
+				}
 				if superMap {
 					if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grantA.RequestID, Reason: "Withdraw map source"}); err != nil {
 						t.Fatal(err)

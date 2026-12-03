@@ -22,6 +22,7 @@ type sourceReadCheckService interface {
 	CheckTransferFieldRecommendationRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	ObserveCurrentSourceRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckManagerPGRead(context.Context, int64, client.ManagerPGReadCheckRequest, bool) (*engineaccess.SourceReadCheck, error)
+	CheckServiceMapPreviewRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckDevelopWorkflowResultRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 }
 
@@ -87,6 +88,15 @@ func RegisterEngineAccessSourceReadCheckRoutes(api *gin.RouterGroup, runtime *IA
 	api.POST("/engine-access/connections/transfer-field-recommendation", runtime.Authentication, runtime.ServiceCredential, service, transfer, connectionPermission, handler.OpenTransferFieldConnection)
 	routes.POST("/transfer-field-recommendation", runtime.Authentication, runtime.UserAccessCredential, tenant, transferPermission, handler.CheckTransferFieldRecommendation)
 	api.POST("/engine-access/read-checks/develop-workflow-result", runtime.Authentication, runtime.UserAccessCredential, tenant, developPermission, handler.CheckDevelopWorkflowResult)
+	firstParty, err := middleware.NewIAMCredentialGuard(middleware.IAMTokenTypeFirstPartyAccess)
+	if err != nil {
+		return err
+	}
+	mapPreviewPermission, err := middleware.NewIAMPermissionGuard(engineaccess.ServiceMapPreviewReadPermission)
+	if err != nil {
+		return err
+	}
+	routes.POST("/service-map-preview", runtime.Authentication, firstParty, tenant, mapPreviewPermission, handler.CheckServiceMapPreview)
 	return nil
 }
 
@@ -236,4 +246,21 @@ func (h *EngineAccessSourceReadCheckHandler) OpenTransferFieldConnection(c *gin.
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, client.TransferFieldConnection{ConnectionInfo: conn})
+}
+
+// CheckServiceMapPreview godoc
+// @Summary 核验地图服务自测的来源读取权 | Check sources for map service preview
+// @Description 第一方租户用户提交已绑定的工作空间和全部 UDB 目标。复核当前功能权限及完整来源读权。 | Check the first-party tenant user's current function permission and read access to every bound workspace and UDB source.
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body engineaccess.SourceReadCheckRequest true "工作空间目标在首位且至少包含一个 UDB 目标 | Workspace target first, followed by at least one UDB target"
+// @Success 200 {object} engineaccess.SourceReadCheck
+// @Failure 400,401,403,409,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.data_read.execute"]
+// @Router /engine-access/read-checks/service-map-preview [post]
+func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapPreview(c *gin.Context) {
+	h.check(c, h.service.CheckServiceMapPreviewRead)
 }

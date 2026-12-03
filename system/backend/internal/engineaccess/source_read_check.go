@@ -2,6 +2,7 @@ package engineaccess
 
 import (
 	"context"
+	"path"
 	"reflect"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	commonauth "github.com/addp/common/authorization"
 	"github.com/addp/common/client"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
@@ -75,7 +77,7 @@ func qualifyOrdinarySourceUser(current commonauth.AuthContext, permission string
 // conditions and complete source rules share one read-only committed snapshot.
 // Security and the actual immutable query remain the Manager owner's gates.
 func (s *Service) ObserveCurrentSourceRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
-	return s.checkSourceRead(ctx, credential, request, true, nil)
+	return s.checkSourceRead(ctx, credential, request, true, nil, nil)
 }
 
 func qualifyManagerProfileResultRead(current commonauth.AuthContext) error {
@@ -85,7 +87,7 @@ func qualifyManagerProfileResultRead(current commonauth.AuthContext) error {
 	return qualifyManagerPreviewRead(current)
 }
 
-func (s *Service) checkSourceRead(ctx context.Context, credential string, request SourceReadCheckRequest, preview bool, qualify func(commonauth.AuthContext) error) (*SourceReadCheck, error) {
+func (s *Service) checkSourceRead(ctx context.Context, credential string, request SourceReadCheckRequest, preview bool, qualify func(commonauth.AuthContext) error, checkBindings func(context.Context, int64, []authorizationfacts.Binding) error) (*SourceReadCheck, error) {
 	if len(request.Targets) == 0 || len(request.Targets) > 200 {
 		return nil, commonapi.ErrBadRequest
 	}
@@ -148,6 +150,11 @@ func (s *Service) checkSourceRead(ctx context.Context, credential string, reques
 	if err != nil {
 		return nil, err
 	}
+	if checkBindings != nil {
+		if err := checkBindings(ctx, tenantID, bindings); err != nil {
+			return nil, err
+		}
+	}
 	if request.ExpectedSource != nil && (len(bindings) != 1 || !reflect.DeepEqual(bindings[0].FileComposition, &request.ExpectedSource.FileComposition)) {
 		return nil, commonapi.ErrForbidden
 	}
@@ -164,9 +171,61 @@ func (s *Service) checkSourceRead(ctx context.Context, credential string, reques
 	return &SourceReadCheck{ObservedAt: result.ObservedAt}, nil
 }
 
+const ServiceMapPreviewReadPermission = "service.data_read.execute"
+
+// CheckServiceMapPreviewRead observes the current User's workspace and all
+// bound datasource grants before the publication can serve a map.
+func (s *Service) CheckServiceMapPreviewRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
+	if request.ExpectedSource != nil || len(request.Targets) < 2 {
+		return nil, commonapi.ErrBadRequest
+	}
+	for index, target := range request.Targets {
+		file, err := engineplugin.RequireFileLeafPath(target)
+		extension := ".udb"
+		if index == 0 {
+			extension = ".smwu"
+		}
+		if err != nil || target.EngineID != request.Targets[0].EngineID || !strings.EqualFold(path.Ext(file), extension) {
+			return nil, commonapi.ErrBadRequest
+		}
+	}
+	return s.checkSourceRead(ctx, credential, request, false, qualifyServiceMapPreviewRead, s.checkServiceMapBindings)
+}
+
+func (s *Service) checkServiceMapBindings(ctx context.Context, tenantID int64, bindings []authorizationfacts.Binding) error {
+	for index, binding := range bindings {
+		format := "udb"
+		if index == 0 {
+			format = "smwu"
+		}
+		if binding.FileComposition == nil || binding.FileComposition.Format != format {
+			return commonapi.ErrForbidden
+		}
+	}
+	workspace, err := bindings[0].PrimaryTarget()
+	if err != nil {
+		return commonapi.ErrForbidden
+	}
+	engine, err := s.repository.engine(ctx, tenantID, int64(workspace.EngineID), false)
+	if err != nil {
+		return err
+	}
+	if engine.EngineType != "nfs" {
+		return commonapi.ErrForbidden
+	}
+	return nil
+}
+
+func qualifyServiceMapPreviewRead(current commonauth.AuthContext) error {
+	if current.Token.Type != "first_party_access_token" {
+		return commonapi.ErrForbidden
+	}
+	return qualifyOrdinarySourceUser(current, ServiceMapPreviewReadPermission)
+}
+
 // CheckDevelopWorkflowResultRead rechecks all actual sources as the current human.
 func (s *Service) CheckDevelopWorkflowResultRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
-	return s.checkSourceRead(ctx, credential, request, false, qualifyDevelopWorkflowResultRead)
+	return s.checkSourceRead(ctx, credential, request, false, qualifyDevelopWorkflowResultRead, nil)
 }
 
 func qualifyDevelopWorkflowResultRead(current commonauth.AuthContext) error {
@@ -192,7 +251,7 @@ func (s *Service) CheckTransferFieldRecommendationRead(ctx context.Context, cred
 	if !transferFieldTable(request.Targets[0]) {
 		return nil, commonapi.ErrBadRequest
 	}
-	return s.checkSourceRead(ctx, credential, request, false, qualifyTransferFieldUser)
+	return s.checkSourceRead(ctx, credential, request, false, qualifyTransferFieldUser, nil)
 }
 
 func qualifyTransferFieldUser(current commonauth.AuthContext) error {

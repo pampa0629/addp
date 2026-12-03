@@ -89,3 +89,9 @@ func (c *SystemServiceClient) CheckDevelopWorkflowResultRead(ctx context.Context
 func (c *SystemServiceClient) CheckTransferFieldRecommendationRead(ctx context.Context, credential string, target plugin.EngineCatalogPath) error {
 	return c.checkSourceRead(ctx, credential, []plugin.EngineCatalogPath{target}, "/api/v1/system/engine-access/read-checks/transfer-field-recommendation", false)
 }
+
+// CheckServiceMapPreviewRead forwards the current first-party User credential
+// and the publication's bound workspace and datasource targets.
+func (c *SystemServiceClient) CheckServiceMapPreviewRead(ctx context.Context, credential string, targets []plugin.EngineCatalogPath) error {
+	return c.checkSourceRead(ctx, credential, targets, "/api/v1/system/engine-access/read-checks/service-map-preview", false)
+}

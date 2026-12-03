@@ -72,17 +72,24 @@ func (p *Plugin) ValidateConnectionInfo(info plugin.ConnectionInfo) error {
 // TestConnection uses the iServer session protocol. A login page or a redirect
 // must never count as successful authentication or receive a forwarded password.
 func (p *Plugin) TestConnection(ctx context.Context, info plugin.ConnectionInfo) error {
-	if err := p.ValidateConnectionInfo(info); err != nil {
+	return WithSession(ctx, info, nil)
+}
+
+// WithSession uses the persisted account only at its registered base URL.
+// The operation runs in a fresh cookie jar and shares neither cookies nor credentials.
+func WithSession(ctx context.Context, info plugin.ConnectionInfo, operation func(*http.Client, string) error) error {
+	if err := (&Plugin{}).ValidateConnectionInfo(info); err != nil {
 		return err
 	}
-	base := strings.TrimRight(info["base_url"].(string), "/") + "/services/security/"
+	base := strings.TrimRight(info["base_url"].(string), "/")
+	security := base + "/services/security/"
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	body, err := json.Marshal(map[string]string{"username": info["user"].(string), "password": info["password"].(string)})
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"login.json", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, security+"login.json", bytes.NewReader(body))
 	if err != nil {
 		return i18n.NewMessageError("engine.iserver.configuration")
 	}
@@ -91,21 +98,32 @@ func (p *Plugin) TestConnection(ctx context.Context, info plugin.ConnectionInfo)
 	if err != nil {
 		return i18n.NewMessageError("engine.iserver.unavailable")
 	}
-	defer resp.Body.Close()
 	var result struct {
 		Succeed bool `json:"succeed"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8193))
+	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || err != nil || len(raw) > 8192 || json.Unmarshal(raw, &result) != nil || !result.Succeed || len(jar.Cookies(request.URL)) == 0 {
 		return i18n.NewMessageError("engine.iserver.login_failed")
 	}
 	// The extensionless logout endpoint in 2026 Update1 ends the session and
 	// redirects to the web UI. Leave the redirect unfollowed.
-	logout, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"logout", nil)
+	var operationErr error
+	if operation != nil {
+		operationErr = operation(client, base)
+	}
+
+	logout, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, security+"logout", nil)
 	if err != nil {
 		return err
 	}
 	end, err := client.Do(logout)
+	if operationErr != nil {
+		if end != nil {
+			end.Body.Close()
+		}
+		return operationErr
+	}
 	if err != nil {
 		return i18n.NewMessageError("engine.iserver.unavailable")
 	}
