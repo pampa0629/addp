@@ -303,6 +303,8 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 观察器按四套 IDW 和六套点线密度已登记的完整前缀绑定唯一运行与 attempt。回归复现十套原错误，修复后接受完整标识、拒绝缺前缀标识。原 12 项权限、只读观察范围、600 秒及完整矩阵照旧，修复版 Hosted 待验。
 
+四套 IDW 的后续受控夹具以 `5dac2a3f0` 完成 Linux 全量，22,164 项通过。基础与三项扩展的专用 Runner 有本地证据，普通用户完整矩阵仍待 Hosted。[同版 CI 与覆盖范围](点线密度.md#点线密度专项共同要求)
+
 修复版本地已通过观察器 56 项和基础 IDW Runner 29 项。`6dcd4b350` 将观察器回归接到 Execution Runner 的语法预检之后，Linux 实际通过该回归 56 项、Online 登记 160 项及完整标准 Make 步骤。汇总阶段达到原 10 分钟作业上限，GitHub 整体终态为取消。原始 Job 日志 SHA-256 `f7d4e4669ba1d8d3b0acc9f973bd473b478a71e0400f012f2c49469d24a36758`。[执行步骤与汇总终态](https://github.com/pampa0629/addp/actions/runs/47112675561/job/144275280070) · [此前共享 Runner 取消原件](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911375)
 
 `7466b578a` 的 Linux Native 全量 22,163 项通过、141 条警告、1,605.56 秒，无失败、跳过或筛除。独立 NetCDF 门禁另有 109 项通过。原始 Job 日志 SHA-256 `5a27c2b826a60f00fcb14567356632d3f18469da1ab41c2123adaab04e8156d9`。[GeoPython GDAL 日志](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911613)
