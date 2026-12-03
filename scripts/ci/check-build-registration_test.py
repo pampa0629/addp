@@ -89,12 +89,14 @@ class BuildRegistrationTest(unittest.TestCase):
         self.assertTrue(any(path + ": auxiliary Dockerfile is missing" in error
                             for error in MODULE.validate_registration(self.repository)))
 
-    def test_gaussdb_business_image_has_an_owned_auxiliary_classification(self):
-        path = "business/gaussdb/Dockerfile"
-        self.assertIn(path, MODULE.AUXILIARY_DOCKERFILES)
-        (self.repository / path).unlink()
-        self.assertTrue(any(path + ": auxiliary Dockerfile is missing" in error
-                            for error in MODULE.validate_registration(self.repository)))
+    def test_business_images_have_owned_auxiliary_classifications(self):
+        for engine in ("gaussdb", "trino"):
+            with self.subTest(engine=engine):
+                path = f"business/{engine}/Dockerfile"
+                self.assertIn(path, MODULE.AUXILIARY_DOCKERFILES)
+                (self.repository / path).unlink()
+                self.assertTrue(any(path + ": auxiliary Dockerfile is missing" in error
+                                    for error in MODULE.validate_registration(self.repository)))
 
     def test_agent_image_cache_observes_declaration_and_skill_changes(self):
         script = (SCRIPT.parents[2] / "scripts/build/build-images.sh").read_text(encoding="utf-8")
