@@ -798,7 +798,7 @@ async function verifyWriteFailureDetails(page, api, env) {
   return verified
 }
 
-async function verifyHeaderFailureDetails(page, api, env) {
+async function verifyHeaderFailureDetails(page, env) {
   const failures = JSON.parse(env.ADDP_ONLINE_TRANSFER_HEADER_FAILURES)
   expect(Object.keys(failures).sort()).toEqual(['csv', 'tsv'])
   const messages = {
@@ -807,12 +807,16 @@ async function verifyHeaderFailureDetails(page, api, env) {
   }
   for (const [format, [title, action]] of Object.entries(messages)) {
     const proof = failures[format]
-    const execution = await json(await api.get(`/api/v1/transfer/executions/${proof.execution_id}`), 'read failed header execution')
+    const detailPath = `/api/v1/transfer/executions/${proof.execution_id}`
+    const [response] = await Promise.all([
+      page.waitForResponse(result => result.request().method() === 'GET' && new URL(result.url()).pathname === detailPath),
+      page.goto(`/transfer/executions/${proof.execution_id}`)
+    ])
+    const execution = await json(response, 'read failed header execution from the page')
     expect(execution).toMatchObject({
       execution_id: proof.execution_id, task_id: proof.task_id, status: 'failed', records_read: 0, records_written: 0
     })
     expect(execution.error_details).toEqual(proof.error_details)
-    await page.goto(`/transfer/executions/${proof.execution_id}`)
     const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
     const panel = frame.getByRole('alert', { name: '执行失败诊断' })
     await expect(panel.locator('h4')).toHaveText(title)
@@ -839,7 +843,7 @@ test('browser verifies CSV and TSV header failure details', async ({ page }) => 
     expect(actor.contextType).toBe('tenant')
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
-    const verified = await verifyHeaderFailureDetails(page, api, env)
+    const verified = await verifyHeaderFailureDetails(page, env)
     expect(errors).toEqual([])
     const cases = JSON.parse(env.ADDP_ONLINE_TRANSFER_HEADER_FAILURES)
     const report = {
@@ -1043,7 +1047,7 @@ test('browser executes SQL ETL and verifies native field lineage in Manager', as
     taskDeleted = true
 
     const writeFailureDetailsVerified = await verifyWriteFailureDetails(page, api, env)
-    const headerFailureDetailsVerified = await verifyHeaderFailureDetails(page, api, env)
+    const headerFailureDetailsVerified = await verifyHeaderFailureDetails(page, env)
 
     const unexpectedResponses = failedResponses.filter(response => !(
       taskDeleted && response.status === 404 && response.pathname === `/api/v1/transfer/task-definitions/${taskID}`
