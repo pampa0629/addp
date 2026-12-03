@@ -16,19 +16,12 @@ const props = defineProps({
   }
 })
 
-const jsonData = computed(() => {
-  return props.data?.object?.content?.json || props.data?.object?.content?.JSON || null
-})
-
-const textData = computed(() => {
-  return props.data?.object?.content?.text || ''
-})
-
 const actualContent = computed(() => {
-  if (jsonData.value) {
-    return safeStringify(jsonData.value)
+  const content = props.data?.object?.content
+  if (typeof content?.text === 'string' && content.text.length > 0) {
+    return content.text
   }
-  return textData.value
+  return safeStringify(content?.json ?? content?.JSON)
 })
 
 const truncated = computed(() => {
