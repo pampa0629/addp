@@ -1269,6 +1269,10 @@ func run(args []string, environment []string) error {
 			return err
 		}
 		values["ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN"] = sourceInitializer.AccessToken
+		if *suite == "iceberg-table-read" {
+			values["ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME"] = "external-online-source-initializer"
+			values["ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD"] = sourcePassword
+		}
 		if *suite == "manager-internal-artifact-lineage" && os.Getenv("ADDP_ONLINE_MANAGER_CASE") == "native-envi" {
 			values["ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME"] = "external-online-source-initializer"
 			values["ADDP_ONLINE_MANAGER_AUTHORIZER_PASSWORD"] = sourcePassword
@@ -1836,6 +1840,8 @@ func writeEnvironmentFile(path string, values map[string]string) error {
 		"ADDP_ONLINE_FIXTURE_SECURITY_ACCESS_TOKEN",
 		"ADDP_ONLINE_ONTOLOGY_READER_ACCESS_TOKEN",
 		"ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN",
+		"ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME",
+		"ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD",
 		"ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME",
 		"ADDP_ONLINE_MANAGER_AUTHORIZER_PASSWORD",
 		"ADDP_ONLINE_SECURITY_TRANSFER_ROLE_USERNAME",

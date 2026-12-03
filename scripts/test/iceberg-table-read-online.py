@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import uuid
+from urllib.parse import quote, urlencode
 
 REG = import_module("scripts.test.online-engine-registration")
 API = import_module("scripts.test.security-transfer-protection-online")
@@ -16,6 +17,8 @@ PERMISSIONS = {"system.engine_catalog.read", "meta.catalog.read", "manager.data_
                "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
 FULL_NAME = "science/observations"
 BUCKET = "lake-fixture"
+CHECK_PATH = "/api/v1/system/engine-access/read-observations/current-source"
+EXPECTED_STATIONS = [f"station-{i:03}" for i in range(1, 42)]
 SINGLE_FILES = {"warehouse-neighbor/customers.parquet", "warehouse-neighbor/sales.parquet"}
 DATASET = "parquet-dataset"
 PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
@@ -145,10 +148,87 @@ def prepare():
     store = register("IcebergMinIO", "minio", storage["connection"])
     cluster = register("IcebergSpark", "spark", {"host": "127.0.0.1", "port": 7077, "web_ui_url": "http://127.0.0.1:18080"})
     reader = read("reader.json")
-    engine = register("IcebergLake", "iceberg_rest", {
-        "catalog_uri": storage["catalog_uri"], "client_id": reader["client_id"], "client_secret": reader["client_secret"],
-        "oauth_scope": "PRINCIPAL_ROLE:table_reader", "warehouse": "lake-fixture", "storage_engine_id": store,
-        "bucket": "lake-fixture", "prefix": "warehouse"})
+    # Scan only the actual data shard before binding, independent of Iceberg manifests.
+    inventory = read("parquet-inventory.json")
+    shard, = inventory["iceberg_data_files"]
+    name = f"{BUCKET}/{shard}"
+    locator = f"addp://engine/{store}/path/{quote(name, safe='/')}?type=object"
+    neighbors = [f"addp://engine/{store}/path/{BUCKET}/{quote(key, safe='/')}?type=object"
+                 for key in inventory["independent"]]
+    scan = API.wait_for_scan(admin, store, time.monotonic() + 180, targets=[locator, *neighbors])
+    fingerprint = hashlib.sha256(f"{store}:{name}".encode()).hexdigest()
+    facts = admin.request("GET", f"/api/v1/system/engines/{store}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+    check(facts["full_name"] == name and facts["item_type"] == "object" and facts["basis_state"] == "complete"
+          and facts["boundary"]["layout"] == "single" and facts["native_object_format"] == "parquet",
+          "pre-existing source must be the scanned Iceberg data shard")
+    target = facts["boundary"]["native_target"]
+    grant = grant_read(admin, user, store, recipient, target, facts)
+    item = API.find_item(user, store, name, "object")
+    check(item["fingerprint"] == fingerprint, "physical source identity differs from the granted shard")
+    locator += "&item_id=" + str(item["id"])
+    rows = preview_shard(user, locator)
+    store_items = admin.request("GET", f"/api/v1/system/engines/{store}/data-items", (200,)).payload["data"]
+    neighbor_ids = {item["full_name"]: item["item_fingerprint"] for item in store_items
+                    if item["full_name"] in {f"{BUCKET}/{key}" for key in inventory["independent"]}}
+    check(len(neighbor_ids) == len(neighbors), "neighboring Parquet items missing before Catalog binding")
+    write("cutover.json", {
+        "store": store, "cluster": cluster, "recipient": recipient, "tenant": str(tenant), "issuer": issuer,
+        "catalog": {"catalog_uri": storage["catalog_uri"], "client_id": reader["client_id"],
+                    "client_secret": reader["client_secret"], "oauth_scope": "PRINCIPAL_ROLE:table_reader",
+                    "warehouse": BUCKET, "bucket": BUCKET, "prefix": "warehouse"},
+        "source": {"name": name, "locator": locator, "scan": scan, "fingerprint": fingerprint, "grant": grant,
+                   "rows": rows, "neighbors": neighbor_ids},
+    })
+
+
+def preview_shard(user, locator):
+    columns, rows = API.preview_rows(user, locator)
+    check(columns == ["station"] and sorted(row["station"] for row in rows) == EXPECTED_STATIONS,
+          "ordinary user must read the 41 actual Parquet rows")
+    return len(rows)
+
+
+def grant_read(admin, user, engine, recipient, target, facts):
+    command = str(uuid.uuid4())
+    user.request("POST", CHECK_PATH, (403,), {"targets": [target]})
+    body = {"request_id": command, "catalog_path": target, "item_fingerprint": facts["item_fingerprint"],
+            "expected_boundary_hash": facts["boundary_hash"], "recipient_type": "user", "recipient_id": recipient,
+            "action": "read", "expiry_mode": "until_revoked", "reason": "Disposable Iceberg browser acceptance"}
+    write("grant.json", {"engine": engine, "request": command, "target": target})
+    receipt = admin.request("POST", f"/api/v1/system/engines/{engine}/access_grants", (201,), body).payload
+    check(receipt["request_id"] == command and receipt["recipient_id"] == recipient and
+          receipt["boundary_hash"] == facts["boundary_hash"], "grant receipt mismatch")
+    user.request("POST", CHECK_PATH, (200,), {"targets": [target]})
+    return command
+
+
+def resolve_conflict():
+    draft = read("cutover.json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    engines = admin.request("GET", "/api/v1/system/engines?engine_type=iceberg_rest", (200,)).payload
+    check(not engines, "a rejected binding must leave no Iceberg Engine")
+    source = draft["source"]
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    rows = preview_shard(user, source["locator"])
+    check(read("grant.json")["request"] == source["grant"], "expected original physical Grant")
+    revoke()
+    query = urlencode({"locator": source["locator"], "page": 1, "page_size": 100})
+    denied = user.request("GET", f"/api/v1/manager/preview?{query}", (403,))
+    check(not (denied.payload.get("data") or {}).get("rows"), "revoked physical preview returned rows")
+    write("resolved-conflict.json", {"rows_after_conflict": rows, "revoked_physical_grant": source["grant"],
+                                    "physical_preview_after_revoke_http": denied.status})
+
+
+def complete_binding(engine):
+    draft = read("cutover.json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    store = draft["store"]
+    selected = admin.request("GET", f"/api/v1/system/engines/{engine}", (200,)).payload
+    selected = selected.get("data", selected)
+    check(selected["name"] == "IcebergLake" and selected["engine_type"] == "iceberg_rest" and
+          selected["connection_info"]["storage_engine_id"] == store, "Engine did not bind the selected MinIO instance")
+    reader = read("reader.json")
     scan = API.wait_for_scan(admin, engine, time.monotonic() + 180)
     fingerprint = hashlib.sha256(f"{engine}:{FULL_NAME}".encode()).hexdigest()
     facts = admin.request("GET", f"/api/v1/system/engines/{engine}/data-items/{fingerprint}/authorization-facts", (200,)).payload
@@ -160,24 +240,23 @@ def prepare():
                 "boundary": {"layout": "single", "native_target": target}}
     check(all(facts.get(k) == v for k, v in expected.items()), "scanned table differs from the warehouse fixture")
     scan_parquet(admin, store, engine, scan)
-    command = str(uuid.uuid4())
-    check_path = "/api/v1/system/engine-access/read-observations/current-source"
-    user.request("POST", check_path, (403,), {"targets": [target]})
-    body = {"request_id": command, "catalog_path": target, "item_fingerprint": fingerprint,
-            "expected_boundary_hash": facts["boundary_hash"], "recipient_type": "user", "recipient_id": recipient,
-            "action": "read", "expiry_mode": "until_revoked", "reason": "Disposable Iceberg browser acceptance"}
-    write("grant.json", {"engine": engine, "request": command, "target": target})
-    receipt = admin.request("POST", f"/api/v1/system/engines/{engine}/access_grants", (201,), body).payload
-    check(receipt["request_id"] == command and receipt["recipient_id"] == recipient and
-          receipt["boundary_hash"] == facts["boundary_hash"], "grant receipt mismatch")
-    user.request("POST", check_path, (200,), {"targets": [target]})
+    source = draft["source"]
+    restored = {item["full_name"]: item["fingerprint"] for item in read("parquet-scan.json")["minio_data_items"]}
+    check(all(restored.get(name) == fp for name, fp in source["neighbors"].items()),
+          "warehouse transition changed the neighboring Parquet identities")
+    command = grant_read(admin, user, engine, draft["recipient"], target, facts)
+    write("binding-transition.json", {
+        "old_scan": source["scan"], "physical_source": source["name"], "physical_fingerprint": source["fingerprint"],
+        "rows_before_conflict": source["rows"], "neighbor_fingerprints": source["neighbors"],
+        "catalog_engine": engine, **read("resolved-conflict.json"),
+    })
     item = API.find_item(user, engine, FULL_NAME, "table")
     check(item["fingerprint"] == fingerprint, "visible item identity mismatch")
     engines = user.request("GET", "/api/v1/develop/engines", (200,)).payload
     ducks = [e for e in engines if e["engine_type"] == "duckdb"]
     check(len(ducks) == 1, "expected one built-in DuckDB target")
-    write("case.json", {"engine": engine, "cluster": cluster, "duck": ducks[0]["id"], "duck_name": ducks[0]["name"],
-                        "principal": recipient, "tenant": str(tenant), "scan": scan, "uuid": reader["table_uuid"], "grant": command,
+    write("case.json", {"engine": engine, "cluster": draft["cluster"], "duck": ducks[0]["id"], "duck_name": ducks[0]["name"],
+                        "principal": draft["recipient"], "tenant": draft["tenant"], "scan": scan, "uuid": reader["table_uuid"], "grant": command,
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
 
 
@@ -189,14 +268,13 @@ def revoke(*, cleanup=False):
     if not cleanup:
         check(result.payload["request_id"] == grant["request"] and result.payload.get("revoked_request_ids") == [grant["request"]],
               "missing revocation receipt")
-        client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN").request("POST", "/api/v1/system/engine-access/read-observations/current-source",
-                                                            (403,), {"targets": [grant["target"]]})
+        client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN").request("POST", CHECK_PATH, (403,), {"targets": [grant["target"]]})
     private("grant.json").unlink()
 
 
 def main():
     os.umask(0o077)
-    mode, = sys.argv[1:]
+    mode = sys.argv[1]
     if mode == "compose":
         compose()
     elif mode == "inventory":
@@ -208,6 +286,10 @@ def main():
             "bucket": "lake-fixture", "use_ssl": False}})
     elif mode == "prepare":
         prepare()
+    elif mode == "resolve-conflict":
+        resolve_conflict()
+    elif mode == "complete-binding":
+        complete_binding(int(sys.argv[2]))
     elif mode in {"cleanup", "revoke"}:
         revoke(cleanup=mode == "cleanup")
     elif mode == "browser":

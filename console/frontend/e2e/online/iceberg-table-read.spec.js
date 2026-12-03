@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { browserAPIFromResponse, json, login } from './transfer-browser-support.js'
+import { browserAPIFromResponse, identity as parseIdentity, json, login } from './transfer-browser-support.js'
 
 test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 
@@ -10,6 +10,86 @@ const frame = page => page.frameLocator('iframe[data-testid="module-iframe"]')
 const path = response => new URL(response.url()).pathname
 const expectedRows = Array.from({ length: 41 }, (_, i) => 'station-' + String(i + 1).padStart(3, '0'))
 const responseTimeout = { timeout: 180000 }
+
+function fixtureCommand(dir, ...args) {
+  execFileSync('bash', ['-ec', 'source "$1"; shift; python3 -m scripts.test.iceberg-table-read-online "$@"',
+    '_', resolve(dir, 'identity.env'), ...args], { cwd: resolve('../..'), stdio: ['ignore', 'inherit', 'inherit'] })
+}
+
+async function bindWarehouse(browser, dir) {
+  const draft = JSON.parse(readFileSync(resolve(dir, 'cutover.json')))
+  const context = await browser.newContext()
+  try {
+    const page = await context.newPage()
+    const auth = page.waitForResponse(r => path(r) === '/api/v1/system/auth/context' && r.ok())
+    auth.catch(() => {})
+    try {
+      await login(page, process.env.ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME,
+        process.env.ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD, '/system/engines')
+    } catch {
+      throw new Error('disposable warehouse administrator failed to sign in')
+    }
+    const actual = parseIdentity(await (await auth).json())
+    expect(actual).toMatchObject({ principalType: 'user', contextType: 'tenant',
+      principalID: draft.issuer, tenantID: draft.tenant })
+    expect(actual.principalID).not.toBe(draft.recipient)
+
+    const body = frame(page)
+    await body.getByRole('button', { name: /^(注册通用引擎|Register General Engine)$/ }).click()
+    const dialog = body.getByRole('dialog', { name: /^(新建通用引擎|New General Engine)$/ })
+    await dialog.locator('.engine-type-search input').fill('Iceberg')
+    await dialog.getByRole('button', { name: 'Iceberg REST Catalog', exact: true }).click()
+    await dialog.getByPlaceholder(/输入引擎名称|Enter resource name/).fill('IcebergLake')
+    const fields = [
+      [/^(REST Catalog 地址|REST Catalog URL)$/, 'catalog_uri'],
+      [/^(Warehouse 名称|Warehouse)$/, 'warehouse'],
+      [/^(OAuth 客户端标识|OAuth client ID)$/, 'client_id'],
+      [/^(OAuth 客户端密钥|OAuth client secret)$/, 'client_secret'],
+      [/^(OAuth 授权范围|OAuth scope)$/, 'oauth_scope'],
+      [/^(Bucket|存储桶)$/, 'bucket'],
+      [/^(Warehouse 前缀|Warehouse prefix)$/, 'prefix']
+    ]
+    for (const [label, field] of fields) {
+      const input = dialog.locator('.el-form-item').filter({ hasText: label }).locator('input')
+      try {
+        await input.fill(draft.catalog[field])
+      } catch {
+        throw new Error('could not fill Warehouse form field ' + field)
+      }
+    }
+    const storage = dialog.locator('.el-form-item').filter({
+      hasText: /^(底层存储引擎|Storage engine)$/
+    })
+    await storage.getByRole('combobox').click()
+    await body.getByRole('option', { name: 'IcebergMinIO', exact: true }).click()
+
+    async function save() {
+      const posted = page.waitForResponse(r => path(r) === '/api/v1/system/engines' && r.request().method() === 'POST')
+      posted.catch(() => {})
+      await dialog.getByRole('button', { name: /^(保存|Save)$/ }).click()
+      const reply = await posted
+      expect(reply.request().postDataJSON().connection_info.storage_engine_id).toBe(draft.store)
+      return reply
+    }
+    const conflict = await save()
+    expect(conflict.status()).toBe(409)
+    const { error } = await conflict.json()
+    expect(error).toContain(draft.source.name)
+    await expect(body.locator('.el-message--error')).toContainText(draft.source.name)
+    fixtureCommand(dir, 'resolve-conflict')
+    const created = await save()
+    expect(created.status()).toBe(201)
+    const engine = await created.json()
+    expect(engine.id).toBeGreaterThan(0)
+    await expect(dialog).toBeHidden()
+    fixtureCommand(dir, 'complete-binding', String(engine.id))
+    const transition = JSON.parse(readFileSync(resolve(dir, 'binding-transition.json')))
+    expect(transition.catalog_engine).toBe(engine.id)
+    return { ...transition, conflict_http: conflict.status(), registration_http: created.status() }
+  } finally {
+    await context.close()
+  }
+}
 
 async function openQuery(page, name, sql) {
   await page.goto('/develop/sql?action=create')
@@ -65,9 +145,10 @@ async function query(page, engine, sql, allowed) {
   return { rows: 41, execution: path(reply).split('/').at(-2) }
 }
 
-test('同一普通用户的 Iceberg 预览和双引擎查询在撤权后均被拒绝', async ({ page, context }) => {
+test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权', async ({ browser, page, context }) => {
   test.setTimeout(720000)
   const dir = process.env.ADDP_ONLINE_SECRET_DIR
+  const warehouseBinding = await bindWarehouse(browser, dir)
   const sample = JSON.parse(readFileSync(resolve(dir, 'case.json')))
   const identity = { principalID: sample.principal, tenantID: sample.tenant, permissions: new Set(sample.permissions) }
   const preview = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' && new URL(r.url()).searchParams.get('locator') === sample.locator, responseTimeout)
@@ -93,9 +174,7 @@ test('同一普通用户的 Iceberg 预览和双引擎查询在撤权后均被�
     const duckRead = await query(duck, sample.duck, duckSQL, true)
     await openQuery(spark, 'IcebergSpark', sparkSQL)
     const sparkRead = await query(spark, sample.cluster, sparkSQL, true)
-    // This process uses the administrator session only in the fixture, outside Chromium.
-    execFileSync('bash', ['-ec', 'source "$1"; python3 -m scripts.test.iceberg-table-read-online revoke',
-      '_', resolve(dir, 'identity.env')], { cwd: resolve('../..'), stdio: ['ignore', 'inherit', 'inherit'] })
+    fixtureCommand(dir, 'revoke')
     const next = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' && new URL(r.url()).searchParams.get('page') === '2')
     await frame(page).getByRole('button', { name: /下一页|Next page/i }).click()
     const denied = await next
@@ -108,7 +187,7 @@ test('同一普通用户的 Iceberg 预览和双引擎查询在撤权后均被�
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)
     writeFileSync(resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json'), JSON.stringify({
-      commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
+      warehouse_binding: warehouseBinding, commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
       duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant, grant_revoked: true, next_page_http: 403,
       duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied
     }, null, 2))

@@ -98,6 +98,37 @@ class IcebergHostedTest(unittest.TestCase):
                             self.assertEqual(len(evidence["minio_data_items"]), 3)
                             self.assertEqual(evidence["objects"]["iceberg_data_files"], [warehouse_member])
 
+    def test_resolve_conflict_observes_original_read_before_explicit_revoke(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            source = {"locator": "addp://engine/3/path/lake-fixture/warehouse/data/shard.parquet?type=object", "grant": "physical-grant"}
+            runner.write("cutover.json", {"source": source})
+            runner.write("grant.json", {"request": source["grant"]})
+            events = []
+
+            def request(_method, path, expected):
+                if path.endswith("engine_type=iceberg_rest"):
+                    events.append("no catalog")
+                    return SimpleNamespace(payload=[])
+                events.append("original preview denied")
+                self.assertEqual(expected, (403,))
+                return SimpleNamespace(status=403, payload={})
+
+            def preview(_user, locator):
+                self.assertEqual(locator, source["locator"])
+                events.append("original preview allowed")
+                return 41
+
+            with patch.object(runner, "client", return_value=SimpleNamespace(request=request)), \
+                    patch.object(runner, "preview_shard", side_effect=preview), \
+                    patch.object(runner, "revoke", side_effect=lambda: events.append("revoke")):
+                runner.resolve_conflict()
+            self.assertEqual(events, ["no catalog", "original preview allowed", "revoke", "original preview denied"])
+            self.assertEqual(runner.read("resolved-conflict.json"), {
+                "rows_after_conflict": 41,
+                "revoked_physical_grant": source["grant"],
+                "physical_preview_after_revoke_http": 403,
+            })
+
     def test_manual_dispatch_registration(self):
         registry = importlib.import_module("scripts.test.online-gate")
         suite = registry.SUITES[runner.SUITE]
