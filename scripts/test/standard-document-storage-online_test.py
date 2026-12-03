@@ -118,11 +118,11 @@ class ObserverTest(unittest.TestCase):
             return response
 
         snapshot = {"mysql_reference": {"version": 2}, "s3_object": {"key": "file.bin"}}
-        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_RUN_ID": "7",
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "ADDP_STANDARD_RUN_ID": "7",
                "ADDP_MYSQL_ONLINE_SUITE": "standard-rustfs-restart", "ADDP_INFRA_DATABASE_PROVIDER": "mysql",
                "ADDP_INFRA_OBJECTSTORE_PROVIDER": "rustfs", "ADDP_INFRA_OBJECTSTORE_BINDINGS": "standard=mapped-bucket",
                "ADDP_PUBLIC_ORIGIN": "http://localhost:18080", "ADDP_TEST_MYSQL_STANDARD_PASSWORD": "fixture",
-               "ADDP_MYSQL_PRODUCT_COMMIT": "a" * 40, "GITHUB_SHA": "b" * 40}
+               "ADDP_MYSQL_PRODUCT_COMMIT": "a" * 40, "ADDP_STANDARD_HARNESS_SHA": "b" * 40}
         with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env), \
                 patch.object(mysql_platform, "login", return_value=original_client), \
                 patch.object(mysql_platform, "mysql_read", return_value="0"), \
