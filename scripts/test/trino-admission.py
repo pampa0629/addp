@@ -128,6 +128,7 @@ class Probe:
             "trino": {"image": TRINO, "ports": ["127.0.0.1::8080"],
                       "volumes": [
                           f"{catalog}:/etc/trino/catalog:ro",
+                          f"{Path(__file__).resolve().parents[2] / 'business/trino/test/OrdinaryTableProbe.java'}:/tmp/OrdinaryTableProbe.java:ro",
                           f"{directory / 'sources.json'}:/etc/addp-trino/sources.json:ro",
                           *(f"{directory / item}:/etc/trino/{item}:ro" for item in
                             ("config.properties", "access-control.properties", "readonly.properties")),
@@ -414,6 +415,43 @@ class Probe:
             "connector_source_sha256": hashlib.sha256((context / "CollationAwareQueryBuilder.java").read_bytes()).hexdigest(),
         })
 
+    def verify_ordinary_jdbc_transactions(self):
+        evidence = {}
+        for alias, connector, admin, ddl, expected_error in [
+            ("pg_source", "postgresql", PG_SQL,
+             "\\set VERBOSITY verbose\nBEGIN; LOCK TABLE ONLY public.orders IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK;",
+             "55P03"),
+            ("mysql_source", "mysql", MY_SQL,
+             "SET SESSION lock_wait_timeout=1; RENAME TABLE customers TO customers_ddl_probe, customers_ddl_probe TO customers;",
+             "ERROR 1205"),
+        ]:
+            command = ["docker", "compose", "-p", self.project, "-f", str(self.directory / "compose.json"),
+                       "exec", "-T", "trino", "java", "--class-path", f"/usr/lib/trino/plugin/{connector}/*",
+                       "/tmp/OrdinaryTableProbe.java", alias]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as reader:
+                try:
+                    if not select.select([reader.stdout], [], [], 30)[0]:
+                        raise TimeoutError("JDBC reader did not lock its table")
+                    line = reader.stdout.readline().strip()
+                    match = re.fullmatch(r"locked ([1-9][0-9]*)", line)
+                    assert match, f"{alias} unexpected JDBC reader state: {line}"
+                    try:
+                        self.sql(admin, ddl)
+                    except subprocess.CalledProcessError as error:
+                        assert expected_error in error.stderr, error.stderr
+                    else:
+                        raise AssertionError(f"{alias} exclusive DDL unexpectedly acquired the table")
+                    output, _ = reader.communicate("read\n", timeout=15)
+                    assert reader.returncode == 0 and output.strip() == "released " + match[1], output
+                finally:
+                    if reader.poll() is None:
+                        reader.kill()
+                        reader.communicate(timeout=5)
+            self.sql(admin, ddl)
+            evidence[alias] = {"source_session_id": int(match[1]), "base_rows": 2, "view_rejected": True,
+                               "conflicting_ddl_error": expected_error, "ddl_after_release": True}
+        save_json(self.output / "ordinary-jdbc-transactions.json", evidence)
+
     def verify_develop_callback(self):
         # Only the short-lived coordinator certificate leaves its owner. Mount
         # the callback server key and coordinator key into separate processes.
@@ -509,6 +547,7 @@ def main():
             probe.seed()
             probe.run()
             probe.verify_pg_only()
+            probe.verify_ordinary_jdbc_transactions()
             probe.verify_develop_callback()
         finally:
             try:
