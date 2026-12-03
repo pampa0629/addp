@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | 现场还没有 Catalog | 可以部署仓库内的 Business 参考实例，再到 System 登记 REST 地址和 warehouse。已有兼容实例可直接登记 | 隔离 Apache Polaris、PostgreSQL 和 MinIO 已验证创建表、重启后再次读取 |
 | 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | 已验证的底层服务是 MinIO。NFS 直接作为 Iceberg warehouse 未接入，S3 和 RustFS 尚待实机联验 |
-| 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描 |
-| warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 已验证整桶扫描保留兄弟目录、拒绝指定前缀、单分片和含内部成员的显式引用组。现场应先核对已有混放文件 |
+| 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描。Hosted 实测两个独立文件和一个分区表共登记三个 DataItem |
+| warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
 | 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
 | 两个 Catalog 争用一个范围 | 在同租户、同存储引擎和同桶上拒绝相同或祖先、后代前缀。兄弟前缀可分别绑定 | Common 已覆盖边界；System PostgreSQL 已验证重叠并发注册仅一方成功，兄弟前缀独立注册 |
 | 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 已验证现有 Grant 触发路径冲突，原用户仍可读取，显式撤销后解除冲突 |
@@ -49,6 +49,16 @@ Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状
 #### Parquet 扫描联验
 
 沿用手工 Hosted 场景 `iceberg-table-read`。同一专用 MinIO 桶内的样本包括两个同结构的独立文件、跨两个 Hive 分区的两个数据集分片，以及写入原生 Iceberg 表生成的真实数据分片。先确认物理对象存在，再通过 Gateway 发起 MinIO 整桶 deep 扫描。由同租户授权管理员读取两个引擎的完整 DataItem 清单，核对独立文件、整个分区根和 Iceberg 逻辑表的身份。合计应为 MinIO 三个 DataItem、Iceberg Catalog 一个 DataItem。
+
+[Hosted 47057625743](https://github.com/pampa0629/addp/actions/runs/47057625743/job/144084888198) 在提交 `8bde024a8` 上通过。MinIO 对象清单确认桶 `lake-fixture` 中有 5 个实际 Parquet 对象。Meta 经 Gateway 完成 MinIO 整桶 deep 扫描 `7753c542-3b48-4b40-bd33-2cee752c8de0` 和 Iceberg Catalog 扫描 `0328ee44-7e03-48f3-9e05-dfaa1b612a4b`。管理员通过 System 的引擎 DataItem 完整清单和逐项授权事实核对了以下结果。
+
+| 物理对象 | 实测登记 |
+| --- | --- |
+| `warehouse-neighbor/customers.parquet`、`warehouse-neighbor/sales.parquet` | 同目录、同结构的两个文件各自登记为 `single` Parquet DataItem，指纹不同 |
+| `parquet-dataset/day=2026-12-01/part-000.parquet`、`parquet-dataset/day=2026-12-02/part-001.parquet` | 只登记一个 `whole` Parquet DataItem，表根为 `lake-fixture/parquet-dataset`，两个分片无独立登记 |
+| `warehouse/science/observations/data/` 内 Iceberg 写入的 1 个 Parquet 文件 | MinIO 引擎无 warehouse 下的 DataItem。Iceberg Catalog 只登记原生表 `science/observations`，表 UUID 为 `bd7c8205-99fa-42fb-93bd-28e8d922261f` |
+
+MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted 场景和清理均通过，Infra 零残留。[原始回执](https://github.com/pampa0629/addp/actions/runs/47057625743/artifacts/15698247347)
 
 #### 前序实测记录
 
