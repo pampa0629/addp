@@ -305,6 +305,8 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 `7466b578a` 的共享 Execution Runner 完成 160 项登记后，达到原 10 分钟作业上限而取消。共享入口当时未调用观察器回归，现接入已有 `test-raster-lineage-observer-unit`，由语法预检后执行。修复版本地已通过观察器 56 项和基础 IDW Runner 29 项。[取消作业与原始步骤](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911375)
 
+`7466b578a` 的 Linux Native 全量 22,163 项通过、141 条警告、1,605.56 秒，无失败、跳过或筛除。独立 NetCDF 门禁另有 109 项通过。原始 Job 日志 SHA-256 `5a27c2b826a60f00fcb14567356632d3f18469da1ab41c2123adaab04e8156d9`。[GeoPython GDAL 日志](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911613)
+
 ## IDW最少支撑点数独立 Hosted 验收
 
 `raster-interpolate-idw-min-points-persistence`，`make test-raster-interpolate-idw-min-points-online-runner`。[共同要求](#邻域与-idw-专项共同要求) · [IDW 原件核验](#点数据idw插值独立-hosted-验收)
