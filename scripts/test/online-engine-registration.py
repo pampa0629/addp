@@ -660,7 +660,7 @@ def verify_native_preview_metadata_only(authorizer, consumer, tenant_id, engine_
         grants.cleanup()
 
 
-def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, on_pending=None):
+def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, observe_manager_read=True, on_pending=None):
     """Prepare precise reads with separate Users and the formal System command."""
     if not isinstance(tenant_id, int) or tenant_id <= 1 or not targets or len(targets) > 200:
         raise RegistrationError('source Grant preparation requires a nondefault Tenant and exact record datasets')
@@ -692,7 +692,8 @@ def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets
         body.update(item_fingerprint=fingerprint, expected_boundary_hash=facts['boundary_hash'])
         check_path = '/api/v1/system/engine-access/read-observations/current-source'
         check_body = {'targets': [body['catalog_path']]}
-        consumer.request('POST', check_path, (403,), check_body)
+        if observe_manager_read:
+            consumer.request('POST', check_path, (403,), check_body)
         if on_pending is not None:
             on_pending(engine_id, body['request_id'], body['catalog_path'])
         issued = authorizer.request('POST', f'/api/v1/system/engines/{engine_id}/access_grants', (201,), body).payload
@@ -702,9 +703,10 @@ def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets
                         item_fingerprint=fingerprint, boundary_hash=facts['boundary_hash'])
         if not isinstance(issued, dict) or any(issued.get(key) != value for key, value in expected.items()):
             raise RegistrationError('source Grant receipt differs from its exact consumer and record dataset')
-        observed = consumer.request('POST', check_path, (200,), check_body).payload
-        if not isinstance(observed, dict) or not observed.get('observed_at'):
-            raise RegistrationError('source Grant did not produce a current read observation')
+        if observe_manager_read:
+            observed = consumer.request('POST', check_path, (200,), check_body).payload
+            if not isinstance(observed, dict) or not observed.get('observed_at'):
+                raise RegistrationError('source Grant did not produce a current read observation')
         # Now the recipient must see the same persisted identity through its
         # ordinary, permission-filtered catalog. Do not substitute preparer IO.
         full_name = namespace + '.' + table

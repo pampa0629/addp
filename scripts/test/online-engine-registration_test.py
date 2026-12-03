@@ -519,6 +519,19 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
         self.assertEqual(len(receipts), 1)
         self.assertEqual(events, ['administrator-facts', 'consumer-denied', 'grant', 'consumer-allowed', 'consumer-catalog'])
 
+    def test_cdc_source_grant_uses_consumer_catalog_without_manager_permission(self):
+        _, authorizer, consumer = self.grant_clients()
+        request = consumer.request.side_effect
+        def consume(method, path, expected, body=None):
+            self.assertNotIn('/read-observations/', path)
+            return request(method, path, expected, body)
+        consumer.request.side_effect = consume
+        receipts = REGISTRATION.initialize_exact_record_read_grants(
+            authorizer, consumer, 2, [(4, 'schema', 'results', 'hdfs_totals')], observe_manager_read=False)
+        self.assertEqual(len(receipts), 1)
+        self.assertEqual(receipts[0]['action'], 'read')
+        self.assertTrue(any('/items?branch=results' in call.args[1] for call in consumer.request.call_args_list))
+
     def test_exact_table_grant_uses_separate_preparer_and_checks_denial_then_read(self):
         _, authorizer, consumer = self.grant_clients()
         receipts = REGISTRATION.initialize_exact_record_read_grants(authorizer, consumer, 2, [(4, 'schema', 'results', 'hdfs_totals')])
