@@ -35,7 +35,7 @@ class Client:
     mutation = None
     added_scan = False
     added_edge = False
-    rewrite = False
+    rewrite = None
     scan_fault = False
     entry_fault = None
     def __init__(self):
@@ -101,7 +101,8 @@ class Client:
             self.executions[identifier] = copy.deepcopy(data); data = {'execution_id':identifier}
         elif '/develop/executions/' in path or '/monitor/executions/' in path:
             data = copy.deepcopy(self.executions[path.rsplit('/',1)[-1]])
-            if self.rewrite and headers and data['status']=='failed': data['error_msg']='rewritten'
+            if self.rewrite and headers and data['status'] == 'failed':
+                self.rewrite(data)
         else: raise AssertionError((method,path,body))
         return SimpleNamespace(payload=copy.deepcopy(data),raw=json.dumps(data).encode(),status=expected[0])
     def preview(self,name):
@@ -203,12 +204,15 @@ class SamplePointsBilinearWorkflowTest(unittest.TestCase):
         with self.assertRaisesRegex(m.SuiteError,'first oracle failed; oracle cleanup also failed'):self.run_case(worker=broken)
         self.assertEqual(actions,['oracle','cleanup-oracle'])
     def test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced(self):
-        for fault in ('diagnostic','query','scan','edge','identity','tenant-projection','parent','budget','cleanup'):
+        for fault in ('diagnostic','query','query-id','query-status','query-engine-type','scan','edge','identity','tenant-projection','parent','budget','cleanup'):
             with self.subTest(fault=fault),tempfile.TemporaryDirectory() as directory:
                 self.env['ADDP_ONLINE_ARTIFACT_DIR']=directory;client=Client();diag=diagnostic;worker=physical;self.env['ADDP_ONLINE_TEST_TIMEOUT_SECONDS']='600'
                 if fault=='diagnostic':
                     def diag(*args):return {**diagnostic(*args),'task':'wrong'}
-                elif fault=='query':client.rewrite=True
+                elif fault == 'query': client.rewrite = lambda data: data.update(error_msg='rewritten')
+                elif fault == 'query-id': client.rewrite = lambda data: data.update(execution_id=str(uuid.UUID(int=0)))
+                elif fault == 'query-status': client.rewrite = lambda data: data.update(status='success')
+                elif fault == 'query-engine-type': client.rewrite = lambda data: data['execution_config'].update(engine_id=float(data['execution_config']['engine_id']))
                 elif fault=='scan':client.added_scan=True
                 elif fault=='edge':client.added_edge=True
                 elif fault=='identity':client.mutation=lambda value:value.update(triggered_by=34)
@@ -217,7 +221,7 @@ class SamplePointsBilinearWorkflowTest(unittest.TestCase):
                 elif fault=='budget':self.env['ADDP_ONLINE_TEST_TIMEOUT_SECONDS']='601'
                 else:
                     def worker(*args):return {'oracle_cache_removed':False} if args[2]=='cleanup-oracle' else physical(*args)
-                expected = {'diagnostic':'wrong exact failure', 'query':'query language rewrote', 'scan':'failed execution added scan', 'edge':'failed execution added derived', 'identity':'execution owner', 'tenant-projection':'exposes tenant_id', 'parent':'scan identity', 'budget':'exactly 600', 'cleanup':'oracle cleanup proof'}[fault]
+                expected = {'diagnostic':'wrong exact failure', 'query':'query language rewrote', 'scan':'failed execution added scan', 'edge':'failed execution added derived', 'identity':'execution owner', 'tenant-projection':'exposes tenant_id', 'parent':'scan identity', 'budget':'exactly 600', 'cleanup':'oracle cleanup proof'}['query' if fault.startswith('query-') else fault]
                 with self.assertRaisesRegex(m.SuiteError,expected):self.run_case(client,worker,diag)
 
     def test_all_source_and_target_meta_snapshots_and_two_inputs(self):

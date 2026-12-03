@@ -481,7 +481,8 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
                     readonly.actor(monitor, identity, 'develop'); readonly.no_publication(monitor)
                     if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or obj(monitor.get('error_details'), 'Monitor error') != details: raise SuiteError('Monitor failed identity/category differs')
                     queried = SubmittedLanguageClient(client, 'en' if language == 'zh-cn' else 'zh-cn').request('GET', '/api/v1/develop/executions/'+identifier, (200,)).payload
-                    if any(queried.get(key) != execution.get(key) for key in ('error_msg', 'error_details', 'execution_config')): raise SuiteError('query language rewrote stored failure')
+                    if base.stored_failure_snapshot(queried) != base.stored_failure_snapshot(execution):
+                        raise SuiteError('query language rewrote stored failure')
                     failure.update(rejection_stage='sample_node', execution_id=identifier,
                                    diagnostic=diagnostic, exact_cause=cause, internal_execution_identity=failed_identity)
                 publication.check_scan_inventory(preparation_scans, scans, 'failed execution added scan')
