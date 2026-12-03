@@ -79,7 +79,7 @@ unset POLARIS_BOOTSTRAP_SECRET POLARIS_DB_PASSWORD POLARIS_STORAGE_ACCESS_KEY PO
 python3 -m scripts.test.iceberg-table-read-online storage
 )
 application_owned=1
-hosted_start_native_modules -security -meta -manager -develop -duckdb
+hosted_start_native_modules -system -security -meta -manager -develop -duckdb
 start_online_spark_image_registry
 start_online_spark_runtime online-iceberg iceberg
 run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium

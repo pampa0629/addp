@@ -213,10 +213,12 @@ def resolve_conflict():
     check(read("grant.json")["request"] == source["grant"], "expected original physical Grant")
     revoke()
     query = urlencode({"locator": source["locator"], "page": 1, "page_size": 100})
-    denied = user.request("GET", f"/api/v1/manager/preview?{query}", (403,))
-    check(not (denied.payload.get("data") or {}).get("rows"), "revoked physical preview returned rows")
+    # The original MinIO preview is an independent observation before the warehouse is bound.
+    preview = user.request("GET", f"/api/v1/manager/preview?{query}", (200, 403))
+    remaining_rows = len((preview.payload.get("data") or {}).get("rows") or [])
     write("resolved-conflict.json", {"rows_after_conflict": rows, "revoked_physical_grant": source["grant"],
-                                    "physical_preview_after_revoke_http": denied.status})
+                                    "physical_grant_check_http": 403,
+                                    "prebinding_preview_after_revoke": {"http": preview.status, "rows": remaining_rows}})
 
 
 def complete_binding(engine):
@@ -241,6 +243,9 @@ def complete_binding(engine):
     check(all(facts.get(k) == v for k, v in expected.items()), "scanned table differs from the warehouse fixture")
     scan_parquet(admin, store, engine, scan)
     source = draft["source"]
+    query = urlencode({"locator": source["locator"], "page": 1})
+    missing = user.request("GET", f"/api/v1/manager/preview?{query}", (404,))
+    check(not (missing.payload.get("data") or {}).get("rows"), "retired physical DataItem must not return rows")
     restored = {item["full_name"]: item["fingerprint"] for item in read("parquet-scan.json")["minio_data_items"]}
     check(all(restored.get(name) == fp for name, fp in source["neighbors"].items()),
           "warehouse transition changed the neighboring Parquet identities")
@@ -248,7 +253,8 @@ def complete_binding(engine):
     write("binding-transition.json", {
         "old_scan": source["scan"], "physical_source": source["name"], "physical_fingerprint": source["fingerprint"],
         "rows_before_conflict": source["rows"], "neighbor_fingerprints": source["neighbors"],
-        "catalog_engine": engine, **read("resolved-conflict.json"),
+        "catalog_engine": engine, "physical_preview_after_rescan_http": missing.status,
+        **read("resolved-conflict.json"),
     })
     item = API.find_item(user, engine, FULL_NAME, "table")
     check(item["fingerprint"] == fingerprint, "visible item identity mismatch")

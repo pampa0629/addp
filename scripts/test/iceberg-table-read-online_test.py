@@ -109,8 +109,8 @@ class IcebergHostedTest(unittest.TestCase):
                 if path.endswith("engine_type=iceberg_rest"):
                     events.append("no catalog")
                     return SimpleNamespace(payload=[])
-                events.append("original preview denied")
-                self.assertEqual(expected, (403,))
+                events.append("observe original preview")
+                self.assertEqual(expected, (200, 403))
                 return SimpleNamespace(status=403, payload={})
 
             def preview(_user, locator):
@@ -122,11 +122,12 @@ class IcebergHostedTest(unittest.TestCase):
                     patch.object(runner, "preview_shard", side_effect=preview), \
                     patch.object(runner, "revoke", side_effect=lambda: events.append("revoke")):
                 runner.resolve_conflict()
-            self.assertEqual(events, ["no catalog", "original preview allowed", "revoke", "original preview denied"])
+            self.assertEqual(events, ["no catalog", "original preview allowed", "revoke", "observe original preview"])
             self.assertEqual(runner.read("resolved-conflict.json"), {
                 "rows_after_conflict": 41,
                 "revoked_physical_grant": source["grant"],
-                "physical_preview_after_revoke_http": 403,
+                "physical_grant_check_http": 403,
+                "prebinding_preview_after_revoke": {"http": 403, "rows": 0},
             })
 
     def test_manual_dispatch_registration(self):

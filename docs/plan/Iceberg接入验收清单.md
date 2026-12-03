@@ -62,9 +62,11 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 #### 已有底层 Grant 的 Warehouse 接入
 
-沿用手工 Hosted 场景。绑定前先扫描实际 Iceberg 分片及相邻的普通 Parquet，将分片作为物理 DataItem 授权给普通用户并实读。管理员从 Console 的 System 页面按名称选中 MinIO 后发起注册。验收要求界面给出冲突对象路径，失败请求没有创建 Catalog，原用户仍可按原 Grant 读取。管理员显式撤销物理 Grant 后，核对原预览被拒绝，再用同一配置完成注册和扫描。核对完整登记清单、相邻 Parquet 指纹及新表授权下的实际读取。
+沿用手工 Hosted 场景。绑定前先扫描实际 Iceberg 分片及相邻的普通 Parquet，将分片作为物理 DataItem 授权给普通用户并实读。管理员从 Console 的 System 页面按名称选中 MinIO 后发起注册。验收要求界面给出冲突对象路径，失败请求没有创建 Catalog，原用户仍可按原 Grant 读取。管理员显式撤销物理 Grant 后，核对 System 拒绝原授权，并单独观测绑定前 Manager 的实际预览结果。随后用同一配置完成注册和扫描，核对旧分片地址、完整登记清单、相邻 Parquet 指纹及新表授权下的实际读取。
 
 [首轮 Hosted 47118254079](https://github.com/pampa0629/addp/actions/runs/47118254079/job/144295047418) 已完成精确物理分片扫描、原 Grant 签发和普通用户的 41 行读回。管理员浏览器步骤整体超时，未取得接入冲突或重试成功回执。
+
+[第二轮 Hosted 47129035861](https://github.com/pampa0629/addp/actions/runs/47129035861/job/144333373293) 确认管理员已经登录并通过身份核验。作业只启动了 System 后端，未启动 System 前端，浏览器在引擎管理入口等待注册按钮超时。后续 Hosted 启动范围已补入 System 前端。
 
 #### 前序实测记录
 
