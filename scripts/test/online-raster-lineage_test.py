@@ -31,6 +31,7 @@ class RasterLineageTest(unittest.TestCase):
         result = {**self.value, 'status': 'failed', 'facts': None}
         for suite in ('raster-sample-points-persistence',
                       'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
+                      'vector-zonal-percentile-persistence',
                       'vector-zonal-class-frequency-persistence'):
             env = dict(self.env, ONLINE_SUITE=suite)
             for matches in (True, False):

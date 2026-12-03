@@ -5103,60 +5103,103 @@ def validate_raster_zonal_weighted_stddev(repository: Path, registered: set[str]
         raise RegistrationError('zonal weighted stddev oracle must remain independent')
 
 
-VECTOR_ZONAL_PERCENTILE_REQUIRED = {
-    'scripts/test/online-hosted-vector-zonal-percentile-gate.sh': (
-        'start_online_geopython_runtime', '--mount', '--suite raster-workflow',
-        '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
-        'online_raster_lineage.py prepare', 'online-vector-zonal-percentile-fixture.py stop',
-        'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
-    ),
-    'business/scripts/online-vector-zonal-percentile-fixture.py': (
-        'NFSExport', 'owned_root', 'from fractions import Fraction', 'WIDTH,HEIGHT=519,515',
-        'position=(count-1)*Fraction(float(p))/100', 'sorted(float(v)', 'shapely.contains', 'shapely.intersection',
-        'np.array_equal', 'GDAL_TIFF_INTERNAL_MASK', 'full_gpkg_checks', 'full_source_pixels_verified',
-        'full_source_vectors_verified', 'runtime_workspaces_removed', 'archive_files', 'oracle cache hash changed',
-        'source file changed', 'percentile changed original eight fields', 'vector-zonal-percentile-gpkgs',
-    ),
-    'scripts/test/vector-zonal-percentile-persistence-online.py': ('base.reject_workflow_parameter', 'lineage.check_execution_inventory', 'lineage.read_failed_execution',
-        'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'budget != 600', 'BudgetClient', 'remaining()',
-        'validate_preview', 'legacy.validate_success', 'lineage.collect',
-        'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan',
-        'raster.wait_lineage', 'source_edges', 'readonly.no_publication', 'query language rewrote stored failure',
-        'previous complete GeoPackage changed', 'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed',
-        'full_checks != 904', 'physical_calls != 65', 'len(cases) != 16', 'len(failures) != 48', 'exact_cause',
-        'Monitor current output lineage differs', 'vector_persistence.validate_item',
-    ),
-    'engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py': (
-        'test_vector_zonal_percentile_sixteen_real_gpkgs_complete_independent_oracle_and_raw_archive',
-        'test_vector_zonal_percentile_forty_eight_exact_submitted_failures_and_no_output',
-        'test_vector_zonal_percentile_real_physical_corruption_is_rejected', 'one-ulp',
-        'test_vector_zonal_percentile_gpkg_archive_never_repairs_or_overwrites',
-        'test_vector_zonal_percentile_worker_stdin_frozen_oracle_poison_and_cleanup',
-    ),
-    'scripts/test/vector-zonal-percentile-persistence-online_test.py': (
-        'test_full_matrix_16_success_48_failures_904_checks_and_cleanup',
-        'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection',
-        'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken',
-        'test_failures_preserve_primary_and_cleanup_error',
-        'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced',
-    ),
-    'business/scripts/online-raster-zonal-percentile-fixture.py': (
-        'previous archive was deleted', 'previous archived bytes changed',
-    ),
-    'scripts/utils/online_raster_lineage.py': (
-        "'vector-zonal-percentile-persistence': 'vector-zonal-percentile-lineage'",
-    ),
-    'scripts/test/online-raster-lineage_test.py': (
-        'test_vector_zonal_percentile_approved_two_role_gpkg_facts_preserve_internal_and_public_boundaries',
-    ),
-    'Makefile': (
-        'test_online_vector_zonal_percentile_fixture.py', '@$(MAKE) test-vector-zonal-percentile-online-runner',
-        'scripts/test/vector-zonal-percentile-persistence-online_test.py',
-        'scripts/test/online-vector-zonal-percentile-fixture_test.py',
-        'scripts/test/online-hosted-vector-zonal-percentile-gate_test.py',
-        'test_vector_zonal_percentile_requires_exact_gpkg_matrix_budget_and_regressions',
-    ),
-}
+VECTOR_ZONAL_PERCENTILE_REQUIRED = {'scripts/test/online-hosted-vector-zonal-percentile-gate.sh': ('start_online_geopython_runtime',
+                                                                '--suite raster-sample-points-persistence',
+                                                                'MANAGER_SERVICE_CLIENT_SECRET',
+                                                                '--wait-protection-owners develop,manager',
+                                                                'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
+                                                                'online_raster_lineage.py prepare',
+                                                                'online-vector-zonal-percentile-fixture.py stop',
+                                                                'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'),
+ 'business/scripts/online-vector-zonal-percentile-fixture.py': ('NFSExport',
+                                                                'owned_root',
+                                                                'run_private_publication_oracle',
+                                                                'publication_staging=True',
+                                                                'from fractions import Fraction',
+                                                                'WIDTH,HEIGHT=519,515',
+                                                                'position=(count-1)*Fraction(float(p))/100',
+                                                                'sorted(float(v)',
+                                                                'shapely.contains',
+                                                                'shapely.intersection',
+                                                                'np.array_equal',
+                                                                'GDAL_TIFF_INTERNAL_MASK',
+                                                                'full_gpkg_checks',
+                                                                'full_source_pixels_verified',
+                                                                'full_source_vectors_verified',
+                                                                'runtime_workspaces_removed',
+                                                                'archive_files',
+                                                                'oracle cache hash changed',
+                                                                'source file changed',
+                                                                'percentile changed original eight fields',
+                                                                'vector-zonal-percentile-gpkgs'),
+ 'scripts/test/vector-zonal-percentile-persistence-online.py': ('lineage.check_execution_inventory',
+                                                                'lineage.read_failed_execution',
+                                                                'BudgetClient',
+                                                                'validate_preview',
+                                                                'runtime_business_mounts',
+                                                                'publication_staging_empty',
+                                                                'node_diagnostic',
+                                                                'source_edges',
+                                                                'previous complete GeoPackage changed',
+                                                                'fixture_call',
+                                                                'cleanup-oracle',
+                                                                'vector_persistence.validate_item',
+                                                                'vector_persistence.run_protected_zonal_scenario',
+                                                                'rejections=48',
+                                                                'entry_rejections=22',
+                                                                'full_checks=904',
+                                                                'physical_calls=65',
+                                                                'terminal_responses=84'),
+ 'engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py': ('test_vector_zonal_percentile_sixteen_real_gpkgs_complete_independent_oracle_and_raw_archive',
+                                                                               'test_vector_zonal_percentile_forty_eight_exact_submitted_failures_and_no_output',
+                                                                               'test_vector_zonal_percentile_real_physical_corruption_is_rejected',
+                                                                               'one-ulp',
+                                                                               'test_vector_zonal_percentile_gpkg_archive_never_repairs_or_overwrites',
+                                                                               'test_vector_zonal_percentile_worker_stdin_frozen_oracle_poison_and_cleanup'),
+ 'scripts/test/vector-zonal-percentile-persistence-online_test.py': ('test_full_matrix_16_success_48_failures_904_checks_and_cleanup',
+                                                                     'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection',
+                                                                     'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken',
+                                                                     'test_failures_preserve_primary_and_cleanup_error',
+                                                                     'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced'),
+ 'business/scripts/online-raster-zonal-percentile-fixture.py': ('previous archive was deleted',
+                                                                'previous archived bytes changed'),
+ 'scripts/utils/online_raster_lineage.py': ("'vector-zonal-percentile-persistence': "
+                                            "'vector-zonal-percentile-lineage'",),
+ 'scripts/test/online-raster-lineage_test.py': ('test_vector_zonal_percentile_approved_two_role_gpkg_facts_preserve_internal_and_public_boundaries',),
+ 'Makefile': ('test_online_vector_zonal_percentile_fixture.py',
+              '@$(MAKE) test-vector-zonal-percentile-online-runner',
+              'scripts/test/vector-zonal-percentile-persistence-online_test.py',
+              'scripts/test/online-vector-zonal-percentile-fixture_test.py',
+              'scripts/test/online-hosted-vector-zonal-percentile-gate_test.py',
+              'test_vector_zonal_percentile_requires_exact_gpkg_matrix_budget_and_regressions'),
+ 'scripts/utils/online_vector_persistence.py': ('base.reject_workflow_parameter',
+                                                'raster.validate_identity',
+                                                'raster.EDITOR_PERMISSIONS',
+                                                'budget != 600',
+                                                'remaining()',
+                                                'sampling.validate_publication',
+                                                'publication.produced',
+                                                'publication.approve',
+                                                'publication.close',
+                                                'terminal_evidence',
+                                                'develop.workflow.invalid_params',
+                                                'lineage.collect',
+                                                'lineage.validate(facts, wanted, public=True)',
+                                                'lineage.verify_archive',
+                                                'base.validate_scan',
+                                                'raster.wait_lineage',
+                                                'readonly.no_publication',
+                                                'query language rewrote stored failure',
+                                                'oracle cleanup also failed',
+                                                'len(cases) != 16',
+                                                'exact_cause',
+                                                'Monitor current output lineage differs',
+                                                'fixture.FAILURES',
+                                                'matrix.entry_rejections',
+                                                'matrix.rejections',
+                                                'matrix.full_checks',
+                                                'matrix.physical_calls',
+                                                'matrix.terminal_responses')}
 
 
 VARIETY_REQUIRED = {
@@ -6511,6 +6554,10 @@ def validate_vector_zonal_percentile(repository: Path, registered: set[str]) -> 
     make = (repository/'Makefile').read_text()
     if 'test_online_vector_zonal_percentile_fixture.py' not in make.split('test-geopython-workflow:',1)[1].split('\n.PHONY:',1)[0]:
         raise RegistrationError('zonal percentile Native omitted from standard recipe')
+    gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
+    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
     for relative, fragments in VECTOR_ZONAL_PERCENTILE_REQUIRED.items():
         path = repository/relative
         if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
@@ -6527,6 +6574,7 @@ def validate_vector_zonal_percentile(repository: Path, registered: set[str]) -> 
 
 
 VECTOR_ZONAL_PERCENTILES_REQUIRED = {'scripts/test/online-hosted-vector-zonal-percentiles-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare', 'online-vector-zonal-percentiles-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'business/scripts/online-vector-zonal-percentiles-fixture.py': ('NFSExport', 'owned_root', 'from fractions import Fraction', 'WIDTH,HEIGHT=519,515', 'position=(count-1)*Fraction(float(p))/100', 'sorted(float(v)', 'shapely.contains', 'shapely.intersection', 'np.array_equal', 'GDAL_TIFF_INTERNAL_MASK', 'full_gpkg_checks', 'full_source_pixels_verified', 'full_source_vectors_verified', 'runtime_workspaces_removed', 'archive_files', 'oracle cache hash changed', 'source file changed', 'percentile changed original eight fields', 'vector-zonal-percentiles-gpkgs', 'actual batch and single percentile GeoPackages differ', 'def oracle_scope', 'source_files', 'fixture_sha256', 'oracle cache became writable', 'GetNoDataValueAsInt64', 'GetNoDataValueAsUInt64', "with state.open('xb')"), 'scripts/test/vector-zonal-percentiles-persistence-online.py': ('base.reject_workflow_parameter', 'lineage.check_execution_inventory', 'lineage.read_failed_execution', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'budget != 600', 'BudgetClient', 'remaining()', 'validate_preview', 'legacy.validate_success', 'lineage.collect', 'lineage.validate(facts, wanted, public=True)', 'lineage.verify_archive', 'base.validate_scan', 'raster.wait_lineage', 'source_edges', 'readonly.no_publication', 'query language rewrote stored failure', 'previous complete GeoPackage changed', 'fixture_call', 'cleanup-oracle', 'oracle cleanup also failed', 'full_checks != 1416', 'physical_calls != 97', 'len(cases) != 16', 'len(failures) != 80', 'exact_cause', 'Monitor current output lineage differs', 'vector_persistence.validate_item', 'archive_response', 'archived_oracle', 'actual_single_controls_verified', 'target_metadata_after!=target_metadata_before', 'source_metadata_after!=before'), 'engines/geopython-workflow/test_online_vector_zonal_percentiles_fixture.py': ('test_vector_zonal_percentiles_sixteen_real_gpkgs_complete_independent_oracle_and_raw_archive', 'test_vector_zonal_percentiles_eighty_exact_submitted_failures_and_no_output', 'test_vector_zonal_percentiles_real_physical_corruption_is_rejected', 'one-ulp', 'test_vector_zonal_percentiles_gpkg_archive_never_repairs_or_overwrites', 'test_vector_zonal_percentiles_worker_stdin_frozen_oracle_poison_and_cleanup', 'test_vector_zonal_percentiles_schema_change_has_no_live_feature', 'test_vector_zonal_percentiles_oracle_binds_exact_source_script_and_run', 'test_vector_zonal_percentiles_oracle_independent_of_product_readers_and_rank_helpers', 'later-value', 'timeout=90'), 'scripts/test/vector-zonal-percentiles-persistence-online_test.py': ('test_full_matrix_16_success_80_failures_1416_checks_and_cleanup', 'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_failures_preserve_primary_and_cleanup_error', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced', 'test_exact_raw_entry_and_terminal_responses_and_metadata_snapshots', 'test_source_and_prior_target_metadata_cannot_change', 'test_fixed_case_dags_all_conflicts_and_actual_controls'), 'business/scripts/online-raster-zonal-percentile-fixture.py': ('previous archive was deleted', 'previous archived bytes changed'), 'scripts/utils/online_raster_lineage.py': ("'vector-zonal-percentiles-persistence': 'vector-zonal-percentiles-lineage'",), 'Makefile': ('test_online_vector_zonal_percentiles_fixture.py', '@$(MAKE) test-vector-zonal-percentiles-online-runner', 'scripts/test/vector-zonal-percentiles-persistence-online_test.py', 'scripts/test/online-vector-zonal-percentiles-fixture_test.py', 'scripts/test/online-hosted-vector-zonal-percentiles-gate_test.py', 'test_vector_zonal_percentiles_requires_exact_gpkg_matrix_budget_and_regressions'), 'scripts/test/online-vector-zonal-percentiles-fixture_test.py': ('test_main_archives_frozen_oracle_sources_and_sixteen_gpkg_original_bytes',)}
+
 
 def validate_vector_zonal_percentiles(repository: Path, registered: set[str]) -> None:
     suite = 'vector-zonal-percentiles-persistence'
