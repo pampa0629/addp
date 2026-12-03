@@ -97,7 +97,7 @@ def ensure_iceberg_jars(directory=None):
     jars = []
     for artifact, checksum in artifacts.items():
         name = f"{artifact}-1.10.2.jar"
-        url = f"https://repo.maven.apache.org/maven2/org/apache/iceberg/{artifact}/1.10.2/{name}"
+        url = f"https://maven-central.storage-download.googleapis.com/maven2/org/apache/iceberg/{artifact}/1.10.2/{name}"
         jars.append(_ensure_jar(name, url, checksum, directory))
     return jars
 
