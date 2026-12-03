@@ -53,9 +53,9 @@ type Result struct {
 	Rows    [][]json.RawMessage
 }
 
-// Run prepares with EXPLAIN VALIDATE (expected == nil), or executes exactly the
+// run prepares with EXPLAIN VALIDATE (expected == nil), or executes exactly the
 // submitted SQL against its frozen read set. Both phases consume the terminal page.
-func (c *Coordinator) Run(ctx context.Context, sql string, catalogs []string, expected Reads, limit int) (Reads, *Result, error) {
+func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, expected Reads, limit int) (Reads, *Result, error) {
 	if _, ok := ctx.Deadline(); !ok || limit < 0 {
 		return nil, nil, errors.New("Trino query requires a deadline and result limit")
 	}
@@ -63,7 +63,7 @@ func (c *Coordinator) Run(ctx context.Context, sql string, catalogs []string, ex
 		sql = "EXPLAIN (TYPE VALIDATE) " + sql
 	}
 	var result Result
-	facts, err := c.callback.Statement(ctx, c.pin, c.deployment, catalogs, expected, func(key string) (queryID string, err error) {
+	facts, err := c.callback.statement(ctx, c.pin, c.deployment, catalogs, expected, func(key string) (queryID string, err error) {
 		next := c.endpoint.ResolveReference(&url.URL{Path: "/v1/statement"})
 		method := http.MethodPost
 		var body io.Reader = strings.NewReader(sql)

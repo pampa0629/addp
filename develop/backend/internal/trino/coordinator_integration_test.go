@@ -67,23 +67,50 @@ func TestNativeCoordinatorCallback(t *testing.T) {
 	if s, ok := deployment.Source(Table{"mysql_source", "other_database", "customers"}); ok {
 		t.Fatalf("unexpected MySQL namespace accepted for %s", s.Catalog)
 	}
-	facts, _, err := c.Run(ctx, query, catalogs, nil, 0)
-	if err != nil || !maps.EqualFunc(want, facts, maps.Equal[map[string]bool, map[string]bool]) {
-		t.Fatalf("prepare: %v %v", facts, err)
-	}
-	_, result, err := c.Run(ctx, query, catalogs, facts, 2)
+	plan, err := c.Prepare(ctx, query, catalogs, 2)
 	if err != nil {
 		t.Fatal(err)
+	}
+	facts := Reads{}
+	sources := map[string]Source{
+		"pg_source":    {Catalog: "pg_source", EngineID: 11, Version: 2, EngineType: "postgresql", Host: "postgres", Port: 5432, Database: "addp_test", User: "reader"},
+		"mysql_source": {Catalog: "mysql_source", EngineID: 12, Version: 3, EngineType: "mysql", Host: "mysql", Port: 3306, Database: "addp_test", User: "reader"},
+	}
+	for _, read := range plan.Tables() {
+		if read.Source != sources[read.Table.Catalog] {
+			t.Fatalf("missing source registration: %v", read)
+		}
+		facts[read.Table] = map[string]bool{}
+		for _, column := range read.Columns {
+			facts[read.Table][column] = true
+		}
+	}
+	catalogs[0] = "outside_preparation"
+	// The request buffer and the observed facts now belong to the consumer.
+	// Changing either must leave the prepared SQL and its physical sources intact.
+	copyOfReads := plan.Tables()
+	copyOfReads[0].Columns[0] = "outside_preparation"
+	copyOfReads[0].Source.Version++
+	if !maps.EqualFunc(want, facts, maps.Equal[map[string]bool, map[string]bool]) {
+		t.Fatalf("prepare: %v", facts)
+	}
+	copiedPlan := *plan
+	result, err := plan.Execute(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := copiedPlan.Execute(ctx); err == nil || again != nil {
+		t.Fatal("preparation executed twice")
 	}
 	b, err := json.Marshal(result.Rows)
 	if err != nil || string(b) != `[[-9007199254740993,"-200.987654321098765432",null],[9007199254740993,"100.123456789012345678","中文  "]]` {
 		t.Fatalf("rows: %s %v", b, err)
 	}
-	_, unreleased, err := c.Run(ctx, query, catalogs, Reads{Table{"pg_source", "public", "orders"}: facts[Table{"pg_source", "public", "orders"}]}, 2)
+	_, unreleased, err := c.run(ctx, query, []string{"pg_source", "mysql_source"}, Reads{Table{"pg_source", "public", "orders"}: facts[Table{"pg_source", "public", "orders"}]}, 2)
 	if err == nil || unreleased != nil {
 		t.Fatal("missing MySQL source accepted")
 	}
-	record, _ := json.Marshal(map[string]any{"source_tables": len(facts), "rows": result.Rows, "missing_mysql_denied": true})
+	record, _ := json.Marshal(map[string]any{"source_tables": len(facts), "rows": result.Rows, "missing_mysql_denied": true, "immutable_preparation": true, "replay_denied": true})
 	if err := os.WriteFile("/evidence/coordinator-callback.json", record, 0600); err != nil {
 		t.Fatal(err)
 	}

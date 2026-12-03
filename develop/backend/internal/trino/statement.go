@@ -13,11 +13,11 @@ import (
 type Table struct{ Catalog, Schema, Name string }
 type Reads map[Table]map[string]bool
 
-// Statement binds one coordinator submission to its callback evidence. During
+// statement binds one coordinator submission to its callback evidence. During
 // validation expected is nil. Execution only admits columns in the frozen plan.
 // The submitter sends the capability as the addp_phase extra credential and
 // returns Trino's terminal query ID. It must retain rows until delivery checks.
-func (c *Callbacks) Statement(ctx context.Context, certificate [sha256.Size]byte, deployment *Deployment, catalogs []string, expected Reads, submit func(string) (string, error)) (Reads, error) {
+func (c *Callbacks) statement(ctx context.Context, certificate [sha256.Size]byte, deployment *Deployment, catalogs []string, expected Reads, submit func(string) (string, error)) (Reads, error) {
 	if deployment == nil {
 		return nil, errors.New("missing Trino source deployment")
 	}

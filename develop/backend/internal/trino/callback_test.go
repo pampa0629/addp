@@ -123,14 +123,14 @@ func TestCoordinatorCertificateAndStatementBinding(t *testing.T) {
 		}
 		return "v", nil
 	}
-	reads, err := cb.Statement(t.Context(), pin, deployment, []string{"pg"}, nil, validate)
+	reads, err := cb.statement(t.Context(), pin, deployment, []string{"pg"}, nil, validate)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if send(client, previous, "SelectFromColumns", "v", source) {
 		t.Fatal("expired preparation capability accepted")
 	}
-	_, err = cb.Statement(t.Context(), pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
+	_, err = cb.statement(t.Context(), pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
 		if !send(client, k, "SelectFromColumns", "e", source) {
 			t.Fatal("matching execution rejected")
 		}
@@ -146,7 +146,7 @@ func TestCoordinatorCertificateAndStatementBinding(t *testing.T) {
 		{"ExecuteFunction", "e", "{}"},
 		{"SelectFromColumns", "other-query", source},
 	} {
-		_, err := cb.Statement(t.Context(), pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
+		_, err := cb.statement(t.Context(), pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
 			if !send(client, k, "SelectFromColumns", "e", source) || send(client, k, tc.op, tc.id, tc.resource) {
 				t.Fatalf("unexpected policy decision for %+v", tc)
 			}
@@ -157,7 +157,7 @@ func TestCoordinatorCertificateAndStatementBinding(t *testing.T) {
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	_, err = cb.Statement(ctx, pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
+	_, err = cb.statement(ctx, pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
 		cancel()
 		if send(client, k, "SelectFromColumns", "e", source) {
 			t.Fatal("cancelled phase admitted")
