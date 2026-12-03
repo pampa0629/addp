@@ -12462,6 +12462,80 @@
                 ]
             }
         },
+        "/runtime/cdc-tasks/{id}/source-lease": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按原授权主体、源表和捕获代次返回最迟停采时间 | Return the capture deadline for the recorded subject, source table and generation",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "复核运行中 CDC 源授权 | Renew the running CDC source authorization",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "源授权与代次绑定 | Source subject and capture generation",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCSourceLeaseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCSourceLease"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.engine_descriptor.read"
+                ]
+            }
+        },
         "/runtime/cdc-tasks/{id}/target-prepare": {
             "post": {
                 "security": [
@@ -20533,6 +20607,43 @@
             "properties": {
                 "matched": {
                     "type": "boolean"
+                }
+            }
+        },
+        "client.CDCSourceLease": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.CDCSourceLeaseRequest": {
+            "type": "object",
+            "required": [
+                "apply_identity",
+                "capture_id",
+                "definition_hash",
+                "generation"
+            ],
+            "properties": {
+                "apply_identity": {
+                    "type": "string"
+                },
+                "capture_id": {
+                    "type": "integer"
+                },
+                "definition_hash": {
+                    "type": "string"
+                },
+                "generation": {
+                    "type": "integer"
+                },
+                "membership_id": {
+                    "type": "integer"
+                },
+                "principal_id": {
+                    "type": "integer"
                 }
             }
         },

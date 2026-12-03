@@ -100,7 +100,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	}
 	for _, r := range catalog.Roles {
 		if r.Key == "tenant.system_runtime" {
-			r.Permissions = append(r.Permissions, "transfer.cdc_target.read")
+			r.Permissions = append(r.Permissions, "transfer.cdc_source.read", "transfer.cdc_target.read")
 			slices.Sort(r.Permissions)
 		}
 		if r.Key == "tenant.transfer_runtime" {

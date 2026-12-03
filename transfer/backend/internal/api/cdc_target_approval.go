@@ -99,3 +99,33 @@ func (h *TaskHandler) ReadApprovedCDCTarget(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, v)
 }
+
+// ReadRunningCDCSource godoc
+// @Summary 回查当前捕获源 | Read the current CDC capture source
+// @Description System 回查原授权主体和捕获代次 | Read the recorded source subject and capture generation for System
+// @Tags Task Approval
+// @Produce json
+// @Param id path int true "任务 ID | Task ID"
+// @Success 200 {object} client.CDCSourceBinding
+// @Failure 400,401,403,404,500 {object} map[string]string
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["transfer.cdc_source.read"]
+// @Router /runtime/tasks/{id}/cdc-source [get]
+func (h *TaskHandler) ReadRunningCDCSource(c *gin.Context) {
+	id, ok := commonAPI.ParseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	v, err := h.taskService.ReadRunningCDCSource(c.Request.Context(), commonAuth.GetTenantID(c), id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		commonAPI.NotFoundError(c, i18n.T(c, "transfer.task.not_found"))
+		return
+	}
+	if err != nil {
+		respondTaskServiceError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, v)
+}

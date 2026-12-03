@@ -788,6 +788,31 @@ definitions:
       matched:
         type: boolean
     type: object
+  client.CDCSourceLease:
+    properties:
+      expires_at:
+        type: string
+    type: object
+  client.CDCSourceLeaseRequest:
+    properties:
+      apply_identity:
+        type: string
+      capture_id:
+        type: integer
+      definition_hash:
+        type: string
+      generation:
+        type: integer
+      membership_id:
+        type: integer
+      principal_id:
+        type: integer
+    required:
+    - apply_identity
+    - capture_id
+    - definition_hash
+    - generation
+    type: object
   client.CDCTargetCheck:
     properties:
       apply_identity:
@@ -15751,6 +15776,55 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - system.engine.read
+  /runtime/cdc-tasks/{id}/source-lease:
+    post:
+      consumes:
+      - application/json
+      description: 按原授权主体、源表和捕获代次返回最迟停采时间 | Return the capture deadline for the recorded
+        subject, source table and generation
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 源授权与代次绑定 | Source subject and capture generation
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.CDCSourceLeaseRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.CDCSourceLease'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 复核运行中 CDC 源授权 | Renew the running CDC source authorization
+      tags:
+      - 运行时控制面 | Runtime Control Plane
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.engine_descriptor.read
   /runtime/cdc-tasks/{id}/target-prepare:
     post:
       consumes:

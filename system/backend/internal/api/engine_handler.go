@@ -38,7 +38,10 @@ type engineResponse struct {
 
 type EngineHandler struct {
 	cdcSourceAuth cdcCaptureSourceAuthorizer
-	cdcTargets    interface {
+	cdcSources    interface {
+		ReadRunningCDCSource(context.Context, uint, uint) (*commonClient.CDCSourceBinding, error)
+	}
+	cdcTargets interface {
 		ReadApprovedCDCTarget(context.Context, uint, uint) (*commonClient.ApprovedCDCTarget, error)
 	}
 	mysqlCDCRegistrarDirectory string

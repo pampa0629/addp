@@ -67,7 +67,7 @@ func exerciseSystemBasisCredential(t *testing.T, ctx context.Context, db *gorm.D
 		// Exact read-only System runtime closure, including the node identity
 		// facts (000265), exact upload receipts (000269), Develop production receipts
 		// (000288) and frozen execution facts (000291); no execution or content access.
-		if !slices.Equal(permissions, []string{"catalog.sharing_fulfillment.read", "develop.file_execution.read", "develop.production_receipt.read", "manager.upload_receipt.read", "meta.authorization_facts.read", "meta.data_item_identity.read", "meta.node_identity.read", "meta.task_provider.read", "transfer.cdc_target.read", "transfer.production_receipt.read"}) {
+		if !slices.Equal(permissions, []string{"catalog.sharing_fulfillment.read", "develop.file_execution.read", "develop.production_receipt.read", "manager.upload_receipt.read", "meta.authorization_facts.read", "meta.data_item_identity.read", "meta.node_identity.read", "meta.task_provider.read", "transfer.cdc_source.read", "transfer.cdc_target.read", "transfer.production_receipt.read"}) {
 			t.Fatalf("unexpected System runtime permissions: %v", permissions)
 		}
 		if response := performIAMOAuthPlatformClientCredentialsRequest(t, router, "addp-system", secret); response.Code != http.StatusBadRequest {

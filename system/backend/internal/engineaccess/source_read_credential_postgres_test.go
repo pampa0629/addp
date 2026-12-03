@@ -103,7 +103,7 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 				db.Table("system.engines").Where("id = ?", engine.ID).Update("connection_status", engine.ConnectionStatus)
 			})
 			locator := resourcetree.ResourceLocator{EngineID: path.EngineID, Type: "table", Path: []string{path.Segments[1].Name, path.Segments[2].Name}}
-			saved := client.ApprovedCDCTarget{TenantID: uint(tenantID), DefinitionHash: strings.Repeat("a", 64), Source: client.CDCCaptureSource{Locator: locator.ToURI()}}
+			saved := client.CDCSourceBinding{TenantID: uint(tenantID), DefinitionHash: strings.Repeat("a", 64), Source: client.CDCCaptureSource{Locator: locator.ToURI()}}
 			grant(t, "user", operator.PrincipalID, nil)
 			session, _ := issue(ctx, t, origin, time.Minute)
 			checkDenied := func(token string) {
@@ -120,13 +120,37 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 			if err != nil || snapshot == nil || snapshot.ID != path.EngineID || subject.PrincipalID != origin.PrincipalID || subject.MembershipID != origin.MembershipID {
 				t.Fatalf("initial source authorization did not bind the original user: snapshot=%t subject=%+v error=%v", snapshot != nil, subject, err)
 			}
-			saved.HasCapture = true
 			saved.Source.CaptureID, saved.Source.Generation, saved.Source.Provider, saved.Source.Subject = 91, 1, "postgresql", subject
 			if snapshot, _, _, err = service.AuthorizeCDCCaptureSource(ctx, saved, ""); err != nil || snapshot == nil {
 				t.Fatalf("resume while the original Grant is valid: %v", err)
 			}
+			saved.Source.Database, saved.Source.Fingerprint = engineplugin.CDCSourceIdentity(snapshot.EngineType, engineplugin.ConnectionInfo(snapshot.ConnectionInfo), "")
+			before, err := repo.wallClock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline, err := service.RenewCDCSourceLease(ctx, saved)
+			after, clockErr := repo.wallClock(ctx)
+			if err != nil || clockErr != nil || deadline == nil || deadline.Before(before.Add(time.Minute)) || deadline.After(after.Add(time.Minute)) {
+				t.Fatalf("CDC lease deadline %v outside database clock bounds: %v %v", deadline, err, clockErr)
+			}
+			changed := saved
+			changed.Source.Fingerprint = strings.Repeat("0", 64)
+			if got, err := service.RenewCDCSourceLease(ctx, changed); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("source identity mismatch returned %v %v", got, err)
+			}
 			revoke(t, originalGrant)
 			checkDenied("")
+			if got, err := service.RenewCDCSourceLease(ctx, saved); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("revoked source lease: %v %v", got, err)
+			}
+			short := after.Add(20 * time.Second).UTC().Truncate(time.Microsecond)
+			shortGrant := grant(t, "user", origin.PrincipalID, &short)
+			deadline, err = service.RenewCDCSourceLease(ctx, saved)
+			if err != nil || deadline == nil || !deadline.Equal(short) {
+				t.Fatalf("earlier CDC Grant deadline: %v want %v: %v", deadline, short, err)
+			}
+			revoke(t, shortGrant)
 		})
 
 		run("Transfer field recommendation current User grants and withdrawal", func(t *testing.T, ctx context.Context) {

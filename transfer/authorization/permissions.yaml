@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: transfer
-manifest_version: 14
+manifest_version: 15
 permissions:
   - key: transfer.cdc_risk_observation.read
     allowed_scope_types: [platform]
@@ -10,6 +10,14 @@ permissions:
     status: active
     name_i18n_key: permissions.transfer.cdc_risk_observation.read.name
     description_i18n_key: permissions.transfer.cdc_risk_observation.read.description
+  - key: transfer.cdc_source.read
+    allowed_scope_types: [tenant]
+    risk_level: low
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.transfer.cdc_source.read.name
+    description_i18n_key: permissions.transfer.cdc_source.read.description
   - key: transfer.cdc_target.approve
     allowed_scope_types: [tenant]
     risk_level: high

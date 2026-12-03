@@ -2,11 +2,11 @@ package client
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"time"
 
-	"fmt"
 	"github.com/addp/common/models"
-	"net/http"
 )
 
 type CDCSourceCheck struct {
@@ -71,6 +71,51 @@ func (c *SystemServiceClient) AuthorizeCDCCaptureSource(ctx context.Context, tas
 	if result.EngineID == 0 || result.Provider == "" || (len(result.ConnectionInfo) == 0) != (request.CaptureID != 0 && request.UserCredential != "") || result.Subject.PrincipalID <= 0 ||
 		result.Subject.MembershipID <= 0 || result.Subject.DefinitionHash != request.DefinitionHash {
 		return nil, fmt.Errorf("invalid authorized CDC source connection")
+	}
+	return &result, nil
+}
+
+// CDCSourceBinding contains only the Transfer-owned facts needed for source authorization.
+type CDCSourceBinding struct {
+	TenantID       uint             `json:"tenant_id"`
+	TaskID         uint             `json:"task_id"`
+	ApplyIdentity  string           `json:"apply_identity"`
+	DefinitionHash string           `json:"definition_hash"`
+	Source         CDCCaptureSource `json:"source"`
+}
+
+func (c *TransferClient) ReadRunningCDCSource(ctx context.Context, tenant, task uint) (*CDCSourceBinding, error) {
+	var result CDCSourceBinding
+	transport := newTenantHTTPClient(c.baseURL, c.tokenSource, c.httpClient).withTenantID(tenant)
+	if err := transport.doStrictJSON(ctx, http.MethodGet, fmt.Sprintf("/api/v1/transfer/runtime/tasks/%d/cdc-source", task), &result, 16<<10); err != nil {
+		return nil, err
+	}
+	if result.TenantID != tenant || result.TaskID != task || !nonzeroExecutionUUID(result.ApplyIdentity) || result.Source.CaptureID == 0 || result.Source.Generation == 0 || result.Source.Subject.PrincipalID <= 0 || result.Source.Subject.MembershipID <= 0 || result.Source.Subject.DefinitionHash != result.DefinitionHash || len(result.DefinitionHash) != 64 {
+		return nil, fmt.Errorf("invalid running CDC source binding")
+	}
+	return &result, nil
+}
+
+// CDCSourceLeaseRequest pins the exact principal and generation under which the connector started.
+type CDCSourceLeaseRequest struct {
+	ApplyIdentity  string `json:"apply_identity" binding:"required,uuid"`
+	DefinitionHash string `json:"definition_hash" binding:"required,len=64,hexadecimal"`
+	CaptureID      uint   `json:"capture_id" binding:"required"`
+	Generation     uint64 `json:"generation" binding:"required"`
+	PrincipalID    int64  `json:"principal_id" binding:"gt=0"`
+	MembershipID   int64  `json:"membership_id" binding:"gt=0"`
+}
+type CDCSourceLease struct {
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (c *SystemServiceClient) RenewCDCSourceLease(ctx context.Context, task uint, binding CDCSourceLeaseRequest) (*CDCSourceLease, error) {
+	var result CDCSourceLease
+	if err := c.doTenantJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/system/runtime/cdc-tasks/%d/source-lease", task), binding, &result); err != nil {
+		return nil, err
+	}
+	if result.ExpiresAt.IsZero() {
+		return nil, fmt.Errorf("missing CDC source lease deadline")
 	}
 	return &result, nil
 }

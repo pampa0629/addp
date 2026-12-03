@@ -660,7 +660,7 @@ def verify_native_preview_metadata_only(authorizer, consumer, tenant_id, engine_
         grants.cleanup()
 
 
-def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, observe_manager_read=True, catalog_items=None, on_pending=None):
+def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, observe_manager_read=True, catalog_items=None, on_pending=None, expires_at=None):
     """Prepare precise reads with separate Users and the formal System command."""
     if not isinstance(tenant_id, int) or tenant_id <= 1 or not targets or len(targets) > 200:
         raise RegistrationError('source Grant preparation requires a nondefault Tenant and exact record datasets')
@@ -684,6 +684,8 @@ def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets
             'action': 'read', 'expiry_mode': 'until_revoked',
             'reason': 'Disposable Online exact record read acceptance',
         }
+        if expires_at is not None:
+            body.update(expiry_mode="at_time", expires_at=expires_at.isoformat())
         # System reads the persisted Meta identity/boundary under its own
         # Service credential and rechecks this administrator's qualification.
         # A recipient without a Grant must not browse Meta to bootstrap a Grant.
@@ -703,6 +705,8 @@ def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets
                         item_fingerprint=fingerprint, boundary_hash=facts['boundary_hash'])
         if not isinstance(issued, dict) or any(issued.get(key) != value for key, value in expected.items()):
             raise RegistrationError('source Grant receipt differs from its exact consumer and record dataset')
+        if expires_at is not None and datetime.fromisoformat(issued["expires_at"].replace("Z", "+00:00")) != expires_at:
+            raise RegistrationError("precise source Grant expiry differs from the reviewed time")
         if observe_manager_read:
             observed = consumer.request('POST', check_path, (200,), check_body).payload
             if not isinstance(observed, dict) or not observed.get('observed_at'):

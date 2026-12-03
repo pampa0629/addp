@@ -128,3 +128,31 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 	}
 	ownerRead(false)
 }
+
+func TestRunningCDCSourceIsIndependentOfTargetApproval(t *testing.T) {
+	db := newTransferTaskServiceTestDB(t)
+	task := models.TransferTask{TenantID: 7, Name: "CDC source", TaskType: execution.TaskTypeSync, Config: validPostgreSQLCDCTaskConfig()}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	digest, err := task.DefinitionAuthorizationHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TABLE transfer.capture_resources AS SELECT 30 AS id,7 AS tenant_id,? AS task_id,2 AS generation,'running' AS status,
+ 'postgresql' AS source_type,12 AS source_engine_id,'db' AS source_database,'fingerprint' AS source_connection_fingerprint,
+ 'addp://engine/12/path/public/orders?type=table' AS source_identity,3 AS source_principal_id,4 AS source_membership_id,? AS source_definition_hash`, task.ID, digest).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := NewTaskService(db, nil, nil)
+	got, err := s.ReadRunningCDCSource(context.Background(), 7, task.ID)
+	if err != nil || got.Source.Subject.PrincipalID != 3 || got.Source.Subject.MembershipID != 4 || got.Source.Generation != 2 || got.ApplyIdentity != task.ApplyIdentity {
+		t.Fatalf("source binding: %+v %v", got, err)
+	}
+	if err := db.Exec("UPDATE transfer.capture_resources SET status='stopped'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ReadRunningCDCSource(context.Background(), 7, task.ID); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+		t.Fatalf("terminal capture: %+v %v", got, err)
+	}
+}

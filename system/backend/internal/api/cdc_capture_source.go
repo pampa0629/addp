@@ -8,7 +8,6 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	commonClient "github.com/addp/common/client"
-	engineplugin "github.com/addp/common/engine/plugin"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/models"
@@ -17,7 +16,8 @@ import (
 )
 
 type cdcCaptureSourceAuthorizer interface {
-	AuthorizeCDCCaptureSource(context.Context, commonClient.ApprovedCDCTarget, string) (*models.Engine, commonClient.CDCCaptureSubject, *time.Time, error)
+	AuthorizeCDCCaptureSource(context.Context, commonClient.CDCSourceBinding, string) (*models.Engine, commonClient.CDCCaptureSubject, *time.Time, error)
+	RenewCDCSourceLease(context.Context, commonClient.CDCSourceBinding) (*time.Time, error)
 }
 
 // AuthorizeCDCCaptureSource godoc
@@ -79,7 +79,7 @@ func (h *EngineHandler) AuthorizeCDCCaptureSource(c *gin.Context) {
 		deny()
 		return
 	}
-	engine, subject, expires, err := h.cdcSourceAuth.AuthorizeCDCCaptureSource(ctx, *saved, req.UserCredential)
+	engine, subject, expires, err := h.cdcSourceAuth.AuthorizeCDCCaptureSource(ctx, commonClient.CDCSourceBinding{TenantID: tenant, TaskID: task, ApplyIdentity: saved.ApplyIdentity, DefinitionHash: saved.DefinitionHash, Source: saved.Source}, req.UserCredential)
 	if err != nil {
 		switch {
 		case errors.Is(err, commonapi.ErrForbidden), errors.Is(err, commonapi.ErrUnauthorized), errors.Is(err, commonapi.ErrNotFound), errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged):
@@ -89,23 +89,89 @@ func (h *EngineHandler) AuthorizeCDCCaptureSource(c *gin.Context) {
 		}
 		return
 	}
-	conn, err := h.engineService.DecryptTransferFieldConnection(engine)
-	if err != nil {
-		unavailable()
+	if saved.HasCapture && !engineaccess.CDCCaptureSourceMatches(engine, saved.Source) {
+		deny()
 		return
 	}
-	if saved.HasCapture {
-		db, fingerprint := engineplugin.CDCSourceIdentity(engine.EngineType, engineplugin.ConnectionInfo(conn), saved.Source.Database)
-		if db != saved.Source.Database || fingerprint != saved.Source.Fingerprint {
-			deny()
+	var conn models.ConnectionInfo
+	if !saved.HasCapture || req.UserCredential == "" {
+		conn, err = h.engineService.DecryptTransferFieldConnection(engine)
+		if err != nil {
+			unavailable()
 			return
 		}
-	}
-	if saved.HasCapture && req.UserCredential != "" {
-		// Explicit reauthorization changes the subject without releasing credentials.
-		conn = nil
 	}
 	commonapi.RespondSuccess(c, commonClient.CDCCaptureSourceConnection{
 		EngineID: engine.ID, Provider: engine.EngineType, ConnectionInfo: conn, Subject: subject, ExpiresAt: expires,
 	})
+}
+
+// RenewCDCSourceLease godoc
+// @Summary 复核运行中 CDC 源授权 | Renew the running CDC source authorization
+// @Description 按原授权主体、源表和捕获代次返回最迟停采时间 | Return the capture deadline for the recorded subject, source table and generation
+// @Tags 运行时控制面 | Runtime Control Plane
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param id path int true "任务 ID | Task ID"
+// @Param request body commonClient.CDCSourceLeaseRequest true "源授权与代次绑定 | Source subject and capture generation"
+// @Success 200 {object} commonClient.CDCSourceLease
+// @Failure 400,401,403,503 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.engine_descriptor.read"]
+// @Router /runtime/cdc-tasks/{id}/source-lease [post]
+func (h *EngineHandler) RenewCDCSourceLease(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	task, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	var req commonClient.CDCSourceLeaseRequest
+	if err := commonapi.BindOptionalJSONStrict(c, &req); err != nil || binding.Validator.ValidateStruct(&req) != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, commoni18n.T(c, "system.cdc_source.invalid"))
+		return
+	}
+	deny := func() { commonapi.RespondError(c, http.StatusForbidden, commoni18n.T(c, "system.cdc_source.denied")) }
+	unavailable := func() {
+		commonapi.RespondError(c, http.StatusServiceUnavailable, commoni18n.T(c, "system.cdc_source.unavailable"))
+	}
+	if h.cdcSources == nil || h.cdcSourceAuth == nil {
+		unavailable()
+		return
+	}
+	ctx := c.Request.Context()
+	saved, err := h.cdcSources.ReadRunningCDCSource(ctx, tenant, task)
+	if err != nil {
+		status, _ := commonClient.TenantAPIStatusCode(err)
+		if status == http.StatusForbidden || status == http.StatusNotFound {
+			deny()
+		} else {
+			unavailable()
+		}
+		return
+	}
+	expected := commonClient.CDCCaptureSubject{PrincipalID: req.PrincipalID, MembershipID: req.MembershipID, DefinitionHash: req.DefinitionHash}
+	if saved == nil || saved.TenantID != tenant || saved.TaskID != task || saved.ApplyIdentity != req.ApplyIdentity || saved.DefinitionHash != req.DefinitionHash || saved.Source.CaptureID != req.CaptureID || saved.Source.Generation != req.Generation || saved.Source.Subject != expected {
+		deny()
+		return
+	}
+	deadline, err := h.cdcSourceAuth.RenewCDCSourceLease(ctx, *saved)
+	if err != nil {
+		if errors.Is(err, commonapi.ErrForbidden) || errors.Is(err, commonapi.ErrUnauthorized) || errors.Is(err, commonapi.ErrNotFound) || errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged) {
+			deny()
+		} else {
+			unavailable()
+		}
+		return
+	}
+	if deadline == nil {
+		unavailable()
+		return
+	}
+	commonapi.RespondSuccess(c, commonClient.CDCSourceLease{ExpiresAt: deadline.UTC()})
 }

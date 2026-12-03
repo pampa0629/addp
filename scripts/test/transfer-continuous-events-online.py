@@ -246,6 +246,35 @@ def approve_cdc_target(approver, tenant, task_id, engine, target_name, *, namesp
     return result
 
 
+def cdc_source_lease_probe(tenant, task):
+    system, _ = API._tenant_service_client(os.environ, tenant, 'system')
+    transfer, _ = API._tenant_service_client(os.environ, tenant, 'transfer')
+    owner = API.GatewayClient(os.environ['TRANSFER_URL'], system.token, 30, name='TRANSFER_URL')
+    authorizer = API.GatewayClient(os.environ['SYSTEM_URL'], transfer.token, 30, name='SYSTEM_URL')
+    binding = owner.request('GET', f'{OWNER}/runtime/tasks/{task}/cdc-source', (200,)).payload
+    source = binding['source']
+    subject = source['subject']
+    request = {**{key: binding[key] for key in ('apply_identity', 'definition_hash')},
+               **{key: source[key] for key in ('capture_id', 'generation')},
+               **{key: subject[key] for key in ('principal_id', 'membership_id')}}
+    require(binding['tenant_id'] == tenant and binding['task_id'] == task and source['generation'] == 1,
+            'unexpected capture owner binding')
+
+    def check(expected, *, expires_at=None):
+        result = authorizer.request('POST', f'/api/v1/system/runtime/cdc-tasks/{task}/source-lease',
+                                    (expected,), request).payload
+        if expected == 403:
+            require('expires_at' not in result and 'connection_info' not in result, 'denied lease disclosed a result')
+            return
+        require(set(result) == {'expires_at'}, 'CDC renewal must return only its deadline')
+        deadline = datetime.fromisoformat(result['expires_at'].replace('Z', '+00:00'))
+        now = datetime.now(timezone.utc)
+        require(now < deadline <= now + timedelta(seconds=60), 'CDC lease exceeded its authorized window')
+        if expires_at is not None:
+            require(deadline == expires_at, 'CDC lease exceeded or changed the earlier Grant expiry')
+    return check
+
+
 def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint, revoke_source, grant_source):
     engine = int(os.environ['ADDP_ONLINE_CONTINUOUS_MYSQL_ENGINE_ID'])
     require(engine > 0 and engine != pg, 'distinct MySQL target engine required')
@@ -286,6 +315,8 @@ def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mu
     binding = cdc_capture_binding(tenant, task, pg, 1)
     state, original_session = cdc_source_session(binding)
     require(state == 'active', 'expected a live source replication session before revocation')
+    check_lease = cdc_source_lease_probe(tenant, task)
+    check_lease(200)
     revoke_source()
     revoked_at = time.monotonic()
     rejected = mutate(peer, path + '/resume', {}, (403,))
@@ -298,7 +329,18 @@ def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mu
         'elapsed_ms_since_revocation_response': round(1000 * (time.monotonic() - revoked_at)),
     }
     checkpoint()
+    check_lease(403)
+    expiry = (datetime.now(timezone.utc) + timedelta(seconds=20)).replace(microsecond=0)
+    grant_source(expiry)
+    check_lease(200, expires_at=expiry)
+    remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
+    if remaining > 0:
+        time.sleep(remaining)
+    check_lease(403)
+    revoke_source()
     grant_source()
+    check_lease(200)
+    report['checks'].append('cdc_source_lease_real_grant_renew_revoke_expire_restore')
     first = launch(task, 'resume')
     report['checks'].append('cdc_alternate_operator_denied_after_original_source_grant_revoked')
     require(physical('alter-cdc'), 'failed to change the owned source schema')
@@ -386,6 +428,7 @@ COMMIT;"""
             require(decision['target'] == target and decision['approval']['revision'] == revision
                     and decision['approval']['revoked_at'], 'revocation receipt differs')
         until(lambda: facts()[mode])
+        cdc_source_lease_probe(tenant, task)(200)
         wait_status(client, execution, 'running')
         require(verify('emit-mysql-' + mode), 'PostgreSQL source transaction failed')
         delivered = until(lambda: read_cdc_transaction(topic, offset, [('u', 1), ('d', deleted), ('c', inserted)]))
@@ -3003,14 +3046,14 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
     graceful = None
     source_grants = []
 
-    def grant_source(names):
+    def grant_source(names, expires_at=None):
         def remember(engine, request_id, path):
             source_grants.append((engine, request_id, path))
         REGISTRATION.initialize_exact_record_read_grants(
             preparer, client, tenant, [(pg, 'schema', 'public', name) for name in names],
             scan_preparation=True, cdc_target_approval=True, observe_manager_read=False,
             catalog_items=lambda path: client.request('GET', path, (200,), response_type=list).payload,
-            on_pending=remember)
+            on_pending=remember, expires_at=expires_at)
 
     def revoke_sources():
         for engine, request_id, _ in list(source_grants):
@@ -3092,7 +3135,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             phase('cdc_initial')
             grant_source(['continuous_source'])
             mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint,
-                                   revoke_sources, lambda: grant_source(['continuous_source']))
+                                   revoke_sources, lambda expires_at=None: grant_source(['continuous_source'], expires_at))
             phase('cleanup')
             return
         phase('source_catalog')

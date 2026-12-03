@@ -1242,6 +1242,89 @@
                 ]
             }
         },
+        "/runtime/tasks/{id}/cdc-source": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "System 回查原授权主体和捕获代次 | Read the recorded source subject and capture generation for System",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Task Approval"
+                ],
+                "summary": "回查当前捕获源 | Read the current CDC capture source",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCSourceBinding"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "transfer.cdc_source.read"
+                ]
+            }
+        },
         "/runtime/tasks/{id}/cdc-target": {
             "get": {
                 "security": [
@@ -3987,6 +4070,26 @@
                 },
                 "state": {
                     "type": "string"
+                }
+            }
+        },
+        "client.CDCSourceBinding": {
+            "type": "object",
+            "properties": {
+                "apply_identity": {
+                    "type": "string"
+                },
+                "definition_hash": {
+                    "type": "string"
+                },
+                "source": {
+                    "$ref": "#/definitions/client.CDCCaptureSource"
+                },
+                "task_id": {
+                    "type": "integer"
+                },
+                "tenant_id": {
+                    "type": "integer"
                 }
             }
         },

@@ -178,24 +178,63 @@ func (s *TaskService) ReadApprovedCDCTarget(ctx context.Context, tenant, id uint
 		if err != nil {
 			return err
 		}
-		var capture models.CaptureResource
-		err = tx.Where("tenant_id = ? AND task_id = ?", tenant, id).Order("generation DESC").Take(&capture).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		source, err := readCDCSourceBinding(tx, &task, spec)
+		if err != nil {
 			return err
 		}
-		source := client.CDCCaptureSource{Locator: spec.Source.Locator}
-		if capture.ID != 0 {
-			ref, err := spec.Source.EngineRef()
-			if err != nil || capture.SourceEngineID != ref.ID || capture.SourceIdentity != spec.Source.Locator {
-				return commonapi.ErrForbidden
-			}
-			source.CaptureID, source.Generation = capture.ID, capture.Generation
-			source.Provider, source.Database, source.Fingerprint = string(capture.SourceType), capture.SourceDatabase, capture.SourceConnectionFingerprint
-			if capture.Status != models.CaptureStatusStopped && capture.Status != models.CaptureStatusCleaning && capture.Status != models.CaptureStatusCleanupFailed {
-				source.Subject = client.CDCCaptureSubject{PrincipalID: capture.SourcePrincipalID, MembershipID: capture.SourceMembershipID, DefinitionHash: capture.SourceDefinitionHash}
-			}
+		result = client.ApprovedCDCTarget{Source: source, HasCapture: source.CaptureID != 0, TenantID: tenant, TaskID: id, DefinitionHash: expected.DefinitionHash, ApplyIdentity: expected.ApplyIdentity, EngineID: expected.EngineID, EngineVersion: row.EngineVersion, Namespace: parent.Path[0], Table: expected.TableName, Revision: row.Revision, ExpiresAt: row.ExpiresAt}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func readCDCSourceBinding(tx *gorm.DB, task *models.TransferTask, spec planner.DatabaseCDCTaskSpec) (client.CDCCaptureSource, error) {
+	var capture models.CaptureResource
+	err := tx.Where("tenant_id = ? AND task_id = ?", task.TenantID, task.ID).Order("generation DESC").Take(&capture).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return client.CDCCaptureSource{}, err
+	}
+	source := client.CDCCaptureSource{Locator: spec.Source.Locator}
+	if capture.ID != 0 {
+		ref, err := spec.Source.EngineRef()
+		if err != nil || capture.SourceEngineID != ref.ID || capture.SourceIdentity != spec.Source.Locator {
+			return client.CDCCaptureSource{}, commonapi.ErrForbidden
 		}
-		result = client.ApprovedCDCTarget{Source: source, HasCapture: capture.ID != 0, TenantID: tenant, TaskID: id, DefinitionHash: expected.DefinitionHash, ApplyIdentity: expected.ApplyIdentity, EngineID: expected.EngineID, EngineVersion: row.EngineVersion, Namespace: parent.Path[0], Table: expected.TableName, Revision: row.Revision, ExpiresAt: row.ExpiresAt}
+		source.CaptureID, source.Generation = capture.ID, capture.Generation
+		source.Provider, source.Database, source.Fingerprint = string(capture.SourceType), capture.SourceDatabase, capture.SourceConnectionFingerprint
+		if capture.Status == models.CaptureStatusRunning || capture.Status == models.CaptureStatusProvisioning || capture.Status == models.CaptureStatusFailed {
+			source.Subject = client.CDCCaptureSubject{PrincipalID: capture.SourcePrincipalID, MembershipID: capture.SourceMembershipID, DefinitionHash: capture.SourceDefinitionHash}
+		}
+	}
+	return source, nil
+}
+
+func (s *TaskService) ReadRunningCDCSource(ctx context.Context, tenant, id uint) (*client.CDCSourceBinding, error) {
+	var result client.CDCSourceBinding
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task models.TransferTask
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ? AND id = ?", tenant, id).Take(&task).Error; err != nil {
+			return err
+		}
+		spec, err := planner.ParseDatabaseCDCTaskSpec(task.Config)
+		if err != nil {
+			return commonapi.ErrForbidden
+		}
+		digest, err := task.DefinitionAuthorizationHash()
+		if err != nil {
+			return err
+		}
+		source, err := readCDCSourceBinding(tx, &task, spec)
+		if err != nil {
+			return err
+		}
+		if source.Subject.PrincipalID <= 0 || source.Subject.MembershipID <= 0 || source.Subject.DefinitionHash != digest {
+			return commonapi.ErrForbidden
+		}
+		result = client.CDCSourceBinding{TenantID: tenant, TaskID: id, ApplyIdentity: task.ApplyIdentity, DefinitionHash: digest, Source: source}
 		return nil
 	})
 	if err != nil {

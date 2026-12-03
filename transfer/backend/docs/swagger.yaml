@@ -193,6 +193,19 @@ definitions:
       state:
         type: string
     type: object
+  client.CDCSourceBinding:
+    properties:
+      apply_identity:
+        type: string
+      definition_hash:
+        type: string
+      source:
+        $ref: '#/definitions/client.CDCCaptureSource'
+      task_id:
+        type: integer
+      tenant_id:
+        type: integer
+    type: object
   client.ExecutionEngineAccessScope:
     properties:
       effects:
@@ -3594,6 +3607,61 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - transfer.production_receipt.read
+  /runtime/tasks/{id}/cdc-source:
+    get:
+      description: System 回查原授权主体和捕获代次 | Read the recorded source subject and capture
+        generation for System
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.CDCSourceBinding'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 回查当前捕获源 | Read the current CDC capture source
+      tags:
+      - Task Approval
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - transfer.cdc_source.read
   /runtime/tasks/{id}/cdc-target:
     get:
       description: System 按租户和任务回查当前有效的目标 | Read the current target approval for System
