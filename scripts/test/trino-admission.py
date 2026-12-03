@@ -255,10 +255,43 @@ class Probe:
         assert trino_info["nodeVersion"]["version"] == "484", trino_info
         join_id, rows = self.query(JOIN)
         assert rows == ROWS, rows
-        join_checks = self.assert_reads(
-            join_id, ("pg_source", "public", "orders", frozenset({"id", "amount", "customer_id"}), True),
+        joined_sources = (
+            ("pg_source", "public", "orders", frozenset({"id", "amount", "customer_id"}), True),
             ("mysql_source", "addp_test", "customers", frozenset({"id", "label"}), True),
         )
+        join_checks = self.assert_reads(join_id, *joined_sources)
+        preparation_id, prepared = self.query("EXPLAIN (TYPE VALIDATE) " + JOIN)
+        assert preparation_id != join_id and prepared == [[True]], prepared
+        preparation_checks = self.assert_reads(preparation_id, *joined_sources)
+        slow_sql = "SELECT held FROM mysql_source.addp_test.slow_read"
+        # Use MySQL's statement log only on this disposable server. The
+        # 45-second view expression provides a second witness for data access.
+        self.sql(MY_SQL, "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON;")
+        try:
+            started = time.monotonic()
+            slow_prepare_id, prepared = self.query("EXPLAIN (TYPE VALIDATE) " + slow_sql)
+            duration_ms = round((time.monotonic() - started) * 1000)
+            assert prepared == [[True]] and duration_ms < 15000, (prepared, duration_ms)
+            slow_checks = self.assert_reads(slow_prepare_id, (
+                "mysql_source", "addp_test", "slow_read", frozenset({"held"}), True,
+            ))
+            content_reads = self.sql(MY_SQL, """
+                SELECT COUNT(*) FROM mysql.general_log
+                WHERE user_host LIKE 'reader[reader]%'
+                  AND command_type IN ('Query', 'Execute')
+                  AND LOWER(REPLACE(argument, '`', '')) REGEXP
+                      '^[[:space:]]*select.*from[[:space:]]+(addp_test[.])?slow_read([[:space:]]|$)';
+            """)
+            assert content_reads == "0", content_reads
+        finally:
+            self.sql(MY_SQL, "SET GLOBAL general_log=OFF;")
+        save_json(self.output / "preparation.json", {
+            "execution_query_id": join_id,
+            "validation_read_checks": preparation_checks,
+            "slow_view_read_checks": slow_checks,
+            "slow_view_validation_ms": duration_ms,
+            "mysql_slow_view_content_statements": int(content_reads),
+        })
         _, rows = self.query("SELECT id FROM pg_source.public.orders WHERE id > 0")
         assert rows == [[9007199254740993]], rows
         denied, rows = self.query("SELECT id FROM pg_source.public.orders WHERE restricted > 0",
@@ -286,7 +319,7 @@ class Probe:
             "LOCK TABLES customers WRITE;", "UNLOCK TABLES;",
         )
         mysql_running = self.cancel(
-            "SELECT held FROM mysql_source.addp_test.slow_read", MY_SQL,
+            slow_sql, MY_SQL,
             "SELECT CONCAT(ID, ':', STATE) FROM information_schema.PROCESSLIST WHERE USER='reader' "
             "AND STATE='User sleep' AND INFO LIKE '%slow_read%';",
         )
