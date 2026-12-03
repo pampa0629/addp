@@ -54,6 +54,17 @@ def system_source_receipt(page, node):
     return {key: observation[key] for key in ("node", "sampled_at", "received_at", "complete")}
 
 
+def log_reader(work, phase, bootstrap):
+    admin_file = work / "upgrade-log-reader.json"
+    if phase == "upgraded":
+        return json.loads(admin_file.read_text())
+    admin = bootstrap(work, return_system_admin=True)
+    if phase == "source":
+        with open(admin_file, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+            json.dump(admin, stream)
+    return admin
+
+
 def verify_upgrade(source_runtime, target_runtime, old, new, recovered):
     assert source_runtime["release_commit"] != target_runtime["release_commit"], "source and target releases match"
     assert source_runtime["system_image"] != target_runtime["system_image"], "System image did not change"
@@ -79,14 +90,7 @@ def verify(work, artifacts, origin, endpoint, proxy, phase="install"):
     s3 = Minio(endpoint, access_key=os.environ["LOKI_S3_ACCESS_KEY"], secret_key=os.environ["LOKI_S3_SECRET_KEY"],
                region="us-east-1", secure=False)
     bootstrap = runpy.run_path(str(ROOT / "system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py"))
-    admin_file = work / "upgrade-log-reader.json"
-    if phase == "upgraded":
-        admin = json.loads(admin_file.read_text())
-    else:
-        admin = bootstrap["main"](work, return_system_admin=True)
-        if phase == "source":
-            with admin_file.open("x", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
-                json.dump(admin, stream)
+    admin = log_reader(work, phase, bootstrap["main"])
     identity = import_module("scripts.test.platform-node-metrics-online")
     keys = ("LOG_READER_USERNAME", "LOG_READER_PASSWORD", "LOG_READER_TOTP")
     os.environ.update(zip(keys, admin))

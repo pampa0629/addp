@@ -430,6 +430,25 @@ esac""",
                       {"message": json.dumps(dict(message, status=403))}):
             self.assertIsNone(observer.completed_event([dict(event, **wrong)], "instance", "request", "node"))
 
+    def test_upgrade_reader_reuses_private_source_credentials_after_bootstrap_closes(self):
+        observer = importlib.import_module("scripts.test.full-alternative-logs-online")
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            credentials = ["fixture-reader", "fixture-password", "fixture-totp"]
+            bootstrap = Mock(return_value=credentials)
+            old_mask = os.umask(0)
+            try:
+                self.assertEqual(observer.log_reader(work, "source", bootstrap), credentials)
+            finally:
+                os.umask(old_mask)
+            path = work / "upgrade-log-reader.json"
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(observer.log_reader(work, "upgraded", bootstrap), credentials)
+            bootstrap.assert_called_once_with(work, return_system_admin=True)
+            with self.assertRaises(FileExistsError):
+                observer.log_reader(work, "source", Mock(return_value=["other"]))
+            self.assertEqual(json.loads(path.read_text()), credentials)
+
     def test_full_logs_upgrade_requires_original_event_and_distinct_instance(self):
         observer = importlib.import_module("scripts.test.full-alternative-logs-online")
         runtime = dict(release_commit="before", system_image="old", central_logs={"node": "same-node"},
