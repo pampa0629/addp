@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_ONLINE_SUITES=raster-sample-lines-persistence
 # ADDP_ONLINE_RUNNER=github-hosted-linux-x86_64
-# Independent vector point sampling GeoPackage persistence; the original Raster T4 and budget are unchanged.
+# Independent hosted line sampling GeoPackage persistence.
 set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(cd "$SCRIPT_DIR/../.." && pwd -P)
@@ -31,6 +31,7 @@ stop_online_fixture() {
   return "$status"
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
+export MANAGER_SERVICE_CLIENT_SECRET="$(openssl rand -hex 32)"
 export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600
 export ADDP_ONLINE_TEST_RUN_ID="raster-sample-lines-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 export MONITOR_URL=http://127.0.0.1:8100 SECURITY_URL=http://127.0.0.1:8194
@@ -39,7 +40,7 @@ registry_owned=1
 run_logged docker run -d --name addp-raster-sample-lines-registry --label "com.addp.online-runtime=$ONLINE_SUITE" -p 127.0.0.1:5001:5000 registry:2
 for attempt in $(seq 1 30); do
   if curl -fsS http://127.0.0.1:5001/v2/ >/dev/null; then break; fi
-  [ "$attempt" -lt 30 ] || fail 'point-sampling registry readiness timed out'
+  [ "$attempt" -lt 30 ] || fail 'line-sampling registry readiness timed out'
   sleep 1
 done
 run_logged docker pull python:3.11-slim
@@ -53,7 +54,7 @@ hosted_start_native_modules -security -develop -manager -monitor
 start_online_geopython_runtime "$RUNTIME_TAG"
 run_logged python3 business/scripts/online-raster-sample-lines-fixture.py seed
 # Reuse the existing ordinary raster identity and its exact twelve permissions.
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-sample-points-persistence --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 run_logged python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/raster-sample-lines-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
 source "$ENGINE_RESULT_ENV"

@@ -107,8 +107,9 @@ def node_diagnostic(problem, dag):
             'reason': 'operator_raster_sample_' + cause, 'operator': operator}
 
 
-class PointFilePublication:
-    def __init__(self, env, consumer, tenant, principal, engine, directory, remaining, cleanup_remaining):
+class SamplingFilePublication:
+    def __init__(self, env, consumer, tenant, principal, engine, directory, remaining, cleanup_remaining, fixture_scope):
+        self.fixture = fixture_scope
         issuer = raster.GatewayClient(env['GATEWAY_URL'], env['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'], 30)
         self.issuer = BudgetClient(issuer, remaining)
         self.consumer = consumer
@@ -126,7 +127,7 @@ class PointFilePublication:
         self.write()
 
     def write(self):
-        (self.directory/'raster-sample-points-publication.json').write_bytes(encoded(self.evidence))
+        (self.directory/f'{self.fixture.PREFIX}-publication.json').write_bytes(encoded(self.evidence))
 
     def pending(self, rows):
         self.evidence['pending'] = rows
@@ -146,7 +147,7 @@ class PointFilePublication:
         self.write()
         for name in scopes:
             self.evidence['source_grants'][name] = self.grants.grant(
-                self.engine, name, file_format='tiff' if name in fixture.RASTERS else 'geopackage')
+                self.engine, name, file_format='tiff' if name in self.fixture.RASTERS else 'geopackage')
             self.file_fingerprints[name] = self.evidence['source_grants'][name]['item_fingerprint']
             self.write()
         return scan
@@ -216,7 +217,7 @@ class PointFilePublication:
         binding = {'id': item_id, 'tenant_id': self.tenant, 'engine_id': self.engine,
                    'full_name': name, 'item_type': 'file', 'fingerprint': fingerprint,
                    'scanned_depth': depth, 'scanned_at': visible.get('scanned_at')}
-        format_name = 'tiff' if name in fixture.RASTERS else 'geopackage'
+        format_name = 'tiff' if name in self.fixture.RASTERS else 'geopackage'
         descriptor = {'layout': 'single', 'format': format_name,
                       'data_type': 'media' if format_name == 'tiff' else 'container'}
         attrs = obj(visible.get('attributes'), 'ordinary User Meta attributes')
@@ -368,7 +369,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         engine = positive(env['ADDP_ONLINE_RASTER_SAMPLE_POINTS_NFS_ENGINE_ID'], 'NFS engine')
         scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
         principal = int(identity['principal_id'])
-        publication = PointFilePublication(env, client, tenant, principal, engine, directory, remaining, cleanup_remaining)
+        publication = SamplingFilePublication(env, client, tenant, principal, engine, directory, remaining, cleanup_remaining, fixture)
         scan = publication.prepare(scopes)
         items = {name: support.find_fixture_item(client, engine, name, 'point sampling source') for name in fixture.SOURCES}
         sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}

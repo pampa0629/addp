@@ -22,6 +22,16 @@ class HostedApprovedHostedGateTest(base.HostedContourGateTest):
         subprocess.run(['git','add','.'],cwd=self.host.repository,check=True)
         subprocess.run(['git','commit','-qm','owned lineage observer fixture'],cwd=self.host.repository,check=True)
 
+    def test_existing_isolated_approver_precedes_business(self):
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        trace = self.host.trace.read_text()
+        command = '--suite raster-sample-points-persistence --wait-protection-owners develop,manager'
+        self.assertIn(command, trace)
+        self.assertNotIn('--suite raster-workflow', trace)
+        self.assertLess(trace.index(command), trace.index('make:test-online'))
+        self.assertFalse(self.host.secrets.exists())
+
     def test_observer_prepare_failure_cleans_before_business(self):
         result=self.run_gate(ADDP_TEST_OBSERVER_FAIL='1')
         self.assertNotEqual(result.returncode,0)
