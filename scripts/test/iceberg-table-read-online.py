@@ -15,6 +15,10 @@ SUITE = "iceberg-table-read"
 PERMISSIONS = {"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read",
                "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
 FULL_NAME = "science/observations"
+BUCKET = "lake-fixture"
+SINGLE_FILES = {"warehouse-neighbor/customers.parquet", "warehouse-neighbor/sales.parquet"}
+DATASET = "parquet-dataset"
+PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
 
 
 def check(condition, message):
@@ -65,6 +69,63 @@ def context(session, tenant):
     return data["principal"]["id"], data["authorization"]["role_assignments"]
 
 
+def parquet_inventory():
+    objects = [json.loads(line) for line in sys.stdin]
+    check(all(entry["status"] == "success" for entry in objects), "MinIO object inventory failed")
+    parquet = {entry["key"] for entry in objects if entry["key"].endswith(".parquet") and entry["size"] > 0}
+    table = read("table.json")
+    data_prefix = table["metadata"].removeprefix(f"s3://{BUCKET}/").split("/metadata/")[0] + "/data/"
+    ice_files = {key for key in parquet if key.startswith(data_prefix)}
+    check(bool(ice_files) and parquet == SINGLE_FILES | PARTS | ice_files,
+          f"unexpected physical Parquet inventory: {sorted(parquet)}")
+    write("parquet-inventory.json", {"independent": sorted(SINGLE_FILES), "dataset_parts": sorted(PARTS),
+                                      "iceberg_data_files": sorted(ice_files)})
+
+
+def scan_parquet(admin, store, catalog, catalog_scan):
+    # Authorization inventory is engine-wide for the qualified tenant administrator.
+    # It includes identities without a consumer DataItem grant.
+    scan = API.wait_for_scan(admin, store, time.monotonic() + 180)
+    store_path = f"/api/v1/system/engines/{store}/data-items"
+    listed = admin.request("GET", store_path, (200,)).payload
+    inventory = read("parquet-inventory.json")
+    layouts = {f"{BUCKET}/{key}": "single" for key in inventory["independent"]}
+    layouts[f"{BUCKET}/{DATASET}"] = "whole"
+    items = {item["full_name"]: item for item in listed["data"]}
+    check(listed["total"] == len(listed["data"]) == len(layouts) and items.keys() == layouts.keys(),
+          f"unexpected MinIO DataItem identities: {sorted(items)} (total={listed['total']})")
+
+    catalog_items = admin.request("GET", f"/api/v1/system/engines/{catalog}/data-items", (200,)).payload
+    check(catalog_items["total"] == 1 and
+          [(item["full_name"], item["item_type"]) for item in catalog_items["data"]] == [(FULL_NAME, "table")],
+          "Iceberg Catalog must contain exactly the native table")
+
+    data_items = []
+    for name, layout in sorted(layouts.items()):
+        item = items[name]
+        fingerprint = hashlib.sha256(f"{store}:{name}".encode()).hexdigest()
+        check(item["item_type"] == "object" and item["item_fingerprint"] == fingerprint,
+              f"invalid MinIO DataItem identity for {name}")
+        facts = admin.request("GET", f"{store_path}/{fingerprint}/authorization-facts", (200,)).payload
+        boundary = facts["boundary"]
+        check(facts["basis_state"] == "complete" and facts["full_name"] == name and boundary["layout"] == layout,
+              f"invalid {layout} authorization facts for {name}")
+        if layout == "whole":
+            metadata = boundary["metadata_target"]
+            scope = facts["whole_table_read"]["scope"]
+            check(metadata["data_type"] == "table" and metadata["format"] == scope["format"] == "parquet" and
+                  scope["root"]["segments"][-1] == {"term": "prefix", "kind": "prefix", "name": DATASET},
+                  "Parquet dataset did not get one table scope at the partition root")
+        else:
+            check(facts["native_object_format"] == "parquet", f"invalid standalone Parquet format for {name}")
+        data_items.append({"full_name": name, "layout": layout, "format": "parquet", "fingerprint": fingerprint})
+    write("parquet-scan.json", {"minio_engine_id": store, "minio_scan": scan,
+                               "iceberg_engine_id": catalog, "iceberg_scan": catalog_scan,
+                               "objects": inventory, "minio_data_items": data_items,
+                               "iceberg_table": FULL_NAME, "iceberg_data_items": catalog_items["total"]})
+    print("Verified MinIO: two independent Parquet items, one partitioned Parquet item, no Iceberg duplicate")
+
+
 def prepare():
     tenant = int(os.environ["ADDP_ONLINE_TEST_TENANT_ID"])
     check(tenant > 1, "nondefault tenant required")
@@ -98,6 +159,7 @@ def prepare():
                 "item_type": "table", "basis_state": "complete", "item_fingerprint": fingerprint,
                 "boundary": {"layout": "single", "native_target": target}}
     check(all(facts.get(k) == v for k, v in expected.items()), "scanned table differs from the warehouse fixture")
+    scan_parquet(admin, store, engine, scan)
     command = str(uuid.uuid4())
     check_path = "/api/v1/system/engine-access/read-observations/current-source"
     user.request("POST", check_path, (403,), {"targets": [target]})
@@ -137,6 +199,8 @@ def main():
     mode, = sys.argv[1:]
     if mode == "compose":
         compose()
+    elif mode == "inventory":
+        parquet_inventory()
     elif mode == "storage":
         write("storage.json", {"catalog_uri": os.environ["POLARIS_TEST_URI"] + "/api/catalog", "connection": {
             "endpoint": os.environ["POLARIS_TEST_STORAGE_ENDPOINT"].removeprefix("http://"),
@@ -156,6 +220,7 @@ def main():
         evidence = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]) / "iceberg-browser.json"
         receipt = json.loads(evidence.read_text())
         receipt["spark"]["application_id"] = app["id"]
+        receipt["parquet_scan"] = read("parquet-scan.json")
         evidence.write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))
     else:

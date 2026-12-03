@@ -1,3 +1,4 @@
+import hashlib
 import importlib
 import io
 import json
@@ -5,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -32,7 +34,8 @@ class IcebergHostedTest(unittest.TestCase):
         dispatcher = importlib.import_module("scripts.test.online-gate")
         spark = importlib.import_module("scripts.test.spark-online-evidence")
         app = {"id": "app-20261203031149-0000", "name": "ADDP Iceberg table read", "state": "FINISHED"}
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory, ADDP_ONLINE_SECRET_DIR=directory):
+            runner.write("parquet-scan.json", {"iceberg_data_items": 1})
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403}))
 
@@ -47,6 +50,53 @@ class IcebergHostedTest(unittest.TestCase):
             report = dispatcher._parse_stage_report("scenario", output.getvalue())
             self.assertEqual(report, json.loads(evidence.read_text()))
             self.assertEqual(report["spark"], {"rows": 41, "application_id": app["id"]})
+            self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
+
+    def test_scan_rejects_any_extra_storage_data_item(self):
+        bucket = runner.BUCKET
+        independent = sorted(runner.SINGLE_FILES)
+        dataset = f"{bucket}/{runner.DATASET}"
+        expected_names = [f"{bucket}/{key}" for key in independent] + [dataset]
+        warehouse_member = "warehouse/science/observations/data/fixture.parquet"
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            runner.write("table.json", {"metadata": f"s3://{bucket}/warehouse/science/observations/metadata/test.json"})
+            source = runner.SINGLE_FILES | runner.PARTS | {warehouse_member}
+            listing = '\n'.join(json.dumps({"key": name, "status": "success", "size": 150}) for name in source)
+            with patch.object(sys, "stdin", io.StringIO(listing)):
+                runner.parquet_inventory()
+            for duplicate in [None, f"{bucket}/{warehouse_member}", f"{bucket}/{min(runner.PARTS)}"]:
+                with self.subTest(duplicate=duplicate):
+                    names = expected_names + ([duplicate] if duplicate else [])
+                    data = [{"full_name": name, "item_type": "object",
+                             "item_fingerprint": hashlib.sha256(f"17:{name}".encode()).hexdigest()} for name in names]
+
+                    def request(_method, path, _status):
+                        if path.endswith("/17/data-items"):
+                            return SimpleNamespace(payload={"total": len(data), "data": data})
+                        if path.endswith("/22/data-items"):
+                            return SimpleNamespace(payload={"total": 1, "data": [
+                                {"full_name": runner.FULL_NAME, "item_type": "table"}]})
+                        item = next(item for item in data if f"/{item['item_fingerprint']}/" in path)
+                        name = item["full_name"]
+                        boundary = {"layout": "whole" if name == dataset else "single"}
+                        facts = {"full_name": name, "basis_state": "complete", "boundary": boundary,
+                                 "native_object_format": "parquet"}
+                        if name == dataset:
+                            boundary["metadata_target"] = {"data_type": "table", "format": "parquet"}
+                            scope = {"format": "parquet", "root": {"segments": [
+                                {"term": "prefix", "kind": "prefix", "name": runner.DATASET}]}}
+                            facts["whole_table_read"] = {"scope": scope}
+                        return SimpleNamespace(payload=facts)
+
+                    with patch.object(runner.API, "wait_for_scan", return_value="minio-scan"):
+                        if duplicate:
+                            with self.assertRaisesRegex(RuntimeError, "unexpected MinIO DataItem identities"):
+                                runner.scan_parquet(SimpleNamespace(request=request), 17, 22, "iceberg-scan")
+                        else:
+                            runner.scan_parquet(SimpleNamespace(request=request), 17, 22, "iceberg-scan")
+                            evidence = runner.read("parquet-scan.json")
+                            self.assertEqual(len(evidence["minio_data_items"]), 3)
+                            self.assertEqual(evidence["objects"]["iceberg_data_files"], [warehouse_member])
 
     def test_manual_dispatch_registration(self):
         registry = importlib.import_module("scripts.test.online-gate")

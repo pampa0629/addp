@@ -1,5 +1,7 @@
-"""Create the 41 known rows in the disposable warehouse before granting any user access."""
+"""Seed the disposable Iceberg table and real Parquet scan inputs."""
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from pyspark.sql import SparkSession
 
 catalog = "spark.sql.catalog.lake"
@@ -16,5 +18,21 @@ spark = (SparkSession.builder.master("local[2]").appName("Iceberg table fixture"
 try:
     spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(1, 42, 1, 1)")
     assert spark.table("lake.science.observations").count() == 41
+
+    files = {
+        "sales": "warehouse-neighbor/sales.parquet",
+        "customers": "warehouse-neighbor/customers.parquet",
+        "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
+        "second": "parquet-dataset/day=2026-12-02/part-001.parquet",
+    }
+    sample = spark.createDataFrame([(name, f"sample-{name}") for name in files], ["source", "station"])
+    with TemporaryDirectory() as work:
+        partitions = Path(work, "partitions")
+        sample.coalesce(1).write.partitionBy("source").parquet(str(partitions))
+        for name, key in files.items():
+            source, = (partitions / f"source={name}").glob("*.parquet")
+            target = Path("/tmp/addp-parquet-scan", key)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(target)
 finally:
     spark.stop()

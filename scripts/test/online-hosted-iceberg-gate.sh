@@ -69,6 +69,11 @@ print("Fixture writer failed:", sorted(set(re.findall(r"\b[\w.]+(?:Exception|Err
   exit 1
 fi
 echo 'Iceberg fixture contains 41 rows'
+compose cp spark-master:/tmp/addp-parquet-scan "$ADDP_ONLINE_SECRET_DIR/parquet"
+compose cp "$ADDP_ONLINE_SECRET_DIR/parquet" minio:/tmp/addp-parquet-scan
+compose exec -T minio mc cp --recursive /tmp/addp-parquet-scan/ fixture/lake-fixture/ >/dev/null
+compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |
+  python3 -m scripts.test.iceberg-table-read-online inventory
 # Discard the warehouse bootstrap identity before launching platform services.
 unset POLARIS_BOOTSTRAP_SECRET POLARIS_DB_PASSWORD POLARIS_STORAGE_ACCESS_KEY POLARIS_STORAGE_SECRET_KEY
 python3 -m scripts.test.iceberg-table-read-online storage
