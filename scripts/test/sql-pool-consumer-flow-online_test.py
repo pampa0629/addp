@@ -16,6 +16,39 @@ CI = import_module("scripts.ci.check-online-ci-registration")
 
 
 class SQLPoolEvidenceTest(unittest.TestCase):
+    def test_preview_load_nearest_rank_p95_and_rate_include_drained_requests(self):
+        workers = [[[i * 1_000_000, i * 1_000_000 + 1000, "ok"] for i in range(18)],
+                   [[0, 10_000, "http_504_timeout"], [59_000_000, 61_000_000, "client_timeout"]]]
+        stats = POOL.preview_load_metrics(workers)
+        self.assertEqual(stats, {"peak_in_flight": 2, "attempts": 20, "success": 18, "elapsed_ms": 61_000,
+                                 "success_per_minute": 17.7, "p95_ms": 10, "timeouts": 2,
+                                 "timeout_reasons": {"http_504_timeout": 1, "client_timeout": 1}, "other_errors": {}})
+
+    def test_preview_load_drains_concurrent_requests_and_keeps_their_timings(self):
+        import time
+        def preview():
+            time.sleep(0.01)
+            return "ok"
+        workers = POOL.preview_load_stage(2, preview, seconds=0.06)
+        stats = POOL.preview_load_metrics(workers)
+        self.assertEqual(stats["peak_in_flight"], 2)
+        self.assertTrue(all(worker and worker[-1][1] >= 59_999 for worker in workers))
+        self.assertTrue(all(0 <= start < 60_000 and end > start for worker in workers for start, end, _ in worker))
+        self.assertEqual(stats["success"], sum(map(len, workers)))
+
+    def test_preview_benchmark_requires_the_expected_row_and_classifies_timeouts(self):
+        reader = Mock()
+        rows = [{"id": 7, "label": "sample"}]
+        for status, data, want in [(200, {"preview_type": "table", "data": {"rows": rows}}, "ok"),
+                                   (200, {"preview_type": "table", "data": {"rows": []}}, "wrong_sample"),
+                                   (403, {}, "http_403"), (504, {}, "http_504_timeout")]:
+            reader.request.return_value = Mock(status=status, payload=data)
+            self.assertEqual(POOL.benchmark_preview(reader, "/preview", rows), want)
+        def timeout(*_):
+            raise POOL.SUPPORT.SuiteError("transport failed") from TimeoutError()
+        reader.request.side_effect = timeout
+        self.assertEqual(POOL.benchmark_preview(reader, "/preview", rows), "client_timeout")
+
     def test_mysql_node_grant_requires_real_selects_only_for_allowed_tables(self):
         runner = import_module("scripts.test.security-mysql-owner-protection-online")
         for fault in ("", "missing allowed SELECT", "revoked SELECT", "unrelated denial"):

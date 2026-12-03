@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 import json
 import os
@@ -11,6 +12,8 @@ import re
 import secrets
 import subprocess
 import time
+from threading import Barrier, Event
+from urllib.parse import urlencode
 import uuid
 
 SUPPORT = import_module("scripts.test.security-transfer-protection-online")
@@ -323,7 +326,7 @@ def configure_cold(private, artifacts, run_id):
         original = operator.request("GET", path, (200,)).payload
         secret = json.loads((private / f"{engine}-credentials.json").read_text())["warm"]
         info = dict(original["connection_info"], user=PREWARM_READER, password=secret,
-                    pool_initial_conns=2, pool_max_idle_conns=2, pool_prewarm_validation="select_1")
+                    pool_initial_conns=2, pool_max_idle_conns=2, pool_max_open_conns=2, pool_prewarm_validation="select_1")
         saved = operator.request("PUT", path, (200,), {"version": original["version"], "connection_info": info}).payload
         require(operator.request("POST", path + "/test", (200,)).payload.get("success") is True,
                 "cold-start source connection test failed")
@@ -549,6 +552,18 @@ def mysql_log_contract():
     return facts
 
 
+def mysql_content_counts(reader):
+    content_only = "AND CONVERT(argument USING utf8mb4) LIKE '%`label`%'" if reader == PREWARM_READER else ""
+    logged = sql("mysql", f"""SELECT thread_id, COUNT(*) FROM mysql.general_log
+        WHERE SUBSTRING_INDEX(user_host, '[', 1) = '{reader}' AND command_type IN ('Query','Execute')
+        AND BINARY argument <> BINARY 'SELECT 1 FROM `{DATABASE}`.`{TABLE}` LIMIT 0'
+        AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '^[[:space:]]*(select|with)[[:space:]]'
+        AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '[[:space:]]from[[:space:]]+(`?{DATABASE}`?[.])?`?{TABLE}`?([^a-z_0-9]|$)'
+        {content_only}
+        GROUP BY thread_id;""").stdout
+    return dict(tuple(map(int, line.split())) for line in logged.splitlines())
+
+
 def observe(engine, run_id, reader=READER):
     require(reader in (*READERS, PREWARM_READER), "unknown SQL pool fixture reader")
     source = fixture_identity(engine, run_id)
@@ -569,15 +584,7 @@ def observe(engine, run_id, reader=READER):
             active = sql(engine, f"SELECT pid FROM pg_stat_activity WHERE usename='{reader}';").stdout.split()
     else:
         log_contract = mysql_log_contract()
-        content_only = "AND CONVERT(argument USING utf8mb4) LIKE '%`label`%'" if reader == PREWARM_READER else ""
-        logged = sql(engine, f"""SELECT thread_id, COUNT(*) FROM mysql.general_log
-            WHERE SUBSTRING_INDEX(user_host, '[', 1) = '{reader}' AND command_type IN ('Query','Execute')
-            AND BINARY argument <> BINARY 'SELECT 1 FROM `{DATABASE}`.`{TABLE}` LIMIT 0'
-            AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '^[[:space:]]*(select|with)[[:space:]]'
-            AND LOWER(CONVERT(argument USING utf8mb4)) REGEXP '[[:space:]]from[[:space:]]+(`?{DATABASE}`?[.])?`?{TABLE}`?([^a-z_0-9]|$)'
-            {content_only}
-            GROUP BY thread_id;""").stdout
-        counts = dict(tuple(map(int, line.split())) for line in logged.splitlines())
+        counts = mysql_content_counts(reader)
         if reader == PREWARM_READER:
             validated = set(map(int, sql(engine, f"""SELECT DISTINCT thread_id FROM mysql.general_log
                 WHERE SUBSTRING_INDEX(user_host, '[', 1) = '{reader}' AND command_type IN ('Query','Execute')
@@ -1090,6 +1097,126 @@ def process_identity():
     return identity
 
 
+def preview_load_metrics(workers):
+    requests = [record for worker in workers for record in worker]
+    elapsed = max(end for _, end, _ in requests)
+    latencies = sorted(end - start for start, end, _ in requests)
+    outcomes = Counter(result for _, _, result in requests)
+    peak = active = 0
+    for _, change in sorted((instant, change) for start, end, _ in requests
+                            for instant, change in ((start, 1), (end, -1))):
+        active += change
+        peak = max(peak, active)
+    successes = outcomes.pop("ok", 0)
+    timeouts = {key: outcomes.pop(key) for key in list(outcomes) if key.endswith("_timeout")}
+    return {"peak_in_flight": peak, "attempts": len(requests), "success": successes, "elapsed_ms": elapsed / 1000,
+            "success_per_minute": round(successes * 60_000_000 / elapsed, 2),
+            "p95_ms": latencies[(95 * len(requests) + 99) // 100 - 1] / 1000,
+            "timeouts": sum(timeouts.values()), "timeout_reasons": timeouts, "other_errors": dict(outcomes)}
+
+
+def preview_load_stage(concurrency, preview, seconds=60):
+    # Start all closed-loop workers together. Include outstanding requests in
+    # the duration and latency distribution when the submission window ends.
+    origin = 0
+    def start_clock():
+        nonlocal origin
+        origin = time.monotonic_ns()
+    ready = Barrier(concurrency, action=start_clock)
+    stopped = Event()
+
+    def worker():
+        records = []
+        ready.wait()
+        while not stopped.is_set():
+            start = (time.monotonic_ns() - origin) // 1000
+            if start >= seconds * 1_000_000:
+                break
+            outcome = preview()
+            end = (time.monotonic_ns() - origin) // 1000
+            records.append([start, end, outcome])
+            if outcome != "ok" and not outcome.endswith("_timeout"):
+                stopped.set()
+        return records
+
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        jobs = [executor.submit(worker) for _ in range(concurrency)]
+        return [job.result() for job in jobs]
+
+
+def benchmark_preview(consumer, path, expected_rows):
+    try:
+        response = consumer.request("GET", path, range(200, 600))
+    except SUPPORT.SuiteError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, TimeoutError) or isinstance(getattr(cause, "reason", None), TimeoutError):
+            return "client_timeout"
+        return "transport_or_response_error"
+    if response.status in (408, 504):
+        return f"http_{response.status}_timeout"
+    if response.status != 200:
+        return f"http_{response.status}"
+    body = response.payload
+    if (isinstance(body, dict) and body.get("preview_type") == "table"
+            and isinstance(body.get("data"), dict) and body["data"].get("rows") == expected_rows):
+        return "ok"
+    return "wrong_sample"
+
+
+def run_preview_load(expected, startup, artifacts):
+    consumer = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    consumer.timeout = 70  # Allow the native 55-second budget to report HTTP 504 first.
+    context = consumer.request("GET", "/api/v1/system/auth/context", (200,)).payload
+    require(context["principal"]["id"] == expected["principal_id"] and
+            context["context"]["tenant_id"] == expected["tenant_id"], "wrong load-test identity")
+    summary = {"run_id": expected["run_id"], "schema_version": "addp.manager-preview-load/v1", "cases": []}
+    for sample in expected["cases"]:
+        engine = sample["engine_type"]
+        saved = startup["cases"][engine]
+        require(saved["engine_id"] == sample["engine_id"] and saved["stopped"]["source_identity"] == sample["source_identity"],
+                "load benchmark source differs from the configured cold-start engine")
+        path = "/api/v1/manager/preview?" + urlencode({"locator": sample["locator"], "page": 1, "page_size": 20})
+        def preview():
+            return benchmark_preview(consumer, path, [{"id": 7, "label": sample["sample"]}])
+        deadline = time.monotonic() + 45
+        while True:
+            state = observe(engine, expected["run_id"], PREWARM_READER)
+            ids = state["idle_ids"]
+            if len(ids) == 2 and ids == state["active_ids"] == state["validated_idle_ids"]:
+                break
+            require(time.monotonic() < deadline, f"{engine} did not prewarm both native connections")
+            time.sleep(1)
+        require(preview() == "ok", f"{engine} warm-up preview failed")
+        previous = mysql_content_counts(PREWARM_READER) if engine == "mysql" else {}
+        for concurrency in (1, 2, 4, 8):
+            since = time.time_ns()
+            workers = preview_load_stage(concurrency, preview)
+            metrics = preview_load_metrics(workers)
+            if engine == "postgresql":
+                since_arg = f"{since // 10**9}.{since % 10**9:09d}"
+                result = docker("logs", "--since", since_arg, container(engine))
+                reads = pg_statement_counts(result.stdout + "\n" + result.stderr, PREWARM_READER)
+            else:
+                counts = mysql_content_counts(PREWARM_READER)
+                reads = {key: value - previous.get(key, 0) for key, value in counts.items() if value != previous.get(key, 0)}
+                previous = counts
+            report = {"engine": engine, "engine_id": sample["engine_id"], "version": saved["version"],
+                      "source_identity": sample["source_identity"], "pool_max_open": 2, "warm_ids": ids,
+                      "window_seconds": 60, "concurrency": concurrency, "content_reads": reads, **metrics}
+            (artifacts / f"manager-preview-load-{engine}-{concurrency}.json").write_text(json.dumps(
+                {"run_id": expected["run_id"], **report, "workers_us": workers}, separators=(",", ":")))
+            print(json.dumps(report), flush=True)
+            require(metrics["peak_in_flight"] == concurrency and metrics["elapsed_ms"] >= 59_999
+                    and metrics["success"] and not metrics["other_errors"],
+                    f"{engine} load at {concurrency} had a non-timeout failure or no successful preview")
+            require(set(reads) <= set(ids) and metrics["success"] <= sum(reads.values()) <= metrics["attempts"],
+                    f"{engine} load at {concurrency} did not match content reads on the warmed pool")
+            summary["cases"].append(report)
+        require(preview() == "ok", f"{engine} post-load recovery preview failed")
+    (artifacts / "manager-preview-load.json").write_text(json.dumps(summary))
+    print(json.dumps(summary))
+
+
 def run(private, artifacts):
     require(not any(os.environ.get(key) for key in ("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN",
                                                     "ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")),
@@ -1102,6 +1229,12 @@ def run(private, artifacts):
     previous = startup["before_stop"]
     require(startup["run_id"] == os.environ["ADDP_ONLINE_TEST_RUN_ID"] and before["manager"] != previous["manager"]
             and all(previous[m] == before[m] for m in ("system", "develop")), "unexpected cold-start process identities")
+    mode = os.environ.get("ADDP_SQL_POOL_CASE", "lifecycle")
+    require(mode in ("lifecycle", "manager-preview-load"), "unknown SQL pool case")
+    if mode == "manager-preview-load":
+        run_preview_load(json.loads(source.read_text()), startup, artifacts)
+        require(process_identity() == before, "service restarted during the load benchmark")
+        return
     result = subprocess.run(
         ["npm", "exec", "--", "playwright", "test", "e2e/online/sql-pool-consumer-flow.spec.js",
          "--config=playwright.online.config.js"],

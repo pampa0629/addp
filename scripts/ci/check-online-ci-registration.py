@@ -7391,6 +7391,7 @@ def validate_sql_pool_profile(repository: Path, registry: dict[str, object]) -> 
         f"if: github.event_name == 'workflow_dispatch' && inputs.suite == '{suite}'",
         "runs-on: ubuntu-24.04", "online-hosted-sql-pool-gate.sh --check-only",
         "run: bash scripts/test/online-hosted-sql-pool-gate.sh", "git merge-base --is-ancestor",
+        "ADDP_SQL_POOL_CASE: ${{ inputs.native_case || 'lifecycle' }}",
     )
     if (job is None or any(fragment not in job[1] for fragment in required)
             or f"&& inputs.suite != '{suite}'" not in workflow or registry[suite].nightly):

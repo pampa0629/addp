@@ -310,7 +310,7 @@ on:
         required: false
         type: string
       native_case:
-        description: Explicit cleanup-native-effects case, or mysql-target / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events
+        description: Explicit cleanup-native-effects case; mysql-target / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events; manager-preview-load for sql-pool-consumer-flow
         required: false
         type: string
       graph_case:
@@ -1847,6 +1847,7 @@ jobs:
       ADDP_ONLINE_HOST: "1"
       ADDP_ONLINE_HOSTED: "1"
       ONLINE_SUITE_INPUT: sql-pool-consumer-flow
+      ADDP_SQL_POOL_CASE: ${{ inputs.native_case || 'lifecycle' }}
     steps:
       - name: Validate requested SQL pool source commit
         env:
