@@ -415,6 +415,42 @@ esac""",
             for key in ("ADDP_HOST_NODE_NAME", "LOG_OBSERVER_SYSTEM_URL", "LOG_OBSERVER_MONITOR_URL"):
                 self.assertEqual(persisted[key], env[key])
 
+    def test_standard_restore_requires_empty_target_and_verified_backup(self):
+        storage = importlib.import_module("scripts.test.standard-document-storage-online")
+        content = b"original"
+        key = "tenant_2/documents/1/revisions/1/original.bin"
+        original = dict(bucket="bound-standard", key=key, bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            report = work / "evidence.json"
+            source = "a" * 64
+            target = "b" * 64
+            report.write_text(json.dumps(dict(phase="uploaded", successful_uploads=1, mysql_container=source,
+                before=dict(s3_object=original, mysql_reference={"file_key": key}))))
+            env = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", ADDP_INFRA_DATABASE_PROVIDER="mysql",
+                       ADDP_INFRA_OBJECTSTORE_PROVIDER="rustfs", ADDP_MYSQL_ONLINE_SUITE="standard-rustfs-restore",
+                       ADDP_TEST_STANDARD_BACKUP_DIR=directory, ADDP_INFRA_OBJECTSTORE_BINDINGS="standard=bound-standard")
+            with patch.dict(os.environ, env), patch.object(storage, "object_bytes", return_value=content), \
+                    patch.object(storage, "object_store") as object_store, patch.object(storage, "absent"), \
+                    patch.object(storage, "put_object") as put:
+                storage.mysql_restart("backup", work / "unused", source, report)
+                backup = work / "standard-object.bin"
+                self.assertEqual(backup.read_bytes(), content)
+                object_store.return_value.list_objects.return_value = [Mock()]
+                with self.assertRaisesRegex(storage.api.SuiteError, "target bucket was not empty"):
+                    storage.mysql_restart("restore-object", work / "unused", target, report)
+                object_store.return_value.list_objects.return_value = []
+                backup.write_bytes(b"tampered")
+                with self.assertRaisesRegex(storage.api.SuiteError, "backup bytes"):
+                    storage.mysql_restart("restore-object", work / "unused", target, report)
+                with self.assertRaisesRegex(storage.api.SuiteError, "reused the source"):
+                    storage.mysql_restart("restore-object", work / "unused", source, report)
+                put.assert_not_called()
+                backup.write_bytes(content)
+                storage.mysql_restart("restore-object", work / "unused", target, report)
+                put.assert_called_once_with(original["bucket"], key, content)
+                self.assertEqual(json.loads(report.read_text())["phase"], "restored_object")
+
     def test_full_logs_distinguishes_completed_request_and_physical_chunks(self):
         observer = importlib.import_module("scripts.test.full-alternative-logs-online")
         self.assertEqual(observer.chunk_interval("fake/abc/10:20:abc"), (16, 32))
@@ -635,15 +671,15 @@ if sys.argv[1] == "verify":
         workflow = (ROOT / ".github/workflows/online-mysql-platform.yml").read_text()
         events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([\w-]+):", events, re.MULTILINE), ["workflow_dispatch"])
-        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, manager-search-cutover, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-alternative-infra, full-alternative-logs, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart]", events)
+        self.assertIn("options: [gateway, service-lineage, manager, manager-search-providers, manager-maintenance-search-providers, manager-search-cutover, catalog-search-providers, asset-search-providers, develop-file, quality-worker, all-modules, full-release, full-alternative-infra, full-alternative-logs, full-cache-providers, full-elasticsearch-release, full-kafka-cdc-restart, full-system-diagnostic, standard-rustfs-restart, standard-rustfs-restore]", events)
         self.assertIn("product_commit:", events)
         self.assertIn("""fromJSON(endsWith(inputs.suite, '-search-providers') && '["meilisearch","elasticsearch"]' || '["meilisearch"]')""", workflow)
         self.assertIn("""fromJSON(inputs.suite == 'full-cache-providers' && '["redis","valkey"]' || '["redis"]')""", workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-search-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
         self.assertIn('git -C "$RUNNER_TEMP/mysql-cache-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"', workflow)
-        self.assertIn("timeout-minutes: ${{ inputs.suite == 'full-alternative-logs' && inputs.upgrade_commit != '' && 360 || (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs') && 240 || (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
-        self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs' || inputs.suite == 'full-elasticsearch-release') && 'elasticsearch' || matrix.search_provider }}", workflow)
+        self.assertIn("timeout-minutes: ${{ inputs.suite == 'full-alternative-logs' && inputs.upgrade_commit != '' && 360 || (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs' || inputs.suite == 'standard-rustfs-restore') && 240 || (inputs.suite == 'standard-rustfs-restart' || inputs.suite == 'manager-search-cutover' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'full-kafka-cdc-restart' || inputs.suite == 'full-cache-providers') && 180 || 90 }}", workflow)
+        self.assertIn("ADDP_MYSQL_SEARCH_PROVIDER_INPUT: ${{ (inputs.suite == 'full-alternative-infra' || inputs.suite == 'full-alternative-logs' || inputs.suite == 'full-elasticsearch-release' || inputs.suite == 'standard-rustfs-restore') && 'elasticsearch' || matrix.search_provider }}", workflow)
         self.assertIn("ADDP_MYSQL_CACHE_PROVIDER_INPUT: ${{ matrix.cache_provider }}", workflow)
         self.assertIn('stage=deploy\nrecord_standard_progress', entry.read_text())
         self.assertIn("checkout --detach \"$ADDP_MYSQL_PRODUCT_COMMIT_INPUT\"", workflow)

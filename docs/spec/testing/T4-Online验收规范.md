@@ -212,6 +212,12 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 通过本轮私有日志网络刷出 Loki chunk，再用 Loki 专桶身份从 RustFS 独立读取新增对象，记录桶、键、字节数、SHA-256 及覆盖事件时间的区间。日志 API 提供单条事件证据，对象读取证明该时间段存在物理 chunk。观察器通过同部署的 System 和 Monitor 内网地址上报；核对日志事件的节点名，从 Monitor 正式查询入口读取本轮节点的观测序号和接收时间，再从 System 来源列表按节点读回最近一次来源上报的采样时间和接收时间。原始凭据与日志正文仅在运行时使用。归档包含 `central-logs.json`、full 健康报告和清理结果。
 
+## Standard 文档在空目标恢复
+
+`standard-rustfs-restore` 在同一独占 Hosted Runner 顺序部署两个独立的数据环境，固定同一产品提交和 MySQL、Valkey、RustFS、Elasticsearch、Apache Kafka 五项选型。源部署以普通租户用户上传一次文档。正式停服后将 System、Standard 的一致 MySQL 转储（含过程和触发器）与该修订引用的 RustFS 对象保存到私有临时目录，逐项记录 SHA-256。源数据容器和卷销毁后，预检目标空库并导入转储，走正式部署入口。目标对象桶须为空，再按原物理键写回备份字节。
+
+原用户在目标重新登录并经 Gateway 下载。核对主体、租户、文档、修订、MySQL 逻辑引用及独立 S3 下载字节；两端各自保留容器和卷创建证据。仅归档脱敏事实与摘要。验收范围是这一份文档及其授权身份的备份恢复。
+
 ## Manager 两张表检索投影跨后端重建
 
 在 `Online MySQL platform` 选择 `manager-search-cutover`，用 `product_commit` 固定完整产品提交。独占 Runner 先准备两种不可变发布清单，再用同一个 MySQL 平台库、同一逻辑索引名和两个独立检索后端。沿原测试租户、两张表和权限发起 Meilisearch 检索，取有效游标并核对旧投递已经终结。正式停服关闭原业务入口，正式发布将同名目标改为 Elasticsearch，验收只使用本机维护入口。

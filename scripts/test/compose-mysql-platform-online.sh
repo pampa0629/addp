@@ -126,6 +126,7 @@ full_restart=false
 full_elasticsearch=false
 full_kafka=false
 standard_restart=false
+standard_restore=false
 search_owner=
 combined=false
 manager_cutover=false
@@ -142,7 +143,7 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
     ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
-  full-alternative-logs|full-alternative-infra|full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart)
+  full-alternative-logs|full-alternative-infra|full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart|standard-rustfs-restore)
     export ADDP_DEPLOYMENT_SCOPE=full TZ=UTC POSTGRES_HOST=unavailable.invalid
     export ADDP_SUPERMAP_WORKFLOW_ENABLED=false INFRA_BIND_HOST=127.0.0.1
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" != full-system-diagnostic ]]; then full_restart=true; fi
@@ -175,7 +176,14 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
       cd "$work_root/mysql-kafka-product"
       [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
     fi
-    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restart ]]; then
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restore ]]; then
+      [[ "$hosted" == true ]]
+      standard_restore=true
+      full_elasticsearch=true
+      export ADDP_INFRA_CACHE_PROVIDER=valkey ADDP_INFRA_MESSAGE_PROVIDER=kafka ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs
+      export ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents
+    fi
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restart || "$standard_restore" == true ]]; then
       standard_restart=true
       export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}"
       [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
@@ -203,7 +211,7 @@ if [[ -n "$search_owner" || "$full_elasticsearch" == true ]]; then
   if [[ -n "${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:-}" ]]; then
     export ADDP_MYSQL_PRODUCT_COMMIT="$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
     [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-    if [[ "$combined" == true ]]; then
+    if [[ "$combined" == true || "$standard_restore" == true ]]; then
       cd "${RUNNER_TEMP:?}/mysql-standard-product"
     else
       cd "${RUNNER_TEMP:?}/mysql-search-product"
@@ -406,7 +414,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   if [[ "$status" != 0 && "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
-    case "$stage" in deploy|restart-start|upgrade-deploy) full_startup_diagnostics || true ;; esac
+    case "$stage" in deploy|restart-start|upgrade-deploy|restore-start) full_startup_diagnostics || true ;; esac
   fi
   if [[ "$release_started" == true && "$full_restart" == true ]]; then
     docker compose --env-file .env -f docker-compose.runtimes.yml down --volumes --remove-orphans || cleanup_status=failed
@@ -499,16 +507,16 @@ if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "all-modules":
     keys += ("POSTGRES_HOST",)
 if full:
     keys += ("ADDP_SUPERMAP_WORKFLOW_ENABLED", "INFRA_BIND_HOST")
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"standard-rustfs-restart", "full-alternative-infra", "full-alternative-logs"}:
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"standard-rustfs-restart", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
     keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-kafka-cdc-restart", "full-alternative-infra", "full-alternative-logs"}:
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-kafka-cdc-restart", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
     keys += ("ADDP_INFRA_MESSAGE_PROVIDER",)
-if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-cache-providers", "full-alternative-infra", "full-alternative-logs"}:
+if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-cache-providers", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
     keys += ("ADDP_INFRA_CACHE_PROVIDER",)
 if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-alternative-logs":
     keys += ("ADDP_HOST_NODE_NAME", "LOG_OBSERVER_SYSTEM_URL", "LOG_OBSERVER_MONITOR_URL")
 search_owner = os.environ.get("ADDP_MYSQL_SEARCH_OWNER")
-if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs"}:
+if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
     indexes = {"catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX",
                "manager": "MANAGER_SEARCH_CONTENT_INDEX"}
     if search_owner == "asset":
@@ -839,12 +847,15 @@ if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
 else
   fixture up -d --build --wait --wait-timeout 180
 fi
-if [[ "$search_provider" == elasticsearch || "$manager_cutover" == true ]]; then
-  stage=search-bootstrap
+prepare_elasticsearch_fixture() {
   export ADDP_MYSQL_SEARCH_FIXTURE_HTTP="http://$(fixture port elasticsearch 9200)"
   for owner in "${search_runtime_owners[@]}"; do
-    python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" --prepare-elasticsearch "$work" "$artifacts" "$owner"
+    python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" --prepare-elasticsearch "$work" "$1" "$owner"
   done
+}
+if [[ "$search_provider" == elasticsearch || "$manager_cutover" == true ]]; then
+  stage=search-bootstrap
+  prepare_elasticsearch_fixture "$artifacts"
   if [[ "$manager_cutover" == true ]]; then
     export ADDP_MYSQL_CUTOVER_ES_HTTP="$ADDP_MYSQL_SEARCH_FIXTURE_HTTP"
     export ADDP_MYSQL_SEARCH_FIXTURE_HTTP="http://$(fixture port meilisearch 7700)"
@@ -882,22 +893,25 @@ runtime() {
   MYSQL_PWD="$ADDP_DATABASE_RUNTIME_PASSWORD" fixture exec -T -e MYSQL_PWD mysql mysql \
     --protocol=tcp -h127.0.0.1 -u"$ADDP_DATABASE_RUNTIME_USER" -NB
 }
-admin <<SQL
+prepare_mysql_fixture_accounts() {
+  admin <<SQL
 CREATE USER 'platform_deploy'@'%' IDENTIFIED BY '$ADDP_DATABASE_DEPLOY_PASSWORD';
 CREATE USER 'platform_runtime'@'%' IDENTIFIED BY '$ADDP_DATABASE_RUNTIME_PASSWORD';
 CREATE DATABASE \`system\`;
 GRANT ALL ON \`system\`.* TO 'platform_deploy'@'%' WITH GRANT OPTION;
 SQL
-for schema in "${schemas[@]:1}"; do
-  admin <<SQL
+  for schema in "${schemas[@]:1}"; do
+    admin <<SQL
 CREATE DATABASE \`$schema\`;
 GRANT ALL ON \`$schema\`.* TO 'platform_deploy'@'%';
 GRANT SELECT,INSERT,UPDATE,DELETE ON \`$schema\`.* TO 'platform_runtime'@'%';
 SQL
-done
-for schema in "${schemas[@]}"; do
-  [[ $(admin <<<"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$schema'") == 0 ]]
-done
+  done
+  for schema in "${schemas[@]}"; do
+    [[ $(admin <<<"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$schema'") == 0 ]]
+  done
+}
+prepare_mysql_fixture_accounts
 
 stage=deploy
 record_standard_progress
@@ -1007,9 +1021,9 @@ else
   if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance || "$manager_cutover" == true ]]; then
     printf '%s\n' "$ADDP_DATABASE_DEPLOY_USER" "$ADDP_DATABASE_DEPLOY_PASSWORD" > "$work/search-deployment-account"
   fi
-  if [[ -n "$upgrade_commit" ]]; then
-    upgrade_db_user=$ADDP_DATABASE_DEPLOY_USER
-    upgrade_db_password=$ADDP_DATABASE_DEPLOY_PASSWORD
+  if [[ -n "$upgrade_commit" || "$standard_restore" == true ]]; then
+    deployment_db_user=$ADDP_DATABASE_DEPLOY_USER
+    deployment_db_password=$ADDP_DATABASE_DEPLOY_PASSWORD
   fi
   unset ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
 fi
@@ -1136,7 +1150,7 @@ if all_modules:
     assert attachments["Labels"]["com.docker.compose.project"] == ("addp-infra" if full else fixture_project)
     fixture_services = project_containers(fixture_project)
     expected_fixtures = {"mysql", "registry"}
-    full_search = suite in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs"}
+    full_search = suite in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}
     if full_search:
         expected_fixtures.add("elasticsearch")
     if suite in {"full-kafka-cdc-restart", "full-alternative-infra"}:
@@ -1221,7 +1235,7 @@ if all_modules:
                                       "observer_monitor": observer["MONITOR_URL"], "services": sorted(required), "bucket": loki_env["LOKI_BUCKET"],
                                       "s3_endpoint": loki_env["LOKI_S3_ENDPOINT"], "query_endpoint": system["LOKI_URL"],
                                       "writer_endpoint": collector["LOKI_WRITE_URL"], "s3_principal": loki_env["LOKI_S3_ACCESS_KEY"]}
-        if suite in {"full-cache-providers", "full-alternative-infra", "full-alternative-logs"}:
+        if suite in {"full-cache-providers", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
             provider = os.environ["ADDP_INFRA_CACHE_PROVIDER"]
             assert manifest["selection"]["ADDP_INFRA_CACHE_PROVIDER"] == provider
             owner = services["system-backend"]["Config"]["Env"]
@@ -1252,11 +1266,11 @@ if all_modules:
                                "data_volume": data, "release_image": manifest["projects"]["infra"]["redis"],
                                "sidecars": {name: {"container": infra[name]["Id"], "image": infra[name]["Image"]}
                                             for name in ("manager-search-redis", "falkordb")}}
-        if suite in {"full-kafka-cdc-restart", "full-alternative-infra", "full-alternative-logs"}:
+        if suite in {"full-kafka-cdc-restart", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
             assert manifest["selection"]["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka"
             assert {"kafka", "kafka-init", "kafka-connect"} <= infra.keys()
             assert not {"redpanda", "redpanda-init"} & infra.keys()
-            if suite != "full-alternative-logs":
+            if suite in {"full-kafka-cdc-restart", "full-alternative-infra"}:
                 attached = (*attached, fixture_services["cdc-source"])
         if suite == "full-alternative-infra":
             attached = (*attached, fixture_services["search-source"])
@@ -1292,7 +1306,7 @@ if all_modules:
                     assert (os.environ[prefix + "_USER"] in settings.values()) == (name == f"{owner}-backend"), name
             attached = (*attached, elastic)
             report.update(search_provider="elasticsearch", external_search_container=elastic["Id"], search_owners=owner_facts)
-        if suite in {"standard-rustfs-restart", "full-alternative-infra", "full-alternative-logs"}:
+        if suite in {"standard-rustfs-restart", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
             assert manifest["selection"]["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs"
             assert "rustfs" in infra and "minio" not in infra
             standard_env = dict(value.split("=", 1) for value in services["standard-backend"]["Config"]["Env"])
@@ -1437,9 +1451,121 @@ bootstrap_mysql_iam() {
 
 standard_document_restart_observe() {
   ADDP_ONLINE_OBJECTSTORE_ENDPOINT="127.0.0.1:$(addp_infra_mapped_port addp-rustfs 9000)" \
-    env -u MYSQL_ROOT_PASSWORD "$work/standard-object-observer/bin/python" \
+    ADDP_TEST_STANDARD_BACKUP_DIR="$work" env -u MYSQL_ROOT_PASSWORD "$work/standard-object-observer/bin/python" \
     "$HARNESS/scripts/test/standard-document-storage-online.py" "$1" \
     "$work/standard-tenant.json" "$(fixture ps -q mysql)" "$artifacts/standard-document-restart.json"
+}
+
+standard_storage_identity() {
+  python3 - "$(fixture ps -q mysql)" "$("${infra[@]}" ps -q rustfs)" <<'PYIDENTITY'
+import json
+import subprocess
+import sys
+
+containers = json.loads(subprocess.check_output(["docker", "inspect", *sys.argv[1:]], text=True))
+result = {}
+for service, item, path in zip(("mysql", "rustfs"), containers, ("/var/lib/mysql", "/data"), strict=True):
+    assert item["State"]["Running"] and item["Config"]["Labels"]["com.docker.compose.service"] == service
+    name, = [mount["Name"] for mount in item["Mounts"] if mount["Type"] == "volume" and mount["Destination"] == path]
+    volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", name], text=True))
+    result[service] = {"container": item["Id"], "image": item["Image"], "volume": name,
+                       "volume_created_at": volume["CreatedAt"]}
+print(json.dumps(result, indent=2))
+PYIDENTITY
+}
+
+standard_document_restore() {
+  local target="$artifacts/restored" schema data_dir name project volumes
+  mkdir "$target"
+  stage=restore-backup
+  record_standard_progress
+  bash scripts/prod/stop.sh
+  for project in addp-platform addp-runtimes; do
+    [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$project") ]]
+  done
+  standard_storage_identity > "$artifacts/source-storage.json"
+  fixture exec -T mysql sh -ec '
+    export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
+    exec mysqldump --protocol=tcp -h127.0.0.1 -uroot --single-transaction --routines --triggers \
+      --hex-blob --no-tablespaces --set-gtid-purged=OFF --databases system standard
+  ' > "$work/standard-owners.sql"
+  [[ -s "$work/standard-owners.sql" ]]
+  (cd "$work" && sha256sum standard-owners.sql) > "$artifacts/mysql-backup.sha256"
+  standard_document_restart_observe backup
+
+  stage=restore-isolation
+  record_standard_progress
+  docker compose --env-file .env -f docker-compose.runtimes.yml --profile '*' down --volumes --remove-orphans
+  "${app[@]}" down --volumes --remove-orphans
+  # Only the registry and its immutable release blobs carry forward.
+  fixture rm --stop --force --volumes mysql elasticsearch
+  "${infra[@]}" down --volumes --remove-orphans
+  for project in addp-platform addp-runtimes addp-infra "$ADDP_MYSQL_FIXTURE_PROJECT"; do
+    volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project")
+    if [[ "$project" == "$ADDP_MYSQL_FIXTURE_PROJECT" && -n "$volumes" ]]; then
+      while IFS= read -r name; do docker volume rm "$name" >/dev/null; done <<<"$volumes"
+    else
+      [[ -z "$volumes" ]]
+    fi
+  done
+  for project in addp-platform addp-runtimes addp-infra; do
+    [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$project") ]]
+  done
+  for data_dir in logs data/document-work data/pointcloud-work .dev-state; do
+    if [[ -e "$data_dir" ]]; then
+      # Do not reuse source runtime outputs or discovery files on the target.
+      sudo -n rm -rf -- "$data_dir"
+    fi
+  done
+  git restore --source=HEAD --worktree -- data/document-work
+  if docker network inspect "$full_network_id" >/dev/null 2>&1; then
+    docker network rm "$full_network_id" >/dev/null
+  fi
+  full_network_id=$(docker network create --driver bridge \
+    --label com.docker.compose.project=addp-infra --label com.docker.compose.network=addp-network "$ADDP_DEPLOYMENT_NETWORK")
+  printf 'source_containers_and_volumes_removed=true\n' > "$artifacts/restore-isolation.txt"
+
+  stage=restore-import-mysql
+  record_standard_progress
+  fixture up -d --wait --wait-timeout 180 mysql elasticsearch
+  docker network connect --alias "$ADDP_MYSQL_HOST" "$full_network_id" "$(fixture ps -q mysql)"
+  docker network connect --alias elasticsearch "$full_network_id" "$(fixture ps -q elasticsearch)"
+  prepare_elasticsearch_fixture "$target"
+  ADDP_DATABASE_DEPLOY_USER="$deployment_db_user" ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_db_password" prepare_mysql_fixture_accounts
+  for schema in system standard; do
+    printf '%s tables=%s\n' "$schema" "$(admin <<<"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$schema'")"
+  done > "$target/pre-import-mysql.txt"
+  (cd "$work" && sha256sum --check "$artifacts/mysql-backup.sha256")
+  if ! admin < "$work/standard-owners.sql" > "$work/restore-mysql.out" 2> "$work/restore-mysql.err"; then
+    sed -nE 's/^(ERROR [0-9]+ \([A-Z0-9]+\) at line [0-9]+):.*/\1/p' "$work/restore-mysql.err" > "$target/mysql-import-errors.txt"
+    echo 'MySQL dump import failed' >&2
+    exit 1
+  fi
+  stage=restore-start
+  record_standard_progress
+  ADDP_DATABASE_DEPLOY_USER="$deployment_db_user" ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_db_password" \
+    bash scripts/prod/start.sh --prepare-databases
+  stage=restore-verify
+  record_standard_progress
+  unset deployment_db_user deployment_db_password
+  bash scripts/prod/health-check.sh | tee "$target/health.txt"
+  verify_schema_versions "$target/mysql-versions.txt"
+  cmp "$artifacts/mysql-versions.txt" "$target/mysql-versions.txt"
+  inspect_runtime "$target/runtime.json"
+  standard_storage_identity > "$target/storage.json"
+  python3 - "$artifacts/source-storage.json" "$target/storage.json" <<'PYSTORAGE'
+import json
+from pathlib import Path
+import sys
+
+source, target = (json.loads(Path(path).read_text()) for path in sys.argv[1:])
+for service in ("mysql", "rustfs"):
+    assert source[service]["image"] == target[service]["image"], service
+    assert source[service]["container"] != target[service]["container"], service
+    assert source[service]["volume_created_at"] != target[service]["volume_created_at"], service
+PYSTORAGE
+  standard_document_restart_observe restore-object
+  standard_document_restart_observe verify
 }
 
 kafka_cdc_observe() (
@@ -1501,9 +1627,9 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs ]]; then
     record_standard_progress
     (umask 022; git checkout --detach "$upgrade_commit")
     [[ $(git rev-parse HEAD) == "$upgrade_commit" ]]
-    ADDP_DATABASE_DEPLOY_USER="$upgrade_db_user" ADDP_DATABASE_DEPLOY_PASSWORD="$upgrade_db_password" \
+    ADDP_DATABASE_DEPLOY_USER="$deployment_db_user" ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_db_password" \
       bash scripts/prod/deploy.sh "$upgrade_commit" <<<2
-    unset upgrade_db_user upgrade_db_password
+    unset deployment_db_user deployment_db_password
     stage=upgrade-verify
     record_standard_progress
     bash scripts/prod/health-check.sh | tee "$upgrade_artifacts/health.txt"
@@ -1574,6 +1700,12 @@ if [[ "$full_restart" == true ]]; then
     stage=standard-upload
     record_standard_progress
     standard_document_restart_observe seed
+    if [[ "$standard_restore" == true ]]; then
+      standard_document_restore
+      stage=complete
+      record_standard_progress
+      exit 0
+    fi
   fi
   if [[ "$full_kafka" == true ]]; then
     [[ -s "$ADDP_TEST_MYSQL_CDC_FACTS" ]]

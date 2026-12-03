@@ -102,9 +102,14 @@ WHERE d.tenant_id = {tenant} AND d.id = {document} AND r.id = {revision}
             "gateway_download": {"status": 200, "bytes": len(downloaded), "sha256": digest}}
 
 
+def verify_backup_object(data, original):
+    require(len(data) == original["bytes"] and hashlib.sha256(data).hexdigest() == original["sha256"],
+            "backup bytes do not match the source object")
+
+
 def mysql_restart(phase, facts_path, container, report_path):
     require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("ADDP_MYSQL_ONLINE_SUITE") in {"standard-rustfs-restart", "full-alternative-infra"}
+            and os.environ.get("ADDP_MYSQL_ONLINE_SUITE") in {"standard-rustfs-restart", "full-alternative-infra", "standard-rustfs-restore"}
             and os.environ.get("ADDP_INFRA_DATABASE_PROVIDER") == "mysql"
             and os.environ.get("ADDP_INFRA_OBJECTSTORE_PROVIDER") == "rustfs"
             and re.fullmatch("[0-9a-f]{64}", container), "fixed Hosted MySQL and RustFS required")
@@ -114,6 +119,34 @@ def mysql_restart(phase, facts_path, container, report_path):
     require(binding.startswith("standard="), "Standard requires its explicit nondefault bucket binding")
     bucket = binding.removeprefix("standard=")
     require(bucket != "standard" and re.fullmatch(r"[a-z0-9-]+", bucket), "invalid Standard fixture bucket")
+    if phase in {"backup", "restore-object"}:
+        require(os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restore", "restore phases require the recovery suite")
+        backup = Path(os.environ["ADDP_TEST_STANDARD_BACKUP_DIR"]) / "standard-object.bin"
+        report = json.loads(report_path.read_text())
+        require(report["phase"] == "uploaded" and report["successful_uploads"] == 1, "expected one verified source upload")
+        original = report["before"]["s3_object"]
+        require(original["bucket"] == bucket and original["key"] == report["before"]["mysql_reference"]["file_key"],
+                "backup object must match the source reference")
+        key = original["key"]
+        if phase == "backup":
+            require(report["mysql_container"] == container, "backup lost the source database")
+            data = object_bytes(bucket, key)
+            verify_backup_object(data, original)
+            with backup.open("xb") as stream:
+                stream.write(data)
+            report["object_backup"] = {"bytes": len(data), "sha256": original["sha256"], "key": key}
+        else:
+            require(report["mysql_container"] != container, "restore reused the source database")
+            require("object_backup" in report, "object backup was not recorded")
+            require(not any(object_store().list_objects(bucket, recursive=True)), "target bucket was not empty")
+            absent(bucket, key)
+            data = backup.read_bytes()
+            verify_backup_object(data, original)
+            put_object(bucket, key, data)
+            require(object_bytes(bucket, key) == data, "target S3 bytes differ from the backup")
+            report.update(phase="restored_object", target_bucket_was_empty=True)
+        report_path.write_text(json.dumps(report) + "\n")
+        return
     facts = json.loads(facts_path.read_text())
     tenant, principal = facts["tenant_id"], facts["standard-restart-actor"]
     require(type(tenant) is int and tenant > 1 and type(principal) is int and principal > 0, "invalid disposable actor")
@@ -123,7 +156,8 @@ def mysql_restart(phase, facts_path, container, report_path):
     run = os.environ["GITHUB_RUN_ID"]
     require(re.fullmatch(r"[0-9]+", run), "invalid Hosted run ID")
     content = b"MySQL RustFS Standard restart\x00\xff\n" + run.encode()
-    source = {"schema_version": "addp.online-suite/v1", "suite": "standard-rustfs-restart", "run": run,
+    restoring = os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restore"
+    source = {"schema_version": "addp.online-suite/v1", "suite": "standard-rustfs-restore" if restoring else "standard-rustfs-restart", "run": run,
               "product_sha": os.environ["ADDP_MYSQL_PRODUCT_COMMIT"], "harness_sha": os.environ["GITHUB_SHA"],
               "owner_identity": identity, "principal_id": principal, "tenant_id": tenant, "mysql_container": container,
               "objectstore_provider": "rustfs", "bucket_binding": binding}
@@ -132,8 +166,15 @@ def mysql_restart(phase, facts_path, container, report_path):
         report = source | {"phase": "create_document", "successful_uploads": 0}
     else:
         report = json.loads(report_path.read_text())
-        require(phase == "verify" and report.get("phase") == "uploaded" and report.get("successful_uploads") == 1
-                and all(report.get(key) == value for key, value in source.items()), "original pre-restart evidence differs")
+        expected_phase = "restored_object" if restoring else "uploaded"
+        source_mysql = report["mysql_container"]
+        require(phase == "verify" and report.get("phase") == expected_phase and report.get("successful_uploads") == 1
+                and (source_mysql != container if restoring else source_mysql == container)
+                and all(report.get(key) == value for key, value in source.items() if key != "mysql_container"),
+                "source tenant, principal or document evidence differs")
+        if restoring:
+            report["target_mysql_container"] = container
+            content = (Path(os.environ["ADDP_TEST_STANDARD_BACKUP_DIR"]) / "standard-object.bin").read_bytes()
     try:
         if phase == "seed":
             doc = client.request("POST", DOCUMENT_ROOT, (201,), {
@@ -155,7 +196,15 @@ def mysql_restart(phase, facts_path, container, report_path):
             report["phase"] = "verify_restarted"
             after = mysql_document_snapshot(client, mysql_read, container, tenant, document, revision, bucket, content)
             report["after"] = after
-            require(after == report["before"], "restart changed the revision, MySQL reference or original S3 object")
+            if restoring:
+                before = report["before"]
+                require(after["mysql_reference"] == before["mysql_reference"]
+                        and after["gateway_download"] == before["gateway_download"]
+                        and all(after["s3_object"][key] == before["s3_object"][key]
+                                for key in ("bucket", "key", "bytes", "sha256")),
+                        "restore changed the MySQL reference, object identity or downloaded bytes")
+            else:
+                require(after == report["before"], "restart changed the revision, MySQL reference or original S3 object")
             report["phase"] = "delete_draft"
             path = f"{DOCUMENT_ROOT}/{document}"
             client.request("DELETE", path, (200,))
@@ -232,9 +281,9 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] in {"seed", "verify"}:
+    if len(sys.argv) == 5 and sys.argv[1] in {"seed", "verify", "backup", "restore-object"}:
         mysql_restart(sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("usage: standard-document-storage-online.py [seed|verify TENANT_FACTS MYSQL_CONTAINER REPORT]")
+        raise SystemExit("usage: standard-document-storage-online.py [seed|verify|backup|restore-object TENANT_FACTS MYSQL_CONTAINER REPORT]")
