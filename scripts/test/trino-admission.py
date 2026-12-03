@@ -1,4 +1,5 @@
 """Native Trino 484 admission using disposable PostgreSQL and MySQL."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.server
 import json
@@ -14,6 +15,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 
 TRINO = "trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1"
 POSTGRES = "postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c"
@@ -32,6 +34,7 @@ ROWS = [[-9007199254740993, "-200.987654321098765432", None],
         [9007199254740993, "100.123456789012345678", "中文  "]]
 ALLOWED = {
     ("pg_source", "public", "orders"): {"id", "amount", "customer_id"},
+    ("pg_source", "public", "orders_view"): {"id"},
     ("mysql_source", "addp_test", "customers"): {"id", "label"},
     ("mysql_source", "addp_test", "slow_read"): {"held"},
 }
@@ -128,7 +131,6 @@ class Probe:
             "trino": {"image": TRINO, "ports": ["127.0.0.1::8080"],
                       "volumes": [
                           f"{catalog}:/etc/trino/catalog:ro",
-                          f"{Path(__file__).resolve().parents[2] / 'business/trino/test/OrdinaryTableProbe.java'}:/tmp/OrdinaryTableProbe.java:ro",
                           f"{directory / 'sources.json'}:/etc/addp-trino/sources.json:ro",
                           *(f"{directory / item}:/etc/trino/{item}:ro" for item in
                             ("config.properties", "access-control.properties", "readonly.properties")),
@@ -161,7 +163,8 @@ class Probe:
                 (-9007199254740993, 2, -200.987654321098765432, 702);
             CREATE USER reader WITH PASSWORD '{READER}';
             GRANT USAGE ON SCHEMA public TO reader;
-            GRANT SELECT ON orders TO reader;
+            CREATE VIEW orders_view AS SELECT id FROM orders;
+            GRANT SELECT ON orders, orders_view TO reader;
         """)
         twin = ["pg-twin", *PG_SQL[1:]]
         self.wait(lambda: self.ready("pg-twin", "pg_isready", "-h127.0.0.1", "-U", "postgres"),
@@ -209,6 +212,12 @@ class Probe:
                 return status["id"], rows
             status = self.http(status["nextUri"])
         raise TimeoutError("Trino query did not terminate")
+
+    def coordinator_ready(self):
+        try:
+            return not self.http("/v1/info")["starting"]
+        except (OSError, urllib.error.URLError):
+            return False
 
     def coordinator_status(self, query_id):
         detail = self.http("/v1/query/" + query_id)
@@ -388,12 +397,7 @@ class Probe:
                                                    "unverified_login_rejected": True})
         self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
         self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
-        def ready():
-            try:
-                return not self.http("/v1/info")["starting"]
-            except (OSError, urllib.error.URLError):
-                return False
-        self.wait(ready, "Trino with isolated PostgreSQL ONLY connector", 120)
+        self.wait(self.coordinator_ready, "Trino with isolated PostgreSQL ONLY connector", 120)
         patched_id, physical = self.query(statement)
         assert physical == [[-9007199254740993], [9007199254740993]], physical
         self.assert_reads(patched_id, ("pg_source", "public", "orders", frozenset({"id"}), True))
@@ -415,42 +419,111 @@ class Probe:
             "connector_source_sha256": hashlib.sha256((context / "CollationAwareQueryBuilder.java").read_bytes()).hexdigest(),
         })
 
-    def verify_ordinary_jdbc_transactions(self):
-        evidence = {}
-        for alias, connector, admin, ddl, expected_error in [
-            ("pg_source", "postgresql", PG_SQL,
-             "\\set VERBOSITY verbose\nBEGIN; LOCK TABLE ONLY public.orders IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK;",
-             "55P03"),
-            ("mysql_source", "mysql", MY_SQL,
-             "SET SESSION lock_wait_timeout=1; RENAME TABLE customers TO customers_ddl_probe, customers_ddl_probe TO customers;",
-             "ERROR 1205"),
-        ]:
-            command = ["docker", "compose", "-p", self.project, "-f", str(self.directory / "compose.json"),
-                       "exec", "-T", "trino", "java", "--class-path", f"/usr/lib/trino/plugin/{connector}/*",
-                       "/tmp/OrdinaryTableProbe.java", alias]
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as reader:
-                try:
-                    if not select.select([reader.stdout], [], [], 30)[0]:
-                        raise TimeoutError("JDBC reader did not lock its table")
-                    line = reader.stdout.readline().strip()
-                    match = re.fullmatch(r"locked ([1-9][0-9]*)", line)
-                    assert match, f"{alias} unexpected JDBC reader state: {line}"
+    def verify_worker_ordinary_reads(self):
+        # Compile the test hook against exactly the class shipped by Trino 484.
+        # Keep the production Business image and its later mTLS test unmodified.
+        directory = self.directory / "worker-jdbc"
+        directory.mkdir()
+        source_url = "https://repo.maven.apache.org/maven2/io/trino/trino-base-jdbc/484/trino-base-jdbc-484-sources.jar"
+        source_jar = directory / "sources.jar"
+        subprocess.run(["curl", "--fail", "--silent", "--show-error", "--max-time", "60",
+                        "--output", str(source_jar), source_url], check=True)
+        assert hashlib.sha256(source_jar.read_bytes()).hexdigest() == "6ff15ef8e95d8765cf6f578760f24e313d9bc2079fb327d6f470efbd6bd3c97c"
+        with zipfile.ZipFile(source_jar) as archive:
+            source = archive.read("io/trino/plugin/jdbc/JdbcPageSource.java").decode()
+        fixture = Path(__file__).resolve().parents[2] / "business/trino/test"
+        (directory / "JdbcPageSource.java").write_text(source)
+        subprocess.run(["patch", "-i", str(fixture / "JdbcPageSource.patch")], cwd=directory, check=True)
+        guard = fixture / "OrdinaryRelations.java"
+        (directory / guard.name).write_bytes(guard.read_bytes())
+        jar = "io.trino_trino-base-jdbc-484.jar"
+        subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
+                        "-v", f"{directory}:/work", "--entrypoint", "/bin/bash", TRINO, "-ec",
+                        "mkdir /work/classes && javac --release 25 -proc:none -cp '/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/lib/*' "
+                        "-d /work/classes /work/*.java && "
+                        f"cp -L /usr/lib/trino/plugin/postgresql/{jar} /work/worker.jar && "
+                        "jar uf /work/worker.jar -C /work/classes ."], check=True, timeout=120)
+        compose = self.directory / "compose.json"
+        original = compose.read_bytes()
+        spec = json.loads(original)
+        spec["services"]["trino"]["volumes"].extend(
+            f"{directory}/worker.jar:/usr/lib/trino/plugin/{connector}/{jar}:ro" for connector in ("postgresql", "mysql"))
+        save_json(compose, spec)
+        try:
+            self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
+            self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
+            self.wait(self.coordinator_ready, "instrumented Trino worker", 120)
+            results = {}
+            for product, admin, ddl, code, query, expected in [
+                ("PostgreSQL", PG_SQL,
+                 "\\set VERBOSITY verbose\nBEGIN; LOCK TABLE ONLY public.orders IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK;",
+                 "55P03", "SELECT id FROM pg_source.public.orders ORDER BY id", [[ROWS[0][0]], [ROWS[1][0]]]),
+                ("MySQL", MY_SQL, "SET SESSION lock_wait_timeout=1; RENAME TABLE customers TO customers_probe, customers_probe TO customers;",
+                 "ERROR 1205", "SELECT id FROM mysql_source.addp_test.customers ORDER BY id", [[1], [2]]),
+            ]:
+                self.compose("exec", "-T", "trino", "touch", "/tmp/addp-hold-ordinary")
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(self.query, query)
                     try:
-                        self.sql(admin, ddl)
-                    except subprocess.CalledProcessError as error:
-                        assert expected_error in error.stderr, error.stderr
-                    else:
-                        raise AssertionError(f"{alias} exclusive DDL unexpectedly acquired the table")
-                    output, _ = reader.communicate("read\n", timeout=15)
-                    assert reader.returncode == 0 and output.strip() == "released " + match[1], output
-                finally:
-                    if reader.poll() is None:
-                        reader.kill()
-                        reader.communicate(timeout=5)
-            self.sql(admin, ddl)
-            evidence[alias] = {"source_session_id": int(match[1]), "base_rows": 2, "view_rejected": True,
-                               "conflicting_ddl_error": expected_error, "ddl_after_release": True}
-        save_json(self.output / "ordinary-jdbc-transactions.json", evidence)
+                        def waiting():
+                            if pending.done():
+                                raise AssertionError(f"{product} read finished before DDL observation: {pending.result()}")
+                            return self.ready("trino", "test", "-f", "/tmp/addp-locked-" + product)
+                        self.wait(waiting, product + " worker read lock", 25)
+                        try:
+                            self.sql(admin, ddl)
+                        except subprocess.CalledProcessError as error:
+                            assert code in error.stderr, error.stderr
+                        else:
+                            raise AssertionError(f"{product} concurrent DDL unexpectedly succeeded")
+                    finally:
+                        self.compose("exec", "-T", "trino", "rm", "-f", "/tmp/addp-hold-ordinary")
+                    query_id, rows = pending.result(timeout=25)
+                assert rows == expected, rows
+                self.sql(admin, ddl)
+                results[product] = {"query_id": query_id, "rows": rows, "blocked_ddl": code, "ddl_after_read": True}
+            query_id, rows = self.query(JOIN)
+            assert rows == ROWS, rows
+            results["join"] = {"query_id": query_id, "rows": rows}
+            results["views"] = {}
+            for product, schema, view, statement in [
+                ("PostgreSQL", "public", "orders_view", "SELECT id FROM pg_source.public.orders_view"),
+                ("MySQL", "addp_test", "slow_read", "SELECT held FROM mysql_source.addp_test.slow_read"),
+            ]:
+                query_id, rows = self.query(statement, "JDBC_ERROR")
+                assert not rows, rows
+                logs = self.compose("logs", "--no-color", "trino", capture_output=True).stdout
+                assert f"ADDP ordinary probe refused {product} {schema} {view}" in logs
+                results["views"][product] = {"query_id": query_id, "rows": rows, "worker_denied": True}
+            # A pushed PostgreSQL aggregate has no single named JDBC relation.
+            query_id, rows = self.query("SELECT max(amount) FROM pg_source.public.orders", "JDBC_ERROR")
+            assert not rows
+            results["opaque_aggregate"] = {"query_id": query_id, "rows": rows}
+            query_id, rows = self.query("WITH SESSION pg_source.aggregation_pushdown_enabled = false "
+                                        "SELECT max(amount) FROM pg_source.public.orders")
+            assert rows == [[ROWS[1][1]]], rows
+            results["coordinator_aggregate"] = {"query_id": query_id, "rows": rows}
+            results["cancel"] = {}
+            for product, query, admin, observation, lock, release in [
+                ("PostgreSQL", "SELECT id FROM pg_source.public.orders", PG_SQL,
+                 "SELECT pid || ':' || wait_event FROM pg_stat_activity WHERE usename='reader' "
+                 "AND wait_event_type='Lock' AND query ILIKE 'LOCK TABLE ONLY %orders%';",
+                 "BEGIN; LOCK TABLE ONLY public.orders IN ACCESS EXCLUSIVE MODE;", "ROLLBACK;"),
+                ("MySQL", "SELECT id FROM mysql_source.addp_test.customers", MY_SQL,
+                 "SELECT CONCAT(ID, ':', STATE) FROM information_schema.PROCESSLIST WHERE USER='reader' "
+                 "AND STATE='Waiting for table metadata lock' AND (INFO LIKE 'SELECT 1 FROM %customers%LIMIT 0%' "
+                 "OR INFO LIKE 'SELECT CASE%information_schema.tables%customers%');",
+                 "LOCK TABLES customers WRITE;", "UNLOCK TABLES;"),
+            ]:
+                canceled = self.cancel(query, admin, observation, lock, release)
+                assert "source_cleared_ms" in canceled, canceled
+                results["cancel"][product] = canceled
+            recovery_id, recovered = self.query(JOIN)
+            assert recovered == ROWS, recovered
+            results["recovery"] = {"query_id": recovery_id, "rows": recovered}
+            save_json(self.output / "worker-ordinary.json", results)
+        finally:
+            compose.write_bytes(original)
 
     def verify_develop_callback(self):
         # Only the short-lived coordinator certificate leaves its owner. Mount
@@ -492,12 +565,7 @@ class Probe:
         save_json(compose, spec)
         self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
         self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
-        def ready():
-            try:
-                return not self.http("/v1/info")["starting"]
-            except (OSError, urllib.error.URLError):
-                return False
-        self.wait(ready, "Business Trino HTTPS and authenticated OPA", 120)
+        self.wait(self.coordinator_ready, "Business Trino HTTPS and authenticated OPA", 120)
         container = self.compose("ps", "-q", "trino", capture_output=True).stdout.strip()
         binary = self.directory / "callback-test"
         package = Path(__file__).resolve().parents[2] / "develop/backend/internal/trino"
@@ -547,7 +615,7 @@ def main():
             probe.seed()
             probe.run()
             probe.verify_pg_only()
-            probe.verify_ordinary_jdbc_transactions()
+            probe.verify_worker_ordinary_reads()
             probe.verify_develop_callback()
         finally:
             try:

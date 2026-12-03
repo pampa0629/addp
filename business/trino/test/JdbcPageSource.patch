@@ -1,0 +1,13 @@
+--- JdbcPageSource.java
++++ JdbcPageSource.java
+@@ -63,0 +64 @@
++    private final OrdinaryRelations ordinary;
+@@ -78,0 +80,4 @@
++        if (!(table instanceof JdbcTableHandle handle)) {
++            throw new IllegalArgumentException("ordinary JDBC table required");
++        }
++        ordinary = new OrdinaryRelations(handle);
+@@ -169,0 +175 @@
++                        ordinary.check(connection);
+@@ -258,0 +265 @@
++        ordinary.cancel();
