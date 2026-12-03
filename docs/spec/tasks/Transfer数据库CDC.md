@@ -96,6 +96,16 @@ Hosted 场景 `transfer-continuous-events` 的 `native_case=mysql-target` 使用
 
 CDC 数据 Worker 从已登记的捕获代次取得源引擎、数据库、源表和连接身份指纹。在取得写目标连接前，以同租户 `addp-transfer` 和 `system.engine_descriptor.read` 请求 System 将该代次的源身份与当前引擎登记比对。System 只返回是否匹配。端口、主机、数据库或 Oracle 服务发生变化时停止，口令轮换不改变身份。MySQL 以源 locator 指定的数据库为准。Worker 从 Infra Kafka 消费事件，源表结构、主键和实际捕获连接仍由捕获端负责。
 
+### 持续捕获的源表授权
+
+以下为已确认的目标契约。现行实现的完成范围以对应的验证记录为准。
+
+- 保存任务时可先登记定义。首次启动时由实际发起的 User 明确授权持续捕获，System 核验其当前租户成员关系、任务执行资格和对精确源表的有效 `read`。有效规则可来自直接 User Grant 或当前部门、项目组关系，也可来自覆盖该表的节点 Grant。`metadata_read` 只允许查看元数据。
+- 授权绑定租户、任务不可变 `apply_identity`、任务定义摘要和原业务源表，捕获登记后还须匹配当前 generation。PostgreSQL 和 Oracle 使用 schema 与表，MySQL 使用 database 与表。Oracle Spatial 的授权仍绑定原业务表，捕获端另行核验该代次的镜像归属。后台保存可复核的主体引用，User 凭据只用于本次同步授权。
+- 显式恢复分别复核当前操作人的恢复资格、原授权人的当前任务执行及源表读取资格、已批准目标的写入资格。另一位管理员执行恢复时仍沿用原授权主体。更换主体须由满足资格的 User 显式重新授权。没有源授权来源的历史任务同样须显式办理，`created_by` 仅保留历史来源。
+- System 从 Transfer 回查任务与代次绑定，按当前可用引擎、冻结指纹、精确源表事实和当前规则裁决。授权失效、身份或定义变化、依赖故障时，本次恢复在返回源库凭据、打开探针连接及发送 Connector `resume` 前结束。区分授权拒绝与暂时无法核验。部分 Grant 失效时，按仍覆盖该表的有效规则裁决。
+- Transfer 和 System 的机器身份只用于认证调用。数据 Worker 继续消费任务代次的 Infra Kafka 数据。采集 Connector 已持有的连接配置有独立生命周期。源授权失效后的运行中捕获与断线重连须用源端或该代次 Kafka 的新增事件验证，目标业务行和目标位点只证明目标写入结果。
+
 ### 数据面与捕获约束
 
 1. 当前 CDC source 和 target 均允许 PostgreSQL、MySQL 8.0 或 Oracle native table；target 必须声明完整原子应用能力，一个任务只捕获一张源表。公开 capability 固定声明 `sources=[postgresql,mysql,oracle]`、`targets=[postgresql,mysql,oracle]`、`bootstrap=[initial_snapshot]`、`apply_mode=upsert_delete`。Oracle 支持普通字段和 `MDSYS.SDO_GEOMETRY`，但仍不开放普通业务 LOB；Oracle readiness 必须从 `V$PARAMETER.cluster_database` 得到明确 `FALSE`，`TRUE` 或未知值都在 capture generation 创建前拒绝。多表 connector、无主键表、RAC、ArcGIS SDE 和 Kafka target 均未进入当前实现。

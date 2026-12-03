@@ -217,15 +217,19 @@ func (s *Supervisor) Resume(ctx context.Context, task *models.TransferTask) erro
 		return err
 	}
 	if status.ConnectorState == "PAUSED" {
+		if _, err := s.resolveAndProbeSource(ctx, resource); err != nil {
+			return err
+		}
+		if err := s.checkControlGeneration(ctx, resource); err != nil {
+			return err
+		}
 		if err := s.connect.Resume(ctx, resource.ConnectorName); err != nil {
 			return err
 		}
-		status, err = s.waitRunning(ctx, resource.ConnectorName)
-		if err != nil {
+		if _, err := s.waitRunning(ctx, resource.ConnectorName); err != nil {
 			return err
 		}
-	}
-	if _, _, err := s.probeHealth(ctx, resource); err != nil {
+	} else if _, err := s.probeHealthySource(ctx, resource, status); err != nil {
 		return err
 	}
 	return s.checkControlGeneration(ctx, resource)
@@ -425,22 +429,27 @@ func (s *Supervisor) probeHealth(ctx context.Context, resource *models.CaptureRe
 	if err != nil {
 		return nil, nil, err
 	}
-	connectorError := strings.TrimSpace(status.Error)
+	plan, err := s.probeHealthySource(ctx, resource, status)
+	return status, plan, err
+}
+
+func (s *Supervisor) probeHealthySource(ctx context.Context, resource *models.CaptureResource, status *ConnectorStatus) (*CapturePlan, error) {
 	if !connectorHealthy(status) {
+		connectorError := strings.TrimSpace(status.Error)
 		if connectorError == "" {
 			connectorError = fmt.Sprintf("connector=%s tasks=%v", status.ConnectorState, status.TaskStates)
 		}
-		err := fmt.Errorf("Kafka Connect connector is not healthy: %s", connectorError)
-		return status, nil, err
+		return nil, fmt.Errorf("Kafka Connect connector is not healthy: %s", connectorError)
 	}
+	return s.resolveAndProbeSource(ctx, resource)
+}
+
+func (s *Supervisor) resolveAndProbeSource(ctx context.Context, resource *models.CaptureResource) (*CapturePlan, error) {
 	plan, err := s.plans.ResolveForObservation(ctx, resource)
 	if err != nil {
-		return status, nil, err
+		return nil, err
 	}
-	if err := s.probeSource(ctx, plan, resource); err != nil {
-		return status, plan, err
-	}
-	return status, plan, nil
+	return plan, s.probeSource(ctx, plan, resource)
 }
 
 func (s *Supervisor) observeSource(ctx context.Context, plan *CapturePlan, resource *models.CaptureResource, sampledAt time.Time, fields map[string]interface{}) {

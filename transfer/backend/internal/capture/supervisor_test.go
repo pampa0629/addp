@@ -152,6 +152,45 @@ func TestCaptureSupervisorResumeLeavesFailurePublicationToSampling(t *testing.T)
 	}
 }
 
+func TestCaptureResumeChecksSourceBeforeResumingPausedConnector(t *testing.T) {
+	sourceChanged := errors.New("capture source identity changed")
+	sourceOffline := errors.New("source probe failed")
+	for _, tc := range []struct {
+		name                 string
+		resolveErr, probeErr error
+		probes, resumes      int
+	}{
+		{name: "identity check failed", resolveErr: sourceChanged},
+		{name: "source probe failed", probeErr: sourceOffline, probes: 1},
+		{name: "source verified", probes: 1, resumes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := &models.TransferTask{ID: 3, TenantID: 2}
+			resource := &models.CaptureResource{ID: 1, TaskID: task.ID, TenantID: task.TenantID, Status: models.CaptureStatusRunning, ResourceVersion: 1}
+			store := &fakeCaptureStore{resource: resource}
+			connect := &fakeConnectControl{state: "PAUSED"}
+			source := &fakeSourceResources{probeErr: tc.probeErr}
+			s, err := NewSupervisor(store, fakePlanResolver{plan: &CapturePlan{}, observationErr: tc.resolveErr}, connect, &fakeTopicControl{}, source, SupervisorConfig{
+				TopicRetention: time.Hour, TopicReplication: 1, ProvisioningTimeout: time.Second,
+				StatusPollInterval: time.Millisecond, MonitorInterval: time.Second,
+			}, slog.Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.resolveErr
+			if want == nil {
+				want = tc.probeErr
+			}
+			if err := s.Resume(context.Background(), task); !errors.Is(err, want) {
+				t.Fatalf("resume: %v", err)
+			}
+			if source.probeCalls != tc.probes || connect.resumeCalls != tc.resumes || resource.ResourceVersion != 1 {
+				t.Fatalf("probes=%d resumes=%d resource version=%d", source.probeCalls, connect.resumeCalls, resource.ResourceVersion)
+			}
+		})
+	}
+}
+
 func TestCaptureControlsCheckSourceWithoutPublishing(t *testing.T) {
 	for _, action := range []string{"pause", "resume"} {
 		t.Run(action, func(t *testing.T) {
@@ -518,8 +557,9 @@ func (f *fakeCaptureStore) HasStopInitiatedGeneration(context.Context, uint, uin
 }
 
 type fakePlanResolver struct {
-	plan      *CapturePlan
-	ledgerErr error
+	plan           *CapturePlan
+	ledgerErr      error
+	observationErr error
 }
 
 func (f fakePlanResolver) CheckResumeTarget(context.Context, *models.TransferTask) error {
@@ -532,7 +572,7 @@ func (f fakePlanResolver) ResolveForCleanup(context.Context, *models.TransferTas
 	return f.plan, nil
 }
 func (f fakePlanResolver) ResolveForObservation(context.Context, *models.CaptureResource) (*CapturePlan, error) {
-	return f.plan, nil
+	return f.plan, f.observationErr
 }
 
 type fakeConnectControl struct {
