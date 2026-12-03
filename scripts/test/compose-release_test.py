@@ -41,7 +41,15 @@ class HostedMySQLReleaseTest(unittest.TestCase):
             # Run the real Linux preflight and Git checkout without provisioning services.
             entry.write_text(entry_source.split("\nmask_hosted_secrets() {", 1)[0] + "\nbootstrap_mysql_iam() {\n"
                              + bootstrap + "\n}\n" + f"""
-cd "$work_root/mysql-kafka-product"
+cd "$work_root/$linux_product"
+if [[ "$linux_suite" == standard-rustfs-restore ]]; then
+  test "$(cat "$work_root/mysql-standard-identity/identity-fixture")" = prepared
+  test "$(cat identity-fixture)" = original
+fi
+if [[ "$scoped_restore" == true ]]; then
+  test "$linux_suite" = standard-rustfs-restore
+  test "$ADDP_MYSQL_SEARCH_PROVIDER_INPUT" = meilisearch
+fi
 test "$DOCKER_CONTEXT" = default
 test -z "${{DOCKER_HOST+x}}${{DOCKER_TLS_VERIFY+x}}${{DOCKER_CERT_PATH+x}}"
 test "$DOCKER_DEFAULT_PLATFORM" = "linux/$FIXTURE_NATIVE_ARCH"
@@ -59,7 +67,7 @@ import stat
 import sys
 
 session, evidence = map(Path, sys.argv[1:])
-paths = {{"session": session, "mysql-kafka-product": Path.cwd(), "infra": Path("scripts/infra"),
+paths = {{"session": session, "product": Path.cwd(), "infra": Path("scripts/infra"),
          "apache-kafka.sh": Path("scripts/infra/apache-kafka.sh"), "setup-env.sh": Path("scripts/prod/setup-env.sh"),
          ".env": Path(".env"), "credential": session / "credential", "evidence": evidence, "facts.json": evidence / "facts.json"}}
 print(json.dumps({{name: [path.stat().st_uid, stat.S_IMODE(path.stat().st_mode)] for name, path in paths.items()}}))
@@ -110,29 +118,34 @@ esac""",
                 return subprocess.check_output(["git", "-C", harness, *args], env=env, text=True).strip()
 
             git("init", "-q")
+            (harness / "identity-fixture").write_text("original\n")
+            (entry.parent / "standard-document-mysql-identity.patch").write_text(
+                "diff --git a/identity-fixture b/identity-fixture\n--- a/identity-fixture\n+++ b/identity-fixture\n"
+                "@@ -1 +1 @@\n-original\n+prepared\n")
             git("add", ".")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
             commit = git("rev-parse", "HEAD")
             for machine, arch in (("x86_64", "amd64"), ("aarch64", "arm64")):
-                with self.subTest(arch=arch):
-                    evidence = root / arch / "evidence"
-                    evidence.parent.mkdir()
-                    result = subprocess.run(
-                        ["bash", "-c", 'umask 077; exec bash "$@"', "fixture", entry,
-                         "--disposable-linux-kafka-cdc", commit, evidence],
-                        env=dict(env, FIXTURE_MACHINE=machine, FIXTURE_NATIVE_ARCH=arch, FIXTURE_DOCKER_ARCH=arch),
-                        capture_output=True, text=True,
-                    )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    modes = json.loads(result.stdout)
-                    foreign_uid = os.getuid() + 1
-                    for path, mode in (("apache-kafka.sh", 0o644), ("setup-env.sh", 0o755),
-                                       ("mysql-kafka-product", 0o755), ("infra", 0o755)):
-                        self.assertNotEqual(modes[path][0], foreign_uid)
-                        self.assertEqual(modes[path][1], mode, path)
-                    for path, mode in ((".env", 0o600), ("credential", 0o600), ("evidence", 0o700),
-                                       ("facts.json", 0o600), ("session", 0o700)):
-                        self.assertEqual(modes[path][1], mode, path)
+                for suite in ("kafka-cdc", "standard-restore", "standard-restore-scoped"):
+                    with self.subTest(arch=arch, suite=suite):
+                        evidence = root / f"{arch}-{suite}" / "evidence"
+                        evidence.parent.mkdir()
+                        result = subprocess.run(
+                            ["bash", "-c", 'umask 077; exec bash "$@"', "fixture", entry,
+                             f"--disposable-linux-{suite}", commit, evidence],
+                            env=dict(env, ADDP_TEST_STANDARD_RESTORE_DISPOSABLE="1", FIXTURE_MACHINE=machine, FIXTURE_NATIVE_ARCH=arch, FIXTURE_DOCKER_ARCH=arch),
+                            capture_output=True, text=True,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        modes = json.loads(result.stdout)
+                        foreign_uid = os.getuid() + 1
+                        for path, mode in (("apache-kafka.sh", 0o644), ("setup-env.sh", 0o755),
+                                           ("product", 0o755), ("infra", 0o755)):
+                            self.assertNotEqual(modes[path][0], foreign_uid)
+                            self.assertEqual(modes[path][1], mode, path)
+                        for path, mode in ((".env", 0o600), ("credential", 0o600), ("evidence", 0o700),
+                                           ("facts.json", 0o600), ("session", 0o700)):
+                            self.assertEqual(modes[path][1], mode, path)
 
     def test_full_kafka_disposable_linux_rejects_shared_docker_and_keeps_hosted_guard(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -195,6 +208,17 @@ esac""",
                 endpoint_query, "info --format {{.OSType}}/{{.Architecture}}", "ps -aq",
                 "volume ls -q", "network ls --format {{.Name}}",
             ])
+
+            calls.unlink()
+            standard = ["bash", entry, "--disposable-linux-standard-restore", commit, evidence]
+            refused = subprocess.run(standard, env=env, capture_output=True, text=True)
+            self.assertEqual(refused.returncode, 2)
+            self.assertFalse(calls.exists())
+            shared = subprocess.run(standard, env=dict(env, ADDP_TEST_STANDARD_RESTORE_DISPOSABLE="1"),
+                                    capture_output=True, text=True)
+            self.assertEqual(shared.returncode, 2)
+            self.assertIn("requires an empty local Docker engine", shared.stderr)
+            self.assertFalse(evidence.exists())
 
     def test_full_kafka_broker_timeout_does_not_include_credentials(self):
         cdc = importlib.import_module("scripts.test.mysql-transfer-cdc-restart-online")
@@ -415,41 +439,49 @@ esac""",
             for key in ("ADDP_HOST_NODE_NAME", "LOG_OBSERVER_SYSTEM_URL", "LOG_OBSERVER_MONITOR_URL"):
                 self.assertEqual(persisted[key], env[key])
 
-    def test_standard_restore_requires_empty_target_and_verified_backup(self):
+    def test_scoped_standard_reuses_formal_release_without_unrelated_runtime_images(self):
+        env = release.release_environment(dict(os.environ, ADDP_DEPLOYMENT_SCOPE="system-meta-gateway",
+            ADDP_DEPLOYMENT_PROJECT="addp-platform", ADDP_DEPLOYMENT_NETWORK="addp-network", NGINX_PORT="18080",
+            ADDP_DEPLOYMENT_MODULES="standard", ADDP_INFRA_DATABASE_PROVIDER="mysql",
+            ADDP_INFRA_OBJECTSTORE_PROVIDER="rustfs", ADDP_INFRA_CACHE_PROVIDER="valkey",
+            ADDP_INFRA_SEARCH_PROVIDER="meilisearch"), "test", "localhost:5001", "linux/arm64")
+        services = release.compose_model("platform", env)
+        self.assertEqual(set(services), {"system-backend", "meta-backend", "meta-worker", "meta-frontend",
+                         "gateway", "console", "nginx", "standard-backend", "standard-frontend"})
+        self.assertEqual(services["standard-backend"]["environment"]["MINIO_ENDPOINT"], "rustfs:9000")
+        self.assertEqual(release.compose_model("infra", env), {})
+        self.assertEqual(release.compose_model("runtimes", env), {})
+
+    def test_standard_restore_reads_only_formal_backup_for_the_source_object(self):
         storage = importlib.import_module("scripts.test.standard-document-storage-online")
         content = b"original"
         key = "tenant_2/documents/1/revisions/1/original.bin"
-        original = dict(bucket="bound-standard", key=key, bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
+        digest = hashlib.sha256(content).hexdigest()
+        original = dict(bucket="bound-standard", key=key, bytes=len(content), sha256=digest)
+        source = "a" * 64
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            report = work / "evidence.json"
-            source = "a" * 64
-            target = "b" * 64
-            report.write_text(json.dumps(dict(phase="uploaded", successful_uploads=1, mysql_container=source,
-                before=dict(s3_object=original, mysql_reference={"file_key": key}))))
-            env = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", ADDP_INFRA_DATABASE_PROVIDER="mysql",
-                       ADDP_INFRA_OBJECTSTORE_PROVIDER="rustfs", ADDP_MYSQL_ONLINE_SUITE="standard-rustfs-restore",
-                       ADDP_TEST_STANDARD_BACKUP_DIR=directory, ADDP_INFRA_OBJECTSTORE_BINDINGS="standard=bound-standard")
-            with patch.dict(os.environ, env), patch.object(storage, "object_bytes", return_value=content), \
-                    patch.object(storage, "object_store") as object_store, patch.object(storage, "absent"), \
-                    patch.object(storage, "put_object") as put:
-                storage.mysql_restart("backup", work / "unused", source, report)
-                backup = work / "standard-object.bin"
-                self.assertEqual(backup.read_bytes(), content)
-                object_store.return_value.list_objects.return_value = [Mock()]
-                with self.assertRaisesRegex(storage.api.SuiteError, "target bucket was not empty"):
-                    storage.mysql_restart("restore-object", work / "unused", target, report)
-                object_store.return_value.list_objects.return_value = []
-                backup.write_bytes(b"tampered")
-                with self.assertRaisesRegex(storage.api.SuiteError, "backup bytes"):
-                    storage.mysql_restart("restore-object", work / "unused", target, report)
-                with self.assertRaisesRegex(storage.api.SuiteError, "reused the source"):
-                    storage.mysql_restart("restore-object", work / "unused", source, report)
-                put.assert_not_called()
-                backup.write_bytes(content)
-                storage.mysql_restart("restore-object", work / "unused", target, report)
-                put.assert_called_once_with(original["bucket"], key, content)
-                self.assertEqual(json.loads(report.read_text())["phase"], "restored_object")
+            (work / "objects").mkdir()
+            backup = work / "objects/0"
+            backup.write_bytes(content)
+            report = dict(mysql_container=source, before=dict(s3_object=original))
+            manifest = dict(format="addp-infra-mysql-rustfs-backup/v1", schemas=["system", "standard"],
+                            buckets=[original["bucket"]], source={"mysql": {"container": source}},
+                            objects=[dict(file="objects/0", bucket=original["bucket"], key=key, size=len(content),
+                                          sha256=digest, content_type="application/octet-stream")],
+                            files={"objects/0": {"size": len(content), "sha256": digest}})
+            path = work / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            self.assertEqual(storage.verified_standard_backup(work, report), (content, manifest))
+            with self.assertRaisesRegex(storage.api.SuiteError, "source or scope"):
+                storage.verified_standard_backup(work, dict(report, mysql_container="b" * 64))
+            path.write_text(json.dumps(dict(manifest, objects=manifest["objects"] * 2)))
+            with self.assertRaisesRegex(storage.api.SuiteError, "only the one"):
+                storage.verified_standard_backup(work, report)
+            path.write_text(json.dumps(manifest))
+            backup.write_bytes(b"tampered")
+            with self.assertRaisesRegex(storage.api.SuiteError, "backup bytes"):
+                storage.verified_standard_backup(work, report)
 
     def test_full_logs_distinguishes_completed_request_and_physical_chunks(self):
         observer = importlib.import_module("scripts.test.full-alternative-logs-online")

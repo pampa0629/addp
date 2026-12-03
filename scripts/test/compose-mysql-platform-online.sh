@@ -6,6 +6,7 @@ HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$HARNESS"
 hosted=true
 linux_session=
+scoped_restore=false
 native_arch=amd64
 if (( $# == 0 )); then
   [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
@@ -17,18 +18,37 @@ if (( $# == 0 )); then
   run_id=$GITHUB_RUN_ID run_attempt=$GITHUB_RUN_ATTEMPT
   work_root=${RUNNER_TEMP:?}
 else
-  if [[ $# != 3 || "$1" != --disposable-linux-kafka-cdc || ! "$2" =~ ^[0-9a-f]{40}$ || "$3" != /* ]]; then
-    echo "usage: $0 --disposable-linux-kafka-cdc PRODUCT_SHA /absolute/new-evidence-dir" >&2
+  if [[ $# != 3 || ! "$2" =~ ^[0-9a-f]{40}$ || "$3" != /* ]]; then
+    echo "usage: $0 {--disposable-linux-kafka-cdc|--disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped} PRODUCT_SHA /absolute/new-evidence-dir" >&2
     exit 2
   fi
-  if [[ "${ADDP_TEST_FULL_KAFKA_DISPOSABLE:-}" != 1 || "${GITHUB_ACTIONS:-}" == true || $(id -u) == 0 ]]; then
-    echo "full Kafka CDC requires an explicitly selected disposable Linux VM and a non-root operator" >&2
+  case "$1" in
+    --disposable-linux-kafka-cdc)
+      linux_suite=full-kafka-cdc-restart
+      disposable_opt_in=${ADDP_TEST_FULL_KAFKA_DISPOSABLE:-}
+      linux_product=mysql-kafka-product
+      linux_search=meilisearch
+      ;;
+    --disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped)
+      linux_suite=standard-rustfs-restore
+      disposable_opt_in=${ADDP_TEST_STANDARD_RESTORE_DISPOSABLE:-}
+      linux_product=mysql-standard-product
+      linux_search=elasticsearch
+      if [[ "$1" == --disposable-linux-standard-restore-scoped ]]; then
+        scoped_restore=true
+        linux_search=meilisearch
+      fi
+      ;;
+    *) echo "unknown disposable Linux suite" >&2; exit 2 ;;
+  esac
+  if [[ "$disposable_opt_in" != 1 || "${GITHUB_ACTIONS:-}" == true || $(id -u) == 0 ]]; then
+    echo "acceptance requires an explicitly selected disposable Linux VM and a non-root operator" >&2
     exit 2
   fi
   case "$(uname -sm)" in
     'Linux x86_64'|'Linux amd64') native_arch=amd64 ;;
     'Linux aarch64'|'Linux arm64') native_arch=arm64 ;;
-    *) echo "full Kafka CDC requires Linux amd64 or arm64" >&2; exit 2 ;;
+    *) echo "acceptance requires Linux amd64 or arm64" >&2; exit 2 ;;
   esac
   hosted=false
   harness_commit=$(git rev-parse HEAD)
@@ -39,20 +59,20 @@ else
   export DOCKER_CONTEXT=default
   endpoint=$(docker context inspect default --format '{{.Endpoints.docker.Host}}')
   if [[ "$endpoint" != unix:///var/run/docker.sock ]]; then
-    echo "full Kafka CDC requires the default Docker context on unix:///var/run/docker.sock" >&2
+    echo "acceptance requires the default Docker context on unix:///var/run/docker.sock" >&2
     exit 2
   fi
   daemon=$(docker info --format '{{.OSType}}/{{.Architecture}}')
   case "$native_arch:$daemon" in
     amd64:linux/x86_64|amd64:linux/amd64|arm64:linux/aarch64|arm64:linux/arm64) ;;
-    *) echo "full Kafka CDC requires a native Linux Docker engine matching the VM architecture" >&2; exit 2 ;;
+    *) echo "acceptance requires a native Linux Docker engine matching the VM architecture" >&2; exit 2 ;;
   esac
   export DOCKER_DEFAULT_PLATFORM="linux/$native_arch"
   containers=$(docker ps -aq)
   volumes=$(docker volume ls -q)
   networks=$(docker network ls --format '{{.Name}}' | LC_ALL=C sort)
   if [[ -n "$containers" || -n "$volumes" || "$networks" != $'bridge\nhost\nnone' ]]; then
-    echo "full Kafka CDC requires an empty local Docker engine (no containers, volumes or custom networks)" >&2
+    echo "acceptance requires an empty local Docker engine (no containers, volumes or custom networks)" >&2
     exit 2
   fi
   sudo -n true
@@ -62,8 +82,8 @@ else
     exit 2
   fi
   mkdir -m 700 -- "$evidence"
-  export ADDP_ONLINE_ARTIFACT_DIR="$evidence" ADDP_MYSQL_ONLINE_SUITE=full-kafka-cdc-restart
-  export ADDP_MYSQL_PRODUCT_COMMIT_INPUT="$2" ADDP_MYSQL_SEARCH_PROVIDER_INPUT=meilisearch
+  export ADDP_ONLINE_ARTIFACT_DIR="$evidence" ADDP_MYSQL_ONLINE_SUITE="$linux_suite"
+  export ADDP_MYSQL_PRODUCT_COMMIT_INPUT="$2" ADDP_MYSQL_SEARCH_PROVIDER_INPUT="$linux_search"
   export REGISTRY=localhost:5001
   run_id=$(date +%s)
   run_attempt=$$
@@ -73,8 +93,13 @@ else
   (
     # Bind-mounted product files must be readable by container UIDs.
     umask 022
-    git clone --shared --no-checkout "$HARNESS" "$work_root/mysql-kafka-product"
-    git -C "$work_root/mysql-kafka-product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+    git clone --shared --no-checkout "$HARNESS" "$work_root/$linux_product"
+    git -C "$work_root/$linux_product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+    if [[ "$linux_suite" == standard-rustfs-restore ]]; then
+      git clone --shared --no-checkout "$HARNESS" "$work_root/mysql-standard-identity"
+      git -C "$work_root/mysql-standard-identity" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
+      git -C "$work_root/mysql-standard-identity" apply --ignore-space-change "$HARNESS/scripts/test/standard-document-mysql-identity.patch"
+    fi
   )
 fi
 
@@ -177,17 +202,22 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
       [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
     fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restore ]]; then
-      [[ "$hosted" == true ]]
       standard_restore=true
       full_elasticsearch=true
       export ADDP_INFRA_CACHE_PROVIDER=valkey ADDP_INFRA_MESSAGE_PROVIDER=kafka ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs
       export ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents
+      if [[ "$scoped_restore" == true ]]; then
+        export ADDP_DEPLOYMENT_SCOPE=system-meta-gateway ADDP_DEPLOYMENT_MODULES=standard
+        export ADDP_INFRA_MESSAGE_PROVIDER=redpanda ADDP_INFRA_SEARCH_PROVIDER=meilisearch
+        full_restart=false
+        full_elasticsearch=false
+      fi
     fi
     if [[ "$ADDP_MYSQL_ONLINE_SUITE" == standard-rustfs-restart || "$standard_restore" == true ]]; then
       standard_restart=true
       export ADDP_MYSQL_PRODUCT_COMMIT="${ADDP_MYSQL_PRODUCT_COMMIT_INPUT:?}"
       [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-      cd "${RUNNER_TEMP:?}/mysql-standard-product"
+      cd "$work_root/mysql-standard-product"
       [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
       export ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs
       export ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents
@@ -212,13 +242,17 @@ if [[ -n "$search_owner" || "$full_elasticsearch" == true ]]; then
     export ADDP_MYSQL_PRODUCT_COMMIT="$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
     [[ "$ADDP_MYSQL_PRODUCT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
     if [[ "$combined" == true || "$standard_restore" == true ]]; then
-      cd "${RUNNER_TEMP:?}/mysql-standard-product"
+      cd "$work_root/mysql-standard-product"
     else
       cd "${RUNNER_TEMP:?}/mysql-search-product"
     fi
     [[ $(git rev-parse HEAD) == "$ADDP_MYSQL_PRODUCT_COMMIT" && -z $(git status --porcelain) && ! -e .env ]]
   fi
   export ADDP_INFRA_SEARCH_PROVIDER="$search_provider"
+fi
+if [[ "$standard_restore" == true ]] && ! git grep -q -F RESTORE_MYSQL_CONTAINER HEAD -- Makefile; then
+  echo "The fixed product must provide the formal MySQL/RustFS backup and restore Make targets" >&2
+  exit 2
 fi
 search_runtime_owners=()
 case "$search_owner" in
@@ -243,7 +277,7 @@ done
 export ADDP_MYSQL_PRODUCT_DIR="$PWD"
 export ADDP_DEPLOYMENT_PROJECT="addp-mysql-platform-${run_id}-${run_attempt}"
 export ADDP_DEPLOYMENT_NETWORK="$ADDP_DEPLOYMENT_PROJECT" ADDP_INFRA_DATABASE_PROVIDER=mysql
-if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
+if [[ "$ADDP_DEPLOYMENT_SCOPE" == full || "$scoped_restore" == true ]]; then
   export ADDP_DEPLOYMENT_PROJECT=addp-platform ADDP_DEPLOYMENT_NETWORK=addp-network
 fi
 export NGINX_BIND_HOST=127.0.0.1 NGINX_PORT=18080 ADDP_PUBLIC_ORIGIN=http://127.0.0.1:18080
@@ -268,7 +302,7 @@ work=$(mktemp -d "$work_root/addp-mysql-platform.XXXXXXXX")
 export ADDP_ONLINE_SECRET_DIR="$work"
 export ADDP_MYSQL_FIXTURE_PROJECT="addp-mysql-platform-${run_id}-${run_attempt}-infra"
 export ADDP_MYSQL_FIXTURE_NETWORK="$ADDP_DEPLOYMENT_NETWORK"
-if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
+if [[ "$ADDP_DEPLOYMENT_SCOPE" == full || "$scoped_restore" == true ]]; then
   export ADDP_MYSQL_FIXTURE_NETWORK="$ADDP_MYSQL_FIXTURE_PROJECT"
 fi
 if [[ "$ADDP_DEPLOYMENT_MODULES" == develop,security ]]; then
@@ -299,7 +333,7 @@ fi
 if [[ ${ADDP_INFRA_OBJECTSTORE_PROVIDER:-} == rustfs ]]; then
   infra+=(-f scripts/infra/rustfs-platform.yml)
 fi
-if [[ "${ADDP_INFRA_CACHE_PROVIDER:-}" == valkey && "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
+if [[ "${ADDP_INFRA_CACHE_PROVIDER:-}" == valkey ]]; then
   infra+=(-f scripts/infra/valkey-platform.yml)
 fi
 if [[ -n "$ADDP_DEPLOYMENT_MODULES" ]]; then
@@ -501,11 +535,11 @@ keys = (
     "ADDP_OBSERVABILITY_LOGS_ENABLED",
 )
 full = os.environ["ADDP_DEPLOYMENT_SCOPE"] == "full"
-if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"quality-worker", "all-modules"}:
+if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"quality-worker", "all-modules", "standard-rustfs-restore"}:
     keys += ("TZ",)
-if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "all-modules":
+if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"all-modules", "standard-rustfs-restore"}:
     keys += ("POSTGRES_HOST",)
-if full:
+if full or os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "standard-rustfs-restore":
     keys += ("ADDP_SUPERMAP_WORKFLOW_ENABLED", "INFRA_BIND_HOST")
 if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"standard-rustfs-restart", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
     keys += ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "ADDP_INFRA_OBJECTSTORE_BINDINGS")
@@ -516,7 +550,7 @@ if os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-cache-providers", "full-alter
 if os.environ["ADDP_MYSQL_ONLINE_SUITE"] == "full-alternative-logs":
     keys += ("ADDP_HOST_NODE_NAME", "LOG_OBSERVER_SYSTEM_URL", "LOG_OBSERVER_MONITOR_URL")
 search_owner = os.environ.get("ADDP_MYSQL_SEARCH_OWNER")
-if search_owner or os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
+if search_owner or (full and os.environ["ADDP_MYSQL_ONLINE_SUITE"] in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}):
     indexes = {"catalog": "CATALOG_SEARCH_INDEX", "asset": "ASSET_SEARCH_INDEX",
                "manager": "MANAGER_SEARCH_CONTENT_INDEX"}
     if search_owner == "asset":
@@ -811,7 +845,7 @@ YAML
   fixture_compose+=(-f "$work/manager-search-fault.yml")
 fi
 
-if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
+if [[ "$ADDP_DEPLOYMENT_SCOPE" == full || "$scoped_restore" == true ]]; then
   for project in addp-platform addp-infra addp-runtimes; do
     existing=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
     [[ -z "$existing" ]] || { echo "Hosted Runner already contains project $project" >&2; exit 1; }
@@ -828,7 +862,7 @@ if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
     --label com.docker.compose.project=addp-infra --label com.docker.compose.network=addp-network "$ADDP_DEPLOYMENT_NETWORK")
 fi
 infra_started=true
-if [[ "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
+if [[ "$ADDP_DEPLOYMENT_SCOPE" == full || "$scoped_restore" == true ]]; then
   external_services=(mysql registry)
   if [[ "$full_elasticsearch" == true ]]; then external_services+=(elasticsearch); fi
   if [[ "$full_kafka" == true ]]; then external_services+=(cdc-source); fi
@@ -883,7 +917,11 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
 fi
 curl --fail --silent --show-error --retry 10 --retry-connrefused --max-time 5 \
   http://127.0.0.1:5001/v2/ >/dev/null
-if [[ "$ADDP_DEPLOYMENT_SCOPE" != full ]]; then
+if [[ "$scoped_restore" == true ]]; then
+  mkdir -p -m 700 logs/runtime
+  "${infra[@]}" up -d --no-build --wait --wait-timeout 180 redis rustfs
+  bash scripts/infra/init-minio.sh </dev/null
+elif [[ "$ADDP_DEPLOYMENT_SCOPE" != full ]]; then
   ADDP_INFRA_RESOLVED=1 bash scripts/infra/init-minio.sh --compose-file "$work/compose.yml" </dev/null
 fi
 admin() {
@@ -916,7 +954,7 @@ prepare_mysql_fixture_accounts
 stage=deploy
 record_standard_progress
 release_started=true
-if [[ -n "$upgrade_commit" ]]; then
+if [[ -n "$upgrade_commit" || "$standard_restore" == true ]]; then
   df -Pk "$PWD" "$(docker info --format '{{.DockerRootDir}}')" > "$artifacts/space-before-install.txt"
 fi
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-system-diagnostic ]]; then
@@ -1071,6 +1109,7 @@ worker_runtimes = {
 workers = {service: identity for service, identity in worker_runtimes.items()
            if full or identity[0] == "meta" or identity[0] in requested_modules}
 all_modules = full or suite == "all-modules"
+scoped_restore = not full and suite == "standard-rustfs-restore"
 for name in (*backends, *workers):
     container = services[name]
     settings = dict(value.split("=", 1) for value in container["Config"]["Env"])
@@ -1084,7 +1123,7 @@ for name in (*backends, *workers):
     assert container["Image"] == manifest["image_ids"][manifest["projects"]["platform"][name]], name
     assert container["State"]["Running"] and container["State"].get("Health", {}).get("Status", "none") != "unhealthy", name
     if (name == "manager-backend" or (suite in {"catalog-search", "asset-search"} and name in {"catalog-backend", "asset-backend"})
-            or (all_modules and name in backends)):
+            or ((all_modules or scoped_restore) and name in backends)):
         assert container["State"]["Health"]["Status"] == "healthy", name
     if all_modules or (suite == "quality-worker" and name in {"quality-backend", "quality-worker", "monitor-backend"}):
         assert settings["TZ"] == "UTC", name
@@ -1351,6 +1390,22 @@ WHERE i.role='worker' AND i.status='up' AND i.stopped_at IS NULL AND i.lease_exp
         time.sleep(2)
     report.update(fixture_services=sorted(fixture_services), ready_http_services=sorted((*backends, "portal-backend")),
                   database_runtime_services=sorted((*backends, *workers)), worker_instances=worker_instances)
+if scoped_restore:
+    assert manifest["projects"]["infra"] == manifest["projects"]["runtimes"] == {}
+    assert manifest["selection"]["ADDP_INFRA_CACHE_PROVIDER"] == "valkey"
+    assert manifest["selection"]["ADDP_INFRA_OBJECTSTORE_PROVIDER"] == "rustfs"
+    infra = project_containers("addp-infra")
+    assert set(infra) == {"redis", "rustfs"}
+    for name, item in infra.items():
+        assert item["State"]["Health"]["Status"] == "healthy", name
+    valkey_version = subprocess.check_output(
+        ["docker", "exec", infra["redis"]["Id"], "valkey-server", "--version"], text=True).strip()
+    assert "Valkey server" in valkey_version and "v=8.1.9" in valkey_version
+    env = dict(value.split("=", 1) for value in services["standard-backend"]["Config"]["Env"])
+    assert env["MINIO_ENDPOINT"] == "rustfs:9000"
+    assert env["ADDP_INFRA_OBJECTSTORE_BINDINGS"] == os.environ["ADDP_INFRA_OBJECTSTORE_BINDINGS"]
+    report.update(release_scope="system-meta-gateway", cache="valkey", valkey_version=valkey_version, objectstore_provider="rustfs",
+                  infra_services=sorted(infra), platform_processes={name: item["Id"] for name, item in services.items()})
 Path(sys.argv[1]).write_text(json.dumps(report) + "\n")
 PY
 }
@@ -1370,7 +1425,7 @@ verify_schema_versions() {
       grep -q 'ERROR 1142 .*CREATE command denied' "$work/ddl.err"
     done
     printf 'restricted_runtime_ddl=denied\n'
-    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules || "$full_restart" == true ]]; then
+    if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules || "$full_restart" == true || "$scoped_restore" == true ]]; then
       expected=$(printf '%s\n' "${schemas[@]}" | LC_ALL=C sort)
       actual=$(admin <<'SQL' | LC_ALL=C sort
 SELECT SCHEMA_NAME FROM information_schema.SCHEMATA
@@ -1451,7 +1506,8 @@ bootstrap_mysql_iam() {
 
 standard_document_restart_observe() {
   ADDP_ONLINE_OBJECTSTORE_ENDPOINT="127.0.0.1:$(addp_infra_mapped_port addp-rustfs 9000)" \
-    ADDP_TEST_STANDARD_BACKUP_DIR="$work" env -u MYSQL_ROOT_PASSWORD "$work/standard-object-observer/bin/python" \
+    ADDP_STANDARD_RUN_ID="$run_id" ADDP_STANDARD_HARNESS_SHA="$harness_commit" \
+    ADDP_TEST_STANDARD_BACKUP_DIR="${2:-}" env -u MYSQL_ROOT_PASSWORD "$work/standard-object-observer/bin/python" \
     "$HARNESS/scripts/test/standard-document-storage-online.py" "$1" \
     "$work/standard-tenant.json" "$(fixture ps -q mysql)" "$artifacts/standard-document-restart.json"
 }
@@ -1476,29 +1532,39 @@ PYIDENTITY
 
 standard_document_restore() {
   local target="$artifacts/restored" schema data_dir name project volumes
+  local backup_root="$work/standard-backup" backup_dir backup_python="$work/standard-object-observer/bin/python"
+  local mysql_target rustfs_target
+  local -a backups
   mkdir "$target"
   stage=restore-backup
   record_standard_progress
-  bash scripts/prod/stop.sh
-  for project in addp-platform addp-runtimes; do
-    [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$project") ]]
+  if [[ "$scoped_restore" == true ]]; then
+    COMPOSE_PROFILES=module-standard bash scripts/prod/stop.sh
+  else
+    bash scripts/prod/stop.sh
+  fi
+  for project in "$ADDP_DEPLOYMENT_PROJECT" addp-runtimes; do
+    [[ -z $(docker ps -q --filter "label=com.docker.compose.project=$project") ]]
   done
   standard_storage_identity > "$artifacts/source-storage.json"
-  fixture exec -T mysql sh -ec '
-    export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
-    exec mysqldump --protocol=tcp -h127.0.0.1 -uroot --single-transaction --routines --triggers \
-      --hex-blob --no-tablespaces --set-gtid-purged=OFF --databases system standard
-  ' > "$work/standard-owners.sql"
-  [[ -s "$work/standard-owners.sql" ]]
-  (cd "$work" && sha256sum standard-owners.sql) > "$artifacts/mysql-backup.sha256"
-  standard_document_restart_observe backup
+  make infra-backup BACKUP_ROOT="$backup_root" BACKUP_MYSQL_CONTAINER="$(fixture ps -q mysql)" \
+    BACKUP_MYSQL_SCHEMAS=system,standard BACKUP_RUSTFS_BUCKETS="${ADDP_INFRA_OBJECTSTORE_BINDINGS#standard=}" \
+    INFRA_BACKUP_PYTHON="$backup_python" | tee "$artifacts/backup-command.txt"
+  backups=("$backup_root"/*/manifest.json)
+  [[ ${#backups[@]} == 1 && -f "${backups[0]}" ]]
+  backup_dir=${backups[0]%/manifest.json}
+  standard_document_restart_observe backup "$backup_dir"
 
   stage=restore-isolation
   record_standard_progress
-  docker compose --env-file .env -f docker-compose.runtimes.yml --profile '*' down --volumes --remove-orphans
+  if [[ "$scoped_restore" == false ]]; then
+    docker compose --env-file .env -f docker-compose.runtimes.yml --profile '*' down --volumes --remove-orphans
+  fi
   "${app[@]}" down --volumes --remove-orphans
   # Only the registry and its immutable release blobs carry forward.
-  fixture rm --stop --force --volumes mysql elasticsearch
+  local -a external=(mysql)
+  if [[ "$scoped_restore" == false ]]; then external+=(elasticsearch); fi
+  fixture rm --stop --force --volumes "${external[@]}"
   "${infra[@]}" down --volumes --remove-orphans
   for project in addp-platform addp-runtimes addp-infra "$ADDP_MYSQL_FIXTURE_PROJECT"; do
     volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project")
@@ -1525,47 +1591,76 @@ standard_document_restore() {
     --label com.docker.compose.project=addp-infra --label com.docker.compose.network=addp-network "$ADDP_DEPLOYMENT_NETWORK")
   printf 'source_containers_and_volumes_removed=true\n' > "$artifacts/restore-isolation.txt"
 
-  stage=restore-import-mysql
+  stage=restore-import
   record_standard_progress
-  fixture up -d --wait --wait-timeout 180 mysql elasticsearch
-  docker network connect --alias "$ADDP_MYSQL_HOST" "$full_network_id" "$(fixture ps -q mysql)"
-  docker network connect --alias elasticsearch "$full_network_id" "$(fixture ps -q elasticsearch)"
-  prepare_elasticsearch_fixture "$target"
+  cat > "$work/restore-target.yml" <<'YAML'
+services:
+  mysql:
+    labels:
+      addp.restore-target: "true"
+YAML
+  fixture_compose+=(-f "$work/restore-target.yml")
+  fixture up -d --wait --wait-timeout 180 "${external[@]}"
+  mysql_target=$(fixture ps -q mysql)
+  docker network connect --alias "$ADDP_MYSQL_HOST" "$full_network_id" "$mysql_target"
+  if [[ "$scoped_restore" == false ]]; then
+    docker network connect --alias elasticsearch "$full_network_id" "$(fixture ps -q elasticsearch)"
+    prepare_elasticsearch_fixture "$target"
+  fi
   ADDP_DATABASE_DEPLOY_USER="$deployment_db_user" ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_db_password" prepare_mysql_fixture_accounts
   for schema in system standard; do
     printf '%s tables=%s\n' "$schema" "$(admin <<<"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$schema'")"
   done > "$target/pre-import-mysql.txt"
-  (cd "$work" && sha256sum --check "$artifacts/mysql-backup.sha256")
-  if ! admin < "$work/standard-owners.sql" > "$work/restore-mysql.out" 2> "$work/restore-mysql.err"; then
-    sed -nE 's/^(ERROR [0-9]+ \([A-Z0-9]+\) at line [0-9]+):.*/\1/p' "$work/restore-mysql.err" > "$target/mysql-import-errors.txt"
-    echo 'MySQL dump import failed' >&2
-    exit 1
+
+  cat > "$work/restore-object-target.yml" <<'YAML'
+services:
+  rustfs:
+    labels:
+      addp.restore-target: "true"
+YAML
+  if [[ "$scoped_restore" == true ]]; then
+    mkdir -p -m 700 logs/runtime
+    "${infra[@]}" -f "$work/restore-object-target.yml" up -d --no-build --wait --wait-timeout 180 redis rustfs
+  else
+    "${infra[@]}" -f "$PWD/dist/compose-release/infra-images.yml" -f "$work/restore-object-target.yml" \
+      up -d --no-build --pull never --wait --wait-timeout 180 rustfs
   fi
+  rustfs_target=$("${infra[@]}" ps -q rustfs)
+  standard_storage_identity > "$target/import-storage.json"
+  make infra-restore-drill BACKUP_DIR="$backup_dir" RESTORE_MYSQL_CONTAINER="$mysql_target" \
+    RESTORE_RUSTFS_CONTAINER="$rustfs_target" INFRA_BACKUP_PYTHON="$backup_python" | tee "$target/restore-command.txt"
   stage=restore-start
   record_standard_progress
+  if [[ "$scoped_restore" == true ]]; then bash scripts/infra/init-minio.sh </dev/null; fi
   ADDP_DATABASE_DEPLOY_USER="$deployment_db_user" ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_db_password" \
     bash scripts/prod/start.sh --prepare-databases
   stage=restore-verify
   record_standard_progress
   unset deployment_db_user deployment_db_password
-  bash scripts/prod/health-check.sh | tee "$target/health.txt"
+  if [[ "$scoped_restore" == true ]]; then
+    curl -fsS --max-time 10 "$ADDP_PUBLIC_ORIGIN/health" > "$target/health.txt"
+  else
+    bash scripts/prod/health-check.sh | tee "$target/health.txt"
+  fi
   verify_schema_versions "$target/mysql-versions.txt"
   cmp "$artifacts/mysql-versions.txt" "$target/mysql-versions.txt"
   inspect_runtime "$target/runtime.json"
   standard_storage_identity > "$target/storage.json"
-  python3 - "$artifacts/source-storage.json" "$target/storage.json" <<'PYSTORAGE'
+  python3 - "$artifacts/source-storage.json" "$target/import-storage.json" "$target/storage.json" <<'PYSTORAGE'
 import json
 from pathlib import Path
 import sys
 
-source, target = (json.loads(Path(path).read_text()) for path in sys.argv[1:])
+source, imported, target = (json.loads(Path(path).read_text()) for path in sys.argv[1:])
 for service in ("mysql", "rustfs"):
+    for key in ("image", "volume", "volume_created_at"):
+        assert imported[service][key] == target[service][key], (service, key)
     assert source[service]["image"] == target[service]["image"], service
+    assert source[service]["container"] != imported[service]["container"], service
     assert source[service]["container"] != target[service]["container"], service
     assert source[service]["volume_created_at"] != target[service]["volume_created_at"], service
 PYSTORAGE
-  standard_document_restart_observe restore-object
-  standard_document_restart_observe verify
+  standard_document_restart_observe verify "$backup_dir"
 }
 
 kafka_cdc_observe() (
@@ -1649,7 +1744,7 @@ if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   stage=complete
   exit 0
 fi
-if [[ "$full_restart" == true ]]; then
+if [[ "$full_restart" == true || "$scoped_restore" == true ]]; then
   schema_digests() {
     local schema digest
     for schema in "${schemas[@]}"; do
@@ -1671,7 +1766,7 @@ if [[ "$full_restart" == true ]]; then
     if [[ "$standard_restart" == true ]]; then
       export ADDP_TEST_MYSQL_STANDARD_PASSWORD ADDP_TEST_MYSQL_STANDARD_FACTS="$work/standard-tenant.json"
       ADDP_TEST_MYSQL_STANDARD_PASSWORD=$(openssl rand -hex 24)
-      identity_source="$RUNNER_TEMP/mysql-standard-identity"
+      identity_source="$work_root/mysql-standard-identity"
       identity_cases+=(StandardDocumentRestartTenant)
     fi
     if [[ "$full_kafka" == true ]]; then

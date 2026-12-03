@@ -214,9 +214,20 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ## Standard 文档在空目标恢复
 
-`standard-rustfs-restore` 在同一独占 Hosted Runner 顺序部署两个独立的数据环境，固定同一产品提交和 MySQL、Valkey、RustFS、Elasticsearch、Apache Kafka 五项选型。源部署以普通租户用户上传一次文档。正式停服后将 System、Standard 的一致 MySQL 转储（含过程和触发器）与该修订引用的 RustFS 对象保存到私有临时目录，逐项记录 SHA-256。源数据容器和卷销毁后，预检目标空库并导入转储，走正式部署入口。目标对象桶须为空，再按原物理键写回备份字节。
+`standard-rustfs-restore` 在独占 Hosted Runner 或空的非 K3s Linux VM 顺序部署源和目标，固定同一产品提交和 MySQL、Valkey、RustFS、Elasticsearch、Apache Kafka 五项选型。普通租户用户在源端上传一次文档。正式停服后用 `make infra-backup` 保存 System、Standard 两库和文档所在 RustFS 桶，核对正式清单恰含该修订的原对象。备份与站点配置留在本轮私有临时目录。
 
-原用户在目标重新登录并经 Gateway 下载。核对主体、租户、文档、修订、MySQL 逻辑引用及独立 S3 下载字节；两端各自保留容器和卷创建证据。仅归档脱敏事实与摘要。验收范围是这一份文档及其授权身份的备份恢复。
+销毁源的数据容器和卷后，用原不可变镜像启动带 `addp.restore-target=true` 的新 MySQL 和 RustFS。在再次正式启动平台前，用 `make infra-restore-drill` 的显式目标入口完成空库、空桶检查和恢复。启动后核导入卷与实际运行卷一致。原用户重新经 Gateway 登录和下载，复验主体、租户、文档、修订、MySQL 引用与 Gateway/S3 字节。仅归档脱敏事实与摘要。验收范围为一份文档及其授权身份。
+
+独占 Linux 入口使用干净的编排检出和完整产品 SHA，要求原生 amd64 或 arm64 的本机 Docker Engine、Compose v2、非 root 操作员、无交互 sudo、Go 和 Node 构建工具、Python venv、空的 Docker 容器与数据卷。旧镜像与构建层可由当前 Docker 复用。工作目录来自本机 `TMPDIR`，证据目录必须尚未存在且在检出目录外。
+
+```bash
+ADDP_TEST_STANDARD_RESTORE_DISPOSABLE=1 \
+  bash scripts/test/compose-mysql-platform-online.sh \
+  --disposable-linux-standard-restore "$PRODUCT_SHA" /绝对路径/新证据目录
+```
+
+独占 Linux 可用 `--disposable-linux-standard-restore-scoped` 选择正式限定发布。该入口保留原用户和上述两条备份恢复命令，启动 MySQL、Valkey、RustFS，以及 System、Gateway、Meta 和 Standard 所需的限定平台服务。证据范围限于这组进程和一份文档；整套五选型的健康与业务结论沿全量作业取证。
+
 
 ## Manager 两张表检索投影跨后端重建
 
