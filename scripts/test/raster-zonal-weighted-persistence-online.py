@@ -296,6 +296,11 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
         view.collect_public_lineage(client, [relation for case in cases for relation in case['lineage']], remaining)
         view.check_scan_inventory(client, initializer, scan, scans)
         edges = {name: source_edges(client, item['id']) for name, item in items.items()}
+
+        def read_rejected_source(name):
+            # BudgetClient temporarily sets the transport timeout. Keep that state local to this read.
+            return source_edges(BudgetClient(copy.copy(client.client), remaining), items[name]['id'])
+
         known_executions = [case['execution_id'] for case in cases]
         for problem in FAILURES:
             for language in ('zh-cn', 'en'):
@@ -340,11 +345,12 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, diagnost
                     failure.update(rejection_stage='analysis_node', execution_id=identifier,
                                    diagnostic=diagnostic, internal_execution_identity=failed_identity)
                 if base.scan_ids(client) != sorted(scans): raise SuiteError('failed execution added scan')
-                # Both checks observe this terminal rejection. Join them before issuing the next workflow.
-                with ThreadPoolExecutor(max_workers=1) as physical_audit:
-                    verified = physical_audit.submit(physical_runner, repository, producer_env, 'verify', names, remaining())
-                    if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()):
-                        raise SuiteError('failed execution added derived lineage')
+                # These reads observe one completed rejection. Finish them before the next submission.
+                with ThreadPoolExecutor(max_workers=4) as audits:
+                    verified = audits.submit(physical_runner, repository, producer_env, 'verify', names, remaining())
+                    for name, observed in zip(items, audits.map(read_rejected_source, items), strict=True):
+                        if observed != edges[name]:
+                            raise SuiteError('failed execution added derived lineage')
                     native = verified.result()
                 remaining()
                 check_physical(native, baseline['sources'], previous, anchor, names)

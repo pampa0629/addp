@@ -5,7 +5,7 @@ import json
 import tempfile
 import time
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 import unittest
 import uuid
@@ -177,6 +177,9 @@ class ZonalWeightedWorkflowTest(unittest.TestCase):
         client = Client()
         evidence = self.root/'evidence/zonal-weighted-progress.json'
         physical_started, graph_started = Event(), Event()
+        overlapping_graph_reads = Barrier(2)
+        graph_lock = Lock()
+        rejected_reads = []
         lookup = m.source_edges
         cleanup = []
 
@@ -189,14 +192,19 @@ class ZonalWeightedWorkflowTest(unittest.TestCase):
                 cleanup.append(action)
             elif action == 'verify' and in_rejection():
                 physical_started.set()
-                self.assertTrue(graph_started.wait(3), 'lineage did not overlap the physical audit')
+                self.assertTrue(graph_started.wait(5), 'lineage did not overlap the physical audit')
                 raise m.SuiteError('physical CSV changed during rejection')
             return physical(repository, env, action, names, timeout)
 
         def graph(actor, identifier):
             if in_rejection():
-                self.assertTrue(physical_started.wait(3), 'physical audit had not started')
-                graph_started.set()
+                self.assertTrue(physical_started.wait(5), 'physical audit had not started')
+                with graph_lock:
+                    rejected_reads.append(identifier)
+                    first_pair = len(rejected_reads) <= 2
+                if first_pair:
+                    overlapping_graph_reads.wait(4)
+                    graph_started.set()
             return lookup(actor, identifier)
 
         with patch.object(m, 'source_edges', side_effect=graph):
@@ -206,12 +214,24 @@ class ZonalWeightedWorkflowTest(unittest.TestCase):
         self.assertEqual([(s['problem'], s['language']) for s in stages if 'problem' in s],
                          [(m.FAILURES[0], 'zh-cn')])
         self.assertEqual(cleanup, ['cleanup-oracle'])
+        self.assertCountEqual(rejected_reads, [client.items[name]['id'] for name in m.fixture.SOURCES])
         self.assertEqual(set(client.revoked), set(m.fixture.SOURCES) | {'outputs/'+n for n in m.fixture.CASES})
 
     def test_full_matrix_16_success_80_failures_1416_checks_and_cleanup(self):
         client=Client();calls=[]
+        graph_reads, graph_lock = [], Lock()
+        lookup = m.source_edges
+
         def worker(*args): calls.append((args[2],list(args[3]))); return physical(*args)
-        report=self.run_case(client,worker)
+
+        def graph(actor, identifier):
+            with graph_lock:
+                graph_reads.append(identifier)
+            return lookup(actor, identifier)
+
+        with patch.object(m, 'source_edges', side_effect=graph):
+            report=self.run_case(client,worker)
+        self.assertCountEqual(graph_reads, [client.items[name]['id'] for name in m.fixture.SOURCES] * 81)
         raw_dir = self.root/'evidence/zonal-weighted-terminal-responses'
         labels = {f'{index:02}-{module}.json' for index in range(1, 17) for module in ('develop','monitor')}
         labels.update(f"failed-{case['problem']}-{case['language']}-{module}.json"
