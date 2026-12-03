@@ -283,7 +283,7 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 四套 IDW 使用 NFS GeoPackage 点源和自包含 NFS TIFF 模板，同一受控执行按完整 DataItem 逐源封存，`raster_save` 的新建 COG 目标走独立批准、无覆盖提交和正式扫描。混合执行实现固定于 `617135d3`，Linux 与数据库门禁已通过。四套 Hosted 仍待适配实际批准、发布回执与本次血缘，继续沿原用例及授权范围。[受控文件授权](../../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写) · [固定 Linux 全量](https://github.com/pampa0629/addp/actions/runs/46227028155/job/141234288084)及 [IAM／Develop 数据库门禁](https://github.com/pampa0629/addp/actions/runs/46227028104)
 
-固定 `196045b2f` 的本地私有 Runtime 进程实际保存 72 份 COG（基础 16、最少支撑点 16、最近 N 点 16、距离幂次 24）。独立期望核对全部 15,563 个输出像元及掩膜、网格、CRS 和概览，保存声明的大小逐件等于原件字节数。本层只覆盖计算和本地文件保存。
+固定 `196045b2f` 的本地私有 Runtime 进程实际保存 72 份 COG（基础 16、最少支撑点 16、最近 N 点 16、距离幂次 24）。独立期望核对全部 15,563 个输出像元及掩膜、网格、CRS 和概览，保存声明的大小逐件等于原件字节数。其中基础 IDW 的 16 份原件另经候选夹具离线复读 712 次，逐次核对全部像元、掩膜、概览、大小和 SHA-256。普通用户的目标批准、正式扫描与执行血缘仍需 Hosted 实测。
 
 同一提交的 [Linux GeoPython 全量](https://github.com/pampa0629/addp/actions/runs/46824193694/job/143265083102)实际通过 22,156 项，141 条警告，耗时 2,567.87 秒。独立 NetCDF 专项通过 109 项，8 条警告，耗时 44.33 秒。双语诊断涉及的 Common Python 通过 644 项和 68 个子测试、跳过 1 项，Common 前端通过 383 项，Go 工作区与 Develop Go 均通过。[同版 CI](https://github.com/pampa0629/addp/actions/runs/46824193694) 的平台一致性作业仍记失败。四套 IDW 和六套点线密度的普通用户 Hosted 仍待逐套核验目标批准、正式扫描和当次执行血缘。
 
