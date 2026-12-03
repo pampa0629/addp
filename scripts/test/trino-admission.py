@@ -1,0 +1,334 @@
+"""Native Trino 484 admission using disposable PostgreSQL and MySQL."""
+import http.server
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+TRINO = "trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1"
+POSTGRES = "postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c"
+MYSQL = "mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"
+PYTHON = "python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89"
+ADMIN = "fixture-admin-only"
+READER = "fixture-reader-only"
+PG_SQL = ["postgres", "psql", "-XqAt", "-U", "postgres", "-d", "addp_test", "-v", "ON_ERROR_STOP=1"]
+MY_SQL = ["mysql", "env", f"MYSQL_PWD={ADMIN}", "mysql", "-h127.0.0.1", "-uroot", "-NB",
+          "--unbuffered", "--default-character-set=utf8mb4", "addp_test"]
+JOIN = """
+SELECT p.id, p.amount, m.label FROM pg_source.public.orders p
+JOIN mysql_source.addp_test.customers m ON p.customer_id = m.id ORDER BY p.id
+"""
+ROWS = [[-9007199254740993, "-200.987654321098765432", None],
+        [9007199254740993, "100.123456789012345678", "中文  "]]
+ALLOWED = {
+    ("pg_source", "public", "orders"): {"id", "amount", "customer_id"},
+    ("mysql_source", "addp_test", "customers"): {"id", "label"},
+    ("mysql_source", "addp_test", "slow_read"): {"held"},
+}
+
+def select_allowed(table):
+    key = tuple(table[k] for k in ("catalogName", "schemaName", "tableName"))
+    columns = set(table["columns"])
+    return key in ALLOWED and columns <= ALLOWED[key]
+
+
+class Policy(http.server.BaseHTTPRequestHandler):
+    """A fixture for Trino's OPA protocol with no access to ADDP."""
+    def do_POST(self):
+        assert self.path == "/allow", self.path
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
+        action = payload["action"]
+        operation = action["operation"]
+        if operation == "SelectFromColumns":
+            table = action["resource"]["table"]
+            context = payload["context"]
+            allowed = select_allowed(table)
+            with open("/tmp/read-checks.jsonl", "a", encoding="utf-8") as log:
+                log.write(json.dumps({
+                    "query_id": context["queryId"],
+                    "user": context["identity"]["user"],
+                    "operation": operation,
+                    "table": table,
+                    "allowed": allowed,
+                }) + "\n")
+        else:
+            # Other operations also pass through Trino's built-in read-only control.
+            allowed = True
+        reply = json.dumps({"result": allowed}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+    def log_message(self, *_args):
+        pass
+
+
+def save_json(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+class Probe:
+    def __init__(self, directory, output):
+        self.directory = directory
+        self.output = output
+        self.project = "addp-trino-" + uuid.uuid4().hex[:12]
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def compose(self, *args, **kwargs):
+        return subprocess.run(
+            ["docker", "compose", "-p", self.project, "-f", str(self.directory / "compose.json"), *args],
+            text=True, check=True, timeout=20, **kwargs,
+        )
+
+    def configure(self):
+        directory = self.directory
+        catalog = directory / "catalog"
+        catalog.mkdir()
+        for name, plugin, url in [
+            ("pg_source", "postgresql", "jdbc:postgresql://postgres:5432/addp_test"),
+            ("mysql_source", "mysql", "jdbc:mysql://mysql:3306"),
+        ]:
+            (catalog / f"{name}.properties").write_text(
+                f"connector.name={plugin}\nconnection-url={url}\nconnection-user=reader\n"
+                f"connection-password={READER}\n", encoding="utf-8")
+        (directory / "access-control.properties").write_text(
+            "access-control.name=opa\nopa.policy.uri=http://policy:8081/allow\n", encoding="utf-8")
+        (directory / "readonly.properties").write_text("access-control.name=read-only\n", encoding="utf-8")
+        (directory / "config.properties").write_text(
+            "coordinator=true\nnode-scheduler.include-coordinator=true\nhttp-server.http.port=8080\n"
+            "discovery.uri=http://127.0.0.1:8080\n"
+            "access-control.config-files=/etc/trino/access-control.properties,/etc/trino/readonly.properties\n",
+            encoding="utf-8",
+        )
+        save_json(directory / "compose.json", {"services": {
+            "postgres": {"image": POSTGRES, "environment": {"POSTGRES_DB": "addp_test", "POSTGRES_PASSWORD": ADMIN}},
+            "mysql": {"image": MYSQL, "environment": {"MYSQL_DATABASE": "addp_test", "MYSQL_ROOT_PASSWORD": ADMIN}},
+            "policy": {"image": PYTHON, "command": ["python", "/probe.py", "--policy"],
+                       "volumes": [f"{Path(__file__).resolve()}:/probe.py:ro"]},
+            "trino": {"image": TRINO, "ports": ["127.0.0.1::8080"],
+                      "volumes": [
+                          f"{catalog}:/etc/trino/catalog:ro",
+                          *(f"{directory / item}:/etc/trino/{item}:ro" for item in
+                            ("config.properties", "access-control.properties", "readonly.properties")),
+                      ]},
+        }})
+
+    def wait(self, callback, label, seconds=15):
+        cutoff = time.monotonic() + seconds
+        while time.monotonic() < cutoff:
+            if value := callback():
+                return value
+            time.sleep(0.25)
+        raise TimeoutError(label)
+
+    def ready(self, service, *args):
+        try:
+            self.compose("exec", "-T", service, *args, capture_output=True)
+        except subprocess.CalledProcessError:
+            return False
+        return True
+
+    def seed(self):
+        self.wait(lambda: self.ready("postgres", "pg_isready", "-h127.0.0.1", "-U", "postgres"),
+                  "PostgreSQL readiness", 90)
+        self.wait(lambda: self.ready(*MY_SQL, "-e", "SELECT 1"), "MySQL readiness", 150)
+        self.sql(PG_SQL, f"""
+            CREATE TABLE orders (id bigint PRIMARY KEY, customer_id int, amount numeric(38,18), restricted int);
+            INSERT INTO orders VALUES
+                (9007199254740993, 1, 100.123456789012345678, 701),
+                (-9007199254740993, 2, -200.987654321098765432, 702);
+            CREATE USER reader WITH PASSWORD '{READER}';
+            GRANT USAGE ON SCHEMA public TO reader;
+            GRANT SELECT ON orders TO reader;
+        """)
+        self.sql(MY_SQL, f"""
+            CREATE TABLE customers (id int PRIMARY KEY, label varchar(64));
+            INSERT INTO customers VALUES (1, '中文  '), (2, NULL);
+            CREATE VIEW slow_read AS SELECT IF(SLEEP(45)=0, id, NULL) AS held FROM customers;
+            CREATE USER 'reader'@'%' IDENTIFIED BY '{READER}';
+            GRANT SELECT ON addp_test.customers TO 'reader'@'%';
+            GRANT SELECT ON addp_test.slow_read TO 'reader'@'%';
+        """)
+
+    def sql(self, command, statement):
+        return self.compose("exec", "-T", *command, capture_output=True,
+                            input=statement + "\n").stdout.strip()
+
+    def http(self, uri, method="GET", statement=None):
+        uri = self.endpoint + uri if uri.startswith("/") else uri
+        assert uri.startswith(self.endpoint + "/"), uri
+        request = urllib.request.Request(
+            uri, data=statement.encode() if statement else None, method=method,
+            headers={"X-Trino-User": "admission", "X-Trino-Source": "addp-trino-admission"},
+        )
+        with self.opener.open(request, timeout=12) as response:
+            return json.load(response) if response.status == 200 else response.status
+
+    def start(self, statement):
+        return self.http("/v1/statement", "POST", statement)
+
+    def query(self, statement, expected_error=None):
+        status = self.start(statement)
+        rows = []
+        for _ in range(100):
+            rows.extend(status.get("data", []))
+            if not status.get("nextUri"):
+                assert status.get("error", {}).get("errorName") == expected_error, status
+                return status["id"], rows
+            status = self.http(status["nextUri"])
+        raise TimeoutError("Trino query did not terminate")
+
+    def coordinator_status(self, query_id):
+        detail = self.http("/v1/query/" + query_id)
+        return detail.get("errorCode", {}).get("name") if detail["state"] == "FAILED" else None
+
+    def cancel(self, statement, command, observation, lock=None, release=None):
+        locker = None
+        try:
+            if lock:
+                locker = subprocess.Popen(
+                    ["docker", "compose", "-p", self.project, "-f", str(self.directory / "compose.json"),
+                     "exec", "-T", *command], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                )
+                locker.stdin.write(lock + "\nSELECT 'ready';\n")
+                locker.stdin.flush()
+                assert select.select([locker.stdout], [], [], 10)[0]
+                assert locker.stdout.readline().strip() == "ready"
+            state = self.start(statement)
+            query_id = state["id"]
+            for _ in range(60):
+                assert state.get("nextUri"), state
+                if native_wait := self.sql(command, observation):
+                    break
+                state = self.http(state["nextUri"])
+            else:
+                raise TimeoutError(f"source did not reach the intended SQL state for {query_id}")
+            start = time.monotonic()
+            assert self.http(state["nextUri"], "DELETE") == 204
+            assert self.wait(lambda: self.coordinator_status(query_id), "Trino cancellation") == "USER_CANCELED"
+            result = {"query_id": query_id, "source_state_at_cancel": native_wait,
+                      "coordinator_ms": round(1000 * (time.monotonic() - start))}
+            try:
+                self.wait(lambda: not self.sql(command, observation), "source SQL still active", 8)
+                result["source_cleared_ms"] = round(1000 * (time.monotonic() - start))
+            except TimeoutError:
+                result["source_still_active_after_ms"] = round(1000 * (time.monotonic() - start))
+            return result
+        finally:
+            if locker:
+                locker.communicate(release + "\n", timeout=12)
+
+    def read_checks(self):
+        log = self.compose("exec", "-T", "policy", "cat", "/tmp/read-checks.jsonl", capture_output=True)
+        return [json.loads(line) for line in log.stdout.splitlines()]
+
+    def assert_reads(self, query_id, *expected):
+        checks = [item for item in self.read_checks() if item["query_id"] == query_id]
+        actual = set()
+        for item in checks:
+            assert item["user"] == "admission", item
+            table = item["table"]
+            actual.add((table["catalogName"], table["schemaName"], table["tableName"],
+                        frozenset(table["columns"]), item["allowed"]))
+        assert actual == set(expected), (query_id, expected, checks)
+        return checks
+
+    def run(self):
+        self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
+        def info_ready():
+            try:
+                info = self.http("/v1/info")
+            except (OSError, urllib.error.URLError):
+                return None
+            return info if not info["starting"] else None
+
+        trino_info = self.wait(info_ready, "Trino readiness", 120)
+        assert trino_info["nodeVersion"]["version"] == "484", trino_info
+        join_id, rows = self.query(JOIN)
+        assert rows == ROWS, rows
+        join_checks = self.assert_reads(
+            join_id, ("pg_source", "public", "orders", frozenset({"id", "amount", "customer_id"}), True),
+            ("mysql_source", "addp_test", "customers", frozenset({"id", "label"}), True),
+        )
+        _, rows = self.query("SELECT id FROM pg_source.public.orders WHERE id > 0")
+        assert rows == [[9007199254740993]], rows
+        denied, rows = self.query("SELECT id FROM pg_source.public.orders WHERE restricted > 0",
+                                  "PERMISSION_DENIED")
+        assert not rows
+        denied_checks = self.assert_reads(denied, (
+            "pg_source", "public", "orders", frozenset({"id", "restricted"}), False,
+        ))
+        for target in ("pg_source.public.orders", "mysql_source.addp_test.customers"):
+            _, rows = self.query(f"DELETE FROM {target}", "PERMISSION_DENIED")
+            assert not rows
+        save_json(self.output / "authorization.json",
+                  {"trino": trino_info, "rows": ROWS, "linked_checks": join_checks, "denials": denied_checks})
+
+        pg = self.cancel(
+            "SELECT max(amount) FROM pg_source.public.orders", PG_SQL,
+            "SELECT pid || ':' || wait_event FROM pg_stat_activity WHERE usename='reader' "
+            "AND wait_event_type='Lock' AND query ILIKE '%orders%';",
+            "BEGIN; LOCK TABLE orders IN ACCESS EXCLUSIVE MODE;", "ROLLBACK;",
+        )
+        mysql_lock = self.cancel(
+            "SELECT max(label) FROM mysql_source.addp_test.customers", MY_SQL,
+            "SELECT CONCAT(ID, ':', STATE) FROM information_schema.PROCESSLIST WHERE USER='reader' "
+            "AND STATE='Waiting for table metadata lock' AND INFO LIKE '%customers%';",
+            "LOCK TABLES customers WRITE;", "UNLOCK TABLES;",
+        )
+        mysql_running = self.cancel(
+            "SELECT held FROM mysql_source.addp_test.slow_read", MY_SQL,
+            "SELECT CONCAT(ID, ':', STATE) FROM information_schema.PROCESSLIST WHERE USER='reader' "
+            "AND STATE='User sleep' AND INFO LIKE '%slow_read%';",
+        )
+        assert self.query(JOIN)[1] == ROWS
+        cancellation = {"postgres_lock": pg, "mysql_lock": mysql_lock, "mysql_running": mysql_running}
+        save_json(self.output / "cancellation.json", cancellation)
+        print(json.dumps(cancellation, ensure_ascii=False), flush=True)
+
+    def cleanup(self):
+        self.compose("down", "--volumes", "--remove-orphans", capture_output=True)
+        filters = ["--filter", f"label=com.docker.compose.project={self.project}"]
+        remaining = {
+            kind: subprocess.check_output(["docker", kind, "ls", flag, *filters], text=True, timeout=10).split()
+            for kind, flag in [("container", "-aq"), ("volume", "-q"), ("network", "-q")]
+        }
+        save_json(self.output / "cleanup.json", remaining)
+        assert not any(remaining.values()), remaining
+
+
+def main():
+    output = Path(os.environ["ADDP_TRINO_ARTIFACT_DIR"])
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="addp-trino-") as work:
+        probe = Probe(Path(work), output)
+        probe.configure()
+        try:
+            subprocess.run(
+                ["docker", "compose", "-p", probe.project, "-f", str(probe.directory / "compose.json"), "up", "-d"],
+                check=True, timeout=600,
+            )
+            probe.seed()
+            probe.run()
+        finally:
+            try:
+                logs = probe.compose("logs", "--no-color", "trino", "policy", capture_output=True)
+                (output / "services.log").write_text(logs.stdout, encoding="utf-8")
+            finally:
+                probe.cleanup()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--policy"]:
+        http.server.ThreadingHTTPServer(("0.0.0.0", 8081), Policy).serve_forever()
+    else:
+        main()

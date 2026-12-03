@@ -18,6 +18,11 @@ on:
           - gaussdb-official-media
           - starrocks-admission
           - ftp-admission
+          - trino-admission
+      trino_source_sha:
+        description: Exact main SHA for the manual Trino admission
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -29,7 +34,7 @@ permissions:
 jobs:
   selection:
     name: Release and T2 gate selection
-    if: github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission')
+    if: github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -1268,6 +1273,42 @@ jobs:
           name: starrocks-admission-t2-${{ matrix.arch }}-${{ github.run_id }}
           path: ${{ runner.temp }}/addp-starrocks-t2/
           if-no-files-found: warn
+          retention-days: 14
+
+  trino-admission:
+    name: Trino 484 native admission (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch' && inputs.release_suite == 'trino-admission'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify native Trino, PostgreSQL, and MySQL
+        env:
+          TRINO_SOURCE_SHA: ${{ inputs.trino_source_sha }}
+          ADDP_TRINO_ARTIFACT_DIR: ${{ runner.temp }}/addp-trino-admission
+        run: |
+          test "$TRINO_SOURCE_SHA" = "$GITHUB_SHA"
+          python3 scripts/test/trino-admission.py
+
+      - name: Upload Trino admission evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: trino-admission-${{ matrix.arch }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/addp-trino-admission/
+          if-no-files-found: error
           retention-days: 14
 
   common-opengauss:
@@ -2561,7 +2602,7 @@ jobs:
     needs:
       - selection
       - cli-product-macos-verification
-    if: always() && (github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission'))
+    if: always() && (github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2587,7 +2628,7 @@ jobs:
     needs:
       - selection
       - system-iam-postgres-verification
-    if: always() && (github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission'))
+    if: always() && (github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
