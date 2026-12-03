@@ -513,3 +513,24 @@ func TestReferenceSnapDiagnosticsSurviveObservationWithoutPrivateValues(t *testi
 		}
 	}
 }
+
+func TestDelimitedHeaderObservationRejectsUnprovenContext(t *testing.T) {
+	for _, tc := range []struct{ reason, context string }{
+		{"delimited_header_empty", `{"column":2,"first_column":null}`},
+		{"delimited_header_empty", `{"column":0}`},
+		{"delimited_header_duplicate", `{"column":2,"first_column":2}`},
+		{"delimited_header_duplicate", `{"column":2}`},
+		{"delimited_header_duplicate", `{"column":2,"first_column":1,"header":"private"}`},
+		{"execution_failed", `{"column":2}`},
+	} {
+		raw := `{"schema_version":"addp.execution-failure/v3","stage":"execution","reason":"` + tc.reason + `","delimited_header":` + tc.context + `}`
+		var value interface{}
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			t.Fatal(err)
+		}
+		observed := execution.Observe(&execution.TaskExecution{Status: "failed", ErrorDetails: models.JSONMap{"diagnostic": value}})
+		if observed.ErrorDetails["diagnostic"] != nil {
+			t.Fatalf("accepted unproven header context: %s", raw)
+		}
+	}
+}

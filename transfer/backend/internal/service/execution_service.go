@@ -13,6 +13,7 @@ import (
 	"github.com/addp/common/dataprotection"
 	commonPlugin "github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/format"
 	"github.com/addp/common/logger"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/transfer/internal/executor"
@@ -604,6 +605,20 @@ func finishErrorDetails(existing commonModels.JSONMap, status models.ExecutionSt
 				next["diagnostic"] = diagnostic
 				next["code"] = string(writeError.Code)
 			}
+		}
+		var headerError *format.DelimitedHeaderError
+		if errors.As(execErr, &headerError) && headerError != nil && headerError.Column > 0 &&
+			headerError.FirstColumn >= 0 && headerError.FirstColumn < headerError.Column {
+			reason := "delimited_header_empty"
+			header := &commonExecution.DelimitedHeaderFailure{Column: headerError.Column}
+			if headerError.FirstColumn > 0 {
+				reason = "delimited_header_duplicate"
+				header.FirstColumn = &headerError.FirstColumn
+			}
+			diagnostic := commonExecution.NewFailureDiagnostic("execution", reason)
+			diagnostic.DelimitedHeader = header
+			next["diagnostic"] = diagnostic
+			next["code"] = "delimited_header_invalid"
 		}
 		if errors.Is(execErr, executor.ErrTargetMayHaveChanged) {
 			diagnostic, _ := next["diagnostic"].(*commonExecution.FailureDiagnostic)

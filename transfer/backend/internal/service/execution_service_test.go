@@ -14,6 +14,7 @@ import (
 	commonPlugin "github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	"github.com/addp/common/format"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resume"
 	"github.com/addp/transfer/internal/executor"
@@ -695,6 +696,49 @@ func TestBoundedCompletionRetainsTypedLineageFailureWithoutPrivateText(t *testin
 			}
 			if _, exists := observed.ErrorDetails["message"]; exists {
 				t.Fatal("private text leaked")
+			}
+		})
+	}
+}
+
+func TestBoundedHeaderFailureRetainsTypedColumnsWithoutPrivateText(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, jsonContext string
+		err                       error
+	}{
+		{"empty", "delimited_header_empty", `"delimited_header":{"column":2}`, &format.DelimitedHeaderError{Column: 2}},
+		{"duplicate", "delimited_header_duplicate", `"delimited_header":{"column":3,"first_column":1}`, &format.DelimitedHeaderError{Column: 3, FirstColumn: 1}},
+		{"untyped", "", "", errors.New("empty table header at column 2")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newExecutionServiceTestDB(t)
+			task := createExecutionServiceTestTask(t, db)
+			item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
+			item.SourceTaskID = nil
+			svc := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
+			bindExecutionServiceTestLease(t, db, svc, &item)
+			if err := svc.FinishIfRunning(t.Context(), uint(item.ID), fmt.Errorf("private-sentinel: %w", tc.err)); err != nil {
+				t.Fatal(err)
+			}
+			var stored commonExecution.TaskExecution
+			if err := db.First(&stored, item.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			observed := commonExecution.Observe(&stored)
+			payload, err := json.Marshal(observed.ErrorDetails)
+			if err != nil || stored.Status != commonExecution.ExecutionStatusFailed || strings.Contains(string(payload), "private-sentinel") {
+				t.Fatalf("unexpected failure observation: %s, %v", payload, err)
+			}
+			if tc.reason == "" {
+				if observed.ErrorDetails["code"] != nil || observed.ErrorDetails["diagnostic"] != nil {
+					t.Fatalf("untyped failure was promoted: %s", payload)
+				}
+				return
+			}
+			if observed.ErrorDetails["code"] != "delimited_header_invalid" || observed.ErrorDetails["category"] != "invalid_input" ||
+				!strings.Contains(string(payload), tc.jsonContext) || !strings.Contains(string(payload), `"reason":"`+tc.reason+`"`) ||
+				strings.Contains(string(payload), "target_change_possible") {
+				t.Fatalf("wrong header observation: %s", payload)
 			}
 		})
 	}

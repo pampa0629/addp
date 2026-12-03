@@ -936,3 +936,23 @@ test('cleanup uses the System parent for lookup and the selected execution for r
   }
   assert.equal(buildExecutionResultRoute({ ...child, module: 'unknown' }), '')
 })
+
+test('delimited header diagnostics localize only confirmed column numbers', () => {
+  for (const locale of ['zh-cn', 'en']) {
+    const strings = JSON.parse(read(`../src/i18n/${locale}.json`)).common.executionFailure
+    const translate = (key, values) => {
+      const text = key.split('.').slice(2).reduce((result, part) => result[part], strings)
+      return text.replace(/\{(\w+)\}/g, (_, name) => values[name])
+    }
+    const empty = { schema_version: 'addp.execution-failure/v3', stage: 'execution',
+      reason: 'delimited_header_empty', delimited_header: { column: 2 } }
+    const duplicate = { ...empty, reason: 'delimited_header_duplicate',
+      delimited_header: { column: 3, first_column: 1 } }
+    const present = diagnostic => executionFailurePresentation({ category: 'invalid_input', diagnostic }, translate)
+    assert.equal(present(empty).reason, locale === 'zh-cn' ? '第 2 列的表头为空。' : 'Column 2 has an empty header.')
+    assert.equal(present(duplicate).reason, locale === 'zh-cn'
+      ? '第 3 列与第 1 列的表头重名。' : 'Column 3 has the same header as column 1.')
+    assert.equal(present({ ...duplicate, delimited_header: { column: 1, first_column: 2 } }).stage, '')
+    assert.equal(present({ ...empty, delimited_header: { column: 2, header: 'private' } }).stage, '')
+  }
+})

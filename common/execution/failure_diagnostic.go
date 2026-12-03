@@ -23,7 +23,13 @@ type FailureDiagnostic struct {
 	Operator             *plugin.WorkflowOperatorFailure `json:"operator,omitempty"`
 	SQL                  *commonquery.ErrorContext       `json:"sql,omitempty"`
 	Write                *plugin.TableWriteField         `json:"write,omitempty"`
+	DelimitedHeader      *DelimitedHeaderFailure         `json:"delimited_header,omitempty"`
 	TargetChangePossible *bool                           `json:"target_change_possible,omitempty"`
+}
+
+type DelimitedHeaderFailure struct {
+	Column      int  `json:"column"`
+	FirstColumn *int `json:"first_column,omitempty"`
 }
 
 var failureStages = map[string]bool{
@@ -48,6 +54,7 @@ var failureReasons = map[string]bool{
 	"protection_role_choice_unavailable": true, "protection_not_ready": true, "protection_expired": true, "protection_not_yet_valid": true,
 	"protection_schema_mismatch": true, "protection_operation_unsupported": true,
 	"json_invalid": true, "array_invalid": true, "bytes_invalid": true,
+	"delimited_header_empty": true, "delimited_header_duplicate": true,
 	"table_write_failed": true, "execution_failed": true,
 	"target_exists":                 true,
 	"operator_match_fields_invalid": true, "operator_output_fields_invalid": true, "operator_group_fields_invalid": true, "operator_dissolve_fields_conflict": true, "operator_wkt_properties_invalid": true,
@@ -222,6 +229,19 @@ func validWriteFailureContext(diagnostic *FailureDiagnostic) bool {
 		diagnostic.Write.Valid(plugin.TableWriteErrorCode(diagnostic.Reason))
 }
 
+func validDelimitedHeaderFailure(diagnostic *FailureDiagnostic) bool {
+	header := diagnostic.DelimitedHeader
+	switch diagnostic.Reason {
+	case "delimited_header_empty":
+		return diagnostic.Stage == "execution" && header != nil && header.Column > 0 && header.FirstColumn == nil
+	case "delimited_header_duplicate":
+		return diagnostic.Stage == "execution" && header != nil && header.FirstColumn != nil &&
+			*header.FirstColumn > 0 && *header.FirstColumn < header.Column
+	default:
+		return header == nil
+	}
+}
+
 func projectFailureDiagnostic(value interface{}) *FailureDiagnostic {
 	payload, err := json.Marshal(value)
 	if err != nil || len(payload) > 2048 {
@@ -233,7 +253,7 @@ func projectFailureDiagnostic(value interface{}) *FailureDiagnostic {
 	if decoder.Decode(&diagnostic) != nil || diagnostic.SchemaVersion != FailureDiagnosticSchemaVersion {
 		return nil
 	}
-	if NewFailureDiagnostic(diagnostic.Stage, diagnostic.Reason) == nil || !validSQLFailureContext(&diagnostic) || !validWriteFailureContext(&diagnostic) || !validOperatorFailureContext(&diagnostic) {
+	if NewFailureDiagnostic(diagnostic.Stage, diagnostic.Reason) == nil || !validSQLFailureContext(&diagnostic) || !validWriteFailureContext(&diagnostic) || !validOperatorFailureContext(&diagnostic) || !validDelimitedHeaderFailure(&diagnostic) {
 		return nil
 	}
 	var fields map[string]json.RawMessage
@@ -245,8 +265,14 @@ func projectFailureDiagnostic(value interface{}) *FailureDiagnostic {
 	}) == nil {
 		return nil
 	}
-	for _, name := range []string{"sql", "write", "target_change_possible", "operator"} {
+	for _, name := range []string{"sql", "write", "target_change_possible", "operator", "delimited_header"} {
 		if value, ok := fields[name]; ok && bytes.Equal(value, []byte("null")) {
+			return nil
+		}
+	}
+	if diagnostic.DelimitedHeader != nil && diagnostic.DelimitedHeader.FirstColumn == nil {
+		var headerFields map[string]json.RawMessage
+		if json.Unmarshal(fields["delimited_header"], &headerFields) != nil || headerFields["first_column"] != nil {
 			return nil
 		}
 	}

@@ -1,5 +1,6 @@
 export const failureStages = Object.freeze(['validation', 'authorization', 'preparation', 'execution', 'result'])
 export const failureReasons = Object.freeze([
+  'delimited_header_empty', 'delimited_header_duplicate',
   'configuration_missing', 'configuration_invalid', 'timeout_invalid', 'result_limit_invalid',
   'source_reference_unavailable', 'query_preparation_timeout',
   'query_template_invalid', 'relation_binding_invalid', 'authorization_invalid',
@@ -136,18 +137,19 @@ const operatorFailureTemplates = Object.freeze({ snap_line_endpoints: 'lineEndpo
 export function executionFailurePresentation(details, translate) {
   const diagnostic = details?.diagnostic
   const controlled = diagnostic?.schema_version === 'addp.execution-failure/v3'
-    && Object.keys(diagnostic).every(key => ['schema_version', 'stage', 'reason', 'sql', 'write', 'target_change_possible', 'operator'].includes(key))
+    && Object.keys(diagnostic).every(key => ['schema_version', 'stage', 'reason', 'sql', 'write', 'target_change_possible', 'operator', 'delimited_header'].includes(key))
     && failureStages.includes(diagnostic.stage) && failureReasons.includes(diagnostic.reason)
     && validSQLContext(diagnostic.sql, diagnostic.reason)
     && validWriteContext(diagnostic)
     && validOperatorContext(diagnostic)
+    && validDelimitedHeader(diagnostic)
     && (diagnostic.target_change_possible === undefined || diagnostic.target_change_possible === true
       && ['preparation', 'execution', 'result'].includes(diagnostic.stage))
   const category = failureCategories.has(details?.category) ? details.category : 'execution_failed'
   const rawCode = details?.code || details?.error_code || ''
   const code = typeof rawCode === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(rawCode) && !/secret/i.test(rawCode) ? rawCode : ''
   const operator = controlled ? diagnostic.operator : null
-  const parameters = operator ? { field: operator.field || '' } : undefined
+  const parameters = operator ? { field: operator.field || '' } : controlled ? diagnostic.delimited_header : undefined
   const profile = operator && (operatorFailureTemplates[`${operator.operator_id}:${diagnostic.reason}`] || operatorFailureTemplates[operator.operator_id])
   const templates = `common.executionFailure${profile ? `.${profile}` : ''}`
   const sql = controlled ? diagnostic.sql : null
@@ -470,6 +472,20 @@ function validOperatorContext(diagnostic) {
     value.operator_id === operator && diagnostic.reason === reason &&
     (parameter ? value.parameter === parameter : value.parameter === undefined) &&
     (field ? value.field === field : value.field === undefined))
+}
+
+function validDelimitedHeader(diagnostic) {
+  const header = diagnostic.delimited_header
+  if (!['delimited_header_empty', 'delimited_header_duplicate'].includes(diagnostic.reason)) {
+    return header === undefined
+  }
+  if (diagnostic.stage !== 'execution' || !header || !Number.isSafeInteger(header.column) || header.column <= 0
+    || !Object.keys(header).every(key => ['column', 'first_column'].includes(key))) {
+    return false
+  }
+  return diagnostic.reason === 'delimited_header_empty'
+    ? header.first_column === undefined
+    : Number.isSafeInteger(header.first_column) && header.first_column > 0 && header.first_column < header.column
 }
 
 function validWriteContext(diagnostic) {

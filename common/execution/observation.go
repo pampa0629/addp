@@ -389,10 +389,12 @@ var diagnosticCode = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.]{0,79}$`)
 // bodies, so tenant diagnostics never echo them. Detailed domain evidence stays
 // behind the Owner's result/diagnostic authorization.
 func FailureCategory(details models.JSONMap) string {
-	// A proven write cause must not be reclassified by private driver/encoder
+	// A proven cause must not be reclassified by private driver/encoder
 	// prose (which can itself contain user-controlled text).
 	if diagnostic := projectFailureDiagnostic(details["diagnostic"]); diagnostic != nil {
 		switch diagnostic.Reason {
+		case "delimited_header_empty", "delimited_header_duplicate":
+			return "invalid_input"
 		case "json_invalid", "array_invalid", "bytes_invalid", "table_write_failed":
 			return "execution_failed"
 		}
