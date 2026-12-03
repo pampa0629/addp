@@ -42,6 +42,10 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 发现只读当前工作区 Compose 的本地 Unix Socket Context，拒绝远程端点及环境覆盖，不读取容器环境、业务表或凭据，也不启动或重启服务。确定性校验使用 `make test-deployment-discovery`，完整 Business 校验使用 `make test-business-config`，均由现有 Platform CI 覆盖。
 
+## Trino 484 普通表只读连接器
+
+在仓库根目录运行 `docker build -t addp-business-trino:484 business/trino`。构建使用同一份固定摘要的双架构 Trino 镜像及其 JDK，替换 PostgreSQL 插件里的命名表读取方法。Java 文件基于上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java)，保留其许可证，源文件原始 SHA-256 为 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`。明细、聚合及联查统一使用 `FROM ONLY`，结果限 PostgreSQL 普通表自身的行。部署者须单独配置只读账号、静态 catalog、协调器 TLS 和 Develop 回调；当前验收范围见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。同一 Dockerfile 由双架构隔离验收构建并取证。
+
 ## StarRocks Business 部署
 
 独立 `-starrocks` profile，不进入 `-all`。使用 Compose 唯一固定的官方 3.5.21 ARM64／amd64 镜像，保留原生单机 FE／BE 和 director；SQL、FE HTTP、BE HTTP 仅绑定回环9031、8031、8041，端口可显式配置，冲突直接失败。`starrocks_fe_data` 与 `starrocks_be_data` 持久卷、固定 hostname 保证重建时不丢失引擎身份。Business 不登记 System 引擎。

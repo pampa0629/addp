@@ -344,44 +344,14 @@ class Probe:
         _, stock = self.query(statement)
         assert stock == [[-9007199254740993], [73], [9007199254740993]], stock
 
-        source_url = ("https://raw.githubusercontent.com/trinodb/trino/484/plugin/trino-postgresql/"
-                      "src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java")
-        with urllib.request.urlopen(source_url, timeout=30) as response:
-            source = response.read()
-        source_hash = hashlib.sha256(source).hexdigest()
-        assert source_hash == "0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a", source_hash
-        source = source.decode().replace("import io.trino.plugin.jdbc.JdbcJoinCondition;", """import io.trino.plugin.jdbc.JdbcJoinCondition;
-import io.trino.plugin.jdbc.JdbcNamedRelationHandle;
-import io.trino.plugin.jdbc.JdbcRelationHandle;""")
-        anchor = "    @Override\n    protected String formatJoinCondition"
-        assert source.count(anchor) == 1
-        source = source.replace(anchor, """    @Override
-    protected String getFrom(JdbcClient client, JdbcRelationHandle relation, Consumer<QueryParameter> parameters)
-    {
-        if (relation instanceof JdbcNamedRelationHandle table) {
-            return " FROM ONLY " + getRelation(client, table.getRemoteTableName());
-        }
-        return super.getFrom(client, relation, parameters);
-    }
-
-""" + anchor)
-        local = self.directory / "only"
-        local.mkdir()
-        java = local / "CollationAwareQueryBuilder.java"
-        java.write_text(source, encoding="utf-8")
-        container = self.compose("ps", "-q", "trino", capture_output=True).stdout.strip()
-        plugin = "/usr/lib/trino/plugin/postgresql"
-        for origin, dest in [(plugin, "postgresql"), ("/usr/lib/trino/lib", "lib")]:
-            subprocess.run(["docker", "cp", "-L", container + ":" + origin, str(local / dest)],
-                           check=True, timeout=120)
-        subprocess.run(["javac", "--release", "25", "-proc:none", "-cp", f"{local}/postgresql/*:{local}/lib/*",
-                        "-d", str(local), str(java)], check=True, timeout=60)
-        jar = local / "postgresql" / "trino-postgresql-484.jar"
-        subprocess.run(["jar", "uf", str(jar), "-C", str(local),
-                        "io/trino/plugin/postgresql/CollationAwareQueryBuilder.class"], check=True, timeout=30)
-        self.compose("stop", "-t", "3", "trino")
-        subprocess.run(["docker", "cp", str(jar), container + ":" + plugin + "/" + jar.name], check=True)
-        self.compose("start", "trino")
+        context = Path(__file__).resolve().parents[2] / "business" / "trino"
+        image = self.project + ":business-trino-484"
+        subprocess.run(["docker", "build", "-t", image, str(context)], check=True, timeout=300)
+        config = self.directory / "compose.json"
+        definition = json.loads(config.read_text())
+        definition["services"]["trino"]["image"] = image
+        save_json(config, definition)
+        self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
         self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
         def ready():
             try:
@@ -405,13 +375,16 @@ import io.trino.plugin.jdbc.JdbcRelationHandle;""")
             return reads
         source_statements = self.wait(source_reads, "PostgreSQL reader's logged FROM ONLY on public.orders")
         save_json(self.output / "pg-only.json", {
-            "upstream_source_sha256": source_hash, "stock_rows": stock, "only_rows": physical,
+            "business_image_id": subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", image], text=True).strip(), "stock_rows": stock, "only_rows": physical,
             "only_aggregate": aggregate, "source_statements": source_statements,
-            "temporary_plugin_sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+            "connector_source_sha256": hashlib.sha256((context / "CollationAwareQueryBuilder.java").read_bytes()).hexdigest(),
         })
 
     def cleanup(self):
         self.compose("down", "--volumes", "--remove-orphans", capture_output=True)
+        image = self.project + ":business-trino-484"
+        if subprocess.check_output(["docker", "image", "ls", "-q", image], text=True).strip():
+            subprocess.run(["docker", "image", "rm", image], check=True, timeout=30)
         filters = ["--filter", f"label=com.docker.compose.project={self.project}"]
         remaining = {
             kind: subprocess.check_output(["docker", kind, "ls", flag, *filters], text=True, timeout=10).split()

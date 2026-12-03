@@ -40,6 +40,7 @@ jobs:
     outputs:
       agent: ${{ steps.agent.outputs.run }}
       business: ${{ steps.business.outputs.run }}
+      trino: ${{ steps.trino.outputs.run }}
       engines: ${{ steps.engines.outputs.run }}
       asset: ${{ steps.asset.outputs.run }}
       catalog: ${{ steps.catalog.outputs.run }}
@@ -67,6 +68,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Select Business Trino connector
+        id: trino
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/ci/select-gate-by-paths.sh "Business Trino" 'business/trino/*' 'scripts/test/trino-admission.py' 'develop/backend/internal/trino/*'
 
       - name: Select Agent PostgreSQL gate
         id: agent
@@ -1277,7 +1287,8 @@ jobs:
 
   trino-admission:
     name: Trino 484 native admission (${{ matrix.arch }})
-    if: github.event_name == 'workflow_dispatch' && inputs.release_suite == 'trino-admission'
+    needs: selection
+    if: always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.release_suite == 'trino-admission') || (github.event_name != 'workflow_dispatch' && needs.selection.outputs.trino == 'true'))
     strategy:
       fail-fast: false
       matrix:
@@ -1294,17 +1305,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
       - name: Verify native Trino, PostgreSQL, and MySQL
         env:
           TRINO_SOURCE_SHA: ${{ inputs.trino_source_sha }}
           ADDP_TRINO_ARTIFACT_DIR: ${{ runner.temp }}/addp-trino-admission
         run: |
-          test "$TRINO_SOURCE_SHA" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$TRINO_SOURCE_SHA" = "$GITHUB_SHA"
+          fi
           python3 scripts/test/trino-admission.py
 
       - name: Upload Trino admission evidence
