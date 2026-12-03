@@ -414,7 +414,8 @@ def run_dameng_source_grants(consumer, preparer, tenant, engine, private, direct
                      stage=diagnostic.get('stage'), reason=diagnostic.get('reason'))
         try:
             window_end = close_audit(audit.END)
-            check.update(audit.verify_window(window_start, window_end, reader, expected_selects, locked_tables))
+            paths = tuple((profile.namespace, table) for table in locked_tables)
+            check.update(audit.verify_window(window_start, window_end, reader, expected_selects, paths))
         except ValueError as error:
             check['source_audit_failed'] = True
             raise API.SuiteError(f'DM8 audit for {phase} ({check["execution_id"]}): {error}') from error
@@ -443,6 +444,33 @@ def run_dameng_source_grants(consumer, preparer, tenant, engine, private, direct
     finally:
         (directory / 'dameng-develop-source-reads.json').write_text(json.dumps(evidence, indent=2))
     return evidence
+
+
+def run_dameng_node_grants(consumer, preparer, tenant, engine, private, directory, *,
+                          reader, read_audit, calibrate, close_audit, create_table):
+    """Run the shared node matrix against an exclusive DM8 source fixture."""
+    audit = import_module('scripts.test.dameng-source-audit')
+    require(re.fullmatch(r'ADDP_READ_[A-Z0-9]+', reader), 'expected a dedicated DM8 fixture reader')
+    profile = DM8_PROFILE
+    API.validate_user_identity(consumer, tenant, PERMISSIONS)
+    participants = REGISTRATION.source_grant_participants(preparer, consumer, tenant, scan_preparation=True)
+    table = f'{profile.namespace}.{profile.catalog_tables[0]}'
+    before = read_audit()
+    calibrate(f'SELECT ITEM_CODE FROM {table} WHERE ID = 1')
+    calibration = audit.verify_window(before, close_audit(audit.END), reader, 1)
+
+    def observe(before, tables, allowed):
+        return audit.verify_window(before, close_audit(audit.END), reader, int(allowed), tables)
+
+    journal = create_grant_journal(private)
+    try:
+        return verify_node_grants(profile, preparer, consumer, engine, participants, journal,
+                                  directory=directory, dameng=(reader, read_audit, create_table, observe, calibration))
+    finally:
+        if json.loads(journal.read_text()):
+            cleanup_exact_read_grants(profile, journal, directory, preparer, consumer,
+                                      evidence_name='dameng-node-failure-cleanup.json')
+        journal.unlink()
 
 
 def verify_gaussdb_revoked_execution(client, tenant, engine, directory):
@@ -559,15 +587,23 @@ def analytic_source_audit(kind):
         ['bash', f'scripts/test/common-{kind}-decimal-gate.sh', 'online-audit'], text=True, timeout=30)
 
 
-def verify_node_grants(profile, preparer, consumer, engine, participants, journal):
+def verify_node_grants(profile, preparer, consumer, engine, participants, journal, *, directory=None, dameng=None):
     operator, recipient = participants
-    directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
+    if directory is None:
+        directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
     evidence = dict(engine_id=engine, principal_id=recipient, grants={}, scans={}, checks={})
     base = f'/api/v1/system/engines/{engine}/access_grants'
     kind, namespace = profile.engine_type, profile.namespace_term
     existing = (profile.namespace, profile.catalog_tables[0])
-    outside = ('NODE_CONTROL' if kind == 'oracle' else 'node_control', existing[1])
-    if kind in ('starrocks', 'doris', 'clickhouse', 'oracle'):
+    uppercase = kind in ('oracle', 'dameng')
+    outside = ('NODE_CONTROL' if uppercase else 'node_control', existing[1])
+    if kind == 'dameng':
+        reader, read_audit, create_table, observe, calibration = dameng
+        evidence.update(source_user=reader, calibration=calibration)
+        field, row_id, existing_value = 'ITEM_CODE', 1, profile.sample_name
+        outside_value, future_value, root_value = 'DM8-OUTSIDE', 'DM8-NODE-FUTURE', 'DM8-ROOT-FUTURE'
+        future = (profile.namespace, 'NODE_GRANT_FUTURE')
+    elif kind in ('starrocks', 'doris', 'clickhouse', 'oracle'):
         if kind == 'starrocks':
             fixture = import_module('business.starrocks.admission')
             read_audit, reader = fixture.read_business_audit, fixture.HOSTED_SOURCE_USER
@@ -603,7 +639,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
             subprocess.run(['bash', 'business/scripts/online-opengauss-consumer-fixture.sh', action],
                            check=True, timeout=30)
 
-    root_future = ('NODE_FUTURE' if kind == 'oracle' else 'node_future', future[1])
+    root_future = ('NODE_FUTURE' if uppercase else 'node_future', future[1])
 
     def locator(table):
         return f'addp://engine/{engine}/path/{"/".join(table)}?type=table'
@@ -645,7 +681,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
         return target
 
     def check(phase, table, expected=None, *, join=None):
-        alias = '"optional_text"' if kind == 'oracle' else 'optional_text'
+        alias = '"optional_text"' if uppercase else 'optional_text'
         query = f'SELECT a.{field} AS {alias} FROM {".".join(table)} a'
         if join:
             query += f' JOIN {".".join(join)} b ON a.id=b.id'
@@ -657,18 +693,26 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
                     f'{kind} node checks must have distinct Develop execution IDs')
             record['execution_id'] = execution_id
         result = sql_execution(consumer, engine, query, locator(table), on_submitted=submitted)
-        after = read_audit()
+        details = result.get('error_details') or {}
+        record.update(status=result.get('status'), code=details.get('code'), diagnostic=details.get('diagnostic'))
+        if kind == 'dameng':
+            tables = (table, join) if join else (table,)
+            try:
+                record.update(observe(before, tables, expected is not None))
+            except ValueError as error:
+                raise API.SuiteError(f'DM8 audit for {phase} ({record["execution_id"]}): {error}') from error
+            ids = record['native_select_ids']
+        else:
+            after = read_audit()
         if kind == 'clickhouse':
             ids = clickhouse_audit_delta(before, after, result['execution_id'])
         elif kind == 'oracle':
             outcomes = oracle_business_audit_delta(before, after)
             record['oracle_return_codes'] = outcomes
             ids = list(outcomes)
-        else:
+        elif kind != 'dameng':
             ids = audit_delta(before, after)
-        details = result.get('error_details') or {}
-        record.update(status=result.get('status'), source_selects=len(ids), native_query_ids=ids,
-                      code=details.get('code'), diagnostic=details.get('diagnostic'))
+        record.update(source_selects=len(ids), native_query_ids=ids)
         if expected is None:
             assert_source_read_denied(result)
             require(not ids, f'denied {kind} node execution issued a business SELECT')
@@ -681,8 +725,10 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
                 require(outcomes[ids[0]] == 0, 'Oracle rejected the authorized node query')
 
     try:
-        if kind in ('doris', 'starrocks', 'clickhouse', 'oracle'):
+        if kind in ('doris', 'starrocks', 'clickhouse', 'oracle', 'dameng'):
             create_table('outside')
+        if kind == 'dameng':
+            scan(existing)
         scan(outside)
         grant(namespace, existing)
         check(f'{namespace}_existing', existing, existing_value)
@@ -716,6 +762,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
         journal.write_text('[]')
     finally:
         (directory / f'{kind}-node-read.json').write_text(json.dumps(evidence))
+    return evidence
 
 
 def verify_analytic_reads(profile, client, tenant, engine, directory, revoked):

@@ -1,9 +1,11 @@
+from datetime import datetime, timedelta, timezone
 from importlib import import_module
 import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 FLOW = import_module('scripts.test.readonly-sql-consumer-flow-online')
@@ -11,6 +13,8 @@ AUDIT = import_module('scripts.test.dameng-source-audit')
 READER = 'ADDP_READ_FIXTURE1'
 SOURCE, CONTROL = FLOW.DM8_PROFILE.catalog_tables
 SCAN_TARGETS = [f'addp://engine/17/path/ADDP_BUSINESS/{name}?type=table' for name in (SOURCE, CONTROL)]
+SOURCE_PATH = ('ADDP_BUSINESS', SOURCE)
+CONTROL_PATH = ('ADDP_BUSINESS', CONTROL)
 QUERY = 'SELECT a.ITEM_CODE FROM "ADDP_BUSINESS"."ADDP_RELATIONAL_SAMPLE" a WHERE a.ID=?'
 
 
@@ -39,9 +43,9 @@ class AuditFixture:
         if tables:
             self.log(AUDIT.MODE, 'SEL', tx, 1, complete=True, rows=1)
         catalog = AUDIT.CATALOG.replace(' FROM SYS.ALL_OBJECTS', '\n\t\tFROM SYS.ALL_OBJECTS', 1)
-        for index, table in enumerate(tables, 2):
+        for index, (schema, table) in enumerate(tables, 2):
             self.log(catalog, 'SEL', tx, index, complete=True, rows=1)
-            self.log(f'LOCK TABLE "ADDP_BUSINESS"."{table}" IN INTENT SHARE MODE NOWAIT',
+            self.log(f'LOCK TABLE "{schema}"."{table}" IN INTENT SHARE MODE NOWAIT',
                      'DML', tx, index, complete=True)
             self.log(catalog, 'SEL', tx, index, complete=True, rows=1)
         if business:
@@ -59,27 +63,38 @@ class DamengAuditTest(unittest.TestCase):
     def test_native_arrival_and_completion_are_counted_separately(self):
         audit = AuditFixture()
         start = audit.snapshot()
-        audit.read(tables=(SOURCE,))
+        audit.read(tables=(SOURCE_PATH,))
         audit.log(QUERY, 'ORA', 9810, 1, reader='UNRELATED')
-        report = AUDIT.verify_window(start, audit.close(), READER, 1, (SOURCE,))
+        report = AUDIT.verify_window(start, audit.close(), READER, 1, (SOURCE_PATH,))
         self.assertEqual((report['source_selects'], report['completed_selects']), (1, 1))
         self.assertEqual(report['native_select_ids'], ['0:0x121:9638:250005'])
         self.assertEqual(len(report['native_catalog_ids']), 2)
-        self.assertEqual(set(report['native_table_locks']), {SOURCE})
+        self.assertEqual(set(report['native_table_locks']), {f'ADDP_BUSINESS.{SOURCE}'})
 
     def test_arrival_without_completion_cannot_prove_zero_read(self):
         audit = AuditFixture()
         start = audit.snapshot()
-        audit.read(tables=(SOURCE, CONTROL), complete=False)
+        audit.read(tables=(SOURCE_PATH, CONTROL_PATH), complete=False)
         with self.assertRaisesRegex(ValueError, 'arrived 1, completed 0'):
-            AUDIT.verify_window(start, audit.close(), READER, 0, (SOURCE, CONTROL))
+            AUDIT.verify_window(start, audit.close(), READER, 0, (SOURCE_PATH, CONTROL_PATH))
+
+    def test_schema_is_part_of_every_table_lock_identity(self):
+        audit = AuditFixture()
+        outside = ('NODE_CONTROL', SOURCE)
+        start = audit.snapshot()
+        audit.read(tables=(SOURCE_PATH, outside), business=False)
+        end = audit.close()
+        self.assertEqual(set(AUDIT.verify_window(start, end, READER, 0, (SOURCE_PATH, outside))['native_table_locks']),
+                         {f'ADDP_BUSINESS.{SOURCE}', f'NODE_CONTROL.{SOURCE}'})
+        with self.assertRaisesRegex(ValueError, 'expected scope'):
+            AUDIT.verify_window(start, end, READER, 0, (SOURCE_PATH, SOURCE_PATH))
 
     def test_invalid_windows_are_never_treated_as_zero(self):
         audit = AuditFixture()
         audit.read(tx=9636)
         audit.close()
         start = audit.snapshot()
-        audit.read(tables=(SOURCE,), business=False)
+        audit.read(tables=(SOURCE_PATH,), business=False)
         without_barrier = audit.snapshot()
         end = audit.close()
         for label, bad in {
@@ -93,15 +108,15 @@ class DamengAuditTest(unittest.TestCase):
                 'EXEC_ID:', 'EXEC_I', 1)),
         }.items():
             with self.subTest(label=label), self.assertRaises(ValueError):
-                AUDIT.verify_window(start, bad, READER, 0, (SOURCE,))
+                AUDIT.verify_window(start, bad, READER, 0, (SOURCE_PATH,))
 
     def test_another_reader_transaction_makes_the_window_ambiguous(self):
         audit = AuditFixture()
         start = audit.snapshot()
-        audit.read(tables=(SOURCE,), business=False)
+        audit.read(tables=(SOURCE_PATH,), business=False)
         audit.read(tx=9640)
         with self.assertRaisesRegex(ValueError, 'isolated, closed'):
-            AUDIT.verify_window(start, audit.close(), READER, 0, (SOURCE,))
+            AUDIT.verify_window(start, audit.close(), READER, 0, (SOURCE_PATH,))
 
     def test_completion_without_arrival_cannot_prove_a_valid_read(self):
         audit = AuditFixture()
@@ -220,7 +235,7 @@ class DamengFlowTest(unittest.TestCase):
             else:
                 self.assertEqual({grant['action'] for grant in self.grants.values()}, {'read', 'metadata_read'})
             self.assertEqual('JOIN' in query, step == 2)
-            tables = (SOURCE, CONTROL) if step == 2 else (SOURCE,)
+            tables = (SOURCE_PATH, CONTROL_PATH) if step == 2 else (SOURCE_PATH,)
             self.audit.read(query, tx=9638+step, tables=tables, business=step == 1 or self.audit_leak,
                             complete=step == 1)
             return 200, {'execution_id': execution_id}
@@ -321,3 +336,127 @@ class DamengFlowTest(unittest.TestCase):
             self.run_flow()
         self.assertEqual(len(self.submitted), 2)
         self.assert_clean()
+class DamengNodeFlowTest(unittest.TestCase):
+    outside = ('NODE_CONTROL', SOURCE)
+    schema_future = ('ADDP_BUSINESS', 'NODE_GRANT_FUTURE')
+    root_future = ('NODE_FUTURE', 'NODE_GRANT_FUTURE')
+    cases = (
+        (SOURCE_PATH, None, 'DM8-001'),
+        (schema_future, None, 'DM8-NODE-FUTURE'),
+        (outside, None, None),
+        (SOURCE_PATH, outside, None),
+        (schema_future, None, None),
+        (outside, None, 'DM8-OUTSIDE'),
+        (root_future, None, 'DM8-ROOT-FUTURE'),
+        (root_future, None, None),
+    )
+
+    def run_matrix(self, *, fail_at=None):
+        audit = AuditFixture()
+        current = [None]
+        submitted = []
+        tables = {SOURCE_PATH}
+        requests = []
+        expired = False
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            private = root / 'private'
+            private.mkdir()
+
+            def create_table(phase):
+                table = {'outside': self.outside, 'namespace': self.schema_future, 'root': self.root_future}[phase]
+                if phase != 'outside':
+                    self.assertEqual(current[0]['node_recursive'], phase == 'root')
+                self.assertNotIn(table, tables)
+                tables.add(table)
+
+            def issue(method, route, body):
+                if route.endswith('/access_grants'):
+                    requests.append(body['request_id'])
+                    current[0] = body
+                    journal = json.loads((private / 'readonly-sql-grants.json').read_text())
+                    self.assertEqual(journal[0]['request_id'], body['request_id'])
+                    return 201, dict(body, engine_id='17', operator_principal_id='8',
+                                     approval_mode='independent', revocation=None)
+                if route.endswith('/revoke'):
+                    self.assertEqual(route.split('/')[-2], current[0]['request_id'])
+                    current[0] = None
+                    return (409, {'error_code': 'engine_access_grant_expired'}) if expired else (200, {})
+                self.fail(f'unexpected grant call {method} {route}')
+
+            def consume(method, route, body):
+                if route.endswith(('/meta-query', '/current-source')):
+                    self.assertTrue(expired or current[0] is None)
+                    observed = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+                    if route.endswith('/meta-query'):
+                        return 200, dict(observed_at=observed, targets=[dict(target=body['targets'][0], visible=False)])
+                    return 403, {}
+                if route.endswith('/executions'):
+                    step = len(submitted)
+                    table, join, expected = self.cases[step]
+                    self.assertIn(table, tables)
+                    query = body['content']['query']
+                    self.assertIn('FROM '+'.'.join(table)+' a', query)
+                    self.assertEqual(body['content']['target_locator'], f'addp://engine/17/path/{"/".join(table)}?type=table')
+                    if join:
+                        self.assertIn('JOIN '+'.'.join(join)+' b', query)
+                    if step in (4, 7):
+                        self.assertEqual(query, submitted[1 if step == 4 else 6])
+                    submitted.append(query)
+                    audit.read(query, tx=9638 + step, tables=(table, join) if join else (table,),
+                               business=expected is not None or step == fail_at, complete=expected is not None)
+                    return 200, {'execution_id': f'dev-{step+1}'}
+                if route.endswith('/result'):
+                    step = len(submitted) - 1
+                    expected = self.cases[step][2]
+                    result = dict(execution_id=f'dev-{step+1}')
+                    if expected is None:
+                        return 200, dict(result, status='failed', error_details=dict(
+                            code='develop.query.source_read_denied',
+                            diagnostic=dict(stage='authorization', reason='permission_denied')))
+                    return 200, dict(result, status='success', metadata=dict(
+                        result=dict(summary=dict(preview_rows=[dict(optional_text=expected)]))))
+                self.fail(f'unexpected consume call {method} {route}')
+
+            def expire(seconds):
+                nonlocal expired
+                self.assertGreater(seconds, 0)
+                self.assertEqual(current[0]['expiry_mode'], 'at_time')
+                expired = True
+
+            def scan(client, engine, deadline, *, scan_depth, targets):
+                self.assertEqual(scan_depth, 'basic')
+                self.assertEqual(len(targets), 1)
+                self.assertTrue(any(targets[0].endswith(f'/path/{"/".join(table)}?type=table') for table in tables))
+                return 'scan-ok'
+
+            with patch.object(FLOW.API, 'validate_user_identity'), \
+                    patch.object(FLOW.REGISTRATION, 'source_grant_participants', return_value=('8','7')), \
+                    patch.object(FLOW.SUPPORT, 'wait_for_scan', side_effect=scan), \
+                    patch.object(FLOW.time, 'sleep', side_effect=expire):
+                def run():
+                    return FLOW.run_dameng_node_grants(Endpoint(consume), Endpoint(issue), 2, 17, private, root,
+                        reader=READER, read_audit=audit.snapshot, calibrate=audit.read,
+                        close_audit=audit.close, create_table=create_table)
+                if fail_at is None:
+                    report = run()
+                    self.assertEqual([x['source_selects'] for x in report['checks'].values()], [1,1,0,0,0,1,1,0])
+                    self.assertEqual([x['completed_selects'] for x in report['checks'].values()], [1,1,0,0,0,1,1,0])
+                    self.assertEqual(len({x['execution_id'] for x in report['checks'].values()}), 8)
+                    cleanup = json.loads((root / 'dameng-root-grant-cleanup.json').read_text())
+                    self.assertEqual(cleanup['expired_grants'][0]['request_id'], requests[-1])
+                else:
+                    with self.assertRaisesRegex(FLOW.API.SuiteError, r'DM8 audit for schema_outside_join \(dev-4\)'):
+                        run()
+                    self.assertEqual(len(submitted), 4)
+                    cleanup = json.loads((root / 'dameng-node-failure-cleanup.json').read_text())
+                    self.assertEqual(cleanup['grants'][0]['request_id'], requests[-1])
+                self.assertIsNone(current[0])
+                self.assertTrue(cleanup['metadata_hidden'] and cleanup['read_denied'])
+                self.assertFalse((private / 'readonly-sql-grants.json').exists())
+
+    def test_node_scope_matrix_uses_distinct_execution_ids(self):
+        self.run_matrix()
+
+    def test_unexpected_read_in_denied_join_cleans_active_grant(self):
+        self.run_matrix(fail_at=3)

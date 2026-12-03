@@ -17,7 +17,7 @@ HEADER = re.compile(
     r'\[(?P<kind>[A-Z]+)\]:?\s*(?P<sql>.*)$')
 COMPLETION = re.compile(
     r'\s+EXECTIME: \d+\(ms\)(?: ROWCOUNT: (?P<rows>\d+)\(rows\))? EXEC_ID: (?P<id>[1-9]\d*)\.?$')
-LOCK = re.compile(r'LOCK TABLE "ADDP_BUSINESS"\."(ADDP_[A-Z_]+)" IN INTENT SHARE MODE NOWAIT')
+LOCK = re.compile(r'LOCK TABLE "([A-Z][A-Z0-9_]*)"\."([A-Z][A-Z0-9_]*)" IN INTENT SHARE MODE NOWAIT')
 TRANSACTION = {'COMMIT', 'ROLLBACK', 'SET TRANSACTION READ ONLY', 'SET TRANSACTION READ WRITE'}
 
 
@@ -86,7 +86,7 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
                 catalog.append(identity)
         elif lock:
             if end and header['kind'] == 'DML':
-                locks.append((lock[1], identity))
+                locks.append((lock.groups(), identity))
         elif re.match(r'^SELECT\s', sql, re.IGNORECASE):
             if header['kind'] == 'ORA' and not end:
                 if statement in arrivals:
@@ -112,5 +112,6 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
                          f'arrived {len(arrivals)}, completed {len(completions)}')
     return dict(source_selects=len(arrivals), completed_selects=len(completions),
                 native_select_ids=[identity for identity, _ in completions.values()], native_mode_ids=mode,
-                native_catalog_ids=catalog, native_table_locks=dict(locks), closing_observation=barriers[0][1],
+                native_catalog_ids=catalog, native_table_locks={'.'.join(table): identity for table, identity in locks},
+                closing_observation=barriers[0][1],
                 audit_start_bytes=len(before.text.encode()), audit_end_bytes=len(after.text.encode()))

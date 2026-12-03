@@ -146,6 +146,24 @@ if grep -Eq '\[-[0-9]+\]' <<< "$reader_grants" || [ "$(grep -c 'executed success
 fi
 unset reader_grants
 
+if [ "$DISPOSABLE" = true ]; then
+    control_password="Ab9_$(openssl rand -hex 16)"
+    control_output=$(dameng_disql "$DATABASE_CONTAINER" 2>&1 <<SQL
+CREATE USER "NODE_CONTROL" IDENTIFIED BY "$control_password";
+CREATE TABLE "NODE_CONTROL"."ADDP_RELATIONAL_SAMPLE" (ID BIGINT PRIMARY KEY);
+INSERT INTO "NODE_CONTROL"."ADDP_RELATIONAL_SAMPLE" VALUES (2);
+COMMIT;
+GRANT SELECT ON "NODE_CONTROL"."ADDP_RELATIONAL_SAMPLE" TO "$READER_USER";
+EXIT
+SQL
+) || fail 'cannot create the isolated cross-schema source'
+    if grep -Eiq 'error\[|\[-[0-9]+\]' <<< "$control_output"; then
+        fail 'cannot create the isolated cross-schema source'
+    fi
+    unset control_password control_output
+fi
+
+
 # Use only the download portion as a Go proxy. Dependency extraction and the
 # licensed driver remain private to this run.
 GO_PROXY_ARGS=()
@@ -164,6 +182,7 @@ docker run --rm \
     --volume "$ROOT_DIR/common:/workspace/common:ro" \
     --volume "$DRIVER_DIR/dm:/opt/dm-driver:ro" \
     --env ADDP_DAMENG_INTEGRATION=1 \
+    --env ADDP_DAMENG_DISPOSABLE="$DISPOSABLE" \
     --env ADDP_TEST_DAMENG_HOST="$DATABASE_CONTAINER" \
     --env ADDP_TEST_DAMENG_PORT="$DAMENG_DATABASE_PORT" \
     --env ADDP_TEST_DAMENG_USER="$DAMENG_BUSINESS_USER" \
