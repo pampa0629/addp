@@ -303,6 +303,8 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 观察器按四套 IDW 和六套点线密度已登记的完整前缀绑定唯一运行与 attempt。回归复现十套原错误，修复后接受完整标识、拒绝缺前缀标识。原 12 项权限、只读观察范围、600 秒及完整矩阵照旧，修复版 Hosted 待验。
 
+`7466b578a` 的共享 Execution Runner 完成 160 项登记后，达到原 10 分钟作业上限而取消。共享入口当时未调用观察器回归，现接入已有 `test-raster-lineage-observer-unit`，由语法预检后执行。修复版本地已通过观察器 56 项和基础 IDW Runner 29 项。[取消作业与原始步骤](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911375)
+
 ## IDW最少支撑点数独立 Hosted 验收
 
 `raster-interpolate-idw-min-points-persistence`，`make test-raster-interpolate-idw-min-points-online-runner`。[共同要求](#邻域与-idw-专项共同要求) · [IDW 原件核验](#点数据idw插值独立-hosted-验收)
