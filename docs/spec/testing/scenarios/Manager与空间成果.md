@@ -260,6 +260,8 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 
 **首跑失败。** `a866cbce57fca4cdc784f66a1753bcf32a325f9b` 在第 10 条 Int64 链的序列化预览行比对停止，缺该行实值和第 10 份 CSV。用固定夹具重建参考，独立复算前 9 份原 CSV 全 8 列、原字节／大小／SHA，核前 10 条内外血缘及 34 笔到期前撤权／不可见，清理零残留。参考值复现科学计数与整数形式解码同一 Float64、Python 直接比较失败。修正按声明类型比 Float64，仍拒一 ULP 和非有限值，计数保精确整数、原件与 600 秒规则保持。[首跑 Job](https://github.com/pampa0629/addp/actions/runs/46250548191/job/141307569091) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/46250548191/artifacts/15305769721)，SHA-256 `9fe22be8e687536b8d483bc9b98de17b71f4179ab38b8614735e993a3035c4c6`。
 
+按固定脚本的执行顺序，第 10 条 `int64.csv`（执行 `d489c515-b62b-4c92-9aad-b845da618345`）在预览失败前已完成精确 Meta 扫描、同执行 Monitor 核验和当次实物全检。原件归档、目标 Meta 快照及物理与 Meta 大小比对位于预览断言之后，该条缺这些证据。同归档另见 25 个源和 10 件成果的 Manager 内容投影返回 HTTP 503，归档未证明该批内容投影成功。
+
 `1aecd3e3d051c6c13611cd31a658c90dbff01eaf` 执行 `make test-execution-online-ci-runner`，表面积准备、Online 登记及隔离身份通过。修复后的 12 链 Hosted 待验。[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398252)
 
 同一固定版本在本地实际生成 12 份 CSV，独立复核八列及 25 源 TIFF 摘要。预览经 Node 24.11.1 解析重编码后 12 条全部通过，Int64 和 UInt64 样例均覆盖三列 Float64 面积以无指数数字表示的情形。12 条均拒绝相邻一个 ULP 的变更。取证 SHA-256 `aec5245f38974efe7cfcee7eec39392a827d4f1023482ab7b30b6538757330de`，平台扫描与当前执行血缘仍待正式 Hosted 原件。
