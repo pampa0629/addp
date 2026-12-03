@@ -57,7 +57,9 @@ PYTHONPATH=engines/spark-workflow python3 -c 'from spark_dependencies import ens
 chmod 644 "$RUNNER_TEMP"/iceberg-jars/*.jar
 compose cp "$RUNNER_TEMP/iceberg-jars" spark-master:/tmp/iceberg-jars
 compose cp scripts/test/iceberg-table-seed.py spark-master:/tmp/iceberg-table-seed.py
-if ! compose exec -T -e POLARIS_TEST_URI -e POLARIS_TEST_STORAGE_ENDPOINT -e POLARIS_BOOTSTRAP_SECRET spark-master sh -ec '
+if ! AWS_ACCESS_KEY_ID="$MINIO_ROOT_USER" AWS_SECRET_ACCESS_KEY="$MINIO_ROOT_PASSWORD" \
+  compose exec -T -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+  -e POLARIS_TEST_URI -e POLARIS_TEST_STORAGE_ENDPOINT -e POLARIS_BOOTSTRAP_SECRET spark-master sh -ec '
   jars=$(find /tmp/iceberg-jars -name "*.jar" | paste -sd, -)
   exec /opt/spark/bin/spark-submit --jars "$jars" /tmp/iceberg-table-seed.py' > "$ADDP_ONLINE_SECRET_DIR/seed.log" 2>&1; then
   # Report exception types only. Driver messages can contain storage configuration.

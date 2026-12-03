@@ -39,3 +39,5 @@
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
 
 第二轮 [Hosted 47005849061](https://github.com/pampa0629/addp/actions/runs/47005849061/job/143910675744) 完成 Polaris 空表、表 UUID 和只读身份准备。Spark 连接器下载收到 HTTP 429，作业止于样本写入之前。专用 warehouse 和 Infra 已清理，页面读取及撤权仍待验证。
+
+第三轮 [Hosted 47015012221](https://github.com/pampa0629/addp/actions/runs/47015012221/job/143942205820) 已取得并校验两个固定版本连接器。Spark 写入样本时收到 Polaris 的 `ForbiddenException`，普通用户尚未开始读取。退出回执确认专用资源已清理，Infra 零残留。
