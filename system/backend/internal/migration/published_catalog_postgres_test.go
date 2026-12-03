@@ -61,4 +61,28 @@ func assertPublishedRoleBindingsAndRisks(t *testing.T, db *sql.DB) {
 	for missing := range expected {
 		t.Errorf("published catalog entry missing from PG: %v", missing)
 	}
+
+	t.Run("Service map publication stays tenant scoped", func(t *testing.T) {
+		var count int
+		if err := db.QueryRow(`
+			SELECT count(*)
+			FROM system.role_permissions binding
+			JOIN system.roles role ON role.id = binding.role_id
+			JOIN system.permissions permission ON permission.id = binding.permission_id
+			WHERE binding.source_type = 'product'
+			  AND role.tenant_id IS NULL
+			  AND role.role_key = 'tenant.service_publisher'
+			  AND role.allowed_scope_types = ARRAY['tenant']::text[]
+			  AND role.allowed_principal_types = ARRAY['user']::text[]
+			  AND permission.permission_key = 'service.definition.publish'
+			  AND permission.status = 'active'
+			  AND permission.allowed_scope_types = ARRAY['tenant']::text[]
+			  AND permission.delegable = false
+		`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("tenant User Service map publication bindings = %d, want 1", count)
+		}
+	})
 }

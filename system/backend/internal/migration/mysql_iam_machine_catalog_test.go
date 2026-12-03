@@ -119,6 +119,8 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 			r.Permissions = append(r.Permissions, "system.iceberg_read.read")
 		case "tenant.develop_runtime", "tenant.manager_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.create")
+		case "tenant.service_publisher":
+			r.Permissions = append(r.Permissions, "service.definition.publish")
 		}
 		slices.Sort(r.Permissions)
 		slices.Sort(actual[r.Key])

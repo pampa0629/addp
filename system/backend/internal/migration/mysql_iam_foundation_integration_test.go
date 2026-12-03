@@ -114,6 +114,52 @@ func TestMySQLIAMFoundation(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertInstalledMachineCatalog(t, pool)
+	t.Run("revision 33 map publication", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			removeBinding bool
+		}{
+			{name: "binding already exists"},
+			{name: "binding skipped by the old upgrade", removeBinding: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var originalUpdatedAt time.Time
+				if err := db.Raw("SELECT updated_at FROM permissions WHERE permission_key='service.definition.publish'").Row().Scan(&originalUpdatedAt); err != nil {
+					t.Fatal(err)
+				}
+				if tc.removeBinding {
+					result := db.Exec(`
+						DELETE binding FROM role_permissions binding
+						JOIN roles role ON role.id = binding.role_id
+						JOIN permissions permission ON permission.id = binding.permission_id
+						WHERE role.role_key = 'tenant.service_publisher'
+						  AND role.tenant_id IS NULL
+						  AND permission.permission_key = 'service.definition.publish'
+					`)
+					if result.Error != nil || result.RowsAffected != 1 {
+						t.Fatalf("prepare missing map publication binding: changed=%d error=%v", result.RowsAffected, result.Error)
+					}
+				}
+				if err := db.Exec("UPDATE startup_schema_revision SET version=33 WHERE owner=?", mysqlIAMFoundationOwner).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := MigrateMySQLIAMFoundation(db); err != nil {
+					t.Fatal(err)
+				}
+				if err := RequireMySQLIAMFoundation(db); err != nil {
+					t.Fatal(err)
+				}
+				var updatedAt time.Time
+				if err := db.Raw("SELECT updated_at FROM permissions WHERE permission_key='service.definition.publish'").Row().Scan(&updatedAt); err != nil {
+					t.Fatal(err)
+				}
+				if !updatedAt.Equal(originalUpdatedAt) {
+					t.Fatal("the already active map publication permission was rewritten")
+				}
+				assertInstalledMachineCatalog(t, pool)
+			})
+		}
+	})
 	var existingCode string
 	if err := db.Raw("SELECT code FROM tenants WHERE id=1").Row().Scan(&existingCode); err != nil || existingCode != "before-upgrade" {
 		t.Fatalf("upgrade did not retain the existing tenant: %q, %v", existingCode, err)
