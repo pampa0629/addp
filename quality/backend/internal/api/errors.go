@@ -33,6 +33,8 @@ func respondQualityServiceError(c *gin.Context, err error, notFoundMessage, oper
 		status = http.StatusBadRequest
 		code = "invalid_request"
 		message = commoni18n.T(c, qualityi18n.MsgInvalidRequest)
+	case errors.Is(err, commonAPI.ErrForbidden):
+		status, code, message = http.StatusForbidden, "permission_denied", commoni18n.T(c, commoni18n.MsgForbidden)
 	case errors.Is(err, commonAPI.ErrConflict):
 		status = http.StatusConflict
 		code = "resource_conflict"

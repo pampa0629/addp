@@ -1,8 +1,8 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
-	"github.com/addp/quality/internal/testsupport"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -10,9 +10,13 @@ import (
 	"testing"
 	"time"
 
+	commonClient "github.com/addp/common/client"
+	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/quality/internal/models"
 	"github.com/addp/quality/internal/repository"
 	"github.com/addp/quality/internal/service"
+	qualitytest "github.com/addp/quality/internal/testsupport"
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -64,6 +68,72 @@ func TestPlanGetAndRunRejectInvalidIDAndCrossTenant(t *testing.T) {
 	runRouter.ServeHTTP(runResponse, httptest.NewRequest(http.MethodPost, "/plans/not-an-id/run", nil))
 	if runResponse.Code != http.StatusBadRequest {
 		t.Fatalf("run invalid id status = %d, want %d, body=%s", runResponse.Code, http.StatusBadRequest, runResponse.Body.String())
+	}
+}
+
+func TestPlanRunReportsSystemAuthorizationDenial(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		systemStatus int
+		status       int
+		code         string
+	}{
+		{"missing data read permission", http.StatusForbidden, http.StatusForbidden, "permission_denied"},
+		{"System unavailable", http.StatusServiceUnavailable, http.StatusInternalServerError, "internal_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			db := newPlanHandlerTestDB(t)
+			if err := executiontest.EnsureSQLiteStore(db); err != nil {
+				t.Fatal(err)
+			}
+			task := models.QualityPlan{TenantID: 7, Name: "orders", Code: "orders", Version: 1, CreatedBy: 11,
+				TableBindings: []byte(`[{"alias":"orders","locator":"addp://engine/12/path/public/orders?type=table"}]`),
+				Rules:         []byte(`{"rules":[{"rule_key":"00000000-0000-4000-8000-000000000001","type":"row_count","severity":"error","params":{"table":"orders","min":1}}]}`)}
+			qualitytest.SeedPlanRules(t, db, &task)
+			repo := repository.NewPlanRepository(db)
+			if err := repo.Create(context.Background(), &task); err != nil {
+				t.Fatal(err)
+			}
+			system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request commonClient.IssueExecutionAuthorizationRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
+					r.Method != http.MethodPost || r.URL.Path != "/api/v1/system/auth/execution-authorizations" ||
+					r.Header.Get("Authorization") != "Bearer addp_at_quality_user" || request.Audience != commonExecution.AudienceQuality ||
+					len(request.Accesses) != 1 || request.Accesses[0].EngineID != "12" ||
+					len(request.Accesses[0].Effects) != 1 || request.Accesses[0].Effects[0] != "read" {
+					t.Errorf("unexpected System authorization request: %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.systemStatus)
+				_, _ = w.Write([]byte(`{"error":"private System diagnostic"}`))
+			}))
+			defer system.Close()
+			authorization := commonClient.NewSystemExecutionAuthorizationClient(system.URL, system.Client())
+			handler := NewPlanHandler(service.NewPlanService(repo, time.Minute).WithClients(nil, authorization))
+			router := gin.New()
+			router.POST("/plans/:id/run", withIssueHandlerAuth(7, 11), handler.Run)
+			request := httptest.NewRequest(http.MethodPost, "/plans/"+strconv.FormatInt(task.ID, 10)+"/run", nil)
+			request.Header.Set("Authorization", "Bearer addp_at_quality_user")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+
+			var body qualityErrorResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil ||
+				response.Code != tc.status || body.ErrorCode != tc.code || body.Error == "" ||
+				strings.Contains(response.Body.String(), "private System diagnostic") {
+				t.Errorf("response = %d %s, want %d %s", response.Code, response.Body.String(), tc.status, tc.code)
+			}
+			var execution commonExecution.TaskExecution
+			if err := db.Take(&execution).Error; err != nil {
+				t.Fatal(err)
+			}
+			if execution.Status != commonExecution.ExecutionStatusFailed || execution.Attempt != 0 ||
+				execution.ExecutionAuthorizationID != nil || execution.LeaseToken != nil ||
+				execution.ErrorDetails["code"] != "quality.authorization.issue_failed" {
+				t.Errorf("execution did not settle as an unclaimed authorization failure: %#v", execution)
+			}
+		})
 	}
 }
 
@@ -144,7 +214,7 @@ func newPlanHandlerTestDB(t *testing.T) *gorm.DB {
 	)`).Error; err != nil {
 		t.Fatalf("create check tasks table: %v", err)
 	}
-	testsupport.EnsureRuleTables(t, db)
+	qualitytest.EnsureRuleTables(t, db)
 	return db
 }
 

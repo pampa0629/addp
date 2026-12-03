@@ -177,8 +177,10 @@ func (h *PlanHandler) Delete(c *gin.Context) {
 // @Param request body models.PlanRunRequest false "按别名指定执行目标，省略时使用默认表 | Targets by alias; omitted aliases use defaults"
 // @Success 202 {object} qualityTaskProviderExecuteResponse
 // @Failure 400 {object} qualityErrorResponse
+// @Failure 403 {object} qualityErrorResponse "没有权限执行方案或读取数据 | Permission to run the plan or read data is missing"
 // @Failure 404 {object} qualityErrorResponse
 // @Failure 409 {object} qualityErrorResponse
+// @Failure 500 {object} qualityErrorResponse "服务异常 | Internal service error"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["quality.plan.execute"]
 // @Router /plans/{id}/run [post]

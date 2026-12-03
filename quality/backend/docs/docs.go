@@ -892,6 +892,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_api.qualityErrorResponse"
                         }
                     },
+                    "403": {
+                        "description": "没有权限执行方案或读取数据 | Permission to run the plan or read data is missing",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.qualityErrorResponse"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -900,6 +906,12 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.qualityErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "服务异常 | Internal service error",
                         "schema": {
                             "$ref": "#/definitions/internal_api.qualityErrorResponse"
                         }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +17,6 @@ import (
 	"github.com/addp/quality/internal/models"
 	"github.com/addp/quality/internal/repository"
 	"github.com/google/uuid"
-	"strconv"
 )
 
 type PlanService struct {
@@ -222,6 +223,9 @@ func (s *PlanService) execute(ctx context.Context, tenantID, taskID int64, trigg
 			if err == nil {
 				var issued *commonClient.IssuedExecutionAuthorization
 				issued, err = s.executionAuthorization.Issue(ctx, token, commonClient.IssueExecutionAuthorizationRequest{Audience: commonExecution.AudienceQuality, ExecutionID: execution.ExecutionID, Accesses: []commonClient.ExecutionEngineAccessScope{{EngineID: strconv.FormatUint(uint64(locator.EngineID), 10), Effects: []string{"read"}}}, ExpiresIn: 3600})
+				if status, ok := commonClient.SystemAPIStatusCode(err); ok && status == http.StatusForbidden {
+					err = commonAPI.ErrForbidden
+				}
 				if err == nil {
 					var fields map[string]interface{}
 					fields, err = commonClient.TaskExecutionAuthorizationFields(issued)
