@@ -64,6 +64,8 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 沿用手工 Hosted 场景。绑定前先扫描实际 Iceberg 分片及相邻的普通 Parquet，将分片作为物理 DataItem 授权给普通用户并实读。管理员从 Console 的 System 页面按名称选中 MinIO 后发起注册。验收要求界面给出冲突对象路径，失败请求没有创建 Catalog，原用户仍可按原 Grant 读取。管理员显式撤销物理 Grant 后，核对原预览被拒绝，再用同一配置完成注册和扫描。核对完整登记清单、相邻 Parquet 指纹及新表授权下的实际读取。
 
+[首轮 Hosted 47118254079](https://github.com/pampa0629/addp/actions/runs/47118254079/job/144295047418) 已完成精确物理分片扫描、原 Grant 签发和普通用户的 41 行读回。管理员浏览器步骤整体超时，未取得接入冲突或重试成功回执。
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。

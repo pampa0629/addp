@@ -21,15 +21,19 @@ async function bindWarehouse(browser, dir) {
   const context = await browser.newContext()
   try {
     const page = await context.newPage()
-    const auth = page.waitForResponse(r => path(r) === '/api/v1/system/auth/context' && r.ok())
-    auth.catch(() => {})
+    page.setDefaultTimeout(20000)
+    let token
     try {
-      await login(page, process.env.ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME,
+      token = await login(page, process.env.ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME,
         process.env.ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD, '/system/engines')
     } catch {
       throw new Error('disposable warehouse administrator failed to sign in')
     }
-    const actual = parseIdentity(await (await auth).json())
+    const auth = await context.request.get(process.env.GATEWAY_URL + '/api/v1/system/auth/context', {
+      headers: { Authorization: 'Bearer ' + token }, timeout: 10000
+    })
+    expect(auth.status()).toBe(200)
+    const actual = parseIdentity(await auth.json())
     expect(actual).toMatchObject({ principalType: 'user', contextType: 'tenant',
       principalID: draft.issuer, tenantID: draft.tenant })
     expect(actual.principalID).not.toBe(draft.recipient)
@@ -38,6 +42,7 @@ async function bindWarehouse(browser, dir) {
     await body.getByRole('button', { name: /^(注册通用引擎|Register General Engine)$/ }).click()
     const dialog = body.getByRole('dialog', { name: /^(新建通用引擎|New General Engine)$/ })
     await dialog.locator('.engine-type-search input').fill('Iceberg')
+    console.log('Warehouse administrator opened the System registration form')
     await dialog.getByRole('button', { name: 'Iceberg REST Catalog', exact: true }).click()
     await dialog.getByPlaceholder(/输入引擎名称|Enter resource name/).fill('IcebergLake')
     const fields = [
@@ -62,6 +67,7 @@ async function bindWarehouse(browser, dir) {
     })
     await storage.getByRole('combobox').click()
     await body.getByRole('option', { name: 'IcebergMinIO', exact: true }).click()
+    console.log('Warehouse administrator selected IcebergMinIO')
 
     async function save() {
       const posted = page.waitForResponse(r => path(r) === '/api/v1/system/engines' && r.request().method() === 'POST')
@@ -76,9 +82,11 @@ async function bindWarehouse(browser, dir) {
     const { error } = await conflict.json()
     expect(error).toContain(draft.source.name)
     await expect(body.locator('.el-message--error')).toContainText(draft.source.name)
+    console.log('System rejected the initial binding with the exact physical path')
     fixtureCommand(dir, 'resolve-conflict')
     const created = await save()
     expect(created.status()).toBe(201)
+    console.log('System created the Catalog after explicit revocation')
     const engine = await created.json()
     expect(engine.id).toBeGreaterThan(0)
     await expect(dialog).toBeHidden()
