@@ -158,6 +158,7 @@ SELECT json_build_object(
  'slot_count', (SELECT count(*) FROM pg_replication_slots),
  'publication_count', (SELECT count(*) FROM pg_publication),
  'slot_active', s.active, 'wal_status', s.wal_status,
+ 'capture_session', (SELECT json_build_array(r.pid, r.backend_start) FROM pg_stat_replication r WHERE r.pid=s.active_pid),
  'retained_wal_bytes', pg_wal_lsn_diff(w.current_lsn,s.restart_lsn)::text,
  'unacknowledged_wal_bytes', pg_wal_lsn_diff(w.current_lsn,s.confirmed_flush_lsn)::text,
  'safe_wal_size_bytes', s.safe_wal_size::text,

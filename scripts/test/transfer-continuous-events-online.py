@@ -283,11 +283,21 @@ def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mu
     path = f'{OWNER}/task-definitions/{task}'
     mutate(client, path + '/pause')
     wait_status(client, first, 'cancelled')
+    binding = cdc_capture_binding(tenant, task, pg, 1)
+    state, original_session = cdc_source_session(binding)
+    require(state == 'active', 'expected a live source replication session before revocation')
     revoke_source()
+    revoked_at = time.monotonic()
     rejected = mutate(peer, path + '/resume', {}, (403,))
     assert_safe(rejected)
     require('execution' not in rejected and 'connection_info' not in rejected,
             'revoked CDC source authorization exposed a connection or created an execution')
+    state, observed_session = cdc_source_session(binding)
+    report['source_session_after_revocation'] = {
+        'generation': 1, 'state': state, 'same_session': observed_session == original_session if state == 'active' else None,
+        'elapsed_ms_since_revocation_response': round(1000 * (time.monotonic() - revoked_at)),
+    }
+    checkpoint()
     grant_source()
     first = launch(task, 'resume')
     report['checks'].append('cdc_alternate_operator_denied_after_original_source_grant_revoked')
@@ -1537,14 +1547,35 @@ def cdc_connect_container():
     return container_id
 
 
+def cdc_source_observation(binding):
+    try:
+        source = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh', 'observe-cdc-source',
+                                 binding['slot'], binding['publication']], cwd=ROOT,
+                                check=True, capture_output=True, text=True, timeout=20)
+        return json.loads(source.stdout) if source.stdout.strip() else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise SuiteError('CDC native source observation unavailable') from None
+
+
+def cdc_source_session(binding):
+    observation = cdc_source_observation(binding)
+    if observation is None:
+        return 'binding_absent', None
+    require(observation.get('identity_matches') is True, 'source session observation identity mismatch')
+    session = observation['capture_session']
+    if observation['slot_active'] is False and session is None:
+        return 'inactive', None
+    require(observation['slot_active'] is True and type(session) is list and len(session) == 2
+            and type(session[0]) is int and session[0] > 0 and isinstance(session[1], str) and session[1],
+            'active source session could not be identified')
+    return 'active', session
+
+
 def cdc_native_observation(binding):
     """Exact, read-only physical probes; raw names and responses never enter the report."""
     try:
         container_id = cdc_connect_container()
-        source = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh', 'observe-cdc-source',
-                                 binding['slot'], binding['publication']], cwd=ROOT,
-                                check=True, capture_output=True, text=True, timeout=20)
-        pg = json.loads(source.stdout)
+        pg = cdc_source_observation(binding)
         bean = 'debezium.postgres:context=streaming,server=' + binding['connector'] + ',type=connector-metrics'
         request = {'type': 'read', 'mbean': bean, 'attribute': ['Connected', 'MilliSecondsBehindSource']}
         response = subprocess.run(['docker', 'exec', '-i', container_id, 'curl', '-fsS', '--max-time', '5',

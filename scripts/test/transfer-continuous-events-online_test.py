@@ -34,6 +34,19 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_revoked_source_session_observation_requires_exact_active_sender(self):
+        with patch.object(M, 'cdc_source_observation') as observe:
+            for data, expected in [(None, ('binding_absent', None)),
+                                   ({'identity_matches': True, 'slot_active': False, 'capture_session': None}, ('inactive', None)),
+                                   ({'identity_matches': True, 'slot_active': True, 'capture_session': [21, 'start']},
+                                    ('active', [21, 'start']))]:
+                observe.return_value = data
+                self.assertEqual(M.cdc_source_session({}), expected)
+            for matches, session in [(False, [21, 'start']), (True, None), (True, [21, None])]:
+                observe.return_value = {'identity_matches': matches, 'slot_active': True, 'capture_session': session}
+                with self.assertRaises(M.SuiteError):
+                    M.cdc_source_session({})
+
     def test_cdc_approval_checks_target_before_posting_and_uses_review_revision(self):
         target = {'tenant_id': 2, 'task_id': 3, 'engine_id': 4,
                   'parent_locator': 'addp://engine/4/path/public?type=schema', 'table_name': 'orders'}
