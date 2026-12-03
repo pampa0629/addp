@@ -14,10 +14,10 @@
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
 | 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | Meta PostgreSQL 已验证新快照保留授权边界、同名重建改变边界。System PostgreSQL、MySQL 均已验证旧 Grant 无法读取新表；Common 拒绝过期快照和缺失元数据。Manager 与 Develop 的入口回归覆盖固定快照分页，经过 Gateway 的现场验收待执行 |
-| Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署下的页面验收待执行 |
+| Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署已验证普通用户在两个页面的实际读取，见下方回执 |
 | System 平台数据库使用 MySQL | 通过标准部署入口升级授权触发器，保留原有授权记录 | 独占 MySQL 已覆盖第 4、5、6 版触发器升级、重放、含中文和斜线的路径写入及同名重建后的读判定 |
 | 选择其他计算引擎 | 按运行时、原生连接器和凭据能力逐一验收 | 当前原生读取覆盖 Spark 3.5.0、DuckDB 1.4.5 和 Iceberg v2，其他计算引擎尚无本轮读取证据 |
-| 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PostgreSQL 已用真实用户会话覆盖 Manager、Develop→DuckDB 和 Develop→Spark，各自验证授权前拒绝、授权后允许、同名重建拒绝和撤销后拒绝。Manager 回归覆盖每页重新核验，Develop 回归覆盖交付前撤权时丢弃结果；完整部署下的撤权操作待联验 |
+| 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PostgreSQL 已用真实用户会话覆盖 Manager、Develop→DuckDB 和 Develop→Spark，各自验证授权前拒绝、授权后允许、同名重建拒绝和撤销后拒绝。Manager 回归覆盖每页重新核验，Develop 回归覆盖交付前撤权时丢弃结果；完整部署已验证撤权后原游标和两次新查询均被拒绝 |
 | Develop 希望做筛选、投影或跨表 JOIN | 当前执行已选单表的全列查询，可以指定 LIMIT。超出范围的语句在准备阶段拒绝。每个引擎使用自身的标识符引用方式 | 分段名、SQL 完整匹配及跨页快照固定由 Develop 回归覆盖 |
 | DuckDB 只配置一个执行线程 | DuckDB 1.4.5 在同时存在位置删除和等值删除的实测快照中遗漏有效行。该配置下关闭 Iceberg 内容读取，管理员可配置至少两个线程 | 同表对照中，一个线程返回零行，两个和四个线程均正确返回一行 |
 | Notebook 或其他模块请求底层凭据 | System 仅接受 Manager 和 Develop 的授权操作证明，一次性引用绑定租户、执行和指定运行时。每次兑换重新检查用户权限 | System 回归已拒绝过期、重复、跨租户以及调用方或执行不符的兑换。独占 Polaris 门禁已为两个运行时分别兑换凭据 |
@@ -34,10 +34,12 @@
 
 ### 完整部署浏览器联验
 
-手工 Hosted 场景 `iceberg-table-read` 使用本轮独占的 Polaris、MinIO warehouse 和租户。授权管理员准备一张 41 行的 Iceberg v2 表，Meta 扫描后按表 UUID 对普通用户授权。该用户通过 Console 和 Gateway 在 Manager 取得第一页和下一页游标，在 Develop 分别选择 DuckDB 和 Spark 查询同一张表。管理员撤销这条 Grant 后，保留原浏览器会话，点击下一页并分别重新执行两条查询。验收记录须区分权限拒绝、游标失效、会话过期和运行时错误，并核实本轮资源清理。当前等待这条链路的实测回执。
+手工 Hosted 场景 `iceberg-table-read` 使用本轮独占的 Polaris、MinIO warehouse 和租户。授权管理员准备一张 41 行的 Iceberg v2 表，Meta 扫描后按表 UUID 对普通用户授权。该用户通过 Console 和 Gateway 在 Manager 取得第一页和下一页游标，在 Develop 分别选择 DuckDB 和 Spark 查询同一张表。管理员撤销这条 Grant 后，保留原浏览器会话，点击下一页并分别重新执行两条查询。验收记录须区分权限拒绝、游标失效、会话过期和运行时错误，并核实本轮资源清理。浏览器实测及门禁结果如下。
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
 
 第二轮 [Hosted 47005849061](https://github.com/pampa0629/addp/actions/runs/47005849061/job/143910675744) 完成 Polaris 空表、表 UUID 和只读身份准备。Spark 连接器下载收到 HTTP 429，作业止于样本写入之前。专用 warehouse 和 Infra 已清理，页面读取及撤权仍待验证。
 
 第三轮 [Hosted 47015012221](https://github.com/pampa0629/addp/actions/runs/47015012221/job/143942205820) 已取得并校验两个固定版本连接器。Spark 写入样本时收到 Polaris 的 `ForbiddenException`，普通用户尚未开始读取。退出回执确认专用资源已清理，Infra 零残留。
+
+[Hosted 47020169811](https://github.com/pampa0629/addp/actions/runs/47020169811/job/143959608673) 首次完整跑通普通用户的页面操作。表 UUID 为 `79cc483d-0442-432e-9c96-a26d5e449ff3`。Manager 首屏显示 20 行，DuckDB、Spark 各返回全部 41 个预期站点值，独占 Spark 集群记录 `app-20261203031149-0000` 已完成。管理员撤权后，同一会话用原游标请求第二页返回 HTTP 403。两次新查询的结果接口均返回 HTTP 200，执行状态为 `failed`，诊断为 `authorization/permission_denied`，均无结果行。浏览器用例通过，资源清理通过且 Infra 零残留。该轮作业因场景未向调度器标准输出写入末行 JSON 回执而失败。

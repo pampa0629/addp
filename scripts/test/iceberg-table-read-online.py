@@ -115,7 +115,7 @@ def prepare():
     ducks = [e for e in engines if e["engine_type"] == "duckdb"]
     check(len(ducks) == 1, "expected one built-in DuckDB target")
     write("case.json", {"engine": engine, "cluster": cluster, "duck": ducks[0]["id"], "duck_name": ducks[0]["name"],
-                        "principal": recipient, "tenant": str(tenant), "scan": scan, "uuid": reader["table_uuid"],
+                        "principal": recipient, "tenant": str(tenant), "scan": scan, "uuid": reader["table_uuid"], "grant": command,
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
 
 
@@ -157,6 +157,7 @@ def main():
         receipt = json.loads(evidence.read_text())
         receipt["spark"]["application_id"] = app["id"]
         evidence.write_text(json.dumps(receipt, indent=2))
+        print(json.dumps(receipt))
     else:
         raise ValueError("unknown Iceberg fixture operation")
 

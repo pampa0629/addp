@@ -55,7 +55,9 @@ async function query(page, engine, sql, allowed) {
       expect(result.error_details.diagnostic).toMatchObject({ stage: 'authorization', reason: 'permission_denied' })
     }
     expect(result.metadata?.result?.summary?.preview_rows || []).toEqual([])
-    return { denied: true, http: reply.status(), stage: path(reply).split('/').pop() }
+    return { denied: true, http: reply.status(), stage: path(reply).split('/').pop(),
+      reason: reply.status() === 403 ? result.error_code : result.error_details.diagnostic.reason,
+      execution: reply.status() === 403 ? null : path(reply).split('/').at(-2) }
   }
   expect(result.status).toBe('success')
   expect(result.metadata.result.summary.preview_rows.map(row => row.station).sort()).toEqual(expectedRows)
@@ -107,7 +109,7 @@ test('同一普通用户的 Iceberg 预览和双引擎查询在撤权后均被�
     expect(current.context.tenant_id).toBe(sample.tenant)
     writeFileSync(resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json'), JSON.stringify({
       commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
-      duckdb: duckRead, spark: sparkRead, grant_revoked: true, next_page_http: 403,
+      duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant, grant_revoked: true, next_page_http: 403,
       duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied
     }, null, 2))
   } finally { await api.dispose() }
