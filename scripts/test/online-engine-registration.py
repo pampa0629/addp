@@ -660,7 +660,7 @@ def verify_native_preview_metadata_only(authorizer, consumer, tenant_id, engine_
         grants.cleanup()
 
 
-def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, observe_manager_read=True, on_pending=None):
+def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, observe_manager_read=True, catalog_items=None, on_pending=None):
     """Prepare precise reads with separate Users and the formal System command."""
     if not isinstance(tenant_id, int) or tenant_id <= 1 or not targets or len(targets) > 200:
         raise RegistrationError('source Grant preparation requires a nondefault Tenant and exact record datasets')
@@ -710,7 +710,9 @@ def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets
         # Now the recipient must see the same persisted identity through its
         # ordinary, permission-filtered catalog. Do not substitute preparer IO.
         full_name = namespace + '.' + table
-        items = consumer.request('GET', f'/api/v1/meta/engines/{engine_id}/items?branch=' + urllib.parse.quote(namespace, safe=''), (200,)).payload
+        catalog_path = f'/api/v1/meta/engines/{engine_id}/items?branch=' + urllib.parse.quote(namespace, safe='')
+        items = (catalog_items(catalog_path) if catalog_items is not None else
+                 consumer.request('GET', catalog_path, (200,)).payload)
         if not isinstance(items, list):
             raise RegistrationError('source Grant requires a scanned Meta item list')
         matches = [item for item in items if isinstance(item, dict) and item.get('full_name') == full_name and item.get('item_type') == item_term]

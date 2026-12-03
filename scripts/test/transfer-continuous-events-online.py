@@ -2977,7 +2977,9 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             source_grants.append((engine, request_id, path))
         REGISTRATION.initialize_exact_record_read_grants(
             preparer, client, tenant, [(pg, 'schema', 'public', name) for name in names],
-            scan_preparation=True, cdc_target_approval=True, observe_manager_read=False, on_pending=remember)
+            scan_preparation=True, cdc_target_approval=True, observe_manager_read=False,
+            catalog_items=lambda path: client.request('GET', path, (200,), response_type=list).payload,
+            on_pending=remember)
 
     def revoke_sources():
         for engine, request_id, _ in list(source_grants):

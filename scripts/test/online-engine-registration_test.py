@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import urllib.parse
 from copy import deepcopy
+from importlib import import_module
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -522,15 +523,29 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
     def test_cdc_source_grant_uses_consumer_catalog_without_manager_permission(self):
         _, authorizer, consumer = self.grant_clients()
         request = consumer.request.side_effect
-        def consume(method, path, expected, body=None):
-            self.assertNotIn('/read-observations/', path)
-            return request(method, path, expected, body)
-        consumer.request.side_effect = consume
-        receipts = REGISTRATION.initialize_exact_record_read_grants(
-            authorizer, consumer, 2, [(4, 'schema', 'results', 'hdfs_totals')], observe_manager_read=False)
+        api = import_module('scripts.utils.online-api')
+        gateway = api.GatewayClient('http://127.0.0.1:1', 'fixture', 10)
+        read_catalog = lambda path: gateway.request('GET', path, (200,), response_type=list).payload
+        paths = []
+
+        def reply(http_request, timeout):
+            path = urllib.parse.urlsplit(http_request.full_url).path
+            path += '?' + urllib.parse.urlsplit(http_request.full_url).query
+            paths.append(path)
+            items = request('GET', path, (200,)).payload
+            response = Mock()
+            response.__enter__ = Mock(return_value=SimpleNamespace(status=200, read=lambda: json.dumps(items).encode()))
+            response.__exit__ = Mock(return_value=False)
+            return response
+
+        with patch.object(api.urllib.request, 'urlopen', side_effect=reply):
+            receipts = REGISTRATION.initialize_exact_record_read_grants(
+                authorizer, consumer, 2, [(4, 'schema', 'results', 'hdfs_totals')],
+                observe_manager_read=False, catalog_items=read_catalog)
         self.assertEqual(len(receipts), 1)
         self.assertEqual(receipts[0]['action'], 'read')
-        self.assertTrue(any('/items?branch=results' in call.args[1] for call in consumer.request.call_args_list))
+        self.assertEqual(paths, ['/api/v1/meta/engines/4/items?branch=results'])
+        self.assertFalse(any('/read-observations/' in call.args[1] for call in consumer.request.call_args_list))
 
     def test_exact_table_grant_uses_separate_preparer_and_checks_denial_then_read(self):
         _, authorizer, consumer = self.grant_clients()
