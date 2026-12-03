@@ -27,7 +27,7 @@ if sys.argv[1] == "create":
         "name": "lake-fixture", "type": "INTERNAL", "readOnly": False,
         "properties": {"default-base-location": "s3://lake-fixture/warehouse"},
         "storageConfigInfo": {"storageType": "S3", "allowedLocations": ["s3://lake-fixture/warehouse"],
-                              "endpoint": "http://minio:9000", "pathStyleAccess": True, "region": "us-east-1"}}})
+                              "endpoint": os.environ.get("POLARIS_TEST_STORAGE_ENDPOINT", "http://minio:9000"), "pathStyleAccess": True, "region": "us-east-1"}}})
 config = request("GET", "/api/catalog/v1/config?warehouse=lake-fixture")
 prefix = config["overrides"]["prefix"]
 namespaces = "/api/catalog/v1/" + prefix + "/namespaces"

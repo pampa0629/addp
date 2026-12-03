@@ -30,3 +30,8 @@
 - 核对底层存储是否已经向 Notebook、工作流或平台外用户发过整库凭据，以及这些凭据能否直接读取该前缀。DataItem Grant 冲突检查只覆盖 ADDP 已登记的授权。已经交付的长期存储凭据需要由存储管理员处理。
 
 已确认产品内容读取的服务间委托。由 System 在每次 Manager 分页或 Develop 执行时核实当前 Grant、表 UUID 和版本，将 Polaris 的临时凭据仅交给此次受信任的计算运行时。验收覆盖撤权后的下一页、同名新表、快照过期，以及浏览器和用户代码无法取得凭据。
+
+
+### 完整部署浏览器联验
+
+手工 Hosted 场景 `iceberg-table-read` 使用本轮独占的 Polaris、MinIO warehouse 和租户。授权管理员准备一张 41 行的 Iceberg v2 表，Meta 扫描后按表 UUID 对普通用户授权。该用户通过 Console 和 Gateway 在 Manager 取得第一页和下一页游标，在 Develop 分别选择 DuckDB 和 Spark 查询同一张表。管理员撤销这条 Grant 后，保留原浏览器会话，点击下一页并分别重新执行两条查询。验收记录须区分权限拒绝、游标失效、会话过期和运行时错误，并核实本轮资源清理。当前等待这条链路的实测回执。

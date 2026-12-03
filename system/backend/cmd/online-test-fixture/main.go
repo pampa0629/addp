@@ -155,7 +155,7 @@ func suiteSourceInitializerPermissions(suite string) []string {
 			return slices.Clone(sourceInitializerPermissions)
 		}
 		return nil
-	case "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow", "oracle-consumer-flow", "opengauss-source-grants":
+	case "iceberg-table-read", "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow", "oracle-consumer-flow", "opengauss-source-grants":
 		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
 	case "raster-aspect-orthogonal-persistence", "raster-hillshade-orthogonal-persistence":
 		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
@@ -468,7 +468,7 @@ func suitePermissions(suite string) ([]string, error) {
 		return readWorkflowConsumerPermissions, nil
 	case "hdfs-spark-consumer-flow":
 		return append(append([]string{}, readWorkflowConsumerPermissions...), "develop.data_write.execute", "develop.data_ddl.execute", "meta.lineage.read", "develop.task.create", "develop.task.update"), nil
-	case "sql-pool-consumer-flow":
+	case "iceberg-table-read", "sql-pool-consumer-flow":
 		return []string{"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read",
 			"develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}, nil
 	case "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow", "oracle-consumer-flow", "opengauss-source-grants":
@@ -569,7 +569,7 @@ func consumerEnvironment(suite string, tenantID int64, accessToken, password str
 		"ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": accessToken,
 	}
 	switch suite {
-	case "graph-protection", "execution-events-pagination", "sql-pool-consumer-flow", "raster-aspect-orthogonal-persistence", "raster-hillshade-orthogonal-persistence",
+	case "iceberg-table-read", "graph-protection", "execution-events-pagination", "sql-pool-consumer-flow", "raster-aspect-orthogonal-persistence", "raster-hillshade-orthogonal-persistence",
 		"raster-focal-circle-weighted-persistence", "raster-focal-circle-persistence", "raster-focal-circle-orthogonal-persistence", "raster-focal-square-seven-persistence":
 		values["ADDP_ONLINE_TEST_USER_USERNAME"] = "external-online-consumer"
 		values["ADDP_ONLINE_TEST_USER_PASSWORD"] = password
@@ -1258,8 +1258,13 @@ func run(args []string, environment []string) error {
 		values["ADDP_ONLINE_ONTOLOGY_READER_ACCESS_TOKEN"] = reader.AccessToken
 	}
 	if sourcePermissions := suiteSourceInitializerPermissions(*suite); len(sourcePermissions) > 0 {
+		roles := []string{directPermissionAdministratorRoleKey}
+		if *suite == "iceberg-table-read" {
+			// Registering the bound warehouse requires the engine and delegation administrator roles.
+			roles = append(roles, engineProvisionerRoleKey)
+		}
 		sourceInitializer, _, sourcePassword, err := createPermissionFixture(ctx, repository, identity, membershipService, roleService, selectionService,
-			tenant.ID, administrator.PrincipalID, "external-online-source-initializer", sourceInitializerSupplement(sourcePermissions), directPermissionAdministratorRoleKey)
+			tenant.ID, administrator.PrincipalID, "external-online-source-initializer", sourceInitializerSupplement(sourcePermissions), roles...)
 		if err != nil {
 			return err
 		}
@@ -1401,7 +1406,7 @@ func validateExternalEnvironment(environment []string, output, suite string) err
 	if suite == "orchestrator-execution" && values[orchestratorCaseEnv] == scheduledFileCase && values["ADDP_ONLINE_HOSTED"] != "1" {
 		return errors.New("scheduled file fixture requires disposable GitHub Hosted Linux")
 	}
-	if (suite == "compose-public-origin" || suite == "oceanbase-consumer-flow" || suite == "tidb-consumer-flow" || rasterHostedSourcePreparation(suite)) && values["ADDP_ONLINE_HOSTED"] != "1" {
+	if (suite == "iceberg-table-read" || suite == "compose-public-origin" || suite == "oceanbase-consumer-flow" || suite == "tidb-consumer-flow" || rasterHostedSourcePreparation(suite)) && values["ADDP_ONLINE_HOSTED"] != "1" {
 		return fmt.Errorf("%s fixture requires disposable GitHub Hosted Linux", suite)
 	}
 	if !filepath.IsAbs(output) {

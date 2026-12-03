@@ -1,0 +1,157 @@
+"""One disposable warehouse, a tenant User and the standard Console clients."""
+import hashlib
+import json
+import os
+from importlib import import_module
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+REG = import_module("scripts.test.online-engine-registration")
+API = import_module("scripts.test.security-transfer-protection-online")
+SUITE = "iceberg-table-read"
+PERMISSIONS = {"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read",
+               "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
+FULL_NAME = "science/observations"
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def private(name):
+    return Path(os.environ["ADDP_ONLINE_SECRET_DIR"]) / name
+
+
+def write(name, value):
+    with private(name).open("x", encoding="utf-8") as file:
+        json.dump(value, file)
+
+
+def read(name):
+    return json.loads(private(name).read_text())
+
+
+def compose():
+    source = json.load(sys.stdin)["services"]
+    services = {k: source[k] for k in ("polaris", "polaris-bootstrap", "polaris-db", "minio")}
+    for service in services.values():
+        for key in ("profiles", "container_name", "ports"):
+            service.pop(key, None)
+    services["polaris"]["ports"] = ["127.0.0.1::8181"]
+    image = source["spark-master"]["image"]
+    for name, args in {
+        "master": ["org.apache.spark.deploy.master.Master", "--host", "127.0.0.1", "--port", "7077", "--webui-port", "18080"],
+        "worker": ["org.apache.spark.deploy.worker.Worker", "--host", "127.0.0.1", "--cores", "2", "--memory", "2g",
+                   "--webui-port", "18081", "spark://127.0.0.1:7077"],
+    }.items():
+        services["spark-" + name] = {"image": image, "network_mode": "host", "environment": {"SPARK_LOCAL_IP": "127.0.0.1", "AWS_REGION": "us-east-1"},
+                                     "entrypoint": ["/opt/spark/bin/spark-class"], "command": args}
+    write("compose.json", {"services": services, "networks": {"business-network": {}},
+                           "volumes": {"polaris_data": {}, "minio_data": {}}})
+
+
+def client(key):
+    return API.GatewayClient(os.environ["GATEWAY_URL"], os.environ[key], 30)
+
+
+def context(session, tenant):
+    data = session.request("GET", "/api/v1/system/auth/context", (200,)).payload
+    check(data["principal"]["type"] == "user" and data["context"]["type"] == "tenant"
+          and data["context"]["tenant_id"] == str(tenant), "expected tenant user session")
+    return data["principal"]["id"], data["authorization"]["role_assignments"]
+
+
+def prepare():
+    tenant = int(os.environ["ADDP_ONLINE_TEST_TENANT_ID"])
+    check(tenant > 1, "nondefault tenant required")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    recipient, roles = context(user, tenant)
+    check({p for role in roles for p in role["permissions"]} == PERMISSIONS, "unexpected consumer permissions")
+    issuer, roles = context(admin, tenant)
+    check(issuer != recipient and {REG.SOURCE_INITIALIZER_ROLE, "tenant.infrastructure_administrator"} <=
+          {role["role_key"] for role in roles}, "separate warehouse administrator required")
+
+    def register(name, kind, info):
+        return REG.register_engine(admin.base_url, admin.token, {"name": name, "engine_type": kind,
+            "engine_origin": "general", "description": "Disposable Iceberg browser acceptance", "connection_info": info})
+
+    storage = read("storage.json")
+    store = register("IcebergMinIO", "minio", storage["connection"])
+    cluster = register("IcebergSpark", "spark", {"host": "127.0.0.1", "port": 7077, "web_ui_url": "http://127.0.0.1:18080"})
+    reader = read("reader.json")
+    engine = register("IcebergLake", "iceberg_rest", {
+        "catalog_uri": storage["catalog_uri"], "client_id": reader["client_id"], "client_secret": reader["client_secret"],
+        "oauth_scope": "PRINCIPAL_ROLE:table_reader", "warehouse": "lake-fixture", "storage_engine_id": store,
+        "bucket": "lake-fixture", "prefix": "warehouse"})
+    scan = API.wait_for_scan(admin, engine, time.monotonic() + 180)
+    fingerprint = hashlib.sha256(f"{engine}:{FULL_NAME}".encode()).hexdigest()
+    facts = admin.request("GET", f"/api/v1/system/engines/{engine}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+    target = {"engine_id": engine, "version": "catalog.path/v1", "segments": [
+        {"term": "server", "kind": "server", "name": ""}, {"term": "namespace", "kind": "namespace", "name": "science"},
+        {"term": "table", "kind": "table", "name": "observations"}]}
+    expected = {"table_uuid": reader["table_uuid"], "full_name": FULL_NAME, "engine_id": str(engine),
+                "item_type": "table", "basis_state": "complete", "item_fingerprint": fingerprint,
+                "boundary": {"layout": "single", "native_target": target}}
+    check(all(facts.get(k) == v for k, v in expected.items()), "scanned table differs from the warehouse fixture")
+    command = str(uuid.uuid4())
+    check_path = "/api/v1/system/engine-access/read-observations/current-source"
+    user.request("POST", check_path, (403,), {"targets": [target]})
+    body = {"request_id": command, "catalog_path": target, "item_fingerprint": fingerprint,
+            "expected_boundary_hash": facts["boundary_hash"], "recipient_type": "user", "recipient_id": recipient,
+            "action": "read", "expiry_mode": "until_revoked", "reason": "Disposable Iceberg browser acceptance"}
+    write("grant.json", {"engine": engine, "request": command, "target": target})
+    receipt = admin.request("POST", f"/api/v1/system/engines/{engine}/access_grants", (201,), body).payload
+    check(receipt["request_id"] == command and receipt["recipient_id"] == recipient and
+          receipt["boundary_hash"] == facts["boundary_hash"], "grant receipt mismatch")
+    user.request("POST", check_path, (200,), {"targets": [target]})
+    item = API.find_item(user, engine, FULL_NAME, "table")
+    check(item["fingerprint"] == fingerprint, "visible item identity mismatch")
+    engines = user.request("GET", "/api/v1/develop/engines", (200,)).payload
+    ducks = [e for e in engines if e["engine_type"] == "duckdb"]
+    check(len(ducks) == 1, "expected one built-in DuckDB target")
+    write("case.json", {"engine": engine, "cluster": cluster, "duck": ducks[0]["id"], "duck_name": ducks[0]["name"],
+                        "principal": recipient, "tenant": str(tenant), "scan": scan, "uuid": reader["table_uuid"],
+                        "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
+
+
+def revoke(*, cleanup=False):
+    grant = read("grant.json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    result = admin.request("POST", f"/api/v1/system/engines/{grant['engine']}/access_grants/{grant['request']}/revoke",
+                           (200, 404) if cleanup else (200,), {"reason": "Iceberg table acceptance finished"})
+    if not cleanup:
+        check(result.payload["request_id"] == grant["request"] and result.payload.get("revoked_request_ids") == [grant["request"]],
+              "missing revocation receipt")
+        client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN").request("POST", "/api/v1/system/engine-access/read-observations/current-source",
+                                                            (403,), {"targets": [grant["target"]]})
+    private("grant.json").unlink()
+
+
+def main():
+    os.umask(0o077)
+    mode, = sys.argv[1:]
+    if mode == "compose":
+        compose()
+    elif mode == "storage":
+        write("storage.json", {"catalog_uri": os.environ["POLARIS_TEST_URI"] + "/api/catalog", "connection": {
+            "endpoint": os.environ["POLARIS_TEST_STORAGE_ENDPOINT"].removeprefix("http://"),
+            "access_key": os.environ["MINIO_ROOT_USER"], "secret_key": os.environ["MINIO_ROOT_PASSWORD"],
+            "bucket": "lake-fixture", "use_ssl": False}})
+    elif mode == "prepare":
+        prepare()
+    elif mode in {"cleanup", "revoke"}:
+        revoke(cleanup=mode == "cleanup")
+    elif mode == "browser":
+        subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/iceberg-table-read.spec.js",
+                        "--config=playwright.online.config.js"], cwd="console/frontend", check=True)
+    else:
+        raise ValueError("unknown Iceberg fixture operation")
+
+
+if __name__ == "__main__":
+    main()

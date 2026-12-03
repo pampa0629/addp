@@ -110,6 +110,11 @@ SUITES: Mapping[str, Suite] = {
         command=(sys.executable, "-m", "scripts.test.platform-node-metrics-online"),
         services=(("gateway", "GATEWAY_URL"), ("system", "SYSTEM_URL"), ("monitor", "MONITOR_URL")),
     ),
+    "iceberg-table-read": Suite(
+        command=(sys.executable, "-m", "scripts.test.iceberg-table-read-online", "browser"),
+        services=(("system", "SYSTEM_URL"), ("gateway", "GATEWAY_URL"), ("meta", "META_URL"),
+                  ("security", "SECURITY_URL"), ("manager", "MANAGER_URL"), ("develop", "DEVELOP_URL")),
+    ),
     "hdfs-spark-consumer-flow": Suite(
         command=(sys.executable, "scripts/test/hdfs-spark-consumer-flow-online.py"),
         services=(("gateway", "GATEWAY_URL"), ("system", "SYSTEM_URL"), ("meta", "META_URL"),

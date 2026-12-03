@@ -2404,3 +2404,18 @@ func TestManagerGRIBScanPreparationIsSeparateFromMapConsumer(t *testing.T) {
 		}
 	}
 }
+
+func TestIcebergOnlineIdentity(t *testing.T) {
+	const suite = "iceberg-table-read"
+	permissions, err := suitePermissions(suite)
+	expected := []string{"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read", "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
+	if err != nil || !slices.Equal(permissions, expected) || needsEngineProvisioner(suite) {
+		t.Fatal("unexpected Iceberg browser consumer or extra provisioner")
+	}
+	if !slices.Equal(suiteSourceInitializerPermissions(suite), append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")) {
+		t.Fatal("warehouse administrator must have exact source authorization and scan permissions")
+	}
+	if consumerEnvironment(suite, 42, "token", "password")["ADDP_ONLINE_TEST_USER_PASSWORD"] != "password" {
+		t.Fatal("browser login material missing")
+	}
+}

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# ADDP_ONLINE_SUITES=iceberg-table-read
+# ADDP_ONLINE_RUNNER=github-hosted-linux-x86_64
+set -euo pipefail
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+ONLINE_SUITE=iceberg-table-read
+project=addp-iceberg-online
+RUNTIME_CONTAINER=addp-iceberg-online-runtime
+HOSTED_SPARK_REGISTRY=addp-iceberg-online-registry
+RUNTIME_IMAGE=localhost:5001/addp-spark-workflow-engine:online-iceberg
+HOSTED_FIXTURE_IMAGES=("$RUNTIME_IMAGE" localhost:5001/python:3.11-slim-bookworm localhost:5001/eclipse-temurin:11-jre-jammy)
+HOSTED_FIXTURE_CONTAINERS=("$RUNTIME_CONTAINER" "$HOSTED_SPARK_REGISTRY")
+HOSTED_FIXTURE_COMPOSE_PROJECTS=("$project")
+compose() { docker compose -p "$project" -f "$ADDP_ONLINE_SECRET_DIR/compose.json" "$@"; }
+stop_online_fixture() {
+  local status=0 kind remaining
+  if [[ -f "$ADDP_ONLINE_SECRET_DIR/compose.json" ]]; then
+    compose down --volumes --remove-orphans || status=1
+    for kind in container network volume; do
+      remaining=$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project" $([[ $kind != container ]] || echo -a)) || status=1
+      [[ -z "$remaining" ]] || status=1
+    done
+  fi
+  stop_online_spark_image_registry || status=1
+  return "$status"
+}
+before_online_application_stop() {
+  [[ ! -f "$ADDP_ONLINE_SECRET_DIR/grant.json" ]] ||
+    (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online cleanup)
+}
+source "$ROOT_DIR/scripts/utils/hosted-online.sh"
+umask 077
+export CONSOLE_URL=http://127.0.0.1:5170 SECURITY_URL=http://127.0.0.1:8194
+export SPARK_WORKFLOW_SHARED_HOST=127.0.0.1
+export ADDP_ONLINE_TEST_RUN_ID="iceberg-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+infra_owned=1
+hosted_start_platform_infra
+fixture_owned=1
+(
+export POLARIS_BOOTSTRAP_SECRET=$(openssl rand -hex 24)
+export POLARIS_DB_PASSWORD=$(openssl rand -hex 24)
+export MINIO_ROOT_USER=iceberg_fixture MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
+export POLARIS_STORAGE_ACCESS_KEY=$MINIO_ROOT_USER POLARIS_STORAGE_SECRET_KEY=$MINIO_ROOT_PASSWORD
+docker compose --env-file /dev/null -f business/docker-compose.yml --profile polaris config --format json |
+  python3 -m scripts.test.iceberg-table-read-online compose
+compose up -d --wait --wait-timeout 240 minio polaris spark-master spark-worker
+compose exec -T minio sh -ec 'mc alias set fixture http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null; mc mb fixture/lake-fixture'
+export POLARIS_TEST_URI="http://$(compose port polaris 8181)"
+minio_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(compose ps -q minio)")
+export POLARIS_TEST_STORAGE_ENDPOINT="http://$minio_ip:9000"
+python3 scripts/test/polaris-catalog.py create "$ADDP_ONLINE_SECRET_DIR/table.json"
+python3 scripts/test/polaris-catalog.py reader "$ADDP_ONLINE_SECRET_DIR/reader.json"
+# The writer is fixture-only. The browser and both product runtimes receive no writer credentials.
+mkdir -m 755 "$RUNNER_TEMP/iceberg-jars"
+PYTHONPATH=engines/spark-workflow python3 -c 'from spark_dependencies import ensure_iceberg_jars; import sys; ensure_iceberg_jars(sys.argv[1])' "$RUNNER_TEMP/iceberg-jars"
+chmod 644 "$RUNNER_TEMP"/iceberg-jars/*.jar
+compose cp "$RUNNER_TEMP/iceberg-jars" spark-master:/tmp/iceberg-jars
+compose cp scripts/test/iceberg-table-seed.py spark-master:/tmp/iceberg-table-seed.py
+compose exec -T -e POLARIS_TEST_URI -e POLARIS_TEST_STORAGE_ENDPOINT -e POLARIS_BOOTSTRAP_SECRET spark-master sh -ec '
+  jars=$(find /tmp/iceberg-jars -name "*.jar" | paste -sd, -)
+  exec /opt/spark/bin/spark-submit --jars "$jars" /tmp/iceberg-table-seed.py' > "$ADDP_ONLINE_SECRET_DIR/seed.log" 2>&1
+# Discard the warehouse bootstrap identity before launching platform services.
+unset POLARIS_BOOTSTRAP_SECRET POLARIS_DB_PASSWORD POLARIS_STORAGE_ACCESS_KEY POLARIS_STORAGE_SECRET_KEY
+python3 -m scripts.test.iceberg-table-read-online storage
+)
+application_owned=1
+hosted_start_native_modules -security -meta -manager -develop -duckdb
+start_online_spark_image_registry
+start_online_spark_runtime online-iceberg iceberg
+run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite iceberg-table-read --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+(source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online prepare)
+source "$IDENTITY_ENV"
+unset ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
+run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
