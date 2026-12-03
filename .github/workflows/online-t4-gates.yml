@@ -311,7 +311,7 @@ on:
         required: false
         type: string
       native_case:
-        description: Explicit cleanup-native-effects case; mysql-target / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events; manager-preview-load / manager-preview-load-max4 for sql-pool-consumer-flow
+        description: Explicit cleanup-native-effects case; mysql-target / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events; manager-preview-load / manager-preview-load-max4 / manager-preview-load-crossover for sql-pool-consumer-flow
         required: false
         type: string
       graph_case:
@@ -1843,7 +1843,7 @@ jobs:
       group: online-t4-sql-pool-consumer-flow
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.native_case == 'manager-preview-load-crossover' && 180 || 90 }}
     env:
       ADDP_ONLINE_HOST: "1"
       ADDP_ONLINE_HOSTED: "1"

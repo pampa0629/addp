@@ -22,6 +22,25 @@ stop_online_fixture() {
   return "$status"
 }
 
+# Each round uses the normal gate and its own fixture, token lifetime, native
+# query log and cleanup. All four rounds run on the same Hosted VM and SHA.
+if [[ ${ADDP_SQL_POOL_CASE:-} == manager-preview-load-crossover && $# == 0 ]]; then
+  bash "$SCRIPT_DIR/online-hosted-sql-pool-gate.sh" --check-only
+  source_sha=$(git -C "$ROOT_DIR" rev-parse HEAD)
+  cases=(manager-preview-load manager-preview-load-max4 manager-preview-load-max4 manager-preview-load)
+  for index in "${!cases[@]}"; do
+    round="round-$((index + 1))"
+    checkout=$(mktemp -d "${RUNNER_TEMP:?}/addp-pool-round.XXXXXXXX")
+    git clone --quiet --local --no-checkout "$ROOT_DIR" "$checkout"
+    git -C "$checkout" checkout --quiet --detach "$source_sha"
+    ADDP_SQL_POOL_CASE="${cases[index]}" \
+      ADDP_ONLINE_ARTIFACT_DIR="${ADDP_ONLINE_ARTIFACT_DIR:?}/$round" \
+      ADDP_ONLINE_SECRET_DIR="${ADDP_ONLINE_SECRET_DIR:?}-$round" bash "$checkout/scripts/test/online-hosted-sql-pool-gate.sh"
+    rm -rf -- "$checkout"
+  done
+  exit 0
+fi
+
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 export CONSOLE_URL=http://127.0.0.1:5170 SECURITY_URL=http://127.0.0.1:8194
 export ADDP_ONLINE_TEST_RUN_ID="run-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
