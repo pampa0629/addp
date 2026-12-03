@@ -86,6 +86,11 @@ for command in docker unzip openssl; do
 done
 
 dameng_require_arm64_docker
+if [ "$DISPOSABLE" = false ]; then
+    docker container inspect "$DATABASE_CONTAINER" >/dev/null 2>&1 || fail "start DM8 with: bash business/scripts/start.sh -dameng"
+    [ "$(docker inspect --format '{{.State.Running}}' "$DATABASE_CONTAINER")" = true ] || fail "$DATABASE_CONTAINER is not running"
+    [ "$(docker inspect --format '{{ index .Config.Labels "com.addp.business-fixture" }}' "$DATABASE_CONTAINER")" = dameng ] || fail "$DATABASE_CONTAINER is not the ADDP Business fixture"
+fi
 dameng_validate_local_image || fail "$DAMENG_OFFICIAL_IMAGE does not match the pinned official media"
 if [ "$DISPOSABLE" = true ]; then
     docker network create "$NETWORK" >/dev/null
@@ -109,9 +114,6 @@ if [ "$DISPOSABLE" = true ]; then
     fi
     unset fixture_output
 else
-    docker container inspect "$DATABASE_CONTAINER" >/dev/null 2>&1 || fail "start DM8 with: bash business/scripts/start.sh -dameng"
-    [ "$(docker inspect --format '{{.State.Running}}' "$DATABASE_CONTAINER")" = true ] || fail "$DATABASE_CONTAINER is not running"
-    [ "$(docker inspect --format '{{ index .Config.Labels "com.addp.business-fixture" }}' "$DATABASE_CONTAINER")" = dameng ] || fail "$DATABASE_CONTAINER is not the ADDP Business fixture"
     dameng_container_ready "$DATABASE_CONTAINER" || fail "$DATABASE_CONTAINER is not ready"
 fi
 docker container inspect "$TEST_CONTAINER" >/dev/null 2>&1 && fail "refusing to overlap existing test container: $TEST_CONTAINER"

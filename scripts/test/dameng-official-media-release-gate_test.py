@@ -122,15 +122,21 @@ class DamengOfficialMediaReleaseGateTest(unittest.TestCase):
                 'exit 0\n', encoding="utf-8",
             )
             docker.chmod(0o700)
-            result = subprocess.run(
-                ["bash", str(GATE.with_name("common-dameng-gate.sh"))],
-                env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
-                     "TMPDIR": temporary, "DOCKER_CALLS": str(calls)},
-                capture_output=True, text=True,
-            )
+            command = ["bash", str(GATE.with_name("common-dameng-gate.sh"))]
+            env = {**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                   "TMPDIR": temporary, "DOCKER_CALLS": str(calls)}
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("start DM8", result.stderr)
             self.assertNotIn("rm --force", calls.read_text(encoding="utf-8"))
+
+            calls.write_text("", encoding="utf-8")
+            result = subprocess.run([*command, "--disposable"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("does not match the pinned official media", result.stderr)
+            docker_calls = calls.read_text(encoding="utf-8")
+            for action in ("network create", "run ", "rm --force"):
+                self.assertNotIn(action, docker_calls)
 
     def test_pins_single_arm64_route_and_zero_residue(self) -> None:
         helper = HELPER.read_text(encoding="utf-8")
