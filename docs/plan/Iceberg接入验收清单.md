@@ -35,3 +35,5 @@
 ### 完整部署浏览器联验
 
 手工 Hosted 场景 `iceberg-table-read` 使用本轮独占的 Polaris、MinIO warehouse 和租户。授权管理员准备一张 41 行的 Iceberg v2 表，Meta 扫描后按表 UUID 对普通用户授权。该用户通过 Console 和 Gateway 在 Manager 取得第一页和下一页游标，在 Develop 分别选择 DuckDB 和 Spark 查询同一张表。管理员撤销这条 Grant 后，保留原浏览器会话，点击下一页并分别重新执行两条查询。验收记录须区分权限拒绝、游标失效、会话过期和运行时错误，并核实本轮资源清理。当前等待这条链路的实测回执。
+
+首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。

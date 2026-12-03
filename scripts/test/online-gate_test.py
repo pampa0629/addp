@@ -347,6 +347,7 @@ class OnlineGateTest(unittest.TestCase):
                 "compose-public-origin",
                 "consumer-engine-recovery",
                 "elasticsearch-consumer-flow",
+                "iceberg-table-read",
                 "hdfs-spark-consumer-flow",
                 "redis-consumer-flow",
                 "ftp-consumer-flow",

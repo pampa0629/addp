@@ -147,8 +147,16 @@ def main():
     elif mode in {"cleanup", "revoke"}:
         revoke(cleanup=mode == "cleanup")
     elif mode == "browser":
+        spark = import_module("scripts.test.spark-online-evidence")
+        master = "http://127.0.0.1:18080"
+        before = spark.application_ids(spark.application_snapshot(master))
         subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/iceberg-table-read.spec.js",
                         "--config=playwright.online.config.js"], cwd="console/frontend", check=True)
+        app = spark.completed_application(spark.application_snapshot(master), before, "ADDP Iceberg table read")
+        evidence = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]) / "iceberg-browser.json"
+        receipt = json.loads(evidence.read_text())
+        receipt["spark"]["application_id"] = app["id"]
+        evidence.write_text(json.dumps(receipt, indent=2))
     else:
         raise ValueError("unknown Iceberg fixture operation")
 

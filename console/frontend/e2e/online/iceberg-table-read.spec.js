@@ -26,17 +26,26 @@ async function openQuery(page, name, sql) {
 async function query(page, engine, sql, allowed) {
   const workbench = frame(page)
   const preflight = page.waitForResponse(r => path(r) === '/api/v1/develop/query-preflight' && r.request().method() === 'POST')
-  const operation = page.waitForResponse(async r => {
-    if (path(r) === '/api/v1/develop/query-preflight' || path(r) === '/api/v1/develop/executions') {
-      return r.request().method() === 'POST' && r.status() === 403
-    }
-    return /^\/api\/v1\/develop\/executions\/[^/]+\/result$/.test(path(r)) && r.ok()
+  const posted = page.waitForResponse(r => path(r) === '/api/v1/develop/executions' && r.request().method() === 'POST', responseTimeout)
+  const terminal = page.waitForResponse(async r => {
+    if (!/^\/api\/v1\/develop\/executions\/[^/]+\/result$/.test(path(r)) || !r.ok()) return false
+    const response = await posted
+    if (!response.ok()) return false
+    const { execution_id: id } = await response.json()
+    return path(r) === `/api/v1/develop/executions/${id}/result`
       && ['success', 'failed', 'timeout', 'cancelled'].includes((await r.json()).status)
   }, responseTimeout)
-  // A source-read denial may be reported at submission or by the authorized execution.
+  // A preflight or submission refusal does not create a terminal execution.
+  posted.catch(() => {})
+  terminal.catch(() => {})
   await workbench.locator('.toolbar-actions').getByRole('button', { name: /^(执行|Execute)$/ }).click()
-  expect((await preflight).request().postDataJSON()).toMatchObject({ engine_id: engine, query: sql })
-  const reply = await operation
+  let reply = await preflight
+  expect(reply.request().postDataJSON()).toMatchObject({ engine_id: engine, query: sql })
+  if (reply.ok()) {
+    reply = await posted
+    expect(reply.request().postDataJSON()).toMatchObject({ content: { query: sql }, execution_config: { engine_id: engine } })
+    if (reply.ok()) reply = await terminal
+  }
   const result = await reply.json()
   if (!allowed) {
     if (reply.status() === 403) {
