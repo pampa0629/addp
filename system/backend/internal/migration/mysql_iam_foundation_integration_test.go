@@ -91,7 +91,7 @@ func TestMySQLIAMFoundation(t *testing.T) {
 
 	mustExec("INSERT INTO tenants (id, code, name) VALUES (1, 'before-upgrade', 'Before upgrade')")
 	interrupted := errors.New("fixture interrupt after audit log DDL")
-	err = schema.MigrateMySQL(db, mysqlIAMFoundationOwner, mysqlIAMFoundationVersion, func(conn *gorm.DB) error {
+	err = schema.MigrateMySQL(db, mysqlIAMFoundationOwner, 33, func(conn *gorm.DB) error {
 		if err := applyDDL(conn, "053_audit_logs.sql"); err != nil {
 			return err
 		}
@@ -103,32 +103,22 @@ func TestMySQLIAMFoundation(t *testing.T) {
 	if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 6); err == nil {
 		t.Fatal("pending upgrade passed the previous revision check")
 	}
-	if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, mysqlIAMFoundationVersion); err == nil {
+	if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 33); err == nil {
 		t.Fatal("partial upgrade passed the new revision check")
 	}
-	// This disposable upgrade fixture has permission to create triggers directly.
-	if err := MigrateMySQLIAMFoundation(db); err != nil {
-		t.Fatal(err)
+	bindingState := os.Getenv("ADDP_TEST_MYSQL_REV33_BINDING")
+	switch bindingState {
+	case "binding_already_exists", "binding_skipped_by_the_old_upgrade":
+	default:
+		t.Fatalf("missing or unknown revision 33 map publication fixture: %q", bindingState)
 	}
-	if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, mysqlIAMFoundationVersion); err != nil {
-		t.Fatal(err)
-	}
-	assertInstalledMachineCatalog(t, pool)
-	t.Run("revision 33 map publication", func(t *testing.T) {
-		for _, tc := range []struct {
-			name          string
-			removeBinding bool
-		}{
-			{name: "binding already exists"},
-			{name: "binding skipped by the old upgrade", removeBinding: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				var originalUpdatedAt time.Time
-				if err := db.Raw("SELECT updated_at FROM permissions WHERE permission_key='service.definition.publish'").Row().Scan(&originalUpdatedAt); err != nil {
-					t.Fatal(err)
-				}
-				if tc.removeBinding {
-					result := db.Exec(`
+	// Build the two known revision 33 catalogs before any later permissions exist.
+	if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 33, "mysql_iam", func(tx *gorm.DB, from int64) error {
+		if err := installMySQLIAMCatalogThrough34(tx, from); err != nil {
+			return err
+		}
+		if bindingState == "binding_skipped_by_the_old_upgrade" {
+			result := tx.Exec(`
 						DELETE binding FROM role_permissions binding
 						JOIN roles role ON role.id = binding.role_id
 						JOIN permissions permission ON permission.id = binding.permission_id
@@ -136,29 +126,42 @@ func TestMySQLIAMFoundation(t *testing.T) {
 						  AND role.tenant_id IS NULL
 						  AND permission.permission_key = 'service.definition.publish'
 					`)
-					if result.Error != nil || result.RowsAffected != 1 {
-						t.Fatalf("prepare missing map publication binding: changed=%d error=%v", result.RowsAffected, result.Error)
-					}
-				}
-				if err := db.Exec("UPDATE startup_schema_revision SET version=33 WHERE owner=?", mysqlIAMFoundationOwner).Error; err != nil {
-					t.Fatal(err)
-				}
-				if err := MigrateMySQLIAMFoundation(db); err != nil {
-					t.Fatal(err)
-				}
-				if err := RequireMySQLIAMFoundation(db); err != nil {
-					t.Fatal(err)
-				}
-				var updatedAt time.Time
-				if err := db.Raw("SELECT updated_at FROM permissions WHERE permission_key='service.definition.publish'").Row().Scan(&updatedAt); err != nil {
-					t.Fatal(err)
-				}
-				if !updatedAt.Equal(originalUpdatedAt) {
-					t.Fatal("the already active map publication permission was rewritten")
-				}
-				assertInstalledMachineCatalog(t, pool)
-			})
+			if result.Error != nil || result.RowsAffected != 1 {
+				return fmt.Errorf("prepare missing map publication binding: changed=%d error=%v", result.RowsAffected, result.Error)
+			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 33); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("revision 33 map publication", func(t *testing.T) {
+		t.Run(bindingState, func(t *testing.T) {
+			var originalUpdatedAt time.Time
+			if err := db.Raw("SELECT updated_at FROM permissions WHERE permission_key='service.definition.publish'").Row().Scan(&originalUpdatedAt); err != nil {
+				t.Fatal(err)
+			}
+			var cdcSourcePermissions int
+			if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key='transfer.cdc_source.read'").Row().Scan(&cdcSourcePermissions); err != nil || cdcSourcePermissions != 0 {
+				t.Fatalf("revision 33 contains %d revision 35 CDC source permissions: %v", cdcSourcePermissions, err)
+			}
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			var updatedAt time.Time
+			if err := db.Raw("SELECT updated_at FROM permissions WHERE permission_key='service.definition.publish'").Row().Scan(&updatedAt); err != nil {
+				t.Fatal(err)
+			}
+			if !updatedAt.Equal(originalUpdatedAt) {
+				t.Fatal("the already active map publication permission was rewritten")
+			}
+			assertInstalledMachineCatalog(t, pool)
+		})
 	})
 	var existingCode string
 	if err := db.Raw("SELECT code FROM tenants WHERE id=1").Row().Scan(&existingCode); err != nil || existingCode != "before-upgrade" {

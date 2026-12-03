@@ -40,6 +40,22 @@ type machineCatalog struct {
 var platformAdministratorRoles = []string{"platform.system_administrator", "platform.security_administrator", "platform.audit_administrator"}
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough34(tx, from); err != nil {
+		return err
+	}
+	if from < 35 {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+VALUES ('transfer.cdc_source.read','transfer','read','low',JSON_ARRAY('tenant'),false,false,'active','permissions.transfer.cdc_source.read.name','permissions.transfer.cdc_source.read.description')`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type) SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='transfer.cdc_source.read' WHERE r.tenant_id IS NULL AND r.role_key='tenant.system_runtime'`).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough34(tx *gorm.DB, from int64) error {
 	if from < 14 {
 		if err := installMySQLCatalogRevision(tx, mysqlIAMMachineCatalogV14); err != nil {
 			return err
@@ -106,15 +122,6 @@ VALUES ('system.transfer_cdc_target.execute','system','execute','high',JSON_ARRA
 			return err
 		}
 		if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type) SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='system.transfer_cdc_target.execute' WHERE r.tenant_id IS NULL AND r.role_key='tenant.transfer_runtime'`).Error; err != nil {
-			return err
-		}
-	}
-	if from < 35 {
-		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
-VALUES ('transfer.cdc_source.read','transfer','read','low',JSON_ARRAY('tenant'),false,false,'active','permissions.transfer.cdc_source.read.name','permissions.transfer.cdc_source.read.description')`).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type) SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='transfer.cdc_source.read' WHERE r.tenant_id IS NULL AND r.role_key='tenant.system_runtime'`).Error; err != nil {
 			return err
 		}
 	}

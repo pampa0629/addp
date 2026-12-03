@@ -463,9 +463,22 @@ if [ "$test_group" = platform-system-registry ]; then
 fi
 
 if [ "$test_group" = platform-system-iam-foundation ]; then
-    (cd "$ROOT_DIR/system/backend" && ADDP_TEST_MYSQL_SYSTEM_IAM_FOUNDATION=1 GOWORK=off go test ./internal/migration \
-        -run '^TestMySQLIAMFoundation$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-system-iam-foundation.log"
-    grep -q '^--- PASS: TestMySQLIAMFoundation ' "$WORK_DIR/platform-system-iam-foundation.log"
+    # Both historical states must start without the revision 35 permission.
+    for binding_state in binding_already_exists binding_skipped_by_the_old_upgrade; do
+        if [ "$binding_state" = binding_skipped_by_the_old_upgrade ]; then
+            # This instance belongs exclusively to --local-disposable. Recreate
+            # its empty System fixture with the same server defaults.
+            mysql_compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot' <<'SQL'
+DROP DATABASE `system`;
+CREATE DATABASE `system`;
+SQL
+        fi
+        log="$WORK_DIR/platform-system-iam-foundation-$binding_state.log"
+        (cd "$ROOT_DIR/system/backend" && ADDP_TEST_MYSQL_SYSTEM_IAM_FOUNDATION=1 ADDP_TEST_MYSQL_REV33_BINDING="$binding_state" \
+            GOWORK=off go test ./internal/migration -run '^TestMySQLIAMFoundation$' -count=1 -timeout=90s -v) | tee "$log"
+        grep -q "^ *--- PASS: TestMySQLIAMFoundation/revision_33_map_publication/$binding_state " "$log"
+        grep -q '^--- PASS: TestMySQLIAMFoundation ' "$log"
+    done
     mysql_compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot' <<'SQL'
 CREATE DATABASE cdc_business;
 CREATE USER 'cdc_registrar'@'%' IDENTIFIED BY 'registrar-test-only';
