@@ -25,7 +25,7 @@ def localize(dag,root,target):
 
 @pytest.fixture(scope='module')
 def complete_sources(tmp_path_factory):
- root=tmp_path_factory.mktemp('vector-zonal-class-frequency');(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('vector-zonal-class-frequency-123-1')
+ root=tmp_path_factory.mktemp('vector-zonal-class-frequency');(root/'outputs').mkdir();(root/'.addp-publication').mkdir(mode=0o700);(root/'.addp-online-owner').write_text('vector-zonal-class-frequency-123-1')
  initial=f.seed(root);expected=json.loads(f.encoded(f.oracle()));(root/f.ORACLE).write_bytes(f.encoded(expected));previews={}
  for name in f.CASES:
   dag=m.definition({n:n for n in f.SOURCES},'parent',name);localize(dag,root,root/'outputs'/name)
@@ -54,19 +54,24 @@ def test_exact_bilingual_failures_publish_nothing_and_remove_workspaces(complete
  with pytest.raises(WorkflowExecutionError)as error:GeoPythonWorkflowRunner(language=language).execute(dag)
  assert error.value.error_code=='INVALID_PARAMS'and str(error.value)=='任务 analysis 执行失败: '+m.MESSAGES[problem][language=='en']
  diagnostic = error.value.diagnostic
- assert diagnostic['schema_version'] == 'addp.execution-failure/v3'
- assert diagnostic['stage'] == 'execution' and diagnostic['reason'].startswith('operator_vector_zonal_')
- node_index, = (i for i, task in enumerate(dag['tasks'], 1) if task['id'] == 'analysis')
- assert diagnostic['operator']['node_index'] == node_index
- assert diagnostic['operator']['operator_id'] == 'raster_vector_zonal_statistics'
+ if problem in m.ENTRY_PARAMETERS:
+  # The direct Native entry bypasses Develop and still rejects at the operator.
+  assert diagnostic['schema_version'] == 'addp.execution-failure/v3'
+  assert diagnostic['stage'] == 'execution' and diagnostic['reason'].startswith('operator_vector_zonal_')
+  node_index, = (i for i, task in enumerate(dag['tasks'], 1) if task['id'] == 'analysis')
+  assert diagnostic['operator']['node_index'] == node_index
+  assert diagnostic['operator']['operator_id'] == 'raster_vector_zonal_statistics'
+ else:
+  assert diagnostic == m.node_diagnostic(problem, dag)
  assert work and all(not w.exists()for w in work)and not target.exists()and list(tmp_path.iterdir())==[]
  assert f.verify(root,list(f.CASES),expected)['sources']==initial['sources']
 
-@pytest.mark.parametrize('fault',['value','fid','geometry','row','source','sidecar','type'])
+@pytest.mark.parametrize('fault',['value','fid','geometry','row','source','sidecar','staging','type'])
 def test_real_physical_corruption_and_source_or_extra_files_are_rejected(complete_sources,tmp_path,fault):
  from osgeo import ogr,gdal
  root,_,expected,_=complete_sources;dest=tmp_path/'mutated';shutil.copytree(root,dest);name='business-fid.gpkg';path=dest/'outputs'/name
  if fault=='sidecar':(dest/'outputs'/'unrequested.gpkg').write_bytes(b'extra')
+ elif fault=='staging':(dest/'.addp-publication'/'leftover').write_bytes(b'extra')
  elif fault=='source':
   ds=gdal.Open(str(dest/'values.tif'),gdal.GA_Update);ds.GetRasterBand(2).Fill(999);ds=None
  else:
@@ -89,11 +94,14 @@ def test_archive_existing_bytes_are_not_repaired_or_overwritten(complete_sources
  assert p.read_bytes()==changed
 
 def test_worker_stdin_frozen_source_run_scope_poison_and_cleanup(tmp_path):
- script=Path(f.__file__).read_text();sha=hashlib.sha256(script.encode()).hexdigest();root=tmp_path/'owned';root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text(f.PREFIX+'-123-1');scratch=tmp_path/'scratch';scratch.mkdir();env={**os.environ,'TMPDIR':str(scratch)}
+ script=Path(f.__file__).read_text();sha=hashlib.sha256(script.encode()).hexdigest();root=tmp_path/'owned';root.mkdir();(root/'outputs').mkdir();(root/'.addp-publication').mkdir(mode=0o700);(root/'.addp-online-owner').write_text(f.PREFIX+'-123-1');scratch=tmp_path/'scratch';scratch.mkdir();env={**os.environ,'TMPDIR':str(scratch)}
  def call(action,*names):return subprocess.run([sys.executable,'-','--worker',action,str(root),*names],input=script.encode(),cwd=tmp_path,env=env,capture_output=True)
  seeded=call('seed');assert seeded.returncode==0,seeded.stderr
  baseline=call('oracle',sha);assert baseline.returncode==0,baseline.stderr;anchor=json.loads(baseline.stdout)['oracle_sha256']
  assert call('verify',anchor,sha).returncode==0
+ residual=scratch/'addp-workflow-residual';residual.mkdir()
+ rejected=call('verify',anchor,sha);assert rejected.returncode!=0 and b'oracle execution workspace residual' in rejected.stderr
+ residual.rmdir()
  original = f.archive_files(root, tmp_path, [f.ORACLE], {}, f.PREFIX + '-oracle')[f.ORACLE]
  assert all(not part.startswith('.') for part in Path(original['path']).parts)
  assert original['sha256'] == anchor

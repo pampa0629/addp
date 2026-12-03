@@ -29,7 +29,8 @@ class RasterLineageTest(unittest.TestCase):
     def test_point_and_line_sampling_check_the_localized_message_only_as_a_boolean(self):
         message = '点位栅格采样不能选择alpha作为数据波段'
         result = {**self.value, 'status': 'failed', 'facts': None}
-        for suite in ('raster-sample-points-persistence', 'raster-sample-lines-persistence'):
+        for suite in ('raster-sample-points-persistence', 'raster-sample-lines-persistence',
+                      'vector-zonal-class-frequency-persistence'):
             env = dict(self.env, ONLINE_SUITE=suite)
             for matches in (True, False):
                 with self.subTest(suite=suite, matches=matches), patch.object(m, '_owned_execution_observer', return_value=self.owner), \
@@ -43,7 +44,7 @@ class RasterLineageTest(unittest.TestCase):
                             m.read_failed_execution(env, IDENTIFIER, 2, 33, {'tasks': []}, expected_message=message)
                     self.assertIn("error_details->>'message' = :'message'", read.call_args.args[1])
                     self.assertEqual(read.call_args.args[2]['message'], message)
-        with self.assertRaisesRegex(m.SuiteError, 'scoped point or line sampling fixture'):
+        with self.assertRaisesRegex(m.SuiteError, 'scoped raster or zonal fixture'):
             m.read_failed_execution({**env, 'ONLINE_SUITE': 'raster-sample-points-bilinear-persistence'},
                                     IDENTIFIER, 2, 33, {'tasks': []}, expected_message=message)
 

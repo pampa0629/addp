@@ -159,9 +159,10 @@ def read_failed_execution(env, identifier, tenant, principal, workflow, *, expec
     require(env.get('ONLINE_SUITE') in EXECUTION_INVENTORY_LIMITS,
             'failed execution observation requires an approved Hosted suite')
     if expected_message is not None:
-        require(env.get('ONLINE_SUITE') in ('raster-sample-points-persistence', 'raster-sample-lines-persistence')
+        require(env.get('ONLINE_SUITE') in ('raster-sample-points-persistence', 'raster-sample-lines-persistence',
+                                         'vector-zonal-class-frequency-persistence')
                 and isinstance(expected_message, str) and 0 < len(expected_message.encode()) <= 512,
-                'localized failure comparison requires a scoped point or line sampling fixture')
+                'localized failure comparison requires a scoped raster or zonal fixture')
     evidence = _read_execution(env, identifier, tenant, principal, workflow, 'failed', expected_message)
     facts = evidence.pop('facts')
     require(facts is None or (isinstance(facts, dict) and set(facts) <= FIELDS
