@@ -71,6 +71,16 @@ func (r *refreshTestRangeReader) OpenRange(context.Context, plugin.ConnectionInf
 	return io.NopCloser(strings.NewReader("val")), nil
 }
 
+type refreshTestRangeFactsReader struct {
+	*refreshTestRangeReader
+	factsCalls int
+}
+
+func (r *refreshTestRangeFactsReader) DescribeEngineCatalogFacts(_ context.Context, _ plugin.ConnectionInfo, path plugin.EngineCatalogPath, _ plugin.EngineCatalogFactsOptions) (*plugin.EngineCatalogFacts, error) {
+	r.factsCalls++
+	return &plugin.EngineCatalogFacts{Path: path}, nil
+}
+
 func TestRefreshReaderRevocationExpiryCancellationAndOptionalRange(t *testing.T) {
 	for _, cause := range []string{"revoked", "expired", "dependency failed"} {
 		t.Run(cause, func(t *testing.T) {
@@ -92,8 +102,18 @@ func TestRefreshReaderRevocationExpiryCancellationAndOptionalRange(t *testing.T)
 			if _, invented := ordinary.(plugin.RangeReadableProvider); invented {
 				t.Fatal("invented range capability")
 			}
-			reader := &refreshTestRangeReader{refreshTestReader: raw}
+			if _, invented := ordinary.(plugin.EngineCatalogFactsProvider); invented {
+				t.Fatal("invented catalog facts capability")
+			}
+			reader := &refreshTestRangeFactsReader{refreshTestRangeReader: &refreshTestRangeReader{refreshTestReader: raw}}
 			bounded := BoundRefreshReader(ctx, &commonmodels.Engine{ID: 9}, reader)
+			facts := bounded.(plugin.EngineCatalogFactsProvider)
+			if _, err := facts.DescribeEngineCatalogFacts(t.Context(), nil, plugin.FileItemPath(9, "elsewhere/a.ifc"), plugin.EngineCatalogFactsOptions{}); err == nil || reader.factsCalls != 0 {
+				t.Fatal("out-of-scope facts probe reached source")
+			}
+			if got, err := facts.DescribeEngineCatalogFacts(t.Context(), nil, path, plugin.EngineCatalogFactsOptions{}); err != nil || got.Path.StringPath() != path.StringPath() {
+				t.Fatalf("permitted facts: %v, %v", got, err)
+			}
 			inFlight, err := bounded.OpenContent(t.Context(), nil, path, plugin.ReadOptions{})
 			if err != nil {
 				t.Fatal(err)
@@ -109,7 +129,10 @@ func TestRefreshReaderRevocationExpiryCancellationAndOptionalRange(t *testing.T)
 			if _, err := bounded.(plugin.RangeReadableProvider).OpenRange(t.Context(), nil, path, plugin.ReadOptions{}); !errors.Is(err, denied) {
 				t.Fatal(err)
 			}
-			if raw.opens != 1 || reader.rangeOpens != 0 {
+			if _, err := facts.DescribeEngineCatalogFacts(t.Context(), nil, path, plugin.EngineCatalogFactsOptions{}); !errors.Is(err, denied) {
+				t.Fatal(err)
+			}
+			if raw.opens != 1 || reader.rangeOpens != 0 || reader.factsCalls != 1 {
 				t.Fatal("denial contacted source")
 			}
 			cancelCtx, cancel := context.WithCancel(ctx)

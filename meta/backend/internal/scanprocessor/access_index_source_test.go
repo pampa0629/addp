@@ -123,9 +123,13 @@ func testDelimitedSourceVersionRefresh(t *testing.T, openDB func(*testing.T) *go
 				}
 				descriptor := scanflow.KnownItemDescriptorFromAttributes(item.Attributes)
 				detected := scanflow.KnownItemDetectedItem(item, descriptor)
-				in := KnownItemInput(&commonModels.Engine{ID: 927}, 1, parent, *item, item.Attributes, detected, content, nil, func(string) plugin.EngineCatalogPath { return plugin.ObjectItemPath(927, "samples", name) }, "samples/"+name, "samples", name, size, "deep")
+				resource := &commonModels.Engine{ID: 927}
+				path := plugin.ObjectItemPath(927, "samples", name)
+				ctx := scanresource.WithCommittedContentTargets(t.Context(), []plugin.EngineCatalogPath{path})
+				reader := scanresource.BoundRefreshReader(ctx, resource, content)
+				in := KnownItemInput(resource, 1, parent, *item, item.Attributes, detected, reader, nil, func(string) plugin.EngineCatalogPath { return plugin.ObjectItemPath(927, "samples", name) }, "samples/"+name, "samples", name, size, "deep")
 				in.Encoding = "utf-8"
-				_, err = New(repo, nil, nil).Process(t.Context(), in)
+				_, err = New(repo, nil, nil).Process(ctx, in)
 				if (err == nil) != (outcome == "stable") {
 					t.Fatalf("unexpected refresh outcome %s: %v", outcome, err)
 				}
