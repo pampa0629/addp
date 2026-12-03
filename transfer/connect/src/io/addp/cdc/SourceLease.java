@@ -24,7 +24,7 @@ public final class SourceLease implements AutoCloseable {
         "{\"alg\":\"EdDSA\",\"typ\":\"addp-cdc-source+jws\"}".getBytes(StandardCharsets.US_ASCII));
     // System emits this closed JWS profile in a fixed order. No JSON escapes occur in these three fields.
     private static final Pattern CLAIMS = Pattern.compile(
-        "\\{\"binding\":\"([0-9a-f]{64})\",\"challenge\":\"([0-9a-f-]{36})\",\"expires_at\":\"([0-9T:.Z-]{20,30})\"\\}");
+        "\\{\"binding\":\"([0-9a-f]{64})\",\"challenge\":\"([0-9a-f-]{36})\",\"checked_at\":\"([0-9T:.Z-]{20,30})\",\"expires_at\":\"([0-9T:.Z-]{20,30})\"\\}");
     private static final ScheduledThreadPoolExecutor TIMER = new ScheduledThreadPoolExecutor(1, task -> {
         Thread thread = new Thread(task, "cdc-source-deadline");
         thread.setDaemon(true);
@@ -36,6 +36,7 @@ public final class SourceLease implements AutoCloseable {
     private final String binding;
     private final Set<Socket> sockets = new HashSet<>();
     private String pendingChallenge;
+    private long challengedAt;
     private Instant deadline;
     private long monotonicDeadline;
     private ScheduledFuture<?> alarm;
@@ -51,6 +52,7 @@ public final class SourceLease implements AutoCloseable {
 
     public synchronized String challenge() throws IOException {
         checkLive();
+        challengedAt = System.nanoTime();
         pendingChallenge = UUID.randomUUID().toString();
         return pendingChallenge;
     }
@@ -70,11 +72,19 @@ public final class SourceLease implements AutoCloseable {
         if (!claims.matches() || !binding.equals(claims.group(1)) || !pendingChallenge.equals(claims.group(2))) {
             throw new IOException("CDC assertion belongs to another binding or challenge");
         }
-        Instant expiry = Instant.parse(claims.group(3));
+        Instant checked = Instant.parse(claims.group(3));
+        Instant expiry = Instant.parse(claims.group(4));
         long monotonicNow = System.nanoTime();
         Duration remaining = Duration.between(Instant.now(), expiry);
-        if (remaining.compareTo(Duration.ofMinutes(1)) > 0 || remaining.compareTo(Duration.ofSeconds(1)) <= 0) {
-            throw new IOException("CDC authorization outside its usable window");
+        Duration issued = Duration.between(checked, expiry);
+        if (issued.compareTo(Duration.ofMinutes(1)) > 0) throw new IOException("CDC authorization exceeds one minute");
+        // The database checked this request after the challenge was generated. Even a slow
+        // receiver clock or delayed delivery cannot add time to the database's decision.
+        Duration monotonicRemaining = issued.minusNanos(monotonicNow - challengedAt);
+        if (monotonicRemaining.compareTo(remaining) < 0) remaining = monotonicRemaining;
+        if (remaining.compareTo(Duration.ofSeconds(1)) <= 0) {
+            close();
+            throw new IOException("CDC authorization reached its cutoff");
         }
         checkLive();
         pendingChallenge = null;

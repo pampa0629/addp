@@ -284,9 +284,11 @@ def cdc_source_lease_probe(tenant, task):
             require(verified.returncode == 0, 'CDC decision signature failed independent verification')
         decision = json.loads(decode(payload))
         digest = hashlib.sha256(json.dumps(binding, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
-        require(set(decision) == {'binding', 'challenge', 'expires_at'} and decision['binding'] == digest
+        require(set(decision) == {'binding', 'challenge', 'checked_at', 'expires_at'} and decision['binding'] == digest
                 and decision['challenge'] == request['challenge'], 'signed CDC decision binding mismatch')
         deadline = datetime.fromisoformat(decision['expires_at'].replace('Z', '+00:00'))
+        checked = datetime.fromisoformat(decision['checked_at'].replace('Z', '+00:00'))
+        require(checked < deadline <= checked + timedelta(seconds=60), 'invalid signed CDC decision window')
         now = datetime.now(timezone.utc)
         require(now < deadline <= now + timedelta(seconds=60), 'CDC lease exceeded its authorized window')
         if expires_at is not None:

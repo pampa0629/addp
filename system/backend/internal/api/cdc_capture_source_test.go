@@ -15,6 +15,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
 	sharedauth "github.com/addp/common/middleware/auth"
+	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/models"
 	"github.com/gin-gonic/gin"
 )
@@ -29,7 +30,7 @@ func (f *deniedCDCSourceFixture) AuthorizeCDCCaptureSource(_ context.Context, sa
 	return nil, client.CDCCaptureSubject{}, nil, commonapi.ErrForbidden
 }
 
-func (f *deniedCDCSourceFixture) RenewCDCSourceLease(context.Context, client.CDCSourceBinding) (*time.Time, error) {
+func (f *deniedCDCSourceFixture) RenewCDCSourceLease(context.Context, client.CDCSourceBinding) (*engineaccess.CDCLeaseWindow, error) {
 	panic("unexpected background lease")
 }
 
@@ -83,12 +84,12 @@ func (f *runningCDCSourceFixture) ReadRunningCDCSource(context.Context, uint, ui
 func (f *runningCDCSourceFixture) AuthorizeCDCCaptureSource(context.Context, client.CDCSourceBinding, string) (*models.Engine, client.CDCCaptureSubject, *time.Time, error) {
 	panic("lease requested a source credential")
 }
-func (f *runningCDCSourceFixture) RenewCDCSourceLease(_ context.Context, b client.CDCSourceBinding) (*time.Time, error) {
+func (f *runningCDCSourceFixture) RenewCDCSourceLease(_ context.Context, b client.CDCSourceBinding) (*engineaccess.CDCLeaseWindow, error) {
 	f.checks++
 	if b != f.binding {
 		panic("wrong source")
 	}
-	return &f.deadline, f.decisionErr
+	return &engineaccess.CDCLeaseWindow{CheckedAt: f.deadline.Add(-20 * time.Second), ExpiresAt: f.deadline}, f.decisionErr
 }
 func TestCDCSourceLeaseSignsOnlyTheAuthorizedBindingAndDeadline(t *testing.T) {
 	req := client.CDCSourceLeaseRequest{Challenge: "5363f59a-e119-4534-8c01-083c5ef5b803", ApplyIdentity: "9d1e190a-283f-4fb2-8373-83741fe2d0e3", DefinitionHash: strings.Repeat("a", 64), CaptureID: 32, Generation: 1, PrincipalID: 63, MembershipID: 42}

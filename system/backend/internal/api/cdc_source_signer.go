@@ -45,15 +45,16 @@ func loadCDCSourceSigner(path string) (*cdcSourceSigner, error) {
 type cdcSourceDecision struct {
 	Binding   string    `json:"binding"`
 	Challenge string    `json:"challenge"`
+	CheckedAt time.Time `json:"checked_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func (s *cdcSourceSigner) sign(binding client.CDCSourceBinding, challenge string, expiresAt time.Time) (string, error) {
+func (s *cdcSourceSigner) sign(binding client.CDCSourceBinding, challenge string, checkedAt, expiresAt time.Time) (string, error) {
 	digest, err := binding.Digest()
 	if err != nil {
 		return "", err
 	}
-	body, err := json.Marshal(cdcSourceDecision{digest, challenge, expiresAt.UTC()})
+	body, err := json.Marshal(cdcSourceDecision{digest, challenge, checkedAt.UTC(), expiresAt.UTC()})
 	if err != nil {
 		return "", err
 	}

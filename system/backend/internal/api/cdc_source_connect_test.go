@@ -55,50 +55,77 @@ func TestCDCSourceConnectReceiver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	process := exec.CommandContext(t.Context(), "java", "-cp", classpath, "SourceLeaseProbe", publicPath, digest, "expire")
-	process.Stderr = os.Stderr
-	out, err := process.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	in, err := process.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := process.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if process.ProcessState == nil {
-			_ = process.Process.Kill()
-			_ = process.Wait()
-		}
-	})
-	scanner := bufio.NewScanner(out)
-	if !scanner.Scan() {
-		t.Fatal("receiver failed to start")
-	}
-	challenge := scanner.Text()
-	id, err := uuid.Parse(challenge)
-	if err != nil || id.Version() != 4 {
-		t.Fatal("invalid receiver challenge")
-	}
-	deadline := time.Now().UTC().Add(4 * time.Second)
-	decision, err := signer.sign(binding, challenge, deadline)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = fmt.Fprintln(in, decision); err != nil {
-		t.Fatal(err)
-	}
-	_ = in.Close()
-	if !scanner.Scan() || scanner.Text() != "connected" {
-		t.Fatal("receiver did not open its socket")
-	}
-	if !scanner.Scan() || scanner.Text() != "passed" || time.Now().After(deadline) {
-		t.Fatal("socket expiry and restart checks missed the deadline")
-	}
-	if err := process.Wait(); err != nil {
-		t.Fatal(err)
+	for _, mode := range []string{"expire", "shortened", "clock-skew"} {
+		t.Run(mode, func(t *testing.T) {
+			process := exec.CommandContext(t.Context(), "java", "-cp", classpath, "SourceLeaseProbe", publicPath, digest, mode)
+			process.Stderr = os.Stderr
+			out, err := process.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, err := process.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := process.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if process.ProcessState == nil {
+					_ = process.Process.Kill()
+					_ = process.Wait()
+				}
+			})
+			scanner := bufio.NewScanner(out)
+			if !scanner.Scan() {
+				t.Fatal("receiver failed to start")
+			}
+			challenge := scanner.Text()
+			id, err := uuid.Parse(challenge)
+			if err != nil || id.Version() != 4 {
+				t.Fatal("invalid receiver challenge")
+			}
+			deadline := time.Now().UTC().Add(4 * time.Second)
+			if mode == "shortened" {
+				deadline = time.Now().UTC().Add(time.Minute - time.Second)
+			}
+			checkedAt, signedDeadline := time.Now().UTC(), deadline
+			if mode == "clock-skew" {
+				// Authority is thirty seconds ahead of the receiver. The decision still has
+				// just four seconds of life, including delivery time.
+				checkedAt, signedDeadline = checkedAt.Add(30*time.Second), signedDeadline.Add(30*time.Second)
+				time.Sleep(1200 * time.Millisecond)
+			}
+			decision, err := signer.sign(binding, challenge, checkedAt, signedDeadline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = fmt.Fprintln(in, decision); err != nil {
+				t.Fatal(err)
+			}
+			if !scanner.Scan() || scanner.Text() != "connected" {
+				t.Fatal("receiver did not open its socket")
+			}
+			if mode == "shortened" {
+				if !scanner.Scan() {
+					t.Fatal("missing renewal challenge")
+				}
+				deadline = time.Now().UTC().Add(800 * time.Millisecond)
+				assertion, err := signer.sign(binding, scanner.Text(), time.Now().UTC(), deadline)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = fmt.Fprintln(in, assertion); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = in.Close()
+			if !scanner.Scan() || scanner.Text() != "passed" || time.Now().After(deadline) {
+				t.Fatal("socket expiry and restart checks missed the deadline")
+			}
+			if err := process.Wait(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

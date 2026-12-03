@@ -43,7 +43,12 @@ public final class SourceLeaseProbe {
                     client.getOutputStream().write(1);
                     if (peer.getInputStream().read() != 1) throw new AssertionError("No authorized connection");
                     System.out.println("connected");
-                    if (args[2].equals("expire")) {
+                    if (args[2].equals("shortened")) {
+                        System.out.println(lease.challenge());
+                        String shortened = commands.readLine();
+                        rejected(() -> lease.accept(shortened));
+                    }
+                    if (!args[2].equals("verify")) {
                         if (peer.getInputStream().read() != -1) throw new AssertionError("Peer failed to observe close");
                         rejected(factory::createSocket);
                     }

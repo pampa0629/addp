@@ -131,7 +131,7 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 			}
 			deadline, err := service.RenewCDCSourceLease(ctx, saved)
 			after, clockErr := repo.wallClock(ctx)
-			if err != nil || clockErr != nil || deadline == nil || deadline.Before(before.Add(time.Minute)) || deadline.After(after.Add(time.Minute)) {
+			if err != nil || clockErr != nil || deadline == nil || deadline.CheckedAt.Before(before) || deadline.CheckedAt.After(after) || deadline.ExpiresAt.Before(before.Add(time.Minute)) || deadline.ExpiresAt.After(after.Add(time.Minute)) {
 				t.Fatalf("CDC lease deadline %v outside database clock bounds: %v %v", deadline, err, clockErr)
 			}
 			changed := saved
@@ -147,7 +147,7 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 			short := after.Add(20 * time.Second).UTC().Truncate(time.Microsecond)
 			shortGrant := grant(t, "user", origin.PrincipalID, &short)
 			deadline, err = service.RenewCDCSourceLease(ctx, saved)
-			if err != nil || deadline == nil || !deadline.Equal(short) {
+			if err != nil || deadline == nil || !deadline.ExpiresAt.Equal(short) {
 				t.Fatalf("earlier CDC Grant deadline: %v want %v: %v", deadline, short, err)
 			}
 			revoke(t, shortGrant)

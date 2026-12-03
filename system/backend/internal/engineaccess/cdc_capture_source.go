@@ -20,20 +20,26 @@ import (
 // On resume the stored capture subject supplies the identity; current IAM and Grant
 // state supply its authority. The encrypted Engine is captured in the same snapshot.
 func (s *Service) AuthorizeCDCCaptureSource(ctx context.Context, binding client.CDCSourceBinding, credential string) (*models.Engine, client.CDCCaptureSubject, *time.Time, error) {
-	return s.checkCDCCaptureSource(ctx, binding, credential, false)
+	return s.checkCDCCaptureSource(ctx, binding, credential, nil)
 }
 
-// RenewCDCSourceLease returns only the authoritative deadline. No database
+type CDCLeaseWindow struct {
+	CheckedAt time.Time
+	ExpiresAt time.Time
+}
+
+// RenewCDCSourceLease uses the authoritative database clock. No database
 // password is needed to match the frozen source address.
-func (s *Service) RenewCDCSourceLease(ctx context.Context, binding client.CDCSourceBinding) (*time.Time, error) {
-	engine, _, expires, err := s.checkCDCCaptureSource(ctx, binding, "", true)
+func (s *Service) RenewCDCSourceLease(ctx context.Context, binding client.CDCSourceBinding) (*CDCLeaseWindow, error) {
+	var checkedAt time.Time
+	engine, _, expires, err := s.checkCDCCaptureSource(ctx, binding, "", &checkedAt)
 	if err != nil {
 		return nil, err
 	}
 	if !CDCCaptureSourceMatches(engine, binding.Source) {
 		return nil, commonapi.ErrForbidden
 	}
-	return expires, nil
+	return &CDCLeaseWindow{CheckedAt: checkedAt, ExpiresAt: *expires}, nil
 }
 
 // CDCCaptureSourceMatches verifies the frozen identity using only registered address fields.
@@ -45,7 +51,7 @@ func CDCCaptureSourceMatches(engine *models.Engine, source client.CDCCaptureSour
 	return source.Database != "" && fingerprint != "" && db == source.Database && source.Fingerprint == fingerprint
 }
 
-func (s *Service) checkCDCCaptureSource(ctx context.Context, binding client.CDCSourceBinding, credential string, lease bool) (*models.Engine, client.CDCCaptureSubject, *time.Time, error) {
+func (s *Service) checkCDCCaptureSource(ctx context.Context, binding client.CDCSourceBinding, credential string, receiptClock *time.Time) (*models.Engine, client.CDCCaptureSubject, *time.Time, error) {
 	var subject client.CDCCaptureSubject
 	locator, err := resourcetree.ParseURI(binding.Source.Locator)
 	if err != nil || locator.Type != resourcetree.ResourceType("table") || len(locator.Path) != 2 {
@@ -136,7 +142,7 @@ func (s *Service) checkCDCCaptureSource(ctx context.Context, binding client.CDCS
 		}
 		request := sourceReadRequest{Action: authorization.SourceAccessRead, TenantID: tenant,
 			Source: userProvenance{PrincipalID: subject.PrincipalID, MembershipID: subject.MembershipID, AuthorizationVersion: principal.AuthorizationVersion}}
-		if lease {
+		if receiptClock != nil {
 			checkedAt, err := tx.wallClock(ctx)
 			if err != nil {
 				return err
@@ -186,11 +192,12 @@ func (s *Service) checkCDCCaptureSource(ctx context.Context, binding client.CDCS
 		if permissionDeadline != nil && (expires == nil || permissionDeadline.Before(*expires)) {
 			expires = permissionDeadline
 		}
-		if lease {
+		if receiptClock != nil {
 			finishedAt, err := tx.wallClock(ctx)
 			if err != nil {
 				return err
 			}
+			*receiptClock = finishedAt
 			if !expires.After(finishedAt) {
 				return commonapi.ErrForbidden
 			}

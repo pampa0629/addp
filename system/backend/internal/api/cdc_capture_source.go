@@ -17,7 +17,7 @@ import (
 
 type cdcCaptureSourceAuthorizer interface {
 	AuthorizeCDCCaptureSource(context.Context, commonClient.CDCSourceBinding, string) (*models.Engine, commonClient.CDCCaptureSubject, *time.Time, error)
-	RenewCDCSourceLease(context.Context, commonClient.CDCSourceBinding) (*time.Time, error)
+	RenewCDCSourceLease(context.Context, commonClient.CDCSourceBinding) (*engineaccess.CDCLeaseWindow, error)
 }
 
 // AuthorizeCDCCaptureSource godoc
@@ -160,7 +160,7 @@ func (h *EngineHandler) RenewCDCSourceLease(c *gin.Context) {
 		deny()
 		return
 	}
-	deadline, err := h.cdcSourceAuth.RenewCDCSourceLease(ctx, *saved)
+	window, err := h.cdcSourceAuth.RenewCDCSourceLease(ctx, *saved)
 	if err != nil {
 		if errors.Is(err, commonapi.ErrForbidden) || errors.Is(err, commonapi.ErrUnauthorized) || errors.Is(err, commonapi.ErrNotFound) || errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged) {
 			deny()
@@ -169,11 +169,11 @@ func (h *EngineHandler) RenewCDCSourceLease(c *gin.Context) {
 		}
 		return
 	}
-	if deadline == nil || h.cdcSigner == nil {
+	if window == nil || h.cdcSigner == nil {
 		unavailable()
 		return
 	}
-	assertion, err := h.cdcSigner.sign(*saved, req.Challenge, *deadline)
+	assertion, err := h.cdcSigner.sign(*saved, req.Challenge, window.CheckedAt, window.ExpiresAt)
 	if err != nil {
 		unavailable()
 		return
