@@ -52,7 +52,7 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 [{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"postgres","port":5432,"database":"orders","user":"reader"}]
 ```
 
-对应的 `/etc/trino/catalog/orders_pg.properties` 指定连接器和 JDBC 地址、连接账号及密码。来源清单只含定位信息。镜像启动时逐项核对连接器、主机、显式端口和账号；PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，Develop 在每次表读取回调中核对数据库名。镜像使用连接器自带的 JDBC 驱动，以实际账号登录并查询当前数据库和账号；两者须与登记一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。改接库时须从当前 System 登记生成新清单并重新部署；与原清单不一致的连接会被拒绝启动。
+对应的 `/etc/trino/catalog/orders_pg.properties` 指定连接器和 JDBC 地址、连接账号及密码。来源清单只含定位信息。镜像启动时逐项核对连接器、主机、显式端口和账号；PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，Develop 在每次表读取回调中核对数据库名。镜像使用连接器自带的 JDBC 驱动，以实际账号登录并查询当前数据库和账号；两者须与登记一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。来源引擎登记版本变化后，System 会拒绝旧版本的查询授权观察。部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地、保留旧清单时，镜像会拒绝启动。
 
 
 ## StarRocks Business 部署
