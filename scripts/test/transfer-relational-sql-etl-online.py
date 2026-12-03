@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -179,6 +180,58 @@ def run_header_failures(client, initializer, repository, identity, target_engine
     finally:
         cleanup = grants.cleanup()
     return {"scan_execution_id": scan, "target_before": baseline, "cases": cases, "grant_cleanup": cleanup}
+
+
+def run_delimited_headers(client, initializer, repository, identity, target_engine, name, run_id, timeout, owned_ids):
+    proof = run_header_failures(client, initializer, repository, identity, target_engine, name, timeout, owned_ids)
+    artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
+    report_path = artifact_dir / "transfer-delimited-headers-browser.json"
+    report_path.unlink(missing_ok=True)
+    browser_env = dict(os.environ, ADDP_ONLINE_TRANSFER_HEADER_FAILURES=json.dumps(proof["cases"]))
+    for variable in ("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN", "ADDP_ONLINE_TRANSFER_CHECK_USER_ACCESS_TOKEN",
+                     "ADDP_ONLINE_IMPORT_OUTSIDER_ACCESS_TOKEN"):
+        browser_env.pop(variable, None)
+    result = subprocess.run(
+        ["npm", "exec", "--", "playwright", "test", "--config=playwright.online.config.js",
+         "e2e/online/transfer-relational-sql-etl.spec.js", "--grep", "browser verifies CSV and TSV header failure details$"],
+        cwd=repository / "console/frontend", env=browser_env, capture_output=True, text=True,
+    )
+    if result.stdout:
+        print(result.stdout, end="", file=sys.stderr)
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    if result.returncode != 0:
+        raise SuiteError(f"Delimited header Playwright exited with status {result.returncode}")
+    browser = _object(json.loads(report_path.read_text(encoding="utf-8")), "Delimited header browser report")
+    if browser != {
+        "schema_version": "addp.transfer-delimited-headers-browser/v1",
+        "suite": "transfer-delimited-headers",
+        "result": "passed",
+        "run_id": run_id,
+        "tenant_id": identity["tenant_id"],
+        "principal_id": identity["principal_id"],
+        "header_failure_details_verified": 2,
+        "execution_ids": {fmt: case["execution_id"] for fmt, case in proof["cases"].items()},
+    }:
+        raise SuiteError("Delimited header browser report does not match the original User and executions")
+    cleanup_tasks(client, owned_ids)
+    residual = suite_task_ids(client, exact_name=name)
+    if residual:
+        raise SuiteError("Delimited header acceptance left an owned Transfer task behind")
+    return {
+        "schema_version": "addp.transfer-delimited-headers-online/v1",
+        "suite": "transfer-delimited-headers",
+        "run_id": run_id,
+        "result": "passed",
+        "identity": identity,
+        "target_engine_id": target_engine,
+        "target_table": f"public.{HEADER_TARGET}",
+        "header_failures": proof,
+        "browser": browser,
+        "created_resources": len(proof["cases"]),
+        "deleted_resources": len(owned_ids),
+        "residual_resources": len(residual),
+    }
 
 
 WRITE_FAILURE_CASES = ("late_execute_failure", "invalid_json")
@@ -2729,7 +2782,7 @@ def interrupt_online(signum: int, _frame: object) -> None:
     raise SuiteError(f"Online acceptance interrupted by signal {signum}")
 
 
-def main() -> int:
+def main(*, delimited_headers: bool = False) -> int:
     client: GatewayClient | None = None
     owned_name = ""
     owned_ids: list[int] = []
@@ -2763,7 +2816,10 @@ def main() -> int:
         identity_report = validate_user_identity(client, tenant_id)
         outsider_identity = validate_user_identity(outsider, tenant_id)
         wait_transfer_read_boundary(tenant_id)
-        deadline = time.monotonic() + float(os.environ.get("ADDP_ONLINE_CONVERGENCE_TIMEOUT_SECONDS", "180"))
+        convergence_timeout = float(os.environ.get("ADDP_ONLINE_CONVERGENCE_TIMEOUT_SECONDS", "180"))
+        if convergence_timeout <= 0:
+            raise SuiteError("ADDP_ONLINE_CONVERGENCE_TIMEOUT_SECONDS must be greater than zero")
+        deadline = time.monotonic() + convergence_timeout
         engine = validate_engine(client, engine_id, required_environment("ADDP_ONLINE_TEST_ENGINE_NAME"), "postgresql", deadline)
         mongodb_engine = validate_engine(client, mongodb_engine_id, required_environment("ADDP_ONLINE_TEST_MONGODB_ENGINE_NAME"), "mongodb", deadline)
         stale = suite_task_ids(client)
@@ -2771,14 +2827,18 @@ def main() -> int:
             raise SuiteError("stale Transfer relational SQL ETL Online tasks exist before the run")
         initializer = GatewayClient(required_environment("GATEWAY_URL"), required_environment("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN"), timeout)
         os.environ.pop("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+        repository = Path(os.environ.get("ADDP_ONLINE_REPOSITORY", Path(__file__).parents[2])).resolve()
+        if delimited_headers:
+            report = run_delimited_headers(
+                client, initializer, repository, identity_report, engine_id, owned_name, run_id, convergence_timeout, owned_ids,
+            )
+            print(json.dumps(report, sort_keys=True))
+            return 0
+
         scan_execution_id = wait_for_scan(initializer, engine_id, deadline)
         REGISTRATION.initialize_exact_record_read_grants(initializer, client, tenant_id,
             [(engine_id, "schema", "public", SOURCE_TABLE)], scan_preparation=True)
         source = find_item(client, engine_id, f"public.{SOURCE_TABLE}", "table")
-        convergence_timeout = float(os.environ.get("ADDP_ONLINE_CONVERGENCE_TIMEOUT_SECONDS", "180"))
-        if convergence_timeout <= 0:
-            raise SuiteError("ADDP_ONLINE_CONVERGENCE_TIMEOUT_SECONDS must be greater than zero")
-        repository = Path(os.environ.get("ADDP_ONLINE_REPOSITORY", Path(__file__).parents[2])).resolve()
         rustfs_orders = run_rustfs_orders(client, checker, initializer, outsider, identity_report, repository,
                                          rustfs_engine_id, engine_id, owned_name, convergence_timeout, owned_ids)
         try:
@@ -2880,4 +2940,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--delimited-headers", action="store_true")
+    raise SystemExit(main(delimited_headers=parser.parse_args().delimited_headers))

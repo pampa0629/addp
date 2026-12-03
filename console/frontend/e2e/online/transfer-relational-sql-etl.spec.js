@@ -809,7 +809,7 @@ async function verifyHeaderFailureDetails(page, api, env) {
     const proof = failures[format]
     const execution = await json(await api.get(`/api/v1/transfer/executions/${proof.execution_id}`), 'read failed header execution')
     expect(execution).toMatchObject({
-      execution_id: proof.execution_id, task_id: proof.task_id, status: 'failed', records_written: 0
+      execution_id: proof.execution_id, task_id: proof.task_id, status: 'failed', records_read: 0, records_written: 0
     })
     expect(execution.error_details).toEqual(proof.error_details)
     await page.goto(`/transfer/executions/${proof.execution_id}`)
@@ -824,6 +824,39 @@ async function verifyHeaderFailureDetails(page, api, env) {
   }
   return Object.keys(messages).length
 }
+
+test('browser verifies CSV and TSV header failure details', async ({ page }) => {
+  const env = process.env
+  await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
+  const token = await login(page, env.ADDP_ONLINE_TEST_USER_USERNAME, env.ADDP_ONLINE_TEST_USER_PASSWORD, '/')
+  const api = await request.newContext({
+    baseURL: env.GATEWAY_URL,
+    extraHTTPHeaders: { Authorization: `Bearer ${token}` }
+  })
+  try {
+    const actor = identity(await json(await api.get('/api/v1/system/auth/context'), 'read browser AuthContext'))
+    expect(actor.principalType).toBe('user')
+    expect(actor.contextType).toBe('tenant')
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    const verified = await verifyHeaderFailureDetails(page, api, env)
+    expect(errors).toEqual([])
+    const cases = JSON.parse(env.ADDP_ONLINE_TRANSFER_HEADER_FAILURES)
+    const report = {
+      schema_version: 'addp.transfer-delimited-headers-browser/v1',
+      suite: 'transfer-delimited-headers',
+      result: 'passed',
+      run_id: env.ADDP_ONLINE_TEST_RUN_ID,
+      tenant_id: actor.tenantID,
+      principal_id: actor.principalID,
+      header_failure_details_verified: verified,
+      execution_ids: Object.fromEntries(Object.entries(cases).map(([format, proof]) => [format, proof.execution_id]))
+    }
+    writeFileSync(resolve(env.ADDP_ONLINE_ARTIFACT_DIR, 'transfer-delimited-headers-browser.json'), JSON.stringify(report), 'utf8')
+  } finally {
+    await api.dispose()
+  }
+})
 
 test('browser executes SQL ETL and verifies native field lineage in Manager', async ({ page, browser }) => {
   test.setTimeout(360_000)

@@ -1164,6 +1164,42 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         with self.assertRaisesRegex(ONLINE.SuiteError, "records_written"):
             ONLINE.validate_browser_report(report, "run-123", "42", name)
 
+    def test_delimited_headers_binds_browser_evidence_and_cleans_up_tasks(self):
+        identity = {"tenant_id": "42", "principal_id": "7"}
+        cases = {"csv": {"execution_id": "csv-id"}, "tsv": {"execution_id": "tsv-id"}}
+        browser_report = {
+            "schema_version": "addp.transfer-delimited-headers-browser/v1",
+            "suite": "transfer-delimited-headers", "result": "passed", "run_id": "run-123",
+            **identity, "header_failure_details_verified": 2,
+            "execution_ids": {"csv": "csv-id", "tsv": "tsv-id"},
+        }
+        client, initializer, name = object(), object(), ONLINE.task_name("run-123")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            report_path = root / "transfer-delimited-headers-browser.json"
+
+            def run_browser(command, **kwargs):
+                self.assertEqual(command[-1], "browser verifies CSV and TSV header failure details$")
+                self.assertEqual(json.loads(kwargs["env"]["ADDP_ONLINE_TRANSFER_HEADER_FAILURES"]), cases)
+                self.assertNotIn("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN", kwargs["env"])
+                report_path.write_text(json.dumps(browser_report), encoding="utf-8")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(ONLINE.os.environ, {"ADDP_ONLINE_ARTIFACT_DIR": temporary,
+                                               "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": "consumer-token"}), \
+                 patch.object(ONLINE, "run_header_failures", return_value={"cases": cases}) as backend, \
+                 patch.object(ONLINE.subprocess, "run", side_effect=run_browser), \
+                 patch.object(ONLINE, "cleanup_tasks") as cleanup, \
+                 patch.object(ONLINE, "suite_task_ids", return_value=[]):
+                args = (client, initializer, root, identity, 5, name, "run-123", 170, [1, 2])
+                report = ONLINE.run_delimited_headers(*args)
+                backend.assert_called_once_with(client, initializer, root, identity, 5, name, 170, [1, 2])
+                cleanup.assert_called_once_with(client, [1, 2])
+                self.assertEqual((report["created_resources"], report["deleted_resources"], report["residual_resources"]), (2, 2, 0))
+                browser_report["execution_ids"] = {"csv": "tsv-id", "tsv": "csv-id"}
+                with self.assertRaisesRegex(ONLINE.SuiteError, "original User and executions"):
+                    ONLINE.run_delimited_headers(*args)
+
     def test_run_browser_uses_registered_spec_and_validates_artifact(self) -> None:
         with tempfile.TemporaryDirectory(prefix="addp-transfer-sql-etl-browser-") as temporary:
             root = Path(temporary)

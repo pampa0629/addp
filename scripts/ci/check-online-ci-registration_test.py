@@ -3791,7 +3791,7 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             target = self.repository / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / relative, target)
-        registered = {"transfer-relational-sql-etl"}
+        registered = {"transfer-relational-sql-etl", "transfer-delimited-headers"}
         CHECK.validate_transfer_relational_sql_etl_profile(self.repository, registered)
         for relative, fragment in (
             ("Makefile", "go test ./internal/planner -run '^TestHostedWriteFailureTaskContract$$' -count=1"),
@@ -3864,7 +3864,8 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             ("scripts/test/online-hosted-transfer-gate.sh", "ADDP_ONLINE_TRANSFER_MINIO_ENGINE_ID", "Hosted profile is missing"),
             ("scripts/test/online-hosted-transfer-gate.sh", "unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN", "Hosted profile is missing"),
             (".github/workflows/online-t4-gates.yml", "&& inputs.suite != 'transfer-relational-sql-etl'", "must not also dispatch"),
-            (".github/workflows/online-t4-gates.yml", "    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'transfer-relational-sql-etl'", "manual Ubuntu"),
+            (".github/workflows/online-t4-gates.yml", "|| inputs.suite == 'transfer-delimited-headers'", "manual Ubuntu"),
+            (".github/workflows/online-t4-gates.yml", "&& inputs.suite != 'transfer-delimited-headers'", "must not also dispatch"),
             ("Makefile", "scripts/test/online-hosted-transfer-gate_test.py", "regression must enter"),
         ):
             with self.subTest(fragment=fragment):

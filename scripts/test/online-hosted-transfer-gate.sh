@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Disposable PostgreSQL SQL ETL and field lineage acceptance on GitHub Hosted.
 # ADDP_ONLINE_SUITES=transfer-relational-sql-etl
+# ADDP_ONLINE_SUITES=transfer-delimited-headers
 # ADDP_ONLINE_RUNNER=github-hosted-linux-x86_64
 set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(cd "$SCRIPT_DIR/../.." && pwd -P)
-ONLINE_SUITE=transfer-relational-sql-etl
+ONLINE_SUITE=${ONLINE_SUITE_INPUT:-transfer-relational-sql-etl}
+case "$ONLINE_SUITE" in
+  transfer-relational-sql-etl|transfer-delimited-headers) ;;
+  *) echo 'Unsupported Hosted Transfer suite' >&2; exit 1 ;;
+esac
 HOSTED_FIXTURE_CONTAINERS=(addp-transfer-online-disposable addp-transfer-mongodb-online-disposable addp-transfer-doris-online-disposable addp-transfer-clickhouse-online-disposable addp-transfer-upload-online-disposable addp-transfer-rustfs-online-disposable)
 stop_online_fixture() {
   run_logged bash business/scripts/online-transfer-relational-sql-etl-fixture.sh stop
@@ -65,4 +70,6 @@ source "$RUSTFS_ENGINE_RESULT_ENV"
 export ADDP_ONLINE_TEST_RUSTFS_ENGINE_ID="$ADDP_ONLINE_CONSUMER_ENGINE_ID"
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
-run_logged bash business/scripts/online-transfer-relational-sql-etl-fixture.sh verify
+if [ "$ONLINE_SUITE" = transfer-relational-sql-etl ]; then
+  run_logged bash business/scripts/online-transfer-relational-sql-etl-fixture.sh verify
+fi

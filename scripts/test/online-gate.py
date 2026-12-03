@@ -50,6 +50,11 @@ INFRA_OBJECT_SUITE = Suite(
               ("security", "SECURITY_URL"), ("transfer", "TRANSFER_URL"),
               ("manager", "MANAGER_URL"), ("develop", "DEVELOP_URL")),
 )
+TRANSFER_RELATIONAL_SERVICES = (
+    ("gateway", "GATEWAY_URL"), ("system", "SYSTEM_URL"), ("meta", "META_URL"),
+    ("transfer", "TRANSFER_URL"), ("manager", "MANAGER_URL"), ("develop", "DEVELOP_URL"),
+    ("orchestrator", "ORCHESTRATOR_URL"), ("monitor", "MONITOR_URL"), ("security", "SECURITY_URL"),
+)
 
 SUITES: Mapping[str, Suite] = {
     "execution-events-retention": Suite(
@@ -1057,17 +1062,11 @@ SUITES: Mapping[str, Suite] = {
     ),
     "transfer-relational-sql-etl": Suite(
         command=(sys.executable, "-m", "scripts.test.transfer-relational-sql-etl-online"),
-        services=(
-            ("gateway", "GATEWAY_URL"),
-            ("system", "SYSTEM_URL"),
-            ("meta", "META_URL"),
-            ("transfer", "TRANSFER_URL"),
-            ("manager", "MANAGER_URL"),
-            ("develop", "DEVELOP_URL"),
-            ("orchestrator", "ORCHESTRATOR_URL"),
-            ("monitor", "MONITOR_URL"),
-            ("security", "SECURITY_URL"),
-        ),
+        services=TRANSFER_RELATIONAL_SERVICES,
+    ),
+    "transfer-delimited-headers": Suite(
+        command=(sys.executable, "-m", "scripts.test.transfer-relational-sql-etl-online", "--delimited-headers"),
+        services=TRANSFER_RELATIONAL_SERVICES,
     ),
     "catalog-domain-overview": Suite(
         command=(sys.executable, "-m", "scripts.test.catalog-domain-overview-online"),

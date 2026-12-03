@@ -1989,9 +1989,15 @@ def validate_transfer_insert_only_mysql_profile(
 
 
 def validate_transfer_relational_sql_etl_profile(repository: Path, registered: set[str]) -> None:
-    if "transfer-relational-sql-etl" not in registered:
+    suites = {"transfer-relational-sql-etl", "transfer-delimited-headers"}
+    if not suites & registered:
         return
-    suite = load_suite_registry(repository)["transfer-relational-sql-etl"]
+    registry = load_suite_registry(repository)
+    suite = registry["transfer-relational-sql-etl"]
+    headers = registry.get("transfer-delimited-headers")
+    if (headers is None or headers.services != suite.services
+            or headers.command != (*suite.command, "--delimited-headers")):
+        raise RegistrationError("transfer-delimited-headers requires the shared Transfer runner and exact case")
     if not {("manager", "MANAGER_URL"), ("develop", "DEVELOP_URL"), ("orchestrator", "ORCHESTRATOR_URL"), ("monitor", "MONITOR_URL"), ("security", "SECURITY_URL")}.issubset(suite.services):
         raise RegistrationError("transfer-relational-sql-etl must preflight Manager, Develop, Orchestrator, Monitor and Security")
     hosted_path = repository / "scripts/test/online-hosted-transfer-gate.sh"
@@ -2013,21 +2019,24 @@ def validate_transfer_relational_sql_etl_profile(repository: Path, registered: s
         'transfer-minio-engine.json',
         'ADDP_ONLINE_TRANSFER_MINIO_ENGINE_ID', 'transfer-rustfs-engine.json', 'ADDP_ONLINE_TEST_RUSTFS_ENGINE_ID',
         'playwright install --with-deps chromium',
+        'transfer-relational-sql-etl|transfer-delimited-headers)',
         'make test-online "ONLINE_SUITE=$ONLINE_SUITE"',
     ):
         if not source_contract_contains(hosted, fragment, repository):
             raise RegistrationError(f"transfer-relational-sql-etl Hosted profile is missing {fragment}")
     host = (repository / "scripts/test/online-host-gate.sh").read_text(encoding="utf-8")
-    if "transfer-relational-sql-etl" in host:
-        raise RegistrationError("transfer-relational-sql-etl must not keep a self-hosted route")
+    if any(name in host for name in suites):
+        raise RegistrationError("Transfer Hosted suites must not keep a self-hosted route")
     workflow = (repository / ".github/workflows/online-t4-gates.yml").read_text(encoding="utf-8")
     job = re.search(r"(?ms)^  transfer-hosted-t4:\n(?P<body>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", workflow)
-    if (job is None or "runs-on: ubuntu-24.04" not in job.group("body")
-            or "    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'transfer-relational-sql-etl'\n" not in job.group("body")
-            or "ONLINE_SUITE_INPUT: transfer-relational-sql-etl" not in job.group("body")):
-        raise RegistrationError("transfer-relational-sql-etl requires a manual Ubuntu Hosted job")
-    if "&& inputs.suite != 'transfer-relational-sql-etl'" not in workflow:
-        raise RegistrationError("transfer-relational-sql-etl must not also dispatch on self-hosted")
+    selector = "if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'transfer-relational-sql-etl' || inputs.suite == 'transfer-delimited-headers')"
+    if (job is None or any(fragment not in job["body"] for fragment in (
+        "runs-on: ubuntu-24.04", selector, "ONLINE_SUITE_INPUT: ${{ inputs.suite }}",
+        "name: online-t4-${{ inputs.suite }}-${{ github.run_id }}",
+    ))):
+        raise RegistrationError("Transfer suites require a manual Ubuntu Hosted job with exact evidence names")
+    if any(f"&& inputs.suite != '{name}'" not in workflow for name in suites):
+        raise RegistrationError("Transfer Hosted suites must not also dispatch on self-hosted")
     makefile = (repository / "Makefile").read_text(encoding="utf-8")
     aggregate = re.search(r"(?ms)^test-online-runner:[^\n]*\n(?P<body>.*?)(?=^[^\t\n#]|\Z)", makefile)
     owner_gate = re.search(r"(?ms)^test-transfer-online-runner:[^\n]*\n(?P<body>(?:\t[^\n]*\n)+)", makefile)
@@ -2050,6 +2059,7 @@ def validate_transfer_relational_sql_etl_profile(repository: Path, registered: s
             "record_manager_import_receipt", "manager-private-import.json", "addp.manager-private-import/v4", "validate_manager_import_browser", "metadata_wait_verified", "failure_ui_verified", "physical_geometry_verified", "user_inspect_rejected", "run_manager_import", "current_user_origin_verified", "automatic_scan_verified", "non_uploader_rejected", "ADDP_ONLINE_IMPORT_OUTSIDER_ACCESS_TOKEN", '"manager.data_item.create"',
             "run_wide_lineage", "validate_wide_graph", "WIDE_FIELDS", "manager_wide_field_graph_verified", "config_checks",
             "run_header_failures", "header_target_snapshot", "validate_header_failure", "ADDP_ONLINE_TRANSFER_HEADER_FAILURES",
+            "run_delimited_headers", "addp.transfer-delimited-headers-online/v1",
             "run_write_failures", "validate_write_failure_execution", "validate_write_failure_physical", "write_failure_details_verified", "ADDP_ONLINE_TRANSFER_WRITE_FAILURES",
             "run_manager_import_with_grant", "import_grant_history", "hidden_after_revoke", "uploader_preview_verified",
             "run_rustfs_orders", "validate_rustfs_order_precheck", "validate_rustfs_order_data", '"33880.00"',
@@ -2085,6 +2095,7 @@ def validate_transfer_relational_sql_etl_profile(repository: Path, registered: s
             "manager_evolved_schema_verified: true", "schema_evolution.history_verified", "expect(chain.rounds).toHaveLength(3)",
             "manager_orchestrated_field_graph_verified: true", "ADDP_ONLINE_ORCHESTRATED_FIELD_LINEAGE", "transfer-orchestrated-dwd-field-lineage.png",
             "verifyHeaderFailureDetails", "header_failure_details_verified: headerFailureDetailsVerified",
+            "addp.transfer-delimited-headers-browser/v1",
             "verifyWriteFailureDetails", "write_failure_details_verified: writeFailureDetailsVerified", "ADDP_ONLINE_TRANSFER_WRITE_FAILURES",
             "manager_mongodb_field_graph_verified: true", "ADDP_ONLINE_TRANSFER_MONGODB_FIELD_LINEAGE", "transfer-mongodb-ods-field-lineage.png", "expect(mongodbGraphRequests).toBe(1)",
             "manager_field_graph_verified: true", "query_field_lineage_verified: true", "expect(query.graph.field_lineage_status).toBe('complete')", "expect(query.focused.edges).toHaveLength(1)",

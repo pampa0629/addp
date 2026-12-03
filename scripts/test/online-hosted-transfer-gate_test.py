@@ -154,6 +154,18 @@ class HostedTransferGateTest(unittest.TestCase):
                 self.assertNotIn('transfer-fixture:start', trace)
                 self.assertFalse(self.host.secrets.exists())
 
+    def test_delimited_headers_uses_the_same_fixture_and_its_own_evidence(self):
+        result = self.run_gate(ONLINE_SUITE_INPUT="transfer-delimited-headers", ADDP_TEST_FIXTURE_FAIL="verify")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        trace = self.host.trace.read_text()
+        self.assertIn("make:test-online ONLINE_SUITE=transfer-delimited-headers", trace)
+        self.assertNotIn("transfer-fixture:verify", trace)
+        self.assertIn("transfer-fixture:stop", trace)
+        self.assertIn("infra-down", trace)
+        summary = (self.host.artifacts / "summary.txt").read_text()
+        self.assertIn("suite=transfer-delimited-headers", summary)
+        self.assertIn("infra_cleanup=zero_residuals", summary)
+
     def test_failures_destroy_owned_resources(self):
         for flags in ({'ADDP_TEST_FIXTURE_FAIL': 'start'}, {'ADDP_TEST_IDENTITY_FAIL': '1'},
                       {'ADDP_TEST_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_MONGODB_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_SUITE_FAIL': '1'}, {'ADDP_TEST_NATIVE_REGISTRATION_FAIL': 'transfer-doris-engine.json'}, {'ADDP_TEST_NATIVE_REGISTRATION_FAIL': 'transfer-clickhouse-engine.json'}, {'ADDP_TEST_NATIVE_REGISTRATION_FAIL': 'transfer-minio-engine.json'}, {'ADDP_TEST_NATIVE_REGISTRATION_FAIL': 'transfer-rustfs-engine.json'},
