@@ -34,11 +34,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_service.go",
       "anchor": "Status:       models.TaskStatusIdle,",
-      "commit": "96a3c559a517575f4e68929660bed59a8a857209",
-      "sha256": "db2da79c84acee3a9509d4360c1bc23cdba57918b927dbf03f9920dbefc3e89c",
+      "commit": "b73e8736d5675c5a2e2570c374fe718c2de80c36",
+      "sha256": "7571db2463ca9a02ed7ce2e945f27591577a2922e52d9b9ef99b7de0d0f29535",
       "use": {
-        "zh-cn": "普通任务拒绝服务端专用 object_source，按 idle 保存。原生表快照创建规则沿用。CDC 保存时核验引擎描述，逐表写入批准在首次启动时检查。",
-        "en": "Normal task creation rejects server-only object_source and saves an idle task. Bounded native table snapshot creation retains its existing contract. CDC save uses engine descriptors. Per-table write approval is checked on first CDC start."
+        "zh-cn": "普通任务拒绝服务端专用 object_source，按 idle 保存。原生表快照创建规则沿用。保存 CDC 任务时核验引擎描述。逐表目标批准和原用户的源表 Grant 在启动阶段核验，恢复时复核捕获代次登记的授权主体。",
+        "en": "Normal task creation rejects server-only object_source and saves an idle task. Bounded native table snapshot creation retains its existing contract. Saving a CDC task checks engine descriptors. Startup checks target-table approval and the original user source Grant. Resume rechecks the subject recorded with the capture generation."
       }
     },
     {
