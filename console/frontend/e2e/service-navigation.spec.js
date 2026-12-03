@@ -465,10 +465,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
     id: root, locator: root, label: 'China share', type: 'root', hasChildren: true, children: [file]
   } }))
   await page.route('**/api/v1/meta/items/71', route => route.fulfill({ json: {
-    attributes: { format_info: { smwu: { maps: {
-      China: { direct_sources_resolved: true, sources: { primary: { read_only: true, catalog_path: 'China.udb' } } },
-      Other: { direct_sources_resolved: false }
-    } } } }
+    attributes: { format_info: { smwu: { map_names: ['China'] } } }
   } }))
   await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [
     { id: 8, name: 'Project iServer', connection_status: 'online' }
