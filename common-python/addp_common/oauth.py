@@ -4,6 +4,7 @@ import hashlib
 import http
 import http.server
 import secrets
+import socketserver
 import tempfile
 import threading
 import urllib.parse
@@ -417,6 +418,11 @@ class _CallbackHandler(http.server.BaseHTTPRequestHandler):
 
 
 class _HTTPCallbackServer(http.server.HTTPServer):
+    def server_bind(self):
+        # The redirect uses a literal loopback address. HTTPServer would resolve its FQDN.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
     def __init__(self, expected_state: str):
         super().__init__(("127.0.0.1", 0), _CallbackHandler)
         self.timeout = 0.1

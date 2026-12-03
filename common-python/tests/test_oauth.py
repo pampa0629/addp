@@ -161,6 +161,10 @@ async def test_device_login_requests_fixed_addp_api_audience(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_browser_login_uses_available_dynamic_loopback_port(monkeypatch):
+    def reject_reverse_lookup(_host):
+        pytest.fail("numeric loopback callback must bind without hostname resolution")
+
+    monkeypatch.setattr(socket, "getfqdn", reject_reverse_lookup)
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

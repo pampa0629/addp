@@ -527,7 +527,9 @@ def main(addp: Path) -> int:
         raise RuntimeError(f"release E2E requires macOS Keychain, got {backend_module}.{type(backend).__name__}")
 
     fixture = OAuthFixture()
+    bind_start = time.monotonic()
     server = OAuthServer(fixture)
+    print(f"OAuth fixture HTTPServer bind: {time.monotonic() - bind_start:.3f}s", flush=True)
     fixture.base_url = f"http://127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
