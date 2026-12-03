@@ -120,7 +120,7 @@ func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 }
 
 const mysqlExecutionAuthorizationOwner = "system_execution_authorization"
-const mysqlExecutionAuthorizationVersion = 7
+const mysqlExecutionAuthorizationVersion = 8
 
 //go:embed mysql_execution_authorization_update_v1.sql
 var executionAuthorizationUpdateV1 string
@@ -133,6 +133,9 @@ var developFilePaths string
 
 //go:embed mysql_develop_file_raster_paths.sql
 var developFileRasterPaths string
+
+//go:embed mysql_develop_file_raster_scope.sql
+var developFileRasterScope string
 
 //go:embed mysql_develop_file_root_deadline.sql
 var developFileRootDeadline string
@@ -306,7 +309,15 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 	if oldFilePaths {
 		triggers = append(triggers, developFilePaths)
 	}
-	triggers = append(triggers, developFileRootDeadline, notebookExecutionInsert, notebookExecutionUpdate, developFileRasterPaths)
+	triggers = append(triggers, developFileRootDeadline, notebookExecutionInsert, notebookExecutionUpdate)
+	var oldRasterPaths bool
+	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='develop_file_validate_raster_paths')").Row().Scan(&oldRasterPaths); err != nil {
+		return err
+	}
+	if oldRasterPaths {
+		triggers = append(triggers, developFileRasterPaths)
+	}
+	triggers = append(triggers, developFileRasterScope)
 	var old bool
 	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='execution_authorization_validate_update')").Row().Scan(&old); err != nil {
 		return err
@@ -329,6 +340,11 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 	}
 	if oldFilePaths {
 		if err := retireExecutionTrigger(conn, "DROP TRIGGER develop_file_validate_paths"); err != nil {
+			return err
+		}
+	}
+	if oldRasterPaths {
+		if err := retireExecutionTrigger(conn, "DROP TRIGGER develop_file_validate_raster_paths"); err != nil {
 			return err
 		}
 	}

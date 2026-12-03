@@ -232,7 +232,8 @@ func (s *DevelopBoundFileScope) Validate() error {
 		hasTIFF = hasTIFF || source.Format == "tiff"
 		hasGeoJSON = hasGeoJSON || source.Format == "geojson"
 	}
-	if hasTIFF && (!hasGeoPackage || hasGeoJSON) {
+	standaloneTIFF := hasTIFF && !hasGeoPackage
+	if (hasTIFF && hasGeoJSON) || (standaloneTIFF && (len(s.Sources) != 1 || len(s.Targets) != 1)) {
 		return errDevelopFileScope
 	}
 	targetPaths := make(map[string]bool, len(s.Targets))
@@ -240,7 +241,8 @@ func (s *DevelopBoundFileScope) Validate() error {
 		key := developFilePathKey(target.Target)
 		targetFormat := DevelopFileTargetFormat(target.Target)
 		if targetPaths[key] || targetFormat == "" ||
-			(targetFormat == "tiff" && !hasTIFF) || target.Mode != "fail" || !developFileVersion(target.EngineVersion) {
+			(targetFormat == "tiff" && !hasTIFF) || (standaloneTIFF && targetFormat != "geopackage") ||
+			target.Mode != "fail" || !developFileVersion(target.EngineVersion) {
 			return errDevelopFileScope
 		}
 		targetPaths[key] = true
@@ -251,6 +253,9 @@ func (s *DevelopBoundFileScope) Validate() error {
 func (s *DevelopBoundFileScope) ValidateAgainstIntent(intent DevelopFileIntent) error {
 	digest, err := intent.Digest()
 	if err != nil || s.Validate() != nil || s.IntentDigest != digest || s.ExpectedAttempt != intent.ExpectedAttempt || s.TimeoutSeconds != intent.TimeoutSeconds || len(s.Targets) != len(intent.Targets) {
+		return errDevelopFileScope
+	}
+	if len(s.Sources) == 1 && s.Sources[0].Format == "tiff" && len(intent.Sources) != 1 {
 		return errDevelopFileScope
 	}
 	paths := make([]plugin.EngineCatalogPath, 0, len(intent.Sources))

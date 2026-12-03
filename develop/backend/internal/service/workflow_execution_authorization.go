@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -143,6 +144,8 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	allEffects := make(map[string]struct{})
 	var fileSources []commonExecution.DevelopFileSourceIntent
 	var rasterSources []map[string]interface{}
+	var geoPackageSave map[string]interface{}
+	resourceOperators := 0
 	fileEffectsAllowed := true
 	for index, task := range tasks {
 		operatorName := strings.TrimSpace(stringParam(task, "operator"))
@@ -169,9 +172,16 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		if operator.EngineType == "geopython_workflow" && operator.ID == "raster_load" {
 			rasterSources = append(rasterSources, task)
 		}
+		if operator.EngineType == "geopython_workflow" && operator.ID == "save" &&
+			strings.EqualFold(path.Ext(stringParam(params, "target_name")), ".gpkg") {
+			geoPackageSave = task
+		}
 		adapter, hasAdapter := workflowOperatorAdapterSpecFor(operator.EngineType, operator.ID)
 		if !hasAdapter {
 			continue
+		}
+		if adapter.AccessPlan != nil || len(adapter.ResourceInputs) != 0 || len(adapter.ResourceOutputs) != 0 {
+			resourceOperators++
 		}
 		if adapter.AccessPlan != nil {
 			if adapter.AccessPlan.SourceKind != "" {
@@ -226,7 +236,15 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	if len(allEffects) == 0 {
 		return nil, fmt.Errorf("工作流未声明任何执行效果")
 	}
-	if len(fileSources) != 0 {
+	singleTIFFSave := false
+	if len(fileSources) == 0 && len(rasterSources) == 1 && geoPackageSave != nil && resourceOperators == 2 {
+		var err error
+		singleTIFFSave, err = e.isPrivateTIFFSave(ctx, tenantID, rasterSources[0], geoPackageSave)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(fileSources) != 0 || singleTIFFSave {
 		if !fileEffectsAllowed {
 			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
 		}

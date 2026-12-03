@@ -89,6 +89,42 @@ func (e *DevExecutor) privateTIFFSource(ctx context.Context, tenant uint, node, 
 	return &execution.DevelopFileSourceIntent{NodeID: node, Target: target}, nil
 }
 
+// Select the private route for a TIFF file and a GeoPackage save on NFS.
+// The filename selects the route; Meta and System still establish the actual
+// TIFF identity, composition and authorization before any input is read.
+func (e *DevExecutor) isPrivateTIFFSave(ctx context.Context, tenant uint, load, save map[string]interface{}) (bool, error) {
+	loadParams, _ := load["params"].(map[string]interface{})
+	source, err := resourcetree.ParseURI(stringParam(loadParams, "locator"))
+	if err != nil || source.Type != resourcetree.TypeFile || len(source.Path) == 0 {
+		return false, nil
+	}
+	if format.DetectFormat(source.Path[len(source.Path)-1], nil) != format.FormatTIFF {
+		return false, nil
+	}
+	saveParams, _ := save["params"].(map[string]interface{})
+	parent, err := resourcetree.ParseURI(stringParam(saveParams, "target_parent_locator"))
+	if err != nil || (parent.Type != resourcetree.TypeRoot && parent.Type != resourcetree.TypeDirectory && parent.Type != resourcetree.TypeDir) {
+		return false, nil
+	}
+	ids := []uint{source.EngineID}
+	if source.EngineID != parent.EngineID {
+		ids = append(ids, parent.EngineID)
+	}
+	for _, engineID := range ids {
+		descriptor, err := e.operatorDiscovery.getRuntimeDescriptor(ctx, tenant, engineID)
+		if err != nil {
+			return false, err
+		}
+		if descriptor == nil || descriptor.ID != engineID {
+			return false, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+		}
+		if descriptor.EngineType != "nfs" {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execution.TaskExecution, sources []execution.DevelopFileSourceIntent, credential string) error {
 	tenant := item.TenantID
 	if item.ParentExecutionID == nil {

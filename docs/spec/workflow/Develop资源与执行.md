@@ -202,7 +202,7 @@ Python 实现的 Workflow Runtime 应共享 `common-python` 中的协议执行�
 
 ### 受控文件输入与执行私有意图
 
-涉及受保护 GeoPackage 的栅矢混合 DAG 将自包含 NFS TIFF 一并冻结进原私有意图。Runtime 的 `raster_load` 从当次私有传输目录读取对应 TIFF，`raster_save` 用原 COG 编码器生成当次私有文件；正式写入由 Develop 在原精确批准及租约内完成。普通 User 的功能权限、源 read Grant、独立目标批准保持现行规则。仅支持 `raster_save` 的 `profile=cog/write_mode=create`，保留原业务诊断、产物摘要、扫描和本次执行血缘。
+涉及受保护 GeoPackage 的栅矢混合 DAG 将自包含 NFS TIFF 一并冻结进原私有意图。仅有一个自包含 NFS TIFF 外部来源、经 `save` 精确新建一个 NFS GeoPackage 的手工根 DAG 复用同一链路。该路径冻结唯一真实来源，写入仍须独立批准，成果血缘只记录实际 TIFF 来源。Runtime 的 `raster_load` 从当次私有传输目录读取对应 TIFF，`raster_save` 用原 COG 编码器生成当次私有文件；正式写入由 Develop 在原精确批准及租约内完成。普通 User 的功能权限、源 read Grant、独立目标批准保持现行规则。仅支持 `raster_save` 的 `profile=cog/write_mode=create`，保留原业务诊断、产物摘要、扫描和本次执行血缘。
 
 [授权上下文](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)统一定义当前 User 与固定 Develop Service 的签发入口、各自 Guard 和共享 Intent／Scope。
 

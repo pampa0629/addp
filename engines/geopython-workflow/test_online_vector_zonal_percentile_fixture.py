@@ -1,5 +1,7 @@
 """Actual GPKG oracle and accurate rejection tests; no Hosted claims."""
 import copy
+import hashlib
+import io
 import importlib
 import json
 import math
@@ -71,6 +73,50 @@ def test_vector_zonal_percentile_sixteen_real_gpkgs_complete_independent_oracle_
     assert expected['p50-even.gpkg'][0]['properties']['zonal_percentile_value_1']==2.5
     assert expected['p33-touched.gpkg'][5]['properties']['zonal_total_count']>0 and expected['p33-center.gpkg'][5]['properties']['zonal_total_count']==0
     assert expected['p25.gpkg'][6]['properties']['zonal_percentile_value_1']==0.
+
+
+def test_private_single_tiff_classified_geopackage(vector_zonal_sources, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from addp_common.workflow_runtime.admission import AdmissionLimits, ExecutionAdmission
+    from private_files import FileManifest, PrivateFileError, PrivateFiles
+
+    root, _, expected, _ = vector_zonal_sources
+    name = 'classified.gpkg'
+    data = (root / 'values.tif').read_bytes()
+    dag = m.definition({'values.tif': 'input'}, 'output', name)
+    del dag['tasks'][0]['params']['locator']
+    save = dag['tasks'][-1]['params']
+    del save['target_parent_locator'], save['target_name']
+    raw = {
+        'schema_version': 'addp.workflow.private-files/v2', 'tenant_id': '2',
+        'execution_id': str(uuid4()), 'attempt': 1, 'authorization_id': '101',
+        'scope_digest': 'a' * 64, 'deadline': (datetime.now(timezone.utc) + timedelta(seconds=45)).isoformat(),
+        'workflow_json': json.dumps(dag), 'outputs': ['save'],
+        'inputs': [{'node_id': 'values', 'format': 'tiff', 'size_bytes': str(len(data)),
+                    'sha256': hashlib.sha256(data).hexdigest()}],
+    }
+    cog = copy.deepcopy(dag)
+    cog['tasks'][-1].update(operator='raster_save', params={'input_raster': {'$ref': 'values'}, 'profile': 'cog'})
+    with pytest.raises(PrivateFileError, match='WORKFLOW_MISMATCH'):
+        FileManifest.parse({**raw, 'workflow_json': json.dumps(cog)})
+    with pytest.raises(PrivateFileError, match='WORKFLOW_MISMATCH'):
+        FileManifest.parse({**raw, 'workflow_json': json.dumps({'tasks': dag['tasks'][:-1]}), 'outputs': []})
+
+    creator = ('develop-service-principal', '2')
+    files = PrivateFiles(FileManifest.parse(raw), creator, parent=tmp_path)
+    try:
+        files.put_input(creator, 0, io.BytesIO(data))
+        bounds = AdmissionLimits(1, 1)
+        files.start(creator, 'en', admission=ExecutionAdmission(bounds, bounds), cache_bytes=64 << 20)
+        assert files.worker.wait(45) and files.worker.stopped()
+        status = files.status(creator)
+        assert status['execution']['status'] == 'success', status
+        assert [output['node_id'] for output in status['outputs']] == ['save']
+        f.verify_vector(files.directory / 'output-0.gpkg', expected[name], f.schema(name), 3857, name=name, ordered=False)
+    finally:
+        assert files.cleanup(creator) == {'cleanup': 'passed'}
+    assert not files.directory.exists()
 
 @pytest.mark.parametrize('problem',f.FAILURES)
 @pytest.mark.parametrize('language',['zh-cn','en'])

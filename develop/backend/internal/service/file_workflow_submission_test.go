@@ -49,6 +49,9 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 		{"mixed table", false, false, 0, "", 0},
 		{"save", false, false, 0, "", 0},
 		{"save temporary", false, true, 201, "pending", 1},
+		{"single TIFF save", false, true, 201, "pending", 1},
+		{"single TIFF save denied", false, true, 403, "rejected", 1},
+		{"single TIFF save overwrite", false, true, 0, "", 0},
 		{"save task", true, true, 201, "pending", 1},
 		{"save denied", false, true, 403, "rejected", 1},
 		{"save unknown", true, true, 503, "pending", 1},
@@ -81,8 +84,11 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 			fileRepo := repository.NewFileExecutionRepository(db)
 			auth := authtest.NewTenantUserAuthContext("3", "31", []string{"develop.task.execute", "develop.data_read.execute", "develop.data_write.execute"})
 			ctx := WithExecutionAuthContext(t.Context(), auth)
+			singleTIFF := strings.HasPrefix(scenario.name, "single TIFF save")
 			path := "sources/ordinary.bin"
-			if scenario.name == "metadata mismatch" {
+			if singleTIFF {
+				path = "sources/reference.tif"
+			} else if scenario.name == "metadata mismatch" {
 				path = "sources/snapshot.gpkg"
 			} else if scenario.name == "other format" {
 				path = "sources/snapshot.geojson"
@@ -98,6 +104,9 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					}
 					name := path
 					format, kind, layout := "geopackage", "container", "single"
+					if singleTIFF {
+						format, kind = "tiff", "media"
+					}
 					switch scenario.name {
 					case "wrong layout":
 						layout = "multi"
@@ -154,8 +163,12 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 						}
 						targetVersion = []string{"4"}
 					}
+					format := "geopackage"
+					if singleTIFF {
+						format = "tiff"
+					}
 					scope, err := execution.NewDevelopBoundFileScope(pending.Intent, []execution.DevelopFileSourceReference{{
-						Target: pending.Intent.Sources[0].Target, ItemFingerprint: strings.Repeat("a", 64), Format: "geopackage", BoundaryHash: strings.Repeat("b", 64), EngineVersion: "2",
+						Target: pending.Intent.Sources[0].Target, ItemFingerprint: strings.Repeat("a", 64), Format: format, BoundaryHash: strings.Repeat("b", 64), EngineVersion: "2",
 					}}, targetVersion)
 					if err != nil {
 						t.Error(err)
@@ -208,7 +221,11 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					client.NewSystemExecutionAuthorizationClient(server.URL, server.Client())), nil, nil)
 			e.fileExecutions = fileRepo
 			e.SetExecutionNotifier(func() { notifications.Add(1) })
-			nodes := []interface{}{map[string]interface{}{"id": "a", "operator": "load", "params": map[string]interface{}{
+			load := "load"
+			if singleTIFF {
+				load = "raster_load"
+			}
+			nodes := []interface{}{map[string]interface{}{"id": "a", "operator": load, "params": map[string]interface{}{
 				"locator": "addp://engine/11/path/" + path + "?type=file&item_id=999",
 			}, "depends_on": []interface{}{}}}
 			switch scenario.name {
@@ -224,7 +241,7 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 			if scenario.saving {
 				params := map[string]interface{}{"input_df": map[string]interface{}{"$ref": "a"}, "mode": "fail", "target_parent_locator": "addp://engine/12/path/outputs?type=directory", "target_name": "result.gpkg"}
 				switch scenario.name {
-				case "save overwrite":
+				case "save overwrite", "single TIFF save overwrite":
 					params["mode"] = "replace"
 				case "save append":
 					params["mode"] = "append"
@@ -430,7 +447,10 @@ func fileSubmissionDiscovery(t *testing.T) *OperatorDiscoveryService {
 	}
 	capJSON := commonModels.JSONString(capabilities)
 	return &OperatorDiscoveryService{
-		getRuntimeDescriptor: func(context.Context, uint, uint) (*commonModels.EngineRuntimeDescriptor, error) {
+		getRuntimeDescriptor: func(_ context.Context, tenant, engine uint) (*commonModels.EngineRuntimeDescriptor, error) {
+			if tenant == 3 && (engine == 11 || engine == 12) {
+				return &commonModels.EngineRuntimeDescriptor{ID: engine, EngineType: "nfs", LifecycleState: "active"}, nil
+			}
 			return &commonModels.EngineRuntimeDescriptor{ID: 50, EngineType: "geopython_workflow", LifecycleState: "active", ConnectionStatus: commonModels.EngineConnectionOnline,
 				Capabilities: &capJSON, RuntimeEndpoint: &commonModels.EngineRuntimeEndpoint{Protocol: "http", Host: "fixture", Port: 8099}}, nil
 		},
@@ -439,6 +459,8 @@ func fileSubmissionDiscovery(t *testing.T) *OperatorDiscoveryService {
 				{ID: "external", Name: "external", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"external_effect"}},
 				{ID: "load", Name: "load", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"read"},
 					Parameters: []commonModels.ParameterDescriptor{{Name: "connection_info"}, {Name: "schema"}, {Name: "table"}, {Name: "path"}}},
+				{ID: "raster_load", Name: "raster_load", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"read"},
+					Parameters: []commonModels.ParameterDescriptor{{Name: "access_plan"}}},
 				{ID: "save", Name: "save", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"write"},
 					Parameters: []commonModels.ParameterDescriptor{{Name: "input_df"}, {Name: "connection_info"}, {Name: "schema"}, {Name: "table"}, {Name: "path"}, {Name: "mode"}}},
 			}, nil

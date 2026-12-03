@@ -162,16 +162,21 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 		engineID = insertEngineFixture(t, db, tenant.ID, "Develop file NFS", "nfs", plugin.ConnectionInfo{"server": "fixture-nfs", "export_path": "/fixture"}, false)
 	}
 	path := plugin.FileItemPath(uint(engineID), "sources/A.gpkg")
+	tiffPath := plugin.FileItemPath(uint(engineID), "sources/reference.tif")
 	owner := developFileOwnerFixture{}
 	allowed := true
 	targetSnapshots := 0
 	var sourceExpiresAt *time.Time // Explicit source-rule double; never a real GPKG Grant.
 	prepare := func(ctx context.Context, auth *ExecutionAuthorization, intent execution.DevelopFileIntent) (*DevelopFileReadPreparation, error) {
+		sourcePath, sourceFormat := path, "geopackage"
+		if len(intent.Sources) == 1 && reflect.DeepEqual(intent.Sources[0].Target, tiffPath) {
+			sourcePath, sourceFormat = tiffPath, "tiff"
+		}
 		var version []string
 		for range intent.Targets {
 			version = append(version, "1")
 		}
-		scope, err := execution.NewDevelopBoundFileScope(intent, []execution.DevelopFileSourceReference{{Target: path, ItemFingerprint: commonmodels.GenerateItemFingerprint(uint(engineID), path.StringPath()), Format: "geopackage", BoundaryHash: strings.Repeat("a", 64), EngineVersion: "1"}}, version)
+		scope, err := execution.NewDevelopBoundFileScope(intent, []execution.DevelopFileSourceReference{{Target: sourcePath, ItemFingerprint: commonmodels.GenerateItemFingerprint(uint(engineID), sourcePath.StringPath()), Format: sourceFormat, BoundaryHash: strings.Repeat("a", 64), EngineVersion: "1"}}, version)
 		if err != nil {
 			return nil, err
 		}
@@ -185,7 +190,7 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 			}
 			out := &DevelopFileReadObservation{ObservedAt: stamp, ExpiresAt: sourceExpiresAt}
 			if source != nil {
-				if !reflect.DeepEqual(*source, path) {
+				if !reflect.DeepEqual(*source, sourcePath) {
 					return nil, commonapi.ErrForbidden
 				}
 				tenantID := uint(tenant.ID)
@@ -225,6 +230,27 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 		owner[id.String()] = facts
 		return facts, id
 	}
+	t.Run("manual single TIFF can seal only its exact new GeoPackage", func(t *testing.T) {
+		facts, id := newPending(t, true)
+		facts.Intent.Sources[0].Target = tiffPath
+		digest, err := facts.Intent.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		issued, err := svc.Issue(ctx, IssueDevelopFileAuthorizationInput{SourceAccessToken: userToken, ExecutionID: id, IntentDigest: digest, Audit: audit})
+		if err != nil {
+			t.Fatal("single TIFF issuance", err)
+		}
+		var stored ExecutionAuthorization
+		if err := db.First(&stored, issued.Authorization.ID).Error; err != nil {
+			t.Fatal("read sealed authorization", err)
+		}
+		scope := stored.DevelopFileScope
+		if scope == nil || scope.ValidateAgainstIntent(facts.Intent) != nil || len(scope.Sources) != 1 ||
+			scope.Sources[0].Format != "tiff" || stored.SealedAt == nil {
+			t.Fatal("stored scope does not seal the single source and exact output", scope)
+		}
+	})
 	issue := func(t *testing.T, save bool, extra ...execution.DevelopFileTargetIntent) (*client.DevelopFileExecutionFacts, *client.IssuedDevelopFileAuthorization, IssueDevelopFileAuthorizationInput) {
 		t.Helper()
 		facts, id := newPending(t, save, extra...)
