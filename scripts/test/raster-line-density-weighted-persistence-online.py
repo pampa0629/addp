@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 """Sixteen complete COGs, 40 exact failures, 776 real COG rereads, fixed 600s."""
 from __future__ import annotations
-import copy
-import hashlib
 import importlib
 import json
-import math
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import time
 
-base = importlib.import_module('scripts.test.raster-statistics-percentile-workflow-online')
+cog = importlib.import_module('scripts.test.raster-interpolate-idw-persistence-online')
+base = cog.base
+registration, online_api = cog.registration, cog.online_api
 fixture = importlib.import_module('business.scripts.online-raster-line-density-weighted-fixture')
 lineage = importlib.import_module('scripts.utils.online_raster_lineage')
 def source_edges(client, identifier):
@@ -85,7 +83,7 @@ validate_target_item = raster.validate_target_item
 artifact_expectation = fixture.artifact_expectation
 
 def check_physical(value,sources,previous,anchor,names):
- if (value.get('runtime_workspaces_removed')is not True or value.get('full_source_pixels_verified')is not True or value.get('full_source_vectors_verified')is not True or value.get('sources')!=sources or set(obj(value.get('targets'),'targets'))!=set(names) or type(value.get('full_cog_checks'))is not int or value['full_cog_checks']!=len(names) or value.get('oracle_sha256')!=anchor):raise SuiteError('complete source/COG/count/cleanup/oracle proof differs')
+ if (value.get('publication_staging_empty') is not True or type(value.get('runtime_business_mounts')) is not int or value['runtime_business_mounts'] != 0 or value.get('runtime_workspaces_removed')is not True or value.get('full_source_pixels_verified')is not True or value.get('full_source_vectors_verified')is not True or value.get('sources')!=sources or set(obj(value.get('targets'),'targets'))!=set(names) or type(value.get('full_cog_checks'))is not int or value['full_cog_checks']!=len(names) or value.get('oracle_sha256')!=anchor):raise SuiteError('complete source/COG/count/cleanup/oracle proof differs')
  if value.get('actual_control_pairs_verified')!=[list(pair)for pair in fixture.CONTROLS if all(n in names for n in pair)]:raise SuiteError('actual point-order or template-isolation comparisons missing')
  if value.get('actual_scale_controls_verified')!=[list(v)for v in fixture.SCALE_CONTROLS if all(n in names for n in v[:2])]:raise SuiteError('actual doubled and retraced density controls missing')
  oracle=obj(value.get('archived_oracle'),'original oracle')
@@ -100,23 +98,6 @@ def check_physical(value,sources,previous,anchor,names):
   if any(fact.get(k)is not True for k in flags)or type(fact.get('size_bytes'))is not int or fact['size_bytes']<=0 or not isinstance(fact.get('sha256'),str)or not re.fullmatch('[0-9a-f]{64}',fact['sha256'])or type(fact.get('overview_count'))is not int or fact['overview_count']!=fixture.overview_count(n) or fact.get('has_overviews')is not bool(fixture.overview_count(n)) or archives[n]!={'path':'raster-line-density-weighted-cogs/'+n,**{k:fact[k]for k in('size_bytes','sha256')}}:raise SuiteError('complete original COG/overview/size/hash differs')
   if n in previous and fact!=previous[n]:raise SuiteError('previous complete COG changed')
 
-def invalid_diagnostic(repository, env, identifier, problem, language, timeout):
-    cause = MESSAGES[problem][language == 'en']; root = Path(env.get('ADDP_RUNTIME_LOG_ROOT', repository/'logs/runtime'))
-    if not root.is_absolute(): root = repository/root
-    deadline = time.monotonic()+timeout
-    while time.monotonic() < deadline:
-        for path in (root/'develop').glob('*/*.jsonl'):
-            for line in path.read_text().splitlines():
-                try: event = json.loads(line)
-                except json.JSONDecodeError: continue
-                message = event.get('message', '')
-                if (event.get('module_name') == 'develop' and event.get('role') == 'backend'
-                    and f'[DevExecutor] 工作流引擎调用失败: execution_id={identifier} err=' in message
-                    and message.endswith('任务 density 执行失败: '+cause)):
-                    return {'execution_id': identifier, 'task': 'density', 'problem': problem, 'language': language, 'exact_cause': cause, 'source': 'develop_runtime_log'}
-        time.sleep(min(1, max(0, deadline-time.monotonic())))
-    raise SuiteError('missing exact line density task and cause')
-
 def fixture_call(repository, env, action, names, timeout):
     if action not in ('oracle', 'verify', 'cleanup-oracle'): raise SuiteError('unknown oracle action')
     result = subprocess.run([sys.executable, 'business/scripts/online-raster-line-density-weighted-fixture.py', action, *names],
@@ -124,169 +105,21 @@ def fixture_call(repository, env, action, names, timeout):
     if result.returncode: raise SuiteError('independent line density COG verification failed: '+result.stderr[-1000:])
     return obj(json.loads(result.stdout), 'line density physical evidence')
 
-def current(execution, identity, identifier, dag, runtime, language, status):
-    readonly.actor(execution, identity, 'develop'); readonly.execution_snapshot(execution, dag, runtime)
-    if 'tenant_id' in execution:
-        raise SuiteError('public Develop receipt exposes tenant_id')
-    if (execution.get('execution_id') != identifier or execution.get('task_type') != 'workflow'
-        or execution.get('status') != status or execution['execution_config'].get('display_language') != language):
-        raise SuiteError('current execution identity/status/language differs')
+MATRIX = cog.COGPublicationMatrix('mixed.cog.tif', successes=16, rejections=40, entry_rejections=10, full_checks=776, physical_calls=57, terminal_responses=92)
 
 
-def run_scenario(repository, env, client, physical_runner=fixture_call, diagnostic_runner=invalid_diagnostic, lineage_reader=lineage.read_current,
+def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_reader=lineage.read_current,
                  *, failed_reader=lineage.read_failed_execution,
                  inventory_reader=lineage.check_execution_inventory):
-    env = dict(env); started = time.monotonic(); budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
-    if not math.isfinite(budget) or budget != 600: raise SuiteError('line density business budget must be exactly 600 seconds')
-    def remaining():
-        left = budget-(time.monotonic()-started)
-        if left <= 0: raise SuiteError('line density business budget exhausted')
-        return left
-    client = BudgetClient(client, remaining); directory = Path(env['ADDP_ONLINE_ARTIFACT_DIR']); directory.mkdir(parents=True, exist_ok=True)
-    responses = directory/'line-density-weighted-terminal-responses'
-    responses.mkdir()
-    stages = []; primary = cleanup_error = report = None
-    def progress(status):
-        (directory/'raster-line-density-weighted-progress.json').write_bytes(encoded({'suite': SUITE, 'result': status,
-            'budget_ms': 600000, 'elapsed_ms': round((time.monotonic()-started)*1000), 'stages': stages}))
-    try:
-        tenant = positive(env['ADDP_ONLINE_TEST_TENANT_ID'], 'tenant')
-        if tenant <= 1: raise SuiteError('line density acceptance forbids default tenant')
-        identity = raster.validate_identity(client, tenant, required_permissions=raster.EDITOR_PERMISSIONS)
-        engine = positive(env['ADDP_ONLINE_RASTER_LINE_DENSITY_WEIGHTED_NFS_ENGINE_ID'], 'NFS engine')
-        scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
-        scan = support.wait_for_meta_scan(client, engine, time.monotonic()+remaining(), scope={'targets': list(scopes.values())})
-        items = {name: support.find_fixture_item(client, engine, name, 'line density source') for name in fixture.SOURCES}
-        sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
-        before = {name: client.request('GET', f'/api/v1/meta/items/{item["id"]}', (200,)).payload for name, item in items.items()}
-        immutable(directory/'source-meta-before.json',encoded(before))
-        source_scan_identity = base.validate_scan(raster.wait_execution(client, 'meta', scan, remaining()), scan, None, tenant, int(identity['principal_id']), engine)
-        selected = [v for v in array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'runtimes')
-                    if v.get('engine_type') == 'geopython_workflow' and v.get('connection_status') == 'online']
-        if len(selected) != 1: raise SuiteError('exactly one same-source product Runtime is required')
-        runtime = positive(selected[0].get('id'), 'Runtime'); parent = f'addp://engine/{engine}/path/outputs?type=directory'
-        baseline = physical_runner(repository, env, 'oracle', [], remaining()); remaining()
-        anchor = baseline.get('oracle_sha256'); expected = obj(baseline.get('expectations'), 'independent expectations')
-        if set(expected) != set(fixture.CASES) or not isinstance(anchor, str) or not re.fullmatch('[0-9a-f]{64}', anchor): raise SuiteError('sixteen frozen independent expectations required')
-        expected = copy.deepcopy(expected); env['ADDP_ONLINE_RASTER_LINE_DENSITY_WEIGHTED_ORACLE_SHA256'] = anchor
-        immutable(directory/'raster-line-density-weighted-expectations.json', encoded(expected))
-        check_physical(baseline, baseline.get('sources'), {}, anchor, [])
-        for name in fixture.SOURCES:
-            if type(before[name].get('size_bytes')) is not int or before[name]['size_bytes'] != baseline['sources'][name]['size_bytes']: raise SuiteError('physical/Meta source size differs')
-        if base.scan_ids(client) != [scan]: raise SuiteError('unexpected source initialization scan')
-        physical_calls, full_checks = 1, 0; cases, failures, names, scans, previous = [], [], [], [], {}
-        for index, name in enumerate(fixture.CASES, 1):
-            stages.append({'case': name, 'status': 'running'}); progress('running')
-            language = 'zh-cn' if index % 2 else 'en'; dag = definition(sources, parent, name); target = parent.replace('/outputs?type=directory', '/outputs/'+name+'?type=file')
-            identifier = raster.submit(SubmittedLanguageClient(client, language), runtime, dag, execution_timeout=min(180, max(1, int(remaining()))))
-            execution = base.archive_develop_terminal(client, identifier, remaining(), responses, f'{index:02}-develop')
-            current(execution, identity, identifier, dag, runtime, language, 'success')
-            wanted = expected_lineage(sources, name, target)
-            evidence = lineage.collect(env, SUITE, identifier, name, wanted, execution, tenant, int(identity['principal_id']), dag, lineage_reader); remaining()
-            expectation=artifact_expectation(name)
-            facts,output_scan=validate_success(execution,[sources[n]for n in case_inputs(name)],target,'create',expectation,resource_type='file')
-            lineage.validate(facts,wanted,public=True)
-            if output_scan in scans:raise SuiteError('duplicate automatic COG scan')
-            scans.append(output_scan)
-            scan_identity=base.validate_scan(raster.wait_execution(client,'meta',output_scan,remaining()),output_scan,identifier,tenant,int(identity['principal_id']),engine)
-            monitor_response = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,))
-            archive_response(responses, f'{index:02}-monitor', monitor_response)
-            monitor = monitor_response.payload
-            readonly.actor(monitor,identity,'develop')
-            if monitor.get('execution_id')!=identifier or 'tenant_id' in monitor or monitor.get('status')!='success'or obj(monitor.get('metadata'),'metadata').get('lineage_facts')!=facts:raise SuiteError('Monitor current output lineage differs')
-            names.append(name);native=physical_runner(repository,env,'verify',names,remaining());remaining()
-            check_physical(native,baseline['sources'],previous,anchor,names);previous=copy.deepcopy(native['targets']);physical_calls+=1;full_checks+=len(names)
-            item0=support.find_fixture_item(client,engine,'outputs/'+name,'COG');item=client.request('GET',f'/api/v1/meta/items/{item0["id"]}',(200,)).payload
-            validate_target_item(item,expectation,native['targets'][name])
-            artifact=obj(obj(execution['metadata'].get('result'),'result').get('final_result'),'artifact');sizes=raster.strict_sizes(artifact,native['targets'][name],item,name)
-            immutable(directory/('target-'+name+'-meta-before.json'),encoded(item))
-            cases.append({'name':name,'execution_id':identifier,'target_item_id':item['id'],'target_locator':target,'scan_identity':scan_identity,'size_evidence':sizes,'lineage_evidence':evidence,'physical':native['targets'][name]})
-            stages[-1]['status'] = 'passed'; progress('running')
-        for case in cases:
-            case['lineage'] = [raster.wait_lineage(client, items[name]['id'], case['target_item_id'], case['execution_id'], remaining()) for name in case_inputs(case['name'])]
-        if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('unexpected automatic scan inventory')
-        edges = {name: source_edges(client, item['id']) for name, item in items.items()}
-        known_executions = [case['execution_id'] for case in cases]
-        for problem in FAILURES:
-            for language in ('zh-cn', 'en'):
-                stages.append({'problem': problem, 'language': language, 'status': 'running'}); progress('running')
-                dag = definition(sources, parent, 'mixed.cog.tif', invalid=problem, language=language)
-                failure = {'problem': problem, 'language': language, 'no_publication_or_scan_or_lineage': True}
-                parameter = ENTRY_PARAMETERS.get(problem)
-                if parameter is not None:
-                    raw = base.reject_workflow_parameter(
-                        client, runtime, dag, 'density', parameter, language, min(180, max(1, int(remaining())))
-                    )
-                    inventory_reader(env, tenant, known_executions)
-                    remaining()
-                    receipt = immutable(directory / f'entry-{problem}-{language}.json', raw)
-                    failure.update(rejection_stage='develop_entry', no_execution_created=True,
-                                   submission={**receipt, 'http_status': 400})
-                else:
-                    identifier = raster.submit(SubmittedLanguageClient(client, language), runtime, dag, execution_timeout=min(180, max(1, int(remaining()))))
-                    known_executions.append(identifier)
-                    execution = base.archive_develop_terminal(client, identifier, remaining(), responses, f'failed-{problem}-{language}-develop', expected='failed')
-                    current(execution, identity, identifier, dag, runtime, language, 'failed')
-                    details = obj(execution.get('error_details'), 'Develop error details')
-                    expected_diagnostic = raster.surface_node_diagnostic(dag, 'density', 'raster_line_density', CAUSES[problem])
-                    if (details.get('category') != 'execution_failed' or details.get('code') != 'develop.workflow.invalid_params'
-                        or encoded(details.get('diagnostic')) != encoded(expected_diagnostic)):
-                        raise SuiteError('Develop node diagnostic differs from the submitted case')
-                    failed_identity = failed_reader(env, identifier, tenant, int(identity['principal_id']), dag)
-                    remaining()
-                    diagnostic = diagnostic_runner(repository, env, identifier, problem, language, remaining()); remaining()
-                    if diagnostic != {'execution_id': identifier, 'task': 'density', 'problem': problem, 'language': language, 'exact_cause': MESSAGES[problem][language == 'en'], 'source': 'develop_runtime_log'}: raise SuiteError('wrong exact failure task/cause')
-                    readonly.no_publication(execution)
-                    monitor_response = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,))
-                    archive_response(responses, f'failed-{problem}-{language}-monitor', monitor_response)
-                    monitor = monitor_response.payload
-                    readonly.actor(monitor, identity, 'develop'); readonly.no_publication(monitor)
-                    if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'failed' or encoded(obj(monitor.get('error_details'), 'Monitor error')) != encoded(details): raise SuiteError('Monitor failed identity/category differs')
-                    queried = SubmittedLanguageClient(client, 'en' if language == 'zh-cn' else 'zh-cn').request('GET', '/api/v1/develop/executions/'+identifier, (200,)).payload
-                    if base.stored_failure_snapshot(queried) != base.stored_failure_snapshot(execution):
-                        raise SuiteError('query language rewrote stored failure')
-                    failure.update(rejection_stage='analysis_node', execution_id=identifier,
-                                   diagnostic=diagnostic, public_diagnostic=expected_diagnostic, internal_execution_identity=failed_identity)
-                if base.scan_ids(client) != sorted([scan, *scans]): raise SuiteError('failed execution added scan')
-                if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
-                native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)
-                physical_calls += 1; full_checks += len(names)
-                failures.append(failure)
-                stages[-1]['status'] = 'passed'; progress('running')
-        inventory_reader(env, tenant, known_executions)
-        remaining()
-        if sum(failure['rejection_stage'] == 'develop_entry' for failure in failures) != 10:
-            raise SuiteError('exact Develop entry rejection count differs')
-        if len(cases) != 16 or len(failures) != 40 or full_checks != 776 or physical_calls != 57: raise SuiteError('all 16 successes, 40 failures, 776 COG checks and 57 physical calls required')
-        target_metadata_before={case['target_item_id']:json.loads((directory/('target-'+case['name']+'-meta-before.json')).read_bytes())for case in cases}
-        target_metadata_after={identifier:client.request('GET',f'/api/v1/meta/items/{identifier}',(200,)).payload for identifier in target_metadata_before}
-        immutable(directory/'target-meta-after.json',encoded(target_metadata_after))
-        if target_metadata_after != target_metadata_before:raise SuiteError('target metadata changed')
-        source_metadata_after={name:client.request('GET',f'/api/v1/meta/items/{item["id"]}',(200,)).payload for name,item in items.items()}
-        immutable(directory/'source-meta-after.json',encoded(source_metadata_after))
-        if source_metadata_after != before:raise SuiteError('source metadata changed')
-        lineage.verify_archive(env, SUITE, cases); remaining()
-        immutable(directory/'raster-line-density-weighted-expectations.json', encoded(expected))
-        report = {'schema_version': 'addp.'+SUITE+'/v1', 'suite': SUITE, 'result': 'passed', 'identity': identity,
-                  'run_id': env['ADDP_ONLINE_TEST_RUN_ID'], 'sources': sources, 'runtime_engine_id': runtime,
-                  'source_scan_execution_id': scan, 'source_scan_identity': source_scan_identity,
-                  'cases': cases, 'failed_parameters': failures, 'full_target_checks': full_checks, 'physical_verification_calls': physical_calls,
-                  'physical': native, 'archived_cogs': native['archived_cogs'], 'source_unchanged': True,'source_meta_unchanged':True,'target_meta_unchanged':True,'oracle_sha256': anchor}
-    except BaseException as error: primary = error
-    finally:
-        try:
-            removed = physical_runner(repository, env, 'cleanup-oracle', [], remaining()); remaining()
-            if removed.get('oracle_cache_removed') is not True: raise SuiteError('oracle cleanup proof missing')
-        except BaseException as error: cleanup_error = error
-    if primary is not None:
-        progress('failed')
-        if cleanup_error is not None: raise SuiteError(str(primary)+'; oracle cleanup also failed: '+type(cleanup_error).__name__) from primary
-        raise primary
-    if cleanup_error is not None: progress('failed'); raise cleanup_error
-    report['oracle_cache_removed'] = True; remaining(); progress('passed'); remaining()
-    report.update(elapsed_ms=round((time.monotonic()-started)*1000), business_budget_ms=600000)
-    if report['elapsed_ms'] > 600000: raise SuiteError('business budget exceeded')
-    return report
+    return cog.run_protected_cog_scenario(
+        repository, env, client, fixture=fixture, matrix=MATRIX, definition=definition,
+        node_id='density', operator_id='raster_line_density',
+        expected_lineage=expected_lineage, case_inputs=case_inputs, check_physical=check_physical,
+        entry_parameters=ENTRY_PARAMETERS, causes=CAUSES, messages=MESSAGES,
+        physical_runner=physical_runner, lineage_reader=lineage_reader, failed_reader=failed_reader,
+        inventory_reader=inventory_reader,
+    )
+
 
 def main():
     env = dict(os.environ)

@@ -121,7 +121,7 @@ def validate_publication(execution, engine, name, target, *, expected_artifact=a
 
 
 @dataclass(frozen=True)
-class IDWPublicationMatrix:
+class COGPublicationMatrix:
     failure_target: str
     successes: int
     rejections: int
@@ -131,24 +131,24 @@ class IDWPublicationMatrix:
     terminal_responses: int
 
 
-def run_protected_idw_scenario(repository, env, client, *, fixture, matrix, definition,
+def run_protected_cog_scenario(repository, env, client, *, fixture, matrix, definition, node_id, operator_id,
                                expected_lineage, case_inputs, check_physical, entry_parameters,
                                causes, messages, physical_runner, lineage_reader, failed_reader,
                                inventory_reader):
     suite = fixture.SUITE
     env = dict(env); started = time.monotonic(); budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
-    if not math.isfinite(budget) or budget != 600: raise SuiteError('IDW business budget must be exactly 600 seconds')
+    if not math.isfinite(budget) or budget != 600: raise SuiteError('COG business budget must be exactly 600 seconds')
     source_expiry = (datetime.now(timezone.utc) + timedelta(seconds=budget)).replace(microsecond=0)
     def cleanup_remaining():
         left = budget-(time.monotonic()-started)
-        if left <= 0: raise SuiteError('IDW business budget exhausted')
+        if left <= 0: raise SuiteError('COG business budget exhausted')
         return left
     def remaining():
         left = cleanup_remaining()-50
-        if left <= 0: raise SuiteError('IDW business budget exhausted')
+        if left <= 0: raise SuiteError('COG business budget exhausted')
         return left
     client = BudgetClient(client, remaining); directory = Path(env['ADDP_ONLINE_ARTIFACT_DIR']); directory.mkdir(parents=True, exist_ok=True)
-    responses = directory/(fixture.PREFIX.removeprefix('raster-interpolate-')+'-terminal-responses')
+    responses = directory/(fixture.PREFIX.removeprefix('raster-').removeprefix('interpolate-')+'-terminal-responses')
     responses.mkdir()
     stages = []; primary = cleanup_error = report = publication = None
     def progress(status):
@@ -163,7 +163,7 @@ def run_protected_idw_scenario(repository, env, client, *, fixture, matrix, defi
         principal = int(identity['principal_id'])
         publication = sampling.SamplingFilePublication(env, client, tenant, principal, engine, directory, remaining, cleanup_remaining, fixture, result_format="tiff")
         scan = publication.prepare(scopes, expires_at=source_expiry)
-        items = {name: support.find_fixture_item(client, engine, name, 'IDW source') for name in fixture.SOURCES}
+        items = {name: support.find_fixture_item(client, engine, name, 'COG source') for name in fixture.SOURCES}
         sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
         source_scan_identity = base.validate_scan(raster.wait_execution(publication.issuer, 'meta', scan, remaining()), scan, None, tenant, int(publication.grants.operator), engine)
         source_snapshots = {name: publication.meta_snapshot(item['id'], name, 'basic') for name, item in items.items()}
@@ -250,7 +250,7 @@ def run_protected_idw_scenario(repository, env, client, *, fixture, matrix, defi
                 parameter = entry_parameters.get(problem)
                 if parameter is not None:
                     raw = base.reject_workflow_parameter(
-                        client, runtime, dag, 'interpolate', parameter, language, min(180, max(1, int(remaining())))
+                        client, runtime, dag, node_id, parameter, language, min(180, max(1, int(remaining())))
                     )
                     inventory_reader(env, tenant, known_executions)
                     remaining()
@@ -263,14 +263,14 @@ def run_protected_idw_scenario(repository, env, client, *, fixture, matrix, defi
                     publication.approve(identifier, 'outputs/'+dag['tasks'][-1]['params']['target_name'])
                     execution = base.archive_develop_terminal(client, identifier, remaining(), responses, f'failed-{problem}-{language}-develop', expected='failed'); current(execution, identity, identifier, dag, runtime, language, 'failed')
                     details = obj(execution.get('error_details'), 'Develop error details')
-                    diagnostic = raster.surface_node_diagnostic(dag, 'interpolate', 'raster_interpolate_idw', causes[problem])
+                    diagnostic = raster.surface_node_diagnostic(dag, node_id, operator_id, causes[problem])
                     if (details.get('category') != 'execution_failed' or details.get('code') != 'develop.workflow.invalid_params'
                         or encoded(details.get('diagnostic')) != encoded(diagnostic)):
                         raise SuiteError('wrong exact failure task/cause')
                     cause = messages[problem][language == 'en']
                     failed_identity = failed_reader(env, identifier, tenant, principal, dag, expected_message=cause)
                     if failed_identity.get('localized_message_matches') is not True:
-                        raise SuiteError('stored IDW node message differs from its submitted language')
+                        raise SuiteError('stored raster node message differs from its submitted language')
                     remaining()
                     readonly.no_publication(execution)
                     monitor_response = client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier, (200,))
@@ -348,14 +348,15 @@ def run_protected_idw_scenario(repository, env, client, *, fixture, matrix, defi
     if report['elapsed_ms'] > 600000: raise SuiteError('business budget exceeded')
     return report
 
-MATRIX = IDWPublicationMatrix('base.cog.tif', successes=16, rejections=36, entry_rejections=4, full_checks=712, physical_calls=53, terminal_responses=96)
+MATRIX = COGPublicationMatrix('base.cog.tif', successes=16, rejections=36, entry_rejections=4, full_checks=712, physical_calls=53, terminal_responses=96)
 
 
 def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_reader=lineage.read_current,
                  *, failed_reader=lineage.read_failed_execution,
                  inventory_reader=lineage.check_execution_inventory):
-    return run_protected_idw_scenario(
+    return run_protected_cog_scenario(
         repository, env, client, fixture=fixture, matrix=MATRIX, definition=definition,
+        node_id='interpolate', operator_id='raster_interpolate_idw',
         expected_lineage=expected_lineage, case_inputs=case_inputs, check_physical=check_physical,
         entry_parameters=ENTRY_PARAMETERS, causes=CAUSES, messages=MESSAGES,
         physical_runner=physical_runner, lineage_reader=lineage_reader, failed_reader=failed_reader,

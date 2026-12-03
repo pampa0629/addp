@@ -281,7 +281,7 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 ## 点数据IDW插值独立 Hosted 验收
 
-四套 IDW 使用 NFS GeoPackage 点源和自包含 NFS TIFF 模板，同一受控执行按完整 DataItem 逐源封存，`raster_save` 的新建 COG 目标走独立批准、无覆盖提交和正式扫描。混合执行实现固定于 `617135d3`，Linux 与数据库门禁已通过。四套普通用户 Hosted 仍须沿原授权范围，逐套实测目标批准、发布回执和本次血缘。[受控文件授权](../../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写) · [固定 Linux 全量](https://github.com/pampa0629/addp/actions/runs/46227028155/job/141234288084)及 [IAM／Develop 数据库门禁](https://github.com/pampa0629/addp/actions/runs/46227028104)
+四套 IDW 使用 NFS GeoPackage 点源和自包含 NFS TIFF 模板，同一受控执行按完整 DataItem 逐源封存，`raster_save` 的新建 COG 目标走独立批准、无覆盖提交和正式扫描。混合执行实现固定于 `617135d3`，Linux 与数据库门禁已通过。隔离准备账号仅为本轮自有文件首扫和签发限时授权，普通用户沿用原 12 项权限。四套继续沿原矩阵及 600 秒预算，待 Hosted 实测批准、成果初始读授权、双源血缘及逐笔撤权。[受控文件授权](../../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写) · [固定 Linux 全量](https://github.com/pampa0629/addp/actions/runs/46227028155/job/141234288084)及 [IAM／Develop 数据库门禁](https://github.com/pampa0629/addp/actions/runs/46227028104)
 
 固定 `196045b2f` 的本地私有 Runtime 进程实际保存 72 份 COG（基础 16、最少支撑点 16、最近 N 点 16、距离幂次 24）。独立期望核对全部 15,563 个输出像元及掩膜、网格、CRS 和概览，保存声明的大小逐件等于原件字节数。其中基础 IDW 的 16 份原件另经候选夹具离线复读 712 次，逐次核对全部像元、掩膜、概览、大小和 SHA-256。普通用户的目标批准、正式扫描与执行血缘仍需 Hosted 实测。
 

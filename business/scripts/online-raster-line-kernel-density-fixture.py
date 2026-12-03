@@ -27,7 +27,7 @@ class FixtureError(RuntimeError):pass
 def command(args,**kwargs):return subprocess.run(args,check=True,capture_output=True,text=True,timeout=150,**kwargs).stdout.strip()
 if sys.argv[1:2]!=['--worker']:
  sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
- from scripts.utils.online_nfs_fixture import NFSExport,FixtureError,run_runtime_worker
+ from scripts.utils.online_nfs_fixture import NFSExport,FixtureError,run_private_publication_oracle
  import importlib
  archive_files=importlib.import_module('business.scripts.online-raster-zonal-percentile-fixture').archive_files
 
@@ -35,8 +35,8 @@ def encoded(value):return (json.dumps(value,allow_nan=False,sort_keys=True)+'\n'
 def digest(path):
  if path.is_symlink()or not path.is_file()or path.stat().st_size<=0:raise FixtureError('positive ordinary file required')
  return {'size_bytes':path.stat().st_size,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
-def guard(env=os.environ):return NFSExport(PREFIX,command).guard(env)
-def owned_root(secret):return NFSExport(PREFIX,command).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+def guard(env=os.environ):return NFSExport(PREFIX,command, publication_staging=True).guard(env)
+def owned_root(secret):return NFSExport(PREFIX,command, publication_staging=True).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
 def raster_spec(name):
  if name not in RASTERS:raise FixtureError('unknown template')
  return {'shape':(2,515)if name=='rectangular.tif'else(515,2)if name=='sheared.tif'else(1,6)if name=='profile.tif'else(9,9),
@@ -207,7 +207,13 @@ def verify(root,names,expectations):
  from osgeo import gdal,osr
  from osgeo_utils.samples.validate_cloud_optimized_geotiff import validate
  if len(set(names))!=len(names)or any(n not in CASES for n in names):raise FixtureError('unknown output inventory')
- if {p.name for p in root.iterdir()}!={*SOURCES,'outputs','.addp-online-owner',ORACLE}or {p.name for p in(root/'outputs').iterdir()}!=set(names):raise FixtureError('unexpected private file or output')
+ allowed={*SOURCES,'outputs','.addp-online-owner',ORACLE}
+ stage=root/'.addp-publication'
+ if stage.exists():
+  if stage.is_symlink() or not stage.is_dir() or stage.stat().st_uid!=root.stat().st_uid or stage.stat().st_mode & 0o7777 != 0o700 or any(stage.iterdir()):
+   raise FixtureError('publication staging must be owned, private and empty')
+  allowed.add(stage.name)
+ if {p.name for p in root.iterdir()}!=allowed or {p.name for p in(root/'outputs').iterdir()}!=set(names):raise FixtureError('unexpected private file or output')
  records={}
  result={'sources':verify_sources(root),'targets':{},'full_cog_checks':len(names),'full_source_pixels_verified':True,'full_source_vectors_verified':True}
  for name in names:
@@ -272,12 +278,12 @@ def worker(action, root, names):
     if action == 'oracle': result['expectations'] = expectations
     return result
 
-def runtime_worker(action, root, names=()): return run_runtime_worker(command, RUNTIME, SUITE, Path(__file__), action, root, names)
+def runtime_worker(action, root, names=()): return run_private_publication_oracle(command, RUNTIME, SUITE, Path(__file__), action, root, names)
 
 
 def main(action):
     secret = guard()
-    if action in {'start', 'stop'}: return NFSExport(PREFIX, command).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+    if action in {'start', 'stop'}: return NFSExport(PREFIX, command, publication_staging=True).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root = owned_root(secret); state = secret/(PREFIX+'-source.json')
     args = sys.argv[2:]; script_sha=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if action=='oracle':args=[script_sha]

@@ -6,9 +6,10 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-import uuid
 from unittest.mock import patch
 m = importlib.import_module('scripts.test.raster-interpolate-idw-max-points-persistence-online')
+idw_tests = importlib.import_module('scripts.test.raster-interpolate-idw-persistence-online_test')
+from datetime import datetime, timedelta, timezone
 
 def artifact(name):
     spec=m.fixture.artifact_expectation(name)
@@ -28,119 +29,32 @@ def physical(repository,env,action,names,timeout):
  sources={n:{'size_bytes':4096,'sha256':hashlib.sha256(n.encode()).hexdigest()}for n in m.fixture.SOURCES}
  flags=('cog_valid','full_pixel_and_mask_verification','independent_scalar_oracle_verified','template_mask_ignored_verified','nearest_overviews_verified','legal_zero_verified','minimum_support_verified','nearest_support_verified')
  targets={n:{'size_bytes':256,'sha256':hashlib.sha256(n.encode()).hexdigest(),'overview_count':m.fixture.overview_count(n),'has_overviews':bool(m.fixture.overview_count(n)),**{k:True for k in flags}}for n in names}
- result={'actual_control_pairs_verified':[list(pair)for pair in m.fixture.CONTROLS if all(n in names for n in pair)],'sources':sources,'targets':targets,'full_cog_checks':len(names),'runtime_workspaces_removed':True,'full_source_pixels_verified':True,'full_source_vectors_verified':True,'oracle_sha256':'a'*64,
+ result={'actual_control_pairs_verified':[list(pair)for pair in m.fixture.CONTROLS if all(n in names for n in pair)],'sources':sources,'targets':targets,'full_cog_checks':len(names),'runtime_workspaces_removed':True,'publication_staging_empty':True,'runtime_business_mounts':0,'full_source_pixels_verified':True,'full_source_vectors_verified':True,'oracle_sha256':'a'*64,
   'archived_oracle':{m.fixture.ORACLE:{'path':'raster-interpolate-idw-max-points-oracle/'+m.fixture.ORACLE,'size_bytes':2048,'sha256':'a'*64}},
   'archived_sources':{n:{'path':'raster-interpolate-idw-max-points-sources/'+n,**v}for n,v in sources.items()},
   'archived_cogs':{n:{'path':'raster-interpolate-idw-max-points-cogs/'+n,**{k:v[k]for k in('size_bytes','sha256')}}for n,v in targets.items()}}
  if action=='oracle':result['expectations']=expectations()
  return result
 
-def diagnostic(repository, env, identifier, problem, language, timeout):
-    return {'execution_id': identifier, 'task': 'interpolate', 'problem': problem, 'language': language,
-            'exact_cause': m.MESSAGES[problem][language == 'en'], 'source': 'develop_runtime_log'}
-
-class Client:
-    entry_fault = None
-    timeout = 30
-    mutation = None
-    added_scan = False
-    added_edge = False
-    rewrite = False
-    scan_fault = False
+class Client(idw_tests.Client):
     def __init__(self):
-        self.scans, self.executions, self.scan_parents = [], {}, {}
-        self.items = {name: {'id': i+10, 'full_name': name, 'item_type': 'file', 'size_bytes': 4096, 'fingerprint': name, 'scanned_at': 'now'} for i,name in enumerate(m.fixture.SOURCES)}
-    def locators(self): return {n: f'addp://engine/3/path/{n}?type=file&item_id={self.items[n]["id"]}' for n in m.fixture.SOURCES}
-    def request(self, method, path, expected, body=None, headers=None):
-        if path.endswith('/auth/context'):
-            data = {'principal': {'id':33,'type':'user'}, 'context': {'type':'tenant','tenant_id':'2'}, 'token': {'type':'first_party_access_token'},
-                    'authorization': {'role_assignments': [{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
-        elif path.endswith('/scan/run/manual'):
-            assert body['targets'] == [f'addp://engine/3/path/{n}?type=file' for n in m.fixture.SOURCES]
-            self.scans.append('source-scan'); self.scan_parents['source-scan'] = None; data = {'execution_id':'source-scan'}
-        elif '/meta/executions/' in path:
-            identifier = path.rsplit('/',1)[-1]
-            data = {'execution_id':identifier,'parent_execution_id':self.scan_parents[identifier],'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':33,'scan_context':{'engine_id':4 if self.scan_fault else 3}}
-        elif path.endswith('/workflow-engines'): data = [{'id':7,'engine_type':'geopython_workflow','connection_status':'online'}]
-        elif path.endswith('/engines/3/items'): data = list(self.items.values())
-        elif '/meta/items/' in path: data = next(copy.deepcopy(v) for v in self.items.values() if v['id'] == int(path.rsplit('/',1)[-1]))
-        elif '/meta/scan/runs?' in path: data = {'total':len(self.scans), 'items':[{'execution_id':n} for n in self.scans]}
-        elif '/meta/lineage/graph?' in path:
-            data = {'truncated':False,'nodes':[], 'edges':[{'status':'active','relation_kind':'derive','execution_id':'bad'}] if self.added_edge and len(self.executions)>16 else []}
-        elif path == '/api/v1/develop/executions' and method == 'POST':
-            dag = body['content']['workflow_definition']; target_name = dag['tasks'][-1]['params']['target_name']; success = target_name in m.fixture.CASES
-            identifier = str(uuid.UUID(int=len(self.executions)+1)); language = headers['Accept-Language']
-            problem = target_name.removeprefix('failed-').removesuffix(f'-{language}.cog.tif')
-            if problem in m.ENTRY_PARAMETERS:
-                assert expected == (400,)
-                index = next(index for index, task in enumerate(dag['tasks']) if task['id'] == 'interpolate')
-                field = f'workflow_definition.tasks[{index}].params.{m.ENTRY_PARAMETERS[problem]}'
-                if language == 'zh-cn':
-                    message = '工作流参数无效，请检查节点参数'
-                    detail = '参数类型与算子声明不符：' + field
-                else:
-                    message = 'Invalid workflow parameters. Review the node parameters'
-                    detail = 'Parameter type differs from the operator declaration: ' + field
-                data = {'error': message, 'error_code': 'invalid_workflow_parameters',
-                        'errors': [{'code': 'parameter_type_invalid', 'path': field, 'message': detail}]}
-                if self.entry_fault == 'execution':
-                    self.executions[identifier] = {}
-                if self.entry_fault == 'scan':
-                    self.scans.append('unexpected-entry-scan')
-                if self.entry_fault == 'path':
-                    data['errors'][0]['path'] += '.other'
-                return SimpleNamespace(status=500 if self.entry_fault == 'http500' else 400, payload=data,
-                                       raw=b'{}' if self.entry_fault == 'raw' else json.dumps(data).encode())
-            assert expected == (200,)
-            data = {'execution_id':identifier,'module':'develop','task_type':'workflow','status':'success' if success else 'failed','triggered_by':33,
-                    'execution_config':{'engine_id':7,'display_language':language,'content':{'workflow_definition':copy.deepcopy(dag)}}, 'error_msg':None if success else 'frozen-'+language,
-                    'error_details':{} if success else {'category':'execution_failed','code':'develop.workflow.invalid_params',
-                        'diagnostic':m.raster.surface_node_diagnostic(dag, 'interpolate', 'raster_interpolate_idw', m.CAUSES[problem])}, 'outputs':{}, 'metadata':{'result':{}}}
-            if success:
-                target = 'addp://engine/3/path/outputs/'+target_name+'?type=file'; scan = 'scan-'+str(len(self.executions)+1)
-                wanted = m.expected_lineage(self.locators(), target_name, target)
-                data['outputs'] = {'save':{'resource':{'locator':target,'type':'file','write_mode':'create'}}}
-                data['metadata'] = {'lineage_facts':{**wanted,'operations':None}, 'result':{'final_result':self.preview(target_name),
-                    'meta_scan_runs':[{'status':'submitted','target_locator':target,'execution_id':scan}]}}
-                self.scans.append(scan); self.scan_parents[scan] = identifier
-                self.items['outputs/'+target_name]=target_item(target_name,1000+len(self.executions))
-            elif self.added_scan: self.scans.append('bad')
-            if self.mutation: self.mutation(data)
-            self.executions[identifier] = copy.deepcopy(data); data = {'execution_id':identifier}
-        elif '/develop/executions/' in path or '/monitor/executions/' in path:
-            data = copy.deepcopy(self.executions[path.rsplit('/',1)[-1]])
-            if self.rewrite and headers and data['status']=='failed': data['error_msg']='rewritten'
-        else: raise AssertionError((method,path,body))
-        return SimpleNamespace(payload=copy.deepcopy(data),raw=json.dumps(data).encode(),status=expected[0])
-    def preview(self,name):return artifact(name)
+        with patch.object(idw_tests, 'm', m):
+            super().__init__()
+
+    def preview(self, name):
+        return artifact(name)
+
 
 class NewHostedWorkflowTest(unittest.TestCase):
     def setUp(self):
         self.work=tempfile.TemporaryDirectory();self.addCleanup(self.work.cleanup);self.root=Path(self.work.name)
         self.env={'ONLINE_SUITE':m.SUITE,'ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_RASTER_INTERPOLATE_IDW_MAX_POINTS_NFS_ENGINE_ID':'3',
-                  'ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600','ADDP_ONLINE_TEST_RUN_ID':'raster-interpolate-idw-max-points-123-1','ADDP_ONLINE_ARTIFACT_DIR':str(self.root/'evidence')}
+                  'GATEWAY_URL':'mock','ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN':'test-issuer','ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600','ADDP_ONLINE_TEST_RUN_ID':'raster-interpolate-idw-max-points-123-1','ADDP_ONLINE_ARTIFACT_DIR':str(self.root/'evidence')}
         self.relations=[]
-    def run_case(self, client=None, worker=physical, diagnostic_runner=diagnostic):
-        client=client or Client()
-        def reader(env, identifier, tenant, principal, dag):
-            assert tenant==2 and principal==33 and identifier in client.executions
-            name=dag['tasks'][-1]['params']['target_name']; target='addp://engine/3/path/outputs/'+name+'?type=file'
-            return m.expected_lineage(client.locators(), name, target)
-        def failed_reader(env, identifier, tenant, principal, dag):
-            saved = client.executions[identifier]
-            assert tenant == 2 and principal == 33 and saved['status'] == 'failed'
-            assert dag == saved['execution_config']['content']['workflow_definition']
-            return {'execution_id': identifier, 'tenant_id': tenant, 'principal_id': principal,
-                    'triggered_by': principal, 'module': 'develop', 'task_type': 'workflow',
-                    'status': 'failed', 'workflow_matches': True}
-        def inventory_reader(env, tenant, execution_ids):
-            if tenant != 2 or sorted(execution_ids) != sorted(client.executions):
-                raise m.SuiteError('entry rejection changed the current Develop execution inventory')
-        def relation(client, source, target, execution, timeout):
-            self.relations.append((source,target,execution));return {'source':source,'target':target,'execution_id':execution}
-        with patch.object(m.raster,'wait_lineage',side_effect=relation):
-            return m.run_scenario(self.root,self.env,client,worker,diagnostic_runner,reader,
-                                  failed_reader=failed_reader,inventory_reader=inventory_reader)
+    def run_case(self, client=None, worker=physical):
+        with patch.object(idw_tests, 'm', m):
+            return idw_tests.IDWWorkflowTest.run_case(self, client or Client(), worker)
+
     def test_full_matrix_16_success_78_failures_1384_checks_and_cleanup(self):
         client=Client();calls=[]
         def worker(*args): calls.append((args[2],list(args[3]))); return physical(*args)
@@ -149,6 +63,18 @@ class NewHostedWorkflowTest(unittest.TestCase):
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),1384)
         self.assertEqual(len(self.relations),32);self.assertTrue(report['oracle_cache_removed'])
         self.assertEqual(report['source_scan_identity']['parent_execution_id'],None)
+        publication=json.loads((self.root/'evidence/raster-interpolate-idw-max-points-publication.json').read_bytes())
+        self.assertEqual(set(publication['source_grants']), set(m.fixture.SOURCES))
+        self.assertEqual({grant['action'] for grant in publication['source_grants'].values()}, {'read'})
+        self.assertEqual({grant['expiry_mode'] for grant in publication['source_grants'].values()}, {'at_time'})
+        expiry, = {grant['expires_at'] for grant in publication['source_grants'].values()}
+        self.assertLessEqual(datetime.fromisoformat(expiry), datetime.now(timezone.utc) + timedelta(seconds=600))
+        self.assertEqual(len(publication['productions']), 16)
+        for production in publication['productions'].values():
+            self.assertEqual(production['grant']['expiry_mode'], 'at_time')
+            self.assertEqual(production['grant']['expires_at'], expiry)
+        self.assertEqual(len(publication['revocations']), 2 * (len(m.fixture.SOURCES) + 16))
+        self.assertFalse(publication['pending'])
         self.assertTrue(all(c['scan_identity']['parent_execution_id']==c['execution_id'] for c in report['cases']))
         entry = [failure for failure in report['failed_parameters'] if failure['rejection_stage'] == 'develop_entry']
         node = [failure for failure in report['failed_parameters'] if failure['rejection_stage'] == 'analysis_node']
@@ -174,7 +100,7 @@ class NewHostedWorkflowTest(unittest.TestCase):
         for fault, error in (
             ('raw', 'original JSON differs'),
             ('http500', 'entry rejection status'),
-            ('path', 'parameter path differs'),
+            ('wrong-path', 'parameter path differs'),
             ('execution', 'changed the current Develop execution inventory'),
             ('scan', 'failed execution added scan'),
         ):
@@ -220,14 +146,17 @@ class NewHostedWorkflowTest(unittest.TestCase):
             actions.append(action)
             if action=='oracle':raise m.SuiteError('first oracle failed')
             raise m.SuiteError('cleanup also failed')
-        with self.assertRaisesRegex(m.SuiteError,'first oracle failed; oracle cleanup also failed'):self.run_case(worker=broken)
+        with self.assertRaisesRegex(m.SuiteError,'first oracle failed; grant or oracle cleanup also failed'):self.run_case(worker=broken)
         self.assertEqual(actions,['oracle','cleanup-oracle'])
     def test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced(self):
         for fault in ('diagnostic','query','scan','edge','identity','parent','budget','cleanup'):
             with self.subTest(fault=fault),tempfile.TemporaryDirectory() as directory:
-                self.env['ADDP_ONLINE_ARTIFACT_DIR']=directory;client=Client();diag=diagnostic;worker=physical;self.env['ADDP_ONLINE_TEST_TIMEOUT_SECONDS']='600'
+                self.env['ADDP_ONLINE_ARTIFACT_DIR']=directory;client=Client();worker=physical;self.env['ADDP_ONLINE_TEST_TIMEOUT_SECONDS']='600'
                 if fault=='diagnostic':
-                    def diag(*args):return {**diagnostic(*args),'task':'wrong'}
+                    def change(value):
+                        if value['status']=='failed':
+                            value['error_details']['diagnostic']['operator']['node_index'] = 1
+                    client.mutation = change
                 elif fault=='query':client.rewrite=True
                 elif fault=='scan':client.added_scan=True
                 elif fault=='edge':client.added_edge=True
@@ -237,7 +166,7 @@ class NewHostedWorkflowTest(unittest.TestCase):
                 else:
                     def worker(*args):return {'oracle_cache_removed':False} if args[2]=='cleanup-oracle' else physical(*args)
                 expected = {'diagnostic':'wrong exact failure', 'query':'query language rewrote', 'scan':'failed execution added scan', 'edge':'failed execution added derived', 'identity':'execution owner', 'parent':'scan identity', 'budget':'exactly 600', 'cleanup':'oracle cleanup proof'}[fault]
-                with self.assertRaisesRegex(m.SuiteError,expected):self.run_case(client,worker,diag)
+                with self.assertRaisesRegex(m.SuiteError,expected):self.run_case(client,worker)
 
     def test_all_source_and_target_meta_snapshots_and_two_inputs(self):
         self.run_case()
@@ -256,7 +185,7 @@ class NewHostedWorkflowTest(unittest.TestCase):
                         if hit:result.payload['scanned_at']='changed'
                     return result
                 client.request=request
-                with self.assertRaisesRegex(m.SuiteError,'metadata changed'):self.run_case(client)
+                with self.assertRaisesRegex(m.SuiteError,'Meta facts identity|metadata changed'):self.run_case(client)
 
     def test_fixed_case_dags_roles_and_complete_preview(self):
         sources={n:n for n in m.fixture.SOURCES}

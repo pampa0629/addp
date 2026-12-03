@@ -27,7 +27,7 @@ def localize(dag,root,target):
 
 @pytest.fixture(scope='module')
 def complete_sources(tmp_path_factory):
- root=tmp_path_factory.mktemp('raster-point-density-weighted');(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('raster-point-density-weighted-123-1')
+ root=tmp_path_factory.mktemp('raster-point-density-weighted');(root/'outputs').mkdir();(root/'.addp-publication').mkdir(mode=0o700);(root/'.addp-online-owner').write_text('raster-point-density-weighted-123-1')
  initial=f.seed(root);expected=json.loads(f.encoded(f.oracle()));(root/f.ORACLE).write_bytes(f.encoded(expected));previews={}
  for name in f.CASES:
   dag=m.definition({n:n for n in f.SOURCES},'parent',name);localize(dag,root,root/'outputs'/name)
@@ -61,6 +61,8 @@ def test_exact_bilingual_failures_publish_nothing_and_remove_workspaces(complete
  node_index,=(i for i,task in enumerate(dag['tasks'],1)if task['id']=='density')
  assert diagnostic['operator']['node_index']==node_index
  assert diagnostic['operator']['operator_id']=='raster_point_density'and 'field'not in diagnostic['operator']
+ if problem not in m.ENTRY_PARAMETERS:
+  assert diagnostic == m.raster.surface_node_diagnostic(dag, 'density', 'raster_point_density', m.CAUSES[problem])
  assert work and all(not w.exists()for w in work)and not target.exists()and list(tmp_path.iterdir())==[]
  assert f.verify(root,list(f.CASES),expected)['sources']==initial['sources']
 
@@ -96,6 +98,7 @@ def test_worker_stdin_frozen_source_run_scope_poison_and_cleanup(tmp_path):
  root.mkdir()
  (root/'outputs').mkdir()
  (root/'.addp-online-owner').write_text(f.PREFIX+'-123-1')
+ (root/'.addp-publication').mkdir(mode=0o700)
  env={**os.environ,'TMPDIR':str(scratch)}
  def call(action,*names):return subprocess.run([sys.executable,'-','--worker',action,str(root),*names],input=script,cwd=tmp_path,env=env,capture_output=True,timeout=90)
  seeded=call('seed');assert seeded.returncode==0,seeded.stderr

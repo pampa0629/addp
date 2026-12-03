@@ -38,6 +38,8 @@ def physical(repository,env,action,names,timeout):
  return result
 
 class Client:
+    node_id = "interpolate"
+    operator_id = "raster_interpolate_idw"
     timeout = 30
     mutation = None
     added_scan = False
@@ -195,7 +197,7 @@ class Client:
             problem = target_name.removeprefix('failed-').removesuffix(f'-{language}.cog.tif')
             if problem in m.ENTRY_PARAMETERS:
                 assert expected == (400,)
-                index = next(index for index, task in enumerate(dag['tasks']) if task['id'] == 'interpolate')
+                index = next(index for index, task in enumerate(dag['tasks']) if task['id'] == self.node_id)
                 parameter = m.ENTRY_PARAMETERS[problem]
                 path = f'workflow_definition.tasks[{index}].params.{parameter}'
                 if language == 'zh-cn':
@@ -219,7 +221,7 @@ class Client:
             data = {'execution_id':identifier,'module':'develop','task_type':'workflow','status':'success' if success else 'failed','triggered_by':33,
                     'execution_config':{'engine_id':7,'display_language':language,'content':{'workflow_definition':copy.deepcopy(dag)}}, 'error_msg':None if success else 'frozen-'+language,
                     'error_details':{} if success else {'category':'execution_failed','code':'develop.workflow.invalid_params',
-                        'diagnostic':m.raster.surface_node_diagnostic(dag, 'interpolate', 'raster_interpolate_idw', m.CAUSES[problem])}, 'outputs':{}, 'metadata':{'result':{}}}
+                        'diagnostic':m.raster.surface_node_diagnostic(dag, self.node_id, self.operator_id, m.CAUSES[problem])}, 'outputs':{}, 'metadata':{'result':{}}}
             if success:
                 target = 'addp://engine/3/path/outputs/'+target_name+'?type=file'; scan = 'scan-'+str(len(self.executions)+1)
                 wanted = m.expected_lineage(self.locators(), target_name, target)
