@@ -106,6 +106,10 @@ System 复用已批准 CDC 任务的 Transfer 投影读取原源表和最新捕�
 - System 从 Transfer 回查任务与代次绑定，按当前可用引擎、冻结指纹、精确源表事实和当前规则裁决。授权失效、身份或定义变化、依赖故障时，本次恢复在返回源库凭据、打开探针连接及发送 Connector `resume` 前结束。区分授权拒绝与暂时无法核验。部分 Grant 失效时，按仍覆盖该表的有效规则裁决。
 - Transfer 和 System 的机器身份只用于认证调用。数据 Worker 继续消费任务代次的 Infra Kafka 数据。采集 Connector 已持有的连接配置有独立生命周期。源授权失效后的运行中捕获与断线重连须用源端或该代次 Kafka 的新增事件验证，目标业务行和目标位点只证明目标写入结果。
 
+**运行中源授权的时限（已确认，运行时执行待验收）**。同一任务、原授权主体、精确源表和捕获代次，最多沿用 System 上一次复核通过的结果 60 秒。已知授权更早到期时，以较早时间为截止。复核超时、依赖故障或进程重启均不得推迟这个截止时间。System 明确拒绝后立即发起停采；只有新的肯定裁决才能延长有效期。
+
+截止时捕获端须停止读取源库，阻止该代次重新连接，保留已提交位点供显式恢复时复核使用。验收须分别覆盖明确拒绝、System 持续不可用、已知提前到期，以及捕获进程重启。分别记录最后一次复核成功时间、授权截止、源端复制会话结束和重新授权后的恢复结果。当前[PostgreSQL 源端观测](https://github.com/pampa0629/addp/actions/runs/47123172137/job/144312336274)仅证实显式恢复被拒，以及撤权后 138 毫秒原复制会话仍活跃。
+
 ### 数据面与捕获约束
 
 1. 当前 CDC source 和 target 均允许 PostgreSQL、MySQL 8.0 或 Oracle native table；target 必须声明完整原子应用能力，一个任务只捕获一张源表。公开 capability 固定声明 `sources=[postgresql,mysql,oracle]`、`targets=[postgresql,mysql,oracle]`、`bootstrap=[initial_snapshot]`、`apply_mode=upsert_delete`。Oracle 支持普通字段和 `MDSYS.SDO_GEOMETRY`，但仍不开放普通业务 LOB；Oracle readiness 必须从 `V$PARAMETER.cluster_database` 得到明确 `FALSE`，`TRUE` 或未知值都在 capture generation 创建前拒绝。多表 connector、无主键表、RAC、ArcGIS SDE 和 Kafka target 均未进入当前实现。
