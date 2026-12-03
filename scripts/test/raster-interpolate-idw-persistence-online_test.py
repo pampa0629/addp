@@ -239,6 +239,29 @@ class NewHostedWorkflowTest(unittest.TestCase):
                 expected = {'diagnostic':'wrong exact failure', 'query':'query language rewrote', 'scan':'failed execution added scan', 'edge':'failed execution added derived', 'identity':'execution owner', 'parent':'scan identity', 'budget':'exactly 600', 'cleanup':'oracle cleanup proof'}[fault]
                 with self.assertRaisesRegex(m.SuiteError,expected):self.run_case(client,worker,diag)
 
+    def test_opposite_language_preserves_failed_execution_and_typed_node_index(self):
+        for changed_field in ('node_index', 'execution_id', 'status'):
+            with self.subTest(changed_field=changed_field), tempfile.TemporaryDirectory() as directory:
+                self.env['ADDP_ONLINE_ARTIFACT_DIR'] = directory
+                client = Client()
+                original_request = client.request
+
+                def request(method, path, expected, body=None, headers=None):
+                    response = original_request(method, path, expected, body, headers)
+                    if method == 'GET' and headers and '/develop/executions/' in path and response.payload['status'] == 'failed':
+                        if changed_field == 'node_index':
+                            operator = response.payload['error_details']['diagnostic']['operator']
+                            operator['node_index'] = float(operator['node_index'])
+                        elif changed_field == 'execution_id':
+                            response.payload['execution_id'] = str(uuid.UUID(int=0))
+                        else:
+                            response.payload['status'] = 'success'
+                        response.raw = json.dumps(response.payload).encode()
+                    return response
+
+                with patch.object(client, 'request', request), self.assertRaisesRegex(m.SuiteError, 'query language rewrote'):
+                    self.run_case(client)
+
     def test_all_source_and_target_meta_snapshots_and_two_inputs(self):
         self.run_case()
         evidence=self.root/'evidence'

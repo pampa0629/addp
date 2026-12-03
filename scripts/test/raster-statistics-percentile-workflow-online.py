@@ -55,6 +55,12 @@ def encoded(value):
     return (json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, indent=2)+'\n').encode()
 
 
+def stored_failure_snapshot(execution):
+    """Compare the same execution across display languages, preserving JSON types."""
+    fields = ('execution_id', 'status', 'error_msg', 'error_details', 'execution_config')
+    return encoded({field: execution[field] for field in fields if field in execution})
+
+
 def immutable(path, raw):
     if path.is_symlink(): raise SuiteError('symlink evidence is forbidden')
     if path.exists():

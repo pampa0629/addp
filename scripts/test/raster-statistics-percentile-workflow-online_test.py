@@ -300,6 +300,20 @@ class StatisticsPercentileWorkflowTest(unittest.TestCase):
         (self.root/receipt['path']).chmod(0o644);(self.root/receipt['path']).write_bytes(b'changed')
         with self.assertRaises(m.SuiteError):m.archive_response(self.root,'response',response)
 
+    def test_stored_failure_snapshot_preserves_json_types_and_field_presence(self):
+        details = {'operator': 'interpolate', 'node_index': 1}
+        saved = {'execution_id': 'run-1', 'status': 'failed', 'error_details': details}
+        snapshot = m.stored_failure_snapshot(saved)
+        reordered = {'node_index': 1, 'operator': 'interpolate'}
+        self.assertEqual(snapshot, m.stored_failure_snapshot({**saved, 'error_details': reordered}))
+        for changed in (
+            {'execution_id': 'run-2'}, {'status': 'success'}, {'error_msg': None},
+            {'error_details': {**details, 'node_index': 1.0}},
+            {'error_details': {**details, 'node_index': True}},
+        ):
+            with self.subTest(changed=changed):
+                self.assertNotEqual(snapshot, m.stored_failure_snapshot({**saved, **changed}))
+
     def test_diagnostic_requires_exact_current_execution_task_cause_and_language(self):
         directory=self.root/'logs/runtime/develop/2026-10-30';directory.mkdir(parents=True)
         cause=m.MESSAGES['percentile_string'][1]

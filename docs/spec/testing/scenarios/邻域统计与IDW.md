@@ -287,7 +287,7 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 同一提交的 [Linux GeoPython 全量](https://github.com/pampa0629/addp/actions/runs/46824193694/job/143265083102)实际通过 22,156 项，141 条警告，耗时 2,567.87 秒。独立 NetCDF 专项通过 109 项，8 条警告，耗时 44.33 秒。双语诊断涉及的 Common Python 通过 644 项和 68 个子测试、跳过 1 项，Common 前端通过 383 项，Go 工作区与 Develop Go 均通过。[同版 CI](https://github.com/pampa0629/addp/actions/runs/46824193694) 的平台一致性作业仍记失败。四套 IDW 和六套点线密度的普通用户 Hosted 仍待逐套核验目标批准、正式扫描和当次执行血缘。
 
-**四套 IDW 共用。** 沿[入口与节点拒绝判据](#邻域参数与专项范围)，节点为 `interpolate`。节点输入拒绝须核 `INVALID_PARAMS`、v3 实际节点／原因／参数和冻结语言。四套共 180 次节点拒绝已用真实 Native 输入逐次核原文、源摘要和零产物。归档原 COG、全源、冻结只读期望、大小／SHA-256、入口原响应和当轮 Develop／Monitor 原终态。达到预期终态时，先归档同一次读取的原始响应，再校验执行身份、诊断与血缘。期望文件名须可归档，绑定本轮，核原字节，拒可写／已变缓存。基础专项另拒重复列。
+**四套 IDW 共用。** 沿[入口与节点拒绝判据](#邻域参数与专项范围)，节点为 `interpolate`。节点输入拒绝须核 `INVALID_PARAMS`、v3 实际节点／原因／参数和冻结语言。切换查询语言后，须返回相同执行 ID 和失败状态，错误原文、诊断、执行配置及其 JSON 类型均须一致。四套共 180 次节点拒绝已用真实 Native 输入逐次核原文、源摘要和零产物。归档原 COG、全源、冻结只读期望、大小／SHA-256、入口原响应和当轮 Develop／Monitor 原终态。达到预期终态时，先归档同一次读取的原始响应，再校验执行身份、诊断与血缘。期望文件名须可归档，绑定本轮，核原字节，拒可写／已变缓存。基础专项另拒重复列。
 
 `raster-interpolate-idw-persistence`，`make test-raster-interpolate-idw-online-runner`。四套沿[共同要求](#邻域与-idw-专项共同要求)，限 4 CPU／2 GiB／无额外 swap。点源、模板分别核内外血缘；模板只供网格及 CRS，隔离数据、NoData、mask、alpha 和 scale-offset。独立 oracle 以原坐标、仿射及 CRS 单位核精确米制距离，禁产品插值、索引或 GDAL 插值。平方反比用 Fraction 穷举，其他幂次见专节。难固定的非法网格、非标准 JSON、混合类型、极限／注入限 Native。
 
