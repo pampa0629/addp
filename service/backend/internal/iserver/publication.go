@@ -126,7 +126,7 @@ func (p Publication) Publish(ctx context.Context, connection plugin.ConnectionIn
 			if !allowed() || component.DisabledInterfaces != "" {
 				return ErrRemoteConflict
 			}
-			return nil
+			return p.waitForWMS(ctx, client, base)
 		}
 		if component.DisabledInterfaces != wmsInterface {
 			return ErrRemoteConflict
@@ -144,8 +144,10 @@ func (p Publication) Publish(ctx context.Context, connection plugin.ConnectionIn
 			}
 		}
 		component.Enabled, component.DisabledInterfaces = true, ""
-		_, err := managerRequest(ctx, client, http.MethodPut, componentURL, component, nil)
-		return err
+		if _, err := managerRequest(ctx, client, http.MethodPut, componentURL, component, nil); err != nil {
+			return err
+		}
+		return p.waitForWMS(ctx, client, base)
 	})
 }
 

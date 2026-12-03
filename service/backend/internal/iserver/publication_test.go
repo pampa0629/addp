@@ -21,6 +21,7 @@ func TestPublishEnablesOnlyAfterPrivateACLReadBack(t *testing.T) {
 			var operations []string
 			var provider mapProvider
 			var component mapComponent
+			wmsMounted := false
 			acl := accessSetting{Type: "PUBLIC"}
 			base := "/iserver"
 			coll := base + "/manager/"
@@ -83,6 +84,17 @@ func TestPublishEnablesOnlyAfterPrivateACLReadBack(t *testing.T) {
 					}
 					operations = append(operations, "enable")
 					write(component)
+				case "GET " + base + "/services/" + publication.Name + "/wms111/China":
+					if !component.Enabled || r.URL.Query().Get("REQUEST") != "GetCapabilities" {
+						t.Error("capabilities requested before enabling the WMS")
+					}
+					operations = append(operations, "read capabilities")
+					if !wmsMounted {
+						wmsMounted = true
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					_, _ = w.Write([]byte(`<WMT_MS_Capabilities><Capability><Layer><Layer><Name>0</Name><LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/></Layer></Layer></Capability></WMT_MS_Capabilities>`))
 				default:
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
@@ -93,13 +105,13 @@ func TestPublishEnablesOnlyAfterPrivateACLReadBack(t *testing.T) {
 			err := publication.Publish(t.Context(), connection)
 			want := []string{"create provider", "create disabled", "read ACL", "set ACL", "read ACL"}
 			if acceptsACL {
-				want = append(want, "enable")
+				want = append(want, "enable", "read capabilities", "read capabilities")
 			}
 			if (err == nil) != acceptsACL || !slices.Equal(operations, want) {
 				t.Fatalf("publish error=%v, operations=%v, want %v", err, operations, want)
 			}
 			if acceptsACL {
-				if err := publication.Publish(t.Context(), connection); err != nil || !slices.Equal(operations, append(want, "read ACL")) {
+				if err := publication.Publish(t.Context(), connection); err != nil || !slices.Equal(operations, append(want, "read ACL", "read capabilities")) {
 					t.Fatalf("resume repeated a remote mutation: %v, %v", err, operations)
 				}
 			}
