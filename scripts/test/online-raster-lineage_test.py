@@ -26,10 +26,11 @@ class RasterLineageTest(unittest.TestCase):
     def collect(self,raw=EXPECTED,public=PUBLIC,reader=None,name='tpi.cog.tif'):
         return m.collect(self.env,'raster-tpi-persistence',IDENTIFIER,name,EXPECTED,{'metadata':{'lineage_facts':copy.deepcopy(public)}},2,33,{'tasks':[]},reader or (lambda *args:copy.deepcopy(raw)))
 
-    def test_point_and_line_sampling_check_the_localized_message_only_as_a_boolean(self):
+    def test_sampling_and_zonal_suites_check_the_localized_message_only_as_a_boolean(self):
         message = '点位栅格采样不能选择alpha作为数据波段'
         result = {**self.value, 'status': 'failed', 'facts': None}
-        for suite in ('raster-sample-points-persistence', 'raster-sample-lines-persistence',
+        for suite in ('raster-sample-points-persistence',
+                      'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
                       'vector-zonal-class-frequency-persistence'):
             env = dict(self.env, ONLINE_SUITE=suite)
             for matches in (True, False):
@@ -45,7 +46,7 @@ class RasterLineageTest(unittest.TestCase):
                     self.assertIn("error_details->>'message' = :'message'", read.call_args.args[1])
                     self.assertEqual(read.call_args.args[2]['message'], message)
         with self.assertRaisesRegex(m.SuiteError, 'scoped raster or zonal fixture'):
-            m.read_failed_execution({**env, 'ONLINE_SUITE': 'raster-sample-points-bilinear-persistence'},
+            m.read_failed_execution({**env, 'ONLINE_SUITE': 'raster-focal-percentile-persistence'},
                                     IDENTIFIER, 2, 33, {'tasks': []}, expected_message=message)
 
     def test_spi_approved_suite_keeps_two_source_internal_and_public_boundaries(self):
