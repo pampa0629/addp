@@ -1,0 +1,135 @@
+import io.airlift.json.JsonCodec;
+
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.Properties;
+import java.util.Set;
+
+import static io.airlift.configuration.ConfigurationLoader.loadPropertiesFrom;
+
+// The launcher consumes the private snapshot checked here. The callback URI
+// identifies these exact System bindings even after a same-name redeployment.
+public final class StaticCatalogDeployment {
+    public record Source(String catalog, long engine_id, long version, String engine_type,
+                         String host, int port, String database, String user) {}
+
+    public static void main(String[] args) {
+        try {
+            prepare();
+        }
+        catch (Exception error) {
+            // Native parser errors may contain a credential-bearing URL.
+            System.err.println(error instanceof BindingMismatch ? error.getMessage() : "invalid static Trino deployment");
+            System.exit(1);
+        }
+    }
+
+    private static void prepare() throws Exception {
+        Path etc = Path.of("/etc/trino");
+        byte[] manifest = Files.readAllBytes(Path.of("/etc/addp-trino/sources.json"));
+        var sources = JsonCodec.listJsonCodec(Source.class).fromJson(manifest);
+        require(!sources.isEmpty(), "empty deployment");
+        Path snapshot = Files.createTempDirectory(Path.of("/dev/shm"), "addp-trino-");
+        Path catalogs = Files.createDirectory(snapshot.resolve("catalog"));
+        var ids = new HashSet<Long>();
+        var aliases = new HashSet<String>();
+        for (Source source : sources) {
+            require(source.engine_id() > 0 && source.version() > 0 && ids.add(source.engine_id()) &&
+                    source.catalog().matches("[a-z][a-z0-9_]*") && aliases.add(source.catalog()), "invalid source registration");
+            String file = source.catalog() + ".properties";
+            Path copy = Files.copy(etc.resolve("catalog").resolve(file), catalogs.resolve(file));
+            var settings = loadPropertiesFrom(copy.toString());
+            String kind = source.engine_type();
+            require(("postgresql".equals(kind) || "mysql".equals(kind)) && kind.equals(settings.get("connector.name")) &&
+                    source.port() > 0 && source.port() <= 65535 && !source.database().isEmpty() &&
+                    !source.user().isEmpty() && !source.user().contains("${") && source.user().equals(settings.get("connection-user")) &&
+                    Set.of("connector.name", "connection-user", "connection-password", "connection-url").containsAll(settings.keySet()),
+                    "unverified connector configuration");
+            URI uri = new URI(settings.get("connection-url").substring("jdbc:".length()));
+            String url = settings.get("connection-url");
+            String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
+            require(url.startsWith("jdbc:" + kind + "://") && uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.host()) &&
+                    uri.getPort() == source.port() && uri.getUserInfo() == null && uri.getFragment() == null &&
+                    expectedPath.equals(uri.getRawPath()) && !source.database().matches(".*[/;%?#].*") &&
+                    (uri.getRawQuery() == null || (kind.equals("postgresql") ? "sslmode=verify-full" : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
+                    "catalog endpoint differs from registered source");
+            verifyLogin(source, url, settings.get("connection-password"));
+        }
+        // Only verified catalogs are present in the directory handed to Trino.
+        try (var entries = Files.list(etc)) {
+            for (Path file : entries.toList()) {
+                if (!Set.of("catalog", "config.properties", "access-control.properties").contains(file.getFileName().toString())) {
+                    Files.createSymbolicLink(snapshot.resolve(file.getFileName()), file);
+                }
+            }
+        }
+        var config = new Properties();
+        config.putAll(loadPropertiesFrom(etc.resolve("config.properties").toString()));
+        require("static".equals(config.getProperty("catalog.management", "static")), "static catalogs required");
+        config.setProperty("catalog.config-dir", catalogs.toString());
+        Path opa = snapshot.resolve("access-control.properties");
+        Path readonly = etc.resolve("readonly.properties");
+        require("read-only".equals(loadPropertiesFrom(readonly.toString()).get("access-control.name")), "read-only control required");
+        config.setProperty("access-control.config-files", opa + "," + readonly);
+        var policy = new Properties();
+        policy.putAll(loadPropertiesFrom(etc.resolve("access-control.properties").toString()));
+        require("opa".equals(policy.getProperty("access-control.name")), "OPA control required");
+        URI base = URI.create(policy.getProperty("opa.policy.uri"));
+        require(base.isAbsolute() && base.getHost() != null && base.getUserInfo() == null &&
+                base.getQuery() == null && base.getFragment() == null, "invalid callback URI");
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(manifest));
+        policy.setProperty("opa.policy.uri", base + "/" + digest);
+        try (var out = Files.newOutputStream(opa)) { policy.store(out, null); }
+        try (var out = Files.newOutputStream(snapshot.resolve("config.properties"))) { config.store(out, null); }
+        System.out.println(snapshot);
+    }
+
+    // Run the identity check on the same JDBC URL and with the same source
+    // account as the connector. It reads no business table.
+    private static void verifyLogin(Source source, String url, String password) throws Exception {
+        boolean postgres = source.engine_type().equals("postgresql");
+        Class.forName(postgres ? "org.postgresql.Driver" : "com.mysql.cj.jdbc.Driver");
+        var credentials = new Properties();
+        credentials.setProperty("user", source.user());
+        if (password != null) {
+            if (password.startsWith("${ENV:") && password.endsWith("}")) {
+                password = System.getenv(password.substring(6, password.length() - 1));
+                require(password != null, "source credential unavailable");
+            }
+            credentials.setProperty("password", password);
+        }
+        credentials.setProperty("connectTimeout", postgres ? "5" : "5000");
+        credentials.setProperty("socketTimeout", postgres ? "5" : "5000");
+        try (var connection = DriverManager.getConnection(url, credentials)) {
+            if (!postgres) {
+                connection.setCatalog(source.database());
+            }
+            try (var statement = connection.createStatement();
+                 var rows = statement.executeQuery(postgres ? "SELECT current_database(), session_user" : "SELECT DATABASE(), CURRENT_USER()")) {
+                require(rows.next() && source.database().equals(rows.getString(1)), "source database identity differs");
+                String account = rows.getString(2);
+                if (!postgres && account != null && account.lastIndexOf('@') >= 0) {
+                    account = account.substring(0, account.lastIndexOf('@'));
+                }
+                require(source.user().equals(account), "source account identity differs");
+            }
+        }
+        catch (SQLException failure) {
+            throw new BindingMismatch("source database login could not be verified");
+        }
+    }
+
+    private static final class BindingMismatch extends Exception {
+        BindingMismatch(String message) { super(message); }
+    }
+
+    private static void require(boolean condition, String message) throws BindingMismatch {
+        if (!condition) { throw new BindingMismatch(message); }
+    }
+}

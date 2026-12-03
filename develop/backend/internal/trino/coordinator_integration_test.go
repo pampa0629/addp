@@ -44,7 +44,15 @@ func TestNativeCoordinatorCallback(t *testing.T) {
 	if block == nil {
 		t.Fatal("invalid fixture certificate")
 	}
-	c, err := NewCoordinator("https://127.0.0.1:8443", &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, cb, sha256.Sum256(block.Bytes))
+	raw, err := os.ReadFile("/proof/sources.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := ReadDeployment(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewCoordinator("https://127.0.0.1:8443", &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, cb, sha256.Sum256(block.Bytes), deployment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +63,9 @@ func TestNativeCoordinatorCallback(t *testing.T) {
 	want := Reads{
 		{"pg_source", "public", "orders"}:          {"id": true, "amount": true, "customer_id": true},
 		{"mysql_source", "addp_test", "customers"}: {"id": true, "label": true},
+	}
+	if s, ok := deployment.Source(Table{"mysql_source", "other_database", "customers"}); ok {
+		t.Fatalf("unexpected MySQL namespace accepted for %s", s.Catalog)
 	}
 	facts, _, err := c.Run(ctx, query, catalogs, nil, 0)
 	if err != nil || !maps.EqualFunc(want, facts, maps.Equal[map[string]bool, map[string]bool]) {

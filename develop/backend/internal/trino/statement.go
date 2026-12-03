@@ -17,7 +17,15 @@ type Reads map[Table]map[string]bool
 // validation expected is nil. Execution only admits columns in the frozen plan.
 // The submitter sends the capability as the addp_phase extra credential and
 // returns Trino's terminal query ID. It must retain rows until delivery checks.
-func (c *Callbacks) Statement(ctx context.Context, certificate [sha256.Size]byte, catalogs []string, expected Reads, submit func(string) (string, error)) (Reads, error) {
+func (c *Callbacks) Statement(ctx context.Context, certificate [sha256.Size]byte, deployment *Deployment, catalogs []string, expected Reads, submit func(string) (string, error)) (Reads, error) {
+	if deployment == nil {
+		return nil, errors.New("missing Trino source deployment")
+	}
+	for _, catalog := range catalogs {
+		if _, ok := deployment.sources[catalog]; !ok {
+			return nil, errors.New("unknown Trino source catalog")
+		}
+	}
 	var lock sync.Mutex
 	var queryID string
 	reads := make(Reads)
@@ -39,6 +47,9 @@ func (c *Callbacks) Statement(ctx context.Context, certificate [sha256.Size]byte
 				return false
 			}
 			table := Table{t.Catalog, t.Schema, t.Name}
+			if _, bound := deployment.Source(table); !bound {
+				return false
+			}
 			approved, ok := expected[table]
 			if expected != nil && !ok {
 				return false
@@ -56,7 +67,7 @@ func (c *Callbacks) Statement(ctx context.Context, certificate [sha256.Size]byte
 		}
 		return false
 	}
-	token, closePhase := c.register(ctx, certificate, func(op, id string, r Resource) bool {
+	token, closePhase := c.register(ctx, certificate, deployment.digest, func(op, id string, r Resource) bool {
 		lock.Lock()
 		defer lock.Unlock()
 		if denied || !allow(op, id, r) {

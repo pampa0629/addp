@@ -3,12 +3,14 @@ package iam
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
+	commonmodels "github.com/addp/common/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -84,6 +86,9 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		if audience != execution.AudienceSpark && audience != execution.AudienceTrino {
 			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
 		}
+	}
+	if (audience == execution.AudienceTrino) != (request.TrinoSources != nil) {
+		return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
 	}
 	if a.Audience != audience || a.SourceType != executionAuthorizationSourceUser || a.TenantID != tenantID ||
 		a.ExecutionID.String() != request.ExecutionID || a.SealedAt == nil || a.RevokedAt != nil ||
@@ -164,7 +169,29 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		} else {
 			engine = engine.Where("version=?", version)
 		}
-		err = engine.Scan(&kind).Error
+		if source, bound := request.TrinoSources[id]; bound {
+			var registered commonmodels.Engine
+			err = engine.Select("engine_type", "connection_info").Take(&registered).Error
+			if err != nil {
+				return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+			}
+			info := plugin.ConnectionInfo(registered.ConnectionInfo)
+			port := plugin.GetInt(info, "port")
+			if port == 0 {
+				enginePlugin, lookupErr := plugin.Get(registered.EngineType)
+				if lookupErr != nil {
+					return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+				}
+				port = enginePlugin.DefaultPort()
+			}
+			if registered.EngineType != source.EngineType || !strings.EqualFold(plugin.GetString(info, "host"), source.Host) ||
+				port != int(source.Port) || plugin.GetString(info, "database") != source.Database || plugin.GetString(info, "user") != source.User {
+				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			}
+			kind = registered.EngineType
+		} else {
+			err = engine.Scan(&kind).Error
+		}
 		if err != nil || kind == "" {
 			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
 		}
@@ -203,6 +230,9 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		}
 	}
 	for _, path := range request.ReadSet.Paths {
+		if source, ok := request.TrinoSources[strconv.FormatUint(uint64(path.EngineID), 10)]; ok && source.EngineType == "mysql" && path.Segments[1].Name != source.Database {
+			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+		}
 		if path.Segments[1].Term != namespaces[path.EngineID] {
 			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
 		}

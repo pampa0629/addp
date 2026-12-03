@@ -362,7 +362,7 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 			t.Run(target+" authorizes all actual sources and observes revocation", func(t *testing.T) {
 				tenantID := uint(tenant)
 				cluster := models.Engine{Name: target + " query source fixture", EngineType: target, TenantID: &tenantID, Version: 2, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"` + target + `-query-grant.invalid","port":7077}`)}
-				mysql := models.Engine{Name: target + " MySQL source fixture", EngineType: "mysql", TenantID: &tenantID, Version: 3, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"` + target + `-mysql-grant.invalid","database":"fixture"}`)}
+				mysql := models.Engine{Name: target + " MySQL source fixture", EngineType: "mysql", TenantID: &tenantID, Version: 3, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": target + "-mysql-grant.invalid", "port": 3306, "database": "fixture", "user": "reader"}, IdentityKey: models.JSONString(`{"host":"` + target + `-mysql-grant.invalid","port":"3306","database":"fixture"}`)}
 				for _, engine := range []*models.Engine{&cluster, &mysql} {
 					if err := db.WithContext(ctx).Table("system.engines").Create(engine).Error; err != nil {
 						t.Fatal(err)
@@ -401,6 +401,12 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 				mysqlID := strconv.FormatUint(uint64(mysql.ID), 10)
 				request := client.DevelopQueryReadRequest{AuthorizationID: strconv.FormatInt(issued.ID, 10), ExecutionID: issued.ExecutionID.String(), EngineID: strconv.FormatUint(uint64(cluster.ID), 10), EngineVersion: "2", SampleCredential: token, ReadSet: set,
 					SourceVersions: map[string]string{strconv.FormatUint(uint64(path.EngineID), 10): strconv.FormatInt(version, 10), mysqlID: "3"}}
+				if target == "trino" {
+					request.TrinoSources = map[string]client.TrinoCatalogSource{
+						strconv.FormatUint(uint64(path.EngineID), 10): {Catalog: "pg_source", EngineType: "postgresql", Host: "fulfillment.invalid", Port: 5432, Database: "fixture", User: "reader"},
+						mysqlID: {Catalog: "mysql_source", EngineType: "mysql", Host: "trino-mysql-grant.invalid", Port: 3306, Database: "fixture", User: "reader"},
+					}
+				}
 				check := func(allowed bool) {
 					t.Helper()
 					result, err := service.CheckDevelopQueryRead(ctx, tenant, request)
@@ -424,6 +430,27 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 					t.Fatal(err)
 				}
 				check(true)
+				if target == "trino" {
+					original := request.TrinoSources
+					request.TrinoSources = nil
+					check(false)
+					request.TrinoSources = original
+					verified := original[mysqlID]
+					for _, change := range []func(*client.TrinoCatalogSource){
+						func(b *client.TrinoCatalogSource) { b.Database = "other_database" },
+						func(b *client.TrinoCatalogSource) { b.Host = "other-instance.invalid" },
+						func(b *client.TrinoCatalogSource) { b.Port++ },
+						func(b *client.TrinoCatalogSource) { b.User = "other_reader" },
+						func(b *client.TrinoCatalogSource) { b.EngineType = "postgresql" },
+					} {
+						changed := verified
+						change(&changed)
+						original[mysqlID] = changed
+						check(false)
+					}
+					original[mysqlID] = verified
+					check(true)
+				}
 				// The target is bound to the issued audience even when all table grants remain valid.
 				other := "spark"
 				if target == other {

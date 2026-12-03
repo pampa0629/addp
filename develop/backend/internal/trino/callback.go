@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -30,6 +31,7 @@ type decision func(operation, queryID string, resource Resource) bool
 type phase struct {
 	ctx         context.Context
 	certificate [sha256.Size]byte
+	deployment  string
 	decide      decision
 }
 
@@ -40,20 +42,21 @@ type Callbacks struct {
 	phases map[string]*phase
 }
 
-func (c *Callbacks) register(ctx context.Context, certificate [sha256.Size]byte, decide decision) (string, func()) {
+func (c *Callbacks) register(ctx context.Context, certificate [sha256.Size]byte, deployment string, decide decision) (string, func()) {
 	key := rand.Text()
 	c.mu.Lock()
 	if c.phases == nil {
 		c.phases = make(map[string]*phase)
 	}
-	c.phases[key] = &phase{ctx, certificate, decide}
+	c.phases[key] = &phase{ctx, certificate, deployment, decide}
 	c.mu.Unlock()
 	return key, func() { c.mu.Lock(); delete(c.phases, key); c.mu.Unlock() }
 }
 
 func (c *Callbacks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.URL.Path != "/v1/trino/allow" || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	deployment, ok := strings.CutPrefix(r.URL.Path, "/v1/trino/allow/")
+	if !ok || len(deployment) != sha256.Size*2 || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		http.NotFound(w, r)
 		return
 	}
@@ -88,7 +91,7 @@ func (c *Callbacks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	p := c.phases[req.Input.Context.Identity.Extra["addp_phase"]]
-	allowed := p != nil && p.ctx.Err() == nil && sha256.Sum256(r.TLS.VerifiedChains[0][0].Raw) == p.certificate && p.decide(req.Input.Action.Operation, req.Input.Context.QueryID, req.Input.Action.Resource)
+	allowed := p != nil && p.deployment == deployment && p.ctx.Err() == nil && sha256.Sum256(r.TLS.VerifiedChains[0][0].Raw) == p.certificate && p.decide(req.Input.Action.Operation, req.Input.Context.QueryID, req.Input.Action.Resource)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
 		Result bool `json:"result"`

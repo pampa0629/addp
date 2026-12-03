@@ -15,23 +15,35 @@ import (
 
 // Coordinator submits one phase credential only to the TLS endpoint of its registered cluster.
 type Coordinator struct {
-	endpoint *url.URL
-	client   *http.Client
-	callback *Callbacks
-	pin      [sha256.Size]byte
+	endpoint   *url.URL
+	client     *http.Client
+	callback   *Callbacks
+	pin        [sha256.Size]byte
+	deployment *Deployment
 }
 
-func NewCoordinator(endpoint string, config *tls.Config, callback *Callbacks, pin [sha256.Size]byte) (*Coordinator, error) {
+func NewCoordinator(endpoint string, config *tls.Config, callback *Callbacks, pin [sha256.Size]byte, deployment *Deployment) (*Coordinator, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" ||
-		u.RawQuery != "" || u.Fragment != "" || config == nil || config.InsecureSkipVerify || callback == nil || pin == ([sha256.Size]byte{}) {
+		u.RawQuery != "" || u.Fragment != "" || deployment == nil || config == nil || config.InsecureSkipVerify || callback == nil || pin == ([sha256.Size]byte{}) {
 		return nil, errors.New("invalid Trino coordinator deployment")
 	}
+	transportTLS := config.Clone()
+	previousVerify := transportTLS.VerifyConnection
+	transportTLS.VerifyConnection = func(state tls.ConnectionState) error {
+		if len(state.VerifiedChains) == 0 || sha256.Sum256(state.VerifiedChains[0][0].Raw) != pin {
+			return errors.New("unregistered Trino coordinator certificate")
+		}
+		if previousVerify != nil {
+			return previousVerify(state)
+		}
+		return nil
+	}
 	client := &http.Client{
-		Transport:     &http.Transport{TLSClientConfig: config.Clone(), IdleConnTimeout: 30 * time.Second},
+		Transport:     &http.Transport{TLSClientConfig: transportTLS, IdleConnTimeout: 30 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &Coordinator{endpoint: u, client: client, callback: callback, pin: pin}, nil
+	return &Coordinator{endpoint: u, client: client, callback: callback, pin: pin, deployment: deployment}, nil
 }
 
 // Result retains the native column types and exact JSON values until the caller
@@ -51,7 +63,7 @@ func (c *Coordinator) Run(ctx context.Context, sql string, catalogs []string, ex
 		sql = "EXPLAIN (TYPE VALIDATE) " + sql
 	}
 	var result Result
-	facts, err := c.callback.Statement(ctx, c.pin, catalogs, expected, func(key string) (queryID string, err error) {
+	facts, err := c.callback.Statement(ctx, c.pin, c.deployment, catalogs, expected, func(key string) (queryID string, err error) {
 		next := c.endpoint.ResolveReference(&url.URL{Path: "/v1/statement"})
 		method := http.MethodPost
 		var body io.Reader = strings.NewReader(sql)

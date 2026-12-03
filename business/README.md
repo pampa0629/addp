@@ -46,6 +46,15 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 在仓库根目录运行 `docker build -t addp-business-trino:484 business/trino`。构建使用同一份固定摘要的双架构 Trino 镜像及其 JDK，替换 PostgreSQL 插件里的命名表读取方法。Java 文件基于上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java)，保留其许可证，源文件原始 SHA-256 为 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`。明细、聚合及联查统一使用 `FROM ONLY`，结果限 PostgreSQL 普通表自身的行。部署者须单独配置只读账号、静态 catalog、协调器 TLS 和 Develop 回调；当前验收范围见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。同一 Dockerfile 由双架构隔离验收构建并取证。
 
+启动时将来源清单只读挂载到 `/etc/addp-trino/sources.json`，Develop 使用同一份清单。每项取自对应 System 引擎登记，例如：
+
+```json
+[{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"postgres","port":5432,"database":"orders","user":"reader"}]
+```
+
+对应的 `/etc/trino/catalog/orders_pg.properties` 指定连接器和 JDBC 地址、连接账号及密码。来源清单只含定位信息。镜像启动时逐项核对连接器、主机、显式端口和账号；PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，Develop 在每次表读取回调中核对数据库名。镜像使用连接器自带的 JDBC 驱动，以实际账号登录并查询当前数据库和账号；两者须与登记一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。改接库时须从当前 System 登记生成新清单并重新部署；与原清单不一致的连接会被拒绝启动。
+
+
 ## StarRocks Business 部署
 
 独立 `-starrocks` profile，不进入 `-all`。使用 Compose 唯一固定的官方 3.5.21 ARM64／amd64 镜像，保留原生单机 FE／BE 和 director；SQL、FE HTTP、BE HTTP 仅绑定回环9031、8031、8041，端口可显式配置，冲突直接失败。`starrocks_fe_data` 与 `starrocks_be_data` 持久卷、固定 hostname 保证重建时不丢失引擎身份。Business 不登记 System 引擎。

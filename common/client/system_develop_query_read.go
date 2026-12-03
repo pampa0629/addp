@@ -14,21 +14,32 @@ import (
 	"github.com/google/uuid"
 )
 
+// TrinoCatalogSource contains only the routing facts from the verified deployment.
+type TrinoCatalogSource struct {
+	Catalog    string `json:"catalog"`
+	EngineType string `json:"engine_type"`
+	Host       string `json:"host"`
+	Port       uint16 `json:"port"`
+	Database   string `json:"database"`
+	User       string `json:"user"`
+}
+
 // DevelopQueryReadRequest carries Provider facts, never a caller-selected
 // permission or principal. ReadSet must be non-nil even for proven empty reads.
 // SampleCredential is used only in the current synchronous sample request;
 // callers must never persist or log it.
 type DevelopQueryReadRequest struct {
-	NotebookSessionID string               `json:"notebook_session_id,omitempty"`
-	AuthorizationID   string               `json:"authorization_id"`
-	ExecutionID       string               `json:"execution_id"`
-	EngineID          string               `json:"engine_id,omitempty"`
-	EngineVersion     string               `json:"engine_version,omitempty"`
-	SourceVersions    map[string]string    `json:"source_versions,omitempty"`
-	ReadSet           *plugin.QueryReadSet `json:"read_set"`
-	Attempt           int                  `json:"attempt,omitempty"`
-	LeaseToken        string               `json:"lease_token,omitempty"`
-	SampleCredential  string               `json:"sample_credential,omitempty"`
+	NotebookSessionID string                        `json:"notebook_session_id,omitempty"`
+	AuthorizationID   string                        `json:"authorization_id"`
+	ExecutionID       string                        `json:"execution_id"`
+	EngineID          string                        `json:"engine_id,omitempty"`
+	EngineVersion     string                        `json:"engine_version,omitempty"`
+	TrinoSources      map[string]TrinoCatalogSource `json:"trino_sources,omitempty"`
+	SourceVersions    map[string]string             `json:"source_versions,omitempty"`
+	ReadSet           *plugin.QueryReadSet          `json:"read_set"`
+	Attempt           int                           `json:"attempt,omitempty"`
+	LeaseToken        string                        `json:"lease_token,omitempty"`
+	SampleCredential  string                        `json:"sample_credential,omitempty"`
 }
 
 func (r DevelopQueryReadRequest) Validate() error {
@@ -90,6 +101,19 @@ func (r DevelopQueryReadRequest) Validate() error {
 			return invalid
 		}
 		seen[string(encoded)] = true
+	}
+	if r.TrinoSources != nil {
+		if r.EngineID == "" || len(r.TrinoSources) == 0 || len(r.TrinoSources) != len(referenced) {
+			return invalid
+		}
+		catalogs := make(map[string]bool, len(r.TrinoSources))
+		for id, source := range r.TrinoSources {
+			if !referenced[id] || r.SourceVersions[id] == "" || (source.EngineType != "postgresql" && source.EngineType != "mysql") ||
+				source.Catalog == "" || catalogs[source.Catalog] || source.Host == "" || source.Database == "" || source.User == "" || source.Port == 0 {
+				return invalid
+			}
+			catalogs[source.Catalog] = true
+		}
 	}
 	if len(r.SourceVersions) > 0 && len(referenced) != len(r.SourceVersions) {
 		return invalid

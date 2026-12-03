@@ -45,7 +45,7 @@ def select_allowed(table):
 class Policy(http.server.BaseHTTPRequestHandler):
     """A fixture for Trino's OPA protocol with no access to ADDP."""
     def do_POST(self):
-        assert self.path == "/allow", self.path
+        assert self.path == "/allow" or re.fullmatch(r"/allow/[0-9a-f]{64}", self.path), self.path
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
         action = payload["action"]
         operation = action["operation"]
@@ -103,6 +103,12 @@ class Probe:
             (catalog / f"{name}.properties").write_text(
                 f"connector.name={plugin}\nconnection-url={url}\nconnection-user=reader\n"
                 f"connection-password={READER}\n", encoding="utf-8")
+        save_json(directory / "sources.json", [
+            dict(catalog="pg_source", engine_id=11, version=2, engine_type="postgresql", host="postgres",
+                 port=5432, database="addp_test", user="reader"),
+            dict(catalog="mysql_source", engine_id=12, version=3, engine_type="mysql", host="mysql",
+                 port=3306, database="addp_test", user="reader"),
+        ])
         (directory / "access-control.properties").write_text(
             "access-control.name=opa\nopa.policy.uri=http://policy:8081/allow\n", encoding="utf-8")
         (directory / "readonly.properties").write_text("access-control.name=read-only\n", encoding="utf-8")
@@ -115,12 +121,14 @@ class Probe:
         save_json(directory / "compose.json", {"services": {
             "postgres": {"image": POSTGRES, "environment": {"POSTGRES_DB": "addp_test", "POSTGRES_PASSWORD": ADMIN},
                          "command": ["postgres", "-c", "logging_collector=on", "-c", "log_destination=jsonlog"]},
+            "pg-twin": {"image": POSTGRES, "environment": {"POSTGRES_DB": "addp_test", "POSTGRES_PASSWORD": ADMIN}},
             "mysql": {"image": MYSQL, "environment": {"MYSQL_DATABASE": "addp_test", "MYSQL_ROOT_PASSWORD": ADMIN}},
             "policy": {"image": PYTHON, "command": ["python", "/probe.py", "--policy"],
                        "volumes": [f"{Path(__file__).resolve()}:/probe.py:ro"]},
             "trino": {"image": TRINO, "ports": ["127.0.0.1::8080"],
                       "volumes": [
                           f"{catalog}:/etc/trino/catalog:ro",
+                          f"{directory / 'sources.json'}:/etc/addp-trino/sources.json:ro",
                           *(f"{directory / item}:/etc/trino/{item}:ro" for item in
                             ("config.properties", "access-control.properties", "readonly.properties")),
                       ]},
@@ -154,6 +162,16 @@ class Probe:
             GRANT USAGE ON SCHEMA public TO reader;
             GRANT SELECT ON orders TO reader;
         """)
+        twin = ["pg-twin", *PG_SQL[1:]]
+        self.wait(lambda: self.ready("pg-twin", "pg_isready", "-h127.0.0.1", "-U", "postgres"),
+                  "second PostgreSQL readiness", 90)
+        self.sql(twin, f"""
+            CREATE TABLE orders (id bigint, customer_id int, amount decimal(38,18), restricted int);
+            CREATE USER reader WITH PASSWORD '{READER}';
+            GRANT SELECT ON orders TO reader;
+        """)
+        self.sql(twin, "INSERT INTO orders VALUES (73,1,1,0)")
+        assert self.sql(twin, "SET ROLE reader; SELECT id FROM public.orders") == "73"
         self.sql(MY_SQL, f"""
             CREATE TABLE customers (id int PRIMARY KEY, label varchar(64));
             INSERT INTO customers VALUES (1, '中文  '), (2, NULL);
@@ -352,6 +370,21 @@ class Probe:
         definition = json.loads(config.read_text())
         definition["services"]["trino"]["image"] = image
         save_json(config, definition)
+        swapped = self.directory / "pg-twin.properties"
+        swapped.write_text((self.directory / "catalog/pg_source.properties").read_text()
+                           .replace("postgres:5432", "pg-twin:5432"))
+        command = ["docker", "compose", "-p", self.project, "-f", str(config), "run", "--rm", "--no-deps",
+                   "-v", f"{swapped}:/etc/trino/catalog/pg_source.properties:ro", "--entrypoint", "java",
+                   "trino", "-cp", "/opt/addp-trino:/usr/lib/trino/lib/*:/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/plugin/mysql/*", "StaticCatalogDeployment"]
+        rejected = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert rejected.returncode != 0 and "catalog endpoint differs" in rejected.stderr, "same-name database admission"
+        swapped.write_text((self.directory / "catalog/pg_source.properties").read_text()
+                           .replace("connection-password=" + READER, "connection-password=unusable-fixture"))
+        bad_login = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert bad_login.returncode != 0 and "source database login could not be verified" in bad_login.stderr
+        assert "unusable-fixture" not in bad_login.stderr
+        save_json(self.output / "deployment.json", {"second_pg_marker": 73, "repointed_catalog_rejected": True,
+                                                   "unverified_login_rejected": True})
         self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
         self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
         def ready():
@@ -437,6 +470,7 @@ class Probe:
                   for arg in ("-v", f"{certs / name}:/proof/{name}:ro")]
         subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
                         "--network", "container:" + container, *mounts,
+                        "-v", f"{self.directory / 'sources.json'}:/proof/sources.json:ro",
                         "-v", f"{binary}:/probe:ro", "-v", f"{self.output}:/evidence", PYTHON,
                         "/probe", "-test.run", "^TestNativeCoordinatorCallback$", "-test.v"], check=True, timeout=90)
 

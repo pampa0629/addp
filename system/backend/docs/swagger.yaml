@@ -1030,6 +1030,10 @@ definitions:
         additionalProperties:
           type: string
         type: object
+      trino_sources:
+        additionalProperties:
+          $ref: '#/definitions/client.TrinoCatalogSource'
+        type: object
     type: object
   client.ExecutionEngineAccessScope:
     properties:
@@ -1283,6 +1287,21 @@ definitions:
         type: string
       source_read_scope:
         $ref: '#/definitions/execution.TransferObjectReadScope'
+    type: object
+  client.TrinoCatalogSource:
+    properties:
+      catalog:
+        type: string
+      database:
+        type: string
+      engine_type:
+        type: string
+      host:
+        type: string
+      port:
+        type: integer
+      user:
+        type: string
     type: object
   configuration.ManagementDeclaration:
     properties:

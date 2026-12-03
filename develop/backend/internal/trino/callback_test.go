@@ -83,7 +83,8 @@ func TestCoordinatorCertificateAndStatementBinding(t *testing.T) {
 	}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	url := "https://" + addr + "/v1/trino/allow"
+	deployment := testDeployment(t)
+	url := "https://" + addr + "/v1/trino/allow/" + deployment.digest
 	if resp, err := makeClient().Get(url); err == nil {
 		resp.Body.Close()
 		t.Fatal("missing client certificate accepted")
@@ -107,19 +108,29 @@ func TestCoordinatorCertificateAndStatementBinding(t *testing.T) {
 	var previous string
 	validate := func(key string) (string, error) {
 		previous = key
+		oldURL := url
+		otherDeployment, err := ReadDeployment([]byte(`[{"catalog":"pg","engine_id":1,"version":3,"engine_type":"postgresql","host":"pg-twin","port":5432,"database":"test","user":"reader"}]`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		url = strings.Replace(url, deployment.digest, otherDeployment.digest, 1)
+		if send(client, key, "ExecuteQuery", "", "{}") {
+			t.Fatal("changed deployment admitted")
+		}
+		url = oldURL
 		if send(otherClient, key, "SelectFromColumns", "v", source) || !send(client, key, "ExecuteQuery", "", "{}") || !send(client, key, "AccessCatalog", "v", `{"catalog":{"name":"pg"}}`) || !send(client, key, "SelectFromColumns", "v", source) {
 			t.Fatal("prepare callback boundary")
 		}
 		return "v", nil
 	}
-	reads, err := cb.Statement(t.Context(), pin, []string{"pg"}, nil, validate)
+	reads, err := cb.Statement(t.Context(), pin, deployment, []string{"pg"}, nil, validate)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if send(client, previous, "SelectFromColumns", "v", source) {
 		t.Fatal("expired preparation capability accepted")
 	}
-	_, err = cb.Statement(t.Context(), pin, []string{"pg"}, reads, func(k string) (string, error) {
+	_, err = cb.Statement(t.Context(), pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
 		if !send(client, k, "SelectFromColumns", "e", source) {
 			t.Fatal("matching execution rejected")
 		}
@@ -135,7 +146,7 @@ func TestCoordinatorCertificateAndStatementBinding(t *testing.T) {
 		{"ExecuteFunction", "e", "{}"},
 		{"SelectFromColumns", "other-query", source},
 	} {
-		_, err := cb.Statement(t.Context(), pin, []string{"pg"}, reads, func(k string) (string, error) {
+		_, err := cb.Statement(t.Context(), pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
 			if !send(client, k, "SelectFromColumns", "e", source) || send(client, k, tc.op, tc.id, tc.resource) {
 				t.Fatalf("unexpected policy decision for %+v", tc)
 			}
@@ -146,7 +157,7 @@ func TestCoordinatorCertificateAndStatementBinding(t *testing.T) {
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	_, err = cb.Statement(ctx, pin, []string{"pg"}, reads, func(k string) (string, error) {
+	_, err = cb.Statement(ctx, pin, deployment, []string{"pg"}, reads, func(k string) (string, error) {
 		cancel()
 		if send(client, k, "SelectFromColumns", "e", source) {
 			t.Fatal("cancelled phase admitted")
@@ -164,4 +175,13 @@ func rootFromDER(t *testing.T, b []byte) *x509.Certificate {
 		t.Fatal(err)
 	}
 	return c
+}
+
+func testDeployment(t *testing.T) *Deployment {
+	t.Helper()
+	d, err := ReadDeployment([]byte(`[{"catalog":"pg","engine_id":1,"version":2,"engine_type":"postgresql","host":"pg","port":5432,"database":"test","user":"reader"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }

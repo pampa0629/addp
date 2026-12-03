@@ -20906,6 +20906,12 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "string"
                     }
+                },
+                "trino_sources": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/client.TrinoCatalogSource"
+                    }
                 }
             }
         },
@@ -21296,6 +21302,29 @@ const docTemplate = `{
                 },
                 "source_read_scope": {
                     "$ref": "#/definitions/execution.TransferObjectReadScope"
+                }
+            }
+        },
+        "client.TrinoCatalogSource": {
+            "type": "object",
+            "properties": {
+                "catalog": {
+                    "type": "string"
+                },
+                "database": {
+                    "type": "string"
+                },
+                "engine_type": {
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "user": {
+                    "type": "string"
                 }
             }
         },

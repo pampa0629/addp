@@ -102,7 +102,7 @@ func TestFulfillmentArbitrationAgainstPostgres(t *testing.T) {
 	}
 	tenantID := uint(tenant.ID)
 	engine := models.Engine{Name: "No business connection", EngineType: "postgresql", TenantID: &tenantID,
-		LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"fulfillment.invalid","database":"fixture"}`)}
+		LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "fulfillment.invalid", "port": 5432, "database": "fixture", "user": "reader"}, IdentityKey: models.JSONString(`{"host":"fulfillment.invalid","port":"5432","database":"fixture"}`)}
 	if err := db.Table("system.engines").Create(&engine).Error; err != nil {
 		t.Fatal(err)
 	}
