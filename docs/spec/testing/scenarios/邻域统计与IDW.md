@@ -281,7 +281,7 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 ## 点数据IDW插值独立 Hosted 验收
 
-四套 IDW 使用 NFS GeoPackage 点源和自包含 NFS TIFF 模板，同一受控执行按完整 DataItem 逐源封存，`raster_save` 的新建 COG 目标走独立批准、无覆盖提交和正式扫描。混合执行实现固定于 `617135d3`，Linux 与数据库门禁已通过。四套 Hosted 仍待适配实际批准、发布回执与本次血缘，继续沿原用例及授权范围。[受控文件授权](../../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写) · [固定 Linux 全量](https://github.com/pampa0629/addp/actions/runs/46227028155/job/141234288084)及 [IAM／Develop 数据库门禁](https://github.com/pampa0629/addp/actions/runs/46227028104)
+四套 IDW 使用 NFS GeoPackage 点源和自包含 NFS TIFF 模板，同一受控执行按完整 DataItem 逐源封存，`raster_save` 的新建 COG 目标走独立批准、无覆盖提交和正式扫描。混合执行实现固定于 `617135d3`，Linux 与数据库门禁已通过。四套普通用户 Hosted 仍须沿原授权范围，逐套实测目标批准、发布回执和本次血缘。[受控文件授权](../../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写) · [固定 Linux 全量](https://github.com/pampa0629/addp/actions/runs/46227028155/job/141234288084)及 [IAM／Develop 数据库门禁](https://github.com/pampa0629/addp/actions/runs/46227028104)
 
 固定 `196045b2f` 的本地私有 Runtime 进程实际保存 72 份 COG（基础 16、最少支撑点 16、最近 N 点 16、距离幂次 24）。独立期望核对全部 15,563 个输出像元及掩膜、网格、CRS 和概览，保存声明的大小逐件等于原件字节数。其中基础 IDW 的 16 份原件另经候选夹具离线复读 712 次，逐次核对全部像元、掩膜、概览、大小和 SHA-256。普通用户的目标批准、正式扫描与执行血缘仍需 Hosted 实测。
 
@@ -294,6 +294,8 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 - **16 成功。** 基础／逆序、精确重合、半径等于／相邻上下浮点、模板外支持、局部无支持、空批、全无效模板、忽略 mask／alpha、矩形跨 512 块、旋转、剪切及两英尺，核合法零负。
 - **18 类／36 拒绝。** 半径零／负／布尔／字符串，缺字段／选活动几何，空值／字符串／不精确 Int64 样本，同值／异值／范围外重复 XY，空几何、LineString、MultiPoint、三维 Point、CRS 异和地理 CRS。入口 4、节点 32。
 - **回读及归档。** 穷举核边界、重合、加权及合法零。先成功链后拒绝，共 712 全检。留 16 原 COG、29 源、48 次执行的 96 份原终态及 4 份入口原件。
+
+基础套件的目标批准、回执、血缘及撤权夹具固定于 `1da3a0718baeecea3df2de64116f7791b88e14aa`。本地 324 项 GeoPython Native 子集通过，基础 IDW Runner 29 项及共用 Online 登记 160 项通过。用 29 份源和 16 份原 COG 回放原件审计，拒绝 10 份被篡改的回执或归档。实际 Hosted 待 CI 协调执行。
 
 ## IDW最少支撑点数独立 Hosted 验收
 
