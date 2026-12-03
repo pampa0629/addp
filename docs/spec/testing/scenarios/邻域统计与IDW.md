@@ -297,6 +297,8 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 基础套件的目标批准、回执、血缘及撤权夹具固定于 `1da3a0718baeecea3df2de64116f7791b88e14aa`。本地 324 项 GeoPython Native 子集通过，基础 IDW Runner 29 项及共用 Online 登记 160 项通过。用 29 份源和 16 份原 COG 回放原件审计，拒绝 10 份被篡改的回执或归档。
 
+同版 Linux Native 执行标准 `make test-geopython-workflow`，全量 22,163 项通过、141 条警告、1,568.26 秒，无失败、跳过或筛除。独立 NetCDF 门禁另有 109 项通过。原始 Job 日志 SHA-256 `7fb9a019e3c607ba6d90a0b5ec7f3e84b0850f026c748578de94768d20bc8c49`。[GeoPython GDAL 日志](https://github.com/pampa0629/addp/actions/runs/47099333169/job/144228627944)
+
 **固定首跑失败。** 同版 `1da3a0718` 的 attempt 1 通过就绪、源夹具生成、隔离身份和 NFS 登记，在血缘观察器准备阶段退出。夹具使用完整 `raster-interpolate-idw` 前缀，观察器按省略 `raster-` 的标识比对。未提交任何业务执行，未生成 COG、正式扫描或双语拒绝证据，基础设施清理零残留。[Job 第 7310 行](https://github.com/pampa0629/addp/actions/runs/47100669497/job/144233280945) · [原始 ZIP](https://github.com/pampa0629/addp/actions/runs/47100669497/artifacts/15717832908)，SHA-256 `37bdf63ea94133dce2aa2cc0d0c893e4632eed3e9fb1f9968e3b4b16adc3af28`。
 
 观察器按四套 IDW 和六套点线密度已登记的完整前缀绑定唯一运行与 attempt。回归复现十套原错误，修复后接受完整标识、拒绝缺前缀标识。原 12 项权限、只读观察范围、600 秒及完整矩阵照旧，修复版 Hosted 待验。
