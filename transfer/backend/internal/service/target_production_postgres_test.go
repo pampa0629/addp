@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"github.com/addp/common/production"
 	"os"
 	"testing"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/addp/common/engine/plugins/postgresql"
 	execution "github.com/addp/common/execution"
 	commonmodels "github.com/addp/common/models"
+	"github.com/addp/common/production"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/repository"
 	"github.com/addp/transfer/internal/testpg"
@@ -74,7 +74,7 @@ func TestIntegrationPostgresProductionMetadataSerialization(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(execution.ContextWithLease(t.Context(), lease), 10*time.Second)
 	defer cancel()
-	locator := "addp://engine/2/path/outdoor/persons?type=table"
+	locator := "addp://engine/2/path/pg_temp/receipt_target?type=table"
 	if err := repository.NewTaskRepository(db).BeginTargetProduction(ctx, lease, locator, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -125,33 +125,71 @@ func TestIntegrationPostgresProductionMetadataSerialization(t *testing.T) {
 			t.Fatal("metadata writer did not finish")
 		}
 	}
+	// The single-connection target session owns this table for the test.
+	if err := waitingDB.Exec("CREATE TEMP TABLE receipt_target (id integer PRIMARY KEY)").Error; err != nil {
+		t.Fatal(err)
+	}
 	writeWhileLocked(func() error {
 		return svc.UpdateExecution(ctx, uint(item.ID), map[string]interface{}{"metadata": commonmodels.JSONMap{"outputs": map[string]interface{}{"row_count": 0}}})
 	}, func(tx *gorm.DB) error {
-		return repository.NewTaskRepository(tx).RecordTargetPreparation(ctx, lease, locator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetRecreated})
+		return repository.NewTaskRepository(tx).RecordTargetPreparation(ctx, lease, locator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetCreated})
 	})
 	sources, err := plugin.NewQueryReadSet(plugin.TabularItemPath(3, "schema", "outdoor", "source"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := waitingDB.Exec("INSERT INTO receipt_target VALUES (1)").Error; err != nil {
+		t.Fatal(err)
+	}
+	var prepared execution.TaskExecution
+	if err := db.First(&prepared, item.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	prior, err := models.DecodeTargetProduction(prepared.Metadata[models.TargetProductionMetadataKey])
+	if err != nil || prior.PreparedAt == nil {
+		t.Fatalf("missing target preparation: %v", err)
+	}
+	// Simulate a 130 ms backwards step only for this connection pool's
+	// standalone clock sample. Lease predicates still use the database clock.
+	commitSample := prior.PreparedAt.Add(-130 * time.Millisecond)
+	clockSample := commitSample
+	if err := db.Callback().Row().Before("gorm:row").Register("test:receipt_clock", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == "SELECT clock_timestamp()" {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("SELECT $1::timestamptz")
+			tx.Statement.Vars = []interface{}{clockSample}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	writeWhileLocked(func() error {
 		return svc.FinishExecution(ctx, uint(item.ID), models.ExecutionStatusSuccess, nil, commonmodels.JSONMap{"lineage_facts": map[string]interface{}{"test": true}})
 	}, func(tx *gorm.DB) error {
-		return repository.NewTaskRepository(tx).RecordTargetCommit(ctx, lease, locator, sources, false, nil, []production.EngineVersion{{EngineID: int64(sources.Paths[0].EngineID), Version: 1}})
+		repo := repository.NewTaskRepository(tx)
+		versions := []production.EngineVersion{{EngineID: int64(sources.Paths[0].EngineID), Version: 1}}
+		if err := repo.RecordTargetCommit(ctx, lease, locator, sources, false, nil, versions); err != nil {
+			return err
+		}
+		clockSample = commitSample.Add(time.Second)
+		return repo.RecordTargetCommit(ctx, lease, locator, sources, false, nil, versions)
 	})
 	var stored execution.TaskExecution
 	if err := db.First(&stored, item.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	record, err := models.DecodeTargetProduction(stored.Metadata[models.TargetProductionMetadataKey])
-	if err != nil || record.Phase != models.TargetProductionCommitted || record.Preparation != plugin.TableTargetRecreated || stored.Status != execution.ExecutionStatusSuccess || stored.Metadata["outputs"] == nil || stored.Metadata["lineage_facts"] == nil {
+	if err != nil || record.Phase != models.TargetProductionCommitted || record.Preparation != plugin.TableTargetCreated || stored.Status != execution.ExecutionStatusSuccess || stored.Metadata["outputs"] == nil || stored.Metadata["lineage_facts"] == nil {
 		t.Fatalf("serialized completion lost facts: record=%+v status=%s error=%v", record, stored.Status, err)
 	}
 	if execution.Observe(&stored).Metadata[models.TargetProductionMetadataKey] != nil {
 		t.Fatal("private production receipt leaked into observation")
 	}
 	receipt, err := svc.ReadProductionReceipt(ctx, uint(item.TenantID), item.ExecutionID)
-	if err != nil || receipt.Attempt != item.Attempt || receipt.Preparation != plugin.TableTargetRecreated || receipt.UserOrigin != nil || receipt.SourceReadSet == nil || receipt.SourceReadSet.Paths[0].Segments[2].Name != "source" {
+	if err != nil || !receipt.CommittedAt.Equal(commitSample) || receipt.Attempt != item.Attempt || receipt.Preparation != plugin.TableTargetCreated || receipt.UserOrigin != nil || receipt.SourceReadSet == nil || receipt.SourceReadSet.Paths[0].Segments[2].Name != "source" {
 		t.Fatalf("persisted production receipt not readable as owner evidence: %+v %v", receipt, err)
+	}
+	var count int
+	if err := waitingDB.Raw("SELECT count(*) FROM receipt_target WHERE id=1").Scan(&count).Error; err != nil || count != 1 {
+		t.Fatalf("committed target rows=%d error=%v", count, err)
 	}
 }

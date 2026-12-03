@@ -30,18 +30,16 @@ func TestDecodeTargetProductionRejectsUnprovenFacts(t *testing.T) {
 			r.Phase = TargetProductionPrepared
 			r.Preparation = plugin.TableTargetCreated
 		},
-		"prepare before start": func(r *TargetProduction) {
+		"zero prepare time": func(r *TargetProduction) {
 			r.Phase, r.Preparation = TargetProductionPrepared, plugin.TableTargetCreated
-			before := now.Add(-time.Second)
-			r.PreparedAt = &before
+			r.PreparedAt = new(time.Time)
 		},
 		"unproven commit": func(r *TargetProduction) {
 			r.Phase, r.Preparation, r.PreparedAt = TargetProductionCommitted, plugin.TableTargetCreated, &now
 		},
-		"commit before prepare": func(r *TargetProduction) {
+		"zero commit time": func(r *TargetProduction) {
 			r.Phase, r.Preparation, r.PreparedAt = TargetProductionCommitted, plugin.TableTargetCreated, &now
-			before := now.Add(-time.Second)
-			r.CommittedAt = &before
+			r.CommittedAt = new(time.Time)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -558,7 +558,7 @@ System 按原回执比对上传者与发起人、完整私有来源、首次 PG 
 
 **原写入证据。** 每目标记录 `pending`（Tenant、执行、attempt、重试来源、目标）、`prepared`（实际准备）、`committed`（完整写入成功）。断连或结果未知须核清原操作，保留 `retry_of_execution_id`，不初始化、重放写入或据现状补证。
 
-私有事实按当前有效 lease 串行写入，锁等待后重核；旧 attempt、普通 metadata 和终态更新不能覆盖。不进入用户详情或 TaskProvider。
+私有事实按当前有效 lease 串行写入，锁等待后重核；旧 attempt、普通 metadata 和终态更新不能覆盖。阶段顺序由持锁更新保证。各阶段保留平台库首次登记该事实时的时钟采样，校时回拨可使后续采样早于前一阶段。相同事实重复登记保留原时间。不进入用户详情或 TaskProvider。
 
 **PG 回执。** `GET /api/v1/transfer/runtime/executions/{execution_id}/production-receipt` 仅同 Tenant 的 `addp-system`／`addp-meta` Service 可用。`transfer.production_receipt.read` 仅属 `tenant.system_runtime`／`tenant.meta_runtime`，不可委托或定制。共享 TransferClient 按原 UUID 收同 attempt 的目标、准备、提交时刻、重试关联及可信人员（若有）。已提交事实独立于父终态；未提交／矛盾无回执，未知人不取 triggered_by。无连接、凭据、内容、期限；用户 DTO、TaskProvider 和 Transfer 的 Meta 权限保持原契约。
 

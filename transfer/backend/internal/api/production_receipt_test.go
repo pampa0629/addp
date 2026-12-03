@@ -113,9 +113,11 @@ func testProductionReceiptRead(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	ids := []string{uuid.NewString(), uuid.NewString()}
 	now := time.Now().UTC()
+	preparedAt := now.Add(-130 * time.Millisecond)
+	committedAt := preparedAt.Add(-130 * time.Millisecond)
 	for index, id := range ids {
 		tenant := 7 + index
-		record := models.TargetProduction{TargetEngineVersion: 1, SchemaVersion: models.TargetProductionSchema, TenantID: tenant, ExecutionID: id, Attempt: 1, TargetLocator: "addp://engine/2/path/outdoor/persons?type=table", Phase: models.TargetProductionCommitted, Preparation: plugin.TableTargetCreated, StartedAt: now, PreparedAt: &now, CommittedAt: &now}
+		record := models.TargetProduction{TargetEngineVersion: 1, SchemaVersion: models.TargetProductionSchema, TenantID: tenant, ExecutionID: id, Attempt: 1, TargetLocator: "addp://engine/2/path/outdoor/persons?type=table", Phase: models.TargetProductionCommitted, Preparation: plugin.TableTargetCreated, StartedAt: now, PreparedAt: &preparedAt, CommittedAt: &committedAt}
 		record.SourceReadSet, _ = plugin.NewQueryReadSet(plugin.TabularItemPath(uint(9007199254740993), "schema", "outdoor", "source"))
 		record.SourceEngineVersions = testSourceVersions(record.SourceReadSet)
 		record.CreatedAndCommitted = true
@@ -145,7 +147,7 @@ func testProductionReceiptRead(t *testing.T, db *gorm.DB) {
 	defer server.Close()
 	consumer := client.NewTransferClient(server.URL, productionReceiptToken("system"))
 	receipt, err := consumer.ReadProductionReceipt(t.Context(), 7, ids[0])
-	if err != nil || receipt.ExecutionID != ids[0] || receipt.UserOrigin != nil || receipt.Preparation != plugin.TableTargetCreated || !receipt.CreatedAndCommitted {
+	if err != nil || receipt.ExecutionID != ids[0] || !receipt.CommittedAt.Equal(committedAt) || receipt.UserOrigin != nil || receipt.Preparation != plugin.TableTargetCreated || !receipt.CreatedAndCommitted {
 		t.Fatalf("shared client receipt=%+v error=%v", receipt, err)
 	}
 	if receipt.SourceReadSet == nil || receipt.SourceReadSet.Paths[0].EngineID != uint(9007199254740993) {

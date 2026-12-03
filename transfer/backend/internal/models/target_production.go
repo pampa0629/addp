@@ -71,13 +71,13 @@ func DecodeTargetProduction(value interface{}) (TargetProduction, error) {
 		if result.Preparation != plugin.TableTargetCreated && result.Preparation != plugin.TableTargetRecreated && result.Preparation != plugin.TableTargetReused {
 			return result, fmt.Errorf("unknown target preparation")
 		}
-		if result.PreparedAt == nil || result.PreparedAt.IsZero() || result.PreparedAt.Before(result.StartedAt) {
+		if result.PreparedAt == nil || result.PreparedAt.IsZero() {
 			return result, fmt.Errorf("invalid preparation time")
 		}
 		if result.Phase == TargetProductionPrepared && result.CommittedAt != nil {
 			return result, fmt.Errorf("prepared production claims commit")
 		}
-		if result.Phase == TargetProductionCommitted && (result.CommittedAt == nil || result.CommittedAt.IsZero() || result.CommittedAt.Before(*result.PreparedAt)) {
+		if result.Phase == TargetProductionCommitted && (result.CommittedAt == nil || result.CommittedAt.IsZero()) {
 			return result, fmt.Errorf("invalid commit time")
 		}
 	default:
