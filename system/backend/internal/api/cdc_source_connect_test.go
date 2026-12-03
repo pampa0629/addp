@@ -55,7 +55,7 @@ func TestCDCSourceConnectReceiver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"expire", "shortened", "clock-skew"} {
+	for _, mode := range []string{"expire", "shortened", "clock-skew", "renew"} {
 		t.Run(mode, func(t *testing.T) {
 			process := exec.CommandContext(t.Context(), "java", "-cp", classpath, "SourceLeaseProbe", publicPath, digest, mode)
 			process.Stderr = os.Stderr
@@ -106,17 +106,35 @@ func TestCDCSourceConnectReceiver(t *testing.T) {
 			if !scanner.Scan() || scanner.Text() != "connected" {
 				t.Fatal("receiver did not open its socket")
 			}
-			if mode == "shortened" {
+			if mode == "shortened" || mode == "renew" {
 				if !scanner.Scan() {
 					t.Fatal("missing renewal challenge")
 				}
-				deadline = time.Now().UTC().Add(800 * time.Millisecond)
-				assertion, err := signer.sign(binding, scanner.Text(), time.Now().UTC(), deadline)
+				firstDeadline := deadline
+				renewedAt := time.Now().UTC()
+				deadline = renewedAt.Add(800 * time.Millisecond)
+				if mode == "renew" {
+					deadline = renewedAt.Add(10 * time.Second)
+				}
+				assertion, err := signer.sign(binding, scanner.Text(), renewedAt, deadline)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if _, err = fmt.Fprintln(in, assertion); err != nil {
 					t.Fatal(err)
+				}
+				if mode == "renew" {
+					// Leave the next request unanswered, as during a System outage.
+					if !scanner.Scan() || scanner.Text() != "awaiting-renewal" {
+						t.Fatal("receiver did not request another renewal")
+					}
+					time.Sleep(time.Until(firstDeadline))
+					if _, err = fmt.Fprintln(in, "check-socket"); err != nil {
+						t.Fatal(err)
+					}
+					if !scanner.Scan() || scanner.Text() != "still-connected" {
+						t.Fatal("original connection failed after its initial deadline")
+					}
 				}
 			}
 			_ = in.Close()

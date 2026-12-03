@@ -48,6 +48,16 @@ public final class SourceLeaseProbe {
                         String shortened = commands.readLine();
                         rejected(() -> lease.accept(shortened));
                     }
+                    if (args[2].equals("renew")) {
+                        System.out.println(lease.challenge());
+                        lease.accept(commands.readLine());
+                        lease.challenge();
+                        System.out.println("awaiting-renewal");
+                        if (!"check-socket".equals(commands.readLine())) throw new AssertionError("Missing socket check");
+                        client.getOutputStream().write(2);
+                        if (peer.getInputStream().read() != 2) throw new AssertionError("Renewed connection lost");
+                        System.out.println("still-connected");
+                    }
                     if (!args[2].equals("verify")) {
                         if (peer.getInputStream().read() != -1) throw new AssertionError("Peer failed to observe close");
                         rejected(factory::createSocket);
