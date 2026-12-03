@@ -228,7 +228,9 @@ case "$1" in
       *"json_build_object"*"addp_online_transfer_binary_target"*)
         printf '%s\n' '{"id":4,"payload_hex":null,"byte_length":null,"is_null":true,"label":"null"}' ;;
       *"json_build_object"*"addp_online_transfer_header_guard"*)
-        echo '{"oid":123,"rows":[{"id":1,"label":"original A"},{"id":2,"label":"original B"}]}' ;;
+        oid='"4294967295"'
+        if [[ "$*" == *'::regclass::oid::bigint'* ]]; then oid=4294967295; fi
+        printf '{"oid":%s,"rows":[{"id":1,"label":"original A"},{"id":2,"label":"original B"}]}\n' "$oid" ;;
       *"to_regclass('public.addp_online_transfer_config_check')"*) echo "${ADDP_TEST_PRECHECK_TARGET_ABSENT:-t}" ;;
       *"information_schema.columns"*"addp_wide"*) echo "${ADDP_TEST_WIDE_COLUMNS:-500}" ;;
       *"differences"*) echo "${ADDP_TEST_WIDE_DIFFERENCES:-0}" ;;
@@ -403,7 +405,7 @@ esac
         proof = self.run_fixture('header-target')
         self.assertEqual(proof.returncode, 0, proof.stderr)
         self.assertEqual(json.loads(proof.stdout), {
-            'oid': 123, 'rows': [{'id': 1, 'label': 'original A'}, {'id': 2, 'label': 'original B'}],
+            'oid': 4294967295, 'rows': [{'id': 1, 'label': 'original A'}, {'id': 2, 'label': 'original B'}],
         })
         self.postgres_state.write_text('another-fixture')
         self.assertNotEqual(self.run_fixture('header-target').returncode, 0)

@@ -581,7 +581,7 @@ PY_DESCRIPTOR
   header-target)
     assert_owned
     postgres_running || fail "source PostgreSQL is not running"
-    postgres_sql -Atc "SELECT json_build_object('oid', 'public.addp_online_transfer_header_guard'::regclass::oid, 'rows', json_agg(row_to_json(t) ORDER BY id)) FROM public.addp_online_transfer_header_guard t"
+    postgres_sql -Atc "SELECT json_build_object('oid', 'public.addp_online_transfer_header_guard'::regclass::oid::bigint, 'rows', json_agg(row_to_json(t) ORDER BY id)) FROM public.addp_online_transfer_header_guard t"
     ;;
   object-facts)
     assert_owned "$minio_container"
