@@ -5,6 +5,7 @@ import importlib
 import json
 import tempfile
 from pathlib import Path
+from threading import Event, Lock
 from types import SimpleNamespace
 import unittest
 import uuid
@@ -81,9 +82,33 @@ class ZonalAreaWeightedStddevWorkflowTest(unittest.TestCase):
             return points.SamplePointsWorkflowTest.run_case(self, client or Client(), worker)
 
     def test_full_matrix_16_success_100_failures_1736_checks_and_cleanup(self):
-        client=self.create_client();calls=[]
-        def worker(*args): calls.append((args[2],list(args[3]))); return physical(*args)
-        report=self.run_case(client,worker)
+        client = self.create_client()
+        calls, graph_reads = [], []
+        first_rejection_physical, first_rejection_graph = Event(), Event()
+        graph_read_lock = Lock()
+        original_source_edges = m.source_edges
+
+        def worker(*args):
+            calls.append((args[2], list(args[3])))
+            if len(calls) == 18:  # One baseline, sixteen saves, then the first rejection.
+                first_rejection_physical.set()
+                self.assertTrue(first_rejection_graph.wait(5))
+            return physical(*args)
+
+        def read_source(transport, identifier):
+            with graph_read_lock:
+                graph_reads.append(identifier)
+                first_rejection = len(graph_reads) == len(m.fixture.SOURCES) + 1
+            if first_rejection:
+                self.assertTrue(first_rejection_physical.wait(5))
+                first_rejection_graph.set()
+            return original_source_edges(transport, identifier)
+
+        with patch.object(m, 'source_edges', side_effect=read_source):
+            report = self.run_case(client, worker)
+        for name in m.fixture.SOURCES:
+            self.assertEqual(graph_reads.count(client.items[name]['id']), 101)
+        self.assertEqual(len(graph_reads), 101 * len(m.fixture.SOURCES))
         self.assertEqual((len(report['cases']),len(report['failed_parameters']),report['full_target_checks'],report['physical_verification_calls']),(16,100,1736,117))
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),1736)
         self.assertEqual(len(self.relations),31);self.assertTrue(report['oracle_cache_removed'])

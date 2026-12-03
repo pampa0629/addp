@@ -1,5 +1,6 @@
 """Single acceptance path for raster-derived GeoPackage persistence."""
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import importlib
@@ -252,6 +253,11 @@ def run_protected_zonal_scenario(repository, env, client, *, fixture, matrix, de
         preparation_scans = [scan, enriched]
         publication.check_scan_inventory(preparation_scans, scans, 'unexpected automatic scan inventory')
         edges = {name: source_edges(client, item['id']) for name, item in items.items()}
+
+        def read_rejected_source(name):
+            # BudgetClient temporarily sets the transport timeout. Keep that state local to this read.
+            return source_edges(BudgetClient(copy.copy(client.client), remaining), items[name]['id'])
+
         known_executions = [case['execution_id'] for case in cases]
         for problem in fixture.FAILURES:
             for language in ('zh-cn', 'en'):
@@ -295,8 +301,15 @@ def run_protected_zonal_scenario(repository, env, client, *, fixture, matrix, de
                     failure.update(rejection_stage='analysis_node', execution_id=identifier,
                                    diagnostic=diagnostic, exact_cause=cause, internal_execution_identity=failed_identity)
                 publication.check_scan_inventory(preparation_scans, scans, 'failed execution added scan')
-                if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
-                native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)
+                # These reads observe one completed rejection. Finish them before the next submission.
+                with ThreadPoolExecutor(max_workers=4) as audits:
+                    physical_audit = audits.submit(physical_runner, repository, env, 'verify', names, remaining())
+                    for name, observed in zip(items, audits.map(read_rejected_source, items), strict=True):
+                        if observed != edges[name]:
+                            raise SuiteError('failed execution added derived lineage')
+                    native = physical_audit.result()
+                remaining()
+                check_physical(native, baseline['sources'], previous, anchor, names)
                 physical_calls += 1; full_checks += len(names)
                 if parameter is None:
                     full_name = publication.unresolved[identifier]
