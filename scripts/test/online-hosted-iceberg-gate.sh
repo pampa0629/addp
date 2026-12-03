@@ -29,7 +29,7 @@ before_online_application_stop() {
     (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online cleanup)
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
-umask 077
+export ADDP_OBSERVABILITY_LOGS_ENABLED=false
 export CONSOLE_URL=http://127.0.0.1:5170 SECURITY_URL=http://127.0.0.1:8194
 export SPARK_WORKFLOW_SHARED_HOST=127.0.0.1
 export ADDP_ONLINE_TEST_RUN_ID="iceberg-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -37,6 +37,7 @@ infra_owned=1
 hosted_start_platform_infra
 fixture_owned=1
 (
+umask 077
 export POLARIS_BOOTSTRAP_SECRET=$(openssl rand -hex 24)
 export POLARIS_DB_PASSWORD=$(openssl rand -hex 24)
 export MINIO_ROOT_USER=iceberg_fixture MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
