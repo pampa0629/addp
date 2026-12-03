@@ -8524,7 +8524,83 @@ def validate_raster_sample_lines(repository: Path, registered: set[str]) -> None
     if any(len(nodes)!=1 or repr(ast.literal_eval(nodes[0]))!=repr(fixed[key])for key,nodes in actual.items()):raise RegistrationError('fixed success/failure matrix changed')
     if any(word in source for word in('operators.raster_compute','gdal.InvGeoTransform','raster_sample_lines(', 'raster_vector_zonal_statistics(')):raise RegistrationError('expected oracle must be independent')
 
-INTERPOLATE_IDW_REQUIRED = {'business/scripts/online-raster-interpolate-idw-fixture.py': ('NFSExport', 'def oracle', 'def verify_sources', 'def oracle_scope', 'source_files', 'fixture_sha256', 'oracle cache became writable', 'np.array_equal(band.ReadAsArray(),a,equal_nan=True)', 'nearest_overviews', "with state.open('xb')"), 'scripts/test/raster-interpolate-idw-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env, tenant, known_executions)', 'failed_reader(env, identifier', 'template_mask_ignored_verified', 'archive_response', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'len(cases) != 16', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'raster.strict_sizes', 'validate_target_item', 'target_metadata_after != target_metadata_before', 'source_metadata_after != before', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_cogs', 'len(failures) != 36', 'full_checks != 712', 'physical_calls != 53'), 'scripts/test/online-hosted-raster-interpolate-idw-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', 'online_raster_lineage.py prepare', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-interpolate-idw-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_interpolate_idw_fixture.py': ('test_sixteen_complete_cogs_independent_oracle_and_raw_archives', 'test_exact_bilingual_failures_publish_nothing_and_remove_workspaces', 'test_real_physical_corruption_and_source_or_extra_files_are_rejected', 'test_archive_existing_bytes_are_not_repaired_or_overwritten', 'test_worker_stdin_frozen_source_run_scope_poison_and_cleanup', 'test_oracle_is_independent_of_product_computation_and_readers'), 'scripts/test/raster-interpolate-idw-persistence-online_test.py': ('test_entry_rejection_requires_original_response_and_no_execution_or_scan', 'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced', 'test_all_fixed_failure_dags_have_two_actual_sources'), 'scripts/utils/online_raster_lineage.py': ("'raster-interpolate-idw-persistence': 'raster-interpolate-idw-lineage'",), 'Makefile': ('test_online_interpolate_idw_fixture.py', '@$(MAKE) test-raster-interpolate-idw-online-runner', 'scripts/test/raster-interpolate-idw-persistence-online_test.py', 'test_interpolate_idw_requires_exact_cog_matrix_budget_and_regressions')}
+INTERPOLATE_IDW_REQUIRED = {'business/scripts/online-raster-interpolate-idw-fixture.py': ('NFSExport',
+                                                               'publication_staging=True',
+                                                               'run_private_publication_oracle',
+                                                               'def oracle',
+                                                               'def verify_sources',
+                                                               'def oracle_scope',
+                                                               'source_files',
+                                                               'fixture_sha256',
+                                                               'oracle cache became writable',
+                                                               'np.array_equal(band.ReadAsArray(),a,equal_nan=True)',
+                                                               'nearest_overviews',
+                                                               "with state.open('xb')"),
+ 'scripts/test/raster-interpolate-idw-persistence-online.py': ('template_mask_ignored_verified',
+                                                               'result_format="tiff"',
+                                                               'archive_develop_terminal',
+                                                               'production basic scan',
+                                                               'expected_message=cause',
+                                                               'publication_staging_empty',
+                                                               'runtime_business_mounts',
+                                                               'archive_response',
+                                                               'validate_target_item',
+                                                               'archived_cogs',
+                                                               "MATRIX = IDWPublicationMatrix('base.cog.tif', successes=16, "
+                                                               'rejections=36, entry_rejections=4, full_checks=712, '
+                                                               'physical_calls=53, terminal_responses=96)',
+                                                               'base.reject_workflow_parameter',
+                                                               'inventory_reader(env, tenant, known_executions)',
+                                                               'failed_reader(env, identifier',
+                                                               'raster.validate_identity',
+                                                               'raster.EDITOR_PERMISSIONS',
+                                                               'remaining()',
+                                                               'budget != 600',
+                                                               'current(execution',
+                                                               'lineage.collect',
+                                                               'lineage.verify_archive',
+                                                               'base.validate_scan',
+                                                               'raster.strict_sizes',
+                                                               'targets_after != target_snapshots',
+                                                               'sources_after != source_snapshots',
+                                                               "for language in ('zh-cn', 'en')",
+                                                               'query language rewrote stored failure',
+                                                               'failed execution added scan',
+                                                               'failed execution added derived lineage',
+                                                               "physical_runner(repository, env, 'cleanup-oracle'",
+                                                               'publication.prepare(scopes, expires_at=source_expiry)',
+                                                               'publication.approve',
+                                                               'publication.produced',
+                                                               'publication.close',
+                                                               'source Grant cleanup was not confirmed before its expiry',
+                                                               'matrix.terminal_responses',
+                                                               'matrix.successes'),
+ 'scripts/test/online-hosted-raster-interpolate-idw-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
+                                                               'start_online_geopython_runtime',
+                                                               'online_raster_lineage.py prepare',
+                                                               '--suite raster-sample-points-persistence',
+                                                               '--wait-protection-owners develop,manager',
+                                                               'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600',
+                                                               'online-raster-interpolate-idw-fixture.py stop',
+                                                               'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
+                                                               'MANAGER_SERVICE_CLIENT_SECRET',
+                                                               '"$RUNTIME_CONTAINER-oracle"'),
+ 'engines/geopython-workflow/test_online_interpolate_idw_fixture.py': ('test_sixteen_complete_cogs_independent_oracle_and_raw_archives',
+                                                                       'test_exact_bilingual_failures_publish_nothing_and_remove_workspaces',
+                                                                       'test_real_physical_corruption_and_source_or_extra_files_are_rejected',
+                                                                       'test_archive_existing_bytes_are_not_repaired_or_overwritten',
+                                                                       'test_worker_stdin_frozen_source_run_scope_poison_and_cleanup',
+                                                                       'test_oracle_is_independent_of_product_computation_and_readers'),
+ 'scripts/test/raster-interpolate-idw-persistence-online_test.py': ('test_entry_rejection_requires_original_response_and_no_execution_or_scan',
+                                                                    'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection',
+                                                                    'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken',
+                                                                    'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced',
+                                                                    'test_all_fixed_failure_dags_have_two_actual_sources'),
+ 'scripts/utils/online_raster_lineage.py': ("'raster-interpolate-idw-persistence': 'raster-interpolate-idw-lineage'",),
+ 'Makefile': ('test_online_interpolate_idw_fixture.py',
+              '@$(MAKE) test-raster-interpolate-idw-online-runner',
+              'scripts/test/raster-interpolate-idw-persistence-online_test.py',
+              'test_interpolate_idw_requires_exact_cog_matrix_budget_and_regressions')}
 
 def validate_interpolate_idw(repository: Path, registered: set[str]) -> None:
     suite = 'raster-interpolate-idw-persistence'
@@ -8536,6 +8612,10 @@ def validate_interpolate_idw(repository: Path, registered: set[str]) -> None:
         or "&& inputs.suite != '"+suite+"'"not in workflow or 'nfs-kernel-server nfs-common'not in job.group('body')
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
+    gate = (repository/'scripts/test/online-hosted-raster-interpolate-idw-gate.sh').read_text()
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
+    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
+        raise RegistrationError('IDW business Runtime must use the default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)

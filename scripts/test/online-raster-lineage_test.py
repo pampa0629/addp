@@ -26,12 +26,13 @@ class RasterLineageTest(unittest.TestCase):
     def collect(self,raw=EXPECTED,public=PUBLIC,reader=None,name='tpi.cog.tif'):
         return m.collect(self.env,'raster-tpi-persistence',IDENTIFIER,name,EXPECTED,{'metadata':{'lineage_facts':copy.deepcopy(public)}},2,33,{'tasks':[]},reader or (lambda *args:copy.deepcopy(raw)))
 
-    def test_sampling_and_zonal_suites_check_the_localized_message_only_as_a_boolean(self):
+    def test_scoped_fixtures_check_the_localized_message_only_as_a_boolean(self):
         message = '点位栅格采样不能选择alpha作为数据波段'
         result = {**self.value, 'status': 'failed', 'facts': None}
         for suite in ('raster-sample-points-persistence',
                       'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
                       'vector-zonal-percentile-persistence',
+                      'raster-interpolate-idw-persistence',
                       'vector-zonal-class-frequency-persistence'):
             env = dict(self.env, ONLINE_SUITE=suite)
             for matches in (True, False):

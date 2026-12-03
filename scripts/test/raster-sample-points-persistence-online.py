@@ -108,8 +108,9 @@ def node_diagnostic(problem, dag):
 
 
 class SamplingFilePublication:
-    def __init__(self, env, consumer, tenant, principal, engine, directory, remaining, cleanup_remaining, fixture_scope):
+    def __init__(self, env, consumer, tenant, principal, engine, directory, remaining, cleanup_remaining, fixture_scope, *, result_format="geopackage"):
         self.fixture = fixture_scope
+        self.result_format = result_format
         issuer = raster.GatewayClient(env['GATEWAY_URL'], env['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'], 30)
         self.issuer = BudgetClient(issuer, remaining)
         self.consumer = consumer
@@ -168,7 +169,8 @@ class SamplingFilePublication:
     def produced(self, identifier, full_name):
         while True:
             self.remaining()
-            grant = self.grants.production_grant(self.engine, full_name, identifier, expires_at=self.source_expiry)
+            grant = self.grants.production_grant(
+                self.engine, full_name, identifier, file_format=self.result_format, expires_at=self.source_expiry)
             if grant is not None:
                 break
             time.sleep(min(0.25, self.remaining()))
@@ -219,7 +221,10 @@ class SamplingFilePublication:
         binding = {'id': item_id, 'tenant_id': self.tenant, 'engine_id': self.engine,
                    'full_name': name, 'item_type': 'file', 'fingerprint': fingerprint,
                    'scanned_depth': depth, 'scanned_at': visible.get('scanned_at')}
-        format_name = 'tiff' if name in self.fixture.RASTERS else 'geopackage'
+        if name.startswith('outputs/'):
+            format_name = self.result_format
+        else:
+            format_name = 'tiff' if name in self.fixture.RASTERS else 'geopackage'
         descriptor = {'layout': 'single', 'format': format_name,
                       'data_type': 'media' if format_name == 'tiff' else 'container'}
         attrs = obj(visible.get('attributes'), 'ordinary User Meta attributes')
@@ -258,7 +263,15 @@ class SamplingFilePublication:
             or type(size) is not int or size <= 0):
             raise SuiteError('point Meta facts identity, scan or size differs')
         facts = {**binding, 'size_bytes': size, 'attributes': {'item': descriptor}}
-        if depth == 'deep':
+        if depth == 'deep' and format_name == 'tiff':
+            for section, group, keys in (
+                ('type_info', 'media', ('width', 'height')),
+                ('format_info', 'tiff', ('profile', 'is_cloud_optimized', 'cog_check_level', 'is_tiled', 'has_overviews')),
+                ('capabilities', 'spatial', ('srid', 'extent')),
+            ):
+                values = obj(obj(raw_attrs.get(section), section).get(group), group)
+                facts['attributes'][section] = {group: {key: values[key] for key in keys}}
+        elif depth == 'deep':
             types = obj(raw_attrs.get('type_info'), 'point GeoPackage type facts')
             children = array(obj(types.get('container'), 'point container facts').get('children'), 'point container children')
             if 'table' in types or 'spatial' in obj(raw_attrs.get('capabilities', {}), 'point file capabilities'):
@@ -279,7 +292,8 @@ class SamplingFilePublication:
             if not any(entry['target'] == self.grants.target(self.engine, full_name, 'nfs')
                        for entry in self.grants.pending):
                 try:
-                    self.grants.production_grant(self.engine, full_name, identifier, expires_at=self.source_expiry)
+                    self.grants.production_grant(
+                        self.engine, full_name, identifier, file_format=self.result_format, expires_at=self.source_expiry)
                 except Exception:
                     unconfirmed.append(identifier)
         self.evidence['unresolved_executions'] = sorted(self.unresolved)

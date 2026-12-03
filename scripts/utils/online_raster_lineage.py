@@ -162,6 +162,7 @@ def read_failed_execution(env, identifier, tenant, principal, workflow, *, expec
         require(env.get('ONLINE_SUITE') in ('raster-sample-points-persistence',
                                          'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
                                          'vector-zonal-percentile-persistence',
+                                         'raster-interpolate-idw-persistence',
                                          'vector-zonal-class-frequency-persistence')
                 and isinstance(expected_message, str) and 0 < len(expected_message.encode()) <= 512,
                 'localized failure comparison requires a scoped raster or zonal fixture')
