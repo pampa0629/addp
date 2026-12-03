@@ -25,6 +25,7 @@ TABLE = "pool_source"
 READER = "pool_reader"
 READERS = (READER, "pool_reader_next")
 PREWARM_READER = "pool_reader_warm"
+LOAD_CASE_LIMITS = {"manager-preview-load": 2, "manager-preview-load-max4": 4}
 PHASES = ("address", "account", "password", "pool")
 LABEL = "addp.online.sql-pool"
 LOCAL_RUN = "ADDP_SQL_POOL_LOCAL_RUN_ID"
@@ -319,6 +320,8 @@ def configure_cold(private, artifacts, run_id):
     previous = json.loads((private / "pool-processes-before-stop.json").read_text())
     operator = client("ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")
     expected = json.loads((private / "pool-expectations.json").read_text())
+    mode = os.environ.get("ADDP_SQL_POOL_CASE", "lifecycle")
+    limit = 2 if mode == "lifecycle" else LOAD_CASE_LIMITS[mode]
     cases = {}
     for sample in expected["cases"]:
         engine = sample["engine_type"]
@@ -326,7 +329,7 @@ def configure_cold(private, artifacts, run_id):
         original = operator.request("GET", path, (200,)).payload
         secret = json.loads((private / f"{engine}-credentials.json").read_text())["warm"]
         info = dict(original["connection_info"], user=PREWARM_READER, password=secret,
-                    pool_initial_conns=2, pool_max_idle_conns=2, pool_max_open_conns=2, pool_prewarm_validation="select_1")
+                    pool_initial_conns=2, pool_max_idle_conns=2, pool_max_open_conns=limit, pool_prewarm_validation="select_1")
         saved = operator.request("PUT", path, (200,), {"version": original["version"], "connection_info": info}).payload
         require(operator.request("POST", path + "/test", (200,)).payload.get("success") is True,
                 "cold-start source connection test failed")
@@ -338,7 +341,8 @@ def configure_cold(private, artifacts, run_id):
         stopped = observe(engine, run_id, PREWARM_READER)
         require(stopped["source_identity"] == sample["source_identity"] and not stopped["active_ids"]
                 and not stopped["statement_counts"], "cold-start source has existing sessions or content reads")
-        cases[engine] = {"engine_id": sample["engine_id"], "version": saved["version"], "stopped": stopped}
+        cases[engine] = {"engine_id": sample["engine_id"], "version": saved["version"], "stopped": stopped,
+                         "pool_max_open": current["connection_info"]["pool_max_open_conns"]}
     (artifacts / "sql-pool-cold-config.json").write_text(json.dumps({
         "run_id": run_id, "before_stop": previous, "cases": cases}))
 
@@ -1163,7 +1167,7 @@ def benchmark_preview(consumer, path, expected_rows):
     return "wrong_sample"
 
 
-def run_preview_load(expected, startup, artifacts):
+def run_preview_load(expected, startup, artifacts, limit):
     consumer = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
     consumer.timeout = 70  # Allow the native 55-second budget to report HTTP 504 first.
     context = consumer.request("GET", "/api/v1/system/auth/context", (200,)).payload
@@ -1175,6 +1179,7 @@ def run_preview_load(expected, startup, artifacts):
         saved = startup["cases"][engine]
         require(saved["engine_id"] == sample["engine_id"] and saved["stopped"]["source_identity"] == sample["source_identity"],
                 "load benchmark source differs from the configured cold-start engine")
+        require(saved["pool_max_open"] == limit, "saved pool limit differs from the requested benchmark")
         path = "/api/v1/manager/preview?" + urlencode({"locator": sample["locator"], "page": 1, "page_size": 20})
         def preview():
             return benchmark_preview(consumer, path, [{"id": 7, "label": sample["sample"]}])
@@ -1201,7 +1206,7 @@ def run_preview_load(expected, startup, artifacts):
                 reads = {key: value - previous.get(key, 0) for key, value in counts.items() if value != previous.get(key, 0)}
                 previous = counts
             report = {"engine": engine, "engine_id": sample["engine_id"], "version": saved["version"],
-                      "source_identity": sample["source_identity"], "pool_max_open": 2, "warm_ids": ids,
+                      "source_identity": sample["source_identity"], "pool_max_open": limit, "warm_ids": ids,
                       "window_seconds": 60, "concurrency": concurrency, "content_reads": reads, **metrics}
             (artifacts / f"manager-preview-load-{engine}-{concurrency}.json").write_text(json.dumps(
                 {"run_id": expected["run_id"], **report, "workers_us": workers}, separators=(",", ":")))
@@ -1209,8 +1214,12 @@ def run_preview_load(expected, startup, artifacts):
             require(metrics["peak_in_flight"] == concurrency and metrics["elapsed_ms"] >= 59_999
                     and metrics["success"] and not metrics["other_errors"],
                     f"{engine} load at {concurrency} had a non-timeout failure or no successful preview")
-            require(set(reads) <= set(ids) and metrics["success"] <= sum(reads.values()) <= metrics["attempts"],
-                    f"{engine} load at {concurrency} did not match content reads on the warmed pool")
+            # With spare open capacity and only two idle slots, later requests can
+            # legitimately use newly created sessions of the dedicated reader.
+            if limit == len(ids) or concurrency == 1:
+                require(set(reads) <= set(ids), f"{engine} load at {concurrency} lost its warmed sessions")
+            require(metrics["success"] <= sum(reads.values()) <= metrics["attempts"],
+                    f"{engine} load at {concurrency} did not match the fixture reader's content reads")
             summary["cases"].append(report)
         require(preview() == "ok", f"{engine} post-load recovery preview failed")
     (artifacts / "manager-preview-load.json").write_text(json.dumps(summary))
@@ -1230,9 +1239,9 @@ def run(private, artifacts):
     require(startup["run_id"] == os.environ["ADDP_ONLINE_TEST_RUN_ID"] and before["manager"] != previous["manager"]
             and all(previous[m] == before[m] for m in ("system", "develop")), "unexpected cold-start process identities")
     mode = os.environ.get("ADDP_SQL_POOL_CASE", "lifecycle")
-    require(mode in ("lifecycle", "manager-preview-load"), "unknown SQL pool case")
-    if mode == "manager-preview-load":
-        run_preview_load(json.loads(source.read_text()), startup, artifacts)
+    require(mode == "lifecycle" or mode in LOAD_CASE_LIMITS, "unknown SQL pool case")
+    if mode in LOAD_CASE_LIMITS:
+        run_preview_load(json.loads(source.read_text()), startup, artifacts, LOAD_CASE_LIMITS[mode])
         require(process_identity() == before, "service restarted during the load benchmark")
         return
     result = subprocess.run(
