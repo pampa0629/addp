@@ -3048,7 +3048,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
 
     def grant_source(names, expires_at=None):
         def remember(engine, request_id, path):
-            source_grants.append((engine, request_id, path))
+            source_grants.append((engine, request_id, path, expires_at))
         REGISTRATION.initialize_exact_record_read_grants(
             preparer, client, tenant, [(pg, 'schema', 'public', name) for name in names],
             scan_preparation=True, cdc_target_approval=True, observe_manager_read=False,
@@ -3056,9 +3056,14 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             on_pending=remember, expires_at=expires_at)
 
     def revoke_sources():
-        for engine, request_id, _ in list(source_grants):
-            mutate(preparer, f'/api/v1/system/engines/{engine}/access_grants/{request_id}/revoke',
-                   {'reason': 'Disposable CDC source authorization acceptance'}, (200, 404))
+        for engine, request_id, _, deadline in list(source_grants):
+            expired = deadline is not None and datetime.now(timezone.utc) >= deadline
+            expected = (409,) if expired else (200, 404)
+            receipt = mutate(preparer, f'/api/v1/system/engines/{engine}/access_grants/{request_id}/revoke',
+                             {'reason': 'Disposable CDC source authorization acceptance'}, expected)
+            if expired:
+                require(receipt.get('error_code') == 'engine_access_grant_expired',
+                        'timed source Grant cleanup did not confirm natural expiry')
             source_grants[:] = [entry for entry in source_grants if entry[1] != request_id]
 
     def phase(name):
@@ -3086,7 +3091,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         checkpoint()
         if kind in CDC_TASK_KINDS:
             source = 'continuous_scan_sibling' if kind == 'cdc-peer' else 'continuous_source'
-            if not any(path['segments'][-1]['name'] == source for _, _, path in source_grants):
+            if not any(path['segments'][-1]['name'] == source for _, _, path, _ in source_grants):
                 grant_source([source])
             approve_cdc_target(preparer, tenant, task_id, pg, task_config(kind, pg, kafka)['target']['name'])
         return task_id
