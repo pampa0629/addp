@@ -135,7 +135,11 @@ class RasterLineageTest(unittest.TestCase):
 
     def test_suites_with_full_raster_prefix_require_the_exact_hosted_run(self):
         for prefix in ('raster-focal-percentiles', 'raster-focal-square-seven',
-                       'raster-sample-points', 'raster-sample-points-bilinear', 'raster-sample-lines'):
+                       'raster-sample-points', 'raster-sample-points-bilinear', 'raster-sample-lines',
+                       'raster-interpolate-idw', 'raster-interpolate-idw-min-points',
+                       'raster-interpolate-idw-max-points', 'raster-interpolate-idw-power',
+                       'raster-point-density', 'raster-point-kernel-density', 'raster-point-density-weighted',
+                       'raster-line-density', 'raster-line-kernel-density', 'raster-line-density-weighted'):
             suite = prefix + '-persistence'
             run_id = prefix + '-123-1'
             env = {**self.env, 'ONLINE_SUITE': suite, 'ADDP_ONLINE_TEST_RUN_ID': run_id}

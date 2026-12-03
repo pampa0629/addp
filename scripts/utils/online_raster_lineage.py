@@ -116,6 +116,11 @@ def boundary(env):
     if suite not in (
         'raster-focal-percentiles-persistence', 'raster-focal-square-seven-persistence', 'raster-sample-points-persistence',
         'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
+        'raster-interpolate-idw-persistence', 'raster-interpolate-idw-min-points-persistence',
+        'raster-interpolate-idw-max-points-persistence', 'raster-interpolate-idw-power-persistence',
+        'raster-point-density-persistence', 'raster-point-kernel-density-persistence',
+        'raster-point-density-weighted-persistence', 'raster-line-density-persistence',
+        'raster-line-kernel-density-persistence', 'raster-line-density-weighted-persistence',
     ):
         prefix = prefix.removeprefix('raster-')
     suffix = env.get('GITHUB_RUN_ID', '') + '-' + env.get('GITHUB_RUN_ATTEMPT', '')
