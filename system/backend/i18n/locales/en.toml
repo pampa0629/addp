@@ -620,3 +620,12 @@ other = "Catalog {{.Catalog}} already occupies {{.Bucket}}/{{.Prefix}}. Choose a
 
 [system.engine.iceberg_grant_conflict]
 other = "An active grant covers storage path {{.Path}}. Resolve it in the storage engine authorization page before retrying."
+
+[system.cdc_source.invalid]
+other = "Invalid CDC source connection request"
+
+[system.cdc_source.denied]
+other = "The current CDC source grant or task binding is no longer valid"
+
+[system.cdc_source.unavailable]
+other = "CDC source authorization could not be verified"

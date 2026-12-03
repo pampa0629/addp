@@ -207,6 +207,9 @@ type CaptureResource struct {
 	SourceDatabase              string                     `gorm:"type:varchar(255);not null" json:"source_database"`
 	SourceSchema                string                     `gorm:"type:varchar(255);not null" json:"source_schema"`
 	SourceTable                 string                     `gorm:"type:varchar(255);not null" json:"source_table"`
+	SourcePrincipalID           int64                      `gorm:"not null;default:0" json:"-"`
+	SourceMembershipID          int64                      `gorm:"not null;default:0" json:"-"`
+	SourceDefinitionHash        string                     `gorm:"type:varchar(64);not null;default:''" json:"-"`
 	SourceSpatialInfo           JSONMap                    `gorm:"type:jsonb;not null;default:'{}'" json:"source_spatial_info,omitempty"`
 	Status                      CaptureStatus              `gorm:"type:varchar(32);not null;index" json:"status"`
 	ConnectorStatus             string                     `gorm:"type:varchar(32)" json:"connector_status,omitempty"`

@@ -660,7 +660,7 @@ def verify_native_preview_metadata_only(authorizer, consumer, tenant_id, engine_
         grants.cleanup()
 
 
-def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, on_pending=None):
+def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, on_pending=None):
     """Prepare precise reads with separate Users and the formal System command."""
     if not isinstance(tenant_id, int) or tenant_id <= 1 or not targets or len(targets) > 200:
         raise RegistrationError('source Grant preparation requires a nondefault Tenant and exact record datasets')
@@ -670,7 +670,7 @@ def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets
         if (not isinstance(engine_id, int) or engine_id <= 0 or namespace_term not in (('database',) if item_term == 'collection' else ('schema', 'database'))
             or not isinstance(namespace, str) or not namespace or not isinstance(table, str) or not table):
             raise RegistrationError('source Grant preparation requires an exact ordinary record target')
-    _, recipient_id = source_grant_participants(authorizer, consumer, tenant_id, scan_preparation=scan_preparation)
+    _, recipient_id = source_grant_participants(authorizer, consumer, tenant_id, scan_preparation=scan_preparation, cdc_target_approval=cdc_target_approval)
     receipts = []
     for engine_id, namespace_term, namespace, table in targets:
         body = {

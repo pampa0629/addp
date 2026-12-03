@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/testpg"
@@ -77,6 +78,35 @@ func TestCaptureRepositoryReusesGenerationAndRejectsStoppedRestart(t *testing.T)
 	}
 }
 
+func TestCaptureRepositoryPersistsOriginalSourceAuthorization(t *testing.T) {
+	db := newTaskRepositoryTestDB(t)
+	createCaptureRepositoryTestTables(t, db)
+	task := createTaskRepositoryTestTask(t, db, 7, "cdc")
+	digest := captureTestDefinitionHash(t, task)
+	subject := client.CDCCaptureSubject{PrincipalID: 40, MembershipID: 41, DefinitionHash: digest}
+	proof := &client.CDCCaptureSourceConnection{EngineID: 12, Provider: "postgresql", Subject: subject}
+	ctx := WithCDCSourceAdmission(t.Context(), CDCSourceAdmission{Connection: proof})
+	identity := CaptureIdentity{
+		TaskID: task.ID, TenantID: task.TenantID, ApplyIdentity: task.ApplyIdentity, DefinitionHash: digest,
+		SourceType: models.CaptureSourcePostgreSQL, SourceIdentity: "addp://engine/12/path/public/orders?type=table",
+		SourceEngineID: 12, SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders",
+		SourceConnectionFingerprint: "fingerprint",
+	}
+	repo := NewCaptureRepository(db)
+	if _, err := repo.BeginGeneration(ctx, identity); err != nil {
+		t.Fatal(err)
+	}
+	proof.Subject.PrincipalID++
+	if _, err := repo.BeginGeneration(ctx, identity); err == nil {
+		t.Fatal("concurrent initial authorization took over an existing capture")
+	}
+	stored, err := repo.GetLatest(t.Context(), task.ID, task.TenantID)
+	if err != nil || stored.SourcePrincipalID != subject.PrincipalID ||
+		stored.SourceMembershipID != subject.MembershipID || stored.SourceDefinitionHash != digest {
+		t.Fatalf("unexpected source subject in the saved generation: %+v %v", stored, err)
+	}
+}
+
 func createCaptureRepositoryTestTables(t *testing.T, db *gorm.DB) {
 	testpg.EnsureCleanupSQLite(t, db)
 	t.Helper()
@@ -96,6 +126,9 @@ func createCaptureRepositoryTestTables(t *testing.T, db *gorm.DB) {
 			source_database TEXT NOT NULL,
 			source_schema TEXT NOT NULL,
 			source_table TEXT NOT NULL,
+			source_principal_id INTEGER NOT NULL DEFAULT 0,
+			source_membership_id INTEGER NOT NULL DEFAULT 0,
+			source_definition_hash TEXT NOT NULL DEFAULT '',
 			source_spatial_info TEXT NOT NULL DEFAULT '{}',
 			status TEXT NOT NULL,
 			connector_status TEXT,

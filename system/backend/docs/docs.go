@@ -12395,6 +12395,80 @@ const docTemplate = `{
                 ]
             }
         },
+        "/runtime/cdc-tasks/{id}/source-connection": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "首次启动核验原用户，恢复时复核登记的授权主体与当前源表读取权 | Verify the originating user at first start and recheck the recorded subject and current source table read grant on resume",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "授权 CDC 源连接 | Authorize a CDC source connection",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前任务和捕获代次绑定 | Current task and capture binding",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCCaptureSourceRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCCaptureSourceConnection"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.engine.read"
+                ]
+            }
+        },
         "/runtime/cdc-tasks/{id}/target-prepare": {
             "post": {
                 "security": [
@@ -20375,6 +20449,64 @@ const docTemplate = `{
                     "$ref": "#/definitions/plugin.EngineCatalogPath"
                 },
                 "rule_version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "client.CDCCaptureSourceConnection": {
+            "type": "object",
+            "properties": {
+                "connection_info": {
+                    "$ref": "#/definitions/github_com_addp_common_models.ConnectionInfo"
+                },
+                "engine_id": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "subject": {
+                    "$ref": "#/definitions/client.CDCCaptureSubject"
+                }
+            }
+        },
+        "client.CDCCaptureSourceRequest": {
+            "type": "object",
+            "required": [
+                "apply_identity",
+                "definition_hash"
+            ],
+            "properties": {
+                "apply_identity": {
+                    "type": "string"
+                },
+                "capture_id": {
+                    "type": "integer"
+                },
+                "definition_hash": {
+                    "type": "string"
+                },
+                "generation": {
+                    "type": "integer"
+                },
+                "user_credential": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.CDCCaptureSubject": {
+            "type": "object",
+            "properties": {
+                "definition_hash": {
+                    "type": "string"
+                },
+                "membership_id": {
+                    "type": "integer"
+                },
+                "principal_id": {
                     "type": "integer"
                 }
             }

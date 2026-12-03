@@ -337,7 +337,7 @@ func scheduledFileSelected(suite string) bool {
 var orchestratorPeerPermissions = []string{"monitor.execution.read", "meta.scan_task.read"}
 
 var transferContinuousPeerPermissions = []string{
-	"monitor.execution.read", "transfer.task.read", "transfer.task.update", "meta.scan_task.read",
+	"monitor.execution.read", "transfer.task.read", "transfer.task.update", "transfer.task.execute", "meta.scan_task.read",
 }
 
 // This User confirms only this run's exact Engine lifecycle operations. It

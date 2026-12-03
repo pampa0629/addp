@@ -71,7 +71,11 @@ func (r *CaptureRepository) BeginGeneration(ctx context.Context, identity Captur
 			return err
 		}
 		err = tx.Preload("PostgreSQL").Preload("MySQL").Preload("Oracle").Where("task_id = ?", identity.TaskID).Order("generation DESC").First(&resource).Error
+		source, authorized := CDCSourceAdmissionFromContext(ctx)
 		if err == nil {
+			if authorized {
+				return fmt.Errorf("CDC capture generation was registered after source authorization")
+			}
 			if captureStopInitiated(resource.Status) {
 				return ErrCaptureTerminal
 			}
@@ -104,6 +108,16 @@ func (r *CaptureRepository) BeginGeneration(ctx context.Context, identity Captur
 			SourceDatabase: identity.SourceDatabase, SourceSchema: identity.SourceSchema, SourceTable: identity.SourceTable,
 			SourceSpatialInfo: identity.SourceSpatialInfo,
 			Status:            models.CaptureStatusProvisioning, ResourceVersion: 1,
+		}
+		if authorized {
+			subject := source.Connection.Subject
+			if source.CaptureID != 0 || source.Connection.EngineID != identity.SourceEngineID ||
+				source.Connection.Provider != string(identity.SourceType) || subject.DefinitionHash != definitionHash {
+				return fmt.Errorf("CDC capture source authorization does not match registration")
+			}
+			resource.SourcePrincipalID = subject.PrincipalID
+			resource.SourceMembershipID = subject.MembershipID
+			resource.SourceDefinitionHash = subject.DefinitionHash
 		}
 		if err := tx.Create(&resource).Error; err != nil {
 			return err

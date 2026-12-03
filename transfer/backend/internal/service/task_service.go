@@ -60,6 +60,7 @@ type TaskExecutionEngine interface {
 
 // TaskService 任务服务
 type TaskService struct {
+	cdcSourceAuthorize  func(context.Context, uint, uint, commonClient.CDCCaptureSourceRequest) (*commonClient.CDCCaptureSourceConnection, error)
 	cdcApprovalScope    CDCTargetScopeReader
 	objectAuthorization transferObjectAuthorizationIssuer
 	roleProtection      *RoleProtectionService
@@ -976,16 +977,28 @@ func (s *TaskService) ensureDatabaseCDCCapture(ctx context.Context, task *models
 	}
 	resource, err := s.captureControl.Get(ctx, task.ID, task.TenantID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		resource = nil
+	} else if err != nil {
+		return fmt.Errorf("load database CDC capture: %w", err)
+	}
+	if resource != nil && resource.Status == models.CaptureStatusStopped {
+		return repository.ErrCaptureTerminal
+	}
+	admission, err := s.authorizeCDCSource(ctx, task, resource)
+	if err != nil {
+		return err
+	}
+	if admission.Connection.ExpiresAt != nil {
+		deadline, cancel := context.WithDeadline(ctx, *admission.Connection.ExpiresAt)
+		defer cancel()
+		ctx = deadline
+	}
+	ctx = repository.WithCDCSourceAdmission(ctx, admission)
+	if resource == nil {
 		if _, err := s.captureControl.Start(ctx, task); err != nil {
 			return fmt.Errorf("start database CDC capture: %w", err)
 		}
 		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("load database CDC capture: %w", err)
-	}
-	if resource.Status == models.CaptureStatusStopped {
-		return repository.ErrCaptureTerminal
 	}
 	if err := s.captureControl.Resume(ctx, task); err != nil {
 		return fmt.Errorf("resume database CDC capture: %w", err)

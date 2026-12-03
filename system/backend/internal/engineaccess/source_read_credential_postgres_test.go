@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
 	commonmodels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
 	systemauthorization "github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
@@ -76,6 +77,56 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 			defer cancel()
 			session, _ := issue(ctx, t, user, time.Minute)
 			return session.AccessToken
+		})
+
+		run("CDC capture rechecks original source Grant", func(t *testing.T, ctx context.Context) {
+			service := NewService(repo, nil).WithAuthorizationFactsReader(testMetaFacts{paths: []engineplugin.EngineCatalogPath{path}})
+			role, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: tenantID, RoleKey: "custom.cdc_capture_execute", Name: "CDC capture execute", PermissionKeys: []string{"transfer.task.execute"}, ActorPrincipalID: adminID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			origin, _ := newUser(t, time.Hour)
+			operator, _ := newUser(t, time.Hour)
+			for _, user := range []userProvenance{origin, operator} {
+				if _, err := roles.CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{TenantID: tenantID, MembershipID: user.MembershipID, RoleIDs: []int64{role.ID}, ActorPrincipalID: adminID, Reason: "CDC capture source fixture"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			engine, err := repo.engine(ctx, tenantID, int64(path.EngineID), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.WithContext(ctx).Table("system.engines").Where("id = ?", engine.ID).Update("connection_status", "online").Error; err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				db.Table("system.engines").Where("id = ?", engine.ID).Update("connection_status", engine.ConnectionStatus)
+			})
+			locator := resourcetree.ResourceLocator{EngineID: path.EngineID, Type: "table", Path: []string{path.Segments[1].Name, path.Segments[2].Name}}
+			saved := client.ApprovedCDCTarget{TenantID: uint(tenantID), DefinitionHash: strings.Repeat("a", 64), Source: client.CDCCaptureSource{Locator: locator.ToURI()}}
+			grant(t, "user", operator.PrincipalID, nil)
+			session, _ := issue(ctx, t, origin, time.Minute)
+			checkDenied := func(token string) {
+				t.Helper()
+				snapshot, subject, _, err := service.AuthorizeCDCCaptureSource(ctx, saved, token)
+				if snapshot != nil || subject != (client.CDCCaptureSubject{}) || !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatalf("source authorization issued a snapshot or failed for the wrong reason: snapshot=%t subject=%+v error=%v", snapshot != nil, subject, err)
+				}
+			}
+			checkDenied(session.AccessToken)
+			originalGrant := grant(t, "user", origin.PrincipalID, nil)
+			session, _ = issue(ctx, t, origin, time.Minute)
+			snapshot, subject, _, err := service.AuthorizeCDCCaptureSource(ctx, saved, session.AccessToken)
+			if err != nil || snapshot == nil || snapshot.ID != path.EngineID || subject.PrincipalID != origin.PrincipalID || subject.MembershipID != origin.MembershipID {
+				t.Fatalf("initial source authorization did not bind the original user: snapshot=%t subject=%+v error=%v", snapshot != nil, subject, err)
+			}
+			saved.HasCapture = true
+			saved.Source.CaptureID, saved.Source.Generation, saved.Source.Provider, saved.Source.Subject = 91, 1, "postgresql", subject
+			if snapshot, _, _, err = service.AuthorizeCDCCaptureSource(ctx, saved, ""); err != nil || snapshot == nil {
+				t.Fatalf("resume while the original Grant is valid: %v", err)
+			}
+			revoke(t, originalGrant)
+			checkDenied("")
 		})
 
 		run("Transfer field recommendation current User grants and withdrawal", func(t *testing.T, ctx context.Context) {

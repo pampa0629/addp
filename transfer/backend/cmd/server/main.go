@@ -224,6 +224,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("初始化 Kafka Connect client 失败: %v", err)
 		}
+		taskService.SetCDCSourceAuthorizer(func(ctx context.Context, tenant, task uint, request commonClient.CDCCaptureSourceRequest) (*commonClient.CDCCaptureSourceConnection, error) {
+			return systemRuntimeClient.WithTenantID(tenant).AuthorizeCDCCaptureSource(ctx, task, request)
+		})
 		capturePlanResolver := capture.NewDatabasePlanResolver(planner.NewSystemEngineResolver(systemClient), engineDescriptor, func(ctx context.Context, task *models.TransferTask, version int64, initial bool) error {
 			digest, err := task.DefinitionAuthorizationHash()
 			if err != nil {

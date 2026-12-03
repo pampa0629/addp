@@ -209,6 +209,13 @@ func (s *Supervisor) Resume(ctx context.Context, task *models.TransferTask) erro
 	if err != nil {
 		return err
 	}
+	if admission, ok := repository.CDCSourceAdmissionFromContext(ctx); ok &&
+		(admission.CaptureID != resource.ID || admission.Generation != resource.Generation ||
+			admission.Connection.Subject.PrincipalID != resource.SourcePrincipalID ||
+			admission.Connection.Subject.MembershipID != resource.SourceMembershipID ||
+			admission.Connection.Subject.DefinitionHash != resource.SourceDefinitionHash) {
+		return fmt.Errorf("capture generation changed after source authorization")
+	}
 	if err := s.plans.CheckResumeTarget(ctx, task); err != nil {
 		return err
 	}
@@ -252,7 +259,9 @@ func (s *Supervisor) checkControlGeneration(ctx context.Context, checked *models
 	if err != nil {
 		return err
 	}
-	if current.ID != checked.ID || current.Generation != checked.Generation {
+	if current.ID != checked.ID || current.Generation != checked.Generation ||
+		current.SourcePrincipalID != checked.SourcePrincipalID || current.SourceMembershipID != checked.SourceMembershipID ||
+		current.SourceDefinitionHash != checked.SourceDefinitionHash {
 		return fmt.Errorf("capture generation changed during control")
 	}
 	return nil

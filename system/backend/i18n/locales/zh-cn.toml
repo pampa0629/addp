@@ -620,3 +620,12 @@ other = "Catalog {{.Catalog}} 已占用 {{.Bucket}}/{{.Prefix}}，请选择独�
 
 [system.engine.iceberg_grant_conflict]
 other = "底层存储路径 {{.Path}} 已有有效授权。请在该引擎的数据授权页面核对并处理后重试。"
+
+[system.cdc_source.invalid]
+other = "CDC 源连接检查参数无效"
+
+[system.cdc_source.denied]
+other = "当前 CDC 源表授权已失效或任务绑定已变化"
+
+[system.cdc_source.unavailable]
+other = "暂时无法核验 CDC 源表授权"

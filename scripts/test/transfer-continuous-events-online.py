@@ -246,7 +246,7 @@ def approve_cdc_target(approver, tenant, task_id, engine, target_name, *, namesp
     return result
 
 
-def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint):
+def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint, revoke_source, grant_source):
     engine = int(os.environ['ADDP_ONLINE_CONTINUOUS_MYSQL_ENGINE_ID'])
     require(engine > 0 and engine != pg, 'distinct MySQL target engine required')
     config = task_config('cdc', pg, None)
@@ -274,11 +274,23 @@ def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mu
     for folder in ('mysql-system', 'mysql-transfer'):
         (private / folder / 'pending').rename(private / folder / key)
     first = launch(task)
+    original = first
     until(lambda: verify('verify-mysql-initial'))
     require(verify('verify-mysql-bound', tenant, task, engine, version, approved['approval']['revision']),
             'System registration did not match the approved physical MySQL table')
     require(physical('mutate-cdc'), 'failed to mutate owned source rows')
     until(lambda: verify('verify-mysql-mutated'))
+    path = f'{OWNER}/task-definitions/{task}'
+    mutate(client, path + '/pause')
+    wait_status(client, first, 'cancelled')
+    revoke_source()
+    rejected = mutate(peer, path + '/resume', {}, (403,))
+    assert_safe(rejected)
+    require('execution' not in rejected and 'connection_info' not in rejected,
+            'revoked CDC source authorization exposed a connection or created an execution')
+    grant_source()
+    first = launch(task, 'resume')
+    report['checks'].append('cdc_alternate_operator_denied_after_original_source_grant_revoked')
     require(physical('alter-cdc'), 'failed to change the owned source schema')
     wait_status(client, first, 'failed')
     path = f'{OWNER}/task-definitions/{task}/schema-change'
@@ -291,13 +303,14 @@ def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mu
     applied = mutate(peer, path + '/approve', {'fields': fields})
     require(applied.get('status') == 'applied', 'approved MySQL additive field was not applied')
     approved = approve()
+    client.request('PUT', f'{OWNER}/task-definitions/{task}/cdc-source-authorization', (204,))
     resumed = launch(task, 'resume')
     require(resumed != first, 'resume reused blocked execution')
     until(lambda: verify('verify-mysql-resumed'))
     require(verify('verify-mysql-bound', tenant, task, engine, version, approved['approval']['revision']),
             'resumed MySQL target binding or approval revision differs')
     report['mysql_target'] = {'source_commit':os.environ['GITHUB_SHA'], 'task_id':task, 'target_engine_id':engine,
-                              'target_version':version, 'first_execution':first, 'resumed_execution':resumed,
+                              'target_version':version, 'first_execution':original, 'resumed_execution':resumed,
                               'registration_revision':approved['approval']['revision']}
     report['checks'].extend(['separate_mysql_api_credential_mounts', 'exact_mysql_registration_and_table_identity',
                              'mysql_snapshot_insert_update_pk_delete', 'mysql_add_column_approval_and_resumed_write'])
@@ -2957,6 +2970,20 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
     continuous_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
     hard_task = None
     graceful = None
+    source_grants = []
+
+    def grant_source(names):
+        def remember(engine, request_id, path):
+            source_grants.append((engine, request_id, path))
+        REGISTRATION.initialize_exact_record_read_grants(
+            preparer, client, tenant, [(pg, 'schema', 'public', name) for name in names],
+            scan_preparation=True, cdc_target_approval=True, on_pending=remember)
+
+    def revoke_sources():
+        for engine, request_id, _ in list(source_grants):
+            mutate(preparer, f'/api/v1/system/engines/{engine}/access_grants/{request_id}/revoke',
+                   {'reason': 'Disposable CDC source authorization acceptance'}, (200, 404))
+            source_grants[:] = [entry for entry in source_grants if entry[1] != request_id]
 
     def phase(name):
         require(name in PHASES, 'invalid continuous acceptance phase')
@@ -2982,6 +3009,9 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         report['resources'].append(f'{OWNER}/task-definitions/{task_id}')
         checkpoint()
         if kind in CDC_TASK_KINDS:
+            source = 'continuous_scan_sibling' if kind == 'cdc-peer' else 'continuous_source'
+            if not any(path['segments'][-1]['name'] == source for _, _, path in source_grants):
+                grant_source([source])
             approve_cdc_target(preparer, tenant, task_id, pg, task_config(kind, pg, kafka)['target']['name'])
         return task_id
 
@@ -3027,7 +3057,9 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         report['checks'].append('formal_source_catalog_scan')
         if continuous_case == 'mysql-target':
             phase('cdc_initial')
-            mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint)
+            grant_source(['continuous_source'])
+            mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint,
+                                   revoke_sources, lambda: grant_source(['continuous_source']))
             phase('cleanup')
             return
         phase('source_catalog')
@@ -3283,6 +3315,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         report['checks'].append('cdc_distinct_approver_scan_origin_and_bidirectional_read_isolation')
         phase('cdc_resume')
         approve_cdc_target(preparer, tenant, cdc_task, pg, 'continuous_cdc_target')
+        client.request('PUT', f'{OWNER}/task-definitions/{cdc_task}/cdc-source-authorization', (204,))
         cdc_resumed = launch(cdc_task, 'resume')
         require(cdc_resumed != cdc and detail(client, cdc_resumed).get('trigger_by') == int(initiating_user),
                 'schema approval resume reused execution identity or changed its User')
@@ -3402,6 +3435,13 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             clean = False
         else:
             clean = cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, hard_task=hard_task, graceful=graceful)
+        try:
+            revoke_sources()
+        except Exception:
+            report.update(cleanup='failed')
+            checkpoint()
+            if not scenario_failed:
+                raise
         report['uncertain_mutation'] |= previously_uncertain
         if not clean and not scenario_failed:
             report['failure'] = failure_diagnostic('cleanup', SuiteError('continuous task cleanup failed'))
@@ -3471,7 +3511,7 @@ def main():
         identities = []
         for name, actor, permissions in [('consumer', client, REQUIRED), ('monitor_only', denied, {'monitor.execution.read'}),
                                          ('peer', peer, {'monitor.execution.read', 'transfer.task.read',
-                                                         'transfer.task.update', 'meta.scan_task.read'}),
+                                                         'transfer.task.update', 'transfer.task.execute', 'meta.scan_task.read'}),
                                          ('reader', reader, {'monitor.execution.read', 'transfer.task.read'})]:
             summary, binding = identity(actor, tenant, permissions)
             identities.append(binding[0])

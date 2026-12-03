@@ -118,9 +118,10 @@ func SetupRouter(
 		taskDefinitions.GET("/statistics", permission(transferauthorization.PermissionTransferTaskRead), taskHandler.GetTaskStatistics) // 获取任务统计
 		taskDefinitions.GET("/:id", permission(transferauthorization.PermissionTransferTaskRead), taskHandler.GetTask)                  // 获取任务详情
 		taskDefinitions.GET("/:id/cdc-metric-history", permission(transferauthorization.PermissionTransferTaskRead), taskHandler.GetCaptureMetricHistory)
-		taskDefinitions.PUT("/:id", permission(transferauthorization.PermissionTransferTaskUpdate), taskHandler.UpdateTask)                                 // 更新任务
-		taskDefinitions.DELETE("/:id", permission(transferauthorization.PermissionTransferTaskDelete), taskHandler.DeleteTask)                              // 删除任务
-		taskDefinitions.POST("/:id/start", permission(transferauthorization.PermissionTransferTaskExecute), taskHandler.StartTask)                          // 启动任务
+		taskDefinitions.PUT("/:id", permission(transferauthorization.PermissionTransferTaskUpdate), taskHandler.UpdateTask)        // 更新任务
+		taskDefinitions.DELETE("/:id", permission(transferauthorization.PermissionTransferTaskDelete), taskHandler.DeleteTask)     // 删除任务
+		taskDefinitions.POST("/:id/start", permission(transferauthorization.PermissionTransferTaskExecute), taskHandler.StartTask) // 启动任务
+		taskDefinitions.PUT("/:id/cdc-source-authorization", permission(transferauthorization.PermissionTransferTaskExecute), taskHandler.ReauthorizeCDCSource)
 		taskDefinitions.POST("/:id/replay", permission(transferauthorization.PermissionTransferTaskExecute), taskHandler.ReplayTask)                        // 创建 bounded replay execution
 		taskDefinitions.GET("/:id/schema-change", permission(transferauthorization.PermissionTransferTaskRead), taskHandler.GetSchemaChange)                // 查询当前 CDC schema change request
 		taskDefinitions.POST("/:id/schema-change/approve", permission(transferauthorization.PermissionTransferTaskUpdate), taskHandler.ApproveSchemaChange) // 审批 additive schema migration

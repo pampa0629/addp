@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/addp/transfer/internal/repository"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -664,7 +666,25 @@ func TestPostgreSQLCDCTaskStartsCaptureBeforeRuntimeAndResumesGeneration(t *test
 		t.Fatalf("CreateTask() error = %v", err)
 	}
 	starter := authtest.NewTenantUserAuthContext("7", "9", []string{"transfer.task.execute"})
-	startCtx := WithProtectionAuthContext(commonExecution.WithUserOrigin(context.Background(), starter), starter)
+	startCtx := WithTaskAuthorizationToken(WithProtectionAuthContext(commonExecution.WithUserOrigin(context.Background(), starter), starter), "addp_at_origin")
+	revoked := false
+	taskSvc.SetCDCSourceAuthorizer(func(_ context.Context, tenant, id uint, req commonClient.CDCCaptureSourceRequest) (*commonClient.CDCCaptureSourceConnection, error) {
+		if tenant != 7 || id != task.ID || req.ApplyIdentity != task.ApplyIdentity {
+			t.Fatal("source check was not tied to the saved task")
+		}
+		if control.startCalls == 0 {
+			if req.UserCredential != "addp_at_origin" || req.CaptureID != 0 || req.Generation != 0 {
+				t.Fatal("initial source check did not use the starter credential")
+			}
+		} else if req.UserCredential != "" || req.CaptureID != control.resource.ID || req.Generation != control.resource.Generation {
+			t.Fatal("resume did not use the stored capture binding")
+		}
+		if revoked {
+			return nil, &commonClient.SystemAPIError{StatusCode: http.StatusForbidden}
+		}
+		return &commonClient.CDCCaptureSourceConnection{EngineID: 12, Provider: "postgresql",
+			Subject: commonClient.CDCCaptureSubject{PrincipalID: 9, MembershipID: 90, DefinitionHash: req.DefinitionHash}}, nil
+	})
 	if err := db.AutoMigrate(&models.CDCTargetApproval{}); err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +744,14 @@ func TestPostgreSQLCDCTaskStartsCaptureBeforeRuntimeAndResumesGeneration(t *test
 	if err := taskSvc.PauseTask(context.Background(), task.ID, 7); err != nil {
 		t.Fatalf("PauseTask() error = %v", err)
 	}
-	second, err := taskSvc.ResumeTask(commonExecution.WithUserOrigin(context.Background(), authtest.NewTenantUserAuthContext("7", "10", nil)), task.ID, 7, 10)
+	operator := authtest.NewTenantUserAuthContext("7", "10", []string{"transfer.task.execute"})
+	resumeCtx := WithTaskAuthorizationToken(WithProtectionAuthContext(commonExecution.WithUserOrigin(context.Background(), operator), operator), "addp_at_operator")
+	revoked = true
+	if execution, err := taskSvc.ResumeTask(resumeCtx, task.ID, 7, 10); !errors.Is(err, commonAPI.ErrForbidden) || execution != nil || control.resumeCalls != 0 {
+		t.Fatalf("revoked origin must fail before any capture resume: execution=%v error=%v calls=%d", execution, err, control.resumeCalls)
+	}
+	revoked = false
+	second, err := taskSvc.ResumeTask(resumeCtx, task.ID, 7, 10)
 	if err != nil {
 		t.Fatalf("ResumeTask() error = %v", err)
 	}
@@ -1020,9 +1047,16 @@ type fakeCaptureControl struct {
 	resource    *models.CaptureResource
 }
 
-func (f *fakeCaptureControl) Start(_ context.Context, task *models.TransferTask) (*models.CaptureResource, error) {
+func (f *fakeCaptureControl) Start(ctx context.Context, task *models.TransferTask) (*models.CaptureResource, error) {
 	f.startCalls++
-	f.resource = &models.CaptureResource{TaskID: task.ID, TenantID: task.TenantID, Status: models.CaptureStatusRunning}
+	f.resource = &models.CaptureResource{ID: 11, Generation: 1, TaskID: task.ID, TenantID: task.TenantID, Status: models.CaptureStatusRunning}
+	if admission, ok := repository.CDCSourceAdmissionFromContext(ctx); ok {
+		f.resource.SourceEngineID = admission.Connection.EngineID
+		f.resource.SourceType = models.CaptureSourceType(admission.Connection.Provider)
+		f.resource.SourcePrincipalID = admission.Connection.Subject.PrincipalID
+		f.resource.SourceMembershipID = admission.Connection.Subject.MembershipID
+		f.resource.SourceDefinitionHash = admission.Connection.Subject.DefinitionHash
+	}
 	return f.resource, nil
 }
 func (f *fakeCaptureControl) Pause(context.Context, *models.TransferTask) error {

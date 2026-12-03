@@ -9,17 +9,18 @@ import (
 
 // ApprovedCDCTarget is projected from one saved task and its current approval.
 type ApprovedCDCTarget struct {
-	HasCapture     bool      `json:"has_capture"`
-	TenantID       uint      `json:"tenant_id"`
-	TaskID         uint      `json:"task_id"`
-	DefinitionHash string    `json:"definition_hash"`
-	ApplyIdentity  string    `json:"apply_identity"`
-	EngineID       uint      `json:"engine_id"`
-	EngineVersion  int64     `json:"engine_version"`
-	Namespace      string    `json:"namespace"`
-	Table          string    `json:"table"`
-	Revision       uint64    `json:"revision"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	Source         CDCCaptureSource `json:"source"`
+	HasCapture     bool             `json:"has_capture"`
+	TenantID       uint             `json:"tenant_id"`
+	TaskID         uint             `json:"task_id"`
+	DefinitionHash string           `json:"definition_hash"`
+	ApplyIdentity  string           `json:"apply_identity"`
+	EngineID       uint             `json:"engine_id"`
+	EngineVersion  int64            `json:"engine_version"`
+	Namespace      string           `json:"namespace"`
+	Table          string           `json:"table"`
+	Revision       uint64           `json:"revision"`
+	ExpiresAt      time.Time        `json:"expires_at"`
 }
 
 func (c *TransferClient) ReadApprovedCDCTarget(ctx context.Context, tenant, task uint) (*ApprovedCDCTarget, error) {

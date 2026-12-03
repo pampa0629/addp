@@ -72,6 +72,13 @@ func (r *DatabasePlanResolver) Resolve(ctx context.Context, task *models.Transfe
 		return nil, err
 	}
 	resolver := planner.BindEngineResolver(r.engines, task.TenantID)
+	if admission, ok := repository.CDCSourceAdmissionFromContext(ctx); ok {
+		connection := admission.Connection
+		resolver = planner.StaticEngineResolver{connection.EngineID: {
+			EngineID: connection.EngineID, Type: connection.Provider,
+			ConnInfo: engineplugin.ConnectionInfo(connection.ConnectionInfo),
+		}}
+	}
 	targetDescriptor := planner.DescriptorEngineResolver{Context: ctx, TenantID: task.TenantID, Lookup: r.descriptor}
 	bindings, err := planner.ResolveDatabaseCDCEndpoints(spec, resolver, targetDescriptor)
 	if err != nil {
@@ -195,18 +202,27 @@ func (r *DatabasePlanResolver) ResolveForObservation(ctx context.Context, resour
 	if resource == nil || r == nil || r.engines == nil {
 		return nil, fmt.Errorf("database CDC observation requires capture resource and engine resolver")
 	}
-	ref := planner.EngineRef{ID: resource.SourceEngineID, Type: string(resource.SourceType)}
-	binding, err := planner.BindEngineResolver(r.engines, resource.TenantID).ResolveEngine(ref)
-	if err != nil {
-		return nil, fmt.Errorf("resolve capture source engine for observation: %w", err)
+	var conn engineplugin.ConnectionInfo
+	if admission, ok := repository.CDCSourceAdmissionFromContext(ctx); ok {
+		if admission.CaptureID != resource.ID || admission.Generation != resource.Generation {
+			return nil, fmt.Errorf("capture generation changed after source authorization")
+		}
+		conn = engineplugin.ConnectionInfo(admission.Connection.ConnectionInfo)
+	} else {
+		ref := planner.EngineRef{ID: resource.SourceEngineID, Type: string(resource.SourceType)}
+		binding, err := planner.BindEngineResolver(r.engines, resource.TenantID).ResolveEngine(ref)
+		if err != nil {
+			return nil, fmt.Errorf("resolve capture source engine for observation: %w", err)
+		}
+		conn = binding.ConnInfo
 	}
 	plan := &CapturePlan{
-		SourceType: resource.SourceType, SourceConnInfo: binding.ConnInfo, SourceEngineID: resource.SourceEngineID,
+		SourceType: resource.SourceType, SourceConnInfo: conn, SourceEngineID: resource.SourceEngineID,
 		SourceDatabase: resource.SourceDatabase, SourceSchema: resource.SourceSchema, SourceTable: resource.SourceTable,
 		SourceConnectionFingerprint: resource.SourceConnectionFingerprint,
 	}
 	if resource.SourceType == models.CaptureSourceOracle {
-		plan.CDCConnInfo = oracleCDCConnectionInfo(binding.ConnInfo)
+		plan.CDCConnInfo = oracleCDCConnectionInfo(conn)
 	}
 	if captureConnectionFingerprint(plan) != resource.SourceConnectionFingerprint {
 		return nil, fmt.Errorf("capture source connection identity changed after generation creation")

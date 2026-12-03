@@ -178,11 +178,24 @@ func (s *TaskService) ReadApprovedCDCTarget(ctx context.Context, tenant, id uint
 		if err != nil {
 			return err
 		}
-		var captures int64
-		if err := tx.Model(&models.CaptureResource{}).Where("tenant_id = ? AND task_id = ?", tenant, id).Count(&captures).Error; err != nil {
+		var capture models.CaptureResource
+		err = tx.Where("tenant_id = ? AND task_id = ?", tenant, id).Order("generation DESC").Take(&capture).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		result = client.ApprovedCDCTarget{HasCapture: captures > 0, TenantID: tenant, TaskID: id, DefinitionHash: expected.DefinitionHash, ApplyIdentity: expected.ApplyIdentity, EngineID: expected.EngineID, EngineVersion: row.EngineVersion, Namespace: parent.Path[0], Table: expected.TableName, Revision: row.Revision, ExpiresAt: row.ExpiresAt}
+		source := client.CDCCaptureSource{Locator: spec.Source.Locator}
+		if capture.ID != 0 {
+			ref, err := spec.Source.EngineRef()
+			if err != nil || capture.SourceEngineID != ref.ID || capture.SourceIdentity != spec.Source.Locator {
+				return commonapi.ErrForbidden
+			}
+			source.CaptureID, source.Generation = capture.ID, capture.Generation
+			source.Provider, source.Database, source.Fingerprint = string(capture.SourceType), capture.SourceDatabase, capture.SourceConnectionFingerprint
+			if capture.Status != models.CaptureStatusStopped && capture.Status != models.CaptureStatusCleaning && capture.Status != models.CaptureStatusCleanupFailed {
+				source.Subject = client.CDCCaptureSubject{PrincipalID: capture.SourcePrincipalID, MembershipID: capture.SourceMembershipID, DefinitionHash: capture.SourceDefinitionHash}
+			}
+		}
+		result = client.ApprovedCDCTarget{Source: source, HasCapture: capture.ID != 0, TenantID: tenant, TaskID: id, DefinitionHash: expected.DefinitionHash, ApplyIdentity: expected.ApplyIdentity, EngineID: expected.EngineID, EngineVersion: row.EngineVersion, Namespace: parent.Path[0], Table: expected.TableName, Revision: row.Revision, ExpiresAt: row.ExpiresAt}
 		return nil
 	})
 	if err != nil {

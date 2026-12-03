@@ -46,6 +46,13 @@ func PrepareDatabase(db *gorm.DB) error {
 					return fmt.Errorf("%s: %w", header, err)
 				}
 			}
+			for _, column := range []string{"SourcePrincipalID", "SourceMembershipID", "SourceDefinitionHash"} {
+				if !tx.Migrator().HasColumn(&models.CaptureResource{}, column) {
+					if err := tx.Migrator().AddColumn(&models.CaptureResource{}, column); err != nil {
+						return fmt.Errorf("add CDC source authorization column %s: %w", column, err)
+					}
+				}
+			}
 			if err := cleanup.PrepareMySQLResultTable(tx, "transfer"); err != nil {
 				return err
 			}

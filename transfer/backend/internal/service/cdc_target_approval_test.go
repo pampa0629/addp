@@ -30,7 +30,7 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 	if err := db.AutoMigrate(&models.CDCTargetApproval{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("CREATE TABLE transfer.capture_resources (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, task_id INTEGER NOT NULL)").Error; err != nil {
+	if err := db.Exec("CREATE TABLE transfer.capture_resources (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, task_id INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 1, source_identity TEXT)").Error; err != nil {
 		t.Fatal(err)
 	}
 	creator := uint(9)
