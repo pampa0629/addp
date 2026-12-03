@@ -1,6 +1,9 @@
 package metaquery
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/addp/common/datatype"
 	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/meta/internal/models"
@@ -21,6 +24,13 @@ func MetadataOnlyItem(item models.MetaItemLite) models.MetaItemLite {
 	}
 	if len(identity) > 0 {
 		safe.Attributes["item"] = identity
+	}
+	if item.ItemType == "file" && identity["format"] == "smwu" {
+		if workspaceMaps := commonJSON.Section(item.Attributes, "format_info.smwu.maps"); len(workspaceMaps) > 0 {
+			safe.Attributes["format_info"] = map[string]interface{}{"smwu": map[string]interface{}{
+				"map_names": slices.Sorted(maps.Keys(workspaceMaps)),
+			}}
+		}
 	}
 	if table := tableInfoFromMetaAttributes(item.Attributes); table != nil {
 		safe.Attributes["type_info"] = map[string]interface{}{"table": datatype.TableInfoPayload(&datatype.TableInfo{

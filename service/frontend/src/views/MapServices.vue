@@ -138,11 +138,7 @@ async function selectWorkspace(resource) {
   try {
     const item = await client.get('/meta/items/' + id)
     if (current !== selection) return
-    const facts = item.attributes?.format_info?.smwu?.maps || {}
-    mapNames.value = Object.keys(facts).filter(name => {
-      const sources = Object.values(facts[name].sources || {})
-      return facts[name].direct_sources_resolved && sources.length && sources.every(source => source.read_only && source.catalog_path)
-    })
+    mapNames.value = item.attributes?.format_info?.smwu?.map_names || []
     if (mapNames.value.length === 1) form.map_name = mapNames.value[0]
   } catch {
     if (current === selection) formError.value = t('service.map.failed')

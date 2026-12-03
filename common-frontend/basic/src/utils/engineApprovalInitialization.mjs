@@ -90,17 +90,19 @@ function wholeScopeRoot(scope) {
 function fileCompositionPrimary(composition) {
   const tiff = composition?.format === 'tiff'
   if (!composition || Object.keys(composition).sort().join(',') !== (tiff ? 'format,refs,source_layout' : 'format,refs') ||
-      !['ifc', '3ds', 'dae', 'obj', 'stl', 'glb', 'gltf', 'fbx', 'envi', 'tiff', 'geojson', 'jpeg'].includes(composition.format) || !Array.isArray(composition.refs) ||
+      !['ifc', '3ds', 'dae', 'obj', 'stl', 'glb', 'gltf', 'fbx', 'envi', 'tiff', 'geojson', 'jpeg', 'smwu', 'udb'].includes(composition.format) || !Array.isArray(composition.refs) ||
       !composition.refs.length || composition.refs.length > 200 || new TextEncoder().encode(JSON.stringify(composition)).length > 65536) return boundaryError()
   if (tiff && (!['single', 'multi'].includes(composition.source_layout) || composition.refs.length !== 1)) return boundaryError()
   const seen = new Set(), gltfRoles = new Set(), primary = composition.refs.filter(ref => ref.primary === true)
-  const primaryRole = { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest' }[composition.format] || 'model'
+  const primaryRole = { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest', smwu: 'main', udb: 'main' }[composition.format] || 'model'
   if (primary.length !== 1 || primary[0].required !== true || primary[0].role !== primaryRole) return boundaryError()
   const target = primary[0].target
   if (!modelPath(target)) return boundaryError()
-  const name = target.segments.at(-1).name.toLowerCase()
+  const primaryName = target.segments.at(-1).name
+  const name = primaryName.toLowerCase()
   if (tiff ? !/\.tiff?$/.test(name) : composition.format === 'jpeg' ? !/\.jpe?g$/.test(name) : composition.format === 'envi' ? name.endsWith('.hdr') : !name.endsWith(`.${composition.format}`)) return boundaryError()
-  if (['ifc', 'stl', 'glb', 'fbx', 'geojson', 'jpeg'].includes(composition.format) && composition.refs.length !== 1) return boundaryError()
+  if (['ifc', 'stl', 'glb', 'fbx', 'geojson', 'jpeg', 'smwu'].includes(composition.format) && composition.refs.length !== 1) return boundaryError()
+  if (composition.format === 'udb' && composition.refs.length !== 2) return boundaryError()
   const parent = target.segments.slice(0, -1)
   for (const ref of composition.refs) {
     if (!ref || Object.keys(ref).sort().join(',') !== 'primary,required,role,target' || typeof ref.required !== 'boolean' ||
@@ -109,6 +111,11 @@ function fileCompositionPrimary(composition) {
         !parent.every((part, index) => ['term', 'kind', 'name'].every(key => part[key] === ref.target.segments[index]?.[key]))) return boundaryError()
     if (composition.format === 'envi' && (composition.refs.length !== 2 || !ref.required || ref.target.segments.length !== target.segments.length ||
       (ref.primary ? ref.role !== 'raster' : ref.role !== 'header' || !ref.target.segments.at(-1).name.toLowerCase().endsWith('.hdr')))) return boundaryError()
+    if (composition.format === 'udb' && !ref.primary) {
+      const memberName = ref.target.segments.at(-1).name
+      if (!ref.required || ref.role !== 'attributes' || ref.target.segments.length !== target.segments.length ||
+        !memberName.toLowerCase().endsWith('.udd') || memberName.slice(0, -4) !== primaryName.slice(0, -4)) return boundaryError()
+    }
     if (composition.format === 'gltf' && (!ref.required || gltfRoles.has(ref.role) || (!ref.primary && !/^(buffer|image)(_[1-9][0-9]*)?$/.test(ref.role)))) return boundaryError()
     gltfRoles.add(ref.role)
     const key = JSON.stringify(ref.target.segments.map(({ term, kind, name }) => [term, kind, name]))
@@ -155,7 +162,7 @@ export async function readNativeApprovalFacts(target, readFacts) {
   const composition = facts.boundary?.file_composition
   const nativeObject = target.segments.at(-1)?.term === 'object' && facts.boundary?.native_target !== undefined
   if (nativeObject && (Object.keys(facts.boundary).sort().join(',') !== 'layout,native_target' || facts.full_name !== name || facts.boundary.layout !== 'single')) throw new Error('invalidDataItemBoundary')
-  const fileLayout = composition?.format === 'tiff' ? composition.source_layout : ['gltf', 'envi'].includes(composition?.format) ? 'multi' : 'single'
+  const fileLayout = composition?.format === 'tiff' ? composition.source_layout : ['gltf', 'envi', 'udb'].includes(composition?.format) ? 'multi' : 'single'
   if (file && (String(facts.engine_id) !== target.engine_id || facts.item_type !== target.segments.at(-1).term || facts.boundary?.layout !== fileLayout ||
       (!nativeObject && facts.boundary?.native_target !== undefined))) throw new Error('invalidDataItemBoundary')
   if (whole && (String(facts.engine_id) !== target.engine_id || facts.item_type !== 'file' || facts.full_name !== name || facts.boundary?.layout !== 'whole' || facts.boundary?.native_target !== undefined || facts.boundary?.file_composition !== undefined)) throw new Error('invalidDataItemBoundary')

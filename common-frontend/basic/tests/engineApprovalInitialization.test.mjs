@@ -360,6 +360,45 @@ test('native object approval binds one exact object and rejects wider or ambiguo
  }
  assert.throws(()=>approvedBoundaryFields(objectPath('客户.csv'),binding))
 })
+test('SuperMap approval binds the SMWU and the same-basename UDB/UDD pair as distinct data items', async () => {
+  const workspace = filePath('China400_E-map.SMWU')
+  const database = filePath('China400_E-map.UDB')
+  const attributes = filePath('China400_E-map.udd')
+  const ref = (target, role, primary) => ({ target, role, primary, required: true })
+  const facts = (fingerprint, format, layout, refs) => ({
+    ...fileFacts(fingerprint),
+    boundary: { layout, file_composition: { format, refs: structuredClone(refs) } },
+  })
+  const readWorkspace = (_, fingerprint) => facts(fingerprint, 'smwu', 'single', [ref(workspace, 'main', true)])
+  const readDatabase = (_, fingerprint) => facts(fingerprint, 'udb', 'multi', [
+    ref(database, 'main', true),
+    ref(attributes, 'attributes', false),
+  ])
+  assert.deepEqual((await observeNativeApprovalBinding(workspace, readWorkspace)).file_composition.refs, [ref(workspace, 'main', true)])
+  assert.deepEqual((await observeNativeApprovalBinding(database, readDatabase)).file_composition.refs, [
+    ref(database, 'main', true),
+    ref(attributes, 'attributes', false),
+  ])
+
+  await assert.rejects(observeNativeApprovalBinding(workspace, (_, fingerprint) => facts(fingerprint, 'smwu', 'single', [
+    ref(workspace, 'main', true), ref(database, 'attributes', false),
+  ])))
+  for (const alter of [
+    observed => { observed.boundary.layout = 'single' },
+    observed => { observed.boundary.file_composition.refs.pop() },
+    observed => { observed.boundary.file_composition.refs[1].required = false },
+    observed => { observed.boundary.file_composition.refs[1].role = 'main' },
+    observed => { observed.boundary.file_composition.refs[1].target = filePath('Other.udd') },
+    observed => { observed.boundary.file_composition.refs[1].target = filePath('China400_E-map.dbf') },
+  ]) {
+    await assert.rejects(observeNativeApprovalBinding(database, (_, fingerprint) => {
+      const observed = readDatabase(null, fingerprint)
+      alter(observed)
+      return observed
+    }))
+  }
+})
+
 test('existing GeoJSON and JPEG owner compositions support exact object approval',async()=>{
  for(const [format,extension,role] of [['geojson','geojson','data'],['jpeg','jpg','image'],['jpeg','jpeg','image']]) {
  const target=objectPath('sample.'+extension)

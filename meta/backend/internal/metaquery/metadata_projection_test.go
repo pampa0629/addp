@@ -2,12 +2,41 @@ package metaquery
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/meta/internal/models"
 )
+
+func TestMetadataProjectionListsSMWUMapNamesWithoutSourceFacts(t *testing.T) {
+	item := models.MetaItemLite{
+		ItemType: "file",
+		Attributes: map[string]interface{}{
+			"item": map[string]interface{}{"format": "smwu", "layout": "single"},
+			"format_info": map[string]interface{}{
+				"smwu": map[string]interface{}{
+					"maps": map[string]interface{}{
+						"China_4326": map[string]interface{}{"direct_sources_resolved": false},
+						"China": map[string]interface{}{
+							"direct_sources_resolved": true,
+							"sources": map[string]interface{}{
+								"private-alias": map[string]interface{}{"catalog_path": "private/land.udb"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	expected := map[string]interface{}{"smwu": map[string]interface{}{
+		"map_names": []string{"China", "China_4326"},
+	}}
+	if got := MetadataOnlyItem(item).Attributes["format_info"]; !reflect.DeepEqual(got, expected) {
+		t.Fatalf("SMWU structure projection = %#v, want only sorted map names", got)
+	}
+}
 
 func TestMetadataProjectionPreservesNestedStructureWithoutContentOrMutation(t *testing.T) {
 	secret := "private-content-marker"
