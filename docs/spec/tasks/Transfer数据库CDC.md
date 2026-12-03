@@ -110,6 +110,8 @@ System 复用已批准 CDC 任务的 Transfer 投影读取原源表和最新捕�
 
 截止时捕获端须停止读取源库，阻止该代次重新连接，保留已提交位点供显式恢复时复核使用。验收须分别覆盖明确拒绝、System 持续不可用、已知提前到期，以及捕获进程重启。分别记录最后一次复核成功时间、授权截止、源端复制会话结束和重新授权后的恢复结果。当前[PostgreSQL 源端观测](https://github.com/pampa0629/addp/actions/runs/47123172137/job/144312336274)仅证实显式恢复被拒，以及撤权后 138 毫秒原复制会话仍活跃。
 
+PostgreSQL 源端验收通过复制槽的 `active_pid` 和 `backend_start` 绑定本代次的原会话。对照同一时间基准下的授权截止和该会话的源库断连日志。如果只有轮询样本，报告最后一次活跃至首次非活跃之间的区间。区间跨过截止时刻时，准时停采仍待验证。Connect 重启后还须核对源库的新复制连接记录，显式重新授权后核对原复制槽及已提交位点。
+
 ### 数据面与捕获约束
 
 1. 当前 CDC source 和 target 均允许 PostgreSQL、MySQL 8.0 或 Oracle native table；target 必须声明完整原子应用能力，一个任务只捕获一张源表。公开 capability 固定声明 `sources=[postgresql,mysql,oracle]`、`targets=[postgresql,mysql,oracle]`、`bootstrap=[initial_snapshot]`、`apply_mode=upsert_delete`。Oracle 支持普通字段和 `MDSYS.SDO_GEOMETRY`，但仍不开放普通业务 LOB；Oracle readiness 必须从 `V$PARAMETER.cluster_database` 得到明确 `FALSE`，`TRUE` 或未知值都在 capture generation 创建前拒绝。多表 connector、无主键表、RAC、ArcGIS SDE 和 Kafka target 均未进入当前实现。
