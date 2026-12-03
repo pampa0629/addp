@@ -37,7 +37,7 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 			defer server.Close()
 			roots := x509.NewCertPool()
 			roots.AddCert(server.Certificate())
-			c, err := NewCoordinator(server.URL, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, &Callbacks{}, sha256.Sum256(server.Certificate().Raw), testDeployment(t))
+			c, err := newCoordinator(server.URL, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, &Callbacks{}, sha256.Sum256(server.Certificate().Raw), testDeployment(t))
 			if err != nil {
 				t.Fatal(err)
 			}

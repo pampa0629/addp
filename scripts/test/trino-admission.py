@@ -466,11 +466,18 @@ class Probe:
         subprocess.run(["go", "test", "-c", "-tags", "trino_admission", "-o", str(binary),
                         *(str(f) for f in sorted(package.glob("*.go")))], check=True, timeout=180,
                        env={**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOWORK": "off", "GO111MODULE": "off"})
-        mounts = [arg for name in ("server.crt", "server.key", "client-ca.crt", "coordinator.crt")
+        mounts = [arg for name in ("server.crt", "server.key", "client-ca.crt")
                   for arg in ("-v", f"{certs / name}:/proof/{name}:ro")]
+        certificate = subprocess.check_output(["openssl", "x509", "-in", str(certs / "coordinator.crt"),
+                                               "-outform", "DER"], timeout=10)
+        registration = self.directory / "coordinator.json"
+        save_json(registration, {"endpoint": "https://127.0.0.1:8443",
+                                 "certificate_sha256": hashlib.sha256(certificate).hexdigest()})
+        approved = "/proof/coordinators/7/21/1"
         subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
                         "--network", "container:" + container, *mounts,
-                        "-v", f"{self.directory / 'sources.json'}:/proof/sources.json:ro",
+                        "-v", f"{self.directory / 'sources.json'}:{approved}/sources.json:ro",
+                        "-v", f"{registration}:{approved}/coordinator.json:ro",
                         "-v", f"{binary}:/probe:ro", "-v", f"{self.output}:/evidence", PYTHON,
                         "/probe", "-test.run", "^TestNativeCoordinatorCallback$", "-test.v"], check=True, timeout=90)
 

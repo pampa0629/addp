@@ -22,7 +22,7 @@ type Coordinator struct {
 	deployment *Deployment
 }
 
-func NewCoordinator(endpoint string, config *tls.Config, callback *Callbacks, pin [sha256.Size]byte, deployment *Deployment) (*Coordinator, error) {
+func newCoordinator(endpoint string, config *tls.Config, callback *Callbacks, pin [sha256.Size]byte, deployment *Deployment) (*Coordinator, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" ||
 		u.RawQuery != "" || u.Fragment != "" || deployment == nil || config == nil || config.InsecureSkipVerify || callback == nil || pin == ([sha256.Size]byte{}) {

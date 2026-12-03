@@ -54,6 +54,7 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 对应的 `/etc/trino/catalog/orders_pg.properties` 指定连接器和 JDBC 地址、连接账号及密码。来源清单只含定位信息。镜像启动时逐项核对连接器、主机、显式端口和账号；PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，Develop 在每次表读取回调中核对数据库名。镜像使用连接器自带的 JDBC 驱动，以实际账号登录并查询当前数据库和账号；两者须与登记一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。来源引擎登记版本变化后，System 会拒绝旧版本的查询授权观察。部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地、保留旧清单时，镜像会拒绝启动。
 
+Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<引擎版本>/` 下放置只读的 `sources.json` 和 `coordinator.json`。前者与对应 Business 镜像挂载的来源清单逐字节一致。后者记录 HTTPS 端点和协调器叶证书的 DER SHA-256，例如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。部署者可用 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 计算指纹。Develop 使用回调目录中的 `client-ca.crt` 验证证书链，同时校验叶证书指纹。更换登记版本需由部署方批准对应版本；普通引擎编辑者只能修改平台登记。
 
 ## StarRocks Business 部署
 

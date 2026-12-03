@@ -4,14 +4,9 @@ package trino
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"maps"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -28,31 +23,17 @@ func TestNativeCoordinatorCallback(t *testing.T) {
 	go server.Serve(listener)
 	defer server.Close()
 
-	ca, err := os.ReadFile(filepath.Join(dir, "client-ca.crt"))
-	if err != nil {
-		t.Fatal(err)
+	const endpoint = "https://127.0.0.1:8443"
+	for _, key := range []struct {
+		tenant, engine uint
+		version        int64
+		endpoint       string
+	}{{8, 21, 1, endpoint}, {7, 22, 1, endpoint}, {7, 21, 2, endpoint}, {7, 21, 1, "https://localhost:8443"}} {
+		if other, err := cb.OpenCoordinator(dir, key.tenant, key.engine, key.version, key.endpoint); err == nil || other != nil {
+			t.Fatal("unapproved coordinator registration accepted")
+		}
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(ca) {
-		t.Fatal("invalid fixture CA")
-	}
-	leaf, err := os.ReadFile(filepath.Join(dir, "coordinator.crt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(leaf)
-	if block == nil {
-		t.Fatal("invalid fixture certificate")
-	}
-	raw, err := os.ReadFile("/proof/sources.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	deployment, err := ReadDeployment(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := NewCoordinator("https://127.0.0.1:8443", &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, cb, sha256.Sum256(block.Bytes), deployment)
+	c, err := cb.OpenCoordinator(dir, 7, 21, 1, endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +45,7 @@ func TestNativeCoordinatorCallback(t *testing.T) {
 		{"pg_source", "public", "orders"}:          {"id": true, "amount": true, "customer_id": true},
 		{"mysql_source", "addp_test", "customers"}: {"id": true, "label": true},
 	}
-	if s, ok := deployment.Source(Table{"mysql_source", "other_database", "customers"}); ok {
+	if s, ok := c.deployment.Source(Table{"mysql_source", "other_database", "customers"}); ok {
 		t.Fatalf("unexpected MySQL namespace accepted for %s", s.Catalog)
 	}
 	plan, err := c.Prepare(ctx, query, catalogs, 2)
@@ -110,7 +91,7 @@ func TestNativeCoordinatorCallback(t *testing.T) {
 	if err == nil || unreleased != nil {
 		t.Fatal("missing MySQL source accepted")
 	}
-	record, _ := json.Marshal(map[string]any{"source_tables": len(facts), "rows": result.Rows, "missing_mysql_denied": true, "immutable_preparation": true, "replay_denied": true})
+	record, _ := json.Marshal(map[string]any{"source_tables": len(facts), "rows": result.Rows, "missing_mysql_denied": true, "immutable_preparation": true, "replay_denied": true, "registration_scope_verified": true})
 	if err := os.WriteFile("/evidence/coordinator-callback.json", record, 0600); err != nil {
 		t.Fatal(err)
 	}
