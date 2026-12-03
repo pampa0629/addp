@@ -1,0 +1,77 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
+	native "github.com/addp/common/engine/plugins/native_serving"
+	iserver "github.com/addp/common/engine/plugins/supermap_iserver"
+	auth "github.com/addp/common/middleware/auth"
+	commonmodels "github.com/addp/common/models"
+	"github.com/addp/service/internal/repository"
+	"github.com/addp/service/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+func TestServingEngineChoicesMatchTheRequestedServiceType(t *testing.T) {
+	descriptor := func(id uint, engine plugin.EnginePlugin, builtin bool) commonmodels.EngineRuntimeDescriptor {
+		caps, err := plugin.MarshalEngineCapabilities(engine.Capabilities())
+		if err != nil {
+			t.Fatal(err)
+		}
+		value := commonmodels.JSONString(caps)
+		return commonmodels.EngineRuntimeDescriptor{ID: id, EngineType: engine.Type(), EngineOrigin: engine.EngineOrigin(), IsBuiltin: builtin, ConnectionStatus: "online", LifecycleState: "active", Capabilities: &value}
+	}
+	local := descriptor(72, &native.Plugin{}, true)
+	gis := descriptor(73, &iserver.Plugin{}, false)
+	disabled, otherNative := gis, local
+	disabled.ID, disabled.LifecycleState, otherNative.ID = 74, "disabled", 75
+	rows := []commonmodels.EngineRuntimeDescriptor{local, gis, disabled, otherNative}
+	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/system/runtime/engine-descriptors" || r.Header.Get("Authorization") != "Bearer addp_at_owner" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(gin.H{"data": rows, "total": len(rows), "page": 1, "page_size": 100})
+	}))
+	defer system.Close()
+	catalog := service.NewServingEngineCatalog(client.NewSystemServiceClient(system.URL, apiRoleTestTokens{}, system.Client()))
+	tiles := service.NewTileServiceService(repository.NewTileServiceRepository(tileProtocolTestDB(t)), nil, "", catalog)
+	if err := tiles.AttachNativeServingEngine(t.Context(), 72); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.GET("/serving-engines", func(c *gin.Context) {
+		if err := auth.SetAuthContextForGin(c, testTenantUserAuthContext(t, 7)); err != nil {
+			t.Fatal(err)
+		}
+		servingEngineHandler{catalog}.List(c)
+	})
+	for _, tc := range []struct {
+		kind string
+		id   uint
+		code int
+	}{{"map", 73, 200}, {"tile", 72, 200}, {"", 0, 400}, {"unknown", 0, 400}} {
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest("GET", "/serving-engines?service_type="+tc.kind, nil))
+		if resp.Code != tc.code {
+			t.Fatalf("%q: %d %s", tc.kind, resp.Code, resp.Body.String())
+		}
+		if tc.id == 0 {
+			continue
+		}
+		var body struct{ Data []service.ServingEngineOption }
+		if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || len(body.Data) != 1 || body.Data[0].ID != tc.id || len(body.Data[0].Publications) == 0 {
+			t.Fatalf("%s: %s", tc.kind, resp.Body.String())
+		}
+		for _, p := range body.Data[0].Publications {
+			if p.ServiceType != tc.kind {
+				t.Fatalf("unexpected publication: %+v", p)
+			}
+		}
+	}
+}

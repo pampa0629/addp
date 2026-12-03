@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"sync/atomic"
-
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/infra/database/dbtypes"
 	commonJSON "github.com/addp/common/jsonmap"
@@ -19,16 +17,15 @@ import (
 // ============================================================================
 
 type TileServiceService struct {
-	nativeID   atomic.Uint64
-	system     *commonClient.SystemServiceClient
+	engines    *ServingEngineCatalog
 	repo       *repository.TileServiceRepository
 	metaClient *commonClient.MetaClient
 	baseURL    string // 服务的基础URL（用于构建端点）
 }
 
-func NewTileServiceService(repo *repository.TileServiceRepository, metaClient *commonClient.MetaClient, baseURL string, system *commonClient.SystemServiceClient) *TileServiceService {
+func NewTileServiceService(repo *repository.TileServiceRepository, metaClient *commonClient.MetaClient, baseURL string, engines *ServingEngineCatalog) *TileServiceService {
 	return &TileServiceService{
-		repo: repo, system: system,
+		repo: repo, engines: engines,
 		metaClient: metaClient,
 		baseURL:    baseURL,
 	}

@@ -350,7 +350,7 @@ test('tile preview requests OGC tiles when XYZ is off and skips disabled layers'
 })
 
 async function mockPMTilesTree(page) {
-  await page.route('**/api/v1/service/tile/serving-engines', route => route.fulfill({ json: { data: [
+  await page.route('**/api/v1/service/serving-engines?service_type=tile', route => route.fulfill({ json: { data: [
     { id: 72, name: 'ADDP Native Serving', connection_status: 'online' }
   ] } }))
   const root = 'addp://engine/9/path/?type=root&node_id=2'

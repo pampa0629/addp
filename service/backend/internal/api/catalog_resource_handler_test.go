@@ -54,7 +54,7 @@ func TestCatalogResourceRoutesRequireCatalogServiceAndResolveCurrentQueryService
 	cfg := &config.Config{}
 	cfg.SystemServiceURL = authServer.URL
 	handler := NewCatalogResourceHandler(service.NewCatalogResourceService(repository.NewCatalogResourceRepository(db)))
-	router := SetupRouter(cfg, db, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler, nil, nil, nil, nil, modulelifecycle.NewStandalone("service"))
+	router := SetupRouter(cfg, db, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler, nil, nil, nil, nil, nil, modulelifecycle.NewStandalone("service"))
 
 	body := `{"references":[{"source_type":"query_service","source_identity":"9"},{"source_type":"query_service","source_identity":"10"}]}`
 	resolvedResponse := performServiceTenantRequest(router, http.MethodPost, "/api/v1/service/runtime/catalog-references/resolve", "catalog-token", body)

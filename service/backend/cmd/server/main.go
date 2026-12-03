@@ -167,7 +167,8 @@ func main() {
 	registeredServiceService := serviceInternal.NewRegisteredServiceService(registeredServiceRepo, publishedOrigin)
 
 	// 瓦片服务
-	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin, systemServiceClient)
+	servingEngines := serviceInternal.NewServingEngineCatalog(systemServiceClient)
+	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin, servingEngines)
 
 	// 初始化 MinIO 客户端（用于瓦片存储）
 	minioClient, err := minio.New(cfg.MinioEndpoint, &minio.Options{
@@ -218,7 +219,7 @@ func main() {
 
 	// 设置路由（传递 systemClient 用于审计日志）
 	lifecycleController := modulelifecycle.NewBusiness("service", commonClient.ModuleRuntimeRoleBackend)
-	router := api.SetupRouter(cfg, db, dataServiceHandler, queryServiceHandler, ogcFeaturesHandler, registeredServiceHandler, tileServiceHandler, tileEndpointHandler, wmtsHandler, ogcTilesHandler, resourceCapabilityHandler, consumerCatalogHandler, catalogResourceHandler, graphQueryHandler, systemClient, systemServiceClient, runtimePolicyService, lifecycleController)
+	router := api.SetupRouter(cfg, db, dataServiceHandler, queryServiceHandler, ogcFeaturesHandler, registeredServiceHandler, tileServiceHandler, tileEndpointHandler, wmtsHandler, ogcTilesHandler, resourceCapabilityHandler, consumerCatalogHandler, catalogResourceHandler, graphQueryHandler, systemClient, systemServiceClient, runtimePolicyService, servingEngines, lifecycleController)
 	addr := ":" + cfg.Port
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

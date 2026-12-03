@@ -528,21 +528,3 @@ func tileServiceID(c *gin.Context) (uint, bool) {
 	}
 	return uint(id), true
 }
-
-// ListServingEngines lists tile publishing choices for the current tenant.
-// @Summary 列出瓦片服务引擎 | List tile serving engines
-// @Tags TileService
-// @Produce json
-// @Success 200 {object} object{data=[]service.TileServingEngineOption}
-// @Failure 503 {object} map[string]string "服务引擎目录不可用 | Serving engine catalog unavailable"
-// @x-addp-auth-mode "permission"
-// @x-addp-required-permissions ["service.definition.create"]
-// @Router /tile/serving-engines [get]
-func (h *TileServiceHandler) ListServingEngines(c *gin.Context) {
-	options, err := h.tileServiceService.ListServingEngines(c.Request.Context(), tenantIDValue(c))
-	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, servicei18n.MsgServingUnavailable)})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"data": options})
-}

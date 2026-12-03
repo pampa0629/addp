@@ -6,7 +6,7 @@ import (
 
 	"github.com/addp/common/engine/plugin"
 	native "github.com/addp/common/engine/plugins/native_serving"
-	"github.com/addp/common/engine/selection"
+
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/service/internal/models"
 )
@@ -21,67 +21,19 @@ func (s *TileServiceService) AttachNativeServingEngine(ctx context.Context, id u
 	if err := s.repo.BindUnassignedNativeServices(ctx, id); err != nil {
 		return err
 	}
-	s.nativeID.Store(uint64(id))
+	s.engines.nativeID.Store(uint64(id))
 	return nil
 }
 
-type TileServingEngineOption struct {
-	ID               uint                        `json:"id"`
-	Name             string                      `json:"name"`
-	ConnectionStatus string                      `json:"connection_status"`
-	Publications     []plugin.ServingPublication `json:"publications"`
-}
-
-func (s *TileServiceService) tileEngineOption(d *commonmodels.EngineRuntimeDescriptor) (*TileServingEngineOption, error) {
-	if d == nil || d.ID == 0 || d.ID != uint(s.nativeID.Load()) || d.EngineType != native.Type || !d.IsBuiltin || d.LifecycleState != commonmodels.EngineLifecycleActive {
-		return nil, nil
-	}
-	caps, err := selection.ParseCapabilities(d.Capabilities)
-	if err != nil {
-		return nil, err
-	}
-	if caps == nil || caps.Serving == nil {
-		return nil, nil
-	}
-	option := &TileServingEngineOption{ID: d.ID, Name: d.Name, ConnectionStatus: d.ConnectionStatus}
-	for _, p := range caps.Serving.Publications {
-		if p.ServiceType == "tile" {
-			option.Publications = append(option.Publications, p)
-		}
-	}
-	if len(option.Publications) == 0 {
-		return nil, nil
-	}
-	return option, nil
-}
-
-func (s *TileServiceService) ListServingEngines(ctx context.Context, tenantID uint) ([]TileServingEngineOption, error) {
-	engines, err := s.system.WithTenantID(tenantID).ListEngineRuntimeDescriptors(ctx)
-	if err != nil {
-		return nil, err
-	}
-	options := []TileServingEngineOption{}
-	for i := range engines {
-		option, err := s.tileEngineOption(&engines[i])
-		if err != nil {
-			return nil, err
-		}
-		if option != nil {
-			options = append(options, *option)
-		}
-	}
-	return options, nil
-}
-
 func (s *TileServiceService) boundTileCapabilities(ctx context.Context, tenantID, id uint) (*plugin.ServingCapabilities, error) {
-	if id == 0 || id != uint(s.nativeID.Load()) {
+	if id == 0 || id != uint(s.engines.nativeID.Load()) {
 		return nil, ErrServingUnavailable
 	}
-	d, err := s.system.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, id)
+	d, err := s.engines.system.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, id)
 	if err != nil {
 		return nil, errors.Join(ErrServingUnavailable, err)
 	}
-	option, err := s.tileEngineOption(d)
+	option, err := s.engines.option(d, "tile")
 	if err != nil || option == nil || option.ConnectionStatus != commonmodels.EngineConnectionOnline {
 		return nil, ErrServingUnavailable
 	}

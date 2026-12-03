@@ -133,7 +133,7 @@ func TestRegisteredProxyRequiresRegisteringUser(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.SystemServiceURL = auth.URL
 	handler := NewRegisteredServiceHandler(service.NewRegisteredServiceService(repository.NewRegisteredServiceRepository(db), ""))
-	router := SetupRouter(cfg, db, nil, nil, nil, handler, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, modulelifecycle.NewStandalone("service"))
+	router := SetupRouter(cfg, db, nil, nil, nil, handler, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, modulelifecycle.NewStandalone("service"))
 	for _, test := range []struct {
 		token  string
 		status int

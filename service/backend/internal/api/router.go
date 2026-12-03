@@ -37,6 +37,7 @@ func SetupRouter(
 	systemClient *commonClient.SystemClient,
 	systemServiceClient *commonClient.SystemServiceClient,
 	runtimePolicyService *service.RuntimePolicyService,
+	servingEngines *service.ServingEngineCatalog,
 	lifecycle *modulelifecycle.Controller,
 ) *gin.Engine {
 	router := modulelifecycle.NewRouter()
@@ -181,10 +182,11 @@ func SetupRouter(
 			registeredAPI.POST("/:id/health", permission(serviceauthorization.PermissionServiceExternalRegistrationRead), registeredServiceHandler.HealthCheck)
 		}
 
+		api.GET("/serving-engines", permission(serviceauthorization.PermissionServiceDefinitionCreate), servingEngineHandler{servingEngines}.List)
+
 		// 瓦片服务管理 API
 		tileAPI := api.Group("/tile")
 		{
-			tileAPI.GET("/serving-engines", permission(serviceauthorization.PermissionServiceDefinitionCreate), tileServiceHandler.ListServingEngines)
 			tileAPI.POST("", permission(serviceauthorization.PermissionServiceDefinitionCreate), tileServiceHandler.CreateTileService)
 			tileAPI.GET("", permission(serviceauthorization.PermissionServiceDefinitionRead), tileServiceHandler.ListTileServices)
 			tileAPI.GET("/search", permission(serviceauthorization.PermissionServiceDefinitionRead), tileServiceHandler.SearchTileServices)

@@ -275,6 +275,7 @@
 
 <script>
 import tileServiceAPI from '@/api/tileService'
+import { listServingEngines } from '@/api/servingEngines'
 import { ResourceTreePicker, detectTableMetadata, locatorPathFromSelection } from '@common-ui'
 import { ElMessage } from 'element-plus'
 import { DocumentCopy } from '@element-plus/icons-vue'
@@ -353,7 +354,7 @@ export default {
         this.loading = true
         try {
           if (!id) {
-            const response = await tileServiceAPI.listServingEngines()
+            const response = await listServingEngines('tile')
             if (identity !== this.identity) return
             this.servingEngines = response.data
             const available = this.servingEngines.filter(engine => engine.connection_status === 'online')

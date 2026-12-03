@@ -3977,6 +3977,68 @@ const docTemplate = `{
                 ]
             }
         },
+        "/serving-engines": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ServingEngine"
+                ],
+                "summary": "按服务类型列出服务引擎 | List serving engines for a service type",
+                "parameters": [
+                    {
+                        "enum": [
+                            "map",
+                            "tile"
+                        ],
+                        "type": "string",
+                        "description": "服务类型 | Service type",
+                        "name": "service_type",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/definitions/github_com_addp_service_internal_service.ServingEngineOption"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "服务类型无效 | Invalid service type",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "服务引擎目录不可用 | Serving engine catalog unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.create"
+                ]
+            }
+        },
         "/settings/runtime-policy": {
             "get": {
                 "security": [
@@ -4546,46 +4608,6 @@ const docTemplate = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "service.definition.read"
-                ]
-            }
-        },
-        "/tile/serving-engines": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "TileService"
-                ],
-                "summary": "列出瓦片服务引擎 | List tile serving engines",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "object",
-                            "properties": {
-                                "data": {
-                                    "type": "array",
-                                    "items": {
-                                        "$ref": "#/definitions/github_com_addp_service_internal_service.TileServingEngineOption"
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    "503": {
-                        "description": "服务引擎目录不可用 | Serving engine catalog unavailable",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    }
-                },
-                "x-addp-auth-mode": "permission",
-                "x-addp-required-permissions": [
-                    "service.definition.create"
                 ]
             }
         },
@@ -7674,7 +7696,7 @@ const docTemplate = `{
                 }
             }
         },
-        "github_com_addp_service_internal_service.TileServingEngineOption": {
+        "github_com_addp_service_internal_service.ServingEngineOption": {
             "type": "object",
             "properties": {
                 "connection_status": {

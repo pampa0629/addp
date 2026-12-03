@@ -9,7 +9,7 @@ test.use({ locale: 'zh-CN' })
 async function verifyTileService(page, api, evidence) {
   const serviceName = evidence.run_id.replaceAll('-', '_')
   const locator = `${evidence.target_locator}&item_id=${evidence.target_item_id}`
-  const choices = await json(await api.get('/api/v1/service/tile/serving-engines'), 'list tile serving engines')
+  const choices = await json(await api.get('/api/v1/service/serving-engines?service_type=tile'), 'list tile serving engines')
   const native = choices.data.filter(engine => engine.connection_status === 'online' &&
     engine.publications.some(p => p.source_type === 'pmtiles' && p.protocol === 'xyz'))
   expect(native).toHaveLength(1)
