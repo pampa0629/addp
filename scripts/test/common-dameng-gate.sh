@@ -9,6 +9,10 @@ source "$ROOT_DIR/scripts/lib/dameng-official-media.sh"
 
 DATABASE_CONTAINER=business-dameng
 TEST_CONTAINER=addp-dameng-provider-t2
+NETWORK=business_business-network
+DATABASE_OWNED=false
+NETWORK_OWNED=false
+DISPOSABLE=false
 GO_TEST_IMAGE=golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-common-dameng.XXXXXX")
 DRIVER_ZIP=$WORK_DIR/dm-go-driver.zip
@@ -41,6 +45,17 @@ cleanup() {
             echo "DM8 isolated source reader cleanup passed; remaining=0"
         fi
     fi
+    if [ "$DATABASE_OWNED" = true ]; then
+        docker rm --force --volumes "$DATABASE_CONTAINER" >/dev/null 2>&1 || status=1
+        docker container inspect "$DATABASE_CONTAINER" >/dev/null 2>&1 && status=1
+    fi
+    if [ "$NETWORK_OWNED" = true ]; then
+        docker network rm "$NETWORK" >/dev/null 2>&1 || status=1
+        docker network inspect "$NETWORK" >/dev/null 2>&1 && status=1
+    fi
+    if [ "$DISPOSABLE" = true ] && [ "$status" -eq 0 ]; then
+        echo 'DM8 disposable Provider fixture cleanup passed; remaining=0'
+    fi
     chmod -R u+rwX "$WORK_DIR" >/dev/null 2>&1 || true
     rm -rf "$WORK_DIR"
     exit "$status"
@@ -50,7 +65,13 @@ trap cleanup EXIT INT TERM
 # Recover only explicitly named synthetic tables from an interrupted owner run.
 # Never enumerate a prefix or accept SQL identifiers supplied without validation.
 CLEANUP_TABLES=()
-if [ "$#" -gt 0 ]; then
+if [ "${1:-}" = --disposable ]; then
+    [ "$#" -eq 1 ] || fail "--disposable accepts no additional arguments"
+    DISPOSABLE=true
+    DATABASE_CONTAINER="${WORK_DIR##*/}-db"
+    TEST_CONTAINER="${WORK_DIR##*/}-go"
+    NETWORK="${WORK_DIR##*/}-net"
+elif [ "$#" -gt 0 ]; then
     [ "$1" = --cleanup-owned-tables ] || fail "unknown argument"
     shift
     [ "$#" -gt 0 ] || fail "explicit owned test table names are required"
@@ -65,11 +86,34 @@ for command in docker unzip openssl; do
 done
 
 dameng_require_arm64_docker
-docker container inspect "$DATABASE_CONTAINER" >/dev/null 2>&1 || fail "start DM8 with: bash business/scripts/start.sh -dameng"
-[ "$(docker inspect --format '{{.State.Running}}' "$DATABASE_CONTAINER")" = true ] || fail "$DATABASE_CONTAINER is not running"
-[ "$(docker inspect --format '{{ index .Config.Labels "com.addp.business-fixture" }}' "$DATABASE_CONTAINER")" = dameng ] || fail "$DATABASE_CONTAINER is not the ADDP Business fixture"
 dameng_validate_local_image || fail "$DAMENG_OFFICIAL_IMAGE does not match the pinned official media"
-dameng_container_ready "$DATABASE_CONTAINER" || fail "$DATABASE_CONTAINER is not ready"
+if [ "$DISPOSABLE" = true ]; then
+    docker network create "$NETWORK" >/dev/null
+    NETWORK_OWNED=true
+    docker run --detach --name "$DATABASE_CONTAINER" --platform linux/arm64 \
+        --network "$NETWORK" "$DAMENG_OFFICIAL_IMAGE" >/dev/null
+    DATABASE_OWNED=true
+    ready=false
+    for _ in $(seq 1 120); do
+        if dameng_container_ready "$DATABASE_CONTAINER"; then
+            ready=true
+            break
+        fi
+        [ "$(docker inspect --format '{{.State.Running}}' "$DATABASE_CONTAINER")" = true ] || fail "isolated DM8 exited before readiness"
+        sleep 2
+    done
+    [ "$ready" = true ] || fail "isolated DM8 did not become ready within 240 seconds"
+    fixture_output=$(printf '%s\n' "$DAMENG_BUSINESS_PASSWORD" | bash "$ROOT_DIR/business/dameng/render-init.sh" | dameng_disql "$DATABASE_CONTAINER" 2>&1) || fail "isolated DM8 initialization failed"
+    if grep -Eiq 'error\[|\[-[0-9]+\]' <<< "$fixture_output"; then
+        fail "isolated DM8 initialization failed"
+    fi
+    unset fixture_output
+else
+    docker container inspect "$DATABASE_CONTAINER" >/dev/null 2>&1 || fail "start DM8 with: bash business/scripts/start.sh -dameng"
+    [ "$(docker inspect --format '{{.State.Running}}' "$DATABASE_CONTAINER")" = true ] || fail "$DATABASE_CONTAINER is not running"
+    [ "$(docker inspect --format '{{ index .Config.Labels "com.addp.business-fixture" }}' "$DATABASE_CONTAINER")" = dameng ] || fail "$DATABASE_CONTAINER is not the ADDP Business fixture"
+    dameng_container_ready "$DATABASE_CONTAINER" || fail "$DATABASE_CONTAINER is not ready"
+fi
 docker container inspect "$TEST_CONTAINER" >/dev/null 2>&1 && fail "refusing to overlap existing test container: $TEST_CONTAINER"
 if [ "${#CLEANUP_TABLES[@]}" -gt 0 ]; then
     for table in "${CLEANUP_TABLES[@]}"; do
@@ -100,15 +144,25 @@ if grep -Eq '\[-[0-9]+\]' <<< "$reader_grants" || [ "$(grep -c 'executed success
 fi
 unset reader_grants
 
+# Use only the download portion as a Go proxy. Dependency extraction and the
+# licensed driver remain private to this run.
+GO_PROXY_ARGS=()
+if [ -n "${ADDP_BUILD_GOMODCACHE:-}" ]; then
+    [ -d "$ADDP_BUILD_GOMODCACHE/cache/download" ] || fail "Go module download cache is missing"
+    GO_PROXY_ARGS=(--volume "$ADDP_BUILD_GOMODCACHE/cache/download:/opt/go-proxy:ro"
+                   --env GOPROXY=file:///opt/go-proxy,https://proxy.golang.org)
+fi
+
 TEST_CONTAINER_OWNED=true
 docker run --rm \
     --name "$TEST_CONTAINER" \
     --platform linux/arm64 \
-    --network business_business-network \
+    --network "$NETWORK" \
+    "${GO_PROXY_ARGS[@]}" \
     --volume "$ROOT_DIR/common:/workspace/common:ro" \
     --volume "$DRIVER_DIR/dm:/opt/dm-driver:ro" \
     --env ADDP_DAMENG_INTEGRATION=1 \
-    --env ADDP_TEST_DAMENG_HOST=business-dameng \
+    --env ADDP_TEST_DAMENG_HOST="$DATABASE_CONTAINER" \
     --env ADDP_TEST_DAMENG_PORT="$DAMENG_DATABASE_PORT" \
     --env ADDP_TEST_DAMENG_USER="$DAMENG_BUSINESS_USER" \
     --env ADDP_TEST_DAMENG_PASSWORD="$DAMENG_BUSINESS_PASSWORD" \
@@ -134,4 +188,4 @@ residual=$(printf "SET HEADING OFF\nSET FEEDBACK OFF\nSELECT COUNT(*) FROM USER_
 printf '%s\n' "$residual" | grep -Eq '(^|[[:space:]])0([[:space:]]|$)' || fail "DM8 Provider test table residue remains"
 docker container inspect "$TEST_CONTAINER" >/dev/null 2>&1 && fail "DM8 Provider test container residue remains"
 
-echo "DM8 Provider T2 passed in Linux ARM64 Docker; the Business database remains running by design."
+echo "DM8 Provider T2 passed in Linux ARM64 Docker."
