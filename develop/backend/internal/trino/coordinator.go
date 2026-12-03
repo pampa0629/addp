@@ -1,0 +1,128 @@
+package trino
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Coordinator submits one phase credential only to the TLS endpoint of its registered cluster.
+type Coordinator struct {
+	endpoint *url.URL
+	client   *http.Client
+	callback *Callbacks
+	pin      [sha256.Size]byte
+}
+
+func NewCoordinator(endpoint string, config *tls.Config, callback *Callbacks, pin [sha256.Size]byte) (*Coordinator, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" ||
+		u.RawQuery != "" || u.Fragment != "" || config == nil || config.InsecureSkipVerify || callback == nil || pin == ([sha256.Size]byte{}) {
+		return nil, errors.New("invalid Trino coordinator deployment")
+	}
+	client := &http.Client{
+		Transport:     &http.Transport{TLSClientConfig: config.Clone(), IdleConnTimeout: 30 * time.Second},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return &Coordinator{endpoint: u, client: client, callback: callback, pin: pin}, nil
+}
+
+// Result retains the native column types and exact JSON values until the caller
+// has performed its final source-authorization check.
+type Result struct {
+	Columns []struct{ Name, Type string }
+	Rows    [][]json.RawMessage
+}
+
+// Run prepares with EXPLAIN VALIDATE (expected == nil), or executes exactly the
+// submitted SQL against its frozen read set. Both phases consume the terminal page.
+func (c *Coordinator) Run(ctx context.Context, sql string, catalogs []string, expected Reads, limit int) (Reads, *Result, error) {
+	if _, ok := ctx.Deadline(); !ok || limit < 0 {
+		return nil, nil, errors.New("Trino query requires a deadline and result limit")
+	}
+	if expected == nil {
+		sql = "EXPLAIN (TYPE VALIDATE) " + sql
+	}
+	var result Result
+	facts, err := c.callback.Statement(ctx, c.pin, catalogs, expected, func(key string) (queryID string, err error) {
+		next := c.endpoint.ResolveReference(&url.URL{Path: "/v1/statement"})
+		method := http.MethodPost
+		var body io.Reader = strings.NewReader(sql)
+		defer func() {
+			if err != nil && method == http.MethodGet && next != nil {
+				cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				req, _ := http.NewRequestWithContext(cleanup, http.MethodDelete, next.String(), nil)
+				if resp, e := c.client.Do(req); e == nil {
+					resp.Body.Close()
+				}
+			}
+		}()
+		for next != nil {
+			req, err := http.NewRequestWithContext(ctx, method, next.String(), body)
+			if err != nil {
+				return "", err
+			}
+			if method == http.MethodPost {
+				req.Header.Set("X-Trino-User", "addp-develop")
+				req.Header.Set("X-Trino-Source", "ADDP Develop")
+				req.Header.Set("X-Trino-Extra-Credential", "addp_phase="+key)
+			}
+			resp, err := c.client.Do(req)
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				return "", errors.New("Trino coordinator request failed")
+			}
+			var page struct {
+				ID, NextURI string
+				Columns     []struct{ Name, Type string }
+				Data        [][]json.RawMessage
+				Error       *struct{}
+			}
+			if resp.StatusCode == http.StatusOK {
+				err = json.NewDecoder(resp.Body).Decode(&page)
+			}
+			resp.Body.Close()
+			if err != nil || page.Error != nil || page.ID == "" || queryID != "" && queryID != page.ID {
+				return "", errors.New("Trino statement did not complete")
+			}
+			queryID = page.ID
+			next = nil
+			if page.NextURI != "" {
+				u, e := url.Parse(page.NextURI)
+				if e != nil || u.Scheme != c.endpoint.Scheme || u.Host != c.endpoint.Host || u.User != nil || u.Fragment != "" {
+					return "", errors.New("Trino returned an unbound continuation")
+				}
+				next = u
+			}
+			method, body = http.MethodGet, nil
+			if expected != nil {
+				if len(result.Columns) == 0 {
+					result.Columns = page.Columns
+				}
+				for _, row := range page.Data {
+					if len(row) != len(result.Columns) {
+						return "", errors.New("invalid Trino result shape")
+					}
+					if len(result.Rows) < limit {
+						result.Rows = append(result.Rows, row)
+					}
+				}
+			}
+		}
+		return queryID, nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return facts, &result, nil
+}

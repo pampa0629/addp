@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import select
 import subprocess
 import sys
@@ -380,6 +381,65 @@ class Probe:
             "connector_source_sha256": hashlib.sha256((context / "CollationAwareQueryBuilder.java").read_bytes()).hexdigest(),
         })
 
+    def verify_develop_callback(self):
+        # Only the short-lived coordinator certificate leaves its owner. Mount
+        # the callback server key and coordinator key into separate processes.
+        certs = self.directory / "certs"
+        certs.mkdir()
+        def openssl(*args):
+            subprocess.run(["openssl", *args], cwd=certs, check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, timeout=20)
+        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Trino admission CA",
+                "-days", "1", "-keyout", "ca.key", "-out", "client-ca.crt")
+        for name, usage in [("server", "serverAuth"), ("coordinator", "serverAuth,clientAuth")]:
+            openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + name,
+                    "-keyout", name + ".key", "-out", name + ".csr")
+            (certs / "extensions").write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=" + usage + "\n")
+            openssl("x509", "-req", "-in", name + ".csr", "-CA", "client-ca.crt", "-CAkey", "ca.key",
+                    "-set_serial", "2" if name == "server" else "3", "-days", "1",
+                    "-extfile", "extensions", "-out", name + ".crt")
+        openssl("pkcs12", "-export", "-inkey", "coordinator.key", "-in", "coordinator.crt",
+                "-certfile", "client-ca.crt", "-out", "coordinator.p12", "-passout", "pass:fixture")
+        # Trino runs as UID 1000; the enclosing private temporary directory
+        # and the two explicit file mounts bound access to this fixture.
+        (certs / "coordinator.p12").chmod(0o644)
+        (certs / "client-ca.crt").chmod(0o644)
+        opa = self.directory / "access-control.properties"
+        opa.write_text("access-control.name=opa\nopa.policy.uri=https://127.0.0.1:8444/v1/trino/allow\n"
+                       "opa.identity.extra-credentials-keys=addp_phase\n"
+                       "opa.http-client.key-store-path=/proof/coordinator.p12\n"
+                       "opa.http-client.key-store-password=fixture\nopa.http-client.trust-store-path=/proof/client-ca.crt\n")
+        with (self.directory / "config.properties").open("a") as f:
+            f.write("http-server.https.enabled=true\nhttp-server.https.port=8443\n"
+                    "http-server.https.keystore.path=/proof/coordinator.p12\n"
+                    "http-server.https.keystore.key=fixture\n"
+                    f"internal-communication.shared-secret={secrets.token_hex(64)}\n")
+        compose = self.directory / "compose.json"
+        spec = json.loads(compose.read_text())
+        spec["services"]["trino"]["volumes"].extend(
+            f"{certs / name}:/proof/{name}:ro" for name in ("client-ca.crt", "coordinator.p12"))
+        save_json(compose, spec)
+        self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
+        self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
+        def ready():
+            try:
+                return not self.http("/v1/info")["starting"]
+            except (OSError, urllib.error.URLError):
+                return False
+        self.wait(ready, "Business Trino HTTPS and authenticated OPA", 120)
+        container = self.compose("ps", "-q", "trino", capture_output=True).stdout.strip()
+        binary = self.directory / "callback-test"
+        package = Path(__file__).resolve().parents[2] / "develop/backend/internal/trino"
+        subprocess.run(["go", "test", "-c", "-tags", "trino_admission", "-o", str(binary),
+                        *(str(f) for f in sorted(package.glob("*.go")))], check=True, timeout=180,
+                       env={**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOWORK": "off", "GO111MODULE": "off"})
+        mounts = [arg for name in ("server.crt", "server.key", "client-ca.crt", "coordinator.crt")
+                  for arg in ("-v", f"{certs / name}:/proof/{name}:ro")]
+        subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                        "--network", "container:" + container, *mounts,
+                        "-v", f"{binary}:/probe:ro", "-v", f"{self.output}:/evidence", PYTHON,
+                        "/probe", "-test.run", "^TestNativeCoordinatorCallback$", "-test.v"], check=True, timeout=90)
+
     def cleanup(self):
         self.compose("down", "--volumes", "--remove-orphans", capture_output=True)
         image = self.project + ":business-trino-484"
@@ -408,6 +468,7 @@ def main():
             probe.seed()
             probe.run()
             probe.verify_pg_only()
+            probe.verify_develop_callback()
         finally:
             try:
                 logs = probe.compose("logs", "--no-color", "trino", "policy", capture_output=True)
