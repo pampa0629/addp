@@ -410,6 +410,7 @@ class OnlineGateTest(unittest.TestCase):
                 "tidb-consumer-flow",
                 "transfer-insert-only-mysql",
                 "transfer-relational-sql-etl",
+                "transfer-delimited-headers",
                 "transfer-continuous-events",
                 "workbench-service-consumption",
             },
@@ -489,6 +490,10 @@ class OnlineGateTest(unittest.TestCase):
         )
         sql_etl_suite = ONLINE_GATE.SUITES["transfer-relational-sql-etl"]
         self.assertEqual(sql_etl_suite.services, transfer_suite.services + (("manager", "MANAGER_URL"), ("develop", "DEVELOP_URL"), ("orchestrator", "ORCHESTRATOR_URL"), ("monitor", "MONITOR_URL"), ("security", "SECURITY_URL")))
+        header_suite = ONLINE_GATE.SUITES["transfer-delimited-headers"]
+        self.assertEqual(header_suite.command, (*sql_etl_suite.command, "--delimited-headers"))
+        self.assertEqual(header_suite.services, sql_etl_suite.services)
+        self.assertFalse(header_suite.nightly)
         continuous_suite = ONLINE_GATE.SUITES["transfer-continuous-events"]
         self.assertIn(("security", "SECURITY_URL"), continuous_suite.services)
         hybrid_search_suite = ONLINE_GATE.SUITES["manager-hybrid-search"]
