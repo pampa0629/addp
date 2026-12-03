@@ -134,6 +134,15 @@ def source_read(scope, manager, environment, context):
     assert all(value not in body for value in (state['access_key'], state['secret_key'], db.parent, db.identity, 'permission-fixture', db.address)), 'private source identity escaped'
     assert all(not line or line.startswith('addp_minio_') for line in body.splitlines()), 'unfiltered metric escaped'
     assert re.search(r'addp_minio_drives_online [1-9]', body), 'real health metric missing'
+    # Both owned deployments have a non-empty backing disk. Verify what the
+    # restricted Monitor identity actually exposes, independently of bucket data.
+    capacity = {}
+    for field in ('total', 'free'):
+        samples = re.findall(rf'^addp_minio_capacity_{field}_bytes (\S+)$', body, re.MULTILINE)
+        assert len(samples) == 1, f'{scope} expected one native {field} capacity sample'
+        capacity[field] = float(samples[0])
+    assert 0 <= capacity['free'] <= capacity['total'] and 0 < capacity['total'] < float('inf'), f'{scope} invalid deployment capacity'
+    print(f"MinIO {scope} deployment capacity: total={capacity['total']:.0f}, free={capacity['free']:.0f} bytes", flush=True)
     epoch = re.search(r'counter_epoch="([0-9a-f]{64})"', body)
     assert epoch, 'counter generation missing'
     ids = docker.run(['ps','-aq',*M.sources.group.filters(manager.source.project,{manager.source.service})]).split()
