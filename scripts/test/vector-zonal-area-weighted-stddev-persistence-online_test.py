@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib
 import json
@@ -26,47 +27,22 @@ def physical(repository,env,action,names,timeout):
     sources={name:{'size_bytes':4096,'sha256':hashlib.sha256(name.encode()).hexdigest()} for name in m.fixture.SOURCES}
     targets={name:{'size_bytes':256,'sha256':hashlib.sha256(name.encode()).hexdigest(),'feature_count':len(expectations()[name]),'schema':[list(v) for v in m.fixture.schema(name)],
         'layer_name':'result','crs':m.fixture.case_crs(name),'complete_geometry_attributes_statistics_verified':True} for name in names}
-    result={'sources':sources,'targets':targets,'full_gpkg_checks':len(names),'runtime_workspaces_removed':True,'full_source_pixels_verified':True,'full_source_vectors_verified':True,'oracle_sha256':'a'*64,
+    result={'sources':sources,'targets':targets,'full_gpkg_checks':len(names),'runtime_workspaces_removed':True,'publication_staging_empty':True,'runtime_business_mounts':0,'full_source_pixels_verified':True,'full_source_vectors_verified':True,'oracle_sha256':'a'*64,
         'archived_sources':{n:{'path':'vector-zonal-area-weighted-stddev-sources/'+n,**v} for n,v in sources.items()},
         'archived_gpkgs':{n:{'path':'vector-zonal-area-weighted-stddev-gpkgs/'+n,**{k:v[k] for k in ('size_bytes','sha256')}} for n,v in targets.items()}}
     if action=='oracle':result['expectations']=expectations()
     return result
 
-def diagnostic(repository, env, identifier, problem, language, timeout):
-    return {'execution_id': identifier, 'task': 'analysis', 'problem': problem, 'language': language,
-            'exact_cause': m.MESSAGES[problem][language == 'en'], 'source': 'develop_runtime_log'}
+points = importlib.import_module('scripts.test.raster-sample-points-persistence-online_test')
 
-class Client:
-    timeout = 30
-    mutation = None
-    added_scan = False
-    added_edge = False
-    rewrite = False
-    scan_fault = False
-    def __init__(self):
-        self.scans, self.executions, self.scan_parents = [], {}, {}
-        self.items = {name: {'id': i+10, 'full_name': name, 'item_type': 'file', 'size_bytes': 4096, 'fingerprint': name, 'scanned_at': 'now'} for i,name in enumerate(m.fixture.SOURCES)}
-    def locators(self): return {n: f'addp://engine/3/path/{n}?type=file&item_id={self.items[n]["id"]}' for n in m.fixture.SOURCES}
+
+class Client(points.Client):
     def request(self, method, path, expected, body=None, headers=None):
-        if path.endswith('/auth/context'):
-            data = {'principal': {'id':33,'type':'user'}, 'context': {'type':'tenant','tenant_id':'2'}, 'token': {'type':'first_party_access_token'},
-                    'authorization': {'role_assignments': [{'role_key':'raster-consumer','permissions':sorted(m.raster.EDITOR_PERMISSIONS)}]}}
-        elif path.endswith('/scan/run/manual'):
-            assert body['targets'] == [f'addp://engine/3/path/{n}?type=file' for n in m.fixture.SOURCES]
-            self.scans.append('source-scan'); self.scan_parents['source-scan'] = None; data = {'execution_id':'source-scan'}
-        elif '/meta/executions/' in path:
-            identifier = path.rsplit('/',1)[-1]
-            data = {'execution_id':identifier,'parent_execution_id':self.scan_parents[identifier],'module':'meta','task_type':'scan','status':'success','tenant_id':2,'triggered_by':33,'scan_context':{'engine_id':4 if self.scan_fault else 3}}
-        elif path.endswith('/workflow-engines'): data = [{'id':7,'engine_type':'geopython_workflow','connection_status':'online'}]
-        elif path.endswith('/engines/3/items'): data = list(self.items.values())
-        elif '/meta/items/' in path: data = next(copy.deepcopy(v) for v in self.items.values() if v['id'] == int(path.rsplit('/',1)[-1]))
-        elif '/meta/scan/runs?' in path: data = {'total':len(self.scans), 'items':[{'execution_id':n} for n in self.scans]}
-        elif '/meta/lineage/graph?' in path:
-            data = {'truncated':False,'nodes':[], 'edges':[{'status':'active','relation_kind':'derive','execution_id':'bad'}] if self.added_edge and len(self.executions)>16 else []}
-        elif path == '/api/v1/develop/executions' and method == 'POST':
-            dag = body['content']['workflow_definition']; target_name = dag['tasks'][-1]['params']['target_name']; success = target_name in m.fixture.CASES
-            identifier = str(uuid.UUID(int=len(self.executions)+1)); language = headers['Accept-Language']
-            problem = target_name.removeprefix('failed-').removesuffix(f'-{language}.gpkg')
+        if method == 'POST' and path == '/api/v1/develop/executions':
+            dag = body['content']['workflow_definition']
+            language = headers['Accept-Language']
+            problem = dag['tasks'][-1]['params']['target_name'].removeprefix('failed-').removesuffix(f'-{language}.gpkg')
+            identifier = str(uuid.UUID(int=len(self.executions)+1))
             if problem in m.ENTRY_PARAMETERS:
                 assert expected == (400,)
                 index = next(index for index, task in enumerate(dag['tasks']) if task['id'] == 'analysis')
@@ -83,26 +59,8 @@ class Client:
                     issues[0].update(code='raster_reference_required', message='算子 raster_vector_zonal_statistics 的栅格输入 weights_raster 必须引用当前工作流的栅格端口')
                 data = {'error': message, 'error_code': 'invalid_workflow_parameters', 'errors': issues}
                 return SimpleNamespace(status=400, payload=data, raw=json.dumps(data).encode())
-            assert expected == (200,)
-            data = {'execution_id':identifier,'module':'develop','task_type':'workflow','status':'success' if success else 'failed','triggered_by':33,
-                    'execution_config':{'engine_id':7,'display_language':language,'content':{'workflow_definition':copy.deepcopy(dag)}}, 'error_msg':None if success else 'frozen-'+language,
-                    'error_details':{} if success else {'category':'execution_failed'}, 'outputs':{}, 'metadata':{'result':{}}}
-            if success:
-                target = 'addp://engine/3/path/outputs/'+target_name+'?type=file'; scan = 'scan-'+str(len(self.executions)+1)
-                wanted = m.expected_lineage(self.locators(), target_name, target)
-                data['outputs'] = {'save':{'resource':{'locator':target,'type':'file','write_mode':'create'}}}
-                data['metadata'] = {'lineage_facts':{**wanted,'operations':None}, 'result':{'final_result':self.preview(target_name),
-                    'meta_scan_runs':[{'status':'submitted','target_locator':target,'execution_id':scan}]}}
-                self.scans.append(scan); self.scan_parents[scan] = identifier
-                self.items['outputs/'+target_name] = {'id':1000+len(self.executions),'full_name':'outputs/'+target_name,'item_type':'file','size_bytes':256,'fingerprint':target_name,'scanned_at':'now','attributes':{'item':{'layout':'single','data_type':'container','format':'geopackage'},'type_info':{'container':{'children':[{'name':'result','child_kind':'layer','native':{'table':'result'}}]}},'capabilities':{}}}
-            elif self.added_scan: self.scans.append('bad')
-            if self.mutation: self.mutation(data)
-            self.executions[identifier] = copy.deepcopy(data); data = {'execution_id':identifier}
-        elif '/develop/executions/' in path or '/monitor/executions/' in path:
-            data = copy.deepcopy(self.executions[path.rsplit('/',1)[-1]])
-            if self.rewrite and headers and data['status']=='failed': data['error_msg']='rewritten'
-        else: raise AssertionError((method,path,body))
-        return SimpleNamespace(payload=copy.deepcopy(data),raw=json.dumps(data).encode(),status=expected[0])
+        return super().request(method, path, expected, body, headers)
+
     def preview(self,name):
         return {'type':'FeatureCollection','crs':{'type':'name','properties':{'name':'urn:ogc:def:crs:EPSG::'+m.fixture.case_crs(name).split(':')[1]}},'features':[{'type':'Feature','geometry':{'type':'Polygon','coordinates':[]},'properties':row['properties']} for row in expectations()[name]]}
 
@@ -110,37 +68,45 @@ class ZonalAreaWeightedStddevWorkflowTest(unittest.TestCase):
     def setUp(self):
         self.work=tempfile.TemporaryDirectory();self.addCleanup(self.work.cleanup);self.root=Path(self.work.name)
         self.env={'ONLINE_SUITE':m.SUITE,'ADDP_ONLINE_TEST_TENANT_ID':'2','ADDP_ONLINE_VECTOR_ZONAL_AREA_WEIGHTED_STDDEV_NFS_ENGINE_ID':'3',
-                  'ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600','ADDP_ONLINE_TEST_RUN_ID':'vector-zonal-area-weighted-stddev-123-1','ADDP_ONLINE_ARTIFACT_DIR':str(self.root/'evidence')}
+                  'ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600','ADDP_ONLINE_TEST_RUN_ID':'vector-zonal-area-weighted-stddev-123-1','ADDP_ONLINE_ARTIFACT_DIR':str(self.root/'evidence'),
+                  'GATEWAY_URL':'http://fixture.invalid','ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN':'fixture'}
         self.relations=[]
-    def run_case(self, client=None, worker=physical, diagnostic_runner=diagnostic):
-        client=client or Client()
-        def reader(env, identifier, tenant, principal, dag):
-            assert tenant==2 and principal==33 and identifier in client.executions
-            name=dag['tasks'][-1]['params']['target_name']; target='addp://engine/3/path/outputs/'+name+'?type=file'
-            return m.expected_lineage(client.locators(), name, target)
-        def failed_reader(env, identifier, tenant, principal, dag):
-            saved = client.executions[identifier]
-            assert tenant == 2 and principal == 33 and saved['status'] == 'failed'
-            assert dag == saved['execution_config']['content']['workflow_definition']
-            return {'execution_id': identifier, 'tenant_id': tenant, 'principal_id': principal,
-                    'triggered_by': principal, 'module': 'develop', 'task_type': 'workflow',
-                    'status': 'failed', 'workflow_matches': True}
-        def inventory_reader(env, tenant, execution_ids):
-            if tenant != 2 or sorted(execution_ids) != sorted(client.executions):
-                raise m.SuiteError('entry rejection changed the current Develop execution inventory')
-        def relation(client, source, target, execution, timeout):
-            self.relations.append((source,target,execution));return {'source':source,'target':target,'execution_id':execution}
-        with patch.object(m.raster,'wait_lineage',side_effect=relation):
-            return m.run_scenario(self.root,self.env,client,worker,diagnostic_runner,reader,
-                                  failed_reader=failed_reader,inventory_reader=inventory_reader)
+
+    def create_client(self):
+        with patch.object(points, 'm', m):
+            return Client()
+
+    def run_case(self, client=None, worker=physical):
+        with patch.object(points, 'm', m):
+            return points.SamplePointsWorkflowTest.run_case(self, client or Client(), worker)
+
     def test_full_matrix_16_success_100_failures_1736_checks_and_cleanup(self):
-        client=Client();calls=[]
+        client=self.create_client();calls=[]
         def worker(*args): calls.append((args[2],list(args[3]))); return physical(*args)
         report=self.run_case(client,worker)
         self.assertEqual((len(report['cases']),len(report['failed_parameters']),report['full_target_checks'],report['physical_verification_calls']),(16,100,1736,117))
         self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),1736)
         self.assertEqual(len(self.relations),31);self.assertTrue(report['oracle_cache_removed'])
+        self.assertEqual(len(client.approval), 66)
+        self.assertEqual(len(report['terminal_evidence']), 132)
+        self.assertEqual(client.read_checks, {
+            **{name: [403, 200, 403] for name in m.fixture.SOURCES},
+            **{'outputs/'+name: [200, 403] for name in m.fixture.CASES},
+        })
         self.assertEqual(report['source_scan_identity']['parent_execution_id'],None)
+        publication=json.loads((self.root/'evidence/vector-zonal-area-weighted-stddev-publication.json').read_bytes())
+        grants = publication['source_grants']
+        self.assertEqual(set(grants), set(m.fixture.SOURCES))
+        self.assertEqual({grant['action'] for grant in grants.values()}, {'read'})
+        self.assertEqual({grant['expiry_mode'] for grant in grants.values()}, {'at_time'})
+        expiry, = {grant['expires_at'] for grant in grants.values()}
+        self.assertLessEqual(datetime.fromisoformat(expiry), datetime.now(timezone.utc) + timedelta(seconds=600))
+        self.assertEqual(len(publication['productions']), 16)
+        for production in publication['productions'].values():
+            self.assertEqual(production['grant']['expiry_mode'], 'at_time')
+            self.assertEqual(production['grant']['expires_at'], expiry)
+        self.assertEqual(len(publication['revocations']), 2 * (len(grants) + 16))
+        self.assertFalse(publication['pending'])
         self.assertTrue(all(c['scan_identity']['parent_execution_id']==c['execution_id'] for c in report['cases']))
         entry = [failure for failure in report['failed_parameters'] if failure['rejection_stage'] == 'develop_entry']
         node = [failure for failure in report['failed_parameters'] if failure['rejection_stage'] == 'analysis_node']
@@ -198,15 +164,18 @@ class ZonalAreaWeightedStddevWorkflowTest(unittest.TestCase):
             actions.append(action)
             if action=='oracle':raise m.SuiteError('first oracle failed')
             raise m.SuiteError('cleanup also failed')
-        with self.assertRaisesRegex(m.SuiteError,'first oracle failed; oracle cleanup also failed'):self.run_case(worker=broken)
+        with self.assertRaisesRegex(m.SuiteError,'first oracle failed; grant or oracle cleanup also failed'):self.run_case(worker=broken)
         self.assertEqual(actions,['oracle','cleanup-oracle'])
     def test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced(self):
         for fault in ('diagnostic','query','scan','edge','identity','tenant-projection','parent','budget','cleanup'):
             with self.subTest(fault=fault),tempfile.TemporaryDirectory() as directory:
-                self.env['ADDP_ONLINE_ARTIFACT_DIR']=directory;client=Client();diag=diagnostic;worker=physical;self.env['ADDP_ONLINE_TEST_TIMEOUT_SECONDS']='600'
+                self.env['ADDP_ONLINE_ARTIFACT_DIR']=directory;client=self.create_client();worker=physical;self.env['ADDP_ONLINE_TEST_TIMEOUT_SECONDS']='600'
                 if fault=='diagnostic':
-                    def diag(*args):return {**diagnostic(*args),'task':'wrong'}
-                elif fault=='query':client.rewrite=True
+                    def mutate_failed(execution):
+                        if execution['status'] == 'failed':
+                            execution['error_details']['diagnostic']['operator']['node_index'] = 999
+                    client.mutation = mutate_failed
+                elif fault=='query':client.rewrite=lambda data: data.update(error_msg='rewritten')
                 elif fault=='scan':client.added_scan=True
                 elif fault=='edge':client.added_edge=True
                 elif fault=='identity':client.mutation=lambda value:value.update(triggered_by=34)
@@ -216,10 +185,10 @@ class ZonalAreaWeightedStddevWorkflowTest(unittest.TestCase):
                 else:
                     def worker(*args):return {'oracle_cache_removed':False} if args[2]=='cleanup-oracle' else physical(*args)
                 expected = {'diagnostic':'wrong exact failure', 'query':'query language rewrote', 'scan':'failed execution added scan', 'edge':'failed execution added derived', 'identity':'execution owner', 'tenant-projection':'exposes tenant_id', 'parent':'scan identity', 'budget':'exactly 600', 'cleanup':'oracle cleanup proof'}[fault]
-                with self.assertRaisesRegex(m.SuiteError,expected):self.run_case(client,worker,diag)
+                with self.assertRaisesRegex(m.SuiteError,expected):self.run_case(client,worker)
 
     def test_incomplete_source_graph_is_not_silently_accepted(self):
-        client=Client()
+        client=self.create_client()
         with patch.object(client,'request',return_value=SimpleNamespace(payload={'edges':[],'truncated':None})):
             with self.assertRaisesRegex(m.SuiteError,'source graph is incomplete'):m.source_edges(client,10)
 
@@ -241,7 +210,7 @@ class ZonalAreaWeightedStddevWorkflowTest(unittest.TestCase):
             self.assertTrue(any(k in params for k in('percentiles','weights_raster','weights_band','include_weighted_stddev')))
 
     def test_preview_crs_cannot_be_missing_or_foreign(self):
-        name='area-center.gpkg';good=Client().preview(name);m.validate_preview(good,expectations()[name],name)
+        name='area-center.gpkg';good=self.create_client().preview(name);m.validate_preview(good,expectations()[name],name)
         for fault in ('missing','foreign'):
             bad=copy.deepcopy(good)
             if fault=='missing':bad.pop('crs')
@@ -254,9 +223,9 @@ class ZonalAreaWeightedStddevWorkflowTest(unittest.TestCase):
         self.assertEqual(set(report['target_metadata_before']),set(m.fixture.CASES))
         self.assertEqual(report['source_metadata_before'],report['source_metadata_after'])
         self.assertEqual(report['target_metadata_before'],report['target_metadata_after'])
-        client=Client()
+        client=self.create_client()
         def alter(value):
-            if value['status']=='failed':client.items['outputs/area-center.gpkg']['fingerprint']='changed old Meta'
+            if value['status']=='failed':client.items['outputs/area-center.gpkg']['attributes']['changed_metadata']=True
         client.mutation=alter
         with tempfile.TemporaryDirectory()as directory:
             self.env['ADDP_ONLINE_ARTIFACT_DIR']=directory

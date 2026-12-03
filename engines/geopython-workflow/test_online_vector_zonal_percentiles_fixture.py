@@ -26,7 +26,7 @@ def localize(dag,root,target):
 
 @pytest.fixture(scope='module')
 def vector_zonal_sources(tmp_path_factory):
-    root=tmp_path_factory.mktemp('vector-zonal-percentiles');(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('vector-zonal-percentiles-123-1')
+    root=tmp_path_factory.mktemp('vector-zonal-percentiles');(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('vector-zonal-percentiles-123-1');(root/'.addp-publication').mkdir(mode=0o700)
     initial=f.seed(root);expected=f.oracle();(root/f.ORACLE).write_bytes(f.encoded(expected));previews={}
     for name in f.CASES:
         dag=m.definition({n:n for n in f.SOURCES},'parent',name);localize(dag,root,root/'outputs'/name)
@@ -70,6 +70,8 @@ def test_vector_zonal_percentiles_eighty_exact_submitted_failures_and_no_output(
     node_index, = (i for i, task in enumerate(dag['tasks'], 1) if task['id'] == 'analysis')
     assert diagnostic['operator']['node_index'] == node_index
     assert diagnostic['operator']['operator_id'] == 'raster_vector_zonal_statistics'
+    if problem not in m.ENTRY_PARAMETERS:
+        assert diagnostic == m.node_diagnostic(problem, dag)
     assert workspaces and all(not p.exists() for p in workspaces) and not target.exists()
     assert f.verify(root,list(f.CASES),expected)['sources']==initial['sources']
 
@@ -141,7 +143,7 @@ def test_vector_zonal_percentiles_gpkg_archive_never_repairs_or_overwrites(vecto
 
 def test_vector_zonal_percentiles_worker_stdin_frozen_oracle_poison_and_cleanup(tmp_path):
     import hashlib
-    root=tmp_path/'source';root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('vector-zonal-percentiles-123-1')
+    root=tmp_path/'source';root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('vector-zonal-percentiles-123-1');(root/'.addp-publication').mkdir(mode=0o700)
     script=Path(f.__file__).read_bytes();sha=hashlib.sha256(script).hexdigest();env=os.environ.copy();env.pop('PYTHONPATH',None)
     scratch=tmp_path/'runtime-tmp';scratch.mkdir();env['TMPDIR']=str(scratch)
     def call(action,*names):return subprocess.run([sys.executable,'-','--worker',action,str(root),*names],input=script,cwd=tmp_path,env=env,capture_output=True,timeout=90)
@@ -160,7 +162,7 @@ def test_vector_zonal_percentiles_worker_stdin_frozen_oracle_poison_and_cleanup(
 @pytest.mark.parametrize('fault',['writable','script','run','source','symlink'])
 def test_vector_zonal_percentiles_oracle_binds_exact_source_script_and_run(tmp_path,monkeypatch,fault):
     import hashlib
-    root=tmp_path/'source';root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('vector-zonal-percentiles-123-1');f.seed(root)
+    root=tmp_path/'source';root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('vector-zonal-percentiles-123-1');(root/'.addp-publication').mkdir(mode=0o700);f.seed(root)
     scratch=tmp_path/'scratch';scratch.mkdir();monkeypatch.setattr(f.tempfile,'gettempdir',lambda:str(scratch))
     sha=hashlib.sha256(Path(f.__file__).read_bytes()).hexdigest();e=f.worker('oracle',root,[sha]);path=root/f.ORACLE
     if fault=='writable':path.chmod(0o644)

@@ -32,6 +32,9 @@ class RasterLineageTest(unittest.TestCase):
         for suite in ('raster-sample-points-persistence',
                       'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
                       'vector-zonal-percentile-persistence',
+                      'vector-zonal-percentiles-persistence',
+                      'vector-zonal-area-weighted-stddev-persistence',
+                      'vector-zonal-area-weighted-persistence',
                       'raster-interpolate-idw-persistence',
                       'vector-zonal-class-frequency-persistence'):
             env = dict(self.env, ONLINE_SUITE=suite)

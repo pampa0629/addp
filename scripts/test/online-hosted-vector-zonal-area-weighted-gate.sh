@@ -9,11 +9,14 @@ ONLINE_SUITE=vector-zonal-area-weighted-persistence
 RUNTIME_CONTAINER=addp-vector-zonal-area-weighted-runtime
 RUNTIME_TAG=vector-zonal-area-weighted
 RUNTIME_IMAGE=localhost:5001/addp-geopython-workflow-engine:$RUNTIME_TAG
-HOSTED_FIXTURE_CONTAINERS=(addp-vector-zonal-area-weighted-registry "$RUNTIME_CONTAINER")
+HOSTED_FIXTURE_CONTAINERS=(addp-vector-zonal-area-weighted-registry "$RUNTIME_CONTAINER" "$RUNTIME_CONTAINER-oracle")
 HOSTED_FIXTURE_IMAGES=("$RUNTIME_IMAGE" localhost:5001/python:3.11-slim)
 registry_owned=0
 stop_online_fixture() {
   local status=0 image
+  if docker container inspect "$RUNTIME_CONTAINER-oracle" >/dev/null 2>&1; then
+    run_logged docker rm -fv "$RUNTIME_CONTAINER-oracle" || status=1
+  fi
   run_logged python3 business/scripts/online-vector-zonal-area-weighted-fixture.py stop || status=1
   if [ "$registry_owned" -eq 1 ]; then
     run_logged docker rm -fv addp-vector-zonal-area-weighted-registry || status=1
@@ -28,6 +31,7 @@ stop_online_fixture() {
   return "$status"
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
+export MANAGER_SERVICE_CLIENT_SECRET="$(openssl rand -hex 32)"
 export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600
 export ADDP_ONLINE_TEST_RUN_ID="vector-zonal-area-weighted-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 export MONITOR_URL=http://127.0.0.1:8100 SECURITY_URL=http://127.0.0.1:8194
@@ -45,13 +49,12 @@ run_logged docker push localhost:5001/python:3.11-slim
 infra_owned=1
 hosted_start_platform_infra
 run_logged python3 business/scripts/online-vector-zonal-area-weighted-fixture.py start
-VECTOR_ZONAL_AREA_WEIGHTED_ROOT=$(cat "$ADDP_ONLINE_SECRET_DIR/vector-zonal-area-weighted-root")
 application_owned=1
 hosted_start_native_modules -security -develop -manager -monitor
-start_online_geopython_runtime "$RUNTIME_TAG" --mount "type=bind,source=$VECTOR_ZONAL_AREA_WEIGHTED_ROOT,target=$VECTOR_ZONAL_AREA_WEIGHTED_ROOT"
+start_online_geopython_runtime "$RUNTIME_TAG"
 run_logged python3 business/scripts/online-vector-zonal-area-weighted-fixture.py seed
 # Reuse the existing ordinary raster identity and its exact twelve permissions.
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-sample-points-persistence --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 run_logged python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/vector-zonal-area-weighted-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
 source "$ENGINE_RESULT_ENV"
