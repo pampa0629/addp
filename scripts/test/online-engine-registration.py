@@ -438,7 +438,7 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
         super().cleanup(rows=rows, on_revocation=on_revocation)
         return {'grants_revoked': True, 'content_reads_denied': True}
 
-    def production_grant(self, engine, full_name, execution_id, *, file_format='geopackage'):
+    def production_grant(self, engine, full_name, execution_id, *, file_format='geopackage', expires_at=None):
         """Observe the producer's existing initial Grant; never issue a substitute."""
         target = self.target(engine, full_name, 'nfs')
         composition = self._composition('nfs', file_format, target)
@@ -470,9 +470,16 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
         if (row.get('engine_id') != str(engine) or row.get('item_fingerprint') != hashlib.sha256(f'{engine}:{full_name}'.encode()).hexdigest()
             or not re.fullmatch('[0-9a-f]{64}', str(row.get('boundary_hash', '')))
             or row.get('file_composition') != composition or row.get('node_recursive') is not None
-            or row.get('operator_principal_id') != self.recipient or not row.get('production_result_id')
-            or row.get('expiry_mode') != 'until_revoked' or row.get('expires_at') is not None):
+            or row.get('operator_principal_id') != self.recipient or not row.get('production_result_id')):
             raise MetadataGrantError(self.phase, 'initial_grant_boundary_mismatch')
+        expiry_mode = 'at_time' if expires_at is not None else 'until_revoked'
+        raw_expiry = row.get('expires_at')
+        try:
+            actual_expiry = None if raw_expiry is None else datetime.fromisoformat(raw_expiry.replace('Z', '+00:00'))
+        except (AttributeError, TypeError, ValueError):
+            raise MetadataGrantError(self.phase, 'initial_grant_expiry_mismatch') from None
+        if row.get('expiry_mode') != expiry_mode or actual_expiry != expires_at:
+            raise MetadataGrantError(self.phase, 'initial_grant_expiry_mismatch')
         self.observe(target, True, phase='initial_grant_readable')
         return row
 

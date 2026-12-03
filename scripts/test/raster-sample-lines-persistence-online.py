@@ -321,7 +321,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
                 physical_calls += 1; full_checks += len(names)
                 if parameter is None:
                     full_name = publication.unresolved[identifier]
-                    if publication.grants.production_grant(engine, full_name, identifier) is not None:
+                    if publication.grants.production_grant(engine, full_name, identifier, expires_at=source_expiry) is not None:
                         raise SuiteError('failed execution produced an initial read Grant')
                     publication.unresolved.pop(identifier)
                 failures.append(failure)

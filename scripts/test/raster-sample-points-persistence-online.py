@@ -120,6 +120,7 @@ class SamplingFilePublication:
         self.meta_observer = None
         self.production_observer = None
         self.file_fingerprints = {}
+        self.source_expiry = None
         self.evidence = {'source_grants': {}, 'approvals': {}, 'productions': {}, 'revocations': [], 'pending': []}
         self.unresolved = {}
         self.grants = registration.DevelopFileReadGrants(
@@ -141,6 +142,7 @@ class SamplingFilePublication:
             raise SuiteError(message)
 
     def prepare(self, scopes, *, expires_at=None):
+        self.source_expiry = expires_at
         scan = support.wait_for_meta_scan(self.issuer, self.engine, time.monotonic()+self.remaining(),
                                           depth='basic', scope={'targets': list(scopes.values())})
         self.evidence['source_scan'] = scan
@@ -166,7 +168,7 @@ class SamplingFilePublication:
     def produced(self, identifier, full_name):
         while True:
             self.remaining()
-            grant = self.grants.production_grant(self.engine, full_name, identifier)
+            grant = self.grants.production_grant(self.engine, full_name, identifier, expires_at=self.source_expiry)
             if grant is not None:
                 break
             time.sleep(min(0.25, self.remaining()))
@@ -277,7 +279,7 @@ class SamplingFilePublication:
             if not any(entry['target'] == self.grants.target(self.engine, full_name, 'nfs')
                        for entry in self.grants.pending):
                 try:
-                    self.grants.production_grant(self.engine, full_name, identifier)
+                    self.grants.production_grant(self.engine, full_name, identifier, expires_at=self.source_expiry)
                 except Exception:
                     unconfirmed.append(identifier)
         self.evidence['unresolved_executions'] = sorted(self.unresolved)

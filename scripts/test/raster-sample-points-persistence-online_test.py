@@ -220,10 +220,14 @@ class Client:
                 result_id, request_id = str(uuid.uuid4()), str(uuid.uuid4())
                 binding = dict(item_fingerprint=fingerprint, boundary_hash='a'*64,
                     file_composition=m.registration.ExactFileReadGrants._composition('nfs','geopackage',scope))
+                source_expiries = [grant['expires_at'] for grant in self.grants.values()
+                                   if grant['approval_mode'] == 'independent' and grant['expires_at'] is not None]
+                expiry = min(source_expiries, default=None)
                 self.grants[request_id] = dict(binding, request_id=request_id, production_result_id=result_id,
                     production_execution_id=identifier, producer_owner='develop', approval_mode='task_production',
                     engine_id='3', recipient_type='user', recipient_id='33', action='read', catalog_path=scope,
-                    operator_principal_id='33', revocation=None, expiry_mode='until_revoked', expires_at=None)
+                    operator_principal_id='33', revocation=None,
+                    expiry_mode='at_time' if expiry is not None else 'until_revoked', expires_at=expiry)
                 self.proofs[identifier] = dict(reference=dict(owner='develop',execution_id=identifier,result_id=result_id),
                     tenant_id='2', engine_version='4', status='success', logical_item_state='new',
                     scan_execution_id=scan, binding=binding)

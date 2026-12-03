@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import urllib.parse
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -96,6 +97,31 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
         self.assertEqual(preparer.request.call_args.args[0], 'GET')
         self.assertEqual(consumer.request.call_args.args[2], (200,))
         self.assertEqual(grants.pending, [dict(engine=9, request_id=produced['request_id'], target=target, confirmed=True)])
+
+        expiry = datetime.fromisoformat('2026-11-29T00:10:00+00:00')
+        for label, mode, expires, accepted in (
+            ('same-instant', 'at_time', '2026-11-29T08:10:00+08:00', True),
+            ('later', 'at_time', '2026-11-29T00:10:01Z', False),
+            ('earlier', 'at_time', '2026-11-29T00:09:59Z', False),
+            ('permanent', 'until_revoked', None, False),
+            ('missing', 'at_time', None, False),
+        ):
+            with self.subTest(label=label):
+                grants.pending.clear()
+                preparer.reset_mock()
+                consumer.reset_mock()
+                receipt = dict(produced, expiry_mode=mode, expires_at=expires)
+                preparer.request.return_value = SimpleNamespace(payload=dict(data=[receipt], total=1))
+                if accepted:
+                    self.assertEqual(grants.production_grant(9, 'outputs/result.tif', execution,
+                                                            file_format='tiff', expires_at=expiry), receipt)
+                    consumer.request.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(REGISTRATION.MetadataGrantError, 'initial_grant_expiry_mismatch'):
+                        grants.production_grant(9, 'outputs/result.tif', execution, file_format='tiff', expires_at=expiry)
+                    consumer.request.assert_not_called()
+                self.assertEqual(grants.pending, [dict(engine=9, request_id=produced['request_id'], target=target, confirmed=True)])
+                self.assertEqual(preparer.request.call_args.args[0], 'GET')
 
     def test_native_metadata_preview_uses_exact_namespace_and_cleans_up_on_failure(self):
         for namespace_term in ('schema', 'database'):

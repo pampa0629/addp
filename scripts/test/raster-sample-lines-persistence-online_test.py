@@ -67,6 +67,9 @@ class NewHostedWorkflowTest(unittest.TestCase):
         self.assertEqual({grant['expiry_mode'] for grant in publication['source_grants'].values()}, {'at_time'})
         expiry, = {grant['expires_at'] for grant in publication['source_grants'].values()}
         deadline = datetime.fromisoformat(expiry)
+        for production in publication['productions'].values():
+            self.assertEqual(production['grant']['expiry_mode'], 'at_time')
+            self.assertEqual(datetime.fromisoformat(production['grant']['expires_at']), deadline)
         self.assertGreater(deadline, began)
         self.assertLessEqual(deadline, datetime.now(timezone.utc) + timedelta(seconds=600))
         self.assertEqual(len(publication['revocations']),92)
