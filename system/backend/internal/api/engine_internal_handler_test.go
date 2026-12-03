@@ -381,12 +381,11 @@ func TestRegisterRuntimeEngineReadDuringConnectionObservation(t *testing.T) {
 }
 
 func TestRegisterNativeServingRequiresServiceRuntime(t *testing.T) {
+	// Keep the unready endpoint alive until the database cleanup observes offline.
+	address, _ := newOfflineRuntimeTestServer(t)
 	db := newRuntimeRegistrationTestDB(t)
 	handler := NewEngineHandler(service.NewEngineService(repository.NewEngineRepository(db), nil, nil))
-	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"module":"service","status":"ready"}`))
-	}))
-	defer runtime.Close()
+	connectionInfo := systemTestWorkflowConnectionInfo(t, "http://"+address)
 	for _, tc := range []struct {
 		client  string
 		builtin bool
@@ -402,7 +401,7 @@ func TestRegisterNativeServingRequiresServiceRuntime(t *testing.T) {
 			c.Next()
 		})
 		router.POST("/runtime/engines", handler.RegisterRuntimeEngine)
-		body, err := json.Marshal(map[string]any{"engine_type": "native_serving", "name": "Native Serving", "is_builtin": tc.builtin, "connection_info": systemTestWorkflowConnectionInfo(t, runtime.URL)})
+		body, err := json.Marshal(map[string]any{"engine_type": "native_serving", "name": "Native Serving", "is_builtin": tc.builtin, "connection_info": connectionInfo})
 		if err != nil {
 			t.Fatal(err)
 		}
