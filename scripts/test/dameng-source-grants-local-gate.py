@@ -28,7 +28,7 @@ LABEL = 'com.addp.dameng-local'
 SUITE = 'dameng-source-grants-local'
 INPUTS = ('scripts/test/dameng-source-grants-local-gate.py', 'scripts/test/dameng-source-audit.py',
           'scripts/test/readonly-sql-consumer-flow-online.py')
-INFRA = ('postgres', 'redis', 'minio', 'meilisearch')
+INFRA = ('postgres', 'redis', 'manager-search-redis', 'minio', 'meilisearch')
 BACKENDS = ('system-backend', 'meta-backend', 'meta-worker', 'security-backend', 'security-worker',
             'manager-backend', 'develop-backend', 'gateway')
 REQUIRE = CORE.require
@@ -87,7 +87,7 @@ class LocalDameng(CORE.Lifecycle):
         for key in env:
             if key.endswith(('_PASSWORD', '_SECRET', '_KEY', '_PEPPER')):
                 env[key] = secrets.token_hex(32)
-        for key in ('ENCRYPTION_KEY', 'IAM_MFA_ENCRYPTION_KEY', 'OAUTH_USER_CODE_PEPPER'):
+        for key in ('ENCRYPTION_KEY', 'IAM_MFA_ENCRYPTION_KEY', 'OAUTH_USER_CODE_PEPPER', 'MANAGER_TABLE_CURSOR_KEY'):
             env[key] = base64.b64encode(secrets.token_bytes(32)).decode()
         env.update(self.env)
         env.update(ENV='test', POSTGRES_DB='addp_test', POSTGRES_USER='dm8_fixture', POSTGRES_HOST='127.0.0.1',
@@ -181,7 +181,8 @@ GRANT SELECT ON ADDP_BUSINESS.ADDP_ENGINE_PROBE TO "{reader}";
             document = json.loads(self.docker('compose', '--env-file', '/dev/null', '-f', file, 'config', '--format', 'json'))
             services.update({name: document['services'][name] for name in selected})
         config = COMPOSE.isolate_compose({'services': services}, INFRA + BACKENDS, self.run_id, images, label=LABEL)
-        for name, target in (('postgres', '/addp/infra-postgresql.conf'), ('redis', '/addp/redis-authentication.sh')):
+        for name, target in (('postgres', '/addp/infra-postgresql.conf'), ('redis', '/addp/redis-authentication.sh'),
+                             ('manager-search-redis', '/addp/manager-search-redis.sh')):
             source, = (mount for mount in services[name]['volumes'] if mount['target'] == target)
             REQUIRE(source['type'] == 'bind' and source['read_only'] and
                     Path(source['source']).resolve().is_relative_to(self.checkout), 'foreign Infra configuration')
@@ -292,6 +293,8 @@ def main():
         if isinstance(error, CORE.GateError):
             print(str(error), flush=True)
     finally:
+        if hasattr(life, 'source'):
+            life.source.stop()
         CORE.ROOT = ROOT
         failures = life.cleanup()
         life.report.update(cleanup_failures=failures, zero_residuals=not failures)

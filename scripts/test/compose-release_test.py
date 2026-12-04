@@ -1375,7 +1375,10 @@ docker() {
 class RuntimeSelectionTest(unittest.TestCase):
     def test_full_connect_release_scopes_private_material(self):
         env = release.release_environment(
-            dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full"), "fixture", "fixture.example", "linux/amd64")
+            dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full", ADDP_INFRA_DATABASE_PROVIDER="postgres",
+                 ADDP_INFRA_MESSAGE_PROVIDER="redpanda", COMPOSE_DISABLE_ENV_FILE="1",
+                 REDIS_PASSWORD="redis-fixture", INFRA_FALKORDB_PASSWORD="graph-fixture"),
+            "fixture", "fixture.example", "linux/amd64")
         infra = release.compose_model("infra", env)
         platform = release.compose_model("platform", env)
         connect = infra["kafka-connect"]
