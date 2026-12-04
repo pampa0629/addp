@@ -44,7 +44,21 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 ## Trino 484 普通表只读连接器
 
-在仓库根目录运行 `docker build -t addp-business-trino:484 business/trino`。构建使用同一份固定摘要的双架构 Trino 镜像及其 JDK，替换 PostgreSQL 插件里的命名表读取方法。Java 文件基于上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java)，保留其许可证，源文件原始 SHA-256 为 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`。明细、聚合及联查统一使用 `FROM ONLY`，结果限 PostgreSQL 普通表自身的行。部署者须单独配置只读账号、静态 catalog、协调器 TLS 和 Develop 回调；当前验收范围见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。同一 Dockerfile 由双架构隔离验收构建并取证。 PostgreSQL 和 MySQL 共用的 JDBC 读取组件会在实际读取连接中核验普通表并保持源端事务。取消联查也会尝试取消该连接上正在等锁的语句。部署关闭聚合、连接及 Top N 下推，Trino 直接完成相应计算。
+独立 `-trino` profile 由标准 Business 入口构建并启停。构建使用同一份固定摘要的双架构 Trino 镜像及其 JDK，替换 PostgreSQL 插件里的命名表读取方法。Java 文件基于上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java)，保留其许可证，源文件原始 SHA-256 为 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`。明细、聚合及联查统一使用 `FROM ONLY`，结果限 PostgreSQL 普通表自身的行。部署者须单独配置只读账号、静态 catalog、协调器 TLS 和 Develop 回调；当前验收范围见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。同一 Dockerfile 由双架构隔离验收构建并取证。 PostgreSQL 和 MySQL 共用的 JDBC 读取组件会在实际读取连接中核验普通表并保持源端事务。取消联查也会尝试取消该连接上正在等锁的语句。部署关闭聚合、连接及 Top N 下推，Trino 直接完成相应计算。
+
+在仓库外准备配置目录并将目录权限设为 `0700`，在 `business/.env` 设置绝对路径 `TRINO_CONFIG_DIR`。目录包含 `coordinator.json`、`sources.json`、`catalog/`、`config.properties`、`access-control.properties`、`readonly.properties`、`coordinator.p12` 和 `client-ca.crt`。容器以 Trino 用户读取这些只读挂载，目录内直接挂载的文件须可由该用户读取。协调器配置使用容器 HTTPS `8443`，证书库路径为 `/proof/coordinator.p12`。OPA 使用可从容器访问的 Develop HTTPS 回调基址 `/v1/trino/allow`，配置 `addp_phase` 凭据转发、同一证书库及 `/proof/client-ca.crt`。Linux 容器使用宿主端点时可使用部署方为回调配置的宿主网关地址，证书须覆盖该地址。
+
+`coordinator.json` 中 endpoint 填 `https://127.0.0.1:<端口>` 或 `https://localhost:<端口>`，证书须覆盖所填主机。此端口为唯一宿主映射，冲突时提示失败。配置路径和端口通过以下入口核对及使用：
+
+```bash
+bash business/scripts/trino.sh check
+bash business/scripts/start.sh -trino
+bash business/scripts/trino.sh status
+bash business/scripts/stop.sh -trino
+bash business/scripts/restart.sh -trino
+```
+
+启动轮询 `/v1/info`，通过 CA、主机名、叶证书指纹、484 版本、协调器角色和启动状态核对才报就绪。重启复用相同的端点、证书和来源清单。System 的登记和 Develop 的批准仍由平台管理员和部署方办理。
 
 启动时将来源清单只读挂载到 `/etc/addp-trino/sources.json`，Develop 使用同一份清单。每项取自对应 System 引擎登记，例如：
 
@@ -58,7 +72,7 @@ Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Tr
 
 在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。System 使用所在环境的 CA 信任库验证连接。登记成功后，由部署者按返回的引擎 ID 和版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、登记版本仍匹配且当前用户有权查看的来源。
 
-页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的 main 源码提交。隔离环境使用真实 System 登记、Develop 回调、PostgreSQL 和 MySQL。普通用户在 Console 生成模板并执行双源联查，撤销其中一个测试来源后复验目录与查询拒绝，最后清理临时授权和容器。
+页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的 main 源码提交。隔离环境经标准脚本启动及重启协调器，核对 System 登记版本和 Develop 批准保持一致。普通用户在 Console 生成模板并执行 PostgreSQL、MySQL 双源联查，撤销其中一个测试来源后复验目录与查询拒绝，最后清理临时授权和容器。
 
 ## StarRocks Business 部署
 

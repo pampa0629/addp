@@ -52,6 +52,10 @@ for arg in "$@"; do
         [ "$#" -eq 1 ] || { echo "-ftp 必须独立使用" >&2; exit 1; }
         exec bash "$SCRIPT_DIR/ftp.sh" start
     fi
+    if [ "$arg" = "-trino" ]; then
+        [ "$#" -eq 1 ] || { echo "-trino 必须独立使用" >&2; exit 1; }
+        exec bash "$SCRIPT_DIR/trino.sh" start
+    fi
     if [ "$arg" = "-starrocks" ]; then
         [ "$#" -eq 1 ] || { echo "-starrocks 必须独立使用" >&2; exit 1; }
         exec bash "$SCRIPT_DIR/starrocks.sh" start
@@ -187,6 +191,7 @@ for arg in "$@"; do
             echo "  -polaris                                # 独立 Iceberg REST Catalog profile"
             echo "  -rustfs                                 # 独立 RustFS profile，不属于 -all"
             echo "  -ftp                                    # 独立 FTP/显式FTPS profile，不属于 -all"
+            echo "  -trino                                   # 独立 Trino profile，不属于 -all"
             echo "  -starrocks                               # 独立 StarRocks profile，不属于 -all"
             echo "  -gaussdb                                  # 独立 GaussDB profile，不属于 -all"
             echo "使用方法:"

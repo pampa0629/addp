@@ -8,12 +8,14 @@ import platform
 from pathlib import Path
 import re
 import secrets
+import socket
 import select
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -645,10 +647,25 @@ def online(action):
     output = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"])
     directory = private / "trino"
     state = directory / "project"
+    root = Path(__file__).resolve().parents[2]
+    business_network = "business_business-network"
+    business_state = root / "business/.business-state"
+    business_resources = (("network", business_network), ("container", "business-trino"),
+                          ("image", "addp/business-trino:484"))
+
+    def business(operation):
+        script = root / "business/scripts" / f"{operation}.sh"
+        subprocess.run(["bash", str(script), "-trino"], check=True, timeout=600,
+                       env={**os.environ, "TRINO_CONFIG_DIR": str(directory)})
     if action == "stop" and not state.exists():
         return
     probe = Probe(directory, output)
     if action == "start":
+        if business_state.exists():
+            raise ValueError("Trino Online requires a fresh Business deployment state")
+        for resource, name in business_resources:
+            if subprocess.run(["docker", resource, "inspect", name], capture_output=True, timeout=15).returncode == 0:
+                raise ValueError(f"Trino Online requires a fresh Business {resource}")
         directory.mkdir(mode=0o700)
         state.write_text(probe.project)
         probe.configure()
@@ -656,15 +673,13 @@ def online(action):
         spec["services"].pop("pg-twin")
         spec["services"].pop("policy")
         spec["services"]["postgres"]["command"].extend(("-c", "log_statement=all"))
-        trino = spec["services"]["trino"]
-        trino["ports"] = ["127.0.0.1::8443"]
-        trino["image"] = probe.project + ":business-trino-484"
-        trino["build"] = {"context": str(Path(__file__).resolve().parents[2] / "business/trino")}
+        spec["services"].pop("trino")
+        spec["networks"] = {"default": {"name": business_network, "labels": {"com.addp.owner": "business"}}}
         save_json(directory / "compose.json", spec)
         probe.compose("up", "-d", "postgres", "mysql")
         probe.seed(include_twin=False)
         probe.sql(MY_SQL, "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON;")
-        network = probe.project + "_default"
+        network = business_network
         port = 8444
         gateway = subprocess.check_output(["docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}",
                                            network], text=True, timeout=15).strip()
@@ -673,8 +688,16 @@ def online(action):
         certs = directory / "certs"
         generate_tls(certs, gateway)
         configure_tls(directory, gateway, port)
-        trino["volumes"].extend(f"{certs / name}:/proof/{name}:ro" for name in ("client-ca.crt", "coordinator.p12"))
-        save_json(directory / "compose.json", spec)
+        for name in ("client-ca.crt", "coordinator.p12"):
+            (directory / name).write_bytes((certs / name).read_bytes())
+            (directory / name).chmod(0o644)
+        with socket.socket() as endpoint:
+            endpoint.bind(("127.0.0.1", 0))
+            https_port = endpoint.getsockname()[1]
+        leaf = subprocess.check_output(["openssl", "x509", "-in", str(certs / "coordinator.crt"),
+                                        "-outform", "DER"], timeout=10)
+        save_json(directory / "coordinator.json", {"endpoint": f"https://127.0.0.1:{https_port}",
+                                                     "certificate_sha256": hashlib.sha256(leaf).hexdigest()})
         (directory / "callback-listen").write_text(f"{gateway}:{port}")
         return
 
@@ -682,7 +705,29 @@ def online(action):
     if not re.fullmatch(r"addp-trino-[0-9a-f]{12}", probe.project):
         raise ValueError("unexpected Trino fixture project")
     if action == "stop":
-        probe.cleanup()
+        try:
+            container = subprocess.run(["docker", "container", "inspect", "business-trino"],
+                                       capture_output=True, timeout=15)
+            if container.returncode == 0:
+                # The public stop command first verifies Compose ownership.
+                business("stop")
+                subprocess.run(["docker", "container", "rm", "business-trino"], check=True, timeout=20)
+            image = "addp/business-trino:484"
+            if subprocess.run(["docker", "image", "inspect", image], capture_output=True, timeout=15).returncode == 0:
+                subprocess.run(["docker", "image", "rm", image], check=True, timeout=30)
+        finally:
+            probe.cleanup()
+        for name in ("network.env", "docker-compose.network.yml"):
+            (business_state / name).unlink(missing_ok=True)
+        if business_state.exists():
+            business_state.rmdir()
+        remaining = {
+            kind: subprocess.run(["docker", kind, "inspect", name], capture_output=True, timeout=15).returncode == 0
+            for kind, name in business_resources
+        }
+        save_json(output / "trino-business-cleanup.json", remaining)
+        if any(remaining.values()):
+            raise ValueError(f"Business Trino cleanup left resources: {remaining}")
         return
 
     from importlib import import_module
@@ -706,8 +751,8 @@ def online(action):
                 permission for role in auth["authorization"]["role_assignments"] for permission in role["permissions"]
         } != permissions:
             raise ValueError("unexpected Trino Online consumer")
-        network = probe.project + "_default"
-        sources, items, names = [], [], []
+        network = business_network
+        sources, items = [], []
         grants = []
         def pending(engine, request_id, target):
             grants.append({"engine": engine, "request_id": request_id})
@@ -723,7 +768,6 @@ def online(action):
             if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", address):
                 raise ValueError("source has no address on the owned Trino fixture network")
             name = "Trino source " + kind
-            names.append(name)
             info = {"host": address, "port": port, "database": "addp_test", "user": "reader", "password": READER}
             if kind == "postgresql":
                 info["sslmode"] = "disable"
@@ -746,25 +790,12 @@ def online(action):
             items.append({"id": engine, "name": name, "catalog": catalog, "namespace": namespace,
                           "table": table, "locator": support.build_item_locator(engine, item)})
         save_json(directory / "sources.json", sources)
-        subprocess.run(["docker", "compose", "-p", probe.project, "-f", str(directory / "compose.json"),
-                        "up", "-d", "--build", "--no-deps", "trino"], check=True, timeout=600)
-        mapped = probe.compose("port", "trino", "8443", capture_output=True).stdout.strip()
-        if not re.fullmatch(r"127\.0\.0\.1:[1-9]\d{0,4}", mapped):
-            raise ValueError("Trino HTTPS must be published to the Hosted loopback interface")
-        from ssl import create_default_context
-        tls = create_default_context(cafile=directory / "certs" / "client-ca.crt")
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls))
-        endpoint = "https://" + mapped
-        def ready():
-            try:
-                with opener.open(endpoint + "/v1/info", timeout=3) as response:
-                    native = json.load(response)
-                return native["coordinator"] and not native["starting"] and native["nodeVersion"]["version"] == "484"
-            except (OSError, urllib.error.URLError):
-                return False
-        probe.wait(ready, "Trino Online coordinator", 150)
+        # The same public entry used by a local owner builds and starts the coordinator.
+        business("start")
+        approval = json.loads((directory / "coordinator.json").read_text())
+        endpoint = urllib.parse.urlsplit(approval["endpoint"])
         descriptor = {"name": "Hosted Business Trino", "engine_type": "trino", "engine_origin": "general",
-                      "connection_info": {"host": "127.0.0.1", "port": int(mapped.split(":")[1]), "protocol": "https"}}
+                      "connection_info": {"host": endpoint.hostname, "port": endpoint.port, "protocol": endpoint.scheme}}
         target = registration.register_engine(operator.base_url, operator.token, descriptor)
         registered = operator.request("GET", f"/api/v1/system/engines/{target}", (200,)).payload
         options = "/api/v1/develop/engines"
@@ -772,12 +803,33 @@ def online(action):
             raise ValueError("unapproved Trino target was available to the ordinary consumer")
         approved = directory / "certs" / "coordinators" / str(tenant) / str(target) / str(registered["version"])
         approved.mkdir(parents=True, mode=0o700)
-        cert = subprocess.check_output(["openssl", "x509", "-in", str(directory / "certs/coordinator.crt"),
-                                        "-outform", "DER"], timeout=10)
-        save_json(approved / "coordinator.json", {"endpoint": endpoint, "certificate_sha256": hashlib.sha256(cert).hexdigest()})
-        (approved / "sources.json").write_bytes((directory / "sources.json").read_bytes())
+        for name in ("coordinator.json", "sources.json"):
+            (approved / name).write_bytes((directory / name).read_bytes())
         if not any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
             raise ValueError("approved Trino target was absent from normal Develop discovery")
+        # Exercise both public entry points before the actual browser query.
+        def container_id():
+            return subprocess.check_output(["docker", "inspect", "-f", "{{.Id}}", "business-trino"],
+                                           text=True, timeout=15).strip()
+        original_container = container_id()
+        business("start")
+        if container_id() != original_container:
+            raise ValueError("duplicate Trino start replaced the running coordinator")
+        business("restart")
+        restarted_container = container_id()
+        current = operator.request("GET", f"/api/v1/system/engines/{target}", (200,)).payload
+        if restarted_container == original_container or current["version"] != registered["version"]:
+            raise ValueError("Trino restart changed the registration version or failed to recreate")
+        for name in ("coordinator.json", "sources.json"):
+            if (approved / name).read_bytes() != (directory / name).read_bytes():
+                raise ValueError("Trino restart changed the approved deployment")
+        if not any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
+            raise ValueError("Trino restart invalidated the current deployment approval")
+        save_json(output / "trino-business-lifecycle.json", {
+            "engine_id": target, "engine_version": current["version"], "endpoint": approval["endpoint"],
+            "original_container": original_container, "restarted_container": restarted_container,
+            "idempotent_start": True, "approval_reused": True,
+        })
         save_json(expected_file, {"name": descriptor["name"], "id": target, "items": items, "tenant": str(tenant),
                                  "user": auth["principal"]["id"], "permissions": sorted(permissions), "query": JOIN.strip()})
         return
@@ -798,7 +850,6 @@ def online(action):
             "ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN", "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")):
         raise ValueError("Trino browser phase must run only with consumer credentials")
     report = output / ("trino-workbench-denied.json" if denied else "trino-workbench.json")
-    root = Path(__file__).resolve().parents[2]
     def source_reads():
         return {
             "postgresql": int(probe.sql(PG_SQL, """

@@ -75,6 +75,7 @@ HDFS Simple 本机 Docker Desktop 实验实例通过 `business/scripts/start.sh 
 - TiDB SQL: `4000`
 - openGauss SQL: `5435`（容器端口 `5432`）
 - StarRocks（独立 profile；运行验收范围见 Business README）：SQL `9031:9030`、FE HTTP `8031:8030`、BE HTTP `8041:8040`，独立 `starrocks` profile，仅绑定 `127.0.0.1`，不进入 `-all`。
+- Trino（独立 `-trino`，不进入 `-all`）：协调器容器 HTTPS 端口为 `8443`，宿主端口取自部署批准文件 `coordinator.json` 的本机 HTTPS endpoint，仅绑定 `127.0.0.1`。必须显式指定端口，冲突直接失败。容器内 HTTP 端口用于单节点发现。
 - GaussDB SQL: `5437`（容器端口 `5432`，独立 `gaussdb` profile，仅绑定 `127.0.0.1`，显式 `GAUSSDB_PORT`，冲突失败，不进入 `-all`）
 - KingbaseES SQL: `5436`（容器端口 `54321`，仅 owner-managed disposable Business 样例）
 - 瀚高 V4.5 SQL: `5866`（容器端口 `5866`，独立 `highgo` profile，仅绑定 `127.0.0.1`，配置归 Business `HIGHGO_PORT`）

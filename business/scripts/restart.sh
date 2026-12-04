@@ -20,9 +20,16 @@ cd "$PROJECT_ROOT"
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
     [ "$#" -eq 1 ] || { echo "帮助参数必须独立使用" >&2; exit 1; }
     echo "使用方法: bash scripts/restart.sh [start.sh 支持的单个或组合选项]"
-    echo "  -kingbase、-dameng、-highgo、-gaussdb 、-starrocks、-rustfs 和 -ftp 必须独立使用，且不属于 -all"
+    echo "  -kingbase、-dameng、-highgo、-gaussdb 、-starrocks、-trino、-rustfs 和 -ftp 必须独立使用，且不属于 -all"
     exit 0
 fi
+
+for arg in "$@"; do
+    if [ "$arg" = "-trino" ]; then
+        [ "$#" -eq 1 ] || { echo "-trino 必须独立使用" >&2; exit 1; }
+        exec bash "$SCRIPT_DIR/trino.sh" restart
+    fi
+done
 
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'

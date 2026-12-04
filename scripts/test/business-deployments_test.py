@@ -25,6 +25,60 @@ SPEC.loader.exec_module(inventory)
 CID = 'a' * 64
 
 
+class BusinessTrinoDeploymentTest(unittest.TestCase):
+    def test_profile_publishes_only_approval_port_and_mounts_private_configuration_read_only(self):
+        args = ['docker', 'compose', '--env-file', 'business/.env.example', '-f', 'business/docker-compose.yml']
+        env = {**os.environ, 'COMPOSE_PROFILES': '', 'ADDP_TRINO_HTTPS_PORT': '18443'}
+        default = subprocess.check_output(args + ['config', '--services'], cwd=ROOT, env=env, text=True)
+        self.assertNotIn('trino', default.splitlines())
+        model = json.loads(subprocess.check_output(
+            args + ['--profile', 'trino', 'config', '--format', 'json'], cwd=ROOT, env=env))
+        service = model['services']['trino']
+        self.assertEqual(service['container_name'], 'business-trino')
+        self.assertEqual([(p['host_ip'], p['published'], p['target']) for p in service['ports']],
+                         [('127.0.0.1', '18443', 8443)])
+        self.assertEqual({v['target'] for v in service['volumes']}, {
+            '/etc/addp-trino/sources.json', '/etc/trino/catalog', '/etc/trino/config.properties',
+            '/etc/trino/access-control.properties', '/etc/trino/readonly.properties',
+            '/proof/coordinator.p12', '/proof/client-ca.crt',
+        })
+        self.assertTrue(all(v['type'] == 'bind' and v['read_only'] and not v.get('bind', {}).get('create_host_path', False)
+                            for v in service['volumes']))
+
+    def test_restart_checks_approval_before_invoking_docker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            # Use the production scripts with isolated configuration and a Docker command sentinel.
+            scripts = case / 'scripts'
+            scripts.mkdir()
+            for name in ('restart.sh', 'trino.sh', 'ports.sh'):
+                (scripts / name).write_bytes((ROOT / 'business/scripts' / name).read_bytes())
+            (case / 'docker').write_text('#!/bin/sh\ntouch "$DOCKER_MARKER"\n')
+            (case / 'docker').chmod(0o700)
+            (case / 'trino').mkdir()
+            (case / 'trino/config.py').write_bytes((ROOT / 'business/trino/config.py').read_bytes())
+            config = case / 'configuration'
+            config.mkdir(mode=0o700)
+            (config / 'catalog').mkdir()
+            for name in ('config.properties', 'access-control.properties', 'readonly.properties',
+                         'coordinator.p12', 'client-ca.crt'):
+                (config / name).touch()
+            (config / 'sources.json').write_text('[{}]')
+            marker = case / 'docker-called'
+            env = {**os.environ, 'PATH': f'{case}:{os.environ["PATH"]}', 'TRINO_CONFIG_DIR': str(config),
+                   'DOCKER_MARKER': str(marker)}
+            for endpoint in ('http://127.0.0.1:18443', 'https://0.0.0.0:18443', 'https://localhost:443',
+                             'https://127.0.0.1:65536'):
+                with self.subTest(endpoint=endpoint):
+                    (config / 'coordinator.json').write_text(json.dumps(
+                        {'endpoint': endpoint, 'certificate_sha256': CID}))
+                    result = subprocess.run(['bash', str(scripts / 'restart.sh'), '-trino'],
+                                            env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Trino 配置校验失败', result.stderr)
+                    self.assertFalse(marker.exists())
+
+
 class BusinessPostgresReadinessTest(unittest.TestCase):
     def test_initialization_socket_does_not_release_startup_barrier(self):
         source = (ROOT / 'business/scripts/start.sh').read_text()

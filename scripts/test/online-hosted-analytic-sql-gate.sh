@@ -11,7 +11,7 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(cd "$SCRIPT_DIR/../.." && pwd -P)
 ONLINE_SUITE=${ONLINE_SUITE_INPUT:?}
 case "$ONLINE_SUITE" in
-  trino-consumer-flow) engine_type=trino; HOSTED_FIXTURE_CONTAINERS=() ;;
+  trino-consumer-flow) engine_type=trino; HOSTED_FIXTURE_CONTAINERS=(business-trino) ;;
   starrocks-consumer-flow) engine_type=starrocks; HOSTED_FIXTURE_CONTAINERS=() ;;
   doris-consumer-flow) engine_type=doris; HOSTED_FIXTURE_CONTAINERS=(addp-doris-source-online) ;;
   clickhouse-consumer-flow) engine_type=clickhouse; HOSTED_FIXTURE_CONTAINERS=(addp-clickhouse-source-online) ;;

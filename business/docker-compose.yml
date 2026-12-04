@@ -594,6 +594,63 @@ services:
       - business-network
     restart: unless-stopped
 
+  trino:
+    image: addp/business-trino:484
+    build:
+      context: ./trino
+    container_name: business-trino
+    profiles: [trino]
+    ports:
+      - "127.0.0.1:${ADDP_TRINO_HTTPS_PORT:-8443}:8443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - business-network
+    stop_grace_period: 30s
+    volumes:
+      - type: bind
+        source: ${TRINO_CONFIG_DIR:-./trino}/sources.json
+        target: /etc/addp-trino/sources.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRINO_CONFIG_DIR:-./trino}/catalog
+        target: /etc/trino/catalog
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRINO_CONFIG_DIR:-./trino}/config.properties
+        target: /etc/trino/config.properties
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRINO_CONFIG_DIR:-./trino}/access-control.properties
+        target: /etc/trino/access-control.properties
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRINO_CONFIG_DIR:-./trino}/readonly.properties
+        target: /etc/trino/readonly.properties
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRINO_CONFIG_DIR:-./trino}/coordinator.p12
+        target: /proof/coordinator.p12
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TRINO_CONFIG_DIR:-./trino}/client-ca.crt
+        target: /proof/client-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+
   starrocks:
     image: starrocks/allin1-ubuntu:3.5.21@sha256:faf5f6b17a301b276b829482af11d350004833dc9162232e1083a2aad0fa8b2a
     container_name: business-starrocks
