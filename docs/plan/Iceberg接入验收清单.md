@@ -121,6 +121,10 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 Iceberg 表撤权后的下一页及 DuckDB、Spark 新查询也通过拒绝断言。对象流撤权断言使本轮 Hosted 失败，专用资源清理通过，Infra 零残留。待对象流接入同一 DataItem 的现行源授权复核后，复用此用例重验。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47288861593/artifacts/15820239807)
 
+**对象流修复后复验通过。** [Hosted 47299210468](https://github.com/pampa0629/addp/actions/runs/47299210468/job/144926244817) 验证提交 `1415bbd14`。Meta 深扫 `be6be1f0-ce43-49a3-b216-620921c400dd` 登记 DataItem `6`。撤权前，同一张浏览器资源票据读回完整对象 2514 字节和 Range 片段 64 字节，SHA-256 分别与独立样本一致。
+
+撤销精确 Grant `57cb19c5-c5ce-4600-ac0e-2ad5c4e1e763` 后，System 对该项返回 HTTP 403。同一张票据的目标整文件与 Range 请求均返回 HTTP 403，无目标字节。相邻独立授权对象继续返回 HTTP 206，`Content-Range` 和预期字节保持一致。快显、原件下载、Iceberg 表下一页及 DuckDB、Spark 新查询的撤权断言均通过。路径型资源入口共用对象流读取实现，另有 Manager 后端定向测试。本次 Hosted 返回 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47299210468/artifacts/15825479850)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
