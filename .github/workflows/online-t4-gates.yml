@@ -183,17 +183,12 @@ on:
         type: boolean
         default: false
       pg_source_commit:
-        description: Product ancestor SHA for PG authorization, Meta scan, Standard and Notebook HTTP, Infra object or TiDB acceptance
+        description: Product ancestor SHA for PG authorization, Meta scan, Standard and Notebook HTTP, Infra object, TiDB or Trino acceptance
         required: false
         type: string
         default: ''
       sql_pool_source_commit:
         description: Optional full ancestor SHA for sql-pool-consumer-flow only
-        required: false
-        type: string
-        default: ''
-      trino_source_commit:
-        description: Full main-ancestor SHA for trino-consumer-flow
         required: false
         type: string
         default: ''
@@ -1798,20 +1793,20 @@ jobs:
       - name: Validate requested Trino source commit
         if: inputs.suite == 'trino-consumer-flow'
         env:
-          SOURCE_COMMIT: ${{ inputs.trino_source_commit }}
+          SOURCE_COMMIT: ${{ inputs.pg_source_commit }}
         run: '[[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]'
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ref: ${{ inputs.suite == 'trino-consumer-flow' && inputs.trino_source_commit || github.sha }}
+          ref: ${{ inputs.suite == 'trino-consumer-flow' && inputs.pg_source_commit || github.sha }}
           persist-credentials: false
 
       - name: Verify Trino source ancestry
         if: inputs.suite == 'trino-consumer-flow'
         env:
-          SOURCE_COMMIT: ${{ inputs.trino_source_commit }}
+          SOURCE_COMMIT: ${{ inputs.pg_source_commit }}
           DISPATCH_COMMIT: ${{ github.sha }}
         run: |
           [ "$(git rev-parse HEAD)" = "$SOURCE_COMMIT" ]
