@@ -59,11 +59,11 @@ class FixtureError(RuntimeError):pass
 def command(args,**kwargs):return subprocess.run(args,check=True,capture_output=True,text=True,timeout=120,**kwargs).stdout.strip()
 if sys.argv[1:2]!=['--worker']:
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-    from scripts.utils.online_nfs_fixture import NFSExport,FixtureError,run_runtime_worker
+    from scripts.utils.online_nfs_fixture import NFSExport,FixtureError,run_private_publication_oracle
     archive_files=importlib.import_module('business.scripts.online-raster-zonal-percentile-fixture').archive_files
 
-def guard(env=os.environ):return NFSExport(PREFIX,command).guard(env)
-def owned_root(secret):return NFSExport(PREFIX,command).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+def guard(env=os.environ):return NFSExport(PREFIX,command,publication_staging=True).guard(env)
+def owned_root(secret):return NFSExport(PREFIX,command,publication_staging=True).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
 def encoded(value):return (json.dumps(value,allow_nan=False,sort_keys=True)+'\n').encode()
 def digest(path):
     if path.is_symlink() or not path.is_file() or path.stat().st_size<=0:raise FixtureError('expected a positive ordinary file')
@@ -328,7 +328,10 @@ def verify(root,names,expectations):
     from osgeo import gdal,osr
     if root.is_symlink()or(root/'outputs').is_symlink()or not(root/'outputs').is_dir():raise FixtureError('physical directory symlink or invalid output directory')
     if len(set(names))!=len(names) or any(n not in CASES for n in names):raise FixtureError('unexpected target names')
-    if set(p.name for p in root.iterdir())!={*SOURCES,'outputs','.addp-online-owner',ORACLE}:raise FixtureError('unexpected source sidecar/private file')
+    if set(p.name for p in root.iterdir())!={*SOURCES,'outputs','.addp-online-owner','.addp-publication',ORACLE}:raise FixtureError('unexpected source sidecar/private file')
+    stage = root/'.addp-publication'
+    if stage.is_symlink() or not stage.is_dir() or any(stage.iterdir()):
+        raise FixtureError('file publication staging leaked a private entry')
     if set(p.name for p in (root/'outputs').iterdir())!=set(names):raise FixtureError('unexpected output or failed target')
     result={'sources':{},'targets':{},'full_gpkg_checks':len(names),'full_source_pixels_verified':True,'full_source_vectors_verified':True};records={}
     for name in RASTERS:
@@ -378,23 +381,24 @@ def worker(action, root, names):
         expectations = json.loads(path.read_bytes())
         if set(expectations) != set(CASES): raise FixtureError('oracle scope changed')
     else: raise FixtureError('unknown oracle action or anchor')
-    if list(Path(tempfile.gettempdir()).glob('addp-raster-*')): raise FixtureError('Runtime execution workspace residual')
+    if any(path.name.startswith(('addp-raster-', 'addp-workflow-')) for path in Path(tempfile.gettempdir()).iterdir()):
+        raise FixtureError('oracle execution workspace residual')
     result = {**verify(root, names, expectations), 'runtime_workspaces_removed': True, 'oracle_sha256': anchor}
     if action == 'oracle': result['expectations'] = expectations
     return result
 
-def runtime_worker(action, root, names=()): return run_runtime_worker(command, RUNTIME, SUITE, Path(__file__), action, root, names)
+def runtime_worker(action, root, names=()): return run_private_publication_oracle(command, RUNTIME, SUITE, Path(__file__), action, root, names)
 
 
 def main(action):
     secret = guard()
-    if action in {'start', 'stop'}: return NFSExport(PREFIX, command).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+    if action in {'start', 'stop'}: return NFSExport(PREFIX, command, publication_staging=True).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root = owned_root(secret); state = secret/(PREFIX+'-source.json')
     args = sys.argv[2:]
     if action == 'verify': args = [os.environ['ADDP_ONLINE_VECTOR_ZONAL_WEIGHTED_ORACLE_SHA256'], *args]
     result = runtime_worker(action, root, args)
     if action == 'seed':
-        with state.open('x') as stream: stream.write(encoded(result))
+        with state.open('xb') as stream: stream.write(encoded(result))
     elif action != 'cleanup-oracle':
         if result['sources'] != json.loads(state.read_bytes())['sources']: raise FixtureError('source file changed')
         artifacts = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR'])

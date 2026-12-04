@@ -3,11 +3,11 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-base = importlib.import_module('scripts.test.online-raster-polygonize-fixture_test')
+base = importlib.import_module('scripts.test.online-raster-sample-points-fixture_test')
 fixture = importlib.import_module('business.scripts.online-vector-zonal-weighted-fixture')
 
 
-class ZonalWeightedFixtureTest(base.PolygonizeFixtureTest):
+class ZonalWeightedFixtureTest(base.SamplePointsFixtureTest):
     fixture = fixture
 
     def test_worker_rejects_unknown_actions_and_missing_frozen_anchor(self):
