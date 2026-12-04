@@ -262,15 +262,17 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 
 按固定脚本的执行顺序，第 10 条 `int64.csv`（执行 `d489c515-b62b-4c92-9aad-b845da618345`）在预览失败前已完成精确 Meta 扫描、同执行 Monitor 核验和当次实物全检。原件归档、目标 Meta 快照及物理与 Meta 大小比对位于预览断言之后，该条缺这些证据。同归档另见 25 个源和 10 件成果的 Manager 内容投影返回 HTTP 503，归档未证明该批内容投影成功。
 
-`1aecd3e3d051c6c13611cd31a658c90dbff01eaf` 执行 `make test-execution-online-ci-runner`，表面积准备、Online 登记及隔离身份通过。修复后的 12 链 Hosted 待验。[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398252)
+`1aecd3e3d051c6c13611cd31a658c90dbff01eaf` 执行 `make test-execution-online-ci-runner`，表面积准备、Online 登记及隔离身份通过。[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398252)
 
-同一固定版本在本地实际生成 12 份 CSV，独立复核八列及 25 源 TIFF 摘要。预览经 Node 24.11.1 解析重编码后 12 条全部通过，Int64 和 UInt64 样例均覆盖三列 Float64 面积以无指数数字表示的情形。12 条均拒绝相邻一个 ULP 的变更。取证 SHA-256 `aec5245f38974efe7cfcee7eec39392a827d4f1023482ab7b30b6538757330de`，平台扫描与当前执行血缘仍待正式 Hosted 原件。
+同一固定版本在本地实际生成 12 份 CSV，独立复核八列及 25 源 TIFF 摘要。预览经 Node 24.11.1 解析重编码后 12 条全部通过，Int64 和 UInt64 样例均覆盖三列 Float64 面积以无指数数字表示的情形。12 条均拒绝相邻一个 ULP 的变更。本地取证 SHA-256 `aec5245f38974efe7cfcee7eec39392a827d4f1023482ab7b30b6538757330de`。
 
 同提交 Ubuntu 24.04 x86_64／GDAL 3.8.4 全量过 22,141 项、141 警告、1,530.34 秒，NetCDF 另过 109 项。日志 SHA-256 `9f351968660da877769fe6844b8b8fa6ef2d4040cb01ccea4343d1459fcb4c1b`。[GeoPython GDAL](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398613)
 
 同一固定提交的[平台一致性](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398616)实际运行 `make test-platform-preflight` 和 `make test-platform-checks` 并通过。原始 Job 日志 SHA-256 为 `50f2ac4103e0d6ea3a4550194bf4d405f7f9f16fee04e8bae4174ed1183ada67`。
 
-后续取证夹具 `4b73cb7f1` 在比对预览前保留当次 CSV 原字节及八列实值。其[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46919316169/job/143596027893) 通过 160 项登记，表面积专项 31 项和隔离身份 Go 均有完成回执（原日志第 1038–1041 行）。共享作业随后达到 10 分钟上限并取消；12 条保存链、36 次双语拒绝、510 次全检仍待正式 Hosted。原日志 SHA-256 为 `55534ecfcdf99b114ab6c9a841638a8a584425955ad4e18f21aaaf71b048d143`。
+固定 `4b73cb7f1` 的[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46919316169/job/143596027893) 通过 160 项登记、表面积专项 31 项及隔离身份 Go（原日志第 1038–1041 行），共享作业达到 10 分钟上限后取消。原日志 SHA-256 为 `55534ecfcdf99b114ab6c9a841638a8a584425955ad4e18f21aaaf71b048d143`。
+
+**固定 Hosted 复验通过。** 业务与编排均为 `4b73cb7f19a5cfe7993843c03622ec22574715f8`，attempt 1。原 12 权限普通用户在 330.003／600 秒内完成 12 条保存链、36 次双语准确节点拒绝、510 次成果全检及 48 次物理调用。逐份重读 12 份原 CSV，按独立双对角参考复核八列，并核 Int64／UInt64 预览实值、原字节摘要、物理与 Meta 大小、12 次精确扫描和当次血缘。25 份源的物理摘要和 Meta 快照、37 笔逐笔撤权及到期前不可见已核，基础设施零残留。[固定 Job](https://github.com/pampa0629/addp/actions/runs/47313314994/job/144973938478) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/47313314994/artifacts/15834125512)，SHA-256 `d5837e87c74bcfe7fb4a5930606914e53a2bfb549afce9c3989950c5d18a14e7`。
 
 ## TWI／SPI 地形水文指数
 
