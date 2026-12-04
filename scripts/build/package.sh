@@ -109,7 +109,12 @@ PYCOMMIT
     while IFS= read -r path; do paths+=("$path"); done < <(
         git ls-tree -r --name-only "$SOURCE_COMMIT" | awk -F/ 'NF == 3 && $2 == "backend" && $3 == "go.mod"'
     )
-    git archive --format=tar "$SOURCE_COMMIT" -- "${paths[@]}" | tar -xf - -C "$OUTPUT_DIR"
+    # Runtime bind mounts must be readable by the non-root users in the images.
+    # The caller's umask still controls the enclosing package directory.
+    (
+        umask 022
+        git archive --format=tar "$SOURCE_COMMIT" -- "${paths[@]}" | tar -xf - -C "$OUTPUT_DIR"
+    )
 
     mkdir -p "$OUTPUT_DIR/$release_dir"
     cp "$release_dir/"{manifest.json,infra-images.yml,platform-images.yml,runtimes-images.yml} "$OUTPUT_DIR/$release_dir/"

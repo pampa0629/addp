@@ -154,15 +154,19 @@ exit 1
             image_env = dict(env, PATH=f"{stub.parent}{os.pathsep}{env['PATH']}",
                              PACKAGE_TEST_BOUNDARY=str(boundary))
             packed = subprocess.run(['bash', 'scripts/build/package.sh', '--mode', 'images'],
-                                    cwd=root, env=image_env, capture_output=True, text=True, timeout=30)
+                                    cwd=root, env=image_env, capture_output=True, text=True, timeout=30, umask=0o077)
             self.assertEqual(packed.returncode, 0, packed.stdout + packed.stderr)
             images_output, = (root / 'dist').glob('package-images-*')
+            broker_script = 'scripts/infra/apache-kafka.sh'
+            self.assertEqual((images_output / broker_script).stat().st_mode & 0o777, 0o644)
+            self.assertEqual(images_output.stat().st_mode & 0o777, 0o700)
             for name in private_paths:
                 self.assertFalse((images_output / name).exists(), name)
             checksum, = (root / 'dist').glob('addp-deploy-images-*.tar.gz.sha256')
             subprocess.run(['sha256sum', '-c', checksum.name], cwd=checksum.parent, env=env,
                            check=True, stdout=subprocess.DEVNULL)
             with tarfile.open(checksum.with_suffix('')) as archive:
+                self.assertEqual(archive.getmember(f'{images_output.name}/{broker_script}').mode, 0o644)
                 with archive.extractfile(f'{images_output.name}/nginx/nginx.conf') as nginx_config:
                     self.assertEqual(nginx_config.read(), frozen_configuration['nginx/nginx.conf'])
             self.assertEqual((images_output / 'images/release.tar').read_text(), 'fixture')
