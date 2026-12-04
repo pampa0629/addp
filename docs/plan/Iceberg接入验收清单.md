@@ -88,6 +88,8 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 在同一独占环境扫描单个 MinIO GeoParquet DataItem。普通用户取得该项的精确读取 Grant 后，用浏览器登录得到的 Manager HttpOnly 票据请求 FlatGeobuf 快显和原件下载，分别核对两个实际坐标点及原件 SHA-256。管理员撤销该项 Grant 后，先核对 System 当前裁决，再用同一张仍可读取相邻已授权文件的票据分别重试。验收要求两条内容出口均拒绝已撤权目标。
 
+[首轮 Hosted 47257333278](https://github.com/pampa0629/addp/actions/runs/47257333278/job/144787847230) 在提交 `ab795714a` 上完成 Meta 登记和 GeoParquet 精确 Grant 签发，Manager 能力响应未返回 FlatGeobuf 地址，场景在发出两条内容请求前退出。样本省略 CRS 定义，按 GeoParquet 规范表示默认 `OGC:CRS84`，而当前 Manager 的直接快显要求数值 SRID 或可用的 CRS 定义。后续用显式 `EPSG:4326` 的样本验证同一授权流程。首轮清理通过，Infra 零残留。[原始回执](https://github.com/pampa0629/addp/actions/runs/47257333278/artifacts/15807143421)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。

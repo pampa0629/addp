@@ -83,9 +83,18 @@ def seed_geoparquet(directory):
 
     points = [(1, 112.5, 28.25), (2, 113.25, 29.5)]
     geometry = [struct.pack("<BIdd", 1, 1, x, y) for _, x, y in points]
+    crs = {
+        "type": "GeographicCRS", "name": "WGS 84", "id": {"authority": "EPSG", "code": 4326},
+        "datum": {"type": "GeodeticReferenceFrame", "name": "World Geodetic System 1984",
+                  "ellipsoid": {"name": "WGS 84", "semi_major_axis": 6378137, "inverse_flattening": 298.257223563}},
+        "coordinate_system": {"subtype": "ellipsoidal", "axis": [
+            {"name": "Geodetic latitude", "abbreviation": "Lat", "direction": "north", "unit": "degree"},
+            {"name": "Geodetic longitude", "abbreviation": "Lon", "direction": "east", "unit": "degree"},
+        ]},
+    }
     metadata = {"version": "1.1.0", "primary_column": "shape",
                 "columns": {"shape": {"encoding": "WKB", "geometry_types": ["Point"],
-                                      "bbox": [112.5, 28.25, 113.25, 29.5]}}}
+                                      "bbox": [112.5, 28.25, 113.25, 29.5], "crs": crs}}}
     table = arrow.table({"feature_id": [p[0] for p in points], "shape": geometry})
     table = table.replace_schema_metadata({b"geo": json.dumps(metadata).encode()})
     path = Path(directory, GEOPARQUET)
@@ -321,9 +330,10 @@ def prepare_geoparquet():
     locator = f"addp://engine/{store}/path/{full_name}?type=object&item_id={item['id']}"
     query = urlencode({"locator": locator})
     capability = user.request("GET", f"/api/v1/manager/quick-view/capability?{query}", (200,)).payload
-    map_url = capability["quick_view"]["flatgeobuf_url"]
+    map_url = (capability.get("quick_view") or {}).get("flatgeobuf_url")
     check(capability["item_fingerprint"] == fp and capability["render_source"] == "direct_flatgeobuf",
-          "the GeoParquet DataItem must admit the product's direct FlatGeobuf render path")
+          f"GeoParquet direct FlatGeobuf unavailable: {capability.get('unavailable_reason') or capability.get('status')}")
+    check(isinstance(map_url, str) and map_url, "the direct FlatGeobuf capability must include a resource URL")
     write("geoparquet-case.json", {**read("geoparquet-source.json"), "locator": locator, "item_id": item["id"],
                                   "fingerprint": fp, "grant": grant, "map_url": map_url, "scan": read("parquet-scan.json")["minio_scan"],
                                   "neighbor_locator": draft["source"]["neighbor_locator"]})
