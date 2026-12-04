@@ -90,6 +90,8 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 [首轮 Hosted 47257333278](https://github.com/pampa0629/addp/actions/runs/47257333278/job/144787847230) 在提交 `ab795714a` 上完成 Meta 登记和 GeoParquet 精确 Grant 签发，Manager 能力响应未返回 FlatGeobuf 地址，场景在发出两条内容请求前退出。样本省略 CRS 定义，按 GeoParquet 规范表示默认 `OGC:CRS84`，而当前 Manager 的直接快显要求数值 SRID 或可用的 CRS 定义。后续用显式 `EPSG:4326` 的样本验证同一授权流程。首轮清理通过，Infra 零残留。[原始回执](https://github.com/pampa0629/addp/actions/runs/47257333278/artifacts/15807143421)
 
+[第二轮 Hosted 47265086491](https://github.com/pampa0629/addp/actions/runs/47265086491/job/144813661621) 在提交 `24807ca06` 上用显式 `EPSG:4326` 取得直接快显地址。同一浏览器票据在有 Grant 时读回两个预期点，原件下载通过字节数和 SHA-256 校验。相邻文件对照的下载请求缺少 Meta `item_id`，返回 HTTP 400，撤权步骤尚未执行。清理通过，Infra 零残留。[原始回执](https://github.com/pampa0629/addp/actions/runs/47265086491/artifacts/15809244159)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。

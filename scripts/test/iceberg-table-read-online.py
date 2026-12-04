@@ -334,9 +334,12 @@ def prepare_geoparquet():
     check(capability["item_fingerprint"] == fp and capability["render_source"] == "direct_flatgeobuf",
           f"GeoParquet direct FlatGeobuf unavailable: {capability.get('unavailable_reason') or capability.get('status')}")
     check(isinstance(map_url, str) and map_url, "the direct FlatGeobuf capability must include a resource URL")
+    neighbor = API.find_item(user, store, NEIGHBOR, "object")
+    check(neighbor["fingerprint"] == draft["source"]["neighbors"][NEIGHBOR], "download control DataItem identity changed")
+    neighbor_locator = f"addp://engine/{store}/path/{NEIGHBOR}?type=object&item_id={neighbor['id']}"
     write("geoparquet-case.json", {**read("geoparquet-source.json"), "locator": locator, "item_id": item["id"],
                                   "fingerprint": fp, "grant": grant, "map_url": map_url, "scan": read("parquet-scan.json")["minio_scan"],
-                                  "neighbor_locator": draft["source"]["neighbor_locator"]})
+                                  "neighbor_locator": neighbor_locator})
 
 
 def revoke(*, cleanup=False, file="grant.json"):
