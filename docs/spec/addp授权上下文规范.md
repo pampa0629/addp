@@ -135,7 +135,7 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 
 ### 5.2.4 Develop GeoPackage 工作流的精确读写
 
-同一受控执行支持 NFS GeoPackage 与自包含 NFS TIFF 混合读取。手工根 DAG 也可仅以一个自包含 NFS TIFF 为外部来源，经独立批准精确新建一个 NFS GeoPackage。System 对每个完整 DataItem 独立核验原 read Grant，按节点与规范路径封存全部源。TIFF 要求可信的 `media/tiff/single` 及唯一主 `image` 引用。单 TIFF 路径仅适用于上述新建 GeoPackage 的 DAG。其他普通栅格流程沿原准入。根手动执行可按原独立批准新建精确 GeoPackage 或 COG 目标。两类成果共享原 Prepare、Release、Provider 无覆盖提交、结果扫描和初始使用权。子执行保持只读。
+同一受控执行支持 NFS GeoPackage 与自包含 NFS TIFF 混合读取。手工根 DAG 也可以一份或两份不同的自包含 NFS TIFF 为全部外部来源，经独立批准精确新建一个 NFS GeoPackage。System 对每个完整 DataItem 独立核验原 read Grant，按节点与规范路径封存全部源。TIFF 要求可信的 `media/tiff/single` 及唯一主 `image` 引用。纯 TIFF 路径仅适用于上述新建 GeoPackage 的 DAG。双源时，每份 TIFF 绑定独立读取节点及真实 DataItem，整组通过当前核验后才能开始读取；成果初始读取期限按所有实际源中的最早有效截止计算。其他普通栅格流程沿原准入。根手动执行可按原独立批准新建精确 GeoPackage 或 COG 目标。两类成果共享原 Prepare、Release、Provider 无覆盖提交、结果扫描和初始使用权。子执行保持只读。
 
 #### 用户与编排身份
 
@@ -151,7 +151,7 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 | 来源 | 封存范围与操作 |
 | --- | --- |
 | NFS GeoPackage | `format=geopackage/layout=single/data_type=container`，同一 NFS 引擎的精确 file 叶子，唯一必需主 `container` ref 与 Grant 目标完全一致。仅原 NFS 来源的手工根执行可申请精确新建。 |
-| 自包含 NFS TIFF | `format=tiff/layout=single/data_type=media`，唯一必需主 `image` ref 指向精确 file 叶子。可与已识别 GeoPackage 同读，或作为唯一外部输入用于上述精确新建 GeoPackage。 |
+| 自包含 NFS TIFF | `format=tiff/layout=single/data_type=media`，唯一必需主 `image` ref 指向精确 file 叶子。可与已识别 GeoPackage 同读，也可单独作为上述精确新建 GeoPackage 的外部来源，每次最多两份。 |
 | MinIO GeoJSON | `format=geojson/layout=single/data_type=table`，唯一必需主 `data` ref 与 object DataItem 完全一致。可与已识别 GeoPackage 组合为只读 DAG。 |
 
 basic 已确认的 GeoPackage 单项身份独立于 deep 完整性观察。实际读取核源稳定性、事务文件与格式安全，失败只影响本次消费；发布前须提交、关闭写入器，再无覆盖交付，不修复事务文件。[GeoPackage 单文件完整性观察](addp元数据扫描机制规范.md#geopackage-单文件完整性观察) · [Develop 受控输入与执行](workflow/Develop资源与执行.md#受控文件输入与执行私有意图)。

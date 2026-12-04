@@ -236,15 +236,16 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	if len(allEffects) == 0 {
 		return nil, fmt.Errorf("工作流未声明任何执行效果")
 	}
-	singleTIFFSave := false
-	if len(fileSources) == 0 && len(rasterSources) == 1 && geoPackageSave != nil && resourceOperators == 2 {
+	tiffSave := false
+	if len(fileSources) == 0 && len(rasterSources) >= 1 && len(rasterSources) <= 2 &&
+		geoPackageSave != nil && resourceOperators == len(rasterSources)+1 {
 		var err error
-		singleTIFFSave, err = e.isPrivateTIFFSave(ctx, tenantID, rasterSources[0], geoPackageSave)
+		tiffSave, err = e.isPrivateTIFFSave(ctx, tenantID, rasterSources, geoPackageSave)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if len(fileSources) != 0 || singleTIFFSave {
+	if len(fileSources) != 0 || tiffSave {
 		if !fileEffectsAllowed {
 			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
 		}

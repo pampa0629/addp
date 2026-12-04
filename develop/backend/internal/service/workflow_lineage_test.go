@@ -158,6 +158,30 @@ func TestWorkflowLineageTracesNestedFanInAndBatchOutputs(t *testing.T) {
 	}
 }
 
+func TestWorkflowLineageRetainsBothTIFFInputsForClassifiedGeoPackage(t *testing.T) {
+	const values = "addp://engine/11/path/sources/values.tif?type=file"
+	const weights = "addp://engine/12/path/sources/weights.tif?type=file"
+	const target = "addp://engine/12/path/outputs/classified.gpkg?type=file"
+	task := lineageWorkflowTask(
+		lineageWorkflowNode("values", "raster_load", map[string]interface{}{"locator": values}),
+		lineageWorkflowNode("weights", "raster_load", map[string]interface{}{"locator": weights}),
+		lineageWorkflowNode("classes", "raster_reclassify", map[string]interface{}{"input_raster": map[string]interface{}{"$ref": "values"}}, "values"),
+		lineageWorkflowNode("faces", "raster_polygonize", map[string]interface{}{"input_raster": map[string]interface{}{"$ref": "classes"}}, "classes"),
+		lineageWorkflowNode("analysis", "raster_vector_zonal_statistics", map[string]interface{}{
+			"input_raster":   map[string]interface{}{"$ref": "values"},
+			"input_gdf":      map[string]interface{}{"$ref": "faces"},
+			"weights_raster": map[string]interface{}{"$ref": "weights"},
+		}, "values", "faces", "weights"),
+		lineageWorkflowNode("save", "save", map[string]interface{}{"input_df": map[string]interface{}{"$ref": "analysis"}}, "analysis"),
+	)
+	facts := developLineageFacts(task, workflowExecutionOutputs([]WorkflowProducedTarget{{TaskID: "save", Locator: target, WriteMode: "create"}}))
+	assertWorkflowLineageEdges(t, facts, values+" -> "+target, weights+" -> "+target)
+	if len(facts.Inputs) != 2 || facts.Inputs[0].Port != "input.values" || facts.Inputs[1].Port != "input.weights" ||
+		len(facts.Outputs) != 1 || facts.Outputs[0].WriteMode != "create" {
+		t.Fatal("unexpected classified GeoPackage lineage", facts)
+	}
+}
+
 func TestWorkflowLineageDoesNotInventSourcesFromExecutionOrder(t *testing.T) {
 	task := lineageWorkflowTask(
 		lineageWorkflowNode("load", "load", map[string]interface{}{"locator": "unrelated-source"}),

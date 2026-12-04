@@ -121,7 +121,7 @@ func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 }
 
 const mysqlExecutionAuthorizationOwner = "system_execution_authorization"
-const mysqlExecutionAuthorizationVersion = 8
+const mysqlExecutionAuthorizationVersion = 9
 
 //go:embed mysql_execution_authorization_update_v1.sql
 var executionAuthorizationUpdateV1 string
@@ -137,6 +137,9 @@ var developFileRasterPaths string
 
 //go:embed mysql_develop_file_raster_scope.sql
 var developFileRasterScope string
+
+//go:embed mysql_develop_file_tiff_sources.sql
+var developFileTIFFSources string
 
 //go:embed mysql_develop_file_root_deadline.sql
 var developFileRootDeadline string
@@ -315,14 +318,21 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 		triggers = append(triggers, developFilePaths)
 	}
 	triggers = append(triggers, developFileRootDeadline, notebookExecutionInsert, notebookExecutionUpdate)
-	var oldRasterPaths bool
-	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='develop_file_validate_raster_paths')").Row().Scan(&oldRasterPaths); err != nil {
-		return err
+	var oldRasterGuards []string
+	for _, previous := range []struct{ name, definition string }{
+		{"develop_file_validate_raster_paths", developFileRasterPaths},
+		{"develop_file_validate_raster_scope", developFileRasterScope},
+	} {
+		var exists bool
+		if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?)", previous.name).Row().Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			triggers = append(triggers, previous.definition)
+			oldRasterGuards = append(oldRasterGuards, previous.name)
+		}
 	}
-	if oldRasterPaths {
-		triggers = append(triggers, developFileRasterPaths)
-	}
-	triggers = append(triggers, developFileRasterScope)
+	triggers = append(triggers, developFileTIFFSources)
 	var old bool
 	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='execution_authorization_validate_update')").Row().Scan(&old); err != nil {
 		return err
@@ -348,8 +358,8 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 			return err
 		}
 	}
-	if oldRasterPaths {
-		if err := retireExecutionTrigger(conn, "DROP TRIGGER develop_file_validate_raster_paths"); err != nil {
+	for _, name := range oldRasterGuards {
+		if err := retireExecutionTrigger(conn, "DROP TRIGGER "+name); err != nil {
 			return err
 		}
 	}

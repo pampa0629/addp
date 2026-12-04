@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/addp/common/client"
@@ -89,26 +90,26 @@ func (e *DevExecutor) privateTIFFSource(ctx context.Context, tenant uint, node, 
 	return &execution.DevelopFileSourceIntent{NodeID: node, Target: target}, nil
 }
 
-// Select the private route for a TIFF file and a GeoPackage save on NFS.
-// The filename selects the route; Meta and System still establish the actual
+// Select the private route for TIFF files and one GeoPackage save on NFS.
+// The filenames select the route; Meta and System still establish the actual
 // TIFF identity, composition and authorization before any input is read.
-func (e *DevExecutor) isPrivateTIFFSave(ctx context.Context, tenant uint, load, save map[string]interface{}) (bool, error) {
-	loadParams, _ := load["params"].(map[string]interface{})
-	source, err := resourcetree.ParseURI(stringParam(loadParams, "locator"))
-	if err != nil || source.Type != resourcetree.TypeFile || len(source.Path) == 0 {
-		return false, nil
-	}
-	if format.DetectFormat(source.Path[len(source.Path)-1], nil) != format.FormatTIFF {
-		return false, nil
-	}
+func (e *DevExecutor) isPrivateTIFFSave(ctx context.Context, tenant uint, loads []map[string]interface{}, save map[string]interface{}) (bool, error) {
 	saveParams, _ := save["params"].(map[string]interface{})
 	parent, err := resourcetree.ParseURI(stringParam(saveParams, "target_parent_locator"))
 	if err != nil || (parent.Type != resourcetree.TypeRoot && parent.Type != resourcetree.TypeDirectory && parent.Type != resourcetree.TypeDir) {
 		return false, nil
 	}
-	ids := []uint{source.EngineID}
-	if source.EngineID != parent.EngineID {
-		ids = append(ids, parent.EngineID)
+	ids := []uint{parent.EngineID}
+	for _, load := range loads {
+		params, _ := load["params"].(map[string]interface{})
+		source, err := resourcetree.ParseURI(stringParam(params, "locator"))
+		if err != nil || source.Type != resourcetree.TypeFile || len(source.Path) == 0 ||
+			format.DetectFormat(source.Path[len(source.Path)-1], nil) != format.FormatTIFF {
+			return false, nil
+		}
+		if !slices.Contains(ids, source.EngineID) {
+			ids = append(ids, source.EngineID)
+		}
 	}
 	for _, engineID := range ids {
 		descriptor, err := e.operatorDiscovery.getRuntimeDescriptor(ctx, tenant, engineID)

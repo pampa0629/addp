@@ -142,8 +142,8 @@ class FileManifest:
             raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
         formats = set(input_formats.values())
         mixed_raster = formats == {"geopackage", "tiff"}
-        single_tiff_save = len(inputs) == 1 and formats == {"tiff"} and list(output_formats.values()) == ["geopackage"]
-        if raster and not (mixed_raster or single_tiff_save):
+        tiff_save = 1 <= len(inputs) <= 2 and formats == {"tiff"} and list(output_formats.values()) == ["geopackage"]
+        if raster and not (mixed_raster or tiff_save):
             raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
         return cls(value["tenant_id"], value["execution_id"], value["attempt"], value["authorization_id"],
                    value["scope_digest"], deadline.timestamp(), value["workflow_json"], tuple(inputs), tuple(outputs),

@@ -8,6 +8,7 @@ import (
 	"math"
 	"path"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -233,7 +234,7 @@ func (s *DevelopBoundFileScope) Validate() error {
 		hasGeoJSON = hasGeoJSON || source.Format == "geojson"
 	}
 	standaloneTIFF := hasTIFF && !hasGeoPackage
-	if (hasTIFF && hasGeoJSON) || (standaloneTIFF && (len(s.Sources) != 1 || len(s.Targets) != 1)) {
+	if (hasTIFF && hasGeoJSON) || (standaloneTIFF && (len(s.Sources) > 2 || len(s.Targets) != 1)) {
 		return errDevelopFileScope
 	}
 	targetPaths := make(map[string]bool, len(s.Targets))
@@ -255,7 +256,8 @@ func (s *DevelopBoundFileScope) ValidateAgainstIntent(intent DevelopFileIntent) 
 	if err != nil || s.Validate() != nil || s.IntentDigest != digest || s.ExpectedAttempt != intent.ExpectedAttempt || s.TimeoutSeconds != intent.TimeoutSeconds || len(s.Targets) != len(intent.Targets) {
 		return errDevelopFileScope
 	}
-	if len(s.Sources) == 1 && s.Sources[0].Format == "tiff" && len(intent.Sources) != 1 {
+	if len(intent.Sources) != len(s.Sources) &&
+		!slices.ContainsFunc(s.Sources, func(source DevelopFileSourceReference) bool { return source.Format != "tiff" }) {
 		return errDevelopFileScope
 	}
 	paths := make([]plugin.EngineCatalogPath, 0, len(intent.Sources))

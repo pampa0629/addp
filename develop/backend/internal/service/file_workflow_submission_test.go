@@ -52,6 +52,9 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 		{"single TIFF save", false, true, 201, "pending", 1},
 		{"single TIFF save denied", false, true, 403, "rejected", 1},
 		{"single TIFF save overwrite", false, true, 0, "", 0},
+		{"dual TIFF save", false, true, 201, "pending", 1},
+		{"dual TIFF save denied", false, true, 403, "rejected", 1},
+		{"dual TIFF save overwrite", false, true, 0, "", 0},
 		{"save task", true, true, 201, "pending", 1},
 		{"save denied", false, true, 403, "rejected", 1},
 		{"save unknown", true, true, 503, "pending", 1},
@@ -84,9 +87,11 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 			fileRepo := repository.NewFileExecutionRepository(db)
 			auth := authtest.NewTenantUserAuthContext("3", "31", []string{"develop.task.execute", "develop.data_read.execute", "develop.data_write.execute"})
 			ctx := WithExecutionAuthContext(t.Context(), auth)
-			singleTIFF := strings.HasPrefix(scenario.name, "single TIFF save")
+			dualTIFF := strings.HasPrefix(scenario.name, "dual TIFF save")
+			tiff := dualTIFF || strings.HasPrefix(scenario.name, "single TIFF save")
+			const weightsPath = "sources/weights.tif"
 			path := "sources/ordinary.bin"
-			if singleTIFF {
+			if tiff {
 				path = "sources/reference.tif"
 			} else if scenario.name == "metadata mismatch" {
 				path = "sources/snapshot.gpkg"
@@ -94,17 +99,22 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 				path = "sources/snapshot.geojson"
 			}
 
+			wantSources := map[string]string{"a": path}
+			if dualTIFF {
+				wantSources["weights"] = weightsPath
+			}
+
 			var eaCalls, genericCalls, notifications, admissionCalls atomic.Int32
 			approvalID := uuid.NewString()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/meta/items/by-catalog-path":
-					if r.URL.Query().Get("engine_id") != "11" || r.URL.Query().Get("catalog_path") != path || r.Header.Get("Authorization") != "Bearer meta-fixture" {
+					name := r.URL.Query().Get("catalog_path")
+					if r.URL.Query().Get("engine_id") != "11" || (name != path && (!dualTIFF || name != weightsPath)) || r.Header.Get("Authorization") != "Bearer meta-fixture" {
 						t.Error("Meta request did not use exact path and tenant service")
 					}
-					name := path
 					format, kind, layout := "geopackage", "container", "single"
-					if singleTIFF {
+					if tiff {
 						format, kind = "tiff", "media"
 					}
 					switch scenario.name {
@@ -149,7 +159,7 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					}
 					digest, _ := pending.Intent.Digest()
 					if pending.AdmissionState != "pending" || pending.AuthorizationID != "" || digest != request.IntentDigest ||
-						(len(pending.Intent.Targets) != 0) != scenario.saving || len(pending.Intent.Sources) != 1 || pending.Intent.Sources[0].Target.StringPath() != path {
+						(len(pending.Intent.Targets) != 0) != scenario.saving || len(pending.Intent.Sources) != len(wantSources) {
 						t.Error("wrong pending intent")
 					}
 					if scenario.status != 201 {
@@ -164,12 +174,20 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 						targetVersion = []string{"4"}
 					}
 					format := "geopackage"
-					if singleTIFF {
+					if tiff {
 						format = "tiff"
 					}
-					scope, err := execution.NewDevelopBoundFileScope(pending.Intent, []execution.DevelopFileSourceReference{{
-						Target: pending.Intent.Sources[0].Target, ItemFingerprint: strings.Repeat("a", 64), Format: format, BoundaryHash: strings.Repeat("b", 64), EngineVersion: "2",
-					}}, targetVersion)
+					refs := make([]execution.DevelopFileSourceReference, 0, len(wantSources))
+					for _, source := range pending.Intent.Sources {
+						if source.Target.StringPath() != wantSources[source.NodeID] {
+							t.Errorf("unexpected source binding: %s %v", source.NodeID, source.Target)
+						}
+						refs = append(refs, execution.DevelopFileSourceReference{
+							Target: source.Target, ItemFingerprint: commonModels.GenerateItemFingerprint(11, source.Target.StringPath()),
+							Format: format, BoundaryHash: strings.Repeat("b", 64), EngineVersion: "2",
+						})
+					}
+					scope, err := execution.NewDevelopBoundFileScope(pending.Intent, refs, targetVersion)
 					if err != nil {
 						t.Error(err)
 						w.WriteHeader(500)
@@ -222,7 +240,7 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 			e.fileExecutions = fileRepo
 			e.SetExecutionNotifier(func() { notifications.Add(1) })
 			load := "load"
-			if singleTIFF {
+			if tiff {
 				load = "raster_load"
 			}
 			nodes := []interface{}{map[string]interface{}{"id": "a", "operator": load, "params": map[string]interface{}{
@@ -238,10 +256,15 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					"target_parent_locator": "addp://engine/11/path/outputs?type=directory", "target_name": "result.gpkg",
 				}, "depends_on": []interface{}{"a"}})
 			}
+			if dualTIFF {
+				nodes = append(nodes, map[string]interface{}{"id": "weights", "operator": "raster_load", "params": map[string]interface{}{
+					"locator": "addp://engine/11/path/" + weightsPath + "?type=file",
+				}, "depends_on": []interface{}{}})
+			}
 			if scenario.saving {
 				params := map[string]interface{}{"input_df": map[string]interface{}{"$ref": "a"}, "mode": "fail", "target_parent_locator": "addp://engine/12/path/outputs?type=directory", "target_name": "result.gpkg"}
 				switch scenario.name {
-				case "save overwrite", "single TIFF save overwrite":
+				case "save overwrite", "single TIFF save overwrite", "dual TIFF save overwrite":
 					params["mode"] = "replace"
 				case "save append":
 					params["mode"] = "append"

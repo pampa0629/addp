@@ -75,17 +75,33 @@ def test_vector_zonal_percentile_sixteen_real_gpkgs_complete_independent_oracle_
     assert expected['p25.gpkg'][6]['properties']['zonal_percentile_value_1']==0.
 
 
-def test_private_single_tiff_classified_geopackage(vector_zonal_sources, tmp_path):
+@pytest.mark.parametrize('variant', ['percentile', 'weighted', 'weighted-stddev'])
+def test_private_tiff_classified_geopackage(variant, tmp_path):
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
     from addp_common.workflow_runtime.admission import AdmissionLimits, ExecutionAdmission
     from private_files import FileManifest, PrivateFileError, PrivateFiles
 
-    root, _, expected, _ = vector_zonal_sources
+    fixture = importlib.import_module(f'business.scripts.online-vector-zonal-{variant}-fixture')
+    suite = importlib.import_module(f'scripts.test.vector-zonal-{variant}-persistence-online')
+    root = tmp_path / 'source'
+    (root / 'outputs').mkdir(parents=True)
+    (root / '.addp-online-owner').write_text('owned')
+    fixture.seed(root)
     name = 'classified.gpkg'
-    data = (root / 'values.tif').read_bytes()
-    dag = m.definition({'values.tif': 'input'}, 'output', name)
-    del dag['tasks'][0]['params']['locator']
+    dag = suite.definition({n: n for n in fixture.SOURCES}, 'output', name)
+    inputs = []
+    payloads = []
+    for task in dag['tasks']:
+        if task['operator'] != 'raster_load':
+            continue
+        data = (root / task['params'].pop('locator')).read_bytes()
+        payloads.append(data)
+        inputs.append({'node_id': task['id'], 'format': 'tiff', 'size_bytes': str(len(data)),
+                       'sha256': hashlib.sha256(data).hexdigest()})
+    assert [item['node_id'] for item in inputs] == (
+        ['values'] if variant == 'percentile' else ['values', 'weights']
+    )
     save = dag['tasks'][-1]['params']
     del save['target_parent_locator'], save['target_name']
     raw = {
@@ -93,8 +109,7 @@ def test_private_single_tiff_classified_geopackage(vector_zonal_sources, tmp_pat
         'execution_id': str(uuid4()), 'attempt': 1, 'authorization_id': '101',
         'scope_digest': 'a' * 64, 'deadline': (datetime.now(timezone.utc) + timedelta(seconds=45)).isoformat(),
         'workflow_json': json.dumps(dag), 'outputs': ['save'],
-        'inputs': [{'node_id': 'values', 'format': 'tiff', 'size_bytes': str(len(data)),
-                    'sha256': hashlib.sha256(data).hexdigest()}],
+        'inputs': inputs,
     }
     cog = copy.deepcopy(dag)
     cog['tasks'][-1].update(operator='raster_save', params={'input_raster': {'$ref': 'values'}, 'profile': 'cog'})
@@ -106,14 +121,16 @@ def test_private_single_tiff_classified_geopackage(vector_zonal_sources, tmp_pat
     creator = ('develop-service-principal', '2')
     files = PrivateFiles(FileManifest.parse(raw), creator, parent=tmp_path)
     try:
-        files.put_input(creator, 0, io.BytesIO(data))
+        for ordinal, payload in enumerate(payloads):
+            files.put_input(creator, ordinal, io.BytesIO(payload))
         bounds = AdmissionLimits(1, 1)
         files.start(creator, 'en', admission=ExecutionAdmission(bounds, bounds), cache_bytes=64 << 20)
         assert files.worker.wait(45) and files.worker.stopped()
         status = files.status(creator)
         assert status['execution']['status'] == 'success', status
         assert [output['node_id'] for output in status['outputs']] == ['save']
-        f.verify_vector(files.directory / 'output-0.gpkg', expected[name], f.schema(name), 3857, name=name, ordered=False)
+        fixture.verify_vector(files.directory / 'output-0.gpkg', fixture.oracle()[name], fixture.schema(name),
+                              3857, name=name, ordered=False)
     finally:
         assert files.cleanup(creator) == {'cleanup': 'passed'}
     assert not files.directory.exists()

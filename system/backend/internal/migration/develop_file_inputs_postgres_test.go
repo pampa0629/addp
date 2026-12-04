@@ -171,12 +171,13 @@ func TestDevelopControlledFileInputsForwardMigrationAgainstPostgres(t *testing.T
 	})
 
 	for _, revision := range []struct {
-		name, file string
-		version    int64
-		standalone bool
+		name, file  string
+		version     int64
+		tiffSources int
 	}{
-		{"exact mixed TIFF and GeoPackage scope", "000319_develop_mixed_raster_file_scope.up.sql", 319, false},
-		{"standalone TIFF scope forward upgrade", "000328_develop_single_tiff_geopackage_scope.up.sql", 328, true},
+		{"exact mixed TIFF and GeoPackage scope", "000319_develop_mixed_raster_file_scope.up.sql", 319, 0},
+		{"standalone TIFF scope forward upgrade", "000328_develop_single_tiff_geopackage_scope.up.sql", 328, 1},
+		{"dual TIFF scope forward upgrade", "000331_develop_dual_tiff_geopackage_scope.up.sql", 331, 2},
 	} {
 		t.Run(revision.name, func(t *testing.T) {
 			testAuthorizationFactsMigration(t, revision.file, revision.version, 0, func(db *sql.DB) func() {
@@ -188,6 +189,7 @@ func TestDevelopControlledFileInputsForwardMigrationAgainstPostgres(t *testing.T
 					}
 					gpkg := ref(path(11, "sources/points.gpkg"), "geopackage")
 					tiff := ref(path(11, "sources/reference.tif"), "tiff")
+					weights := ref(path(11, "sources/weights.tif"), "tiff")
 					object, err := plugin.ObjectItemPathFromRefPath(12, "bucket/foreign.tif")
 					if err != nil {
 						t.Fatal(err)
@@ -201,10 +203,14 @@ func TestDevelopControlledFileInputsForwardMigrationAgainstPostgres(t *testing.T
 						{"mixed COG", []any{gpkg, tiff}, []string{"output/result.tiff"}, true},
 						{"mixed GeoPackage", []any{gpkg, tiff}, []string{"output/result.gpkg"}, true},
 						{"TIFF without protected vector source", []any{tiff}, nil, false},
-						{"single TIFF GeoPackage", []any{tiff}, []string{"output/result.gpkg"}, revision.standalone},
+						{"single TIFF GeoPackage", []any{tiff}, []string{"output/result.gpkg"}, revision.tiffSources >= 1},
 						{"single TIFF to COG", []any{tiff}, []string{"output/result.tiff"}, false},
 						{"single TIFF to multiple outputs", []any{tiff}, []string{"output/result.gpkg", "output/second.gpkg"}, false},
-						{"two TIFF sources", []any{tiff, ref(path(11, "sources/second.tif"), "tiff")}, []string{"output/result.gpkg"}, false},
+						{"two TIFF sources", []any{tiff, weights}, []string{"output/result.gpkg"}, revision.tiffSources == 2},
+						{"two TIFF sources to COG", []any{tiff, weights}, []string{"output/result.tiff"}, false},
+						{"two TIFF sources to multiple outputs", []any{tiff, weights}, []string{"output/result.gpkg", "output/second.gpkg"}, false},
+						{"duplicate TIFF source", []any{tiff, tiff}, []string{"output/result.gpkg"}, false},
+						{"three TIFF sources", []any{tiff, weights, ref(path(11, "sources/third.tif"), "tiff")}, []string{"output/result.gpkg"}, false},
 						{"undeclared codec", []any{gpkg, tiff}, []string{"output/result.png"}, false},
 						{"COG without TIFF", []any{gpkg}, []string{"output/result.tif"}, false},
 						{"TIFF object", []any{gpkg, ref(object, "tiff")}, nil, false},

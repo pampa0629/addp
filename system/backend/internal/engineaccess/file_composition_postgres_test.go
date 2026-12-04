@@ -171,6 +171,25 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				}
 				current := factsFor("A.PNG")
 				original := current
+				var weights *authorizationfacts.AuthorizationFacts
+				weightsTarget := targetFor("weights.tif")
+				if kind == "nfs" && format == "tiff" {
+					facts := current
+					composition, err := authorizationfacts.NewScannedFileCompositionBoundary("tiff", "single", []authorizationfacts.FileCompositionRef{
+						{Target: weightsTarget, Role: "image", Required: true, Primary: true},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					facts.FullName = weightsTarget.StringPath()
+					facts.ItemFingerprint = commonmodels.GenerateItemFingerprint(engine.ID, facts.FullName)
+					facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "single", FileComposition: composition}
+					hash, err := facts.ComputeBoundaryHash()
+					if err != nil {
+						t.Fatal(err)
+					}
+					facts.BoundaryHash, weights = &hash, &facts
+				}
 				var dataSource *authorizationfacts.AuthorizationFacts
 				dataSourceTarget := targetFor("map.udb")
 				if format == "smwu" {
@@ -199,6 +218,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					if wantedTenant == tenant && dataSource != nil && fp == dataSource.ItemFingerprint {
 						return dataSource, nil
 					}
+					if wantedTenant == tenant && weights != nil && fp == weights.ItemFingerprint {
+						return weights, nil
+					}
 					if wantedTenant != tenant || fp != current.ItemFingerprint {
 						t.Fatal("wrong trusted Meta lookup")
 					}
@@ -208,7 +230,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					copy := current
 					return &copy, nil
 				})).WithIndependentTargetVerifier(independentVerifierFunc(func(c context.Context, wanted int64, target plugin.EngineCatalogPath) (int64, error) {
-					if wanted != tenantID || (target.StringPath() != primary.StringPath() && (dataSource == nil || target.StringPath() != dataSourceTarget.StringPath())) {
+					key := target.StringPath()
+					if wanted != tenantID || (key != primary.StringPath() && (dataSource == nil || key != dataSourceTarget.StringPath()) &&
+						(weights == nil || key != weightsTarget.StringPath())) {
 						t.Fatal("wrong exact Provider target")
 					}
 					actual, err := repo.engine(c, tenantID, int64(engine.ID), false)
@@ -406,6 +430,13 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					t.Fatal("approved composition not persisted")
 				}
 				read(request, true)
+				if weights != nil {
+					t.Run("dual TIFF requires both Grants and uses the earliest expiry", func(t *testing.T) {
+						source := input
+						source.CatalogPath, source.ItemFingerprint, source.ExpectedBoundaryHash = weightsTarget, weights.ItemFingerprint, *weights.BoundaryHash
+						exerciseDualTIFFDevelopGrants(t, db, service, ctx, primary, source, reader)
+					})
+				}
 				if dataSource != nil {
 					request := SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{primary, dataSourceTarget}}
 					preview := func(allowed bool) {
@@ -643,6 +674,70 @@ func exerciseGeoPackageGrant(t *testing.T, db *gorm.DB, service *Service, ctx co
 			}
 		})
 	}
+}
+
+func exerciseDualTIFFDevelopGrants(t *testing.T, db *gorm.DB, service *Service, ctx context.Context,
+	values plugin.EngineCatalogPath, weights CreateIndependentGrantInput, reader userProvenance) {
+	t.Helper()
+	principal, err := iam.NewRepository(db).GetPrincipal(ctx, reader.PrincipalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := &iam.ExecutionAuthorization{Audience: execution.AudienceDevelop, SourceType: "user", TenantID: weights.Actor.TenantID,
+		ActorPrincipalID: reader.PrincipalID, TenantMembershipID: reader.MembershipID, IssuedAuthorizationVersion: principal.AuthorizationVersion}
+	intent, err := execution.NewDevelopFileIntent([]byte("{}"), 1, 45,
+		[]execution.DevelopFileSourceIntent{{NodeID: "values", Target: values}, {NodeID: "weights", Target: weights.CatalogPath}},
+		[]execution.DevelopFileTargetIntent{{NodeID: "save", Target: plugin.FileItemPath(values.EngineID, "outputs/result.gpkg"), Mode: "fail"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := service.PrepareDevelopFileRead(ctx, auth, *intent)
+	if err != nil || len(prepared.Scope.Sources) != 2 {
+		t.Fatal("dual TIFF scope was not prepared", err)
+	}
+	auth.DevelopFileScope = prepared.Scope.Clone()
+	verify := func(want error) *iam.DevelopFileReadObservation {
+		t.Helper()
+		var result *iam.DevelopFileReadObservation
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			result, err = prepared.Verify(ctx, tx, auth, nil)
+			return err
+		})
+		if !errors.Is(err, want) || (result == nil) != (want != nil) {
+			t.Fatalf("dual TIFF read qualification: got %v %v, want %v", result, err, want)
+		}
+		return result
+	}
+	verify(commonapi.ErrForbidden)
+	weights.RequestID = uuid.New()
+	grant, err := service.CreateIndependentGrant(ctx, weights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify(nil)
+	if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: weights.Actor, EngineID: weights.EngineID, RequestID: grant.RequestID, Reason: "Withdraw weights"}); err != nil {
+		t.Fatal(err)
+	}
+	verify(commonapi.ErrForbidden)
+
+	var expires time.Time
+	if err := db.Raw("SELECT clock_timestamp()+interval '3 seconds'").Scan(&expires).Error; err != nil {
+		t.Fatal(err)
+	}
+	weights.RequestID, weights.ExpiryMode, weights.ExpiresAt = uuid.New(), shared.SharingExpiryAtTime, &expires
+	shortGrant, err := service.CreateIndependentGrant(ctx, weights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation := verify(nil)
+	if shortGrant.ExpiresAt == nil || observation.ExpiresAt == nil || !observation.ExpiresAt.Equal(*shortGrant.ExpiresAt) {
+		t.Fatal("whole batch did not use the shorter weights Grant")
+	}
+	if err := db.Exec("SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz-clock_timestamp())))+0.03)", *shortGrant.ExpiresAt).Error; err != nil {
+		t.Fatal(err)
+	}
+	verify(commonapi.ErrForbidden)
 }
 
 func exerciseDevelopFileGrant(t *testing.T, db *gorm.DB, service *Service, ctx context.Context, input CreateIndependentGrantInput, reader userProvenance,

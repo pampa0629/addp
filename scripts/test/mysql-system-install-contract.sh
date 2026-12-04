@@ -89,32 +89,40 @@ test "$(echo "SELECT COUNT(*) FROM oauth_clients WHERE client_type='confidential
 test "$(echo "SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-cli' AND status='active' AND client_type='public' AND service_principal_id IS NULL" | admin)" = 1
 test "$(echo "SELECT COUNT(*) FROM role_assignments WHERE scope_type='platform' AND source_type='bootstrap'" | admin)" = 53
 test "$(echo "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND definer='iam_installer@%'" | admin)" = "$expected"
-# Rebuild the applied v7 raster trigger before exercising its forward replacement.
-# The disposable DBA only widens the installed guard after both definitions are verified.
-old_raster_guard="$(dirname "$0")/../../system/backend/internal/migration/mysql_develop_file_raster_paths.sql"
-{
-    printf '%s\n' 'DROP TRIGGER develop_file_validate_raster_scope;' 'DELIMITER $$'
-    sed "1s/^CREATE TRIGGER/CREATE DEFINER='iam_installer'@'%' TRIGGER/" "$old_raster_guard"
-    printf '%s\n' '$$' 'DELIMITER ;'
-    printf '%s\n' "UPDATE startup_schema_revision SET version=7 WHERE owner='system_execution_authorization';"
-} | admin
-result=0
-"$work/system-server" prepare-database system > "$work/raster-install.sql" || result=$?
-test "$result" = 3
-grep -q 'TRIGGER IF NOT EXISTS develop_file_validate_raster_scope$' "$work/raster-install.sql"
-test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='develop_file_validate_raster_paths'")" = 1
-admin < "$work/raster-install.sql"
-result=0
-"$work/system-server" prepare-database system > "$work/raster-retire.sql" || result=$?
-if [ "$result" = 3 ]; then
-    grep -q '^DROP TRIGGER develop_file_validate_raster_paths' "$work/raster-retire.sql"
-    admin < "$work/raster-retire.sql"
-    "$work/system-server" prepare-database system
-else
-    test "$result" = 0
-fi
-test "$(admin <<<"SELECT CONCAT(version, '/', pending_version) FROM startup_schema_revision WHERE owner='system_execution_authorization'")" = '8/0'
-test "$(admin <<<"SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name IN ('develop_file_validate_raster_paths','develop_file_validate_raster_scope')")" = 'develop_file_validate_raster_scope'
+# Exercise the forward replacement from both deployed revisions.
+migration_dir="$(dirname "$0")/../../system/backend/internal/migration"
+for revision in 7 8; do
+    if [ "$revision" = 7 ]; then
+        legacy=develop_file_validate_raster_paths
+        guard=mysql_develop_file_raster_paths.sql
+    else
+        legacy=develop_file_validate_raster_scope
+        guard=mysql_develop_file_raster_scope.sql
+    fi
+    {
+        printf '%s\n' 'DROP TRIGGER develop_file_validate_tiff_sources;' 'DELIMITER $$'
+        sed "1s/^CREATE TRIGGER/CREATE DEFINER='iam_installer'@'%' TRIGGER/" "$migration_dir/$guard"
+        printf '%s\n' '$$' 'DELIMITER ;'
+        printf '%s\n' "UPDATE startup_schema_revision SET version=$revision WHERE owner='system_execution_authorization';"
+    } | admin
+    result=0
+    "$work/system-server" prepare-database system > "$work/raster-install.sql" || result=$?
+    test "$result" = 3
+    grep -q 'TRIGGER IF NOT EXISTS develop_file_validate_tiff_sources$' "$work/raster-install.sql"
+    test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='$legacy'")" = 1
+    admin < "$work/raster-install.sql"
+    result=0
+    "$work/system-server" prepare-database system > "$work/raster-retire.sql" || result=$?
+    if [ "$result" = 3 ]; then
+        grep -q "^DROP TRIGGER $legacy" "$work/raster-retire.sql"
+        admin < "$work/raster-retire.sql"
+        "$work/system-server" prepare-database system
+    else
+        test "$result" = 0
+    fi
+    test "$(admin <<<"SELECT CONCAT(version, '/', pending_version) FROM startup_schema_revision WHERE owner='system_execution_authorization'")" = '9/0'
+    test "$(admin <<<"SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name IN ('develop_file_validate_raster_paths','develop_file_validate_raster_scope','develop_file_validate_tiff_sources')")" = 'develop_file_validate_tiff_sources'
+done
 admin <<'SQL'
 SQL
 test "$(echo "SELECT version>0 AND pending_version=0 FROM startup_schema_revision WHERE owner='system_iam_foundation'" | runtime)" = 1

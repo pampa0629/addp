@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -163,20 +164,29 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 	}
 	path := plugin.FileItemPath(uint(engineID), "sources/A.gpkg")
 	tiffPath := plugin.FileItemPath(uint(engineID), "sources/reference.tif")
+	weightsPath := plugin.FileItemPath(uint(engineID), "sources/weights.tif")
 	owner := developFileOwnerFixture{}
 	allowed := true
 	targetSnapshots := 0
 	var sourceExpiresAt *time.Time // Explicit source-rule double; never a real GPKG Grant.
 	prepare := func(ctx context.Context, auth *ExecutionAuthorization, intent execution.DevelopFileIntent) (*DevelopFileReadPreparation, error) {
-		sourcePath, sourceFormat := path, "geopackage"
-		if len(intent.Sources) == 1 && reflect.DeepEqual(intent.Sources[0].Target, tiffPath) {
-			sourcePath, sourceFormat = tiffPath, "tiff"
+		refs := make([]execution.DevelopFileSourceReference, 0, len(intent.Sources))
+		for _, source := range intent.Sources {
+			format := "geopackage"
+			if reflect.DeepEqual(source.Target, tiffPath) || reflect.DeepEqual(source.Target, weightsPath) {
+				format = "tiff"
+			} else if !reflect.DeepEqual(source.Target, path) {
+				return nil, commonapi.ErrForbidden
+			}
+			refs = append(refs, execution.DevelopFileSourceReference{Target: source.Target,
+				ItemFingerprint: commonmodels.GenerateItemFingerprint(uint(engineID), source.Target.StringPath()),
+				Format:          format, BoundaryHash: strings.Repeat("a", 64), EngineVersion: "1"})
 		}
 		var version []string
 		for range intent.Targets {
 			version = append(version, "1")
 		}
-		scope, err := execution.NewDevelopBoundFileScope(intent, []execution.DevelopFileSourceReference{{Target: sourcePath, ItemFingerprint: commonmodels.GenerateItemFingerprint(uint(engineID), sourcePath.StringPath()), Format: sourceFormat, BoundaryHash: strings.Repeat("a", 64), EngineVersion: "1"}}, version)
+		scope, err := execution.NewDevelopBoundFileScope(intent, refs, version)
 		if err != nil {
 			return nil, err
 		}
@@ -190,7 +200,7 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 			}
 			out := &DevelopFileReadObservation{ObservedAt: stamp, ExpiresAt: sourceExpiresAt}
 			if source != nil {
-				if !reflect.DeepEqual(*source, sourcePath) {
+				if !slices.ContainsFunc(refs, func(ref execution.DevelopFileSourceReference) bool { return reflect.DeepEqual(*source, ref.Target) }) {
 					return nil, commonapi.ErrForbidden
 				}
 				tenantID := uint(tenant.ID)
@@ -230,27 +240,32 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 		owner[id.String()] = facts
 		return facts, id
 	}
-	t.Run("manual single TIFF can seal only its exact new GeoPackage", func(t *testing.T) {
-		facts, id := newPending(t, true)
-		facts.Intent.Sources[0].Target = tiffPath
-		digest, err := facts.Intent.Digest()
-		if err != nil {
-			t.Fatal(err)
-		}
-		issued, err := svc.Issue(ctx, IssueDevelopFileAuthorizationInput{SourceAccessToken: userToken, ExecutionID: id, IntentDigest: digest, Audit: audit})
-		if err != nil {
-			t.Fatal("single TIFF issuance", err)
-		}
-		var stored ExecutionAuthorization
-		if err := db.First(&stored, issued.Authorization.ID).Error; err != nil {
-			t.Fatal("read sealed authorization", err)
-		}
-		scope := stored.DevelopFileScope
-		if scope == nil || scope.ValidateAgainstIntent(facts.Intent) != nil || len(scope.Sources) != 1 ||
-			scope.Sources[0].Format != "tiff" || stored.SealedAt == nil {
-			t.Fatal("stored scope does not seal the single source and exact output", scope)
-		}
-	})
+	for _, sourceCount := range []int{1, 2} {
+		t.Run("manual "+strconv.Itoa(sourceCount)+" TIFF sources seal their exact new GeoPackage", func(t *testing.T) {
+			facts, id := newPending(t, true)
+			facts.Intent.Sources[0].Target = tiffPath
+			if sourceCount == 2 {
+				facts.Intent.Sources = append(facts.Intent.Sources, execution.DevelopFileSourceIntent{NodeID: "weights", Target: weightsPath})
+			}
+			digest, err := facts.Intent.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			issued, err := svc.Issue(ctx, IssueDevelopFileAuthorizationInput{SourceAccessToken: userToken, ExecutionID: id, IntentDigest: digest, Audit: audit})
+			if err != nil {
+				t.Fatal("TIFF issuance", err)
+			}
+			var stored ExecutionAuthorization
+			if err := db.First(&stored, issued.Authorization.ID).Error; err != nil {
+				t.Fatal("read sealed authorization", err)
+			}
+			scope := stored.DevelopFileScope
+			if scope == nil || scope.ValidateAgainstIntent(facts.Intent) != nil || len(scope.Sources) != sourceCount ||
+				slices.ContainsFunc(scope.Sources, func(ref execution.DevelopFileSourceReference) bool { return ref.Format != "tiff" }) || stored.SealedAt == nil {
+				t.Fatal("stored scope does not seal the TIFF sources and exact output", scope)
+			}
+		})
+	}
 	issue := func(t *testing.T, save bool, extra ...execution.DevelopFileTargetIntent) (*client.DevelopFileExecutionFacts, *client.IssuedDevelopFileAuthorization, IssueDevelopFileAuthorizationInput) {
 		t.Helper()
 		facts, id := newPending(t, save, extra...)
