@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import ExitStack
 import datetime as dt
 from functools import wraps
 import hashlib
@@ -60,7 +61,17 @@ READ_OPERATORS = (
 
 SOURCE_DRIVERS = {
     "filegdb": "OpenFileGDB", "pgeo": "PGeo",
-    "kml": "KML", "gml": "GML", "topojson": "TopoJSON",
+    "kml": "LIBKML", "gml": "GML", "topojson": "TopoJSON",
+}
+KML_NATIVE_FIELDS = {
+    "ID": "id", "NAME": "Name", "DESCRIPTION": "Description",
+    "TIMESTAMP": "timestamp", "BEGIN": "begin", "END": "end",
+    "ALTITUDEMODE": "altitudeMode", "TESSELLATE": "tessellate",
+    "EXTRUDE": "extrude", "VISIBILITY": "visibility", "DRAWORDER": "drawOrder",
+    "ICON": "icon", "SNIPPET": "snippet", "HEADING": "heading", "TILT": "tilt",
+    "ROLL": "roll", "CAMERA_LONGITUDE": "camera_longitude",
+    "CAMERA_LATITUDE": "camera_latitude", "CAMERA_ALTITUDE": "camera_altitude",
+    "CAMERA_ALTITUDEMODE": "camera_altitudemode",
 }
 WRITE_OPERATORS = (
     "vector_dataset.write_open",
@@ -403,14 +414,13 @@ class _opened_source:
         self.plan = plan
         self.inspect_empty_filegdb = inspect_empty_filegdb
         self.empty_filegdb = False
-        self.temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        self.stack = ExitStack()
         self.dataset = None
 
     def __enter__(self):
         source = self.plan["source"]
-        self.temp_dir = tempfile.TemporaryDirectory(prefix="addp-gdal-vector-")
         try:
-            work_dir = Path(self.temp_dir.name)
+            work_dir = Path(self.stack.enter_context(tempfile.TemporaryDirectory(prefix="addp-gdal-vector-")))
             source_format = source.get("format")
             driver_name = SOURCE_DRIVERS.get(source_format)
             if not driver_name:
@@ -425,7 +435,9 @@ class _opened_source:
                 isolated_path = work_dir / ("dataset." + source_format)
                 shutil.copyfile(path, isolated_path)
                 path = isolated_path
-                _validate_vector_xml(path, source_format)
+                custom_fields = _validate_vector_xml(path, source_format)
+                if source_format == "kml":
+                    self.stack.enter_context(gdal.config_options(_kml_read_options(custom_fields)))
             elif source_format == "topojson":
                 _validate_topology(path)
             _required_driver(driver_name, writable=False)
@@ -443,14 +455,12 @@ class _opened_source:
                 raise RuntimeError(f"open {source.get('format')} dataset failed: {path}")
             return self.dataset
         except Exception:
-            self.temp_dir.cleanup()
-            self.temp_dir = None
+            self.stack.close()
             raise
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.dataset = None
-        if self.temp_dir is not None:
-            self.temp_dir.cleanup()
+        self.stack.close()
 
 
 def _open_empty_filegdb(path: Path):
@@ -491,19 +501,43 @@ def _required_layer(dataset, name: str):
     return layer
 
 
-def _validate_vector_xml(path: Path, source_format: str) -> None:
+def _kml_read_options(custom_fields: set[str]) -> dict[str, str]:
+    options = {"LIBKML_EXTERNAL_STYLE": "NO", "LIBKML_WRAPDATELINE": "NO"}
+    for option, name in KML_NATIVE_FIELDS.items():
+        while name.casefold() in custom_fields:
+            name = f"kml:{name}"
+        options[f"LIBKML_{option}_FIELD"] = name
+    return options
+
+
+def _validate_vector_xml(path: Path, source_format: str) -> set[str]:
     """Validate the staged file before GDAL can resolve any XML dependencies."""
     parser = xml.parsers.expat.ParserCreate(namespace_separator="}")
+    custom_fields: set[str] = set()
+    schemas: set[str] = set()
+    schema_references: set[str] = set()
 
     def reject_declaration(*args):
         raise ValueError("vector XML DTD and entity declarations are unsupported")
 
     def start_element(name, attributes):
         local_name = name.rsplit("}", 1)[-1]
-        if source_format == "kml" and local_name in {
-            "Model", "GroundOverlay", "ScreenOverlay", "PhotoOverlay", "NetworkLink", "Track", "MultiTrack",
-        }:
-            raise ValueError(f"KML {local_name} is unsupported by the simple-feature reader")
+        if source_format == "kml":
+            if local_name in {
+                "Model", "GroundOverlay", "ScreenOverlay", "PhotoOverlay", "NetworkLink", "Track", "MultiTrack",
+            }:
+                raise ValueError(f"KML {local_name} is unsupported by the simple-feature reader")
+            if local_name in {"SimpleField", "Data"} and (field_name := attributes.get("name")):
+                custom_fields.add(field_name.casefold())
+            elif local_name == "Schema" and (schema_id := attributes.get("id")):
+                if schema_id in schemas:
+                    raise ValueError("duplicate KML Schema id")
+                schemas.add(schema_id)
+            elif local_name == "SchemaData":
+                reference = attributes.get("schemaUrl", "")
+                if not reference.startswith("#") or len(reference) == 1:
+                    raise ValueError("KML SchemaData requires a same-file Schema reference")
+                schema_references.add(reference[1:])
         for attribute, value in attributes.items():
             if source_format == "gml" and attribute.rsplit("}", 1)[-1] == "srsName" and value.strip():
                 if not re.fullmatch(
@@ -541,6 +575,9 @@ def _validate_vector_xml(path: Path, source_format: str) -> None:
         while chunk := stream.read(65536):
             parser.Parse(chunk, False)
         parser.Parse(b"", True)
+    if schema_references - schemas:
+        raise ValueError("KML SchemaData references an unknown Schema")
+    return custom_fields
 
 
 def _validate_topology(path: Path) -> None:
@@ -745,6 +782,8 @@ def _feature_row(
         value = feature.GetField(index)
         if isinstance(value, (dt.date, dt.datetime, dt.time)):
             value = value.isoformat()
+        elif field["type"] == "bool":
+            value = bool(value)
         elif field["type"] == "bytes" and isinstance(value, (bytes, bytearray, memoryview)):
             value = base64.b64encode(bytes(value)).decode("ascii")
         row[name] = value

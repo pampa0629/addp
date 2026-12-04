@@ -471,7 +471,7 @@ def test_kml_multilayer_geometry_and_pagination(tmp_path):
     plan = _exchange_plan(source, "kml")
     result = inspect(plan)
     assert {child["name"] for child in result["container"]["children"]} == {"sites", "roads"}
-    assert result["format_info"]["driver"] == "KML"
+    assert result["format_info"]["driver"] == "LIBKML"
     opened = read_open(BATCH_PROTOCOL, plan, "sites")
     assert opened["row_count"] == 2
     assert opened["spatial"]["srid"] == 4326
@@ -686,6 +686,47 @@ def test_kml_common_writer_golden_is_readable_by_native_driver():
             assert geometry is not None
             assert geometry.Equals(ogr.CreateGeometryFromWkt(wkt)), geometry.ExportToWkt()
     assert layer.GetNextFeature() is None
+
+    plan = _exchange_plan(fixture, "kml")
+    child = inspect(plan)["container"]["default_child"]
+    opened = read_open(BATCH_PROTOCOL, plan, child)
+    assert opened["row_count"] == 8
+    assert opened["spatial"]["srid"] == 4326
+    field_types = {field["name"]: field["type"] for field in opened["fields"]}
+    assert {field: field_types[field] for field in ("seq", "标题", "flag", "measure")} == {
+        "seq": "int", "标题": "string", "flag": "bool", "measure": "double",
+    }
+    first_page = read_batch(BATCH_PROTOCOL, plan, child, 0, 3)["rows"]
+    last_page = read_batch(BATCH_PROTOCOL, plan, child, 3, 8)["rows"]
+    rows = first_page + last_page
+    assert [row["seq"] for row in rows] == list(range(8))
+    assert [row["flag"] for row in rows] == [True, False] * 4
+    assert all(isinstance(row["flag"], bool) for row in rows)
+    assert [row["measure"] for row in rows] == [1.25] * 8
+    assert [row["标题"] for row in first_page] == ['中文 <&> "quote"', "", None]
+    from shapely import from_wkt
+    geometry_field = opened["spatial"]["primary_geometry_column"]
+    for row, wkt in zip(rows, expected, strict=True):
+        if wkt is None:
+            assert row[geometry_field] is None
+        else:
+            shape = from_wkb(base64.b64decode(row[geometry_field]))
+            assert get_srid(shape) == 4326
+            assert shape.equals_exact(from_wkt(wkt), 0)
+
+
+def test_kml_retains_custom_name_alongside_placemark_name(tmp_path):
+    path = tmp_path / "sites.kml"
+    path.write_text('''<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+      <Schema id="fields"><SimpleField name="Name" type="string"/></Schema>
+      <Folder><name>sites</name><Placemark><name>标注名称</name>
+        <ExtendedData><SchemaData schemaUrl="#fields">
+          <SimpleData name="Name">业务名称</SimpleData>
+        </SchemaData></ExtendedData><Point><coordinates>112.98,28.19</coordinates></Point>
+      </Placemark></Folder></Document></kml>''', encoding="utf-8")
+    row = read_batch(BATCH_PROTOCOL, _exchange_plan(path, "kml"), "sites", 0, 1)["rows"][0]
+    assert row["Name"] == "业务名称"
+    assert row["kml:Name"] == "标注名称"
 
 
 def test_filegdb_archive_commit_preserves_crs_and_rejects_partial_publication(tmp_path, monkeypatch):
