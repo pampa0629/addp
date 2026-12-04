@@ -179,7 +179,8 @@ func TestVectorExchangeFormatsUseRuntimeContainerReaders(t *testing.T) {
 		formatType format.FormatType
 		filename   string
 	}{
-		{format.FormatKML, "sites.KML"}, {format.FormatGML, "sites.gml"}, {format.FormatTopoJSON, "sites.topojson"},
+		{format.FormatKML, "sites.KML"}, {format.FormatKMZ, "sites.KMZ"},
+		{format.FormatGML, "sites.gml"}, {format.FormatTopoJSON, "sites.topojson"},
 	} {
 		t.Run(string(candidate.formatType), func(t *testing.T) {
 			if got := format.DetectFormat(candidate.filename, nil); got != candidate.formatType {

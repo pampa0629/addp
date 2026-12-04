@@ -1,5 +1,6 @@
 import base64
 from pathlib import Path
+import zipfile
 
 import pytest
 from osgeo import gdal, ogr, osr
@@ -727,6 +728,39 @@ def test_kml_retains_custom_name_alongside_placemark_name(tmp_path):
     row = read_batch(BATCH_PROTOCOL, _exchange_plan(path, "kml"), "sites", 0, 1)["rows"][0]
     assert row["Name"] == "业务名称"
     assert row["kml:Name"] == "标注名称"
+
+
+def test_kmz_reuses_kml_layers_fields_and_paging(tmp_path):
+    fixture = Path(__file__).resolve().parents[2] / "common/format/plugins/kml/testdata/simple-features.kml"
+    path = tmp_path / "sites.kmz"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.write(fixture, arcname="doc.kml")
+    plan = _exchange_plan(path, "kmz")
+    kml_plan = _exchange_plan(fixture, "kml")
+    details = inspect(plan)
+    assert details["format"] == "kmz"
+    assert details["container"] == inspect(kml_plan)["container"]
+    layer = details["container"]["default_child"]
+    assert read_open(BATCH_PROTOCOL, plan, layer) == read_open(BATCH_PROTOCOL, kml_plan, layer)
+    for offset in (0, 2, 6, 8):
+        assert read_batch(BATCH_PROTOCOL, plan, layer, offset, 2) == read_batch(
+            BATCH_PROTOCOL, kml_plan, layer, offset, 2,
+        )
+    assert sorted(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize(("names", "compression", "error"), [
+    (("doc.kml", "other.kml"), zipfile.ZIP_STORED, "exactly one"),
+    (("subfolder/doc.kml",), zipfile.ZIP_STORED, "root directory"),
+    (("doc.kml",), zipfile.ZIP_BZIP2, "compression is unsupported"),
+])
+def test_kmz_rejects_unsupported_archives(tmp_path, names, compression, error):
+    path = tmp_path / "sites.kmz"
+    with zipfile.ZipFile(path, "w", compression=compression) as archive:
+        for name in names:
+            archive.writestr(name, "<kml/>")
+    with pytest.raises(ValueError, match=error):
+        inspect(_exchange_plan(path, "kmz"))
 
 
 def test_filegdb_archive_commit_preserves_crs_and_rejects_partial_publication(tmp_path, monkeypatch):

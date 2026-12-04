@@ -16,7 +16,7 @@
 | [三维模型与场景](builtin-formats/三维模型与场景.md) | GLB、glTF、OBJ、STL、FBX、IFC、3D Tiles、S3M、MAX、SKP、SGM、OSGB、OSGB Scene、DAE / 3DS |
 | [PLY 与高斯泼溅](builtin-formats/PLY与高斯泼溅.md) | PLY 内容分类、SPLAT、KSPLAT |
 | [点云](builtin-formats/点云.md) | LAS、LAZ、COPC、E57、PCD、XYZ、EPT |
-| [表格与矢量交换](builtin-formats/表格与矢量交换.md) | CSV / TSV、JSON、GeoJSON、Shapefile、KML / GML / TopoJSON |
+| [表格与矢量交换](builtin-formats/表格与矢量交换.md) | CSV / TSV、JSON、GeoJSON、Shapefile、KML / KMZ / GML / TopoJSON |
 | [列式文件与数据容器](builtin-formats/列式文件与数据容器.md) | Excel、Parquet / ORC / Avro / Feather、SQLite / GeoPackage、FileGDB / PGeo、ZIP；Iceberg 为 REST Catalog 原生表格式 |
 | [媒体与地图数据集](builtin-formats/媒体与地图数据集.md) | 图片、ENVI、Surfer GRD、NetCDF、GRIB1／GRIB2、JPEG EXIF / GPS、GIF / WebP 动画、TIFF 分页、PMTiles、Raster mosaic、视频、音频 |
 | [文档](builtin-formats/文档.md) | PDF、DOC / DOCX / RTF / PPTX / WPS |
@@ -77,6 +77,7 @@
 | File Geodatabase | `whole` | `container` | `filegdb` | `.gdb` 目录整体构成容器，内部 feature class / table 为 child |
 | Personal Geodatabase | `single` | `container` | `pgeo` | `.mdb` 单文件容器，只允许作为只读 source |
 | KML / GML / TopoJSON | `single` | `container` | `kml` / `gml` / `topojson` | 通过 GDAL Runtime 枚举图层 children，选层后按 table 读取；GML / TopoJSON 只读，KML 另有二维简单要素 writer，父文件仍为 container |
+| KMZ | `single` | `container` | `kmz` | 首期只读根目录含唯一 KML 成员的单一自包含归档；沿用 KML 图层读取 |
 | NetCDF | `single` | `container` | `netcdf` | CDF-1/2/5 与受支持的自包含 NetCDF-4 根组数值网格；变量作为 array child，Runtime 提供有界切片，只读，不把父文件当单张影像 |
 | GRIB1／GRIB2 | `single` | `container` | `grib` | 受支持的规则经纬网消息各为独立二维 array child；GRIB1标准参数／简单打包子集与GRIB2分开准入及验收，复用Runtime有界切片；不支持写出或COG快显，具体实现及验收边界见媒体专题 |
 | ZIP | `single` | `container` | `zip` | 压缩包 entry 先写入 `type_info.container.children` |
@@ -134,7 +135,6 @@
 
 - Iceberg 格式登记只表达 REST Catalog 原生表身份。元数据目录名、元数据文件编号与对象后缀均不能确定当前提交。计算端按固定版本实测分别声明读写能力。
 - JSON 作为 container 在概念上可表达，但当前内置 JSON plugin 未提供容器信息 provider；已接入路径为默认 document 与严格记录集合 table。
-- KMZ 只有 `common/format/detection_fallback.go` 中的扩展名 / MIME 识别，未加载内置 plugin，不代表可读取其图层或写出 KMZ。
 - RDF / GraphML / GEXF、Revit RVT / 3MX / SLPK、Potree、SPZ、RAR / TAR 等未在当前内置插件中注册。存在格式名称、概念示例或规划，不等于实现支持。
 - `FormatPostgres` / `FormatMySQL` 常量未对应内置文件格式 plugin，不能据常量名给原生数据库表填入文件 format。
 

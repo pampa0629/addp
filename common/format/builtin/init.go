@@ -29,6 +29,7 @@ import (
 	_ "github.com/addp/common/format/plugins/ifc"
 	_ "github.com/addp/common/format/plugins/json"
 	_ "github.com/addp/common/format/plugins/kml"
+	_ "github.com/addp/common/format/plugins/kmz"
 	_ "github.com/addp/common/format/plugins/ksplat"
 	_ "github.com/addp/common/format/plugins/las"
 	_ "github.com/addp/common/format/plugins/laz"

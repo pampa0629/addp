@@ -118,7 +118,7 @@ func TestFormatDocumentation(t *testing.T) {
 		old, replacement, want string
 	}{
 		{"missing format", "concept", "### 当前支持汇总", 0, "document", 2, "`xml`", "XML", "document/xml"},
-		{"unregistered format", "concept", "### 当前支持汇总", 0, "container", 2, "`netcdf`", "`netcdf`、`kmz`", "container/kmz"},
+		{"unregistered format", "concept", "### 当前支持汇总", 0, "container", 2, "`netcdf`", "`netcdf`、`new_format`", "container/new_format"},
 		{"JSON classification", "concept", "### 当前支持汇总", 0, "table", 2, "`json`", "JSON", "table/json"},
 		{"PLY classification", "concept", "### 当前支持汇总", 0, "point_cloud", 2, "`ply`", "PLY", "point_cloud/ply"},
 		{"wrong datatype", "overview", "## 总览", 3, "xml", 2, "`document`", "`table`", "table/xml/single"},
@@ -190,10 +190,10 @@ func TestFormatDocumentation(t *testing.T) {
 	})
 	t.Run("same wrong format in both summaries", func(t *testing.T) {
 		docs := documents
-		docs.concept = strings.ReplaceAll(docs.concept, "`netcdf`", "`kmz`")
-		docs.overview = strings.ReplaceAll(docs.overview, "`netcdf`", "`kmz`")
+		docs.concept = strings.ReplaceAll(docs.concept, "`netcdf`", "`new_format`")
+		docs.overview = strings.ReplaceAll(docs.overview, "`netcdf`", "`new_format`")
 		issues := strings.Join(validate(docs, descriptors, dataTypes), "\n")
-		for _, want := range []string{"concept support table: unexpected container/kmz/", "builtin overview: unexpected container/kmz/single"} {
+		for _, want := range []string{"concept support table: unexpected container/new_format/", "builtin overview: unexpected container/new_format/single"} {
 			if !strings.Contains(issues, want) {
 				t.Fatalf("matching mistakes in both summaries were accepted: %s", issues)
 			}

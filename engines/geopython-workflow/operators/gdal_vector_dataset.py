@@ -61,8 +61,10 @@ READ_OPERATORS = (
 
 SOURCE_DRIVERS = {
     "filegdb": "OpenFileGDB", "pgeo": "PGeo",
-    "kml": "LIBKML", "gml": "GML", "topojson": "TopoJSON",
+    "kml": "LIBKML", "kmz": "LIBKML", "gml": "GML", "topojson": "TopoJSON",
 }
+VECTOR_EXCHANGE_FORMATS = {"kml", "kmz", "gml", "topojson"}
+KMZ_MAX_BYTES = 128 * 1024 * 1024
 KML_NATIVE_FIELDS = {
     "ID": "id", "NAME": "Name", "DESCRIPTION": "Description",
     "TIMESTAMP": "timestamp", "BEGIN": "begin", "END": "end",
@@ -120,14 +122,14 @@ def inspect(access_plan: dict[str, Any], child_limit: int = 100) -> dict[str, An
             try:
                 layer = dataset.GetLayerByIndex(index)
                 if layer is None:
-                    if plan["source"]["format"] in ("kml", "gml", "topojson"):
+                    if plan["source"]["format"] in VECTOR_EXCHANGE_FORMATS:
                         raise ValueError(f"vector exchange layer {index} could not be read")
                     skipped_layer_count += 1
                     continue
                 fields, spatial = _describe_layer(layer, source_format=plan["source"]["format"])
                 row_count = layer.GetFeatureCount(force=1)
             except RuntimeError:
-                if plan["source"]["format"] in ("kml", "gml", "topojson"):
+                if plan["source"]["format"] in VECTOR_EXCHANGE_FORMATS:
                     raise
                 skipped_layer_count += 1
                 continue
@@ -428,15 +430,22 @@ class _opened_source:
             expected_kind = "directory" if source_format == "filegdb" else "file"
             if source.get("kind") != expected_kind:
                 raise ValueError(f"{source_format} source requires {expected_kind} access")
-            path = stage_source_directory(self.plan, work_dir) if expected_kind == "directory" else stage_source_file(self.plan, work_dir)
-            if source_format in ("kml", "gml"):
+            if expected_kind == "directory":
+                path = stage_source_directory(self.plan, work_dir)
+            else:
+                path = stage_source_file(self.plan, work_dir, max_bytes=KMZ_MAX_BYTES if source_format == "kmz" else None)
+            if source_format in ("kml", "kmz", "gml"):
                 # Mounted access points to the original source. GML may create
                 # .gfs sidecars or discover adjacent schemas: isolate that too.
-                isolated_path = work_dir / ("dataset." + source_format)
-                shutil.copyfile(path, isolated_path)
+                xml_format = "kml" if source_format == "kmz" else source_format
+                isolated_path = work_dir / ("dataset." + xml_format)
+                if source_format == "kmz":
+                    _extract_single_kml(path, isolated_path)
+                else:
+                    shutil.copyfile(path, isolated_path)
                 path = isolated_path
-                custom_fields = _validate_vector_xml(path, source_format)
-                if source_format == "kml":
+                custom_fields = _validate_vector_xml(path, xml_format)
+                if xml_format == "kml":
                     self.stack.enter_context(gdal.config_options(_kml_read_options(custom_fields)))
             elif source_format == "topojson":
                 _validate_topology(path)
@@ -499,6 +508,32 @@ def _required_layer(dataset, name: str):
         available = [dataset.GetLayerByIndex(index).GetName() for index in range(dataset.GetLayerCount())]
         raise ValueError(f"layer not found: {layer_name}; available={available}")
     return layer
+
+
+def _extract_single_kml(path: Path, destination: Path) -> None:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = archive.infolist()
+            if len(members) != 1:
+                raise ValueError("KMZ requires exactly one KML member")
+            member = members[0]
+            name = member.filename
+            file_type = stat.S_IFMT(member.external_attr >> 16)
+            if (
+                name != member.orig_filename or "/" in name or "\\" in name
+                or not name.lower().endswith(".kml") or file_type not in (0, stat.S_IFREG)
+            ):
+                raise ValueError("KMZ requires a regular KML member in the root directory")
+            if member.flag_bits & 1 or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ValueError("KMZ member encryption or compression is unsupported")
+            if not 0 < member.file_size <= KMZ_MAX_BYTES:
+                raise ValueError("KMZ KML member exceeds the byte budget or is empty")
+            with archive.open(member) as src, destination.open("xb") as dst:
+                shutil.copyfileobj(src, dst, length=65536)
+                if dst.tell() != member.file_size:
+                    raise ValueError("KMZ member length does not match its declaration")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("invalid KMZ archive") from exc
 
 
 def _kml_read_options(custom_fields: set[str]) -> dict[str, str]:
@@ -653,7 +688,7 @@ def _validate_topology(path: Path) -> None:
 
 def _describe_layer(layer, *, source_format: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
     definition = layer.GetLayerDefn()
-    if source_format in ("kml", "gml", "topojson") and definition.GetGeomFieldCount() > 1:
+    if source_format in VECTOR_EXCHANGE_FORMATS and definition.GetGeomFieldCount() > 1:
         raise ValueError("vector exchange layers with multiple geometry fields are unsupported")
     fields: list[dict[str, Any]] = []
     fid_column = layer.GetFIDColumn()
@@ -1095,7 +1130,7 @@ def _metadata(name: str, effects: list[str], params: list[OperatorParam]) -> Ope
         effects=effects,
         overview="由 ADDP 格式 Provider 调用的 GDAL vector dataset 批处理算子。",
         params=params,
-        use_cases=["MDB 格式识别", "FileGDB child 读取", "FileGDB child 写出", "PGeo / KML / GML / TopoJSON child 只读"],
+        use_cases=["MDB 格式识别", "FileGDB child 读取", "FileGDB child 写出", "PGeo / KML / KMZ / GML / TopoJSON child 只读"],
         notes=["仅供受控 direct 调用", "geometry 固定 EWKB", "Runtime 不解析 locator"],
         workflow_example={},
         attributes={"protocol": BATCH_PROTOCOL, "runtime_session": "stateless"},
