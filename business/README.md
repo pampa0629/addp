@@ -32,7 +32,7 @@ bash business/scripts/restart.sh -rustfs
 
 Business MySQL、TiDB、OceanBase（MySQL 模式）、StarRocks、Doris 和 ClickHouse 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
 
-Develop 原生 SQL 优先核对各表的来源授权。MySQL、TiDB、OceanBase 的固定零行探测与业务读取分别记录，PG 协议读取还需观察承载用户查询的游标。余下原生入口按能力推进：HighGo 和 openGauss 通过 PG 协议的原生只读事务接入逐表核权，KingbaseES 可复用 PG 查询准备；StarRocks 与 Doris 通过受控只读连接逐表核权。OceanBase 工作台在普通只读事务逐表核权，源库 DBA 将改名、同名重建和表视图互换与查询错峰；跨服务验收核对每次执行的源端业务读取。Oracle 在只读事务中核对普通关系表和已验证的 MDSYS 空间查询来源。达梦已接入原生普通表的来源核验，schema 和递归根沿用统一 Grant 链路，真实跨服务节点场景另验。ClickHouse 通过受控只读连接逐表核对本地普通 MergeTree，沿同一 DataItem Grant 链路执行；SuperMap SDX+ 的 PostgreSQL 原生 SQL 与 SDX SDK 读取分别验收。统一口径见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
+Develop 原生 SQL 优先核对各表的来源授权。MySQL、TiDB、OceanBase 的固定零行探测与业务读取分别记录，PG 协议读取还需观察承载用户查询的游标。余下原生入口按能力推进：HighGo 和 openGauss 通过 PG 协议的原生只读事务接入逐表核权，KingbaseES 可复用 PG 查询准备；StarRocks 与 Doris 通过受控只读连接逐表核权。OceanBase 工作台在普通只读事务逐表核权，源库 DBA 将改名、同名重建和表视图互换与查询错峰；跨服务验收核对每次执行的源端业务读取。Oracle 在只读事务中核对普通关系表和已验证的 MDSYS 空间查询来源。达梦原生普通表、schema 和递归根的 [ARM64 Docker 本机隔离跨服务技术验收](../docs/spec/testing/scenarios/关系型引擎消费验收.md)已通过，正式验收仍走持证 Runner。ClickHouse 通过受控只读连接逐表核对本地普通 MergeTree，沿同一 DataItem Grant 链路执行；SuperMap SDX+ 的 PostgreSQL 原生 SQL 与 SDX SDK 读取分别验收。统一口径见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
 
 ## 部署来源清单
 
