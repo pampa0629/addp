@@ -87,14 +87,51 @@ func TestSourceGrantWriterAgainstMySQL(t *testing.T) {
 		t.Fatalf("failed audit left %d rows: %v", remaining, err)
 	}
 	t.Log("audit rejected after both writes; persisted Grant, initial outcome and audit counts are zero")
-	if err := repo.transaction(ctx, func(tx *Repository) error {
-		if _, err := tx.insertInitialProductionOutcome(ctx, actor, ref, grant, ""); err != nil {
-			return err
-		}
-		return tx.auditInitialProduction(ctx, ProductionRuntimeActor{Actor: actor, ClientID: "addp-transfer"}, ref, "issued", "")
-	}); err != nil {
-		t.Fatal(err)
+
+	filter := SourceGrantFilter{CatalogPath: &request.Path, RecipientType: "user", RecipientID: grant.RecipientID}
+	baseline, baselineTotal, err := repo.listSourceGrants(ctx, actor.TenantID, grant.EngineID, 1, 100, filter)
+	if err != nil || baselineTotal != 0 || len(baseline) != 0 {
+		t.Fatalf("MySQL history before issuance: total=%d rows=%d err=%v", baselineTotal, len(baseline), err)
 	}
+	var issueErr error
+	readContext, writerRan := afterFirstGrantHistoryQuery(t, repo.db, ctx, func(writeContext context.Context) {
+		issueErr = repo.transaction(writeContext, func(tx *Repository) error {
+			if _, err := tx.insertInitialProductionOutcome(writeContext, actor, ref, grant, ""); err != nil {
+				return err
+			}
+			return tx.auditInitialProduction(writeContext, ProductionRuntimeActor{Actor: actor, ClientID: "addp-transfer"}, ref, "issued", "")
+		})
+	})
+	var concurrent []SourceGrantView
+	var concurrentTotal int64
+	err = repo.transaction(readContext, func(tx *Repository) error {
+		var queryErr error
+		concurrent, concurrentTotal, queryErr = tx.listSourceGrants(readContext, actor.TenantID, grant.EngineID, 1, 100, filter)
+		return queryErr
+	})
+	if err != nil || issueErr != nil || !*writerRan {
+		t.Fatalf("issuance did not commit during pagination: query=%v issuer=%v ran=%v", err, issueErr, *writerRan)
+	}
+	if concurrentTotal != 0 || len(concurrent) != 0 {
+		t.Errorf("MySQL before commit snapshot: total=%d rows=%d, want 0/0", concurrentTotal, len(concurrent))
+	}
+	subsequent, subsequentTotal, err := repo.listSourceGrants(ctx, actor.TenantID, grant.EngineID, 1, 1, filter)
+	if err != nil || subsequentTotal != 1 || len(subsequent) != 1 {
+		t.Fatalf("MySQL history after issuance: total=%d rows=%d err=%v", subsequentTotal, len(subsequent), err)
+	}
+	committed := subsequent[0]
+	if committed.RequestID != id || committed.ProductionExecutionID == nil || *committed.ProductionExecutionID != executionID ||
+		committed.ApprovalMode != productionApprovalMode || committed.Revocation != nil {
+		t.Fatalf("MySQL issued Grant identity differs: request=%s execution=%v mode=%q revocation=%+v",
+			committed.RequestID, committed.ProductionExecutionID, committed.ApprovalMode, committed.Revocation)
+	}
+	empty, emptyTotal, err := repo.listSourceGrants(ctx, actor.TenantID, grant.EngineID, 2, 1, filter)
+	if err != nil || emptyTotal != 1 || empty == nil || len(empty) != 0 {
+		t.Fatalf("MySQL out-of-range page: total=%d rows=%v err=%v", emptyTotal, empty, err)
+	}
+	t.Logf("MySQL concurrent issuance total=%d rows=%d, subsequent total=%d rows=%d, empty page total=%d",
+		concurrentTotal, len(concurrent), subsequentTotal, len(subsequent), emptyTotal)
+
 	outcome, err := repo.findInitialProductionOutcome(ctx, actor.TenantID, ref)
 	if err != nil || outcome.GrantRequestID == nil || *outcome.GrantRequestID != id || outcome.Outcome != "issued" || outcome.RecordedAt.IsZero() {
 		t.Fatalf("committed production result: %+v, %v", outcome, err)

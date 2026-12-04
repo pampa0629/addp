@@ -216,10 +216,38 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 		t.Fatalf("unauthorized revocation: %v", err)
 	}
 	checkActive(id)
-	revoked, err := svc.RevokeGrant(ctx, withdrawal)
-	if err != nil || revoked.RevokedAt.Before(first.GrantedAt) || len(revoked.RevokedRequestIDs) != 1 || revoked.RevokedRequestIDs[0] != id {
-		t.Fatalf("withdraw: %+v, %v", revoked, err)
+	filter := SourceGrantFilter{CatalogPath: &binding.Path, RecipientType: binding.RecipientType, RecipientID: binding.RecipientID, State: "active"}
+	var revoked *GrantRevocation
+	var revokeErr error
+	readContext, writerRan := afterFirstGrantHistoryQuery(t, repo.db, ctx, func(writeContext context.Context) {
+		revoked, revokeErr = svc.RevokeGrant(writeContext, withdrawal)
+	})
+	var concurrent []SourceGrantView
+	var concurrentTotal int64
+	err = repo.transaction(readContext, func(tx *Repository) error {
+		var queryErr error
+		concurrent, concurrentTotal, queryErr = tx.listSourceGrants(readContext, 7, 12, 1, 100, filter)
+		return queryErr
+	})
+	if !*writerRan || revokeErr != nil || revoked == nil || revoked.RevokedAt.Before(first.GrantedAt) ||
+		len(revoked.RevokedRequestIDs) != 1 || revoked.RevokedRequestIDs[0] != id {
+		t.Fatalf("withdraw did not commit during pagination: ran=%v receipt=%+v err=%v", *writerRan, revoked, revokeErr)
 	}
+	if err != nil || concurrentTotal != 1 || len(concurrent) != 1 || concurrent[0].RequestID != id || concurrent[0].Revocation != nil {
+		t.Fatalf("MySQL active history during withdrawal: total=%d rows=%d err=%v", concurrentTotal, len(concurrent), err)
+	}
+	filter.State = "revoked"
+	history, total, err := repo.listSourceGrants(ctx, 7, 12, 1, 100, filter)
+	if err != nil || total != 1 || len(history) != 1 || history[0].RequestID != id || history[0].Revocation == nil {
+		t.Fatalf("MySQL revoked history: total=%d rows=%d err=%v", total, len(history), err)
+	}
+	observation := history[0].Revocation
+	if observation.RequestID != id || !observation.RevokedAt.Equal(revoked.RevokedAt) ||
+		observation.RevokedByPrincipalID != withdrawal.Actor.PrincipalID || observation.Reason != revoked.Reason ||
+		len(observation.RevokedRequestIDs) != 1 || observation.RevokedRequestIDs[0] != id {
+		t.Fatalf("MySQL withdrawal evidence differs: %+v", observation)
+	}
+	t.Log("MySQL concurrent withdrawal: active page 1/1 without withdrawal, subsequent revoked page 1/1 with matching withdrawal")
 	checkCursor(beforeRevocation, true)
 	afterRevocation := observeSearch()
 	again, err := svc.RevokeGrant(ctx, withdrawal)

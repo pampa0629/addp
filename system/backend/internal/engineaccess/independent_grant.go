@@ -299,31 +299,47 @@ func (r *Repository) listSourceGrants(ctx context.Context, tenantID, engineID in
 			query = query.Where("NOT "+revoked).Where("granted_at <= ? AND (expires_at IS NULL OR expires_at > ?)", now, now)
 		}
 	}
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
+	// A single statement keeps the total, page and withdrawal in one snapshot,
+	// including under READ COMMITTED. The total row survives an empty page.
+	filtered := query.Session(&gorm.Session{})
+	count := filtered.Select("COUNT(*) AS total")
+	orderedPage := filtered.Select("request_id, granted_at").
+		Order("granted_at DESC, request_id DESC").Offset((page - 1) * size).Limit(size)
+	var rows []struct {
+		Grant         sourceGrant     `gorm:"embedded"`
+		Revocation    GrantRevocation `gorm:"embedded;embeddedPrefix:revocation_"`
+		Total         int64
+		HasGrant      bool
+		HasRevocation bool
 	}
-	var rows []sourceGrant
-	if err := query.Order("granted_at DESC, request_id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error; err != nil {
+	if err := r.db.WithContext(ctx).Raw(`
+SELECT g.*, history_total.total, g.request_id IS NOT NULL AS has_grant,
+	rev.request_id IS NOT NULL AS has_revocation,
+	rev.request_id AS revocation_request_id,
+	rev.revoked_by_principal_id AS revocation_revoked_by_principal_id,
+	rev.revoked_by_membership_id AS revocation_revoked_by_membership_id,
+	rev.revoked_at AS revocation_revoked_at,
+	rev.reason AS revocation_reason,
+	rev.revoked_request_ids AS revocation_revoked_request_ids
+FROM (?) AS history_total
+LEFT JOIN (?) AS history_page ON TRUE
+LEFT JOIN system.engine_access_grants g ON g.request_id = history_page.request_id
+LEFT JOIN system.engine_access_grant_revocations rev ON rev.request_id = history_page.request_id
+ORDER BY history_page.granted_at DESC, history_page.request_id DESC
+`, count, orderedPage).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	views := make([]SourceGrantView, 0, len(rows))
-	ids := make([]uuid.UUID, 0, len(rows))
+	var total int64
 	for i := range rows {
-		views = append(views, sourceGrantView(&rows[i]))
-		ids = append(ids, rows[i].RequestID)
-	}
-	if len(ids) > 0 {
-		var revocations []GrantRevocation
-		if err := r.db.WithContext(ctx).Where("request_id IN ?", ids).Find(&revocations).Error; err != nil {
-			return nil, 0, err
-		}
-		byID := make(map[uuid.UUID]*GrantRevocation, len(revocations))
-		for i := range revocations {
-			byID[revocations[i].RequestID] = &revocations[i]
-		}
-		for i := range views {
-			views[i].Revocation = byID[views[i].RequestID]
+		row := &rows[i]
+		total = row.Total
+		if row.HasGrant {
+			view := sourceGrantView(&row.Grant)
+			if row.HasRevocation {
+				view.Revocation = &row.Revocation
+			}
+			views = append(views, view)
 		}
 	}
 	return views, total, nil

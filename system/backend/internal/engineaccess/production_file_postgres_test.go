@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,34 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+// Run a real writer on another connection after the first history query
+// returns, while the repository is still assembling the response.
+func afterFirstGrantHistoryQuery(t *testing.T, db *gorm.DB, ctx context.Context, write func(context.Context)) (context.Context, *bool) {
+	t.Helper()
+	type historyQueryKey struct{}
+	readContext := context.WithValue(ctx, historyQueryKey{}, true)
+	const callback = "test:after-first-grant-history-query"
+	fired := false
+	if err := db.Callback().Query().After("gorm:query").Register(callback, func(query *gorm.DB) {
+		if fired || query.DryRun || query.Error != nil || query.Statement.Context.Value(historyQueryKey{}) != true ||
+			!strings.Contains(query.Statement.SQL.String(), "engine_access_grants") {
+			return
+		}
+		fired = true
+		writeContext, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		write(writeContext)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Callback().Query().Remove(callback); err != nil {
+			t.Error(err)
+		}
+	})
+	return readContext, &fired
+}
 
 // Real IAM, Grant and migration stores with explicit producer/Meta doubles.
 // No real file publication, NFS scan or cross-module T4 is executed here.
@@ -148,6 +177,94 @@ func exerciseFileProductionGrants(t *testing.T, db *gorm.DB, tenantID, adminID i
 			if !coverage(receipt.Primary, bindings[siblingFP]) || !coverage(target, bindings[targetFP]) {
 				t.Fatal("independent DataItem coverage missing")
 			}
+		})
+
+		t.Run("initial production grant commits between history queries", func(t *testing.T) {
+			fresh(targetEngine.ID, sources)
+			ref, target := receipt.Reference, receipt.Primary
+			observer, expires := newUser(t, time.Hour)
+			role, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{
+				TenantID: tenantID, RoleKey: "custom.production_history_probe",
+				Name: "Production history observer", ActorPrincipalID: adminID,
+				PermissionKeys: []string{"system.engine_access_grant.read", "system.engine_access_grant.revoke"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := roles.CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{
+				TenantID: tenantID, MembershipID: observer.MembershipID, RoleIDs: []int64{role.ID},
+				ActorPrincipalID: adminID, Reason: "Disposable T2 history observer",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			observerPrincipal, err := iam.NewRepository(db).GetPrincipal(ctx, observer.PrincipalID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var now time.Time
+			if err := db.Raw("SELECT clock_timestamp()").Scan(&now).Error; err != nil {
+				t.Fatal(err)
+			}
+			delegation := Delegation{
+				TenantID: tenantID, EngineID: int64(targetEngine.ID), TenantMembershipID: observer.MembershipID,
+				Status: "active", Version: 1, GrantedByPrincipalID: adminID, GrantedAt: now, ExpiresAt: expires,
+				GrantReason: "Disposable T2 history observer",
+			}
+			if err := db.Create(&delegation).Error; err != nil {
+				t.Fatal(err)
+			}
+			historyActor := Actor{
+				TenantID: tenantID, PrincipalID: observer.PrincipalID, MembershipID: observer.MembershipID,
+				AuthorizationVersion: observerPrincipal.AuthorizationVersion, TokenExpiresAt: now.Add(time.Minute),
+			}
+			engine := int64(targetEngine.ID)
+			filter := SourceGrantFilter{CatalogPath: &target, RecipientType: "user", RecipientID: user.PrincipalID}
+			before, beforeTotal, err := svc.ListSourceGrants(ctx, historyActor, engine, 1, 100, filter)
+			if err != nil || beforeTotal != 0 || len(before) != 0 {
+				t.Fatalf("history before issuance: total=%d rows=%d err=%v", beforeTotal, len(before), err)
+			}
+
+			var issued *shared.InitialProductionResult
+			var issuedErr error
+			readContext, writerRan := afterFirstGrantHistoryQuery(t, db, ctx, func(writeContext context.Context) {
+				issued, issuedErr = svc.IssueInitialProductionGrant(writeContext, actor, ref)
+			})
+			observed, observedTotal, err := svc.ListSourceGrants(readContext, historyActor, engine, 1, 100, filter)
+			if err != nil || !*writerRan || issuedErr != nil || issued == nil || issued.Outcome != "issued" || issued.Grant == nil {
+				t.Fatalf("issuance did not commit during pagination: history=%v ran=%v issuer=%v result=%v", err, *writerRan, issuedErr, issued)
+			}
+			if observedTotal != 0 || len(observed) != 0 {
+				t.Errorf("before commit snapshot: total=%d rows=%d, want 0/0", observedTotal, len(observed))
+			}
+			grantID := issued.Grant.RequestID
+			verified, verifiedTotal, err := svc.ListSourceGrants(ctx, historyActor, engine, 1, 100, filter)
+			if err != nil || verifiedTotal != 1 || len(verified) != 1 || verified[0].RequestID != grantID ||
+				verified[0].RecipientID != user.PrincipalID || verified[0].Action != "read" ||
+				verified[0].ProductionExecutionID == nil || verified[0].ProductionExecutionID.String() != ref.ExecutionID ||
+				verified[0].ExpiryMode != "at_time" || verified[0].ExpiresAt == nil {
+				t.Fatalf("the committed grant was not recovered exactly: total=%d rows=%d err=%v", verifiedTotal, len(verified), err)
+			}
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{
+				Actor: historyActor, EngineID: engine, RequestID: grantID, Reason: "Verify revoked Grant history",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			filter.State = "revoked"
+			after, afterTotal, err := svc.ListSourceGrants(ctx, historyActor, engine, 1, 1, filter)
+			if err != nil || afterTotal != 1 || len(after) != 1 || after[0].RequestID != grantID || after[0].Revocation == nil {
+				t.Fatalf("revoked history: total=%d rows=%d err=%v", afterTotal, len(after), err)
+			}
+			empty, emptyTotal, err := svc.ListSourceGrants(ctx, historyActor, engine, 2, 1, filter)
+			if err != nil || emptyTotal != 1 || empty == nil || len(empty) != 0 {
+				t.Fatalf("out-of-range page: total=%d rows=%v err=%v", emptyTotal, empty, err)
+			}
+			filter.State = "active"
+			active, activeTotal, err := svc.ListSourceGrants(ctx, historyActor, engine, 1, 1, filter)
+			if err != nil || activeTotal != 0 || len(active) != 0 {
+				t.Fatalf("revoked Grant appears active: total=%d rows=%d err=%v", activeTotal, len(active), err)
+			}
+			t.Logf("concurrent issuance total=%d rows=%d, subsequent total=%d rows=%d, revoked total=%d rows=%d, empty page total=%d",
+				observedTotal, len(observed), verifiedTotal, len(verified), afterTotal, len(after), emptyTotal)
 		})
 		// A separately qualified administrator withdraws the source permission.
 		op, _ := newUser(t, time.Hour)
