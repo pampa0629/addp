@@ -317,9 +317,14 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 观察器按四套 IDW 和六套点线密度已登记的完整前缀绑定唯一运行与 attempt。回归复现十套原错误，修复后接受完整标识、拒绝缺前缀标识。原 12 项权限、只读观察范围、600 秒及完整矩阵照旧。
 
-**资源条件取证。** 四套 IDW 沿[点线密度的资源取证规则](点线密度.md#点线密度专项共同要求)，在业务矩阵前核对 Docker 配置和实际容器 cgroup v2 并归档。旧版 Runtime 启动漏传限额，最近 N 点和距离幂次的固定首跑保留完整业务原件，声明的资源条件仍待独立验收。
+**资源条件取证。** 四套 IDW 沿[点线密度的资源取证规则](点线密度.md#点线密度专项共同要求)核对 Docker 和实际容器 cgroup v2。最近 N 点和距离幂次的旧首跑仅保留业务证据。两套均在业务及编排固定 `27b3e5fd4cd18c0450712f9e243a835569233a56` 的各自 attempt 1 补齐 4 CPU／2 GiB／无额外 swap 实证，仍用原 12 权限及 600 秒。逐套复核原 COG 全像元、mask、三方大小、正式扫描和当次双源血缘，撤权后不可读且零残留。距离幂次另核默认与显式 `2` 的实际 COG 对照。
 
-四套 IDW 的后续受控夹具以 `5dac2a3f0` 完成 Linux 全量，22,164 项通过。四套专用 Runner 有本地证据。基础 IDW 和最少支撑点数已通过带实际资源取证的固定 Hosted，最近 N 点和距离幂次已通过固定 Hosted 业务矩阵。[同版 CI 与覆盖范围](点线密度.md#点线密度专项共同要求)
+| 专项 | 实际业务用时与矩阵 | 固定原件 |
+| --- | --- | --- |
+| 最近 N 点 | 410.833 秒，16 成功／78 双语准确拒绝（入口 32、节点 46）／1,384 全检／95 物理调用，49 笔撤权。 | [Job](https://github.com/pampa0629/addp/actions/runs/47317229389/job/144987283546) · [ZIP](https://github.com/pampa0629/addp/actions/runs/47317229389/artifacts/15836257308)，SHA-256 `6067a010456f4ad39ff60a6d22bc62f7351b7390ad2d5a0f76139115390d9013`。 |
+| 距离幂次 | 476.608 秒，24 成功／80 双语准确拒绝（入口 14、节点 66）／2,220 全检／105 物理调用，41 笔撤权。 | [Job](https://github.com/pampa0629/addp/actions/runs/47318017172/job/144989971926) · [ZIP](https://github.com/pampa0629/addp/actions/runs/47318017172/artifacts/15835268184)，SHA-256 `06f9a617ef4b0d1181414b17ccdbff7611e92c51ac06aeaf7357c69bf7ea5dbf`。 |
+
+四套 IDW 的后续受控夹具以 `5dac2a3f0` 完成 Linux 全量，22,164 项通过。四套专用 Runner 有本地证据，四套固定 Hosted 均已核实际资源条件。[同版 CI 与覆盖范围](点线密度.md#点线密度专项共同要求)
 
 修复版本地已通过观察器 56 项和基础 IDW Runner 29 项。`6dcd4b350` 将观察器回归接到 Execution Runner 的语法预检之后，Linux 实际通过该回归 56 项、Online 登记 160 项及完整标准 Make 步骤。汇总阶段达到原 10 分钟作业上限，GitHub 整体终态为取消。原始 Job 日志 SHA-256 `f7d4e4669ba1d8d3b0acc9f973bd473b478a71e0400f012f2c49469d24a36758`。[执行步骤与汇总终态](https://github.com/pampa0629/addp/actions/runs/47112675561/job/144275280070) · [此前共享 Runner 取消原件](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911375)
 
