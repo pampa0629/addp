@@ -87,7 +87,7 @@ class LocalDameng(CORE.Lifecycle):
         for key in env:
             if key.endswith(('_PASSWORD', '_SECRET', '_KEY', '_PEPPER')):
                 env[key] = secrets.token_hex(32)
-        for key in ('ENCRYPTION_KEY', 'IAM_MFA_ENCRYPTION_KEY', 'OAUTH_USER_CODE_PEPPER'):
+        for key in ('ENCRYPTION_KEY', 'IAM_MFA_ENCRYPTION_KEY', 'OAUTH_USER_CODE_PEPPER', 'MANAGER_TABLE_CURSOR_KEY'):
             env[key] = base64.b64encode(secrets.token_bytes(32)).decode()
         env.update(self.env)
         env.update(ENV='test', POSTGRES_DB='addp_test', POSTGRES_USER='dm8_fixture', POSTGRES_HOST='127.0.0.1',
