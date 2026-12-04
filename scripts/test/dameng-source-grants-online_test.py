@@ -84,6 +84,20 @@ class DamengAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unrecognized multiline'):
             AUDIT.verify_window(start, unknown, READER, 1, (SOURCE_PATH,))
 
+    def test_exact_version_probe_is_distinct_from_business_reads(self):
+        audit = AuditFixture()
+        start = audit.snapshot()
+        audit.read(tables=(SOURCE_PATH,), business=False)
+        audit.close()
+        audit.log(AUDIT.HEALTH, 'ORA', 0, 1, session='0x432')
+        audit.log(AUDIT.HEALTH, 'SEL', 0, 1, session='0x432', complete=True, rows=1)
+        report = AUDIT.verify_window(start, audit.snapshot(), READER, 0, (SOURCE_PATH,))
+        self.assertEqual(report['source_selects'], 0)
+        self.assertEqual(len(report['native_health_ids']), 1)
+        wrong = AUDIT.Snapshot('fixture-stream', audit.text.replace('V$INSTANCE', 'ADDP_BUSINESS.OTHER'))
+        with self.assertRaisesRegex(ValueError, 'activity after closing'):
+            AUDIT.verify_window(start, wrong, READER, 0, (SOURCE_PATH,))
+
     def test_native_arrival_and_completion_are_counted_separately(self):
         audit = AuditFixture()
         start = audit.snapshot()

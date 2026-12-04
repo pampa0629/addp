@@ -7,6 +7,7 @@ import time
 
 MODE = 'SELECT SF_GET_CASE_SENSITIVE_FLAG()'
 END = 'SELECT 1 AS ADDP_AUDIT_END'
+HEALTH = 'SELECT BUILD_VERSION FROM V$INSTANCE'
 CATALOG = ("SELECT o.OBJECT_ID FROM SYS.ALL_OBJECTS o JOIN SYS.VSYSOBJTABLES b ON b.ID = o.OBJECT_ID "
            "WHERE o.OWNER = ? AND o.OBJECT_NAME = ? AND o.OBJECT_TYPE='TABLE' "
            "AND b.SUBTYPE$='UTAB' AND b.VALID='Y' AND BITAND(b.INFO3, ?)=0 "
@@ -151,7 +152,7 @@ def disposable_probe(container, admin_password, reader, reader_password):
 def diagnostic_shape(before, after, reader):
     if before.generation != after.generation or not after.text.startswith(before.text):
         return []
-    controls = ((END, 'end'), ('SELECT USER', 'session_user'), (MODE, 'mode'),
+    controls = ((END, 'end'), ('SELECT USER', 'session_user'), (MODE, 'mode'), (HEALTH, 'engine_health'),
                 ('SELECT O.OBJECT_ID', 'catalog'), ('LOCK TABLE ', 'table_lock'),
                 ('SET TRANSACTION', 'transaction'), ('COMMIT', 'transaction'),
                 ('ROLLBACK', 'transaction'), ('SELECT ', 'select'))
@@ -186,7 +187,7 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
             records[-1][1].append(line)
 
     arrivals, completions = {}, {}
-    mode, catalog, locks, barriers = [], [], [], []
+    mode, catalog, locks, barriers, health = [], [], [], [], []
     native_ids, business_transactions = set(), set()
     for header, lines in records:
         if header['user'] != reader:
@@ -212,6 +213,14 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
         # DISQL issues this one identity query while opening the calibration
         # or closing connection. Product connections get no such exclusion.
         if not barriers and header['app'] == 'disql' and sql.upper() == 'SELECT USER':
+            continue
+        # The pinned provider's periodic connection check uses its own
+        # connection and queries only the DM8 build, outside a transaction.
+        if sql.upper() == HEALTH and transaction[2] == '0' and header['kind'] in ('ORA', 'SEL'):
+            if end:
+                if header['kind'] != 'SEL' or end['rows'] != '1':
+                    raise ValueError('invalid DM8 engine health completion')
+                health.append(identity)
             continue
         if barriers:
             raise ValueError('DM8 reader activity after closing observation')
@@ -263,5 +272,6 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
     return dict(source_selects=len(arrivals), completed_selects=len(completions),
                 native_select_ids=[identity for identity, _ in completions.values()], native_mode_ids=mode,
                 native_catalog_ids=catalog, native_table_locks={'.'.join(table): identity for table, identity in locks},
+                native_health_ids=health,
                 closing_observation=barriers[0][1],
                 audit_start_bytes=len(before.text.encode()), audit_end_bytes=len(after.text.encode()))
