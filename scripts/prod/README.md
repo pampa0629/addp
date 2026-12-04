@@ -208,6 +208,24 @@ Docker 的格式及部署前提见[官方 Stack 部署说明](https://docs.docke
 
 现场目标机准备 Docker、Docker Compose、Bash、Python 3、OpenSSL 和 curl。接收构建机制作的[固定版本发布包](../build/README.md#packagesh)及单独交付的站点配置，按包内 README 校验摘要。镜像归档模式先运行 `bash load-images.sh`。目标机无需克隆源码、编译服务或制作镜像。
 
+#### 全量 Compose 的 Infra 交付核对
+
+构建前以目标站点的五项选型准备发布。首装、普通停启、同选型升级与恢复都沿用同一站点选型。
+
+| 根 `.env` 配置 | 默认 | 备选 |
+| --- | --- | --- |
+| `ADDP_INFRA_DATABASE_PROVIDER` | `postgres` | `mysql` |
+| `ADDP_INFRA_CACHE_PROVIDER` | `redis` | `valkey` |
+| `ADDP_INFRA_OBJECTSTORE_PROVIDER` | `minio` | `rustfs` |
+| `ADDP_INFRA_SEARCH_PROVIDER` | `meilisearch` | `elasticsearch` |
+| `ADDP_INFRA_MESSAGE_PROVIDER` | `redpanda` | `kafka` |
+
+1. **固定制品。** 交付产品完整提交、Linux 目标架构、归档 SHA-256 及包内的 `dist/compose-release/manifest.json`。清单绑定选型、Compose 输入和镜像身份。离线解包、检查包文件模式及加载镜像按[全量离线恢复验收](../../docs/spec/testing/T4-Online验收规范.md#正式离线包的全量恢复)执行；离线目标所需制品在断网前准备齐全。
+2. **准备站点。** 选择 MySQL 或 Elasticsearch 时，分别交付站点独占的外置实例和固定镜像制品。MySQL 配置平台库、部署身份和运行身份；Elasticsearch 配置 Manager、Catalog、Asset 各自的索引和受限账号。RustFS 确认实际逻辑桶绑定。站点 `.env`、凭据和备份分别按其安全交付渠道提供。具体变量见[部署环境与密钥](../../docs/spec/configuration/部署环境与密钥.md)。
+3. **按生命周期启动和验证。** 空数据库安装及带迁移升级使用 `scripts/prod/start.sh --prepare-databases` 并单独注入数据库部署身份；普通启动使用无部署身份的 `scripts/prod/start.sh`。启动入口在创建 Infra 前检查实际选型、架构和固定镜像。完成后执行 `scripts/prod/health-check.sh`，并由普通租户从实际 Gateway 入口核对一条业务读写。全量五备选已验场景及其边界见[验收记录](../../docs/spec/testing/T4-Online验收规范.md#full-部署同时选择五项备选-infra)。
+
+#### 站点配置与启动
+
 生产配置只使用根 `.env`，通过 [setup-env.sh](setup-env.sh) 从唯一模板 `.env.example` 初始化。文件缺失时生成 `ENV=production` 和独立随机 Secret；已有文件须通过生产配置校验，脚本仅收紧文件权限，不自动补齐、覆盖或轮换已有 Secret。配置规则见[环境变量参考](../../docs/spec/configuration/环境变量参考.md#根目录-env)。
 
 若发布选中集中日志，现场须显式填入 `ADDP_HOST_NODE_NAME` 并保证独立的 `LOG_OBSERVER_SERVICE_CLIENT_SECRET` 已配置。验收须核对 `runtime-log-observer` 实际运行状态。配置边界见[平台日志链路观测](../../docs/spec/configuration/Monitor与运行观测.md#平台日志链路观测与通知)。
@@ -222,8 +240,8 @@ bash scripts/prod/setup-env.sh
 # 3. 核对部署参数，保留已有有效凭据
 vi .env  # 核对 Registry、镜像版本、公共 URL、反向代理及 Business 连接信息
 
-# 4. 标准启动会再次校验配置，再启动 Infra、平台与 Runtime
-./scripts/prod/start.sh
+# 4. 新装时准备数据库并启动 Infra、平台与 Runtime
+./scripts/prod/start.sh --prepare-databases
 
 # 5. 核对容器状态与统一入口
 ./scripts/prod/health-check.sh

@@ -233,7 +233,7 @@ if [ "$FAILED" -eq 0 ]; then
     echo ""
     echo -e "${YELLOW}Next steps:${NC}"
     echo "1. Configure environment: bash scripts/prod/setup-env.sh && vim .env"
-    echo "2. Start the prepared release: bash scripts/prod/start.sh"
+    echo "2. Follow README.md for first installation, upgrade, or restart."
     exit 0
 else
     echo -e "${RED}✗ Some images failed to load${NC}"
@@ -260,19 +260,22 @@ generate_readme() {
 1. 有归档外的 `.sha256` 时先校验归档。解包后进入含本 README 的部署根目录，执行 `sha256sum -c SHA256SUMS`。
 2. 镜像归档模式执行 `bash load-images.sh`。仓库模式准备清单中仓库的访问权限和 CA，启动预检将按 digest 拉取。
 3. 安装站点独立提供的根 `.env`（权限 0600），或在空库首次安装时执行 `bash scripts/prod/setup-env.sh` 生成配置和随机密钥，再填写站点参数。核对 `ADDP_PUBLIC_ORIGIN`、监听地址及与发布清单一致的能力选择。启用集中日志时须显式设置本节点的 `ADDP_HOST_NODE_NAME`，并配置独立的 `LOG_OBSERVER_SERVICE_CLIENT_SECRET`；首次配置入口在模板启用日志时生成该凭据。保管此文件和启动后生成的模块声明发布凭据。
-4. 在部署根目录执行 `bash scripts/prod/start.sh` 和 `bash scripts/prod/health-check.sh`。选中集中日志时，另用 `docker inspect --format '{{.State.Status}}' addp-runtime-log-observer` 确认观测器为 `running`。重复启动仍使用同一入口和站点配置。
-5. 全新站点首次登录前，使用包内 `tools/addp-iam-bootstrap prepare` 和 `tools/addp-iam-bootstrap apply --manifest /站点私有目录/三员清单.json` 完成一次性三员初始化。从部署根目录在直接终端交互执行，凭据和验证码按 [IAM 指南](docs/guide/addp%20IAM三员初始化操作指南.md) 准备。包内已提供 CLI，跳过指南中的源码构建步骤。部署根 `.env` 中的 PostgreSQL 宿主机地址和端口须对应实际 Infra 映射。
+4. 首次安装时注入数据库部署凭据，执行 `bash scripts/prod/start.sh --prepare-databases`，随后执行 `bash scripts/prod/health-check.sh`。普通重启使用 `bash scripts/prod/start.sh`，沿用站点选型和运行凭据。选中集中日志时，另用 `docker inspect --format '{{.State.Status}}' addp-runtime-log-observer` 确认观测器为 `running`。
+5. 全新站点首次登录前，使用包内 `tools/addp-iam-bootstrap prepare` 和 `tools/addp-iam-bootstrap apply --manifest /站点私有目录/三员清单.json` 完成一次性三员初始化。从部署根目录在直接终端交互执行，所选数据库的初始化身份、端点和验证码按 [IAM 指南](docs/guide/addp%20IAM三员初始化操作指南.md) 准备。包内已提供 CLI，跳过指南中的源码构建步骤。
 6. 从实际入口登录并核对项目业务。
 
 带数据升级：
 
 1. 在独立暂存目录校验下一发布并导入新包镜像。核对目标版本的迁移说明，保存原发布包、站点配置与部署身份。
 2. 从原部署根目录执行 `bash scripts/prod/stop.sh`，保留 Infra 和数据卷。将已校验的新包文件解入**同一部署根目录**，保留 `.env`、`.dev-state` 和已有站点数据路径。按新版本要求核对配置，沿用原密钥。
-3. 在新版启动及任何新迁移之前，按下文完成备份和恢复演练。随后执行新包的生产启动、健康检查及业务验收。应用镜像切回旧版不能撤销数据库迁移；失败时按已验证的备份和恢复计划处理。
+3. 在新版启动及任何新迁移之前，按下文完成备份和恢复演练。注入数据库部署凭据，执行 `bash scripts/prod/start.sh --prepare-databases`，随后执行健康检查及业务验收。应用镜像切回旧版不能撤销数据库迁移；失败时按已验证的备份和恢复计划处理。
 
 备份与恢复演练：
 
-备份前须在宿主机准备可读取来源 PostgreSQL dump 格式的客户端 `pg_restore`。在部署根目录执行 `python3 scripts/infra/backup.py create --output-root /绝对路径/私有备份目录`，记录输出的备份路径。执行 `python3 scripts/infra/backup.py drill --backup-dir /绝对路径/本次备份` 验证 PostgreSQL 和 Infra MinIO 在独占临时容器中的真实恢复。该演练不回写现有服务或卷。实际灾备范围还包括单独保存的部署密钥、外接 Business 引擎和其他有状态依赖。
+- PostgreSQL 与 MinIO 使用原备份入口。宿主机准备可读取来源 dump 格式的 `pg_restore`，在部署根目录执行 `python3 scripts/infra/backup.py create --output-root /绝对路径/私有备份目录`，记录输出的备份路径。执行 `python3 scripts/infra/backup.py drill --backup-dir /绝对路径/本次备份`，验证独占临时容器中的恢复。
+- MySQL 与 RustFS 按[MySQL 与 RustFS 的业务数据备份](scripts/infra/docs/备份恢复与搜索迁移.md#mysql-与-rustfs-的业务数据备份)选择库和逻辑桶。现场使用已准备 S3 依赖的 Python 执行包内 `scripts/infra/backup.py` 的 `create` 和 `drill`。`create` 通过 `--mysql-container`、`--mysql-schemas`、`--rustfs-buckets` 指定源范围；`drill` 从 `--backup-dir` 的清单读取范围。
+
+实际灾备范围还包括单独保存的部署密钥、外接 Business 引擎和其他有状态依赖。
 EOF
 }
 
@@ -379,7 +382,6 @@ transfer_to_server() {
     if [ "$MODE" = "images" ]; then
         echo "3. Load images: ./load-images.sh"
     fi
-    echo "4. Start the prepared release: bash scripts/prod/start.sh"
 }
 
 # Main execution

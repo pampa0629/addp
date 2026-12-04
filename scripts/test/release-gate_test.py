@@ -89,6 +89,10 @@ class DeploymentPackageTest(unittest.TestCase):
             self.assertEqual((output / 'tools/addp-iam-bootstrap').stat().st_mode & 0o777, 0o755)
             subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=output, env=env, check=True, stdout=subprocess.DEVNULL)
             self.assertEqual(json.loads((output / 'dist/compose-release/manifest.json').read_text()), manifest)
+            readme = (output / 'README.md').read_text()
+            self.assertIn('首次安装时注入数据库部署凭据，执行 `bash scripts/prod/start.sh --prepare-databases`', readme)
+            self.assertIn('普通重启使用 `bash scripts/prod/start.sh`', readme)
+            self.assertIn('MySQL 与 RustFS 的业务数据备份', readme)
             host_entry = output / 'scripts/infra/host-metrics.sh'
             result = subprocess.run([host_entry, 'check'], cwd=root, env=env,
                                     capture_output=True, text=True, timeout=10)
@@ -177,6 +181,9 @@ exit 1
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
             self.assertIn('load -i images/release.tar', boundary.read_text())
+            self.assertEqual((images_output / 'README.md').read_text(), readme)
+            self.assertIn('README.md', loaded.stdout)
+            self.assertNotIn('scripts/prod/start.sh', loaded.stdout)
 
 
 class ReleaseGateTest(unittest.TestCase):

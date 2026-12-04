@@ -196,7 +196,7 @@ bash scripts/prod/deploy.sh v1.0.0 --skip-deploy
 bash scripts/build/package.sh --mode images
 ```
 
-现场只需发布包、独立站点配置和所需运行环境。按包内 README 校验文件、导入镜像、配置站点，再执行 `bash scripts/prod/start.sh` 与 `bash scripts/prod/health-check.sh`。首次登录前用包内 IAM CLI 初始化三员。可访问内网 Registry 的部署也可使用 [Registry 模式](../../scripts/build/README.md#两种部署模式)。服务启动顺序见 Prod README 的[启动流程](../../scripts/prod/README.md#启动流程)。
+目标机接收发布包和独立站点配置，按包内 README 校验文件、导入镜像并配置站点。五项选型和新装、升级、普通启动所用命令见[Infra 交付核对](../../scripts/prod/README.md#全量-compose-的-infra-交付核对)。首次登录前用包内 IAM CLI 初始化三员。可访问内网 Registry 的部署也可使用 [Registry 模式](../../scripts/build/README.md#两种部署模式)。服务启动顺序见 Prod README 的[启动流程](../../scripts/prod/README.md#启动流程)。
 
 需要监控生产主机时，按[主机采集](../../scripts/prod/README.md#主机采集)在每台纳管主机独立安装、接入并核对实际样本。
 

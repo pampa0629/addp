@@ -204,6 +204,8 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 首装后冻结 Standard 文档修订、RustFS 物理对象和 CDC 双账本。Transfer 探针执行一次正式停启，在应用停机期间写一条源标记，恢复后核原任务续传且目标恰有一条。Standard 经 Gateway 下载原修订并核对象字节，普通租户完成登录、密码轮换和旧会话拒绝，Meta 扫描两张表供 Manager 验证检索分页、撤权与旧游标拒绝。归档保留两轮健康检查、各数据库版本与结构摘要、Worker 换代、ES 三个索引、Valkey 与 RustFS 卷身份，以及逐业务和最终清理结果。本场景沿用 full Hosted 的开源 Runtime 和应用本地日志接收器。集中日志、商业 SDK、Quality 业务与缓存限流由各自专项验收。
 
+固定产品 `32f2642dc` 的全量安装与业务停启已通过。[Hosted 作业](https://github.com/pampa0629/addp/actions/runs/46864218804/job/143401194114) · [验收归档](https://github.com/pampa0629/addp/actions/runs/46864218804/artifacts/15618259890)
+
 ### 五项备选部署的集中日志
 
 `full-alternative-logs` 在独占 Runner 选用相同的五项 Infra，开启正式集中日志，完成 full 新装和健康检查。系统管理员通过 Gateway 完成 MFA，在读取本人认证上下文时取得响应的 `X-Request-ID`。从 System 实例的正式日志查询入口以该 ID 检索，逐项核对实例、请求 ID、路由和 HTTP 200 的完成事件。
@@ -211,6 +213,8 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 同一入口可用 `product_commit` 固定源版本，并用 `upgrade_commit` 固定其后继目标版本。升级用例在同一部署目录保留站点配置与持久卷，用源版本的正式停止入口和目标版本的完整部署入口。两端记录实际镜像、五组件数据卷名称和创建时间、平台库版本。本批核 System IAM 从 31 升至 32 且两端无待执行项。同一管理员重新完成 MFA，按源时间窗口、旧实例和旧请求读取同一日志条目，并核新实例处理新请求。构建前后记录磁盘余量；凭据仅保存于该作业的私有临时目录。
 
 通过本轮私有日志网络刷出 Loki chunk，再用 Loki 专桶身份从 RustFS 独立读取新增对象，记录桶、键、字节数、SHA-256 及覆盖事件时间的区间。日志 API 提供单条事件证据，对象读取证明该时间段存在物理 chunk。观察器通过同部署的 System 和 Monitor 内网地址上报；核对日志事件的节点名，从 Monitor 正式查询入口读取本轮节点的观测序号和接收时间，再从 System 来源列表按节点读回最近一次来源上报的采样时间和接收时间。原始凭据与日志正文仅在运行时使用。归档包含 `central-logs.json`、full 健康报告和清理结果。
+
+固定产品 `32f2642dc` 的集中日志新装，以及该版本到 `d3baa2e28` 的同选型升级均通过。升级前后五项 Infra 的实际镜像及数据卷身份一致，旧日志可查，新实例可写入并检索新日志。[新装归档](https://github.com/pampa0629/addp/actions/runs/46909781647/artifacts/15639528807) · [升级归档](https://github.com/pampa0629/addp/actions/runs/47002334648/artifacts/15683920408)
 
 ## Standard 文档在空目标恢复
 
@@ -266,6 +270,8 @@ bash scripts/test/compose-mysql-platform-online.sh \
   --import-linux-standard-backup-offline "$PRODUCT_SHA" /绝对路径/目标证据目录 \
   /绝对路径/standard-recovery.tar.age /绝对路径/identity.txt "$CIPHERTEXT_SHA256"
 ```
+
+**现场结果。** 固定产品 `57e05a83d8379b54010c7f202d9f3556147a27a9`、验收快照 `e91be30e7e22323d389548dbd2774a54c74ca5c9` 在独占 Linux AMD64 Compose 通过。目标 Docker 初始无镜像、容器与卷，宿主虚拟机和容器的外网探针均被阻断，验收期间镜像拉取与构建事件为零。由正式 `make infra-restore-drill` 检查空库空桶并导入 System、Standard 两库和 1 个 RustFS 对象。原租户用户经 Gateway 下载原文档第 1 修订并返回 200，42 字节和 SHA-256 与源文件及 RustFS 一致。正式导入到下载核验约 12 分 52 秒，含外置镜像加载、包导入和验收清理的目标断网窗口为 31 分 28 秒。应用、卷和隔离网络清理通过。这条恢复证据覆盖单份文档及其身份；Kafka／Connect 故障恢复、外置搜索和其他业务状态各有自己的恢复范围。
 
 
 ## Manager 两张表检索投影跨后端重建
