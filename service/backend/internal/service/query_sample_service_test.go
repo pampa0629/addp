@@ -173,6 +173,7 @@ func TestQuerySampleServiceReturnsUnboundedFederatedSampleAndBoundsValidation(t 
 	enginePlugin := &querySampleFederatedPlugin{}
 	runtimeCapabilities := querySampleCapabilities(t, enginePlugin.Capabilities())
 	sourceCapabilities := querySampleCapabilities(t, plugin.NewTabularCapabilities("postgresql", "tabular", plugin.TabularCapabilityOptions{DefaultLanguage: "sql"}))
+	mysqlCapabilities := querySampleCapabilities(t, plugin.NewTabularCapabilities("mysql", "tabular", plugin.TabularCapabilityOptions{DefaultLanguage: "sql"}))
 	plugin.Register(enginePlugin)
 	t.Cleanup(func() { plugin.Unregister(enginePlugin.Type()) })
 
@@ -190,9 +191,18 @@ func TestQuerySampleServiceReturnsUnboundedFederatedSampleAndBoundsValidation(t 
 				"data": []models.EngineRuntimeDescriptor{{
 					ID: 21, Name: "Business PostgreSQL", EngineType: "postgresql", LifecycleState: models.EngineLifecycleActive,
 					ConnectionStatus: models.EngineConnectionOnline, Capabilities: sourceCapabilities,
+				}, {
+					ID: 22, Name: "Offline PostgreSQL", EngineType: "postgresql", LifecycleState: models.EngineLifecycleActive,
+					ConnectionStatus: models.EngineConnectionOffline, Capabilities: sourceCapabilities,
+				}, {
+					ID: 23, Name: "Unsupported MySQL", EngineType: "mysql", LifecycleState: models.EngineLifecycleActive,
+					ConnectionStatus: models.EngineConnectionOnline, Capabilities: mysqlCapabilities,
 				}},
-				"total": 1, "page": 1, "page_size": 100,
+				"total": 3, "page": 1, "page_size": 100,
 			})
+		case "/api/v1/meta/engines/22/tree", "/api/v1/meta/engines/23/tree":
+			t.Errorf("requested metadata for an ineligible source: %s", r.URL.Path)
+			http.NotFound(w, r)
 		case "/api/v1/meta/engines/21/tree":
 			_ = json.NewEncoder(w).Encode(models.MetadataTree{TopNodes: []models.MetaNode{{ID: 9, NodeType: "schema", Name: "public"}}, Items: []models.MetaItem{{
 				ID: 31, NodeID: 9, EngineID: 21, ItemType: "table", Name: "orders", FullName: "public.orders",
@@ -225,6 +235,9 @@ func TestQuerySampleServiceReturnsUnboundedFederatedSampleAndBoundsValidation(t 
 	}
 	if enginePlugin.executedRequest == nil {
 		t.Fatal("federated sample was not executed")
+	}
+	if ids := enginePlugin.executedRequest.SourceEngineIDs; len(ids) != 1 || ids[0] != 21 {
+		t.Fatalf("executed source engine IDs = %v, want [21]", ids)
 	}
 	if enginePlugin.executedRequest.Query != want || enginePlugin.executedRequest.Options.Limit != 10 || !enginePlugin.executedRequest.Options.Spatial {
 		t.Fatalf("executed request = %#v", enginePlugin.executedRequest)

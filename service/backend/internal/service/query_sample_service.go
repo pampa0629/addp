@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,7 +70,7 @@ func (s *QuerySampleService) DescribeFederatedSQL(
 	if !ok {
 		return nil, errors.New("所选引擎不是联邦查询 Runtime")
 	}
-	sources, err := s.catalog.Sources(ctx, tenantID, runtimeEngineID, provider)
+	sources, err := s.federatedSources(ctx, tenantID, runtimeEngineID, provider.Capabilities())
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +113,19 @@ func (s *QuerySampleService) DescribeFederatedSQL(
 		return nil, err
 	}
 	return &serviceModels.QueryServiceOutputContract{Table: table, Spatial: spatial}, nil
+}
+
+func (s *QuerySampleService) federatedSources(ctx context.Context, tenantID, runtimeID uint, capabilities plugin.EngineCapabilities) ([]federatedquery.Source, error) {
+	if capabilities.Compute == nil || capabilities.Compute.Query == nil || capabilities.Compute.Query.Federation == nil || !capabilities.Compute.Query.Federation.Supported {
+		return nil, errors.New("联邦查询 Runtime 未声明源引擎能力")
+	}
+	supported := capabilities.Compute.Query.Federation.SourceEngineTypes
+	return s.catalog.Sources(ctx, tenantID, runtimeID, func(source *commonModels.EngineRuntimeDescriptor) (string, bool) {
+		if !engineselection.IsAvailableStorageEngine(source.AsEngine()) || !slices.Contains(supported, source.EngineType) {
+			return "", false
+		}
+		return federatedquery.SanitizeIdentifier(source.Name), true
+	})
 }
 
 func federatedDescribeObjectTables(
@@ -301,13 +315,10 @@ func (s *QuerySampleService) generateFederated(
 	if descriptor == nil || descriptor.RuntimeEndpoint == nil {
 		return "", "", fmt.Errorf("%w: 联邦查询 Runtime 不可用", ErrQuerySampleUnavailable)
 	}
-	sources, err := s.catalog.Sources(ctx, tenantID, descriptor.ID, provider)
+	capabilities := provider.Capabilities()
+	sources, err := s.federatedSources(ctx, tenantID, descriptor.ID, capabilities)
 	if err != nil {
 		return "", "", err
-	}
-	capabilities := provider.Capabilities()
-	if capabilities.Compute == nil || capabilities.Compute.Query == nil {
-		return "", "", ErrQuerySampleUnavailable
 	}
 	candidates, err := federatedquery.Candidates(sources, 0, capabilities.Compute.Query.IdentifierQuotes["sql"])
 	if err != nil {
