@@ -92,6 +92,16 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 [第二轮 Hosted 47265086491](https://github.com/pampa0629/addp/actions/runs/47265086491/job/144813661621) 在提交 `24807ca06` 上用显式 `EPSG:4326` 取得直接快显地址。同一浏览器票据在有 Grant 时读回两个预期点，原件下载通过字节数和 SHA-256 校验。相邻文件对照的下载请求缺少 Meta `item_id`，返回 HTTP 400，撤权步骤尚未执行。清理通过，Infra 零残留。[原始回执](https://github.com/pampa0629/addp/actions/runs/47265086491/artifacts/15809244159)
 
+**撤权验收失败。** [第三轮 Hosted 47269431293](https://github.com/pampa0629/addp/actions/runs/47269431293/job/144828135326) 在提交 `eea8ee9ac` 上完成全流程。Meta 深扫 `217ede81-ff03-4693-8295-056b9c08b968` 登记 `lake-fixture/geo/points.parquet`，DataItem ID 为 `6`。管理员撤销精确 Grant `3b00d59a-6b70-4d22-bc8a-ed88a8ef51bb` 后，System 当前源授权检查为 HTTP 403。普通用户继续用同一张未替换的 Manager 资源票据，得到以下结果。
+
+| Manager 内容出口 | Grant 有效时 | Grant 撤销后 |
+| --- | --- | --- |
+| FlatGeobuf 直接快显 | HTTP 200，两个预期坐标点 | HTTP 200，仍为相同两个点 |
+| GeoParquet 原件下载 | HTTP 200，2514 字节，SHA-256 与样本一致 | HTTP 200，2514 字节，SHA-256 相同 |
+| 独立授权的相邻 `sales.parquet` 下载 | HTTP 200 | HTTP 200，字节摘要相同 |
+
+本轮证实两条原生内容出口均未反映该 DataItem 的撤权。Iceberg 逻辑表的 Manager 下一页仍返回 HTTP 403，DuckDB 和 Spark 撤权后的新查询仍被拒绝。专用资源清理通过，Infra 零残留。后续需明确 Manager 原生内容请求到 System 的精确项复核方式，再以同一用例复验。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47269431293/artifacts/15812489375)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
