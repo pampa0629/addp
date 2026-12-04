@@ -9,6 +9,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
 	commonrepo "github.com/addp/common/repository"
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
@@ -1114,8 +1115,17 @@ func (r *Repository) GetTenant(ctx context.Context, tenantID int64) (*Tenant, er
 }
 
 func (r *Repository) LockPrincipal(ctx context.Context, principalID int64) (*Principal, error) {
+	query := r.db.WithContext(ctx)
+	if database.IsOceanBase(query) {
+		if _, ok := query.Statement.ConnPool.(gorm.TxCommitter); !ok {
+			return nil, commonapi.ErrBadRequest
+		}
+		if err := lockOceanBasePrincipalWriter(query, principalID); err != nil {
+			return nil, wrapRepositoryError(err)
+		}
+	}
 	var principal Principal
-	err := r.db.WithContext(ctx).
+	err := query.
 		Clauses(clause.Locking{Strength: "UPDATE"}).
 		First(&principal, principalID).Error
 	if err != nil {

@@ -34,6 +34,15 @@ elif args[:2] == ["network", "create"]:
     print("owned-network")
 elif args[:2] == ["image", "inspect"] and "--format" in args:
     print("arm64")
+elif args[0] == "create":
+    print("owned-iam-builder")
+elif args[:3] == ["start", "-a", "owned-iam-builder"]:
+    if os.environ.get("SIMULATE_IAM_BUILD_FAILURE") == "1":
+        sys.exit(45)
+    output, = Path(os.environ["TMPDIR"]).glob("addp-oceanbase-platform.*")
+    binary = output / "oceanbase-iam.test"
+    binary.touch()
+    binary.chmod(0o700)
 elif args[0] == "run":
     if args[args.index("--name") + 1].endswith("-2"):
         sys.exit(42)
@@ -49,9 +58,11 @@ elif args[0] == "inspect":
                           "case \"$5\" in ./schema|./execution) touch \"$4\" ;; *) exit 14 ;; esac\n")
             go.chmod(0o700)
             calls = work / "docker-calls.jsonl"
+            env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", TMPDIR=str(work), DOCKER_CALLS=str(calls),
+                       ADDP_BUILD_GOMODCACHE=str(work / "modules"), ADDP_BUILD_GOCACHE=str(work / "build-cache"))
             result = subprocess.run(
                 ["bash", ENTRY], cwd=work, text=True, capture_output=True,
-                env=dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", TMPDIR=str(work), DOCKER_CALLS=str(calls)),
+                env=env,
             )
             self.assertEqual(result.returncode, 42, result.stderr)
             evidence, = work.glob("addp-oceanbase-platform.*")
@@ -59,16 +70,37 @@ elif args[0] == "inspect":
             commands = [json.loads(line) for line in calls.read_text().splitlines()]
             network, = [args for args in commands if args[:2] == ["network", "create"]]
             self.assertIn("--internal", network)
+            builder, = [args for args in commands if args[0] == "create"]
+            self.assertIn("linux/arm64", builder)
+            self.assertIn("CGO_ENABLED=1", builder)
+            self.assertIn("GOTOOLCHAIN=local", builder)
+            self.assertIn("golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71", builder)
+            self.assertIn(f"{ROOT}:/workspace:ro", builder)
+            self.assertIn(f"{work}/modules:/go/pkg/mod", builder)
+            self.assertIn(f"{work}/build-cache:/root/.cache/go-build", builder)
+            self.assertTrue(all("ADDP_DATABASE_" not in arg for arg in builder))
+            self.assertEqual(builder[-3:], ["-o", "/acceptance/oceanbase-iam.test", "./internal/iam"])
             for args in [args for args in commands if args[0] == "run"]:
                 self.assertEqual(args[args.index("--network") + 1], "owned-network")
                 self.assertNotIn("-p", args)
                 self.assertNotIn("--publish", args)
-            self.assertEqual([args for args in commands if args[0] == "rm"], [["rm", "-fv", "owned-node"]])
+            self.assertEqual([args for args in commands if args[0] == "rm"],
+                             [["rm", "-v", "owned-iam-builder"], ["rm", "-fv", "owned-node"]])
             self.assertEqual([args for args in commands if args[:2] == ["network", "rm"]],
                              [["network", "rm", "owned-network"]])
 
+            calls.unlink()
+            result = subprocess.run(["bash", ENTRY], cwd=work, text=True, capture_output=True,
+                                    env=dict(env, SIMULATE_IAM_BUILD_FAILURE="1"))
+            self.assertEqual(result.returncode, 45, result.stderr)
+            build_failure, = [path for path in work.glob("addp-oceanbase-platform.*") if path != evidence]
+            self.assertIn("stage=compile-iam\nexit=45\ncleanup=passed\n", (build_failure / "summary.txt").read_text())
+            commands = [json.loads(line) for line in calls.read_text().splitlines()]
+            self.assertFalse(any(args[:2] == ["network", "create"] for args in commands))
+            self.assertEqual([args for args in commands if args[0] == "rm"], [["rm", "-fv", "owned-iam-builder"]])
+
     def test_claim_uses_two_node_addresses_and_requires_the_exact_case_to_pass(self):
-        stage = ENTRY.read_text().split("\nstage=claim\n", 1)[1].split("\nstage=failover\n", 1)[0]
+        stage = ENTRY.read_text().split("\nstage=claim\n", 1)[1].split("\nstage=system-iam-principal-locks\n", 1)[0]
         script = """
 root=$1
 work=$2
@@ -174,6 +206,58 @@ docker() {
                 self.assertIn("ADDP_TEST_OB_FIRST=192.0.2.10 -e ADDP_TEST_OB_SECOND=192.0.2.11", claim)
                 self.assertIn("ADDP_DATABASE_RUNTIME_PASSWORD first-observer /root/platform-ob/oceanbase-claim.test", claim)
                 self.assertNotIn("ADDP_DATABASE_DEPLOY_", claim)
+
+    def test_iam_uses_exact_ddl_and_requires_both_revocation_cases_to_pass(self):
+        stage = ENTRY.read_text().split("\nstage=system-iam-principal-locks\n", 1)[1].split("\nstage=failover\n", 1)[0]
+        script = """
+root=$1
+work=$2
+result=$3
+nodes=(first-observer second-observer third-observer)
+addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
+observer_home=/root/platform-ob
+sql() {
+    test "$*" = '0 root@addp_platform '
+    cat >>"$work/tenant.sql"
+}
+docker() {
+    printf '%s\\n' "$*" >>"$work/docker.txt"
+    if [[ "$1" = exec ]]; then
+        test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
+        test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
+        printf -- '--- PASS: TestOceanBasePrincipalAuthorizationLocks (0.01s)\\n'
+        printf -- '    --- PASS: TestOceanBasePrincipalAuthorizationLocks/direct_write_false (0.01s)\\n'
+        printf -- '    --- %s: TestOceanBasePrincipalAuthorizationLocks/direct_write_true (0.01s)\\n' "$result"
+    fi
+}
+"""
+        for result in ("PASS", "SKIP"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                env = os.environ.copy()
+                env.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "iam", ROOT, work, result],
+                                     text=True, capture_output=True, env=env)
+                self.assertEqual(run.returncode == 0, result == "PASS", run.stderr)
+                ddl = (work / "tenant.sql").read_text()
+                self.assertIn("CREATE DATABASE system;", ddl)
+                self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON system.* TO 'addp_iam_runtime'@'192.0.2.10';", ddl)
+                migrations = ROOT / "system/backend/internal/migration"
+                expected_files = ("mysql_iam/001_principals.sql",
+                                  "oceanbase_iam/001_principal_lock_slots.sql",
+                                  "oceanbase_iam/002_lock_principal_writer.sql",
+                                  "oceanbase_iam/003_seed_principal_lock_slots.sql",
+                                  "oceanbase_iam/004_guard_principal_version.sql",
+                                  "oceanbase_iam/005_guard_principal_delete.sql")
+                self.assertEqual(ddl.split("USE system;\nDELIMITER $$\n")[1:], [
+                    (migrations / name).read_text().rstrip("\n") + "\n$$\nDELIMITER ;\n" for name in expected_files
+                ])
+                copy, execution = (work / "docker.txt").read_text().splitlines()
+                self.assertIn("first-observer:/root/platform-ob/oceanbase-iam.test", copy)
+                self.assertIn("ADDP_TEST_OCEANBASE_IAM_HOSTS=192.0.2.10:2881,192.0.2.11:2881,192.0.2.12:2881", execution)
+                self.assertIn("-e ADDP_DATABASE_RUNTIME_USER=addp_iam_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD", execution)
+                self.assertIn("first-observer /root/platform-ob/oceanbase-iam.test -test.run ^TestOceanBasePrincipalAuthorizationLocks$", execution)
+                self.assertNotIn("ADDP_DATABASE_DEPLOY_", execution)
 
 
 if __name__ == "__main__":

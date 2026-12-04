@@ -13,6 +13,7 @@ observer_home=/root/platform-ob
 nodes=()
 addresses=()
 network=
+iam_builder=
 stage=image
 root_password=$(openssl rand -hex 20)
 runtime_password=$(openssl rand -hex 20)
@@ -20,6 +21,7 @@ runtime_password=$(openssl rand -hex 20)
 cleanup() {
   local result=$? node index cleanup_status=passed
   trap - EXIT
+  if [[ -n "$iam_builder" ]]; then docker rm -fv "$iam_builder" >/dev/null || cleanup_status=failed; fi
   for index in "${!nodes[@]}"; do
     node=${nodes[index]}
     if [[ $(docker inspect --format '{{.State.Running}}' "$node") == true ]]; then
@@ -53,6 +55,21 @@ arch=$(docker image inspect --format '{{.Architecture}}' "$image")
   go test -c -o "$work/oceanbase-common.test" ./schema
   go test -c -o "$work/oceanbase-claim.test" ./execution
 )
+
+stage=compile-iam
+iam_build_image=golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71
+if ! docker image inspect "$iam_build_image" >/dev/null 2>&1; then docker pull --platform "linux/$arch" "$iam_build_image"; fi
+iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$label" \
+  -v "$root:/workspace:ro" -v "$work:/acceptance" \
+  -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
+  -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
+  -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w /workspace/system/backend "$iam_build_image" \
+  go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
+  -o /acceptance/oceanbase-iam.test ./internal/iam)
+docker start -a "$iam_builder" >"$work/system-iam-build.log" 2>&1
+docker rm -v "$iam_builder" >/dev/null
+iam_builder=
+[[ -x "$work/oceanbase-iam.test" ]]
 
 stage=bootstrap
 network=$(docker network create --internal --label "$label" "$name")
@@ -256,6 +273,33 @@ docker exec -e ADDP_TEST_OCEANBASE_CLAIM=1 -e TZ=Asia/Shanghai \
   -test.run '^TestOceanBaseClaimSkipsLockedHead$' -test.v -test.timeout 60s >"$work/claim.log" 2>&1
 unset ADDP_DATABASE_RUNTIME_PASSWORD claim_password
 grep -F -- '--- PASS: TestOceanBaseClaimSkipsLockedHead ' "$work/claim.log"
+
+stage=system-iam-principal-locks
+iam_password=$(openssl rand -hex 20)
+sql 0 root@addp_platform '' >"$work/system-iam-ddl.log" 2>&1 <<SQL
+CREATE DATABASE system;
+CREATE USER 'addp_iam_runtime'@'${addresses[0]}' IDENTIFIED BY '$iam_password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON system.* TO 'addp_iam_runtime'@'${addresses[0]}';
+SQL
+migration_dir="$root/system/backend/internal/migration"
+for migration in mysql_iam/001_principals.sql \
+  oceanbase_iam/{001_principal_lock_slots,002_lock_principal_writer,003_seed_principal_lock_slots,004_guard_principal_version,005_guard_principal_delete}.sql; do
+  printf 'Installing %s\n' "$migration" >>"$work/system-iam-ddl.log"
+  ddl=$(<"$migration_dir/$migration")
+  printf 'USE system;\nDELIMITER $$\n%s\n$$\nDELIMITER ;\n' "$ddl" \
+    | sql 0 root@addp_platform '' >>"$work/system-iam-ddl.log" 2>&1
+done
+docker cp "$work/oceanbase-iam.test" "${nodes[0]}:$observer_home/oceanbase-iam.test"
+printf -v iam_hosts '%s:2881,' "${addresses[@]}"
+ADDP_DATABASE_RUNTIME_PASSWORD="$iam_password" docker exec -e ADDP_TEST_OCEANBASE_IAM=1 -e TZ=Asia/Shanghai \
+  -e "ADDP_TEST_OCEANBASE_IAM_HOSTS=${iam_hosts%,}" \
+  -e ADDP_DATABASE_RUNTIME_USER=addp_iam_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
+  "${nodes[0]}" "$observer_home/oceanbase-iam.test" \
+  -test.run '^TestOceanBasePrincipalAuthorizationLocks$' -test.v -test.timeout 60s >"$work/system-iam-principal-locks.log" 2>&1
+unset iam_password
+for test_name in TestOceanBasePrincipalAuthorizationLocks{,/direct_write_false,/direct_write_true}; do
+  grep -E "^[[:space:]]*--- PASS: $test_name \(" "$work/system-iam-principal-locks.log"
+done
 
 stage=failover
 read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas.tsv")

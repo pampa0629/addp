@@ -4,6 +4,7 @@ import (
 	"context"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -19,8 +20,16 @@ func (r *Repository) LockUserAuthorizationPrincipals(ctx context.Context, ids ..
 		if id <= 0 {
 			return nil, commonapi.ErrBadRequest
 		}
+		query := r.db.WithContext(ctx)
+		if database.IsOceanBase(query) {
+			if err := lockOceanBasePrincipalReader(query, id); err != nil {
+				return nil, wrapRepositoryError(err)
+			}
+		} else {
+			query = query.Clauses(clause.Locking{Strength: "SHARE"})
+		}
 		var principal Principal
-		if err := r.db.WithContext(ctx).Clauses(clause.Locking{Strength: "SHARE"}).First(&principal, id).Error; err != nil {
+		if err := query.First(&principal, id).Error; err != nil {
 			return nil, wrapRepositoryError(err)
 		}
 		principals[id] = &principal

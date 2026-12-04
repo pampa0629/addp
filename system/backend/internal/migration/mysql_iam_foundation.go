@@ -18,7 +18,7 @@ import (
 const mysqlIAMFoundationOwner = "system_iam_foundation"
 const mysqlIAMFoundationVersion int64 = 36
 
-//go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql
+//go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
 
 // RequireMySQLIAMFoundation checks the installed owner revision without DDL.
@@ -205,6 +205,13 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err := conn.Exec(statement).Error; err != nil {
 				return fmt.Errorf("apply System MySQL migration %s/%s: %w", directory, migration.Name(), err)
 			}
+			if owner == mysqlIAMFoundationOwner && migration.Name() == "001_principals.sql" && database.IsOceanBase(conn) {
+				var err error
+				triggers, err = prepareOceanBaseIAMPrincipalLocks(conn, triggers)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if owner == mysqlEngineCatalogOwner && !conn.Migrator().HasColumn("engines", "runtime_registrar") {
 			if err := conn.Exec("ALTER TABLE engines ADD COLUMN runtime_registrar VARCHAR(96)").Error; err != nil {
@@ -380,6 +387,30 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
         DROP CHECK ck_execution_authorization_audience, ADD CONSTRAINT ck_execution_authorization_audience_v2 CHECK (
             audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology')), ` + executionAuthorizationScope).Error
 	}
+}
+
+// The lock table requires principals. Its triggers join the same review and
+// verification sequence as the other IAM triggers before catalog data is seeded.
+func prepareOceanBaseIAMPrincipalLocks(conn *gorm.DB, triggers []string) ([]string, error) {
+	const directory = "oceanbase_iam"
+	files, err := fs.ReadDir(mysqlIAMFoundationSQL, directory)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		ddl, err := mysqlIAMFoundationSQL.ReadFile(directory + "/" + file.Name())
+		if err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(string(ddl), "CREATE TRIGGER ") {
+			triggers = append(triggers, string(ddl))
+			continue
+		}
+		if err := conn.Exec(string(ddl)).Error; err != nil {
+			return nil, fmt.Errorf("prepare System OceanBase principal lock %s: %w", file.Name(), err)
+		}
+	}
+	return triggers, nil
 }
 
 func retireExecutionTrigger(conn *gorm.DB, statement string) error {
