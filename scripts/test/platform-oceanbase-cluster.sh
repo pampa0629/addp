@@ -65,11 +65,11 @@ iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$labe
   -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
   -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w /workspace/system/backend "$iam_build_image" \
   go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
-  -o /acceptance/ ./internal/iam ./internal/migration)
+  -o /acceptance/ ./internal/iam ./internal/migration ./cmd/server)
 docker start -a "$iam_builder" >"$work/system-iam-build.log" 2>&1
 docker rm -v "$iam_builder" >/dev/null
 iam_builder=
-[[ -x "$work/iam.test" && -x "$work/migration.test" ]]
+[[ -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/server.test" ]]
 
 stage=bootstrap
 network=$(docker network create --internal --label "$label" "$name")
@@ -328,7 +328,48 @@ ADDP_DATABASE_DEPLOY_PASSWORD="$tenant_deploy_password" ADDP_DATABASE_RUNTIME_PA
   "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
   -test.run '^TestOceanBaseTenantRoleRevocation$' -test.v -test.timeout 60s >"$work/system-iam-tenant-revocation.log" 2>&1
 unset tenant_deploy_password tenant_runtime_password
-grep -F -- '--- PASS: TestOceanBaseTenantRoleRevocation ' "$work/system-iam-tenant-revocation.log"
+for test_name in TestOceanBaseTenantRoleRevocation{,/oauth_readers_and_revocation,/oauth_rejects_a_stale_authorization_snapshot,/tenant_initialization_and_administrator_guard,/membership_and_principal_lifecycle}; do
+  grep -E "^[[:space:]]*--- PASS: $test_name \(" "$work/system-iam-tenant-revocation.log"
+done
+
+stage=system-installation
+sql 0 root@addp_platform '' >"$work/system-installation-reset.log" 2>&1 <<SQL
+DROP DATABASE system;
+DROP USER 'addp_tenant_deploy'@'${addresses[0]}';
+DROP USER 'addp_tenant_runtime'@'${addresses[0]}';
+SQL
+docker cp "$work/server.test" "${nodes[0]}:$observer_home/oceanbase-system-server.test"
+for mode in clean resume; do
+  installer_user="addp_system_${mode}_deploy"
+  runtime_user="addp_system_${mode}_runtime"
+  installer_password=$(openssl rand -hex 20)
+  system_runtime_password=$(openssl rand -hex 20)
+  sql 0 root@addp_platform '' >"$work/system-installation-$mode-accounts.log" 2>&1 <<SQL
+CREATE DATABASE system;
+CREATE USER '$installer_user'@'${addresses[0]}' IDENTIFIED BY '$installer_password';
+GRANT ALL ON common.* TO '$installer_user'@'${addresses[0]}' WITH GRANT OPTION;
+GRANT ALL ON system.* TO '$installer_user'@'${addresses[0]}' WITH GRANT OPTION;
+CREATE USER '$runtime_user'@'${addresses[0]}' IDENTIFIED BY '$system_runtime_password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO '$runtime_user'@'${addresses[0]}';
+GRANT SELECT ON system.* TO '$runtime_user'@'${addresses[0]}';
+SQL
+  ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker exec \
+    -e "ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$mode" -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=mysql \
+    -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
+    -e "ADDP_DATABASE_DEPLOY_USER=$installer_user@addp_platform" -e ADDP_DATABASE_DEPLOY_PASSWORD \
+    -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user@addp_platform" -e ADDP_DATABASE_RUNTIME_PASSWORD \
+    "${nodes[0]}" "$observer_home/oceanbase-system-server.test" \
+    -test.run '^TestOceanBaseSystemInstallation$' -test.v -test.timeout 240s >"$work/system-installation-$mode.log" 2>&1
+  unset installer_password system_runtime_password
+  grep -F -- '--- PASS: TestOceanBaseSystemInstallation ' "$work/system-installation-$mode.log"
+  if [[ "$mode" == clean ]]; then
+    sql 0 root@addp_platform '' >>"$work/system-installation-reset.log" 2>&1 <<SQL
+DROP DATABASE system;
+DROP USER '$installer_user'@'${addresses[0]}';
+DROP USER '$runtime_user'@'${addresses[0]}';
+SQL
+  fi
+done
 
 stage=failover
 read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas.tsv")

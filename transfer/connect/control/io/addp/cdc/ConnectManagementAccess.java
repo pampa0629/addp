@@ -7,7 +7,13 @@ import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.security.KeyFactory;
 import java.security.Principal;
+import java.security.PublicKey;
+import java.security.spec.X509EncodedKeySpec;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -25,6 +31,8 @@ public final class ConnectManagementAccess implements ConnectRestExtension {
     private static final Pattern CONNECT_INTERNAL = Pattern.compile("connectors/[^/]+/(tasks|fence)");
     private static final String OPERATOR_REQUEST = ConnectManagementAccess.class.getName() + ".operator";
 
+    private PublicKey sourceAuthority;
+
     @Override
     public void configure(Map<String, ?> configs) {
         if (!"sessioned".equals(configs.get("connect.protocol"))) {
@@ -35,6 +43,17 @@ public final class ConnectManagementAccess implements ConnectRestExtension {
             !"https".equals(configs.get("rest.advertised.listener"))) {
             throw new IllegalArgumentException("Connect management requires HTTPS for both clients and Connect peers");
         }
+        Object path = configs.get("addp.cdc.source.public.key.file");
+        if (path instanceof String keyFile && !keyFile.isBlank()) {
+            try {
+                String key = Files.readString(Path.of(keyFile));
+                byte[] data = Base64.getMimeDecoder().decode(
+                    key.replace("-----BEGIN PUBLIC KEY-----", "").replace("-----END PUBLIC KEY-----", ""));
+                sourceAuthority = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(data));
+            } catch (Exception invalid) {
+                throw new IllegalArgumentException("Invalid CDC source signing public key", invalid);
+            }
+        }
     }
 
     @Override
@@ -44,6 +63,7 @@ public final class ConnectManagementAccess implements ConnectRestExtension {
             throw new IllegalArgumentException("Connect management requires a KafkaConnect JAAS context");
         }
         context.configurable().register(new JaasBasicAuthFilter(jaas), Priorities.AUTHENTICATION);
+        if (sourceAuthority != null) context.configurable().register(new ConnectSourceAuthorization(sourceAuthority));
         Rules rules = new Rules();
         context.configurable().register(rules,
             Map.of(ContainerRequestFilter.class, Priorities.AUTHORIZATION,

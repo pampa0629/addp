@@ -40,7 +40,7 @@ elif args[:3] == ["start", "-a", "owned-iam-builder"]:
     if os.environ.get("SIMULATE_IAM_BUILD_FAILURE") == "1":
         sys.exit(45)
     output, = Path(os.environ["TMPDIR"]).glob("addp-oceanbase-platform.*")
-    for name in ("iam.test", "migration.test"):
+    for name in ("iam.test", "migration.test", "server.test"):
         binary = output / name
         binary.touch()
         binary.chmod(0o700)
@@ -80,7 +80,7 @@ elif args[0] == "inspect":
             self.assertIn(f"{work}/modules:/go/pkg/mod", builder)
             self.assertIn(f"{work}/build-cache:/root/.cache/go-build", builder)
             self.assertTrue(all("ADDP_DATABASE_" not in arg for arg in builder))
-            self.assertEqual(builder[-4:], ["-o", "/acceptance/", "./internal/iam", "./internal/migration"])
+            self.assertEqual(builder[-5:], ["-o", "/acceptance/", "./internal/iam", "./internal/migration", "./cmd/server"])
             for args in [args for args in commands if args[0] == "run"]:
                 self.assertEqual(args[args.index("--network") + 1], "owned-network")
                 self.assertNotIn("-p", args)
@@ -261,7 +261,7 @@ docker() {
                 self.assertNotIn("ADDP_DATABASE_DEPLOY_", execution)
 
     def test_tenant_revocation_resets_only_system_and_keeps_identities_separate(self):
-        stage = ENTRY.read_text().split("\nstage=system-iam-tenant-revocation\n", 1)[1].split("\nstage=failover\n", 1)[0]
+        stage = ENTRY.read_text().split("\nstage=system-iam-tenant-revocation\n", 1)[1].split("\nstage=system-installation\n", 1)[0]
         script = """
 work=$1
 result=$2
@@ -284,12 +284,23 @@ docker() {
             ;;
         *'-test.run ^TestOceanBaseTenantRoleRevocation$'*)
             test -n "$ADDP_DATABASE_DEPLOY_PASSWORD" && test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
-            printf -- '--- %s: TestOceanBaseTenantRoleRevocation (0.01s)\\n' "$result"
+            if [[ "$result" = SKIP ]]; then
+                printf -- '--- SKIP: TestOceanBaseTenantRoleRevocation (0.01s)\\n'
+                return 0
+            fi
+            printf -- '--- PASS: TestOceanBaseTenantRoleRevocation (0.01s)\\n'
+            for subtest in oauth_readers_and_revocation oauth_rejects_a_stale_authorization_snapshot tenant_initialization_and_administrator_guard membership_and_principal_lifecycle; do
+                conclusion=PASS
+                if [[ "$result" = "$subtest" ]]; then conclusion=SKIP; fi
+                printf -- '    --- %s: TestOceanBaseTenantRoleRevocation/%s (0.01s)\\n' "$conclusion" "$subtest"
+            done
             ;;
     esac
 }
 """
-        for result in ("PASS", "SKIP_PREPARE", "SKIP"):
+        for result in ("PASS", "SKIP_PREPARE", "SKIP", "oauth_readers_and_revocation",
+                       "oauth_rejects_a_stale_authorization_snapshot",
+                       "tenant_initialization_and_administrator_guard", "membership_and_principal_lifecycle"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 env = os.environ.copy()
@@ -316,6 +327,53 @@ docker() {
                 self.assertIn("ADDP_TEST_OCEANBASE_IAM_HOSTS=192.0.2.10:2881,192.0.2.11:2881,192.0.2.12:2881", execution)
                 self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_tenant_runtime@addp_platform", execution)
                 self.assertIn("^TestOceanBaseTenantRoleRevocation$", execution)
+
+    def test_system_installation_uses_separate_empty_schemas_and_requires_each_mode(self):
+        stage = ENTRY.read_text().split("\nstage=system-installation\n", 1)[1].split("\nstage=failover\n", 1)[0]
+        script = """
+work=$1
+result=$2
+nodes=(first-observer second-observer third-observer)
+addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
+observer_home=/root/platform-ob
+sql() {
+    test "$*" = '0 root@addp_platform '
+    cat >>"$work/sql.txt"
+}
+docker() {
+    printf '%s\\n' "$*" >>"$work/docker.txt"
+    if [[ "$1" = exec ]]; then
+        test -n "$ADDP_DATABASE_DEPLOY_PASSWORD" && test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
+        if [[ "$*" = *"ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$result "* ]]; then
+            printf -- '--- SKIP: TestOceanBaseSystemInstallation (0.01s)\\n'
+        else
+            printf -- '--- PASS: TestOceanBaseSystemInstallation (0.01s)\\n'
+        fi
+    fi
+}
+"""
+        for result in ("PASS", "clean", "resume"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "install", work, result],
+                                     text=True, capture_output=True)
+                self.assertEqual(run.returncode == 0, result == "PASS", run.stderr)
+                copy, *executions = (work / "docker.txt").read_text().splitlines()
+                self.assertIn("first-observer:/root/platform-ob/oceanbase-system-server.test", copy)
+                modes = ("clean",) if result == "clean" else ("clean", "resume")
+                sql = (work / "sql.txt").read_text()
+                self.assertEqual(sql.count("DROP DATABASE system;"), len(modes))
+                self.assertEqual(sql.count("CREATE DATABASE system;"), len(modes))
+                self.assertNotIn("DROP DATABASE common", sql)
+                for mode, execution in zip(modes, executions, strict=True):
+                    self.assertIn(f"ADDP_TEST_OCEANBASE_SYSTEM_INSTALL={mode}", execution)
+                    self.assertIn("ADDP_MYSQL_HOST=192.0.2.10", execution)
+                    self.assertIn(f"ADDP_DATABASE_DEPLOY_USER=addp_system_{mode}_deploy@addp_platform", execution)
+                    self.assertIn(f"ADDP_DATABASE_RUNTIME_USER=addp_system_{mode}_runtime@addp_platform", execution)
+                    self.assertIn("^TestOceanBaseSystemInstallation$", execution)
+                    self.assertIn(f"GRANT SELECT ON system.* TO 'addp_system_{mode}_runtime'@'192.0.2.10';", sql)
+                    for schema in ("common", "system"):
+                        self.assertIn(f"GRANT ALL ON {schema}.* TO 'addp_system_{mode}_deploy'@'192.0.2.10' WITH GRANT OPTION;", sql)
 
 
 if __name__ == "__main__":

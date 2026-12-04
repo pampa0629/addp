@@ -67,9 +67,14 @@ class LocalDameng(CORE.Lifecycle):
                                *args, data=data, timeout=420, failure_log=log)
         except CORE.GateError:
             if args[:3] == ('up', '-d', '--wait') and log.is_file():
-                for line in log.read_text(errors='replace').splitlines():
-                    if re.fullmatch(r'(?:dependency failed to start: )?container [a-z0-9-]+ is unhealthy', line.strip()):
-                        print(line.strip(), flush=True)
+                states = {}
+                for identifier in self.owned('container'):
+                    name, state = self.docker('inspect', '--format', '{{.Name}} {{json .State}}', identifier).split(' ', 1)
+                    state = json.loads(state)
+                    states[name.lstrip('/')] = {key: state.get(key) for key in ('Status', 'ExitCode', 'OOMKilled')}
+                    states[name.lstrip('/')]['health'] = state.get('Health', {}).get('Status')
+                self.report['startup_failure'] = {'services': list(args[3:]), 'states': states}
+                print('DM8 startup state: ' + json.dumps(self.report['startup_failure']), flush=True)
             raise
 
     def announce(self, phase):

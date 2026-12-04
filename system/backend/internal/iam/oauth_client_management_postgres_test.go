@@ -63,7 +63,12 @@ func TestOAuthClientManagementServiceAgainstMySQL(t *testing.T) {
 func exerciseManagedOAuthClient(t *testing.T, ctx context.Context, db *gorm.DB) {
 	t.Helper()
 	repository := NewRepository(db)
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	// The management service uses database time when revoking token families.
+	now, err := repository.CurrentDatabaseTime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Truncate(time.Microsecond)
 	identityService := NewIdentityService(repository, testDatabaseTime(func() time.Time { return now }))
 	membershipService := NewTenantMembershipService(repository, func() time.Time { return now })
 	service := NewOAuthClientManagementService(repository)
@@ -161,7 +166,7 @@ func exerciseManagedOAuthClient(t *testing.T, ctx context.Context, db *gorm.DB) 
 		TenantMembershipID: &membership.Membership.ID, IssuedAuthorizationVersion: authorizationVersion,
 		ClientID: created.ClientID, AuthType: "oauth", Audiences: DBStringList{"addp.api"}, Scopes: DBStringList{"addp.api"},
 		AuthenticationMethods: DBStringList{"password"}, AssuranceLevel: AssuranceLevelAAL1,
-		AuthenticatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+		AuthenticatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour), CreatedAt: now,
 	}
 	if err := db.Create(&family).Error; err != nil {
 		t.Fatalf("insert active token family: %v", err)

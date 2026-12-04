@@ -1,4 +1,4 @@
-CREATE TRIGGER IF NOT EXISTS trg_tenant_memberships_require_administrator_after_update
+{{if .NativeMySQL}}CREATE TRIGGER IF NOT EXISTS trg_tenant_memberships_require_administrator_after_update
 AFTER UPDATE ON tenant_memberships FOR EACH ROW
 BEGIN
     IF OLD.status = 'active' AND OLD.expires_at IS NULL
@@ -6,3 +6,4 @@ BEGIN
         CALL require_tenant_administrator(NEW.tenant_id, NULL, NULL);
     END IF;
 END
+{{end}}

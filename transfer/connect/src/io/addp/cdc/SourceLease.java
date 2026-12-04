@@ -106,6 +106,11 @@ public final class SourceLease implements AutoCloseable {
         if (closed) throw new IOException("CDC source authorization ended");
     }
 
+    synchronized boolean closed() {
+        try { checkLive(); } catch (IOException expired) { return true; }
+        return false;
+    }
+
     public synchronized Socket socket() throws IOException {
         checkLive();
         if (deadline == null) throw new IOException("CDC source authorization required");

@@ -5,4 +5,8 @@ BEGIN
        AND (OLD.initialized_at IS NULL OR OLD.status = 'closed') THEN
         CALL require_tenant_administrator(NEW.id, NULL, NULL);
     END IF;
-END
+{{if not .NativeMySQL}}    IF NOT (NEW.initialized_at <=> OLD.initialized_at) OR NEW.status<>OLD.status THEN
+        CALL lock_iam_tenant_administration(NEW.id);
+        UPDATE iam_tenant_administration_guard SET generation=generation+1 WHERE tenant_id=NEW.id;
+    END IF;
+{{end}}END

@@ -30,22 +30,10 @@ func TestIntegrationPostgresMonitorCredentialExpirySchemaUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Keep the historical schema and pending retry inside the test transaction.
-	if err := tx.Model(&f.delivery).Updates(map[string]any{
+	if result := tx.Model(&f.delivery).Updates(map[string]any{
 		"status": "pending", "attempt_count": 2, "next_attempt_at": f.event.OccurredAt.Add(time.Minute),
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	var incidentBefore models.PlatformAlertIncident
-	var eventBefore models.PlatformAlertEvent
-	var deliveryBefore models.PlatformAlertDelivery
-	if err := tx.First(&incidentBefore, f.incident.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.First(&eventBefore, "id=?", f.event.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.First(&deliveryBefore, "id=?", f.delivery.ID).Error; err != nil {
-		t.Fatal(err)
+	}); result.Error != nil || result.RowsAffected != 1 {
+		t.Fatalf("could not prepare one pending delivery: rows=%d error=%v", result.RowsAffected, result.Error)
 	}
 	for _, stmt := range []string{
 		"ALTER TABLE monitor.platform_alert_incidents DROP COLUMN credential_expiry_evidence",
@@ -59,6 +47,24 @@ func TestIntegrationPostgresMonitorCredentialExpirySchemaUpgrade(t *testing.T) {
 	if err := RequireMonitorStore(tx); err == nil || !strings.Contains(err.Error(), "database=1 process=2") {
 		t.Fatalf("new runtime did not reject revision 1: %v", err)
 	}
+	// A JSONB result has a stable type even when migration adds columns to the source rows.
+	snapshot := func() string {
+		t.Helper()
+		var result string
+		err := tx.Raw(`SELECT jsonb_build_object(
+			'incident', to_jsonb(incident) - 'credential_expiry_evidence',
+			'event', to_jsonb(event) - 'credential_expiry_evidence',
+			'deliveries', (SELECT jsonb_agg(delivery ORDER BY delivery.id)
+				FROM monitor.platform_alert_deliveries delivery WHERE delivery.event_id=event.id)
+		) FROM monitor.platform_alert_incidents incident
+		JOIN monitor.platform_alert_events event ON event.incident_id=incident.id
+		WHERE incident.id=? AND event.id=?`, f.incident.ID, f.event.ID).Row().Scan(&result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := snapshot()
 	for range 2 {
 		if err := PrepareMonitorStore(tx); err != nil {
 			t.Fatal(err)
@@ -76,17 +82,8 @@ func TestIntegrationPostgresMonitorCredentialExpirySchemaUpgrade(t *testing.T) {
 		AND column_name='credential_expiry_evidence' AND data_type='jsonb'`).Scan(&evidenceColumns).Error; err != nil || evidenceColumns != 2 {
 		t.Fatalf("upgraded evidence columns=%d: %v", evidenceColumns, err)
 	}
-	var incidentAfter models.PlatformAlertIncident
-	var eventAfter models.PlatformAlertEvent
-	var deliveriesAfter []models.PlatformAlertDelivery
-	if err := tx.First(&incidentAfter, incidentBefore.ID).Error; err != nil || !reflect.DeepEqual(incidentAfter, incidentBefore) {
-		t.Fatalf("upgraded incident changed: %v", err)
-	}
-	if err := tx.First(&eventAfter, "id=?", eventBefore.ID).Error; err != nil || !reflect.DeepEqual(eventAfter, eventBefore) {
-		t.Fatalf("upgraded event changed: %v", err)
-	}
-	if err := tx.Where("event_id=?", eventBefore.ID).Find(&deliveriesAfter).Error; err != nil || !reflect.DeepEqual(deliveriesAfter, []models.PlatformAlertDelivery{deliveryBefore}) {
-		t.Fatalf("upgraded retry payload, identity or schedule changed: deliveries=%d error=%v", len(deliveriesAfter), err)
+	if snapshot() != before {
+		t.Fatal("upgrade changed the historical incident, event or delivery state")
 	}
 }
 

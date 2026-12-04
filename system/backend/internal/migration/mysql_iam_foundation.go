@@ -203,6 +203,13 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return fmt.Errorf("render System MySQL migration %s/%s: %w", directory, migration.Name(), err)
 			}
+			if statement == "" {
+				continue
+			}
+			if database.IsOceanBase(conn) && strings.HasPrefix(statement, "CREATE PROCEDURE ") {
+				// The remaining procedures validate writes from their trigger callers.
+				statement = strings.ReplaceAll(statement, "FOR SHARE", "LOCK IN SHARE MODE")
+			}
 			if strings.HasPrefix(statement, "CREATE TRIGGER ") {
 				triggers = append(triggers, statement)
 				continue
@@ -223,16 +230,31 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				return err
 			}
 		}
-		if owner == mysqlEngineCatalogOwner && !conn.Migrator().HasColumn("engines", "pool_only_since_version") {
-			if err := conn.Exec("ALTER TABLE engines ADD COLUMN pool_only_since_version BIGINT NULL, ADD CONSTRAINT ck_engine_pool_version CHECK (pool_only_since_version >= 1 AND pool_only_since_version < version)").Error; err != nil {
-				return err
+		if owner == mysqlEngineCatalogOwner {
+			const poolColumn = "ALTER TABLE engines ADD COLUMN pool_only_since_version BIGINT NULL"
+			const poolCheck = "ADD CONSTRAINT ck_engine_pool_version CHECK (pool_only_since_version >= 1 AND pool_only_since_version < version)"
+			if database.IsOceanBase(conn) {
+				if !conn.Migrator().HasColumn("engines", "pool_only_since_version") {
+					if err := conn.Exec(poolColumn).Error; err != nil {
+						return err
+					}
+				}
+				if !conn.Migrator().HasConstraint("engines", "ck_engine_pool_version") {
+					if err := conn.Exec("ALTER TABLE engines " + poolCheck).Error; err != nil {
+						return err
+					}
+				}
+			} else if !conn.Migrator().HasColumn("engines", "pool_only_since_version") {
+				if err := conn.Exec(poolColumn + ", " + poolCheck).Error; err != nil {
+					return err
+				}
 			}
 		}
 		if owner == mysqlExecutionAuthorizationOwner {
 			if err := installExecutionAuthorizationScope(conn, triggers); err != nil {
 				return err
 			}
-			if conn.Migrator().HasConstraint("execution_authorizations", "ck_execution_authorization_audience_v3") {
+			if database.IsOceanBase(conn) || conn.Migrator().HasConstraint("execution_authorizations", "ck_execution_authorization_audience_v3") {
 				return nil
 			}
 			return conn.Exec(`ALTER TABLE execution_authorizations DROP CHECK ck_execution_authorization_audience_v2,
@@ -282,7 +304,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				}
 			}
 			if len(retireNames) > 0 {
-				if err := schema.CheckMySQLTriggers(conn, withOld); err != nil {
+				if err := checkSystemMySQLTriggers(conn, withOld); err != nil {
 					return err
 				}
 			}
@@ -297,8 +319,20 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				}
 			}
 		}
-		return schema.CheckMySQLTriggers(conn, triggers)
+		return checkSystemMySQLTriggers(conn, triggers)
 	}, data)
+}
+
+// Other System trigger checks protect DML, so keep their locking reads on
+// OceanBase. Shared authorization entry points use their narrower lock slots.
+func checkSystemMySQLTriggers(conn *gorm.DB, scripts []string) error {
+	if database.IsOceanBase(conn) {
+		scripts = slices.Clone(scripts)
+		for i, script := range scripts {
+			scripts[i] = strings.ReplaceAll(script, "FOR SHARE", "LOCK IN SHARE MODE")
+		}
+	}
+	return schema.CheckMySQLTriggers(conn, scripts)
 }
 
 // Keep the v1 guards in force until all new triggers have been verified.
@@ -350,14 +384,14 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 		return err
 	}
 	if old {
-		if err := schema.CheckMySQLTriggers(conn, append([]string{executionAuthorizationUpdateV1}, triggers...)); err != nil {
+		if err := checkSystemMySQLTriggers(conn, append([]string{executionAuthorizationUpdateV1}, triggers...)); err != nil {
 			return err
 		}
 		if err := retireExecutionTrigger(conn, "DROP TRIGGER execution_authorization_validate_update"); err != nil {
 			return err
 		}
 	}
-	if err := schema.CheckMySQLTriggers(conn, triggers); err != nil {
+	if err := checkSystemMySQLTriggers(conn, triggers); err != nil {
 		return err
 	}
 	if oldSources {
@@ -374,6 +408,9 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 		if err := retireExecutionTrigger(conn, "DROP TRIGGER "+name); err != nil {
 			return err
 		}
+	}
+	if database.IsOceanBase(conn) {
+		return installOceanBaseExecutionChecks(conn)
 	}
 	var version string
 	if err := conn.Raw(`SELECT constraint_name FROM information_schema.table_constraints WHERE constraint_schema=DATABASE()
@@ -392,6 +429,41 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
         DROP CHECK ck_execution_authorization_audience, ADD CONSTRAINT ck_execution_authorization_audience_v2 CHECK (
             audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology')), ` + executionAuthorizationScope).Error
 	}
+}
+
+// OceanBase requires separate constraint statements. Install replacements
+// before retiring the old checks, and inspect each step on resumption.
+func installOceanBaseExecutionChecks(conn *gorm.DB) error {
+	const table = "execution_authorizations"
+	const audience = `ADD CONSTRAINT ck_execution_authorization_audience_v3 CHECK
+		(audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino'))`
+	const foreignKey = "ADD CONSTRAINT fk_execution_notebook_session"
+	scope, relationship, found := strings.Cut(executionAuthorizationScope, ",\n    "+foreignKey)
+	if !found {
+		return fmt.Errorf("execution authorization scope and notebook foreign key must be separately installable")
+	}
+	for _, constraint := range []struct{ name, ddl string }{
+		{"ck_execution_authorization_audience_v3", audience},
+		{"ck_execution_authorization_scope_v5", scope},
+		{"fk_execution_notebook_session", foreignKey + relationship},
+	} {
+		if !conn.Migrator().HasConstraint(table, constraint.name) {
+			if err := conn.Exec("ALTER TABLE " + table + " " + constraint.ddl).Error; err != nil {
+				return err
+			}
+		}
+	}
+	for _, obsolete := range []string{
+		"ck_execution_authorization_audience", "ck_execution_authorization_audience_v2",
+		"ck_execution_authorization_generic_scope", "ck_execution_authorization_scope_v2", "ck_execution_authorization_scope_v3",
+	} {
+		if conn.Migrator().HasConstraint(table, obsolete) {
+			if err := conn.Exec("ALTER TABLE " + table + " DROP CONSTRAINT " + obsolete).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // The lock table requires principals. Its triggers join the same review and

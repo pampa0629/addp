@@ -87,7 +87,9 @@ Transfer 控制面读取 Broker 管理凭据、Connect 的 Broker 身份和 REST
 
 Transfer 控制面使用独立身份管理 Connector 配置、启动和恢复。运维使用独立身份查看 ADDP CDC Connector 的运行状态，必要时停止源采集。停止会释放采集任务的源库连接并保留位点和 Connector 配置，恢复仍由 Transfer 核验源授权后执行。运维状态只返回 Connector 和任务的状态，不包含配置、错误堆栈和数据库连接信息。Connect 节点之间的内部请求使用 Kafka Connect 的会话签名校验。权限扩展要求管理请求和 Connect 跨节点请求使用 HTTPS。
 
-`make test-transfer-connect-management` 在独占双节点 Connect、Redpanda 和 PostgreSQL 验证 HTTPS、角色限制、停采和同槽恢复。生产单机与 HA 的扩展装配及凭据分发尚待验收。
+`make test-transfer-connect-management` 在独占双节点 Connect、Redpanda 和 PostgreSQL 验证 HTTPS、角色限制、停采和同槽恢复。标准 Compose 发布使用该镜像和独立凭据。现有部署在切换前须将旧 PostgreSQL Connector 停到 `STOPPED`，保留原槽和位点，通过 Transfer 显式恢复后安装带授权检查的连接配置。
+
+标准 Compose 发布包固定发布包含权限扩展的 ADDP Connect 镜像。生产启动从部署私有目录加载 Connect 的 TLS 私钥、信任和账号文件，Transfer 控制面只挂载 Connect 的 CA 和自己的密码文件。运维通过宿主机回环 HTTPS 入口使用独立账号。部署重新启动时继续使用原证书和凭据。运维 CA 和身份文件位于部署私有目录 `.dev-state/connect-access/operator`。
 
 ### 开发与生产部署
 

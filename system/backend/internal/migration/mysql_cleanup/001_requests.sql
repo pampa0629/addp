@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS cleanup_requests (
     source_operation_id VARCHAR(128) NOT NULL DEFAULT '',
     action VARCHAR(16) NOT NULL CHECK (action IN ('scan','execute')),
     protocol TEXT NOT NULL CHECK (OCTET_LENGTH(protocol)<=16384 AND JSON_TYPE(CAST(protocol AS JSON))='OBJECT'),
-    engine_confirmation TEXT NOT NULL DEFAULT ('') CHECK (OCTET_LENGTH(engine_confirmation)<=2048),
+    engine_confirmation TEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}} CHECK (OCTET_LENGTH(engine_confirmation)<=2048),
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     cutoff MEDIUMTEXT CHECK (OCTET_LENGTH(cutoff)<=262144 AND JSON_TYPE(CAST(cutoff AS JSON))='OBJECT'),
     requested_scope TEXT NOT NULL CHECK (OCTET_LENGTH(requested_scope)<=512 AND JSON_TYPE(CAST(requested_scope AS JSON))='ARRAY'),

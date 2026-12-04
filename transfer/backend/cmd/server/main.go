@@ -224,6 +224,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("初始化 Kafka Connect client 失败: %v", err)
 		}
+		if cfg.KafkaConnectCAFile != "" || cfg.KafkaConnectPasswordFile != "" {
+			if err := connectClient.ConfigureDeploymentTrust(cfg.KafkaConnectCAFile, cfg.KafkaConnectPasswordFile); err != nil {
+				log.Fatalf("加载 Kafka Connect 管理身份失败: %v", err)
+			}
+		}
 		taskService.SetCDCSourceAuthorizer(func(ctx context.Context, tenant, task uint, request commonClient.CDCCaptureSourceRequest) (*commonClient.CDCCaptureSourceConnection, error) {
 			return systemRuntimeClient.WithTenantID(tenant).AuthorizeCDCCaptureSource(ctx, task, request)
 		})
@@ -238,11 +243,18 @@ func main() {
 			}
 			return systemRuntimeClient.WithTenantID(task.TenantID).PrepareCDCTarget(ctx, task.ID, commonClient.CDCTargetCheck{DefinitionHash: digest, ApplyIdentity: task.ApplyIdentity, EngineVersion: version, Phase: phase})
 		})
+		var issueLease func(context.Context, uint, uint, commonClient.CDCSourceLeaseRequest) (*commonClient.CDCSourceLease, error)
+		if cfg.KafkaConnectCAFile != "" {
+			issueLease = func(ctx context.Context, tenant, task uint, request commonClient.CDCSourceLeaseRequest) (*commonClient.CDCSourceLease, error) {
+				return systemRuntimeClient.WithTenantID(tenant).RenewCDCSourceLease(ctx, task, request)
+			}
+		}
 		captureSupervisor, err := capture.NewSupervisor(
 			transferRepo.NewCaptureRepository(db),
 			capturePlanResolver,
 			connectClient, topicAdmin, capture.DatabaseSourceResources{},
 			capture.SupervisorConfig{
+				ReadSourceLeaseBinding: taskService.ReadRunningCDCSource, IssueSourceLease: issueLease,
 				TopicRetention: cfg.CaptureTopicRetention, TopicRetentionBytes: cfg.CaptureTopicRetentionBytes,
 				TopicReplication: int16(cfg.CaptureTopicReplicationFactor), ConnectLoopbackHost: cfg.KafkaConnectLoopbackHost,
 				ConnectBootstrapServers: cfg.KafkaConnectBootstrapServers,

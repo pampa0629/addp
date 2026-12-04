@@ -7,7 +7,7 @@ BEGIN
         WHERE m.id=NEW.tenant_membership_id AND m.tenant_id=NEW.tenant_id
           AND m.status='active' AND p.principal_type='user' AND p.status='active' AND t.status='active'
           AND (m.expires_at IS NULL OR m.expires_at>=NEW.expires_at)
-        FOR UPDATE OF m FOR SHARE OF p,t;
+        {{if .NativeMySQL}}FOR UPDATE OF m FOR SHARE OF p,t{{else}}FOR UPDATE{{end}};
     IF eligible_member IS NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='delegation requires an effective tenant user';
     END IF;
