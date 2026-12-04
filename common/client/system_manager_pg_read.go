@@ -52,6 +52,10 @@ func (c *SystemServiceClient) checkManagerPGRead(ctx context.Context, credential
 	if request.Validate() != nil {
 		return ErrManagerPreviewReadDenied
 	}
+	return c.checkManagerSourceRead(ctx, path, request)
+}
+
+func (c *SystemServiceClient) checkManagerSourceRead(ctx context.Context, path string, request any) error {
 	if c == nil || c.tenantID == nil || c.httpClient == nil {
 		return ErrManagerPreviewReadUnavailable
 	}

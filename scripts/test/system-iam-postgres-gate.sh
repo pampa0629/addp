@@ -34,6 +34,7 @@ while [ "$#" -gt 0 ]; do
             echo "Production result identity migration: --package migration --test production-results" >&2
             echo "Focused authorization-relation migration: --package migration --test source-grant-relations" >&2
             echo "Manager PG trusted read Runtime: --package migration --test manager-pg-read" >&2
+            echo "Manager Parquet content Runtime: --package migration --test manager-parquet-content" >&2
             echo "Manager GRIB COG source authorization: --package migration --test manager-grib-cog" >&2
             echo "Workflow private files Runtime: --package migration|api --test workflow-private-files" >&2
             echo "Develop frozen file facts runtime: --package migration|api --test develop-file-runtime" >&2
@@ -321,6 +322,10 @@ case "$TEST_FILTER" in
     manager-pg-read)
         [ "$PACKAGE_FILTER" = migration ] || { echo "manager-pg-read requires --package migration" >&2; exit 2; }
         test_pattern='^Test(ManagerPGReadCheckRuntimeForwardMigration|Runner)AgainstPostgres$'
+        ;;
+    manager-parquet-content)
+        [ "$PACKAGE_FILTER" = migration ] || { echo "manager-parquet-content requires --package migration" >&2; exit 2; }
+        test_pattern='^TestManagerParquetContentRuntimeForwardMigrationAgainstPostgres$'
         ;;
     workflow-private-files)
         case "$PACKAGE_FILTER" in

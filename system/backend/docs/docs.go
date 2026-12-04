@@ -2683,6 +2683,79 @@ const docTemplate = `{
                 ]
             }
         },
+        "/engine-access/read-checks/manager-parquet-content": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅 addp-manager 租户服务可调用。使用同租户普通用户或 Manager 浏览器资源票据，按 Meta 的现行单对象 Parquet 边界和同一 MinIO 引擎版本核验当前读取权。仅返回当次观察时间。 | Only the addp-manager tenant service may call this operation. Check current read access for a same-tenant ordinary user or Manager browser resource ticket against the current Meta single-object Parquet boundary and matching MinIO engine revision. Returns only the observation time.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取检查 | Source Data Read Checks"
+                ],
+                "summary": "核验 Manager 单对象 Parquet 快显与下载权限 | Check Manager single-object Parquet quick view and download access",
+                "parameters": [
+                    {
+                        "description": "原请求凭据、精确对象路径和引擎版本 | Original request credential, exact object path and engine revision",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.ManagerParquetReadCheckRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "当次观察时间 | Current observation time",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck"
+                        }
+                    },
+                    "400": {
+                        "description": "身份、边界或依赖核验失败 | Identity, boundary or dependency check failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "身份、边界或依赖核验失败 | Identity, boundary or dependency check failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "身份、边界或依赖核验失败 | Identity, boundary or dependency check failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "身份、边界或依赖核验失败 | Identity, boundary or dependency check failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "身份、边界或依赖核验失败 | Identity, boundary or dependency check failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.manager_parquet_content.execute"
+                ]
+            }
+        },
         "/engine-access/read-checks/manager-pg-preview": {
             "post": {
                 "security": [
@@ -21375,6 +21448,20 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/authorizationfacts.Binding"
                     }
+                },
+                "user_credential": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.ManagerParquetReadCheckRequest": {
+            "type": "object",
+            "properties": {
+                "engine_version": {
+                    "type": "integer"
+                },
+                "target": {
+                    "$ref": "#/definitions/plugin.EngineCatalogPath"
                 },
                 "user_credential": {
                     "type": "string"

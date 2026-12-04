@@ -349,6 +349,8 @@ func SetupRouter(
 		// Quick View API：统一 ResourceLocator 入口
 		quickViewHandler := NewQuickViewHandler(quickViewService, previewResolver, unifiedMVTService, redisClient)
 		quickViewHandler.SetObjectPreviewChecker(systemServiceClient)
+		quickViewHandler.parquetContentChecker = systemServiceClient
+		quickViewHandler.protectionStore = protectionStore
 		quickViewHandler.SetExecutionEnqueueNotifier(notifyExecutionEnqueued)
 		if taskProviderHandler != nil {
 			quickViewHandler.SetTileCacheTaskService(taskProviderHandler.tileCacheTaskSvc)

@@ -52,6 +52,23 @@ VALUES ('transfer.cdc_source.read','transfer','read','low',JSON_ARRAY('tenant'),
 			return err
 		}
 	}
+	if from < 36 {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+VALUES ('system.manager_parquet_content.execute','system','execute','low',JSON_ARRAY('tenant'),false,false,'active','permissions.system.manager_parquet_content.execute.name','permissions.system.manager_parquet_content.execute.description')`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type) SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='system.manager_parquet_content.execute' WHERE r.tenant_id IS NULL AND r.role_key='tenant.manager_runtime'`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE refresh_token_families f
+SET revoked_at=UTC_TIMESTAMP(6), revoked_reason='authorization_catalog_changed', updated_at=UTC_TIMESTAMP(6)
+WHERE f.revoked_at IS NULL AND EXISTS (
+ SELECT 1 FROM role_assignments a JOIN roles r ON r.id=a.role_id
+ WHERE a.principal_id=f.principal_id AND a.status='active' AND r.tenant_id IS NULL AND r.role_key='tenant.manager_runtime'
+)`).Error; err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

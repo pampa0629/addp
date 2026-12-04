@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	commonClient "github.com/addp/common/client"
@@ -26,6 +27,7 @@ import (
 	"github.com/addp/manager/internal/engineaccess"
 	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/preview"
+	managerprotection "github.com/addp/manager/internal/protection"
 	"github.com/addp/manager/internal/repository"
 	"github.com/addp/manager/internal/service"
 	"github.com/gin-gonic/gin"
@@ -74,6 +76,8 @@ func quickViewActionLocatorError(c *gin.Context, err error) {
 
 type QuickViewHandler struct {
 	objectPreviewChecker       objectPreviewVisibilityChecker
+	parquetContentChecker      engineaccess.ParquetContentChecker
+	protectionStore            managerprotection.UnmanagedDataItemGate
 	service                    *service.QuickViewService
 	previewResolver            *preview.PreviewResolver
 	mvtService                 *service.UnifiedMVTService
@@ -746,6 +750,7 @@ func (h *QuickViewHandler) GetQuickViewGeoJSONByLocator(c *gin.Context) {
 // GetQuickViewFlatGeobufByLocator 获取统一 FlatGeobuf 快显数据
 // @Summary 获取统一 FlatGeobuf 快显数据 | Get unified quick-view FlatGeobuf
 // @Description 以 Resource Locator 为身份返回 FlatGeobuf 二进制快显材料。该出口服务 direct_flatgeobuf 渲染源，不是通用导出 API。 | Return FlatGeobuf binary quick-view material by Resource Locator. This endpoint serves direct_flatgeobuf render source and is not a general export API.
+// @Description MinIO 单文件 Parquet 以 Meta 的同一 DataItem 为边界，核验当前内容读取权及保护状态后交付。 | For single-file MinIO Parquet, releases content after checking current read access and protection for the same Meta DataItem.
 // @Tags Manager
 // @Produce application/vnd.fgb
 // @Param locator query string true "资源定位符URI | Resource locator URI"
@@ -753,9 +758,11 @@ func (h *QuickViewHandler) GetQuickViewGeoJSONByLocator(c *gin.Context) {
 // @Param geometry_column query string false "几何列名 | Geometry column"
 // @Success 200 "FlatGeobuf 二进制数据 | FlatGeobuf binary data"
 // @Failure 400 {object} map[string]interface{} "请求参数错误 | Bad request"
+// @Failure 401 {object} map[string]interface{} "当前凭据失效 | Current credential no longer valid"
 // @Failure 403 {object} map[string]interface{} "无权访问 | Access denied"
 // @Failure 404 {object} map[string]interface{} "资源不存在 | Resource not found"
 // @Failure 500 {object} map[string]interface{} "服务器内部错误 | Internal server error"
+// @Failure 503 {object} map[string]interface{} "授权检查暂不可用 | Authorization check unavailable"
 // @x-addp-auth-mode "resource_ticket"
 // @x-addp-required-permissions ["manager.content.read"]
 // @Router /quick-view/flatgeobuf [get]
@@ -767,7 +774,37 @@ func (h *QuickViewHandler) GetQuickViewFlatGeobufByLocator(c *gin.Context) {
 		return
 	}
 	pageSize := positiveIntQuery(c, "page_size", 1000, 1, 2000)
-	result, err := h.previewResolver.OpenFlatGeobufFeatureReaderFromURI(c.Request.Context(), locator, strings.TrimSpace(c.Query("geometry_column")), pageSize, tenantIDFromContext(c))
+	ctx, tenant := c.Request.Context(), tenantIDFromContext(c)
+	req, err := h.previewResolver.ResolveRequestFromURIWithSelection(ctx, locator, 1, pageSize, "", "", "", plugin.GraphSampleFilter{}, tenant)
+	if err != nil {
+		quickViewLocatorError(c, err)
+		return
+	}
+	var checkParquet func() error
+	if req.IsMinIOSingleParquet() {
+		commonapi.NoStore(c)
+		target, err := plugin.ObjectItemPathFromRefPath(req.Engine.ID, req.ItemFullName)
+		if err != nil {
+			accessDeniedToEngine(c)
+			return
+		}
+		if h.parquetContentChecker == nil {
+			writePreviewAuthorizationError(c, commonClient.ErrManagerPreviewReadUnavailable)
+			return
+		}
+		credential := nativeResourceCredential(c)
+		checkParquet = func() error {
+			if err := h.parquetContentChecker.CheckManagerParquetRead(ctx, *tenant, credential, target, req.Engine.Version); err != nil {
+				return err
+			}
+			return managerprotection.RequireUnmanagedDataItem(ctx, h.protectionStore, *tenant, req.ItemFingerprint, time.Now().UTC())
+		}
+		if err := checkParquet(); err != nil {
+			writePreviewAuthorizationError(c, err)
+			return
+		}
+	}
+	result, err := h.previewResolver.OpenFlatGeobufFeatureReader(ctx, req, strings.TrimSpace(c.Query("geometry_column")), pageSize)
 	if err != nil {
 		quickViewLocatorError(c, err)
 		return
@@ -778,6 +815,12 @@ func (h *QuickViewHandler) GetQuickViewFlatGeobufByLocator(c *gin.Context) {
 	if err != nil {
 		quickViewLocatorError(c, err)
 		return
+	}
+	if checkParquet != nil {
+		if err := checkParquet(); err != nil {
+			writePreviewAuthorizationError(c, err)
+			return
+		}
 	}
 	c.Header("Content-Disposition", `inline; filename="quick-view.fgb"`)
 	c.Header("X-ADDP-Render-Source", service.QuickViewRenderSourceDirectFlatGeobuf)

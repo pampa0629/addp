@@ -333,7 +333,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "按 ResourceLocator 下载存储型 engine 的 item；单文件直接流式下载，多文件 ZIP 以已确认 refs 的共同父目录为根，保留相对目录和原始名称，不摊平或改名；非法或重复组成拒绝 | Download a storage engine item by ResourceLocator; multi-ref ZIP preserves paths relative to the confirmed refs common parent without flattening or renaming; invalid or duplicate compositions are rejected\n模型源包仅接受当前普通用户 Bearer；在每个源读取前，以完整组成及同一 Engine 版本核验现行源许可。资源票据或终态执行授权不能代替；原有下载权限与保护检查仍须满足。 | Model source packages require the current User Bearer and current source permission bound to the complete composition and same Engine version before each read. Resource tickets or terminal execution authorizations cannot replace it; download permissions and protection checks still apply.\nNFS FileGDB 以当前普通用户核验整项授权，枚举根范围并打成 ZIP，保留 .gdb 顶层目录；交付前检测到成员、大小或修改时间变化时返回409，不交付半成品。 | NFS FileGDB requires the current User's whole DataItem authorization and packages the root scope into ZIP preserving its .gdb directory; observed member, size or modification-time changes before delivery return 409 without a partial archive.\nNFS 格式尚未接入源读取授权时，在访问源存储前返回 403。 | NFS formats without source read authorization support return 403 before source storage access.",
+                "description": "按 ResourceLocator 下载存储型 engine 的 item；单文件直接流式下载，多文件 ZIP 以已确认 refs 的共同父目录为根，保留相对目录和原始名称，不摊平或改名；非法或重复组成拒绝 | Download a storage engine item by ResourceLocator; multi-ref ZIP preserves paths relative to the confirmed refs common parent without flattening or renaming; invalid or duplicate compositions are rejected\n模型源包仅接受当前普通用户 Bearer；在每个源读取前，以完整组成及同一 Engine 版本核验现行源许可。资源票据或终态执行授权不能代替；原有下载权限与保护检查仍须满足。 | Model source packages require the current User Bearer and current source permission bound to the complete composition and same Engine version before each read. Resource tickets or terminal execution authorizations cannot replace it; download permissions and protection checks still apply.\nNFS FileGDB 以当前普通用户核验整项授权，枚举根范围并打成 ZIP，保留 .gdb 顶层目录；交付前检测到成员、大小或修改时间变化时返回409，不交付半成品。 | NFS FileGDB requires the current User's whole DataItem authorization and packages the root scope into ZIP preserving its .gdb directory; observed member, size or modification-time changes before delivery return 409 without a partial archive.\nNFS 格式尚未接入源读取授权时，在访问源存储前返回 403。 | NFS formats without source read authorization support return 403 before source storage access.\nMinIO 单文件 Parquet 在读取并交付前核验同一 Meta DataItem 的当前读取权，浏览器资源票据须关联当前有效用户会话。 | Single-file MinIO Parquet checks current read access for the same Meta DataItem before reading and delivering bytes. A browser resource ticket must identify a current valid user session.",
                 "produces": [
                     "application/octet-stream"
                 ],
@@ -3521,7 +3521,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "以 Resource Locator 为身份返回 FlatGeobuf 二进制快显材料。该出口服务 direct_flatgeobuf 渲染源，不是通用导出 API。 | Return FlatGeobuf binary quick-view material by Resource Locator. This endpoint serves direct_flatgeobuf render source and is not a general export API.",
+                "description": "以 Resource Locator 为身份返回 FlatGeobuf 二进制快显材料。该出口服务 direct_flatgeobuf 渲染源，不是通用导出 API。 | Return FlatGeobuf binary quick-view material by Resource Locator. This endpoint serves direct_flatgeobuf render source and is not a general export API.\nMinIO 单文件 Parquet 以 Meta 的同一 DataItem 为边界，核验当前内容读取权及保护状态后交付。 | For single-file MinIO Parquet, releases content after checking current read access and protection for the same Meta DataItem.",
                 "produces": [
                     "application/vnd.fgb"
                 ],
@@ -3561,6 +3561,13 @@ const docTemplate = `{
                             "additionalProperties": true
                         }
                     },
+                    "401": {
+                        "description": "当前凭据失效 | Current credential no longer valid",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
                     "403": {
                         "description": "无权访问 | Access denied",
                         "schema": {
@@ -3577,6 +3584,13 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "服务器内部错误 | Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "503": {
+                        "description": "授权检查暂不可用 | Authorization check unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true

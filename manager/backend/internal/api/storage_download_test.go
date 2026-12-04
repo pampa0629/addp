@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -26,6 +27,71 @@ import (
 	"github.com/addp/manager/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+type parquetDownloadReadCheck func(context.Context, uint, string, plugin.EngineCatalogPath, int64) error
+
+func (f parquetDownloadReadCheck) CheckManagerParquetRead(ctx context.Context, tenant uint, credential string, target plugin.EngineCatalogPath, version int64) error {
+	return f(ctx, tenant, credential, target, version)
+}
+
+func TestMinIOParquetDownloadChecksCurrentGrantBeforeDelivery(t *testing.T) {
+	const source, original = "bucket/geo/points.parquet", "PAR1 original bytes"
+	previous, previousErr := plugin.Get("minio")
+	plugin.Register(newAPIDownloadTestObjectPlugin("minio", map[string]string{source: original}))
+	t.Cleanup(func() {
+		if previousErr == nil {
+			plugin.Register(previous)
+		} else {
+			plugin.Unregister("minio")
+		}
+	})
+	metadata := service.NewMetadataService(nil, apiDownloadTestSystemClient(t, 9, "minio"), apiDownloadTestMetaItemClient(t, `{
+		"id":1,"tenant_id":1,"engine_id":9,"item_type":"object","name":"points.parquet","full_name":"bucket/geo/points.parquet",
+		"attributes":{"item":{"layout":"single","format":"parquet","data_type":"table"},"storage":{"physical_path":"bucket/geo/points.parquet"}}
+	}`), nil, nil)
+	h := NewDownloadHandler(metadata, apiDownloadProtectionGate{})
+	router := gin.New()
+	router.Use(func(c *gin.Context) { setTenantAuthContextForTest(c, 1, 1); c.Next() })
+	router.GET("/downloads/file", h.DownloadFile)
+	for _, scenario := range []struct {
+		name   string
+		denyAt int
+		status int
+		checks int
+	}{
+		{name: "current grant", status: 200, checks: 3},
+		{name: "revoked before source access", denyAt: 1, status: 403, checks: 1},
+		{name: "revoked before response", denyAt: 3, status: 403, checks: 3},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			checks := 0
+			metadata.SetParquetContentChecker(parquetDownloadReadCheck(func(_ context.Context, tenant uint, credential string, target plugin.EngineCatalogPath, version int64) error {
+				checks++
+				if tenant != 1 || credential != "addp_at_current_user" || target.EngineID != 9 || target.StringPath() != source || version != 1 {
+					return errors.New("download used a different source authorization target")
+				}
+				if checks == scenario.denyAt {
+					return client.ErrManagerPreviewReadDenied
+				}
+				return nil
+			}))
+			locator := "addp://engine/9/path/" + source + "?type=object&item_id=1"
+			req := httptest.NewRequest(http.MethodGet, "/downloads/file?locator="+urlQueryEscape(locator), nil)
+			req.Header.Set("Authorization", "Bearer addp_at_current_user")
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+			if resp.Code != scenario.status || checks != scenario.checks || resp.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status=%d checks=%d cache=%q", resp.Code, checks, resp.Header().Get("Cache-Control"))
+			}
+			if scenario.denyAt == 0 && resp.Body.String() != original {
+				t.Fatal("download did not preserve the original bytes")
+			}
+			if scenario.denyAt != 0 && (strings.Contains(resp.Body.String(), original) || resp.Header().Get("Content-Disposition") != "") {
+				t.Fatal("denied download returned content")
+			}
+		})
+	}
+}
 
 func TestDownloadFileModelCompositionPreservesExactBytes(t *testing.T) {
 	for _, object := range []bool{false, true} {

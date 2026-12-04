@@ -45,15 +45,15 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 562 {
-		t.Fatalf("descriptor count = %d, want 562", len(descriptors))
+	if len(descriptors) != 563 {
+		t.Fatalf("descriptor count = %d, want 563", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
 			(descriptor.TenantCustomizable || descriptor.Delegable || !reflect.DeepEqual(descriptor.AllowedScopeTypes, []string{"platform"})) {
 			t.Fatalf("Infra configuration permission escaped its fixed Platform scope: %s", descriptor.Key)
 		}
-		if (descriptor.Key == "system.workflow_private_files.execute" || descriptor.Key == "system.manager_pg_read_check.execute" || descriptor.Key == "system.develop_query_read_check.execute") && (descriptor.OwnerModule != "system" || descriptor.Action != "execute" || descriptor.Delegable || descriptor.TenantCustomizable || !reflect.DeepEqual(descriptor.AllowedScopeTypes, []string{"tenant"})) {
+		if (descriptor.Key == "system.workflow_private_files.execute" || descriptor.Key == "system.manager_parquet_content.execute" || descriptor.Key == "system.manager_pg_read_check.execute" || descriptor.Key == "system.develop_query_read_check.execute") && (descriptor.OwnerModule != "system" || descriptor.Action != "execute" || descriptor.Delegable || descriptor.TenantCustomizable || !reflect.DeepEqual(descriptor.AllowedScopeTypes, []string{"tenant"})) {
 			t.Fatal("private Runtime transport permission escaped fixed Tenant machine qualification")
 		}
 		if descriptor.Key == "transfer.cdc_risk_observation.read" && (descriptor.Delegable || descriptor.TenantCustomizable || !reflect.DeepEqual(descriptor.AllowedScopeTypes, []string{"platform"})) {
@@ -103,7 +103,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			if key == "system.iceberg_read.create" && role.Key != "tenant.manager_runtime" && role.Key != "tenant.develop_runtime" || key == "system.iceberg_read.read" && role.Key != "tenant.spark_runtime" && role.Key != "tenant.duckdb_runtime" {
 				t.Fatalf("unexpected Iceberg runtime permission %s in %s", key, role.Key)
 			}
-			if key == "system.manager_pg_read_check.execute" && role.Key != "tenant.manager_runtime" {
+			if (key == "system.manager_pg_read_check.execute" || key == "system.manager_parquet_content.execute") && role.Key != "tenant.manager_runtime" {
 				t.Fatal("PG handoff permission escaped Manager runtime")
 			}
 			if key == "system.develop_query_read_check.execute" && role.Key != "tenant.develop_runtime" {
@@ -284,6 +284,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		"system.engine_catalog.read",
 		"system.engine_descriptor.read",
 		"system.execution_authorization.execute", "system.iceberg_read.create",
+		"system.manager_parquet_content.execute",
 		"system.manager_pg_read_check.execute",
 		"transfer.execution.create",
 		"transfer.execution.read",

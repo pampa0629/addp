@@ -126,6 +126,7 @@ const (
 	PermissionSystemIcebergReadRead                     = "system.iceberg_read.read"
 	PermissionSystemInfraConfigurationRead              = "system.infra_configuration.read"
 	PermissionSystemInfraConfigurationUpdate            = "system.infra_configuration.update"
+	PermissionSystemManagerParquetContentExecute        = "system.manager_parquet_content.execute"
 	PermissionSystemManagerPgReadCheckExecute           = "system.manager_pg_read_check.execute"
 	PermissionSystemMetaCollectionExecute               = "system.meta_collection.execute"
 	PermissionSystemModuleDeclarationPublish            = "system.module_declaration.publish"
@@ -265,6 +266,7 @@ var permissionKeys = [...]string{
 	"system.iceberg_read.read",
 	"system.infra_configuration.read",
 	"system.infra_configuration.update",
+	"system.manager_parquet_content.execute",
 	"system.manager_pg_read_check.execute",
 	"system.meta_collection.execute",
 	"system.module_declaration.publish",

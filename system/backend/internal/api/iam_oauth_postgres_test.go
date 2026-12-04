@@ -261,6 +261,7 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 			"system.engine_descriptor.read",
 			"system.execution_authorization.execute",
 			"system.iceberg_read.create",
+			"system.manager_parquet_content.execute",
 			"system.manager_pg_read_check.execute",
 			"transfer.execution.create",
 			"transfer.execution.read",

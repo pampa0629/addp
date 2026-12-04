@@ -27,15 +27,16 @@ import (
 )
 
 type MetadataService struct {
-	metadataRepo        *repository.MetadataRepository
-	systemClient        *commonClient.SystemClient
-	metaClient          *commonClient.MetaClient
-	metaUserClient      *commonClient.MetaScanUserClient
-	previews            *preview.PreviewRegistry
-	content             *objectcontent.ObjectContentRegistry
-	fileSourceChecker   fileStorageReadChecker
-	wholeSourceChecker  wholeStorageReadChecker
-	objectSourceChecker objectStorageReadChecker
+	metadataRepo          *repository.MetadataRepository
+	systemClient          *commonClient.SystemClient
+	metaClient            *commonClient.MetaClient
+	metaUserClient        *commonClient.MetaScanUserClient
+	previews              *preview.PreviewRegistry
+	content               *objectcontent.ObjectContentRegistry
+	fileSourceChecker     fileStorageReadChecker
+	wholeSourceChecker    wholeStorageReadChecker
+	objectSourceChecker   objectStorageReadChecker
+	parquetContentChecker engineaccess.ParquetContentChecker
 }
 
 // StorageDataItem is a server-verified storage item identity. Callers must use
@@ -51,6 +52,11 @@ type StorageDataItem struct {
 	item             *commonModels.MetaItem
 	locator          string
 	tiffRangePreview bool
+}
+
+func (t *StorageDataItem) RequiresParquetContentRead() bool {
+	return t.item != nil && engineaccess.IsMinIOSingleParquet(t.EngineType, t.item.ItemType,
+		string(t.Descriptor.Layout), string(t.Descriptor.Format))
 }
 
 var ErrEngineAccessDenied = errors.New("engine not accessible for current tenant")
@@ -575,7 +581,17 @@ func (s *MetadataService) OpenStorageDownloadPlan(ctx context.Context, target *S
 	if plan.Kind != models.DownloadKindStream || len(plan.Refs) == 0 {
 		return nil, ErrDownloadNotSupported
 	}
-	return s.openDownloadRef(ctx, read, plan.Refs[0])
+	reader, err := s.openDownloadRef(ctx, read, plan.Refs[0])
+	if err != nil {
+		return nil, err
+	}
+	if read.parquetContent {
+		if err := read.check(ctx, plan.Refs[0].StorageRef); err != nil {
+			_ = reader.Close()
+			return nil, err
+		}
+	}
+	return reader, nil
 }
 
 type downloadBundleEntry struct {

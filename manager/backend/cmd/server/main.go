@@ -239,6 +239,7 @@ func main() {
 	metadataService := service.NewMetadataService(metadataRepo, systemClient, metaClient, previewRegistry, contentRegistry)
 	metadataService.SetFileSourceReadChecker(systemServiceClient)
 	metadataService.SetObjectSourceReadChecker(systemServiceClient)
+	metadataService.SetParquetContentChecker(systemServiceClient)
 	metadataService.SetWholeSourceReadChecker(systemServiceClient)
 	metadataService.SetMetaScanUserClient(commonClient.NewMetaScanUserClient(cfg.MetaServiceURL))
 	deployedIndex, err := repository.DeployedSearchIndex(context.Background(), db)

@@ -20,6 +20,8 @@ type sourceReadEngineVersion struct {
 	ID      uint
 	Version int64
 	PG      bool
+	// Type binds an exact, versioned native source without file composition.
+	Type string
 	// Capture the versioned, still-encrypted source row for a single authorized table operation.
 	captureTable func(*models.Engine)
 }
@@ -99,6 +101,10 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 				table = engine
 			} else if expectedEngine.PG {
 				if engine.EngineType != "postgresql" || engine.LifecycleState != "active" || engine.DeletedAt != nil {
+					return commonapi.ErrForbidden
+				}
+			} else if expectedEngine.Type != "" {
+				if engine.EngineType != expectedEngine.Type || engine.Version != expectedEngine.Version || engine.LifecycleState != "active" || engine.DeletedAt != nil {
 					return commonapi.ErrForbidden
 				}
 			} else {

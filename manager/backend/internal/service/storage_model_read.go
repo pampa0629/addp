@@ -35,6 +35,10 @@ func (s *MetadataService) SetObjectSourceReadChecker(checker objectStorageReadCh
 	s.objectSourceChecker = checker
 }
 
+func (s *MetadataService) SetParquetContentChecker(checker engineaccess.ParquetContentChecker) {
+	s.parquetContentChecker = checker
+}
+
 // This credential requirement is also exposed by resource-actions so the page
 // sends the current User through the same authenticated source read path.
 func storageFileSourceRequiresUser(target *StorageDataItem) bool {
@@ -56,14 +60,15 @@ func (s *MetadataService) SetFileSourceReadChecker(checker fileStorageReadChecke
 // storageRead is confined to one synchronous request. It never persists the
 // User credential or upgrades a resource ticket to a User source permission.
 type storageRead struct {
-	service      *MetadataService
-	target       *StorageDataItem
-	tenantID     *uint
-	credential   string
-	expected     *commonClient.ManagerFileExpectedSource
-	wholeRoot    *plugin.EngineCatalogPath
-	headerSHA    string
-	objectTarget *plugin.EngineCatalogPath
+	service        *MetadataService
+	target         *StorageDataItem
+	tenantID       *uint
+	credential     string
+	expected       *commonClient.ManagerFileExpectedSource
+	wholeRoot      *plugin.EngineCatalogPath
+	headerSHA      string
+	objectTarget   *plugin.EngineCatalogPath
+	parquetContent bool
 }
 
 func (s *MetadataService) prepareStorageRead(ctx context.Context, target *StorageDataItem, tenantID *uint, credential string, human bool, plan *models.DownloadPlan) (*storageRead, error) {
@@ -75,6 +80,24 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		return nil, commonClient.ErrManagerPreviewReadDenied
 	}
 	read := &storageRead{service: s, target: target, tenantID: tenantID}
+	if plan != nil && target.RequiresParquetContentRead() {
+		if s.parquetContentChecker == nil {
+			return nil, commonClient.ErrManagerPreviewReadUnavailable
+		}
+		if !human || credential == "" {
+			return nil, commonClient.ErrManagerPreviewCredentialRejected
+		}
+		if plan.DirectoryRoot != nil || plan.Kind != models.DownloadKindStream || len(plan.Refs) != 1 ||
+			target.StorageRef != target.item.FullName || plan.Refs[0].StorageRef != target.item.FullName {
+			return nil, commonClient.ErrManagerPreviewReadDenied
+		}
+		primary, err := plugin.ObjectItemPathFromRefPath(target.EngineID, target.item.FullName)
+		if err != nil {
+			return nil, commonClient.ErrManagerPreviewReadDenied
+		}
+		read.objectTarget, read.credential, read.parquetContent = &primary, credential, true
+		return read, nil
+	}
 	if target.EngineType == "rustfs" {
 		// Synchronous preview reads exactly the scanned primary object. This
 		// admission does not enable composition assets or background tasks.
@@ -165,7 +188,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 }
 
 func (r *storageRead) resource(ctx context.Context) (*models.Engine, error) {
-	if r.expected == nil && r.wholeRoot == nil {
+	if r.expected == nil && r.wholeRoot == nil && !r.parquetContent {
 		return r.service.getResourceForTenant(ctx, r.target.EngineID, r.tenantID)
 	}
 	// Keep the server-verified request snapshot. Model decisions additionally
@@ -177,6 +200,9 @@ func (r *storageRead) check(ctx context.Context, storageRef string) error {
 	if r.objectTarget != nil {
 		if storageRef != r.objectTarget.StringPath() {
 			return commonClient.ErrManagerPreviewReadDenied
+		}
+		if r.parquetContent {
+			return r.service.parquetContentChecker.CheckManagerParquetRead(ctx, *r.tenantID, r.credential, *r.objectTarget, r.target.engine.Version)
 		}
 		return r.service.objectSourceChecker.ObserveCurrentSourceRead(ctx, r.credential, []plugin.EngineCatalogPath{*r.objectTarget})
 	}

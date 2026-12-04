@@ -547,6 +547,11 @@ other = "兑换 Iceberg 表读取引用"
 [permissions.system.iceberg_read.read.description]
 other = "以计算运行时服务身份兑换本次执行的单表只读凭据。"
 
+[permissions.system.manager_parquet_content.execute.name]
+other = "核验 Manager Parquet 内容读取权"
+[permissions.system.manager_parquet_content.execute.description]
+other = "允许 Manager 运行身份核验原用户对单个 MinIO Parquet 数据项的当前读取权。"
+
 [permissions.system.manager_pg_read_check.execute.name]
 other = "核验 Manager PostgreSQL 读取范围"
 [permissions.system.manager_pg_read_check.execute.description]

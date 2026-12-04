@@ -29,6 +29,14 @@ type sourceReadCheckFixture struct {
 	expectedSource bool
 }
 
+func (f *sourceReadCheckFixture) CheckManagerParquetRead(_ context.Context, tenantID int64, request client.ManagerParquetReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
+	f.calls++
+	if tenantID != 3 || request.UserCredential != "addp_rat_test" || request.Target.StringPath() != "lake/geo/points.parquet" || request.EngineVersion != 1 {
+		return nil, commonapi.ErrForbidden
+	}
+	return &engineaccess.SourceReadCheck{ObservedAt: time.Now()}, nil
+}
+
 func (f *sourceReadCheckFixture) CheckManagerPGRead(ctx context.Context, tenantID int64, request client.ManagerPGReadCheckRequest, preview bool) (*engineaccess.SourceReadCheck, error) {
 	f.calls++
 	if tenantID != 3 || request.UserCredential != "addp_at_test" {

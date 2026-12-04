@@ -22,6 +22,7 @@ type sourceReadCheckService interface {
 	CheckTransferFieldRecommendationRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	ObserveCurrentSourceRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckManagerPGRead(context.Context, int64, client.ManagerPGReadCheckRequest, bool) (*engineaccess.SourceReadCheck, error)
+	CheckManagerParquetRead(context.Context, int64, client.ManagerParquetReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapPublishRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapPreviewRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckDevelopWorkflowResultRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
@@ -70,6 +71,11 @@ func RegisterEngineAccessSourceReadCheckRoutes(api *gin.RouterGroup, runtime *IA
 	}
 	routes.POST("/manager-pg-preview", observeManagerPreviewTimings, runtime.Authentication, runtime.ServiceCredential, service, manager, machinePermission, handler.CheckManagerPGPreview)
 	routes.POST("/manager-pg-profile-result", runtime.Authentication, runtime.ServiceCredential, service, manager, machinePermission, handler.CheckManagerPGProfileResult)
+	parquetPermission, err := middleware.NewIAMPermissionGuard("system.manager_parquet_content.execute")
+	if err != nil {
+		return err
+	}
+	routes.POST("/manager-parquet-content", runtime.Authentication, runtime.ServiceCredential, service, manager, parquetPermission, handler.CheckManagerParquetContent)
 	developPermission, err := middleware.NewIAMPermissionGuard("develop.task.read", "develop.data_read.execute")
 	if err != nil {
 		return err
@@ -287,4 +293,42 @@ func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapPreview(c *gin.Conte
 // @Router /engine-access/read-checks/service-map-publish [post]
 func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapPublish(c *gin.Context) {
 	h.check(c, h.service.CheckServiceMapPublishRead)
+}
+
+// CheckManagerParquetContent godoc
+// @Summary 核验 Manager 单对象 Parquet 快显与下载权限 | Check Manager single-object Parquet quick view and download access
+// @Description 仅 addp-manager 租户服务可调用。使用同租户普通用户或 Manager 浏览器资源票据，按 Meta 的现行单对象 Parquet 边界和同一 MinIO 引擎版本核验当前读取权。仅返回当次观察时间。 | Only the addp-manager tenant service may call this operation. Check current read access for a same-tenant ordinary user or Manager browser resource ticket against the current Meta single-object Parquet boundary and matching MinIO engine revision. Returns only the observation time.
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body client.ManagerParquetReadCheckRequest true "原请求凭据、精确对象路径和引擎版本 | Original request credential, exact object path and engine revision"
+// @Success 200 {object} engineaccess.SourceReadCheck "当次观察时间 | Current observation time"
+// @Failure 400,401,403,500,503 {object} IAMErrorResponse "身份、边界或依赖核验失败 | Identity, boundary or dependency check failed"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.manager_parquet_content.execute"]
+// @Router /engine-access/read-checks/manager-parquet-content [post]
+func (h *EngineAccessSourceReadCheckHandler) CheckManagerParquetContent(c *gin.Context) {
+	var request client.ManagerParquetReadCheckRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil || request.UserCredential == "" {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	result, err := h.service.CheckManagerParquetRead(c.Request.Context(), int64(tenant), request)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	if result == nil || result.ObservedAt.IsZero() {
+		respondIAMError(c, errors.New("incomplete source read observation"))
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, result)
 }

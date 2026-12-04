@@ -23,17 +23,12 @@ type FlatGeobufFeatureReaderResult struct {
 	Close   func(context.Context) error
 }
 
-func (r *PreviewResolver) OpenFlatGeobufFeatureReaderFromURI(
+func (r *PreviewResolver) OpenFlatGeobufFeatureReader(
 	ctx context.Context,
-	locatorURI string,
+	req *PreviewResolverRequest,
 	geometryColumn string,
 	rowLimit int,
-	tenantID *uint,
 ) (*FlatGeobufFeatureReaderResult, error) {
-	req, err := r.ResolveRequestFromURIWithSelection(ctx, locatorURI, 1, rowLimit, "", "", "", plugin.GraphSampleFilter{}, tenantID)
-	if err != nil {
-		return nil, err
-	}
 	if req.Metadata == nil {
 		return nil, ErrPreviewRequiresScannedMeta
 	}

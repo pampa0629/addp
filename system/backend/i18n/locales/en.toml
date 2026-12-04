@@ -547,6 +547,11 @@ other = "Redeem an Iceberg table read reference"
 [permissions.system.iceberg_read.read.description]
 other = "Redeem the current execution reference for a table-scoped read-only lease."
 
+[permissions.system.manager_parquet_content.execute.name]
+other = "Check Manager Parquet content read access"
+[permissions.system.manager_parquet_content.execute.description]
+other = "Allows the Manager runtime to check the original user's current read access to one MinIO Parquet DataItem."
+
 [permissions.system.manager_pg_read_check.execute.name]
 other = "Check Manager PostgreSQL read coverage"
 [permissions.system.manager_pg_read_check.execute.description]

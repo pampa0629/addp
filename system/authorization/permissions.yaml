@@ -1322,6 +1322,14 @@ permissions:
     status: active
     name_i18n_key: permissions.system.infra_configuration.update.name
     description_i18n_key: permissions.system.infra_configuration.update.description
+  - key: system.manager_parquet_content.execute
+    allowed_scope_types: [tenant]
+    risk_level: low
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.system.manager_parquet_content.execute.name
+    description_i18n_key: permissions.system.manager_parquet_content.execute.description
   - key: system.manager_pg_read_check.execute
     allowed_scope_types: [tenant]
     risk_level: low

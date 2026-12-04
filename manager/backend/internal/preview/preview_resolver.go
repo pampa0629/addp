@@ -602,7 +602,7 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 		}
 		req.ItemType = metaItem.ItemType
 		req.PhysicalPath, req.ScopePath = previewResourcePaths(attrs)
-		if req.isMinIOSingleParquet() {
+		if req.IsMinIOSingleParquet() {
 			// The authorization target and the bytes opened by the provider must
 			// refer to the same persisted object, even when item_id resolved it.
 			parts := strings.Split(metaItem.FullName, "/")
@@ -1298,13 +1298,13 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 	return req != nil && req.Engine != nil && req.MetaItem != nil &&
 		((req.Engine.EngineType == "rustfs" && req.ItemType == "object") ||
 			(req.Engine.EngineType == "nfs" && isContentFileItemType(req.ItemType) && formatNameFromMetaAttributes(req.MetadataAttributes()) == "tiff") ||
-			req.isMinIOSingleParquet())
+			req.IsMinIOSingleParquet())
 }
 
-func (req *PreviewResolverRequest) isMinIOSingleParquet() bool {
+func (req *PreviewResolverRequest) IsMinIOSingleParquet() bool {
 	attrs := req.MetadataAttributes()
-	return req.Engine.EngineType == "minio" && req.ItemType == "object" &&
-		itemLayoutFromMetaAttributes(attrs) == "single" && formatNameFromMetaAttributes(attrs) == string(format.FormatParquet)
+	return req.MetaItem != nil && engineaccess.IsMinIOSingleParquet(req.Engine.EngineType, req.ItemType,
+		itemLayoutFromMetaAttributes(attrs), formatNameFromMetaAttributes(attrs))
 }
 
 // MetadataOnlyObjectPreview constructs an allowlist from scratch. Do not strip

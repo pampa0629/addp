@@ -18,7 +18,7 @@ func TestSourceReadHandoffsRequireExactMachineQualification(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(client.ManagerPGReadCheckRequest{UserCredential: "addp_at_test", Sources: []authorizationfacts.Binding{binding}})
-	for _, route := range []string{"manager-pg-preview", "manager-pg-profile-result", "transfer-field-recommendation"} {
+	for _, route := range []string{"manager-pg-preview", "manager-pg-profile-result", "manager-parquet-content", "transfer-field-recommendation"} {
 		for _, scenario := range []string{"allowed", "human", "other-client", "no-permission", "platform", "expired", "query", "unknown-field", "missing-user"} {
 			t.Run(route+"/"+scenario, func(t *testing.T) {
 				current := sourceReadCheckAuth()
@@ -36,6 +36,11 @@ func TestSourceReadHandoffsRequireExactMachineQualification(t *testing.T) {
 					path = "/api/v1/system/engine-access/connections/" + route
 					current.Authorization.RoleAssignments[0].Permissions = []string{"system.transfer_field_connection.read"}
 					data, _ := json.Marshal(client.TransferFieldConnectionRequest{UserCredential: "addp_at_test", Target: binding.NativeTarget, EngineVersion: 1})
+					payload = string(data)
+				}
+				if route == "manager-parquet-content" {
+					current.Authorization.RoleAssignments[0].Permissions = []string{"system.manager_parquet_content.execute"}
+					data, _ := json.Marshal(client.ManagerParquetReadCheckRequest{UserCredential: "addp_rat_test", Target: plugin.ObjectItemPath(12, "lake", "geo/points.parquet"), EngineVersion: 1})
 					payload = string(data)
 				}
 				switch scenario {
@@ -59,6 +64,7 @@ func TestSourceReadHandoffsRequireExactMachineQualification(t *testing.T) {
 					payload = payload[:len(payload)-1] + `,"permission":"manager.data_item.read"}`
 				case "missing-user":
 					payload = strings.ReplaceAll(payload, "addp_at_test", "")
+					payload = strings.ReplaceAll(payload, "addp_rat_test", "")
 				}
 				fixture := &sourceReadCheckFixture{}
 				router := sourceReadCheckRouter(t, fixture, current)
@@ -73,7 +79,7 @@ func TestSourceReadHandoffsRequireExactMachineQualification(t *testing.T) {
 				} else if response.Code == 200 || fixture.calls != 0 {
 					t.Fatal("unqualified handoff reached service", response.Code, fixture.calls)
 				}
-				if strings.Contains(response.Body.String(), "addp_at_test") {
+				if strings.Contains(response.Body.String(), "addp_at_test") || strings.Contains(response.Body.String(), "addp_rat_test") {
 					t.Fatal("original credential leaked")
 				}
 			})
