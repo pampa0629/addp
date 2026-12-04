@@ -545,11 +545,9 @@ class Probe:
                        env={**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOWORK": "off", "GO111MODULE": "off"})
         mounts = [arg for name in ("server.crt", "server.key", "client-ca.crt")
                   for arg in ("-v", f"{certs / name}:/proof/{name}:ro")]
-        certificate = subprocess.check_output(["openssl", "x509", "-in", str(certs / "coordinator.crt"),
-                                               "-outform", "DER"], timeout=10)
         registration = self.directory / "coordinator.json"
         save_json(registration, {"endpoint": "https://127.0.0.1:8443",
-                                 "certificate_sha256": hashlib.sha256(certificate).hexdigest()})
+                                 "certificate_sha256": certificate_fingerprint(certs / "coordinator.crt")})
         approved = "/proof/coordinators/7/21/1"
         run_probe = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
                      "--network", "container:" + container, *mounts,
@@ -603,27 +601,39 @@ class Probe:
         assert not any(remaining.values()), remaining
 
 
+def openssl(certs, *args):
+    subprocess.run(["openssl", *args], cwd=certs, check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.PIPE, timeout=20)
+
+
+def issue_tls_leaf(certs, name, subject, host, usage, serial):
+    openssl(certs, "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + subject,
+            "-keyout", name + ".key", "-out", name + ".csr")
+    (certs / "extensions").write_text(f"subjectAltName=IP:{host}\nextendedKeyUsage={usage}\n")
+    openssl(certs, "x509", "-req", "-in", name + ".csr", "-CA", "client-ca.crt", "-CAkey", "ca.key",
+            "-set_serial", serial, "-days", "1", "-extfile", "extensions", "-out", name + ".crt")
+
+
+def issue_coordinator(certs, name, serial):
+    issue_tls_leaf(certs, name, "coordinator", "127.0.0.1", "serverAuth,clientAuth", serial)
+    openssl(certs, "pkcs12", "-export", "-inkey", name + ".key", "-in", name + ".crt",
+            "-certfile", "client-ca.crt", "-out", name + ".p12", "-passout", "pass:fixture")
+    # Trino runs as UID 1000 and reads the explicit mount from a private directory.
+    (certs / (name + ".p12")).chmod(0o644)
+
+
 def generate_tls(certs, callback_host):
     certs.mkdir()
-    def openssl(*args):
-        subprocess.run(["openssl", *args], cwd=certs, check=True, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.PIPE, timeout=20)
-    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Trino admission CA",
+    openssl(certs, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Trino admission CA",
             "-days", "1", "-keyout", "ca.key", "-out", "client-ca.crt")
-    for name, usage in [("server", "serverAuth"), ("coordinator", "serverAuth,clientAuth")]:
-        openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + name,
-                "-keyout", name + ".key", "-out", name + ".csr")
-        host = callback_host if name == "server" else "127.0.0.1"
-        (certs / "extensions").write_text(f"subjectAltName=IP:{host}\nextendedKeyUsage={usage}\n")
-        openssl("x509", "-req", "-in", name + ".csr", "-CA", "client-ca.crt", "-CAkey", "ca.key",
-                "-set_serial", "2" if name == "server" else "3", "-days", "1",
-                "-extfile", "extensions", "-out", name + ".crt")
-    openssl("pkcs12", "-export", "-inkey", "coordinator.key", "-in", "coordinator.crt",
-            "-certfile", "client-ca.crt", "-out", "coordinator.p12", "-passout", "pass:fixture")
-    # Trino runs as UID 1000; the enclosing private temporary directory
-    # and the two explicit file mounts bound access to this fixture.
-    (certs / "coordinator.p12").chmod(0o644)
+    issue_tls_leaf(certs, "server", "server", callback_host, "serverAuth", "2")
+    issue_coordinator(certs, "coordinator", "3")
     (certs / "client-ca.crt").chmod(0o644)
+
+
+def certificate_fingerprint(path):
+    leaf = subprocess.check_output(["openssl", "x509", "-in", str(path), "-outform", "DER"], timeout=10)
+    return hashlib.sha256(leaf).hexdigest()
 
 
 def configure_tls(directory, callback_host, callback_port):
@@ -694,10 +704,8 @@ def online(action):
         with socket.socket() as endpoint:
             endpoint.bind(("127.0.0.1", 0))
             https_port = endpoint.getsockname()[1]
-        leaf = subprocess.check_output(["openssl", "x509", "-in", str(certs / "coordinator.crt"),
-                                        "-outform", "DER"], timeout=10)
         save_json(directory / "coordinator.json", {"endpoint": f"https://127.0.0.1:{https_port}",
-                                                     "certificate_sha256": hashlib.sha256(leaf).hexdigest()})
+                                                   "certificate_sha256": certificate_fingerprint(certs / "coordinator.crt")})
         (directory / "callback-listen").write_text(f"{gateway}:{port}")
         return
 
@@ -830,8 +838,53 @@ def online(action):
             "original_container": original_container, "restarted_container": restarted_container,
             "idempotent_start": True, "approval_reused": True,
         })
-        save_json(expected_file, {"name": descriptor["name"], "id": target, "items": items, "tenant": str(tenant),
+        save_json(expected_file, {"name": descriptor["name"], "id": target, "version": current["version"],
+                                 "items": items, "tenant": str(tenant),
                                  "user": auth["principal"]["id"], "permissions": sorted(permissions), "query": JOIN.strip()})
+        return
+    if action in ("rotate", "approve-rotation"):
+        expected = json.loads(expected_file.read_text())
+        certs = directory / "certs"
+        approved = certs / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["version"])
+        business_approval = directory / "coordinator.json"
+        develop_approval = approved / "coordinator.json"
+        initial = json.loads(develop_approval.read_text())
+        deployment = json.loads(business_approval.read_text())
+        if ((approved / "sources.json").read_bytes() != (directory / "sources.json").read_bytes()
+                or initial["endpoint"] != deployment["endpoint"]):
+            raise ValueError("certificate rotation changed the Trino endpoint or source bindings")
+        if action == "rotate":
+            if initial != deployment:
+                raise ValueError("Trino rotation must begin with the current approved certificate")
+            issue_coordinator(certs, "coordinator-next", "4")
+            deployment["certificate_sha256"] = certificate_fingerprint(certs / "coordinator-next.crt")
+            if deployment == initial:
+                raise ValueError("Trino rotation did not issue a new leaf certificate")
+            (certs / "coordinator-next.p12").replace(directory / "coordinator.p12")
+            save_json(business_approval, deployment)
+            business("restart")
+            if json.loads(develop_approval.read_text()) != initial:
+                raise ValueError("Business rotation modified Develop's approval")
+            return
+        operator = client("ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")
+        registered = operator.request("GET", f"/api/v1/system/engines/{expected['id']}", (200,)).payload
+        endpoint = urllib.parse.urlsplit(deployment["endpoint"])
+        if (registered["version"] != expected["version"] or
+                any(registered["connection_info"].get(key) != value for key, value in
+                    {"host": endpoint.hostname, "port": endpoint.port, "protocol": endpoint.scheme}.items())):
+            raise ValueError("certificate rotation changed the Trino registration")
+        if initial == deployment:
+            raise ValueError("Trino rotation no longer has an earlier approved leaf")
+        next_approval = develop_approval.with_suffix(".next")
+        save_json(next_approval, deployment)
+        next_approval.replace(develop_approval)
+        save_json(output / "trino-certificate-rotation.json", {
+            "engine_id": expected["id"], "engine_version": expected["version"], "endpoint": deployment["endpoint"],
+            "previous_leaf_sha256": initial["certificate_sha256"],
+            "current_leaf_sha256": deployment["certificate_sha256"],
+            "sources_sha256": hashlib.sha256((approved / "sources.json").read_bytes()).hexdigest(),
+            "ca_sha256": hashlib.sha256((certs / "client-ca.crt").read_bytes()).hexdigest(),
+        })
         return
     if action in ("revoke", "cleanup"):
         if not grants_file.exists():
@@ -845,11 +898,12 @@ def online(action):
             save_json(grants_file, grants)
         return
 
-    denied = action == "denied"
-    if action not in ("run", "denied") or any(os.environ.get(key) for key in (
+    if action not in ("run", "denied", "rotation-blocked", "rotation-recovered") or any(os.environ.get(key) for key in (
             "ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN", "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")):
         raise ValueError("Trino browser phase must run only with consumer credentials")
-    report = output / ("trino-workbench-denied.json" if denied else "trino-workbench.json")
+    reports = {"run": "trino-workbench", "denied": "trino-workbench-denied",
+               "rotation-blocked": "trino-rotation-blocked", "rotation-recovered": "trino-rotation-recovered"}
+    report = output / (reports[action] + ".json")
     def source_reads():
         return {
             "postgresql": int(probe.sql(PG_SQL, """
@@ -870,14 +924,15 @@ def online(action):
     subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/readonly-sql-consumer-flow.spec.js",
                     "--grep", "Business Trino", "--config=playwright.online.config.js"], cwd=root / "console/frontend",
                    env={**os.environ, "ADDP_ONLINE_TRINO_EXPECTATIONS": str(expected_file), "ADDP_ONLINE_TRINO_REPORT": str(report),
-                        "ADDP_ONLINE_TRINO_DENIED": str(int(denied))}, check=True, timeout=240)
+                        "ADDP_ONLINE_TRINO_PHASE": action}, check=True, timeout=240)
     if not report.is_file():
         raise ValueError("missing Trino workbench evidence")
     after = source_reads()
     evidence = json.loads(report.read_text())
     evidence["native_source_selects"] = {kind: after[kind] - count for kind, count in before.items()}
     save_json(report, evidence)
-    if not all(count == 0 if denied else count > 0 for count in evidence["native_source_selects"].values()):
+    blocked = action in ("denied", "rotation-blocked")
+    if not all(count == 0 if blocked else count > 0 for count in evidence["native_source_selects"].values()):
         raise ValueError("unexpected physical source reads for the Trino workbench result")
     print(json.dumps(evidence, ensure_ascii=False, sort_keys=True))
 

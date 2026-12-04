@@ -180,15 +180,17 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
             if operation=='start':
                 directory.mkdir()
                 (directory/'callback-listen').write_text('172.20.0.1:8444')
-            if operation in ('prepare','cleanup','revoke'):
+            if operation in ('prepare','cleanup','revoke','approve-rotation'):
                 assert os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN']=='source-token'
                 assert os.environ['ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN']=='provisioner-token'
             if operation=='prepare':
                 (directory/'grants.json').write_text('[]')
-            if operation=='denied':
+            if operation in ('rotate','rotation-blocked','rotation-recovered','denied'):
                 assert 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN' not in os.environ
                 assert 'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN' not in os.environ
                 assert os.environ['ADDP_ONLINE_TEST_USER_USERNAME']=='external-online-consumer'
+            if operation=='rotation-blocked' and os.environ.get('ADDP_TEST_SUITE_FAIL')=='rotation':
+                sys.exit(1)
         """)
         self.host._executable('make', '''
             #!/usr/bin/env bash
@@ -197,20 +199,25 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
               [ "$ADDP_ONLINE_TEST_USER_USERNAME" = external-online-consumer ] &&
               [ -z "${ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN:-}" ] &&
               [ -z "${ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN:-}" ] || exit 1
-            [ "${ADDP_TEST_SUITE_FAIL:-0}" != 1 ]
+            [ "${ADDP_TEST_SUITE_FAIL:-}" != baseline ]
         ''')
         subprocess.run(['git','add','.'],cwd=self.host.repository,check=True)
         subprocess.run(['git','commit','-qm','trino gate fixture'],cwd=self.host.repository,check=True)
-        for failure in ('0', '1'):
+        for failure in ('', 'baseline', 'rotation'):
             self.host.trace.unlink(missing_ok=True)
             result=self.run_gate(ONLINE_SUITE_INPUT='trino-consumer-flow', ADDP_TEST_SUITE_FAIL=failure)
-            self.assertEqual(result.returncode == 0, failure == '0', result.stderr+result.stdout)
+            self.assertEqual(result.returncode == 0, not failure, result.stderr+result.stdout)
             trace=self.host.trace.read_text()
             order=['trino:start','start:-develop','--suite trino-consumer-flow','trino:prepare',
                    'make:test-online ONLINE_SUITE=trino-consumer-flow']
-            if failure == '0':
-                order.extend(('trino:revoke','trino:denied'))
+            if failure != 'baseline':
+                order.extend(('trino:rotate','trino:rotation-blocked'))
+            if not failure:
+                order.extend(('trino:approve-rotation','trino:rotation-recovered','trino:revoke','trino:denied'))
             else:
+                if failure == 'baseline':
+                    self.assertNotIn('trino:rotate', trace)
+                self.assertNotIn('trino:approve-rotation', trace)
                 self.assertNotIn('trino:denied', trace)
             order.extend(('trino:cleanup','application-stop','trino:stop','infra-down'))
             self.assertEqual([trace.index(step) for step in order], sorted(trace.index(step) for step in order))

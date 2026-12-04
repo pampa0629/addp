@@ -168,7 +168,10 @@ test('Read-only SQL SELECT-only source retains precise values and field facts in
 
 test('Business Trino uses the deployed catalogs and enforces current source grants in the workbench', async ({ page }) => {
   test.skip(!process.env.ADDP_ONLINE_TRINO_EXPECTATIONS, 'Trino Hosted fixture is required')
-  const denied = required('ADDP_ONLINE_TRINO_DENIED') === '1'
+  const phase = required('ADDP_ONLINE_TRINO_PHASE')
+  const denied = phase === 'denied'
+  const rotationBlocked = phase === 'rotation-blocked'
+  const reportPath = required('ADDP_ONLINE_TRINO_REPORT')
   const expected = JSON.parse(readFileSync(required('ADDP_ONLINE_TRINO_EXPECTATIONS'), 'utf8'))
   expect(process.env.ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN).toBeUndefined()
   expect(process.env.ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN).toBeUndefined()
@@ -203,6 +206,8 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
     let template
     if (!denied) {
       for (const item of items) await expect(tree.getByRole('treeitem', { name: item.name, exact: true })).toBeVisible()
+    }
+    if (!denied && !rotationBlocked) {
       const source = items[0]
       await selectSearchResult(tree.locator('.resource-tree-picker'), source.table, source.table)
       const response = page.waitForResponse(response => {
@@ -213,7 +218,7 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
       const generated = await json(await response, 'Trino sample template')
       template = generated.query
       expect(template).toContain(`"${source.catalog}"."${source.namespace}"."${source.table}"`)
-    } else {
+    } else if (denied) {
       await expect(tree.getByRole('treeitem', { name: expected.items[1].name, exact: true })).toHaveCount(0)
     }
 
@@ -226,7 +231,7 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
       && response.request().method() === 'POST' && response.request().postDataJSON().query === expected.query)
     const submitted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/develop/executions'
       && response.request().method() === 'POST' && response.request().postDataJSON().content.query === expected.query)
-    const finished = page.waitForResponse(async response =>
+    const finished = rotationBlocked ? null : page.waitForResponse(async response =>
       /^\/api\/v1\/develop\/executions\/[^/]+\/result$/.test(new URL(response.url()).pathname) && response.ok()
       && ['success', 'failed', 'timeout', 'cancelled'].includes((await response.json()).status), { timeout: 120_000 })
     await frame.locator('.toolbar-actions').getByRole('button', { name: '执行', exact: true }).click()
@@ -234,6 +239,17 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
     const submitResponse = await submitted
     expect(submitResponse.request().postDataJSON().execution_config.engine_id).toBe(expected.id)
     expect(submitResponse.request().postDataJSON().content.target_locator).toBeUndefined()
+    if (rotationBlocked) {
+      expect(submitResponse.status()).toBe(500)
+      const rejection = await submitResponse.json()
+      expect(rejection.error).toBe('Trino coordinator request failed')
+      expect(rejection.execution_id).toBeUndefined()
+      await expect(frame.locator('.result-panel').getByText('执行失败', { exact: true })).toBeVisible()
+      await page.screenshot({ path: resolve(required('ADDP_ONLINE_ARTIFACT_DIR'), 'trino-rotation-blocked.png') })
+      writeFileSync(reportPath, JSON.stringify({ status: 'submission_rejected', http_status: submitResponse.status(),
+        engine_id: expected.id, principal_id: user.principalID, sources }, null, 2))
+      return
+    }
     const started = await json(submitResponse, 'Trino workbench submission')
     const terminal = await finished
     expect(new URL(terminal.url()).pathname).toBe(`/api/v1/develop/executions/${started.execution_id}/result`)
@@ -251,10 +267,13 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
       ])
       await expect(frame.getByRole('cell', { name: '9007199254740993', exact: true })).toBeVisible()
     }
-    await page.screenshot({ path: resolve(required('ADDP_ONLINE_ARTIFACT_DIR'), denied ? 'trino-denied.png' : 'trino-workbench.png') })
-    writeFileSync(required('ADDP_ONLINE_TRINO_REPORT'), JSON.stringify({
+    const screenshot = denied ? 'trino-denied.png'
+      : phase === 'rotation-recovered' ? 'trino-rotation-recovered.png' : 'trino-workbench.png'
+    await page.screenshot({ path: resolve(required('ADDP_ONLINE_ARTIFACT_DIR'), screenshot) })
+    writeFileSync(reportPath, JSON.stringify({
       execution_id: started.execution_id, status: result.status, sources, template, visible_in_manager: false,
-      rows: result.metadata?.result?.summary?.preview_rows, error_code: result.error_details?.code
+      engine_id: expected.id, principal_id: user.principalID, rows: result.metadata?.result?.summary?.preview_rows,
+      error_code: result.error_details?.code
     }, null, 2))
   } finally {
     await gateway.dispose()
