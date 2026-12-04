@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -138,3 +140,27 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 	}
 	return facts, &result, nil
 }
+
+// Catalogs returns the approved deployment's catalog names for the selected
+// source engines. An empty source set is used during native preparation only.
+func (c *Coordinator) Catalogs(sourceIDs []uint) []string {
+	catalogs := make([]string, 0, len(c.deployment.sources))
+	for name, source := range c.deployment.sources {
+		if len(sourceIDs) == 0 || slices.Contains(sourceIDs, source.EngineID) {
+			catalogs = append(catalogs, name)
+		}
+	}
+	slices.Sort(catalogs)
+	return catalogs
+}
+
+// ApprovalDigest identifies the approved route, certificate and source manifest.
+func (c *Coordinator) ApprovalDigest() string {
+	identity := sha256.New()
+	identity.Write(c.pin[:])
+	identity.Write([]byte(c.deployment.digest))
+	identity.Write([]byte(c.endpoint.String()))
+	return hex.EncodeToString(identity.Sum(nil))
+}
+
+func (c *Coordinator) Close() { c.client.CloseIdleConnections() }

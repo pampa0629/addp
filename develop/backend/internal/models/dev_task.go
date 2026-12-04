@@ -63,7 +63,13 @@ type IcebergQueryTable struct {
 	Alias         string                   `json:"alias"`
 }
 
+type TrinoQueryBinding struct {
+	EngineVersion  int64  `json:"engine_version"`
+	ApprovalDigest string `json:"approval_digest"`
+}
+
 type FederatedQueryBinding struct {
+	Trino            *TrinoQueryBinding `json:"trino,omitempty"`
 	Iceberg          *IcebergQueryTable `json:"iceberg,omitempty"`
 	SchemaVersion    string             `json:"schema_version"`
 	SelectedEngineID uint               `json:"selected_engine_id"`

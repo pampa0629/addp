@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,15 @@ func validateFederatedBinding(binding *models.FederatedQueryBinding, selectedID 
 		binding.Audience == "" || strings.TrimSpace(binding.Audience) != binding.Audience || len(binding.SourceEngineIDs) == 0 {
 		return errFederatedBindingInvalid
 	}
+	if (binding.Trino != nil) != (binding.Audience == commonExecution.AudienceTrino) {
+		return errFederatedBindingInvalid
+	}
+	if t := binding.Trino; t != nil {
+		digest, err := hex.DecodeString(t.ApprovalDigest)
+		if err != nil || len(digest) != 32 || t.EngineVersion <= 0 || binding.SelectedEngineID != binding.RuntimeEngineID || binding.Iceberg != nil {
+			return errFederatedBindingInvalid
+		}
+	}
 	if table := binding.Iceberg; table != nil {
 		id, err := uuid.Parse(table.TableUUID)
 		if err != nil || id == uuid.Nil || id.String() != table.TableUUID || table.Alias == "" || table.EngineVersion <= 0 || len(binding.SourceEngineIDs) != 1 || binding.SourceEngineIDs[0] != table.Target.EngineID || !authorizationfacts.IsIcebergTarget(table.Target) {
@@ -56,6 +66,10 @@ func cloneFederatedBinding(binding *models.FederatedQueryBinding) *models.Federa
 	}
 	copy := *binding
 	copy.SourceEngineIDs = append([]uint(nil), binding.SourceEngineIDs...)
+	if binding.Trino != nil {
+		trino := *binding.Trino
+		copy.Trino = &trino
+	}
 	if table := binding.Iceberg; table != nil {
 		native := *table
 		native.Target.Segments = slices.Clone(table.Target.Segments)
@@ -118,7 +132,7 @@ func federatedAuthorizationEngineIDs(binding *models.FederatedQueryBinding) ([]u
 		return nil, err
 	}
 	ids := append([]uint(nil), binding.SourceEngineIDs...)
-	if binding.SelectedEngineID != binding.RuntimeEngineID {
+	if binding.SelectedEngineID != binding.RuntimeEngineID || binding.Trino != nil {
 		ids = append(ids, binding.SelectedEngineID)
 	}
 	return ids, nil

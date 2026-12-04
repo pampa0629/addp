@@ -155,6 +155,11 @@ func main() {
 	workflowEngine.SetMetaClient(metaClient)
 	federatedQueryService := service.NewFederatedQueryService(systemServiceClient, metaClient)
 	federatedQueryService.SetProtectionGate(protectionGate)
+	trinoCallbacks := &trino.Callbacks{}
+	trinoDirectory := os.Getenv("DEVELOP_TRINO_CALLBACK_TLS_DIR")
+	if os.Getenv("DEVELOP_TRINO_CALLBACK_LISTEN") != "" {
+		federatedQueryService.SetTrinoCoordinator(trinoCallbacks, trinoDirectory)
+	}
 	log.Printf("✅ FederatedQueryService 初始化完成")
 
 	// 7. 算子发现与工作流校验服务（动态发现工作流引擎）
@@ -218,9 +223,8 @@ func main() {
 	serviceURL := commonConfig.BuildServiceURL(serviceHost, cfg.ServerAddr)
 	runtimeContext, stopRuntime := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopRuntime()
-	trinoCallbacks := &trino.Callbacks{}
 	go func() {
-		if err := trinoCallbacks.Serve(runtimeContext, os.Getenv("DEVELOP_TRINO_CALLBACK_LISTEN"), os.Getenv("DEVELOP_TRINO_CALLBACK_TLS_DIR")); err != nil {
+		if err := trinoCallbacks.Serve(runtimeContext, os.Getenv("DEVELOP_TRINO_CALLBACK_LISTEN"), trinoDirectory); err != nil {
 			log.Printf("Trino callback listener unavailable: %v", err)
 			stopRuntime()
 		}

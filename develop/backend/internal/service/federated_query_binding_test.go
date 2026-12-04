@@ -119,7 +119,7 @@ func TestFederatedAuthorizationSeparatesSelectedTargetActorAndSources(t *testing
 	actor.RuntimeEndpoint.Host = endpoint.Hostname()
 	actor.RuntimeEndpoint.Port, _ = strconv.Atoi(endpoint.Port())
 	client := commonClient.NewSystemServiceClient(server.URL, staticServiceTokenSource("addp_at_service"), server.Client())
-	binding, _, err := resolveFederatedRuntime(context.Background(), client, 7, 90)
+	binding, _, err := NewFederatedQueryService(client, nil).runtime(context.Background(), 7, 90)
 	if err != nil || binding.Target.ID != 90 || binding.Runtime.ID != 99 || binding.Audience != "spark" {
 		t.Fatalf("binding=%+v error=%v", binding, err)
 	}

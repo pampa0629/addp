@@ -5,18 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	engineselection "github.com/addp/common/engine/selection"
+	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/federatedquery"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/develop/backend/internal/models"
-	"github.com/addp/develop/backend/internal/protection"
+	"github.com/addp/develop/backend/internal/trino"
 	"github.com/google/uuid"
 )
 
@@ -24,6 +24,8 @@ type FederatedQueryService struct {
 	systemClient   *commonClient.SystemServiceClient
 	catalog        *federatedquery.Catalog
 	executeQuery   func(context.Context, uint, uint, uuid.UUID, int64, string, int, []uint) (*FederatedQueryResult, error)
+	trinoCallbacks *trino.Callbacks
+	trinoDirectory string
 	protectionGate interface {
 		BeginUnresolvedRead(context.Context, uint) (func(), error)
 	}
@@ -56,20 +58,25 @@ func NewFederatedQueryService(systemClient *commonClient.SystemServiceClient, me
 func (s *FederatedQueryService) runtime(
 	ctx context.Context, tenantID, runtimeEngineID uint,
 ) (*federatedquery.ExecutionBinding, plugin.FederatedQueryRuntimeProvider, error) {
-	if s == nil {
+	if s == nil || s.systemClient == nil || tenantID == 0 || runtimeEngineID == 0 {
 		return nil, nil, fmt.Errorf("联邦查询服务未正确初始化")
 	}
-	return resolveFederatedRuntime(ctx, s.systemClient, tenantID, runtimeEngineID)
-}
-
-func resolveFederatedRuntime(ctx context.Context, systemClient *commonClient.SystemServiceClient, tenantID, runtimeEngineID uint) (*federatedquery.ExecutionBinding, plugin.FederatedQueryRuntimeProvider, error) {
-	if systemClient == nil || tenantID == 0 || runtimeEngineID == 0 {
-		return nil, nil, fmt.Errorf("联邦查询服务未正确初始化")
-	}
-	descriptor, err := systemClient.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, runtimeEngineID)
+	descriptor, err := s.systemClient.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, runtimeEngineID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("获取联邦查询 Runtime 失败: %w", err)
 	}
+	if descriptor.EngineType == commonExecution.AudienceTrino {
+		coordinator, err := s.openTrino(tenantID, descriptor)
+		if err != nil {
+			return nil, nil, err
+		}
+		coordinator.Close()
+		return &federatedquery.ExecutionBinding{Target: descriptor, Runtime: descriptor, Audience: commonExecution.AudienceTrino, TargetEngineID: descriptor.ID}, nil, nil
+	}
+	return bindFederatedRuntime(ctx, s.systemClient, tenantID, descriptor)
+}
+
+func bindFederatedRuntime(ctx context.Context, systemClient *commonClient.SystemServiceClient, tenantID uint, descriptor *commonModels.EngineRuntimeDescriptor) (*federatedquery.ExecutionBinding, plugin.FederatedQueryRuntimeProvider, error) {
 	if !engineselection.IsAvailableForComputeEntrypoint(descriptor.AsEngine(), "query") {
 		return nil, nil, fmt.Errorf("联邦查询 Runtime 不可用")
 	}
@@ -107,12 +114,11 @@ func (s *FederatedQueryService) IsRuntime(ctx context.Context, tenantID, engineI
 func (s *FederatedQueryService) ReferencedEngineIDs(
 	ctx context.Context, tenantID, runtimeEngineID uint, query string,
 ) ([]uint, error) {
-	_, provider, err := s.runtime(ctx, tenantID, runtimeEngineID)
+	binding, err := s.FreezeBinding(ctx, tenantID, runtimeEngineID, query)
 	if err != nil {
 		return nil, err
 	}
-	ids, _, err := s.referencedSources(ctx, tenantID, runtimeEngineID, query, provider)
-	return ids, err
+	return binding.SourceEngineIDs, nil
 }
 
 func (s *FederatedQueryService) referencedSources(ctx context.Context, tenantID, runtimeEngineID uint, query string, provider plugin.FederatedQueryRuntimeProvider) ([]uint, *commonModels.EngineRuntimeDescriptor, error) {
@@ -150,6 +156,9 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 	binding, provider, err := s.runtime(ctx, tenantID, selectedID)
 	if err != nil {
 		return nil, err
+	}
+	if binding.Audience == commonExecution.AudienceTrino {
+		return s.freezeTrinoBinding(ctx, tenantID, binding.Target, query)
 	}
 	sources, native, err := s.referencedSources(ctx, tenantID, selectedID, query, provider)
 	if err != nil {
@@ -238,12 +247,15 @@ func (s *FederatedQueryService) ExecuteQuery(
 	limit int,
 	sampleCredential string,
 ) (*FederatedQueryResult, error) {
+	if executionID == uuid.Nil || authorizationID <= 0 {
+		return nil, fmt.Errorf("联邦查询 Execution Authorization 无效")
+	}
+	if frozen != nil && frozen.Audience == commonExecution.AudienceTrino {
+		return s.executeTrinoQuery(ctx, tenantID, frozen, executionID, authorizationID, query, timeout, limit, sampleCredential)
+	}
 	binding, provider, err := s.frozenRuntime(ctx, tenantID, frozen)
 	if err != nil {
 		return nil, err
-	}
-	if executionID == uuid.Nil || authorizationID <= 0 {
-		return nil, fmt.Errorf("联邦查询 Execution Authorization 无效")
 	}
 	for _, sourceID := range frozen.SourceEngineIDs {
 		if binding.TargetEngineID != 0 && sourceID == binding.TargetEngineID {
@@ -278,77 +290,12 @@ func (s *FederatedQueryService) ExecuteQuery(
 	}
 	var result *plugin.QueryResult
 	if preparer, ok := provider.(plugin.PreparedFederatedQueryProvider); ok || frozen.Iceberg != nil {
-		gate, ok := s.protectionGate.(interface {
-			BeginFederatedQuery(context.Context, uint, func(context.Context) (plugin.PreparedFederatedQuery, error)) (plugin.PreparedFederatedQuery, func(), error)
-		})
-		if !ok {
-			return nil, fmt.Errorf("%w: prepared federation gate unavailable", protection.ErrRequired)
-		}
-		prepared, finish, prepareErr := gate.BeginFederatedQuery(ctx, tenantID, func(ctx context.Context) (plugin.PreparedFederatedQuery, error) {
+		result, err = s.executePreparedFederation(ctx, tenantID, req, sampleCredential, func(ctx context.Context) (plugin.PreparedFederatedQuery, error) {
 			if frozen.Iceberg != nil {
 				return prepareIcebergQuery(query, limit, frozen, binding)
 			}
 			return preparer.PrepareFederatedQuery(ctx, plugin.ConnectionInfo(binding.Runtime.AsEngine().ConnectionInfo), req)
-		})
-		if prepareErr != nil {
-			return nil, prepareErr
-		}
-		defer finish()
-		readSet, err := prepared.ReadSet(ctx)
-		if err != nil || readSet == nil || len(readSet.Paths) == 0 {
-			return nil, plugin.ErrQueryReadSetUnresolved
-		}
-		versions := prepared.EngineVersions()
-		observation := commonClient.DevelopQueryReadRequest{
-			AuthorizationID: req.ExecutionAuthorizationID, ExecutionID: req.ExecutionID,
-
-			SourceVersions: make(map[string]string), ReadSet: readSet, SampleCredential: sampleCredential,
-		}
-		if req.TargetEngineID != 0 {
-			observation.EngineID = strconv.FormatUint(uint64(req.TargetEngineID), 10)
-			observation.EngineVersion = versions[req.TargetEngineID]
-		}
-		for _, path := range readSet.Paths {
-			observation.SourceVersions[strconv.FormatUint(uint64(path.EngineID), 10)] = versions[path.EngineID]
-		}
-		observe := func() (*commonClient.DevelopQueryReadObservation, error) {
-			decision, checkErr := observeSQLSourceRead(ctx, s.systemClient, tenantID, observation)
-			if errors.Is(checkErr, commonClient.ErrDevelopQueryReadDenied) {
-				checkErr = plugin.NewQueryError("develop.query.source_read_denied", checkErr)
-			}
-			return decision, checkErr
-		}
-		decision, err := observe()
-		if err != nil {
-			return nil, err
-		}
-		executeCtx, cancel := context.WithDeadline(ctx, decision.ExpiresAt)
-		if native, ok := prepared.(*icebergQuery); ok {
-			proof, proofErr := sqlSourceReadProof(ctx, tenantID, observation)
-			if proofErr != nil {
-				cancel()
-				return nil, proofErr
-			}
-			native.read = func(ctx context.Context, version *plugin.IcebergReadVersion, offset, size int) (*commonClient.IcebergPage, error) {
-				system := s.systemClient.WithTenantID(tenantID)
-				ref, err := system.IssueIcebergRead(ctx, tenantID, commonClient.IcebergReadIntent{ExecutionID: req.ExecutionID, RuntimeEngineID: binding.Runtime.ID, EngineVersion: frozen.Iceberg.EngineVersion, Target: frozen.Iceberg.Target, TableUUID: frozen.Iceberg.TableUUID, Version: version, Develop: &proof})
-				if err != nil {
-					return nil, err
-				}
-				return system.FetchIcebergPage(ctx, tenantID, binding.Runtime, commonClient.IcebergPageRequest{IcebergReadReference: *ref, Offset: offset, Limit: size})
-			}
-		}
-		result, err = prepared.Execute(executeCtx)
-		cancel()
-		if errors.Is(err, commonClient.ErrManagerPreviewReadDenied) {
-			err = plugin.NewQueryError("develop.query.source_read_denied", err)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if _, err := observe(); err != nil {
-			return nil, err
-		}
+		}, binding.Runtime)
 	} else {
 		finish, gateErr := s.protectionGate.BeginUnresolvedRead(ctx, tenantID)
 		if gateErr != nil {
@@ -360,13 +307,17 @@ func (s *FederatedQueryService) ExecuteQuery(
 	if err != nil {
 		return nil, err
 	}
+	return federatedResult(result, start), nil
+}
+
+func federatedResult(result *plugin.QueryResult, start time.Time) *FederatedQueryResult {
 	rows := result.Rows
 	if rows == nil {
 		rows = []map[string]interface{}{}
 	}
 	return &FederatedQueryResult{
 		Columns: result.Columns, Fields: result.Fields, Rows: rows, RowCount: len(rows), ExecutionTimeMs: time.Since(start).Milliseconds(),
-	}, nil
+	}
 }
 
 func (s *FederatedQueryService) CandidateQueries(ctx context.Context, tenantID, targetID uint, sources []DataSource) ([]federatedquery.Candidate, error) {
@@ -385,6 +336,9 @@ func (s *FederatedQueryService) GetSources(ctx context.Context, tenantID, runtim
 	_, provider, err := s.runtime(ctx, tenantID, runtimeEngineID)
 	if err != nil {
 		return nil, err
+	}
+	if provider == nil {
+		return nil, plugin.ErrQueryReadSetUnresolved
 	}
 	return s.catalog.Sources(ctx, tenantID, runtimeEngineID, provider)
 }

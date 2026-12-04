@@ -1,0 +1,92 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/models"
+	"github.com/addp/develop/backend/internal/protection"
+)
+
+func (s *FederatedQueryService) executePreparedFederation(
+	ctx context.Context, tenantID uint, req plugin.FederatedQueryRequest, sampleCredential string,
+	prepare func(context.Context) (plugin.PreparedFederatedQuery, error), actor *models.EngineRuntimeDescriptor,
+) (*plugin.QueryResult, error) {
+	gate, ok := s.protectionGate.(interface {
+		BeginFederatedQuery(context.Context, uint, func(context.Context) (plugin.PreparedFederatedQuery, error)) (plugin.PreparedFederatedQuery, func(), error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("%w: prepared federation gate unavailable", protection.ErrRequired)
+	}
+	prepared, finish, err := gate.BeginFederatedQuery(ctx, tenantID, prepare)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	readSet, err := prepared.ReadSet(ctx)
+	if err != nil || readSet == nil || len(readSet.Paths) == 0 {
+		return nil, plugin.ErrQueryReadSetUnresolved
+	}
+	versions := prepared.EngineVersions()
+	observation := client.DevelopQueryReadRequest{
+		AuthorizationID: req.ExecutionAuthorizationID, ExecutionID: req.ExecutionID,
+		SourceVersions: make(map[string]string), ReadSet: readSet, SampleCredential: sampleCredential,
+	}
+	if req.TargetEngineID != 0 {
+		observation.EngineID = strconv.FormatUint(uint64(req.TargetEngineID), 10)
+		observation.EngineVersion = versions[req.TargetEngineID]
+	}
+	for _, path := range readSet.Paths {
+		id := strconv.FormatUint(uint64(path.EngineID), 10)
+		observation.SourceVersions[id] = versions[path.EngineID]
+	}
+	if native, ok := prepared.(*trinoQuery); ok {
+		observation.TrinoSources = native.sourceBindings
+	}
+	observe := func() (*client.DevelopQueryReadObservation, error) {
+		decision, err := observeSQLSourceRead(ctx, s.systemClient, tenantID, observation)
+		if errors.Is(err, client.ErrDevelopQueryReadDenied) {
+			err = plugin.NewQueryError("develop.query.source_read_denied", err)
+		}
+		return decision, err
+	}
+	decision, err := observe()
+	if err != nil {
+		return nil, err
+	}
+
+	if native, ok := prepared.(*icebergQuery); ok {
+		proof, err := sqlSourceReadProof(ctx, tenantID, observation)
+		if err != nil {
+			return nil, err
+		}
+		native.read = func(ctx context.Context, version *plugin.IcebergReadVersion, offset, size int) (*client.IcebergPage, error) {
+			system := s.systemClient.WithTenantID(tenantID)
+			ref, err := system.IssueIcebergRead(ctx, tenantID, client.IcebergReadIntent{
+				ExecutionID: req.ExecutionID, RuntimeEngineID: actor.ID, EngineVersion: native.table.EngineVersion,
+				Target: native.table.Target, TableUUID: native.table.TableUUID, Version: version, Develop: &proof,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return system.FetchIcebergPage(ctx, tenantID, actor, client.IcebergPageRequest{IcebergReadReference: *ref, Offset: offset, Limit: size})
+		}
+	}
+	executeCtx, cancel := context.WithDeadline(ctx, decision.ExpiresAt)
+	defer cancel()
+	result, err := prepared.Execute(executeCtx)
+	if errors.Is(err, client.ErrManagerPreviewReadDenied) {
+		err = plugin.NewQueryError("develop.query.source_read_denied", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := observe(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

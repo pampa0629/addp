@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import secrets
@@ -19,6 +20,7 @@ import uuid
 TRINO = "trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1"
 POSTGRES = "postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c"
 MYSQL = "mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"
+GO_COMPILER = "golang:1.24@sha256:d2d2bc1c84f7e60d7d2438a3836ae7d0c847f4888464e7ec9ba3a1339a1ee804"
 PYTHON = "python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89"
 ADMIN = "fixture-admin-only"
 READER = "fixture-reader-only"
@@ -573,12 +575,43 @@ class Probe:
         save_json(registration, {"endpoint": "https://127.0.0.1:8443",
                                  "certificate_sha256": hashlib.sha256(certificate).hexdigest()})
         approved = "/proof/coordinators/7/21/1"
-        subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
-                        "--network", "container:" + container, *mounts,
-                        "-v", f"{self.directory / 'sources.json'}:{approved}/sources.json:ro",
-                        "-v", f"{registration}:{approved}/coordinator.json:ro",
-                        "-v", f"{binary}:/probe:ro", "-v", f"{self.output}:/evidence", PYTHON,
+        run_probe = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                     "--network", "container:" + container, *mounts,
+                     "-v", f"{self.directory / 'sources.json'}:{approved}/sources.json:ro",
+                     "-v", f"{registration}:{approved}/coordinator.json:ro",
+                     "-v", f"{self.output}:/evidence"]
+        subprocess.run([*run_probe, "-v", f"{binary}:/probe:ro", PYTHON,
                         "/probe", "-test.run", "^TestNativeCoordinatorCallback$", "-test.v"], check=True, timeout=90)
+        root = package.parents[3]
+        develop_binary = self.build_linux_test(root, "develop/backend", "./internal/service", "develop-trino-test")
+        system_binary = self.build_linux_test(root, "system/backend", "./internal/engineaccess", "system-trino-test")
+        state = self.directory / "authority-state"
+        state.mkdir(mode=0o700)
+        subprocess.run([*run_probe, "-v", f"{develop_binary}:/develop-probe:ro",
+                        "-v", f"{system_binary}:/system-probe:ro", "-v", f"{state}:/state",
+                        "-e", f"ADDP_TRINO_PROJECTION_DSN=postgres://postgres:{ADMIN}@postgres:5432/addp_test?sslmode=disable",
+                        "-e", f"ADDP_TRINO_SYSTEM_TEST_DSN=postgres://postgres:{ADMIN}@pg-twin:5432/addp_test?sslmode=disable",
+                        "-v", f"{Path(__file__).resolve()}:/probe.py:ro", PYTHON,
+                        "python", "/probe.py", "--develop-authority"], check=True, timeout=260)
+
+    def build_linux_test(self, root, module, package, name):
+        binary = self.directory / name
+        build = ["go", "test", "-c", "-tags", "trino_admission,netgo,osusergo", "-ldflags",
+                 "-linkmode=external -extldflags=-static", "-o"]
+        build_env = {**os.environ, "CGO_ENABLED": "1", "GOWORK": "off"}
+        if platform.system() == "Linux":
+            subprocess.run([*build, str(binary), package], check=True,
+                           timeout=300, cwd=root / module, env=build_env)
+        else:
+            module_cache = subprocess.check_output(["go", "env", "GOMODCACHE"], text=True, timeout=10).strip()
+            cache = subprocess.check_output(["go", "env", "GOCACHE"], text=True, timeout=10).strip()
+            subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                            "-v", f"{root}:/source:ro", "-v", f"{module_cache}:/deps:ro",
+                            "-v", f"{cache}:/cache", "-v", f"{self.directory}:/work", "-w", "/source/" + module,
+                            "-e", "GOMODCACHE=/deps", "-e", "GOWORK=off", "-e", "GOCACHE=/cache",
+                            "-e", "CGO_ENABLED=1", GO_COMPILER, *build, "/work/" + binary.name, package],
+                           check=True, timeout=420)
+        return binary
 
     def cleanup(self):
         self.compose("down", "--volumes", "--remove-orphans", capture_output=True)
@@ -618,8 +651,27 @@ def main():
                 probe.cleanup()
 
 
+def verify_develop_authority():
+    state = Path("/state")
+    with subprocess.Popen(["/system-probe", "-test.run", "^TestTrinoSourceAuthority$", "-test.v"]) as system:
+        try:
+            deadline = time.monotonic() + 130
+            while not (state / "identity.json").exists():
+                assert system.poll() is None, "System source authority exited before readiness"
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("System source authority did not become ready")
+                time.sleep(0.2)
+            subprocess.run(["/develop-probe", "-test.run", "^TestTrinoDevelopPreparedFederation$", "-test.v"],
+                           check=True, timeout=105)
+        finally:
+            (state / "done").touch()
+            assert system.wait(timeout=12) == 0, "System source authority gate failed"
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--policy"]:
         http.server.ThreadingHTTPServer(("0.0.0.0", 8081), Policy).serve_forever()
+    elif sys.argv[1:] == ["--develop-authority"]:
+        verify_develop_authority()
     else:
         main()
