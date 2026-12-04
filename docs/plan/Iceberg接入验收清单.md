@@ -10,7 +10,7 @@
 | warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
 | 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
 | 两个 Catalog 争用一个范围 | 在同租户、同存储引擎和同桶上拒绝相同或祖先、后代前缀。兄弟前缀可分别绑定 | Common 已覆盖边界；System PostgreSQL 已验证重叠并发注册仅一方成功，兄弟前缀独立注册 |
-| 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 Hosted 已验证冲突保留原 Grant，显式撤销后可重新绑定。Hosted 还发现绑定前的普通 MinIO 单分片预览未随原 Grant 一起停用，见下方记录 |
+| 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 Hosted 已验证冲突保留原 Grant，显式撤销后可重新绑定。Hosted 复验已确认普通 MinIO 单文件 Parquet 预览在绑定前随原 Grant 撤销立即拒绝，相邻独立 Grant 可用 |
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
 | 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | Meta PostgreSQL 已验证新快照保留授权边界、同名重建改变边界。System PostgreSQL、MySQL 均已验证旧 Grant 无法读取新表；Common 拒绝过期快照和缺失元数据。Manager 与 Develop 的入口回归覆盖固定快照分页，经过 Gateway 的现场验收待执行 |
@@ -66,11 +66,17 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 [Hosted 47154775135](https://github.com/pampa0629/addp/actions/runs/47154775135/job/144425706962) 在提交 `ccb1c880e` 上通过完整接入场景。原分片扫描执行为 `ce73daa2-e589-45e0-b0d5-65819e1c6216`，原 Grant 为 `9bf1b9c9-cfa0-4d22-8040-8011b54e4fac`。普通用户在尝试接入前、System 返回冲突后各读回同样的 41 行。管理员在 System 页面按名称选择 `IcebergMinIO`，表单提交的 ID 与该实例一致。首次提交返回 HTTP 409，页面给出冲突分片路径，System 没有登记 Catalog。
 
-**绑定前的权限差异仍待处理。** 管理员显式撤销原 Grant 后，System 对该分片的精确读取授权检查返回 HTTP 403，但此时 warehouse 尚未绑定，Manager 普通 MinIO 单分片预览仍返回 HTTP 200 和 41 行。只读代码核对显示该类预览目前走通用文件读取路径。当前证据限于这个普通 MinIO Parquet 单分片和 Manager 预览。
+**原始失败证据。** 管理员显式撤销原 Grant 后，System 对该分片的精确读取授权检查返回 HTTP 403，但此时 warehouse 尚未绑定，Manager 普通 MinIO 单分片预览仍返回 HTTP 200 和 41 行。只读代码核对显示该类预览目前走通用文件读取路径。当前证据限于这个普通 MinIO Parquet 单分片和 Manager 预览。
 
 撤销后使用同一表单重提，System 返回 HTTP 201。Meta 完成 MinIO 整桶重扫 `06ecb835-ced9-4f87-889e-338485166920` 和 Catalog 扫描 `ec75d1ea-533e-44a0-a347-7ebc547f3eaa`。旧分片退出有效 DataItem 清单，原预览地址返回 HTTP 404，无数据行。邻接前缀的两个 Parquet DataItem 指纹保持一致。Catalog 只登记了 `science.observations`，表 UUID 为 `62b27f1a-2ec0-4ff2-9a35-b641b5e07149`。
 
 独立签发逻辑表 Grant 后，普通用户在 Manager 预览 20 行，DuckDB 和 Spark 分别读回全部 41 行。撤销逻辑表 Grant 后，下一页和两次新查询均被拒绝。专用资源清理通过，Infra 零残留。[原始回执](https://github.com/pampa0629/addp/actions/runs/47154775135/artifacts/15757536487)
+
+#### MinIO 单分片撤权复验
+
+[Hosted 47236348371](https://github.com/pampa0629/addp/actions/runs/47236348371/job/144716411511) 在提交 `03919b9cb` 上通过。Meta 扫描执行 `5f346b57-a034-4823-966c-a353c9048a90` 登记原分片。普通用户在签发 Grant 前请求 Manager 预览返回 HTTP 404，有 Grant 时读取 41 行，首次注册冲突后仍读取 41 行。管理员撤销原 Grant `04b115b0-3b83-47ea-884a-9b7478571034` 后，System 当前源授权检查返回 HTTP 403。此时 Warehouse 尚未绑定，Manager 原分片预览立即返回 HTTP 404，无数据行。相邻的 `warehouse-neighbor/sales.parquet` 持有独立 Grant `661ae555-5df8-4593-afaa-36dcdc611b51`，在原分片撤权后和接入重扫后均读回预期的 1 行。
+
+再次注册返回 HTTP 201，重扫后原分片地址仍无内容。新签发逻辑表 Grant 后，Manager 预览首屏 20 行，DuckDB 和 Spark 均读回 41 行，逻辑表撤权后的下一页和两次新查询被拒绝。Hosted 清理通过，Infra 零残留。覆盖入口为 Manager 的单文件 Parquet 预览。[原始回执](https://github.com/pampa0629/addp/actions/runs/47236348371/artifacts/15791740673)
 
 [首轮 Hosted 47118254079](https://github.com/pampa0629/addp/actions/runs/47118254079/job/144295047418) 已完成精确物理分片扫描、原 Grant 签发和普通用户的 41 行读回。管理员浏览器步骤整体超时，未取得接入冲突或重试成功回执。
 
