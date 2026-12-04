@@ -47,15 +47,19 @@ func TestMySQLIAMFoundation(t *testing.T) {
 	}
 	t.Cleanup(func() { pool.Close() })
 
-	// Build revision 6 with its original DDL before testing an upgrade.
+	// Build revision 6 with the native MySQL definitions before testing an upgrade.
 	applyDDL := func(conn *gorm.DB, files ...string) error {
 		for _, file := range files {
 			ddl, err := mysqlIAMFoundationSQL.ReadFile("mysql_iam/" + file)
 			if err != nil {
 				return err
 			}
-			if err := conn.Exec(string(ddl)).Error; err != nil {
-				return err
+			statement, err := database.RenderMySQLDDL(conn, string(ddl))
+			if err != nil {
+				return fmt.Errorf("render historical IAM migration %s: %w", file, err)
+			}
+			if err := conn.Exec(statement).Error; err != nil {
+				return fmt.Errorf("apply historical IAM migration %s: %w", file, err)
 			}
 		}
 		return nil
