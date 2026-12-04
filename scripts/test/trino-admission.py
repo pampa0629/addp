@@ -967,21 +967,27 @@ def online(action):
     reports = {"run": "trino-workbench", "denied": "trino-workbench-denied",
                "rotation-blocked": "trino-rotation-blocked", "rotation-recovered": "trino-rotation-recovered"}
     report = output / (reports[action] + ".json")
+    def read_log(command, statement):
+        try:
+            return json.loads(probe.sql(command, statement))
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"{command[0]} content-read log query failed: {error.stderr.strip()}") from None
+
     def source_reads():
         return {
-            "postgresql": json.loads(probe.sql(PG_SQL, """
-                SELECT COALESCE(json_object_agg(address, reads), '{}'::json) FROM (
-                  SELECT COALESCE(NULLIF(entry::json->>'remote_host', ''), 'unknown') AS address, count(*) AS reads
+            "postgresql": read_log(PG_SQL, """
+                SELECT COALESCE(json_object_agg(address, read_count), '{}'::json) FROM (
+                  SELECT COALESCE(NULLIF(entry::json->>'remote_host', ''), 'unknown') AS address, count(*) AS read_count
                   FROM regexp_split_to_table(pg_read_file(pg_current_logfile('jsonlog')), chr(10)) entry
                   WHERE CASE WHEN entry <> '' THEN entry::json->>'user'='reader'
                     AND entry::json->>'message' LIKE 'execute % FROM ONLY %orders%' ELSE false END
                   GROUP BY address
                 ) source_reads
-            """)),
-            "mysql": json.loads(probe.sql(MY_SQL, """
-                SELECT COALESCE(JSON_OBJECTAGG(address, reads), JSON_OBJECT()) FROM (
+            """),
+            "mysql": read_log(MY_SQL, """
+                SELECT COALESCE(JSON_OBJECTAGG(address, read_count), JSON_OBJECT()) FROM (
                   SELECT COALESCE(NULLIF(SUBSTRING_INDEX(SUBSTRING_INDEX(user_host,'[',-1),']',1),''),'unknown') AS address,
-                         count(*) AS reads
+                         count(*) AS read_count
                   FROM mysql.general_log
                   WHERE SUBSTRING_INDEX(user_host,'[',1)='reader' AND command_type IN ('Query','Execute')
                     AND lower(convert(argument using utf8mb4)) regexp
@@ -990,7 +996,7 @@ def online(action):
                     AND lower(convert(argument using utf8mb4)) NOT LIKE '%where 1=0%'
                   GROUP BY address
                 ) source_reads
-            """)),
+            """),
         }
     before = source_reads()
     subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/readonly-sql-consumer-flow.spec.js",
