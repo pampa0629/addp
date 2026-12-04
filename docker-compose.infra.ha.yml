@@ -253,7 +253,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "${KAFKA_CONNECT_SECONDARY_PORT:-18084}:8083"
+      - "127.0.0.1:${KAFKA_CONNECT_SECONDARY_PORT:-18084}:8083"
     networks:
       - addp-network
     restart: unless-stopped

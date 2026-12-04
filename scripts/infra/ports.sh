@@ -226,7 +226,7 @@ addp_infra_apply_endpoints() {
     unset MEILISEARCH_URL MEILISEARCH_URL_LOCAL
   fi
   export INFRA_KAFKA_BOOTSTRAP_SERVERS="${host}:${INFRA_KAFKA_PORT}"
-  export KAFKA_CONNECT_URL="http://${host}:${KAFKA_CONNECT_PORT}"
+  export KAFKA_CONNECT_URL="http://127.0.0.1:${KAFKA_CONNECT_PORT}"
   export KAFKA_CONNECT_METRICS_URL="http://127.0.0.1:${KAFKA_CONNECT_JOLOKIA_PORT}"
 }
 

@@ -69,7 +69,7 @@ docker() {
         addp-minio:9001/tcp) echo '0.0.0.0:19001' ;;
         addp-meilisearch:7700/tcp) echo '0.0.0.0:17700' ;;
         addp-redpanda:9092/tcp) echo '0.0.0.0:19092' ;;
-        addp-kafka-connect:8083/tcp) echo '0.0.0.0:18083' ;;
+        addp-kafka-connect:8083/tcp) echo '127.0.0.1:18083' ;;
         addp-kafka-connect:8778/tcp) echo '127.0.0.1:28778' ;;
         *) return 1 ;;
       esac
@@ -97,6 +97,7 @@ addp_infra_resolve_ports >/dev/null
 [ "$MEILISEARCH_PORT" = 17700 ]
 [ "$INFRA_KAFKA_BOOTSTRAP_SERVERS" = localhost:19092 ]
 [ "$KAFKA_CONNECT_METRICS_URL" = http://127.0.0.1:18778 ]
+[ "$KAFKA_CONNECT_URL" = http://127.0.0.1:18083 ]
 if addp_infra_ready; then
   echo 'missing containers were incorrectly considered ready' >&2
   exit 1
