@@ -78,10 +78,10 @@ func installMySQLIAMCatalogThrough34(tx *gorm.DB, from int64) error {
 			return err
 		}
 		if err := tx.Exec(`INSERT INTO oauth_clients (client_id,display_name,client_type,redirect_uris,grant_types,response_types,
-		allowed_scopes,allowed_audiences,token_endpoint_auth_method)
+		allowed_scopes,allowed_audiences,token_endpoint_auth_method,request_uris)
 		VALUES ('addp-cli','ADDP CLI','public',JSON_ARRAY('http://127.0.0.1/callback'),
 		JSON_ARRAY('authorization_code','refresh_token','urn:ietf:params:oauth:grant-type:device_code'),
-		JSON_ARRAY('code'),JSON_ARRAY('addp.api'),JSON_ARRAY('addp.api'),'none')`).Error; err != nil {
+		JSON_ARRAY('code'),JSON_ARRAY('addp.api'),JSON_ARRAY('addp.api'),'none',JSON_ARRAY())`).Error; err != nil {
 			return err
 		}
 	}
@@ -265,9 +265,9 @@ func installMySQLCatalogRevision(tx *gorm.DB, release []byte) error {
 			return fmt.Errorf("install service principal %s: %w", service.ID, err)
 		}
 		if err := tx.Exec(`INSERT INTO oauth_clients (client_id,display_name,client_type,redirect_uris,grant_types,response_types,
-			allowed_scopes,allowed_audiences,token_endpoint_auth_method,status,service_principal_id)
+			allowed_scopes,allowed_audiences,token_endpoint_auth_method,status,service_principal_id,request_uris)
 			VALUES (?,?,'confidential',JSON_ARRAY(),JSON_ARRAY('client_credentials'),JSON_ARRAY(),JSON_ARRAY('addp.api'),
-			JSON_ARRAY('addp.api'),'client_secret_basic','disabled',?)`, service.ID, service.DisplayName, id).Error; err != nil {
+			JSON_ARRAY('addp.api'),'client_secret_basic','disabled',?,JSON_ARRAY())`, service.ID, service.DisplayName, id).Error; err != nil {
 			return fmt.Errorf("install service client %s: %w", service.ID, err)
 		}
 		if service.Role != "" {

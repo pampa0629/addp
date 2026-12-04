@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS engines (
     tenant_id BIGINT,
     name VARCHAR(255) NOT NULL,
     engine_type LONGTEXT NOT NULL,
-    engine_origin LONGTEXT NOT NULL DEFAULT ('general'),
+    engine_origin LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT ('general'){{end}},
     connection_info JSON NOT NULL,
     description LONGTEXT,
     created_by BIGINT,
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS engines (
     deleted_by BIGINT,
     restored_at DATETIME(6),
     restored_by BIGINT,
-    server_version LONGTEXT NOT NULL DEFAULT (''),
+    server_version LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
     server_version_checked_at DATETIME(6),
     active_address BINARY(32) GENERATED ALWAYS AS (
         IF(lifecycle_state = 'deleted', NULL,

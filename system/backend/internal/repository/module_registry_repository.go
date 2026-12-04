@@ -148,7 +148,8 @@ func (r *ModuleRegistryRepository) Register(req *models.ModuleRegistrationReques
 	if err != nil {
 		return false, err
 	}
-	hostNodeIPs, err := marshalRegistryJSON(req.HostNodeIPs)
+	addresses := append([]string{}, req.HostNodeIPs...)
+	hostNodeIPs, err := marshalRegistryJSON(addresses)
 	if err != nil {
 		return false, err
 	}
@@ -194,7 +195,7 @@ func (r *ModuleRegistryRepository) Register(req *models.ModuleRegistrationReques
 			ModuleURL: req.ModuleURL, HealthCheckURL: req.HealthCheckURL,
 			RegisteredHost: registeredHost(req.ModuleURL, req.HealthCheckURL),
 			HostNodeName:   req.HostNodeName, RuntimeHostname: req.RuntimeHostname,
-			HostNodeIPs: req.HostNodeIPs,
+			HostNodeIPs: addresses,
 			Status:      models.ModuleRuntimeStatusUp, LastHeartbeat: now, LeaseExpiresAt: now.Add(leaseDuration),
 			ProcessStartedAt: &req.ProcessStartedAt,
 			Metadata:         metadata, RegisteredAt: now,

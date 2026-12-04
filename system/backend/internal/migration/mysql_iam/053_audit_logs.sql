@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     user_agent LONGTEXT,
     entity_type LONGTEXT,
     entity_id LONGTEXT,
-    details JSON NOT NULL DEFAULT (JSON_OBJECT()),
+    details JSON NOT NULL{{if .NativeMySQL}} DEFAULT (JSON_OBJECT()){{end}},
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     KEY idx_audit_logs_created (created_at DESC, id DESC),
     KEY idx_audit_logs_tenant_created (tenant_id, created_at DESC, id DESC),

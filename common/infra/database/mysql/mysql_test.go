@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/addp/common/infra/database"
-	dialect "gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -18,7 +17,7 @@ func TestConnectionConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed := value.(*dialect.Dialector).DSNConfig
+	parsed := value.(*platformDialector).DSNConfig
 	if parsed.Addr != "[::1]:3306" || parsed.Passwd != cfg.Password || parsed.DBName != cfg.DBName ||
 		parsed.TLSConfig != "true" || parsed.Timeout != cfg.ConnectTimeout || parsed.Loc.String() != "Asia/Tokyo" {
 		t.Fatal("platform MySQL connection settings changed")

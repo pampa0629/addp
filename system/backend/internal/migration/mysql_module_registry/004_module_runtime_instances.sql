@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS module_runtime_instances (
     registered_host VARCHAR(255) NOT NULL DEFAULT '',
     host_node_name VARCHAR(255) NOT NULL DEFAULT '',
     runtime_hostname VARCHAR(255) NOT NULL DEFAULT '',
-    host_node_ips JSON NOT NULL DEFAULT (JSON_ARRAY()) CHECK (JSON_TYPE(host_node_ips) = 'ARRAY'),
+    host_node_ips JSON NOT NULL{{if .NativeMySQL}} DEFAULT (JSON_ARRAY()){{end}} CHECK (JSON_TYPE(host_node_ips) = 'ARRAY'),
     declared_node_id VARCHAR(36) NOT NULL DEFAULT '',
     registration_client_id VARCHAR(100) NOT NULL DEFAULT '',
     process_metrics JSON,

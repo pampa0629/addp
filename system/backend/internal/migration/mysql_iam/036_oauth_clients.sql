@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
     token_endpoint_auth_method VARCHAR(32) NOT NULL,
     jwks_uri LONGTEXT,
     jwks JSON,
-    request_uris JSON NOT NULL DEFAULT (JSON_ARRAY()),
+    request_uris JSON NOT NULL{{if .NativeMySQL}} DEFAULT (JSON_ARRAY()){{end}},
     id_token_signed_response_alg LONGTEXT,
     status VARCHAR(16) NOT NULL DEFAULT 'active',
     service_principal_id BIGINT UNIQUE,

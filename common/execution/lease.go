@@ -8,7 +8,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
-	platformmysql "github.com/addp/common/infra/database/mysql"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -161,7 +161,7 @@ func lockQueueRows(query *gorm.DB, orderColumn string, limit int) ([]TaskExecuti
 	lock := clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}
 	order := orderColumn + " ASC, id ASC"
 	var items []TaskExecution
-	if !platformmysql.IsOceanBase(query) {
+	if !database.IsOceanBase(query) {
 		err := query.Order(order).Limit(limit).Clauses(lock).Find(&items).Error
 		return items, err
 	}

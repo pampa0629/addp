@@ -49,12 +49,16 @@ func Dialector(cfg database.Config) (gorm.Dialector, error) {
 		"time_zone":             "'" + zone + "'",
 		"transaction_isolation": "'READ-COMMITTED'",
 	}
-	return dialect.New(dialect.Config{DSNConfig: connection}), nil
+	return &platformDialector{Dialector: &dialect.Dialector{Config: &dialect.Config{
+		DSN: connection.FormatDSN(), DSNConfig: connection,
+	}}}, nil
 }
 
-// IsOceanBase uses the version negotiated when the MySQL driver opened the
-// connection. The lookup does not issue a query in the claim transaction.
-func IsOceanBase(db *gorm.DB) bool {
-	d, ok := db.Dialector.(*dialect.Dialector)
-	return ok && strings.Contains(d.ServerVersion, "-OceanBase_")
+type platformDialector struct {
+	*dialect.Dialector
+}
+
+// IsOceanBase uses the server version negotiated during driver initialization.
+func (d *platformDialector) IsOceanBase() bool {
+	return strings.Contains(d.ServerVersion, "-OceanBase_")
 }

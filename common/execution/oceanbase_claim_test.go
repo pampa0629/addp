@@ -38,7 +38,7 @@ func TestOceanBaseClaimSkipsLockedHead(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { pool.Close() })
-		if !platformmysql.IsOceanBase(db) {
+		if !database.IsOceanBase(db) {
 			t.Fatal("expected OceanBase")
 		}
 		return db

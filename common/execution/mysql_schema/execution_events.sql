@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS common.execution_events (
     occurred_at DATETIME(6) NOT NULL,
     kind VARCHAR(20) NOT NULL CHECK (kind IN ('started','progress','completed','failed','cancelled','timeout','truncated')),
     step_id VARCHAR(128) NOT NULL DEFAULT '',
-    counters JSON NOT NULL DEFAULT (JSON_OBJECT()),
+    counters JSON NOT NULL{{if .NativeMySQL}} DEFAULT (JSON_OBJECT()){{end}},
     FOREIGN KEY (execution_id) REFERENCES common.task_executions(execution_id) ON DELETE CASCADE,
     KEY idx_execution_events_cursor (tenant_id, execution_id, id),
     KEY idx_execution_events_attempt_day (execution_id, attempt, occurred_at),

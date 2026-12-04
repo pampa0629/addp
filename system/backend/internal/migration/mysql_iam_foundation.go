@@ -9,6 +9,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/schema"
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
@@ -194,7 +195,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				triggers = append(triggers, string(ddl))
 				continue
 			}
-			if err := conn.Exec(string(ddl)).Error; err != nil {
+			statement, err := database.RenderMySQLDDL(conn, string(ddl))
+			if err != nil {
+				return fmt.Errorf("render System MySQL migration %s/%s: %w", directory, migration.Name(), err)
+			}
+			if err := conn.Exec(statement).Error; err != nil {
 				return fmt.Errorf("apply System MySQL migration %s/%s: %w", directory, migration.Name(), err)
 			}
 		}

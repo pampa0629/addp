@@ -44,8 +44,9 @@ elif args[0] == "inspect":
             docker.chmod(0o700)
             go = work / "go"
             go.write_text("#!/bin/sh\n"
-                          "test \"$GOOS/$GOARCH:$CGO_ENABLED:$GOWORK:$1:$2:$3:$5\" = "
-                          "'linux/arm64:0:off:test:-c:-o:./execution' && touch \"$4\"\n")
+                          "test \"$GOOS/$GOARCH:$CGO_ENABLED:$GOWORK:$1:$2:$3\" = "
+                          "'linux/arm64:0:off:test:-c:-o' || exit 13\n"
+                          "case \"$5\" in ./schema|./execution) touch \"$4\" ;; *) exit 14 ;; esac\n")
             go.chmod(0o700)
             calls = work / "docker-calls.jsonl"
             result = subprocess.run(
@@ -89,7 +90,7 @@ sql() {
         echo Asia/Shanghai
     else
         test "$*" = '0 root@addp_platform '
-        cat >"$work/tenant.sql"
+        cat >>"$work/tenant.sql"
     fi
 }
 sleep() {
@@ -100,6 +101,14 @@ sleep() {
 docker() {
     printf '%s\\n' "$*" >>"$work/docker.txt"
     case "$*" in
+        *'-test.run ^TestOceanBaseCommonInstallation$'*)
+            test -n "${ADDP_DATABASE_DEPLOY_PASSWORD:-}" && test -z "${ADDP_DATABASE_RUNTIME_PASSWORD:-}"
+            printf -- '--- PASS: TestOceanBaseCommonInstallation (0.01s)\\n'
+            ;;
+        *'-test.run ^TestOceanBaseCommonRuntime$'*)
+            test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
+            printf -- '--- PASS: TestOceanBaseCommonRuntime (0.01s)\\n'
+            ;;
         *'-test.run ^TestOceanBaseClaimSkipsLockedHead$'*)
             test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
             if [[ "$result" == SKIP ]]; then result=SKIP; else result=PASS; fi
@@ -111,8 +120,11 @@ docker() {
         for result in ("PASS", "SKIP", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
+                env = os.environ.copy()
+                env.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)
+                env.pop("ADDP_DATABASE_RUNTIME_PASSWORD", None)
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "claim", ROOT, work, result],
-                                     text=True, capture_output=True)
+                                     text=True, capture_output=True, env=env)
                 self.assertEqual(run.returncode == 0, result in ("PASS", "RETRY"), run.stderr)
                 system_sql = (work / "sys.sql").read_text()
                 self.assertIn("SET SESSION ob_query_timeout=100000000;", system_sql)
@@ -142,13 +154,26 @@ docker() {
                     self.assertEqual(queries, ["0", "1", "1", "2"])
                 self.assertEqual(timezones, [f"192.0.2.{node}\tAsia/Shanghai" for node in (10, 11, 12)])
                 sql = (work / "tenant.sql").read_text()
-                definition = (ROOT / "common/execution/mysql_schema/task_executions.sql").read_text()
-                self.assertIn(definition, sql)
+                self.assertIn("CREATE DATABASE common;", sql)
+                self.assertNotIn("CREATE TABLE IF NOT EXISTS common.task_executions", sql)
+                self.assertIn("GRANT ALL ON common.* TO 'addp_common_deploy'@'192.0.2.10';", sql)
+                self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'192.0.2.10';", sql)
                 self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'192.0.2.10';", sql)
-                calls = (work / "docker.txt").read_text()
-                self.assertIn("ADDP_TEST_OB_FIRST=192.0.2.10 -e ADDP_TEST_OB_SECOND=192.0.2.11", calls)
-                self.assertIn("ADDP_DATABASE_RUNTIME_PASSWORD first-observer /root/platform-ob/oceanbase-claim.test", calls)
-                self.assertNotIn("ADDP_DATABASE_DEPLOY_", calls)
+                calls = (work / "docker.txt").read_text().splitlines()
+                common_calls = [call for call in calls if "ADDP_TEST_OCEANBASE_COMMON_PHASE=" in call]
+                self.assertEqual(len(common_calls), 4)
+                for phase, call in zip(("interrupt", "pending", "prepare", "ready"), common_calls, strict=True):
+                    self.assertIn(f"ADDP_TEST_OCEANBASE_COMMON_PHASE={phase}", call)
+                    if phase in ("interrupt", "prepare"):
+                        self.assertIn("ADDP_DATABASE_DEPLOY_USER=addp_common_deploy@addp_platform", call)
+                        self.assertNotIn("ADDP_DATABASE_RUNTIME_", call)
+                    else:
+                        self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform", call)
+                        self.assertNotIn("ADDP_DATABASE_DEPLOY_", call)
+                claim, = [call for call in calls if "ADDP_TEST_OCEANBASE_CLAIM=1" in call]
+                self.assertIn("ADDP_TEST_OB_FIRST=192.0.2.10 -e ADDP_TEST_OB_SECOND=192.0.2.11", claim)
+                self.assertIn("ADDP_DATABASE_RUNTIME_PASSWORD first-observer /root/platform-ob/oceanbase-claim.test", claim)
+                self.assertNotIn("ADDP_DATABASE_DEPLOY_", claim)
 
 
 if __name__ == "__main__":

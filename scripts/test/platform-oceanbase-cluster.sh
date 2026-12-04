@@ -45,10 +45,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ "$image" =~ ^oceanbase/oceanbase-ce:4[.]4[.]2-lts@sha256:[0-9a-f]{64}$ ]]
 if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
-stage=compile-claim
+stage=compile-common
 arch=$(docker image inspect --format '{{.Architecture}}' "$image")
-(cd "$root/common" && GOWORK=off GOOS=linux GOARCH="$arch" CGO_ENABLED=0 \
-  go test -c -o "$work/oceanbase-claim.test" ./execution)
+(
+  cd "$root/common"
+  export GOWORK=off GOOS=linux GOARCH="$arch" CGO_ENABLED=0
+  go test -c -o "$work/oceanbase-common.test" ./schema
+  go test -c -o "$work/oceanbase-claim.test" ./execution
+)
 
 stage=bootstrap
 network=$(docker network create --internal --label "$label" "$name")
@@ -201,16 +205,48 @@ for index in "${!nodes[@]}"; do
     exit 1
   fi
 done >"$work/claim-timezone.tsv"
+
+stage=common-install
+deployment_password=$(openssl rand -hex 20)
+common_runtime_password=$(openssl rand -hex 20)
+sql 0 root@addp_platform '' <<SQL
+CREATE DATABASE common;
+CREATE USER 'addp_common_deploy'@'${addresses[0]}' IDENTIFIED BY '$deployment_password';
+CREATE USER 'addp_common_runtime'@'${addresses[0]}' IDENTIFIED BY '$common_runtime_password';
+GRANT ALL ON common.* TO 'addp_common_deploy'@'${addresses[0]}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'${addresses[0]}';
+SQL
+docker cp "$work/oceanbase-common.test" "${nodes[0]}:$observer_home/oceanbase-common.test"
+common_env=(-e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
+  -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable)
+prepare_common() {
+  local phase=$1
+  ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_password" docker exec "${common_env[@]}" \
+    -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_DEPLOY_USER=addp_common_deploy@addp_platform \
+    -e ADDP_DATABASE_DEPLOY_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
+    -test.run '^TestOceanBaseCommonInstallation$' -test.v -test.timeout 120s >"$work/common-$phase.log" 2>&1
+  grep -F -- '--- PASS: TestOceanBaseCommonInstallation ' "$work/common-$phase.log"
+}
+verify_common_runtime() {
+  local phase=$1
+  ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
+    -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
+    -e ADDP_DATABASE_RUNTIME_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
+    -test.run '^TestOceanBaseCommonRuntime$' -test.v -test.timeout 60s >"$work/common-$phase.log" 2>&1
+  grep -F -- '--- PASS: TestOceanBaseCommonRuntime ' "$work/common-$phase.log"
+}
+prepare_common interrupt
+verify_common_runtime pending
+prepare_common prepare
+verify_common_runtime ready
+unset deployment_password common_runtime_password
+
+stage=claim
 claim_password=$(openssl rand -hex 20)
-{
-  printf 'CREATE DATABASE common;\n'
-  cat "$root/common/execution/mysql_schema/task_executions.sql"
-  printf ';\n'
-  cat <<SQL
+sql 0 root@addp_platform '' <<SQL
 CREATE USER 'addp_claim'@'${addresses[0]}' IDENTIFIED BY '$claim_password';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'${addresses[0]}';
 SQL
-} | sql 0 root@addp_platform ''
 docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
 export ADDP_DATABASE_RUNTIME_PASSWORD="$claim_password"
 docker exec -e ADDP_TEST_OCEANBASE_CLAIM=1 -e TZ=Asia/Shanghai \

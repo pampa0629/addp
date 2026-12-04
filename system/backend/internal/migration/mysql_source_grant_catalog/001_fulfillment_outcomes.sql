@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS engine_access_fulfillment_outcomes (
         AND catalog_path->>'$.engine_id'=CAST(engine_id AS CHAR)
         AND REGEXP_LIKE(binding->>'$.item_fingerprint','^[0-9a-f]{64}$','c')
         AND REGEXP_LIKE(binding->>'$.boundary_hash','^[0-9a-f]{64}$','c')) IS TRUE),
-    CHECK ((binding->>'$.expiry_mode'=expiry_mode AND
+    CHECK (((binding->>'$.expiry_mode') COLLATE utf8mb4_0900_bin = expiry_mode AND
         ((expiry_mode='until_revoked' AND grant_expires_at IS NULL AND JSON_TYPE(binding->'$.expires_at')='NULL')
         OR (expiry_mode='at_time' AND grant_expires_at IS NOT NULL AND JSON_TYPE(binding->'$.expires_at')='STRING'))) IS TRUE),
     CHECK ((outcome='closed' AND deadline IS NULL) OR

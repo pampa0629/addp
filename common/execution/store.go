@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
 )
 
@@ -24,7 +25,11 @@ func EnsureStore(db *gorm.DB) error {
 			if err != nil {
 				return err
 			}
-			if err := db.Exec(string(ddl)).Error; err != nil {
+			statement, err := database.RenderMySQLDDL(db, string(ddl))
+			if err != nil {
+				return fmt.Errorf("render MySQL execution table %s: %w", table, err)
+			}
+			if err := db.Exec(statement).Error; err != nil {
 				return fmt.Errorf("ensure MySQL execution table %s: %w", table, err)
 			}
 		}

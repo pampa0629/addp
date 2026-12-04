@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS project_groups (
     code LONGTEXT NOT NULL,
     code_digest BINARY(32) GENERATED ALWAYS AS (UNHEX(SHA2(code,256))) STORED NOT NULL,
     name LONGTEXT NOT NULL,
-    description LONGTEXT NOT NULL DEFAULT (''),
+    description LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
     status VARCHAR(16) NOT NULL DEFAULT 'active',
     version BIGINT NOT NULL DEFAULT 1,
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),

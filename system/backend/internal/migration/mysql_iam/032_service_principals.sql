@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS service_principals (
     id BIGINT NOT NULL PRIMARY KEY,
     required_principal_type VARCHAR(32) GENERATED ALWAYS AS ('service_principal') STORED NOT NULL,
     name LONGTEXT NOT NULL,
-    description LONGTEXT NOT NULL DEFAULT (''),
+    description LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
     owner_scope VARCHAR(16) NOT NULL,
     owner_tenant_id BIGINT,
     owner_key BIGINT GENERATED ALWAYS AS (COALESCE(owner_tenant_id, 0)) STORED NOT NULL,

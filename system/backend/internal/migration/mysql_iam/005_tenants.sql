@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS tenants (
     code LONGTEXT NOT NULL,
     code_digest BINARY(32) GENERATED ALWAYS AS (UNHEX(SHA2(code, 256))) STORED NOT NULL,
     name LONGTEXT NOT NULL,
-    description LONGTEXT NOT NULL DEFAULT (''),
+    description LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
     status VARCHAR(16) NOT NULL DEFAULT 'active',
     initialized_at DATETIME(6),
     initialized_by_principal_id BIGINT,
