@@ -80,15 +80,18 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		return nil, commonClient.ErrManagerPreviewReadDenied
 	}
 	read := &storageRead{service: s, target: target, tenantID: tenantID}
-	if plan != nil && target.RequiresParquetContentRead() {
+	if target.RequiresParquetContentRead() {
 		if s.parquetContentChecker == nil {
 			return nil, commonClient.ErrManagerPreviewReadUnavailable
 		}
 		if !human || credential == "" {
 			return nil, commonClient.ErrManagerPreviewCredentialRejected
 		}
-		if plan.DirectoryRoot != nil || plan.Kind != models.DownloadKindStream || len(plan.Refs) != 1 ||
-			target.StorageRef != target.item.FullName || plan.Refs[0].StorageRef != target.item.FullName {
+		if target.StorageRef != target.item.FullName {
+			return nil, commonClient.ErrManagerPreviewReadDenied
+		}
+		if plan != nil && (plan.DirectoryRoot != nil || plan.Kind != models.DownloadKindStream || len(plan.Refs) != 1 ||
+			plan.Refs[0].StorageRef != target.item.FullName) {
 			return nil, commonClient.ErrManagerPreviewReadDenied
 		}
 		primary, err := plugin.ObjectItemPathFromRefPath(target.EngineID, target.item.FullName)
@@ -191,8 +194,7 @@ func (r *storageRead) resource(ctx context.Context) (*models.Engine, error) {
 	if r.expected == nil && r.wholeRoot == nil && !r.parquetContent {
 		return r.service.getResourceForTenant(ctx, r.target.EngineID, r.tenantID)
 	}
-	// Keep the server-verified request snapshot. Model decisions additionally
-	// compare its exact Engine version; do not substitute another connection.
+	// Keep the server-verified request snapshot used when checking the source.
 	return r.target.engine, nil
 }
 
@@ -310,7 +312,14 @@ func (r *storageRead) stream(ctx context.Context, storageRef, rangeHeader string
 		return io.NopCloser(bytes.NewReader(raw[options.Offset : options.Offset+length])), length, contentRange, contentType, nil
 	}
 	if r.expected == nil || (r.expected.FileComposition.Format != "glb" && r.expected.FileComposition.Format != "fbx") {
-		return r.service.streamStorageContent(ctx, resource, storageRef, rangeHeader, 0, check)
+		reader, length, contentRange, contentType, err := r.service.streamStorageContent(ctx, resource, storageRef, rangeHeader, 0, check)
+		if err == nil && r.parquetContent {
+			if err := check(); err != nil {
+				_ = reader.Close()
+				return nil, 0, "", "", err
+			}
+		}
+		return reader, length, contentRange, contentType, err
 	}
 	// Self-contained models may change at the same path after basic observation. Validate
 	// exactly the bytes that will be returned, before exposing even a Range.

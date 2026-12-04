@@ -581,17 +581,7 @@ func (s *MetadataService) OpenStorageDownloadPlan(ctx context.Context, target *S
 	if plan.Kind != models.DownloadKindStream || len(plan.Refs) == 0 {
 		return nil, ErrDownloadNotSupported
 	}
-	reader, err := s.openDownloadRef(ctx, read, plan.Refs[0])
-	if err != nil {
-		return nil, err
-	}
-	if read.parquetContent {
-		if err := read.check(ctx, plan.Refs[0].StorageRef); err != nil {
-			_ = reader.Close()
-			return nil, err
-		}
-	}
-	return reader, nil
+	return s.openDownloadRef(ctx, read, plan.Refs[0])
 }
 
 type downloadBundleEntry struct {

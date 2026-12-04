@@ -557,6 +557,7 @@ func (h *ExplorerHandler) ListEngines(c *gin.Context) {
 // GET /api/v1/manager/storage-stream?locator=addp://engine/1/path/bucket/item?type=object&item_id=1&storage_ref=bucket/path/to/file
 // @Summary 存储内容流式传输 | Storage content streaming
 // @Description 支持 Range 请求的单存储叶子内容流式传输，用于图片、PDF、视频等在线预览；用户下载请使用 downloads/file。storage_ref 在对象存储中为 bucket/path，在文件系统中为文件路径 | Storage leaf content streaming with Range request support for online previews such as images, PDF, and video; use downloads/file for user downloads. storage_ref is bucket/path for object catalogs and file path for file catalogs
+// @Description MinIO 单文件 Parquet 的完整与 Range 请求均核验同一 Meta DataItem 的当前读权及保护状态。浏览器资源票据关联本次用户会话；内容响应禁止缓存。 | Full and Range reads of single-file MinIO Parquet check current read access and protection for the same Meta DataItem. A browser resource ticket identifies the current user session; content responses are not cacheable.
 // @Description 模型主文件及确认依赖须以当前普通用户 Bearer 核验完整组成和现行源许可，不接受 Resource Ticket 代替源授权。 | Model primaries and confirmed dependencies require the current User Bearer, complete composition and current source rules; resource tickets cannot replace source authorization.
 // @Description NFS FileGDB 内部成员须以当前普通用户 Bearer 在每次源读取前核验根 DataItem 的现行授权；不授予容器外路径读取权。 | NFS FileGDB members require the current User Bearer and a current root DataItem authorization check before each source read; paths outside the container are not authorized.
 // @Description NFS TIFF／GeoTIFF／COG 的 single 主文件及 multi 成员流须提供 Range 与当前用户 Bearer；授权完整组成直接取 Meta 正式事实，仅允许读取其成员，读取源属性和打开字节流前分别核验整项读取权。 | NFS TIFF, GeoTIFF and COG single primaries and multi members require Range and the current User Bearer. The complete composition comes from formal Meta facts; only its members can be read, with whole-DataItem read authorization checked before stat and open.
@@ -571,6 +572,7 @@ func (h *ExplorerHandler) ListEngines(c *gin.Context) {
 // @Failure 401 {object} map[string]interface{} "需要当前用户凭据 | Current User credential required"
 // @Failure 403 {object} map[string]interface{} "无权访问 | Access denied"
 // @Failure 416 {object} map[string]interface{} "Range 不可满足 | Range not satisfiable"
+// @Failure 503 {object} map[string]interface{} "授权检查暂不可用 | Authorization check unavailable"
 // @x-addp-auth-mode "resource_ticket"
 // @x-addp-required-permissions ["manager.content.read"]
 // @Router /storage-stream [get]
@@ -616,6 +618,11 @@ func (h *ExplorerHandler) streamStorageTarget(c *gin.Context, target *service.St
 		commonAPI.InternalServerError(c, "storage target is not available")
 		return
 	}
+	credential := commonauth.CanonicalBearerToken(c.GetHeader("Authorization"))
+	if target.RequiresParquetContentRead() {
+		commonAPI.NoStore(c)
+		credential = nativeResourceCredential(c)
+	}
 	if tenantID == nil || managerprotection.RequireUnmanagedDataItem(c.Request.Context(), h.protectionStore, *tenantID, target.ItemFingerprint, time.Now().UTC()) != nil {
 		protectionRequired(c)
 		return
@@ -632,7 +639,7 @@ func (h *ExplorerHandler) streamStorageTarget(c *gin.Context, target *service.St
 		target,
 		rangeHeader,
 		tenantID,
-		commonauth.CanonicalBearerToken(c.GetHeader("Authorization")), exists && principal.Type == "user",
+		credential, exists && principal.Type == "user",
 	)
 	if err != nil {
 		if writePreviewAuthorizationError(c, err) {
@@ -687,6 +694,7 @@ func (h *ExplorerHandler) streamStorageTarget(c *gin.Context, target *service.St
 // GET /api/v1/manager/storage-assets/1/items/2/path/to/file
 // @Summary 多文件预览资源传输 | Multi-file preview asset streaming
 // @Description 以路径型 URL 传输 S3M 等多文件预览数据集中的单个资源，支持 manifest 相对路径解析与 Range 请求；资源仍通过存储引擎和租户权限校验。 | Stream one asset from a multi-file preview dataset with path-relative URL resolution and Range support; storage-engine and tenant authorization still apply.
+// @Description 路径型请求读取 MinIO 单文件 Parquet 时，按存储流的同一 Meta DataItem 复核当前读取权。 | Path-style reads of single-file MinIO Parquet check current read access to the same Meta DataItem as the storage-stream route.
 // @Description 模型资源仅限已批准完整组成中的精确成员，以当前普通用户 Bearer 每次重核；未准入的模型组成拒绝。 | Model assets must be exact members of the approved complete composition, rechecked for the current User Bearer on every request; unsupported model composition is denied.
 // @Description NFS FileGDB 成员同样按当前普通用户的根 DataItem 授权检查，不能凭路径型 URL 绕过整项授权。 | NFS FileGDB members require the current User's root DataItem authorization; path-style URLs cannot bypass whole-item authorization.
 // @Description NFS 格式尚未接入源读取授权时，在访问源存储前返回 403。 | NFS formats without source read authorization support return 403 before source storage access.
@@ -701,6 +709,7 @@ func (h *ExplorerHandler) streamStorageTarget(c *gin.Context, target *service.St
 // @Failure 401 {object} map[string]interface{} "需要当前用户凭据 | Current User credential required"
 // @Failure 403 {object} map[string]interface{} "无权访问 | Access denied"
 // @Failure 416 {object} map[string]interface{} "Range 不可满足 | Range not satisfiable"
+// @Failure 503 {object} map[string]interface{} "授权检查暂不可用 | Authorization check unavailable"
 // @x-addp-auth-mode "resource_ticket"
 // @x-addp-required-permissions ["manager.content.read"]
 // @Router /storage-assets/{engine_id}/items/{item_id}/{storage_ref} [get]
