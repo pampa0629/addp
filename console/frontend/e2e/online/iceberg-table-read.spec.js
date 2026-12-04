@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { browserAPIFromResponse, identity as parseIdentity, json, login } from './transfer-browser-support.js'
@@ -153,6 +156,74 @@ async function query(page, engine, sql, allowed) {
   return { rows: 41, execution: path(reply).split('/').at(-2) }
 }
 
+async function observeGeoParquetTicket(context, dir) {
+  fixtureCommand(dir, 'prepare-geoparquet')
+  const sample = JSON.parse(readFileSync(resolve(dir, 'geoparquet-case.json')))
+  const gateway = process.env.GATEWAY_URL
+  const map = new URL(sample.map_url, gateway)
+  const download = locator => new URL('/api/v1/manager/downloads/file?' + new URLSearchParams({ locator }), gateway)
+  expect(map.pathname).toBe('/api/v1/manager/quick-view/flatgeobuf')
+  expect(map.searchParams.get('locator')).toBe(sample.locator)
+  const raw = download(sample.locator)
+  const neighbor = download(sample.neighbor_locator)
+  const cookieFor = async () => (await context.cookies(raw.href)).find(cookie =>
+    cookie.name === 'addp_resource_access_ticket' && cookie.path === '/api/v1/manager' && cookie.httpOnly)
+  const ticket = await cookieFor()
+  expect(Boolean(ticket && ticket.expires * 1000 > Date.now())).toBe(true)
+  // Playwright's BrowserContext request uses the browser cookie jar. Keep the
+  // first-party Bearer used for JSON calls outside these resource requests.
+  const nativeRead = url => context.request.get(url.href, { maxRedirects: 0, timeout: 30000 })
+  const managerRequire = createRequire(resolve('../../manager/frontend/package.json'))
+  const reader = new URL('geojson.js', pathToFileURL(managerRequire.resolve('flatgeobuf')))
+  const { deserialize } = await import(reader.href)
+  async function mapEvidence(reply) {
+    const status = reply.status()
+    if (status !== 200) return { http: status, features: null }
+    expect(reply.headers()['content-type']).toContain('application/vnd.fgb')
+    const points = []
+    for await (const feature of deserialize(new Uint8Array(await reply.body()))) {
+      expect(feature.geometry.type).toBe('Point')
+      points.push([Number(feature.properties.feature_id), ...feature.geometry.coordinates])
+    }
+    points.sort((a, b) => a[0] - b[0])
+    expect(points).toEqual(sample.points)
+    return { http: status, features: points.length }
+  }
+  async function downloadEvidence(reply) {
+    const status = reply.status()
+    if (status !== 200) return { http: status, bytes: null }
+    expect(reply.headers()['content-disposition']).toContain('attachment')
+    const data = await reply.body()
+    expect(data.length).toBe(sample.bytes)
+    expect(createHash('sha256').update(data).digest('hex')).toBe(sample.sha256)
+    return { http: status, bytes: data.length, sha256: sample.sha256 }
+  }
+  const beforeMap = await mapEvidence(await nativeRead(map))
+  const beforeDownload = await downloadEvidence(await nativeRead(raw))
+  expect(beforeMap.http).toBe(200)
+  expect(beforeDownload.http).toBe(200)
+  const beforeNeighbor = await nativeRead(neighbor)
+  expect(beforeNeighbor.status()).toBe(200)
+  const neighborDigest = createHash('sha256').update(await beforeNeighbor.body()).digest('hex')
+
+  fixtureCommand(dir, 'revoke-geoparquet')
+  expect((await cookieFor())?.value === ticket.value && ticket.expires * 1000 > Date.now()).toBe(true)
+  const afterMap = await mapEvidence(await nativeRead(map))
+  const afterDownload = await downloadEvidence(await nativeRead(raw))
+  const afterNeighbor = await nativeRead(neighbor)
+  expect(afterNeighbor.status()).toBe(200)
+  expect(createHash('sha256').update(await afterNeighbor.body()).digest('hex')).toBe(neighborDigest)
+  expect((await cookieFor())?.value === ticket.value).toBe(true)
+  const rejected = result => [403, 404].includes(result.http)
+  return {
+    result: rejected(afterMap) && rejected(afterDownload) ? 'passed' : 'failed',
+    item_id: sample.item_id, item_fingerprint: sample.fingerprint, scan: sample.scan, revoked_grant: sample.grant,
+    system_after_revoke_http: 403, same_manager_resource_ticket: true, neighbor_download_after_revoke_http: 200,
+    before: { map: beforeMap, download: beforeDownload },
+    after: { map: afterMap, download: afterDownload }
+  }
+}
+
 test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权', async ({ browser, page, context }) => {
   test.setTimeout(720000)
   const dir = process.env.ADDP_ONLINE_SECRET_DIR
@@ -194,8 +265,9 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     const current = await json(await api.get('/api/v1/system/auth/context'), 'ordinary user still signed in')
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)
+    const geoParquetTicket = await observeGeoParquetTicket(context, dir)
     writeFileSync(resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json'), JSON.stringify({
-      warehouse_binding: warehouseBinding, commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
+      geoparquet_ticket: geoParquetTicket, warehouse_binding: warehouseBinding, commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
       duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant, grant_revoked: true, next_page_http: 403,
       duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied
     }, null, 2))

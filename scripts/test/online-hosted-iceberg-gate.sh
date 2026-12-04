@@ -70,6 +70,10 @@ print("Fixture writer failed:", sorted(set(re.findall(r"\b[\w.]+(?:Exception|Err
 fi
 echo 'Iceberg fixture contains 41 rows'
 compose cp spark-master:/tmp/addp-parquet-scan "$ADDP_ONLINE_SECRET_DIR/parquet"
+# Use the repository-locked Arrow version in the disposable fixture only.
+python3 -m venv "$ADDP_ONLINE_SECRET_DIR/arrow"
+"$ADDP_ONLINE_SECRET_DIR/arrow/bin/pip" --disable-pip-version-check install --no-deps --only-binary=:all: pyarrow==25.0.0
+"$ADDP_ONLINE_SECRET_DIR/arrow/bin/python" -m scripts.test.iceberg-table-read-online seed-geoparquet "$ADDP_ONLINE_SECRET_DIR/parquet"
 compose cp "$ADDP_ONLINE_SECRET_DIR/parquet" minio:/tmp/addp-parquet-scan
 compose exec -T minio mc cp --recursive /tmp/addp-parquet-scan/ fixture/lake-fixture/ >/dev/null
 compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |

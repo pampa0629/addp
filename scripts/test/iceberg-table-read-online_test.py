@@ -37,7 +37,7 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory, ADDP_ONLINE_SECRET_DIR=directory):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
             evidence = Path(directory, "iceberg-browser.json")
-            evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403}))
+            evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403, "geoparquet_ticket": {"result": "passed"}}))
 
             def browser(*args, **kwargs):
                 print("1 passed")
@@ -56,11 +56,11 @@ class IcebergHostedTest(unittest.TestCase):
         bucket = runner.BUCKET
         independent = sorted(runner.SINGLE_FILES)
         dataset = f"{bucket}/{runner.DATASET}"
-        expected_names = [f"{bucket}/{key}" for key in independent] + [dataset]
+        expected_names = [f"{bucket}/{key}" for key in independent] + [dataset, f"{bucket}/{runner.GEOPARQUET}"]
         warehouse_member = "warehouse/science/observations/data/fixture.parquet"
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
             runner.write("table.json", {"metadata": f"s3://{bucket}/warehouse/science/observations/metadata/test.json"})
-            source = runner.SINGLE_FILES | runner.PARTS | {warehouse_member}
+            source = runner.SINGLE_FILES | runner.PARTS | {warehouse_member, runner.GEOPARQUET}
             listing = '\n'.join(json.dumps({"key": name, "status": "success", "size": 150}) for name in source)
             with patch.object(sys, "stdin", io.StringIO(listing)):
                 runner.parquet_inventory()
@@ -95,7 +95,7 @@ class IcebergHostedTest(unittest.TestCase):
                         else:
                             runner.scan_parquet(SimpleNamespace(request=request), 17, 22, "iceberg-scan")
                             evidence = runner.read("parquet-scan.json")
-                            self.assertEqual(len(evidence["minio_data_items"]), 3)
+                            self.assertEqual(len(evidence["minio_data_items"]), 4)
                             self.assertEqual(evidence["objects"]["iceberg_data_files"], [warehouse_member])
 
     def test_resolve_conflict_observes_original_read_before_explicit_revoke(self):

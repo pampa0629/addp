@@ -84,6 +84,10 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 [第三轮 Hosted 47143885500](https://github.com/pampa0629/addp/actions/runs/47143885500/job/144386513292) 已打开 System 注册表单并填写连接字段。浏览器定位存储引擎下拉框超时，注册请求尚未发出。
 
+#### GeoParquet 快显及下载的资源票据撤权联验
+
+在同一独占环境扫描单个 MinIO GeoParquet DataItem。普通用户取得该项的精确读取 Grant 后，用浏览器登录得到的 Manager HttpOnly 票据请求 FlatGeobuf 快显和原件下载，分别核对两个实际坐标点及原件 SHA-256。管理员撤销该项 Grant 后，先核对 System 当前裁决，再用同一张仍可读取相邻已授权文件的票据分别重试。验收要求两条内容出口均拒绝已撤权目标。
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。

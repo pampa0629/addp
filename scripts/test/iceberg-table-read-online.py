@@ -5,6 +5,7 @@ import os
 from importlib import import_module
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import time
 import uuid
@@ -21,6 +22,8 @@ CHECK_PATH = "/api/v1/system/engine-access/read-observations/current-source"
 EXPECTED_STATIONS = [f"station-{i:03}" for i in range(1, 42)]
 NEIGHBOR = f"{BUCKET}/warehouse-neighbor/sales.parquet"
 NEIGHBOR_GRANT = "neighbor-grant.json"
+GEOPARQUET = "geo/points.parquet"
+GEOPARQUET_GRANT = "geoparquet-grant.json"
 SINGLE_FILES = {"warehouse-neighbor/customers.parquet", "warehouse-neighbor/sales.parquet"}
 DATASET = "parquet-dataset"
 PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
@@ -74,6 +77,26 @@ def context(session, tenant):
     return data["principal"]["id"], data["authorization"]["role_assignments"]
 
 
+def seed_geoparquet(directory):
+    import pyarrow as arrow
+    import pyarrow.parquet as parquet
+
+    points = [(1, 112.5, 28.25), (2, 113.25, 29.5)]
+    geometry = [struct.pack("<BIdd", 1, 1, x, y) for _, x, y in points]
+    metadata = {"version": "1.1.0", "primary_column": "shape",
+                "columns": {"shape": {"encoding": "WKB", "geometry_types": ["Point"],
+                                      "bbox": [112.5, 28.25, 113.25, 29.5]}}}
+    table = arrow.table({"feature_id": [p[0] for p in points], "shape": geometry})
+    table = table.replace_schema_metadata({b"geo": json.dumps(metadata).encode()})
+    path = Path(directory, GEOPARQUET)
+    path.parent.mkdir(parents=True)
+    parquet.write_table(table, path)
+    check(parquet.read_table(path).equals(table, check_metadata=True), "invalid generated GeoParquet fixture")
+    data = path.read_bytes()
+    write("geoparquet-source.json", {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+                                    "points": points})
+
+
 def parquet_inventory():
     objects = [json.loads(line) for line in sys.stdin]
     check(all(entry["status"] == "success" for entry in objects), "MinIO object inventory failed")
@@ -81,10 +104,10 @@ def parquet_inventory():
     table = read("table.json")
     data_prefix = table["metadata"].removeprefix(f"s3://{BUCKET}/").split("/metadata/")[0] + "/data/"
     ice_files = {key for key in parquet if key.startswith(data_prefix)}
-    check(bool(ice_files) and parquet == SINGLE_FILES | PARTS | ice_files,
+    check(bool(ice_files) and parquet == SINGLE_FILES | PARTS | ice_files | {GEOPARQUET},
           f"unexpected physical Parquet inventory: {sorted(parquet)}")
     write("parquet-inventory.json", {"independent": sorted(SINGLE_FILES), "dataset_parts": sorted(PARTS),
-                                      "iceberg_data_files": sorted(ice_files)})
+                                      "iceberg_data_files": sorted(ice_files), "geoparquet": GEOPARQUET})
 
 
 def scan_parquet(admin, store, catalog, catalog_scan):
@@ -96,6 +119,7 @@ def scan_parquet(admin, store, catalog, catalog_scan):
     inventory = read("parquet-inventory.json")
     layouts = {f"{BUCKET}/{key}": "single" for key in inventory["independent"]}
     layouts[f"{BUCKET}/{DATASET}"] = "whole"
+    layouts[f"{BUCKET}/{inventory['geoparquet']}"] = "single"
     items = {item["full_name"]: item for item in listed["data"]}
     check(listed["total"] == len(listed["data"]) == len(layouts) and items.keys() == layouts.keys(),
           f"unexpected MinIO DataItem identities: {sorted(items)} (total={listed['total']})")
@@ -128,7 +152,7 @@ def scan_parquet(admin, store, catalog, catalog_scan):
                                "iceberg_engine_id": catalog, "iceberg_scan": catalog_scan,
                                "objects": inventory, "minio_data_items": data_items,
                                "iceberg_table": FULL_NAME, "iceberg_data_items": catalog_items["total"]})
-    print("Verified MinIO: two independent Parquet items, one partitioned Parquet item, no Iceberg duplicate")
+    print("Verified MinIO: two independent Parquet items, one partitioned item, one GeoParquet item, no Iceberg duplicate")
 
 
 def prepare():
@@ -280,6 +304,31 @@ def complete_binding(engine):
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
 
 
+def prepare_geoparquet():
+    draft = read("cutover.json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    store = draft["store"]
+    full_name = f"{BUCKET}/{GEOPARQUET}"
+    fp = hashlib.sha256(f"{store}:{full_name}".encode()).hexdigest()
+    facts = admin.request("GET", f"/api/v1/system/engines/{store}/data-items/{fp}/authorization-facts", (200,)).payload
+    check(facts["full_name"] == full_name and facts["basis_state"] == "complete" and
+          facts["native_object_format"] == "parquet" and facts["boundary"]["layout"] == "single",
+          "expected the scanned single GeoParquet DataItem")
+    grant = grant_read(admin, user, store, draft["recipient"], facts["boundary"]["native_target"], facts, file=GEOPARQUET_GRANT)
+    item = API.find_item(user, store, full_name, "object")
+    check(item["fingerprint"] == fp, "GeoParquet DataItem identity mismatch")
+    locator = f"addp://engine/{store}/path/{full_name}?type=object&item_id={item['id']}"
+    query = urlencode({"locator": locator})
+    capability = user.request("GET", f"/api/v1/manager/quick-view/capability?{query}", (200,)).payload
+    map_url = capability["quick_view"]["flatgeobuf_url"]
+    check(capability["item_fingerprint"] == fp and capability["render_source"] == "direct_flatgeobuf",
+          "the GeoParquet DataItem must admit the product's direct FlatGeobuf render path")
+    write("geoparquet-case.json", {**read("geoparquet-source.json"), "locator": locator, "item_id": item["id"],
+                                  "fingerprint": fp, "grant": grant, "map_url": map_url, "scan": read("parquet-scan.json")["minio_scan"],
+                                  "neighbor_locator": draft["source"]["neighbor_locator"]})
+
+
 def revoke(*, cleanup=False, file="grant.json"):
     grant = read(file)
     admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
@@ -297,6 +346,8 @@ def main():
     mode = sys.argv[1]
     if mode == "compose":
         compose()
+    elif mode == "seed-geoparquet":
+        seed_geoparquet(sys.argv[2])
     elif mode == "inventory":
         parquet_inventory()
     elif mode == "storage":
@@ -311,11 +362,15 @@ def main():
     elif mode == "complete-binding":
         complete_binding(int(sys.argv[2]))
     elif mode == "cleanup":
-        for file in ("grant.json", NEIGHBOR_GRANT):
+        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT):
             if private(file).is_file():
                 revoke(cleanup=True, file=file)
     elif mode == "revoke":
         revoke()
+    elif mode == "prepare-geoparquet":
+        prepare_geoparquet()
+    elif mode == "revoke-geoparquet":
+        revoke(file=GEOPARQUET_GRANT)
     elif mode == "browser":
         spark = import_module("scripts.test.spark-online-evidence")
         master = "http://127.0.0.1:18080"
@@ -329,6 +384,8 @@ def main():
         receipt["parquet_scan"] = read("parquet-scan.json")
         evidence.write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))
+        check(receipt["geoparquet_ticket"]["result"] == "passed",
+              "GeoParquet resource ticket withdrawal assertion failed; see sanitized browser receipt")
     else:
         raise ValueError("unknown Iceberg fixture operation")
 
