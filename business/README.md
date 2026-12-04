@@ -58,6 +58,8 @@ Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Tr
 
 在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。System 使用所在环境的 CA 信任库验证连接。登记成功后，由部署者按返回的引擎 ID 和版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、登记版本仍匹配且当前用户有权查看的来源。
 
+页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的 main 源码提交。隔离环境使用真实 System 登记、Develop 回调、PostgreSQL 和 MySQL。普通用户在 Console 生成模板并执行双源联查，撤销其中一个测试来源后复验目录与查询拒绝，最后清理临时授权和容器。
+
 ## StarRocks Business 部署
 
 独立 `-starrocks` profile，不进入 `-all`。使用 Compose 唯一固定的官方 3.5.21 ARM64／amd64 镜像，保留原生单机 FE／BE 和 director；SQL、FE HTTP、BE HTTP 仅绑定回环9031、8031、8041，端口可显式配置，冲突直接失败。`starrocks_fe_data` 与 `starrocks_be_data` 持久卷、固定 hostname 保证重建时不丢失引擎身份。Business 不登记 System 引擎。

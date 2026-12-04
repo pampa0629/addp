@@ -153,7 +153,7 @@ class Probe:
             return False
         return True
 
-    def seed(self):
+    def seed(self, *, include_twin=True):
         self.wait(lambda: self.ready("postgres", "pg_isready", "-h127.0.0.1", "-U", "postgres"),
                   "PostgreSQL readiness", 90)
         self.wait(lambda: self.ready(*MY_SQL, "-e", "SELECT 1"), "MySQL readiness", 150)
@@ -167,16 +167,17 @@ class Probe:
             CREATE VIEW orders_view AS SELECT id FROM orders;
             GRANT SELECT ON orders, orders_view TO reader;
         """)
-        twin = ["pg-twin", *PG_SQL[1:]]
-        self.wait(lambda: self.ready("pg-twin", "pg_isready", "-h127.0.0.1", "-U", "postgres"),
-                  "second PostgreSQL readiness", 90)
-        self.sql(twin, f"""
-            CREATE TABLE orders (id bigint, customer_id int, amount decimal(38,18), restricted int);
-            CREATE USER reader WITH PASSWORD '{READER}';
-            GRANT SELECT ON orders TO reader;
-        """)
-        self.sql(twin, "INSERT INTO orders VALUES (73,1,1,0)")
-        assert self.sql(twin, "SET ROLE reader; SELECT id FROM public.orders") == "73"
+        if include_twin:
+            twin = ["pg-twin", *PG_SQL[1:]]
+            self.wait(lambda: self.ready("pg-twin", "pg_isready", "-h127.0.0.1", "-U", "postgres"),
+                      "second PostgreSQL readiness", 90)
+            self.sql(twin, f"""
+                CREATE TABLE orders (id bigint, customer_id int, amount decimal(38,18), restricted int);
+                CREATE USER reader WITH PASSWORD '{READER}';
+                GRANT SELECT ON orders TO reader;
+            """)
+            self.sql(twin, "INSERT INTO orders VALUES (73,1,1,0)")
+            assert self.sql(twin, "SET ROLE reader; SELECT id FROM public.orders") == "73"
         self.sql(MY_SQL, f"""
             CREATE TABLE customers (id int PRIMARY KEY, label varchar(64));
             INSERT INTO customers VALUES (1, '中文  '), (2, NULL);
@@ -524,35 +525,8 @@ class Probe:
         # Only the short-lived coordinator certificate leaves its owner. Mount
         # the callback server key and coordinator key into separate processes.
         certs = self.directory / "certs"
-        certs.mkdir()
-        def openssl(*args):
-            subprocess.run(["openssl", *args], cwd=certs, check=True, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.PIPE, timeout=20)
-        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Trino admission CA",
-                "-days", "1", "-keyout", "ca.key", "-out", "client-ca.crt")
-        for name, usage in [("server", "serverAuth"), ("coordinator", "serverAuth,clientAuth")]:
-            openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + name,
-                    "-keyout", name + ".key", "-out", name + ".csr")
-            (certs / "extensions").write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=" + usage + "\n")
-            openssl("x509", "-req", "-in", name + ".csr", "-CA", "client-ca.crt", "-CAkey", "ca.key",
-                    "-set_serial", "2" if name == "server" else "3", "-days", "1",
-                    "-extfile", "extensions", "-out", name + ".crt")
-        openssl("pkcs12", "-export", "-inkey", "coordinator.key", "-in", "coordinator.crt",
-                "-certfile", "client-ca.crt", "-out", "coordinator.p12", "-passout", "pass:fixture")
-        # Trino runs as UID 1000; the enclosing private temporary directory
-        # and the two explicit file mounts bound access to this fixture.
-        (certs / "coordinator.p12").chmod(0o644)
-        (certs / "client-ca.crt").chmod(0o644)
-        opa = self.directory / "access-control.properties"
-        opa.write_text("access-control.name=opa\nopa.policy.uri=https://127.0.0.1:8444/v1/trino/allow\n"
-                       "opa.identity.extra-credentials-keys=addp_phase\n"
-                       "opa.http-client.key-store-path=/proof/coordinator.p12\n"
-                       "opa.http-client.key-store-password=fixture\nopa.http-client.trust-store-path=/proof/client-ca.crt\n")
-        with (self.directory / "config.properties").open("a") as f:
-            f.write("http-server.https.enabled=true\nhttp-server.https.port=8443\n"
-                    "http-server.https.keystore.path=/proof/coordinator.p12\n"
-                    "http-server.https.keystore.key=fixture\n"
-                    f"internal-communication.shared-secret={secrets.token_hex(64)}\n")
+        generate_tls(certs, "127.0.0.1")
+        configure_tls(self.directory, "127.0.0.1", 8444)
         compose = self.directory / "compose.json"
         spec = json.loads(compose.read_text())
         spec["services"]["trino"]["volumes"].extend(
@@ -627,6 +601,234 @@ class Probe:
         assert not any(remaining.values()), remaining
 
 
+def generate_tls(certs, callback_host):
+    certs.mkdir()
+    def openssl(*args):
+        subprocess.run(["openssl", *args], cwd=certs, check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.PIPE, timeout=20)
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Trino admission CA",
+            "-days", "1", "-keyout", "ca.key", "-out", "client-ca.crt")
+    for name, usage in [("server", "serverAuth"), ("coordinator", "serverAuth,clientAuth")]:
+        openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + name,
+                "-keyout", name + ".key", "-out", name + ".csr")
+        host = callback_host if name == "server" else "127.0.0.1"
+        (certs / "extensions").write_text(f"subjectAltName=IP:{host}\nextendedKeyUsage={usage}\n")
+        openssl("x509", "-req", "-in", name + ".csr", "-CA", "client-ca.crt", "-CAkey", "ca.key",
+                "-set_serial", "2" if name == "server" else "3", "-days", "1",
+                "-extfile", "extensions", "-out", name + ".crt")
+    openssl("pkcs12", "-export", "-inkey", "coordinator.key", "-in", "coordinator.crt",
+            "-certfile", "client-ca.crt", "-out", "coordinator.p12", "-passout", "pass:fixture")
+    # Trino runs as UID 1000; the enclosing private temporary directory
+    # and the two explicit file mounts bound access to this fixture.
+    (certs / "coordinator.p12").chmod(0o644)
+    (certs / "client-ca.crt").chmod(0o644)
+
+
+def configure_tls(directory, callback_host, callback_port):
+    opa = directory / "access-control.properties"
+    opa.write_text(f"access-control.name=opa\nopa.policy.uri=https://{callback_host}:{callback_port}/v1/trino/allow\n"
+                   "opa.identity.extra-credentials-keys=addp_phase\n"
+                   "opa.http-client.key-store-path=/proof/coordinator.p12\n"
+                   "opa.http-client.key-store-password=fixture\nopa.http-client.trust-store-path=/proof/client-ca.crt\n")
+    with (directory / "config.properties").open("a") as f:
+        f.write("http-server.https.enabled=true\nhttp-server.https.port=8443\n"
+                "http-server.https.keystore.path=/proof/coordinator.p12\n"
+                "http-server.https.keystore.key=fixture\n"
+                f"internal-communication.shared-secret={secrets.token_hex(64)}\n")
+
+def online(action):
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("ADDP_ONLINE_HOSTED") != "1"
+            or os.environ.get("ADDP_ONLINE_TEST") != "1" or os.environ.get("ONLINE_SUITE") != "trino-consumer-flow"
+            or platform.system() != "Linux" or platform.machine() != "x86_64"):
+        raise ValueError("Trino Online requires the isolated Linux x86_64 Hosted profile")
+    private = Path(os.environ["ADDP_ONLINE_SECRET_DIR"])
+    output = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"])
+    directory = private / "trino"
+    state = directory / "project"
+    if action == "stop" and not state.exists():
+        return
+    probe = Probe(directory, output)
+    if action == "start":
+        directory.mkdir(mode=0o700)
+        state.write_text(probe.project)
+        probe.configure()
+        spec = json.loads((directory / "compose.json").read_text())
+        spec["services"].pop("pg-twin")
+        spec["services"].pop("policy")
+        spec["services"]["postgres"]["command"].extend(("-c", "log_statement=all"))
+        trino = spec["services"]["trino"]
+        trino["ports"] = ["127.0.0.1::8443"]
+        trino["image"] = probe.project + ":business-trino-484"
+        trino["build"] = {"context": str(Path(__file__).resolve().parents[2] / "business/trino")}
+        save_json(directory / "compose.json", spec)
+        probe.compose("up", "-d", "postgres", "mysql")
+        probe.seed(include_twin=False)
+        probe.sql(MY_SQL, "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON;")
+        network = probe.project + "_default"
+        port = 8444
+        gateway = subprocess.check_output(["docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}",
+                                           network], text=True, timeout=15).strip()
+        from ipaddress import ip_address
+        ip_address(gateway)
+        certs = directory / "certs"
+        generate_tls(certs, gateway)
+        configure_tls(directory, gateway, port)
+        trino["volumes"].extend(f"{certs / name}:/proof/{name}:ro" for name in ("client-ca.crt", "coordinator.p12"))
+        save_json(directory / "compose.json", spec)
+        (directory / "callback-listen").write_text(f"{gateway}:{port}")
+        return
+
+    probe.project = state.read_text()
+    if not re.fullmatch(r"addp-trino-[0-9a-f]{12}", probe.project):
+        raise ValueError("unexpected Trino fixture project")
+    if action == "stop":
+        probe.cleanup()
+        return
+
+    from importlib import import_module
+    support = import_module("scripts.test.security-transfer-protection-online")
+    registration = import_module("scripts.test.online-engine-registration")
+    gateway = support.required_environment("GATEWAY_URL")
+    def client(key):
+        return support.GatewayClient(gateway, support.required_environment(key), 30)
+
+    grants_file = directory / "grants.json"
+    expected_file = directory / "expectations.json"
+    if action == "prepare":
+        consumer = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+        operator = client("ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")
+        authorizer = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+        tenant = int(support.required_environment("ADDP_ONLINE_TEST_TENANT_ID"))
+        auth = consumer.request("GET", "/api/v1/system/auth/context", (200,)).payload
+        permissions = {"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read",
+                       "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
+        if auth["context"]["tenant_id"] != str(tenant) or auth["principal"]["type"] != "user" or {
+                permission for role in auth["authorization"]["role_assignments"] for permission in role["permissions"]
+        } != permissions:
+            raise ValueError("unexpected Trino Online consumer")
+        network = probe.project + "_default"
+        sources, items, names = [], [], []
+        grants = []
+        def pending(engine, request_id, target):
+            grants.append({"engine": engine, "request_id": request_id})
+            save_json(grants_file, grants)
+        for kind, service, catalog, port, namespace, term, table in (
+            ("postgresql", "postgres", "pg_source", 5432, "public", "schema", "orders"),
+            ("mysql", "mysql", "mysql_source", 3306, "addp_test", "database", "customers"),
+        ):
+            container = probe.compose("ps", "-q", service, capture_output=True).stdout.strip()
+            address = subprocess.check_output(["docker", "inspect", "-f",
+                                               '{{with index .NetworkSettings.Networks "' + network + '"}}{{.IPAddress}}{{end}}',
+                                               container], text=True, timeout=15).strip()
+            if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", address):
+                raise ValueError("source has no address on the owned Trino fixture network")
+            name = "Trino source " + kind
+            names.append(name)
+            info = {"host": address, "port": port, "database": "addp_test", "user": "reader", "password": READER}
+            if kind == "postgresql":
+                info["sslmode"] = "disable"
+            descriptor = {"name": name, "engine_type": kind, "engine_origin": "general", "connection_info": info}
+            engine = registration.register_engine(operator.base_url, operator.token, descriptor)
+            registered = operator.request("GET", f"/api/v1/system/engines/{engine}", (200,)).payload
+            version = int(registered["version"])
+            sources.append({"engine_id": engine, "version": version, "engine_type": kind, "catalog": catalog,
+                            "host": address, "port": port, "database": "addp_test", "user": "reader"})
+            sql_url = f"jdbc:{kind}://{address}:{port}" + ("/addp_test" if kind == "postgresql" else "")
+            (directory / "catalog" / f"{catalog}.properties").write_text(
+                f"connector.name={kind}\nconnection-url={sql_url}\nconnection-user=reader\nconnection-password={READER}\n")
+            support.wait_for_scan(authorizer, engine, time.monotonic() + 120, scan_depth="basic",
+                                  targets=[f"addp://engine/{engine}/path/{namespace}/{table}?type=table"])
+            registration.initialize_exact_record_read_grants(
+                authorizer, consumer, tenant, [(engine, term, namespace, table)],
+                scan_preparation=True, on_pending=pending,
+            )
+            item = support.find_item(consumer, engine, f"{namespace}.{table}", "table")
+            items.append({"id": engine, "name": name, "catalog": catalog, "namespace": namespace,
+                          "table": table, "locator": support.build_item_locator(engine, item)})
+        save_json(directory / "sources.json", sources)
+        subprocess.run(["docker", "compose", "-p", probe.project, "-f", str(directory / "compose.json"),
+                        "up", "-d", "--build", "--no-deps", "trino"], check=True, timeout=600)
+        mapped = probe.compose("port", "trino", "8443", capture_output=True).stdout.strip()
+        if not re.fullmatch(r"127\.0\.0\.1:[1-9]\d{0,4}", mapped):
+            raise ValueError("Trino HTTPS must be published to the Hosted loopback interface")
+        from ssl import create_default_context
+        tls = create_default_context(cafile=directory / "certs" / "client-ca.crt")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls))
+        endpoint = "https://" + mapped
+        def ready():
+            try:
+                with opener.open(endpoint + "/v1/info", timeout=3) as response:
+                    native = json.load(response)
+                return native["coordinator"] and not native["starting"] and native["nodeVersion"]["version"] == "484"
+            except (OSError, urllib.error.URLError):
+                return False
+        probe.wait(ready, "Trino Online coordinator", 150)
+        descriptor = {"name": "Hosted Business Trino", "engine_type": "trino", "engine_origin": "general",
+                      "connection_info": {"host": "127.0.0.1", "port": int(mapped.split(":")[1]), "protocol": "https"}}
+        target = registration.register_engine(operator.base_url, operator.token, descriptor)
+        registered = operator.request("GET", f"/api/v1/system/engines/{target}", (200,)).payload
+        options = "/api/v1/develop/engines"
+        if any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
+            raise ValueError("unapproved Trino target was available to the ordinary consumer")
+        approved = directory / "certs" / "coordinators" / str(tenant) / str(target) / str(registered["version"])
+        approved.mkdir(parents=True, mode=0o700)
+        cert = subprocess.check_output(["openssl", "x509", "-in", str(directory / "certs/coordinator.crt"),
+                                        "-outform", "DER"], timeout=10)
+        save_json(approved / "coordinator.json", {"endpoint": endpoint, "certificate_sha256": hashlib.sha256(cert).hexdigest()})
+        (approved / "sources.json").write_bytes((directory / "sources.json").read_bytes())
+        if not any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
+            raise ValueError("approved Trino target was absent from normal Develop discovery")
+        save_json(expected_file, {"name": descriptor["name"], "id": target, "items": items, "tenant": str(tenant),
+                                 "user": auth["principal"]["id"], "permissions": sorted(permissions), "query": JOIN.strip()})
+        return
+    if action in ("revoke", "cleanup"):
+        if not grants_file.exists():
+            return
+        authorizer = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+        grants = json.loads(grants_file.read_text())
+        for grant in reversed(grants if action == "cleanup" else grants[1:]):
+            authorizer.request("POST", f"/api/v1/system/engines/{grant['engine']}/access_grants/{grant['request_id']}/revoke",
+                               (200, 404) if action == "cleanup" else (200,), {"reason": "Close this isolated Trino Online source grant"})
+            grants.remove(grant)
+            save_json(grants_file, grants)
+        return
+
+    denied = action == "denied"
+    if action not in ("run", "denied") or any(os.environ.get(key) for key in (
+            "ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN", "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")):
+        raise ValueError("Trino browser phase must run only with consumer credentials")
+    report = output / ("trino-workbench-denied.json" if denied else "trino-workbench.json")
+    root = Path(__file__).resolve().parents[2]
+    def source_reads():
+        return {
+            "postgresql": int(probe.sql(PG_SQL, """
+                SELECT count(*) FROM regexp_split_to_table(pg_read_file(pg_current_logfile('jsonlog')), chr(10)) entry
+                WHERE CASE WHEN entry <> '' THEN entry::json->>'user'='reader'
+                  AND entry::json->>'message' LIKE 'execute % FROM ONLY %orders%' ELSE false END
+            """)),
+            "mysql": int(probe.sql(MY_SQL, """
+                SELECT count(*) FROM mysql.general_log
+                WHERE SUBSTRING_INDEX(user_host,'[',1)='reader' AND command_type IN ('Query','Execute')
+                  AND lower(convert(argument using utf8mb4)) regexp '^[[:space:]]*select[^;]* from [^;]*customers'
+                  AND lower(convert(argument using utf8mb4)) NOT LIKE '%limit 0%'
+                  AND lower(convert(argument using utf8mb4)) NOT LIKE '%where 1=0%'
+            """)),
+        }
+    before = source_reads()
+    subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/readonly-sql-consumer-flow.spec.js",
+                    "--grep", "Business Trino", "--config=playwright.online.config.js"], cwd=root / "console/frontend",
+                   env={**os.environ, "ADDP_ONLINE_TRINO_EXPECTATIONS": str(expected_file), "ADDP_ONLINE_TRINO_REPORT": str(report),
+                        "ADDP_ONLINE_TRINO_DENIED": str(int(denied))}, check=True, timeout=240)
+    if not report.is_file():
+        raise ValueError("missing Trino workbench evidence")
+    after = source_reads()
+    evidence = json.loads(report.read_text())
+    evidence["native_source_selects"] = {kind: after[kind] - count for kind, count in before.items()}
+    save_json(report, evidence)
+    if not all(count == 0 if denied else count > 0 for count in evidence["native_source_selects"].values()):
+        raise ValueError("unexpected physical source reads for the Trino workbench result")
+
+
 def main():
     output = Path(os.environ["ADDP_TRINO_ARTIFACT_DIR"])
     output.mkdir(parents=True, exist_ok=True)
@@ -671,6 +873,8 @@ def verify_develop_authority():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--policy"]:
         http.server.ThreadingHTTPServer(("0.0.0.0", 8081), Policy).serve_forever()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--online":
+        online(sys.argv[2])
     elif sys.argv[1:] == ["--develop-authority"]:
         verify_develop_authority()
     else:

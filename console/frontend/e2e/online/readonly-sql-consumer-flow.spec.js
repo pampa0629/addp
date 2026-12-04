@@ -1,5 +1,5 @@
 import { expect, request, test } from '@playwright/test'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { browserAPIFromResponse, identity, json, login, selectSearchResult } from './transfer-browser-support.js'
 
@@ -164,4 +164,99 @@ test('Read-only SQL SELECT-only source retains precise values and field facts in
     writeFileSync(required('ADDP_ONLINE_READONLY_SQL_BROWSER_REPORT'), JSON.stringify({ ...Object.fromEntries(
       ['run_id', 'tenant_id', 'principal_id', 'engine_id'].map(key => [key, expected[key]])), queries }))
   } finally { await browserAPI.dispose() }
+})
+
+test('Business Trino uses the deployed catalogs and enforces current source grants in the workbench', async ({ page }) => {
+  test.skip(!process.env.ADDP_ONLINE_TRINO_EXPECTATIONS, 'Trino Hosted fixture is required')
+  const denied = required('ADDP_ONLINE_TRINO_DENIED') === '1'
+  const expected = JSON.parse(readFileSync(required('ADDP_ONLINE_TRINO_EXPECTATIONS'), 'utf8'))
+  expect(process.env.ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN).toBeUndefined()
+  expect(process.env.ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN).toBeUndefined()
+  await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
+  const sourcesResponse = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/v1/develop/source-engines' && url.searchParams.get('target_engine_id') === String(expected.id)
+  })
+  const token = await login(page, required('ADDP_ONLINE_TEST_USER_USERNAME'), required('ADDP_ONLINE_TEST_USER_PASSWORD'),
+    '/manager/data-explorer')
+  const manager = page.frameLocator('iframe[data-testid="module-iframe"]')
+  await expect(manager.getByRole('treeitem', { name: expected.items[0].name, exact: true })).toBeVisible()
+  await expect(manager.getByRole('treeitem', { name: expected.name, exact: true })).toHaveCount(0)
+  await page.goto('/develop/sql?action=create')
+  const gateway = await request.newContext({ baseURL: required('GATEWAY_URL'), extraHTTPHeaders: { Authorization: `Bearer ${token}` } })
+  try {
+    const user = identity(await json(await gateway.get('/api/v1/system/auth/context'), 'Trino browser user'))
+    expect(user.principalID).toBe(expected.user)
+    expect(user.tenantID).toBe(expected.tenant)
+    expect([...user.permissions].sort()).toEqual(expected.permissions)
+    const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
+    const selector = frame.locator('.workbench-toolbar .engine-select')
+    if (!(await selector.innerText()).includes(expected.name)) {
+      await selector.click()
+      await frame.getByRole('option', { name: new RegExp(expected.name) }).click()
+    }
+    const sources = await json(await sourcesResponse, 'Trino target source directory')
+    const items = denied ? expected.items.slice(0, 1) : expected.items
+    expect(sources.map(source => ({ id: source.id, catalog: source.catalog_name })))
+      .toEqual(items.map(item => ({ id: item.id, catalog: item.catalog })))
+    const tree = frame.locator('.catalog-panel')
+    let template
+    if (!denied) {
+      for (const item of items) await expect(tree.getByRole('treeitem', { name: item.name, exact: true })).toBeVisible()
+      const source = items[0]
+      await selectSearchResult(tree.locator('.resource-tree-picker'), source.table, source.table)
+      const response = page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return url.pathname === `/api/v1/develop/engines/${expected.id}/sample-query` && url.searchParams.get('locator') === source.locator
+      })
+      await tree.getByRole('button', { name: '生成查询模板', exact: true }).click()
+      const generated = await json(await response, 'Trino sample template')
+      template = generated.query
+      expect(template).toContain(`"${source.catalog}"."${source.namespace}"."${source.table}"`)
+    } else {
+      await expect(tree.getByRole('treeitem', { name: expected.items[1].name, exact: true })).toHaveCount(0)
+    }
+
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await page.evaluate(value => navigator.clipboard.writeText(value), expected.query)
+    await frame.locator('.monaco-editor').click({ position: { x: 70, y: 20 } })
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.press('ControlOrMeta+V')
+    const preflight = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/develop/query-preflight'
+      && response.request().method() === 'POST' && response.request().postDataJSON().query === expected.query)
+    const submitted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/develop/executions'
+      && response.request().method() === 'POST' && response.request().postDataJSON().content.query === expected.query)
+    const finished = page.waitForResponse(async response =>
+      /^\/api\/v1\/develop\/executions\/[^/]+\/result$/.test(new URL(response.url()).pathname) && response.ok()
+      && ['success', 'failed', 'timeout', 'cancelled'].includes((await response.json()).status), { timeout: 120_000 })
+    await frame.locator('.toolbar-actions').getByRole('button', { name: '执行', exact: true }).click()
+    expect((await json(await preflight, 'Trino local preflight')).allowed).toBe(true)
+    const submitResponse = await submitted
+    expect(submitResponse.request().postDataJSON().execution_config.engine_id).toBe(expected.id)
+    expect(submitResponse.request().postDataJSON().content.target_locator).toBeUndefined()
+    const started = await json(submitResponse, 'Trino workbench submission')
+    const terminal = await finished
+    expect(new URL(terminal.url()).pathname).toBe(`/api/v1/develop/executions/${started.execution_id}/result`)
+    const result = await json(terminal, 'Trino asynchronous result')
+    expect(result.execution_id).toBe(started.execution_id)
+    expect(result.status).toBe(denied ? 'failed' : 'success')
+    if (denied) {
+      expect(result.error_details.code).toBe('develop.query.source_read_denied')
+      expect(result.metadata?.result).toBeFalsy()
+      await expect(frame.locator('.result-panel').getByText('执行失败', { exact: true })).toBeVisible()
+    } else {
+      expect(result.metadata.result.summary.preview_rows).toEqual([
+        { id: '-9007199254740993', amount: '-200.987654321098765432', label: null },
+        { id: '9007199254740993', amount: '100.123456789012345678', label: '中文  ' }
+      ])
+      await expect(frame.getByRole('cell', { name: '9007199254740993', exact: true })).toBeVisible()
+    }
+    await page.screenshot({ path: resolve(required('ADDP_ONLINE_ARTIFACT_DIR'), denied ? 'trino-denied.png' : 'trino-workbench.png') })
+    writeFileSync(required('ADDP_ONLINE_TRINO_REPORT'), JSON.stringify({
+      execution_id: started.execution_id, status: result.status, sources, template, visible_in_manager: false,
+      rows: result.metadata?.result?.summary?.preview_rows, error_code: result.error_details?.code
+    }, null, 2))
+  } finally {
+    await gateway.dispose()
+  }
 })

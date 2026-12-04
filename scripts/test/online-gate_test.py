@@ -349,6 +349,7 @@ class OnlineGateTest(unittest.TestCase):
                 "elasticsearch-consumer-flow",
                 "iceberg-table-read",
                 "hdfs-spark-consumer-flow",
+                "trino-consumer-flow",
                 "redis-consumer-flow",
                 "ftp-consumer-flow",
                 "highgo-consumer-flow",

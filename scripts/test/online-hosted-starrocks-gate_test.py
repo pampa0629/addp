@@ -169,3 +169,49 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Hosted cleanup failed: fixture', result.stderr)
         self.assertIn('\ncleanup=failed\n', (self.host.artifacts/'summary.txt').read_text())
+
+    def test_trino_browser_uses_only_consumer_after_prepare_and_revocation(self):
+        self.host._write_repository_script('scripts/test/trino-admission.py', """
+            import os,sys
+            from pathlib import Path
+            operation=sys.argv[-1]
+            directory=Path(os.environ['ADDP_ONLINE_SECRET_DIR'],'trino')
+            with open(os.environ['ADDP_TEST_GATE_TRACE'],'a') as trace:trace.write('trino:'+operation+'\\n')
+            if operation=='start':
+                directory.mkdir()
+                (directory/'callback-listen').write_text('172.20.0.1:8444')
+            if operation in ('prepare','cleanup','revoke'):
+                assert os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN']=='source-token'
+                assert os.environ['ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN']=='provisioner-token'
+            if operation=='prepare':
+                (directory/'grants.json').write_text('[]')
+            if operation=='denied':
+                assert 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN' not in os.environ
+                assert 'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN' not in os.environ
+                assert os.environ['ADDP_ONLINE_TEST_USER_USERNAME']=='external-online-consumer'
+        """)
+        self.host._executable('make', '''
+            #!/usr/bin/env bash
+            echo "make:$*" >> "$ADDP_TEST_GATE_TRACE"
+            [ "$DEVELOP_TRINO_CALLBACK_LISTEN" = 172.20.0.1:8444 ] &&
+              [ "$ADDP_ONLINE_TEST_USER_USERNAME" = external-online-consumer ] &&
+              [ -z "${ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN:-}" ] &&
+              [ -z "${ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN:-}" ] || exit 1
+            [ "${ADDP_TEST_SUITE_FAIL:-0}" != 1 ]
+        ''')
+        subprocess.run(['git','add','.'],cwd=self.host.repository,check=True)
+        subprocess.run(['git','commit','-qm','trino gate fixture'],cwd=self.host.repository,check=True)
+        for failure in ('0', '1'):
+            self.host.trace.unlink(missing_ok=True)
+            result=self.run_gate(ONLINE_SUITE_INPUT='trino-consumer-flow', ADDP_TEST_SUITE_FAIL=failure)
+            self.assertEqual(result.returncode == 0, failure == '0', result.stderr+result.stdout)
+            trace=self.host.trace.read_text()
+            order=['trino:start','start:-develop','--suite trino-consumer-flow','trino:prepare',
+                   'make:test-online ONLINE_SUITE=trino-consumer-flow']
+            if failure == '0':
+                order.extend(('trino:revoke','trino:denied'))
+            else:
+                self.assertNotIn('trino:denied', trace)
+            order.extend(('trino:cleanup','application-stop','trino:stop','infra-down'))
+            self.assertEqual([trace.index(step) for step in order], sorted(trace.index(step) for step in order))
+            self.assertFalse(self.host.secrets.exists())
