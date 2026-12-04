@@ -15,7 +15,6 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-import zipfile
 
 TRINO = "trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1"
 POSTGRES = "postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c"
@@ -202,13 +201,15 @@ class Probe:
     def start(self, statement):
         return self.http("/v1/statement", "POST", statement)
 
-    def query(self, statement, expected_error=None):
+    def query(self, statement, expected_error=None, expected_message=None):
         status = self.start(statement)
         rows = []
         for _ in range(100):
             rows.extend(status.get("data", []))
             if not status.get("nextUri"):
                 assert status.get("error", {}).get("errorName") == expected_error, status
+                if expected_message is not None:
+                    assert expected_message in status["error"]["message"], status
                 return status["id"], rows
             status = self.http(status["nextUri"])
         raise TimeoutError("Trino query did not terminate")
@@ -420,25 +421,21 @@ class Probe:
         })
 
     def verify_worker_ordinary_reads(self):
-        # Compile the test hook against exactly the class shipped by Trino 484.
-        # Keep the production Business image and its later mTLS test unmodified.
+        # Pause the unchanged source check immediately after it takes the lock
+        # so the independent DDL session can observe contention deterministically.
         directory = self.directory / "worker-jdbc"
         directory.mkdir()
-        source_url = "https://repo.maven.apache.org/maven2/io/trino/trino-base-jdbc/484/trino-base-jdbc-484-sources.jar"
-        source_jar = directory / "sources.jar"
-        subprocess.run(["curl", "--fail", "--silent", "--show-error", "--max-time", "60",
-                        "--output", str(source_jar), source_url], check=True)
-        assert hashlib.sha256(source_jar.read_bytes()).hexdigest() == "6ff15ef8e95d8765cf6f578760f24e313d9bc2079fb327d6f470efbd6bd3c97c"
-        with zipfile.ZipFile(source_jar) as archive:
-            source = archive.read("io/trino/plugin/jdbc/JdbcPageSource.java").decode()
-        fixture = Path(__file__).resolve().parents[2] / "business/trino/test"
-        (directory / "JdbcPageSource.java").write_text(source)
-        subprocess.run(["patch", "-i", str(fixture / "JdbcPageSource.patch")], cwd=directory, check=True)
-        guard = fixture / "OrdinaryRelations.java"
-        (directory / guard.name).write_bytes(guard.read_bytes())
+        context = Path(__file__).resolve().parents[2] / "business/trino"
+        source = (context / "OrdinaryRelations.java").read_text()
+        anchor = "            active = null;\n        }"
+        assert source.count(anchor) == 1
+        (directory / "OrdinaryRelations.java").write_text(source.replace(
+            anchor, anchor + "\n        OrdinaryReadObservation.afterLock(product);"))
+        observer = context / "test/OrdinaryReadObservation.java"
+        (directory / observer.name).write_bytes(observer.read_bytes())
         jar = "io.trino_trino-base-jdbc-484.jar"
         subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
-                        "-v", f"{directory}:/work", "--entrypoint", "/bin/bash", TRINO, "-ec",
+                        "-v", f"{directory}:/work", "--entrypoint", "/bin/bash", self.project + ":business-trino-484", "-ec",
                         "mkdir /work/classes && javac --release 25 -proc:none -cp '/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/lib/*' "
                         "-d /work/classes /work/*.java && "
                         f"cp -L /usr/lib/trino/plugin/postgresql/{jar} /work/worker.jar && "
@@ -482,48 +479,44 @@ class Probe:
                 assert rows == expected, rows
                 self.sql(admin, ddl)
                 results[product] = {"query_id": query_id, "rows": rows, "blocked_ddl": code, "ddl_after_read": True}
-            query_id, rows = self.query(JOIN)
-            assert rows == ROWS, rows
-            results["join"] = {"query_id": query_id, "rows": rows}
-            results["views"] = {}
-            for product, schema, view, statement in [
-                ("PostgreSQL", "public", "orders_view", "SELECT id FROM pg_source.public.orders_view"),
-                ("MySQL", "addp_test", "slow_read", "SELECT held FROM mysql_source.addp_test.slow_read"),
-            ]:
-                query_id, rows = self.query(statement, "JDBC_ERROR")
-                assert not rows, rows
-                logs = self.compose("logs", "--no-color", "trino", capture_output=True).stdout
-                assert f"ADDP ordinary probe refused {product} {schema} {view}" in logs
-                results["views"][product] = {"query_id": query_id, "rows": rows, "worker_denied": True}
-            # A pushed PostgreSQL aggregate has no single named JDBC relation.
-            query_id, rows = self.query("SELECT max(amount) FROM pg_source.public.orders", "JDBC_ERROR")
-            assert not rows
-            results["opaque_aggregate"] = {"query_id": query_id, "rows": rows}
-            query_id, rows = self.query("WITH SESSION pg_source.aggregation_pushdown_enabled = false "
-                                        "SELECT max(amount) FROM pg_source.public.orders")
-            assert rows == [[ROWS[1][1]]], rows
-            results["coordinator_aggregate"] = {"query_id": query_id, "rows": rows}
-            results["cancel"] = {}
-            for product, query, admin, observation, lock, release in [
-                ("PostgreSQL", "SELECT id FROM pg_source.public.orders", PG_SQL,
-                 "SELECT pid || ':' || wait_event FROM pg_stat_activity WHERE usename='reader' "
-                 "AND wait_event_type='Lock' AND query ILIKE 'LOCK TABLE ONLY %orders%';",
-                 "BEGIN; LOCK TABLE ONLY public.orders IN ACCESS EXCLUSIVE MODE;", "ROLLBACK;"),
-                ("MySQL", "SELECT id FROM mysql_source.addp_test.customers", MY_SQL,
-                 "SELECT CONCAT(ID, ':', STATE) FROM information_schema.PROCESSLIST WHERE USER='reader' "
-                 "AND STATE='Waiting for table metadata lock' AND (INFO LIKE 'SELECT 1 FROM %customers%LIMIT 0%' "
-                 "OR INFO LIKE 'SELECT CASE%information_schema.tables%customers%');",
-                 "LOCK TABLES customers WRITE;", "UNLOCK TABLES;"),
-            ]:
-                canceled = self.cancel(query, admin, observation, lock, release)
-                assert "source_cleared_ms" in canceled, canceled
-                results["cancel"][product] = canceled
-            recovery_id, recovered = self.query(JOIN)
-            assert recovered == ROWS, recovered
-            results["recovery"] = {"query_id": recovery_id, "rows": recovered}
-            save_json(self.output / "worker-ordinary.json", results)
         finally:
             compose.write_bytes(original)
+        self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
+        self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
+        self.wait(self.coordinator_ready, "Business Trino with the ordinary table check", 120)
+        query_id, rows = self.query(JOIN)
+        assert rows == ROWS, rows
+        results["join"] = {"query_id": query_id, "rows": rows}
+        results["views"] = {}
+        for product, statement in [
+            ("PostgreSQL", "SELECT id FROM pg_source.public.orders_view"),
+            ("MySQL", "SELECT held FROM mysql_source.addp_test.slow_read"),
+        ]:
+            query_id, rows = self.query(statement, "JDBC_ERROR", "uncertified ordinary table")
+            assert not rows, rows
+            results["views"][product] = {"query_id": query_id, "rows": rows, "worker_denied": True}
+        query_id, rows = self.query("SELECT max(amount) FROM pg_source.public.orders")
+        assert rows == [[ROWS[1][1]]], rows
+        results["coordinator_aggregate"] = {"query_id": query_id, "rows": rows}
+        results["cancel"] = {}
+        for product, query, admin, observation, lock, release in [
+            ("PostgreSQL", "SELECT id FROM pg_source.public.orders", PG_SQL,
+             "SELECT pid || ':' || wait_event FROM pg_stat_activity WHERE usename='reader' "
+             "AND wait_event_type='Lock' AND query ILIKE 'LOCK TABLE ONLY %orders%';",
+             "BEGIN; LOCK TABLE ONLY public.orders IN ACCESS EXCLUSIVE MODE;", "ROLLBACK;"),
+            ("MySQL", "SELECT id FROM mysql_source.addp_test.customers", MY_SQL,
+             "SELECT CONCAT(ID, ':', STATE) FROM information_schema.PROCESSLIST WHERE USER='reader' "
+             "AND STATE='Waiting for table metadata lock' AND (INFO LIKE 'SELECT 1 FROM %customers%LIMIT 0%' "
+             "OR INFO LIKE 'SELECT CASE%information_schema.tables%customers%');",
+             "LOCK TABLES customers WRITE;", "UNLOCK TABLES;"),
+        ]:
+            canceled = self.cancel(query, admin, observation, lock, release)
+            assert "source_cleared_ms" in canceled, canceled
+            results["cancel"][product] = canceled
+        recovery_id, recovered = self.query(JOIN)
+        assert recovered == ROWS, recovered
+        results["recovery"] = {"query_id": recovery_id, "rows": recovered}
+        save_json(self.output / "worker-ordinary.json", results)
 
     def verify_develop_callback(self):
         # Only the short-lived coordinator certificate leaves its owner. Mount

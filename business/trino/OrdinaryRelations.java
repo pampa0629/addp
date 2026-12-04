@@ -1,14 +1,9 @@
 package io.trino.plugin.jdbc;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Instant;
 
-// Installed only in the disposable native admission worker.
 // Called with the JDBC connection that JdbcPageSource uses for its content query.
 final class OrdinaryRelations {
     private final JdbcTableHandle handle;
@@ -54,38 +49,10 @@ final class OrdinaryRelations {
         String name = remote.getTableName();
         connection.setAutoCommit(false);
         if (!lockOrdinary(connection, postgres, namespace, name)) {
-            System.err.println("ADDP ordinary probe refused " + product + " " + namespace + " " + name);
             throw new SQLException("uncertified ordinary table");
         }
         synchronized (this) {
             active = null;
-        }
-        waitForDDLObserver(product);
-    }
-
-    // The fixture creates this file only for its concurrent DDL test. The
-    // worker retains the physical read transaction while the other session runs.
-    private static void waitForDDLObserver(String product) throws SQLException {
-        Path hold = Path.of("/tmp/addp-hold-ordinary");
-        if (!Files.exists(hold)) {
-            return;
-        }
-        try {
-            Files.writeString(Path.of("/tmp/addp-locked-" + product), "locked");
-            Instant deadline = Instant.now().plusSeconds(35);
-            while (Files.exists(hold)) {
-                if (Instant.now().isAfter(deadline)) {
-                    throw new SQLException("DDL observer timed out");
-                }
-                Thread.sleep(40);
-            }
-        }
-        catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new SQLException("interrupted during fixture observation", error);
-        }
-        catch (IOException error) {
-            throw new SQLException("fixture observation failed", error);
         }
     }
 
@@ -132,7 +99,7 @@ final class OrdinaryRelations {
             statement.setString(2, table);
             try (var rows = statement.executeQuery()) {
                 if (!rows.next()) {
-                    throw new SQLException("fixture relation was not found");
+                    throw new SQLException("source relation was not found");
                 }
                 return rows.getString(1);
             }

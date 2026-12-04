@@ -60,6 +60,14 @@ public final class StaticCatalogDeployment {
                     (uri.getRawQuery() == null || (kind.equals("postgresql") ? "sslmode=verify-full" : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
                     "catalog endpoint differs from registered source");
             verifyLogin(source, url, settings.get("connection-password"));
+            var connector = new Properties();
+            connector.putAll(settings);
+            connector.setProperty("aggregation-pushdown.enabled", "false");
+            connector.setProperty("join-pushdown.enabled", "false");
+            connector.setProperty("topn-pushdown.enabled", "false");
+            try (var out = Files.newOutputStream(copy)) {
+                connector.store(out, null);
+            }
         }
         // Only verified catalogs are present in the directory handed to Trino.
         try (var entries = Files.list(etc)) {
