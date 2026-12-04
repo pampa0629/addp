@@ -8,6 +8,8 @@ hosted=true
 linux_session=
 scoped_restore=false
 transfer_stage=
+offline_restore=false
+packaged_release=false
 native_arch=amd64
 if (( $# == 0 )); then
   [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
@@ -20,7 +22,7 @@ if (( $# == 0 )); then
   work_root=${RUNNER_TEMP:?}
 else
   if [[ $# -lt 3 || ! "$2" =~ ^[0-9a-f]{40}$ || "$3" != /* ]]; then
-    echo "usage: $0 {--disposable-linux-kafka-cdc|--disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped|--export-linux-standard-backup|--import-linux-standard-backup} PRODUCT_SHA /absolute/new-evidence-dir [transfer arguments]" >&2
+    echo "usage: $0 {--disposable-linux-kafka-cdc|--disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped|--export-linux-standard-backup|--export-linux-standard-backup-full|--import-linux-standard-backup|--import-linux-standard-backup-offline} PRODUCT_SHA /absolute/new-evidence-dir [transfer arguments]" >&2
     exit 2
   fi
   case "$1" in
@@ -31,22 +33,25 @@ else
       linux_product=mysql-kafka-product
       linux_search=meilisearch
       ;;
-    --disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped|--export-linux-standard-backup|--import-linux-standard-backup)
+    --disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped|--export-linux-standard-backup|--export-linux-standard-backup-full|--import-linux-standard-backup|--import-linux-standard-backup-offline)
       linux_suite=standard-rustfs-restore
       disposable_opt_in=${ADDP_TEST_STANDARD_RESTORE_DISPOSABLE:-}
       linux_product=mysql-standard-product
       linux_search=elasticsearch
-      if [[ "$1" != --disposable-linux-standard-restore ]]; then
-        scoped_restore=true
-        linux_search=meilisearch
-      fi
       case "$1" in
-        --export-linux-standard-backup)
+        --disposable-linux-standard-restore-scoped|--export-linux-standard-backup|--import-linux-standard-backup)
+          scoped_restore=true
+          linux_search=meilisearch
+          ;;
+        --import-linux-standard-backup-offline) offline_restore=true ;;
+      esac
+      case "$1" in
+        --export-linux-standard-backup|--export-linux-standard-backup-full)
           [[ $# == 4 && "$4" == /* && -f "$4" ]]
           transfer_stage=export
           recipient_file=$4
           ;;
-        --import-linux-standard-backup)
+        --import-linux-standard-backup|--import-linux-standard-backup-offline)
           [[ $# == 6 && "$4" == /* && -f "$4" && "$5" == /* && -f "$5" && "$6" =~ ^[a-f0-9]{64}$ ]]
           transfer_stage=import
           ciphertext=$4 transfer_identity=$5 ciphertext_sha=$6
@@ -92,6 +97,16 @@ else
   fi
   sudo -n true
   if [[ -n "$transfer_stage" ]]; then command -v age >/dev/null; fi
+  if [[ "$offline_restore" == true ]]; then
+    [[ "${ADDP_OFFLINE_COMPOSE_PACKAGE:?}" == /* && -d "$ADDP_OFFLINE_COMPOSE_PACKAGE" &&
+       "${ADDP_OFFLINE_BACKUP_PYTHON:?}" == /* && -x "$ADDP_OFFLINE_BACKUP_PYTHON" ]]
+    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    packaged_release=true
+  elif [[ "$1" == --export-linux-standard-backup-full && -n "${ADDP_OFFLINE_COMPOSE_PACKAGE:-}" ]]; then
+    [[ "$ADDP_OFFLINE_COMPOSE_PACKAGE" == /* && -d "$ADDP_OFFLINE_COMPOSE_PACKAGE" &&
+       "${ADDP_OFFLINE_BACKUP_PYTHON:?}" == /* && -x "$ADDP_OFFLINE_BACKUP_PYTHON" ]]
+    packaged_release=true
+  fi
   evidence=$(realpath -m -- "$3")
   if [[ "$evidence" == "$HARNESS" || "$evidence" == "$HARNESS/"* ]]; then
     echo "the evidence directory must be outside the harness checkout" >&2
@@ -290,6 +305,7 @@ for owner in "${search_runtime_owners[@]}"; do
     export "ADDP_ELASTICSEARCH_${owner^^}_PASSWORD=$(openssl rand -hex 24)"
   fi
 done
+pinned_product="$PWD"
 export ADDP_MYSQL_PRODUCT_DIR="$PWD"
 export ADDP_DEPLOYMENT_PROJECT="addp-mysql-platform-${run_id}-${run_attempt}"
 export ADDP_DEPLOYMENT_NETWORK="$ADDP_DEPLOYMENT_PROJECT" ADDP_INFRA_DATABASE_PROVIDER=mysql
@@ -363,6 +379,7 @@ infra_started=false
 release_started=false
 full_network_id=
 direct_system_id=
+offline_events_pid=
 stage=fixture
 record_standard_progress() {
   if [[ "$standard_restart" == true || "$ADDP_OBSERVABILITY_LOGS_ENABLED" == true ]]; then
@@ -463,6 +480,11 @@ cleanup() {
   local status=$? cleanup_status=passed project remaining kind
   trap - EXIT INT TERM
   set +e
+  if [[ -n "$offline_events_pid" ]]; then
+    kill "$offline_events_pid" 2>/dev/null || cleanup_status=failed
+    wait "$offline_events_pid" 2>/dev/null
+    [[ ! -s "$artifacts/docker-image-events.jsonl" ]] || cleanup_status=failed
+  fi
   if [[ "$status" != 0 && "$ADDP_DEPLOYMENT_SCOPE" == full ]]; then
     case "$stage" in deploy|restart-start|upgrade-deploy|restore-start) full_startup_diagnostics || true ;; esac
   fi
@@ -534,20 +556,102 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+offline_egress_probe() {
+  python3 - <<'PYEGRESS'
+import json
+import socket
+
+attempts = {}
+for address in ("1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"):
+    try:
+        with socket.create_connection((address, 443), timeout=2):
+            attempts[address] = "unexpectedly reachable"
+    except OSError as exc:
+        attempts[address] = type(exc).__name__
+print(json.dumps(attempts))
+assert "unexpectedly reachable" not in attempts.values(), "target still has public egress"
+PYEGRESS
+}
+
+if [[ "$offline_restore" == true ]]; then
+  stage=offline-preflight
+  record_standard_progress
+  offline_started=$SECONDS
+  offline_egress_probe > "$artifacts/egress-before.json"
+  python3 - "${DOCKER_CONFIG:-$HOME/.docker}/config.json" <<'PYDOCKERCONFIG'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+assert not path.exists() or not json.loads(path.read_text()).get("proxies"), "Docker injects client proxies"
+PYDOCKERCONFIG
+  docker events --since "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --filter type=image --filter event=pull --filter event=build --format '{{json .}}' \
+    > "$artifacts/docker-image-events.jsonl" &
+  offline_events_pid=$!
+fi
+if [[ "$packaged_release" == true ]]; then
+  (
+    cd "$ADDP_OFFLINE_COMPOSE_PACKAGE"
+    sha256sum -c SHA256SUMS
+  ) > "$artifacts/package-load.txt"
+  python3 - "$ADDP_OFFLINE_COMPOSE_PACKAGE" "$linux_session/offline-site" "$ADDP_MYSQL_PRODUCT_COMMIT" "$native_arch" \
+    >> "$artifacts/package-load.txt" <<'PYPACKAGE'
+import json
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+
+package, target = map(Path, sys.argv[1:3])
+manifest = json.loads((package / "dist/compose-release/manifest.json").read_text())
+assert (manifest["source_commit"], manifest["platform"]) == (sys.argv[3], f"linux/{sys.argv[4]}")
+expected = {"ADDP_DEPLOYMENT_SCOPE": "full", "ADDP_INFRA_DATABASE_PROVIDER": "mysql",
+            "ADDP_INFRA_CACHE_PROVIDER": "valkey", "ADDP_INFRA_OBJECTSTORE_PROVIDER": "rustfs",
+            "ADDP_INFRA_SEARCH_PROVIDER": "elasticsearch", "ADDP_INFRA_MESSAGE_PROVIDER": "kafka",
+            "ADDP_SUPERMAP_WORKFLOW_ENABLED": "false"}
+assert all(manifest["selection"][key] == value for key, value in expected.items())
+broker_script = package / "scripts/infra/apache-kafka.sh"
+if not broker_script.is_file() or not broker_script.stat().st_mode & stat.S_IROTH:
+    raise SystemExit("Kafka runtime UID cannot read the packaged apache-kafka.sh; unpack the verified archive with tar -xpf")
+subprocess.run(["bash", "load-images.sh"], cwd=package, check=True)
+for image in sorted(set(manifest["image_ids"].values())):
+    actual = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", image], text=True).strip()
+    assert actual == image, "loaded image differs from the immutable manifest"
+shutil.copytree(package, target, symlinks=True,
+                ignore=lambda directory, names: {"images"} if Path(directory) == package else set())
+PYPACKAGE
+  cp "$ADDP_OFFLINE_COMPOSE_PACKAGE/dist/compose-release/manifest.json" "$artifacts/offline-manifest.json"
+  cp "$pinned_product/Makefile" "$linux_session/offline-site/Makefile"
+  cd "$linux_session/offline-site"
+  export ADDP_MYSQL_PRODUCT_DIR="$PWD"
+  "$ADDP_OFFLINE_BACKUP_PYTHON" -c 'import minio'
+  package_manifest_sha=$(sha256sum "$artifacts/offline-manifest.json")
+  package_manifest_sha=${package_manifest_sha%% *}
+  if [[ "$offline_restore" == true ]]; then
+    printf 'package_ready_elapsed_seconds=%s\n' "$((SECONDS - offline_started))" > "$artifacts/restore-timing.txt"
+  fi
+fi
+
 if [[ "$transfer_stage" == import ]]; then
   stage=transfer-open
   record_standard_progress
   transfer="$work/transfer"
   python3 "$HARNESS/scripts/test/standard-document-storage-online.py" open-transfer \
     "$ciphertext" "$transfer_identity" "$ciphertext_sha" "$transfer"
-  python3 - "$transfer/standard-document-restart.json" "$ADDP_MYSQL_PRODUCT_COMMIT" "$harness_commit" <<'PYHANDOFF'
+  python3 - "$transfer/standard-document-restart.json" "$ADDP_MYSQL_PRODUCT_COMMIT" "$harness_commit" "$offline_restore" "${package_manifest_sha:-}" <<'PYHANDOFF'
 import json
 from pathlib import Path
 import sys
 
 report = json.loads(Path(sys.argv[1]).read_text())
 assert report["suite"] == "standard-rustfs-restore" and report["phase"] == "backed_up"
-assert (report["product_sha"], report["harness_sha"]) == tuple(sys.argv[2:])
+assert (report["product_sha"], report["harness_sha"]) == tuple(sys.argv[2:4])
+if sys.argv[4] == "true":
+    assert report["deployment_scope"] == "full", "offline restore requires a full source backup"
+    if source_package := report.get("source_package_manifest_sha256"):
+        assert source_package == sys.argv[5], "source and target package manifests differ"
 PYHANDOFF
   cp "$transfer/backup/source.env" .env
   # The tenant credentials depend on the original site secrets and password pepper.
@@ -646,7 +750,7 @@ unset value
 DEVELOP_ADMISSION_REDIS_PASSWORD=$(source .env && printf '%s' "${DEVELOP_ADMISSION_REDIS_PASSWORD:-}")
 export DEVELOP_ADMISSION_REDIS_PASSWORD
 export MYSQL_FIXTURE_IMAGE MEILISEARCH_FIXTURE_IMAGE POSTGRES_FIXTURE_IMAGE SEARCH_SOURCE_ADMIN_PASSWORD
-MYSQL_FIXTURE_IMAGE=$(docker compose -f scripts/test/docker-compose.local-macos-ci.yml config --images mysql)
+MYSQL_FIXTURE_IMAGE=$(docker compose -f "$pinned_product/scripts/test/docker-compose.local-macos-ci.yml" config --images mysql)
 if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security || "$ADDP_DEPLOYMENT_MODULES" == quality,monitor || "$full_kafka" == true ]]; then
   POSTGRES_FIXTURE_IMAGE=$(ADDP_INFRA_GATE_PASSWORD=fixture ADDP_INFRA_GATE_MANAGER_PASSWORD=fixture \
     docker compose --env-file /dev/null -f scripts/test/docker-compose.system-infra-configuration-t2.yml config --images postgres)
@@ -904,6 +1008,22 @@ services:
       addp.restore-target: "true"
 YAML
 }
+packaged_external_image() {
+  local service=$1 reference image actual
+  reference=$(fixture config --images "$service")
+  [[ "$reference" =~ @sha256:([a-f0-9]{64})$ ]] || {
+    printf 'External %s image lacks a fixed digest\n' "$service" >&2
+    return 1
+  }
+  image="sha256:${BASH_REMATCH[1]}"
+  actual=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") || return 1
+  [[ "$actual" == "$image linux/$native_arch" ]] || {
+    printf 'External %s image does not match the fixed digest and Linux architecture\n' "$service" >&2
+    return 1
+  }
+  printf '%s\n' "$image"
+}
+
 if [[ "$transfer_stage" == import ]]; then configure_restore_targets; fi
 
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full || "$scoped_restore" == true ]]; then
@@ -924,11 +1044,28 @@ if [[ "$ADDP_DEPLOYMENT_SCOPE" == full || "$scoped_restore" == true ]]; then
 fi
 infra_started=true
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full || "$scoped_restore" == true ]]; then
-  external_services=(mysql registry)
+  external_services=(mysql)
+  fixture_pull=()
+  if [[ "$packaged_release" == true ]]; then
+    fixture_pull=(--pull never)
+    mysql_local_image=$(packaged_external_image mysql)
+    elasticsearch_local_image=$(packaged_external_image elasticsearch)
+    cat > "$work/offline-external-images.yml" <<YAML
+services:
+  mysql:
+    image: "$mysql_local_image"
+  elasticsearch:
+    image: "$elasticsearch_local_image"
+YAML
+    fixture_compose+=(-f "$work/offline-external-images.yml")
+    cp "$work/offline-external-images.yml" "$artifacts/"
+  else
+    external_services+=(registry)
+  fi
   if [[ "$full_elasticsearch" == true ]]; then external_services+=(elasticsearch); fi
   if [[ "$full_kafka" == true ]]; then external_services+=(cdc-source); fi
   if [[ "$combined" == true ]]; then external_services+=(search-source); fi
-  fixture up -d --wait --wait-timeout 180 "${external_services[@]}"
+  fixture up -d --wait --wait-timeout 180 "${fixture_pull[@]}" "${external_services[@]}"
   if [[ "$combined" == true ]]; then
     docker network connect --alias search-source "$full_network_id" "$(fixture ps -q search-source)"
   fi
@@ -976,8 +1113,10 @@ fi
 if [[ "$ADDP_MYSQL_ONLINE_SUITE" == all-modules ]]; then
   fixture run --rm --no-deps -T redpanda-init
 fi
-curl --fail --silent --show-error --retry 10 --retry-connrefused --max-time 5 \
-  http://127.0.0.1:5001/v2/ >/dev/null
+if [[ "$packaged_release" == false ]]; then
+  curl --fail --silent --show-error --retry 10 --retry-connrefused --max-time 5 \
+    http://127.0.0.1:5001/v2/ >/dev/null
+fi
 if [[ "$scoped_restore" == true ]]; then
   mkdir -p -m 700 logs/runtime
   if [[ "$transfer_stage" == import ]]; then
@@ -1120,7 +1259,15 @@ else
     # Build both immutable releases before obtaining the short-lived search cursor.
     prepare_manager_search_cutover_release
   fi
-  if [[ "$transfer_stage" == import ]]; then
+  if [[ "$packaged_release" == true ]]; then
+    python3 scripts/prod/release-images.py verify > "$artifacts/offline-release.txt"
+    if [[ "$transfer_stage" == import ]]; then
+      "${infra[@]}" -f "$PWD/dist/compose-release/infra-images.yml" -f "$work/restore-object-target.yml" \
+        up -d --no-build --pull never --wait --wait-timeout 180 rustfs
+    else
+      bash scripts/prod/start.sh --prepare-databases
+    fi
+  elif [[ "$transfer_stage" == import ]]; then
     bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" --skip-deploy <<<2
   else
     bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" <<<2
@@ -1135,7 +1282,7 @@ else
   unset ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
 fi
 inspect_runtime() {
-python3 - "$1" "$(fixture ps -q mysql)" <<'PY'
+python3 - "$1" "$(fixture ps -q mysql)" "$packaged_release" "$HARNESS" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -1247,6 +1394,7 @@ if search_owner := os.environ.get("ADDP_MYSQL_SEARCH_OWNER"):
                   search_owner_indexes={owner: os.environ[indices[owner]] for owner in owners},
                   search_fixture_image=search["Config"]["Image"])
 if all_modules:
+    sys.path.insert(0, sys.argv[4])
     from scripts.utils.hosted_mysql_platform import mysql_read
 
     portal = services["portal-backend"]
@@ -1257,7 +1405,7 @@ if all_modules:
     attachments, = json.loads(subprocess.check_output(["docker", "network", "inspect", network], text=True))
     assert attachments["Labels"]["com.docker.compose.project"] == ("addp-infra" if full else fixture_project)
     fixture_services = project_containers(fixture_project)
-    expected_fixtures = {"mysql", "registry"}
+    expected_fixtures = {"mysql"} if sys.argv[3] == "true" else {"mysql", "registry"}
     full_search = suite in {"full-elasticsearch-release", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}
     if full_search:
         expected_fixtures.add("elasticsearch")
@@ -1548,8 +1696,12 @@ bootstrap_mysql_iam() {
   export ADDP_TEST_MYSQL_PORT="${BASH_REMATCH[1]}"
   local phase=${1:-install} destination=${2:-${artifacts:-}}
   if [[ "$phase" != upgraded ]]; then
-    make build-iam-bootstrap GOOS=linux "GOARCH=$native_arch"
-    ln -s "$PWD/dist/release-linux-$native_arch/addp-iam-bootstrap" "$work/iam-bootstrap"
+    if [[ "$packaged_release" == true ]]; then
+      ln -s "$PWD/tools/addp-iam-bootstrap" "$work/iam-bootstrap"
+    else
+      make build-iam-bootstrap GOOS=linux "GOARCH=$native_arch"
+      ln -s "$PWD/dist/release-linux-$native_arch/addp-iam-bootstrap" "$work/iam-bootstrap"
+    fi
   fi
   if [[ "$ADDP_MYSQL_ONLINE_SUITE" == full-alternative-logs ]]; then
     (
@@ -1570,13 +1722,17 @@ bootstrap_mysql_iam() {
     return
   fi
   ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$ADDP_TEST_MYSQL_PORT" \
-    python3 system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py "$work"
+    python3 "${pinned_product:-$PWD}/system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py" "$work"
 }
 
+standard_observer_python="$work/standard-object-observer/bin/python"
+if [[ "$packaged_release" == true ]]; then standard_observer_python="$ADDP_OFFLINE_BACKUP_PYTHON"; fi
 standard_document_restart_observe() {
   ADDP_ONLINE_OBJECTSTORE_ENDPOINT="127.0.0.1:$(addp_infra_mapped_port addp-rustfs 9000)" \
     ADDP_STANDARD_RUN_ID="${transfer_run:-$run_id}" ADDP_STANDARD_HARNESS_SHA="$harness_commit" \
-    ADDP_TEST_STANDARD_BACKUP_DIR="${2:-}" env -u MYSQL_ROOT_PASSWORD "$work/standard-object-observer/bin/python" \
+    ADDP_STANDARD_RESTORE_STARTED_NS="${restore_started_ns:-}" \
+    ADDP_STANDARD_PACKAGE_MANIFEST_SHA256="${package_manifest_sha:-}" \
+    ADDP_TEST_STANDARD_BACKUP_DIR="${2:-}" env -u MYSQL_ROOT_PASSWORD "$standard_observer_python" \
     "$HARNESS/scripts/test/standard-document-storage-online.py" "$1" \
     "$work/standard-tenant.json" "$(fixture ps -q mysql)" "$artifacts/standard-document-restart.json"
 }
@@ -1601,7 +1757,7 @@ PYIDENTITY
 
 standard_document_restore() {
   local target="$artifacts/restored" schema data_dir name project volumes
-  local backup_root="$work/standard-backup" backup_dir backup_python="$work/standard-object-observer/bin/python"
+  local backup_root="$work/standard-backup" backup_dir
   local mysql_target
   local -a backups
   mkdir "$target"
@@ -1618,7 +1774,7 @@ standard_document_restore() {
   standard_storage_identity > "$artifacts/source-storage.json"
   make infra-backup BACKUP_ROOT="$backup_root" BACKUP_MYSQL_CONTAINER="$(fixture ps -q mysql)" \
     BACKUP_MYSQL_SCHEMAS=system,standard BACKUP_RUSTFS_BUCKETS="${ADDP_INFRA_OBJECTSTORE_BINDINGS#standard=}" \
-    INFRA_BACKUP_PYTHON="$backup_python" | tee "$artifacts/backup-command.txt"
+    INFRA_BACKUP_PYTHON="$standard_observer_python" | tee "$artifacts/backup-command.txt"
   backups=("$backup_root"/*/manifest.json)
   [[ ${#backups[@]} == 1 && -f "${backups[0]}" ]]
   backup_dir=${backups[0]%/manifest.json}
@@ -1707,7 +1863,7 @@ import_standard_backup() {
   rustfs_target=$("${infra[@]}" ps -q rustfs)
   standard_storage_identity > "$target/import-storage.json"
   make infra-restore-drill BACKUP_DIR="$backup_dir" RESTORE_MYSQL_CONTAINER="$mysql_target" \
-    RESTORE_RUSTFS_CONTAINER="$rustfs_target" INFRA_BACKUP_PYTHON="$work/standard-object-observer/bin/python" | tee "$target/restore-command.txt"
+    RESTORE_RUSTFS_CONTAINER="$rustfs_target" INFRA_BACKUP_PYTHON="$standard_observer_python" | tee "$target/restore-command.txt"
   stage=restore-start
   record_standard_progress
   if [[ "$scoped_restore" == true ]]; then bash scripts/infra/init-minio.sh </dev/null; fi
@@ -1761,9 +1917,20 @@ if [[ "$transfer_stage" == import ]]; then
   mkdir "$artifacts/restored"
   source scripts/infra/ports.sh
   addp_infra_verify_container rustfs addp-rustfs
-  python3 -m venv "$work/standard-object-observer"
-  "$work/standard-object-observer/bin/python" -m pip install "$PWD/common-python[infra-minio]"
+  if [[ "$offline_restore" == false ]]; then
+    python3 -m venv "$work/standard-object-observer"
+    "$standard_observer_python" -m pip install "$PWD/common-python[infra-minio]"
+  fi
+  restore_started=$SECONDS
+  if [[ "$offline_restore" == true ]]; then
+    restore_started_ns=$(python3 -c 'import time; print(time.monotonic_ns())')
+  fi
   import_standard_backup "$transfer/backup" "$artifacts/restored"
+  if [[ "$offline_restore" == true ]]; then
+    printf 'restore_with_business_cleanup_seconds=%s\nend_to_end_seconds=%s\n' \
+      "$((SECONDS - restore_started))" "$((SECONDS - offline_started))" >> "$artifacts/restore-timing.txt"
+    offline_egress_probe > "$artifacts/egress-after.json"
+  fi
   stage=complete
   record_standard_progress
   exit 0
@@ -1885,8 +2052,10 @@ if [[ "$full_restart" == true || "$scoped_restore" == true ]]; then
     [[ -s "$work/standard-tenant.json" ]]
     source scripts/infra/ports.sh
     addp_infra_verify_container rustfs addp-rustfs
-    python3 -m venv "$work/standard-object-observer"
-    "$work/standard-object-observer/bin/python" -m pip install "$PWD/common-python[infra-minio]"
+    if [[ "$packaged_release" == false ]]; then
+      python3 -m venv "$work/standard-object-observer"
+      "$standard_observer_python" -m pip install "$PWD/common-python[infra-minio]"
+    fi
     stage=standard-upload
     record_standard_progress
     standard_document_restart_observe seed

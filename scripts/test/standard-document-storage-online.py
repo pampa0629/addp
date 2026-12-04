@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 from functools import cache
 from io import BytesIO
 from pathlib import Path
@@ -172,9 +173,13 @@ def mysql_restart(phase, facts_path, container, report_path):
               "product_sha": os.environ["ADDP_MYSQL_PRODUCT_COMMIT"], "harness_sha": os.environ["ADDP_STANDARD_HARNESS_SHA"],
               "owner_identity": identity, "principal_id": principal, "tenant_id": tenant, "mysql_container": container,
               "objectstore_provider": "rustfs", "bucket_binding": binding}
+    if restoring:
+        source["deployment_scope"] = os.environ["ADDP_DEPLOYMENT_SCOPE"]
     if phase == "seed":
         require(not report_path.exists(), "the one upload phase was already entered")
         report = source | {"phase": "create_document", "successful_uploads": 0}
+        if package_sha := os.environ.get("ADDP_STANDARD_PACKAGE_MANIFEST_SHA256"):
+            report["source_package_manifest_sha256"] = package_sha
     else:
         report = json.loads(report_path.read_text())
         expected_phase = "backed_up" if restoring else "uploaded"
@@ -216,6 +221,8 @@ def mysql_restart(phase, facts_path, container, report_path):
                         "restore changed the MySQL reference, object identity or downloaded bytes")
             else:
                 require(after == report["before"], "restart changed the revision, MySQL reference or original S3 object")
+            if started := os.environ.get("ADDP_STANDARD_RESTORE_STARTED_NS"):
+                report["restore_to_verified_download_ms"] = (time.monotonic_ns() - int(started)) // 1_000_000
             report["phase"] = "delete_draft"
             path = f"{DOCUMENT_ROOT}/{document}"
             client.request("DELETE", path, (200,))

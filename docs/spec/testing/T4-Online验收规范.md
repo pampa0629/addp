@@ -245,6 +245,29 @@ ADDP_TEST_STANDARD_RESTORE_DISPOSABLE=1 bash scripts/test/compose-mysql-platform
 跨架构的源与目标使用相同的 MySQL 与 RustFS OCI 索引。正式恢复命令校验各自平台的实际成员。限定部署以实际导入卷和 Gateway 下载为验收依据。
 
 
+### 正式离线包的全量恢复
+
+两端固定同一产品和编排提交，源使用 `--export-linux-standard-backup-full` 生成密文。准备阶段用正式 `scripts/prod/deploy.sh <版本> --skip-deploy` 准备目标架构的全量清单，并用 `scripts/build/package.sh --mode images` 导出。外置 MySQL、Elasticsearch 制品和包含 `minio` 的 Python 环境随准备阶段完成。 若源目标架构相同，源入口也可使用下列两个环境变量加载同一正式包，复用包内 IAM 工具和固定源码自带的普通用户夹具。目标核对密文中记录的源包清单摘要。离线目标仍须满足正式恢复的 MySQL、RustFS 多架构发行索引校验。
+
+核对归档的外部 SHA-256 后，在私有暂存目录解包。以解出来的包顶层目录作为 `ADDP_OFFLINE_COMPOSE_PACKAGE`。保留包内文件模式，使 Kafka 运行身份能够读取启动脚本，也使 Runtime 能够读取只读样本目录。
+
+```bash
+package_stage=$(mktemp -d)
+tar -xpf "$PACKAGE_TAR" -C "$package_stage"
+```
+
+在目标独占 Linux VM 禁止宿主和 Docker 容器访问外网，保留本机 Docker 网络和本次管理连接，记录实际阻断。目标核对正式包校验和并执行包内 `load-images.sh`，断言冻结清单的每个镜像 ID 已可在本地读取，再执行正式恢复和 `start.sh --prepare-databases`。这一阶段复用包内部署脚本和已经准备好的 Python，平台与外置夹具仅使用本地制品。保留断网前后连通性探针、Docker 拉取事件、从正式恢复到 Gateway 下载确认的秒数，以及包含包导入的总耗时。
+
+```bash
+ADDP_TEST_STANDARD_RESTORE_DISPOSABLE=1 \
+ADDP_OFFLINE_COMPOSE_PACKAGE=/绝对路径/package-images-时间戳 \
+ADDP_OFFLINE_BACKUP_PYTHON=/绝对路径/venv/bin/python \
+bash scripts/test/compose-mysql-platform-online.sh \
+  --import-linux-standard-backup-offline "$PRODUCT_SHA" /绝对路径/目标证据目录 \
+  /绝对路径/standard-recovery.tar.age /绝对路径/identity.txt "$CIPHERTEXT_SHA256"
+```
+
+
 ## Manager 两张表检索投影跨后端重建
 
 在 `Online MySQL platform` 选择 `manager-search-cutover`，用 `product_commit` 固定完整产品提交。独占 Runner 先准备两种不可变发布清单，再用同一个 MySQL 平台库、同一逻辑索引名和两个独立检索后端。沿原测试租户、两张表和权限发起 Meilisearch 检索，取有效游标并核对旧投递已经终结。正式停服关闭原业务入口，正式发布将同名目标改为 Elasticsearch，验收只使用本机维护入口。

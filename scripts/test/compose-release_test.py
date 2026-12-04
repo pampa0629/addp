@@ -485,6 +485,117 @@ esac""",
             with self.assertRaisesRegex(storage.api.SuiteError, "backup bytes"):
                 storage.verified_standard_backup(work, report)
 
+    def test_offline_restore_only_accepts_fixed_full_package_with_local_images(self):
+        source = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()
+        validator = source.split("<<'PYPACKAGE'\n", 1)[1].split("\nPYPACKAGE", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            package = work / "package"
+            manifest = package / "dist/compose-release/manifest.json"
+            manifest.parent.mkdir(parents=True)
+            broker_script = package / "scripts/infra/apache-kafka.sh"
+            broker_script.parent.mkdir(parents=True)
+            broker_script.write_text("#!/bin/bash\n")
+            loader = package / "load-images.sh"
+            loader.write_text("printf '%s\\n' loaded > \"$LOAD_PROOF\"\n")
+            (package / "images").mkdir()
+            (package / "images/release.tar").write_text("already loaded")
+            docker = work / "docker"
+            docker.write_text("#!/bin/sh\ntest \"$1 $2\" = 'image inspect' || exit 9\nprintf '%s\\n' \"$5\"\n")
+            docker.chmod(0o700)
+            load_proof = work / "load-proof"
+            env = dict(os.environ, PATH=str(work) + ":" + os.environ["PATH"], LOAD_PROOF=str(load_proof))
+            selection = dict(ADDP_DEPLOYMENT_SCOPE="full", ADDP_INFRA_DATABASE_PROVIDER="mysql",
+                             ADDP_INFRA_CACHE_PROVIDER="valkey", ADDP_INFRA_OBJECTSTORE_PROVIDER="rustfs",
+                             ADDP_INFRA_SEARCH_PROVIDER="elasticsearch", ADDP_INFRA_MESSAGE_PROVIDER="kafka",
+                             ADDP_SUPERMAP_WORKFLOW_ENABLED="false")
+            sha = "a" * 40
+            release_info = dict(source_commit=sha, platform="linux/amd64", selection=selection,
+                                image_ids={"example": "sha256:" + "b" * 64})
+            for name, info, broker_mode, expected in (
+                ("good", release_info, 0o644, True),
+                ("private-bind", release_info, 0o600, False),
+                ("wrong-platform", dict(release_info, platform="linux/arm64"), 0o644, False),
+                ("wrong-product", dict(release_info, source_commit="c" * 40), 0o644, False),
+                ("scoped", dict(release_info, selection=dict(selection, ADDP_DEPLOYMENT_SCOPE="system-meta-gateway")), 0o644, False),
+            ):
+                manifest.write_text(json.dumps(info))
+                broker_script.chmod(broker_mode)
+                load_proof.unlink(missing_ok=True)
+                site = work / name
+                proc = subprocess.run([sys.executable, "-c", validator, package, site, sha, "amd64"], env=env,
+                                      text=True, capture_output=True)
+                self.assertEqual(proc.returncode == 0, expected, proc.stderr)
+                self.assertEqual(site.exists(), expected)
+                self.assertEqual(load_proof.exists(), expected)
+                self.assertFalse((site / "images").exists())
+                if expected:
+                    self.assertEqual((site / broker_script.relative_to(package)).stat().st_mode & 0o777, 0o644)
+                if name == "private-bind":
+                    self.assertIn("tar -xpf", proc.stderr)
+
+    def test_packaged_standard_export_uses_prepared_python_after_stopping_source(self):
+        source = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()
+        python_selection = source.split('\nstandard_observer_python=', 1)[1].split('\nstandard_document_restart_observe()', 1)[0]
+        export = source.split('\nstandard_document_restore() {\n', 1)[1].split('\n}\n', 1)[0]
+        script = "standard_observer_python=" + python_selection + "\nstandard_document_restore() {\n" + export + """
+}
+scoped_restore=false
+transfer_stage=export
+artifacts="$work/evidence"
+ADDP_DEPLOYMENT_PROJECT=addp-platform
+ADDP_INFRA_OBJECTSTORE_BINDINGS=standard=standard-http-documents
+ADDP_TEST_MYSQL_STANDARD_PASSWORD=fixture
+recipient_file="$work/recipient"
+mkdir "$artifacts"
+touch "$work/standard-tenant.json" "$artifacts/standard-document-restart.json" "$artifacts/mysql-versions.txt"
+record_standard_progress() { :; }
+bash() { test "$*" = 'scripts/prod/stop.sh' && touch "$work/stopped"; }
+docker() { test -f "$work/stopped"; }
+standard_storage_identity() { printf '{}\\n'; }
+fixture() { test "$*" = 'ps -q mysql' && printf 'mysql-fixture\\n'; }
+standard_document_restart_observe() { test "$1" = backup; }
+make() {
+  test "$1" = infra-backup && test -f "$work/stopped" &&
+    test "${!#}" = "INFRA_BACKUP_PYTHON=$ADDP_OFFLINE_BACKUP_PYTHON" &&
+    mkdir -p "$work/standard-backup/created" &&
+    touch "$work/standard-backup/created/manifest.json"
+}
+python3() { touch "${!#}"; }
+standard_document_restore
+test -s "$artifacts/ciphertext.sha256"
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            proc = subprocess.run(["bash", "-euo", "pipefail", "-c", script], text=True, capture_output=True,
+                                  env=dict(os.environ, work=directory, packaged_release="true",
+                                           ADDP_OFFLINE_BACKUP_PYTHON=sys.executable, HARNESS=directory))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_packaged_external_image_uses_the_locked_local_digest_and_native_platform(self):
+        source = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()
+        function = "packaged_external_image() {" + source.split("packaged_external_image() {", 1)[1].split("\n}", 1)[0] + "\n}"
+        script = function + """
+fixture() { test "$*" = 'config --images mysql' && echo "$REF"; }
+docker() {
+  test "$*" = "image inspect --format {{.Id}} {{.Os}}/{{.Architecture}} $IMAGE" || return 9
+  echo "$INSPECTION"
+}
+native_arch=amd64
+packaged_external_image mysql
+"""
+        image = "sha256:" + "a" * 64
+        for reference, inspection, expected in (
+            ("mysql:8.0@" + image, image + " linux/amd64", True),
+            ("mysql:8.0", image + " linux/amd64", False),
+            ("mysql:8.0@" + image, image + " linux/arm64", False),
+            ("mysql:8.0@" + image, "sha256:" + "b" * 64 + " linux/amd64", False),
+        ):
+            result = subprocess.run(["bash", "-eu", "-c", script], capture_output=True, text=True,
+                                    env=dict(os.environ, REF=reference, IMAGE=image, INSPECTION=inspection))
+            self.assertEqual(result.returncode == 0, expected, result.stderr)
+            if expected:
+                self.assertEqual(result.stdout.strip(), image)
+
     def test_standard_encrypted_transfer_accepts_only_expected_regular_members(self):
         from io import BytesIO
         import tarfile
@@ -666,6 +777,48 @@ if sys.argv[1] == "verify":
                     patch.object(subprocess, "check_output", side_effect=inspect_results), \
                     self.assertRaisesRegex(AssertionError, "release modules differ"):
                 exec(compile(check, str(entry), "exec"), {})
+
+    def test_packaged_runtime_inspection_imports_from_harness_without_changing_directory(self):
+        entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
+        body = entry.read_text().split("inspect_runtime() {\n", 1)[1].split("\nPY\n}", 1)[0]
+        function = "inspect_runtime() {\n" + body + "\nPY\n}"
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory)
+            workers = ("meta-worker", "quality-worker", "security-worker", "transfer-bounded-worker", "transfer-continuous-worker")
+            names = ("portal-backend", *workers)
+            manifest = package / "dist/compose-release/manifest.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps(dict(source_commit="fixture", selection={
+                "ADDP_INFRA_DATABASE_PROVIDER": "mysql", "ADDP_DEPLOYMENT_SCOPE": "full",
+            }, projects={"platform": dict.fromkeys(names, REFERENCE)}, image_ids={REFERENCE: IMAGE_ID})))
+            settings = ["ADDP_INFRA_DATABASE_PROVIDER=mysql", "ADDP_MYSQL_HOST=mysql", "ADDP_MYSQL_PORT=3306",
+                        "ADDP_DATABASE_RUNTIME_USER=platform_runtime", "ADDP_DATABASE_RUNTIME_PASSWORD=fixture",
+                        "POSTGRES_HOST=unavailable.invalid", "TZ=UTC"]
+            (package / "containers.json").write_text(json.dumps([
+                dict(Config=dict(Labels={"com.docker.compose.service": name}, Env=settings if name in workers else []),
+                     Image=IMAGE_ID, State=dict(Running=True, Health=dict(Status="healthy"))) for name in names
+            ]))
+            docker = package / "docker"
+            docker.write_text("""#!/bin/sh
+case "$1 $2" in
+  'ps -q') printf '%s\\n' portal meta quality security transfer-bounded transfer-continuous ;;
+  'inspect portal') cat containers.json ;;
+  'network inspect') printf 'reached network check from the package directory\\n' >&2; exit 42 ;;
+  *) exit 99 ;;
+esac
+""")
+            docker.chmod(0o700)
+            env = dict(os.environ, HARNESS=str(ROOT), packaged_release="true", ADDP_DEPLOYMENT_SCOPE="full",
+                       ADDP_DEPLOYMENT_MODULES="", ADDP_MYSQL_ONLINE_SUITE="standard-rustfs-restore",
+                       ADDP_DEPLOYMENT_PROJECT="addp-platform", ADDP_DEPLOYMENT_NETWORK="addp-network",
+                       ADDP_MYSQL_FIXTURE_PROJECT="fixture", ADDP_MYSQL_PRODUCT_COMMIT="fixture",
+                       ADDP_DATABASE_RUNTIME_PASSWORD="fixture",
+                       PATH=f"{package}:{os.environ['PATH']}")
+            env.pop("PYTHONPATH", None)
+            proc = subprocess.run(["bash", "-euc", function + "\nfixture() { echo mysql-fixture; }\ninspect_runtime runtime.json"],
+                                  cwd=package, env=env, text=True, capture_output=True)
+            self.assertIn("reached network check from the package directory", proc.stderr)
+            self.assertNotIn("ModuleNotFoundError", proc.stderr)
 
     def test_full_hosted_restart_requires_same_mysql_and_new_runtime_instances(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
