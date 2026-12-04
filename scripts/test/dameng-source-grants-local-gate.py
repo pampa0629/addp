@@ -61,8 +61,16 @@ class LocalDameng(CORE.Lifecycle):
         return self.command(['docker', *args], **kwargs)
 
     def compose(self, *args, data=None):
-        return self.docker('compose', '--env-file', '/dev/null', '-f', str(self.work / 'compose.json'),
-                           *args, data=data, timeout=420)
+        log = self.private / 'compose-failure.log'
+        try:
+            return self.docker('compose', '--env-file', '/dev/null', '-f', str(self.work / 'compose.json'),
+                               *args, data=data, timeout=420, failure_log=log)
+        except CORE.GateError:
+            if args[:3] == ('up', '-d', '--wait') and log.is_file():
+                for line in log.read_text(errors='replace').splitlines():
+                    if re.fullmatch(r'(?:dependency failed to start: )?container [a-z0-9-]+ is unhealthy', line.strip()):
+                        print(line.strip(), flush=True)
+            raise
 
     def announce(self, phase):
         self.phase = phase
