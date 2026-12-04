@@ -71,6 +71,9 @@ ADDP_RELEASE_MANIFEST="$(python3 scripts/prod/release-images.py verify)"
 export ADDP_RELEASE_DIR="$(dirname "$ADDP_RELEASE_MANIFEST")"
 if [[ "${ADDP_DEPLOYMENT_SCOPE:-full}" == system-meta-gateway ]]; then
   PLATFORM_COMPOSE_FILES=(-f scripts/prod/system-meta-gateway.yml)
+else
+  python3 scripts/prod/connect-access.py
+  PLATFORM_COMPOSE_FILES+=(-f scripts/prod/connect-platform.yml)
 fi
 if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == elasticsearch ]]; then
   PLATFORM_COMPOSE_FILES+=(-f scripts/prod/platform-elasticsearch.yml)

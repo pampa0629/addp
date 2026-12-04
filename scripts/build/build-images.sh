@@ -770,6 +770,10 @@ build_service() {
             fi
             ;;
 
+        infra-connect)
+            dockerfile_path="transfer/connect/Dockerfile"; build_context="transfer/connect"
+            ;;
+
         infra-minio|infra-postgres|runtime-log)
             case "$service" in
                 infra-minio) dockerfile_path="scripts/infra/Dockerfile.minio"; build_context="scripts/infra" ;;
@@ -1152,6 +1156,7 @@ main() {
     local services=(
         "infra-minio:scripts/infra"
         "infra-postgres:scripts/infra"
+        "infra-connect:transfer/connect"
         "runtime-log:scripts/infra"
         "system-backend:system/backend"
         "manager-backend:manager/backend"

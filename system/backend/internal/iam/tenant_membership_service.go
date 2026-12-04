@@ -8,6 +8,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
 )
 
 type EstablishTenantMembershipInput struct {
@@ -226,7 +227,11 @@ func (s *TenantMembershipService) changeMembership(
 			return err
 		}
 		principal := principals[input.PrincipalID]
-		tenant, err := tx.LockTenant(ctx, input.TenantID)
+		lockTenant := tx.LockTenant
+		if database.IsOceanBase(tx.db) {
+			lockTenant = tx.LockTenantForUpdate
+		}
+		tenant, err := lockTenant(ctx, input.TenantID)
 		if err != nil {
 			return err
 		}

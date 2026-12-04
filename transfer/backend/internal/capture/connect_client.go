@@ -3,17 +3,27 @@ package capture
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
 
 var ErrConnectorNotFound = errors.New("Kafka Connect connector not found")
+
+type connectResponseError struct {
+	status  int
+	message string
+}
+
+func (e *connectResponseError) Error() string { return e.message }
 
 type ConnectorStatus struct {
 	Name           string
@@ -84,6 +94,35 @@ func NewConnectClient(baseURL, metricsURL, username, password string, timeout ti
 	return &ConnectClient{baseURL: baseURL, metricsURL: strings.TrimRight(metricsURL, "/"), username: username, password: password, client: &http.Client{Timeout: timeout}}, nil
 }
 
+// ConfigureDeploymentTrust loads only the Transfer identity and its dedicated Connect CA.
+func (c *ConnectClient) ConfigureDeploymentTrust(caFile, passwordFile string) error {
+	if !strings.HasPrefix(c.baseURL, "https://") || c.username != "addp-transfer" || c.password != "" {
+		return fmt.Errorf("deployment Connect requires HTTPS and the dedicated Transfer identity")
+	}
+	ca, err := os.ReadFile(caFile)
+	if err != nil {
+		return fmt.Errorf("read Connect CA: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return fmt.Errorf("invalid Connect CA certificate")
+	}
+	password, err := os.ReadFile(passwordFile)
+	if err != nil {
+		return fmt.Errorf("read Connect management password: %w", err)
+	}
+	c.password = strings.TrimSuffix(string(password), "\n")
+	if c.password == "" {
+		return fmt.Errorf("empty Connect management password")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	transport.Proxy = nil
+	c.client.Transport = transport
+	c.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return nil
+}
+
 func (c *ConnectClient) PutConfig(ctx context.Context, name string, config map[string]string) error {
 	return c.do(ctx, http.MethodPut, "/connectors/"+url.PathEscape(name)+"/config", config, nil, http.StatusOK, http.StatusCreated)
 }
@@ -125,6 +164,10 @@ func (c *ConnectClient) Pause(ctx context.Context, name string) error {
 
 func (c *ConnectClient) Resume(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodPut, "/connectors/"+url.PathEscape(name)+"/resume", nil, nil, http.StatusAccepted, http.StatusNoContent)
+}
+
+func (c *ConnectClient) restartFailed(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodPost, "/connectors/"+url.PathEscape(name)+"/restart?includeTasks=true&onlyFailed=true", nil, nil, http.StatusAccepted)
 }
 
 func (c *ConnectClient) Delete(ctx context.Context, name string) error {
@@ -171,7 +214,8 @@ func (c *ConnectClient) do(ctx context.Context, method, path string, body interf
 	}
 	if !ok {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		return fmt.Errorf("Kafka Connect %s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(data)))
+		return &connectResponseError{status: resp.StatusCode,
+			message: fmt.Sprintf("Kafka Connect %s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(data)))}
 	}
 	if target != nil {
 		if err := json.NewDecoder(resp.Body).Decode(target); err != nil {

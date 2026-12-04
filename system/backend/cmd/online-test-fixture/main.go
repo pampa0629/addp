@@ -155,7 +155,7 @@ func suiteSourceInitializerPermissions(suite string) []string {
 			return slices.Clone(sourceInitializerPermissions)
 		}
 		return nil
-	case "trino-consumer-flow", "iceberg-table-read", "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow", "oracle-consumer-flow", "opengauss-source-grants":
+	case "trino-consumer-flow", "iceberg-table-read", "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow", "oracle-consumer-flow", "opengauss-source-grants", damengLocalSuite:
 		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
 	case "raster-aspect-orthogonal-persistence", "raster-hillshade-orthogonal-persistence":
 		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
@@ -471,7 +471,7 @@ func suitePermissions(suite string) ([]string, error) {
 	case "trino-consumer-flow", "iceberg-table-read", "sql-pool-consumer-flow":
 		return []string{"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read",
 			"develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}, nil
-	case "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow", "oracle-consumer-flow", "opengauss-source-grants":
+	case "gaussdb-consumer-flow", "starrocks-consumer-flow", "doris-consumer-flow", "clickhouse-consumer-flow", "oracle-consumer-flow", "opengauss-source-grants", damengLocalSuite:
 		return []string{"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read", "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}, nil
 	case "redis-consumer-flow":
 		return catalogConsumerPermissions, nil
@@ -554,7 +554,7 @@ func needsEngineProvisioner(suite string) bool {
 	if suite == "graph-protection" {
 		return true
 	}
-	if suite == "pg-source-authorization" || suite == "sql-pool-consumer-flow" || suite == "trino-consumer-flow" {
+	if suite == "pg-source-authorization" || suite == "sql-pool-consumer-flow" || suite == "trino-consumer-flow" || suite == damengLocalSuite {
 		return true
 	}
 	if suite == "quality-dynamic-binding" || rasterHostedSourcePreparation(suite) {
@@ -655,9 +655,12 @@ func run(args []string, environment []string) error {
 	}
 
 	fixtureDatabase := onlineDatabase
-	localSQLPool := os.Getenv(sqlPoolLocalRun)
-	if localSQLPool != "" {
-		fixtureDatabase = sqlPoolLocalDatabase
+	localRun := os.Getenv(sqlPoolLocalRun)
+	if *suite == damengLocalSuite {
+		localRun = os.Getenv(damengLocalRun)
+	}
+	if localRun != "" {
+		fixtureDatabase = localFixtureDatabase
 	} else if *suite != executionTraceLocalSuite {
 		commonconfig.LoadEnv()
 	}
@@ -678,8 +681,8 @@ func run(args []string, environment []string) error {
 	if database != fixtureDatabase {
 		return fmt.Errorf("connected database must be exactly %s", fixtureDatabase)
 	}
-	if localSQLPool != "" {
-		if err := requireSQLPoolLocalDatabase(db, localSQLPool); err != nil {
+	if localRun != "" {
+		if err := requireLocalFixtureDatabase(db, localRun); err != nil {
 			return err
 		}
 	}
@@ -1385,6 +1388,9 @@ func validateExternalEnvironment(environment []string, output, suite string) err
 		if found {
 			values[key] = value
 		}
+	}
+	if suite == damengLocalSuite || values[damengLocalRun] != "" {
+		return validateDamengLocalEnvironment(values, suite, output)
 	}
 	if values[sqlPoolLocalRun] != "" {
 		return validateSQLPoolLocalEnvironment(values, suite, output)

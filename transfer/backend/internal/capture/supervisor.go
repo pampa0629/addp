@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/repository"
@@ -29,6 +30,8 @@ type ResourceStore interface {
 }
 
 type SupervisorConfig struct {
+	ReadSourceLeaseBinding       func(context.Context, uint, uint) (*client.CDCSourceBinding, error)
+	IssueSourceLease             func(context.Context, uint, uint, client.CDCSourceLeaseRequest) (*client.CDCSourceLease, error)
 	TopicRetention               time.Duration
 	TopicRetentionBytes          int64
 	TopicReplication             int16
@@ -73,6 +76,11 @@ func NewSupervisor(store ResourceStore, plans PlanResolver, connect ConnectContr
 	}
 	if err := config.Validate(); err != nil {
 		return nil, err
+	}
+	if config.IssueSourceLease != nil {
+		if _, ok := connect.(*ConnectClient); !ok || config.ReadSourceLeaseBinding == nil {
+			return nil, fmt.Errorf("guarded CDC source requires the Connect client and binding reader")
+		}
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -160,6 +168,14 @@ func (s *Supervisor) Start(ctx context.Context, task *models.TransferTask) (*mod
 		s.fail(ctx, resource, err)
 		return nil, err
 	}
+	if s.usesSourceLease(resource) {
+		digest, err := s.exchangeSourceLease(ctx, resource, true)
+		if err != nil {
+			s.fail(ctx, resource, err)
+			return nil, err
+		}
+		configureSourceSocket(connectorConfig, digest)
+	}
 	if err := s.connect.PutConfig(ctx, resource.ConnectorName, connectorConfig); err != nil {
 		s.fail(ctx, resource, err)
 		return nil, err
@@ -167,7 +183,7 @@ func (s *Supervisor) Start(ctx context.Context, task *models.TransferTask) (*mod
 	if err := s.advance(ctx, resource, map[string]interface{}{"connector_created": true}); err != nil {
 		return nil, err
 	}
-	status, err := s.waitRunning(ctx, resource.ConnectorName)
+	status, err := s.waitRunning(ctx, resource.ConnectorName, true)
 	if err != nil {
 		s.fail(ctx, resource, err)
 		return nil, err
@@ -223,6 +239,9 @@ func (s *Supervisor) Resume(ctx context.Context, task *models.TransferTask) erro
 	if err != nil {
 		return err
 	}
+	if s.usesSourceLease(resource) {
+		return s.resumeGuardedPostgres(ctx, resource, status)
+	}
 	if status.ConnectorState == "PAUSED" || status.ConnectorState == "STOPPED" {
 		if _, err := s.resolveAndProbeSource(ctx, resource); err != nil {
 			return err
@@ -233,7 +252,7 @@ func (s *Supervisor) Resume(ctx context.Context, task *models.TransferTask) erro
 		if err := s.connect.Resume(ctx, resource.ConnectorName); err != nil {
 			return err
 		}
-		if _, err := s.waitRunning(ctx, resource.ConnectorName); err != nil {
+		if _, err := s.waitRunning(ctx, resource.ConnectorName, true); err != nil {
 			return err
 		}
 	} else if _, err := s.probeHealthySource(ctx, resource, status); err != nil {
@@ -406,6 +425,15 @@ func (s *Supervisor) Get(ctx context.Context, taskID, tenantID uint) (*models.Ca
 }
 
 func (s *Supervisor) Refresh(ctx context.Context, resource *models.CaptureResource) (*ConnectorStatus, error) {
+	if s.usesSourceLease(resource) {
+		if _, err := s.exchangeSourceLease(ctx, resource, false); err != nil {
+			if errors.Is(err, errCDCSourceLeaseEnded) {
+				s.failSource(ctx, resource, nil, err)
+			}
+			return nil, err
+		}
+	}
+
 	status, plan, err := s.probeHealth(ctx, resource)
 	if err != nil {
 		if !connectorHealthy(status) {
@@ -578,7 +606,7 @@ func (s *Supervisor) refreshAll(ctx context.Context) error {
 	return nil
 }
 
-func (s *Supervisor) waitRunning(ctx context.Context, name string) (*ConnectorStatus, error) {
+func (s *Supervisor) waitRunning(ctx context.Context, name string, failFast bool) (*ConnectorStatus, error) {
 	deadline := time.NewTimer(s.config.ProvisioningTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(s.config.StatusPollInterval)
@@ -588,7 +616,7 @@ func (s *Supervisor) waitRunning(ctx context.Context, name string) (*ConnectorSt
 		if err == nil && connectorHealthy(status) {
 			return status, nil
 		}
-		if err == nil && (status.ConnectorState == "FAILED" || containsState(status.TaskStates, "FAILED")) {
+		if failFast && err == nil && (status.ConnectorState == "FAILED" || containsState(status.TaskStates, "FAILED")) {
 			return nil, fmt.Errorf("Kafka Connect connector failed: %s", status.Error)
 		}
 		select {

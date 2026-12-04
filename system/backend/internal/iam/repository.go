@@ -1411,7 +1411,11 @@ func (r *Repository) UpdateTenantMembershipLifecycle(
 	endedAt *time.Time,
 	expiresAt *time.Time,
 ) error {
-	result := r.db.WithContext(ctx).
+	db := r.db.WithContext(ctx)
+	if database.IsOceanBase(db) {
+		return r.setOceanBaseMembershipLifecycle(ctx, membershipID, nil, status, endedAt, expiresAt)
+	}
+	result := db.
 		Model(&TenantMembership{}).
 		Where("id = ?", membershipID).
 		Updates(map[string]any{
@@ -1426,6 +1430,11 @@ func (r *Repository) UpdateTenantMembershipLifecycle(
 		return commonapi.ErrNotFound
 	}
 	return nil
+}
+
+func (r *Repository) setOceanBaseMembershipLifecycle(ctx context.Context, membershipID int64, expected *TenantMembershipStatus, status TenantMembershipStatus, endedAt, expiresAt *time.Time) error {
+	return wrapRepositoryError(r.db.WithContext(ctx).Exec("CALL system.set_tenant_membership_lifecycle(?, ?, ?, ?, ?)",
+		membershipID, expected, status, endedAt, expiresAt).Error)
 }
 
 func (r *Repository) GetLocalUserIdentityByUsername(ctx context.Context, username string) (*LocalUserIdentity, error) {
@@ -1513,8 +1522,15 @@ func wrapRepositoryError(err error) error {
 		return mapped
 	}
 	var mysqlError *mysqldriver.MySQLError
-	if errors.As(err, &mysqlError) && mysqlError.Number == 30001 {
-		return fmt.Errorf("%w: %s", commonapi.ErrBadRequest, mysqlError.Message)
+	if errors.As(err, &mysqlError) {
+		switch mysqlError.Number {
+		case 30001:
+			return fmt.Errorf("%w: %s", commonapi.ErrBadRequest, mysqlError.Message)
+		case 30002:
+			return commonapi.ErrConflict
+		case 30004:
+			return commonapi.ErrNotFound
+		}
 	}
 	var postgresError *pgconn.PgError
 	if errors.As(err, &postgresError) {

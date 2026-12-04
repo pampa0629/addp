@@ -128,13 +128,13 @@ fi
 
 # Kafka Connect
 printf "%s" "- Kafka Connect (localhost:${KAFKA_CONNECT_PORT}): "
-if curl -sf "http://localhost:${KAFKA_CONNECT_PORT}/connectors" >/dev/null 2>&1; then
+if addp_infra_connect_get /connectors >/dev/null 2>&1; then
   echo -e "${GREEN}Healthy${NC}"
-  CONNECTORS=$(curl -sf "http://localhost:${KAFKA_CONNECT_PORT}/connectors" || echo '[]')
+  CONNECTORS=$(addp_infra_connect_get /connectors || echo '[]')
   if command -v jq >/dev/null 2>&1 && [ "$(jq 'length' <<<"$CONNECTORS")" -gt 0 ]; then
     while IFS= read -r connector; do
-      status=$(curl -sf "http://localhost:${KAFKA_CONNECT_PORT}/connectors/${connector}/status" || true)
-      connector_state=$(jq -r '.connector.state // "unknown"' <<<"$status")
+      status=$(addp_infra_connect_get "/connectors/${connector}/status" || true)
+      connector_state=$(jq -r '.state // .connector.state // "unknown"' <<<"$status")
       task_states=$(jq -r '[.tasks[]?.state] | if length == 0 then "none" else join(",") end' <<<"$status")
       echo "  - ${connector}: connector=${connector_state}, tasks=${task_states}"
     done < <(jq -r '.[]' <<<"$CONNECTORS")

@@ -160,6 +160,8 @@ System 以 `engine_type=kingbase` 登记。填写集群内 `kingbase.<namespace>
 
 站点选择一套已就绪的瀚高 Deployment。先用 Monitor 的标准 `prepare-database` 发布入口准备新 schema，再启动同版 Monitor Backend 和前端。仅对已完成来源接线的站点设置 `MONITOR_HIGHGO_PASSWORD_EXPIRY_ENABLED=true`。该开关使用既有 Monitor 到 Prometheus 的私有查询配置。
 
+升级前保留与当前后端镜像配套的 Monitor 数据库恢复点和工作负载清单。此变更将 Monitor 的 PostgreSQL schema 从 1 升到 2，MySQL 从 4 升到 5。后端启动要求数据库 revision 与自身版本一致。若迁移提交后需要回退，先暂停 Monitor 写入，核对恢复点之后新增的告警和投递记录，再按站点恢复流程恢复数据库与对应旧镜像。用 `make test-monitor-postgres` 验证 PostgreSQL 原位升级后旧事件、待投递记录及重试进度的保留。现场另行验证恢复点可用，并观察数据库迁移至新副本就绪期间，旧副本已有连接上的告警查询是否连续成功。
+
 在瀚高 Deployment 的现有脚本挂载中同步 `business/highgo/entrypoint.sh` 和 `credential-expiry.sh`。为瀚高及节点指标导出器 sidecar 添加同一个 `emptyDir`，分别挂在 `/run/addp/highgo-password-expiry` 和只读的 `/textfile`。只在瀚高容器设置 `HIGHGO_PASSWORD_EXPIRY_METRICS_ENABLED=true`。原数据库 PVC、业务 Secret、探针、资源放置与口令策略继续由原交付配置管理。
 
 导出器使用站点已有的固定 node_exporter 镜像，仅启用 `--collector.disable-defaults --collector.textfile --collector.textfile.directory=/textfile`。用独立 Secret 只读装入服务证书、私钥、客户端 CA 及 web 配置，启用 `RequireAndVerifyClientCert`。证书 SAN 使用此来源的专用内部 Service DNS。Secret 只挂给导出器，导出器不读取瀚高 Secret。Service 仅暴露专用指标端口。网络策略仅允许 Prometheus 工作负载访问该端口，沿现有业务策略叠加端口规则。

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/infra/database/dbtypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -228,6 +229,9 @@ func (r *Repository) UpdateTenantServiceAccountLifecycle(
 }
 
 func (r *Repository) updateServiceAccountPrincipalStatus(ctx context.Context, accountID int64, from, to PrincipalStatus) error {
+	if database.IsOceanBase(r.db) {
+		return r.setOceanBasePrincipalStatus(ctx, accountID, &from, to, nil)
+	}
 	result := r.db.WithContext(ctx).Table("system.principals").Where("id = ? AND status = ?", accountID, from).
 		Updates(map[string]any{"status": to, "authorization_version": gorm.Expr("authorization_version + 1")})
 	if result.Error != nil {
@@ -240,6 +244,19 @@ func (r *Repository) updateServiceAccountPrincipalStatus(ctx context.Context, ac
 }
 
 func (r *Repository) updateServiceAccountMembershipStatus(ctx context.Context, tenantID, accountID int64, from, to TenantMembershipStatus) error {
+	if database.IsOceanBase(r.db) {
+		if _, err := r.LockPrincipal(ctx, accountID); err != nil {
+			return err
+		}
+		membership, err := r.LockTenantMembership(ctx, tenantID, accountID)
+		if errors.Is(err, commonapi.ErrNotFound) {
+			return commonapi.ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		return r.setOceanBaseMembershipLifecycle(ctx, membership.ID, &from, to, membership.EndedAt, membership.ExpiresAt)
+	}
 	result := r.db.WithContext(ctx).Table("system.tenant_memberships").
 		Where("tenant_id = ? AND principal_id = ? AND status = ?", tenantID, accountID, from).
 		Updates(map[string]any{"status": to})

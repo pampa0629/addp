@@ -412,12 +412,16 @@ def run_dameng_source_grants(consumer, preparer, tenant, engine, private, direct
         diagnostic = details.get('diagnostic') or {}
         check.update(status=result.get('status'), code=details.get('code'),
                      stage=diagnostic.get('stage'), reason=diagnostic.get('reason'))
+        window_end = None
         try:
             window_end = close_audit(audit.END)
             paths = tuple((profile.namespace, table) for table in locked_tables)
             check.update(audit.verify_window(window_start, window_end, reader, expected_selects, paths))
         except ValueError as error:
             check['source_audit_failed'] = True
+            check['source_audit_reason'] = str(error)
+            if window_end is not None:
+                check['source_audit_shape'] = audit.diagnostic_shape(window_start, window_end, reader)
             raise API.SuiteError(f'DM8 audit for {phase} ({check["execution_id"]}): {error}') from error
         if expected_selects:
             summary = result.get('metadata', {}).get('result', {}).get('summary', {})
@@ -434,8 +438,15 @@ def run_dameng_source_grants(consumer, preparer, tenant, engine, private, direct
                 profile, tenant, engine, private, journal, preparer, consumer)
             window_start = read_audit()
             calibrate(plain)
-            baseline = close_audit(audit.END)
-            evidence['calibration'] = audit.verify_window(window_start, baseline, reader, 1)
+            baseline = None
+            try:
+                baseline = close_audit(audit.END)
+                evidence['calibration'] = audit.verify_window(window_start, baseline, reader, 1)
+            except ValueError as error:
+                evidence['calibration_failure'] = str(error)
+                if baseline is not None:
+                    evidence['calibration_audit_shape'] = audit.diagnostic_shape(window_start, baseline, reader)
+                raise
             authorized = run_case(baseline, 'authorized', plain, (source,), 1)
             denied = run_case(authorized, 'ungranted_join', join, (source, control), 0)
         finally:
@@ -700,6 +711,7 @@ def verify_node_grants(profile, preparer, consumer, engine, participants, journa
             try:
                 record.update(observe(before, tables, expected is not None))
             except ValueError as error:
+                record['source_audit_reason'] = str(error)
                 raise API.SuiteError(f'DM8 audit for {phase} ({record["execution_id"]}): {error}') from error
             ids = record['native_select_ids']
         else:

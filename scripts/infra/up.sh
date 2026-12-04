@@ -31,7 +31,7 @@ compose() {
   if [[ "$TRACE_CONFIG_READY" == true ]]; then trace_files=(-f scripts/infra/traces-platform.yml); fi
   local release_files=()
   if [[ -n "${ADDP_RELEASE_MANIFEST:-}" ]]; then
-    release_files=(-f "$(dirname "$ADDP_RELEASE_MANIFEST")/infra-images.yml")
+    release_files=(-f scripts/prod/connect-infra.yml -f "$(dirname "$ADDP_RELEASE_MANIFEST")/infra-images.yml")
   fi
   # Inactive optional profiles are still interpolated by Compose. Their unused
   # ports cannot prevent core or the other capability from starting.
@@ -493,7 +493,7 @@ done
 # Kafka Connect
 printf "%s" "- Kafka Connect "
 for i in $(seq 1 ${max_wait}); do
-  if curl -sf "http://localhost:${KAFKA_CONNECT_PORT}/connectors" >/dev/null 2>&1; then
+  if addp_infra_connect_get /connectors >/dev/null 2>&1; then
     echo -e "${GREEN}✓${NC}"
     break
   fi

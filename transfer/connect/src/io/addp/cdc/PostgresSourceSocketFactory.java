@@ -6,6 +6,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.util.concurrent.ConcurrentHashMap;
+import java.security.PublicKey;
 import javax.net.SocketFactory;
 
 /** pgjdbc instantiates this factory with the capture binding as its socketFactoryArg. */
@@ -23,6 +24,15 @@ public final class PostgresSourceSocketFactory extends SocketFactory {
     public static void detach(SourceLease lease) {
         lease.close();
         sessions.remove(lease.binding(), lease);
+    }
+
+    static SourceLease activate(String binding, PublicKey authority) {
+        return sessions.compute(binding, (key, existing) ->
+            existing == null || existing.closed() ? new SourceLease(authority, key) : existing);
+    }
+
+    static SourceLease lookup(String binding) {
+        return sessions.get(binding);
     }
 
     @Override public Socket createSocket() throws IOException {

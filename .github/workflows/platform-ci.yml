@@ -480,9 +480,6 @@ jobs:
       - name: Verify the CDC source lease with the JVM receiver
         run: make test-transfer-cdc-source-guard
 
-      - name: Verify Connect management access and PostgreSQL capture stop
-        run: make test-transfer-connect-management
-
       - name: Summarize Go workspace gate
         if: always()
         uses: ./.github/actions/ci-gate-summary
@@ -490,6 +487,33 @@ jobs:
           gate: Go workspace tests
           status: ${{ job.status }}
           details-file: ${{ runner.temp }}/go-workspace-summary.md
+
+  connect-cdc-authorization:
+    name: Connect CDC authorization
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: common/go.mod
+          cache-dependency-path: |
+            common/go.sum
+            system/backend/go.sum
+
+      - name: Set up JVM
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Verify the released Connect image and PostgreSQL capture cutoff
+        run: make test-transfer-connect-management
 
   product-build:
     name: Product binary build

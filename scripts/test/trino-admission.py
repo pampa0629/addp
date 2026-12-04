@@ -141,12 +141,12 @@ class Probe:
                       ]},
         }})
 
-    def wait(self, callback, label, seconds=15):
+    def wait(self, callback, label, seconds=15, *, interval=0.25):
         cutoff = time.monotonic() + seconds
         while time.monotonic() < cutoff:
             if value := callback():
                 return value
-            time.sleep(0.25)
+            time.sleep(interval)
         raise TimeoutError(label)
 
     def ready(self, service, *args):
@@ -967,6 +967,17 @@ def online(action):
     reports = {"run": "trino-workbench", "denied": "trino-workbench-denied",
                "rotation-blocked": "trino-rotation-blocked", "rotation-recovered": "trino-rotation-recovered"}
     report = output / (reports[action] + ".json")
+    expected = json.loads(expected_file.read_text())
+    consumer = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+
+    def query_target_online():
+        targets = consumer.request("GET", "/api/v1/develop/engines", (200,)).payload
+        return any(target["id"] == expected["id"] and target["connection_status"] == "online" for target in targets)
+
+    # The coordinator may be ready before System's scheduled health check observes
+    # the restart. The workbench takes its engine options when the page opens.
+    probe.wait(query_target_online, "Trino target online in the consumer workbench", 60, interval=2)
+
     def read_log(command, statement):
         try:
             return json.loads(probe.sql(command, statement))
@@ -1007,6 +1018,7 @@ def online(action):
         raise ValueError("missing Trino workbench evidence")
     after = source_reads()
     evidence = json.loads(report.read_text())
+    evidence["initial_target_connection_status"] = "online"
     reads_by_address = {
         kind: {address: count for address in current.keys() | before[kind].keys()
                if (count := current.get(address, 0) - before[kind].get(address, 0)) != 0}
@@ -1016,7 +1028,7 @@ def online(action):
     evidence["native_source_selects"] = {kind: sum(reads.values()) for kind, reads in reads_by_address.items()}
     save_json(report, evidence)
     blocked = action in ("denied", "rotation-blocked")
-    worker_address = json.loads(expected_file.read_text())["worker_address"]
+    worker_address = expected["worker_address"]
     for engine, reads in reads_by_address.items():
         if (blocked and reads) or (not blocked and (set(reads) != {worker_address} or reads[worker_address] <= 0)):
             raise ValueError(f"unexpected {engine} content reads for {action} from {reads}")

@@ -212,6 +212,19 @@ addp_infra_read_actual_ports() {
   addp_infra_apply_endpoints
 }
 
+addp_infra_connect_get() {
+  local route="$1"
+  if [[ -n "${ADDP_RELEASE_MANIFEST:-}" ]] ||
+    docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' addp-kafka-connect 2>/dev/null |
+      grep -Fx 'CONNECT_LISTENERS=https://0.0.0.0:8083' >/dev/null; then
+    local access_dir
+    access_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.dev-state/connect-access/operator"
+    curl -fsS --cacert "$access_dir/ca.pem" --netrc-file "$access_dir/netrc"       "https://localhost:${KAFKA_CONNECT_PORT}$route"
+  else
+    curl -fsS "http://127.0.0.1:${KAFKA_CONNECT_PORT}$route"
+  fi
+}
+
 addp_infra_apply_endpoints() {
   # A scoped capability must not require or rewrite unrelated endpoint inputs.
   [[ "${ADDP_INFRA_PORT_SCOPE:-all}" == metrics ]] && return 0

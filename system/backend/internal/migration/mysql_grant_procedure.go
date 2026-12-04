@@ -145,6 +145,13 @@ func grantMySQLRuntimeExecute(conn, runtime *gorm.DB, procedure, grantee string)
 }
 
 func inspectMySQLGrantProcedure(db *gorm.DB) error {
+	if database.IsOceanBase(db) {
+		owner, host, err := mysqlRuntimeAccount(db)
+		if err != nil {
+			return err
+		}
+		return inspectOceanBaseSystemProcedure(db, owner, host, "persist_source_grant", grantProcedureDDL)
+	}
 	var body, security, access string
 	var owned bool
 	err := db.Raw(`SELECT routine_definition, definer=CURRENT_USER(), security_type, sql_data_access

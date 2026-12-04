@@ -71,7 +71,7 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 	}
 	var version, pending int
 	if err := runtime[2].Raw(`SELECT version,pending_version FROM startup_schema_revision WHERE owner=?`,
-		oceanBaseTenantAdministrationOwner).Row().Scan(&version, &pending); err != nil || version != 0 || pending != 1 {
+		oceanBaseTenantAdministrationOwner).Row().Scan(&version, &pending); err != nil || version != 0 || pending != oceanBaseTenantAdministrationVersion {
 		t.Fatalf("interrupted installation: version=%d pending=%d error=%v", version, pending, err)
 	}
 	if err := schema.RequireMySQL(runtime[2], oceanBaseTenantAdministrationOwner, oceanBaseTenantAdministrationVersion); err == nil {
@@ -170,4 +170,236 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		JOIN iam_tenant_administration_guard g ON g.tenant_id=a.tenant_id WHERE a.id=6`).Row().Scan(&state); err != nil || state != "active/1/1" {
 		t.Fatalf("rolled-back assignment, subject version or tenant generation: %q, %v", state, err)
 	}
+
+	t.Run("oauth_rejects_a_stale_authorization_snapshot", func(t *testing.T) {
+		if err := deploy.Connection(func(conn *gorm.DB) error {
+			if err := conn.Exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").Error; err != nil {
+				return err
+			}
+			return conn.Transaction(func(snapshot *gorm.DB) error {
+				var status string
+				read := func() error {
+					return snapshot.Raw("SELECT status FROM principals WHERE id=70").Row().Scan(&status)
+				}
+				if err := read(); err != nil {
+					return err
+				}
+				if status != "active" {
+					return fmt.Errorf("unexpected initial OAuth subject status %q", status)
+				}
+				if err := runtime[2].Transaction(func(tx *gorm.DB) error {
+					_, err := iam.NewRepository(tx).UpdatePrincipalStatus(t.Context(), 70, iam.PrincipalStatusSuspended, nil, nil)
+					return err
+				}); err != nil {
+					return err
+				}
+				if err := read(); err != nil {
+					return err
+				}
+				if status != "active" {
+					return fmt.Errorf("repeatable read did not retain the pre-revocation snapshot: %q", status)
+				}
+				err := snapshot.Exec("CALL validate_oauth_service_client(70, 'tenant', 1, 'active')").Error
+				if err == nil {
+					return errors.New("OAuth accepted a stale authorization snapshot")
+				}
+				t.Logf("pre-revocation transaction refused: %v", err)
+				return nil
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := runtime[2].Transaction(func(tx *gorm.DB) error {
+			_, err := iam.NewRepository(tx).UpdatePrincipalStatus(t.Context(), 70, iam.PrincipalStatusActive, nil, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("oauth_readers_and_revocation", func(t *testing.T) {
+		verify := func(tx *gorm.DB) error {
+			return tx.Exec("CALL validate_oauth_service_client(70, 'tenant', 1, 'active')").Error
+		}
+		first, second := deploy.Begin(), open(addresses[1], "ADDP_DATABASE_DEPLOY").Begin()
+		if first.Error != nil || second.Error != nil {
+			t.Fatalf("begin: %v, %v", first.Error, second.Error)
+		}
+		defer first.Rollback()
+		defer second.Rollback()
+		if err := verify(first); err != nil {
+			t.Fatal(err)
+		}
+		parallel := make(chan error, 1)
+		go func() { parallel <- verify(second) }()
+		select {
+		case err := <-parallel:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("second OAuth reader waited for the first")
+		}
+		entered, finished := make(chan struct{}), make(chan error, 1)
+		go func() {
+			finished <- runtime[2].Transaction(func(tx *gorm.DB) error {
+				close(entered)
+				_, err := iam.NewRepository(tx).UpdatePrincipalStatus(t.Context(), 70, iam.PrincipalStatusSuspended, nil, nil)
+				return err
+			})
+		}()
+		<-entered
+		waitsForReader := func() {
+			t.Helper()
+			select {
+			case err := <-finished:
+				t.Fatalf("suspension completed while an OAuth reader held its slot: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		waitsForReader()
+		if err := first.Commit().Error; err != nil {
+			t.Fatal(err)
+		}
+		waitsForReader()
+		if err := second.Commit().Error; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatal("suspension did not proceed after releasing both OAuth readers")
+		}
+		if err := deploy.Transaction(verify); err == nil || !strings.Contains(err.Error(), "must match service principal ownership and active identity") {
+			t.Fatalf("OAuth validation accepted a suspended principal: %v", err)
+		}
+	})
+
+	t.Run("tenant_initialization_and_administrator_guard", func(t *testing.T) {
+		if err := deploy.Exec("INSERT INTO tenants (id,code,name,description) VALUES (8,'eighth','Eighth','')").Error; err != nil {
+			t.Fatal(err)
+		}
+		initialize := func() error {
+			return deploy.Exec("UPDATE tenants SET initialized_at=CURRENT_TIMESTAMP(6), initialized_by_principal_id=10 WHERE id=8").Error
+		}
+		if err := initialize(); !errors.As(err, &mysqlErr) || mysqlErr.Number != 30001 {
+			t.Fatalf("initialization without an administrator: %v", err)
+		}
+		if err := deploy.Exec("INSERT INTO tenant_memberships (tenant_id,principal_id,source_type,joined_at) VALUES (8,10,'bootstrap',CURRENT_TIMESTAMP(6))").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := deploy.Exec("INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,source_type) VALUES (10,1,'tenant',8,'bootstrap')").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := initialize(); err != nil {
+			t.Fatal(err)
+		}
+		var generation int
+		if err := runtime[1].Raw("SELECT generation FROM iam_tenant_administration_guard WHERE tenant_id=8").Row().Scan(&generation); err != nil || generation != 2 {
+			t.Fatalf("tenant generation: %d, %v", generation, err)
+		}
+		if err := deploy.Exec("UPDATE roles SET status='disabled' WHERE id=1").Error; !errors.As(err, &mysqlErr) || mysqlErr.Number != 30001 {
+			t.Fatalf("role loss bypassed the last-admin guard: %v", err)
+		}
+	})
+
+	t.Run("membership_and_principal_lifecycle", func(t *testing.T) {
+		mutateMembership := func(db *gorm.DB, id int64, status iam.TenantMembershipStatus) error {
+			var endedAt *time.Time
+			if status == iam.TenantMembershipStatusEnded {
+				endedAt = &revocationTime
+			}
+			return iam.NewRepository(db).UpdateTenantMembershipLifecycle(t.Context(), id, status, endedAt, nil)
+		}
+		suspendPrincipal := func(db *gorm.DB, id int64) error {
+			_, err := iam.NewRepository(db).UpdatePrincipalStatus(t.Context(), id, iam.PrincipalStatusSuspended, nil, nil)
+			return err
+		}
+		assertLastAdministrator := func(err error) {
+			t.Helper()
+			if !errors.Is(err, commonapi.ErrBadRequest) || !strings.Contains(err.Error(), "tenant must retain an effective tenant administrator") {
+				t.Fatalf("expected last-administrator denial: %v", err)
+			}
+		}
+		if err := runtime[0].Transaction(func(tx *gorm.DB) error {
+			return tx.Exec("CALL system.set_tenant_membership_lifecycle(7, 'suspended', 'ended', ?, NULL)", revocationTime).Error
+		}); !errors.As(err, &mysqlErr) || mysqlErr.Number != 30002 {
+			t.Fatalf("stale expected membership status: %v", err)
+		}
+		if err := runtime[0].Transaction(func(tx *gorm.DB) error {
+			return tx.Exec("CALL system.set_iam_principal_status(40, 'suspended', 'suspended', NULL)").Error
+		}); !errors.As(err, &mysqlErr) || mysqlErr.Number != 30002 {
+			t.Fatalf("stale expected principal status: %v", err)
+		}
+		first := runtime[0].Begin()
+		if first.Error != nil {
+			t.Fatal(first.Error)
+		}
+		defer first.Rollback()
+		if err := mutateMembership(first, 7, iam.TenantMembershipStatusSuspended); err != nil {
+			t.Fatal(err)
+		}
+		entered, result := make(chan struct{}), make(chan error, 1)
+		go func() {
+			result <- runtime[1].Transaction(func(tx *gorm.DB) error {
+				close(entered)
+				return suspendPrincipal(tx, 41)
+			})
+		}()
+		<-entered
+		select {
+		case err := <-result:
+			t.Fatalf("competing principal suspension returned before membership commit: %v", err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		if err := runtime[2].Transaction(func(tx *gorm.DB) error {
+			return mutateMembership(tx, 9, iam.TenantMembershipStatusEnded)
+		}); err != nil {
+			t.Fatalf("termination in unrelated tenant: %v", err)
+		}
+		if err := first.Commit().Error; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-result:
+			assertLastAdministrator(err)
+		case <-time.After(8 * time.Second):
+			t.Fatal("principal suspension did not complete after membership commit")
+		}
+		assertLastAdministrator(runtime[1].Transaction(func(tx *gorm.DB) error {
+			return mutateMembership(tx, 10, iam.TenantMembershipStatusEnded)
+		}))
+		assertLastAdministrator(runtime[1].Transaction(func(tx *gorm.DB) error { return suspendPrincipal(tx, 60) }))
+
+		var unchanged string
+		if err := runtime[2].Raw(`SELECT CONCAT(p.status,'/',p.authorization_version,'/',g.generation)
+			FROM principals p JOIN iam_tenant_administration_guard g ON g.tenant_id=6 WHERE p.id=60`).Row().Scan(&unchanged); err != nil || unchanged != "active/1/1" {
+			t.Fatalf("cross-tenant rejection changed principal or earlier tenant version: %q, %v", unchanged, err)
+		}
+		if err := runtime[2].Transaction(func(tx *gorm.DB) error {
+			return mutateMembership(tx, 14, iam.TenantMembershipStatusActive)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := runtime[1].Transaction(func(tx *gorm.DB) error { return suspendPrincipal(tx, 60) }); err != nil {
+			t.Fatalf("suspension with an alternate administrator in every tenant: %v", err)
+		}
+		for _, outcome := range []struct {
+			id    int
+			state string
+		}{{7, "suspended/2"}, {8, "active/1"}, {9, "ended/2"}, {10, "active/1"}, {11, "active/2"}} {
+			var actual string
+			if err := runtime[0].Raw(`SELECT CONCAT(m.status,'/',p.authorization_version) FROM tenant_memberships m
+				JOIN principals p ON p.id=m.principal_id WHERE m.id=?`, outcome.id).Row().Scan(&actual); err != nil || actual != outcome.state {
+				t.Fatalf("membership %d lifecycle state: %q want %q, error=%v", outcome.id, actual, outcome.state, err)
+			}
+		}
+		if err := runtime[2].Raw(`SELECT CONCAT(p.status,'/',p.authorization_version,'/',g.generation)
+			FROM principals p JOIN iam_tenant_administration_guard g ON g.tenant_id=7 WHERE p.id=60`).Row().Scan(&state); err != nil || state != "suspended/2/3" {
+			t.Fatalf("cross-tenant suspension state: %q, %v", state, err)
+		}
+	})
 }
