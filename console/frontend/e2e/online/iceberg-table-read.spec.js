@@ -166,13 +166,20 @@ async function observeGeoParquetTicket(context, dir) {
   expect(map.searchParams.get('locator')).toBe(sample.locator)
   const raw = download(sample.locator)
   const neighbor = download(sample.neighbor_locator)
+  const stream = (locator, storageRef) => new URL('/api/v1/manager/storage-stream?' +
+    new URLSearchParams({ locator, storage_ref: storageRef }), gateway)
+  const sourceStream = stream(sample.locator, sample.storage_ref)
+  const neighborStream = stream(sample.neighbor_locator, sample.neighbor_storage_ref)
+  const rangeHeader = `bytes=${sample.range.first}-${sample.range.last}`
   const cookieFor = async () => (await context.cookies(raw.href)).find(cookie =>
     cookie.name === 'addp_resource_access_ticket' && cookie.path === '/api/v1/manager' && cookie.httpOnly)
   const ticket = await cookieFor()
   expect(Boolean(ticket && ticket.expires * 1000 > Date.now())).toBe(true)
   // Playwright's BrowserContext request uses the browser cookie jar. Keep the
   // first-party Bearer used for JSON calls outside these resource requests.
-  const nativeRead = url => context.request.get(url.href, { maxRedirects: 0, timeout: 30000 })
+  const nativeRead = (url, range) => context.request.get(url.href, {
+    maxRedirects: 0, timeout: 30000, headers: range ? { Range: range } : undefined
+  })
   const managerRequire = createRequire(resolve('../../manager/frontend/package.json'))
   const reader = new URL('geojson.js', pathToFileURL(managerRequire.resolve('flatgeobuf')))
   const { deserialize } = await import(reader.href)
@@ -198,6 +205,26 @@ async function observeGeoParquetTicket(context, dir) {
     expect(createHash('sha256').update(data).digest('hex')).toBe(sample.sha256)
     return { http: status, bytes: data.length, sha256: sample.sha256 }
   }
+  async function streamEvidence(reply) {
+    const status = reply.status()
+    if (status !== 200 && status !== 206) return { http: status, bytes: null }
+    const partial = status === 206
+    const data = await reply.body()
+    const digest = createHash('sha256').update(data).digest('hex')
+    expect(data.length).toBe(partial ? sample.range.last - sample.range.first + 1 : sample.bytes)
+    expect(digest).toBe(partial ? sample.range.sha256 : sample.sha256)
+    const contentRange = reply.headers()['content-range'] ?? null
+    expect(contentRange).toBe(partial ? `bytes ${sample.range.first}-${sample.range.last}/${sample.bytes}` : null)
+    return { http: status, bytes: data.length, sha256: digest, content_range: contentRange }
+  }
+  async function neighborRangeEvidence() {
+    const reply = await nativeRead(neighborStream, 'bytes=0-3')
+    expect(reply.status(), 'independently granted neighbor Range').toBe(206)
+    expect((await reply.body()).toString('ascii')).toBe('PAR1')
+    const contentRange = reply.headers()['content-range']
+    expect(contentRange).toMatch(/^bytes 0-3\/\d+$/)
+    return { http: reply.status(), bytes: 4, content_range: contentRange }
+  }
   const beforeMap = await mapEvidence(await nativeRead(map))
   const beforeDownload = await downloadEvidence(await nativeRead(raw))
   expect(beforeMap.http).toBe(200)
@@ -206,6 +233,12 @@ async function observeGeoParquetTicket(context, dir) {
   const beforeNeighbor = await nativeRead(neighbor)
   expect(beforeNeighbor.status(), 'independently granted neighbor before revocation').toBe(200)
   const neighborDigest = createHash('sha256').update(await beforeNeighbor.body()).digest('hex')
+  const beforeStream = await streamEvidence(await nativeRead(sourceStream))
+  const beforeRange = await streamEvidence(await nativeRead(sourceStream, rangeHeader))
+  expect(beforeStream.http, 'GeoParquet stream before revocation').toBe(200)
+  expect(beforeRange.http, 'GeoParquet Range before revocation').toBe(206)
+  const beforeNeighborRange = await neighborRangeEvidence()
+  console.log('GeoParquet storage stream baseline: ' + JSON.stringify({ full: beforeStream, range: beforeRange }))
 
   fixtureCommand(dir, 'revoke-geoparquet')
   expect((await cookieFor())?.value === ticket.value && ticket.expires * 1000 > Date.now()).toBe(true)
@@ -215,6 +248,12 @@ async function observeGeoParquetTicket(context, dir) {
   const afterNeighbor = await nativeRead(neighbor)
   expect(afterNeighbor.status(), 'independently granted neighbor after revocation').toBe(200)
   expect(createHash('sha256').update(await afterNeighbor.body()).digest('hex')).toBe(neighborDigest)
+  const afterStream = await streamEvidence(await nativeRead(sourceStream))
+  const afterRange = await streamEvidence(await nativeRead(sourceStream, rangeHeader))
+  console.log('GeoParquet storage stream responses after exact Grant revocation: ' +
+    JSON.stringify({ full: afterStream, range: afterRange }))
+  const afterNeighborRange = await neighborRangeEvidence()
+  expect(afterNeighborRange).toEqual(beforeNeighborRange)
   expect((await cookieFor())?.value === ticket.value).toBe(true)
   const rejected = result => [403, 404].includes(result.http)
   return {
@@ -222,7 +261,12 @@ async function observeGeoParquetTicket(context, dir) {
     item_id: sample.item_id, item_fingerprint: sample.fingerprint, scan: sample.scan, revoked_grant: sample.grant,
     system_after_revoke_http: 403, same_manager_resource_ticket: true, neighbor_download_after_revoke_http: 200,
     before: { map: beforeMap, download: beforeDownload },
-    after: { map: afterMap, download: afterDownload }
+    after: { map: afterMap, download: afterDownload },
+    storage_stream: {
+      result: rejected(afterStream) && rejected(afterRange) ? 'passed' : 'failed',
+      before: { full: beforeStream, range: beforeRange, neighbor_range: beforeNeighborRange },
+      after: { full: afterStream, range: afterRange, neighbor_range: afterNeighborRange }
+    }
   }
 }
 

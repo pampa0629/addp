@@ -37,7 +37,8 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory, ADDP_ONLINE_SECRET_DIR=directory):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
             evidence = Path(directory, "iceberg-browser.json")
-            evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403, "geoparquet_ticket": {"result": "passed"}}))
+            evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
+                                            "geoparquet_ticket": {"result": "passed", "storage_stream": {"result": "passed"}}}))
 
             def browser(*args, **kwargs):
                 print("1 passed")

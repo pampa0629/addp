@@ -102,8 +102,11 @@ def seed_geoparquet(directory):
     parquet.write_table(table, path)
     check(parquet.read_table(path).equals(table, check_metadata=True), "invalid generated GeoParquet fixture")
     data = path.read_bytes()
+    first, last = 32, 95
+    check(len(data) > last, "generated GeoParquet must contain the complete acceptance byte range")
     write("geoparquet-source.json", {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
-                                    "points": points})
+                                    "points": points, "range": {"first": first, "last": last,
+                                    "sha256": hashlib.sha256(data[first:last + 1]).hexdigest()}})
 
 
 def parquet_inventory():
@@ -338,6 +341,7 @@ def prepare_geoparquet():
     check(neighbor["fingerprint"] == draft["source"]["neighbors"][NEIGHBOR], "download control DataItem identity changed")
     neighbor_locator = f"addp://engine/{store}/path/{NEIGHBOR}?type=object&item_id={neighbor['id']}"
     write("geoparquet-case.json", {**read("geoparquet-source.json"), "locator": locator, "item_id": item["id"],
+                                  "storage_ref": full_name, "neighbor_storage_ref": NEIGHBOR,
                                   "fingerprint": fp, "grant": grant, "map_url": map_url, "scan": read("parquet-scan.json")["minio_scan"],
                                   "neighbor_locator": neighbor_locator})
 
@@ -399,6 +403,8 @@ def main():
         print(json.dumps(receipt))
         check(receipt["geoparquet_ticket"]["result"] == "passed",
               "GeoParquet resource ticket withdrawal assertion failed; see sanitized browser receipt")
+        check(receipt["geoparquet_ticket"]["storage_stream"]["result"] == "passed",
+              "GeoParquet storage stream withdrawal assertion failed; see sanitized browser receipt")
     else:
         raise ValueError("unknown Iceberg fixture operation")
 

@@ -106,6 +106,10 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 同轮复核了两个独立 Parquet、一个分片数据集、一个 GeoParquet 的四个逻辑登记项，以及 Iceberg Catalog 的唯一逻辑表。Iceberg 分片未重复登记，逻辑表的下一页及 DuckDB、Spark 新查询在撤权后仍然被拒绝。Hosted 返回 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47280894236/artifacts/15816547512)
 
+#### GeoParquet 对象流及 Range 撤权联验
+
+沿用同一 GeoParquet DataItem 和浏览器票据。先核对 Manager 对象流返回的完整原件摘要，再以一个有界 `Range` 核对 HTTP 206、`Content-Range` 及对应字节摘要。撤销同一 DataItem 的精确 Grant 后，System 当前源授权应拒绝，原票据的整段及 Range 请求也应拒绝。相邻仍有独立 Grant 的普通 Parquet 应继续返回正确的部分字节，同轮回归既有快显与原件下载。
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
