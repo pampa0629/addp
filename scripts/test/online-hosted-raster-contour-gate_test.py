@@ -36,7 +36,22 @@ class HostedContourGateTest(unittest.TestCase):
         ''')
         fixture = importlib.import_module('scripts.test.online-hosted-hdfs-gate_test')
         fixture.install_spark_container_fixture(self.host, f'{self.family}-{self.prefix}-persistence', f'addp-{self.runtime_family}-{self.prefix}-runtime')
-        docker = self.host.bin / 'docker'; docker.write_text(docker.read_text().replace('["python","api_server.py"]', '["sh","container_entrypoint.sh"]'))
+        docker = self.host.bin / 'docker'
+        stub = docker.read_text().replace('["python","api_server.py"]', '["sh","container_entrypoint.sh"]')
+        stub = stub.replace('case "$1 $2" in', '''
+            if [ "$1" = run ] && [[ " $* " == *' --cpus 4 --memory 2g --memory-swap 2g '* ]]; then
+              echo 'docker-runtime-limits:4cpu/2gib/no-swap' >> "$ADDP_TEST_GATE_TRACE"
+            fi
+            if [ "$1" = inspect ] && [[ "$3" == *HostConfig.NanoCpus* ]]; then
+              printf '%s\\n' "${ADDP_TEST_RUNTIME_DOCKER_LIMITS:-[4000000000,2147483648,2147483648]}"
+              exit 0
+            fi
+            if [ "$1" = exec ] && [[ "$*" == *'/sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max' ]]; then
+              printf '%s\\n' "${ADDP_TEST_RUNTIME_CPU_MAX:-400000 100000}" "${ADDP_TEST_RUNTIME_MEMORY_MAX:-2147483648}" "${ADDP_TEST_RUNTIME_SWAP_MAX:-0}"
+              exit 0
+            fi
+            case "$1 $2" in''', 1)
+        docker.write_text(stub)
         self.host._executable('make', '''
             #!/usr/bin/env bash
             echo "make:$*" >> "$ADDP_TEST_GATE_TRACE"

@@ -1,4 +1,6 @@
 import importlib
+import json
+import shutil
 base=importlib.import_module('scripts.test.online-hosted-raster-contour-gate_test')
 
 class HostedApprovedHostedGateTest(base.HostedContourGateTest):
@@ -27,6 +29,39 @@ class HostedApprovedHostedGateTest(base.HostedContourGateTest):
         self.assertNotEqual(result.returncode,0)
         trace=self.host.trace.read_text();self.assertIn('lineage-owner:prepare',trace)
         self.assertNotIn('make:test-online',trace);self.assertFalse(self.host.secrets.exists())
+
+    def test_runtime_limits_match_docker_and_cgroup_before_business(self):
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        trace = self.host.trace.read_text()
+        self.assertIn('docker-runtime-limits:4cpu/2gib/no-swap', trace)
+        self.assertLess(trace.index('docker-runtime-limits:'), trace.index('make:test-online'))
+        receipt = json.loads((self.host.artifacts / 'raster-runtime-limits.json').read_text())
+        self.assertEqual(receipt, {
+            'nano_cpus': 4_000_000_000,
+            'memory_bytes': 2**31,
+            'memory_with_swap_bytes': 2**31,
+            'cgroup_cpu_max': '400000 100000',
+            'cgroup_memory_max_bytes': 2**31,
+            'cgroup_swap_max_bytes': 0,
+        })
+
+    def test_runtime_resource_mismatch_never_starts_business(self):
+        invalid = (
+            ('ADDP_TEST_RUNTIME_DOCKER_LIMITS', '[0,2147483648,2147483648]'),
+            ('ADDP_TEST_RUNTIME_CPU_MAX', 'max 100000'),
+            ('ADDP_TEST_RUNTIME_MEMORY_MAX', '1073741824'),
+            ('ADDP_TEST_RUNTIME_SWAP_MAX', '1'),
+        )
+        for key, value in invalid:
+            with self.subTest(key=key):
+                self.host.trace.unlink(missing_ok=True)
+                result = self.run_gate(**{key: value})
+                self.assertNotEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertIn('Runtime resource limit mismatch', result.stdout + result.stderr)
+                self.assertNotIn('make:test-online', self.host.trace.read_text())
+                self.assertFalse(self.host.secrets.exists())
+                shutil.rmtree(self.host.artifacts)
 
     def run_gate(self,check=False,**overrides):
         import subprocess

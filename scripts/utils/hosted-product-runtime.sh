@@ -7,6 +7,36 @@ start_online_geopython_runtime() {
   launch_online_geopython_runtime "$@"
 }
 
+start_online_geopython_runtime_bounded() {
+  local docker_limits cgroup_limits
+  start_online_geopython_runtime "$1" --cpus 4 --memory 2g --memory-swap 2g
+  docker_limits=$(docker inspect -f '[{{.HostConfig.NanoCpus}},{{.HostConfig.Memory}},{{.HostConfig.MemorySwap}}]' "$RUNTIME_CONTAINER") || fail 'Cannot inspect Runtime resource limits'
+  cgroup_limits=$(docker exec "$RUNTIME_CONTAINER" cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max) || fail 'Cannot read Runtime cgroup v2 resource limits'
+  python3 - "$ADDP_ONLINE_ARTIFACT_DIR/raster-runtime-limits.json" "$docker_limits" "$cgroup_limits" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path, docker_limits, cgroup_limits = sys.argv[1:]
+nano_cpus, memory, memory_with_swap = json.loads(docker_limits)
+cpu_max, memory_max, swap_max = cgroup_limits.splitlines()
+quota, period = cpu_max.split()
+evidence = {
+    'nano_cpus': nano_cpus,
+    'memory_bytes': memory,
+    'memory_with_swap_bytes': memory_with_swap,
+    'cgroup_cpu_max': cpu_max,
+    'cgroup_memory_max_bytes': int(memory_max) if memory_max.isdecimal() else memory_max,
+    'cgroup_swap_max_bytes': int(swap_max) if swap_max.isdecimal() else swap_max,
+}
+Path(path).write_text(json.dumps(evidence, indent=2) + '\n')
+if ([nano_cpus, memory, memory_with_swap] != [4_000_000_000, 2**31, 2**31]
+    or not quota.isdecimal() or not period.isdecimal() or int(period) <= 0 or int(quota) != 4 * int(period)
+    or evidence['cgroup_memory_max_bytes'] != 2**31 or evidence['cgroup_swap_max_bytes'] != 0):
+    raise SystemExit('Runtime resource limit mismatch: expected 4 CPUs, 2 GiB, and no additional swap')
+PY
+}
+
 launch_online_geopython_runtime() {
   RUNTIME_REPORT=raster
   runtime_owned=1

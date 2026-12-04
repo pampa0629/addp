@@ -8983,7 +8983,7 @@ INTERPOLATE_IDW_REQUIRED = {'business/scripts/online-raster-interpolate-idw-fixt
                                                                'physical_calls=53, terminal_responses=96)',
                                                               ) + COG_PUBLICATION_REQUIRED,
  'scripts/test/online-hosted-raster-interpolate-idw-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                               'start_online_geopython_runtime',
+                                                               'start_online_geopython_runtime_bounded',
                                                                'online_raster_lineage.py prepare',
                                                                '--suite raster-sample-points-persistence',
                                                                '--wait-protection-owners develop,manager',
@@ -9020,9 +9020,9 @@ def validate_interpolate_idw(repository: Path, registered: set[str]) -> None:
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test/online-hosted-raster-interpolate-idw-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError('IDW business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError('IDW business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9064,7 +9064,7 @@ INTERPOLATE_IDW_MIN_POINTS_REQUIRED = {'business/scripts/online-raster-interpola
                                                                           'physical_calls=71, terminal_responses=104)'),
  'scripts/test/online-hosted-raster-interpolate-idw-min-points-gate.sh': ('source '
                                                                           '"$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                                          'start_online_geopython_runtime',
+                                                                          'start_online_geopython_runtime_bounded',
                                                                           'online_raster_lineage.py prepare',
                                                                           '--suite raster-sample-points-persistence',
                                                                           '--wait-protection-owners develop,manager',
@@ -9109,9 +9109,9 @@ def validate_interpolate_idw_min_points(repository: Path, registered: set[str]) 
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_MIN_POINTS_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9162,7 +9162,7 @@ INTERPOLATE_IDW_MAX_POINTS_REQUIRED = {'business/scripts/online-raster-interpola
                                                                           'physical_calls=95, terminal_responses=124)'),
  'scripts/test/online-hosted-raster-interpolate-idw-max-points-gate.sh': ('source '
                                                                           '"$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                                          'start_online_geopython_runtime',
+                                                                          'start_online_geopython_runtime_bounded',
                                                                           'online_raster_lineage.py prepare',
                                                                           '--suite raster-sample-points-persistence',
                                                                           '--wait-protection-owners develop,manager',
@@ -9210,9 +9210,9 @@ def validate_interpolate_idw_max_points(repository: Path, registered: set[str]) 
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_MAX_POINTS_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9224,7 +9224,7 @@ def validate_interpolate_idw_max_points(repository: Path, registered: set[str]) 
 
 
 INTERPOLATE_IDW_POWER_REQUIRED = {'scripts/test/online-hosted-raster-interpolate-idw-power-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                                     'start_online_geopython_runtime',
+                                                                     'start_online_geopython_runtime_bounded',
                                                                      'online_raster_lineage.py prepare',
                                                                      '--suite raster-sample-points-persistence',
                                                                      '--wait-protection-owners develop,manager',
@@ -9317,9 +9317,9 @@ def validate_interpolate_idw_power(repository: Path, registered: set[str]) -> No
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_POWER_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9371,7 +9371,7 @@ POINT_DENSITY_REQUIRED = {'business/scripts/online-raster-point-density-fixture.
                                                              'publication_staging_empty',
                                                              'runtime_business_mounts'),
  'scripts/test/online-hosted-raster-point-density-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                             'start_online_geopython_runtime',
+                                                             'start_online_geopython_runtime_bounded',
                                                              'online_raster_lineage.py prepare',
                                                              '--suite raster-sample-points-persistence',
                                                              '--wait-protection-owners develop,manager',
@@ -9416,9 +9416,9 @@ def validate_point_density(repository: Path, registered: set[str]) -> None:
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in POINT_DENSITY_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9430,7 +9430,7 @@ def validate_point_density(repository: Path, registered: set[str]) -> None:
 
 
 LINE_DENSITY_REQUIRED = {'scripts/test/online-hosted-raster-line-density-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                            'start_online_geopython_runtime',
+                                                            'start_online_geopython_runtime_bounded',
                                                             'online_raster_lineage.py prepare',
                                                             '--suite raster-sample-points-persistence',
                                                             '--wait-protection-owners develop,manager',
@@ -9520,9 +9520,9 @@ def validate_line_density(repository: Path, registered: set[str]) -> None:
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in LINE_DENSITY_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9534,7 +9534,7 @@ def validate_line_density(repository: Path, registered: set[str]) -> None:
 
 
 LINE_DENSITY_WEIGHTED_REQUIRED = {'scripts/test/online-hosted-raster-line-density-weighted-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                                     'start_online_geopython_runtime',
+                                                                     'start_online_geopython_runtime_bounded',
                                                                      'online_raster_lineage.py prepare',
                                                                      '--suite raster-sample-points-persistence',
                                                                      '--wait-protection-owners develop,manager',
@@ -9644,9 +9644,9 @@ def validate_line_density_weighted(repository: Path, registered: set[str]) -> No
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in LINE_DENSITY_WEIGHTED_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9662,7 +9662,7 @@ def validate_line_density_weighted(repository: Path, registered: set[str]) -> No
 
 
 LINE_KERNEL_DENSITY_REQUIRED = {'scripts/test/online-hosted-raster-line-kernel-density-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                                   'start_online_geopython_runtime',
+                                                                   'start_online_geopython_runtime_bounded',
                                                                    'online_raster_lineage.py prepare',
                                                                    '--suite raster-sample-points-persistence',
                                                                    '--wait-protection-owners develop,manager',
@@ -9789,9 +9789,9 @@ def validate_line_kernel_density(repository: Path, registered: set[str]) -> None
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in LINE_KERNEL_DENSITY_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9856,7 +9856,7 @@ POINT_KERNEL_DENSITY_REQUIRED = {'business/scripts/online-raster-point-kernel-de
                                                                     'publication_staging_empty',
                                                                     'runtime_business_mounts'),
  'scripts/test/online-hosted-raster-point-kernel-density-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                                    'start_online_geopython_runtime',
+                                                                    'start_online_geopython_runtime_bounded',
                                                                     'online_raster_lineage.py prepare',
                                                                     '--suite raster-sample-points-persistence',
                                                                     '--wait-protection-owners develop,manager',
@@ -9907,9 +9907,9 @@ def validate_point_kernel_density(repository: Path, registered: set[str]) -> Non
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in POINT_KERNEL_DENSITY_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
@@ -9920,7 +9920,7 @@ def validate_point_kernel_density(repository: Path, registered: set[str]) -> Non
     if any(word in source for word in('operators.raster_compute','gdal.InvGeoTransform','raster_point_density(', 'STRtree(', '_circle_sites(')):raise RegistrationError('expected oracle must be independent')
 
 POINT_DENSITY_WEIGHTED_REQUIRED = {'scripts/test/online-hosted-raster-point-density-weighted-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
-                                                                      'start_online_geopython_runtime',
+                                                                      'start_online_geopython_runtime_bounded',
                                                                       'online_raster_lineage.py prepare',
                                                                       '--suite raster-sample-points-persistence',
                                                                       '--wait-protection-owners develop,manager',
@@ -10015,9 +10015,9 @@ def validate_point_density_weighted(repository: Path, registered: set[str]) -> N
         or 'cancel-in-progress: false'not in job.group('body')or 'if: always()'not in job.group('body')or 'logs/'not in job.group('body')or load_suite_registry(repository)[suite].nightly):
         raise RegistrationError('independent manual Hosted NFS job required')
     gate = (repository/'scripts/test'/f'online-hosted-{suite.removesuffix("-persistence")}-gate.sh').read_text()
-    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith('start_online_geopython_runtime ')]
-    if launches != ['start_online_geopython_runtime "$RUNTIME_TAG"']:
-        raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
+    launches = [line.strip() for line in gate.splitlines() if line.lstrip().startswith(('start_online_geopython_runtime ', 'start_online_geopython_runtime_bounded '))]
+    if launches != ['start_online_geopython_runtime_bounded "$RUNTIME_TAG"']:
+        raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in POINT_DENSITY_WEIGHTED_REQUIRED.items():
         path=repository/relative
         if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)

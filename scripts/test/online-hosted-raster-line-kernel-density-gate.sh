@@ -51,7 +51,7 @@ hosted_start_platform_infra
 run_logged python3 business/scripts/online-raster-line-kernel-density-fixture.py start
 application_owned=1
 hosted_start_native_modules -security -develop -manager -monitor
-start_online_geopython_runtime "$RUNTIME_TAG"
+start_online_geopython_runtime_bounded "$RUNTIME_TAG"
 run_logged python3 business/scripts/online-raster-line-kernel-density-fixture.py seed
 # Reuse the existing ordinary raster identity and its exact twelve permissions.
 run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-sample-points-persistence --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
