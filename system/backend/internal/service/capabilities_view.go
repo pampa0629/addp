@@ -86,6 +86,26 @@ func buildCapabilitySections(caps *engineplugin.EngineCapabilities) []models.Cap
 	if section := buildComputeSection(caps); section != nil {
 		sections = append(sections, *section)
 	}
+	if caps.Serving != nil && len(caps.Serving.Publications) > 0 {
+		section := models.CapabilityViewSection{
+			ID: "serving", TitleKey: "system.engine.capabilityView.sections.serving", Status: capabilityStatusAvailable,
+		}
+		for _, publication := range caps.Serving.Publications {
+			key := strings.Join([]string{publication.SourceType, publication.ObjectType, publication.ServiceType, publication.Protocol, publication.Version}, "/")
+			item := capabilityItem(key, "system.engine.capabilityView.items.publication", capabilityStatusAvailable)
+			item.Value = strings.TrimSpace(strings.ToUpper(publication.Protocol) + " " + publication.Version)
+			item.Tags = []models.CapabilityViewTag{
+				{ID: "source", LabelKey: "system.engine.capabilityView.values.publicationSource", Value: publication.SourceType},
+				{ID: "object", LabelKey: "system.engine.capabilityView.values.publicationObject", Value: publication.ObjectType},
+				{ID: "service", LabelKey: "system.engine.capabilityView.values.publicationService", Value: publication.ServiceType},
+			}
+			for _, op := range publication.Operations {
+				item.Tags = append(item.Tags, models.CapabilityViewTag{ID: op, Value: op})
+			}
+			section.Items = append(section.Items, item)
+		}
+		sections = append(sections, section)
+	}
 	if section := buildExtensionsSection(caps); section != nil {
 		sections = append(sections, *section)
 	}

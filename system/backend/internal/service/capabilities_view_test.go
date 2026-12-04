@@ -333,3 +333,17 @@ func TestBuildCapabilitiesViewShowsWorkflowStorageAccess(t *testing.T) {
 		t.Fatalf("missing runtime storage facts: %#v", found)
 	}
 }
+
+func TestServingPublicationDetailKeepsSourceProtocolAndOperationsTogether(t *testing.T) {
+	caps := &engineplugin.EngineCapabilities{Serving: &engineplugin.ServingCapabilities{Publications: []engineplugin.ServingPublication{
+		{SourceType: "smwu", ObjectType: "map", ServiceType: "map", Protocol: "wms", Version: "1.1.1", Operations: []string{"GetCapabilities", "GetMap"}},
+	}}}
+	sections := buildCapabilitySections(caps)
+	if len(sections) != 1 || sections[0].ID != "serving" || len(sections[0].Items) != 1 {
+		t.Fatalf("unexpected serving detail: %+v", sections)
+	}
+	item := sections[0].Items[0]
+	if item.Value != "WMS 1.1.1" || len(item.Tags) != 5 || item.Tags[0].Value != "smwu" || item.Tags[4].Value != "GetMap" {
+		t.Fatalf("incomplete publication detail: %+v", item)
+	}
+}

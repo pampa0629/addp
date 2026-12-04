@@ -515,7 +515,7 @@
                 {{ formatDate(selectedEngine.updated_at) }}
               </el-descriptions-item>
               <el-descriptions-item :label="t('system.engine.dialog.basicInfo.description')" :span="2">
-                {{ selectedEngine.description || t('system.engine.dialog.basicInfo.none') }}
+                <span class="engine-description">{{ selectedEngine.description || t('system.engine.dialog.basicInfo.none') }}</span>
               </el-descriptions-item>
             </el-descriptions>
           </el-tab-pane>
@@ -2240,6 +2240,9 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.engine-description {
+  white-space: pre-line;
+}
 .deletion-alert {
   margin-bottom: 16px;
 }

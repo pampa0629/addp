@@ -1673,12 +1673,14 @@
           "script": "Script"
         },
         "sections": {
+          "serving": "Service publishing",
           "storage": "Storage Capabilities",
           "compute": "Compute Capabilities",
           "extensions": "Extensions",
           "extensionStatus": "Extension Status"
         },
         "items": {
+          "publication": "Publication protocol",
           "catalog": "Catalog browsing",
           "facts": "Facts",
           "metadata": "Metadata collection",
@@ -1694,6 +1696,9 @@
           "checkpoint": "Checkpoint recovery"
         },
         "values": {
+          "publicationSource": "Source format",
+          "publicationObject": "Published object",
+          "publicationService": "Service type",
           "realTime": "Live catalog",
           "search": "Searchable",
           "filter": "Filterable",

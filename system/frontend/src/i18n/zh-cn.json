@@ -1673,12 +1673,14 @@
           "script": "支持脚本"
         },
         "sections": {
+          "serving": "服务发布能力",
           "storage": "存储能力",
           "compute": "计算能力",
           "extensions": "扩展能力",
           "extensionStatus": "扩展状态"
         },
         "items": {
+          "publication": "发布协议",
           "catalog": "目录浏览",
           "facts": "事实描述",
           "metadata": "元数据采集",
@@ -1694,6 +1696,9 @@
           "checkpoint": "检查点恢复"
         },
         "values": {
+          "publicationSource": "来源格式",
+          "publicationObject": "发布对象",
+          "publicationService": "服务类型",
           "realTime": "实时目录",
           "search": "可搜索",
           "filter": "可过滤",
