@@ -190,6 +190,8 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 独立标量 set／Counter／math／statistics／Fraction 生成 16 份冻结期望，禁产品统计／排序、NumPy 百分位或以结果倒推。variety 及除 mean／stddev 外的对照精确相等；mean／stddev 用 rtol=1e-12、atol=1e-12。
 
+**固定 Hosted 复验通过。** 业务与编排 `4aa64e2e62ee8096ccbdd59772551e4c2a2037c5`，attempt 1，200.614／600 秒。普通用户原 12 权限完成 16 条 COG 保存链、28 次双语准确拒绝（入口 8、节点 20）、584 次成果全检和 45 次物理调用。独立复读 10 源 TIFF 和 16 原 COG，核 4,009,794 个基础像元及掩膜、概览、三方大小、16 次精确扫描及当次输入血缘。26 笔授权逐笔撤销并复核不可见，缓存和基础设施零残留。[固定 Job](https://github.com/pampa0629/addp/actions/runs/47307999286/job/144955838923) · [原始 ZIP](https://github.com/pampa0629/addp/actions/runs/47307999286/artifacts/15829785877)，SHA-256 `f55cd37936612a29b858e7cdc1aa9eb19d980a59fb91d16df2c0298af387f334`。
+
 136＋448＝584 全检／45 物理轮，含源基线；另核编码、合法零、源全波段及 mask。
 
 仅手扫精确源。内部 raster_save／derive、公开 operations:null、Meta 和 Monitor 各自取证。
