@@ -5,10 +5,90 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/addp/common/schema"
 	"github.com/addp/monitor/internal/models"
 	"github.com/google/uuid"
 )
+
+func TestIntegrationPostgresMonitorCredentialExpirySchemaUpgrade(t *testing.T) {
+	f := newLogRetryFixture(t, "webhook")
+	tx := f.db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	t.Cleanup(func() {
+		if err := tx.Rollback().Error; err != nil {
+			t.Error(err)
+		}
+	})
+	if err := schema.InitializeCommon(tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareMonitorStore(tx); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the historical schema and pending retry inside the test transaction.
+	if err := tx.Model(&f.delivery).Updates(map[string]any{
+		"status": "pending", "attempt_count": 2, "next_attempt_at": f.event.OccurredAt.Add(time.Minute),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var incidentBefore models.PlatformAlertIncident
+	var eventBefore models.PlatformAlertEvent
+	var deliveryBefore models.PlatformAlertDelivery
+	if err := tx.First(&incidentBefore, f.incident.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.First(&eventBefore, "id=?", f.event.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.First(&deliveryBefore, "id=?", f.delivery.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"ALTER TABLE monitor.platform_alert_incidents DROP COLUMN credential_expiry_evidence",
+		"ALTER TABLE monitor.platform_alert_events DROP COLUMN credential_expiry_evidence",
+		"UPDATE monitor.startup_schema_revision SET version=1 WHERE singleton=TRUE",
+	} {
+		if err := tx.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RequireMonitorStore(tx); err == nil || !strings.Contains(err.Error(), "database=1 process=2") {
+		t.Fatalf("new runtime did not reject revision 1: %v", err)
+	}
+	for range 2 {
+		if err := PrepareMonitorStore(tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RequireMonitorStore(tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Require(tx, "monitor", 1); err == nil || !strings.Contains(err.Error(), "database=2 process=1") {
+		t.Fatalf("revision 1 runtime guard did not reject the upgraded store: %v", err)
+	}
+	var evidenceColumns int
+	if err := tx.Raw(`SELECT count(*) FROM information_schema.columns
+		WHERE table_schema='monitor' AND table_name IN ('platform_alert_incidents','platform_alert_events')
+		AND column_name='credential_expiry_evidence' AND data_type='jsonb'`).Scan(&evidenceColumns).Error; err != nil || evidenceColumns != 2 {
+		t.Fatalf("upgraded evidence columns=%d: %v", evidenceColumns, err)
+	}
+	var incidentAfter models.PlatformAlertIncident
+	var eventAfter models.PlatformAlertEvent
+	var deliveriesAfter []models.PlatformAlertDelivery
+	if err := tx.First(&incidentAfter, incidentBefore.ID).Error; err != nil || !reflect.DeepEqual(incidentAfter, incidentBefore) {
+		t.Fatalf("upgraded incident changed: %v", err)
+	}
+	if err := tx.First(&eventAfter, "id=?", eventBefore.ID).Error; err != nil || !reflect.DeepEqual(eventAfter, eventBefore) {
+		t.Fatalf("upgraded event changed: %v", err)
+	}
+	if err := tx.Where("event_id=?", eventBefore.ID).Find(&deliveriesAfter).Error; err != nil || !reflect.DeepEqual(deliveriesAfter, []models.PlatformAlertDelivery{deliveryBefore}) {
+		t.Fatalf("upgraded retry payload, identity or schedule changed: deliveries=%d error=%v", len(deliveriesAfter), err)
+	}
+}
 
 func TestIntegrationPostgresPlatformAlertInPlaceMigration(t *testing.T) {
 	f := newLogRetryFixture(t, "webhook")
