@@ -3610,7 +3610,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "以 Resource Locator 为身份返回标准 GeoJSON FeatureCollection。内部按引擎和格式分派，但响应必须是 GeoJSON。 | Return a standard GeoJSON FeatureCollection by Resource Locator. The backend dispatches by engine and format internally, but the response is always GeoJSON.",
+                "description": "以 Resource Locator 为身份返回标准 GeoJSON FeatureCollection。内部按引擎和格式分派，但响应必须是 GeoJSON。 | Return a standard GeoJSON FeatureCollection by Resource Locator. The backend dispatches by engine and format internally, but the response is always GeoJSON.\nMinIO 单文件 Parquet 与 FlatGeobuf 快显共用同一个 Meta DataItem 授权检查，读取前和交付前分别核验当前读权及保护状态。 | For single-file MinIO Parquet, GeoJSON and FlatGeobuf share the same Meta DataItem authorization check. Both check current read access and protection before reading and delivering content.",
                 "produces": [
                     "application/json"
                 ],
@@ -3660,6 +3660,13 @@ const docTemplate = `{
                             "additionalProperties": true
                         }
                     },
+                    "401": {
+                        "description": "当前凭据失效 | Current credential no longer valid",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
                     "403": {
                         "description": "无权访问 | Access denied",
                         "schema": {
@@ -3676,6 +3683,13 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "服务器内部错误 | Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "503": {
+                        "description": "授权检查暂不可用 | Authorization check unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true

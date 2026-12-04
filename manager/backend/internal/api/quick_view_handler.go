@@ -706,6 +706,7 @@ func (h *QuickViewHandler) UpdateViewStateByLocator(c *gin.Context) {
 // GetQuickViewGeoJSONByLocator 获取统一 GeoJSON 快显数据
 // @Summary 获取统一 GeoJSON 快显数据 | Get unified quick-view GeoJSON
 // @Description 以 Resource Locator 为身份返回标准 GeoJSON FeatureCollection。内部按引擎和格式分派，但响应必须是 GeoJSON。 | Return a standard GeoJSON FeatureCollection by Resource Locator. The backend dispatches by engine and format internally, but the response is always GeoJSON.
+// @Description MinIO 单文件 Parquet 与 FlatGeobuf 快显共用同一个 Meta DataItem 授权检查，读取前和交付前分别核验当前读权及保护状态。 | For single-file MinIO Parquet, GeoJSON and FlatGeobuf share the same Meta DataItem authorization check. Both check current read access and protection before reading and delivering content.
 // @Tags Manager
 // @Produce json
 // @Param locator query string true "资源定位符URI | Resource locator URI"
@@ -714,9 +715,11 @@ func (h *QuickViewHandler) UpdateViewStateByLocator(c *gin.Context) {
 // @Param geometry_column query string false "几何列名 | Geometry column"
 // @Success 200 {object} map[string]interface{} "GeoJSON FeatureCollection"
 // @Failure 400 {object} map[string]interface{} "请求参数错误 | Bad request"
+// @Failure 401 {object} map[string]interface{} "当前凭据失效 | Current credential no longer valid"
 // @Failure 403 {object} map[string]interface{} "无权访问 | Access denied"
 // @Failure 404 {object} map[string]interface{} "资源不存在 | Resource not found"
 // @Failure 500 {object} map[string]interface{} "服务器内部错误 | Internal server error"
+// @Failure 503 {object} map[string]interface{} "授权检查暂不可用 | Authorization check unavailable"
 // @x-addp-auth-mode "resource_ticket"
 // @x-addp-required-permissions ["manager.content.read"]
 // @Router /quick-view/geojson [get]
@@ -729,7 +732,11 @@ func (h *QuickViewHandler) GetQuickViewGeoJSONByLocator(c *gin.Context) {
 	}
 	page := positiveIntQuery(c, "page", 1, 1, 0)
 	pageSize := positiveIntQuery(c, "page_size", 1000, 1, 2000)
-	result, err := h.previewResolver.PreviewFromURIWithSelection(c.Request.Context(), locator, page, pageSize, "", "", "", plugin.GraphSampleFilter{}, tenantIDFromContext(c))
+	req, recheck := h.prepareQuickViewContent(c, locator, page, pageSize)
+	if req == nil {
+		return
+	}
+	result, err := h.previewResolver.Preview(c.Request.Context(), req)
 	if err != nil {
 		quickViewLocatorError(c, err)
 		return
@@ -742,6 +749,9 @@ func (h *QuickViewHandler) GetQuickViewGeoJSONByLocator(c *gin.Context) {
 	geojson, err := quickViewFeatureCollection(result, tablePreview, strings.TrimSpace(c.Query("geometry_column")))
 	if err != nil {
 		quickViewLocatorError(c, err)
+		return
+	}
+	if recheck != nil && !recheck() {
 		return
 	}
 	c.JSON(http.StatusOK, geojson)
@@ -774,57 +784,71 @@ func (h *QuickViewHandler) GetQuickViewFlatGeobufByLocator(c *gin.Context) {
 		return
 	}
 	pageSize := positiveIntQuery(c, "page_size", 1000, 1, 2000)
-	ctx, tenant := c.Request.Context(), tenantIDFromContext(c)
-	req, err := h.previewResolver.ResolveRequestFromURIWithSelection(ctx, locator, 1, pageSize, "", "", "", plugin.GraphSampleFilter{}, tenant)
-	if err != nil {
-		quickViewLocatorError(c, err)
+	req, recheck := h.prepareQuickViewContent(c, locator, 1, pageSize)
+	if req == nil {
 		return
 	}
-	var checkParquet func() error
-	if req.IsMinIOSingleParquet() {
-		commonapi.NoStore(c)
-		target, err := plugin.ObjectItemPathFromRefPath(req.Engine.ID, req.ItemFullName)
-		if err != nil {
-			accessDeniedToEngine(c)
-			return
-		}
-		if h.parquetContentChecker == nil {
-			writePreviewAuthorizationError(c, commonClient.ErrManagerPreviewReadUnavailable)
-			return
-		}
-		credential := nativeResourceCredential(c)
-		checkParquet = func() error {
-			if err := h.parquetContentChecker.CheckManagerParquetRead(ctx, *tenant, credential, target, req.Engine.Version); err != nil {
-				return err
-			}
-			return managerprotection.RequireUnmanagedDataItem(ctx, h.protectionStore, *tenant, req.ItemFingerprint, time.Now().UTC())
-		}
-		if err := checkParquet(); err != nil {
-			writePreviewAuthorizationError(c, err)
-			return
-		}
-	}
+	ctx := c.Request.Context()
 	result, err := h.previewResolver.OpenFlatGeobufFeatureReader(ctx, req, strings.TrimSpace(c.Query("geometry_column")), pageSize)
 	if err != nil {
 		quickViewLocatorError(c, err)
 		return
 	}
-	defer result.Close(c.Request.Context())
+	defer result.Close(ctx)
 	var output bytes.Buffer
-	err = commonSpatial.WriteFlatGeobuf(c.Request.Context(), &output, result.Reader, result.Options)
+	err = commonSpatial.WriteFlatGeobuf(ctx, &output, result.Reader, result.Options)
 	if err != nil {
 		quickViewLocatorError(c, err)
 		return
 	}
-	if checkParquet != nil {
-		if err := checkParquet(); err != nil {
-			writePreviewAuthorizationError(c, err)
-			return
-		}
+	if recheck != nil && !recheck() {
+		return
 	}
 	c.Header("Content-Disposition", `inline; filename="quick-view.fgb"`)
 	c.Header("X-ADDP-Render-Source", service.QuickViewRenderSourceDirectFlatGeobuf)
 	c.Data(http.StatusOK, "application/vnd.fgb", output.Bytes())
+}
+
+// Resolve the source once and authorize that same snapshot before reading it.
+// The optional check repeats policy evaluation just before content delivery.
+func (h *QuickViewHandler) prepareQuickViewContent(c *gin.Context, locator string, page, pageSize int) (*preview.PreviewResolverRequest, func() bool) {
+	ctx, tenant := c.Request.Context(), tenantIDFromContext(c)
+	req, err := h.previewResolver.ResolveRequestFromURIWithSelection(ctx, locator, page, pageSize, "", "", "", plugin.GraphSampleFilter{}, tenant)
+	if err != nil {
+		quickViewLocatorError(c, err)
+		return nil, nil
+	}
+	if !req.IsMinIOSingleParquet() {
+		return req, nil
+	}
+	commonapi.NoStore(c)
+	target, err := plugin.ObjectItemPathFromRefPath(req.Engine.ID, req.ItemFullName)
+	if err != nil {
+		accessDeniedToEngine(c)
+		return nil, nil
+	}
+	if h.parquetContentChecker == nil {
+		writePreviewAuthorizationError(c, commonClient.ErrManagerPreviewReadUnavailable)
+		return nil, nil
+	}
+	credential := nativeResourceCredential(c)
+	check := func() bool {
+		err := h.parquetContentChecker.CheckManagerParquetRead(ctx, *tenant, credential, target, req.Engine.Version)
+		if err == nil {
+			err = managerprotection.RequireUnmanagedDataItem(ctx, h.protectionStore, *tenant, req.ItemFingerprint, time.Now().UTC())
+		}
+		if err == nil {
+			return true
+		}
+		if !writePreviewAuthorizationError(c, err) {
+			writePreviewAuthorizationError(c, commonClient.ErrManagerPreviewReadUnavailable)
+		}
+		return false
+	}
+	if !check() {
+		return nil, nil
+	}
+	return req, check
 }
 
 // GetQuickViewTileByLocator 获取统一 MVT 快显瓦片

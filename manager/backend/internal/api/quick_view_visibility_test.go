@@ -3,19 +3,112 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
+	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/minio"
 	"github.com/addp/common/engine/plugins/nfs"
+	commonModels "github.com/addp/common/models"
+	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/preview"
 	"github.com/addp/manager/internal/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+type geoJSONParquetPreview struct{ reads int }
+
+func (p *geoJSONParquetPreview) Name() string { return "builtin:file-table" }
+
+func (p *geoJSONParquetPreview) Preview(_ context.Context, _ *preview.PreviewRequest) (*models.TablePreview, error) {
+	p.reads++
+	return &models.TablePreview{
+		Mode: "table", GeometryColumn: "shape", SRID: 4326,
+		Rows: []map[string]interface{}{{"shape": "POINT (112.5 28.25)", "feature_id": 1}},
+	}, nil
+}
+
+func TestMinIOParquetGeoJSONChecksCurrentGrantBeforeDelivery(t *testing.T) {
+	const source = "samples/geo/points.parquet"
+	previous, previousErr := plugin.Get("minio")
+	plugin.Register(&minio.MinIOPlugin{})
+	t.Cleanup(func() {
+		if previousErr == nil {
+			plugin.Register(previous)
+		} else {
+			plugin.Unregister("minio")
+		}
+	})
+	fingerprint := commonModels.GenerateItemFingerprint(9, source)
+	meta := apiDownloadTestMetaItemClient(t, fmt.Sprintf(`{
+		"id":1,"tenant_id":1,"engine_id":9,"item_type":"object","name":"points.parquet","full_name":%q,"fingerprint":%q,
+		"attributes":{"item":{"layout":"single","format":"parquet","data_type":"table"},"storage":{"physical_path":%q}}
+	}`, source, fingerprint, source))
+	system := apiDownloadTestSystemClient(t, 9, "minio")
+	for _, tc := range []struct {
+		name                          string
+		denyAt, status, checks, reads int
+		protected                     bool
+	}{
+		{name: "current grant", status: 200, checks: 2, reads: 1},
+		{name: "revoked before source read", denyAt: 1, status: 403, checks: 1},
+		{name: "revoked before feature delivery", denyAt: 2, status: 403, checks: 2, reads: 1},
+		{name: "protected source", protected: true, status: 403, checks: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &geoJSONParquetPreview{}
+			registry := preview.NewPreviewRegistry()
+			registry.Register(provider)
+			h := NewQuickViewHandler(nil, preview.NewPreviewResolver(registry, system, meta), nil, nil)
+			gate := apiDownloadProtectionGate{}
+			if tc.protected {
+				gate.err = dataprotection.ErrDenied
+			}
+			h.protectionStore = gate
+			checks := 0
+			h.parquetContentChecker = parquetContentReadCheck(func(_ context.Context, tenant uint, credential string, target plugin.EngineCatalogPath, version int64) error {
+				checks++
+				if tenant != 1 || credential != "addp_at_current_user" || target.EngineID != 9 || target.StringPath() != source || version != 1 {
+					t.Fatal("GeoJSON used a different source authorization target")
+				}
+				if checks == tc.denyAt {
+					return client.ErrManagerPreviewReadDenied
+				}
+				return nil
+			})
+			router := gin.New()
+			router.Use(func(c *gin.Context) { setTenantAuthContextForTest(c, 1, 33); c.Next() })
+			router.GET("/quick-view/geojson", h.GetQuickViewGeoJSONByLocator)
+			locator := "addp://engine/9/path/" + source + "?type=object&item_id=1"
+			request := httptest.NewRequest("GET", "/quick-view/geojson?locator="+urlQueryEscape(locator), nil)
+			request.Header.Set("Authorization", "Bearer addp_at_current_user")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != tc.status || checks != tc.checks || provider.reads != tc.reads || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status=%d checks=%d reads=%d body=%s", response.Code, checks, provider.reads, response.Body.String())
+			}
+			var body struct {
+				Type     string            `json:"type"`
+				Features []json.RawMessage `json:"features"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if tc.status == 200 && (body.Type != "FeatureCollection" || len(body.Features) != 1) {
+				t.Fatal("GeoJSON response lost the authorized feature")
+			}
+			if tc.status != 200 && (body.Features != nil || strings.Contains(response.Body.String(), fingerprint)) {
+				t.Fatal("denied GeoJSON revealed the feature or source fingerprint")
+			}
+		})
+	}
+}
 
 type capabilityVisibilityFixture struct {
 	objectVisibilityFixture
