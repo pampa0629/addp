@@ -110,6 +110,17 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 沿用同一 GeoParquet DataItem 和浏览器票据。先核对 Manager 对象流返回的完整原件摘要，再以一个有界 `Range` 核对 HTTP 206、`Content-Range` 及对应字节摘要。撤销同一 DataItem 的精确 Grant 后，System 当前源授权应拒绝，原票据的整段及 Range 请求也应拒绝。相邻仍有独立 Grant 的普通 Parquet 应继续返回正确的部分字节，同轮回归既有快显与原件下载。
 
+**对象流撤权验收失败。** [Hosted 47288861593](https://github.com/pampa0629/addp/actions/runs/47288861593/job/144892109241) 验证提交 `f33bfcabf`。Meta 深扫 `bef0a9ea-f04d-42ef-afdc-b9c2e0c31237` 登记 `lake-fixture/geo/points.parquet`，DataItem ID 为 `6`。管理员撤销精确 Grant `d253bcd5-1d2c-49b3-ae1a-51fab335fb1c` 后，System 对同项的当前源授权返回 HTTP 403。普通用户用同一张 Manager 浏览器票据得到下列结果。
+
+| 内容出口 | Grant 有效时 | Grant 撤销后 |
+| --- | --- | --- |
+| GeoParquet 对象流整文件 | HTTP 200，2514 字节，SHA-256 与独立样本一致 | HTTP 200，仍返回 2514 字节，摘要相同 |
+| GeoParquet 对象流 Range | HTTP 206，64 字节，实际响应范围与摘要均匹配 | HTTP 206，仍返回同样的 64 字节 |
+| 相邻 Parquet 的 Range，持有独立 Grant | HTTP 206，读回 4 个预期字节 | HTTP 206，仍读回相同字节 |
+| 同一 GeoParquet 的 FlatGeobuf 快显及原件下载 | 两条出口均为 HTTP 200，内容校验通过 | 两条出口均为 HTTP 403 |
+
+Iceberg 表撤权后的下一页及 DuckDB、Spark 新查询也通过拒绝断言。对象流撤权断言使本轮 Hosted 失败，专用资源清理通过，Infra 零残留。待对象流接入同一 DataItem 的现行源授权复核后，复用此用例重验。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47288861593/artifacts/15820239807)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
