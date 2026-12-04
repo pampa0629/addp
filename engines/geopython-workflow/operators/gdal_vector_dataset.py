@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import xml.parsers.expat
+from xml.etree import ElementTree
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -126,7 +127,7 @@ def inspect(access_plan: dict[str, Any], child_limit: int = 100) -> dict[str, An
                         raise ValueError(f"vector exchange layer {index} could not be read")
                     skipped_layer_count += 1
                     continue
-                fields, spatial = _describe_layer(layer, source_format=plan["source"]["format"])
+                fields, spatial = opened_source.describe_layer(layer)
                 row_count = layer.GetFeatureCount(force=1)
             except RuntimeError:
                 if plan["source"]["format"] in VECTOR_EXCHANGE_FORMATS:
@@ -178,9 +179,10 @@ def inspect(access_plan: dict[str, Any], child_limit: int = 100) -> dict[str, An
 def read_open(protocol: str, access_plan: dict[str, Any], layer: str) -> dict[str, Any]:
     _require_protocol(protocol)
     plan = require_source_plan({"access_plan": access_plan})
-    with _opened_source(plan) as dataset:
+    opened_source = _opened_source(plan)
+    with opened_source as dataset:
         source_layer = _required_layer(dataset, layer)
-        fields, spatial = _describe_layer(source_layer, source_format=plan["source"]["format"])
+        fields, spatial = opened_source.describe_layer(source_layer)
         return {
             "protocol": BATCH_PROTOCOL,
             "fields": fields,
@@ -202,9 +204,10 @@ def read_batch(
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
         raise ValueError("limit must be a positive integer")
     plan = require_source_plan({"access_plan": access_plan})
-    with _opened_source(plan) as dataset:
+    opened_source = _opened_source(plan)
+    with opened_source as dataset:
         source_layer = _required_layer(dataset, layer)
-        fields, spatial = _describe_layer(source_layer, source_format=plan["source"]["format"])
+        fields, spatial = opened_source.describe_layer(source_layer)
         try:
             seek_result = source_layer.SetNextByIndex(offset)
         except RuntimeError:
@@ -418,6 +421,11 @@ class _opened_source:
         self.empty_filegdb = False
         self.stack = ExitStack()
         self.dataset = None
+        self.kml_boolean_fields: set[str] = set()
+
+    def describe_layer(self, layer):
+        return _describe_layer(layer, source_format=self.plan["source"]["format"],
+                               kml_boolean_fields=self.kml_boolean_fields)
 
     def __enter__(self):
         source = self.plan["source"]
@@ -444,7 +452,7 @@ class _opened_source:
                 else:
                     shutil.copyfile(path, isolated_path)
                 path = isolated_path
-                custom_fields = _validate_vector_xml(path, xml_format)
+                custom_fields, self.kml_boolean_fields = _validate_vector_xml(path, xml_format)
                 if xml_format == "kml":
                     self.stack.enter_context(gdal.config_options(_kml_read_options(custom_fields)))
             elif source_format == "topojson":
@@ -545,19 +553,20 @@ def _kml_read_options(custom_fields: set[str]) -> dict[str, str]:
     return options
 
 
-def _validate_vector_xml(path: Path, source_format: str) -> set[str]:
+def _validate_vector_xml(path: Path, source_format: str) -> tuple[set[str], set[str]]:
     """Validate the staged file before GDAL can resolve any XML dependencies."""
     parser = xml.parsers.expat.ParserCreate(namespace_separator="}")
     custom_fields: set[str] = set()
     schemas: set[str] = set()
     schema_references: set[str] = set()
+    kml_tree = ElementTree.TreeBuilder() if source_format == "kml" else None
 
     def reject_declaration(*args):
         raise ValueError("vector XML DTD and entity declarations are unsupported")
 
     def start_element(name, attributes):
         local_name = name.rsplit("}", 1)[-1]
-        if source_format == "kml":
+        if kml_tree is not None:
             if local_name in {
                 "Model", "GroundOverlay", "ScreenOverlay", "PhotoOverlay", "NetworkLink", "Track", "MultiTrack",
             }:
@@ -573,6 +582,9 @@ def _validate_vector_xml(path: Path, source_format: str) -> set[str]:
                 if not reference.startswith("#") or len(reference) == 1:
                     raise ValueError("KML SchemaData requires a same-file Schema reference")
                 schema_references.add(reference[1:])
+            kml_tree.start(_expat_to_et_name(name), {
+                _expat_to_et_name(key): value for key, value in attributes.items()
+            })
         for attribute, value in attributes.items():
             if source_format == "gml" and attribute.rsplit("}", 1)[-1] == "srsName" and value.strip():
                 if not re.fullmatch(
@@ -606,13 +618,64 @@ def _validate_vector_xml(path: Path, source_format: str) -> set[str]:
     parser.EntityDeclHandler = reject_declaration
     parser.ExternalEntityRefHandler = reject_declaration
     parser.StartElementHandler = start_element
+    if kml_tree is not None:
+        parser.EndElementHandler = lambda name: kml_tree.end(_expat_to_et_name(name))
+        parser.CharacterDataHandler = kml_tree.data
     with path.open("rb") as stream:
         while chunk := stream.read(65536):
             parser.Parse(chunk, False)
         parser.Parse(b"", True)
     if schema_references - schemas:
         raise ValueError("KML SchemaData references an unknown Schema")
-    return custom_fields
+    boolean_fields = _normalize_kml_booleans(path, kml_tree.close()) if kml_tree is not None else set()
+    return custom_fields, boolean_fields
+
+
+def _expat_to_et_name(name: str) -> str:
+    return f"{{{name}" if "}" in name else name
+
+
+def _normalize_kml_booleans(path: Path, root: ElementTree.Element) -> set[str]:
+    namespace, delimiter, _ = root.tag.rpartition("}")
+    prefix = namespace + delimiter
+    by_schema: dict[str, set[str]] = {}
+    boolean_fields: set[str] = set()
+    other_fields = {name.casefold() for data in root.iter(prefix + "Data") if (name := data.get("name"))}
+    for schema in root.iter(prefix + "Schema"):
+        declared_booleans: set[str] = set()
+        for field in schema.findall(prefix + "SimpleField"):
+            name = field.get("name")
+            if not name:
+                continue
+            if field.get("type") == "bool":
+                declared_booleans.add(name)
+                boolean_fields.add(name.casefold())
+            else:
+                other_fields.add(name.casefold())
+        if schema_id := schema.get("id"):
+            by_schema[f"#{schema_id}"] = declared_booleans
+    if boolean_fields & other_fields:
+        raise ValueError("conflicting KML boolean and non-boolean declarations")
+    if not boolean_fields:
+        return boolean_fields
+    changed = False
+    for data in root.iter(prefix + "SchemaData"):
+        names = by_schema.get(data.get("schemaUrl"))
+        if not names:
+            continue
+        for value in data.findall(prefix + "SimpleData"):
+            if value.get("name") not in names:
+                continue
+            literal = (value.text or "").strip()
+            canonical = {"true": "1", "false": "0", "1": "1", "0": "0"}.get(literal)
+            if canonical is None or len(value):
+                raise ValueError("invalid KML boolean value")
+            if value.text != canonical:
+                value.text = canonical
+                changed = True
+    if changed:
+        ElementTree.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+    return boolean_fields
 
 
 def _validate_topology(path: Path) -> None:
@@ -686,7 +749,7 @@ def _validate_topology(path: Path) -> None:
         geometry(value)
 
 
-def _describe_layer(layer, *, source_format: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _describe_layer(layer, *, source_format: str, kml_boolean_fields: set[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     definition = layer.GetLayerDefn()
     if source_format in VECTOR_EXCHANGE_FORMATS and definition.GetGeomFieldCount() > 1:
         raise ValueError("vector exchange layers with multiple geometry fields are unsupported")
@@ -705,7 +768,7 @@ def _describe_layer(layer, *, source_format: str = "") -> tuple[list[dict[str, A
             "ordinal_position": 1,
         })
     fields.extend(
-        _field_info(definition.GetFieldDefn(index), len(fields) + index + 1)
+        _field_info(definition.GetFieldDefn(index), len(fields) + index + 1, kml_boolean_fields)
         for index in range(definition.GetFieldCount())
     )
     if ogr.GT_Flatten(definition.GetGeomType()) == ogr.wkbNone:
@@ -760,12 +823,14 @@ def _describe_layer(layer, *, source_format: str = "") -> tuple[list[dict[str, A
     return fields, spatial
 
 
-def _field_info(definition, ordinal: int) -> dict[str, Any]:
+def _field_info(definition, ordinal: int, kml_boolean_fields: set[str]) -> dict[str, Any]:
     field_type = definition.GetType()
+    name = definition.GetName()
+    kml_boolean = name.casefold() in kml_boolean_fields
     result = {
-        "name": definition.GetName(),
-        "type": _addp_field_type(field_type, definition.GetSubType()),
-        "native_type": definition.GetFieldTypeName(field_type),
+        "name": name,
+        "type": "bool" if kml_boolean else _addp_field_type(field_type, definition.GetSubType()),
+        "native_type": "bool" if kml_boolean else definition.GetFieldTypeName(field_type),
         "nullable": bool(definition.IsNullable()),
         "ordinal_position": ordinal,
     }

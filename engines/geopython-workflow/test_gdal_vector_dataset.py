@@ -339,11 +339,10 @@ def test_inspect_skips_unreadable_dataset_layers(monkeypatch):
         def __exit__(self, exc_type, exc_value, traceback):
             del exc_type, exc_value, traceback
 
+        def describe_layer(self, layer):
+            return [{"name": f"{layer.name}_id", "type": "int"}], {}
+
     monkeypatch.setattr("operators.gdal_vector_dataset._opened_source", FakeOpenedSource)
-    monkeypatch.setattr("operators.gdal_vector_dataset._describe_layer", lambda layer, **kwargs: ([{
-        "name": f"{layer.name}_id",
-        "type": "int",
-    }], {}))
 
     result = inspect({
         "schema_version": "addp.workflow.access-plan/v1",
@@ -728,6 +727,56 @@ def test_kml_retains_custom_name_alongside_placemark_name(tmp_path):
     row = read_batch(BATCH_PROTOCOL, _exchange_plan(path, "kml"), "sites", 0, 1)["rows"][0]
     assert row["Name"] == "业务名称"
     assert row["kml:Name"] == "标注名称"
+
+
+@pytest.mark.parametrize("kind", ("kml", "kmz"))
+def test_kml_boolean_values_follow_local_schema(tmp_path, monkeypatch, kind):
+    from operators import gdal_vector_dataset as vector
+
+    original_field_type = vector._addp_field_type
+    monkeypatch.setattr(vector, "_addp_field_type", lambda field, subtype:
+        original_field_type(field, ogr.OFSTNone if subtype == ogr.OFSTBoolean else subtype))
+    fields = '<Schema id="attrs"><SimpleField name="flag" type="bool"/><SimpleField name="count" type="int"/></Schema>'
+    rows = []
+    for index, literal in enumerate(("true", "false", "1", "0", None)):
+        value = f'<SimpleData name="flag">{literal}</SimpleData>' if literal is not None else ""
+        rows.append(f"""<Placemark><ExtendedData><SchemaData schemaUrl="#attrs">{value}
+            <SimpleData name="count">{index}</SimpleData></SchemaData></ExtendedData>
+            <Point><coordinates>1,2</coordinates></Point></Placemark>""")
+    xml = '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>' + fields
+    xml += '<Folder><name>sites</name>' + "".join(rows) + '</Folder></Document></kml>'
+    source = tmp_path / f"sites.{kind}"
+    if kind == "kmz":
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("doc.kml", xml)
+    else:
+        source.write_text(xml)
+    original = source.read_bytes()
+    plan = _exchange_plan(source, kind)
+    discovered = read_open(BATCH_PROTOCOL, plan, "sites")
+    types = {field["name"]: field["type"] for field in discovered["fields"]}
+    assert (types["flag"], types["count"]) == ("bool", "int")
+    actual = read_batch(BATCH_PROTOCOL, plan, "sites", 0, 2)["rows"]
+    actual += read_batch(BATCH_PROTOCOL, plan, "sites", 2, 3)["rows"]
+    assert [row["flag"] for row in actual] == [True, False, True, False, None]
+    assert all(type(row["flag"]) is bool for row in actual[:-1])
+    assert [row["count"] for row in actual] == list(range(5))
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize(("extra_schema", "literal", "error"), [
+    ("", "yes", "invalid KML boolean"),
+    ('<Schema id="other"><SimpleField name="flag" type="int"/></Schema>', "1", "conflicting KML boolean"),
+])
+def test_kml_rejects_ambiguous_boolean_values(tmp_path, extra_schema, literal, error):
+    source = tmp_path / "sites.kml"
+    source.write_text(f"""<kml xmlns="http://www.opengis.net/kml/2.2"><Document>{extra_schema}
+      <Schema id="attrs"><SimpleField name="flag" type="bool"/></Schema>
+      <Folder><name>sites</name><Placemark><ExtendedData><SchemaData schemaUrl="#attrs">
+        <SimpleData name="flag">{literal}</SimpleData></SchemaData></ExtendedData>
+        <Point><coordinates>1,2</coordinates></Point></Placemark></Folder></Document></kml>""")
+    with pytest.raises(ValueError, match=error):
+        inspect(_exchange_plan(source, "kml"))
 
 
 def test_kmz_reuses_kml_layers_fields_and_paging(tmp_path):
