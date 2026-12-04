@@ -111,6 +111,16 @@ func (c Config) ValidateContinuousRuntime() error {
 	return nil
 }
 
+// LoadControlPlane loads the credentials reserved for the Transfer API process.
+func LoadControlPlane() *Config {
+	cfg := Load()
+	cfg.MessageAdmin = message.FromEnvironment(commonConfig.GetEnv("INFRA_KAFKA_ADMIN_USERNAME", "admin"), commonConfig.GetEnv("INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin"))
+	cfg.KafkaConnectUsername = commonConfig.GetEnv("KAFKA_CONNECT_USERNAME", "")
+	cfg.KafkaConnectPassword = commonConfig.GetEnv("KAFKA_CONNECT_PASSWORD", "")
+	cfg.KafkaConnectKafkaPassword = commonConfig.GetEnv("INFRA_KAFKA_CONNECT_PASSWORD", "addp_kafka_connect")
+	return cfg
+}
+
 func Load() *Config {
 	systemURL := commonConfig.GetEnv("SYSTEM_URL", "http://localhost:8180")
 	metaURL := commonConfig.GetEnv("META_URL", "http://localhost:8082")
@@ -145,7 +155,6 @@ func Load() *Config {
 		ContinuousRecoveryMaxFailures:      5,
 		ContinuousRecoveryCircuitOpenTime:  5 * time.Minute,
 		ContinuousRecoveryStabilityWindow:  5 * time.Minute,
-		MessageAdmin:                       message.FromEnvironment(commonConfig.GetEnv("INFRA_KAFKA_ADMIN_USERNAME", "admin"), commonConfig.GetEnv("INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin")),
 		MessageConsumer:                    message.FromEnvironment("transfer", commonConfig.GetEnv("INFRA_KAFKA_TRANSFER_PASSWORD", "addp_kafka_transfer")),
 		CaptureTopicRetention:              commonConfig.GetEnvDuration("INFRA_KAFKA_CDC_RETENTION", "168h"),
 		CaptureTopicRetentionBytes:         getEnvInt64("INFRA_KAFKA_CDC_RETENTION_BYTES", 0),
@@ -159,13 +168,10 @@ func Load() *Config {
 		DeadLetterReconcileFetchMaxBytes:   commonConfig.GetEnvInt("TRANSFER_DLQ_RECONCILE_FETCH_MAX_BYTES", 10485760),
 		KafkaConnectURL:                    commonConfig.GetEnv("KAFKA_CONNECT_URL", "http://localhost:18083"),
 		KafkaConnectMetricsURL:             commonConfig.GetEnv("KAFKA_CONNECT_METRICS_URL", ""),
-		KafkaConnectUsername:               commonConfig.GetEnv("KAFKA_CONNECT_USERNAME", ""),
-		KafkaConnectPassword:               commonConfig.GetEnv("KAFKA_CONNECT_PASSWORD", ""),
 		KafkaConnectTimeout:                commonConfig.GetEnvDuration("KAFKA_CONNECT_TIMEOUT", "15s"),
 		KafkaConnectLoopbackHost:           commonConfig.GetEnv("KAFKA_CONNECT_LOOPBACK_HOST", "host.docker.internal"),
 		KafkaConnectBootstrapServers:       commonConfig.GetEnv("KAFKA_CONNECT_BOOTSTRAP_SERVERS", "platform-broker:29092"),
 		KafkaConnectKafkaUsername:          commonConfig.GetEnv("KAFKA_CONNECT_KAFKA_USERNAME", "connect"),
-		KafkaConnectKafkaPassword:          commonConfig.GetEnv("INFRA_KAFKA_CONNECT_PASSWORD", "addp_kafka_connect"),
 		KafkaConnectKafkaSecurityProtocol:  commonConfig.GetEnv("KAFKA_CONNECT_KAFKA_SECURITY_PROTOCOL", "sasl_plaintext"),
 		KafkaConnectKafkaSASLMechanism:     commonConfig.GetEnv("INFRA_KAFKA_SASL_MECHANISM", "scram-sha-256"),
 		KafkaConnectKafkaTLSCACertFile:     commonConfig.GetEnv("KAFKA_CONNECT_KAFKA_TLS_CA_CERT_FILE", commonConfig.GetEnv("INFRA_KAFKA_TLS_CA_CERT_FILE", "")),

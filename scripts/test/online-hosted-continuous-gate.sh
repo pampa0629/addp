@@ -138,11 +138,13 @@ if [[ "$continuous_case" == mysql-target ]]; then
   for service in system-backend transfer-backend transfer-continuous-worker; do
     cid=$(compose_mysql_cdc ps -q "$service")
     [[ -n "$cid" ]] || fail "missing $service"
-    # Test the filesystem of the actual receiver. The Worker must see neither identity.
+    # Check credential delivery inside the deployed processes without printing any values.
     case "$service" in
       system-backend) check='test -r /run/cdc-registrar/pending && test -r /run/cdc-signer/key.pem && test ! -e /run/cdc-approver' ;;
       transfer-backend) check='test -r /run/cdc-approver/pending && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar' ;;
-      transfer-continuous-worker) check='test ! -e /run/cdc-approver && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar' ;;
+      transfer-continuous-worker) check='test ! -e /run/cdc-approver && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar
+        test -n "$INFRA_KAFKA_TRANSFER_PASSWORD"
+        test -z "${INFRA_KAFKA_ADMIN_PASSWORD+x}${INFRA_KAFKA_CONNECT_PASSWORD+x}${KAFKA_CONNECT_PASSWORD+x}"' ;;
     esac
     run_logged docker exec "$cid" sh -ec "$check"
   done

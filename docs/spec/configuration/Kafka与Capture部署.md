@@ -79,6 +79,8 @@ TRANSFER_META_SCAN_CLAIM_TTL=2m
 
 ### 凭据与访问身份
 
+Transfer 控制面读取 Broker 管理凭据、Connect 的 Broker 身份和 REST 管理凭据。生产 Compose 的 bounded 和 continuous Worker 只接收数据面所需的 Transfer Kafka 身份，Worker 启动配置不加载上述管理凭据。
+
 凭据分别由 infra admin、Kafka Connect 和 Transfer consumer 使用，不复用业务 Kafka Engine 凭据。`INFRA_KAFKA_SASL_MECHANISM` 固定为部署级 `scram-sha-256`，由 Infra admin、Connect、Transfer continuous 和 DLQ 共同消费，禁止进入用户任务配置。
 
 ### 开发与生产部署

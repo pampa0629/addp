@@ -98,7 +98,17 @@ func TestInfraKafkaTransferConnectionInfoUsesDedicatedPrincipal(t *testing.T) {
 func TestInfraKafkaAdminConnectionInfoUsesConfiguredPrincipal(t *testing.T) {
 	t.Setenv("INFRA_KAFKA_ADMIN_USERNAME", "admin-user")
 	t.Setenv("INFRA_KAFKA_ADMIN_PASSWORD", "admin-secret")
-	cfg := Load()
+	t.Setenv("INFRA_KAFKA_CONNECT_PASSWORD", "connect-secret")
+	t.Setenv("KAFKA_CONNECT_USERNAME", "controller")
+	t.Setenv("KAFKA_CONNECT_PASSWORD", "rest-secret")
+	worker := Load()
+	if worker.MessageAdmin.Password != "" || worker.KafkaConnectKafkaPassword != "" || worker.KafkaConnectUsername != "" || worker.KafkaConnectPassword != "" {
+		t.Fatal("worker loaded Kafka control-plane credentials")
+	}
+	cfg := LoadControlPlane()
+	if cfg.KafkaConnectKafkaPassword != "connect-secret" || cfg.KafkaConnectUsername != "controller" || cfg.KafkaConnectPassword != "rest-secret" {
+		t.Fatal("Transfer control plane did not load its Connect credentials")
+	}
 	info, err := cfg.InfraKafkaAdminConnectionInfo()
 	if err != nil {
 		t.Fatal(err)

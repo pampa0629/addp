@@ -61,7 +61,7 @@ func main() {
 	}
 
 	// 加载配置
-	cfg := config.Load()
+	cfg := config.LoadControlPlane()
 	if len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "prepare-database" {
 			fmt.Fprintln(os.Stderr, "expected prepare-database")
