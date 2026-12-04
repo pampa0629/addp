@@ -438,8 +438,15 @@ def run_dameng_source_grants(consumer, preparer, tenant, engine, private, direct
                 profile, tenant, engine, private, journal, preparer, consumer)
             window_start = read_audit()
             calibrate(plain)
-            baseline = close_audit(audit.END)
-            evidence['calibration'] = audit.verify_window(window_start, baseline, reader, 1)
+            baseline = None
+            try:
+                baseline = close_audit(audit.END)
+                evidence['calibration'] = audit.verify_window(window_start, baseline, reader, 1)
+            except ValueError as error:
+                evidence['calibration_failure'] = str(error)
+                if baseline is not None:
+                    evidence['calibration_audit_shape'] = audit.diagnostic_shape(window_start, baseline, reader)
+                raise
             authorized = run_case(baseline, 'authorized', plain, (source,), 1)
             denied = run_case(authorized, 'ungranted_join', join, (source, control), 0)
         finally:
