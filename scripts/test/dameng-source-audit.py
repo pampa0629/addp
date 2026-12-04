@@ -120,6 +120,26 @@ def disposable_probe(container, admin_password, reader, reader_password):
     return verify_window(start, log.close(END), reader, 1)
 
 
+def diagnostic_shape(before, after, reader):
+    if before.generation != after.generation or not after.text.startswith(before.text):
+        return []
+    controls = ((END, 'end'), ('SELECT USER', 'session_user'), (MODE, 'mode'),
+                ('SELECT O.OBJECT_ID', 'catalog'), ('LOCK TABLE ', 'table_lock'),
+                ('SET TRANSACTION', 'transaction'), ('COMMIT', 'transaction'),
+                ('ROLLBACK', 'transaction'), ('SELECT ', 'select'))
+    result = []
+    for line in after.text[len(before.text):].splitlines():
+        match = HEADER.fullmatch(line)
+        if not match:
+            result.append({'record': 'continuation' if line[:1].isspace() else 'unparsed'})
+        elif match['user'] == reader:
+            sql = match['sql'].upper()
+            result.append({'record': match['kind'], 'session': match['session'], 'transaction': match['transaction'],
+                           'statement': match['statement'], 'completed': bool(COMPLETION.search(match['sql'])),
+                           'control': next((name for prefix, name in controls if sql.startswith(prefix)), 'other')})
+    return result
+
+
 def verify_window(before, after, reader, expected_selects, locked_tables=()):
     if (not before.generation or before.generation != after.generation
             or not after.text.startswith(before.text) or (after.text and not after.text.endswith('\n'))
