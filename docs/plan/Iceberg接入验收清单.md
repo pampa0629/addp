@@ -125,6 +125,10 @@ Iceberg 表撤权后的下一页及 DuckDB、Spark 新查询也通过拒绝断�
 
 撤销精确 Grant `57cb19c5-c5ce-4600-ac0e-2ad5c4e1e763` 后，System 对该项返回 HTTP 403。同一张票据的目标整文件与 Range 请求均返回 HTTP 403，无目标字节。相邻独立授权对象继续返回 HTTP 206，`Content-Range` 和预期字节保持一致。快显、原件下载、Iceberg 表下一页及 DuckDB、Spark 新查询的撤权断言均通过。路径型资源入口共用对象流读取实现，另有 Manager 后端定向测试。本次 Hosted 返回 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47299210468/artifacts/15825479850)
 
+#### GeoJSON 快显撤权联验
+
+普通用户使用同一张 Manager 浏览器资源票据读取同一 GeoParquet DataItem 的 GeoJSON 快显，核对 `FeatureCollection` 的指纹、两个要素 ID 和坐标。精确 Grant 撤销后先核对 System 当前裁决，再用原票据请求相同目标。验收要求拒绝响应且不交付 `features`，相邻独立授权对象继续可读，同轮回归已经接入复核的内容出口。
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。

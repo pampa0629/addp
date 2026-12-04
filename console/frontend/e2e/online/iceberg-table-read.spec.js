@@ -164,6 +164,8 @@ async function observeGeoParquetTicket(context, dir) {
   const download = locator => new URL('/api/v1/manager/downloads/file?' + new URLSearchParams({ locator }), gateway)
   expect(map.pathname).toBe('/api/v1/manager/quick-view/flatgeobuf')
   expect(map.searchParams.get('locator')).toBe(sample.locator)
+  const geojson = new URL('/api/v1/manager/quick-view/geojson', gateway)
+  geojson.search = map.search
   const raw = download(sample.locator)
   const neighbor = download(sample.neighbor_locator)
   const stream = (locator, storageRef) => new URL('/api/v1/manager/storage-stream?' +
@@ -183,18 +185,32 @@ async function observeGeoParquetTicket(context, dir) {
   const managerRequire = createRequire(resolve('../../manager/frontend/package.json'))
   const reader = new URL('geojson.js', pathToFileURL(managerRequire.resolve('flatgeobuf')))
   const { deserialize } = await import(reader.href)
-  async function mapEvidence(reply) {
-    const status = reply.status()
-    if (status !== 200) return { http: status, features: null }
-    expect(reply.headers()['content-type']).toContain('application/vnd.fgb')
+  async function verifiedPointCount(features) {
     const points = []
-    for await (const feature of deserialize(new Uint8Array(await reply.body()))) {
+    for await (const feature of features) {
       expect(feature.geometry.type).toBe('Point')
       points.push([Number(feature.properties.feature_id), ...feature.geometry.coordinates])
     }
     points.sort((a, b) => a[0] - b[0])
     expect(points).toEqual(sample.points)
-    return { http: status, features: points.length }
+    return points.length
+  }
+  async function mapEvidence(reply) {
+    const status = reply.status()
+    if (status !== 200) return { http: status, features: null }
+    expect(reply.headers()['content-type']).toContain('application/vnd.fgb')
+    return { http: status, features: await verifiedPointCount(deserialize(new Uint8Array(await reply.body()))) }
+  }
+  async function geojsonEvidence(reply) {
+    const status = reply.status()
+    if (status === 403 || status === 404) {
+      expect((await reply.json()).features).toBeUndefined()
+    }
+    if (status !== 200) return { http: status, features: null }
+    const content = await reply.json()
+    expect(content.type).toBe('FeatureCollection')
+    expect(content.metadata.item_fingerprint).toBe(sample.fingerprint)
+    return { http: status, features: await verifiedPointCount(content.features) }
   }
   async function downloadEvidence(reply) {
     const status = reply.status()
@@ -239,6 +255,9 @@ async function observeGeoParquetTicket(context, dir) {
   expect(beforeRange.http, 'GeoParquet Range before revocation').toBe(206)
   const beforeNeighborRange = await neighborRangeEvidence()
   console.log('GeoParquet storage stream baseline: ' + JSON.stringify({ full: beforeStream, range: beforeRange }))
+  const beforeGeoJSON = await geojsonEvidence(await nativeRead(geojson))
+  console.log('GeoParquet GeoJSON baseline: ' + JSON.stringify(beforeGeoJSON))
+  expect(beforeGeoJSON.http, 'GeoJSON before revocation').toBe(200)
 
   fixtureCommand(dir, 'revoke-geoparquet')
   expect((await cookieFor())?.value === ticket.value && ticket.expires * 1000 > Date.now()).toBe(true)
@@ -254,6 +273,8 @@ async function observeGeoParquetTicket(context, dir) {
     JSON.stringify({ full: afterStream, range: afterRange }))
   const afterNeighborRange = await neighborRangeEvidence()
   expect(afterNeighborRange).toEqual(beforeNeighborRange)
+  const afterGeoJSON = await geojsonEvidence(await nativeRead(geojson))
+  console.log('GeoParquet GeoJSON response after exact Grant revocation: ' + JSON.stringify(afterGeoJSON))
   expect((await cookieFor())?.value === ticket.value).toBe(true)
   const rejected = result => [403, 404].includes(result.http)
   return {
@@ -262,6 +283,7 @@ async function observeGeoParquetTicket(context, dir) {
     system_after_revoke_http: 403, same_manager_resource_ticket: true, neighbor_download_after_revoke_http: 200,
     before: { map: beforeMap, download: beforeDownload },
     after: { map: afterMap, download: afterDownload },
+    geojson: { result: rejected(afterGeoJSON) ? 'passed' : 'failed', before: beforeGeoJSON, after: afterGeoJSON },
     storage_stream: {
       result: rejected(afterStream) && rejected(afterRange) ? 'passed' : 'failed',
       before: { full: beforeStream, range: beforeRange, neighbor_range: beforeNeighborRange },

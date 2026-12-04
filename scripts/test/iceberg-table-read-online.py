@@ -405,6 +405,8 @@ def main():
               "GeoParquet resource ticket withdrawal assertion failed; see sanitized browser receipt")
         check(receipt["geoparquet_ticket"]["storage_stream"]["result"] == "passed",
               "GeoParquet storage stream withdrawal assertion failed; see sanitized browser receipt")
+        check(receipt["geoparquet_ticket"]["geojson"]["result"] == "passed",
+              "GeoParquet GeoJSON withdrawal assertion failed; see sanitized browser receipt")
     else:
         raise ValueError("unknown Iceberg fixture operation")
 
