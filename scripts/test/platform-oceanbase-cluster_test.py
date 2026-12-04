@@ -32,6 +32,8 @@ if args[0] == "compose":
     print("oceanbase/oceanbase-ce:4.4.2-lts@sha256:" + "a" * 64)
 elif args[:2] == ["network", "create"]:
     print("owned-network")
+elif args[:2] == ["image", "inspect"] and "--format" in args:
+    print("arm64")
 elif args[0] == "run":
     if args[args.index("--name") + 1].endswith("-2"):
         sys.exit(42)
@@ -40,6 +42,11 @@ elif args[0] == "inspect":
     print("true" if "State.Running" in args[2] else "192.0.2.5")
 """)
             docker.chmod(0o700)
+            go = work / "go"
+            go.write_text("#!/bin/sh\n"
+                          "test \"$GOOS/$GOARCH:$CGO_ENABLED:$GOWORK:$1:$2:$3:$5\" = "
+                          "'linux/arm64:0:off:test:-c:-o:./execution' && touch \"$4\"\n")
+            go.chmod(0o700)
             calls = work / "docker-calls.jsonl"
             result = subprocess.run(
                 ["bash", ENTRY], cwd=work, text=True, capture_output=True,
@@ -58,6 +65,90 @@ elif args[0] == "inspect":
             self.assertEqual([args for args in commands if args[0] == "rm"], [["rm", "-fv", "owned-node"]])
             self.assertEqual([args for args in commands if args[:2] == ["network", "rm"]],
                              [["network", "rm", "owned-network"]])
+
+    def test_claim_uses_two_node_addresses_and_requires_the_exact_case_to_pass(self):
+        stage = ENTRY.read_text().split("\nstage=claim\n", 1)[1].split("\nstage=failover\n", 1)[0]
+        script = """
+root=$1
+work=$2
+result=$3
+nodes=(first-observer second-observer third-observer)
+addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
+observer_home=/root/platform-ob
+sys_sql() { cat >"$work/sys.sql"; }
+sql() {
+    if [[ "${4:-}" == -e ]]; then
+        test "$5" = "SET SESSION time_zone='Asia/Shanghai'; SELECT @@session.time_zone"
+        printf '%s\\n' "$1" >>"$work/timezone-queries.txt"
+        if [[ "$result" == WRONG_ZONE && "$1" == 1 ]]; then echo UTC; return; fi
+        if [[ "$result" == WRONG_ERROR && "$1" == 1 ]]; then echo "ERROR 1045 (28000): denied" >&2; return 1; fi
+        if [[ "$1" == 1 && ( "$result" == TIMEOUT || ( "$result" == RETRY && ! -e "$work/waited" ) ) ]]; then
+            echo "ERROR 1298 (HY000): Unknown or incorrect time zone 'Asia/Shanghai'" >&2
+            return 1
+        fi
+        echo Asia/Shanghai
+    else
+        test "$*" = '0 root@addp_platform '
+        cat >"$work/tenant.sql"
+    fi
+}
+sleep() {
+    test "$1" = 2
+    touch "$work/waited"
+    if [[ "$result" == TIMEOUT ]]; then SECONDS=$((SECONDS + 60)); fi
+}
+docker() {
+    printf '%s\\n' "$*" >>"$work/docker.txt"
+    case "$*" in
+        *'-test.run ^TestOceanBaseClaimSkipsLockedHead$'*)
+            test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
+            if [[ "$result" == SKIP ]]; then result=SKIP; else result=PASS; fi
+            printf -- '--- %s: TestOceanBaseClaimSkipsLockedHead (0.01s)\\n' "$result"
+            ;;
+    esac
+}
+"""
+        for result in ("PASS", "SKIP", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "claim", ROOT, work, result],
+                                     text=True, capture_output=True)
+                self.assertEqual(run.returncode == 0, result in ("PASS", "RETRY"), run.stderr)
+                system_sql = (work / "sys.sql").read_text()
+                self.assertIn("SET SESSION ob_query_timeout=100000000;", system_sql)
+                self.assertIn("module=timezone tenant='addp_platform' infile='etc/'", system_sql)
+                self.assertIn("ob_tcp_invited_nodes='127.0.0.1,::1,192.0.2.10'", system_sql)
+                timezones = (work / "claim-timezone.tsv").read_text().splitlines()
+                if result == "WRONG_ZONE":
+                    self.assertEqual(timezones, ["192.0.2.10\tAsia/Shanghai", "192.0.2.11\tUTC"])
+                    self.assertFalse((work / "claim.log").exists())
+                    continue
+                if result in ("RETRY", "TIMEOUT", "WRONG_ERROR"):
+                    first_error = (work / "claim-timezone-1.first-error").read_text()
+                    queries = (work / "timezone-queries.txt").read_text().splitlines()
+                    if result == "WRONG_ERROR":
+                        self.assertIn("ERROR 1045", first_error)
+                        self.assertEqual(queries, ["0", "1"])
+                        self.assertFalse((work / "waited").exists())
+                        self.assertFalse((work / "claim.log").exists())
+                        continue
+                    self.assertIn("ERROR 1298", first_error)
+                    self.assertTrue((work / "waited").exists())
+                    if result == "TIMEOUT":
+                        self.assertIn("within 60s", run.stderr)
+                        self.assertEqual(queries, ["0", "1", "1"])
+                        self.assertFalse((work / "claim.log").exists())
+                        continue
+                    self.assertEqual(queries, ["0", "1", "1", "2"])
+                self.assertEqual(timezones, [f"192.0.2.{node}\tAsia/Shanghai" for node in (10, 11, 12)])
+                sql = (work / "tenant.sql").read_text()
+                definition = (ROOT / "common/execution/mysql_schema/task_executions.sql").read_text()
+                self.assertIn(definition, sql)
+                self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'192.0.2.10';", sql)
+                calls = (work / "docker.txt").read_text()
+                self.assertIn("ADDP_TEST_OB_FIRST=192.0.2.10 -e ADDP_TEST_OB_SECOND=192.0.2.11", calls)
+                self.assertIn("ADDP_DATABASE_RUNTIME_PASSWORD first-observer /root/platform-ob/oceanbase-claim.test", calls)
+                self.assertNotIn("ADDP_DATABASE_DEPLOY_", calls)
 
 
 if __name__ == "__main__":

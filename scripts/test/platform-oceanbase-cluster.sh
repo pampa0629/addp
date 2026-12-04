@@ -45,6 +45,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ "$image" =~ ^oceanbase/oceanbase-ce:4[.]4[.]2-lts@sha256:[0-9a-f]{64}$ ]]
 if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
+stage=compile-claim
+arch=$(docker image inspect --format '{{.Architecture}}' "$image")
+(cd "$root/common" && GOWORK=off GOOS=linux GOARCH="$arch" CGO_ENABLED=0 \
+  go test -c -o "$work/oceanbase-claim.test" ./execution)
 
 stage=bootstrap
 network=$(docker network create --internal --label "$label" "$name")
@@ -152,6 +156,70 @@ runtime_sql 1 -e "SELECT payload FROM index_probe FORCE INDEX (uk_probe_ref) WHE
 grep -qx '101' "$work/before.txt"
 if runtime_sql 2 -e "INSERT INTO index_probe VALUES (1,2,'before',102)" >"$work/duplicate-before.txt" 2>&1; then exit 1; fi
 grep -Eq 'ERROR 1062 .*uk_probe_ref' "$work/duplicate-before.txt"
+
+stage=claim
+for node in "${nodes[@]}"; do
+  docker exec "$node" bash -ec '
+    mapfile -t timezone_files < <(find /root/.obd/repository/oceanbase-ce/4.4.2.1 -type f -name "timezone*.data")
+    [[ "${#timezone_files[@]}" -eq 4 ]]
+    for data in "${timezone_files[@]}"; do
+      target="$1/etc/${data##*/}"
+      if [[ ! "$data" -ef "$target" ]]; then cp --remove-destination "$data" "$target"; fi
+    done' _ "$observer_home"
+done
+sys_sql 0 <<SQL
+SET SESSION ob_query_timeout=100000000;
+ALTER SYSTEM LOAD MODULE DATA module=timezone tenant='addp_platform' infile='etc/';
+ALTER TENANT addp_platform VARIABLES ob_tcp_invited_nodes='127.0.0.1,::1,${addresses[0]}';
+SQL
+timezone_deadline=$((SECONDS + 60))
+for index in "${!nodes[@]}"; do
+  timezone_error="$work/claim-timezone-$index.err"
+  while true; do
+    if timezone=$(sql "$index" root@addp_platform '' -e "SET SESSION time_zone='Asia/Shanghai'; SELECT @@session.time_zone" 2>"$timezone_error"); then
+      break
+    else
+      timezone_status=$?
+    fi
+    if [[ ! -e "$work/claim-timezone-$index.first-error" ]]; then
+      cp "$timezone_error" "$work/claim-timezone-$index.first-error"
+    fi
+    if ! grep -Eq '^ERROR 1298 \(' "$timezone_error"; then
+      cat "$timezone_error" >&2
+      exit "$timezone_status"
+    fi
+    if (( SECONDS >= timezone_deadline )); then
+      echo "OceanBase timezone Asia/Shanghai did not become ready within 60s on ${addresses[index]}" >&2
+      cat "$timezone_error" >&2
+      exit "$timezone_status"
+    fi
+    sleep 2
+  done
+  printf '%s\t%s\n' "${addresses[index]}" "$timezone"
+  if [[ "$timezone" != Asia/Shanghai ]]; then
+    echo "OceanBase did not confirm Asia/Shanghai on ${addresses[index]}" >&2
+    exit 1
+  fi
+done >"$work/claim-timezone.tsv"
+claim_password=$(openssl rand -hex 20)
+{
+  printf 'CREATE DATABASE common;\n'
+  cat "$root/common/execution/mysql_schema/task_executions.sql"
+  printf ';\n'
+  cat <<SQL
+CREATE USER 'addp_claim'@'${addresses[0]}' IDENTIFIED BY '$claim_password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'${addresses[0]}';
+SQL
+} | sql 0 root@addp_platform ''
+docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
+export ADDP_DATABASE_RUNTIME_PASSWORD="$claim_password"
+docker exec -e ADDP_TEST_OCEANBASE_CLAIM=1 -e TZ=Asia/Shanghai \
+  -e "ADDP_TEST_OB_FIRST=${addresses[0]}" -e "ADDP_TEST_OB_SECOND=${addresses[1]}" \
+  -e ADDP_DATABASE_RUNTIME_USER=addp_claim@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
+  "${nodes[0]}" "$observer_home/oceanbase-claim.test" \
+  -test.run '^TestOceanBaseClaimSkipsLockedHead$' -test.v -test.timeout 60s >"$work/claim.log" 2>&1
+unset ADDP_DATABASE_RUNTIME_PASSWORD claim_password
+grep -F -- '--- PASS: TestOceanBaseClaimSkipsLockedHead ' "$work/claim.log"
 
 stage=failover
 read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas.tsv")

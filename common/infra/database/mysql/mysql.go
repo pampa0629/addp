@@ -4,6 +4,7 @@ package mysql
 import (
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/addp/common/config"
@@ -49,4 +50,11 @@ func Dialector(cfg database.Config) (gorm.Dialector, error) {
 		"transaction_isolation": "'READ-COMMITTED'",
 	}
 	return dialect.New(dialect.Config{DSNConfig: connection}), nil
+}
+
+// IsOceanBase uses the version negotiated when the MySQL driver opened the
+// connection. The lookup does not issue a query in the claim transaction.
+func IsOceanBase(db *gorm.DB) bool {
+	d, ok := db.Dialector.(*dialect.Dialector)
+	return ok && strings.Contains(d.ServerVersion, "-OceanBase_")
 }

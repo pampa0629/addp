@@ -8,6 +8,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/common/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -100,22 +101,23 @@ func claim(ctx context.Context, db *gorm.DB, options ClaimOptions, identity *Pen
 		if identity != nil {
 			query = query.Where("execution_id = ? AND tenant_id = ? AND task_type = ? AND source = ?", identity.ExecutionID, identity.TenantID, identity.TaskType, identity.Source)
 		}
-		locking := clause.Locking{Strength: "UPDATE"}
+		var candidates []TaskExecution
+		var err error
 		if identity == nil {
-			locking.Options = "SKIP LOCKED"
+			candidates, err = lockQueueRows(query, "created_at", 1)
+		} else {
+			err = query.Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&candidates).Error
 		}
-		query = query.Clauses(locking)
-		var candidate TaskExecution
-		result := query.Order("created_at ASC, id ASC").Limit(1).Find(&candidate)
-		if result.Error != nil {
-			return result.Error
+		if err != nil {
+			return err
 		}
-		if result.RowsAffected == 0 {
+		if len(candidates) == 0 {
 			if identity != nil {
 				return fmt.Errorf("%w: pending execution changed", commonapi.ErrConflict)
 			}
 			return nil
 		}
+		candidate := candidates[0]
 		if candidate.StartedAt != nil || candidate.CompletedAt != nil || candidate.ExecutionTimeMs != nil || candidate.LeaseToken != nil || candidate.LeaseOwner != nil || candidate.LeaseExpiresAt != nil {
 			return fmt.Errorf("%w: pending execution has running facts", commonapi.ErrConflict)
 		}
@@ -132,7 +134,7 @@ func claim(ctx context.Context, db *gorm.DB, options ClaimOptions, identity *Pen
 		if notAfter != nil {
 			update = update.Where("? < ?", leaseClockValue(tx, now), *notAfter)
 		}
-		result = update.Updates(map[string]interface{}{"status": ExecutionStatusRunning, "started_at": now, "updated_at": now, "attempt": gorm.Expr("attempt + 1"), "lease_owner": options.WorkerID, "lease_token": token, "lease_expires_at": expiresAt})
+		result := update.Updates(map[string]interface{}{"status": ExecutionStatusRunning, "started_at": now, "updated_at": now, "attempt": gorm.Expr("attempt + 1"), "lease_owner": options.WorkerID, "lease_token": token, "lease_expires_at": expiresAt})
 		if err := requireOwnedRow(result, candidate.ExecutionID, "claim"); err != nil {
 			return err
 		}
@@ -151,6 +153,57 @@ func claim(ctx context.Context, db *gorm.DB, options ClaimOptions, identity *Pen
 		return nil, nil, err
 	}
 	return item, lease, nil
+}
+
+// lockQueueRows takes at most limit locks, in queue order, inside the caller's
+// transaction. orderColumn is the eligible queue's timestamp column.
+func lockQueueRows(query *gorm.DB, orderColumn string, limit int) ([]TaskExecution, error) {
+	lock := clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}
+	order := orderColumn + " ASC, id ASC"
+	var items []TaskExecution
+	if !platformmysql.IsOceanBase(query) {
+		err := query.Order(order).Limit(limit).Clauses(lock).Find(&items).Error
+		return items, err
+	}
+
+	// OceanBase applies LIMIT before skipping locked rows. Page through keys
+	// without a lock and recheck eligibility when locking each selected batch.
+	type queueKey struct {
+		ID       int64
+		Position time.Time
+	}
+	var after queueKey
+	for {
+		page := query.Session(&gorm.Session{}).Model(&TaskExecution{})
+		if after.ID != 0 {
+			page = page.Where("("+orderColumn+", id) > (?, ?)", after.Position, after.ID)
+		}
+		var keys []queueKey
+		if err := page.Select("id, " + orderColumn + " AS position").Order(order).Limit(32).Find(&keys).Error; err != nil {
+			return nil, err
+		}
+		if len(keys) == 0 {
+			return items, nil
+		}
+		after = keys[len(keys)-1]
+		for len(keys) > 0 {
+			count := min(limit-len(items), len(keys))
+			ids := make([]int64, count)
+			for i, key := range keys[:count] {
+				ids[i] = key.ID
+			}
+			var locked []TaskExecution
+			q := query.Session(&gorm.Session{}).Where("id IN ?", ids).Order(order).Clauses(lock)
+			if err := q.Find(&locked).Error; err != nil {
+				return nil, err
+			}
+			items = append(items, locked...)
+			if len(items) == limit {
+				return items, nil
+			}
+			keys = keys[count:]
+		}
+	}
 }
 
 func RenewLease(ctx context.Context, db *gorm.DB, lease Lease, duration time.Duration) error {
@@ -206,18 +259,12 @@ func FindExpiredForUpdate(ctx context.Context, tx *gorm.DB, options ExpiredOptio
 		limit = 100
 	}
 	query := tx.WithContext(ctx).
-		Where("module = ? AND execution_boundary = ? AND status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?", options.Module, ExecutionBoundaryBounded, ExecutionStatusRunning, now).
-		Order("lease_expires_at ASC, id ASC").Limit(limit)
+		Where("module = ? AND execution_boundary = ? AND status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?", options.Module, ExecutionBoundaryBounded, ExecutionStatusRunning, now)
 	query = applyTaskTypeSelector(query, options.TaskType, options.TaskTypes)
 	if options.Source != "" {
 		query = query.Where("source = ?", options.Source)
 	}
-	query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-	var items []TaskExecution
-	if err := query.Find(&items).Error; err != nil {
-		return nil, err
-	}
-	return items, nil
+	return lockQueueRows(query, "lease_expires_at", limit)
 }
 
 func validateTaskTypeSelector(taskType string, taskTypes []string) error {
