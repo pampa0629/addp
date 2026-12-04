@@ -457,12 +457,15 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   const locator = 'addp://engine/9/path/China.smwu?type=file&item_id=71'
   const file = { id: locator, locator, label: 'China.smwu', type: 'file',
     metadata: { item_id: 71, data_type: 'document', format: 'smwu', layout: 'single' } }
+  const udbLocator = 'addp://engine/9/path/China.udb?type=file&item_id=72'
+  const dataFile = { id: udbLocator, locator: udbLocator, label: 'China.udb', type: 'file',
+    metadata: { item_id: 72, format: 'udb' } }
   await page.route('**/api/v1/meta/engines', route => route.fulfill({ json: [
     { id: 9, name: 'China share', engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online',
       capabilities: { engine_family: 'file', storage: {} } }
   ] }))
   await page.route('**/api/v1/meta/resource-tree/9**', route => route.fulfill({ json: {
-    id: root, locator: root, label: 'China share', type: 'root', hasChildren: true, children: [file]
+    id: root, locator: root, label: 'China share', type: 'root', hasChildren: true, children: [dataFile, file]
   } }))
   await page.route('**/api/v1/meta/items/71', route => route.fulfill({ json: {
     attributes: { format_info: { smwu: { map_names: ['China'] } } }
@@ -524,6 +527,8 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await page.getByRole('textbox', { name: '服务标题' }).fill('China 地图')
   await page.getByText('请选择存储引擎', { exact: true }).click()
   await page.getByRole('option', { name: /China share/ }).click()
+  await expect(page.getByText('China.smwu', { exact: true })).toBeVisible()
+  await expect(page.getByText('China.udb', { exact: true })).toHaveCount(0)
   await page.getByText('China.smwu', { exact: true }).click()
   await page.getByRole('button', { name: '保存定义' }).click()
   await expect(page.getByText('草稿', { exact: true })).toBeVisible()

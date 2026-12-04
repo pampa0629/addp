@@ -42,7 +42,9 @@
             api-base-url="/api/v1/meta"
             mode="item"
             :engine-filter="isNFS"
+            :node-filter="node => ['root', 'directory', 'dir'].includes(node.type) || isWorkspace(node)"
             :selectable-filter="isWorkspace"
+            search-selectable-only
             :show-selection-summary="true"
             @update:model-value="selectWorkspace"
           />
