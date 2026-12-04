@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
-MYSQL_RUSTFS_FORMAT = "addp-infra-mysql-rustfs-backup/v1"
+MYSQL_RUSTFS_FORMAT = "addp-infra-mysql-rustfs-backup/v2"
 COUNTS = {
     "engines": "SELECT count(*) FROM system.engines",
     "meta_items": "SELECT count(*) FROM meta.meta_item",
@@ -818,11 +818,50 @@ def object_stream(client, bucket, key, destination=None):
         response.release_conn()
 
 
+def local_image_manifests(image):
+    endpoint = os.environ.get("DOCKER_HOST") if not os.environ.get("DOCKER_CONTEXT") else None
+    if not endpoint:
+        endpoint = json.loads(run(["docker", "context", "inspect"]).stdout)[0]["Endpoints"]["docker"]["Host"]
+    if not endpoint.startswith("unix:///"):
+        raise BackupError("backup and restore require a local Docker socket")
+    return json.loads(run(["curl", "--disable", "--fail", "--silent", "--show-error", "--noproxy", "*",
+                           "--unix-socket", endpoint.removeprefix("unix://"),
+                           f"http://localhost/v1.49/images/{image}/json?manifests=1"]).stdout)
+
+
+def release_identity(container, source=None):
+    image = image_id(container)
+    metadata = local_image_manifests(image)
+    index = metadata.get("Descriptor", {})
+    digest_re = r"sha256:[0-9a-f]{64}"
+    if (metadata["Id"] != image or index.get("mediaType") not in {
+            "application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
+            or not re.fullmatch(digest_re, index.get("digest", ""))):
+        raise BackupError("container image has no verifiable release index")
+
+    native = run(["docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"]).stdout.decode().strip()
+    member = (container.get("ImageManifestDescriptor") or {}).get("digest", "")
+    members = {}
+    for item in metadata.get("Manifests") or []:
+        if item.get("Kind") == "image":
+            descriptor = item["Descriptor"]
+            platform = descriptor["platform"]
+            members[descriptor["digest"]] = (platform["os"] + "/" + platform["architecture"], item["Available"])
+    if not re.fullmatch(digest_re, member) or members.get(member) != (native, True):
+        raise BackupError("running container is not a native member of its release index")
+    if source and (source["index"] != index["digest"] or
+                   members.get(source["member"], (None, False))[0] != source["platform"]):
+        raise BackupError("source and target must be verified members of the same release index")
+    return {"container": container["Id"], "image": image, "index": index["digest"], "member": member,
+            "platform": native}
+
+
 def create_mysql_rustfs(root, reference, schemas, buckets):
     schemas = mysql_schemas(schemas)
     buckets = backup_names(buckets, BUCKET_RE)
     mysql = fixed_container(reference)
     rustfs = owned_source("addp-rustfs", "rustfs")
+    releases = {name: release_identity(item) for name, item in (("mysql", mysql), ("rustfs", rustfs))}
     client = rustfs_client(rustfs)
     root = private_directory(root, create=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -854,8 +893,7 @@ def create_mysql_rustfs(root, reference, schemas, buckets):
                 objects.append({"bucket": bucket, "key": item.object_name, "file": file, **facts})
         manifest = {
             "format": MYSQL_RUSTFS_FORMAT, "created_at": stamp,
-            "source": {name: {"container": item["Id"], "image": image_id(item)}
-                       for name, item in (("mysql", mysql), ("rustfs", rustfs))},
+            "source": releases,
             "schemas": schemas, "inventory": inventory, "row_counts": mysql_row_counts(mysql, inventory),
             "buckets": buckets, "objects": objects, "files": files_under(target),
         }
@@ -876,7 +914,8 @@ def validate_mysql_rustfs(manifest):
     for name in ("mysql", "rustfs"):
         identity = manifest["source"][name]
         if not (re.fullmatch(r"[a-f0-9]{64}", identity["container"]) and
-                re.fullmatch(r"sha256:[a-f0-9]{64}", identity["image"])):
+                all(re.fullmatch(r"sha256:[a-f0-9]{64}", identity.get(k, "")) for k in ("image", "index", "member")) and
+                re.fullmatch(r"linux/[a-z0-9_]+", identity.get("platform", ""))):
             raise BackupError("invalid source container or image in backup")
     files = {"mysql.sql", "source.env"}
     keys = set()
@@ -896,9 +935,10 @@ def validate_mysql_rustfs(manifest):
 def populate_mysql_rustfs(path, manifest, mysql, rustfs, *, explicit):
     for name, target in (("mysql", mysql), ("rustfs", rustfs)):
         source = manifest["source"][name]
-        if (target["Id"] == source["container"] or image_id(target) != source["image"] or
+        if (target["Id"] == source["container"] or
                 (explicit and (target["Config"].get("Labels") or {}).get("addp.restore-target") != "true")):
-            raise BackupError(f"{name} must be a dedicated restore target using the source image")
+            raise BackupError(f"{name} must be a dedicated restore target")
+        release_identity(target, source)
     client = rustfs_client(rustfs)
     if any(mysql_inventory(mysql, manifest["schemas"]).values()):
         raise BackupError("target MySQL schemas must be empty")
@@ -948,11 +988,11 @@ def drill_mysql_rustfs(path, manifest, mysql_ref, rustfs_ref):
     password = secrets.token_urlsafe(24)
     try:
         run(["docker", "run", "--rm", "-d", "--name", mysql, "--label", label, "--network", "none",
-             "-e", "MYSQL_ROOT_PASSWORD", source["mysql"]["image"], "--log-bin-trust-function-creators=ON", "--event-scheduler=OFF"],
+             "-e", "MYSQL_ROOT_PASSWORD", source["mysql"]["index"], "--log-bin-trust-function-creators=ON", "--event-scheduler=OFF"],
             env={**os.environ, "MYSQL_ROOT_PASSWORD": password})
         run(["docker", "run", "--rm", "-d", "--name", rustfs, "--label", label,
              "-p", "127.0.0.1::9000", "-e", "RUSTFS_ACCESS_KEY=drilladmin", "-e", "RUSTFS_SECRET_KEY",
-             "-e", "RUSTFS_VOLUMES=/data", source["rustfs"]["image"]],
+             "-e", "RUSTFS_VOLUMES=/data", source["rustfs"]["index"]],
             env={**os.environ, "RUSTFS_SECRET_KEY": password})
         mysql_target, rustfs_target = inspect(mysql), inspect(rustfs)
         wait_restore_target(lambda: mysql_command(mysql_target, query="SELECT 1;"))

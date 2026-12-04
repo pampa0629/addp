@@ -73,10 +73,11 @@ class MySQLRustFSBackupTest(unittest.TestCase):
         (self.path / "source.env").touch()
         (self.path / "objects").mkdir()
         (self.path / "objects/0").write_bytes(b"fixture")
+        identity = {"index": IMAGE, "platform": "linux/amd64", "member": "sha256:" + "b" * 64}
         self.manifest = {"format": BACKUP.MYSQL_RUSTFS_FORMAT, "schemas": ["system", "standard"],
                          "buckets": ["standard-documents"], "files": BACKUP.files_under(self.path),
-                         "source": {"mysql": {"image": IMAGE, "container": "1" * 64},
-                                    "rustfs": {"image": IMAGE, "container": "2" * 64}}}
+                         "source": {"mysql": {"image": IMAGE, "container": "1" * 64, **identity},
+                                    "rustfs": {"image": IMAGE, "container": "2" * 64, **identity}}}
         self.manifest["objects"] = [{"bucket": "standard-documents", "key": "a/b", "file": "objects/0",
                                      "content_type": "text/plain", **self.manifest["files"]["objects/0"]}]
         self.targets = [{"Id": value * 64, "Image": IMAGE, "Config": {"Labels": {"addp.restore-target": "true"}}}
@@ -107,9 +108,34 @@ class MySQLRustFSBackupTest(unittest.TestCase):
                 BACKUP.cleanup_owned("fixture", "fixture", remove_volumes=True)
             self.assertEqual(run.call_args_list[0].args[0], ["docker", "rm", "-fv", "fixture"])
 
+    def test_release_index_binds_both_native_members_before_data_access(self):
+        arm, amd = ("sha256:" + char * 64 for char in ("c", "b"))
+        info = self.targets[0] | {"ImageManifestDescriptor": {"digest": amd}}
+        source = self.manifest["source"]["mysql"] | {"platform": "linux/arm64", "member": arm}
+        def member(digest, arch, local):
+            return {"Kind": "image", "Available": local,
+                    "Descriptor": {"digest": digest, "platform": {"os": "linux", "architecture": arch}}}
+        index = {"Id": IMAGE, "Descriptor": {"mediaType": "application/vnd.oci.image.index.v1+json",
+                                             "digest": IMAGE},
+                 "Manifests": [member(arm, "arm64", False), member(amd, "amd64", True)]}
+        with patch.object(BACKUP, "local_image_manifests", return_value=index), patch.object(BACKUP, "run") as run:
+            run.return_value.stdout = b"linux/amd64\n"
+            self.assertEqual(BACKUP.release_identity(info, source)["member"], amd)
+            for changes in ({"index": amd}, {"member": IMAGE}, {"platform": "linux/amd64"}):
+                with self.subTest(changes=changes), self.assertRaisesRegex(BACKUP.BackupError, "same release index"):
+                    BACKUP.release_identity(info, source | changes)
+            with self.assertRaisesRegex(BACKUP.BackupError, "native member"):
+                BACKUP.release_identity(info | {"ImageManifestDescriptor": {"digest": arm}}, source)
+            with patch.object(BACKUP, "mysql_command") as sql, patch.object(BACKUP, "rustfs_client") as s3:
+                invalid = self.manifest | {"source": self.manifest["source"] | {"mysql": source | {"index": amd}}}
+                with self.assertRaisesRegex(BACKUP.BackupError, "same release index"):
+                    BACKUP.populate_mysql_rustfs(self.path, invalid, info, self.targets[1], explicit=True)
+                sql.assert_not_called()
+                s3.assert_not_called()
+
     def test_restore_preflight_refuses_source_and_nonempty_targets(self):
         mysql, rustfs = self.targets
-        with patch.object(BACKUP, "mysql_command") as command, patch.object(BACKUP, "rustfs_client") as client:
+        with patch.object(BACKUP, "release_identity"), patch.object(BACKUP, "mysql_command") as command, patch.object(BACKUP, "rustfs_client") as client:
             with self.assertRaisesRegex(BACKUP.BackupError, "dedicated restore target"):
                 BACKUP.populate_mysql_rustfs(self.path, self.manifest,
                                              mysql | {"Id": "1" * 64}, rustfs, explicit=True)
