@@ -61,7 +61,13 @@ public final class ConnectManagementProbe {
     public static void main(String[] args) throws Exception {
         var config = new ResourceConfig(Connector.class).register(JacksonJsonProvider.class);
         var extension = new ConnectManagementAccess();
-        extension.configure(Map.of("connect.protocol", "sessioned"));
+        try {
+            extension.configure(Map.of("connect.protocol", "sessioned", "listeners", "http://localhost:8083",
+                "rest.advertised.listener", "http"));
+            throw new AssertionError("Connect management accepted an HTTP listener");
+        } catch (IllegalArgumentException expected) { }
+        extension.configure(Map.of("connect.protocol", "sessioned", "listeners", "https://localhost:8083",
+            "rest.advertised.listener", "https"));
         extension.register(new ConnectRestExtensionContext() {
             @Override public Configurable<? extends Configurable<?>> configurable() { return config; }
             @Override public ConnectClusterState clusterState() { throw new UnsupportedOperationException(); }

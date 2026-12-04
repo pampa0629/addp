@@ -27,9 +27,13 @@ public final class ConnectManagementAccess implements ConnectRestExtension {
 
     @Override
     public void configure(Map<String, ?> configs) {
-        Object protocol = configs.get("connect.protocol");
-        if (!"sessioned".equals(protocol)) {
+        if (!"sessioned".equals(configs.get("connect.protocol"))) {
             throw new IllegalArgumentException("Connect management requires the sessioned protocol");
+        }
+        if (!(configs.get("listeners") instanceof String listeners) || listeners.isBlank() ||
+            !java.util.Arrays.stream(listeners.split(",", -1)).allMatch(listener -> listener.strip().startsWith("https://")) ||
+            !"https".equals(configs.get("rest.advertised.listener"))) {
+            throw new IllegalArgumentException("Connect management requires HTTPS for both clients and Connect peers");
         }
     }
 
