@@ -115,6 +115,45 @@ func TestJSONPluginDescribeAndSampleObjectArray(t *testing.T) {
 	}
 }
 
+func TestJSONLinesPreservesStructuredNumbersAcrossPagesAndBatches(t *testing.T) {
+	ctx := context.Background()
+	payloads := []string{
+		`{"counter":12345678901234567890123456789012345601,"optional":null,"samples":[{"seq":9007199254740993},null]}`,
+		`{"counter":12345678901234567890123456789012345602,"samples":[{"seq":9007199254740994},["状态",1]]}`,
+		`{"counter":12345678901234567890123456789012345603,"late":{"value":0.123456789012345678901},"samples":[]}`,
+	}
+	var source strings.Builder
+	for _, payload := range payloads {
+		source.WriteString(`{"payload":` + payload + "}\n")
+	}
+	plugin := NewPlugin(nil)
+	reader, err := plugin.OpenTableReader(ctx, strings.NewReader(source.String()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := reader.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	for i, want := range payloads {
+		streamed, err := reader.ReadRows(ctx, 1)
+		if err != nil || len(streamed) != 1 {
+			t.Fatalf("batch %d: rows=%d err=%v", i, len(streamed), err)
+		}
+		paged, err := plugin.SampleTable(ctx, strings.NewReader(source.String()), int64(i), 1, nil)
+		if err != nil || len(paged) != 1 {
+			t.Fatalf("page %d: rows=%d err=%v", i, len(paged), err)
+		}
+		for _, row := range []map[string]interface{}{streamed[0], paged[0]} {
+			got, err := json.Marshal(row["payload"])
+			if err != nil || string(got) != want {
+				t.Fatalf("row %d payload=%s err=%v, want %s", i, got, err, want)
+			}
+		}
+	}
+}
+
 func TestJSONPluginFieldSelection(t *testing.T) {
 	data := `[
 		{"id":1,"name":"A","area":10},

@@ -69,12 +69,12 @@ func TestIntegrationPlannerWriteDefinitionBeforeReplace(t *testing.T) {
 	}
 }
 
-type delimitedFixtureDirectory struct {
+type fileFixtureDirectory struct {
 	engineplugin.StoreProvider
 	dir string
 }
 
-func (f delimitedFixtureDirectory) OpenContent(_ context.Context, _ engineplugin.ConnectionInfo, path engineplugin.EngineCatalogPath, _ engineplugin.ReadOptions) (io.ReadCloser, error) {
+func (f fileFixtureDirectory) OpenContent(_ context.Context, _ engineplugin.ConnectionInfo, path engineplugin.EngineCatalogPath, _ engineplugin.ReadOptions) (io.ReadCloser, error) {
 	name, err := engineplugin.RequireFileLeafPath(path)
 	if err != nil {
 		return nil, err
@@ -123,7 +123,7 @@ func TestIntegrationPlannerDelimitedHeaderBeforeReplace(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			runner.SourceContentReader = delimitedFixtureDirectory{dir: root}
+			runner.SourceContentReader = fileFixtureDirectory{dir: root}
 			metrics, err := runner.Execute(ctx, executor.TableTransferPlan{BatchSize: 1,
 				Source: executor.TableSourcePlan{Kind: executor.TableEndpointEncoded, Path: engineplugin.FileItemPath(1, tc.name), Format: tc.format, Layout: format.LayoutSingle},
 				Target: executor.TableTargetPlan{Kind: executor.TableEndpointNative, ConnInfo: conn, Path: engineplugin.TabularItemPath(2, engineplugin.EngineCatalogTermSchema, schema, "target"), DeleteBeforeWrite: true, TableWrite: engineplugin.BatchWriteOptions{Method: "copy"}},
@@ -146,5 +146,56 @@ func TestIntegrationPlannerDelimitedHeaderBeforeReplace(t *testing.T) {
 				t.Fatalf("valid replacement: written=%d oid=%d rows=%s", metrics.RecordsWritten, oid, rows)
 			}
 		})
+	}
+}
+
+func TestIntegrationPlannerJSONLinesToPostgres(t *testing.T) {
+	if os.Getenv("ADDP_POSTGRES_INTEGRATION") != "1" {
+		t.Skip("run make test-transfer-postgres for real PostgreSQL target writes")
+	}
+	ctx := t.Context()
+	conn := plannerIntegrationPostgresConnInfo(t)
+	pg := &postgresql.PostgreSQLPlugin{}
+	db := openPlannerIntegrationPostgres(t, ctx, pg, conn)
+	schema := plannerIntegrationPostgresTestSchema(t, ctx, db)
+
+	const filename = "device-events.jsonl"
+	rows := []string{
+		`{"id":1,"payload":{"counter":12345678901234567890123456789012345601,"optional":null,"samples":[{"seq":9007199254740993},null]}}`,
+		`{"id":2,"payload":{"counter":12345678901234567890123456789012345602,"samples":[{"seq":9007199254740994},["状态",1]]}}`,
+		`{"id":3,"payload":{"counter":12345678901234567890123456789012345603,"late":{"value":0.123456789012345678901},"samples":[]}}`,
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, filename), []byte(strings.Join(rows, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := executor.NewTableTransferExecutorWithProviders(nil, pg, format.FormatJSON, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.SourceContentReader = fileFixtureDirectory{dir: root}
+	metrics, err := runner.Execute(ctx, executor.TableTransferPlan{
+		BatchSize: 1,
+		Source: executor.TableSourcePlan{Kind: executor.TableEndpointEncoded, Path: engineplugin.FileItemPath(1, filename),
+			Format: format.FormatJSON, Layout: format.LayoutSingle},
+		Target: executor.TableTargetPlan{Kind: executor.TableEndpointNative, ConnInfo: conn,
+			Path:       engineplugin.TabularItemPath(2, engineplugin.EngineCatalogTermSchema, schema, "target"),
+			TableWrite: engineplugin.BatchWriteOptions{Method: "copy"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metrics.RecordsRead != 3 || metrics.RecordsWritten != 3 || metrics.Batches != 3 {
+		t.Fatalf("expected three exact batches, got %+v", metrics)
+	}
+	table := fmt.Sprintf(`"%s".target`, schema)
+	for i, row := range rows {
+		var equal bool
+		var payloadType string
+		err := db.QueryRowContext(ctx, `SELECT to_jsonb(t) = $1::jsonb, pg_typeof(payload)::text FROM `+table+` t WHERE id=$2`,
+			row, i+1).Scan(&equal, &payloadType)
+		if err != nil || !equal || payloadType != "jsonb" {
+			t.Fatalf("row %d differs from source: equal=%v type=%q error=%v", i+1, equal, payloadType, err)
+		}
 	}
 }

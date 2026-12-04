@@ -59,7 +59,7 @@
 | CSV | `single` | `table` | `csv` | 单资源表格文件 |
 | TSV | `single` | `table` | `tsv` | 单资源表格文件 |
 | Excel | `single` | `container` | `excel` | 外层工作簿先作为容器 item |
-| records JSON / JSON Lines | `single` | `table` | `json` | descriptor 默认为 document；内容严格符合顶层对象数组或 JSON Lines 记录集合时归为 table |
+| records JSON / JSON Lines | `single` | `table` | `json` | descriptor 默认为 document；内容严格符合顶层对象数组或 JSON Lines 记录集合时归为 table。结构化字段保留嵌套数字、显式空值和缺失键 |
 | GeoJSON / FeatureCollection | `single` | `table` | `geojson` | GeoJSON 格式；spatial 为解析后的横切能力 |
 | 文档型 JSON / 配置 JSON | `single` | `document` | `json` | 当前 JSON 默认类型；不满足严格记录集合条件时保留 document，未提供容器信息 provider |
 | Shapefile | `multi` | `table` | `shapefile` | 同目录或同 prefix 的同 basename refs |

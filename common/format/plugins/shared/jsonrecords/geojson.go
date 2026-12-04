@@ -2,8 +2,9 @@ package jsonrecords
 
 import (
 	"encoding/json"
-	"github.com/addp/common/format"
 	"strings"
+
+	"github.com/addp/common/format"
 )
 
 func featureFromObjectRecord(raw map[string]interface{}) *Feature {
@@ -71,8 +72,10 @@ func normalizeProperties(props map[string]interface{}) map[string]interface{} {
 				out[k] = integer
 				continue
 			}
+			v = NormalizeValue(token)
 		}
-		out[k] = NormalizeValue(v)
+		// Structured fields own their JSON number tokens through transfer and serialization.
+		out[k] = v
 	}
 	return out
 }
