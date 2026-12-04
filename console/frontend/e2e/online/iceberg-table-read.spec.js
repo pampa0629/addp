@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { browserAPIFromResponse, identity as parseIdentity, json, login } from './transfer-browser-support.js'
+import { browserAPIFromResponse, identity as parseIdentity, json, login, matchesRedirectURL } from './transfer-browser-support.js'
 
 test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 
@@ -156,7 +156,80 @@ async function query(page, engine, sql, allowed) {
   return { rows: 41, execution: path(reply).split('/').at(-2) }
 }
 
-async function observeGeoParquetTicket(context, dir) {
+async function observeGeoParquetMetadata(page, api, sample) {
+  const treePath = `/api/v1/meta/resource-tree/${sample.engine_id}/ancestors`
+  const target = new URL(sample.locator)
+  function matchesItem(reply, endpoint) {
+    if (path(reply) !== endpoint || reply.request().method() !== 'GET') return false
+    const locator = new URL(reply.url()).searchParams.get('locator')
+    if (!locator) return false
+    const actual = new URL(locator)
+    return actual.protocol === target.protocol && actual.host === target.host && matchesRedirectURL(actual, target)
+  }
+  const treeResponse = page.waitForResponse(reply => matchesItem(reply, treePath), responseTimeout)
+  const previewResponse = page.waitForResponse(reply => matchesItem(reply, '/api/v1/manager/preview'), responseTimeout)
+  treeResponse.catch(() => {})
+  previewResponse.catch(() => {})
+  await page.goto('/manager/data-explorer?locator=' + encodeURIComponent(sample.locator))
+  const [treeReply, previewReply] = await Promise.all([treeResponse, previewResponse])
+  const tree = await json(treeReply, 'GeoParquet Console resource tree')
+  expect(tree).toMatchObject({ engine_id: sample.engine_id, target_kind: 'item' })
+  const leaf = tree.ancestors.at(-1)
+  expect(leaf).toMatchObject({ label: 'points.parquet', type: 'object', metadata: { item_id: sample.item_id } })
+  expect(tree.target_locator).toBe(leaf.locator)
+  expect(new URL(leaf.locator).searchParams.get('item_id')).toBe(String(sample.item_id))
+
+  const detailReply = await api.get(`/api/v1/meta/items/${sample.item_id}`)
+  const detail = await json(detailReply, 'GeoParquet structural Meta detail')
+  expect(detail).toMatchObject({
+    id: sample.item_id, engine_id: sample.engine_id, fingerprint: sample.fingerprint, full_name: sample.storage_ref,
+    attributes: { item: { format: 'parquet', layout: 'single' } }
+  })
+  const fields = detail.attributes.type_info.table.fields.map(({ name, type }) => ({ name, type }))
+  expect(fields).toEqual([{ name: 'feature_id', type: expect.any(String) }, { name: 'shape', type: 'geometry' }])
+  expect(Object.keys(detail.attributes).sort()).toEqual(['capabilities', 'item', 'schema_version', 'type_info'])
+  expect(detail.row_count).toBeUndefined()
+  expect(detail.size_bytes).toBeUndefined()
+  expect(detail.attributes.type_info.table.row_count).toBeUndefined()
+  expect(detail.attributes.capabilities.spatial.extent).toBeUndefined()
+
+  const preview = await json(previewReply, 'GeoParquet Manager metadata-only preview')
+  expect(preview).toMatchObject({
+    preview_type: 'metadata_only',
+    metadata: {
+      item_id: sample.item_id, item_fingerprint: sample.fingerprint, full_name: sample.storage_ref, size_bytes: null
+    },
+    data: { mode: 'metadata_only', rows: [], columns: [], total: null, has_more: false }
+  })
+  expect(preview.data.object).toBeUndefined()
+  expect(preview.data.item_meta.fingerprint).toBe(sample.fingerprint)
+  const capabilityReply = await api.get('/api/v1/manager/quick-view/capability', { params: { locator: sample.locator } })
+  const capability = await json(capabilityReply, 'GeoParquet Manager metadata-only capability')
+  expect(capability).toMatchObject({
+    item_fingerprint: sample.fingerprint, status: 'metadata_only', can_use_quick_view: false, available_actions: []
+  })
+  expect(capability.quick_view).toEqual({})
+
+  const body = frame(page)
+  await expect(body.locator('.explorer-tree').getByText(leaf.label, { exact: true })).toBeVisible()
+  await expect(body.getByTestId('metadata-only-preview')).toBeVisible()
+  await expect(body.locator('.preview-content, .panel-actions, .profile-tab-pane')).toHaveCount(0)
+  await body.getByRole('tab', { name: /^(属性|Attributes)$/ }).click()
+  await expect(body.locator('.attributes-panel')).toBeVisible()
+  await expect(body.locator('.attributes-panel')).toContainText('single')
+
+  return {
+    result: 'passed', meta_tree_http: treeReply.status(), meta_detail_http: detailReply.status(),
+    preview_http: previewReply.status(), capability_http: capabilityReply.status(),
+    ancestors: tree.ancestors.map(({ label }) => label), fields, visible_item_id: leaf.metadata.item_id,
+    visible_item_fingerprint: detail.fingerprint, preview_mode: preview.data.mode, rows: preview.data.rows.length,
+    capability_status: capability.status, actions: capability.available_actions, manager_tree_visible: true,
+    manager_metadata_panel_visible: true, manager_attributes_visible: true
+  }
+}
+
+async function observeGeoParquetTicket(page, api, dir) {
+  const context = page.context()
   fixtureCommand(dir, 'prepare-geoparquet')
   const sample = JSON.parse(readFileSync(resolve(dir, 'geoparquet-case.json')))
   const gateway = process.env.GATEWAY_URL
@@ -182,6 +255,20 @@ async function observeGeoParquetTicket(context, dir) {
   const nativeRead = (url, range) => context.request.get(url.href, {
     maxRedirects: 0, timeout: 30000, headers: range ? { Range: range } : undefined
   })
+  const accessDenied = status => [403, 404].includes(status)
+  async function nativeReadAfterRevoke(url, range) {
+    const reply = await nativeRead(url, range)
+    if (accessDenied(reply.status())) {
+      expect(reply.headers()['content-type']).toContain('application/json')
+      expect(reply.headers()['content-disposition']).toBeUndefined()
+      expect(reply.headers()['content-range']).toBeUndefined()
+      const error = await reply.json()
+      expect(typeof error.error).toBe('string')
+      expect(error.features).toBeUndefined()
+      expect(error.data).toBeUndefined()
+    }
+    return reply
+  }
   const managerRequire = createRequire(resolve('../../manager/frontend/package.json'))
   const reader = new URL('geojson.js', pathToFileURL(managerRequire.resolve('flatgeobuf')))
   const { deserialize } = await import(reader.href)
@@ -203,9 +290,6 @@ async function observeGeoParquetTicket(context, dir) {
   }
   async function geojsonEvidence(reply) {
     const status = reply.status()
-    if (status === 403 || status === 404) {
-      expect((await reply.json()).features).toBeUndefined()
-    }
     if (status !== 200) return { http: status, features: null }
     const content = await reply.json()
     expect(content.type).toBe('FeatureCollection')
@@ -260,27 +344,32 @@ async function observeGeoParquetTicket(context, dir) {
   expect(beforeGeoJSON.http, 'GeoJSON before revocation').toBe(200)
 
   fixtureCommand(dir, 'revoke-geoparquet')
+  const transition = JSON.parse(readFileSync(resolve(dir, 'geoparquet-revocation.json')))
+  expect(transition).toEqual({
+    metadata_grant: sample.metadata_grant, revoked_grant: sample.grant, system_after_revoke_http: 403
+  })
   expect((await cookieFor())?.value === ticket.value && ticket.expires * 1000 > Date.now()).toBe(true)
-  const afterMap = await mapEvidence(await nativeRead(map))
-  const afterDownload = await downloadEvidence(await nativeRead(raw))
+  const afterMap = await mapEvidence(await nativeReadAfterRevoke(map))
+  const afterDownload = await downloadEvidence(await nativeReadAfterRevoke(raw))
   console.log('GeoParquet responses after exact Grant revocation: ' + JSON.stringify({ map: afterMap, download: afterDownload }))
   const afterNeighbor = await nativeRead(neighbor)
   expect(afterNeighbor.status(), 'independently granted neighbor after revocation').toBe(200)
   expect(createHash('sha256').update(await afterNeighbor.body()).digest('hex')).toBe(neighborDigest)
-  const afterStream = await streamEvidence(await nativeRead(sourceStream))
-  const afterRange = await streamEvidence(await nativeRead(sourceStream, rangeHeader))
+  const afterStream = await streamEvidence(await nativeReadAfterRevoke(sourceStream))
+  const afterRange = await streamEvidence(await nativeReadAfterRevoke(sourceStream, rangeHeader))
   console.log('GeoParquet storage stream responses after exact Grant revocation: ' +
     JSON.stringify({ full: afterStream, range: afterRange }))
   const afterNeighborRange = await neighborRangeEvidence()
   expect(afterNeighborRange).toEqual(beforeNeighborRange)
-  const afterGeoJSON = await geojsonEvidence(await nativeRead(geojson))
+  const afterGeoJSON = await geojsonEvidence(await nativeReadAfterRevoke(geojson))
   console.log('GeoParquet GeoJSON response after exact Grant revocation: ' + JSON.stringify(afterGeoJSON))
   expect((await cookieFor())?.value === ticket.value).toBe(true)
-  const rejected = result => [403, 404].includes(result.http)
+  const metadataOnly = await observeGeoParquetMetadata(page, api, sample)
+  const rejected = result => accessDenied(result.http)
   return {
     result: rejected(afterMap) && rejected(afterDownload) ? 'passed' : 'failed',
-    item_id: sample.item_id, item_fingerprint: sample.fingerprint, scan: sample.scan, revoked_grant: sample.grant,
-    system_after_revoke_http: 403, same_manager_resource_ticket: true, neighbor_download_after_revoke_http: 200,
+    item_id: sample.item_id, item_fingerprint: sample.fingerprint, scan: sample.scan, ...transition,
+    same_manager_resource_ticket: true, neighbor_download_after_revoke_http: 200, metadata_only: metadataOnly,
     before: { map: beforeMap, download: beforeDownload },
     after: { map: afterMap, download: afterDownload },
     geojson: { result: rejected(afterGeoJSON) ? 'passed' : 'failed', before: beforeGeoJSON, after: afterGeoJSON },
@@ -333,7 +422,7 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     const current = await json(await api.get('/api/v1/system/auth/context'), 'ordinary user still signed in')
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)
-    const geoParquetTicket = await observeGeoParquetTicket(context, dir)
+    const geoParquetTicket = await observeGeoParquetTicket(page, api, dir)
     writeFileSync(resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json'), JSON.stringify({
       geoparquet_ticket: geoParquetTicket, warehouse_binding: warehouseBinding, commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
       duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant, grant_revoked: true, next_page_http: 403,

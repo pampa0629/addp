@@ -139,6 +139,10 @@ Iceberg 表撤权后的下一页及 DuckDB、Spark 新查询也通过拒绝断�
 
 同轮实测中，FlatGeobuf、原件下载、整文件流及 Range 请求撤权后均返回 HTTP 403。相邻的独立授权文件仍返回 HTTP 206 和预期的 4 个字节。Iceberg 首屏 20 行，撤权后下一页返回 HTTP 403，Develop 新提交的 DuckDB 和 Spark 查询均以 `permission_denied` 结束。MinIO 扫描确认三个独立 Parquet 文件各自登记，同一数据集的分片合为一个 DataItem，warehouse 底层 Parquet 未重复登记。Iceberg 扫描 `5470ba97-948a-4c21-9675-80dfb4a20206` 登记一个表 DataItem。Hosted 记录 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47345288084/artifacts/15848702748)
 
+#### GeoParquet 仅元数据授权联验
+
+对 Meta 深扫登记的同一个单文件 GeoParquet DataItem 分别签发 `metadata_read` 和 `read`。普通用户先读取样本，然后管理员仅撤销 `read`。浏览器用原票据重发 GeoJSON、FlatGeobuf、原件下载、整文件流和 Range 请求，全部应拒绝且不交付要素或文件内容。经 Console 重新打开同一项，Meta 目录祖先链和字段结构仍应可见，Manager 应展示仅元数据状态和安全属性，快显 capability 不提供内容动作。相邻独立授权文件继续可读。
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
