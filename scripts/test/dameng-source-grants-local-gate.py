@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the DM8 Grant cases against one disposable, local ARM64 deployment."""
+import argparse
 import base64
 import hashlib
 from importlib import import_module
@@ -128,7 +129,9 @@ GRANT SELECT ON ADDP_BUSINESS.ADDP_ENGINE_PROBE TO "{reader}";
     def build_images(self):
         self.announce('build_product')
         workspace = self.checkout / 'dameng.work'
-        shutil.copyfile(self.checkout / 'go.work', workspace)
+        modules = self.command(['git', 'ls-files', '--', 'go.mod', '*/go.mod']).splitlines()
+        paths = ['./' + str(Path(module).parent) for module in modules]
+        self.command(['env', f'GOWORK={workspace}', 'go', 'work', 'init', *paths])
         self.command(['go', 'work', 'edit', '-use=/opt/dm-driver', str(workspace)])
         docker = shutil.which('docker', path=self.env['PATH'])
         REQUIRE(docker, 'Docker executable missing')
@@ -239,6 +242,9 @@ GRANT SELECT ON "{schema}"."{table}" TO "{reader}";
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--commit', default='HEAD')
+    args = parser.parse_args()
     fs_env = {key: value for key, value in os.environ.items() if key in {'PATH', 'HOME', 'TMPDIR', 'DOCKER_HOST', 'DOCKER_CONTEXT'}}
     context = [fs_env['DOCKER_CONTEXT']] if fs_env.get('DOCKER_CONTEXT') else []
     inspected, = json.loads(CORE.command(['docker', 'context', 'inspect', *context], environment=fs_env))
@@ -248,8 +254,10 @@ def main():
     fs_env['DOCKER_HOST'] = host
     private_profile(os.environ, (platform.system(), platform.machine()),
                     CORE.command(['docker', 'version', '--format', '{{.Server.Os}}/{{.Server.Arch}}'], environment=fs_env))
-    sha = CORE.command(['git', 'rev-parse', 'HEAD'], environment=fs_env).strip()
-    REQUIRE(re.fullmatch(r'[0-9a-f]{40}', sha), 'invalid committed source')
+    sha = CORE.command(['git', 'rev-parse', '--verify', '--end-of-options', args.commit + '^{commit}'],
+                       environment=fs_env).strip()
+    ancestor = CORE.command(['git', 'merge-base', sha, 'HEAD'], environment=fs_env).strip()
+    REQUIRE(re.fullmatch(r'[0-9a-f]{40}', sha) and ancestor == sha, 'use a committed main revision')
     for name in INPUTS:
         REQUIRE(CORE.command(['git', 'show', f'{sha}:{name}'], environment=fs_env) == (ROOT / name).read_text(),
                 'runner inputs must match the selected commit')
@@ -268,6 +276,8 @@ def main():
     except (Exception, KeyboardInterrupt) as error:
         life.report.update(failed_phase=life.phase, failure_type=type(error).__name__)
         print(f'DM8 local failed in {life.phase}: {type(error).__name__}', flush=True)
+        if isinstance(error, CORE.GateError):
+            print(str(error), flush=True)
     finally:
         CORE.ROOT = ROOT
         failures = life.cleanup()
