@@ -143,6 +143,10 @@ Iceberg 表撤权后的下一页及 DuckDB、Spark 新查询也通过拒绝断�
 
 对 Meta 深扫登记的同一个单文件 GeoParquet DataItem 分别签发 `metadata_read` 和 `read`。普通用户先读取样本，然后管理员仅撤销 `read`。浏览器用原票据重发 GeoJSON、FlatGeobuf、原件下载、整文件流和 Range 请求，全部应拒绝且不交付要素或文件内容。经 Console 重新打开同一项，Meta 目录祖先链和字段结构仍应可见，Manager 应展示仅元数据状态和安全属性，快显 capability 不提供内容动作。相邻独立授权文件继续可读。
 
+**实测通过。** [Hosted 47361702483](https://github.com/pampa0629/addp/actions/runs/47361702483/job/145140707727) 验证分支提交 `98de71630`。Meta 深扫 `0da4fd77-e767-49ef-bce8-b0d1328ab4f1` 登记 DataItem `6`。System 授权历史确认该项保留 `metadata_read` Grant `2f041b42-920d-4b43-b833-7a0c6e94d98f`，仅撤销 `read` Grant `4d4da19a-5e1a-4a8f-b564-a38e49909f0f`。原用户当前读取裁决返回 HTTP 403。
+
+撤权后，Meta 目录祖先链和详情均返回 HTTP 200，目录仍识别同一 DataItem，详情保留 `feature_id (bigint)` 和 `shape (geometry)` 字段结构。普通用户经 Console 和 Gateway 在 Manager 看到该目录项、仅元数据状态和属性，预览及 capability 返回 HTTP 200 和 `metadata_only`，没有数据行和可执行快显动作。原票据的 GeoJSON、FlatGeobuf、原件下载、整文件流和 Range 均返回 HTTP 403，没有要素或文件内容。相邻独立授权文件的 Range 仍返回 HTTP 206 和预期的 4 个字节。Iceberg 下一页及 DuckDB、Spark 新查询的撤权断言同轮通过。回执记录 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47361702483/artifacts/15858919027)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
