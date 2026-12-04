@@ -138,7 +138,7 @@ else
   "${prepare[@]}"
 fi
 if [[ $owner == monitor && $provider == mysql ]]; then
-  # Revision 1 contained all existing Monitor tables except the two lock tables. Revision 2 added the alert identity lock.
+  # Reconstruct the lock tables and evidence columns present in each historical revision.
   gate_mysql() {
     docker exec -i "$container" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -N -B monitor'
   }
@@ -147,29 +147,46 @@ if [[ $owner == monitor && $provider == mysql ]]; then
 INSERT INTO platform_alert_incidents (version,category,subject_kind,subject_id,`signal`,severity,status,opened_at,last_observed_at)
 VALUES (1,'log_pipeline','observer','upgrade-fixture','delivery_probe','warning','resolved',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
 DROP TABLE platform_alert_identity_locks, configuration_locks;
-UPDATE startup_schema_revision SET version=1 WHERE owner='monitor' AND version=4;
+ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
+ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
+UPDATE startup_schema_revision SET version=1 WHERE owner='monitor' AND version=5;
 SQL
   [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 1 ]]
-  runtime outdated "$owner" 1 4
+  runtime outdated "$owner" 1 5
   "${prepare[@]}"
   # Revision 2 already has alert identity locks. Its independent configuration lock table is new in 3.
   gate_mysql <<'SQL'
 DROP TABLE configuration_locks;
-UPDATE startup_schema_revision SET version=2 WHERE owner='monitor' AND version=4;
+ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
+ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
+UPDATE startup_schema_revision SET version=2 WHERE owner='monitor' AND version=5;
 SQL
-  runtime outdated "$owner" 2 4
+  runtime outdated "$owner" 2 5
   "${prepare[@]}"
   # Revision 3 has configuration locks and no preinstalled monitoring-target key.
   gate_mysql <<'SQL'
 DELETE FROM configuration_locks WHERE configuration_key='monitor.monitoring-targets';
 INSERT INTO configuration_locks (configuration_key) VALUES ('monitor.resource-query-policy');
-UPDATE startup_schema_revision SET version=3 WHERE owner='monitor' AND version=4;
+ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
+ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
+UPDATE startup_schema_revision SET version=3 WHERE owner='monitor' AND version=5;
 SQL
-  runtime outdated "$owner" 3 4
+  runtime outdated "$owner" 3 5
   "${prepare[@]}"
-  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 4 ]]
+  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 5 ]]
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM configuration_locks WHERE configuration_key IN ('monitor.monitoring-targets','monitor.resource-query-policy')") == 2 ]]
-  echo 'MySQL Monitor upgrade 3→4 installed the target lock and preserved existing policy configuration locks'
+  # Revision 4 has both lock keys but no credential expiry evidence.
+  gate_mysql <<'SQL'
+ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
+ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
+UPDATE startup_schema_revision SET version=4 WHERE owner='monitor' AND version=5;
+SQL
+  runtime outdated "$owner" 4 5
+  "${prepare[@]}"
+  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 5 ]]
+  [[ $(gate_mysql <<<"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='monitor' AND table_name IN ('platform_alert_incidents','platform_alert_events') AND column_name='credential_expiry_evidence' AND data_type='json'") == 2 ]]
+  [[ $(gate_mysql <<<"SELECT COUNT(*) FROM configuration_locks WHERE configuration_key IN ('monitor.monitoring-targets','monitor.resource-query-policy')") == 2 ]]
+  echo 'MySQL Monitor upgrade 4→5 installed both credential expiry evidence columns and preserved the existing locks'
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM platform_alert_incidents WHERE subject_id='upgrade-fixture' AND status='resolved'") == 1 ]]
 fi
 if [[ "$owner" == standard && "$provider" == mysql ]]; then
