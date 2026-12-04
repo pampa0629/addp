@@ -15,7 +15,32 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/format"
 	parquetgo "github.com/parquet-go/parquet-go"
+	parquetfmt "github.com/parquet-go/parquet-go/format"
 )
+
+func TestParquetDecimalVariableWidthKeepsDeclaredPrecision(t *testing.T) {
+	decimal := &parquetfmt.DecimalType{Precision: 4, Scale: 2}
+	for _, tc := range []struct {
+		data []byte
+		want string
+	}{
+		{[]byte{0x01}, "0.01"},
+		{[]byte{0x00, 0x80}, "1.28"},
+		{[]byte{0xff}, "-0.01"},
+		{[]byte{0xff, 0x7f}, "-1.29"},
+		{[]byte{0x00}, "0.00"},
+	} {
+		got, err := decimalValueString(parquetgo.ByteArrayValue(tc.data), decimal)
+		if err != nil || got != tc.want {
+			t.Errorf("DECIMAL bytes %x = %q, %v; want %q", tc.data, got, err, tc.want)
+		}
+	}
+	for _, data := range [][]byte{nil, {0x27, 0x10}} {
+		if _, err := decimalValueString(parquetgo.ByteArrayValue(data), decimal); err == nil {
+			t.Errorf("expected rejection for DECIMAL bytes %x", data)
+		}
+	}
+}
 
 func TestParquetDecimalWriterRoundTrip(t *testing.T) {
 	ctx := context.Background()

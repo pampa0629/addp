@@ -1843,7 +1843,7 @@ func decimalValueString(value parquetgo.Value, decimal *parquetfmt.DecimalType) 
 		return "", fmt.Errorf("invalid parquet DECIMAL precision/scale: %d/%d", precision, scale)
 	}
 	unscaled := new(big.Int)
-	var maxPrecision int
+	maxPrecision := precision
 	switch value.Kind() {
 	case parquetgo.Int32:
 		unscaled.SetInt64(int64(value.Int32()))
@@ -1851,18 +1851,20 @@ func decimalValueString(value parquetgo.Value, decimal *parquetfmt.DecimalType) 
 	case parquetgo.Int64:
 		unscaled.SetInt64(value.Int64())
 		maxPrecision = 18
-	case parquetgo.FixedLenByteArray:
+	case parquetgo.ByteArray, parquetgo.FixedLenByteArray:
 		data := value.ByteArray()
 		if len(data) == 0 {
 			return "", fmt.Errorf("empty parquet DECIMAL byte encoding")
 		}
-		modulus := new(big.Int).Lsh(big.NewInt(1), uint(8*len(data)))
-		bound := new(big.Int).Rsh(new(big.Int).Set(modulus), 1)
-		bound.Sub(bound, big.NewInt(1))
-		maxPrecision = len(bound.String()) - 1
+		bits := uint(8 * len(data))
+		if value.Kind() == parquetgo.FixedLenByteArray {
+			bound := new(big.Int).Lsh(big.NewInt(1), bits-1)
+			bound.Sub(bound, big.NewInt(1))
+			maxPrecision = len(bound.String()) - 1
+		}
 		unscaled.SetBytes(data)
 		if data[0]&0x80 != 0 {
-			unscaled.Sub(unscaled, modulus)
+			unscaled.Sub(unscaled, new(big.Int).Lsh(big.NewInt(1), bits))
 		}
 	default:
 		return "", fmt.Errorf("unsupported parquet DECIMAL physical encoding: %s", value.Kind())
