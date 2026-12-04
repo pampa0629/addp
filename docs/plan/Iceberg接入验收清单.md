@@ -135,6 +135,10 @@ Iceberg 表撤权后的下一页及 DuckDB、Spark 新查询也通过拒绝断�
 
 同轮 FlatGeobuf 快显、原件下载、整文件流及 Range 请求在撤权后均返回 HTTP 403。相邻文件持有独立 Grant，同票据请求其 Range 仍返回 HTTP 206 和预期的 4 个字节。Iceberg 下一页及 DuckDB、Spark 新查询的撤权断言通过。GeoJSON 断言使本轮 Hosted 失败，专用资源清理通过，Infra 零残留。后续让 GeoJSON 复用同一精确项内容复核后，再用原票据重验。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47317433761/artifacts/15837790927)
 
+**GeoJSON 快显修复后复验通过。** [Hosted 47345288084](https://github.com/pampa0629/addp/actions/runs/47345288084/job/145083259043) 验证提交 `1b02aa9b5`。Meta 深扫 `fa2adea3-6718-409b-b467-948b1d0f3254` 登记单文件 GeoParquet DataItem `6`。有 Grant 时，普通用户经 Console 和 Gateway 使用 Manager 资源票据取得 HTTP 200，回执核对该项指纹、两个要素 ID 及坐标。管理员撤销该项的精确 Grant `f5a4b6df-09d3-4891-ba1b-f71507aaa4e8` 后，System 对该项的当前读取裁决返回 HTTP 403，同票据的 GeoJSON 请求也返回 HTTP 403，响应不含 `features`。
+
+同轮实测中，FlatGeobuf、原件下载、整文件流及 Range 请求撤权后均返回 HTTP 403。相邻的独立授权文件仍返回 HTTP 206 和预期的 4 个字节。Iceberg 首屏 20 行，撤权后下一页返回 HTTP 403，Develop 新提交的 DuckDB 和 Spark 查询均以 `permission_denied` 结束。MinIO 扫描确认三个独立 Parquet 文件各自登记，同一数据集的分片合为一个 DataItem，warehouse 底层 Parquet 未重复登记。Iceberg 扫描 `5470ba97-948a-4c21-9675-80dfb4a20206` 登记一个表 DataItem。Hosted 记录 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47345288084/artifacts/15848702748)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
