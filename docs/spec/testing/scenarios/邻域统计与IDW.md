@@ -295,17 +295,19 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 - **18 类／36 拒绝。** 半径零／负／布尔／字符串，缺字段／选活动几何，空值／字符串／不精确 Int64 样本，同值／异值／范围外重复 XY，空几何、LineString、MultiPoint、三维 Point、CRS 异和地理 CRS。入口 4、节点 32。
 - **回读及归档。** 穷举核边界、重合、加权及合法零。先成功链后拒绝，共 712 全检。留 16 原 COG、29 源、48 次执行的 96 份原终态及 4 份入口原件。
 
+**固定 Hosted 复验通过。** 业务和编排均为 `27b3e5fd4cd18c0450712f9e243a835569233a56`，attempt 1，293.383／600 秒。实测 4 CPU、2 GiB、无额外 swap，普通用户原 12 项权限完成 16 条 COG 保存链、36 次双语准确拒绝（Develop 入口 4、算子节点 32）、712 次成果全检及 53 次物理调用。独立重开 29 份源原件和 16 份原 COG，复算全像元和掩膜，核半径等号和相邻浮点、精确重合、模板隔离、各网格与 CRS、概览及三方大小。48 笔独立批准、96 份 Develop／Monitor 原始终态、16 次正式 Basic 扫描和当次双源血缘已核，45 笔授权逐笔撤销并复核拒读，待办及基础设施零残留。[固定 Job](https://github.com/pampa0629/addp/actions/runs/47293528642/job/144907437425) · [原始 ZIP](https://github.com/pampa0629/addp/actions/runs/47293528642/artifacts/15821573317)，SHA-256 `a9eac37ecb1e435c72b48532be2a498e8d95444394c0e793229892f03a4b2750`。
+
 基础套件的目标批准、回执、血缘及撤权夹具固定于 `1da3a0718baeecea3df2de64116f7791b88e14aa`。本地 324 项 GeoPython Native 子集通过，基础 IDW Runner 29 项及共用 Online 登记 160 项通过。用 29 份源和 16 份原 COG 回放原件审计，拒绝 10 份被篡改的回执或归档。
 
 同版 Linux Native 执行标准 `make test-geopython-workflow`，全量 22,163 项通过、141 条警告、1,568.26 秒，无失败、跳过或筛除。独立 NetCDF 门禁另有 109 项通过。原始 Job 日志 SHA-256 `7fb9a019e3c607ba6d90a0b5ec7f3e84b0850f026c748578de94768d20bc8c49`。[GeoPython GDAL 日志](https://github.com/pampa0629/addp/actions/runs/47099333169/job/144228627944)
 
 **固定首跑失败。** 同版 `1da3a0718` 的 attempt 1 通过就绪、源夹具生成、隔离身份和 NFS 登记，在血缘观察器准备阶段退出。夹具使用完整 `raster-interpolate-idw` 前缀，观察器按省略 `raster-` 的标识比对。未提交任何业务执行，未生成 COG、正式扫描或双语拒绝证据，基础设施清理零残留。[Job 第 7310 行](https://github.com/pampa0629/addp/actions/runs/47100669497/job/144233280945) · [原始 ZIP](https://github.com/pampa0629/addp/actions/runs/47100669497/artifacts/15717832908)，SHA-256 `37bdf63ea94133dce2aa2cc0d0c893e4632eed3e9fb1f9968e3b4b16adc3af28`。
 
-观察器按四套 IDW 和六套点线密度已登记的完整前缀绑定唯一运行与 attempt。回归复现十套原错误，修复后接受完整标识、拒绝缺前缀标识。原 12 项权限、只读观察范围、600 秒及完整矩阵照旧，修复版 Hosted 待验。
+观察器按四套 IDW 和六套点线密度已登记的完整前缀绑定唯一运行与 attempt。回归复现十套原错误，修复后接受完整标识、拒绝缺前缀标识。原 12 项权限、只读观察范围、600 秒及完整矩阵照旧。
 
 **资源条件取证。** 四套 IDW 沿[点线密度的资源取证规则](点线密度.md#点线密度专项共同要求)，在业务矩阵前核对 Docker 配置和实际容器 cgroup v2 并归档。旧版 Runtime 启动漏传限额，最近 N 点和距离幂次的固定首跑保留完整业务原件，声明的资源条件仍待独立验收。
 
-四套 IDW 的后续受控夹具以 `5dac2a3f0` 完成 Linux 全量，22,164 项通过。基础与三项扩展的专用 Runner 有本地证据。最少支撑点数已通过带实际资源取证的固定 Hosted，最近 N 点和距离幂次已通过固定 Hosted 业务矩阵，基础 IDW 仍待完整业务验收。[同版 CI 与覆盖范围](点线密度.md#点线密度专项共同要求)
+四套 IDW 的后续受控夹具以 `5dac2a3f0` 完成 Linux 全量，22,164 项通过。四套专用 Runner 有本地证据。基础 IDW 和最少支撑点数已通过带实际资源取证的固定 Hosted，最近 N 点和距离幂次已通过固定 Hosted 业务矩阵。[同版 CI 与覆盖范围](点线密度.md#点线密度专项共同要求)
 
 修复版本地已通过观察器 56 项和基础 IDW Runner 29 项。`6dcd4b350` 将观察器回归接到 Execution Runner 的语法预检之后，Linux 实际通过该回归 56 项、Online 登记 160 项及完整标准 Make 步骤。汇总阶段达到原 10 分钟作业上限，GitHub 整体终态为取消。原始 Job 日志 SHA-256 `f7d4e4669ba1d8d3b0acc9f973bd473b478a71e0400f012f2c49469d24a36758`。[执行步骤与汇总终态](https://github.com/pampa0629/addp/actions/runs/47112675561/job/144275280070) · [此前共享 Runner 取消原件](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911375)
 
