@@ -1,0 +1,28 @@
+name: addp-supermap-iserver
+
+services:
+  iserver:
+    image: registry.cn-beijing.aliyuncs.com/supermap/iserver:12.1.1.0-arm64@sha256:03b674e979ec6d0ba2eb9ad9fcd47b8757ed7f45a80d75ea7225141f6aac2cfc
+    platform: linux/arm64
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ISERVER_PORT:-18091}:8090"
+    volumes:
+      - type: volume
+        source: iserver-options
+        target: /opt/iserverOPTs
+      - type: bind
+        source: ${ISERVER_LICENSE_FILE:?Set the absolute path to the iServer license file}
+        target: /opt/SuperMap/License/addp.lic12
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ISERVER_NFS_ROOT:?Set the absolute path to the NFS export root}/${ISERVER_DATA_SUBDIR:?Set the directory relative to the registered NFS root}
+        target: /mnt/addp-business-nfs/${ISERVER_DATA_SUBDIR:?Set the directory relative to the registered NFS root}
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  iserver-options:

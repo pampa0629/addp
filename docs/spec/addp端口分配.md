@@ -311,6 +311,10 @@ Gateway 指标控制面 mTLS 入口通过 `GATEWAY_METRICS_CONTROL_LISTEN` 显�
 
 Go 自身进程指标监听端口由 `ADDP_PROCESS_METRICS_DEPLOYMENTS` 为每个模块/role 显式声明；不占用业务 HTTP 端口、不经 Gateway 暴露、没有隐式默认或冲突避让。监听只接受具体本机 IP 与非零端口；部署负责 Monitor/中心可达性和来源证书 SAN。容器内部和宿主发布地址分别由该部署明确决定，不按节点关系推断。
 
+## 项目自建 SuperMap iServer
+
+独立 Compose 部署的 iServer 管理与上游服务端口为容器内 `8090`，宿主回环首选 `18091`（`ISERVER_PORT`）。ADDP 的地图调用者仍使用已发布服务网关的 WMS 地址。[部署配置](../../engines/supermap-iserver/compose.yaml)
+
 ## 确定性浏览器测试
 
 T3 Vite 夹具不占用模块开发端口，也不使用固定的 41xx 端口表。共享浏览器启动器为每轮申请临时回环端口并持有端口租约，统一注入 Console 代理、模块重定向和测试地址；实际绑定冲突直接失败，不复用占用者。退出后释放当轮租约与运行资源。Online T4 的显式部署端口保持其独立约束。

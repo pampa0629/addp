@@ -34,6 +34,19 @@ SuperMap 地图发布绑定工作空间数据项和选定地图。普通编辑�
 
 项目管理员在 System 的「引擎管理 → 注册通用引擎 → 服务引擎」登记 SuperMap iServer 的地址、专用账号和角色。连接测试使用该账号登录并结束会话。发布配置另外绑定一个 ADDP NFS 引擎 ID 及该引擎根目录在 iServer 上的绝对挂载路径。项目方预置只读挂载，Service 从受管路径拼接工作空间位置。Service 以该账号创建停用的 WMS，将实例访问范围设为仅该角色可用，读回权限配置后启用。所选地图的 WMS 能力文档可读后，Service 才在管理页显示已发布。ADDP 发布人用自己的平台会话自测，iServer 凭据仅在后端使用。
 
+同一个 iServer 实例可发布多个工作空间中的地图。实例名称可用 `SuperMap iServer`，专用账号和角色按发布用途命名。地图名与服务名在发布定义中指定。项目已有 iServer 时直接登记其端点。自建 Linux ARM64 环境可单独启动[官方镜像的 Compose 部署](../../engines/supermap-iserver/compose.yaml)。从仓库根目录设置以下变量并运行：
+
+```sh
+export ISERVER_LICENSE_FILE=/absolute/path/to/supermap.lic12
+export ISERVER_NFS_ROOT=/absolute/path/to/nfs-export
+export ISERVER_DATA_SUBDIR=maps/project
+docker compose -f engines/supermap-iserver/compose.yaml up -d
+```
+
+`ISERVER_DATA_SUBDIR` 使用相对于登记 NFS 根目录的项目目录。容器只读挂载该子目录，以及指定的单个许可文件。在 System 中将挂载根配置为 `/mnt/addp-business-nfs`。本机管理端点为 `http://127.0.0.1:18091/iserver`，宿主端口可用 `ISERVER_PORT` 指定。命名卷保存厂商配置。由项目管理员完成 iServer 初始化和发布账号配置后再登记实例。引擎详情的描述可记录最近一次核查日期、发行包版本、`bin/iserver.sh -v` 报告的内核及 Java 版本。更换上游部署后重新核查并更新描述。发布能力项中的版本表示服务协议版本。
+
+可在同一个项目挂载目录下放置多份 SMWU。每次发布选择其中一张地图，分配独立的 WMS 地址，经网关按各自的工作空间与来源绑定核权。在此 ARM64 镜像上使用文件许可时，首次启动实测厂商脚本先等待 1947 端口约五分钟，之后加载文件许可并启动应用。用专用账号实际出图来核查就绪状态。
+
 Meta 深扫通过已配置的 Workflow Runtime 读取工作空间内的地图定义和直接图层引用。SMWU 内容摘要固定本次解析的文档版本；引用按工作空间在受管引擎中的实际目录定位到 UDB 数据项。解析结果只记录技术事实。Service 发布与渲染只调用所选 iServer；已有 WMS 仍由服务登记入口接入。
 
 验证 UDB 地图发布时，以 iServer 冷启动后的所选整图 GetMap 为准。检查响应类型、PNG 解码结果和样例图面内容。工作空间可列出地图、GetCapabilities 成功、HTTP 200 均可能与数据源打开失败同时出现。相邻地图也应单独验证无法出图。

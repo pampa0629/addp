@@ -1832,6 +1832,31 @@ class OntologyPackageCoverageTest(unittest.TestCase):
         self.assertFalse((self.root / "dist/compose-release/manifest.json").exists())
 
 
+class SuperMapServingComposeTest(unittest.TestCase):
+    def test_project_publisher_uses_scoped_readonly_inputs_and_persistent_options(self):
+        env = {**os.environ, "ISERVER_LICENSE_FILE": "/licenses/vendor.lic12",
+               "ISERVER_NFS_ROOT": "/managed", "ISERVER_DATA_SUBDIR": "maps/survey",
+               "ISERVER_PORT": "18091"}
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", "/dev/null", "-f", "engines/supermap-iserver/compose.yaml",
+             "config", "--format", "json"], cwd=ROOT, env=env, check=True, text=True, capture_output=True)
+        services = json.loads(result.stdout)["services"]
+        self.assertEqual(set(services), {"iserver"})
+        engine = services["iserver"]
+        self.assertRegex(engine["image"], r"@sha256:[0-9a-f]{64}$")
+        self.assertFalse(engine.get("privileged"))
+        self.assertEqual([(p["host_ip"], p["target"]) for p in engine["ports"]], [("127.0.0.1", 8090)])
+        mounts = {v["target"]: v for v in engine["volumes"]}
+        self.assertEqual(mounts["/opt/iserverOPTs"]["type"], "volume")
+        self.assertEqual({path: v["source"] for path, v in mounts.items() if v["type"] == "bind"},
+                         {"/opt/SuperMap/License/addp.lic12": "/licenses/vendor.lic12",
+                          "/mnt/addp-business-nfs/maps/survey": "/managed/maps/survey"})
+        for v in mounts.values():
+            if v["type"] == "bind":
+                self.assertTrue(v["read_only"])
+                self.assertFalse(v["bind"].get("create_host_path", False))
+
+
 class ProductionServiceAddressTest(unittest.TestCase):
     def test_meta_processes_resolve_transfer_receipts_via_compose_service(self):
         result = subprocess.run([
