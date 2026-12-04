@@ -33,6 +33,8 @@ class RasterLineageTest(unittest.TestCase):
                       'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
                       'vector-zonal-percentile-persistence',
                       'vector-zonal-percentiles-persistence',
+                      'vector-zonal-weighted-persistence',
+                      'vector-zonal-weighted-stddev-persistence',
                       'vector-zonal-area-weighted-stddev-persistence',
                       'vector-zonal-area-weighted-persistence',
                       'raster-interpolate-idw-persistence',
