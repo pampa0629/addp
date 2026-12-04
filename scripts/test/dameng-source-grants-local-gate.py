@@ -293,6 +293,8 @@ def main():
         if isinstance(error, CORE.GateError):
             print(str(error), flush=True)
     finally:
+        if hasattr(life, 'source'):
+            life.source.stop()
         CORE.ROOT = ROOT
         failures = life.cleanup()
         life.report.update(cleanup_failures=failures, zero_residuals=not failures)

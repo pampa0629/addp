@@ -33,13 +33,15 @@ class Snapshot:
 class NativeLog:
     """Audit one dedicated reader on the caller's disposable DM8 container."""
 
-    def __init__(self, execute, admin, reader_query, reader):
+    def __init__(self, execute, admin, reader_query, open_closer, reader):
         if not re.fullmatch(r'ADDP_READ_[A-Z0-9]+', reader):
             raise ValueError('expected the isolated DM8 reader')
         self.execute = execute
         self.admin = admin
         self.reader_query = reader_query
+        self.open_closer = open_closer
         self.reader = reader
+        self.closer = None
 
     def configure(self):
         self.execute(
@@ -57,6 +59,7 @@ USERS = {self.reader}
 ''',
         )
         self.admin("CALL SP_SET_PARA_VALUE(1,'SVR_LOG',1);\nCALL SP_REFRESH_SVR_LOG_CONFIG();")
+        self.closer = self.open_closer()
         self.close(END)
 
     def snapshot(self):
@@ -74,7 +77,10 @@ cat "$1"
         if query != END:
             raise ValueError('invalid closing observation')
         previous = self.snapshot()
-        self.reader_query(query)
+        if self.closer is None or self.closer.poll() is not None:
+            raise ValueError('DM8 closing connection is not available')
+        self.closer.stdin.write(query + ';\nROLLBACK;\n')
+        self.closer.stdin.flush()
         deadline = time.monotonic() + 5
         while True:
             current = self.snapshot()
@@ -89,6 +95,17 @@ cat "$1"
             if time.monotonic() >= deadline:
                 raise ValueError('DM8 closing observation did not reach the native log')
             time.sleep(0.1)
+
+    def stop(self):
+        if self.closer is not None:
+            try:
+                if self.closer.poll() is None:
+                    self.closer.stdin.write('EXIT\n')
+                    self.closer.stdin.flush()
+                self.closer.communicate(timeout=10)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                self.closer.kill()
+                self.closer.communicate()
 
 
 def disposable_log(container, admin_password, reader, reader_password, *, environment=None):
@@ -109,15 +126,26 @@ def disposable_log(container, admin_password, reader, reader_password, *, enviro
     def query(statement):
         return sql(reader, reader_password, 'SET AUTOCOMMIT OFF\nSET TRANSACTION READ ONLY;\n' + statement + ';\nROLLBACK;')
 
-    return NativeLog(execute, lambda statements: sql('SYSDBA', admin_password, statements), query, reader)
+    def open_closer():
+        process = subprocess.Popen(['docker', 'exec', '-i', container, '/opt/dmdbms/bin/disql', '/nolog'],
+                                   text=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, env=environment)
+        process.stdin.write(f'CONNECT {reader}/"{reader_password}"@127.0.0.1:5236\nSET AUTOCOMMIT OFF\n')
+        process.stdin.flush()
+        return process
+
+    return NativeLog(execute, lambda statements: sql('SYSDBA', admin_password, statements), query, open_closer, reader)
 
 
 def disposable_probe(container, admin_password, reader, reader_password):
     log = disposable_log(container, admin_password, reader, reader_password)
-    log.configure()
-    start = log.snapshot()
-    log.reader_query('SELECT ITEM_CODE FROM ADDP_BUSINESS.ADDP_RELATIONAL_SAMPLE WHERE ID=1')
-    return verify_window(start, log.close(END), reader, 1)
+    try:
+        log.configure()
+        start = log.snapshot()
+        log.reader_query('SELECT ITEM_CODE FROM ADDP_BUSINESS.ADDP_RELATIONAL_SAMPLE WHERE ID=1')
+        return verify_window(start, log.close(END), reader, 1)
+    finally:
+        log.stop()
 
 
 def diagnostic_shape(before, after, reader):
@@ -153,9 +181,7 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
         elif line.strip():
             # Only indented continuations of the known multiline directory
             # query are part of an owned statement. A broken header is fatal.
-            if (not records or not line[0].isspace()
-                    or (records[-1][0]['user'] == reader and
-                        ' '.join(records[-1][1][0].split()).upper() != 'SELECT O.OBJECT_ID')):
+            if not records or not line[0].isspace():
                 raise ValueError('unrecognized DM8 audit record')
             records[-1][1].append(line)
 
@@ -172,6 +198,8 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
         elif 'EXECTIME:' in sql or 'EXEC_ID:' in sql:
             raise ValueError('incomplete DM8 audit completion')
         sql = sql.rstrip(';')
+        if len(lines) > 1 and sql.upper() != CATALOG.upper():
+            raise ValueError('unrecognized multiline DM8 statement')
         transaction = tuple(header[key] for key in ('instance', 'session', 'transaction'))
         statement = (*transaction[:2], header['statement'], sql)
         if end:

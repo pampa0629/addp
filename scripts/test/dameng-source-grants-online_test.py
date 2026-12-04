@@ -73,6 +73,17 @@ class DamengAuditTest(unittest.TestCase):
         report = AUDIT.verify_window(start, observed, READER, 1)
         self.assertEqual((report['source_selects'], report['completed_selects']), (1, 1))
 
+    def test_native_directory_query_can_follow_an_empty_header(self):
+        audit = AuditFixture()
+        start = audit.snapshot()
+        audit.read(tables=(SOURCE_PATH,))
+        after = audit.close()
+        observed = AUDIT.Snapshot(after.generation, after.text.replace('[SEL] SELECT o.OBJECT_ID\n', '[SEL] \n\tSELECT o.OBJECT_ID\n'))
+        self.assertEqual(AUDIT.verify_window(start, observed, READER, 1, (SOURCE_PATH,))['source_selects'], 1)
+        unknown = AUDIT.Snapshot(after.generation, observed.text.replace('SELECT o.OBJECT_ID', 'SELECT X'))
+        with self.assertRaisesRegex(ValueError, 'unrecognized multiline'):
+            AUDIT.verify_window(start, unknown, READER, 1, (SOURCE_PATH,))
+
     def test_native_arrival_and_completion_are_counted_separately(self):
         audit = AuditFixture()
         start = audit.snapshot()
