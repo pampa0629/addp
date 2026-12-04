@@ -102,6 +102,10 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 本轮证实两条原生内容出口均未反映该 DataItem 的撤权。Iceberg 逻辑表的 Manager 下一页仍返回 HTTP 403，DuckDB 和 Spark 撤权后的新查询仍被拒绝。专用资源清理通过，Infra 零残留。后续需明确 Manager 原生内容请求到 System 的精确项复核方式，再以同一用例复验。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47269431293/artifacts/15812489375)
 
+**修复后复验通过。** [Hosted 47280894236](https://github.com/pampa0629/addp/actions/runs/47280894236/job/144865960495) 验证提交 `73de8cc42`。Meta 深扫 `d25b1ea4-a433-4e5b-abab-06c245a73f67` 登记同一个测试路径上的 DataItem `6`。有 Grant 时，普通用户的原票据在 Manager 快显读回两个预期坐标点，下载原件读回 2514 字节且 SHA-256 一致。管理员撤销 Grant `9216268e-144e-4b4a-90a2-9eec0dcc9b1c` 后，System 当前源授权、同票据的 FlatGeobuf 快显及原件下载均为 HTTP 403，两条出口都未返回目标内容。仍有独立 Grant 的相邻 `sales.parquet` 用同一票据继续返回 HTTP 200，摘要保持一致。
+
+同轮复核了两个独立 Parquet、一个分片数据集、一个 GeoParquet 的四个逻辑登记项，以及 Iceberg Catalog 的唯一逻辑表。Iceberg 分片未重复登记，逻辑表的下一页及 DuckDB、Spark 新查询在撤权后仍然被拒绝。Hosted 返回 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47280894236/artifacts/15816547512)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
