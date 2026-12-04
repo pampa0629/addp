@@ -74,7 +74,7 @@ func TestListEnginesReturnsOnlySystemQueryEngines(t *testing.T) {
 	router := gin.New()
 	handler := NewEngineHandler(commonClient.NewSystemServiceClient(
 		systemServer.URL, staticDevelopServiceTokens("addp_at_service"), nil,
-	))
+	), nil)
 	router.GET("/engines", func(c *gin.Context) {
 		setTenantAuthContextForTest(c, 7, 1)
 		handler.ListEngines(c)

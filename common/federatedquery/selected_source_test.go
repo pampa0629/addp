@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/selection"
 	"github.com/addp/common/federatedquery"
 	"github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
@@ -27,7 +29,10 @@ func TestSelectedSourceUsesExactTenantItemAncestorsWithoutEnumeratingOrTrustingL
 		for _, sourceKind := range []string{"postgresql", "mysql"} {
 			t.Run(runtimeKind+"/"+sourceKind, func(t *testing.T) {
 				registered, _ := plugin.Get(runtimeKind)
-				provider := registered.(plugin.FederatedQueryRuntimeProvider)
+				supported := registered.Capabilities().Compute.Query.Federation.SourceEngineTypes
+				selectSource := func(d *models.EngineRuntimeDescriptor) (string, bool) {
+					return "approved_catalog", selection.IsAvailableStorageEngine(d.AsEngine()) && slices.Contains(supported, d.EngineType)
+				}
 				raw, err := dbbridge.GenerateCapabilities(sourceKind)
 				if err != nil {
 					t.Fatal(err)
@@ -58,13 +63,13 @@ func TestSelectedSourceUsesExactTenantItemAncestorsWithoutEnumeratingOrTrustingL
 				defer server.Close()
 				catalog := federatedquery.NewCatalog(client.NewSystemServiceClient(server.URL, selectedSourceTokens{}, server.Client()), client.NewMetaClient(server.URL, selectedSourceTokens{}))
 				locator, _ := resourcetree.ParseURI("addp://engine/12/path/forged/table?type=table&item_id=7")
-				sources, err := catalog.SourceForItem(t.Context(), 9, 90, provider, locator)
+				sources, err := catalog.SourceForItem(t.Context(), 9, 90, selectSource, locator)
 				if err != nil || len(sources) != 1 || len(sources[0].Tables) != 1 || sources[0].Tables[0].Table != facts.Item.Name || sources[0].Tables[0].Schema != facts.Ancestors[0].Name {
 					t.Fatalf("sources=%+v error=%v", sources, err)
 				}
 				quote := registered.Capabilities().Compute.Query.IdentifierQuotes["sql"]
 				candidates, err := federatedquery.Candidates(sources, 10, quote)
-				if err != nil || len(candidates) != 1 || !strings.Contains(candidates[0].Query, quote+strings.ReplaceAll(facts.Item.Name, quote, quote+quote)+quote) {
+				if err != nil || len(candidates) != 1 || !strings.Contains(candidates[0].Query, "FROM "+quote+"approved_catalog"+quote+".") || !strings.Contains(candidates[0].Query, quote+strings.ReplaceAll(facts.Item.Name, quote, quote+quote)+quote) {
 					t.Fatalf("candidates=%+v error=%v", candidates, err)
 				}
 				original, _ := json.Marshal(facts)
@@ -76,7 +81,7 @@ func TestSelectedSourceUsesExactTenantItemAncestorsWithoutEnumeratingOrTrustingL
 				} {
 					_ = json.Unmarshal(original, &facts)
 					mutate()
-					if _, err := catalog.SourceForItem(t.Context(), 9, 90, provider, locator); !errors.Is(err, federatedquery.ErrSourceItemInvalid) {
+					if _, err := catalog.SourceForItem(t.Context(), 9, 90, selectSource, locator); !errors.Is(err, federatedquery.ErrSourceItemInvalid) {
 						t.Fatalf("invalid Owner facts accepted: %v", err)
 					}
 				}
@@ -87,7 +92,7 @@ func TestSelectedSourceUsesExactTenantItemAncestorsWithoutEnumeratingOrTrustingL
 					rawMinio, _ := dbbridge.GenerateCapabilities("minio")
 					minioCaps := models.JSONString(rawMinio)
 					descriptor.Capabilities = &minioCaps
-					if _, err := catalog.SourceForItem(t.Context(), 9, 90, provider, locator); !errors.Is(err, federatedquery.ErrSourceItemInvalid) || metaCalls != before {
+					if _, err := catalog.SourceForItem(t.Context(), 9, 90, selectSource, locator); !errors.Is(err, federatedquery.ErrSourceItemInvalid) || metaCalls != before {
 						t.Fatal("unsupported source reached Meta")
 					}
 					descriptor.EngineType = sourceKind
@@ -95,11 +100,11 @@ func TestSelectedSourceUsesExactTenantItemAncestorsWithoutEnumeratingOrTrustingL
 				}
 				before := metaCalls
 				descriptor.LifecycleState = "disabled"
-				if _, err := catalog.SourceForItem(t.Context(), 9, 90, provider, locator); !errors.Is(err, federatedquery.ErrSourceItemInvalid) || metaCalls != before {
+				if _, err := catalog.SourceForItem(t.Context(), 9, 90, selectSource, locator); !errors.Is(err, federatedquery.ErrSourceItemInvalid) || metaCalls != before {
 					t.Fatal("disabled source reached Meta")
 				}
 				locator.ItemID = nil
-				if _, err := catalog.SourceForItem(t.Context(), 9, 90, provider, locator); !errors.Is(err, federatedquery.ErrSourceItemInvalid) {
+				if _, err := catalog.SourceForItem(t.Context(), 9, 90, selectSource, locator); !errors.Is(err, federatedquery.ErrSourceItemInvalid) {
 					t.Fatal("branch accepted as item")
 				}
 			})

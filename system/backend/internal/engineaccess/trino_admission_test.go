@@ -18,6 +18,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
+	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/schema"
@@ -181,6 +182,30 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	async, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{
+		SourceAccessToken: session.AccessToken, Audience: execution.AudienceTrino, ExecutionID: uuid.New(),
+		Accesses: scope, ExpiresIn: 3 * time.Minute, Audit: iam.AuditMetadata{RequestID: &trace},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := execution.TaskExecution{
+		TenantID: int(tenant.ID), ExecutionID: async.ExecutionID.String(), Module: execution.ModuleDevelop,
+		TaskType: execution.TaskTypeQuery, Source: execution.ModuleDevelop, Status: execution.ExecutionStatusPending,
+		TriggerType: execution.TriggerTypeManual, ActorPrincipalID: &async.ActorPrincipalID,
+		ActorTenantMembershipID: &async.TenantMembershipID, IssuedAuthorizationVersion: &async.IssuedAuthorizationVersion,
+		ExecutionAuthorizationID: &async.ID, AuthorizationExpiresAt: &async.ExpiresAt,
+	}
+	if err := db.WithContext(ctx).Create(&pending).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, lease, err := execution.ClaimNext(ctx, db, execution.ClaimOptions{
+		Module: execution.ModuleDevelop, TaskType: execution.TaskTypeQuery, Source: execution.ModuleDevelop,
+		WorkerID: "trino-admission", LeaseDuration: 2 * time.Minute, RequireAuthorization: true,
+	})
+	if err != nil || lease == nil || lease.ExecutionID != pending.ExecutionID {
+		t.Fatalf("claim Trino execution: %v", err)
+	}
 	paths := []plugin.EngineCatalogPath{
 		plugin.TabularItemPath(11, "schema", "public", "orders"),
 		plugin.TabularItemPath(12, "database", "addp_test", "customers"),
@@ -219,7 +244,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		"11": {Catalog: "pg_source", EngineType: "postgresql", Host: "postgres", Port: 5432, Database: "addp_test", User: "reader"},
 		"12": {Catalog: "mysql_source", EngineType: "mysql", Host: "mysql", Port: 3306, Database: "addp_test", User: "reader"},
 	}
-	raw, err := json.Marshal(plugin.NewFederatedQueryCapabilities("trino", "trino.statement/v1", []string{"postgresql", "mysql"}, nil))
+	raw, err := dbbridge.GenerateCapabilities("trino")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,6 +280,14 @@ func TestTrinoSourceAuthority(t *testing.T) {
 			}
 		}
 		calls, allowed, denied, revokeAt = 0, 0, 0, n
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler.HandleFunc("POST /fixture/complete", func(w http.ResponseWriter, r *http.Request) {
+		if err := execution.CompleteWithLease(r.Context(), db, *lease, execution.ExecutionStatusSuccess, nil); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	handler.HandleFunc("GET /fixture/observations", func(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +341,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	t.Cleanup(func() { _ = server.Close() })
 	b, err := json.Marshal(map[string]interface{}{
 		"TenantID": tenant.ID, "AuthorizationID": issued.ID, "ExecutionID": issued.ExecutionID.String(), "Credential": session.AccessToken,
+		"AsyncAuthorizationID": async.ID, "Lease": lease,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	trinoplugin "github.com/addp/common/engine/plugins/trino"
 	"github.com/addp/common/engine/selection"
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
@@ -23,27 +23,37 @@ import (
 	"github.com/google/uuid"
 )
 
-const trinoProtocol = "trino.statement/v1"
-
 func (s *FederatedQueryService) SetTrinoCoordinator(callback *trino.Callbacks, directory string) {
 	s.trinoCallbacks, s.trinoDirectory = callback, directory
 }
 
 func (s *FederatedQueryService) openTrino(tenantID uint, target *commonModels.EngineRuntimeDescriptor) (*trino.Coordinator, error) {
-	if s.trinoCallbacks == nil || target == nil || target.EngineType != "trino" || !selection.IsAvailableForComputeEntrypoint(target.AsEngine(), "query") {
+	if !selection.IsAvailableForComputeEntrypoint(target.AsEngine(), "query") {
+		return nil, fmt.Errorf("Trino coordinator is unavailable")
+	}
+	return s.approvedTrino(tenantID, target)
+}
+
+func (s *FederatedQueryService) approvedTrino(tenantID uint, target *commonModels.EngineRuntimeDescriptor) (*trino.Coordinator, error) {
+	if s.trinoCallbacks == nil || target == nil || target.EngineType != trinoplugin.Type {
 		return nil, fmt.Errorf("Trino coordinator is unavailable")
 	}
 	caps, err := selection.ParseCapabilities(target.Capabilities)
 	if err != nil || caps == nil || caps.Compute == nil || caps.Compute.Query == nil || !caps.Compute.Query.ReadOnly ||
-		caps.Compute.Query.Federation == nil || !caps.Compute.Query.Federation.Supported || caps.Compute.Query.Federation.RuntimeAPI != trinoProtocol ||
+		caps.Compute.Query.Federation == nil || !caps.Compute.Query.Federation.Supported || caps.Compute.Query.Federation.RuntimeAPI != trinoplugin.RuntimeAPI ||
 		caps.Compute.Query.Federation.ExecutionAudience != "trino" || caps.Compute.Query.Federation.RuntimeEngineType != "" {
 		return nil, fmt.Errorf("Trino coordinator capabilities are unavailable")
 	}
-	address := target.RuntimeEndpoint
-	if address == nil || address.Protocol != "https" || address.Port < 1 || address.Port > 65535 {
-		return nil, fmt.Errorf("Trino coordinator endpoint is unavailable")
+	registered, err := plugin.Get(target.EngineType)
+	provider, ok := registered.(plugin.NativeFederatedQueryProvider)
+	if err != nil || !ok {
+		return nil, fmt.Errorf("Trino coordinator provider is unavailable")
 	}
-	return s.trinoCallbacks.OpenCoordinator(s.trinoDirectory, tenantID, target.ID, target.Version, "https://"+net.JoinHostPort(address.Host, strconv.Itoa(address.Port)))
+	endpoint, err := provider.NativeFederationEndpoint(plugin.ConnectionInfo(target.AsEngine().ConnectionInfo))
+	if err != nil {
+		return nil, err
+	}
+	return s.trinoCallbacks.OpenCoordinator(s.trinoDirectory, tenantID, target.ID, target.Version, endpoint)
 }
 
 // Freeze only native source identities. No source credentials or result rows

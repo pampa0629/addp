@@ -400,6 +400,13 @@ type FederatedQueryRuntimeProvider interface {
 	ExecuteFederatedQuery(ctx context.Context, runtimeConn ConnectionInfo, req FederatedQueryRequest) (*QueryResult, error)
 }
 
+// NativeFederatedQueryProvider defines the coordinator endpoint for federation
+// handled by a consumer's native protocol adapter.
+type NativeFederatedQueryProvider interface {
+	EnginePlugin
+	NativeFederationEndpoint(ConnectionInfo) (string, error)
+}
+
 type FederatedQuerySource struct {
 	ID             uint
 	Name           string

@@ -1310,12 +1310,9 @@ const refreshCatalogEngines = async () => {
   catalogEngineIds.value = []
   catalogEnginesLoading.value = true
   try {
-    const capability = selectedCapability.value.federation
-    const supportedTypes = new Set(capability.sourceEngineTypes)
-    const sources = await listSourceEngines()
+    const sources = await listSourceEngines(engineID)
     if (requestSequence !== catalogEngineRequestSequence || engineID !== selectedEngineId.value) return
     catalogSourceEngines.value = sources
-      .filter(source => Number(source.id) !== engineID && supportedTypes.has(String(source.engine_type || '').toLowerCase()))
     catalogEngineIds.value = catalogSourceEngines.value.map(source => Number(source.id)).filter(id => Number.isFinite(id) && id > 0)
   } catch (error) {
     if (requestSequence === catalogEngineRequestSequence) {
@@ -2074,8 +2071,15 @@ const isQueryCatalogSelectionAllowed = (node, { locator } = {}) => {
 const queryTextForCatalogSelection = (selection) => {
   const locator = selection?.identity?.locator
   if (!locator) return ''
-  const referenceKey = federatedQuery.value ? 'federated_sql' : currentQueryLanguage.value
-  return renderQueryReference(queryReferenceFacts.get(locator)?.query_references?.[referenceKey], selectedCapability.value, currentQueryLanguage.value)
+  const facts = queryReferenceFacts.get(locator)
+  let reference = facts?.query_references?.[currentQueryLanguage.value]
+  if (federatedQuery.value) {
+    const source = catalogSourceEngines.value.find(source => Number(source.id) === Number(facts?.engine_id))
+    const parts = facts?.query_references?.federated_sql?.parts
+    if (!source?.catalog_name || !Array.isArray(parts) || parts.length < 2) return ''
+    reference = { parts: [source.catalog_name, ...parts.slice(1)] }
+  }
+  return renderQueryReference(reference, selectedCapability.value, currentQueryLanguage.value)
 }
 
 const insertCatalogItemAtCursor = async (selection) => {

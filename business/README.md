@@ -56,6 +56,8 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<引擎版本>/` 下放置只读的 `sources.json` 和 `coordinator.json`。前者与对应 Business 镜像挂载的来源清单逐字节一致。后者记录 HTTPS 端点和协调器叶证书的 DER SHA-256，例如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。部署者可用 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 计算指纹。Develop 使用回调目录中的 `client-ca.crt` 验证证书链，同时校验叶证书指纹。更换登记版本需由部署方批准对应版本；普通引擎编辑者只能修改平台登记。
 
+在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。System 使用所在环境的 CA 信任库验证连接。登记成功后，由部署者按返回的引擎 ID 和版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、登记版本仍匹配且当前用户有权查看的来源。
+
 ## StarRocks Business 部署
 
 独立 `-starrocks` profile，不进入 `-all`。使用 Compose 唯一固定的官方 3.5.21 ARM64／amd64 镜像，保留原生单机 FE／BE 和 director；SQL、FE HTTP、BE HTTP 仅绑定回环9031、8031、8041，端口可显式配置，冲突直接失败。`starrocks_fe_data` 与 `starrocks_be_data` 持久卷、固定 hostname 保证重建时不丢失引擎身份。Business 不登记 System 引擎。

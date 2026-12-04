@@ -6,6 +6,7 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/models"
+	"github.com/addp/develop/backend/internal/service"
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,8 @@ func TestQueryEngineOptionsRequireCurrentUserDataVisibility(t *testing.T) {
 				checks := 0
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
+					case "/api/v1/system/runtime/engine-descriptors/18":
+						json.NewEncoder(w).Encode(compute)
 					case "/api/v1/system/runtime/engine-descriptors":
 						if r.Header.Get("Authorization") != "Bearer addp_at_service" {
 							t.Error("descriptor service identity changed")
@@ -61,7 +64,8 @@ func TestQueryEngineOptionsRequireCurrentUserDataVisibility(t *testing.T) {
 					}
 				}))
 				defer upstream.Close()
-				h := NewEngineHandler(commonClient.NewSystemServiceClient(upstream.URL, staticDevelopServiceTokens("addp_at_service"), nil))
+				system := commonClient.NewSystemServiceClient(upstream.URL, staticDevelopServiceTokens("addp_at_service"), nil)
+				h := NewEngineHandler(system, service.NewFederatedQueryService(system, nil))
 				router := gin.New()
 				router.GET(endpoint, func(c *gin.Context) {
 					setTenantAuthContextForTest(c, 7, 1)
@@ -71,7 +75,11 @@ func TestQueryEngineOptionsRequireCurrentUserDataVisibility(t *testing.T) {
 						h.ListEngines(c)
 					}
 				})
-				req := httptest.NewRequest("GET", endpoint, nil)
+				path := endpoint
+				if endpoint == "/source-engines" {
+					path += "?target_engine_id=18"
+				}
+				req := httptest.NewRequest("GET", path, nil)
 				req.Header.Set("Authorization", "Bearer addp_at_user")
 				resp := httptest.NewRecorder()
 				router.ServeHTTP(resp, req)

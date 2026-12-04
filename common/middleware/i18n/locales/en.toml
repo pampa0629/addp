@@ -78,3 +78,12 @@ other = "Rate limit service is temporarily unavailable"
 
 ["engine.iserver.mount_configuration"]
 other = "Provide the NFS engine ID and its absolute mount path on iServer."
+
+["engine.trino.configuration"]
+other = "Enter the Trino coordinator HTTPS host and port."
+
+["engine.trino.unavailable"]
+other = "Cannot reach the Trino coordinator. Check the network and system TLS trust."
+
+["engine.trino.state"]
+other = "The endpoint did not report a started Trino 484 coordinator."

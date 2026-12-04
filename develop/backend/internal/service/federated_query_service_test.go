@@ -2,15 +2,23 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dbbridge"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/develop/backend/internal/trino"
 )
 
 func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.T) {
@@ -72,11 +80,102 @@ func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.
 		t.Fatalf("admission binding=%+v error=%v", frozen, err)
 	}
 	candidates, err := svc.CandidateQueries(context.Background(), 7, 90, []DataSource{{
-		EngineName: "Business MinIO", EngineID: 12, EngineType: "minio",
+		EngineName: "Business MinIO", CatalogName: "Business_MinIO", EngineID: 12, EngineType: "minio",
 		Tables: []TableRef{{Table: "orders", PhysicalPath: "manager/orders"}},
 	}})
 	if err != nil || len(candidates) != 1 || candidates[0].EngineID != 12 ||
 		candidates[0].Query != "SELECT *\nFROM \"Business_MinIO\".\"orders\"\nLIMIT 10" {
 		t.Fatalf("candidates = %#v", candidates)
+	}
+}
+
+func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testing.T) {
+	// Only the coordinator registration is deployed. Discovery never contacts the SQL endpoint.
+	coordinator := httptest.NewTLSServer(http.NotFoundHandler())
+	defer coordinator.Close()
+	approval := t.TempDir()
+	dir := filepath.Join(approval, "coordinators", "7", "21", "1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string][]byte{
+		filepath.Join(approval, "client-ca.crt"): pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: coordinator.Certificate().Raw}),
+		filepath.Join(dir, "coordinator.json"):   fmt.Appendf(nil, `{"endpoint":%q,"certificate_sha256":"%x"}`, coordinator.URL, sha256.Sum256(coordinator.Certificate().Raw)),
+		filepath.Join(dir, "sources.json"): []byte(`[
+			{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"pg","port":5432,"database":"db","user":"reader"},
+			{"catalog":"customers_mysql","engine_id":12,"version":3,"engine_type":"mysql","host":"mysql","port":3306,"database":"db","user":"reader"}
+		]`),
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeDescriptor := func(id uint, kind, name string, version int64) commonModels.EngineRuntimeDescriptor {
+		t.Helper()
+		raw, err := dbbridge.GenerateCapabilities(kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caps := commonModels.JSONString(raw)
+		return commonModels.EngineRuntimeDescriptor{
+			ID: id, Version: version, EngineType: kind, Name: name,
+			LifecycleState: "active", ConnectionStatus: "online", Capabilities: &caps,
+		}
+	}
+	pg := makeDescriptor(11, "postgresql", "Business PostgreSQL", 2)
+	mysql := makeDescriptor(12, "mysql", "Business MySQL", 4)
+	target := makeDescriptor(21, "trino", "Business Trino", 1)
+	host, port, err := net.SplitHostPort(coordinator.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.RuntimeEndpoint = &commonModels.EngineRuntimeEndpoint{Host: host, Port: portNumber, Protocol: "https"}
+	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/system/runtime/engine-descriptors/21":
+			_ = json.NewEncoder(w).Encode(target)
+		case "/api/v1/system/runtime/engine-descriptors/11":
+			_ = json.NewEncoder(w).Encode(pg)
+		case "/api/v1/system/runtime/engine-descriptors/12":
+			_ = json.NewEncoder(w).Encode(mysql)
+		default:
+			t.Errorf("unexpected descriptor lookup: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer system.Close()
+	svc := NewFederatedQueryService(commonClient.NewSystemServiceClient(system.URL, staticServiceTokenSource("isolated"), system.Client()), nil)
+	if svc.IsApprovedQueryTarget(t.Context(), 7, &target) {
+		t.Fatal("Trino was discoverable without deployment configuration")
+	}
+	svc.SetTrinoCoordinator(&trino.Callbacks{}, approval)
+	if !svc.IsApprovedQueryTarget(t.Context(), 7, &target) || svc.IsApprovedQueryTarget(t.Context(), 8, &target) {
+		t.Fatal("coordinator visibility ignored matching tenant deployment approval")
+	}
+	selectSource, err := svc.SourceSelector(t.Context(), 7, target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unversioned := pg
+	unversioned.Version = 0
+	if name, ok := selectSource(&unversioned); !ok || name != "orders_pg" {
+		t.Fatalf("approved source alias = %q, eligible = %t", name, ok)
+	}
+	unversioned = mysql
+	unversioned.Version = 0
+	if _, ok := selectSource(&unversioned); ok {
+		t.Fatal("a newer MySQL registration inherited the previous catalog binding")
+	}
+	unknown := pg
+	unknown.ID = 13
+	if _, ok := selectSource(&unknown); ok {
+		t.Fatal("an unbound PostgreSQL engine was included")
+	}
+	if _, err := svc.SourceSelector(t.Context(), 8, target.ID); err == nil {
+		t.Fatal("another tenant could discover the approved sources")
 	}
 }

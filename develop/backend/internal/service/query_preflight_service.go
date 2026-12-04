@@ -38,6 +38,21 @@ func (s *SQLEngineService) AnalyzePreparedQuery(
 		return nil, fmt.Errorf("获取查询引擎描述失败: %w", err)
 	}
 	language = strings.ToLower(strings.TrimSpace(language))
+	registered, err := plugin.Get(descriptor.EngineType)
+	if err != nil {
+		return nil, err
+	}
+	if _, nativeFederation := registered.(plugin.NativeFederatedQueryProvider); nativeFederation {
+		if language != "sql" || !readOnly || strings.TrimSpace(targetLocator) != "" || len(parameters) != 0 || len(queryParameters) != 0 {
+			return invalidPreparedQueryAnalysis(language, ErrControlledSQLExecutionUnsupported)
+		}
+		if err := commonquery.RequireReadOnly(query); err != nil {
+			return invalidPreparedQueryAnalysis(language, ErrControlledSQLExecutionUnsupported)
+		}
+		// The coordinator supplies the actual sources during enqueue and the
+		// guarded execution. A local preflight performs no source reads.
+		return plugin.NewQueryAnalysis(language, plugin.QuerySchemaCoverageUnknown)
+	}
 	bindings, hasRelationParameters, bindingErr := relationParameterBindings(queryParameters)
 	if bindingErr != nil {
 		return invalidPreparedQueryAnalysis(language, bindingErr)
@@ -81,10 +96,6 @@ func (s *SQLEngineService) AnalyzePreparedQuery(
 		parameters = runtimeParameters
 	}
 
-	registered, err := plugin.Get(descriptor.EngineType)
-	if err != nil {
-		return nil, err
-	}
 	provider, ordinary := registered.(plugin.QueryRuntimeProvider)
 	if !ordinary {
 		if federated, ok := registered.(plugin.FederatedQueryRuntimeProvider); ok && containsQueryLanguage(federated.QueryLanguages(), language) {

@@ -332,23 +332,88 @@ func (s *FederatedQueryService) CandidateQueries(ctx context.Context, tenantID, 
 	return federatedquery.Candidates(sources, 10, caps.Compute.Query.IdentifierQuotes["sql"])
 }
 
+// IsApprovedQueryTarget adds deployment approval to ordinary capability discovery.
+func (s *FederatedQueryService) IsApprovedQueryTarget(ctx context.Context, tenantID uint, descriptor *commonModels.EngineRuntimeDescriptor) bool {
+	if descriptor.EngineType != commonExecution.AudienceTrino {
+		return true
+	}
+	if s == nil || s.trinoCallbacks == nil {
+		return false
+	}
+	target, err := s.systemClient.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, descriptor.ID)
+	if err != nil || target.ID != descriptor.ID {
+		return false
+	}
+	coordinator, err := s.approvedTrino(tenantID, target)
+	if err != nil {
+		return false
+	}
+	coordinator.Close()
+	return true
+}
+
+func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, targetID uint) (federatedquery.SourceSelector, error) {
+	if s == nil || s.systemClient == nil {
+		return nil, plugin.ErrQueryReadSetUnresolved
+	}
+	system := s.systemClient.WithTenantID(tenantID)
+	target, err := system.GetEngineRuntimeDescriptor(ctx, targetID)
+	if err != nil || target.ID != targetID || !engineselection.IsAvailableForComputeEntrypoint(target.AsEngine(), "query") {
+		return nil, plugin.ErrQueryReadSetUnresolved
+	}
+	caps, err := engineselection.ParseCapabilities(target.Capabilities)
+	if err != nil || caps == nil || caps.Compute == nil || caps.Compute.Query == nil ||
+		caps.Compute.Query.Federation == nil || !caps.Compute.Query.Federation.Supported {
+		return nil, plugin.ErrQueryReadSetUnresolved
+	}
+	supported := caps.Compute.Query.Federation.SourceEngineTypes
+	var approved map[uint]trino.Source
+	if target.EngineType == commonExecution.AudienceTrino {
+		coordinator, err := s.approvedTrino(tenantID, target)
+		if err != nil {
+			return nil, plugin.ErrQueryReadSetUnresolved
+		}
+		defer coordinator.Close()
+		approved = coordinator.ApprovedSources()
+	}
+	return func(source *commonModels.EngineRuntimeDescriptor) (string, bool) {
+		if source.ID == target.ID || !engineselection.IsAvailableStorageEngine(source.AsEngine()) ||
+			!slices.Contains(supported, source.EngineType) {
+			return "", false
+		}
+		if approved == nil {
+			return federatedquery.SanitizeIdentifier(source.Name), true
+		}
+		expected, ok := approved[source.ID]
+		if !ok || expected.EngineType != source.EngineType {
+			return "", false
+		}
+		if source.Version == 0 {
+			current, err := system.GetEngineRuntimeDescriptor(ctx, source.ID)
+			if err != nil || current.ID != source.ID || current.EngineType != expected.EngineType ||
+				!engineselection.IsAvailableStorageEngine(current.AsEngine()) {
+				return "", false
+			}
+			source = current
+		}
+		return expected.Catalog, source.Version == expected.Version
+	}, nil
+}
+
 func (s *FederatedQueryService) GetSources(ctx context.Context, tenantID, runtimeEngineID uint) ([]DataSource, error) {
-	_, provider, err := s.runtime(ctx, tenantID, runtimeEngineID)
+	selectSource, err := s.SourceSelector(ctx, tenantID, runtimeEngineID)
 	if err != nil {
 		return nil, err
 	}
-	if provider == nil {
-		return nil, plugin.ErrQueryReadSetUnresolved
-	}
-	return s.catalog.Sources(ctx, tenantID, runtimeEngineID, provider)
+	return s.catalog.Sources(ctx, tenantID, runtimeEngineID, selectSource)
 }
 
 func (s *FederatedQueryService) GetSourceForItem(ctx context.Context, tenantID, targetID uint, locator *resourcetree.ResourceLocator) ([]DataSource, error) {
-	_, provider, err := s.runtime(ctx, tenantID, targetID)
+	selectSource, err := s.SourceSelector(ctx, tenantID, targetID)
 	if err != nil {
 		return nil, err
 	}
-	sources, err := s.catalog.SourceForItem(ctx, tenantID, targetID, provider, locator)
+	sources, err := s.catalog.SourceForItem(ctx, tenantID, targetID, selectSource, locator)
 	if errors.Is(err, federatedquery.ErrSourceItemInvalid) {
 		return nil, ErrSampleQueryResourceInvalid
 	}

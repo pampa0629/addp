@@ -78,7 +78,7 @@ jobs:
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           bash scripts/ci/select-gate-by-paths.sh "Business Trino" \
-            'business/trino/*' 'scripts/test/trino-admission.py' 'develop/backend/internal/trino/*' \
+            'business/trino/*' 'common/engine/plugins/trino/*' 'scripts/test/trino-admission.py' 'develop/backend/internal/trino/*' \
             'develop/backend/internal/service/trino*' 'develop/backend/internal/service/federated_query*' \
             'develop/backend/internal/protection/*' 'common/client/system_develop_query_read.go' 'system/backend/internal/engineaccess/trino_admission_test.go'
 

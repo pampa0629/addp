@@ -681,3 +681,6 @@ other = "工作流参数无效，请检查节点参数"
 
 [develop.workflow.parameter_type_invalid]
 other = "参数类型与算子声明不符：{{.Path}}"
+
+["develop.engine.invalid_id"]
+other = "无效的引擎 ID。"

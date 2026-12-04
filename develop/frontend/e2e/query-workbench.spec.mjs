@@ -754,12 +754,12 @@ for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"']]) {
   })
 }
 
-for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"']]) {
+for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"'], ['trino', '"']]) {
   test(`inserts exact owner segments for ${engineType} without a display-path fallback`, async ({ page }) => {
     const runtime = structuredClone(DUCKDB_RUNTIME)
     Object.assign(runtime, { id: 19, engine_type: engineType, name: `${engineType} query cluster` })
     runtime.capabilities.compute.query.identifier_quotes.sql = quote
-    await installMockBackend(page, { resultKind: 'table', engines: [runtime], metaEngines: [ENGINE] })
+    await installMockBackend(page, { resultKind: 'table', engines: [runtime], metaEngines: [{ ...ENGINE, catalog_name: 'approved_source' }] })
     const locator = resourceTree().children[0].children[0].locator
     const parts = ['PostgreSQL_Demo', ' schema.with dot ', ' 中文"table` ']
     const calls = []
@@ -778,7 +778,7 @@ for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"']]) {
     await tree.getByRole('treeitem', { name: ENGINE.name, exact: true }).click()
     await tree.getByRole('treeitem', { name: 'public', exact: true }).locator('.el-tree-node__expand-icon').click()
     await tree.getByRole('treeitem', { name: 'customers', exact: true }).dblclick()
-    const expected = parts.map(part => quote + part.replaceAll(quote, quote + quote) + quote).join('.')
+    const expected = ['approved_source', ...parts.slice(1)].map(part => quote + part.replaceAll(quote, quote + quote) + quote).join('.')
     await expect.poll(() => page.locator('.monaco-editor-container').evaluate(el => el.__vueParentComponent.setupState.editor.getValue())).toBe(expected)
     expect(calls).toContain(locator)
     const editor = page.locator('.monaco-editor-container .inputarea')
@@ -1011,7 +1011,10 @@ async function installMockBackend(page, {
     if (path === '/api/v1/develop/engines') {
       return fulfillJSON(route, engines)
     }
-    if (path === '/api/v1/meta/engines' || path === '/api/v1/develop/source-engines') {
+    if (path === '/api/v1/develop/source-engines') {
+      return fulfillJSON(route, metaEngines.map(source => ({ catalog_name: 'PostgreSQL_Demo', ...source })))
+    }
+    if (path === '/api/v1/meta/engines') {
       return fulfillJSON(route, metaEngines)
     }
     if (path === '/api/v1/manager/resource-facts') {

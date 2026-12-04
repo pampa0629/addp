@@ -29,4 +29,5 @@ import (
 	_ "github.com/addp/common/engine/plugins/starrocks"
 	_ "github.com/addp/common/engine/plugins/supermap_iserver"
 	_ "github.com/addp/common/engine/plugins/tidb"
+	_ "github.com/addp/common/engine/plugins/trino"
 )

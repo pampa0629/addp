@@ -141,6 +141,15 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 	return facts, &result, nil
 }
 
+// ApprovedSources reports the exact source engines and catalog names in the deployment.
+func (c *Coordinator) ApprovedSources() map[uint]Source {
+	sources := make(map[uint]Source, len(c.deployment.sources))
+	for _, source := range c.deployment.sources {
+		sources[source.EngineID] = source
+	}
+	return sources
+}
+
 // Catalogs returns the approved deployment's catalog names for the selected
 // source engines. An empty source set is used during native preparation only.
 func (c *Coordinator) Catalogs(sourceIDs []uint) []string {

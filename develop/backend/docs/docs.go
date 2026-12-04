@@ -3147,7 +3147,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "当前原用户的有效元数据或读取来源决定存储引擎可见性；仅返回无凭据运行描述，不授予连接或执行权 | Current original User metadata or read sources determine storage visibility. Returns credential-free runtime descriptors, not connection or execution authority",
+                "description": "返回所选联邦目标支持且当前用户可见的存储来源及 catalog 名 | Returns visible storage sources supported by the selected federation target and their SQL catalog names",
                 "produces": [
                     "application/json"
                 ],
@@ -3155,13 +3155,31 @@ const docTemplate = `{
                     "Engines"
                 ],
                 "summary": "获取当前可见查询来源引擎 | List currently visible query source engines",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "联邦查询目标引擎 ID | Federated query target engine ID",
+                        "name": "target_engine_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "当前可见来源 | Currently visible sources",
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/models.EngineRuntimeDescriptor"
+                                "$ref": "#/definitions/internal_api.QuerySourceEngine"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "核验失败 | Visibility check failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
                             }
                         }
                     },
@@ -6904,6 +6922,44 @@ const docTemplate = `{
                 },
                 "workflow_engine_id": {
                     "type": "integer"
+                }
+            }
+        },
+        "internal_api.QuerySourceEngine": {
+            "type": "object",
+            "properties": {
+                "capabilities": {
+                    "type": "string"
+                },
+                "catalog_name": {
+                    "type": "string"
+                },
+                "connection_status": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "engine_origin": {
+                    "type": "string"
+                },
+                "engine_type": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "is_builtin": {
+                    "type": "boolean"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "runtime_endpoint": {
+                    "$ref": "#/definitions/models.EngineRuntimeEndpoint"
                 }
             }
         },

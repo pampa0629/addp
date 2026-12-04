@@ -17,6 +17,7 @@ import (
 	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	iserver "github.com/addp/common/engine/plugins/supermap_iserver"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
+	trinoplugin "github.com/addp/common/engine/plugins/trino"
 	engineselection "github.com/addp/common/engine/selection"
 	"github.com/addp/common/events"
 	secretcipher "github.com/addp/common/secretcipher"
@@ -107,7 +108,7 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 		return nil, false, ErrResourceForbidden
 	}
 	switch kind := strings.ToLower(strings.TrimSpace(req.EngineType)); kind {
-	case icebergrest.Type, iserver.Type:
+	case icebergrest.Type, iserver.Type, trinoplugin.Type:
 		req.EngineType = kind
 		if err := engineplugin.ValidateConnectionInfo(kind, engineplugin.ConnectionInfo(req.ConnectionInfo)); err != nil {
 			return nil, false, err

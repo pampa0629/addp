@@ -82,6 +82,7 @@ const (
 	MsgStorageEngineIncompatible              = "develop.workflow.storage_engine_incompatible"
 	MsgStorageEngineDiscoveryFailed           = "develop.workflow.storage_engine_discovery_failed"
 	MsgStorageBindingUpdateFailed             = "develop.workflow.storage_binding_update_failed"
+	MsgInvalidEngineID                        = "develop.engine.invalid_id"
 	MsgEngineListFailed                       = "develop.engine.list_failed"
 	MsgWorkflowListFailed                     = "develop.engine.workflow_list_failed"
 	MsgSparkListFailed                        = "develop.engine.spark_list_failed"

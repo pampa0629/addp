@@ -13,7 +13,6 @@ import (
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
-	engineselection "github.com/addp/common/engine/selection"
 	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
@@ -28,11 +27,15 @@ type Catalog struct {
 	logger *slog.Logger
 }
 
+// SourceSelector supplies the SQL catalog name for eligible registered sources.
+type SourceSelector func(*models.EngineRuntimeDescriptor) (string, bool)
+
 type Source struct {
-	EngineName string     `json:"engine_name"`
-	EngineID   uint       `json:"engine_id"`
-	EngineType string     `json:"engine_type"`
-	Tables     []TableRef `json:"tables"`
+	CatalogName string     `json:"catalog_name"`
+	EngineName  string     `json:"engine_name"`
+	EngineID    uint       `json:"engine_id"`
+	EngineType  string     `json:"engine_type"`
+	Tables      []TableRef `json:"tables"`
 }
 
 type TableRef struct {
@@ -64,23 +67,16 @@ func NewCatalog(system *client.SystemServiceClient, meta *client.MetaClient) *Ca
 
 // SourceForItem resolves exactly the selected item, never a replacement table
 // or a whole-source enumeration. Meta owns the physical name and ancestor facts.
-func (c *Catalog) SourceForItem(ctx context.Context, tenantID, targetID uint, provider plugin.FederatedQueryRuntimeProvider, locator *resourcetree.ResourceLocator) ([]Source, error) {
-	if c == nil || c.system == nil || c.meta == nil || tenantID == 0 || targetID == 0 || provider == nil || locator == nil || locator.EngineID == 0 || locator.EngineID == targetID || locator.ItemID == nil || *locator.ItemID == 0 || locator.NodeID != nil {
+func (c *Catalog) SourceForItem(ctx context.Context, tenantID, targetID uint, selectSource SourceSelector, locator *resourcetree.ResourceLocator) ([]Source, error) {
+	if c == nil || c.system == nil || c.meta == nil || tenantID == 0 || targetID == 0 || selectSource == nil || locator == nil || locator.EngineID == 0 || locator.EngineID == targetID || locator.ItemID == nil || *locator.ItemID == 0 || locator.NodeID != nil {
 		return nil, ErrSourceItemInvalid
 	}
 	descriptor, err := c.system.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, locator.EngineID)
 	if err != nil {
 		return nil, err
 	}
-	caps := provider.Capabilities()
-	if descriptor.ID != locator.EngineID || !engineselection.IsAvailableStorageEngine(descriptor.AsEngine()) || caps.Compute == nil || caps.Compute.Query == nil || caps.Compute.Query.Federation == nil {
-		return nil, ErrSourceItemInvalid
-	}
-	supported := false
-	for _, kind := range caps.Compute.Query.Federation.SourceEngineTypes {
-		supported = supported || kind == descriptor.EngineType
-	}
-	if !supported {
+	name, ok := selectSource(descriptor)
+	if descriptor.ID != locator.EngineID || !ok {
 		return nil, ErrSourceItemInvalid
 	}
 	facts, err := c.meta.WithTenantID(tenantID).GetItemAncestors(ctx, *locator.ItemID)
@@ -95,7 +91,7 @@ func (c *Catalog) SourceForItem(ctx context.Context, tenantID, targetID uint, pr
 	if !ok || facts == nil || string(locator.Type) != facts.Item.ItemType {
 		return nil, ErrSourceItemInvalid
 	}
-	source := Source{EngineID: descriptor.ID, EngineName: descriptor.Name, EngineType: descriptor.EngineType}
+	source := Source{CatalogName: name, EngineID: descriptor.ID, EngineName: descriptor.Name, EngineType: descriptor.EngineType}
 	if descriptor.EngineType == "iceberg_rest" {
 		table, err := icebergTableRef(descriptor.Name, locator.EngineID, tenantID, *locator.ItemID, facts)
 		if err != nil {
@@ -123,18 +119,10 @@ func (c *Catalog) Sources(
 	ctx context.Context,
 	tenantID uint,
 	runtimeEngineID uint,
-	provider plugin.FederatedQueryRuntimeProvider,
+	selectSource SourceSelector,
 ) ([]Source, error) {
-	if c == nil || c.system == nil || c.meta == nil || tenantID == 0 || runtimeEngineID == 0 || provider == nil {
+	if c == nil || c.system == nil || c.meta == nil || tenantID == 0 || runtimeEngineID == 0 || selectSource == nil {
 		return nil, fmt.Errorf("联邦查询目录未正确初始化")
-	}
-	capabilities := provider.Capabilities()
-	if capabilities.Compute == nil || capabilities.Compute.Query == nil || capabilities.Compute.Query.Federation == nil {
-		return nil, fmt.Errorf("联邦查询 Runtime 未声明源引擎能力")
-	}
-	supported := make(map[string]struct{}, len(capabilities.Compute.Query.Federation.SourceEngineTypes))
-	for _, engineType := range capabilities.Compute.Query.Federation.SourceEngineTypes {
-		supported[engineType] = struct{}{}
 	}
 	descriptors, err := c.system.WithTenantID(tenantID).ListEngineRuntimeDescriptors(ctx)
 	if err != nil {
@@ -143,13 +131,11 @@ func (c *Catalog) Sources(
 
 	sources := make([]Source, 0)
 	for _, descriptor := range descriptors {
-		if descriptor.ID == runtimeEngineID || !engineselection.IsAvailableStorageEngine(descriptor.AsEngine()) {
+		name, ok := selectSource(&descriptor)
+		if descriptor.ID == runtimeEngineID || !ok {
 			continue
 		}
-		if _, ok := supported[descriptor.EngineType]; !ok {
-			continue
-		}
-		source := Source{EngineName: descriptor.Name, EngineID: descriptor.ID, EngineType: descriptor.EngineType}
+		source := Source{CatalogName: name, EngineName: descriptor.Name, EngineID: descriptor.ID, EngineType: descriptor.EngineType}
 		tree, treeErr := c.meta.WithTenantID(tenantID).GetMetadataTree(ctx, descriptor.ID)
 		if treeErr != nil {
 			c.logger.WarnContext(ctx, "获取源引擎元数据树失败", "engine_id", descriptor.ID, "error", treeErr)
@@ -181,8 +167,11 @@ func Candidates(sources []Source, limit int, quote string) ([]Candidate, error) 
 	quoted := func(value string) string { return quote + strings.ReplaceAll(value, quote, quote+quote) + quote }
 	candidates := make([]Candidate, 0)
 	for _, source := range sources {
+		if source.CatalogName == "" {
+			return nil, fmt.Errorf("SQL catalog name is required")
+		}
 		for _, table := range source.Tables {
-			parts := []string{quoted(SanitizeIdentifier(source.EngineName))}
+			parts := []string{quoted(source.CatalogName)}
 			for _, segment := range table.Namespace {
 				parts = append(parts, quoted(segment))
 			}

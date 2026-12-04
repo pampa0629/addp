@@ -1854,6 +1854,31 @@ definitions:
       workflow_engine_id:
         type: integer
     type: object
+  internal_api.QuerySourceEngine:
+    properties:
+      capabilities:
+        type: string
+      catalog_name:
+        type: string
+      connection_status:
+        type: string
+      description:
+        type: string
+      engine_origin:
+        type: string
+      engine_type:
+        type: string
+      id:
+        type: integer
+      is_builtin:
+        type: boolean
+      lifecycle_state:
+        type: string
+      name:
+        type: string
+      runtime_endpoint:
+        $ref: '#/definitions/models.EngineRuntimeEndpoint'
+    type: object
   internal_api.WorkflowParametersErrorResponse:
     properties:
       error:
@@ -4635,9 +4660,14 @@ paths:
       - develop.configuration.update
   /source-engines:
     get:
-      description: 当前原用户的有效元数据或读取来源决定存储引擎可见性；仅返回无凭据运行描述，不授予连接或执行权 | Current original
-        User metadata or read sources determine storage visibility. Returns credential-free
-        runtime descriptors, not connection or execution authority
+      description: 返回所选联邦目标支持且当前用户可见的存储来源及 catalog 名 | Returns visible storage sources
+        supported by the selected federation target and their SQL catalog names
+      parameters:
+      - description: 联邦查询目标引擎 ID | Federated query target engine ID
+        in: query
+        name: target_engine_id
+        required: true
+        type: integer
       produces:
       - application/json
       responses:
@@ -4645,8 +4675,14 @@ paths:
           description: 当前可见来源 | Currently visible sources
           schema:
             items:
-              $ref: '#/definitions/models.EngineRuntimeDescriptor'
+              $ref: '#/definitions/internal_api.QuerySourceEngine'
             type: array
+        "400":
+          description: 核验失败 | Visibility check failed
+          schema:
+            additionalProperties:
+              type: string
+            type: object
         "401":
           description: 核验失败 | Visibility check failed
           schema:

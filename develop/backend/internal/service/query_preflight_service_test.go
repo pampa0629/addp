@@ -120,3 +120,34 @@ func TestESDSLPreflightRequiresProviderReadOnlyClassification(t *testing.T) {
 		t.Fatal(result, err)
 	}
 }
+
+func TestNativeFederatedPreflightOnlyClassifiesReadOnlySQL(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/system/runtime/engine-descriptors/21" {
+			t.Errorf("preflight called an unexpected dependency: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(commonModels.EngineRuntimeDescriptor{ID: 21, EngineType: "trino"})
+	}))
+	defer upstream.Close()
+	sql := NewSQLEngineService(&config.Config{}, commonClient.NewSystemServiceClient(upstream.URL, staticServiceTokenSource("isolated"), upstream.Client()), nil)
+	const query = `SELECT p.id FROM "orders_pg"."public"."orders" p JOIN "customers_mysql"."business"."customers" m ON m.id=p.id`
+	for _, tt := range []struct {
+		name, query       string
+		parameters        map[string]interface{}
+		readOnly, allowed bool
+	}{
+		{name: "joining registered sources", query: query, readOnly: true, allowed: true},
+		{name: "write", query: "DELETE FROM customers_mysql.business.customers"},
+		{name: "multiple statements", query: query + "; DELETE FROM customers_mysql.business.customers", readOnly: true},
+		{name: "parameters", query: query, readOnly: true, parameters: map[string]interface{}{"id": 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			analysis, err := sql.AnalyzePreparedQuery(t.Context(), 7, 21, "sql", tt.query, "", tt.parameters, nil, tt.readOnly)
+			if err != nil || analysis == nil || tt.allowed == queryAnalysisHasErrors(analysis) {
+				t.Fatalf("analysis=%+v error=%v", analysis, err)
+			}
+		})
+	}
+}

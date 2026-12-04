@@ -2,6 +2,9 @@ package api
 
 import (
 	"errors"
+	"net/http"
+	"strconv"
+
 	"github.com/addp/common/authorization"
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dbbridge"
@@ -11,7 +14,6 @@ import (
 	"github.com/addp/common/models"
 	developi18n "github.com/addp/develop/backend/i18n"
 	"github.com/gin-gonic/gin"
-	"net/http"
 )
 
 // Query runtimes and their data sources are distinct; only storage candidates
@@ -59,29 +61,58 @@ func writeEngineVisibilityError(c *gin.Context, err error) {
 	respondDevelopCatalogError(c, status, code, developi18n.MsgEngineListFailed)
 }
 
+// QuerySourceEngine describes a visible source and its SQL name in this target.
+type QuerySourceEngine struct {
+	models.EngineRuntimeDescriptor
+	CatalogName string `json:"catalog_name"`
+}
+
 // ListSourceEngines godoc
 // @Summary 获取当前可见查询来源引擎 | List currently visible query source engines
-// @Description 当前原用户的有效元数据或读取来源决定存储引擎可见性；仅返回无凭据运行描述，不授予连接或执行权 | Current original User metadata or read sources determine storage visibility. Returns credential-free runtime descriptors, not connection or execution authority
+// @Description 返回所选联邦目标支持且当前用户可见的存储来源及 catalog 名 | Returns visible storage sources supported by the selected federation target and their SQL catalog names
 // @Tags Engines
 // @Produce json
-// @Success 200 {array} models.EngineRuntimeDescriptor "当前可见来源 | Currently visible sources"
-// @Failure 401,403,503 {object} map[string]string "核验失败 | Visibility check failed"
+// @Param target_engine_id query int true "联邦查询目标引擎 ID | Federated query target engine ID"
+// @Success 200 {array} QuerySourceEngine "当前可见来源 | Currently visible sources"
+// @Failure 400,401,403,503 {object} map[string]string "核验失败 | Visibility check failed"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.read"]
 // @Router /source-engines [get]
 // @Security BearerAuth
 func (h *EngineHandler) ListSourceEngines(c *gin.Context) {
-	descriptors, err := h.systemClient.WithTenantID(tenantIDValue(c)).ListEngineRuntimeDescriptors(c.Request.Context())
+	targetID, err := strconv.ParseUint(c.Query("target_engine_id"), 10, strconv.IntSize)
+	if err != nil || targetID == 0 {
+		respondDevelopCatalogError(c, http.StatusBadRequest, "invalid_engine_id", developi18n.MsgInvalidEngineID)
+		return
+	}
+	ctx, tenantID := c.Request.Context(), tenantIDValue(c)
+	selectSource, err := h.federated.SourceSelector(ctx, tenantID, uint(targetID))
 	if err != nil {
 		writeEngineVisibilityError(c, err)
 		return
 	}
-	candidates := filterDevelopEngineDescriptors(descriptors, engineselection.HasStorageCapability)
+	descriptors, err := h.systemClient.WithTenantID(tenantID).ListEngineRuntimeDescriptors(ctx)
+	if err != nil {
+		writeEngineVisibilityError(c, err)
+		return
+	}
+	candidates := make([]models.EngineRuntimeDescriptor, 0, len(descriptors))
+	names := make(map[uint]string)
+	for _, source := range descriptors {
+		if name, ok := selectSource(&source); ok {
+			candidates = append(candidates, source)
+			names[source.ID] = name
+		}
+	}
 	visible, err := h.filterVisibleStorageEngines(c, candidates)
 	if err != nil {
 		writeEngineVisibilityError(c, err)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, visible)
+	result := make([]QuerySourceEngine, 0, len(visible))
+	for _, source := range visible {
+		result = append(result, QuerySourceEngine{EngineRuntimeDescriptor: source, CatalogName: names[source.ID]})
+	}
+	c.JSON(http.StatusOK, result)
 }

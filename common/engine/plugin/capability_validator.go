@@ -278,12 +278,16 @@ func validateComputeCapabilities(p EnginePlugin, compute *ComputeCapabilities) e
 	if compute.Query != nil && compute.Query.Supported {
 		_, nativeQuery := p.(QueryRuntimeProvider)
 		_, federatedQuery := p.(FederatedQueryRuntimeProvider)
-		if !nativeQuery && !federatedQuery {
+		_, nativeFederation := p.(NativeFederatedQueryProvider)
+		if !nativeQuery && !federatedQuery && !nativeFederation {
 			return fmt.Errorf("%s declares query support but does not implement a query runtime provider", p.Type())
 		}
 		if compute.Query.Federation != nil && compute.Query.Federation.Supported {
-			if !federatedQuery {
-				return fmt.Errorf("%s declares query federation but does not implement FederatedQueryRuntimeProvider", p.Type())
+			if federatedQuery == nativeFederation {
+				return fmt.Errorf("%s declares query federation without exactly one federation provider", p.Type())
+			}
+			if nativeFederation && (!compute.Query.ReadOnly || compute.Query.Federation.RuntimeEngineType != "") {
+				return fmt.Errorf("%s native federation requires a read-only query and its own coordinator", p.Type())
 			}
 			if compute.Query.Federation.RuntimeAPI == "" {
 				return fmt.Errorf("%s declares query federation without runtime_api", p.Type())
@@ -439,6 +443,12 @@ func validateProviderCapabilities(p EnginePlugin, caps EngineCapabilities) error
 		if caps.Compute == nil || caps.Compute.Query == nil || !caps.Compute.Query.Supported ||
 			caps.Compute.Query.Federation == nil || !caps.Compute.Query.Federation.Supported {
 			return fmt.Errorf("%s implements FederatedQueryRuntimeProvider but does not declare query federation", p.Type())
+		}
+	}
+	if _, ok := p.(NativeFederatedQueryProvider); ok {
+		if caps.Compute == nil || caps.Compute.Query == nil || !caps.Compute.Query.Supported ||
+			caps.Compute.Query.Federation == nil || !caps.Compute.Query.Federation.Supported {
+			return fmt.Errorf("%s implements NativeFederatedQueryProvider but does not declare query federation", p.Type())
 		}
 	}
 	if _, ok := p.(GraphQueryProvider); ok {

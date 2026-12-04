@@ -15,13 +15,12 @@ import (
 // EngineHandler 引擎管理 API 处理器
 type EngineHandler struct {
 	systemClient *commonClient.SystemServiceClient
+	federated    *service.FederatedQueryService
 }
 
 // NewEngineHandler 创建引擎处理器
-func NewEngineHandler(systemClient *commonClient.SystemServiceClient) *EngineHandler {
-	return &EngineHandler{
-		systemClient: systemClient,
-	}
+func NewEngineHandler(systemClient *commonClient.SystemServiceClient, federated *service.FederatedQueryService) *EngineHandler {
+	return &EngineHandler{systemClient: systemClient, federated: federated}
 }
 
 // ListEngines 获取查询工作台相关引擎及其当前连接状态。
@@ -47,7 +46,14 @@ func (h *EngineHandler) ListEngines(c *gin.Context) {
 		return
 	}
 
-	visible, err := h.filterVisibleStorageEngines(c, service.FilterQueryEngineDescriptors(engines))
+	queryEngines := service.FilterQueryEngineDescriptors(engines)
+	approved := queryEngines[:0]
+	for _, target := range queryEngines {
+		if h.federated.IsApprovedQueryTarget(c.Request.Context(), tenantID, &target) {
+			approved = append(approved, target)
+		}
+	}
+	visible, err := h.filterVisibleStorageEngines(c, approved)
 	if err != nil {
 		writeEngineVisibilityError(c, err)
 		return

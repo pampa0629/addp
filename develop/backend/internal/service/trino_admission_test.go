@@ -17,6 +17,8 @@ import (
 	"github.com/addp/common/dataprotection/projectionstore"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	trinoplugin "github.com/addp/common/engine/plugins/trino"
+	"github.com/addp/common/execution"
 	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/trino"
 	"github.com/google/uuid"
@@ -54,15 +56,17 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 		t.Fatal(err)
 	}
 	var actor struct {
-		TenantID        uint
-		AuthorizationID int64
-		ExecutionID     uuid.UUID
-		Credential      string
+		TenantID             uint
+		AuthorizationID      int64
+		ExecutionID          uuid.UUID
+		Credential           string
+		AsyncAuthorizationID int64
+		Lease                execution.Lease
 	}
 	if err := json.Unmarshal(raw, &actor); err != nil {
 		t.Fatal(err)
 	}
-	if actor.TenantID == 0 || actor.AuthorizationID <= 0 || actor.ExecutionID == uuid.Nil || actor.Credential == "" {
+	if actor.TenantID == 0 || actor.AuthorizationID <= 0 || actor.ExecutionID == uuid.Nil || actor.Credential == "" || actor.AsyncAuthorizationID <= 0 || actor.Lease.Token == "" {
 		t.Fatal("incomplete isolated System test identity")
 	}
 	const targetID = 21
@@ -90,6 +94,19 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 		SchemaVersion: dataprotection.ProjectionChangesSchemaV1,
 		Changes:       []dataprotection.ProjectionChange{}, NextCursor: "trino-baseline",
 	}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SSL_CERT_FILE", filepath.Join(approval, "client-ca.crt"))
+	registered, err := plugin.Get(trinoplugin.Type)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection := plugin.ConnectionInfo{"host": "127.0.0.1", "port": 8443, "protocol": "https"}
+	if err := registered.ValidateConnectionInfo(connection); err != nil {
+		t.Fatal(err)
+	}
+	if err := registered.TestConnection(t.Context(), connection); err != nil {
 		t.Fatal(err)
 	}
 
@@ -169,6 +186,48 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 	}
 	scenario(0)
 
+	asyncID := uuid.MustParse(actor.Lease.ExecutionID)
+	runAsync := func(lease execution.Lease) (*FederatedQueryResult, error) {
+		ctx := execution.ContextWithLease(t.Context(), lease)
+		return svc.ExecuteQuery(ctx, tenant, frozen, asyncID, actor.AsyncAuthorizationID, query, 30, 10, "")
+	}
+	wrong := actor.Lease
+	wrong.Token = uuid.NewString()
+	beforeAsync := countContentReads()
+	if invalid, err := runAsync(wrong); invalid != nil || !errors.Is(err, client.ErrDevelopQueryReadDenied) {
+		t.Fatalf("foreign lease admitted: result=%+v error=%v", invalid, err)
+	}
+	assertObservations(1, 0, 1)
+	if countContentReads() != beforeAsync {
+		t.Fatal("foreign lease reached the PostgreSQL source")
+	}
+	scenario(0)
+	if valid, err := runAsync(actor.Lease); valid == nil || valid.RowCount != 2 || err != nil {
+		t.Fatalf("live lease denied: result=%+v error=%v", valid, err)
+	}
+	assertObservations(2, 2, 0)
+	if countContentReads() <= beforeAsync {
+		t.Fatal("live lease did not read PostgreSQL")
+	}
+	complete, err := httpClient.Post(authority+"/fixture/complete", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete.Body.Close()
+	if complete.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete Trino fixture execution: %d", complete.StatusCode)
+	}
+	scenario(0)
+	beforeAsync = countContentReads()
+	if completed, err := runAsync(actor.Lease); completed != nil || !errors.Is(err, client.ErrDevelopQueryReadDenied) {
+		t.Fatalf("completed lease admitted: result=%+v error=%v", completed, err)
+	}
+	assertObservations(1, 0, 1)
+	if countContentReads() != beforeAsync {
+		t.Fatal("completed lease reached the PostgreSQL source")
+	}
+	scenario(0)
+
 	now := time.Now().UTC()
 	fields := []datatype.FieldInfo{{Name: "amount", Path: []string{"amount"}, Type: datatype.FieldTypeDecimal, Precision: 38, Scale: 18}}
 	component := dataprotection.Component{Key: "amount", Path: []dataprotection.PathSegment{{Name: "amount", Container: "scalar"}}, ValueType: "decimal"}
@@ -212,6 +271,7 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 	b, err := json.Marshal(map[string]interface{}{
 		"row_count": 2, "exact_values": true, "observations_per_success": 2,
 		"source_denial_before_read": true, "source_denial_before_delivery": true,
+		"registered_coordinator_native_status": true, "live_lease_read": true, "foreign_and_completed_leases_denied_before_read": true,
 		"protected_field_denied": true, "observation_peer": "system_engine_access_postgresql",
 	})
 	if err != nil {

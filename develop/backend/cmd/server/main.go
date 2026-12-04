@@ -201,7 +201,7 @@ func main() {
 	executionHandler := api.NewExecutionHandler(devExecutor, toolApprovalService, queryExportService)
 	toolApprovalHandler := api.NewToolApprovalHandler(toolApprovalService)
 	operatorHandler := api.NewOperatorHandler(operatorDiscovery)
-	engineHandler := api.NewEngineHandler(systemServiceClient)
+	engineHandler := api.NewEngineHandler(systemServiceClient, federatedQueryService)
 	queryHandler := api.NewQueryHandler(sqlEngine, federatedQueryService)
 	notebookHandler := api.NewNotebookHandler(jupyterService, notebookExecutionService, devTaskService, notebookSessionControlPlane, cfg.DevelopServiceURL, cfg.CopilotServiceURL)
 	notebookHandler.SetProtectionGate(protectionGate)

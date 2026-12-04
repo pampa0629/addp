@@ -78,3 +78,12 @@ other = "限流服务暂时不可用"
 
 ["engine.iserver.mount_configuration"]
 other = "请填写 NFS 引擎 ID 和 iServer 上对应的绝对挂载路径。"
+
+["engine.trino.configuration"]
+other = "请填写 Trino 协调器的 HTTPS 主机和端口。"
+
+["engine.trino.unavailable"]
+other = "无法连接 Trino 协调器，请检查网络和系统信任的 TLS 证书。"
+
+["engine.trino.state"]
+other = "端点未返回已完成启动的 Trino 484 协调器状态。"

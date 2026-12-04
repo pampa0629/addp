@@ -23,8 +23,8 @@ func TestRelationalCandidatesUseOwnerNamespaceNodesRatherThanFlatNames(t *testin
 
 func TestCandidatesUseCurrentSourceAndTableNames(t *testing.T) {
 	candidates, err := Candidates([]Source{
-		{EngineID: 7, EngineName: "Business PostgreSQL", Tables: []TableRef{{Schema: "public", Table: "farmland"}}},
-		{EngineID: 8, EngineName: "Business MinIO", Tables: []TableRef{{Table: "orders-2026", PhysicalPath: "manager/orders-2026"}}},
+		{EngineID: 7, EngineName: "Business PostgreSQL", CatalogName: "Business_PostgreSQL", Tables: []TableRef{{Schema: "public", Table: "farmland"}}},
+		{EngineID: 8, EngineName: "Business MinIO", CatalogName: "Business_MinIO", Tables: []TableRef{{Table: "orders-2026", PhysicalPath: "manager/orders-2026"}}},
 	}, 10, `"`)
 	if err != nil || len(candidates) != 2 {
 		t.Fatalf("Candidates() count = %d, want 2", len(candidates))
@@ -39,7 +39,7 @@ func TestCandidatesUseCurrentSourceAndTableNames(t *testing.T) {
 
 func TestCandidatesCanReturnUnboundedBaseQueries(t *testing.T) {
 	candidates, err := Candidates([]Source{{
-		EngineID: 7, EngineName: "Business PostgreSQL",
+		EngineID: 7, EngineName: "Business PostgreSQL", CatalogName: "Business_PostgreSQL",
 		Tables: []TableRef{{Schema: "public", Table: "farmland"}},
 	}}, 0, "`")
 	if err != nil || len(candidates) != 1 || candidates[0].Query != "SELECT *\nFROM `Business_PostgreSQL`.`public`.`farmland`" {
@@ -50,7 +50,7 @@ func TestCandidatesCanReturnUnboundedBaseQueries(t *testing.T) {
 func TestCandidatesPreservePhysicalNamesAndEscapeNativeQuote(t *testing.T) {
 	for _, quote := range []string{"`", `"`} {
 		name := " 原名 " + quote + "订单表 "
-		candidates, err := Candidates([]Source{{EngineID: 7, EngineName: "Business PostgreSQL", Tables: []TableRef{{Schema: " 业务库 ", Table: name}}}}, 10, quote)
+		candidates, err := Candidates([]Source{{EngineID: 7, EngineName: "Business PostgreSQL", CatalogName: "Business_PostgreSQL", Tables: []TableRef{{Schema: " 业务库 ", Table: name}}}}, 10, quote)
 		if err != nil || len(candidates) != 1 {
 			t.Fatalf("candidate error: %v", err)
 		}
@@ -73,7 +73,7 @@ func TestIcebergCandidatesKeepEachNamespaceSegment(t *testing.T) {
 			"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": "076d5cfb-edc6-4fdd-892c-934a9ee7007f"}}},
 		}}},
 	}
-	source := Source{EngineName: "Lake", Tables: relationalTables("Lake", "iceberg_rest", tree)}
+	source := Source{EngineName: "Lake", CatalogName: "Lake", Tables: relationalTables("Lake", "iceberg_rest", tree)}
 	for _, quote := range []string{"\"", "`"} {
 		got, err := Candidates([]Source{source}, 10, quote)
 		want := "SELECT *\nFROM " + quote + strings.Join([]string{"Lake", "a.b", "c", "events"}, quote+"."+quote) + quote + "\nLIMIT 10"

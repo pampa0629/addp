@@ -19,6 +19,7 @@ import (
 	mysqlengine "github.com/addp/common/engine/plugins/mysql"
 	pgengine "github.com/addp/common/engine/plugins/postgresql"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
+	"github.com/addp/common/engine/selection"
 	"github.com/addp/common/events"
 	"github.com/addp/common/execution"
 	secretcipher "github.com/addp/common/secretcipher"
@@ -1832,5 +1833,35 @@ func TestProjectIServerRegistration(t *testing.T) {
 	}
 	if _, err := s.CreateInternal(req, 7, nil); !errors.Is(err, ErrResourceForbidden) {
 		t.Fatal("internal registration accepted project iServer", err)
+	}
+}
+
+func TestTrinoGeneralRegistrationProjectsOnlyComputeQuery(t *testing.T) {
+	registry := NewEngineService(newEngineServiceTestRepository(t), nil, nil)
+	req := &models.EngineCreateRequest{
+		Name: "Business Trino", EngineType: "trino",
+		ConnectionInfo: models.ConnectionInfo{"host": "trino.internal", "port": 8443, "protocol": "https"},
+	}
+	req.ConnectionInfo["certificate_sha256"] = "caller-supplied"
+	if _, _, err := registry.Create(req, 9, 7); err == nil {
+		t.Fatal("registration accepted caller-supplied trust material")
+	}
+	delete(req.ConnectionInfo, "certificate_sha256")
+	engine, created, err := registry.Create(req, 9, 7)
+	if err != nil || !created {
+		t.Fatalf("register Trino: created=%t error=%v", created, err)
+	}
+	descriptor, err := registry.GetRuntimeDescriptor(engine.ID, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := models.EngineRuntimeEndpoint{Protocol: "https", Host: "trino.internal", Port: 8443}
+	if descriptor.RuntimeEndpoint == nil || *descriptor.RuntimeEndpoint != want || descriptor.Version != 1 {
+		t.Fatalf("unexpected Trino descriptor: %+v", descriptor)
+	}
+	if !selection.SupportsComputeEntrypoint(descriptor.AsEngine(), "query") ||
+		selection.HasStorageCapability(descriptor.AsEngine()) ||
+		selection.SupportsComputeEntrypoint(descriptor.AsEngine(), "workflow") {
+		t.Fatalf("unexpected capabilities: %s", *descriptor.Capabilities)
 	}
 }
