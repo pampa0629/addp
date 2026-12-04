@@ -7,6 +7,7 @@ cd "$HARNESS"
 hosted=true
 linux_session=
 scoped_restore=false
+transfer_stage=
 native_arch=amd64
 if (( $# == 0 )); then
   [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
@@ -18,26 +19,40 @@ if (( $# == 0 )); then
   run_id=$GITHUB_RUN_ID run_attempt=$GITHUB_RUN_ATTEMPT
   work_root=${RUNNER_TEMP:?}
 else
-  if [[ $# != 3 || ! "$2" =~ ^[0-9a-f]{40}$ || "$3" != /* ]]; then
-    echo "usage: $0 {--disposable-linux-kafka-cdc|--disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped} PRODUCT_SHA /absolute/new-evidence-dir" >&2
+  if [[ $# -lt 3 || ! "$2" =~ ^[0-9a-f]{40}$ || "$3" != /* ]]; then
+    echo "usage: $0 {--disposable-linux-kafka-cdc|--disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped|--export-linux-standard-backup|--import-linux-standard-backup} PRODUCT_SHA /absolute/new-evidence-dir [transfer arguments]" >&2
     exit 2
   fi
   case "$1" in
     --disposable-linux-kafka-cdc)
+      [[ $# == 3 ]]
       linux_suite=full-kafka-cdc-restart
       disposable_opt_in=${ADDP_TEST_FULL_KAFKA_DISPOSABLE:-}
       linux_product=mysql-kafka-product
       linux_search=meilisearch
       ;;
-    --disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped)
+    --disposable-linux-standard-restore|--disposable-linux-standard-restore-scoped|--export-linux-standard-backup|--import-linux-standard-backup)
       linux_suite=standard-rustfs-restore
       disposable_opt_in=${ADDP_TEST_STANDARD_RESTORE_DISPOSABLE:-}
       linux_product=mysql-standard-product
       linux_search=elasticsearch
-      if [[ "$1" == --disposable-linux-standard-restore-scoped ]]; then
+      if [[ "$1" != --disposable-linux-standard-restore ]]; then
         scoped_restore=true
         linux_search=meilisearch
       fi
+      case "$1" in
+        --export-linux-standard-backup)
+          [[ $# == 4 && "$4" == /* && -f "$4" ]]
+          transfer_stage=export
+          recipient_file=$4
+          ;;
+        --import-linux-standard-backup)
+          [[ $# == 6 && "$4" == /* && -f "$4" && "$5" == /* && -f "$5" && "$6" =~ ^[a-f0-9]{64}$ ]]
+          transfer_stage=import
+          ciphertext=$4 transfer_identity=$5 ciphertext_sha=$6
+          ;;
+        *) [[ $# == 3 ]] ;;
+      esac
       ;;
     *) echo "unknown disposable Linux suite" >&2; exit 2 ;;
   esac
@@ -76,6 +91,7 @@ else
     exit 2
   fi
   sudo -n true
+  if [[ -n "$transfer_stage" ]]; then command -v age >/dev/null; fi
   evidence=$(realpath -m -- "$3")
   if [[ "$evidence" == "$HARNESS" || "$evidence" == "$HARNESS/"* ]]; then
     echo "the evidence directory must be outside the harness checkout" >&2
@@ -95,7 +111,7 @@ else
     umask 022
     git clone --shared --no-checkout "$HARNESS" "$work_root/$linux_product"
     git -C "$work_root/$linux_product" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
-    if [[ "$linux_suite" == standard-rustfs-restore ]]; then
+    if [[ "$linux_suite" == standard-rustfs-restore && "$transfer_stage" != import ]]; then
       git clone --shared --no-checkout "$HARNESS" "$work_root/mysql-standard-identity"
       git -C "$work_root/mysql-standard-identity" checkout --detach "$ADDP_MYSQL_PRODUCT_COMMIT_INPUT"
       git -C "$work_root/mysql-standard-identity" apply --ignore-space-change "$HARNESS/scripts/test/standard-document-mysql-identity.patch"
@@ -518,6 +534,34 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if [[ "$transfer_stage" == import ]]; then
+  stage=transfer-open
+  record_standard_progress
+  transfer="$work/transfer"
+  python3 "$HARNESS/scripts/test/standard-document-storage-online.py" open-transfer \
+    "$ciphertext" "$transfer_identity" "$ciphertext_sha" "$transfer"
+  python3 - "$transfer/standard-document-restart.json" "$ADDP_MYSQL_PRODUCT_COMMIT" "$harness_commit" <<'PYHANDOFF'
+import json
+from pathlib import Path
+import sys
+
+report = json.loads(Path(sys.argv[1]).read_text())
+assert report["suite"] == "standard-rustfs-restore" and report["phase"] == "backed_up"
+assert (report["product_sha"], report["harness_sha"]) == tuple(sys.argv[2:])
+PYHANDOFF
+  cp "$transfer/backup/source.env" .env
+  # The tenant credentials depend on the original site secrets and password pepper.
+  ADDP_DATABASE_RUNTIME_PASSWORD=$(source .env && printf '%s' "$ADDP_DATABASE_RUNTIME_PASSWORD")
+  [[ -n "$ADDP_DATABASE_RUNTIME_PASSWORD" ]]
+  cp "$transfer/standard-tenant.json" "$work/standard-tenant.json"
+  export ADDP_TEST_MYSQL_STANDARD_PASSWORD
+  ADDP_TEST_MYSQL_STANDARD_PASSWORD=$(<"$transfer/password")
+  [[ -n "$ADDP_TEST_MYSQL_STANDARD_PASSWORD" ]]
+  transfer_run=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run"])' "$transfer/standard-document-restart.json")
+  cp "$transfer/standard-document-restart.json" "$transfer/source-storage.json" "$transfer/mysql-versions.txt" "$artifacts/"
+  printf '%s  %s\n' "$ciphertext_sha" standard-recovery.tar.age > "$artifacts/ciphertext.sha256"
+fi
+
 bash scripts/prod/setup-env.sh
 # The production entry sources this file again. Store the selected database and
 # public endpoint here, keeping the installation credentials in the shell only.
@@ -845,6 +889,23 @@ YAML
   fixture_compose+=(-f "$work/manager-search-fault.yml")
 fi
 
+configure_restore_targets() {
+  cat > "$work/restore-target.yml" <<'YAML'
+services:
+  mysql:
+    labels:
+      addp.restore-target: "true"
+YAML
+  fixture_compose+=(-f "$work/restore-target.yml")
+  cat > "$work/restore-object-target.yml" <<'YAML'
+services:
+  rustfs:
+    labels:
+      addp.restore-target: "true"
+YAML
+}
+if [[ "$transfer_stage" == import ]]; then configure_restore_targets; fi
+
 if [[ "$ADDP_DEPLOYMENT_SCOPE" == full || "$scoped_restore" == true ]]; then
   for project in addp-platform addp-infra addp-runtimes; do
     existing=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
@@ -919,8 +980,12 @@ curl --fail --silent --show-error --retry 10 --retry-connrefused --max-time 5 \
   http://127.0.0.1:5001/v2/ >/dev/null
 if [[ "$scoped_restore" == true ]]; then
   mkdir -p -m 700 logs/runtime
-  "${infra[@]}" up -d --no-build --wait --wait-timeout 180 redis rustfs
-  bash scripts/infra/init-minio.sh </dev/null
+  if [[ "$transfer_stage" == import ]]; then
+    "${infra[@]}" -f "$work/restore-object-target.yml" up -d --no-build --wait --wait-timeout 180 redis rustfs
+  else
+    "${infra[@]}" up -d --no-build --wait --wait-timeout 180 redis rustfs
+    bash scripts/infra/init-minio.sh </dev/null
+  fi
 elif [[ "$ADDP_DEPLOYMENT_SCOPE" != full ]]; then
   ADDP_INFRA_RESOLVED=1 bash scripts/infra/init-minio.sh --compose-file "$work/compose.yml" </dev/null
 fi
@@ -1055,7 +1120,11 @@ else
     # Build both immutable releases before obtaining the short-lived search cursor.
     prepare_manager_search_cutover_release
   fi
-  bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" <<<2
+  if [[ "$transfer_stage" == import ]]; then
+    bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" --skip-deploy <<<2
+  else
+    bash scripts/prod/deploy.sh "$ADDP_MYSQL_PRODUCT_COMMIT" <<<2
+  fi
   if [[ "$ADDP_MYSQL_ONLINE_SUITE" == manager-maintenance || "$manager_cutover" == true ]]; then
     printf '%s\n' "$ADDP_DATABASE_DEPLOY_USER" "$ADDP_DATABASE_DEPLOY_PASSWORD" > "$work/search-deployment-account"
   fi
@@ -1506,7 +1575,7 @@ bootstrap_mysql_iam() {
 
 standard_document_restart_observe() {
   ADDP_ONLINE_OBJECTSTORE_ENDPOINT="127.0.0.1:$(addp_infra_mapped_port addp-rustfs 9000)" \
-    ADDP_STANDARD_RUN_ID="$run_id" ADDP_STANDARD_HARNESS_SHA="$harness_commit" \
+    ADDP_STANDARD_RUN_ID="${transfer_run:-$run_id}" ADDP_STANDARD_HARNESS_SHA="$harness_commit" \
     ADDP_TEST_STANDARD_BACKUP_DIR="${2:-}" env -u MYSQL_ROOT_PASSWORD "$work/standard-object-observer/bin/python" \
     "$HARNESS/scripts/test/standard-document-storage-online.py" "$1" \
     "$work/standard-tenant.json" "$(fixture ps -q mysql)" "$artifacts/standard-document-restart.json"
@@ -1533,7 +1602,7 @@ PYIDENTITY
 standard_document_restore() {
   local target="$artifacts/restored" schema data_dir name project volumes
   local backup_root="$work/standard-backup" backup_dir backup_python="$work/standard-object-observer/bin/python"
-  local mysql_target rustfs_target
+  local mysql_target
   local -a backups
   mkdir "$target"
   stage=restore-backup
@@ -1554,6 +1623,21 @@ standard_document_restore() {
   [[ ${#backups[@]} == 1 && -f "${backups[0]}" ]]
   backup_dir=${backups[0]%/manifest.json}
   standard_document_restart_observe backup "$backup_dir"
+  if [[ "$transfer_stage" == export ]]; then
+    stage=transfer-seal
+    record_standard_progress
+    local bundle="$work/transfer"
+    mkdir "$bundle"
+    mv "$backup_dir" "$bundle/backup"
+    cp "$work/standard-tenant.json" "$artifacts/standard-document-restart.json" \
+      "$artifacts/source-storage.json" "$artifacts/mysql-versions.txt" "$bundle/"
+    printf '%s\n' "$ADDP_TEST_MYSQL_STANDARD_PASSWORD" > "$bundle/password"
+    python3 "$HARNESS/scripts/test/standard-document-storage-online.py" seal-transfer \
+      "$bundle" "$recipient_file" "$work/standard-recovery.tar.age"
+    mv "$work/standard-recovery.tar.age" "$artifacts/"
+    (cd "$artifacts" && sha256sum standard-recovery.tar.age) > "$artifacts/ciphertext.sha256"
+    return
+  fi
 
   stage=restore-isolation
   record_standard_progress
@@ -1593,13 +1677,7 @@ standard_document_restore() {
 
   stage=restore-import
   record_standard_progress
-  cat > "$work/restore-target.yml" <<'YAML'
-services:
-  mysql:
-    labels:
-      addp.restore-target: "true"
-YAML
-  fixture_compose+=(-f "$work/restore-target.yml")
+  configure_restore_targets
   fixture up -d --wait --wait-timeout 180 "${external[@]}"
   mysql_target=$(fixture ps -q mysql)
   docker network connect --alias "$ADDP_MYSQL_HOST" "$full_network_id" "$mysql_target"
@@ -1608,16 +1686,6 @@ YAML
     prepare_elasticsearch_fixture "$target"
   fi
   ADDP_DATABASE_DEPLOY_USER="$deployment_db_user" ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_db_password" prepare_mysql_fixture_accounts
-  for schema in system standard; do
-    printf '%s tables=%s\n' "$schema" "$(admin <<<"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$schema'")"
-  done > "$target/pre-import-mysql.txt"
-
-  cat > "$work/restore-object-target.yml" <<'YAML'
-services:
-  rustfs:
-    labels:
-      addp.restore-target: "true"
-YAML
   if [[ "$scoped_restore" == true ]]; then
     mkdir -p -m 700 logs/runtime
     "${infra[@]}" -f "$work/restore-object-target.yml" up -d --no-build --wait --wait-timeout 180 redis rustfs
@@ -1625,10 +1693,21 @@ YAML
     "${infra[@]}" -f "$PWD/dist/compose-release/infra-images.yml" -f "$work/restore-object-target.yml" \
       up -d --no-build --pull never --wait --wait-timeout 180 rustfs
   fi
+  import_standard_backup "$backup_dir" "$target"
+}
+
+import_standard_backup() {
+  local backup_dir=$1 target=$2 schema
+  local mysql_target rustfs_target
+  mysql_target=$(fixture ps -q mysql)
+  for schema in system standard; do
+    printf '%s tables=%s\n' "$schema" "$(admin <<<"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$schema'")"
+  done > "$target/pre-import-mysql.txt"
+
   rustfs_target=$("${infra[@]}" ps -q rustfs)
   standard_storage_identity > "$target/import-storage.json"
   make infra-restore-drill BACKUP_DIR="$backup_dir" RESTORE_MYSQL_CONTAINER="$mysql_target" \
-    RESTORE_RUSTFS_CONTAINER="$rustfs_target" INFRA_BACKUP_PYTHON="$backup_python" | tee "$target/restore-command.txt"
+    RESTORE_RUSTFS_CONTAINER="$rustfs_target" INFRA_BACKUP_PYTHON="$work/standard-object-observer/bin/python" | tee "$target/restore-command.txt"
   stage=restore-start
   record_standard_progress
   if [[ "$scoped_restore" == true ]]; then bash scripts/infra/init-minio.sh </dev/null; fi
@@ -1646,16 +1725,18 @@ YAML
   cmp "$artifacts/mysql-versions.txt" "$target/mysql-versions.txt"
   inspect_runtime "$target/runtime.json"
   standard_storage_identity > "$target/storage.json"
-  python3 - "$artifacts/source-storage.json" "$target/import-storage.json" "$target/storage.json" <<'PYSTORAGE'
+  python3 - "$transfer_stage" "$artifacts/source-storage.json" "$target/import-storage.json" "$target/storage.json" <<'PYSTORAGE'
 import json
 from pathlib import Path
 import sys
 
-source, imported, target = (json.loads(Path(path).read_text()) for path in sys.argv[1:])
+transfer = sys.argv[1] == "import"
+source, imported, target = (json.loads(Path(path).read_text()) for path in sys.argv[2:])
 for service in ("mysql", "rustfs"):
     for key in ("image", "volume", "volume_created_at"):
         assert imported[service][key] == target[service][key], (service, key)
-    assert source[service]["image"] == target[service]["image"], service
+    if not transfer:
+        assert source[service]["image"] == target[service]["image"], service
     assert source[service]["container"] != imported[service]["container"], service
     assert source[service]["container"] != target[service]["container"], service
     assert source[service]["volume_created_at"] != target[service]["volume_created_at"], service
@@ -1673,6 +1754,20 @@ kafka_cdc_observe() (
     --fixture-project "$ADDP_MYSQL_FIXTURE_PROJECT" --mysql "$(fixture ps -q mysql)" --source "$(fixture ps -q cdc-source)" \
     --facts "$ADDP_TEST_MYSQL_CDC_FACTS" --state "$work/kafka-cdc-private.json" --report "$artifacts/kafka-cdc-restart.json"
 )
+
+if [[ "$transfer_stage" == import ]]; then
+  stage=restore-import
+  record_standard_progress
+  mkdir "$artifacts/restored"
+  source scripts/infra/ports.sh
+  addp_infra_verify_container rustfs addp-rustfs
+  python3 -m venv "$work/standard-object-observer"
+  "$work/standard-object-observer/bin/python" -m pip install "$PWD/common-python[infra-minio]"
+  import_standard_backup "$transfer/backup" "$artifacts/restored"
+  stage=complete
+  record_standard_progress
+  exit 0
+fi
 
 stage=runtime
 record_standard_progress

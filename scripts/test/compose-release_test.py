@@ -465,8 +465,10 @@ esac""",
             backup = work / "objects/0"
             backup.write_bytes(content)
             report = dict(mysql_container=source, before=dict(s3_object=original))
-            manifest = dict(format="addp-infra-mysql-rustfs-backup/v1", schemas=["system", "standard"],
-                            buckets=[original["bucket"]], source={"mysql": {"container": source}},
+            manifest = dict(format="addp-infra-mysql-rustfs-backup/v2", schemas=["system", "standard"],
+                            buckets=[original["bucket"]], source={"mysql": {"container": source, "image": "sha256:" + "c" * 64,
+                                    "index": "sha256:" + "d" * 64, "member": "sha256:" + "e" * 64,
+                                    "platform": "linux/arm64"}},
                             objects=[dict(file="objects/0", bucket=original["bucket"], key=key, size=len(content),
                                           sha256=digest, content_type="application/octet-stream")],
                             files={"objects/0": {"size": len(content), "sha256": digest}})
@@ -482,6 +484,42 @@ esac""",
             backup.write_bytes(b"tampered")
             with self.assertRaisesRegex(storage.api.SuiteError, "backup bytes"):
                 storage.verified_standard_backup(work, report)
+
+    def test_standard_encrypted_transfer_accepts_only_expected_regular_members(self):
+        from io import BytesIO
+        import tarfile
+
+        storage = importlib.import_module("scripts.test.standard-document-storage-online")
+
+        def archive(entries):
+            stream = BytesIO()
+            with tarfile.open(fileobj=stream, mode="w") as tar:
+                for name, kind in entries:
+                    member = tarfile.TarInfo(name)
+                    member.type = kind
+                    if kind == tarfile.REGTYPE:
+                        member.size = 4
+                        tar.addfile(member, BytesIO(b"fact"))
+                    else:
+                        member.linkname = "backup/source.env"
+                        tar.addfile(member)
+            stream.seek(0)
+            return stream
+
+        expected = [(name, tarfile.REGTYPE) for name in sorted(storage.TRANSFER_FILES)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage.extract_transfer(archive(expected), root / "valid")
+            self.assertEqual((root / "valid/backup/mysql.sql").read_bytes(), b"fact")
+            for index, negative in enumerate((
+                [("../escape", tarfile.REGTYPE), *expected],
+                [("backup/source.env", tarfile.SYMTYPE), *expected],
+                [expected[0], *expected],
+                expected[:-1],
+            )):
+                with self.assertRaisesRegex(storage.api.SuiteError, "unexpected|incomplete"):
+                    storage.extract_transfer(archive(negative), root / f"negative-{index}")
+            self.assertFalse((root / "escape").exists())
 
     def test_full_logs_distinguishes_completed_request_and_physical_chunks(self):
         observer = importlib.import_module("scripts.test.full-alternative-logs-online")

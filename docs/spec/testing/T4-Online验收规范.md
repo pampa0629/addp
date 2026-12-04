@@ -229,6 +229,22 @@ ADDP_TEST_STANDARD_RESTORE_DISPOSABLE=1 \
 独占 Linux 可用 `--disposable-linux-standard-restore-scoped` 选择正式限定发布。该入口保留原用户和上述两条备份恢复命令，启动 MySQL、Valkey、RustFS，以及 System、Gateway、Meta 和 Standard 所需的限定平台服务。证据范围限于这组进程和一份文档；整套五选型的健康与业务结论沿全量作业取证。
 
 
+跨机验收在源、目标的独占 Linux VM 使用同一产品和编排提交，需安装 `age`。目标生成并保管私钥，只把接收方公钥文件交给源。源输出 `standard-recovery.tar.age`，用已确认的独立渠道校对 `ciphertext.sha256`。目标解密到本轮私有目录，恢复原站点的认证密钥、正式备份与普通用户的验收凭据。传输中仅交付密文，原用户名与文档由备份恢复。
+
+```bash
+# 源，使用目标机器的公钥
+ADDP_TEST_STANDARD_RESTORE_DISPOSABLE=1 bash scripts/test/compose-mysql-platform-online.sh \
+  --export-linux-standard-backup "$PRODUCT_SHA" /绝对路径/源证据目录 /绝对路径/recipient.txt
+
+# 目标，SHA-256 取自已核对的指纹，私钥只在本机使用
+ADDP_TEST_STANDARD_RESTORE_DISPOSABLE=1 bash scripts/test/compose-mysql-platform-online.sh \
+  --import-linux-standard-backup "$PRODUCT_SHA" /绝对路径/目标证据目录 \
+  /绝对路径/standard-recovery.tar.age /绝对路径/identity.txt "$CIPHERTEXT_SHA256"
+```
+
+跨架构的源与目标使用相同的 MySQL 与 RustFS OCI 索引。正式恢复命令校验各自平台的实际成员。限定部署以实际导入卷和 Gateway 下载为验收依据。
+
+
 ## Manager 两张表检索投影跨后端重建
 
 在 `Online MySQL platform` 选择 `manager-search-cutover`，用 `product_commit` 固定完整产品提交。独占 Runner 先准备两种不可变发布清单，再用同一个 MySQL 平台库、同一逻辑索引名和两个独立检索后端。沿原测试租户、两张表和权限发起 Meilisearch 检索，取有效游标并核对旧投递已经终结。正式停服关闭原业务入口，正式发布将同名目标改为 Elasticsearch，验收只使用本机维护入口。

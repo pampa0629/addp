@@ -3,7 +3,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import stat
+import subprocess
 import sys
+import tarfile
 from functools import cache
 from io import BytesIO
 from pathlib import Path
@@ -105,7 +109,7 @@ WHERE d.tenant_id = {tenant} AND d.id = {document} AND r.id = {revision}
 def verified_standard_backup(backup, source):
     manifest = json.loads((backup / "manifest.json").read_text())
     expected = source["before"]["s3_object"]
-    require(manifest["format"] == "addp-infra-mysql-rustfs-backup/v1"
+    require(manifest["format"] == "addp-infra-mysql-rustfs-backup/v2"
             and manifest["schemas"] == ["system", "standard"] and manifest["buckets"] == [expected["bucket"]]
             and manifest["source"]["mysql"]["container"] == source["mysql_container"],
             "formal backup source or scope differs from the business snapshot")
@@ -146,11 +150,13 @@ def mysql_restart(phase, facts_path, container, report_path):
         _, manifest = verified_standard_backup(backup, report)
         storage = json.loads((report_path.parent / "source-storage.json").read_text())
         for name in ("mysql", "rustfs"):
-            require(manifest["source"][name] == {k: storage[name][k] for k in ("container", "image")},
+            require(all(manifest["source"][name][k] == storage[name][k] for k in ("container", "image")),
                     "formal backup selected another source " + name)
         original = report["before"]["s3_object"]
         report.update(phase="backed_up", object_backup={key: original[key] for key in ("bucket", "key", "bytes", "sha256")},
-                      mysql_backup=manifest["files"]["mysql.sql"], backup_format=manifest["format"])
+                      mysql_backup=manifest["files"]["mysql.sql"], backup_format=manifest["format"],
+                      source_release_members={name: {k: info[k] for k in ("index", "member", "platform")}
+                                              for name, info in manifest["source"].items()})
         report_path.write_text(json.dumps(report) + "\n")
         return
     facts = json.loads(facts_path.read_text())
@@ -227,6 +233,67 @@ SELECT (SELECT COUNT(*) FROM standard.documents WHERE tenant_id = {tenant} AND i
         report_path.write_text(json.dumps(report) + "\n")
 
 
+# This handoff carries one document and its original User plus a verified site backup.
+TRANSFER_FILES = {"backup/manifest.json", "backup/mysql.sql", "backup/source.env", "backup/objects/0",
+                  "standard-tenant.json", "password", "standard-document-restart.json", "source-storage.json",
+                  "mysql-versions.txt"}
+
+
+def seal_transfer(bundle, recipient_file, output):
+    recipient = recipient_file.read_text().strip()
+    require(re.fullmatch(r"age1[0-9a-z]+", recipient), "one native age recipient is required")
+    require(not output.exists(), "handoff output exists")
+    process = subprocess.Popen(["age", "--encrypt", "-r", recipient, "-o", str(output)], stdin=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=process.stdin, mode="w|") as archive:
+            for name in sorted(TRANSFER_FILES):
+                item = bundle / name
+                require(not item.is_symlink() and item.is_file(), "handoff file is missing or unsafe")
+                archive.add(item, arcname=name, recursive=False)
+        process.stdin.close()
+        require(process.wait(timeout=120) == 0, "age encryption failed")
+        output.chmod(0o600)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        if process.returncode:
+            output.unlink(missing_ok=True)
+
+
+def extract_transfer(archive, bundle):
+    seen = set()
+    with tarfile.open(fileobj=archive, mode="r|") as source:
+        for member in source:
+            require(member.name in TRANSFER_FILES and member.name not in seen and member.isfile(),
+                    "unexpected archive member")
+            item = bundle / member.name
+            item.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with source.extractfile(member) as file, item.open("xb") as output:
+                shutil.copyfileobj(file, output)
+            seen.add(member.name)
+    require(seen == TRANSFER_FILES, "handoff archive is incomplete")
+
+
+def open_transfer(ciphertext, identity, expected_sha, bundle):
+    require(re.fullmatch(r"[a-f0-9]{64}", expected_sha), "invalid expected ciphertext SHA-256")
+    identity_stat = identity.lstat()
+    require(stat.S_ISREG(identity_stat.st_mode) and identity_stat.st_uid == os.getuid()
+            and not identity_stat.st_mode & 0o077, "age identity must be a private file owned by the operator")
+    with ciphertext.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == expected_sha, "ciphertext SHA-256 differs")
+        stream.seek(0)
+        process = subprocess.Popen(["age", "--decrypt", "-i", str(identity)], stdin=stream, stdout=subprocess.PIPE)
+        try:
+            bundle.mkdir(mode=0o700)
+            extract_transfer(process.stdout, bundle)
+            require(process.wait(timeout=120) == 0, "age decryption failed")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
 def main():
     tenant = int(os.environ["ADDP_ONLINE_TEST_TENANT_ID"])
     foreign_tenant = int(os.environ["ADDP_ONLINE_STANDARD_FOREIGN_TENANT_ID"])
@@ -288,6 +355,12 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] in {"seed", "verify", "backup"}:
         mysql_restart(sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+    elif len(sys.argv) == 5 and sys.argv[1] == "seal-transfer":
+        os.umask(0o077)
+        seal_transfer(*map(Path, sys.argv[2:]))
+    elif len(sys.argv) == 6 and sys.argv[1] == "open-transfer":
+        os.umask(0o077)
+        open_transfer(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5]))
     elif len(sys.argv) == 1:
         main()
     else:
