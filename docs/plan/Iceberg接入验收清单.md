@@ -129,6 +129,12 @@ Iceberg 表撤权后的下一页及 DuckDB、Spark 新查询也通过拒绝断�
 
 普通用户使用同一张 Manager 浏览器资源票据读取同一 GeoParquet DataItem 的 GeoJSON 快显，核对 `FeatureCollection` 的指纹、两个要素 ID 和坐标。精确 Grant 撤销后先核对 System 当前裁决，再用原票据请求相同目标。验收要求拒绝响应且不交付 `features`，相邻独立授权对象继续可读，同轮回归已经接入复核的内容出口。
 
+[首轮 Hosted 47309555264](https://github.com/pampa0629/addp/actions/runs/47309555264/job/144961119984) 验证 `bae5e5650`，终止于 DuckDB 后端构建的 Go 依赖解析，尚未执行浏览器断言。以相同源码、Go 1.24.7 和 Linux x86-64 目标复现只读依赖解析失败。该版本的共享执行库直接引入 MySQL 建连包。后续 `518f7c98f` 改用通用数据库能力接口，包含该提交的主线通过相同依赖检查。首轮专用资源清理通过，Infra 零残留。[清理回执](https://github.com/pampa0629/addp/actions/runs/47309555264/artifacts/15831502896)
+
+**GeoJSON 快显撤权验收失败。** [Hosted 47317433761](https://github.com/pampa0629/addp/actions/runs/47317433761/job/144987968600) 验证提交 `995bfe2c1`。Meta 深扫 `110fb92b-f632-4eb3-b9c4-adcdc44427ac` 登记 DataItem `6`。有 Grant 时返回 HTTP 200 及两个预期点，响应指纹与同一 Meta DataItem 一致。管理员撤销精确 Grant `d1e3f403-b456-4a1e-aa7c-256ef5c8ad52` 后，System 当前源授权返回 HTTP 403。同一张票据请求同一项的 GeoJSON 仍返回 HTTP 200，相同指纹、两个要素 ID 和坐标均通过样本比对。
+
+同轮 FlatGeobuf 快显、原件下载、整文件流及 Range 请求在撤权后均返回 HTTP 403。相邻文件持有独立 Grant，同票据请求其 Range 仍返回 HTTP 206 和预期的 4 个字节。Iceberg 下一页及 DuckDB、Spark 新查询的撤权断言通过。GeoJSON 断言使本轮 Hosted 失败，专用资源清理通过，Infra 零残留。后续让 GeoJSON 复用同一精确项内容复核后，再用原票据重验。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47317433761/artifacts/15837790927)
+
 #### 前序实测记录
 
 首轮 [Hosted 47002632957](https://github.com/pampa0629/addp/actions/runs/47002632957/job/143899147732) 已通过身份夹具和 Runner 准入检查。Infra 的集中日志组件未就绪，作业在创建 warehouse 前退出，浏览器断言均未执行。退出回执记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
