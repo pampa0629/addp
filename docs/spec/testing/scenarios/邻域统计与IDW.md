@@ -131,13 +131,15 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 136＋576＝712 全检／52 物理调用，核实际三层 nearest 概览。留 16 原 COG、大小／SHA、首败与退出；Hosted 限固定证据。
 
+**固定 Hosted 复验通过。** 业务与编排 `4aa64e2e62ee8096ccbdd59772551e4c2a2037c5`，attempt 1，业务 233.017 秒，门禁 233.052／600 秒。普通用户原 12 项权限完成 16 条 COG 保存链、36 次双语准确拒绝（入口 16、节点 20）、712 次成果全检和 52 次物理调用。独立复读 16 原 COG，核全部 4,276,560 个基础像元、1,394,736 个概览像元及掩膜、完整仿射、CRS、三方大小与四组实存对照。16 次精确扫描、当次执行输入血缘及 22 笔逐笔撤权已核，缓存及基础设施零残留。[固定 Job](https://github.com/pampa0629/addp/actions/runs/47306199589/job/144949735481) · [原始 ZIP](https://github.com/pampa0629/addp/actions/runs/47306199589/artifacts/15828781068)，SHA-256 `0a499540f4cfdb1d7a105b7bc8df8264b86ac9ba785cea54b2eca7ef8f6c8c3c`。
+
 固定 `2ea1cb340` 的本地 Native 已生成并归档 16 份 COG。按实际源第二波段、mask 和 alpha 独立重算 4,276,560 个基础像元，四组实物对照 P0／min、P100／max、3×3 和 5×5 的 P50／median 均精确一致。原件 ZIP SHA-256 为 `a78007b0269e23d7c4fc0d9acf2deb7a27e0c296b497df4032990beea8a422e3`。
 
 固定 `14b74ede0` 的普通用户 Hosted 首跑失败，业务耗时 95.989 秒。前 14 条保存链完成。第 15 件无定位成果 `unlocated.cog.tif` 已写入并自动扫描，Meta 校验报 `capabilities must be an object`。第 16 条全无效链及 36 次双语拒绝均未执行，712 次成果全检尚未完成。[原作业](https://github.com/pampa0629/addp/actions/runs/46925720109/job/143619850019)
 
 归档中 15 份 COG 的原字节大小与 SHA-256 均符合清单。独立复核 4,009,275 个基础像元、1,307,565 个概览像元及对应掩膜、六项仿射与 CRS，四组实物对照均精确相等。15 件的内部血缘与公开投影均对应当次执行、实际输入和保存目标。普通账号保有 12 项权限，6 个源和 15 个成果的 21 笔临时授权均已撤销并复核不可见，清理零残留。[原始 ZIP](https://github.com/pampa0629/addp/actions/runs/46925720109/artifacts/15634968984) 的 SHA-256 为 `4ab85abeb8c2b79927f4c55aae2384515319aff7523c0c75496274784336f519`。
 
-修复提交 `4aa64e2e6` 允许无定位成果省略空的 `capabilities`，仍拒绝显式非法类型或虚构空间定位。自然 CI 的登记 160 项及十套受影响的准备测试均通过，包括邻域单百分位 33 项、像元数阈值筛除 31 项及对应的 Go 身份检查。共享作业触及 10 分钟上限，终态为取消；修复后的业务验收仍待完整 Hosted 原件。[固定 CI 原日志](https://github.com/pampa0629/addp/actions/runs/46927806143/job/143627536943) 同提交的 [Linux GeoPython 作业](https://github.com/pampa0629/addp/actions/runs/46927806143/job/143627537079)完成无筛选全量测试，22,162 项通过、141 条警告，耗时 1,594.87 秒。独立 NetCDF 专项 109 项通过、8 条警告，耗时 28.40 秒。
+修复提交 `4aa64e2e6` 允许无定位成果省略空的 `capabilities`，仍拒绝显式非法类型或虚构空间定位。自然 CI 的登记 160 项及十套受影响的准备测试均通过，包括邻域单百分位 33 项、像元数阈值筛除 31 项及对应的 Go 身份检查。共享作业触及 10 分钟上限，终态为取消。[固定 CI 原日志](https://github.com/pampa0629/addp/actions/runs/46927806143/job/143627536943) 同提交的 [Linux GeoPython 作业](https://github.com/pampa0629/addp/actions/runs/46927806143/job/143627537079)完成无筛选全量测试，22,162 项通过、141 条警告，耗时 1,594.87 秒。独立 NetCDF 专项 109 项通过、8 条警告，耗时 28.40 秒。
 
 ## 邻域多百分位独立保存验收
 
