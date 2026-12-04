@@ -24,6 +24,7 @@ NEIGHBOR = f"{BUCKET}/warehouse-neighbor/sales.parquet"
 NEIGHBOR_GRANT = "neighbor-grant.json"
 GEOPARQUET = "geo/points.parquet"
 GEOPARQUET_GRANT = "geoparquet-grant.json"
+GEOPARQUET_METADATA_GRANT = "geoparquet-metadata-grant.json"
 SINGLE_FILES = {"warehouse-neighbor/customers.parquet", "warehouse-neighbor/sales.parquet"}
 DATASET = "parquet-dataset"
 PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
@@ -241,16 +242,22 @@ def expect_hidden_preview(user, locator):
     return reply.status
 
 
-def grant_read(admin, user, engine, recipient, target, facts, *, file="grant.json"):
+def issue_item_grant(admin, engine, recipient, target, facts, *, action, file):
     command = str(uuid.uuid4())
-    user.request("POST", CHECK_PATH, (403,), {"targets": [target]})
     body = {"request_id": command, "catalog_path": target, "item_fingerprint": facts["item_fingerprint"],
             "expected_boundary_hash": facts["boundary_hash"], "recipient_type": "user", "recipient_id": recipient,
-            "action": "read", "expiry_mode": "until_revoked", "reason": "Disposable Iceberg browser acceptance"}
+            "action": action, "expiry_mode": "until_revoked", "reason": "Disposable Iceberg browser acceptance"}
     write(file, {"engine": engine, "request": command, "target": target})
     receipt = admin.request("POST", f"/api/v1/system/engines/{engine}/access_grants", (201,), body).payload
     check(receipt["request_id"] == command and receipt["recipient_id"] == recipient and
+          receipt["action"] == action and receipt["item_fingerprint"] == facts["item_fingerprint"] and
           receipt["boundary_hash"] == facts["boundary_hash"], "grant receipt mismatch")
+    return command
+
+
+def grant_read(admin, user, engine, recipient, target, facts, *, file="grant.json"):
+    user.request("POST", CHECK_PATH, (403,), {"targets": [target]})
+    command = issue_item_grant(admin, engine, recipient, target, facts, action="read", file=file)
     user.request("POST", CHECK_PATH, (200,), {"targets": [target]})
     return command
 
@@ -327,7 +334,10 @@ def prepare_geoparquet():
     check(facts["full_name"] == full_name and facts["basis_state"] == "complete" and
           facts["native_object_format"] == "parquet" and facts["boundary"]["layout"] == "single",
           "expected the scanned single GeoParquet DataItem")
-    grant = grant_read(admin, user, store, draft["recipient"], facts["boundary"]["native_target"], facts, file=GEOPARQUET_GRANT)
+    target = facts["boundary"]["native_target"]
+    metadata_grant = issue_item_grant(admin, store, draft["recipient"], target, facts,
+                                      action="metadata_read", file=GEOPARQUET_METADATA_GRANT)
+    grant = grant_read(admin, user, store, draft["recipient"], target, facts, file=GEOPARQUET_GRANT)
     item = API.find_item(user, store, full_name, "object")
     check(item["fingerprint"] == fp, "GeoParquet DataItem identity mismatch")
     locator = f"addp://engine/{store}/path/{full_name}?type=object&item_id={item['id']}"
@@ -340,10 +350,10 @@ def prepare_geoparquet():
     neighbor = API.find_item(user, store, NEIGHBOR, "object")
     check(neighbor["fingerprint"] == draft["source"]["neighbors"][NEIGHBOR], "download control DataItem identity changed")
     neighbor_locator = f"addp://engine/{store}/path/{NEIGHBOR}?type=object&item_id={neighbor['id']}"
-    write("geoparquet-case.json", {**read("geoparquet-source.json"), "locator": locator, "item_id": item["id"],
+    write("geoparquet-case.json", {**read("geoparquet-source.json"), "engine_id": store, "locator": locator, "item_id": item["id"],
                                   "storage_ref": full_name, "neighbor_storage_ref": NEIGHBOR,
                                   "fingerprint": fp, "grant": grant, "map_url": map_url, "scan": read("parquet-scan.json")["minio_scan"],
-                                  "neighbor_locator": neighbor_locator})
+                                  "metadata_grant": metadata_grant, "neighbor_locator": neighbor_locator})
 
 
 def revoke(*, cleanup=False, file="grant.json"):
@@ -354,8 +364,33 @@ def revoke(*, cleanup=False, file="grant.json"):
     if not cleanup:
         check(result.payload["request_id"] == grant["request"] and result.payload.get("revoked_request_ids") == [grant["request"]],
               "missing revocation receipt")
-        client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN").request("POST", CHECK_PATH, (403,), {"targets": [grant["target"]]})
+        observed = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN").request(
+            "POST", CHECK_PATH, (403,), {"targets": [grant["target"]]}).status
     private(file).unlink()
+    if not cleanup:
+        return observed
+
+
+def revoke_geoparquet_read():
+    read_grant = read(GEOPARQUET_GRANT)
+    metadata_grant = read(GEOPARQUET_METADATA_GRANT)
+    check(read_grant["engine"] == metadata_grant["engine"] and read_grant["target"] == metadata_grant["target"],
+          "both Grants must address the same scanned GeoParquet DataItem")
+    system_status = revoke(file=GEOPARQUET_GRANT)
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    sample = read("geoparquet-case.json")
+    query = urlencode({"recipient_type": "user", "recipient_id": read("cutover.json")["recipient"],
+                       "catalog_path": json.dumps(metadata_grant["target"])})
+    result = admin.request("GET", f"/api/v1/system/engines/{metadata_grant['engine']}/access_grants/history?{query}", (200,)).payload
+    grants = {row["request_id"]: row for row in result["data"]}
+    expected = {"metadata_read": metadata_grant["request"], "read": read_grant["request"]}
+    check(set(grants) == set(expected.values()), "expected two exact GeoParquet Grants in history")
+    for action, request in expected.items():
+        row = grants[request]
+        check(row["action"] == action and row["item_fingerprint"] == sample["fingerprint"] and
+              (row["revocation"] is None) == (action == "metadata_read"), "unexpected GeoParquet Grant status after revoke")
+    write("geoparquet-revocation.json", {"metadata_grant": metadata_grant["request"],
+                                         "revoked_grant": read_grant["request"], "system_after_revoke_http": system_status})
 
 
 def main():
@@ -379,7 +414,7 @@ def main():
     elif mode == "complete-binding":
         complete_binding(int(sys.argv[2]))
     elif mode == "cleanup":
-        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT):
+        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT):
             if private(file).is_file():
                 revoke(cleanup=True, file=file)
     elif mode == "revoke":
@@ -387,7 +422,7 @@ def main():
     elif mode == "prepare-geoparquet":
         prepare_geoparquet()
     elif mode == "revoke-geoparquet":
-        revoke(file=GEOPARQUET_GRANT)
+        revoke_geoparquet_read()
     elif mode == "browser":
         spark = import_module("scripts.test.spark-online-evidence")
         master = "http://127.0.0.1:18080"
@@ -407,6 +442,8 @@ def main():
               "GeoParquet storage stream withdrawal assertion failed; see sanitized browser receipt")
         check(receipt["geoparquet_ticket"]["geojson"]["result"] == "passed",
               "GeoParquet GeoJSON withdrawal assertion failed; see sanitized browser receipt")
+        check(receipt["geoparquet_ticket"]["metadata_only"]["result"] == "passed",
+              "GeoParquet metadata-only assertion failed; see sanitized browser receipt")
     else:
         raise ValueError("unknown Iceberg fixture operation")
 

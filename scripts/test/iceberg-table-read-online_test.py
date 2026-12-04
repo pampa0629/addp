@@ -39,7 +39,8 @@ class IcebergHostedTest(unittest.TestCase):
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
                                             "geoparquet_ticket": {"result": "passed", "storage_stream": {"result": "passed"},
-                                                                  "geojson": {"result": "passed"}}}))
+                                                                  "geojson": {"result": "passed"},
+                                                                  "metadata_only": {"result": "passed"}}}))
 
             def browser(*args, **kwargs):
                 print("1 passed")
@@ -53,6 +54,37 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(report, json.loads(evidence.read_text()))
             self.assertEqual(report["spark"], {"rows": 41, "application_id": app["id"]})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
+
+    def test_geoparquet_revoke_keeps_the_exact_metadata_grant(self):
+        target = {"engine_id": 3}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            runner.write(runner.GEOPARQUET_GRANT, {"engine": 3, "request": "read-grant", "target": target})
+            runner.write(runner.GEOPARQUET_METADATA_GRANT, {"engine": 3, "request": "metadata-grant", "target": target})
+            runner.write("cutover.json", {"recipient": "16"})
+            runner.write("geoparquet-case.json", {"fingerprint": "geo-item"})
+            records = [
+                {"request_id": "read-grant", "item_fingerprint": "geo-item", "action": "read", "revocation": {}},
+                {"request_id": "metadata-grant", "item_fingerprint": "geo-item", "action": "metadata_read", "revocation": None},
+            ]
+
+            def request(method, path, expected, body=None):
+                if path.endswith("/read-grant/revoke"):
+                    self.assertEqual((method, expected), ("POST", (200,)))
+                    return SimpleNamespace(payload={"request_id": "read-grant", "revoked_request_ids": ["read-grant"]})
+                if path == runner.CHECK_PATH:
+                    self.assertEqual((method, expected, body), ("POST", (403,), {"targets": [target]}))
+                    return SimpleNamespace(status=403)
+                self.assertTrue(path.startswith("/api/v1/system/engines/3/access_grants/history?"))
+                self.assertEqual((method, expected), ("GET", (200,)))
+                return SimpleNamespace(payload={"data": records})
+
+            with patch.object(runner, "client", return_value=SimpleNamespace(request=request)):
+                runner.revoke_geoparquet_read()
+            self.assertFalse(runner.private(runner.GEOPARQUET_GRANT).is_file())
+            self.assertTrue(runner.private(runner.GEOPARQUET_METADATA_GRANT).is_file())
+            self.assertEqual(runner.read("geoparquet-revocation.json"), {
+                "metadata_grant": "metadata-grant", "revoked_grant": "read-grant", "system_after_revoke_http": 403,
+            })
 
     def test_scan_rejects_any_extra_storage_data_item(self):
         bucket = runner.BUCKET
