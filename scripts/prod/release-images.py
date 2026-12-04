@@ -151,6 +151,8 @@ def compose_model(project, env, override=None):
             return {}
         source = "scripts/prod/system-meta-gateway.yml"
     command = ["docker", "compose", "-f", source]
+    if selection(env)["ADDP_DEPLOYMENT_SCOPE"] == "full" and project in ("infra", "platform"):
+        command += ["-f", f"scripts/prod/connect-{project}.yml"]
     if project == "platform" and selection(env)["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
         command += ["-f", "scripts/prod/platform-elasticsearch.yml"]
     if project == "infra" and selection(env)["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
@@ -174,7 +176,8 @@ def compose_model(project, env, override=None):
 
 def compose_inputs():
     paths = set(COMPOSE_FILES.values())
-    paths.update(("scripts/infra/traces-platform.yml", "scripts/prod/geopython-metrics.yml"))
+    paths.update(("scripts/infra/traces-platform.yml", "scripts/prod/geopython-metrics.yml",
+                  "scripts/prod/connect-infra.yml", "scripts/prod/connect-platform.yml"))
     pending = list(paths)
     while pending:
         name = pending.pop()
@@ -237,6 +240,8 @@ def inspect_image(reference, platform, env):
 
 def owned_image(project, service, definition, env, registrations):
     if project == "infra":
+        if service == "kafka-connect":
+            return "infra-connect"
         if service in ("minio", "runtime-log-store-init", "trace-store-init"):
             return "infra-minio"
         if service in ("runtime-log-pruner", "runtime-log-observer"):

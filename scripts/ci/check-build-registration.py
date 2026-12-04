@@ -115,6 +115,8 @@ def compiled_binary_name(service: str) -> str:
 
 def image_build_definition(service: str, directory: str) -> tuple[str, str | None, str | None]:
     """返回构建定义、预编译二进制名和 Docker build context。"""
+    if service == "infra-connect":
+        return "transfer/connect/Dockerfile", None, "transfer/connect"
     if service in {"infra-minio", "infra-postgres", "runtime-log"}:
         name = {"infra-minio": "minio", "infra-postgres": "postgres", "runtime-log": "runtime-log"}[service]
         context = "." if service == "runtime-log" else "scripts/infra"

@@ -1,0 +1,15 @@
+services:
+  system-backend:
+    environment:
+      SYSTEM_CDC_SOURCE_SIGNING_KEY_FILE: /run/addp-cdc-source/cdc-source-private.pem
+    volumes:
+      - ./.dev-state/connect-access/system:/run/addp-cdc-source:ro
+  transfer-backend:
+    environment:
+      KAFKA_CONNECT_URL: https://kafka-connect:8083
+      KAFKA_CONNECT_USERNAME: addp-transfer
+      KAFKA_CONNECT_PASSWORD: ""
+      KAFKA_CONNECT_PASSWORD_FILE: /run/addp-connect/password
+      KAFKA_CONNECT_CA_FILE: /run/addp-connect/ca.pem
+    volumes:
+      - ./.dev-state/connect-access/transfer:/run/addp-connect:ro

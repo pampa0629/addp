@@ -1,0 +1,18 @@
+services:
+  kafka-connect:
+    environment:
+      CONNECT_CONNECT_PROTOCOL: sessioned
+      CONNECT_LISTENERS: https://0.0.0.0:8083
+      CONNECT_REST_ADVERTISED_LISTENER: https
+      CONNECT_REST_EXTENSION_CLASSES: io.addp.cdc.ConnectManagementAccess
+      CONNECT_ADDP_CDC_SOURCE_PUBLIC_KEY_FILE: /run/addp-connect/cdc-source-public.pem
+      CONNECT_LISTENERS_HTTPS_SSL_KEYSTORE_TYPE: PKCS12
+      CONNECT_LISTENERS_HTTPS_SSL_KEYSTORE_LOCATION: /run/addp-connect/keystore.p12
+      CONNECT_LISTENERS_HTTPS_SSL_TRUSTSTORE_TYPE: PKCS12
+      KAFKA_OPTS: >-
+        -javaagent:/kafka/libs/jolokia-jvm-1.7.2.jar=port=8778,host=0.0.0.0,policyLocation=file:/etc/addp/jolokia-access.xml
+        -Djava.security.auth.login.config=/run/addp-connect/login.conf
+    volumes:
+      - ./.dev-state/connect-access/server:/run/addp-connect:ro
+    healthcheck:
+      test: [CMD, curl, -fsS, --cacert, /run/addp-connect/ca.pem, --netrc-file, /run/addp-connect/health.netrc, 'https://localhost:8083/connectors']

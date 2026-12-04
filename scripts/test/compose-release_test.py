@@ -1171,7 +1171,8 @@ class ReleaseVerificationTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.root_patch = patch.object(release, "ROOT", self.root)
         self.root_patch.start()
-        for name in (*release.COMPOSE_FILES.values(), "scripts/infra/traces-platform.yml", "scripts/prod/geopython-metrics.yml"):
+        for name in (*release.COMPOSE_FILES.values(), "scripts/infra/traces-platform.yml", "scripts/prod/geopython-metrics.yml",
+                     "scripts/prod/connect-infra.yml", "scripts/prod/connect-platform.yml"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("services: {}\n")
@@ -1372,6 +1373,26 @@ docker() {
 
 
 class RuntimeSelectionTest(unittest.TestCase):
+    def test_full_connect_release_scopes_private_material(self):
+        env = release.release_environment(
+            dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full"), "fixture", "fixture.example", "linux/amd64")
+        infra = release.compose_model("infra", env)
+        platform = release.compose_model("platform", env)
+        connect = infra["kafka-connect"]
+        self.assertEqual(release.owned_image("infra", "kafka-connect", connect, env, {}), "infra-connect")
+        self.assertEqual(connect["environment"]["CONNECT_REST_EXTENSION_CLASSES"], "io.addp.cdc.ConnectManagementAccess")
+        self.assertEqual(connect["environment"]["CONNECT_LISTENERS"], "https://0.0.0.0:8083")
+        self.assertEqual(platform["transfer-backend"]["environment"]["KAFKA_CONNECT_URL"], "https://kafka-connect:8083")
+        mounts = {
+            name: {Path(volume["source"]).name for volume in service.get("volumes", [])
+                   if "connect-access" in volume.get("source", "")}
+            for name, service in {"kafka-connect": connect, **platform}.items()
+        }
+        self.assertEqual({name: paths for name, paths in mounts.items() if paths}, {
+            "kafka-connect": {"server"}, "system-backend": {"system"}, "transfer-backend": {"transfer"},
+        })
+
+
     def test_develop_admission_redis_credentials_in_rendered_services(self):
         scoped = "isolated-admission-subscriber"
         default = "isolated-platform-redis"

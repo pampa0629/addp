@@ -61,6 +61,8 @@ type Config struct {
 	KafkaConnectMetricsURL             string
 	KafkaConnectUsername               string
 	KafkaConnectPassword               string
+	KafkaConnectCAFile                 string
+	KafkaConnectPasswordFile           string
 	KafkaConnectTimeout                time.Duration
 	KafkaConnectLoopbackHost           string
 	KafkaConnectBootstrapServers       string
@@ -117,6 +119,8 @@ func LoadControlPlane() *Config {
 	cfg.MessageAdmin = message.FromEnvironment(commonConfig.GetEnv("INFRA_KAFKA_ADMIN_USERNAME", "admin"), commonConfig.GetEnv("INFRA_KAFKA_ADMIN_PASSWORD", "addp_kafka_admin"))
 	cfg.KafkaConnectUsername = commonConfig.GetEnv("KAFKA_CONNECT_USERNAME", "")
 	cfg.KafkaConnectPassword = commonConfig.GetEnv("KAFKA_CONNECT_PASSWORD", "")
+	cfg.KafkaConnectCAFile = commonConfig.GetEnv("KAFKA_CONNECT_CA_FILE", "")
+	cfg.KafkaConnectPasswordFile = commonConfig.GetEnv("KAFKA_CONNECT_PASSWORD_FILE", "")
 	cfg.KafkaConnectKafkaPassword = commonConfig.GetEnv("INFRA_KAFKA_CONNECT_PASSWORD", "addp_kafka_connect")
 	return cfg
 }

@@ -3,8 +3,11 @@ package capture
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -89,5 +92,36 @@ func TestOracleCaptureSCNRequiresOneStringOffset(t *testing.T) {
 		if _, err := oracleCaptureSCN(invalid); err == nil {
 			t.Fatalf("oracleCaptureSCN(%#v) succeeded", invalid)
 		}
+	}
+}
+
+func TestConnectDeploymentTrustUsesOnlyItsDedicatedIdentity(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, secret, ok := r.BasicAuth()
+		if !ok || user != "addp-transfer" || secret != "control-fixture" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"connector":{"state":"STOPPED"}}`))
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	password := filepath.Join(dir, "password")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(password, []byte("control-fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	connect, err := NewConnectClient(server.URL, "", "addp-transfer", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connect.ConfigureDeploymentTrust(ca, password); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := connect.Status(t.Context(), "capture"); err != nil || status.ConnectorState != "STOPPED" {
+		t.Fatalf("trusted Connect status: %+v, %v", status, err)
 	}
 }
