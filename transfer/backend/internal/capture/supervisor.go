@@ -223,7 +223,7 @@ func (s *Supervisor) Resume(ctx context.Context, task *models.TransferTask) erro
 	if err != nil {
 		return err
 	}
-	if status.ConnectorState == "PAUSED" {
+	if status.ConnectorState == "PAUSED" || status.ConnectorState == "STOPPED" {
 		if _, err := s.resolveAndProbeSource(ctx, resource); err != nil {
 			return err
 		}

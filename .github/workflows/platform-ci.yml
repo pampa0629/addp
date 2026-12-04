@@ -480,6 +480,9 @@ jobs:
       - name: Verify the CDC source lease with the JVM receiver
         run: make test-transfer-cdc-source-guard
 
+      - name: Verify Connect management access and PostgreSQL capture stop
+        run: make test-transfer-connect-management
+
       - name: Summarize Go workspace gate
         if: always()
         uses: ./.github/actions/ci-gate-summary

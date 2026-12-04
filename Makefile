@@ -1403,6 +1403,10 @@ test-transfer-cdc-source-guard: ## 以真实 JVM 验证 CDC 签名、连接截�
 	javac --release 17 -d "$$classes" transfer/connect/src/io/addp/cdc/*.java transfer/connect/test/SourceLeaseProbe.java; \
 	cd system/backend && ADDP_TEST_CDC_CONNECT_CLASSPATH="$$classes" go test -count=1 -run '^TestCDCSourceConnectReceiver$$' ./internal/api
 
+.PHONY: test-transfer-connect-management
+test-transfer-connect-management: ## 用独占 Connect 和 PostgreSQL 验证运维停采与连接权限
+	@bash scripts/test/transfer-connect-management-gate.sh
+
 test-transfer-continuous-online-runner: test-transfer-cdc-source-guard ## 验证连续任务 Hosted 生命周期、业务事实、事件与故障安全契约
 	@node --check --input-type=module < console/frontend/e2e/online/continuous-execution-events.spec.js
 	@bash -n business/scripts/online-continuous-fixture.sh scripts/test/online-hosted-continuous-gate.sh

@@ -50,12 +50,14 @@ func TestCaptureSupervisorStartPauseResumeStopLifecycle(t *testing.T) {
 	if connect.pauseCalls != 0 {
 		t.Fatalf("Pause called Kafka Connect pause %d times; CDC pause must keep capture running", connect.pauseCalls)
 	}
-	connect.state = "PAUSED"
-	if err := supervisor.Resume(context.Background(), task); err != nil {
-		t.Fatal(err)
-	}
-	if connect.resumeCalls != 1 {
-		t.Fatalf("resume calls = %d", connect.resumeCalls)
+	for i, state := range []string{"PAUSED", "STOPPED"} {
+		connect.state = state
+		if err := supervisor.Resume(context.Background(), task); err != nil {
+			t.Fatalf("resume from %s: %v", state, err)
+		}
+		if connect.resumeCalls != i+1 {
+			t.Fatalf("resume from %s: calls=%d", state, connect.resumeCalls)
+		}
 	}
 	if store.historyCalls != 0 || store.pruneCalls != 0 {
 		t.Fatal("controls published periodic history")

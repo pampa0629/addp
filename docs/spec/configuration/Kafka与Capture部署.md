@@ -83,6 +83,10 @@ Transfer 控制面读取 Broker 管理凭据、Connect 的 Broker 身份和 REST
 
 凭据分别由 infra admin、Kafka Connect 和 Transfer consumer 使用，不复用业务 Kafka Engine 凭据。`INFRA_KAFKA_SASL_MECHANISM` 固定为部署级 `scram-sha-256`，由 Infra admin、Connect、Transfer continuous 和 DLQ 共同消费，禁止进入用户任务配置。
 
+### Connect 管理权限
+
+Transfer 控制面使用独立身份管理 Connector 配置、启动和恢复。运维使用独立身份查看 ADDP CDC Connector 的运行状态，必要时停止源采集。停止会释放采集任务的源库连接并保留位点和 Connector 配置，恢复仍由 Transfer 核验源授权后执行。运维状态只返回 Connector 和任务的状态，不包含配置、错误堆栈和数据库连接信息。Connect 节点之间的内部请求使用 Kafka Connect 的会话签名校验。权限扩展由 `make test-transfer-connect-management` 在独占 Connect、Redpanda 和 PostgreSQL 验证。生产单机与 HA 的扩展装配、管理链路 TLS 和凭据分发尚待验收。
+
 ### 开发与生产部署
 
 正式单机开发 Compose 仅在本机和 Docker 网络使用 `SASL_PLAINTEXT/SCRAM-SHA-256`；生产 HA profile 必须使用 `SASL_SSL`，固定 `write.caching=false`、Connect producer `acks=all`、10 秒 scheduled rebalance delay，并使用 `19092/19093/19094` 三个本地 external listener。broker service/container/DNS 固定为 `redpanda`/`addp-redpanda`/`redpanda:29092`，一次性 `redpanda-init` 使用同一 Redpanda 镜像内置的 `rpk` 初始化 SCRAM 用户、Connect internal topics 和 ACL。选择 Redpanda 时只运行该产品的 broker 与初始化容器。拓扑参数与 Redpanda 原生健康观测只存在于部署/认证层。
