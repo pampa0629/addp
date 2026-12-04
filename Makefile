@@ -1450,7 +1450,7 @@ test-pg-authorization-online-runner: test-online-registration-unit test-online-d
 
 .PHONY: test-dameng-source-grants-local test-dameng-source-grants-runner
 test-dameng-source-grants-local: ## 在本机 ARM64 Docker 运行达梦隔离授权跨服务技术验收
-	@python3 -m scripts.test.dameng-source-grants-local-gate
+	@python3 -m scripts.test.dameng-source-grants-local-gate --commit "$(or $(DAMENG_LOCAL_COMMIT),HEAD)"
 
 test-dameng-source-grants-runner: ## 离线验证 DM8 源端 SQL 取证与逐表授权验收
 	@python3 -m unittest -v scripts/test/dameng-source-grants-online_test.py
