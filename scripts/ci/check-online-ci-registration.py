@@ -199,15 +199,22 @@ def make_target_commands(makefile: str, target: str, visited: set[str] | None = 
 
 
 
+@lru_cache(maxsize=16)
+def online_make_test_closure(source: str) -> str:
+    """Reuse inspection of identical source content within this process."""
+    first = re.search(r"(?m)^(test-[a-z0-9-]+):", source)
+    if first is None:
+        return ""
+    root = "test-online-runner" if re.search(r"(?m)^test-online-runner:", source) else first.group(1)
+    return make_target_commands(source, root)
+
+
 def source_contract_contains(source: str, fragment: str, repository: Path | None = None) -> bool:
     """Make owner calls assert dependency reachability, independent of Make syntax."""
     owner = re.fullmatch(r"\s*@?\$\(MAKE\)\s+(test-[a-z0-9-]+)\s*", fragment)
     if owner is None:
-        if (repository is not None and re.fullmatch(r"test_[a-zA-Z0-9_]+", fragment)
-                and re.search(r"(?m)^test-[a-z0-9-]+:", source)):
-            first = re.search(r"(?m)^(test-[a-z0-9-]+):", source).group(1)
-            root = "test-online-runner" if re.search(r"(?m)^test-online-runner:", source) else first
-            closure = make_target_commands(source, root)
+        if repository is not None and re.fullmatch(r"test_[a-zA-Z0-9_]+", fragment):
+            closure = online_make_test_closure(source)
             selector = "scripts/ci/check-online-ci-registration_test.py"
             tests = repository / selector
             if selector in closure and tests.is_file():
@@ -2509,6 +2516,13 @@ def validate_vector_pmtiles_profile(repository: Path, registered: set[str]) -> N
 def validate_vector_topology_profile(repository: Path, registered: set[str]) -> None:
     if "vector-topology-persistence" not in registered:
         return
+
+    # Validate all topology contracts against the same source text within this
+    # invocation. Each negative test still reads the file it just changed.
+    @lru_cache(maxsize=None)
+    def read_source(relative: str) -> str:
+        return (repository / relative).read_text()
+
     workflow = (repository / ".github/workflows/online-t4-gates.yml").read_text()
     job = re.search(r"(?ms)^  topology-hosted-t4:\n(?P<body>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", workflow)
     if (job is None or "runs-on: ubuntu-24.04" not in job.group("body")
@@ -2542,7 +2556,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
             "[*args,'--list','--reporter=json']"),
     }
     for relative,fragments in normalize_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology normalization case contract incomplete: '+relative)
     buffer_required = {
         '.github/workflows/online-t4-gates.yml': ('          - multi-distance-buffer',),
@@ -2554,7 +2568,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/vector-topology-persistence-online_test.py': ('test_buffer_uses_only_selected_sources_one_output_and_exact_conflict_diagnostic',),
     }
     for relative,fragments in buffer_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology buffer case contract incomplete: '+relative)
     diagnostics_required = {
         '.github/workflows/online-t4-gates.yml': ('          - operator-input-diagnostics',),
@@ -2566,7 +2580,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'console/frontend/e2e/online/vector-topology-persistence.spec.js': ('算子参数诊断独立普通User双语失败页', 'assertInputDiagnosticPanel', 'navigator.clipboard.readText()', 'await page.reload()', 'browserAPIFromResponse(response', 'observations).toHaveLength(keys.length * owners.length * locales.length)'),
     }
     for relative,fragments in diagnostics_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology operator input diagnostics contract incomplete: '+relative)
     nodes_required = {
         '.github/workflows/online-t4-gates.yml': ('          - line-nodes',),
@@ -2580,14 +2594,14 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-vector-topology-fixture_test.py': ('class NodesFixtureTest',),
     }
     for relative,fragments in nodes_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology nodes case contract incomplete: '+relative)
     adjacency_required = {'.github/workflows/online-t4-gates.yml': ('          - polygon-adjacency',), 'scripts/test/online-hosted-topology-gate.sh': ('|polygon-adjacency|',), 'business/scripts/online-vector-topology-fixture.py': ('ADJACENCY_FAILURES', 'def adjacency_features(', 'def adjacency_worker(', "'source_geometry_name':'source_shape'"), 'scripts/test/vector-topology-persistence-online.py': ('def adjacency_definition(', 'def validate_adjacency_failure(', "'input_nodes':('load_source',)", "profile.get('line_only')", 'for index in dict.fromkeys(spec[1:3]):'), 'console/frontend/e2e/online/vector-topology-persistence.spec.js': ('面邻检查独立普通User单源线成果及四失败保护', 'topology-adjacency-browser-raw.json', 'shared_edge_pixels', 'assertExtensionLineMap(renderer,expected,[2,1])'), 'engines/geopython-workflow/test_topology_operators.py': ('test_adjacency_t4_one_save_four_readonly_refusals_independent_ogr',), 'scripts/test/vector-topology-persistence-online_test.py': ('class AdjacencyOnlineTest', 'class AdjacencyBrowserRawTest'), 'scripts/test/online-hosted-topology-gate_test.py': ('test_adjacency_case_is_bound_without_old_business_or_capacity',), 'scripts/test/online-vector-topology-fixture_test.py': ('class AdjacencyFixtureTest',)}
     adjacency_required['scripts/test/vector-topology-persistence-online.py'] += ('def run_adjacency_scenario(', 'def run_prepared_file_scenario(', 'class _FilePublication:', 'publication=_FilePublication(env,client,case)')
     adjacency_required['business/scripts/online-vector-topology-fixture.py'] += ('FILE_PUBLICATION_CASES=(DIFFERENCE_CASE,ADJACENCY_CASE,COMPONENTS_CASE,OVERLAY_CASE)', 'publication_staging=capture_enabled(os.environ, case)')
     adjacency_required['scripts/test/vector-topology-persistence-online_test.py'] += ('test_adjacency_formal_stages_separate_initializer_and_business_identity_and_scans', 'test_adjacency_missing_initializer_or_wrong_case_never_uses_legacy_scan_route', 'test_adjacency_unknown_approval_is_once_with_retained_original_intent')
     for relative,fragments in adjacency_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology adjacency independent case contract incomplete: '+relative)
     components_required = {
         '.github/workflows/online-t4-gates.yml': ('          - polygon-components', '"$TOPOLOGY_CASE" == polygon-components'),
@@ -2601,7 +2615,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_components_case_is_bound_without_old_business_or_capacity',),
     }
     for relative, fragments in components_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology polygon components independent case contract incomplete: '+relative)
     process_required = {
         '.github/workflows/online-t4-gates.yml': ('          - workflow-process-failure', '"$TOPOLOGY_CASE" == workflow-process-failure'),
@@ -2614,7 +2628,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/vector-topology-persistence-online_test.py': ('class WorkflowProcessFailureOnlineTest',),
     }
     for relative, fragments in process_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology workflow process independent case contract incomplete: '+relative)
     difference_required = {
         '.github/workflows/online-t4-gates.yml': ('          - geometry-difference',),
@@ -2628,7 +2642,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_difference_case_is_bound_without_old_business_or_capacity',),
     }
     for relative,fragments in difference_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology difference independent case contract incomplete: '+relative)
     dissolve_required = {
         '.github/workflows/online-t4-gates.yml': ('          - polygon-dissolve',),
@@ -2642,7 +2656,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_dissolve_case_is_bound_without_old_business_or_capacity',),
     }
     for relative,fragments in dissolve_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology dissolve independent case contract incomplete: '+relative)
     overlay_required = {
         '.github/workflows/online-t4-gates.yml': ('          - intersection-overlay',),
@@ -2657,7 +2671,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_overlay_case_is_bound_without_old_business_or_capacity',),
     }
     for relative,fragments in overlay_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology complete intersection case contract incomplete: '+relative)
     trim_required = {
         '.github/workflows/online-t4-gates.yml': ('          - line-trimming',),
@@ -2670,7 +2684,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_trim_case_is_bound_without_old_business_or_capacity',),
     }
     for relative,fragments in trim_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology trim case contract incomplete: '+relative)
     extension_required = {
         '.github/workflows/online-t4-gates.yml': ('          - line-extension',),
@@ -2683,7 +2697,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_extension_case_is_bound_without_old_business_or_capacity',),
     }
     for relative,fragments in extension_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology extension case contract incomplete: '+relative)
     vertices_required = {
         '.github/workflows/online-t4-gates.yml': ('          - vertex-extraction',),
@@ -2697,7 +2711,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_vertices_case_is_bound_without_old_business_or_capacity',),
     }
     for relative,fragments in vertices_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology vertex extraction case contract incomplete: '+relative)
     rings_required = {
         '.github/workflows/online-t4-gates.yml': ('          - polygon-rings',),
@@ -2710,7 +2724,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_rings_case_is_bound_without_old_business_or_capacity',),
     }
     for relative,fragments in rings_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology polygon rings case contract incomplete: '+relative)
     rings_diagnostic_required = {
         '.github/workflows/online-t4-gates.yml': ('          - polygon-rings-input-diagnostics',),
@@ -2723,7 +2737,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_rings_diagnostic_case_runs_only_two_failures_without_old_business',),
     }
     for relative,fragments in rings_diagnostic_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology polygon ring diagnostics case incomplete: '+relative)
     rings_script=(repository/'console/frontend/e2e/online/vector-topology-persistence.spec.js').read_text()
     rings_match=re.search(r"(?ms)^test\('面界提取独立普通User单成果与两失败保护'.*?^\}\)",rings_script)
@@ -2741,7 +2755,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate_test.py': ('test_endpoint_case_is_bound_without_old_business_or_capacity',),
     }
     for relative,fragments in endpoint_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology endpoint case contract incomplete: '+relative)
     extension_script=(repository/'console/frontend/e2e/online/vector-topology-persistence.spec.js').read_text()
     helper=re.search(r"(?ms)^async function verifyLineEditCase\(.*?^\}",extension_script)
@@ -2762,7 +2776,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/vector-topology-persistence-online_test.py': ('class ProximityOnlineTest',),
     }
     for relative,fragments in proximity_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology proximity case contract incomplete: '+relative)
     composition_required = {
         'business/scripts/online-vector-topology-fixture.py': ('line-network-normalize-chains', 'composition_source_features',
@@ -2775,7 +2789,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
         'scripts/test/online-hosted-topology-gate.sh': ('full|line-network-normalize|line-network-normalize-chains',),
     }
     for relative,fragments in composition_required.items():
-        if any(not source_contract_contains((repository/relative).read_text(), fragment, repository) for fragment in fragments):
+        if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError('topology composition case contract incomplete: '+relative)
     required = {
         "scripts/test/online-hosted-topology-gate.sh": ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"',
@@ -2798,7 +2812,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not path.is_file() or any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
             raise RegistrationError(f"topology owner contract is incomplete: {relative}")
 
 def validate_raster_workflow_profile(repository: Path, registered: set[str]) -> None:
