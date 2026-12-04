@@ -473,8 +473,8 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   const calls = []
   let allowed = true
   let draft
+  const bounds = []
   const wmsURL = 'https://publish.example.test/wms/china'
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=', 'base64')
   await page.route('**/api/v1/service/maps', async route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
     draft = { ...route.request().postDataJSON(), id: 1, published: false }
@@ -485,7 +485,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
     draft = { ...draft, published: true, publisher_self: true, wms_url: wmsURL }
     return route.fulfill({ json: draft })
   })
-  await page.route(wmsURL + '?*', route => {
+  await page.route(wmsURL + '?*', async route => {
     const query = new URL(route.request().url()).searchParams
     calls.push(query.get('REQUEST'))
     const headers = { 'Access-Control-Allow-Origin': route.request().headers().origin || '*',
@@ -498,8 +498,26 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
     if (query.get('REQUEST') === 'GetCapabilities') return route.fulfill({ headers, body:
       '<WMT_MS_Capabilities><Capability><Layer><LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/></Layer></Capability></WMT_MS_Capabilities>' })
     expect(query.get('LAYERS')).toBe('map')
-    return route.fulfill({ headers, contentType: 'image/png', body: png })
+    bounds.push(query.get('BBOX').split(',').map(Number))
+    const encoded = await page.evaluate(([width, height]) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      context.fillStyle = '#4080c0'
+      context.fillRect(0, 0, width, height)
+      return canvas.toDataURL().split(',')[1]
+    }, [Number(query.get('WIDTH')), Number(query.get('HEIGHT'))])
+    return route.fulfill({ headers, contentType: 'image/png', body: Buffer.from(encoded, 'base64') })
   })
+  const canvas = page.getByRole('dialog').locator('canvas')
+  async function expectRenderedMap() {
+    await expect(canvas).toBeVisible()
+    await expect.poll(() => canvas.evaluate(element => {
+      const context = element.getContext('2d')
+      return Array.from(context.getImageData(element.width / 2, element.height / 2, 1, 1).data)
+    })).toEqual([64, 128, 192, 255])
+  }
   await page.goto(`${standaloneURL}#/maps`)
   await page.getByRole('button', { name: '新建地图服务' }).click()
   await page.getByRole('textbox', { name: '服务名称' }).fill('china')
@@ -512,13 +530,16 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await page.getByRole('button', { name: '发布', exact: true }).click()
   await expect(page.getByRole('row', { name: /China 地图/ }).getByRole('textbox')).toHaveValue(wmsURL)
   await page.getByRole('button', { name: '自测' }).click()
-  await expect(page.getByRole('img', { name: 'China 地图' })).toBeVisible()
+  await expectRenderedMap()
+  await page.getByRole('dialog').locator('.ol-zoom-in').click()
+  await expect.poll(() => bounds.length).toBe(2)
+  expect(bounds[1][2] - bounds[1][0]).toBeLessThan(bounds[0][2] - bounds[0][0])
   await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
   allowed = false
   await page.getByRole('button', { name: '自测' }).click()
   await expect(page.getByRole('alert')).toContainText('当前用户没有此地图的自测权限')
   allowed = true
   await page.getByRole('button', { name: '自测' }).click()
-  await expect(page.getByRole('img', { name: 'China 地图' })).toBeVisible()
-  expect(calls).toEqual(['GetCapabilities', 'GetMap', 'GetCapabilities', 'GetCapabilities', 'GetMap'])
+  await expectRenderedMap()
+  expect(calls).toEqual(['GetCapabilities', 'GetMap', 'GetMap', 'GetCapabilities', 'GetCapabilities', 'GetMap'])
 })

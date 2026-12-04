@@ -56,16 +56,18 @@
       </el-form>
     </el-dialog>
 
-    <el-dialog v-model="previewOpen" :title="previewTitle" width="min(900px, 96vw)" @closed="clearImage">
-      <img v-if="imageURL" class="map-preview" :src="imageURL" :alt="previewTitle" />
+    <el-dialog v-model="previewOpen" :title="previewTitle" width="min(1000px, 96vw)">
+      <el-input :model-value="previewURL" :aria-label="t('service.map.address')" readonly />
+      <WmsPreview v-if="previewOpen" :url="previewURL" :extent="previewExtent" :title="previewTitle" @failed="previewFailed" />
     </el-dialog>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ResourceTreePicker } from '@common-ui'
+import WmsPreview from '../components/WmsPreview.vue'
 import client from '../api/client'
 import { listServingEngines } from '../api/servingEngines'
 import { useAuthStore } from '../store/auth'
@@ -88,7 +90,8 @@ const previewTitle = ref('')
 const active = ref(null)
 const error = ref('')
 const formError = ref('')
-const imageURL = ref('')
+const previewURL = ref('')
+const previewExtent = ref([])
 const canSave = computed(() => !reading.value && Object.values(form).every(Boolean))
 
 const isNFS = engine => engine.engine_type === 'nfs' && !engine.is_builtin
@@ -176,11 +179,6 @@ async function publish(row) {
   }
 }
 
-function clearImage() {
-  if (imageURL.value) URL.revokeObjectURL(imageURL.value)
-  imageURL.value = ''
-}
-
 async function preview(row) {
   if (active.value !== null) return
   active.value = row.id
@@ -190,26 +188,26 @@ async function preview(row) {
     const caps = await client.get(row.wms_url, { params: { ...base, REQUEST: 'GetCapabilities' }, responseType: 'text' })
     const extent = new DOMParser().parseFromString(caps, 'application/xml').querySelector('LatLonBoundingBox')
     if (!extent) throw new Error(t('service.map.failed'))
-    const BBOX = ['minx', 'miny', 'maxx', 'maxy'].map(key => extent.getAttribute(key)).join(',')
-    const params = { ...base, REQUEST: 'GetMap', LAYERS: 'map', STYLES: '', SRS: 'EPSG:4326', BBOX, WIDTH: 800, HEIGHT: 500, FORMAT: 'image/png' }
-    const raster = await client.get(row.wms_url, { params, responseType: 'blob' })
-    clearImage()
-    imageURL.value = URL.createObjectURL(raster)
+    previewExtent.value = ['minx', 'miny', 'maxx', 'maxy'].map(key => Number(extent.getAttribute(key)))
+    previewURL.value = row.wms_url
     previewTitle.value = row.title
     previewOpen.value = true
   } catch (failure) {
-    error.value = failure.response?.status === 403 ? t('service.map.denied') : t('service.map.failed')
+    previewFailed(failure)
   } finally {
     active.value = null
   }
 }
 
+function previewFailed(failure) {
+  previewOpen.value = false
+  error.value = failure.response?.status === 403 ? t('service.map.denied') : t('service.map.failed')
+}
+
 onMounted(load)
-onUnmounted(clearImage)
 </script>
 
 <style scoped>
 .map-services { padding: 20px; }
 .map-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-.map-preview { display: block; width: 100%; height: auto; }
 </style>
