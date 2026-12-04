@@ -69,6 +69,11 @@ func CheckMySQLSystemStartup(db *gorm.DB) error {
 	if err := schema.Require(db, "common", schema.CommonVersion); err != nil {
 		return err
 	}
+	if database.IsOceanBase(db) {
+		if err := schema.RequireMySQL(db, oceanBaseTenantAdministrationOwner, oceanBaseTenantAdministrationVersion); err != nil {
+			return err
+		}
+	}
 	return schema.RequireMySQL(db, mysqlGrantProcedureOwner, mysqlGrantProcedureVersion)
 }
 
@@ -194,13 +199,13 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			if strings.HasPrefix(string(ddl), "CREATE TRIGGER ") {
-				triggers = append(triggers, string(ddl))
-				continue
-			}
 			statement, err := database.RenderMySQLDDL(conn, string(ddl))
 			if err != nil {
 				return fmt.Errorf("render System MySQL migration %s/%s: %w", directory, migration.Name(), err)
+			}
+			if strings.HasPrefix(statement, "CREATE TRIGGER ") {
+				triggers = append(triggers, statement)
+				continue
 			}
 			if err := conn.Exec(statement).Error; err != nil {
 				return fmt.Errorf("apply System MySQL migration %s/%s: %w", directory, migration.Name(), err)

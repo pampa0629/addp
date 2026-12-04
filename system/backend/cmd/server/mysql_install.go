@@ -112,6 +112,9 @@ func installMySQL(target string, output io.Writer) error {
 			return err
 		}
 		defer pool.Close()
+		if err := migration.PrepareOceanBaseTenantAdministration(db.WithContext(ctx), runtime.WithContext(ctx)); err != nil {
+			return err
+		}
 		return migration.PrepareMySQLSourceGrant(db.WithContext(ctx), runtime.WithContext(ctx))
 	}
 	pending := &schema.PendingMySQLTriggers{Statements: statements}

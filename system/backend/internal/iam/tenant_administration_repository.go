@@ -7,6 +7,8 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -536,7 +538,21 @@ func (r *Repository) LockTenantRoleAssignment(ctx context.Context, tenantID, ass
 }
 
 func (r *Repository) RevokeTenantRoleAssignment(ctx context.Context, assignmentID, actorID int64, reason string, at time.Time) error {
-	result := r.db.WithContext(ctx).Model(&RoleAssignment{}).Where("id = ? AND status = 'active'", assignmentID).
+	db := r.db.WithContext(ctx)
+	if database.IsOceanBase(db) {
+		err := db.Exec("CALL system.revoke_tenant_role_assignment(?, ?, ?, ?)", assignmentID, actorID, reason, at).Error
+		var mysqlError *mysqldriver.MySQLError
+		if errors.As(err, &mysqlError) {
+			switch mysqlError.Number {
+			case 30002:
+				return commonapi.ErrConflict
+			case 30003:
+				return ErrTenantRoleAssignmentExpired
+			}
+		}
+		return wrapRepositoryError(err)
+	}
+	result := db.Model(&RoleAssignment{}).Where("id = ? AND status = 'active'", assignmentID).
 		Updates(map[string]any{"status": "revoked", "revoked_by_principal_id": actorID, "revoked_at": at, "revoked_reason": reason})
 	if result.Error != nil {
 		var postgresError *pgconn.PgError

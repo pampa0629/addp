@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/schema"
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
@@ -23,29 +24,20 @@ func PrepareMySQLSourceGrant(db, runtime *gorm.DB) error {
 	if err := schema.RequireMySQL(db, mysqlSourceGrantCatalogOwner, mysqlSourceGrantCatalogVersion); err != nil {
 		return err
 	}
-	var account string
-	if err := runtime.Raw("SELECT CURRENT_USER()").Row().Scan(&account); err != nil {
+	account, host, err := mysqlRuntimeAccount(runtime)
+	if err != nil {
 		return err
 	}
-	at := strings.LastIndexByte(account, '@')
-	if at <= 0 {
-		return fmt.Errorf("invalid MySQL runtime account")
+	grantee := mysqlQuoteIdentifier(account) + "@" + mysqlQuoteIdentifier(host)
+	protected := map[string]string{
+		"engine_access_grants":                 "tenant_id",
+		"engine_access_initial_grant_outcomes": "tenant_id",
+		"engine_access_upload_grant_outcomes":  "tenant_id",
 	}
-	quote := func(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
-	grantee := quote(account[:at]) + "@" + quote(account[at+1:])
-	protected := []string{"engine_access_grants", "engine_access_initial_grant_outcomes", "engine_access_upload_grant_outcomes"}
-	// EXPLAIN checks the connected runtime account, including inherited grants, without modifying data.
-	checkAccess := func() error {
-		for _, table := range protected {
-			for _, stmt := range []string{"INSERT INTO system." + table + " () VALUES ()", "DELETE FROM system." + table + " WHERE FALSE", "UPDATE system." + table + " SET tenant_id=tenant_id WHERE FALSE"} {
-				err := runtime.Exec("EXPLAIN " + stmt).Error
-				var denied *mysqldriver.MySQLError
-				if !errors.As(err, &denied) || denied.Number != 1142 {
-					return fmt.Errorf("expected runtime write denial on system.%s, got %v", table, err)
-				}
-			}
+	if database.IsOceanBase(db) {
+		for table, column := range oceanBaseTenantAdministrationProtectedTables {
+			protected[table] = column
 		}
-		return nil
 	}
 	var tables []string
 	if err := db.Raw("SELECT table_name FROM information_schema.tables WHERE table_schema='system' AND table_type='BASE TABLE' ORDER BY table_name").Scan(&tables).Error; err != nil {
@@ -55,7 +47,7 @@ func PrepareMySQLSourceGrant(db, runtime *gorm.DB) error {
 	// not execute DCL for grants already installed on this database.
 	var rows []struct{ TableName, PrivilegeType string }
 	if err := runtime.Raw(`SELECT table_name, privilege_type FROM information_schema.table_privileges
-		WHERE table_schema='system' AND grantee=CONCAT(QUOTE(?),'@',QUOTE(?))`, account[:at], account[at+1:]).Scan(&rows).Error; err != nil {
+		WHERE table_schema='system' AND grantee=CONCAT(QUOTE(?),'@',QUOTE(?))`, account, host).Scan(&rows).Error; err != nil {
 		return err
 	}
 	granted := make(map[string][]string)
@@ -64,7 +56,7 @@ func PrepareMySQLSourceGrant(db, runtime *gorm.DB) error {
 	}
 	for _, table := range tables {
 		required := []string{"SELECT", "INSERT", "UPDATE", "DELETE"}
-		if slices.Contains(protected, table) {
+		if _, ok := protected[table]; ok {
 			required = []string{"SELECT"}
 		}
 		var missing []string
@@ -74,7 +66,7 @@ func PrepareMySQLSourceGrant(db, runtime *gorm.DB) error {
 			}
 		}
 		if len(missing) > 0 {
-			if err := db.Exec("GRANT " + strings.Join(missing, ", ") + " ON `system`." + quote(table) + " TO " + grantee).Error; err != nil {
+			if err := db.Exec("GRANT " + strings.Join(missing, ", ") + " ON `system`." + mysqlQuoteIdentifier(table) + " TO " + grantee).Error; err != nil {
 				return err
 			}
 		}
@@ -88,22 +80,68 @@ func PrepareMySQLSourceGrant(db, runtime *gorm.DB) error {
 		if err := inspectMySQLGrantProcedure(conn); err != nil {
 			return err
 		}
-		if err := checkAccess(); err != nil {
+		if err := requireMySQLRuntimeNoDirectWrites(runtime, protected); err != nil {
 			return err
 		}
-		// DROP PROCEDURE can remove the old grant. Inspect it after installation.
-		var grants []string
-		if err := runtime.Raw("SHOW GRANTS").Scan(&grants).Error; err != nil {
+		return grantMySQLRuntimeExecute(conn, runtime, "persist_source_grant", grantee)
+	})
+}
+
+func mysqlRuntimeAccount(runtime *gorm.DB) (string, string, error) {
+	var account string
+	if err := runtime.Raw("SELECT CURRENT_USER()").Row().Scan(&account); err != nil {
+		return "", "", err
+	}
+	at := strings.LastIndexByte(account, '@')
+	if at <= 0 || at == len(account)-1 {
+		return "", "", fmt.Errorf("invalid MySQL runtime account")
+	}
+	return account[:at], account[at+1:], nil
+}
+
+func mysqlQuoteIdentifier(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
+func requireMySQLRuntimeNoDirectWrites(runtime *gorm.DB, protected map[string]string) error {
+	for table, probeColumn := range protected {
+		target := "`system`." + mysqlQuoteIdentifier(table)
+		column := mysqlQuoteIdentifier(probeColumn)
+		var writableColumns []string
+		if err := runtime.Raw(`SELECT column_name FROM information_schema.columns
+			WHERE table_schema='system' AND table_name=? AND COALESCE(generation_expression,'')=''
+			ORDER BY ordinal_position`, table).Scan(&writableColumns).Error; err != nil {
 			return err
 		}
-		for _, grant := range grants {
-			list, _, matches := strings.Cut(grant, " ON PROCEDURE `system`.`persist_source_grant` TO ")
-			if matches && slices.Contains(strings.Split(strings.TrimPrefix(list, "GRANT "), ", "), "EXECUTE") {
-				return nil
+		for i, name := range writableColumns {
+			writableColumns[i] = mysqlQuoteIdentifier(name)
+		}
+		columns := strings.Join(writableColumns, ", ")
+		for _, stmt := range []string{"INSERT INTO " + target + " (" + columns + ") SELECT " + columns + " FROM " + target + " WHERE FALSE", "DELETE FROM " + target + " WHERE FALSE", "UPDATE " + target + " SET " + column + "=" + column + " WHERE FALSE"} {
+			// EXPLAIN checks effective account privileges without executing DML.
+			err := runtime.Exec("EXPLAIN " + stmt).Error
+			var denied *mysqldriver.MySQLError
+			if !errors.As(err, &denied) || denied.Number != 1142 {
+				return fmt.Errorf("expected runtime write denial on system.%s, got %v", table, err)
 			}
 		}
-		return conn.Exec("GRANT EXECUTE ON PROCEDURE `system`.persist_source_grant TO " + grantee).Error
-	})
+	}
+	return nil
+}
+
+func grantMySQLRuntimeExecute(conn, runtime *gorm.DB, procedure, grantee string) error {
+	target := "`system`." + mysqlQuoteIdentifier(procedure)
+	var grants []string
+	if err := runtime.Raw("SHOW GRANTS").Scan(&grants).Error; err != nil {
+		return err
+	}
+	for _, grant := range grants {
+		list, _, matches := strings.Cut(grant, " ON PROCEDURE "+target+" TO ")
+		if matches && slices.Contains(strings.Split(strings.TrimPrefix(list, "GRANT "), ", "), "EXECUTE") {
+			return nil
+		}
+	}
+	return conn.Exec("GRANT EXECUTE ON PROCEDURE " + target + " TO " + grantee).Error
 }
 
 func inspectMySQLGrantProcedure(db *gorm.DB) error {

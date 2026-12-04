@@ -40,9 +40,10 @@ elif args[:3] == ["start", "-a", "owned-iam-builder"]:
     if os.environ.get("SIMULATE_IAM_BUILD_FAILURE") == "1":
         sys.exit(45)
     output, = Path(os.environ["TMPDIR"]).glob("addp-oceanbase-platform.*")
-    binary = output / "oceanbase-iam.test"
-    binary.touch()
-    binary.chmod(0o700)
+    for name in ("iam.test", "migration.test"):
+        binary = output / name
+        binary.touch()
+        binary.chmod(0o700)
 elif args[0] == "run":
     if args[args.index("--name") + 1].endswith("-2"):
         sys.exit(42)
@@ -79,7 +80,7 @@ elif args[0] == "inspect":
             self.assertIn(f"{work}/modules:/go/pkg/mod", builder)
             self.assertIn(f"{work}/build-cache:/root/.cache/go-build", builder)
             self.assertTrue(all("ADDP_DATABASE_" not in arg for arg in builder))
-            self.assertEqual(builder[-3:], ["-o", "/acceptance/oceanbase-iam.test", "./internal/iam"])
+            self.assertEqual(builder[-4:], ["-o", "/acceptance/", "./internal/iam", "./internal/migration"])
             for args in [args for args in commands if args[0] == "run"]:
                 self.assertEqual(args[args.index("--network") + 1], "owned-network")
                 self.assertNotIn("-p", args)
@@ -208,7 +209,7 @@ docker() {
                 self.assertNotIn("ADDP_DATABASE_DEPLOY_", claim)
 
     def test_iam_uses_exact_ddl_and_requires_both_revocation_cases_to_pass(self):
-        stage = ENTRY.read_text().split("\nstage=system-iam-principal-locks\n", 1)[1].split("\nstage=failover\n", 1)[0]
+        stage = ENTRY.read_text().split("\nstage=system-iam-principal-locks\n", 1)[1].split("\nstage=system-iam-tenant-revocation\n", 1)[0]
         script = """
 root=$1
 work=$2
@@ -258,6 +259,63 @@ docker() {
                 self.assertIn("-e ADDP_DATABASE_RUNTIME_USER=addp_iam_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD", execution)
                 self.assertIn("first-observer /root/platform-ob/oceanbase-iam.test -test.run ^TestOceanBasePrincipalAuthorizationLocks$", execution)
                 self.assertNotIn("ADDP_DATABASE_DEPLOY_", execution)
+
+    def test_tenant_revocation_resets_only_system_and_keeps_identities_separate(self):
+        stage = ENTRY.read_text().split("\nstage=system-iam-tenant-revocation\n", 1)[1].split("\nstage=failover\n", 1)[0]
+        script = """
+work=$1
+result=$2
+nodes=(first-observer second-observer third-observer)
+addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
+observer_home=/root/platform-ob
+iam_hosts=192.0.2.10:2881,192.0.2.11:2881,192.0.2.12:2881,
+sql() {
+    test "$*" = '0 root@addp_platform '
+    cat >"$work/owned-system.sql"
+}
+docker() {
+    printf '%s\\n' "$*" >>"$work/docker.txt"
+    case "$*" in
+        *'-test.run ^TestPrepareOceanBaseTenantRoleRevocationFixture$'*)
+            test -n "$ADDP_DATABASE_DEPLOY_PASSWORD"
+            test -z "${ADDP_DATABASE_RUNTIME_PASSWORD:-}"
+            if [[ "$result" = SKIP_PREPARE ]]; then return 0; fi
+            printf -- '--- PASS: TestPrepareOceanBaseTenantRoleRevocationFixture (0.01s)\\n'
+            ;;
+        *'-test.run ^TestOceanBaseTenantRoleRevocation$'*)
+            test -n "$ADDP_DATABASE_DEPLOY_PASSWORD" && test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
+            printf -- '--- %s: TestOceanBaseTenantRoleRevocation (0.01s)\\n' "$result"
+            ;;
+    esac
+}
+"""
+        for result in ("PASS", "SKIP_PREPARE", "SKIP"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                env = os.environ.copy()
+                env.pop("ADDP_DATABASE_RUNTIME_PASSWORD", None)
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "tenant", work, result],
+                                     text=True, capture_output=True, env=env)
+                self.assertEqual(run.returncode == 0, result == "PASS", run.stderr)
+                sql = (work / "owned-system.sql").read_text().splitlines()
+                self.assertEqual(sql[:3], ["DROP USER 'addp_iam_runtime'@'192.0.2.10';", "DROP DATABASE system;",
+                                          "CREATE DATABASE system;"])
+                self.assertEqual([line for line in sql if line.startswith("GRANT ")], [
+                    "GRANT ALL ON system.* TO 'addp_tenant_deploy'@'192.0.2.10' WITH GRANT OPTION;",
+                    "GRANT SELECT ON system.* TO 'addp_tenant_runtime'@'192.0.2.10';",
+                ])
+                copy, prepare, *revocation = (work / "docker.txt").read_text().splitlines()
+                self.assertIn("first-observer:/root/platform-ob/oceanbase-iam-migration.test", copy)
+                self.assertIn("ADDP_MYSQL_HOST=192.0.2.10", prepare)
+                self.assertIn("ADDP_DATABASE_DEPLOY_USER=addp_tenant_deploy@addp_platform", prepare)
+                self.assertNotIn("ADDP_DATABASE_RUNTIME_", prepare)
+                if result == "SKIP_PREPARE":
+                    self.assertFalse(revocation)
+                    continue
+                execution, = revocation
+                self.assertIn("ADDP_TEST_OCEANBASE_IAM_HOSTS=192.0.2.10:2881,192.0.2.11:2881,192.0.2.12:2881", execution)
+                self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_tenant_runtime@addp_platform", execution)
+                self.assertIn("^TestOceanBaseTenantRoleRevocation$", execution)
 
 
 if __name__ == "__main__":

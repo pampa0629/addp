@@ -65,11 +65,11 @@ iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$labe
   -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
   -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w /workspace/system/backend "$iam_build_image" \
   go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
-  -o /acceptance/oceanbase-iam.test ./internal/iam)
+  -o /acceptance/ ./internal/iam ./internal/migration)
 docker start -a "$iam_builder" >"$work/system-iam-build.log" 2>&1
 docker rm -v "$iam_builder" >/dev/null
 iam_builder=
-[[ -x "$work/oceanbase-iam.test" ]]
+[[ -x "$work/iam.test" && -x "$work/migration.test" ]]
 
 stage=bootstrap
 network=$(docker network create --internal --label "$label" "$name")
@@ -289,7 +289,7 @@ for migration in mysql_iam/001_principals.sql \
   printf 'USE system;\nDELIMITER $$\n%s\n$$\nDELIMITER ;\n' "$ddl" \
     | sql 0 root@addp_platform '' >>"$work/system-iam-ddl.log" 2>&1
 done
-docker cp "$work/oceanbase-iam.test" "${nodes[0]}:$observer_home/oceanbase-iam.test"
+docker cp "$work/iam.test" "${nodes[0]}:$observer_home/oceanbase-iam.test"
 printf -v iam_hosts '%s:2881,' "${addresses[@]}"
 ADDP_DATABASE_RUNTIME_PASSWORD="$iam_password" docker exec -e ADDP_TEST_OCEANBASE_IAM=1 -e TZ=Asia/Shanghai \
   -e "ADDP_TEST_OCEANBASE_IAM_HOSTS=${iam_hosts%,}" \
@@ -300,6 +300,35 @@ unset iam_password
 for test_name in TestOceanBasePrincipalAuthorizationLocks{,/direct_write_false,/direct_write_true}; do
   grep -E "^[[:space:]]*--- PASS: $test_name \(" "$work/system-iam-principal-locks.log"
 done
+
+stage=system-iam-tenant-revocation
+tenant_deploy_password=$(openssl rand -hex 20)
+tenant_runtime_password=$(openssl rand -hex 20)
+sql 0 root@addp_platform '' >"$work/system-iam-tenant-accounts.log" 2>&1 <<SQL
+DROP USER 'addp_iam_runtime'@'${addresses[0]}';
+DROP DATABASE system;
+CREATE DATABASE system;
+CREATE USER 'addp_tenant_deploy'@'${addresses[0]}' IDENTIFIED BY '$tenant_deploy_password';
+GRANT ALL ON system.* TO 'addp_tenant_deploy'@'${addresses[0]}' WITH GRANT OPTION;
+CREATE USER 'addp_tenant_runtime'@'${addresses[0]}' IDENTIFIED BY '$tenant_runtime_password';
+GRANT SELECT ON system.* TO 'addp_tenant_runtime'@'${addresses[0]}';
+SQL
+docker cp "$work/migration.test" "${nodes[0]}:$observer_home/oceanbase-iam-migration.test"
+ADDP_DATABASE_DEPLOY_PASSWORD="$tenant_deploy_password" docker exec \
+  -e ADDP_TEST_OCEANBASE_TENANT_REVOKE_FIXTURE=1 -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=mysql \
+  -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
+  -e ADDP_DATABASE_DEPLOY_USER=addp_tenant_deploy@addp_platform -e ADDP_DATABASE_DEPLOY_PASSWORD \
+  "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
+  -test.run '^TestPrepareOceanBaseTenantRoleRevocationFixture$' -test.v -test.timeout 60s >"$work/system-iam-tenant-fixture.log" 2>&1
+grep -F -- '--- PASS: TestPrepareOceanBaseTenantRoleRevocationFixture ' "$work/system-iam-tenant-fixture.log"
+ADDP_DATABASE_DEPLOY_PASSWORD="$tenant_deploy_password" ADDP_DATABASE_RUNTIME_PASSWORD="$tenant_runtime_password" docker exec \
+  -e ADDP_TEST_OCEANBASE_TENANT_REVOKE=1 -e TZ=Asia/Shanghai -e "ADDP_TEST_OCEANBASE_IAM_HOSTS=${iam_hosts%,}" \
+  -e ADDP_DATABASE_DEPLOY_USER=addp_tenant_deploy@addp_platform -e ADDP_DATABASE_DEPLOY_PASSWORD \
+  -e ADDP_DATABASE_RUNTIME_USER=addp_tenant_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
+  "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
+  -test.run '^TestOceanBaseTenantRoleRevocation$' -test.v -test.timeout 60s >"$work/system-iam-tenant-revocation.log" 2>&1
+unset tenant_deploy_password tenant_runtime_password
+grep -F -- '--- PASS: TestOceanBaseTenantRoleRevocation ' "$work/system-iam-tenant-revocation.log"
 
 stage=failover
 read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas.tsv")
