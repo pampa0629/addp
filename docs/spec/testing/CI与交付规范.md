@@ -80,6 +80,12 @@ Workflow 管触发、选择、Runner／工具链／独占 Service、标准调用
 
 日志／成功SHA／锁存Git内部状态目录，不入工作树或泄漏Token／可复用凭据。
 
+### OceanBase 平台库候选三节点实库门禁
+
+`make test-platform-oceanbase-cluster` 使用现有固定 OceanBase CE 4.4.2 LTS 镜像，以 obshell 在同一 Docker 内部网络初始化三区三节点。每个 OBServer 配置 12 GiB 内存上限，每区分配一个 5 GiB 租户单元。各节点均一次性创建，客户端在对应节点内连接回环地址，不发布宿主端口。独占 MySQL 兼容租户验证表分区和全局唯一索引的实际副本、不同节点之间的读写、停止索引日志流主节点后的重新选主及跨节点读回。证据写入输出指定的私有临时目录，清理按本轮资源 ID 和标签核验。本门禁覆盖平台数据库候选能力，产品安装、模块迁移与真实业务流程沿各自入口验收。
+
+`make test-platform-oceanbase-cluster-runner` 随平台一致性核对编排和失败时的归属清理。原 OceanBase Business 源端及 Hosted 消费门禁沿已有入口运行。
+
 ## 交付与完成标准
 
 实施前识别受影响T0–T5及入口／CI闭包。交付前运行最小充分标准门禁：

@@ -513,6 +513,14 @@ test-model-mysql: ## 使用一次性 MySQL database 验证数据库无关指标�
 test-common-oceanbase: ## 使用一次性 OceanBase database 验证 Engine Provider 契约
 	@bash scripts/test/common-oceanbase-gate.sh
 
+.PHONY: test-platform-oceanbase-cluster test-platform-oceanbase-cluster-runner
+test-platform-oceanbase-cluster: ## 在独占三区 OceanBase 实库验证副本、索引和选主
+	@bash scripts/test/platform-oceanbase-cluster.sh
+
+test-platform-oceanbase-cluster-runner: ## 验证 OceanBase 三节点实库入口的脚本和固定镜像
+	@bash -n scripts/test/platform-oceanbase-cluster.sh
+	@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py
+
 test-common-tidb: ## 使用一次性 TiDB 验证 Provider、Meta、Model、Service 和 Transfer 契约
 	@bash scripts/test/common-tidb-gate.sh
 
@@ -1597,6 +1605,7 @@ test-platform-checks:
 	@$(MAKE) test-platform-review
 	@$(MAKE) test-dev-lifecycle test-online-runner -j1
 	@$(MAKE) test-infra-backup
+	@$(MAKE) test-platform-oceanbase-cluster-runner
 	@$(MAKE) test-business-config
 	@$(MAKE) test-common-frontend
 	@$(MAKE) test-book
