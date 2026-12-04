@@ -156,6 +156,41 @@ bash business/scripts/k3s-kingbase-trial.sh verify "$SITE_NAMESPACE"
 
 System 以 `engine_type=kingbase` 登记。填写集群内 `kingbase.<namespace>.svc.cluster.local:54321`、数据库 `business` 和只读账号 `addp_reader`，在 NetworkPolicy 允许的范围内进行保存后的连接测试。重建验收使用同一 PVC，比较 Pod UID、试用有效期、样例记录数和连接结果。
 
+### 瀚高口令到期预警
+
+站点选择一套已就绪的瀚高 Deployment。先用 Monitor 的标准 `prepare-database` 发布入口准备新 schema，再启动同版 Monitor Backend 和前端。仅对已完成来源接线的站点设置 `MONITOR_HIGHGO_PASSWORD_EXPIRY_ENABLED=true`。该开关使用既有 Monitor 到 Prometheus 的私有查询配置。
+
+在瀚高 Deployment 的现有脚本挂载中同步 `business/highgo/entrypoint.sh` 和 `credential-expiry.sh`。为瀚高及节点指标导出器 sidecar 添加同一个 `emptyDir`，分别挂在 `/run/addp/highgo-password-expiry` 和只读的 `/textfile`。只在瀚高容器设置 `HIGHGO_PASSWORD_EXPIRY_METRICS_ENABLED=true`。原数据库 PVC、业务 Secret、探针、资源放置与口令策略继续由原交付配置管理。
+
+导出器使用站点已有的固定 node_exporter 镜像，仅启用 `--collector.disable-defaults --collector.textfile --collector.textfile.directory=/textfile`。用独立 Secret 只读装入服务证书、私钥、客户端 CA 及 web 配置，启用 `RequireAndVerifyClientCert`。证书 SAN 使用此来源的专用内部 Service DNS。Secret 只挂给导出器，导出器不读取瀚高 Secret。Service 仅暴露专用指标端口。网络策略仅允许 Prometheus 工作负载访问该端口，沿现有业务策略叠加端口规则。
+
+把下述作业接入现有 Prometheus 配置。将示例 Service 名称和 TLS 材料路径替换成站点受信配置。先用相同版本的 `promtool check config` 校验，再用站点配置发布方式加载。此作业提供样本，规则由 Monitor 评估。
+
+```yaml
+- job_name: addp_highgo_password_expiry
+  scheme: https
+  scrape_interval: 15s
+  scrape_timeout: 5s
+  follow_redirects: false
+  honor_labels: false
+  target_limit: 1
+  sample_limit: 4
+  body_size_limit: 64KB
+  tls_config:
+    ca_file: /etc/prometheus/deployment/source-ca.crt
+    cert_file: /etc/prometheus/deployment/collector.crt
+    key_file: /etc/prometheus/deployment/collector.key
+    min_version: TLS12
+  static_configs:
+    - targets: [highgo-expiry.addp-business.svc.cluster.local:9443]
+  metric_relabel_configs:
+    - source_labels: [__name__, role]
+      regex: 'addp_highgo_password_(valid_until|observed)_seconds;(business|syssso)'
+      action: keep
+```
+
+验收先使用隔离的临近到期样本核对打开事件、恢复、缺样不恢复及所选通知的投递。站点切换后核对专用作业只含一个有效目标和四个样本，所读期限与瀚高原生 SQL 一致。通过现有平台告警页面按「凭据到期」筛选，通知目标按现有权限显式订阅该类别。当前期限超过 48 小时时应保持无活动到期事件。检查瀚高原业务 TLS SQL 和全部业务 Deployment 就绪。
+
 ### 达梦 ARM64 业务试用库
 
 在有本地持久存储的 ARM64 节点预载本次站点冻结的 DM8 镜像。校验节点 CRI 中的配置摘要，再固定该镜像缓存。保管校验过的离线 OCI 包，供节点重装使用。站点在目标命名空间交付 `dameng-fixture-login` Secret，键 `SYSDBA` 对应当前镜像的引导管理员口令，`ADDP_BUSINESS` 对应站点的业务口令。以下两个密码文件由交付人员私下提供。

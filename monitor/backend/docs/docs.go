@@ -1953,7 +1953,8 @@ const docTemplate = `{
                             "resource",
                             "http_quality",
                             "process_resource",
-                            "service_availability"
+                            "service_availability",
+                            "credential_expiry"
                         ],
                         "type": "string",
                         "description": "类别 | Category",
@@ -8262,6 +8263,23 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_addp_monitor_internal_models.CredentialExpiryEvidence": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "rule_name": {
+                    "type": "string"
+                },
+                "sampled_at": {
+                    "type": "string"
+                },
+                "warning_seconds": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_monitor_internal_models.EmailDelivery": {
             "type": "object",
             "properties": {
@@ -8639,6 +8657,9 @@ const docTemplate = `{
                 },
                 "category": {
                     "type": "string"
+                },
+                "credential_expiry_evidence": {
+                    "$ref": "#/definitions/github_com_addp_monitor_internal_models.CredentialExpiryEvidence"
                 },
                 "http_evidence": {
                     "$ref": "#/definitions/github_com_addp_monitor_internal_models.HTTPAlertEvidence"
@@ -10454,7 +10475,8 @@ const docTemplate = `{
                             "resource",
                             "http_quality",
                             "process_resource",
-                            "service_availability"
+                            "service_availability",
+                            "credential_expiry"
                         ]
                     }
                 },
@@ -10533,6 +10555,9 @@ const docTemplate = `{
                 },
                 "category": {
                     "type": "string"
+                },
+                "credential_expiry_evidence": {
+                    "$ref": "#/definitions/github_com_addp_monitor_internal_models.CredentialExpiryEvidence"
                 },
                 "http_evidence": {
                     "$ref": "#/definitions/github_com_addp_monitor_internal_models.HTTPAlertEvidence"

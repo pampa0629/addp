@@ -32,7 +32,7 @@ func createPlatformAlertConfiguration(db *gorm.DB, record any) error {
 }
 
 func validPlatformAlertCategory(category string) bool {
-	return category == models.PlatformAlertCategoryLog || category == models.PlatformAlertCategoryResource || category == models.PlatformAlertCategoryHTTP || category == models.PlatformAlertCategoryProcess || category == models.PlatformAlertCategoryAvailability
+	return category == models.PlatformAlertCategoryLog || category == models.PlatformAlertCategoryResource || category == models.PlatformAlertCategoryHTTP || category == models.PlatformAlertCategoryProcess || category == models.PlatformAlertCategoryAvailability || category == models.PlatformAlertCategoryCredentialExpiry
 }
 
 type PlatformAlertView struct {
@@ -127,7 +127,7 @@ func (s *PlatformAlertService) Incidents(ctx context.Context, filter PlatformAle
 		q = q.Where("opened_at < ?", *filter.TimeTo)
 	}
 	if filter.Search != "" {
-		const evidence = "(CASE category WHEN 'resource' THEN resource_evidence WHEN 'http_quality' THEN http_evidence WHEN 'process_resource' THEN process_evidence WHEN 'service_availability' THEN availability_evidence END)"
+		const evidence = "(CASE category WHEN 'resource' THEN resource_evidence WHEN 'http_quality' THEN http_evidence WHEN 'process_resource' THEN process_evidence WHEN 'service_availability' THEN availability_evidence WHEN 'credential_expiry' THEN credential_expiry_evidence END)"
 		ruleName := evidence + "->>'rule_name'"
 		signalPrefix := "split_part(platform_alert_incidents.signal, ':', 1)"
 		if s.db.Dialector.Name() == "mysql" {
@@ -219,6 +219,10 @@ func platformLogAlertName(signal, lang string) string {
 
 func platformAlertName(row models.PlatformAlertIncident, lang string) string {
 	switch row.Category {
+	case models.PlatformAlertCategoryCredentialExpiry:
+		if row.CredentialExpiryEvidence != nil {
+			return row.CredentialExpiryEvidence.RuleName
+		}
 	case models.PlatformAlertCategoryLog:
 		return platformLogAlertName(row.Signal, lang)
 	case models.PlatformAlertCategoryResource:

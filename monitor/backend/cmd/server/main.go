@@ -203,6 +203,9 @@ func main() {
 		traceService, processRules, availabilityRules)
 
 	evaluators := service.PeriodicEvaluators{Tenant: *alertService, Logs: *logPipeline, Resources: *resourceRules, HTTP: *httpRules, Processes: *processRules, Availability: *availabilityRules}
+	if os.Getenv("MONITOR_HIGHGO_PASSWORD_EXPIRY_ENABLED") == "true" {
+		evaluators.HighGoCredentialExpiry = service.NewHighGoCredentialExpiryEvaluator(platformAlerts, cfg.MetricsQueryClient)
+	}
 	evaluationDone := make(chan struct{})
 	go func() { defer close(evaluationDone); evaluators.Run(runtimeContext, cfg.AlertEvaluationInterval) }()
 	webhookReporter, err := commonRuntimeHealth.NewReporter(commonRuntimeHealth.NewRepository(db), commonRuntimeHealth.ReporterConfig{

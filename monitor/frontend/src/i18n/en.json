@@ -1371,6 +1371,7 @@
         "recovery_percent": "Capacity recovery threshold (%)"
       },
       "signals": {
+        "password_expiry": "HighGo password expiry",
         "observation_missing": "Observer missing",
         "log_api": "Log API unavailable",
         "delivery_probe": "End-to-end delivery failed",
@@ -1403,12 +1404,19 @@
         "resource": "Host resources",
         "http_quality": "HTTP quality",
         "process_resource": "Service instance resources",
-        "service_availability": "Service availability"
+        "service_availability": "Service availability",
+        "credential_expiry": "Credential expiry"
       },
       "refresh": "Refresh",
       "active": "Active",
       "allStatuses": "All statuses",
       "denied": "No access to platform alerts or notifications",
+      "credentialExpiry": {
+        "expiresAt": "Password expiry time",
+        "sampledAt": "Database sample time",
+        "warningWindow": "Warning lead time",
+        "hours": "{hours} hours"
+      },
       "sourceCategories": "Subscribed alert categories",
       "cpuPressure": "CPU busy rate",
       "memoryPressure": "Memory usage",

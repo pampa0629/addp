@@ -40,7 +40,7 @@ func NewPlatformAlertService(db *gorm.DB, key []byte, allowPrivate bool, webhook
 }
 
 type PlatformAlertDestinationInput struct {
-	Categories []string `json:"categories" binding:"required" enums:"log_pipeline,resource,http_quality,process_resource,service_availability"`
+	Categories []string `json:"categories" binding:"required" enums:"log_pipeline,resource,http_quality,process_resource,service_availability,credential_expiry"`
 	Version    uint64   `json:"version"`
 	Name       string   `json:"name" binding:"required"`
 	Channel    string   `json:"channel" binding:"required" enums:"webhook,email,wecom"`
@@ -244,7 +244,7 @@ func (n *PlatformAlertService) Status(ctx context.Context) (string, error) {
 	return "unconfigured", nil
 }
 func (n *PlatformAlertService) RecordTx(tx *gorm.DB, event models.PlatformAlertEvent, incident models.PlatformAlertIncident, now time.Time) error {
-	if !(PlatformAlertEvaluation{Category: incident.Category, SubjectKind: incident.SubjectKind, SubjectID: incident.SubjectID, Signal: incident.Signal, InstanceID: incident.InstanceID, Severity: incident.Severity, Verdict: PlatformAlertRisk, ResourceEvidence: event.ResourceEvidence, AvailabilityEvidence: event.AvailabilityEvidence}).valid() || event.IncidentID != incident.ID || (event.Type != "opened" && event.Type != "resolved") {
+	if !(PlatformAlertEvaluation{Category: incident.Category, SubjectKind: incident.SubjectKind, SubjectID: incident.SubjectID, Signal: incident.Signal, InstanceID: incident.InstanceID, Severity: incident.Severity, Verdict: PlatformAlertRisk, ResourceEvidence: event.ResourceEvidence, AvailabilityEvidence: event.AvailabilityEvidence, CredentialExpiryEvidence: event.CredentialExpiryEvidence}).valid() || event.IncidentID != incident.ID || (event.Type != "opened" && event.Type != "resolved") {
 		return ErrLogInvalid
 	}
 	if incident.Category == models.PlatformAlertCategoryResource && (incident.Severity != "warning" || (incident.Signal != "node.cpu.busy_percent" && incident.Signal != "node.memory.used_percent" && !validFilesystemAlertEvidence(incident.Signal, event.ResourceEvidence))) {
@@ -288,6 +288,9 @@ func (n *PlatformAlertService) RecordTx(tx *gorm.DB, event models.PlatformAlertE
 			return ErrLogInvalid
 		}
 		payload = map[string]any{"schema": "addp.platform-service-availability-alert/v1", "event_id": event.ID, "event_type": event.Type, "incident_id": incident.ID, "category": incident.Category, "subject_kind": incident.SubjectKind, "subject_id": incident.SubjectID, "signal": incident.Signal, "severity": incident.Severity, "occurred_at": now, "evidence": e}
+	}
+	if incident.Category == models.PlatformAlertCategoryCredentialExpiry {
+		payload = map[string]any{"schema": "addp.platform-credential-expiry-alert/v1", "event_id": event.ID, "event_type": event.Type, "incident_id": incident.ID, "category": incident.Category, "subject_kind": incident.SubjectKind, "subject_id": incident.SubjectID, "signal": incident.Signal, "severity": incident.Severity, "occurred_at": now, "evidence": event.CredentialExpiryEvidence}
 	}
 	body, _ := json.Marshal(payload)
 	for _, d := range destinations {
@@ -375,6 +378,9 @@ func (n *PlatformAlertService) send(ctx context.Context, d models.PlatformAlertD
 	}
 	if message.Schema == "addp.platform-http-alert/v1" {
 		subject = "ADDP platform HTTP quality alert"
+	}
+	if message.Schema == "addp.platform-credential-expiry-alert/v1" {
+		subject = "ADDP HighGo credential expiry alert"
 	}
 	return n.email.SendMessage(ctx, EmailMessage{DeliveryID: d.ID, Recipients: d.Recipients, Subject: subject, TextBody: d.Payload, HTMLBody: "<pre>" + html.EscapeString(d.Payload) + "</pre>"}, now)
 }

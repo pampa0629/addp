@@ -49,8 +49,19 @@ addp_highgo_main() {
     addp_highgo_validate_password || return 1
     if [ "$(id -u)" = 0 ]; then
         docker_create_db_directories
+        if [[ ${HIGHGO_PASSWORD_EXPIRY_METRICS_ENABLED:-} == true ]] && ! chown highgo /run/addp/highgo-password-expiry; then
+            export HIGHGO_PASSWORD_EXPIRY_METRICS_ENABLED=false
+        fi
         # 从本入口重新进入，确保降权后仍使用已替换的初始化函数。
         exec gosu highgo bash "$0" "$@"
+    fi
+    if [[ ${HIGHGO_PASSWORD_EXPIRY_METRICS_ENABLED:-} == true ]]; then
+        (
+            while :; do
+                bash /addp/highgo/credential-expiry.sh /run/addp/highgo-password-expiry || true
+                sleep 20
+            done
+        ) &
     fi
     _main "$@"
 }

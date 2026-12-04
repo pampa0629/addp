@@ -70,6 +70,31 @@ class HighGoInitializationTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual([p.name for p in Path(directory).iterdir()], ['server.key'])
 
+    def test_expiry_snapshot_is_atomic_and_discards_failed_samples(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            psql = base / 'psql'
+            psql.write_text('#!/usr/bin/env bash\ncat >/dev/null\nprintf "%s" "$SAMPLE"\nexit "$PSQL_STATUS"\n')
+            psql.chmod(0o700)
+            env = dict(os.environ, PATH=f'{base}:{os.environ["PATH"]}', HIGHGO_APP_PASSWORD='test-only', HIGHGO_USER='business')
+            command = ['bash', str(ENTRYPOINT.with_name('credential-expiry.sh')), directory]
+            sample = 'business|2001|1999\nsyssso|2002|1999\n'
+            env.update(SAMPLE=sample, PSQL_STATUS='0')
+            subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+            output = base / 'highgo-password-expiry.prom'
+            self.assertEqual(output.read_text().splitlines(), [
+                'addp_highgo_password_valid_until_seconds{role="business"} 2001',
+                'addp_highgo_password_observed_seconds{role="business"} 1999',
+                'addp_highgo_password_valid_until_seconds{role="syssso"} 2002',
+                'addp_highgo_password_observed_seconds{role="syssso"} 1999',
+            ])
+            for invalid, status in ((sample, '1'), (sample.splitlines()[0], '0'), (sample.replace('2002|1999', '2002|2000'), '0')):
+                output.write_text('stale')
+                env.update(SAMPLE=invalid, PSQL_STATUS=status)
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(output.exists())
+
     def test_compose_owns_isolated_profile_and_persistent_data(self):
         result = subprocess.run(['docker', 'compose', '--env-file', '/dev/null', '-f', str(ROOT / 'business/docker-compose.yml'),
                                  '--profile', 'highgo', 'config', '--format', 'json'],

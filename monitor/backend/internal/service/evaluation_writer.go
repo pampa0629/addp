@@ -31,12 +31,13 @@ func (w *evaluationWriter) transaction(ctx context.Context, db *gorm.DB, fn func
 // PeriodicEvaluators holds independent copies of the HTTP services for each
 // elected tenure. Request handlers and notification dispatchers use the pool.
 type PeriodicEvaluators struct {
-	Tenant       AlertService
-	Logs         LogPipelineService
-	Resources    ResourceAlertRuleService
-	HTTP         HTTPAlertRuleService
-	Processes    ProcessAlertRuleService
-	Availability ServiceAvailabilityRuleService
+	Tenant                 AlertService
+	Logs                   LogPipelineService
+	Resources              ResourceAlertRuleService
+	HTTP                   HTTPAlertRuleService
+	Processes              ProcessAlertRuleService
+	Availability           ServiceAvailabilityRuleService
+	HighGoCredentialExpiry HighGoCredentialExpiryEvaluator
 }
 
 func (e PeriodicEvaluators) Run(ctx context.Context, interval time.Duration) {
@@ -48,12 +49,13 @@ func (e PeriodicEvaluators) Run(ctx context.Context, interval time.Duration) {
 		e.HTTP.writer, e.HTTP.startedAt = w, start
 		e.Processes.writer, e.Processes.startedAt = w, start
 		e.Availability.writer, e.Availability.startedAt = w, start
+		e.HighGoCredentialExpiry.writer = w
 		if err := e.Logs.resetEvaluationWindow(active); err != nil {
 			return err
 		}
 		log.Print("Monitor periodic evaluation started")
 		var group sync.WaitGroup
-		for _, run := range []func(context.Context){e.Logs.Run, e.Resources.Run, e.HTTP.Run, e.Processes.Run, e.Availability.Run} {
+		for _, run := range []func(context.Context){e.Logs.Run, e.Resources.Run, e.HTTP.Run, e.Processes.Run, e.Availability.Run, e.HighGoCredentialExpiry.Run} {
 			group.Add(1)
 			go func() { defer group.Done(); run(active) }()
 		}

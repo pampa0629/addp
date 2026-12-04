@@ -3,52 +3,63 @@ package models
 import "time"
 
 const (
-	PlatformAlertCategoryLog          = "log_pipeline"
-	PlatformAlertCategoryResource     = "resource"
-	PlatformAlertCategoryHTTP         = "http_quality"
-	PlatformAlertCategoryProcess      = "process_resource"
-	PlatformAlertCategoryAvailability = "service_availability"
-	PlatformAlertSubjectGroup         = "service_group"
-	PlatformAlertSubjectInstance      = "module_instance"
-	PlatformAlertSubjectModule        = "module"
-	PlatformAlertSubjectLogObserver   = "log_observer"
-	PlatformAlertSubjectHostNode      = "host_node"
+	PlatformAlertCategoryCredentialExpiry = "credential_expiry"
+	PlatformAlertSubjectHighGoRole        = "highgo_role"
+	PlatformAlertCategoryLog              = "log_pipeline"
+	PlatformAlertCategoryResource         = "resource"
+	PlatformAlertCategoryHTTP             = "http_quality"
+	PlatformAlertCategoryProcess          = "process_resource"
+	PlatformAlertCategoryAvailability     = "service_availability"
+	PlatformAlertSubjectGroup             = "service_group"
+	PlatformAlertSubjectInstance          = "module_instance"
+	PlatformAlertSubjectModule            = "module"
+	PlatformAlertSubjectLogObserver       = "log_observer"
+	PlatformAlertSubjectHostNode          = "host_node"
 )
 
+type CredentialExpiryEvidence struct {
+	RuleName       string    `json:"rule_name"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	SampledAt      time.Time `json:"sampled_at"`
+	WarningSeconds int64     `json:"warning_seconds"`
+}
+
 type PlatformAlertIncident struct {
-	AvailabilityEvidence *ServiceAvailabilityEvidence `gorm:"serializer:json;type:jsonb" json:"availability_evidence,omitempty"`
-	ProcessEvidence      *ProcessAlertEvidence        `gorm:"serializer:json;type:jsonb" json:"process_evidence,omitempty"`
-	HTTPEvidence         *HTTPAlertEvidence           `gorm:"serializer:json;type:jsonb" json:"http_evidence,omitempty"`
-	ResourceEvidence     *ResourceAlertEvidence       `gorm:"serializer:json;type:jsonb" json:"resource_evidence,omitempty"`
-	ID                   uint                         `gorm:"primaryKey" json:"id"`
-	Version              uint64                       `gorm:"not null;default:1" json:"version"`
-	Category             string                       `gorm:"not null;size:32" json:"category"`
-	SubjectKind          string                       `gorm:"not null;size:32" json:"subject_kind"`
-	SubjectID            string                       `gorm:"not null;size:100;index" json:"subject_id"`
-	Signal               string                       `gorm:"not null;size:160" json:"signal"`
-	InstanceID           string                       `gorm:"size:100" json:"instance_id,omitempty"`
-	Severity             string                       `gorm:"not null;size:20" json:"severity"`
-	Status               string                       `gorm:"not null;size:20;index" json:"status"`
-	OpenedAt             time.Time                    `json:"opened_at"`
-	LastObservedAt       time.Time                    `json:"last_observed_at"`
-	ResolvedAt           *time.Time                   `json:"resolved_at,omitempty"`
-	AcknowledgedBy       *int64                       `json:"acknowledged_by,omitempty"`
-	AcknowledgedAt       *time.Time                   `json:"acknowledged_at,omitempty"`
-	SuppressedUntil      *time.Time                   `json:"suppressed_until,omitempty"`
+	CredentialExpiryEvidence *CredentialExpiryEvidence    `gorm:"serializer:json;type:jsonb" json:"credential_expiry_evidence,omitempty"`
+	AvailabilityEvidence     *ServiceAvailabilityEvidence `gorm:"serializer:json;type:jsonb" json:"availability_evidence,omitempty"`
+	ProcessEvidence          *ProcessAlertEvidence        `gorm:"serializer:json;type:jsonb" json:"process_evidence,omitempty"`
+	HTTPEvidence             *HTTPAlertEvidence           `gorm:"serializer:json;type:jsonb" json:"http_evidence,omitempty"`
+	ResourceEvidence         *ResourceAlertEvidence       `gorm:"serializer:json;type:jsonb" json:"resource_evidence,omitempty"`
+	ID                       uint                         `gorm:"primaryKey" json:"id"`
+	Version                  uint64                       `gorm:"not null;default:1" json:"version"`
+	Category                 string                       `gorm:"not null;size:32" json:"category"`
+	SubjectKind              string                       `gorm:"not null;size:32" json:"subject_kind"`
+	SubjectID                string                       `gorm:"not null;size:100;index" json:"subject_id"`
+	Signal                   string                       `gorm:"not null;size:160" json:"signal"`
+	InstanceID               string                       `gorm:"size:100" json:"instance_id,omitempty"`
+	Severity                 string                       `gorm:"not null;size:20" json:"severity"`
+	Status                   string                       `gorm:"not null;size:20;index" json:"status"`
+	OpenedAt                 time.Time                    `json:"opened_at"`
+	LastObservedAt           time.Time                    `json:"last_observed_at"`
+	ResolvedAt               *time.Time                   `json:"resolved_at,omitempty"`
+	AcknowledgedBy           *int64                       `json:"acknowledged_by,omitempty"`
+	AcknowledgedAt           *time.Time                   `json:"acknowledged_at,omitempty"`
+	SuppressedUntil          *time.Time                   `json:"suppressed_until,omitempty"`
 }
 
 func (PlatformAlertIncident) TableName() string { return "monitor.platform_alert_incidents" }
 
 type PlatformAlertEvent struct {
-	AvailabilityEvidence *ServiceAvailabilityEvidence `gorm:"serializer:json;type:jsonb" json:"availability_evidence,omitempty"`
-	ProcessEvidence      *ProcessAlertEvidence        `gorm:"serializer:json;type:jsonb" json:"process_evidence,omitempty"`
-	HTTPEvidence         *HTTPAlertEvidence           `gorm:"serializer:json;type:jsonb" json:"http_evidence,omitempty"`
-	ResourceEvidence     *ResourceAlertEvidence       `gorm:"serializer:json;type:jsonb" json:"resource_evidence,omitempty"`
-	ID                   string                       `gorm:"primaryKey;size:36" json:"id"`
-	IncidentID           uint                         `gorm:"not null;index" json:"incident_id"`
-	Type                 string                       `gorm:"not null;size:20" json:"type"`
-	Severity             string                       `gorm:"not null;size:20" json:"severity"`
-	OccurredAt           time.Time                    `json:"occurred_at"`
+	CredentialExpiryEvidence *CredentialExpiryEvidence    `gorm:"serializer:json;type:jsonb" json:"credential_expiry_evidence,omitempty"`
+	AvailabilityEvidence     *ServiceAvailabilityEvidence `gorm:"serializer:json;type:jsonb" json:"availability_evidence,omitempty"`
+	ProcessEvidence          *ProcessAlertEvidence        `gorm:"serializer:json;type:jsonb" json:"process_evidence,omitempty"`
+	HTTPEvidence             *HTTPAlertEvidence           `gorm:"serializer:json;type:jsonb" json:"http_evidence,omitempty"`
+	ResourceEvidence         *ResourceAlertEvidence       `gorm:"serializer:json;type:jsonb" json:"resource_evidence,omitempty"`
+	ID                       string                       `gorm:"primaryKey;size:36" json:"id"`
+	IncidentID               uint                         `gorm:"not null;index" json:"incident_id"`
+	Type                     string                       `gorm:"not null;size:20" json:"type"`
+	Severity                 string                       `gorm:"not null;size:20" json:"severity"`
+	OccurredAt               time.Time                    `json:"occurred_at"`
 }
 
 func (PlatformAlertEvent) TableName() string { return "monitor.platform_alert_events" }

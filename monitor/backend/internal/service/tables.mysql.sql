@@ -418,6 +418,7 @@ CREATE TABLE IF NOT EXISTS `log_observer_boots` (
 
 CREATE TABLE IF NOT EXISTS `platform_alert_incidents` (
     `availability_evidence` json,
+    `credential_expiry_evidence` json,
     `process_evidence` json,
     `http_evidence` json,
     `resource_evidence` json,
@@ -445,6 +446,7 @@ CREATE TABLE IF NOT EXISTS `platform_alert_incidents` (
 
 CREATE TABLE IF NOT EXISTS `platform_alert_events` (
     `availability_evidence` json,
+    `credential_expiry_evidence` json,
     `process_evidence` json,
     `http_evidence` json,
     `resource_evidence` json,

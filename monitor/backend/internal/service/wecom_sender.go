@@ -153,6 +153,19 @@ func wecomPlatformAlertPayload(raw, deliveryID string) (any, error) {
 		}
 		e := event.Evidence
 		content = fmt.Sprintf("**ADDP 服务组：%s**\n> 规则：%s\n> 模块：%s\n> 角色／用途：%s / %s\n> 在线副本：%d\n> 事件发生时间（UTC）：%s\n> 告警 ID：%d\n> 事件 ID：%s", label, wecomText(e.RuleName), wecomText(e.ModuleName), wecomText(e.Role), wecomText(e.RuntimeName), e.OnlineReplicas, event.OccurredAt.UTC().Format(time.RFC3339Nano), event.IncidentID, wecomText(event.EventID))
+	} else if event.Schema == "addp.platform-credential-expiry-alert/v1" && event.SubjectKind == models.PlatformAlertSubjectHighGoRole && event.EventID != "" && event.IncidentID != 0 && !event.OccurredAt.IsZero() {
+		label := map[string]string{"opened": "口令到期预警", "resolved": "口令到期预警恢复"}[event.EventType]
+		var saved struct {
+			Evidence *models.CredentialExpiryEvidence `json:"evidence"`
+		}
+		err := json.Unmarshal([]byte(raw), &saved)
+		facts := PlatformAlertEvaluation{Category: models.PlatformAlertCategoryCredentialExpiry, SubjectKind: event.SubjectKind,
+			SubjectID: event.SubjectID, Signal: event.Signal, Severity: event.Severity, Verdict: PlatformAlertRisk,
+			CredentialExpiryEvidence: saved.Evidence}
+		if err != nil || label == "" || !facts.valid() {
+			return nil, ErrLogInvalid
+		}
+		content = fmt.Sprintf("**ADDP 瀚高：%s**\n> 账号：%s\n> 到期时间（UTC）：%s\n> 告警 ID：%d\n> 事件 ID：%s", label, wecomText(event.SubjectID), saved.Evidence.ExpiresAt.UTC().Format(time.RFC3339), event.IncidentID, wecomText(event.EventID))
 	} else if event.Schema == "addp.platform-http-alert/v1" && event.SubjectKind == "module" && event.SubjectID != "" && event.EventID != "" && event.IncidentID != 0 && !event.OccurredAt.IsZero() {
 		label := map[string]string{"opened": "接口质量告警", "resolved": "接口质量恢复"}[event.EventType]
 		if label == "" || event.Severity != "warning" {

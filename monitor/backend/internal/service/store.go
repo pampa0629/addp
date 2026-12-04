@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	monitorPostgresVersion = 1
-	monitorMySQLVersion    = 4
+	monitorPostgresVersion = 2
+	monitorMySQLVersion    = 5
 )
 
 func RequireMonitorStore(db *gorm.DB) error {
@@ -33,6 +33,13 @@ func PrepareMonitorStore(db *gorm.DB) error {
 			for _, statement := range strings.Split(mysqlSchema, ";") {
 				if statement = strings.TrimSpace(statement); statement != "" {
 					if err := conn.Exec(statement).Error; err != nil {
+						return err
+					}
+				}
+			}
+			for _, table := range []string{"platform_alert_incidents", "platform_alert_events"} {
+				if !conn.Migrator().HasColumn(table, "credential_expiry_evidence") {
+					if err := conn.Exec("ALTER TABLE " + table + " ADD COLUMN credential_expiry_evidence JSON").Error; err != nil {
 						return err
 					}
 				}

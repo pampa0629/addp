@@ -2,6 +2,10 @@ import { normalizeQueryTimestamp } from '../../../../common-frontend/basic/src/u
 import { validResourceDimensions } from './nodeResources.js'
 import { isTargetUUID } from './monitoringTargets.js'
 
+export const platformAlertCategories = Object.freeze([
+  'log_pipeline', 'resource', 'http_quality', 'process_resource', 'service_availability', 'credential_expiry'
+])
+
 const alertTimeBound = value => {
   if (value === undefined || value === null || value === '') return ''
   const normalized = normalizeQueryTimestamp(value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : value)
@@ -40,7 +44,7 @@ export function platformAlertState(query = {}) {
     search: platformAlertSearch(query.search), host_name: platformAlertSearch(query.host_name),
     time_from: alertTimeBound(query.time_from), time_to: alertTimeBound(query.time_to),
     severity: query.severity === undefined ? '' : typeof query.severity === 'string' && query.severity.length <= 32 ? query.severity : 'invalid',
-    category: ['log_pipeline', 'resource', 'http_quality', 'process_resource', 'service_availability'].includes(query.category) ? query.category : '',
+    category: platformAlertCategories.includes(query.category) ? query.category : '',
     status: query.status === 'all' ? '' : ['open', 'acknowledged', 'resolved'].includes(query.status) ? query.status : 'active',
     subject_id: typeof query.subject_id === 'string' && query.subject_id.length <= 100 && !/[\r\n\u0000]/u.test(query.subject_id) ? query.subject_id : '',
     availability_rule_page: positive(query.availability_rule_page), process_rule_page: positive(query.process_rule_page), http_rule_page: positive(query.http_rule_page), rule_page: positive(query.rule_page), page: positive(query.page), delivery_page: positive(query.delivery_page) }

@@ -195,6 +195,17 @@ definitions:
       trigger_since:
         type: string
     type: object
+  github_com_addp_monitor_internal_models.CredentialExpiryEvidence:
+    properties:
+      expires_at:
+        type: string
+      rule_name:
+        type: string
+      sampled_at:
+        type: string
+      warning_seconds:
+        type: integer
+    type: object
   github_com_addp_monitor_internal_models.EmailDelivery:
     properties:
       alert_event_id:
@@ -444,6 +455,8 @@ definitions:
         $ref: '#/definitions/github_com_addp_monitor_internal_models.ServiceAvailabilityEvidence'
       category:
         type: string
+      credential_expiry_evidence:
+        $ref: '#/definitions/github_com_addp_monitor_internal_models.CredentialExpiryEvidence'
       http_evidence:
         $ref: '#/definitions/github_com_addp_monitor_internal_models.HTTPAlertEvidence'
       id:
@@ -1641,6 +1654,7 @@ definitions:
           - http_quality
           - process_resource
           - service_availability
+          - credential_expiry
           type: string
         type: array
       channel:
@@ -1699,6 +1713,8 @@ definitions:
         $ref: '#/definitions/github_com_addp_monitor_internal_models.ServiceAvailabilityEvidence'
       category:
         type: string
+      credential_expiry_evidence:
+        $ref: '#/definitions/github_com_addp_monitor_internal_models.CredentialExpiryEvidence'
       http_evidence:
         $ref: '#/definitions/github_com_addp_monitor_internal_models.HTTPAlertEvidence'
       id:
@@ -4630,6 +4646,7 @@ paths:
         - http_quality
         - process_resource
         - service_availability
+        - credential_expiry
         in: query
         name: category
         type: string

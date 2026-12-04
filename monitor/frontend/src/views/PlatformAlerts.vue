@@ -16,7 +16,7 @@
       <form data-testid="alert-filters" @submit.prevent="filterInput.submit">
       <div class="alert-toolbar">
         <el-select v-model="draftFilters.category" :empty-values="[null, undefined]" @change="filterInput.submit" :aria-label="t('monitor.platformAlerts.category')">
-          <el-option :label="t('monitor.platformAlerts.allCategories')" value="" /><el-option v-for="category in ['log_pipeline','resource','http_quality','process_resource','service_availability']" :key="category" :label="categoryLabel(category)" :value="category" />
+          <el-option :label="t('monitor.platformAlerts.allCategories')" value="" /><el-option v-for="category in platformAlertCategories" :key="category" :label="categoryLabel(category)" :value="category" />
         </el-select>
         <el-select v-model="draftFilters.status" :empty-values="[null, undefined]" @change="filterInput.submit" :aria-label="t('monitor.platformAlerts.status')">
           <el-option :label="t('monitor.platformAlerts.active')" value="active" /><el-option :label="t('monitor.platformAlerts.allStatuses')" value="" /><el-option v-for="status in ['open','acknowledged','resolved']" :key="status" :label="t(`monitor.platformAlerts.statuses.${status}`)" :value="status" />
@@ -45,7 +45,7 @@
         <el-table-column :label="t('monitor.platformAlerts.alertName')" min-width="200" show-overflow-tooltip><template #default="{ row }">{{ row.name || t('monitor.platformAlerts.nameMissing') }}</template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.signal')" min-width="180"><template #default="{ row }">{{ row.category === 'service_availability' ? t('monitor.availability.title') : row.category === 'process_resource' ? processSignal(row) : row.category === 'http_quality' ? httpSignal(row) : signalLabel(row.signal) }}</template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.subject')" min-width="220" show-overflow-tooltip><template #default="{ row }"><span :title="row.subject_id">{{ availabilitySubject(row) || processSubject(row) || hosts[resourceAlertHostID(row)]?.display_name || row.subject_id }}</span></template></el-table-column>
-        <el-table-column :label="t('monitor.platformAlerts.details')" width="130"><template #default="{ row }"><el-button v-if="resourceAlertHostID(row) || ['http_quality','process_resource','service_availability'].includes(row.category)" size="small" @click="selectedIncident = row">{{ t('monitor.platformAlerts.openEvidence') }}</el-button></template></el-table-column>
+        <el-table-column :label="t('monitor.platformAlerts.details')" width="130"><template #default="{ row }"><el-button v-if="resourceAlertHostID(row) || ['http_quality','process_resource','service_availability','credential_expiry'].includes(row.category)" size="small" @click="selectedIncident = row">{{ t('monitor.platformAlerts.openEvidence') }}</el-button></template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.severity')" width="100"><template #default="{ row }"><el-tag :type="row.severity === 'critical' ? 'danger' : 'warning'">{{ t(`monitor.platformAlerts.severities.${row.severity}`) }}</el-tag></template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.status')" width="130"><template #default="{ row }">{{ t(`monitor.platformAlerts.statuses.${row.status}`) }}</template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.openedAt')" min-width="160"><template #default="{ row }">{{ date(row.opened_at) }}</template></el-table-column>
@@ -149,6 +149,11 @@
           <el-descriptions-item :label="t('monitor.availability.confirmed')">{{ evidenceDate(selectedAvailabilityEvidence.confirmed_at) }}</el-descriptions-item>
           <el-descriptions-item :label="t('monitor.availability.observedWindow')">{{ evidenceDate(selectedAvailabilityEvidence.observed_from) }} — {{ evidenceDate(selectedAvailabilityEvidence.observed_to) }}</el-descriptions-item>
         </el-descriptions>
+        <el-descriptions v-else-if="selectedIncident.credential_expiry_evidence" :column="1" border>
+          <el-descriptions-item :label="t('monitor.platformAlerts.credentialExpiry.expiresAt')">{{ evidenceDate(selectedIncident.credential_expiry_evidence.expires_at) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('monitor.platformAlerts.credentialExpiry.sampledAt')">{{ evidenceDate(selectedIncident.credential_expiry_evidence.sampled_at) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('monitor.platformAlerts.credentialExpiry.warningWindow')">{{ t('monitor.platformAlerts.credentialExpiry.hours', { hours: selectedIncident.credential_expiry_evidence.warning_seconds / 3600 }) }}</el-descriptions-item>
+        </el-descriptions>
         <el-alert v-else :title="t('monitor.platformAlerts.evidence.unavailable')" type="warning" :closable="false" />
         <div class="alert-toolbar" v-if="canObserveHost(selectedIncident)">
           <el-button v-if="selectedEvidence" type="primary" @click="openHost(selectedIncident, true)">{{ t('monitor.platformAlerts.evidence.trend') }}</el-button>
@@ -168,7 +173,7 @@
         <el-form-item v-if="destinationDraft.channel === 'webhook'" :label="t('monitor.platformAlerts.url')"><el-input v-model="destinationDraft.url" maxlength="2048" /></el-form-item>
         <el-form-item v-else-if="destinationDraft.channel === 'email'" :label="t('monitor.platformAlerts.recipients')"><el-input v-model="recipientsText" /></el-form-item>
         <el-form-item v-if="destinationDraft.channel !== 'email'" :label="t(destinationDraft.channel === 'wecom' ? 'monitor.platformAlerts.wecomCredential' : 'monitor.platformAlerts.secret')"><el-input v-model="secret" type="password" show-password autocomplete="new-password" /></el-form-item>
-        <el-form-item :label="t('monitor.platformAlerts.sourceCategories')"><el-checkbox-group v-model="destinationDraft.categories"><el-checkbox v-for="category in ['log_pipeline','resource','http_quality','process_resource','service_availability']" :key="category" :value="category">{{ t(`monitor.platformAlerts.categories.${category}`) }}</el-checkbox></el-checkbox-group></el-form-item>
+        <el-form-item :label="t('monitor.platformAlerts.sourceCategories')"><el-checkbox-group v-model="destinationDraft.categories"><el-checkbox v-for="category in platformAlertCategories" :key="category" :value="category">{{ t(`monitor.platformAlerts.categories.${category}`) }}</el-checkbox></el-checkbox-group></el-form-item>
         <el-form-item :label="t('monitor.platformAlerts.events')"><el-checkbox-group v-model="destinationDraft.event_types"><el-checkbox v-for="event in ['opened','resolved']" :key="event" :value="event">{{ t(`monitor.platformAlerts.eventsLabel.${event}`) }}</el-checkbox></el-checkbox-group></el-form-item>
         <el-form-item :label="t('monitor.platformAlerts.enabled')"><el-switch v-model="destinationDraft.enabled" /></el-form-item>
       </el-form>
@@ -187,7 +192,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../store/auth'
 import { platformAlertsAPI as api } from '../api/platformAlerts'
 import { navigateMonitorRoute } from '../utils/moduleNavigation'
-import { platformAlertState, platformAlertQuery, platformAlertTimeDraft, resourceAlertHostID, resourceAlertEvidence, resourceAlertTrendRoute } from '../utils/platformAlerts'
+import { platformAlertCategories, platformAlertState, platformAlertQuery, platformAlertTimeDraft, resourceAlertHostID, resourceAlertEvidence, resourceAlertTrendRoute } from '../utils/platformAlerts'
 import { loadHostReferences } from '../utils/hostReferences'
 import { nodeResourcesAPI } from '../api/nodeResources'
 import { formatDurationSeconds } from '../../../../common-frontend/basic/src/utils/formatters.js'
@@ -255,7 +260,7 @@ const destinations = ref([]), deliveries = ref({ data: [], total: 0 }), notifica
 const deliveryPage = computed(() => state.value.delivery_page)
 const destinationOpen = ref(false), destinationDraft = ref({ categories: [], recipients: [], event_types: [] }), editingID = ref(0), recipientsText = ref(''), secret = ref(''), editError = ref('')
 const date = value => value ? new Date(value).toLocaleString() : '—'
-const categoryLabel = value => ['log_pipeline', 'resource', 'http_quality', 'process_resource', 'service_availability'].includes(value) ? t(`monitor.platformAlerts.categories.${value}`) : '—'
+const categoryLabel = value => platformAlertCategories.includes(value) ? t(`monitor.platformAlerts.categories.${value}`) : '—'
 const channelLabel = value => value === 'wecom' ? t('monitor.platformAlerts.wecom') : value === 'email' ? t('monitor.platformAlerts.email') : 'Webhook'
 const destinationLabel = row => row.destination_name || t('monitor.platformAlerts.unavailableTarget', { id: row.destination_id })
 const fact = value => t(`monitor.platformAlerts.facts.${value ? 'yes' : 'no'}`)

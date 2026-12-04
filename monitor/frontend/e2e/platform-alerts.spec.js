@@ -587,3 +587,25 @@ test('invalid host query stays rejected instead of being discarded',async({page}
  await expect(page.getByText('Invalid host name',{exact:true})).toBeVisible()
  expect(state.requests.filter(r=>r.path.endsWith('/alerts')).at(-1).query.host_name).toBe('\u0000')
 })
+
+test('credential expiry category keeps the HighGo deadline evidence accessible', async ({ page }) => {
+  const state = await fixture(page, {
+    path: '/platform-alerts?category=credential_expiry',
+    entries: [{
+      id: 51, version: 1, category: 'credential_expiry', subject_kind: 'highgo_role', subject_id: 'syssso',
+      name: 'HighGo · syssso', signal: 'password_expiry', severity: 'warning', status: 'open',
+      opened_at: '2026-12-09T07:21:23Z',
+      credential_expiry_evidence: {
+        expires_at: '2026-12-11T07:21:22Z', sampled_at: '2026-12-09T07:21:22Z', warning_seconds: 172800
+      }
+    }]
+  })
+  await expect.poll(() => state.requests.find(r => r.path.endsWith('/alerts'))?.query.category).toBe('credential_expiry')
+  const row = page.getByTestId('pipeline-incidents').getByRole('row').filter({ hasText: 'HighGo · syssso' })
+  await expect(row).toContainText('凭据到期')
+  await row.getByRole('button', { name: '触发依据' }).click()
+  const evidence = page.getByRole('dialog').getByTestId('resource-alert-evidence')
+  await expect(evidence).toContainText('口令到期时间')
+  await expect(evidence).toContainText('数据库采样时间')
+  await expect(evidence).toContainText('48 小时')
+})

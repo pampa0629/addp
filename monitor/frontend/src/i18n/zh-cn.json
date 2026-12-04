@@ -1371,6 +1371,7 @@
         "recovery_percent": "容量恢复阈值（%）"
       },
       "signals": {
+        "password_expiry": "瀚高口令到期",
         "observation_missing": "观测器失联",
         "log_api": "日志查询入口不可用",
         "delivery_probe": "端到端投递失败",
@@ -1403,12 +1404,19 @@
         "resource": "主机资源",
         "http_quality": "HTTP 接口质量",
         "process_resource": "服务实例资源",
-        "service_availability": "服务组失联"
+        "service_availability": "服务组失联",
+        "credential_expiry": "凭据到期"
       },
       "refresh": "刷新",
       "active": "未恢复",
       "allStatuses": "全部状态",
       "denied": "无权查看平台告警或通知",
+      "credentialExpiry": {
+        "expiresAt": "口令到期时间",
+        "sampledAt": "数据库采样时间",
+        "warningWindow": "提前预警",
+        "hours": "{hours} 小时"
+      },
       "sourceCategories": "订阅告警类别",
       "cpuPressure": "CPU 忙碌率",
       "memoryPressure": "内存使用率",

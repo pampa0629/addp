@@ -25,6 +25,7 @@ const (
 // PlatformAlertEvaluation covers exactly one source-owned signal. Missing
 // evaluations are never inferred to mean normal for any other source or subject.
 type PlatformAlertEvaluation struct {
+	CredentialExpiryEvidence                                       *models.CredentialExpiryEvidence
 	AvailabilityEvidence                                           *models.ServiceAvailabilityEvidence
 	ProcessEvidence                                                *models.ProcessAlertEvidence
 	HTTPEvidence                                                   *models.HTTPAlertEvidence
@@ -57,6 +58,17 @@ func (e PlatformAlertEvaluation) valid() bool {
 		}
 	case models.PlatformAlertCategoryAvailability:
 		if e.SubjectKind != models.PlatformAlertSubjectGroup || !availabilityCanonicalHash(e.SubjectID) || !resourceRuleUUID(e.Signal) || e.InstanceID != "" || ((e.Verdict == PlatformAlertRisk || e.Verdict == PlatformAlertNormal) && !validAvailabilityEvidence(e.AvailabilityEvidence, e.SubjectID, e.Signal)) {
+			return false
+		}
+	case models.PlatformAlertCategoryCredentialExpiry:
+		if e.SubjectKind != models.PlatformAlertSubjectHighGoRole || (e.SubjectID != "business" && e.SubjectID != "syssso") ||
+			e.Signal != "password_expiry" || e.InstanceID != "" || e.Severity != "warning" {
+			return false
+		}
+		facts := e.CredentialExpiryEvidence
+		if (e.Verdict == PlatformAlertRisk || e.Verdict == PlatformAlertNormal) &&
+			(facts == nil || facts.RuleName != "HighGo · "+e.SubjectID || facts.ExpiresAt.IsZero() || facts.SampledAt.IsZero() ||
+				facts.WarningSeconds != int64(highGoExpiryWarning/time.Second)) {
 			return false
 		}
 	case models.PlatformAlertCategoryHTTP:
@@ -111,7 +123,7 @@ func reconcilePlatformAlert(tx *gorm.DB, notifications *PlatformAlertService, e 
 		incident = models.PlatformAlertIncident{
 			Version: 1, Category: e.Category, SubjectKind: e.SubjectKind, SubjectID: e.SubjectID,
 			Signal: e.Signal, InstanceID: e.InstanceID, Severity: e.Severity,
-			Status: "open", OpenedAt: now, LastObservedAt: now, ResourceEvidence: e.ResourceEvidence, HTTPEvidence: e.HTTPEvidence, ProcessEvidence: e.ProcessEvidence, AvailabilityEvidence: e.AvailabilityEvidence,
+			Status: "open", OpenedAt: now, LastObservedAt: now, ResourceEvidence: e.ResourceEvidence, HTTPEvidence: e.HTTPEvidence, ProcessEvidence: e.ProcessEvidence, AvailabilityEvidence: e.AvailabilityEvidence, CredentialExpiryEvidence: e.CredentialExpiryEvidence,
 		}
 		if err := tx.Create(&incident).Error; err != nil {
 			return err
@@ -134,7 +146,7 @@ func reconcilePlatformAlert(tx *gorm.DB, notifications *PlatformAlertService, e 
 	if eventType == "" {
 		return nil
 	}
-	event := models.PlatformAlertEvent{ID: uuid.NewString(), IncidentID: incident.ID, Type: eventType, Severity: incident.Severity, OccurredAt: now, ResourceEvidence: e.ResourceEvidence, HTTPEvidence: e.HTTPEvidence, ProcessEvidence: e.ProcessEvidence, AvailabilityEvidence: e.AvailabilityEvidence}
+	event := models.PlatformAlertEvent{ID: uuid.NewString(), IncidentID: incident.ID, Type: eventType, Severity: incident.Severity, OccurredAt: now, ResourceEvidence: e.ResourceEvidence, HTTPEvidence: e.HTTPEvidence, ProcessEvidence: e.ProcessEvidence, AvailabilityEvidence: e.AvailabilityEvidence, CredentialExpiryEvidence: e.CredentialExpiryEvidence}
 	if err := tx.Create(&event).Error; err != nil {
 		return err
 	}
