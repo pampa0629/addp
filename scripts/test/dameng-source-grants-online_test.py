@@ -60,6 +60,19 @@ class AuditFixture:
 
 
 class DamengAuditTest(unittest.TestCase):
+    def test_disql_arrival_can_precede_native_transaction_allocation(self):
+        audit = AuditFixture()
+        start = audit.snapshot()
+        for session in ('0x121', '0x299'):
+            audit.log('select user;', 'ORA', 0, 1, session=session)
+            audit.log('select user;', 'SEL', 9637, 1, session=session, complete=True, rows=1)
+        audit.log(QUERY + ';', 'ORA', 0, 30)
+        audit.log(QUERY + ';', 'SEL', 9638, 30, complete=True, rows=1)
+        audit.log(AUDIT.END + ';', 'SEL', 9900, 31, session='0x299', complete=True, rows=1)
+        observed = AUDIT.Snapshot('fixture-stream', audit.text.replace('appname: ip:', 'appname:disql ip:'))
+        report = AUDIT.verify_window(start, observed, READER, 1)
+        self.assertEqual((report['source_selects'], report['completed_selects']), (1, 1))
+
     def test_native_arrival_and_completion_are_counted_separately(self):
         audit = AuditFixture()
         start = audit.snapshot()

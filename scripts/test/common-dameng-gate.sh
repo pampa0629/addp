@@ -178,7 +178,7 @@ docker run --rm \
     --name "$TEST_CONTAINER" \
     --platform linux/arm64 \
     --network "$NETWORK" \
-    "${GO_PROXY_ARGS[@]}" \
+    ${GO_PROXY_ARGS[@]+"${GO_PROXY_ARGS[@]}"} \
     --volume "$ROOT_DIR/common:/workspace/common:ro" \
     --volume "$DRIVER_DIR/dm:/opt/dm-driver:ro" \
     --env ADDP_DAMENG_INTEGRATION=1 \
@@ -203,6 +203,19 @@ docker run --rm \
 
 if grep -q -- '--- SKIP:' "$WORK_DIR/provider.log"; then
     fail "DM8 Provider gate refuses skipped tests"
+fi
+
+if [ "$DISPOSABLE" = true ]; then
+    PYTHONPATH="$ROOT_DIR" DM8_PROBE_CONTAINER="$DATABASE_CONTAINER" DM8_PROBE_ADMIN="$DAMENG_DATABASE_PASSWORD" \
+        DM8_PROBE_READER="$READER_USER" DM8_PROBE_PASSWORD="$READER_PASSWORD" python3 - <<'PY'
+from importlib import import_module
+import json
+import os
+
+audit = import_module("scripts.test.dameng-source-audit")
+report = audit.disposable_probe(*(os.environ[f"DM8_PROBE_{key}"] for key in ("CONTAINER", "ADMIN", "READER", "PASSWORD")))
+print("DM8 native audit:", json.dumps(report, sort_keys=True))
+PY
 fi
 
 residual=$(printf "SET HEADING OFF\nSET FEEDBACK OFF\nSELECT COUNT(*) FROM USER_OBJECTS WHERE OBJECT_TYPE = 'TABLE' AND OBJECT_NAME = 'ADDP_DM8_PROVIDER_CONTRACT';\nEXIT\n" | dameng_business_disql "$DATABASE_CONTAINER" 2>/dev/null)

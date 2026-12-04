@@ -1,6 +1,8 @@
 """Read DM8 SQL-log windows from a disposable, exclusively used reader."""
 from dataclasses import dataclass
 import re
+import subprocess
+import time
 
 
 MODE = 'SELECT SF_GET_CASE_SENSITIVE_FLAG()'
@@ -13,7 +15,7 @@ CATALOG = ("SELECT o.OBJECT_ID FROM SYS.ALL_OBJECTS o JOIN SYS.VSYSOBJTABLES b O
 HEADER = re.compile(
     r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ \(EP\[(?P<instance>\d+)\] '
     r'sess:(?P<session>0x[0-9a-fA-F]+) thrd:\d+ user:(?P<user>\S*) trxid:(?P<transaction>\d+) '
-    r'stmt:(?P<statement>0x[0-9a-fA-F]+|0) appname:.*?\) '
+    r'stmt:(?P<statement>0x[0-9a-fA-F]+|0) appname:(?P<app>.*?)(?: ip:\S+)?\) '
     r'\[(?P<kind>[A-Z]+)\]:?\s*(?P<sql>.*)$')
 COMPLETION = re.compile(
     r'\s+EXECTIME: \d+\(ms\)(?: ROWCOUNT: (?P<rows>\d+)\(rows\))? EXEC_ID: (?P<id>[1-9]\d*)\.?$')
@@ -26,6 +28,96 @@ class Snapshot:
     # The collector supplies the generation of the complete append-only stream.
     generation: str
     text: str
+
+
+class NativeLog:
+    """Audit one dedicated reader on the caller's disposable DM8 container."""
+
+    def __init__(self, execute, admin, reader_query, reader):
+        if not re.fullmatch(r'ADDP_READ_[A-Z0-9]+', reader):
+            raise ValueError('expected the isolated DM8 reader')
+        self.execute = execute
+        self.admin = admin
+        self.reader_query = reader_query
+        self.reader = reader
+
+    def configure(self):
+        self.execute(
+            ['sh', '-ec', 'mkdir -m 700 /tmp/addp-source-audit; cat > /opt/dmdata/DAMENG/sqllog.ini'],
+            f'''[SLOG_ALL]
+FILE_PATH = /tmp/addp-source-audit
+PART_STOR = 0
+SWITCH_MODE = 0
+ASYNC_FLUSH = 0
+ITEMS = 0
+SQL_TRACE_MASK = 2:3:23:24:25:27
+MIN_EXEC_TIME = 0
+USER_MODE = 1
+USERS = {self.reader}
+''',
+        )
+        self.admin("CALL SP_SET_PARA_VALUE(1,'SVR_LOG',1);\nCALL SP_REFRESH_SVR_LOG_CONFIG();")
+        self.close(END)
+
+    def snapshot(self):
+        result = self.execute(['sh', '-ec', '''
+set -- /tmp/addp-source-audit/dmsql_*.log
+if [ "$#" -eq 1 ] && [ ! -e "$1" ]; then exit 0; fi
+test "$#" -eq 1 && test -f "$1"
+stat -c '%d:%i:%n' "$1"
+cat "$1"
+'''])
+        generation, _, text = result.partition('\n')
+        return Snapshot(generation, text)
+
+    def close(self, query):
+        if query != END:
+            raise ValueError('invalid closing observation')
+        previous = self.snapshot()
+        self.reader_query(query)
+        deadline = time.monotonic() + 5
+        while True:
+            current = self.snapshot()
+            if previous.generation and (previous.generation != current.generation or not current.text.startswith(previous.text)):
+                raise ValueError('DM8 audit stream changed before the closing observation')
+            for line in current.text[len(previous.text):].splitlines():
+                match = HEADER.fullmatch(line)
+                if match and match['user'] == self.reader and match['kind'] == 'SEL':
+                    completion = COMPLETION.search(match['sql'])
+                    if completion and match['sql'][:completion.start()].rstrip(';') == END:
+                        return current
+            if time.monotonic() >= deadline:
+                raise ValueError('DM8 closing observation did not reach the native log')
+            time.sleep(0.1)
+
+
+def disposable_log(container, admin_password, reader, reader_password, *, environment=None):
+    def execute(arguments, data=None):
+        process = subprocess.run(['docker', 'exec', '-i', container, *arguments], input=data,
+                                 text=True, capture_output=True, timeout=30, env=environment)
+        if process.returncode:
+            raise ValueError('isolated DM8 command failed')
+        return process.stdout
+
+    def sql(account, password, statements):
+        result = execute(['/opt/dmdbms/bin/disql', '/nolog'],
+                         f'CONNECT {account}/"{password}"@127.0.0.1:5236\n{statements}\nEXIT\n')
+        if re.search(r'\[-[0-9]+\]', result) or 'Server[127.0.0.1:5236]' not in result:
+            raise ValueError('isolated DM8 statement failed')
+        return result
+
+    def query(statement):
+        return sql(reader, reader_password, 'SET AUTOCOMMIT OFF\nSET TRANSACTION READ ONLY;\n' + statement + ';\nROLLBACK;')
+
+    return NativeLog(execute, lambda statements: sql('SYSDBA', admin_password, statements), query, reader)
+
+
+def disposable_probe(container, admin_password, reader, reader_password):
+    log = disposable_log(container, admin_password, reader, reader_password)
+    log.configure()
+    start = log.snapshot()
+    log.reader_query('SELECT ITEM_CODE FROM ADDP_BUSINESS.ADDP_RELATIONAL_SAMPLE WHERE ID=1')
+    return verify_window(start, log.close(END), reader, 1)
 
 
 def verify_window(before, after, reader, expected_selects, locked_tables=()):
@@ -47,7 +139,7 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
                 raise ValueError('unrecognized DM8 audit record')
             records[-1][1].append(line)
 
-    arrivals, completions = set(), {}
+    arrivals, completions = {}, {}
     mode, catalog, locks, barriers = [], [], [], []
     native_ids, business_transactions = set(), set()
     for header, lines in records:
@@ -59,14 +151,19 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
             sql = sql[:end.start()]
         elif 'EXECTIME:' in sql or 'EXEC_ID:' in sql:
             raise ValueError('incomplete DM8 audit completion')
+        sql = sql.rstrip(';')
         transaction = tuple(header[key] for key in ('instance', 'session', 'transaction'))
-        statement = (*transaction, header['statement'], sql)
+        statement = (*transaction[:2], header['statement'], sql)
         if end:
             identity = ':'.join((*transaction, end['id']))
             if identity in native_ids:
                 raise ValueError('duplicate DM8 native completion identity')
             native_ids.add(identity)
-        if sql.rstrip(';').upper() in TRANSACTION:
+        if sql.upper() in TRANSACTION:
+            continue
+        # DISQL issues this one identity query while opening the calibration
+        # or closing connection. Product connections get no such exclusion.
+        if not barriers and header['app'] == 'disql' and sql.upper() == 'SELECT USER':
             continue
         if barriers:
             raise ValueError('DM8 reader activity after closing observation')
@@ -77,7 +174,8 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
                     raise ValueError('invalid DM8 closing observation')
                 barriers.append((transaction, identity))
             continue
-        business_transactions.add(transaction)
+        if transaction[2] != '0':
+            business_transactions.add(transaction)
         if sql.upper() == MODE:
             if end and header['kind'] == 'SEL' and end['rows'] == '1':
                 mode.append(identity)
@@ -91,10 +189,14 @@ def verify_window(before, after, reader, expected_selects, locked_tables=()):
             if header['kind'] == 'ORA' and not end:
                 if statement in arrivals:
                     raise ValueError('duplicate DM8 business SELECT arrival')
-                arrivals.add(statement)
+                arrivals[statement] = transaction[2]
             elif header['kind'] != 'SEL' or statement not in arrivals or statement in completions:
                 raise ValueError('DM8 business SELECT event has no matching arrival')
+            elif arrivals[statement] not in ('0', transaction[2]):
+                raise ValueError('DM8 business SELECT changed transaction after arrival')
             elif end:
+                if transaction[2] == '0':
+                    raise ValueError('DM8 business SELECT completion has no transaction')
                 completions[statement] = (identity, end['rows'])
         else:
             raise ValueError('unexpected statement by the isolated DM8 reader')

@@ -26,7 +26,7 @@ Hosted 空 Infra 准入后用 `hosted_start_platform_infra` 建立当轮安装�
 
 | 例外 | 独有约束与证据边界 |
 | --- | --- |
-| DM8试用 | 正式ARM64主机未就绪前，仅macOS ARM64 Docker Desktop技术T2/T4；数据库及所有加载官方Go驱动的进程在 `linux/arm64` 容器，System可原生只做登记。非认证ABI／非长期／不可调度；到期、架构／驱动摘要错误或介质缺失即失败，不Skip／换镜像驱动，不登Hosted／schedule。 |
+| DM8试用 | 正式ARM64主机未就绪前，仅macOS ARM64 Docker Desktop技术T2/T4；数据库及所有加载官方Go驱动的进程在 `linux/arm64` 容器，System可原生只做登记。隔离授权夹具使用带当轮 ID 的独占 `addp_test` 库和回环入口，沿既有 IAM 服务创建相互独立的登记、授权办理和普通消费账号。凭据、驱动和原始 SQL 日志仅留本轮私有目录。非认证ABI／非长期／不可调度；到期、架构／驱动摘要错误或介质缺失即失败，不Skip／换镜像驱动，不登Hosted／schedule。 |
 | `make test-manager-sgm-local` | macOS/Linux ARM64＋本地Linux ARM64 Docker；已提交源码的仓外副本，正式Compose／产品构建，独占平台、双Runtime、PG／Redis／双MinIO、普通User。Runtime／存储仅内部网，Nginx／System／Gateway／PG另接独立入口网，宿主只回环；构建前核真实端口映射／HTTP准入。SDK／许可／样例仅本机私有，报告只留哈希／断言，不留原日志／截图／样例。System本机标记仅既有Manager十权限，与Hosted／owner-managed互斥、不授个人生产权。核生成／GLB页面／缓存／源不变及领域物理清理；容器网卷／凭据／端口独占且逐项核清。runner沿 `make test-manager-online-runner`，公共workflow禁止真实入口，正式商业T4仍走上表。 |
 
 Hosted Manager 的 PointCloud／Document 原生 Python 按实际回环端口、PID 和监听归属管理，访问宿主 System／Infra／Business MinIO。产品容器仍沿 profile，不能用 host gateway 假设替代实际可达路径。`make test-dev-lifecycle` 与依赖准备不验真实对象、COPC、PDF 或页面。[显式 Runtime](../../../scripts/docs/启动脚本使用指南.md#显式启动-runtime) · [端口与宿主绑定](../addp端口分配.md#system-addp-基础设施) · [点云与 PPTX](scenarios/Manager文件与预览.md#点云与-pptx) · [场景索引](../addp测试与验收规范.md#online-场景索引)
