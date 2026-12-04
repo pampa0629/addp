@@ -215,3 +215,6 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
             order.extend(('trino:cleanup','application-stop','trino:stop','infra-down'))
             self.assertEqual([trace.index(step) for step in order], sorted(trace.index(step) for step in order))
             self.assertFalse(self.host.secrets.exists())
+            summary = dict(line.split('=', 1) for line in (self.host.artifacts/'summary.txt').read_text().splitlines())
+            self.assertEqual(summary['cleanup'], 'passed')
+            self.assertEqual(summary['infra_cleanup'], 'zero_residuals')

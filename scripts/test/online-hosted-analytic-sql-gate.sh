@@ -27,9 +27,10 @@ esac
 grants_cleaned=0
 before_online_application_stop() {
   if [ "$engine_type" = trino ]; then
-    [ ! -f "$ADDP_ONLINE_SECRET_DIR/trino/grants.json" ] ||
-      run_logged bash -c 'source "$1"; python3 -m scripts.test.trino-admission --online cleanup' _ "$IDENTITY_ENV"
-    return
+    if [ -f "$ADDP_ONLINE_SECRET_DIR/trino/grants.json" ]; then
+      run_logged bash -c 'source "$1"; python3 -m scripts.test.trino-admission --online cleanup' _ "$IDENTITY_ENV" || return 1
+    fi
+    return 0
   fi
   if [ "$grants_cleaned" -eq 0 ] && [ -f "$ADDP_ONLINE_SECRET_DIR/readonly-sql-grants.json" ]; then
     run_logged bash -c 'source "$1"; python3 -m scripts.test.readonly-sql-consumer-flow-online --engine-type "$2" cleanup' _ "$IDENTITY_ENV" "$engine_type" || return
@@ -38,8 +39,8 @@ before_online_application_stop() {
 }
 stop_online_fixture() {
   if [ "$engine_type" = trino ]; then
-    run_logged python3 -m scripts.test.trino-admission --online stop
-    return
+    run_logged python3 -m scripts.test.trino-admission --online stop || return 1
+    return 0
   fi
   if [ "$engine_type" = opengauss ]; then
     run_logged bash business/scripts/online-opengauss-consumer-fixture.sh stop || return "$?"

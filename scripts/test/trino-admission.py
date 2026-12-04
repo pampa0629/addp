@@ -809,7 +809,8 @@ def online(action):
             "mysql": int(probe.sql(MY_SQL, """
                 SELECT count(*) FROM mysql.general_log
                 WHERE SUBSTRING_INDEX(user_host,'[',1)='reader' AND command_type IN ('Query','Execute')
-                  AND lower(convert(argument using utf8mb4)) regexp '^[[:space:]]*select[^;]* from [^;]*customers'
+                  AND lower(convert(argument using utf8mb4)) regexp
+                      '^[[:space:]]*select[^;]*[[:space:]]from[[:space:]]+(`?addp_test`?[.])?`?customers`?([[:space:]]|$)'
                   AND lower(convert(argument using utf8mb4)) NOT LIKE '%limit 0%'
                   AND lower(convert(argument using utf8mb4)) NOT LIKE '%where 1=0%'
             """)),
@@ -827,6 +828,7 @@ def online(action):
     save_json(report, evidence)
     if not all(count == 0 if denied else count > 0 for count in evidence["native_source_selects"].values()):
         raise ValueError("unexpected physical source reads for the Trino workbench result")
+    print(json.dumps(evidence, ensure_ascii=False, sort_keys=True))
 
 
 def main():
