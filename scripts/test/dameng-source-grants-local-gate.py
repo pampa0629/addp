@@ -28,7 +28,7 @@ LABEL = 'com.addp.dameng-local'
 SUITE = 'dameng-source-grants-local'
 INPUTS = ('scripts/test/dameng-source-grants-local-gate.py', 'scripts/test/dameng-source-audit.py',
           'scripts/test/readonly-sql-consumer-flow-online.py')
-INFRA = ('postgres', 'redis', 'minio', 'meilisearch')
+INFRA = ('postgres', 'redis', 'manager-search-redis', 'minio', 'meilisearch')
 BACKENDS = ('system-backend', 'meta-backend', 'meta-worker', 'security-backend', 'security-worker',
             'manager-backend', 'develop-backend', 'gateway')
 REQUIRE = CORE.require
@@ -181,7 +181,8 @@ GRANT SELECT ON ADDP_BUSINESS.ADDP_ENGINE_PROBE TO "{reader}";
             document = json.loads(self.docker('compose', '--env-file', '/dev/null', '-f', file, 'config', '--format', 'json'))
             services.update({name: document['services'][name] for name in selected})
         config = COMPOSE.isolate_compose({'services': services}, INFRA + BACKENDS, self.run_id, images, label=LABEL)
-        for name, target in (('postgres', '/addp/infra-postgresql.conf'), ('redis', '/addp/redis-authentication.sh')):
+        for name, target in (('postgres', '/addp/infra-postgresql.conf'), ('redis', '/addp/redis-authentication.sh'),
+                             ('manager-search-redis', '/addp/manager-search-redis.sh')):
             source, = (mount for mount in services[name]['volumes'] if mount['target'] == target)
             REQUIRE(source['type'] == 'bind' and source['read_only'] and
                     Path(source['source']).resolve().is_relative_to(self.checkout), 'foreign Infra configuration')
