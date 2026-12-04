@@ -6,6 +6,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -297,25 +298,40 @@ func (r *Repository) UpdatePrincipalStatus(
 	deactivatedAt *time.Time,
 	changeRequestID *int64,
 ) (int64, error) {
-	updates := map[string]any{
-		"status":         status,
-		"deactivated_at": deactivatedAt,
-	}
-	if changeRequestID != nil {
-		updates["status_change_request_id"] = *changeRequestID
-	}
-	result := r.db.WithContext(ctx).Model(&Principal{}).Where("id = ?", principalID).Updates(updates)
-	if result.Error != nil {
-		return 0, wrapRepositoryError(result.Error)
-	}
-	if result.RowsAffected != 1 {
-		return 0, commonapi.ErrNotFound
+	db := r.db.WithContext(ctx)
+	if database.IsOceanBase(db) {
+		if changeRequestID != nil {
+			return 0, ErrPrivilegedChangeRequestRequired
+		}
+		if err := r.setOceanBasePrincipalStatus(ctx, principalID, nil, status, deactivatedAt); err != nil {
+			return 0, err
+		}
+	} else {
+		updates := map[string]any{
+			"status":         status,
+			"deactivated_at": deactivatedAt,
+		}
+		if changeRequestID != nil {
+			updates["status_change_request_id"] = *changeRequestID
+		}
+		result := db.Model(&Principal{}).Where("id = ?", principalID).Updates(updates)
+		if result.Error != nil {
+			return 0, wrapRepositoryError(result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return 0, commonapi.ErrNotFound
+		}
 	}
 	principal, err := r.GetPrincipal(ctx, principalID)
 	if err != nil {
 		return 0, err
 	}
 	return principal.AuthorizationVersion, nil
+}
+
+func (r *Repository) setOceanBasePrincipalStatus(ctx context.Context, principalID int64, expected *PrincipalStatus, status PrincipalStatus, deactivatedAt *time.Time) error {
+	return wrapRepositoryError(r.db.WithContext(ctx).Exec("CALL system.set_iam_principal_status(?, ?, ?, ?)",
+		principalID, expected, status, deactivatedAt).Error)
 }
 
 func (r *Repository) ListManagedTenantMemberships(

@@ -544,8 +544,6 @@ func (r *Repository) RevokeTenantRoleAssignment(ctx context.Context, assignmentI
 		var mysqlError *mysqldriver.MySQLError
 		if errors.As(err, &mysqlError) {
 			switch mysqlError.Number {
-			case 30002:
-				return commonapi.ErrConflict
 			case 30003:
 				return ErrTenantRoleAssignmentExpired
 			}

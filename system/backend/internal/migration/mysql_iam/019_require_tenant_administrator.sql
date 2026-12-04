@@ -1,4 +1,4 @@
-CREATE PROCEDURE IF NOT EXISTS require_tenant_administrator(
+{{if .NativeMySQL}}CREATE PROCEDURE IF NOT EXISTS require_tenant_administrator(
     IN target_tenant BIGINT, IN affected_principal BIGINT, IN affected_role BIGINT
 )
 READS SQL DATA
@@ -44,3 +44,47 @@ BEGIN
             MESSAGE_TEXT = 'tenant must retain an effective tenant administrator';
     END IF;
 END
+{{else}}CREATE PROCEDURE IF NOT EXISTS require_tenant_administrator(
+    IN target_tenant BIGINT, IN affected_principal BIGINT, IN affected_role BIGINT
+)
+READS SQL DATA
+BEGIN
+    DECLARE tenant_to_check BIGINT;
+    DECLARE finished BIGINT DEFAULT 0;
+    DECLARE role_tenants CURSOR FOR
+        SELECT DISTINCT t.id FROM tenants t JOIN role_assignments a ON a.tenant_id=t.id
+        WHERE a.role_id=affected_role AND a.scope_type='tenant' AND a.status='active'
+          AND a.valid_until IS NULL AND a.valid_from<=CURRENT_TIMESTAMP(6)
+        ORDER BY t.id;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=1;
+
+    IF target_tenant IS NOT NULL THEN
+        CALL lock_iam_tenant_administration(target_tenant);
+        IF NOT EXISTS (
+            SELECT 1 FROM role_assignments a
+            JOIN roles r ON r.id=a.role_id
+            JOIN principals p ON p.id=a.principal_id
+            JOIN tenant_memberships m ON m.principal_id=a.principal_id AND m.tenant_id=a.tenant_id
+            WHERE a.tenant_id=target_tenant AND a.scope_type='tenant' AND a.status='active'
+              AND a.valid_until IS NULL AND a.valid_from<=CURRENT_TIMESTAMP(6)
+              AND r.tenant_id IS NULL AND r.role_key='tenant.administrator' AND r.status='active'
+              AND p.status='active' AND m.status='active' AND m.expires_at IS NULL
+        ) THEN
+            SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO=30001,
+                MESSAGE_TEXT='tenant must retain an effective tenant administrator';
+        END IF;
+    ELSEIF affected_role IS NOT NULL THEN
+        OPEN role_tenants;
+        role_checks: LOOP
+            FETCH role_tenants INTO tenant_to_check;
+            IF finished THEN LEAVE role_checks; END IF;
+            CALL lock_iam_tenant_administration(tenant_to_check);
+            IF EXISTS (SELECT 1 FROM tenants WHERE id=tenant_to_check AND initialized_at IS NOT NULL AND status<>'closed') THEN
+                SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO=30001,
+                    MESSAGE_TEXT='tenant must retain an effective tenant administrator';
+            END IF;
+        END LOOP;
+        CLOSE role_tenants;
+    END IF;
+END
+{{end}}

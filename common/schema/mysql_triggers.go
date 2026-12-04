@@ -3,11 +3,12 @@ package schema
 import (
 	"errors"
 	"fmt"
-	mysqlDriver "github.com/go-sql-driver/mysql"
 	"io"
 	"regexp"
 	"strings"
 
+	"github.com/addp/common/infra/database"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -47,6 +48,7 @@ func CheckMySQLTriggers(conn *gorm.DB, scripts []string) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	oceanBase := database.IsOceanBase(conn)
 	var missing []string
 	positions := make(map[[3]string]int)
 	for _, script := range scripts {
@@ -60,9 +62,16 @@ func CheckMySQLTriggers(conn *gorm.DB, scripts []string) error {
 			TableName: header[4], Body: strings.TrimSpace(script[len(header[0]):]), Definer: account, Position: positions[group]}
 		found, ok := byName[want.Name]
 		if !ok {
-			missing = append(missing, strings.Replace(strings.TrimSpace(script), "CREATE TRIGGER",
-				"CREATE DEFINER="+definer+" TRIGGER", 1))
+			statement := strings.TrimSpace(script)
+			if !oceanBase {
+				statement = strings.Replace(statement, "CREATE TRIGGER", "CREATE DEFINER="+definer+" TRIGGER", 1)
+			}
+			missing = append(missing, statement)
 			continue
+		}
+		if oceanBase {
+			// OceanBase includes the declaration, minus CREATE, in action_statement.
+			found.Body = strings.TrimSpace(strings.TrimPrefix(found.Body, strings.TrimPrefix(header[0], "CREATE ")))
 		}
 		if found != want {
 			return fmt.Errorf("installed MySQL trigger %s differs in definition, definer or order", want.Name)
