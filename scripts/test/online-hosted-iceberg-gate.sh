@@ -25,7 +25,7 @@ stop_online_fixture() {
   return "$status"
 }
 before_online_application_stop() {
-  [[ ! -f "$ADDP_ONLINE_SECRET_DIR/grant.json" ]] ||
+  [[ ! -f "$IDENTITY_ENV" ]] ||
     (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online cleanup)
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"

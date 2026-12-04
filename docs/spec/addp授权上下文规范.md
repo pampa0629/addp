@@ -283,7 +283,8 @@ System 对账号、部门和项目组签发 `metadata_read` 或 `read`；`read` 
 - 普通账号不因属于租户而看到全部元数据。没有目标授权时，树、搜索、计数、详情及血缘不得泄漏不可见目标；可见后代的祖先只返回必要导航事实，不由此暴露兄弟资源。管理／办理职责的最小目标核对投影不转化为通用元数据查看权。
 - 逻辑路径不包含源连接、宿主机绝对路径、挂载配置或凭据。字段注释、默认值和表达式可能带业务值，不能随原始 attributes 无差别返回；白名单展示无内容的技术事实。basic／deep 是采集深度，不决定结果可见级别，低成本采得的行数也不自动公开。
 - 缓存仍按当前权限读取。未来行／列限制必须同时约束结构、样本和统计，无法约束的部分拒绝。
-- **Manager 对象预览。** NFS TIFF 与 RustFS 对象使用只读 `POST /engine-access/metadata-checks/manager-object-preview`，绑定 `manager.data_item.read` 及既有 manager audience／data.preview 委托。输入为单个类型化存储叶子。System 在同一最终快照分别判定可见与可读；无授权返回不泄露目标及指纹的 404。仅元数据时不调用内容 Provider，预览的 `preview_type`、`data.mode` 和快显 capability 的 `status` 均为 `metadata_only`。
+- **Manager 对象预览。** MinIO 单文件 Parquet、NFS TIFF 与 RustFS 对象使用只读 `POST /engine-access/metadata-checks/manager-object-preview`，绑定 `manager.data_item.read` 及既有 manager audience／data.preview 委托。输入为单个类型化存储叶子。System 在同一最终快照分别判定可见与可读；无授权返回不泄露目标及指纹的 404。仅元数据时不调用内容 Provider，预览的 `preview_type`、`data.mode` 和快显 capability 的 `status` 均为 `metadata_only`。
+- MinIO 单文件 Parquet 以 Meta 登记的 `single` DataItem 为预览单位。Manager 先核对选中存储引擎、租户、逻辑路径与物理对象，再依 System 返回的同一指纹及当前 Grant 读取该文件。每次请求重新裁决，预览交付前复核。
 - Console 在该状态下保留属性与血缘，隐藏内容动作。响应只返回白名单身份与结构，排除源版本摘要、大小／统计、原始属性、网格、视图状态及内容／产物地址。完整预览或 capability 交付前重新裁决，失权时降为安全投影或 404；响应均为 no-store。像素、原文件、COG、生成和下载各自检查当前读取权及 Security。
 - **办理与撤销。** System 新增表单沿用同一授权工作区和共享树，显式选动作，默认不预选。Catalog 创建业务批准须显式提交 `action`，缺失或非法时拒绝。同一决定须绑定动作，同参重试、去重、候选和签发均核对它；办理人只能引用决定。升级需新业务批准或合法直接授权。Catalog 本节办理限已接入的 PG 目标。业务目录可发布整理后的名称、简介与申请入口，原始技术详情和样本按目标授权读取。
 - 精确项、节点、个人及当前部门／项目组 Grant 各自有效，按来源并集裁决。撤销、到期及成员退出重算剩余能力，仍有元数据来源即维持可见，不补发 Grant。源数据域无显式 Deny 或节点内排除，缩范围须收窄或撤销来源；功能资格、Engine 状态及 Security 独立检查。[撤销与重放](#553-责任变化与访问规则生命周期)。

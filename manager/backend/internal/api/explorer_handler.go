@@ -132,6 +132,7 @@ func bearerToken(c *gin.Context) string {
 // @Description 范围成功返回 data.trajectory_scope 的 selection/complete/scanned_rows；只有完整扫描才返回结果，不返回部分路线。设备/时间字段受保护时拒绝筛选 | A successful range response includes data.trajectory_scope selection/complete/scanned_rows; partial scans publish no rows; protected device/time predicates are rejected
 // @Description ClickHouse 已声明的二进制列在保护后以 Base64 字符串返回，空字节为空串，SQL NULL 为 null，保护文本保持原样 | Declared ClickHouse binary cells use Base64 strings after protection, empty bytes use an empty string, SQL NULL remains null, and protected text is unchanged
 // @Failure 422 {object} map[string]interface{} "轨迹点数或扫描预算超限、源数据无效，或 ClickHouse 可见文本编码无效（preview_text_encoding_invalid） | Trajectory budget exceeded, invalid source data, or invalid visible ClickHouse text encoding (preview_text_encoding_invalid)"
+// @Description MinIO 单文件 Parquet 按 Meta DataItem 核验当前读取授权；无可见授权返回 404，仅允许看元数据时返回 metadata_only，不返回数据行 | MinIO single-file Parquet checks current read access for the scanned DataItem; invisible items return 404 and metadata-only grants return metadata_only without rows
 // @Param grid_slice query string false "数值容器网格切片JSON：variable/indices/x/y/width/height，最多4096格；另需manager.content.read | Numeric container grid selection JSON, at most 4096 cells; additionally requires manager.content.read"
 // @Param child_name query string false "容器内部 child 名称，例如 Excel 工作表 | Container child name, e.g. Excel sheet"
 // @Param ref_path query string false "multi child 内的 ref 路径 | Ref path inside a multi child"

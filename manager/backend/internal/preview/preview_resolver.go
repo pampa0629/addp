@@ -503,6 +503,10 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 	if metaNode == nil && metaItem == nil {
 		return nil, ErrPreviewRequiresScannedMeta
 	}
+	if metaNode != nil && engine.EngineType == "minio" &&
+		(metaNode.TenantID != *tenantID || metaNode.EngineID != engine.ID || metaNode.FullName != strings.Join(loc.Path, "/")) {
+		return nil, ErrPreviewRequiresScannedMeta
+	}
 
 	if metaItem != nil && engine.EngineType == "iceberg_rest" {
 		facts, err := metaClient.GetItemAncestors(ctx, metaItem.ID)
@@ -598,6 +602,19 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 		}
 		req.ItemType = metaItem.ItemType
 		req.PhysicalPath, req.ScopePath = previewResourcePaths(attrs)
+		if req.isMinIOSingleParquet() {
+			// The authorization target and the bytes opened by the provider must
+			// refer to the same persisted object, even when item_id resolved it.
+			parts := strings.Split(metaItem.FullName, "/")
+			bucket := plugin.GetString(plugin.ConnectionInfo(engine.ConnectionInfo), "bucket")
+			if len(parts) < 2 || metaItem.TenantID != *tenantID || metaItem.EngineID != engine.ID ||
+				metaItem.Fingerprint != req.ItemFingerprint || req.PhysicalPath != metaItem.FullName ||
+				(len(loc.Path) > 0 && !slices.Equal(loc.Path, parts)) || (bucket != "" && bucket != parts[0]) ||
+				req.ChildName != "" || req.RefPath != "" || req.NestedChildPath != "" {
+				return nil, ErrPreviewRequiresScannedMeta
+			}
+			loc.Path = parts
+		}
 	}
 
 	return req, nil
@@ -1280,7 +1297,14 @@ func mapToMetaAttributes(attrs map[string]interface{}) []models.MetaAttribute {
 func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 	return req != nil && req.Engine != nil && req.MetaItem != nil &&
 		((req.Engine.EngineType == "rustfs" && req.ItemType == "object") ||
-			(req.Engine.EngineType == "nfs" && isContentFileItemType(req.ItemType) && formatNameFromMetaAttributes(req.MetadataAttributes()) == "tiff"))
+			(req.Engine.EngineType == "nfs" && isContentFileItemType(req.ItemType) && formatNameFromMetaAttributes(req.MetadataAttributes()) == "tiff") ||
+			req.isMinIOSingleParquet())
+}
+
+func (req *PreviewResolverRequest) isMinIOSingleParquet() bool {
+	attrs := req.MetadataAttributes()
+	return req.Engine.EngineType == "minio" && req.ItemType == "object" &&
+		itemLayoutFromMetaAttributes(attrs) == "single" && formatNameFromMetaAttributes(attrs) == string(format.FormatParquet)
 }
 
 // MetadataOnlyObjectPreview constructs an allowlist from scratch. Do not strip

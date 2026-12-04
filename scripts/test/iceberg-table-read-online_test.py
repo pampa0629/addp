@@ -100,7 +100,8 @@ class IcebergHostedTest(unittest.TestCase):
 
     def test_resolve_conflict_observes_original_read_before_explicit_revoke(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
-            source = {"locator": "addp://engine/3/path/lake-fixture/warehouse/data/shard.parquet?type=object", "grant": "physical-grant"}
+            source = {"locator": "addp://engine/3/path/lake-fixture/warehouse/data/shard.parquet?type=object",
+                      "grant": "physical-grant", "neighbor_locator": "neighbor-locator"}
             runner.write("cutover.json", {"source": source})
             runner.write("grant.json", {"request": source["grant"]})
             events = []
@@ -110,10 +111,14 @@ class IcebergHostedTest(unittest.TestCase):
                     events.append("no catalog")
                     return SimpleNamespace(payload=[])
                 events.append("observe original preview")
-                self.assertEqual(expected, (200, 403))
-                return SimpleNamespace(status=403, payload={})
+                self.assertEqual(expected, (404,))
+                return SimpleNamespace(status=404, payload={})
 
-            def preview(_user, locator):
+            def preview(_user, locator, expected=runner.EXPECTED_STATIONS):
+                if locator == source["neighbor_locator"]:
+                    self.assertEqual(expected, ["sample-sales"])
+                    events.append("independent neighbor allowed")
+                    return 1
                 self.assertEqual(locator, source["locator"])
                 events.append("original preview allowed")
                 return 41
@@ -122,12 +127,14 @@ class IcebergHostedTest(unittest.TestCase):
                     patch.object(runner, "preview_shard", side_effect=preview), \
                     patch.object(runner, "revoke", side_effect=lambda: events.append("revoke")):
                 runner.resolve_conflict()
-            self.assertEqual(events, ["no catalog", "original preview allowed", "revoke", "observe original preview"])
+            self.assertEqual(events, ["no catalog", "original preview allowed", "revoke", "observe original preview",
+                                      "independent neighbor allowed"])
             self.assertEqual(runner.read("resolved-conflict.json"), {
                 "rows_after_conflict": 41,
                 "revoked_physical_grant": source["grant"],
                 "physical_grant_check_http": 403,
-                "prebinding_preview_after_revoke": {"http": 403, "rows": 0},
+                "physical_preview_after_revoke_http": 404,
+                "neighbor_after_revoke_rows": 1,
             })
 
     def test_manual_dispatch_registration(self):

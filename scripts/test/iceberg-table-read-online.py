@@ -19,6 +19,8 @@ FULL_NAME = "science/observations"
 BUCKET = "lake-fixture"
 CHECK_PATH = "/api/v1/system/engine-access/read-observations/current-source"
 EXPECTED_STATIONS = [f"station-{i:03}" for i in range(1, 42)]
+NEIGHBOR = f"{BUCKET}/warehouse-neighbor/sales.parquet"
+NEIGHBOR_GRANT = "neighbor-grant.json"
 SINGLE_FILES = {"warehouse-neighbor/customers.parquet", "warehouse-neighbor/sales.parquet"}
 DATASET = "parquet-dataset"
 PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
@@ -162,6 +164,7 @@ def prepare():
           and facts["boundary"]["layout"] == "single" and facts["native_object_format"] == "parquet",
           "pre-existing source must be the scanned Iceberg data shard")
     target = facts["boundary"]["native_target"]
+    before_grant = expect_hidden_preview(user, locator)
     grant = grant_read(admin, user, store, recipient, target, facts)
     item = API.find_item(user, store, name, "object")
     check(item["fingerprint"] == fingerprint, "physical source identity differs from the granted shard")
@@ -171,30 +174,44 @@ def prepare():
     neighbor_ids = {item["full_name"]: item["item_fingerprint"] for item in store_items
                     if item["full_name"] in {f"{BUCKET}/{key}" for key in inventory["independent"]}}
     check(len(neighbor_ids) == len(neighbors), "neighboring Parquet items missing before Catalog binding")
+    neighbor_facts = admin.request("GET",
+        f"/api/v1/system/engines/{store}/data-items/{neighbor_ids[NEIGHBOR]}/authorization-facts", (200,)).payload
+    neighbor_grant = grant_read(admin, user, store, recipient, neighbor_facts["boundary"]["native_target"],
+                                neighbor_facts, file=NEIGHBOR_GRANT)
+    neighbor_locator = f"addp://engine/{store}/path/{NEIGHBOR}?type=object"
+    preview_shard(user, neighbor_locator, ["sample-sales"])
     write("cutover.json", {
         "store": store, "cluster": cluster, "recipient": recipient, "tenant": str(tenant), "issuer": issuer,
         "catalog": {"catalog_uri": storage["catalog_uri"], "client_id": reader["client_id"],
                     "client_secret": reader["client_secret"], "oauth_scope": "PRINCIPAL_ROLE:table_reader",
                     "warehouse": BUCKET, "bucket": BUCKET, "prefix": "warehouse"},
         "source": {"name": name, "locator": locator, "scan": scan, "fingerprint": fingerprint, "grant": grant,
-                   "rows": rows, "neighbors": neighbor_ids},
+                   "rows": rows, "preview_before_grant_http": before_grant, "neighbors": neighbor_ids,
+                   "neighbor_locator": neighbor_locator, "neighbor_grant": neighbor_grant},
     })
 
 
-def preview_shard(user, locator):
+def preview_shard(user, locator, expected=EXPECTED_STATIONS):
     columns, rows = API.preview_rows(user, locator)
-    check(columns == ["station"] and sorted(row["station"] for row in rows) == EXPECTED_STATIONS,
-          "ordinary user must read the 41 actual Parquet rows")
+    check(columns == ["station"] and sorted(row["station"] for row in rows) == expected,
+          "ordinary user received unexpected Parquet preview rows")
     return len(rows)
 
 
-def grant_read(admin, user, engine, recipient, target, facts):
+def expect_hidden_preview(user, locator):
+    query = urlencode({"locator": locator, "page": 1, "page_size": 100})
+    reply = user.request("GET", f"/api/v1/manager/preview?{query}", (404,))
+    check(reply.payload.get("data") is None, "hidden physical DataItem returned preview data")
+    return reply.status
+
+
+def grant_read(admin, user, engine, recipient, target, facts, *, file="grant.json"):
     command = str(uuid.uuid4())
     user.request("POST", CHECK_PATH, (403,), {"targets": [target]})
     body = {"request_id": command, "catalog_path": target, "item_fingerprint": facts["item_fingerprint"],
             "expected_boundary_hash": facts["boundary_hash"], "recipient_type": "user", "recipient_id": recipient,
             "action": "read", "expiry_mode": "until_revoked", "reason": "Disposable Iceberg browser acceptance"}
-    write("grant.json", {"engine": engine, "request": command, "target": target})
+    write(file, {"engine": engine, "request": command, "target": target})
     receipt = admin.request("POST", f"/api/v1/system/engines/{engine}/access_grants", (201,), body).payload
     check(receipt["request_id"] == command and receipt["recipient_id"] == recipient and
           receipt["boundary_hash"] == facts["boundary_hash"], "grant receipt mismatch")
@@ -212,14 +229,11 @@ def resolve_conflict():
     rows = preview_shard(user, source["locator"])
     check(read("grant.json")["request"] == source["grant"], "expected original physical Grant")
     revoke()
-    query = urlencode({"locator": source["locator"], "page": 1, "page_size": 100})
-    # The original MinIO preview is an independent observation before the warehouse is bound.
-    preview = user.request("GET", f"/api/v1/manager/preview?{query}", (200, 403))
-    remaining_rows = len((preview.payload.get("data") or {}).get("rows") or [])
+    hidden = expect_hidden_preview(user, source["locator"])
+    neighbor_rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
     write("resolved-conflict.json", {"rows_after_conflict": rows, "revoked_physical_grant": source["grant"],
-                                    "physical_grant_check_http": 403,
-                                    "prebinding_preview_after_revoke": {"http": preview.status, "rows": remaining_rows}})
-
+                                    "physical_grant_check_http": 403, "physical_preview_after_revoke_http": hidden,
+                                    "neighbor_after_revoke_rows": neighbor_rows})
 
 def complete_binding(engine):
     draft = read("cutover.json")
@@ -243,9 +257,8 @@ def complete_binding(engine):
     check(all(facts.get(k) == v for k, v in expected.items()), "scanned table differs from the warehouse fixture")
     scan_parquet(admin, store, engine, scan)
     source = draft["source"]
-    query = urlencode({"locator": source["locator"], "page": 1})
-    missing = user.request("GET", f"/api/v1/manager/preview?{query}", (404,))
-    check(not (missing.payload.get("data") or {}).get("rows"), "retired physical DataItem must not return rows")
+    hidden = expect_hidden_preview(user, source["locator"])
+    neighbor_rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
     restored = {item["full_name"]: item["fingerprint"] for item in read("parquet-scan.json")["minio_data_items"]}
     check(all(restored.get(name) == fp for name, fp in source["neighbors"].items()),
           "warehouse transition changed the neighboring Parquet identities")
@@ -253,7 +266,8 @@ def complete_binding(engine):
     write("binding-transition.json", {
         "old_scan": source["scan"], "physical_source": source["name"], "physical_fingerprint": source["fingerprint"],
         "rows_before_conflict": source["rows"], "neighbor_fingerprints": source["neighbors"],
-        "catalog_engine": engine, "physical_preview_after_rescan_http": missing.status,
+        "preview_before_grant_http": source["preview_before_grant_http"], "neighbor_grant": source["neighbor_grant"],
+        "catalog_engine": engine, "physical_preview_after_rescan_http": hidden, "neighbor_after_rescan_rows": neighbor_rows,
         **read("resolved-conflict.json"),
     })
     item = API.find_item(user, engine, FULL_NAME, "table")
@@ -266,8 +280,8 @@ def complete_binding(engine):
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
 
 
-def revoke(*, cleanup=False):
-    grant = read("grant.json")
+def revoke(*, cleanup=False, file="grant.json"):
+    grant = read(file)
     admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
     result = admin.request("POST", f"/api/v1/system/engines/{grant['engine']}/access_grants/{grant['request']}/revoke",
                            (200, 404) if cleanup else (200,), {"reason": "Iceberg table acceptance finished"})
@@ -275,7 +289,7 @@ def revoke(*, cleanup=False):
         check(result.payload["request_id"] == grant["request"] and result.payload.get("revoked_request_ids") == [grant["request"]],
               "missing revocation receipt")
         client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN").request("POST", CHECK_PATH, (403,), {"targets": [grant["target"]]})
-    private("grant.json").unlink()
+    private(file).unlink()
 
 
 def main():
@@ -296,8 +310,12 @@ def main():
         resolve_conflict()
     elif mode == "complete-binding":
         complete_binding(int(sys.argv[2]))
-    elif mode in {"cleanup", "revoke"}:
-        revoke(cleanup=mode == "cleanup")
+    elif mode == "cleanup":
+        for file in ("grant.json", NEIGHBOR_GRANT):
+            if private(file).is_file():
+                revoke(cleanup=True, file=file)
+    elif mode == "revoke":
+        revoke()
     elif mode == "browser":
         spark = import_module("scripts.test.spark-online-evidence")
         master = "http://127.0.0.1:18080"

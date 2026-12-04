@@ -280,10 +280,14 @@ func (h *QuickViewHandler) GetQuickViewCapabilityByLocator(c *gin.Context) {
 
 // Construct the metadata projection without building source/derived content facts.
 func metadataOnlyQuickViewCapability(req *preview.PreviewResolverRequest) *service.QuickViewCapability {
-	return &service.QuickViewCapability{TenantID: *req.TenantID, Locator: req.Locator.ToURI(),
-		ItemFingerprint: req.ItemFingerprint, SourceEngineID: req.Engine.ID, SourceKind: "raster",
+	capability := &service.QuickViewCapability{TenantID: *req.TenantID, Locator: req.Locator.ToURI(),
+		ItemFingerprint: req.ItemFingerprint, SourceEngineID: req.Engine.ID,
 		PreferredMode: "basic_preview", RecommendedMode: "basic_preview", ActiveMode: "basic_preview",
 		AvailableActions: []string{}, Status: "metadata_only"}
+	if quickViewSourceFromMeta(req).Raster != nil {
+		capability.SourceKind = service.QuickViewSourceKindRaster
+	}
+	return capability
 }
 
 // ExecuteQuickViewAction 执行 locator 快显动作

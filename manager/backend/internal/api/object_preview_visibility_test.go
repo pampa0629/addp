@@ -12,6 +12,7 @@ import (
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/minio"
 	"github.com/addp/common/engine/plugins/nfs"
 	"github.com/addp/common/engine/plugins/rustfs"
 	commonmodels "github.com/addp/common/models"
@@ -36,7 +37,7 @@ func (f *objectVisibilityFixture) CheckManagerObjectPreview(_ context.Context, c
 	}
 	fp := ""
 	if f.visible {
-		fp = objectPreviewFingerprint()
+		fp = commonmodels.GenerateItemFingerprint(targets[0].EngineID, targets[0].StringPath())
 	}
 	if f.wrong {
 		fp = strings.Repeat("f", 64)
@@ -51,21 +52,25 @@ type objectVisibilityProvider struct {
 }
 
 func (p *objectVisibilityProvider) Name() string {
-	if p.kind == "rustfs" {
+	switch p.kind {
+	case "rustfs":
 		return "builtin:object-catalog"
+	case "minio":
+		return "builtin:file-table"
+	default:
+		return "builtin:file-catalog"
 	}
-	return "builtin:file-catalog"
 }
 func (p *objectVisibilityProvider) Preview(context.Context, *preview.PreviewRequest) (*models.TablePreview, error) {
 	p.calls++
 	if p.during != nil {
 		p.during()
 	}
-	return &models.TablePreview{Mode: "object", Columns: []string{}, Rows: []map[string]interface{}{}, Object: &models.ObjectPreview{Path: "images/private.tif", URL: "https://private.invalid/content"}}, nil
+	return &models.TablePreview{Mode: "object", Columns: []string{}, Rows: []map[string]interface{}{{"station": "private-sample-row"}}, Object: &models.ObjectPreview{Path: "images/private.tif", URL: "https://private.invalid/content"}}, nil
 }
 
 func TestObjectPreviewVisibilityAndFinalRecheck(t *testing.T) {
-	for _, kind := range []string{"nfs", "rustfs"} {
+	for _, kind := range []string{"nfs", "rustfs", "minio"} {
 		t.Run(kind, func(t *testing.T) { exerciseObjectPreviewVisibilityAndFinalRecheck(t, kind) })
 	}
 }
@@ -73,9 +78,12 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 	// Formal resolver and HTTP owner; only System observations and Provider I/O
 	// are fixtures. No running service or real authorization is mutated.
 	previous, previousErr := plugin.Get(kind)
-	if kind == "rustfs" {
+	switch kind {
+	case "rustfs":
 		plugin.Register(&rustfs.RustFSPlugin{})
-	} else {
+	case "minio":
+		plugin.Register(&minio.MinIOPlugin{})
+	default:
 		plugin.Register(&nfs.NFSPlugin{})
 	}
 	t.Cleanup(func() {
@@ -91,6 +99,7 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 		during                string
 		err                   error
 		wrong, noChecker      bool
+		badLocator            bool
 		status, reads, checks int
 		private               bool
 	}{
@@ -108,7 +117,11 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 		{name: "function rejected", err: client.ErrMetadataQueryDenied, status: 403, checks: 1},
 		{name: "different formal item", visible: true, wrong: true, status: 404, checks: 1},
 		{name: "checker unavailable", noChecker: true, status: 503},
+		{name: "different locator path for an authorized item ID", visible: true, readable: true, badLocator: true, status: 404},
 	} {
+		if tc.badLocator && kind != "minio" {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			attributes := map[string]interface{}{"schema_version": 1, "item": map[string]interface{}{"data_type": "media", "format": "tiff", "layout": "single", "refs": []map[string]interface{}{{"path": "images/private.tif"}}},
 				"storage":     map[string]interface{}{"physical_path": "images/private.tif", "content_versions": map[string]interface{}{"sha256": "private-version-digest"}},
@@ -117,7 +130,14 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 			if kind == "rustfs" {
 				itemType = "object"
 			}
-			item, _ := json.Marshal(map[string]interface{}{"id": 1, "tenant_id": 1, "engine_id": 9, "item_type": itemType, "name": "private.tif", "full_name": "images/private.tif", "scanned_depth": "deep", "size_bytes": 987654, "row_count": 12345, "attributes": attributes})
+			fullName, name := "images/private.tif", "private.tif"
+			if kind == "minio" {
+				itemType, fullName, name = "object", "samples/data/private.parquet", "private.parquet"
+				attributes["item"] = map[string]interface{}{"data_type": "table", "format": "parquet", "layout": "single"}
+				attributes["storage"] = map[string]interface{}{"physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
+			}
+			item, _ := json.Marshal(map[string]interface{}{"id": 1, "tenant_id": 1, "engine_id": 9, "item_type": itemType, "name": name, "full_name": fullName,
+				"fingerprint": commonmodels.GenerateItemFingerprint(9, fullName), "scanned_depth": "deep", "size_bytes": 987654, "row_count": 12345, "attributes": attributes})
 			provider := &objectVisibilityProvider{kind: kind}
 			registry := preview.NewPreviewRegistry()
 			registry.Register(provider)
@@ -141,7 +161,11 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 			router := gin.New()
 			router.Use(func(c *gin.Context) { setTenantAuthContextForTest(c, 1, 33); c.Next() })
 			router.GET("/preview", handler.Preview)
-			req := httptest.NewRequest("GET", "/preview?locator="+urlQueryEscape("addp://engine/9/path/images/private.tif?type="+itemType+"&item_id=1"), nil)
+			locatorPath := fullName
+			if tc.badLocator {
+				locatorPath = "samples/data/neighbor.parquet"
+			}
+			req := httptest.NewRequest("GET", "/preview?locator="+urlQueryEscape("addp://engine/9/path/"+locatorPath+"?type="+itemType+"&item_id=1"), nil)
 			req.Header.Set("Authorization", "Bearer addp_at_original_user")
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, req)
@@ -153,12 +177,12 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 			}
 			raw := response.Body.String()
 			if tc.private {
-				if !strings.Contains(raw, "private-version-digest") || !strings.Contains(raw, "private.invalid/content") {
+				if !strings.Contains(raw, "private-version-digest") || !strings.Contains(raw, "private.invalid/content") || !strings.Contains(raw, "private-sample-row") {
 					t.Fatal("read preview lost current full response")
 				}
 				return
 			}
-			for _, secret := range []string{"private-version-digest", "private-page-directory", "private-statistics", "private.invalid", "987654", "12345", "content_versions", "physical_path", "\"refs\""} {
+			for _, secret := range []string{"private-version-digest", "private-page-directory", "private-statistics", "private.invalid", "private-sample-row", "987654", "12345", "content_versions", "physical_path", "\"refs\""} {
 				if strings.Contains(raw, secret) {
 					t.Fatalf("restricted fact escaped: %s", secret)
 				}
@@ -168,7 +192,7 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 				t.Fatal("invalid JSON")
 			}
 			if tc.status != 200 {
-				if len(body) > 2 || body["data"] != nil || strings.Contains(raw, "images/private.tif") {
+				if len(body) > 2 || body["data"] != nil || strings.Contains(raw, fullName) {
 					t.Fatal("denial leaked target")
 				}
 				return
@@ -181,7 +205,7 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 				t.Fatal("unsafe metadata-only shape")
 			}
 			meta := data["item_meta"].(map[string]interface{})
-			if meta["full_name"] != "images/private.tif" || meta["row_count"] != nil || len(meta["attributes"].([]interface{})) != 2 {
+			if meta["full_name"] != fullName || meta["row_count"] != nil || len(meta["attributes"].([]interface{})) != 2 {
 				t.Fatal("metadata allowlist missing or oversized")
 			}
 		})
