@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.server
+from ipaddress import ip_address
 import json
 import os
 import platform
@@ -648,6 +649,38 @@ def configure_tls(directory, callback_host, callback_port):
                 "http-server.https.keystore.key=fixture\n"
                 f"internal-communication.shared-secret={secrets.token_hex(64)}\n")
 
+
+def configure_online_worker(directory, spec):
+    coordinator = directory / "config.properties"
+    config = coordinator.read_text().replace("node-scheduler.include-coordinator=true",
+                                             "node-scheduler.include-coordinator=false")
+    config = config.replace("discovery.uri=http://127.0.0.1:8080", "discovery.uri=http://business-trino:8080")
+    coordinator.write_text(config)
+    worker = directory / "worker.properties"
+    worker.write_text("\n".join(
+        "coordinator=false" if line == "coordinator=true" else line
+        for line in config.splitlines()
+        if not line.startswith(("node-scheduler.", "http-server.https."))
+    ) + "\n")
+    access_control = directory / "worker-access-control.properties"
+    access_control.write_text("\n".join(
+        line for line in (directory / "access-control.properties").read_text().splitlines()
+        if not line.startswith("opa.http-client.key-store-")
+    ) + "\n")
+    spec["services"]["trino-worker"] = {
+        "image": "addp/business-trino:484",
+        "mem_limit": "2g",
+        "volumes": [
+            f"{directory / 'sources.json'}:/etc/addp-trino/sources.json:ro",
+            f"{directory / 'catalog'}:/etc/trino/catalog:ro",
+            f"{worker}:/etc/trino/config.properties:ro",
+            f"{access_control}:/etc/trino/access-control.properties:ro",
+            f"{directory / 'readonly.properties'}:/etc/trino/readonly.properties:ro",
+            f"{directory / 'client-ca.crt'}:/proof/client-ca.crt:ro",
+        ],
+    }
+
+
 def online(action):
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("ADDP_ONLINE_HOSTED") != "1"
             or os.environ.get("ADDP_ONLINE_TEST") != "1" or os.environ.get("ONLINE_SUITE") != "trino-consumer-flow"
@@ -693,7 +726,6 @@ def online(action):
         port = 8444
         gateway = subprocess.check_output(["docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}",
                                            network], text=True, timeout=15).strip()
-        from ipaddress import ip_address
         ip_address(gateway)
         certs = directory / "certs"
         generate_tls(certs, gateway)
@@ -701,6 +733,8 @@ def online(action):
         for name in ("client-ca.crt", "coordinator.p12"):
             (directory / name).write_bytes((certs / name).read_bytes())
             (directory / name).chmod(0o644)
+        configure_online_worker(directory, spec)
+        save_json(directory / "compose.json", spec)
         with socket.socket() as endpoint:
             endpoint.bind(("127.0.0.1", 0))
             https_port = endpoint.getsockname()[1]
@@ -720,11 +754,11 @@ def online(action):
                 # The public stop command first verifies Compose ownership.
                 business("stop")
                 subprocess.run(["docker", "container", "rm", "business-trino"], check=True, timeout=20)
-            image = "addp/business-trino:484"
-            if subprocess.run(["docker", "image", "inspect", image], capture_output=True, timeout=15).returncode == 0:
-                subprocess.run(["docker", "image", "rm", image], check=True, timeout=30)
         finally:
             probe.cleanup()
+        image = "addp/business-trino:484"
+        if subprocess.run(["docker", "image", "inspect", image], capture_output=True, timeout=15).returncode == 0:
+            subprocess.run(["docker", "image", "rm", image], check=True, timeout=30)
         for name in ("network.env", "docker-compose.network.yml"):
             (business_state / name).unlink(missing_ok=True)
         if business_state.exists():
@@ -800,6 +834,25 @@ def online(action):
         save_json(directory / "sources.json", sources)
         # The same public entry used by a local owner builds and starts the coordinator.
         business("start")
+        probe.compose("up", "-d", "--no-deps", "trino-worker")
+        worker_container = probe.compose("ps", "-q", "trino-worker", capture_output=True).stdout.strip()
+        def node(container):
+            value = subprocess.check_output(["docker", "inspect", "-f",
+                                             '{{.Image}}|{{with index .NetworkSettings.Networks "' + business_network +
+                                             '"}}{{.IPAddress}}{{end}}', container], text=True, timeout=15).strip()
+            image, address = value.split("|")
+            return image, str(ip_address(address))
+
+        worker_image, worker_address = node(worker_container)
+        def ready_worker():
+            try:
+                with urllib.request.urlopen(f"http://{worker_address}:8080/v1/info", timeout=2) as response:
+                    info = json.load(response)
+            except OSError:
+                return False
+            return info["coordinator"] is False and info["starting"] is False and info["nodeVersion"]["version"] == "484"
+
+        probe.wait(ready_worker, "dedicated Trino Worker", 120)
         approval = json.loads((directory / "coordinator.json").read_text())
         endpoint = urllib.parse.urlsplit(approval["endpoint"])
         descriptor = {"name": "Hosted Business Trino", "engine_type": "trino", "engine_origin": "general",
@@ -833,12 +886,22 @@ def online(action):
                 raise ValueError("Trino restart changed the approved deployment")
         if not any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
             raise ValueError("Trino restart invalidated the current deployment approval")
+        coordinator_image, coordinator_address = node(restarted_container)
+        if coordinator_image != worker_image or coordinator_address == worker_address:
+            raise ValueError("Trino requires two distinct nodes using the same Business image")
+        save_json(output / "trino-worker-topology.json", {
+            "coordinator_address": coordinator_address, "worker_address": worker_address,
+            "image_id": worker_image, "worker_container": worker_container,
+            "coordinator_config": {"coordinator": True, "include_coordinator": False},
+            "worker_config": {"coordinator": False},
+        })
         save_json(output / "trino-business-lifecycle.json", {
             "engine_id": target, "engine_version": current["version"], "endpoint": approval["endpoint"],
             "original_container": original_container, "restarted_container": restarted_container,
             "idempotent_start": True, "approval_reused": True,
         })
         save_json(expected_file, {"name": descriptor["name"], "id": target, "version": current["version"],
+                                 "worker_address": worker_address,
                                  "items": items, "tenant": str(tenant),
                                  "user": auth["principal"]["id"], "permissions": sorted(permissions), "query": JOIN.strip()})
         return
@@ -906,18 +969,27 @@ def online(action):
     report = output / (reports[action] + ".json")
     def source_reads():
         return {
-            "postgresql": int(probe.sql(PG_SQL, """
-                SELECT count(*) FROM regexp_split_to_table(pg_read_file(pg_current_logfile('jsonlog')), chr(10)) entry
-                WHERE CASE WHEN entry <> '' THEN entry::json->>'user'='reader'
-                  AND entry::json->>'message' LIKE 'execute % FROM ONLY %orders%' ELSE false END
+            "postgresql": json.loads(probe.sql(PG_SQL, """
+                SELECT COALESCE(json_object_agg(address, reads), '{}'::json) FROM (
+                  SELECT COALESCE(NULLIF(entry::json->>'remote_host', ''), 'unknown') AS address, count(*) AS reads
+                  FROM regexp_split_to_table(pg_read_file(pg_current_logfile('jsonlog')), chr(10)) entry
+                  WHERE CASE WHEN entry <> '' THEN entry::json->>'user'='reader'
+                    AND entry::json->>'message' LIKE 'execute % FROM ONLY %orders%' ELSE false END
+                  GROUP BY address
+                ) source_reads
             """)),
-            "mysql": int(probe.sql(MY_SQL, """
-                SELECT count(*) FROM mysql.general_log
-                WHERE SUBSTRING_INDEX(user_host,'[',1)='reader' AND command_type IN ('Query','Execute')
-                  AND lower(convert(argument using utf8mb4)) regexp
+            "mysql": json.loads(probe.sql(MY_SQL, """
+                SELECT COALESCE(JSON_OBJECTAGG(address, reads), JSON_OBJECT()) FROM (
+                  SELECT COALESCE(NULLIF(SUBSTRING_INDEX(SUBSTRING_INDEX(user_host,'[',-1),']',1),''),'unknown') AS address,
+                         count(*) AS reads
+                  FROM mysql.general_log
+                  WHERE SUBSTRING_INDEX(user_host,'[',1)='reader' AND command_type IN ('Query','Execute')
+                    AND lower(convert(argument using utf8mb4)) regexp
                       '^[[:space:]]*select[^;]*[[:space:]]from[[:space:]]+(`?addp_test`?[.])?`?customers`?([[:space:]]|$)'
-                  AND lower(convert(argument using utf8mb4)) NOT LIKE '%limit 0%'
-                  AND lower(convert(argument using utf8mb4)) NOT LIKE '%where 1=0%'
+                    AND lower(convert(argument using utf8mb4)) NOT LIKE '%limit 0%'
+                    AND lower(convert(argument using utf8mb4)) NOT LIKE '%where 1=0%'
+                  GROUP BY address
+                ) source_reads
             """)),
         }
     before = source_reads()
@@ -929,11 +1001,19 @@ def online(action):
         raise ValueError("missing Trino workbench evidence")
     after = source_reads()
     evidence = json.loads(report.read_text())
-    evidence["native_source_selects"] = {kind: after[kind] - count for kind, count in before.items()}
+    reads_by_address = {
+        kind: {address: count for address in current.keys() | before[kind].keys()
+               if (count := current.get(address, 0) - before[kind].get(address, 0)) != 0}
+        for kind, current in after.items()
+    }
+    evidence["native_source_selects_by_address"] = reads_by_address
+    evidence["native_source_selects"] = {kind: sum(reads.values()) for kind, reads in reads_by_address.items()}
     save_json(report, evidence)
     blocked = action in ("denied", "rotation-blocked")
-    if not all(count == 0 if blocked else count > 0 for count in evidence["native_source_selects"].values()):
-        raise ValueError("unexpected physical source reads for the Trino workbench result")
+    worker_address = json.loads(expected_file.read_text())["worker_address"]
+    for engine, reads in reads_by_address.items():
+        if (blocked and reads) or (not blocked and (set(reads) != {worker_address} or reads[worker_address] <= 0)):
+            raise ValueError(f"unexpected {engine} content reads for {action} from {reads}")
     print(json.dumps(evidence, ensure_ascii=False, sort_keys=True))
 
 

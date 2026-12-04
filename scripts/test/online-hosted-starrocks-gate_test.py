@@ -170,6 +170,28 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
         self.assertIn('Hosted cleanup failed: fixture', result.stderr)
         self.assertIn('\ncleanup=failed\n', (self.host.artifacts/'summary.txt').read_text())
 
+    def test_trino_worker_configuration_keeps_the_coordinator_key_private(self):
+        trino = import_module('scripts.test.trino-admission')
+        directory = self.host.repository
+        probe = trino.Probe(directory, self.host.artifacts)
+        probe.configure()
+        trino.configure_tls(directory, '172.20.0.1', 8444)
+        spec = {'services': {}}
+        trino.configure_online_worker(directory, spec)
+        coordinator = dict(line.split('=', 1) for line in (directory / 'config.properties').read_text().splitlines())
+        worker = dict(line.split('=', 1) for line in (directory / 'worker.properties').read_text().splitlines())
+        self.assertEqual(coordinator['node-scheduler.include-coordinator'], 'false')
+        self.assertEqual(worker['coordinator'], 'false')
+        self.assertEqual(worker['discovery.uri'], 'http://business-trino:8080')
+        self.assertEqual(worker['internal-communication.shared-secret'], coordinator['internal-communication.shared-secret'])
+        self.assertFalse(any(key.startswith('http-server.https.') for key in worker))
+        self.assertNotIn('key-store', (directory / 'worker-access-control.properties').read_text())
+        definition = spec['services']['trino-worker']
+        self.assertEqual(definition['image'], 'addp/business-trino:484')
+        self.assertNotIn('ports', definition)
+        self.assertTrue(all(mount.endswith(':ro') for mount in definition['volumes']))
+        self.assertFalse(any('coordinator.p12' in mount for mount in definition['volumes']))
+
     def test_trino_browser_uses_only_consumer_after_prepare_and_revocation(self):
         self.host._write_repository_script('scripts/test/trino-admission.py', """
             import os,sys
