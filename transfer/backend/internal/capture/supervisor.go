@@ -274,16 +274,21 @@ func (s *Supervisor) controlResource(ctx context.Context, taskID, tenantID uint)
 }
 
 func (s *Supervisor) checkControlGeneration(ctx context.Context, checked *models.CaptureResource) error {
+	_, err := s.currentControlGeneration(ctx, checked)
+	return err
+}
+
+func (s *Supervisor) currentControlGeneration(ctx context.Context, checked *models.CaptureResource) (*models.CaptureResource, error) {
 	current, err := s.controlResource(ctx, checked.TaskID, checked.TenantID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current.ID != checked.ID || current.Generation != checked.Generation ||
 		current.SourcePrincipalID != checked.SourcePrincipalID || current.SourceMembershipID != checked.SourceMembershipID ||
 		current.SourceDefinitionHash != checked.SourceDefinitionHash {
-		return fmt.Errorf("capture generation changed during control")
+		return nil, fmt.Errorf("capture generation changed during control")
 	}
-	return nil
+	return current, nil
 }
 
 func (s *Supervisor) Stop(ctx context.Context, task *models.TransferTask) (failure error) {
@@ -443,6 +448,13 @@ func (s *Supervisor) Refresh(ctx context.Context, resource *models.CaptureResour
 		}
 		return status, err
 	}
+	if err := s.publishRunning(ctx, resource, status, plan); err != nil {
+		return nil, err
+	}
+	return status, nil
+}
+
+func (s *Supervisor) publishRunning(ctx context.Context, resource *models.CaptureResource, status *ConnectorStatus, plan *CapturePlan) error {
 	connectorError := ""
 	if strings.TrimSpace(status.Error) != "" {
 		connectorError = fmt.Sprintf("connector=%s tasks=%v", status.ConnectorState, status.TaskStates)
@@ -454,10 +466,7 @@ func (s *Supervisor) Refresh(ctx context.Context, resource *models.CaptureResour
 		"health_observation": s.healthObservation(resource, status, now),
 	}
 	s.observeSource(ctx, plan, resource, now, fields)
-	if err := s.advance(ctx, resource, fields); err != nil {
-		return nil, err
-	}
-	return status, nil
+	return s.advance(ctx, resource, fields)
 }
 
 // probeHealth shares the same read-only checks between controls and sampling.

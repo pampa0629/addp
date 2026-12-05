@@ -1,0 +1,27 @@
+# Common loopback access and fixture identity for the containerized Hosted suite.
+x-hosted: &hosted
+  ADDP_ONLINE_HOSTED: "1"
+  ADDP_ONLINE_TEST_RUN_ID: ${ADDP_ONLINE_TEST_RUN_ID:?required}
+services:
+  system-backend:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8180:8180"]
+  transfer-backend:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8083:8083"]
+  transfer-continuous-worker:
+    environment: *hosted
+  gateway:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8000:8000"]
+  security-backend:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8194:8194"]
+  meta-backend:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8082:8082"]
+  meta-worker:
+    environment: *hosted
+  monitor-backend:
+    environment: *hosted
+    ports: !override ["127.0.0.1:8100:8100"]
