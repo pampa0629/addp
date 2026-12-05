@@ -21,7 +21,7 @@ SPEC.loader.exec_module(MODULE)
 class ChangedGateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
-        self.repository = Path(self.temporary_directory.name)
+        self.repository = Path(self.temporary_directory.name).resolve()
         subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
         files = {
             "common/go.mod": "module github.com/addp/common\n",
@@ -61,6 +61,101 @@ class ChangedGateTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
+
+    def test_documentation_scope_accepts_the_three_report_samples_and_rejects_mixed_changes(self):
+        samples = (
+            ["docs/plan/栅格算子体系后续专题.md", "docs/spec/testing/scenarios/D8水文分析.md"],
+            ["docs/spec/testing/scenarios/栅格采样.md"],
+            ["docs/spec/testing/scenarios/分区统计.md"],
+        )
+        for files in samples:
+            self.assertTrue(MODULE.documentation_only(files))
+        for path in (
+            "sample/backend/example.go", ".github/workflows/platform-ci.yml", "scripts/test/changed-gate_test.py",
+            "scripts/build/compile.sh", "docs/spec/addp技术栈规约.md", "docs/spec/builtin-formats/GeoPackage.md",
+            "docs/books/数据治理100问/README.md", "skills/develop/SKILL.md", "docs/plan/a.json",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(MODULE.documentation_only(samples[0] + [path]))
+        self.assertFalse(MODULE.documentation_only([]))
+
+    def test_ci_scope_preserves_non_document_paths_renamed_to_documentation(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        folder = self.repository / "docs/plan"
+        folder.mkdir(parents=True)
+        document = folder / "大纲.md"
+        document.write_text("# 大纲\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "docs"],
+                       cwd=self.repository, check=True)
+        environment = {
+            "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": base, "ADDP_CI_HEAD": "HEAD",
+            "GITHUB_OUTPUT": str(self.repository / "output"),
+        }
+        MODULE.select_platform_scope(self.repository, environment)
+        output = Path(environment["GITHUB_OUTPUT"])
+        self.assertEqual(f"scope=documentation\nbase={base}\n", output.read_text())
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, environment | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base})
+        self.assertEqual(f"scope=documentation\nbase={base}\n", output.read_text())
+        for event in ("schedule", "workflow_dispatch", "push"):
+            with self.subTest(event=event):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, environment | {"ADDP_CI_EVENT": event})
+                self.assertEqual("scope=full\nbase=\n", output.read_text())
+        subprocess.run(["git", "mv", "sample/backend/go.mod", "docs/plan/旧编译输入.md"],
+                       cwd=self.repository, check=True)
+        files = MODULE.changed_files(self.repository, base)
+        self.assertIn("sample/backend/go.mod", files)
+        self.assertIn("docs/plan/旧编译输入.md", files)
+        self.assertFalse(MODULE.documentation_only(files))
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "rename"],
+                       cwd=self.repository, check=True)
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, environment | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base})
+        self.assertEqual(f"scope=full\nbase={base}\n", output.read_text())
+
+    def test_documentation_gate_checks_relative_targets_anchors_and_actions_references(self):
+        path = "docs/spec/testing/scenarios/业务.md"
+        document = self.repository / path
+        document.parent.mkdir(parents=True)
+        document.write_text("# 业务\n\n[历史](#业务)\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "docs"],
+                       cwd=self.repository, check=True)
+        good = document.read_text(encoding="utf-8") + (
+            '## 5.2.4 报告\n\n<a id="exact-evidence"></a>\n\n'
+            '[报告](#524-报告) [独立入口][evidence] [Make](../../../../Makefile)\n\n'
+            '[evidence]: #exact-evidence\n'
+            '[原始作业](https://github.com/pampa0629/addp/actions/runs/123/job/456)\n'
+            '```md\n[example](untracked.md)\n```\n'
+        )
+        document.write_text(good, encoding="utf-8")
+        MODULE.validate_documentation(self.repository, "HEAD", [path])
+        document.write_text(good.replace("# 业务", "# 新标题", 1), encoding="utf-8")
+        with self.assertRaisesRegex(MODULE.MODULE_GATE.ModuleGateError, "missing Markdown anchor #业务"):
+            MODULE.validate_documentation(self.repository, "HEAD", [path])
+        for link, diagnostic in (
+            ("../../../../missing.md", "missing repository link target"),
+            ("#missing-anchor", "missing Markdown anchor"),
+            ("https://github.com/pampa0629/addp/actions/runs/123/job/example", "invalid Actions evidence link"),
+        ):
+            with self.subTest(link=link):
+                document.write_text(good + f"\n[错误]({link})\n", encoding="utf-8")
+                with self.assertRaisesRegex(MODULE.MODULE_GATE.ModuleGateError, diagnostic):
+                    MODULE.validate_documentation(self.repository, "HEAD", [path])
+        document.write_text(good + "\n末尾有空白  \n", encoding="utf-8")
+        with self.assertRaises(subprocess.CalledProcessError):
+            MODULE.validate_documentation(self.repository, "HEAD", [path])
+        document.write_text(good, encoding="utf-8")
+        untracked = "docs/plan/未暂存.md"
+        new_document = self.repository / untracked
+        new_document.parent.mkdir(parents=True)
+        new_document.write_text("# 新文档\n", encoding="utf-8")
+        MODULE.validate_documentation(self.repository, "HEAD", [path, untracked])
+        new_document.write_text("# 新文档  \n", encoding="utf-8")
+        with self.assertRaises(subprocess.CalledProcessError):
+            MODULE.validate_documentation(self.repository, "HEAD", [path, untracked])
 
     def test_product_build_changes_select_frontend_registration_consumers(self):
         path = self.repository / "sample/frontend/tests/registration.test.mjs"

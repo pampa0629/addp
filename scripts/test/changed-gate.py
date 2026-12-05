@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 
 def load_module_gate():
@@ -35,9 +37,15 @@ GLOBAL_GATE_CONTROL_FILES = {
     "scripts/test/module-gate.py",
     "scripts/test/module-gate_test.py",
 }
+NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
+MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s()]+))(?:[ \t]+\"[^\"\n]*\")?\)")
+MARKDOWN_REFERENCE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))")
+MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+EXPLICIT_ANCHOR = re.compile(r'''<(?:a|span)\b[^>]*\b(?:id|name)=["']([^"']+)["']''')
+ACTION_EVIDENCE_PATH = re.compile(r"/pampa0629/addp/actions/runs/[1-9][0-9]*(?:/(?:job|artifacts|attempts)/[1-9][0-9]*)?/?")
 
 
-def git_lines(repository: Path, arguments: list[str]) -> list[str]:
+def git_paths(repository: Path, arguments: list[str]) -> list[str]:
     result = subprocess.run(
         ["git", *arguments],
         cwd=repository,
@@ -45,25 +53,124 @@ def git_lines(repository: Path, arguments: list[str]) -> list[str]:
         capture_output=True,
         text=True,
     )
-    return [line for line in result.stdout.splitlines() if line]
+    return [path for path in result.stdout.split("\0") if path]
 
 
 def changed_files(repository: Path, base_ref: str | None) -> list[str]:
     reference = base_ref or "HEAD"
-    files = set(git_lines(repository, ["diff", "--name-only", reference, "--"]))
-    files.update(git_lines(repository, ["ls-files", "--others", "--exclude-standard"]))
+    files = set(git_paths(repository, ["diff", "--name-only", "--no-renames", "-z", reference, "--"]))
+    files.update(git_paths(repository, ["ls-files", "--others", "--exclude-standard", "-z"]))
     return sorted(files)
 
 
 def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> list[str]:
     return sorted(
         set(
-            git_lines(
+            git_paths(
                 repository,
-                ["diff", "--name-only", f"{base_ref}...{head_ref}", "--"],
+                ["diff", "--name-only", "--no-renames", "-z", f"{base_ref}...{head_ref}", "--"],
             )
         )
     )
+
+
+def documentation_only(files: list[str]) -> bool:
+    return bool(files) and all(path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md") for path in files)
+
+
+def markdown_lines(document: str):
+    fence = ""
+    for line in document.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker:
+            fence = marker[1]
+        else:
+            yield line
+
+
+def markdown_links(document: str) -> set[str]:
+    return {angle or plain for line in markdown_lines(document)
+            for pattern in (MARKDOWN_LINK, MARKDOWN_REFERENCE) for angle, plain in pattern.findall(line)}
+
+
+def markdown_anchors(document: str) -> set[str]:
+    anchors = set()
+    headings = set()
+    for line in markdown_lines(document):
+        anchors.update(EXPLICIT_ANCHOR.findall(line))
+        if heading := MARKDOWN_HEADING.match(line):
+            title = re.sub(r"<[^>]+>", "", heading[1].lower())
+            slug = re.sub(r"[^\w\- ]", "", title).replace(" ", "-")
+            unique = slug
+            index = 1
+            while unique in headings:
+                unique = f"{slug}-{index}"
+                index += 1
+            headings.add(unique)
+    return anchors | headings
+
+
+def validate_documentation(repository: Path, reference: str, files: list[str]) -> None:
+    subprocess.run(["git", "diff", "--check", reference, "--"], cwd=repository, check=True)
+    untracked = set(git_paths(repository, ["ls-files", "--others", "--exclude-standard", "-z"]))
+    errors = []
+    for relative_path in files:
+        source = repository / relative_path
+        if source.is_symlink():
+            errors.append(f"{relative_path}: expected a Markdown file, found a symbolic link")
+            continue
+        if not source.is_file():
+            continue
+        if relative_path in untracked:
+            # --no-index also sets bit 1 when the contents differ.
+            check = subprocess.run(
+                ["git", "diff", "--no-index", "--check", "--", "/dev/null", relative_path], cwd=repository,
+            )
+            if check.returncode not in (0, 1):
+                check.check_returncode()
+        for link in sorted(markdown_links(source.read_text(encoding="utf-8"))):
+            url = urlsplit(link)
+            if url.scheme or url.netloc:
+                if (url.hostname == "github.com" and url.path.startswith("/pampa0629/addp/actions/runs")
+                    and (url.scheme != "https" or not ACTION_EVIDENCE_PATH.fullmatch(url.path))):
+                    errors.append(f"{relative_path}: invalid Actions evidence link {link}")
+                continue
+            target = (source.parent / unquote(url.path)).resolve() if url.path else source
+            if not target.is_relative_to(repository) or not target.exists():
+                errors.append(f"{relative_path}: missing repository link target {link}")
+            elif url.fragment and target.suffix == ".md" and target.is_file():
+                if unquote(url.fragment) not in markdown_anchors(target.read_text(encoding="utf-8")):
+                    errors.append(f"{relative_path}: missing Markdown anchor {link}")
+    if errors:
+        raise MODULE_GATE.ModuleGateError("\n".join(errors))
+    print(f"Documentation checks passed for {len(files)} changed Markdown paths.")
+
+
+def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
+    event = environment["ADDP_CI_EVENT"]
+    head = environment["ADDP_CI_HEAD"]
+    base = ""
+    if event == "pull_request":
+        base = environment["ADDP_CI_PR_BASE"]
+        if not base:
+            raise MODULE_GATE.ModuleGateError("ADDP_CI_PR_BASE is required for pull requests")
+    elif event == "push" and (before := environment.get("ADDP_CI_BEFORE")) and before != "0" * 40:
+        base = before
+    scope = "full"
+    if base:
+        base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+        if documentation_only(changed_files_between(repository, base, head)):
+            scope = "documentation"
+        else:
+            subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
+    else:
+        subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
+    with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        output.write(f"scope={scope}\nbase={base}\n")
+    print(f"Platform consistency scope: {scope}.")
 
 
 def file_consumers(repository: Path, pattern: str, marker: str) -> set[str]:
@@ -315,6 +422,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--base-ref")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--platform-ci", action="store_true")
     return parser.parse_args()
 
 
@@ -322,9 +430,17 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.platform_ci:
+            select_platform_scope(repository, dict(os.environ))
+            return 0
         files = changed_files(repository, args.base_ref)
-        modules = affected_modules(repository, files)
         print("Changed files: " + (str(len(files)) if files else "none"), flush=True)
+        if documentation_only(files):
+            print("==> documentation T0", flush=True)
+            if not args.dry_run:
+                validate_documentation(repository, args.base_ref or "HEAD", files)
+            return 0
+        modules = affected_modules(repository, files)
         print("Affected registered modules: " + (", ".join(modules) or "none"), flush=True)
         MODULE_GATE.run_steps(plan_changed(repository, files), args.dry_run)
     except (MODULE_GATE.ModuleGateError, subprocess.CalledProcessError) as error:
