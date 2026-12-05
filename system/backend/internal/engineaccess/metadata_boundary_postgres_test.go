@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/addp/common/client"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	commonmodels "github.com/addp/common/models"
@@ -47,6 +49,72 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 		}
 		operator := qualify(issuerRole.ID)
 		actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID, AuthorizationVersion: operator.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
+		t.Run("exact MinIO Parquet dataset read and revocation", func(t *testing.T) {
+			tenant := uint(tenantID)
+			engine := models.Engine{Name: "MinIO whole Parquet", EngineType: "minio", TenantID: &tenant, Version: 1,
+				LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "dataset.invalid"}, IdentityKey: models.JSONString(`{"host":"dataset.invalid"}`)}
+			if err := db.Table("system.engines").Create(&engine).Error; err != nil {
+				t.Fatal(err)
+			}
+			root := plugin.ObjectDirectoryPath(engine.ID, "test-bucket", "dataset")
+			fp := commonmodels.GenerateItemFingerprint(engine.ID, root.StringPath())
+			scope := &authorizationfacts.ScopeBoundary{Format: "parquet", RuleVersion: 1, Root: root}
+			facts := authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: engine.ID,
+				ItemFingerprint: fp, ItemType: "object", FullName: root.StringPath(), BasisState: authorizationfacts.AuthorizationBasisComplete, ObservedAt: time.Now(),
+				Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "whole", Scope: scope}}
+			hash, err := facts.ComputeBoundaryHash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.WholeTableRead = &authorizationfacts.Binding{ItemFingerprint: fp, BoundaryHash: hash, Scope: scope}
+			facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "whole", MetadataTarget: &authorizationfacts.MetadataBoundary{
+				Target: root, Layout: "whole", DataType: "table", Format: "parquet", CompositionDigest: strings.Repeat("a", 64)}}
+			metaHash, err := facts.ComputeBoundaryHash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.BoundaryHash = &metaHash
+			svc := NewService(NewRepository(db), func(*models.Engine) bool { return true }).
+				WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenantID uint, fingerprint string) (*authorizationfacts.AuthorizationFacts, error) {
+					if tenantID != tenant || fingerprint != fp {
+						t.Fatal("wrong dataset tenant or fingerprint")
+					}
+					return &facts, nil
+				})).WithIndependentTargetVerifier(independentVerifierFunc(func(context.Context, int64, plugin.EngineCatalogPath) (int64, error) {
+				return engine.Version, nil
+			}))
+			reader := qualify(readerRole.ID)
+			credential := metadataFixtureUserToken(t, db, reader)
+			paths := []plugin.EngineCatalogPath{root}
+			check := func(want bool) {
+				t.Helper()
+				metadata, err := svc.CheckMetaMetadataRead(ctx, credential, shared.SourceMetadataCheckRequest{Targets: paths})
+				if err != nil || metadata.Targets[0].Visible != want {
+					t.Fatalf("dataset metadata visible=%v: %v, %v", want, metadata, err)
+				}
+				seen, err := svc.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, svc, credential), credential, SourceReadCheckRequest{Targets: paths})
+				if want && (err != nil || seen == nil) || !want && !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatalf("dataset readable=%v: %v, %v", want, seen, err)
+				}
+			}
+			check(false)
+			command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: root,
+				ItemFingerprint: fp, ExpectedBoundaryHash: metaHash, RecipientType: "user", RecipientID: reader.PrincipalID,
+				Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Parquet dataset preview"}
+			if _, err := svc.CreateIndependentGrant(ctx, command); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
+				t.Fatalf("metadata hash admitted as whole-table read: %v", err)
+			}
+			command.ExpectedBoundaryHash = hash
+			grant, err := svc.CreateIndependentGrant(ctx, command)
+			if err != nil || len(grant.ScopeBoundary) == 0 || grant.ItemFingerprint != fp {
+				t.Fatalf("dataset Grant = %+v, %v", grant, err)
+			}
+			check(true)
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "Withdraw dataset read"}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+		})
 		for _, kind := range []string{"nfs", "ftp", "minio", "ftp-whitespace", "minio-whitespace", "nfs-whole", "minio-whole", "postgresql", "mysql", "mongodb", "elasticsearch", "redis", "neo4j", "kafka"} {
 			t.Run(kind, func(t *testing.T) {
 				tenant := uint(tenantID)
@@ -193,15 +261,19 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 					t.Fatalf("metadata-only Grant reached content search: %+v %v", search, err)
 				}
 				mixed := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{missingTarget, target}}
-				mixedResult, err := service.CheckMetaLineageRead(ctx, credential, mixed)
+				mixedCtx, mixedTiming := ObserveMetaLineageTiming(ctx)
+				mixedResult, err := service.CheckMetaLineageRead(mixedCtx, credential, mixed)
 				if err != nil || !mixedResult.Matches(mixed) || mixedResult.Targets[0].Visible || !mixedResult.Targets[1].Visible {
 					t.Fatal("missing target poisoned a visible target or disclosed existence", err)
 				}
+				assertMetaLineageTiming(t, mixedTiming(), 1)
 				absent := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{missingTarget}}
-				missingResult, err := service.CheckMetaLineageRead(ctx, credential, absent)
+				absentCtx, absentTiming := ObserveMetaLineageTiming(ctx)
+				missingResult, err := service.CheckMetaLineageRead(absentCtx, credential, absent)
 				if err != nil || !missingResult.Matches(absent) || missingResult.Targets[0].Visible {
 					t.Fatal("missing target was not independently invisible", err)
 				}
+				assertMetaLineageTiming(t, absentTiming(), 0)
 				rows, total, err := repo.listAccountGrantRelations(ctx, tenantID, int64(engine.ID), reader.PrincipalID, 1, 100, SourceGrantFilter{})
 				if err != nil || total != 1 || len(rows) != 1 || rows[0].Inspection == nil || !rows[0].Inspection.RuleCovered {
 					t.Fatalf("metadata relation: %+v %d %v", rows, total, err)
@@ -311,4 +383,37 @@ func metadataFixtureUserToken(t *testing.T, db *gorm.DB, user userProvenance) st
 		t.Fatal("User session missing", err)
 	}
 	return session.AccessToken
+}
+
+func assertMetaLineageTiming(t *testing.T, observed slog.Attr, wantQueries int64) {
+	t.Helper()
+	fields := lineageTimingFields(observed.Value)
+	if observed.Key != "meta_lineage" || fields["rule_query_count"].Int64() != wantQueries ||
+		(fields["rule_sql_ns"].Int64() > 0) != (wantQueries > 0) || fields["meta_facts_ns"].Int64() <= 0 {
+		t.Fatalf("invalid lineage query timing: %v", observed)
+	}
+	for _, phase := range []string{"pre_meta_auth", "final_auth"} {
+		phaseFields := lineageTimingFields(fields[phase])
+		begin, wall := phaseFields["outer_transaction_begin_ns"].Int64(), phaseFields["wall_ns"].Int64()
+		if begin <= 0 || wall <= begin {
+			t.Fatalf("invalid outer transaction timing in %s: %v", phase, fields[phase])
+		}
+		iamStages := lineageTimingFields(phaseFields["iam_ns"])
+		if len(iamStages) != 7 {
+			t.Fatalf("expected only the seven existing IAM phases in %s: %v", phase, iamStages)
+		}
+		for _, stage := range []string{"session_snapshot", "role_permissions"} {
+			if duration := iamStages[stage].Int64(); duration <= 0 || duration >= wall {
+				t.Fatalf("invalid IAM phase %s in %s: %v", stage, phase, iamStages)
+			}
+		}
+	}
+}
+
+func lineageTimingFields(value slog.Value) map[string]slog.Value {
+	fields := make(map[string]slog.Value)
+	for _, field := range value.Group() {
+		fields[field.Key] = field.Value
+	}
+	return fields
 }

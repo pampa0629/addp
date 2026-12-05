@@ -133,6 +133,7 @@ func bearerToken(c *gin.Context) string {
 // @Description ClickHouse 已声明的二进制列在保护后以 Base64 字符串返回，空字节为空串，SQL NULL 为 null，保护文本保持原样 | Declared ClickHouse binary cells use Base64 strings after protection, empty bytes use an empty string, SQL NULL remains null, and protected text is unchanged
 // @Failure 422 {object} map[string]interface{} "轨迹点数或扫描预算超限、源数据无效，或 ClickHouse 可见文本编码无效（preview_text_encoding_invalid） | Trajectory budget exceeded, invalid source data, or invalid visible ClickHouse text encoding (preview_text_encoding_invalid)"
 // @Description MinIO 单文件 Parquet 按 Meta DataItem 核验当前读取授权；无可见授权返回 404，仅允许看元数据时返回 metadata_only，不返回数据行 | MinIO single-file Parquet checks current read access for the scanned DataItem; invisible items return 404 and metadata-only grants return metadata_only without rows
+// @Description MinIO 整表 Parquet 每页读取和交付前均核验同一 Meta DataItem 的精确 read Grant；撤权返回 403，不交付数据行 | A whole MinIO Parquet dataset checks the scanned DataItem's exact read Grant before each page is read and delivered; revoked reads return 403 without rows
 // @Param grid_slice query string false "数值容器网格切片JSON：variable/indices/x/y/width/height，最多4096格；另需manager.content.read | Numeric container grid selection JSON, at most 4096 cells; additionally requires manager.content.read"
 // @Param child_name query string false "容器内部 child 名称，例如 Excel 工作表 | Container child name, e.g. Excel sheet"
 // @Param ref_path query string false "multi child 内的 ref 路径 | Ref path inside a multi child"
@@ -219,6 +220,7 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 	// Internal Meta access is not user-visible authorization. Object content
 	// uses the current caller's exact DataItem visibility before and after I/O.
 	objectVisibility := err == nil && req.RequiresObjectPreviewVisibility()
+	parquetDataset := err == nil && req.IsMinIOParquetDataset()
 	if objectVisibility {
 		readable, checkErr := checkObjectPreviewVisibility(c, req, h.objectPreviewChecker)
 		if checkErr != nil {
@@ -307,8 +309,13 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 				return h.tableReadSystem.CheckManagerPGPreviewRead(ctx, tenant, credential, bindings)
 			})
 		}
-		execute := managerprotection.PreviewQueryExecutor(checker, h.protectionStore, tenant, req.Engine.ID, commonauth.CanonicalBearerToken(c.GetHeader("Authorization")), protectionSubject)
-		result, err = h.previewResolver.PreviewWithQueryExecutor(c.Request.Context(), req, execute)
+		if parquetDataset {
+			err = req.BindParquetDatasetRead(req.CheckWholeContainerRead)
+		}
+		if err == nil {
+			execute := managerprotection.PreviewQueryExecutor(checker, h.protectionStore, tenant, req.Engine.ID, commonauth.CanonicalBearerToken(c.GetHeader("Authorization")), protectionSubject)
+			result, err = h.previewResolver.PreviewWithQueryExecutor(c.Request.Context(), req, execute)
+		}
 	}
 	if err != nil {
 		if selection != nil && req != nil && req.CheckTrajectoryRead != nil {
@@ -346,7 +353,7 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 			engineUnavailable(c)
 			return
 		}
-		if err == service.ErrEngineAccessDenied || err == preview.ErrEngineAccessDenied {
+		if errors.Is(err, service.ErrEngineAccessDenied) || errors.Is(err, preview.ErrEngineAccessDenied) {
 			accessDeniedToEngine(c)
 			return
 		}
@@ -385,7 +392,11 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 			return
 		}
 	}
-	writePreviewResult(c, result, protectionRules, protectionSubject, protectionProjections)
+	var confirm func() error
+	if parquetDataset {
+		confirm = func() error { return req.CheckParquetDatasetRead(c.Request.Context()) }
+	}
+	writePreviewResult(c, result, protectionRules, protectionSubject, protectionProjections, confirm)
 }
 
 func writePreviewTimeout(c *gin.Context, err error) bool {

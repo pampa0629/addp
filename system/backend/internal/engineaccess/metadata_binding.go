@@ -14,10 +14,10 @@ import (
 // Same trusted Meta facts and current source rule store as content checks.
 // The metadata-only representation can never enter resolveReadBindings.
 func (s *Service) resolveMetadataBindings(ctx context.Context, tenant int64, paths []plugin.EngineCatalogPath) ([]authorizationfacts.Binding, error) {
-	return s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths, nil, nil)
+	return s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths, nil, nil, nil)
 }
 
-func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, tenant int64, paths []plugin.EngineCatalogPath, operationIDs []string, formats map[string]string) ([]authorizationfacts.Binding, error) {
+func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, tenant int64, paths []plugin.EngineCatalogPath, operationIDs []string, formats, wholeReadHashes map[string]string) ([]authorizationfacts.Binding, error) {
 	if s == nil || s.authorizationFacts == nil || tenant <= 0 {
 		return nil, ErrAuthorizationFactsUnavailable
 	}
@@ -36,6 +36,9 @@ func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, t
 	factsByKey, err := s.readAuthorizationFacts(ctx, uint(tenant), fingerprints)
 	if timing := managerSearchTiming(ctx); timing != nil {
 		timing.metaFacts = time.Since(started)
+	}
+	if timing := lineageTiming(ctx); timing != nil {
+		timing.facts = time.Since(started)
 	}
 	if err != nil {
 		return nil, err
@@ -81,6 +84,9 @@ func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, t
 		}
 		if formats != nil && facts.NativeObjectFormat != "" {
 			formats[binding.ItemFingerprint] = facts.NativeObjectFormat
+		}
+		if wholeReadHashes != nil && facts.WholeTableRead != nil {
+			wholeReadHashes[binding.ItemFingerprint] = facts.WholeTableRead.BoundaryHash
 		}
 		result[index] = binding
 	}

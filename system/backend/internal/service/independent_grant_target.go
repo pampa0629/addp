@@ -38,6 +38,10 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 		return 0, commonapi.ErrForbidden
 	}
 	whole := authorizationfacts.ValidWholeScopeRoot(path)
+	parquetScope := identity.ScopeFormat == "parquet"
+	if parquetScope && (engine.EngineType != "minio" || !authorizationfacts.ValidParquetScopeRoot(path)) {
+		return 0, commonapi.ErrForbidden
+	}
 	if whole && engine.EngineType != "nfs" {
 		return 0, commonapi.ErrForbidden
 	}
@@ -61,8 +65,8 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 	if err != nil {
 		return 0, engineaccess.ErrIndependentGrantSourceUnavailable
 	}
-	if whole {
-		if entry == nil || entry.Role != engineplugin.EngineCatalogRoleBranch || entry.Kind != engineplugin.EngineCatalogKindDirectory || entry.Term != engineplugin.EngineCatalogTermDirectory {
+	if whole || parquetScope {
+		if entry == nil || entry.Role != engineplugin.EngineCatalogRoleBranch {
 			return 0, commonapi.ErrBadRequest
 		}
 	} else if entry == nil || entry.Role != engineplugin.EngineCatalogRoleLeaf ||

@@ -29,7 +29,7 @@ func (s *Service) checkDevelopQueryRead(ctx context.Context, tenantID int64, req
 		if len(read.Targets) > 0 {
 			var err error
 			read.NativeObjectFormats = make(map[string]string)
-			read.Bindings, err = s.resolveReadBindingFacts(ctx, tenantID, read.Targets, read.NativeObjectFormats)
+			read.Bindings, err = s.resolveReadBindingFacts(ctx, tenantID, read.Targets, read.NativeObjectFormats, false)
 			if err != nil {
 				return nil, err
 			}

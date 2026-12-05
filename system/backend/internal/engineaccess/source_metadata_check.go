@@ -56,6 +56,10 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 		}
 		return auth.ResolveUserAccessToken(ctx, credential)
 	}
+	timing := lineageTiming(ctx)
+	if timing != nil {
+		timing.activeAuth = &timing.preMeta
+	}
 	tenant, err := s.repository.resolveSourceCredentialTenant(ctx, resolve, qualify)
 	if err != nil {
 		return nil, err
@@ -80,7 +84,8 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 	knownPaths := []plugin.EngineCatalogPath{}
 	bindings := []authorizationfacts.Binding{}
 	positions := []int{}
-	resolved, err := s.resolveMetadataBindings(ctx, tenant, paths)
+	wholeReadHashes := make(map[string]string)
+	resolved, err := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths, nil, nil, wholeReadHashes)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +101,9 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 		bindings = append(bindings, resolved[index])
 		positions = append(positions, index)
 	}
+	if timing != nil {
+		timing.activeAuth = &timing.final
+	}
 	if len(knownPaths) == 0 {
 		currentTenant, err := s.repository.resolveSourceCredentialTenant(ctx, resolve, qualify)
 		if err != nil {
@@ -110,8 +118,15 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 		}
 		return result, nil
 	}
-	observation, err := s.repository.observeSourceRules(ctx, credential, shared.SourceAccessMetadataRead,
-		knownPaths, bindings, nil, tenant, resolve, qualify, nil)
+	rules, err := bindSourceReadTargets(knownPaths, bindings, shared.SourceAccessMetadataRead, nil)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rules {
+		rules[i].WholeReadHash = wholeReadHashes[bindings[i].ItemFingerprint]
+	}
+	observation, err := s.repository.observePreparedSourceRules(ctx, shared.SourceAccessMetadataRead,
+		knownPaths, bindings, rules, tenant, resolve, qualify, nil)
 	if err != nil {
 		return nil, err
 	}

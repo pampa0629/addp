@@ -29,14 +29,15 @@ func (b *ScopeBoundary) Validate(engineID uint) error {
 			return nil
 		}
 	case "parquet":
-		if ValidMetadataScopeRoot(b.Root) {
-			switch b.Root.Segments[len(b.Root.Segments)-1].Term {
-			case plugin.EngineCatalogTermBucket, plugin.EngineCatalogTermPrefix:
-				return nil
-			}
+		if ValidParquetScopeRoot(b.Root) {
+			return nil
 		}
 	}
 	return errors.New("invalid whole container boundary")
+}
+
+func ValidParquetScopeRoot(root plugin.EngineCatalogPath) bool {
+	return ValidMetadataScopeRoot(root) && root.Segments[0].Term == plugin.EngineCatalogTermService
 }
 
 func ValidWholeScopeRoot(root plugin.EngineCatalogPath) bool {

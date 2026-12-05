@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 7
+const mysqlSourceGrantCatalogVersion = 8
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -267,8 +267,8 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			var oldItem string
-			for _, mode := range []struct{ Grant, Iceberg bool }{{}, {Grant: true}, {Grant: true, Iceberg: true}} {
+			var oldItem, oldNativeItem string
+			for _, mode := range []struct{ Grant, Iceberg, Parquet bool }{{}, {Grant: true}, {Grant: true, Iceberg: true}, {Grant: true, Iceberg: true, Parquet: true}} {
 				var trigger strings.Builder
 				if err := identity.Execute(&trigger, mode); err != nil {
 					return err
@@ -277,7 +277,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					oldItem = trigger.String()
 					continue
 				}
-				if mode.Iceberg {
+				if mode.Iceberg && !mode.Parquet {
+					oldNativeItem = trigger.String()
+					continue
+				}
+				if mode.Parquet {
 					triggers = append(triggers, mysqlSourceGrantNode)
 				}
 				triggers = append(triggers, trigger.String())
@@ -287,6 +291,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			var retireNames []string
 			for _, old := range []struct{ name, ddl string }{
 				{"source_grant_item_target", oldItem},
+				{"source_grant_native_item_target", oldNativeItem},
 				{"source_grant_node_target", mysqlSourceGrantNodeV4},
 				{"source_grant_catalog_node", mysqlSourceGrantNodeV5},
 			} {
@@ -298,6 +303,9 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					position := len(withOld) - 2
 					if old.name == "source_grant_node_target" {
 						position = oldPosition
+					}
+					if old.name == "source_grant_native_item_target" {
+						position = len(withOld) - 1
 					}
 					withOld = slices.Insert(withOld, position, old.ddl)
 					retireNames = append(retireNames, old.name)

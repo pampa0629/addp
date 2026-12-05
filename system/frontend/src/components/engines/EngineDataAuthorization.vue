@@ -182,7 +182,8 @@ async function inspectTargets(paths) {
           state = approvalTargetsEqual(observed?.parent?.target, path) && observed.parent.exists === true ? 'node' : 'missing'
         } else {
           const observed = await readNativeApprovalFacts(path, enginesAPI.getAuthorizationFacts)
-          state = observed.state; binding = observed.binding
+          state = observed.state
+          binding = props.engine.engine_type === 'minio' && observed.readBinding ? observed.readBinding : observed.binding
         }
       }
       catch (e) {
