@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"net/http"
@@ -27,11 +28,25 @@ import (
 )
 
 func TestMapPublicationAndCurrentAuthorization(t *testing.T) {
+	for _, test := range []struct {
+		name, srs, bbox, bounds, geographic string
+	}{
+		{"geographic", "EPSG:4326", "114,38,119,42", `minx="114" miny="38" maxx="119" maxy="42"`, `<LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/>`},
+		{"projected", "EPSG:3857", "100000,200000,110000,210000", `minx="100000" miny="200000" maxx="110000" maxy="210000"`, `<LatLonBoundingBox minx="1" miny="2" maxx="1.2" maxy="2.2"/>`},
+		{"local planar", "EPSG:0", "48,-7668,8959,-56", `minx="48" miny="-7668" maxx="8959" maxy="-56"`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			testMapPublicationAndCurrentAuthorization(t, test.srs, test.bbox, test.bounds, test.geographic)
+		})
+	}
+}
+
+func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, geographic string) {
 	var raster bytes.Buffer
 	if err := png.Encode(&raster, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
 		t.Fatal(err)
 	}
-	iServer := newMapIServerFixture(t, raster.Bytes())
+	iServer := newMapIServerFixture(t, raster.Bytes(), srs, bbox, bounds, geographic)
 	defer iServer.Close()
 	db := tileProtocolTestDB(t)
 	if err := db.Exec(`CREATE TABLE service.map_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
@@ -86,7 +101,7 @@ func TestMapPublicationAndCurrentAuthorization(t *testing.T) {
 	}
 	call("POST", "/api/v1/service/maps", publisherToken, draft, 201)
 	call("POST", "/api/v1/service/maps/1/publish", "addp_at_viewer", "", 403)
-	query := "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=map&STYLES=&SRS=EPSG:4326&BBOX=114,38,119,42&WIDTH=2&HEIGHT=3&FORMAT=image/png"
+	query := "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=map&STYLES=&SRS=" + srs + "&BBOX=" + bbox + "&WIDTH=2&HEIGHT=3&FORMAT=image/png"
 	call("GET", endpoint+query, publisherToken, "", 404)
 	resp := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 200)
 	var public mapServiceDTO
@@ -96,6 +111,12 @@ func TestMapPublicationAndCurrentAuthorization(t *testing.T) {
 	capabilities := call("GET", endpoint+"?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities", publisherToken, "", 200).Body.String()
 	if strings.Count(capabilities, "<Layer") != 1 || !strings.Contains(capabilities, "https://publish.example.test"+endpoint) || strings.Contains(capabilities, iServer.URL) {
 		t.Fatal("capabilities exposed an upstream address or the layer hierarchy")
+	}
+	if !strings.Contains(capabilities, "<SRS>"+srs+"</SRS>") ||
+		!strings.Contains(capabilities, `<BoundingBox SRS="`+srs+`" `+bounds+`/>`) ||
+		strings.Count(capabilities, "<SRS>") != 1 ||
+		strings.Contains(capabilities, "LatLonBoundingBox") != (geographic != "") {
+		t.Fatalf("incorrect coordinate capabilities: %s", capabilities)
 	}
 	call("GET", endpoint+query, "", "", 401)
 	call("GET", endpoint+query, "addp_at_viewer", "", 403)
@@ -108,6 +129,11 @@ func TestMapPublicationAndCurrentAuthorization(t *testing.T) {
 		t.Fatal("stable WMS address did not recheck current grants")
 	}
 	call("GET", endpoint+strings.Replace(query, "LAYERS=map", "LAYERS=0.1", 1), publisherToken, "", 400)
+	unsupported := "EPSG:0"
+	if srs == "EPSG:0" {
+		unsupported = "EPSG:4326"
+	}
+	call("GET", endpoint+strings.Replace(query, "SRS="+srs, "SRS="+unsupported, 1), publisherToken, "", 400)
 }
 
 func mapAuthorityFixture(t *testing.T, connection plugin.ConnectionInfo, grant *atomic.Bool, checked *atomic.Int32) *httptest.Server {
@@ -169,8 +195,12 @@ func mapAuthorityFixture(t *testing.T, connection plugin.ConnectionInfo, grant *
 	}))
 }
 
-func newMapIServerFixture(t *testing.T, raster []byte) *httptest.Server {
+func newMapIServerFixture(t *testing.T, raster []byte, srs, bbox, bounds, geographic string) *httptest.Server {
 	t.Helper()
+	if srs == "EPSG:0" {
+		// iServer also emits the local meter bounds under a geographic tag.
+		geographic = `<LatLonBoundingBox ` + bounds + `/>`
+	}
 	objects := map[string]map[string]any{}
 	private := false
 	const root = "/iserver"
@@ -229,10 +259,11 @@ func newMapIServerFixture(t *testing.T, raster []byte) *httptest.Server {
 		case strings.HasSuffix(key, "/wms111/China") && private:
 			switch r.URL.Query().Get("REQUEST") {
 			case "GetCapabilities":
-				_, _ = w.Write([]byte(`<WMT_MS_Capabilities><Capability><Layer><Layer><Name>0</Name><LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/><Layer><Name>0.1</Name></Layer></Layer></Layer></Capability></WMT_MS_Capabilities>`))
+				fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><SRS>%s</SRS><Layer><Name>0</Name>%s<BoundingBox SRS="%s" %s/><Layer><Name>0.1</Name></Layer></Layer></Layer></Capability></WMT_MS_Capabilities>`, srs, geographic, srs, bounds)
 			case "GetMap":
-				if r.URL.Query().Get("LAYERS") != "0" {
-					t.Error("only the complete map may be requested")
+				query := r.URL.Query()
+				if query.Get("LAYERS") != "0" || query.Get("SRS") != srs || query.Get("BBOX") != bbox {
+					t.Error("unexpected whole-map viewport", query)
 				}
 				w.Header().Set("Content-Type", "image/png")
 				_, _ = w.Write(raster)
