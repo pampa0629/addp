@@ -146,6 +146,9 @@ other = "The computed or combined output uses protected fields and cannot yet be
 [service.err.protection_operation_unsupported]
 other = "This operation does not yet support the required data masking protection. The query was blocked. Use a supported execution method, or ask an administrator to check protection support for this engine and operation."
 
+[service.map.invalid_name]
+other = "Start with a lowercase English letter. Use only lowercase English letters, digits and hyphens (-), up to 63 characters."
+
 [service.map.invalid_definition]
 other = "The map definition or source is invalid. Check the workspace, map, read-only data sources, and engine mount, then refresh workspace metadata."
 
