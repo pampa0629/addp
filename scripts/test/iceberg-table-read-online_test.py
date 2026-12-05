@@ -16,6 +16,17 @@ runner = importlib.import_module("scripts.test.iceberg-table-read-online")
 
 
 class IcebergHostedTest(unittest.TestCase):
+    def test_lifecycle_seed_uses_owned_project_from_fixture_record(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"ADDP_ONLINE_SECRET_DIR": directory}, clear=True):
+            runner.write("storage.json", {"connection": {"endpoint": "127.0.0.1:9000", "access_key": "writer", "secret_key": "private"}})
+            runner.write("catalog-control.json", {"uri": "http://127.0.0.1:8111", "secret": "private", "project": "isolated-iceberg"})
+            with patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as docker, \
+                    patch.object(runner, "polaris_lifecycle", side_effect=RuntimeError("stop after seed")):
+                with self.assertRaisesRegex(RuntimeError, "stop after seed"):
+                    runner.stage_lifecycle()
+            self.assertEqual(docker.call_args.args[0][:4], ["docker", "compose", "-p", "isolated-iceberg"])
+            self.assertEqual(docker.call_args.kwargs["env"]["POLARIS_TEST_URI"], "http://127.0.0.1:8111")
+
     def test_disposable_business_services(self):
         services = {k: {"image": k, "container_name": "shared", "profiles": ["polaris"], "ports": ["8181:8181"]}
                     for k in ("minio", "polaris-db", "polaris-bootstrap", "polaris", "spark-master", "unrelated")}

@@ -46,6 +46,12 @@
 
 Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状态为 `failed`，诊断阶段为 `authorization`。浏览器末次核对仍为原用户和原租户。Hosted 汇总为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。同一夹具版本的[独占协议与双引擎门禁](https://github.com/pampa0629/addp/actions/runs/47020141089/job/143967198787)也已通过。
 
+#### 同名表重建与旧快照过期联验
+
+Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 `read` Grant。普通用户通过 Console 和 Gateway 打开 Manager 首屏，再在 Develop 用 DuckDB 执行需读取多页的查询。夹具在 Develop 第一次表级凭据读取成功、第二次请求到达时，通过 Catalog 提交真实快照过期。核对 Manager 原游标及 Develop 同一次固定快照执行均拒绝交付数据，同时以当前快照读取做对照。随后以新 UUID 替换同名表并重新扫描，在保留旧 Grant 的情况下验证两处内容入口均被拒绝，再为新表签发独立 Grant 验证恢复读取。
+
+[首轮 Hosted 47534615928](https://github.com/pampa0629/addp/actions/runs/47534615928/job/145719180361) 固定在 `c9ba7dd2e`。已有 Iceberg 41 行读取与撤权、GeoParquet 和 Parquet 多分片浏览器断言完成。新增场景在准备多页快照时缺少隔离的 Compose 项目名，未触发快照过期和同名重建。退出回执为 `result=failed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[原始回执](https://github.com/pampa0629/addp/actions/runs/47534615928/artifacts/15939948618)
+
 #### Parquet 扫描联验
 
 沿用手工 Hosted 场景 `iceberg-table-read`。同一专用 MinIO 桶内的样本包括两个同结构的独立文件、跨两个 Hive 分区的两个数据集分片，以及写入原生 Iceberg 表生成的真实数据分片。先确认物理对象存在，再通过 Gateway 发起 MinIO 整桶 deep 扫描。由同租户授权管理员读取两个引擎的完整 DataItem 清单，核对独立文件、整个分区根和 Iceberg 逻辑表的身份。合计应为 MinIO 三个 DataItem、Iceberg Catalog 一个 DataItem。

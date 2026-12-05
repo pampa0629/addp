@@ -433,14 +433,18 @@ def stage_lifecycle():
            "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"],
            "POLARIS_TEST_STORAGE_ENDPOINT": "http://" + storage["endpoint"]}
     with private("lifecycle-seed.log").open("x") as log:
-        result = subprocess.run(["docker", "compose", "-p", os.environ["ADDP_ONLINE_ICEBERG_COMPOSE_PROJECT"],
+        result = subprocess.run(["docker", "compose", "-p", control["project"],
             "-f", str(private("compose.json")), "exec", "-T",
             *[flag for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "POLARIS_TEST_URI",
                               "POLARIS_BOOTSTRAP_SECRET", "POLARIS_TEST_STORAGE_ENDPOINT") for flag in ("-e", key)],
             "spark-master", "sh", "-ec", 'jars=$(find /tmp/iceberg-jars -name "*.jar" | paste -sd, -); '
             'exec /opt/spark/bin/spark-submit --jars "$jars" /tmp/iceberg-table-seed.py lifecycle'],
             env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120)
-    check(result.returncode == 0, "isolated lifecycle Spark writer failed")
+    if result.returncode != 0:
+        import re
+        types = sorted(set(re.findall(r"\b[\w.]+(?:Exception|Error)\b",
+                                      private("lifecycle-seed.log").read_text(errors="replace"))))
+        raise RuntimeError(f"isolated lifecycle Spark writer failed: {types[:20]}")
     polaris_lifecycle("stage-lifecycle", "lifecycle-versions.json")
     sample = read("case.json")
     scan, facts = lifecycle_scan()
@@ -589,7 +593,8 @@ def main():
     elif mode == "inventory":
         parquet_inventory()
     elif mode == "storage":
-        write("catalog-control.json", {"uri": os.environ["POLARIS_TEST_URI"], "secret": os.environ["POLARIS_BOOTSTRAP_SECRET"]})
+        write("catalog-control.json", {"uri": os.environ["POLARIS_TEST_URI"], "secret": os.environ["POLARIS_BOOTSTRAP_SECRET"],
+                                      "project": os.environ["ADDP_ONLINE_ICEBERG_COMPOSE_PROJECT"]})
         write("storage.json", {"connection": {
             "endpoint": os.environ["POLARIS_TEST_STORAGE_ENDPOINT"].removeprefix("http://"),
             "access_key": os.environ["MINIO_ROOT_USER"], "secret_key": os.environ["MINIO_ROOT_PASSWORD"],
