@@ -82,7 +82,12 @@ func RegisterEngineAccessMetadataCheckRoutes(api *gin.RouterGroup, runtime *IAMR
 	if err != nil {
 		return err
 	}
-	api.POST("/engine-access/metadata-checks/meta-lineage", runtime.Authentication, runtime.UserAccessCredential, tenant, lineagePermission, handler.CheckMetaLineage)
+	api.POST("/engine-access/metadata-checks/meta-lineage", func(c *gin.Context) {
+		ctx, observe := engineaccess.ObserveMetaLineageTiming(c.Request.Context())
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+		logging.SetCompletionDiagnostics(c, observe())
+	}, runtime.Authentication, runtime.UserAccessCredential, tenant, lineagePermission, handler.CheckMetaLineage)
 	developPermission, err := middleware.NewIAMPermissionGuard(engineaccess.DevelopNavigationReadPermission)
 	if err != nil {
 		return err
