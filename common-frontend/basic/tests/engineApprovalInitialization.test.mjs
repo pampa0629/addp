@@ -28,6 +28,30 @@ function boundaryPayload(target, binding) {
  return `{"catalog_path":${serializeEngineCatalogTarget(target)},"item_fingerprint":${JSON.stringify(fields.item_fingerprint)},"expected_boundary_hash":${JSON.stringify(fields.expected_boundary_hash)}}`
 }
 
+test('Parquet datasets expose separate metadata and exact read boundaries for the same item', async () => {
+  const target = { engine_id: 3, version: 'catalog.path/v1', segments: [
+    { term: 'service', kind: 'service', name: '' },
+    { term: 'bucket', kind: 'bucket', name: 'reports' },
+    { term: 'prefix', kind: 'prefix', name: 'dataset' }
+  ] }
+  const getFacts = async (_id, fingerprint) => ({
+    schema_version: 'meta.data_item_authorization_facts/v1', engine_id: '3', item_type: 'object',
+    full_name: 'reports/dataset', basis_state: 'complete', item_fingerprint: fingerprint, boundary_hash: 'b'.repeat(64),
+    boundary: { layout: 'whole', metadata_target: {
+      target, layout: 'whole', data_type: 'table', format: 'parquet', composition_digest: 'c'.repeat(64)
+    } },
+    whole_table_read: { item_fingerprint: fingerprint, boundary_hash: 'd'.repeat(64), scope: { format: 'parquet', rule_version: 1, root: target } }
+  })
+  const observed = await readNativeApprovalFacts(target, getFacts)
+  assert.equal(observed.binding.boundary_hash, 'b'.repeat(64))
+  assert.equal(approvedBoundaryFields(target, observed.readBinding).expected_boundary_hash, 'd'.repeat(64))
+  await assert.rejects(() => readNativeApprovalFacts(target, async (id, fp) => {
+    const facts = await getFacts(id, fp)
+    facts.whole_table_read.scope.root = { ...target, segments: target.segments.slice(0, -1) }
+    return facts
+  }), /invalidDataItemBoundary/)
+})
+
 test('native approval observation accepts exact numeric IDs and requires the trusted complete typed boundary', async () => {
   const native = { engine_id: 2, version: 'catalog.path/v1', segments: [
     { term: 'server', kind: 'server', name: '' }, { term: 'schema', kind: 'namespace', name: 'a.b' },
