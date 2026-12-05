@@ -440,6 +440,8 @@ def main() -> int:
             if not args.dry_run:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
             return 0
+        if not args.dry_run:
+            subprocess.run(["make", "check-node-runtime"], cwd=repository, check=True)
         modules = affected_modules(repository, files)
         print("Affected registered modules: " + (", ".join(modules) or "none"), flush=True)
         MODULE_GATE.run_steps(plan_changed(repository, files), args.dry_run)
