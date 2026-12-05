@@ -74,6 +74,10 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 普通用户经 Console 和 Gateway 在 Manager 打开同一项，首屏 HTTP 200，两个分片分别贡献 12 行和 8 行。第二页 HTTP 200，返回第二分片剩余 4 行。浏览器核对两页合计 24 条不同样本及分区值。返回首屏后，管理员撤销该精确 Grant，System 当前读取裁决返回 HTTP 403。原页面重发相同第二页请求也返回 HTTP 403，响应没有数据行。同轮 GeoParquet 仅元数据和 Iceberg 撤权回归通过。退出回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47488517967/artifacts/15920851333)
 
+#### 整表 Parquet 新增分片联验
+
+同一数据集先以两个分片建立可读和分页基线。原 Grant 有效时，在根内第三个 Hive 分区上传同结构的 Parquet 分片。不重新扫描或签发数据集 Grant，从既有 Console 会话翻到新增页，核对 Meta DataItem ID、指纹及原 Grant，首二页加新页合计为 44 条独立样本。相邻文件使用与数据集根相似的名称并单独登记，在仅有数据集 Grant 时内容不可读，显式签发该文件的独立 Grant 后才可读取。
+
 #### 已有底层 Grant 的 Warehouse 接入
 
 沿用手工 Hosted 场景。绑定前先扫描实际 Iceberg 分片及相邻的普通 Parquet，将分片作为物理 DataItem 授权给普通用户并实读。管理员从 Console 的 System 页面按名称选中 MinIO 后发起注册。验收要求界面给出冲突对象路径，失败请求没有创建 Catalog，原用户仍可按原 Grant 读取。管理员显式撤销物理 Grant 后，核对 System 拒绝原授权，并单独观测绑定前 Manager 的实际预览结果。随后用同一配置完成注册和扫描，核对旧分片地址、完整登记清单、相邻 Parquet 指纹及新表授权下的实际读取。
