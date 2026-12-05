@@ -18,6 +18,7 @@ import (
 )
 
 type authContextTimingKey struct{}
+type authContextStageTimingKey struct{}
 
 type sessionSnapshotQueryTiming struct {
 	wall           time.Duration
@@ -49,22 +50,38 @@ func WithAuthContextTiming(ctx context.Context, observe func(slog.Value)) contex
 	return context.WithValue(ctx, authContextTimingKey{}, observe)
 }
 
+// WithAuthContextStageTiming observes existing IAM stages without enabling
+// the PostgreSQL driver and server-clock instrumentation of the snapshot query.
+func WithAuthContextStageTiming(ctx context.Context, observe func(slog.Value)) context.Context {
+	return context.WithValue(ctx, authContextStageTimingKey{}, observe)
+}
+
 func recordAuthContextTiming(ctx context.Context, stages map[string]time.Duration, query sessionSnapshotQueryTiming) {
-	if observe, ok := ctx.Value(authContextTimingKey{}).(func(slog.Value)); ok {
-		observe(slog.GroupValue(
-			slog.Int64("transaction_begin", stages["transaction_begin"].Nanoseconds()),
-			slog.Int64("session_snapshot", stages["credential_snapshot"].Nanoseconds()),
-			slog.Int64("departments", stages["departments"].Nanoseconds()),
-			slog.Int64("project_groups", stages["project_groups"].Nanoseconds()),
-			slog.Int64("role_permissions", stages["role_permissions"].Nanoseconds()),
-			slog.Int64("projection", stages["projection"].Nanoseconds()),
-			slog.Int64("transaction_commit", stages["transaction_commit"].Nanoseconds()),
+	stageObserver, _ := ctx.Value(authContextStageTimingKey{}).(func(slog.Value))
+	queryObserver, _ := ctx.Value(authContextTimingKey{}).(func(slog.Value))
+	if stageObserver == nil && queryObserver == nil {
+		return
+	}
+	fields := []slog.Attr{
+		slog.Int64("transaction_begin", stages["transaction_begin"].Nanoseconds()),
+		slog.Int64("session_snapshot", stages["credential_snapshot"].Nanoseconds()),
+		slog.Int64("departments", stages["departments"].Nanoseconds()),
+		slog.Int64("project_groups", stages["project_groups"].Nanoseconds()),
+		slog.Int64("role_permissions", stages["role_permissions"].Nanoseconds()),
+		slog.Int64("projection", stages["projection"].Nanoseconds()),
+		slog.Int64("transaction_commit", stages["transaction_commit"].Nanoseconds()),
+	}
+	if stageObserver != nil {
+		stageObserver(slog.GroupValue(fields...))
+	}
+	if queryObserver != nil {
+		queryObserver(slog.GroupValue(append(fields,
 			slog.Int64("session_snapshot_query_wall", query.wall.Nanoseconds()),
 			slog.Int64("session_snapshot_server_to_row", query.serverNS),
 			slog.Int64("session_snapshot_before_query", query.beforeDispatch.Nanoseconds()),
 			slog.Int64("session_snapshot_to_first_row", query.toFirstRow.Nanoseconds()),
 			slog.Int64("session_snapshot_after_first_row", query.afterFirstRow.Nanoseconds()),
-		))
+		)...))
 	}
 }
 
