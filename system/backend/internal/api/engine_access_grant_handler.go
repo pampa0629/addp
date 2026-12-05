@@ -54,6 +54,7 @@ type CreateIndependentEngineAccessGrantRequest struct {
 // @Description 同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy
 // @Description 同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change
 // @Description 可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点范围按 PG、NFS、MinIO 的已接入路径办理。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Persistent node scopes support admitted PG, NFS and MinIO paths. Explicit action is required and never upgraded
+// @Description MinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.
 // @Tags 源数据授权 | Source Data Grants
 // @Accept json
 // @Produce json

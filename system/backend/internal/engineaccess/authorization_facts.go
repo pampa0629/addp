@@ -3,6 +3,7 @@ package engineaccess
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 
 	commonapi "github.com/addp/common/api"
@@ -66,12 +67,12 @@ func (s *Service) WithAuthorizationFactsReader(reader AuthorizationFactsReader) 
 }
 
 func (s *Service) resolveReadBindings(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath) ([]authorizationfacts.Binding, error) {
-	return s.resolveReadBindingFacts(ctx, tenantID, paths, nil)
+	return s.resolveReadBindingFacts(ctx, tenantID, paths, nil, false)
 }
 
 // Formats are current Meta observations indexed by exact identity. They are
 // intentionally kept outside the durable Grant identity and boundary digest.
-func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath, formats map[string]string) ([]authorizationfacts.Binding, error) {
+func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath, formats map[string]string, allowParquetScope bool) ([]authorizationfacts.Binding, error) {
 	if s == nil || s.authorizationFacts == nil || tenantID <= 0 {
 		return nil, ErrAuthorizationFactsUnavailable
 	}
@@ -93,16 +94,27 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 		if facts == nil {
 			return nil, ErrAuthorizationBoundaryChanged
 		}
-		binding, err := facts.ProvePrimaryTarget(path)
-		if err != nil {
-			return nil, ErrAuthorizationBoundaryChanged
+		engineType := "nfs"
+		var binding authorizationfacts.Binding
+		if allowParquetScope && authorizationfacts.ValidParquetScopeRoot(path) {
+			if facts.WholeTableRead == nil || !reflect.DeepEqual(facts.WholeTableRead.Scope.Root, path) {
+				return nil, commonapi.ErrForbidden
+			}
+			binding = *facts.WholeTableRead
+			engineType = "minio"
+		} else {
+			var err error
+			binding, err = facts.ProvePrimaryTarget(path)
+			if err != nil {
+				return nil, ErrAuthorizationBoundaryChanged
+			}
 		}
 		if binding.Scope != nil {
 			engine, engineErr := s.repository.engine(ctx, tenantID, int64(path.EngineID), false)
 			if engineErr != nil {
 				return nil, engineErr
 			}
-			if engine.EngineType != "nfs" {
+			if engine.EngineType != engineType {
 				return nil, commonapi.ErrForbidden
 			}
 		}
@@ -117,12 +129,12 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 // Called only after local qualification has completed and released its locks.
 // The expected digest binds explicit confirmation; owner facts remain trusted.
 func (s *Service) verifyApprovedBoundary(ctx context.Context, tenantID int64, path plugin.EngineCatalogPath, fingerprint, expectedHash string) error {
-	_, err := s.resolveApprovedBoundary(ctx, tenantID, path, fingerprint, expectedHash, nil)
+	_, err := s.resolveApprovedBoundary(ctx, tenantID, path, fingerprint, expectedHash, nil, false)
 	return err
 }
 
-func (s *Service) resolveApprovedBoundary(ctx context.Context, tenantID int64, path plugin.EngineCatalogPath, fingerprint, expectedHash string, formats map[string]string) (*authorizationfacts.Binding, error) {
-	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, []plugin.EngineCatalogPath{path}, formats)
+func (s *Service) resolveApprovedBoundary(ctx context.Context, tenantID int64, path plugin.EngineCatalogPath, fingerprint, expectedHash string, formats map[string]string, allowParquetScope bool) (*authorizationfacts.Binding, error) {
+	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, []plugin.EngineCatalogPath{path}, formats, allowParquetScope)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +147,7 @@ func (s *Service) resolveApprovedBoundary(ctx context.Context, tenantID int64, p
 // Validate only the submitted identity/hash shape before owner facts are read.
 // A file hash cannot prove a composition until resolveApprovedBoundary succeeds.
 func validateExpectedPrimary(path plugin.EngineCatalogPath, fingerprint, hash string) error {
-	if authorizationfacts.IsIcebergTarget(path) || authorizationfacts.ValidWholeScopeRoot(path) || len(path.Segments) > 0 && (path.Segments[len(path.Segments)-1].Term == plugin.EngineCatalogTermFile || path.Segments[len(path.Segments)-1].Term == plugin.EngineCatalogTermObject) {
+	if authorizationfacts.IsIcebergTarget(path) || authorizationfacts.ValidWholeScopeRoot(path) || authorizationfacts.ValidParquetScopeRoot(path) || len(path.Segments) > 0 && (path.Segments[len(path.Segments)-1].Term == plugin.EngineCatalogTermFile || path.Segments[len(path.Segments)-1].Term == plugin.EngineCatalogTermObject) {
 		candidate, err := authorizationfacts.PrimaryCandidateFingerprint(path)
 		if err != nil || candidate != fingerprint || !authorizationfacts.ValidItemFingerprint(hash) {
 			return commonapi.ErrBadRequest

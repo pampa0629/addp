@@ -53,7 +53,7 @@ func (s *Service) CheckManagerParquetRead(ctx context.Context, tenant int64, req
 	}
 	targets := []plugin.EngineCatalogPath{request.Target}
 	formats := make(map[string]string, 1)
-	bindings, err := s.resolveReadBindingFacts(ctx, tenant, targets, formats)
+	bindings, err := s.resolveReadBindingFacts(ctx, tenant, targets, formats, false)
 	if errors.Is(err, ErrAuthorizationBoundaryChanged) {
 		return nil, commonapi.ErrForbidden
 	}

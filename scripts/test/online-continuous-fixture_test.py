@@ -39,6 +39,9 @@ elif args[0]=='run':
     (root / args[args.index('--name')+1]).touch()
 elif args[0]=='rm':
     (root / args[-1]).unlink()
+elif args[0]=='logs':
+    print(os.environ.get('PG_REPLICATION_LOG', ''), file=sys.stderr)
+    if os.environ.get('PG_REPLICATION_LOG_FAIL'): raise SystemExit(1)
 elif args[0]=='exec' and 'psql' in args:
     if '-Atqc' in args and 'SELECT current_database()' in args:
         attempts=root / 'pg-ready-attempts'
@@ -75,6 +78,9 @@ elif args[0]=='exec' and 'psql' in args:
         if os.environ.get('REQUIRE_FINAL_PG') and not (root / 'pg-final-ready').exists():
             raise SystemExit('database system is shutting down')
         if 'CREATE TABLE' in sql: (root / 'sources-created').touch()
+        if 'FROM addp_transfer.apply_positions' in sql:
+            (root / 'target-position.sql').write_text(sql)
+            print(os.environ['TARGET_POSITION'])
         if 'json_build_object' in sql and 'pg_replication_slots' in sql:
             (root / 'source-observation.sql').write_text(sql)
             print(os.environ.get('SOURCE_OBSERVATION','{}'))
@@ -300,6 +306,42 @@ elif args[0]=='exec' and 'produce' in args:
             before = self.trace.read_text()
             self.assertNotEqual(self.run_fixture('observe-cdc-source',name,'owned_pub').returncode,0)
             self.assertEqual(self.trace.read_text(),before)
+
+    def test_grant_expiry_reads_the_exact_owned_target_position(self):
+        identity = '2ee10000-ad11-4f11-a101-100000000000'
+        result = self.run_fixture('observe-kafka-target-position', identity,
+                                  ADDP_ONLINE_CONTINUOUS_CASE='pg-source-grant-expiry',
+                                  TARGET_POSITION='{"next_offset":2}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'next_offset': 2})
+        sql = (self.root / 'target-position.sql').read_text()
+        self.assertIn('BEGIN READ ONLY;', sql)
+        self.assertIn("WHERE apply_identity=:'apply'::uuid", sql)
+        self.assertNotEqual(self.run_fixture('observe-kafka-target-position', identity).returncode, 0)
+        self.assertNotEqual(self.run_fixture('observe-kafka-target-position', identity,
+                                           ADDP_ONLINE_CONTINUOUS_CASE='pg-source-grant-expiry', BAD_OWNER='1').returncode, 0)
+
+    def test_grant_expiry_replication_log_matches_only_the_owned_slot_and_original_pid(self):
+        log = (
+            '2026-12-05 01:00:00.000 UTC [41] LOG:  received replication command: START_REPLICATION SLOT "owned_slot" LOGICAL 0/0\n'
+            '2026-12-05 01:00:01.001 UTC [75] LOG:  received replication command: START_REPLICATION SLOT "owned_slot_other" LOGICAL 0/1\n'
+            '2026-12-05 01:00:02.002 UTC [75] LOG:  disconnection: private client information\n'
+            '2026-12-05 01:00:03.003 UTC [41] LOG:  disconnection: private client information\n'
+            '2026-12-05 01:00:04.004 UTC [52] LOG:  received replication command: START_REPLICATION SLOT owned_slot LOGICAL 0/2\n'
+        )
+        opts = dict(ONLINE_SUITE='transfer-continuous-events', ADDP_ONLINE_CONTINUOUS_CASE='pg-source-grant-expiry',
+                    PG_REPLICATION_LOG=log)
+        args = ('observe-cdc-grant-replication-log', 'owned_slot', '41')
+        result = self.run_fixture(*args, **opts)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            '2026-12-05T01:00:00.000Z start 41',
+            '2026-12-05T01:00:03.003Z disconnect 41',
+            '2026-12-05T01:00:04.004Z start 52',
+        ])
+        self.assertNotEqual(self.run_fixture(*args, **opts, BAD_OWNER='1').returncode, 0)
+        self.assertNotEqual(self.run_fixture(*args, **opts, PG_REPLICATION_LOG_FAIL='1').returncode, 0)
+        self.assertNotEqual(self.run_fixture(*args, ADDP_ONLINE_CONTINUOUS_CASE='full').returncode, 0)
 
     def test_risk_fault_requires_suite_and_container_owner(self):
         for action in ('risk-pause-source', 'risk-unpause-source', 'risk-drop-slot',

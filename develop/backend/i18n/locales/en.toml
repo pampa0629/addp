@@ -67,6 +67,9 @@ other = "The selected data item contains no real data for a query template."
 [develop.query.template_resource_invalid]
 other = "The selected resource is not a queryable data item for the current engine."
 
+[develop.query.trino_no_available_worker]
+other = "No Trino workers are currently available"
+
 [develop.query.confirmation_required]
 other = "This query is high risk. Preflight and confirm it before execution."
 

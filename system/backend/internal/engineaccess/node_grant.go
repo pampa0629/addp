@@ -143,7 +143,7 @@ func (s *Service) verifyNewIndependentGrantTarget(ctx context.Context, input Cre
 		binding = &bindings[0]
 	} else {
 		var err error
-		binding, err = s.resolveApprovedBoundary(ctx, row.TenantID, input.CatalogPath, row.ItemFingerprint, row.BoundaryHash, formats)
+		binding, err = s.resolveApprovedBoundary(ctx, row.TenantID, input.CatalogPath, row.ItemFingerprint, row.BoundaryHash, formats, true)
 		if err != nil {
 			return 0, err
 		}
@@ -179,7 +179,11 @@ func (s *Service) verifyNewIndependentGrantTarget(ctx context.Context, input Cre
 	if s.independentTarget == nil {
 		return 0, ErrIndependentGrantSourceUnavailable
 	}
-	version, err := s.independentTarget.VerifyIndependentReadTarget(ctx, input.Actor.TenantID, input.CatalogPath, IndependentReadIdentity{NativeObjectFormat: formats[row.ItemFingerprint], TableUUID: binding.TableUUID})
+	identity := IndependentReadIdentity{NativeObjectFormat: formats[row.ItemFingerprint], TableUUID: binding.TableUUID}
+	if binding.Scope != nil {
+		identity.ScopeFormat = binding.Scope.Format
+	}
+	version, err := s.independentTarget.VerifyIndependentReadTarget(ctx, input.Actor.TenantID, input.CatalogPath, identity)
 	if err != nil {
 		return 0, err
 	}

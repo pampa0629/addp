@@ -47,9 +47,13 @@ case "$action" in
     for container in "$pg" "$kafka"; do ! docker container inspect "$container" >/dev/null 2>&1 || fail 'refusing existing fixture'; done
     export POSTGRES_PASSWORD
     POSTGRES_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    pg_args=(-c wal_level=logical -c max_replication_slots=10 -c max_wal_senders=10)
+    if [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == pg-source-grant-expiry ]]; then
+      pg_args+=(-c log_disconnections=on -c log_replication_commands=on -c log_timezone=UTC -c 'log_line_prefix=%m [%p] ')
+    fi
     docker run -d --name "$pg" --network addp-network --label com.addp.online-fixture=continuous \
       --label "com.addp.online-run=$owner" -e POSTGRES_PASSWORD -e POSTGRES_DB=continuous_fixture \
-      addp-postgres-pgvector:latest postgres -c wal_level=logical -c max_replication_slots=10 -c max_wal_senders=10 >/dev/null
+      addp-postgres-pgvector:latest postgres "${pg_args[@]}" >/dev/null
     ready=0
     for _ in $(seq 1 60); do
       # The socket-only bootstrap server can accept probes before its shutdown.
@@ -72,7 +76,8 @@ CREATE TABLE public.continuous_scan_sibling (id bigint PRIMARY KEY, label text N
 INSERT INTO public.continuous_scan_sibling VALUES (1,'business-value-sentinel-sibling'),(2,'business-value-sentinel-sibling');
 SQL
     if [[ "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-providers &&
-          "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-graceful-stop && "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != mysql-target ]]; then
+          "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != infra-broker-graceful-stop &&
+          "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != mysql-target && "${ADDP_ONLINE_CONTINUOUS_CASE:-full}" != pg-source-grant-expiry ]]; then
       kafka_network=(-p 127.0.0.1:29094:29094)
       export CONTINUOUS_KAFKA_BOOTSTRAP=127.0.0.1:29094
       if [ "$native_network" = 1 ]; then
@@ -97,7 +102,7 @@ root=Path(os.environ['ADDP_ONLINE_SECRET_DIR'])
 descriptors={
  'pg':{'name':'Hosted continuous PostgreSQL','description':'Disposable PostgreSQL CDC source and target','engine_type':'postgresql','engine_origin':'general','connection_info':{'host':os.environ['CONTINUOUS_PG_HOST'],'port':5432,'database':'continuous_fixture','user':'postgres','password':os.environ['POSTGRES_PASSWORD'],'sslmode':'disable'}},
 }
-if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') not in {'infra-broker-providers', 'infra-broker-graceful-stop', 'mysql-target'}:
+if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') not in {'infra-broker-providers', 'infra-broker-graceful-stop', 'mysql-target', 'pg-source-grant-expiry'}:
  descriptors['kafka']={'name':'Hosted business Kafka','description':'Disposable business Kafka continuous source','engine_type':'kafka','engine_origin':'general','connection_info':{'bootstrap_servers':os.environ['CONTINUOUS_KAFKA_BOOTSTRAP']}}
 for kind,value in descriptors.items():
  fd=os.open(root/f'continuous-{kind}.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -142,6 +147,24 @@ PY
     [ "$actual" = "$expected" ] || exit 3
     ;;
   mutate-cdc) psql_owned -c "UPDATE public.continuous_source SET label='business-value-sentinel-updated' WHERE id=1; DELETE FROM public.continuous_source WHERE id=2; INSERT INTO public.continuous_source VALUES (3,'business-value-sentinel-inserted');" >/dev/null ;;
+  observe-cdc-grant-replication-log)
+    [[ "${ONLINE_SUITE:-}" == transfer-continuous-events &&
+       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == pg-source-grant-expiry &&
+       "${2:-}" =~ ^[a-z0-9_]{1,63}$ && "${3:-}" =~ ^[1-9][0-9]*$ ]] || fail 'exact grant expiry fixture required'
+    owned "$pg"
+    # Emit only original-session disconnections and commands for the exact slot.
+    docker logs "$pg" 2>&1 | awk -v slot="$2" -v pid="$3" '
+      $3 == "UTC" && $4 ~ /^\[[0-9]+\]$/ && $5 == "LOG:" {
+        session=$4; gsub(/[][]/,"",session)
+        if (session == pid && $6 == "disconnection:") print $1 "T" $2 "Z disconnect " pid
+        for (i=6; i<NF-3; i++) {
+          if ($i == "START_REPLICATION" && $(i+1) == "SLOT" && $(i+3) == "LOGICAL") {
+            name=$(i+2); gsub(/^"|"$/,"",name)
+            if (name == slot) print $1 "T" $2 "Z start " session
+          }
+        }
+      }'
+    ;;
   observe-cdc-source)
     # Private names originate in the exact Hosted task generation, never in a user query.
     [[ "${2:-}" =~ ^[a-z0-9_]{1,63}$ && "${3:-}" =~ ^[a-z0-9_]{1,63}$ ]] || fail 'exact CDC resources required'
@@ -158,6 +181,7 @@ SELECT json_build_object(
  'slot_count', (SELECT count(*) FROM pg_replication_slots),
  'publication_count', (SELECT count(*) FROM pg_publication),
  'slot_active', s.active, 'wal_status', s.wal_status,
+ 'confirmed_flush_lsn', s.confirmed_flush_lsn::text,
  'capture_session', (SELECT json_build_array(r.pid, r.backend_start) FROM pg_stat_replication r WHERE r.pid=s.active_pid),
  'retained_wal_bytes', pg_wal_lsn_diff(w.current_lsn,s.restart_lsn)::text,
  'unacknowledged_wal_bytes', pg_wal_lsn_diff(w.current_lsn,s.confirmed_flush_lsn)::text,
@@ -281,7 +305,8 @@ FROM (SELECT id,label,scan_extra FROM public.$table ORDER BY id LIMIT 3) AS actu
     ;;
   observe-kafka-target-position)
     [[ ( "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-providers ||
-       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-dlq ) &&
+       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-dlq ||
+       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == pg-source-grant-expiry ) &&
        "${2:-}" =~ ^[0-9a-f-]{36}$ ]] || fail 'exact Kafka target apply identity required'
     psql_owned -q -v apply="$2" <<'SQL'
 BEGIN READ ONLY;

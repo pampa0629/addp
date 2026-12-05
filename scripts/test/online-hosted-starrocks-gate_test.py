@@ -181,6 +181,8 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
         coordinator = dict(line.split('=', 1) for line in (directory / 'config.properties').read_text().splitlines())
         worker = dict(line.split('=', 1) for line in (directory / 'worker.properties').read_text().splitlines())
         self.assertEqual(coordinator['node-scheduler.include-coordinator'], 'false')
+        self.assertEqual(coordinator['query-manager.required-workers-max-wait'], '8s')
+        self.assertNotIn('query-manager.required-workers-max-wait', worker)
         self.assertEqual(worker['coordinator'], 'false')
         self.assertEqual(worker['discovery.uri'], 'http://business-trino:8080')
         self.assertEqual(worker['internal-communication.shared-secret'], coordinator['internal-communication.shared-secret'])
@@ -207,11 +209,14 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
                 assert os.environ['ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN']=='provisioner-token'
             if operation=='prepare':
                 (directory/'grants.json').write_text('[]')
-            if operation in ('rotate','rotation-blocked','rotation-recovered','denied'):
+            if operation in ('rotate','rotation-blocked','rotation-recovered','denied',
+                             'stop-worker','worker-unavailable','rejoin-worker','worker-recovered'):
                 assert 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN' not in os.environ
                 assert 'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN' not in os.environ
                 assert os.environ['ADDP_ONLINE_TEST_USER_USERNAME']=='external-online-consumer'
             if operation=='rotation-blocked' and os.environ.get('ADDP_TEST_SUITE_FAIL')=='rotation':
+                sys.exit(1)
+            if operation=='worker-unavailable' and os.environ.get('ADDP_TEST_SUITE_FAIL')=='worker':
                 sys.exit(1)
         """)
         self.host._executable('make', '''
@@ -225,7 +230,7 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
         ''')
         subprocess.run(['git','add','.'],cwd=self.host.repository,check=True)
         subprocess.run(['git','commit','-qm','trino gate fixture'],cwd=self.host.repository,check=True)
-        for failure in ('', 'baseline', 'rotation'):
+        for failure in ('', 'baseline', 'rotation', 'worker'):
             self.host.trace.unlink(missing_ok=True)
             result=self.run_gate(ONLINE_SUITE_INPUT='trino-consumer-flow', ADDP_TEST_SUITE_FAIL=failure)
             self.assertEqual(result.returncode == 0, not failure, result.stderr+result.stdout)
@@ -234,15 +239,20 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
                    'make:test-online ONLINE_SUITE=trino-consumer-flow']
             if failure != 'baseline':
                 order.extend(('trino:rotate','trino:rotation-blocked'))
-            if not failure:
-                order.extend(('trino:approve-rotation','trino:rotation-recovered','trino:revoke','trino:denied'))
+            if failure in ('', 'worker'):
+                order.extend(('trino:approve-rotation','trino:rotation-recovered','trino:stop-worker','trino:worker-unavailable'))
             else:
                 if failure == 'baseline':
                     self.assertNotIn('trino:rotate', trace)
                 self.assertNotIn('trino:approve-rotation', trace)
+            if not failure:
+                order.extend(('trino:rejoin-worker','trino:worker-recovered','trino:revoke','trino:denied'))
+            else:
+                self.assertNotIn('trino:rejoin-worker', trace)
                 self.assertNotIn('trino:denied', trace)
             order.extend(('trino:cleanup','application-stop','trino:stop','infra-down'))
-            self.assertEqual([trace.index(step) for step in order], sorted(trace.index(step) for step in order))
+            positions = [trace.index(step + '\n' if step.startswith('trino:') else step) for step in order]
+            self.assertEqual(positions, sorted(positions))
             self.assertFalse(self.host.secrets.exists())
             summary = dict(line.split('=', 1) for line in (self.host.artifacts/'summary.txt').read_text().splitlines())
             self.assertEqual(summary['cleanup'], 'passed')
