@@ -114,7 +114,7 @@ async function openQuery(page, name, sql) {
   await page.keyboard.insertText(sql)
 }
 
-async function query(page, engine, sql, allowed) {
+async function runWorkbenchQuery(page, engine, sql) {
   const workbench = frame(page)
   const preflight = page.waitForResponse(r => path(r) === '/api/v1/develop/query-preflight' && r.request().method() === 'POST')
   const posted = page.waitForResponse(r => path(r) === '/api/v1/develop/executions' && r.request().method() === 'POST', responseTimeout)
@@ -137,7 +137,11 @@ async function query(page, engine, sql, allowed) {
     expect(reply.request().postDataJSON()).toMatchObject({ content: { query: sql }, execution_config: { engine_id: engine } })
     if (reply.ok()) reply = await terminal
   }
-  const result = await reply.json()
+  return { reply, result: await reply.json() }
+}
+
+async function query(page, engine, sql, allowed, stations = expectedRows) {
+  const { reply, result } = await runWorkbenchQuery(page, engine, sql)
   if (!allowed) {
     if (reply.status() === 403) {
       expect(['query_source_read_denied', 'permission_denied']).toContain(result.error_code)
@@ -151,9 +155,75 @@ async function query(page, engine, sql, allowed) {
       execution: reply.status() === 403 ? null : path(reply).split('/').at(-2) }
   }
   expect(result.status).toBe('success')
-  expect(result.metadata.result.summary.preview_rows.map(row => row.station).sort()).toEqual(expectedRows)
-  await expect(workbench.locator('.query-result').getByRole('cell', { name: 'station-001', exact: true })).toBeVisible()
-  return { rows: 41, execution: path(reply).split('/').at(-2) }
+  expect(result.metadata.result.summary.preview_rows.map(row => row.station).sort()).toEqual(stations)
+  await expect(frame(page).locator('.query-result').getByRole('cell', { name: stations[0], exact: true })).toBeVisible()
+  return { rows: stations.length, execution: path(reply).split('/').at(-2) }
+}
+
+async function observeSnapshotLifecycle(page, duck, api, sample, dir) {
+  const report = name => JSON.parse(readFileSync(resolve(dir, name)))
+  fixtureCommand(dir, 'stage-lifecycle')
+  const lifecycle = report('lifecycle-case.json')
+  const preview = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' &&
+    new URL(r.url()).searchParams.get('locator') === lifecycle.locator, responseTimeout)
+  preview.catch(() => {})
+  await page.goto('/manager/data-explorer?locator=' + encodeURIComponent(lifecycle.locator))
+  const rows = (await json(await preview, 'first page on the snapshot to expire')).data
+  expect(rows.rows).toHaveLength(20)
+  expect(rows.rows.every(row => row.station.startsWith('history-'))).toBe(true)
+  expect(rows.has_more).toBe(true)
+  const cursor = rows.next_page_cursor
+  expect(typeof cursor === 'string' && cursor.length > 0).toBe(true)
+  const versions = report('lifecycle-versions.json')
+  const sql = 'SELECT * FROM "IcebergLake"."science"."observations" LIMIT 2001'
+  await openQuery(duck, sample.duck_name, sql)
+  writeFileSync(resolve(dir, 'lifecycle-armed'), '', { flag: 'wx', mode: 0o600 })
+  const expired = await runWorkbenchQuery(duck, sample.duck, sql)
+  expect(expired.reply.status()).toBe(200)
+  expect(expired.result.status).toBe('failed')
+  expect(expired.result.error_details.message).toBe('Iceberg table or authorization changed')
+  expect(expired.result.metadata?.result?.summary?.preview_rows || []).toEqual([])
+  expect(report('lifecycle-first-lease.json')).toEqual({ snapshot: versions.pinned, http: 200 })
+  expect(report('lifecycle-expired.json')).toEqual({ lease_request: 2, committed: true })
+  const next = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' &&
+    new URL(r.url()).searchParams.get('page') === '2', responseTimeout)
+  next.catch(() => {})
+  await frame(page).getByRole('button', { name: /下一页|Next page/i }).click()
+  const denied = await next
+  expect(new URL(denied.url()).searchParams.get('page_cursor') === cursor).toBe(true)
+  expect(denied.status()).toBe(409)
+  const denial = await denied.json()
+  expect(denial.error_code).toBe('preview_source_refresh_required')
+  expect(denial.data).toBeUndefined()
+  const initialPage = locator => '/api/v1/manager/preview?' + new URLSearchParams({ locator, page: '1', page_size: '20' })
+  expect((await api.get(initialPage(lifecycle.locator))).status()).toBe(200)
+
+  fixtureCommand(dir, 'replace-lifecycle')
+  const replacement = report('replacement-observed.json')
+  expect(replacement.old_uuid).toBe(sample.uuid)
+  expect(replacement.new_uuid).not.toBe(replacement.old_uuid)
+  expect(replacement.old_grant).toBe(lifecycle.grant)
+  expect(replacement.system_http).toBe(403)
+  const hidden = await api.get(initialPage(replacement.locator))
+  expect([403, 404]).toContain(hidden.status())
+  expect((await hidden.json()).data).toBeUndefined()
+  const replacementSQL = 'SELECT * FROM "IcebergLake"."science"."observations"'
+  await openQuery(duck, sample.duck_name, replacementSQL)
+  const rejected = await query(duck, sample.duck, replacementSQL, false)
+  fixtureCommand(dir, 'grant-replacement')
+  const readable = await json(await api.get(initialPage(replacement.locator)), 'replacement under its own Grant')
+  expect(readable.data.rows).toEqual([{ station: 'new-table-only' }])
+  const newRead = await query(duck, sample.duck, replacementSQL, true, ['new-table-only'])
+  return {
+    result: 'passed', scan_with_pinned_snapshot: lifecycle.scan, pinned_snapshot: versions.pinned,
+    successor_snapshot: versions.successor, catalog_expiration: report('lifecycle-expired.json'),
+    develop_first_lease: report('lifecycle-first-lease.json'),
+    manager_expired_cursor: { http: denied.status(), same_cursor: true, reason: denial.error_code },
+    develop_expired_snapshot: { http: expired.reply.status(), status: expired.result.status,
+      execution: path(expired.reply).split('/').at(-2), reason: expired.result.error_details.message },
+    replacement: { ...replacement, manager_http: hidden.status(), develop: rejected,
+      ...report('replacement-granted.json'), fresh_develop: newRead }
+  }
 }
 
 function matchesItem(reply, endpoint, target) {
@@ -434,7 +504,7 @@ async function observeGeoParquetTicket(page, api, dir) {
 }
 
 test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权', async ({ browser, page, context }) => {
-  test.setTimeout(720000)
+  test.setTimeout(900000)
   const dir = process.env.ADDP_ONLINE_SECRET_DIR
   const warehouseBinding = await bindWarehouse(browser, dir)
   const sample = JSON.parse(readFileSync(resolve(dir, 'case.json')))
@@ -476,11 +546,15 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     expect(current.context.tenant_id).toBe(sample.tenant)
     const geoParquetTicket = await observeGeoParquetTicket(page, api, dir)
     const dataset = await observeParquetDataset(page, dir)
-    writeFileSync(resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json'), JSON.stringify({
+    const evidence = resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json')
+    const receipt = {
       geoparquet_ticket: geoParquetTicket, parquet_dataset: dataset, warehouse_binding: warehouseBinding,
       commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
       duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant, grant_revoked: true, next_page_http: 403,
       duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied
-    }, null, 2))
+    }
+    writeFileSync(evidence, JSON.stringify(receipt, null, 2))
+    const snapshotLifecycle = await observeSnapshotLifecycle(page, duck, api, sample, dir)
+    writeFileSync(evidence, JSON.stringify({ ...receipt, snapshot_lifecycle: snapshotLifecycle }, null, 2))
   } finally { await api.dispose() }
 })

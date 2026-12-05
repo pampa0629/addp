@@ -1,5 +1,6 @@
 """Seed the disposable Iceberg table and real Parquet scan inputs."""
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from pyspark.sql import SparkSession
@@ -16,25 +17,31 @@ spark = (SparkSession.builder.master("local[2]").appName("Iceberg table fixture"
          .config(catalog + ".s3.endpoint", os.environ["POLARIS_TEST_STORAGE_ENDPOINT"])
          .config(catalog + ".s3.path-style-access", "true").getOrCreate())
 try:
-    spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(1, 42, 1, 1)")
-    assert spark.table("lake.science.observations").count() == 41
+    if sys.argv[1:] == ["lifecycle"]:
+        spark.sql("INSERT OVERWRITE lake.science.observations SELECT concat('history-', CAST(id AS STRING)) FROM range(2001)")
+        spark.sql("INSERT INTO lake.science.observations VALUES ('after-expiration')")
+        spark.sql("CREATE TABLE lake.science.replacement (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+        spark.sql("INSERT INTO lake.science.replacement VALUES ('new-table-only')")
+    else:
+        spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(1, 42, 1, 1)")
+        assert spark.table("lake.science.observations").count() == 41
 
-    files = {
-        "sales": "warehouse-neighbor/sales.parquet",
-        "customers": "warehouse-neighbor/customers.parquet",
-        "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
-        "second": "parquet-dataset/day=2026-12-02/part-001.parquet",
-    }
-    rows = [(name, f"sample-{name}") for name in ("customers", "sales")]
-    rows.extend((name, f"sample-{name}-{index:02d}") for name in ("first", "second") for index in range(1, 13))
-    sample = spark.createDataFrame(rows, ["source", "station"])
-    with TemporaryDirectory() as work:
-        partitions = Path(work, "partitions")
-        sample.coalesce(1).write.partitionBy("source").parquet(str(partitions))
-        for name, key in files.items():
-            source, = (partitions / f"source={name}").glob("*.parquet")
-            target = Path("/tmp/addp-parquet-scan", key)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            source.rename(target)
+        files = {
+            "sales": "warehouse-neighbor/sales.parquet",
+            "customers": "warehouse-neighbor/customers.parquet",
+            "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
+            "second": "parquet-dataset/day=2026-12-02/part-001.parquet",
+        }
+        rows = [(name, f"sample-{name}") for name in ("customers", "sales")]
+        rows.extend((name, f"sample-{name}-{index:02d}") for name in ("first", "second") for index in range(1, 13))
+        sample = spark.createDataFrame(rows, ["source", "station"])
+        with TemporaryDirectory() as work:
+            partitions = Path(work, "partitions")
+            sample.coalesce(1).write.partitionBy("source").parquet(str(partitions))
+            for name, key in files.items():
+                source, = (partitions / f"source={name}").glob("*.parquet")
+                target = Path("/tmp/addp-parquet-scan", key)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.rename(target)
 finally:
     spark.stop()

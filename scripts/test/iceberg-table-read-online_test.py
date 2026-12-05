@@ -39,6 +39,7 @@ class IcebergHostedTest(unittest.TestCase):
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
                                             "parquet_dataset": {"result": "passed"},
+                                            "snapshot_lifecycle": {"result": "passed"},
                                             "geoparquet_ticket": {"result": "passed", "storage_stream": {"result": "passed"},
                                                                   "geojson": {"result": "passed"},
                                                                   "metadata_only": {"result": "passed"}}}))
