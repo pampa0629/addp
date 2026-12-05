@@ -1,14 +1,20 @@
 package capture
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/repository"
@@ -70,6 +76,143 @@ func TestCaptureSupervisorStartPauseResumeStopLifecycle(t *testing.T) {
 	}
 	if err := supervisor.Stop(context.Background(), task); err != nil {
 		t.Fatalf("second Stop() error = %v", err)
+	}
+}
+
+func TestGuardedPostgresResumePublishesRunningBeforeApplyClaim(t *testing.T) {
+	resource := &models.CaptureResource{
+		ID: 11, TenantID: 2, TaskID: 3, Generation: 1, ResourceVersion: 1,
+		SourceType: models.CaptureSourcePostgreSQL, SourceConnectionFingerprint: "fingerprint",
+		SourcePrincipalID: 4, SourceMembershipID: 5, SourceDefinitionHash: "definition",
+		ConnectorName: "capture", ConnectorStatus: "FAILED", ConnectorError: "authorization expired",
+		Status: models.CaptureStatusFailed, TopicCreated: true, ConnectorCreated: true,
+	}
+	binding := client.CDCSourceBinding{TenantID: 2, TaskID: 3, ApplyIdentity: "apply", DefinitionHash: "definition",
+		Source: client.CDCCaptureSource{CaptureID: 11, Generation: 1, Fingerprint: "fingerprint",
+			Subject: client.CDCCaptureSubject{PrincipalID: 4, MembershipID: 5, DefinitionHash: "definition"}}}
+	digest, err := binding.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restarted atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /addp/cdc-source/" + digest + "/activate":
+			_, _ = fmt.Fprint(w, `{"challenge":"fixture"}`)
+		case "POST /addp/cdc-source/" + digest + "/assertion":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /connectors/capture/config":
+			_, _ = fmt.Fprintf(w, `{"driver.socketFactoryArg":%q}`, digest)
+		case "PUT /connectors/capture/config":
+			_, _ = fmt.Fprint(w, `{}`)
+		case "POST /connectors/capture/restart":
+			restarted.Store(true)
+			w.WriteHeader(http.StatusAccepted)
+		case "GET /connectors/capture/status":
+			state := "FAILED"
+			if restarted.Load() {
+				state = "RUNNING"
+			}
+			_, _ = fmt.Fprintf(w, `{"connector":{"state":"RUNNING"},"tasks":[{"state":%q}]}`, state)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	connect, err := NewConnectClient(server.URL, "", "", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeCaptureStore{resource: resource}
+	s, err := NewSupervisor(store, fakePlanResolver{plan: &CapturePlan{SourceType: models.CaptureSourcePostgreSQL}},
+		connect, &fakeTopicControl{}, &fakeSourceResources{}, SupervisorConfig{
+			TopicRetention: time.Hour, TopicReplication: 1, ProvisioningTimeout: time.Second,
+			StatusPollInterval: time.Millisecond, MonitorInterval: time.Second, SourceProbeTimeout: time.Second,
+			ReadSourceLeaseBinding: func(context.Context, uint, uint) (*client.CDCSourceBinding, error) { return &binding, nil },
+			IssueSourceLease: func(context.Context, uint, uint, client.CDCSourceLeaseRequest) (*client.CDCSourceLease, error) {
+				return &client.CDCSourceLease{Assertion: "fixture"}, nil
+			},
+		}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Resume(t.Context(), &models.TransferTask{ID: 3, TenantID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.GetLatest(t.Context(), 3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restarted.Load() || stored.Status != models.CaptureStatusRunning || stored.ConnectorStatus != "RUNNING" ||
+		stored.ConnectorError != "" || stored.SourceStatus != "ONLINE" || stored.ID != 11 || stored.Generation != 1 {
+		t.Fatalf("Worker would claim before the existing capture was running: %+v", stored)
+	}
+}
+
+func TestCDCSourceRenewalDenialClosesReceiverAndLogsAcknowledgment(t *testing.T) {
+	resource := &models.CaptureResource{
+		ID: 11, TenantID: 2, TaskID: 3, Generation: 4,
+		SourceType: models.CaptureSourcePostgreSQL, SourceConnectionFingerprint: "fingerprint",
+		SourcePrincipalID: 5, SourceMembershipID: 6, SourceDefinitionHash: "definition",
+	}
+	binding := client.CDCSourceBinding{TenantID: 2, TaskID: 3, ApplyIdentity: "apply", DefinitionHash: "definition",
+		Source: client.CDCCaptureSource{CaptureID: 11, Generation: 4, Fingerprint: "fingerprint",
+			Subject: client.CDCCaptureSubject{PrincipalID: 5, MembershipID: 6, DefinitionHash: "definition"}}}
+	digest, err := binding.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "/addp/cdc-source/" + digest
+	actions := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST " + endpoint + "/challenge":
+			actions <- "challenge"
+			_, _ = fmt.Fprint(w, `{"challenge":"private-fixture"}`)
+		case "DELETE " + endpoint:
+			actions <- "close"
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	connect, err := NewConnectClient(server.URL, "", "", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	s := &Supervisor{
+		connect: connect,
+		config: SupervisorConfig{
+			ReadSourceLeaseBinding: func(context.Context, uint, uint) (*client.CDCSourceBinding, error) { return &binding, nil },
+			IssueSourceLease: func(context.Context, uint, uint, client.CDCSourceLeaseRequest) (*client.CDCSourceLease, error) {
+				return nil, &client.SystemAPIError{StatusCode: http.StatusForbidden}
+			},
+		},
+		logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+	}
+	_, err = s.exchangeSourceLease(t.Context(), resource, false)
+	if !errors.Is(err, errCDCSourceLeaseEnded) || len(actions) != 2 || <-actions != "challenge" || <-actions != "close" {
+		t.Fatalf("denial failed to close receiver: %v", err)
+	}
+	var entry struct {
+		Message    string    `json:"msg"`
+		TenantID   uint      `json:"tenant_id"`
+		TaskID     uint      `json:"task_id"`
+		Generation uint64    `json:"generation"`
+		DeniedAt   time.Time `json:"denied_at"`
+		LoggedAt   time.Time `json:"time"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Message != "CDC source close acknowledged after authorization denial" || entry.TenantID != 2 ||
+		entry.TaskID != 3 || entry.Generation != 4 || entry.DeniedAt.IsZero() || entry.LoggedAt.Before(entry.DeniedAt) ||
+		bytes.Contains(logs.Bytes(), []byte("private-fixture")) || bytes.Contains(logs.Bytes(), []byte(digest)) {
+		t.Fatal("invalid acknowledgment log")
 	}
 }
 

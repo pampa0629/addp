@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/addp/common/client"
 	"github.com/addp/transfer/internal/models"
@@ -62,9 +63,13 @@ func (s *Supervisor) exchangeSourceLease(ctx context.Context, resource *models.C
 	if err != nil {
 		status, _ := client.SystemAPIStatusCode(err)
 		if status == http.StatusForbidden {
+			deniedAt := time.Now().UTC()
 			if closeErr := connect.do(ctx, http.MethodDelete, endpoint, nil, nil, http.StatusNoContent); closeErr != nil {
 				return "", fmt.Errorf("%w: close receiver: %v", errCDCSourceLeaseEnded, closeErr)
 			}
+			s.logger.Info("CDC source close acknowledged after authorization denial",
+				"tenant_id", resource.TenantID, "task_id", resource.TaskID, "generation", resource.Generation,
+				"denied_at", deniedAt)
 			return "", errCDCSourceLeaseEnded
 		}
 		return "", err
@@ -84,7 +89,8 @@ func configureSourceSocket(config map[string]string, digest string) {
 }
 
 func (s *Supervisor) resumeGuardedPostgres(ctx context.Context, resource *models.CaptureResource, status *ConnectorStatus) error {
-	if _, err := s.resolveAndProbeSource(ctx, resource); err != nil {
+	plan, err := s.resolveAndProbeSource(ctx, resource)
+	if err != nil {
 		return err
 	}
 	if err := s.checkControlGeneration(ctx, resource); err != nil {
@@ -113,9 +119,15 @@ func (s *Supervisor) resumeGuardedPostgres(ctx context.Context, resource *models
 				return err
 			}
 		}
-		if _, err := s.waitRunning(ctx, resource.ConnectorName, false); err != nil {
+		status, err = s.waitRunning(ctx, resource.ConnectorName, false)
+		if err != nil {
 			return err
 		}
 	}
-	return s.checkControlGeneration(ctx, resource)
+	currentResource, err := s.currentControlGeneration(ctx, resource)
+	if err != nil {
+		return err
+	}
+	// The apply Worker can claim immediately after Resume returns.
+	return s.publishRunning(ctx, currentResource, status, plan)
 }
