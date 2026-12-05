@@ -74,9 +74,9 @@ Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Tr
 
 在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。System 使用所在环境的 CA 信任库验证连接。登记成功后，由部署者按返回的引擎 ID 和版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、登记版本仍匹配且当前用户有权查看的来源。
 
-页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的 main 源码提交。隔离环境经标准脚本启动及重启协调器，核对 System 登记版本和 Develop 批准保持一致。普通用户在 Console 生成模板并执行 PostgreSQL、MySQL 双源联查。隔离场景轮换同一 CA 签发的协调器叶证书，核对旧批准拒绝、新批准恢复。最后撤销其中一个测试来源，复验目录与查询拒绝，并清理临时授权和容器。
+页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的源码提交，由所选分支包含该提交。隔离环境经标准脚本启动及重启协调器，核对 System 登记版本和 Develop 批准保持一致。普通用户在 Console 生成模板并执行 PostgreSQL、MySQL 双源联查。隔离场景轮换同一 CA 签发的协调器叶证书，核对旧批准拒绝、新批准恢复。最后撤销其中一个测试来源，复验目录与查询拒绝，并清理临时授权和容器。
 
-Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker，协调器关闭本地任务调度。Worker 只在夹具内部网络发现协调器，使用同一只读来源清单，回调证书私钥只挂载在协调器。验收按两库原生 SQL 日志的连接地址核对实际读取位置。Business `-trino` 标准入口管理协调器；Hosted 夹具负责这个额外 Worker 的起停与清理。
+Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker，协调器关闭本地任务调度。Worker 只在夹具内部网络发现协调器，使用同一只读来源清单，回调证书私钥只挂载在协调器。验收按两库原生 SQL 日志的连接地址核对实际读取位置。停止 Worker 后，从工作台提交同一联查，核对提交失败且两库内容读取均为零。夹具将协调器的原生 Worker 等待预算设为 8 秒，页面需在 25 秒内显示失败。Worker 重新加入后，沿用同一登记、批准和表授权验证恢复。Business `-trino` 标准入口管理协调器；Hosted 夹具负责这个额外 Worker 的起停与清理。
 
 ## StarRocks Business 部署
 
