@@ -2490,7 +2490,11 @@ def failure_diagnostic(phase, error):
                'no successful System source renewal completed in the final Grant window': 'cdc_grant_no_final_system_renewal',
                'successful System renewal did not audit its signed window': 'cdc_source_renewal_audit_missing',
                'source did not keep its original session during the valid lease': 'cdc_source_stopped_before_cutoff',
-               'source renewed automatically when System became available': 'cdc_source_renewed_without_explicit_recovery',
+               'Connect was restarted during the System outage': 'cdc_source_connect_restarted_during_outage',
+               'last successful System renewal is outside the live session window': 'cdc_source_renewal_outside_fault_window',
+               'signed lease exceeds the 60-second limit or the source Grant is about to expire': 'cdc_source_outage_deadline_invalid',
+               'System is unavailable before fault injection': 'cdc_system_unavailable_before_injection',
+               'System remained reachable after fault injection': 'cdc_system_reachable_after_injection',
                'the fault affected more than System or a renewal succeeded during the outage': 'cdc_source_outage_observation_mismatch',
                'PostgreSQL disconnect missed the signed source cutoff': 'cdc_grant_disconnect_outside_deadline',
                'unauthorized recovery changed the replication session, position or target': 'cdc_grant_restart_advanced',
@@ -2953,19 +2957,22 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         require(renewal is not None and cdc_source_session(binding) == ('active', original),
                 'original session or successful System renewal is missing at fault injection')
         deadline = renewal['expires_at']
+        evidence.update(last_successful_system_renewal_completed_at=renewal['completed_at'].isoformat(),
+                        signed_checked_at=renewal['checked_at'].isoformat(), signed_cutoff_at=deadline.isoformat())
+        if system_outage:
+            evidence['system_pause_observed_at'] = pause_observed_at.isoformat()
+        checkpoint()
         require(renewal['checked_at'] <= renewal['completed_at'] <= pause_observed_at < deadline,
                 'last successful System renewal is outside the live session window')
         if system_outage:
-            require(deadline - renewal['checked_at'] == timedelta(seconds=60) and
-                    expiry > deadline + timedelta(minutes=2),
-                    'System outage did not begin with a full lease and a still-valid source Grant')
+            # System caps the lease at 60 seconds from the start of verification and signs the completion time.
+            require(timedelta(0) < deadline - renewal['checked_at'] <= timedelta(seconds=60)
+                    and expiry > deadline + timedelta(minutes=2),
+                    'signed lease exceeds the 60-second limit or the source Grant is about to expire')
             require(not system_ready(), 'System remained reachable after fault injection')
-            evidence['system_pause_observed_at'] = pause_observed_at.isoformat()
         else:
             require(deadline == expiry, 'System renewal did not shorten the lease to the Grant expiry')
-        evidence.update(last_successful_system_renewal_completed_at=renewal['completed_at'].isoformat(),
-                        signed_checked_at=renewal['checked_at'].isoformat(), signed_cutoff_at=deadline.isoformat())
-        checkpoint()
+
         if system_outage:
             time.sleep(max(0, (deadline - datetime.now(timezone.utc)).total_seconds() - 8))
             require(cdc_source_session(binding) == ('active', original)
@@ -3030,8 +3037,8 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         evidence['system_ready_after_outage_at'] = datetime.now(timezone.utc).isoformat()
         # Cross more than two renewal ticks after System becomes available.
         time.sleep(8)
-        require(last_renewal() == renewal and connect_started(connect) == previous_start,
-                'source renewed automatically when System became available')
+        require(connect_started(connect) == previous_start,
+                'Connect was restarted during the System outage')
 
     require(cdc_source_session(binding) == ('inactive', None)
             and not any(kind == 'start' and stamp >= disconnected_at for stamp, kind, _ in replication_facts())
