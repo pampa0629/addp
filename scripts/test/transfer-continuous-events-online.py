@@ -2483,6 +2483,10 @@ def failure_diagnostic(phase, error):
                'Kafka target apply ledger unavailable': 'kafka_target_ledger_unavailable',
                'original physical replication session is missing': 'cdc_grant_no_original_replication_session',
                'source Grant expired before the physical baseline was ready': 'cdc_grant_expired_during_setup',
+               'unexpected messages in the owned CDC transaction': 'cdc_broker_unexpected_record_count',
+               'CDC receiver restart did not report a skipped initial snapshot for the original connector': 'cdc_broker_restart_notification_mismatch',
+               'explicit reauthorization did not resume the original slot with a new session': 'cdc_grant_resume_physical_session_missing',
+               'resumed source slot and publication identity differs': 'cdc_grant_resumed_source_identity_mismatch',
                'no successful System source renewal completed in the final Grant window': 'cdc_grant_no_final_system_renewal',
                'PostgreSQL disconnect missed the System Grant deadline': 'cdc_grant_disconnect_outside_deadline',
                'restart without a new Grant changed the replication session, position or target': 'cdc_grant_restart_advanced',
@@ -2668,23 +2672,44 @@ def cdc_broker_partition(topic):
     return topics[0]['partitions'][0]
 
 
-def read_cdc_transaction(topic, initial_offset, operations):
+def read_cdc_transaction(topic, initial_offset, operations, *, snapshot_skip_connector=None):
     latest = cdc_broker_partition(topic)['high_watermark']
-    if latest < initial_offset + len(operations):
+    count = latest - initial_offset
+    if count < len(operations):
         return None
-    require(latest == initial_offset + len(operations), 'unexpected messages in the owned CDC transaction')
+    require(count <= len(operations) + int(snapshot_skip_connector is not None),
+            'unexpected messages in the owned CDC transaction')
     raw = infra_broker_command('topic', 'consume', topic, '--partitions', '0', '--offset', str(initial_offset),
-                             '--num', str(len(operations)), '--format', '%p\\t%o\\t%v\\n')
+                             '--num', str(count), '--format', '%p\\t%o\\t%v\\n')
     events = []
-    for line in raw.splitlines():
+    changes = []
+    for index, line in enumerate(raw.splitlines()):
         partition, offset, payload = line.split('\t', 2)
+        require((int(partition), int(offset)) == (0, initial_offset + index),
+                'native broker did not deliver the exact CDC transaction')
         decoded = json.loads(payload)
-        operation = decoded['op']
-        record_value = decoded['before'] if operation == 'd' else decoded['after']
-        events.append(dict(partition=int(partition), offset=int(offset), op=operation, key=record_value['id']))
-    require(events == [dict(partition=0, offset=initial_offset + n, op=op, key=key)
-                       for n, (op, key) in enumerate(operations)],
-            'native broker did not deliver the exact CDC transaction')
+        event = {'partition': 0, 'offset': int(offset)}
+        if snapshot_skip_connector is not None and 'op' not in decoded:
+            additional = decoded.get('additional_data')
+            require(set(decoded) == {'id', 'type', 'aggregate_type', 'additional_data', 'timestamp'}
+                    and decoded['type'] == 'SKIPPED' and decoded['aggregate_type'] == 'Initial Snapshot'
+                    and isinstance(decoded['id'], str) and decoded['id'].strip()
+                    and type(decoded['timestamp']) is int and decoded['timestamp'] >= 0
+                    and isinstance(additional, dict) and additional.get('connector_name') == snapshot_skip_connector
+                    and set(additional) <= {'connector_name', 'data_collections'}
+                    and all(isinstance(value, str) and value.strip() for value in additional.values()),
+                    'CDC receiver restart did not report a skipped initial snapshot for the original connector')
+            event['snapshot_notification'] = 'SKIPPED'
+        else:
+            operation = decoded['op']
+            record_value = decoded['before'] if operation == 'd' else decoded['after']
+            event.update(op=operation, key=record_value['id'])
+            changes.append((operation, record_value['id']))
+        events.append(event)
+    require(len(events) == count, 'native broker did not deliver the exact CDC transaction')
+    if snapshot_skip_connector is not None and changes == operations[:len(changes)] and len(changes) < len(operations):
+        return None  # The skipped notification can precede the remaining business changes.
+    require(changes == operations, 'native broker did not deliver the exact CDC transaction')
     return events
 
 
@@ -2954,10 +2979,18 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
     grant_source(['continuous_source'])
     mutate(client, path + '/cdc-source-authorization', expected=(204,), method='PUT')
     resumed = launch(task, 'resume', http_timeout=85)
+    evidence['resumed_execution'] = resumed
+    checkpoint()
     require(resumed != execution and cdc_capture_binding(tenant, task, pg, 1) == binding,
             'reauthorization replaced the capture generation')
-    delivered = until(lambda: read_cdc_transaction(binding['topic'], initial[0], [('u', 1), ('d', 2), ('c', 3)]))
-    until(lambda: positions() == (initial[0] + 3, resumed) and physical('verify-cdc-mutated'))
+    evidence['original_generation_and_slot_resumed'] = True
+    checkpoint()
+    delivered = until(lambda: read_cdc_transaction(binding['topic'], initial[0], [('u', 1), ('d', 2), ('c', 3)],
+                                                  snapshot_skip_connector=binding['connector']))
+    final_offset = initial[0] + len(delivered)
+    evidence['broker_events'] = delivered
+    checkpoint()
+    until(lambda: positions() == (final_offset, resumed) and physical('verify-cdc-mutated'))
     state, recovered = cdc_source_session(binding)
     require(state == 'active' and recovered != original
             and any(kind == 'start' and pid == recovered[0] and stamp > disconnected_at
@@ -2971,10 +3004,10 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         before = tuple(int(part, 16) for part in closed['confirmed_flush_lsn'].split('/'))
         return lsn if tuple(int(part, 16) for part in lsn.split('/')) > before else None
 
-    evidence.update(resumed_execution=resumed, resumed_replication_session=recovered,
-                    resumed_confirmed_flush_lsn=until(advanced_wal), resumed_committed_offset=initial[0] + 3, broker_events=delivered,
-                    original_generation_and_slot_resumed=True, expired_grant_denied_resume=True,
-                    resumed_target_rows_verified=True)
+    evidence.update(resumed_replication_session=recovered, resumed_committed_offset=final_offset,
+                    expired_grant_denied_resume=True, resumed_target_rows_verified=True)
+    checkpoint()
+    evidence['resumed_confirmed_flush_lsn'] = until(advanced_wal)
     report['checks'].append('postgres_source_grant_expiry_restart_denial_and_same_position_resume')
     checkpoint()
 
