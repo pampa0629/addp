@@ -171,7 +171,7 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
   const phase = required('ADDP_ONLINE_TRINO_PHASE')
   const denied = phase === 'denied'
   const workerUnavailable = phase === 'worker-unavailable'
-  const submissionFailure = workerUnavailable ? 'Trino statement did not complete'
+  const submissionFailure = workerUnavailable ? '暂无可用 Worker'
     : phase === 'rotation-blocked' ? 'Trino coordinator request failed' : null
   const reportPath = required('ADDP_ONLINE_TRINO_REPORT')
   const expected = JSON.parse(readFileSync(required('ADDP_ONLINE_TRINO_EXPECTATIONS'), 'utf8'))
@@ -244,15 +244,20 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
     expect(submitResponse.request().postDataJSON().execution_config.engine_id).toBe(expected.id)
     expect(submitResponse.request().postDataJSON().content.target_locator).toBeUndefined()
     if (submissionFailure) {
-      expect(submitResponse.status()).toBe(500)
+      expect(submitResponse.status()).toBe(workerUnavailable ? 503 : 500)
       const rejection = await submitResponse.json()
-      expect(rejection.error).toBe(submissionFailure)
-      expect(rejection.execution_id).toBeUndefined()
-      await expect(frame.locator('.result-panel').getByText('执行失败', { exact: true })).toBeVisible()
+      expect(rejection).toEqual(workerUnavailable
+        ? { error: submissionFailure, error_code: 'trino_no_available_worker' }
+        : { error: submissionFailure })
+      const resultPanel = frame.locator('.result-panel')
+      await expect(resultPanel.getByText('执行失败', { exact: true })).toBeVisible()
+      const message = resultPanel.getByText(submissionFailure, { exact: true })
+      await expect(message).toBeVisible()
       const elapsedMs = Math.round(performance.now() - clickedAt)
       if (workerUnavailable) expect(elapsedMs).toBeLessThanOrEqual(25_000)
       await page.screenshot({ path: resolve(required('ADDP_ONLINE_ARTIFACT_DIR'), `trino-${phase}.png`) })
       writeFileSync(reportPath, JSON.stringify({ status: 'submission_rejected', http_status: submitResponse.status(),
+        error_code: rejection.error_code, visible_error: await message.innerText(),
         elapsed_ms: elapsedMs, engine_id: expected.id, principal_id: user.principalID, sources }, null, 2))
       return
     }
