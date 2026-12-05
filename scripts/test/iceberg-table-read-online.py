@@ -25,10 +25,13 @@ NEIGHBOR_GRANT = "neighbor-grant.json"
 GEOPARQUET = "geo/points.parquet"
 GEOPARQUET_GRANT = "geoparquet-grant.json"
 GEOPARQUET_METADATA_GRANT = "geoparquet-metadata-grant.json"
-SINGLE_FILES = {"warehouse-neighbor/customers.parquet", "warehouse-neighbor/sales.parquet"}
 DATASET = "parquet-dataset"
+DATASET_NEIGHBOR = f"{DATASET}-neighbor.parquet"
+SINGLE_FILES = {DATASET_NEIGHBOR, "warehouse-neighbor/sales.parquet"}
 PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
+APPENDED_PART = f"{DATASET}/day=2026-12-03/part-002.parquet"
 DATASET_GRANT = "parquet-dataset-grant.json"
+DATASET_NEIGHBOR_GRANT = "parquet-dataset-neighbor-grant.json"
 
 
 def check(condition, message):
@@ -109,6 +112,14 @@ def seed_geoparquet(directory):
     write("geoparquet-source.json", {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
                                     "points": points, "range": {"first": first, "last": last,
                                     "sha256": hashlib.sha256(data[first:last + 1]).hexdigest()}})
+
+
+def seed_parquet_append():
+    import pyarrow as arrow
+    import pyarrow.parquet as parquet
+
+    data = arrow.table({"station": [f"sample-third-{index:02d}" for index in range(1, 21)]})
+    parquet.write_table(data, private("dataset-append.parquet"))
 
 
 def parquet_inventory():
@@ -288,12 +299,61 @@ def prepare_parquet_dataset():
         check(reply.payload["scope"] == scope, "Grant scope differs from the approved dataset")
         user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
         item = API.find_item(user, store, full_name, "object")
-        check(item["fingerprint"] == fingerprint, "ordinary user's dataset identity differs from the scan")
+        check(item["fingerprint"] == fingerprint and item["scanned_at"], "ordinary user's dataset identity differs from the scan")
         case.update({"grant": reply.payload["request_id"], "item_id": item["id"],
-                     "locator": f"addp://engine/{store}/path/{full_name}?type=object&item_id={item['id']}"})
+                     "scanned_at": item["scanned_at"],
+                     "locator": f"addp://engine/{store}/path/{full_name}?type=object&item_id={item['id']}",
+                     "neighbor_locator": f"addp://engine/{store}/path/{BUCKET}/{DATASET_NEIGHBOR}?type=object"})
     else:
         case["grant_error_code"] = reply.payload.get("error_code")
     write("parquet-dataset-case.json", case)
+
+
+def append_parquet_dataset():
+    sample = read("parquet-dataset-case.json")
+    compose = ["docker", "compose", "--env-file", "/dev/null", "-p", os.environ["ADDP_ONLINE_ICEBERG_COMPOSE_PROJECT"],
+               "-f", str(private("compose.json"))]
+    staged = "/tmp/addp-dataset-append.parquet"
+    object_ref = f"fixture/{BUCKET}/{APPENDED_PART}"
+    subprocess.run([*compose, "cp", str(private("dataset-append.parquet")), "minio:" + staged], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([*compose, "exec", "-T", "minio", "mc", "cp", staged, object_ref],
+                   check=True, stdout=subprocess.DEVNULL)
+    physical = json.loads(subprocess.check_output([*compose, "exec", "-T", "minio", "mc", "stat", "--json", object_ref], text=True))
+    check(physical.get("status") == "success" and physical["size"] > 0, "third Parquet part is missing")
+
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    item = API.find_item(user, sample["engine_id"], sample["full_name"], "object")
+    check(item["id"] == sample["item_id"] and item["fingerprint"] == sample["fingerprint"] and
+          item["scanned_at"] == sample["scanned_at"], "the DataItem changed or was scanned again")
+    grant = read(DATASET_GRANT)
+    rules = user.request("POST", CHECK_PATH, (200,), {"targets": [grant["target"]]})
+    query = urlencode({"recipient_type": "user", "recipient_id": read("cutover.json")["recipient"],
+                       "catalog_path": json.dumps(grant["target"])})
+    result = admin.request("GET", f"/api/v1/system/engines/{grant['engine']}/access_grants/history?{query}", (200,)).payload
+    check(result["total"] == len(result["data"]) == 1, "expected exactly one original dataset Grant")
+    granted, = result["data"]
+    check(granted["request_id"] == grant["request"] == sample["grant"] and granted["action"] == "read" and
+          granted["item_fingerprint"] == item["fingerprint"] and granted["revocation"] is None and
+          granted["boundary_hash"] == sample["read_boundary_hash"], "dataset Grant changed after append")
+    write("parquet-dataset-append.json", {"part": APPENDED_PART, "object_bytes": physical["size"],
+                                         "item_id": item["id"], "fingerprint": item["fingerprint"],
+                                         "scanned_at": item["scanned_at"], "grant": granted["request_id"],
+                                         "system_read_http": rules.status})
+
+
+def grant_dataset_neighbor():
+    draft = read("cutover.json")
+    sample = read("parquet-dataset-case.json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    store, full_name = sample["engine_id"], f"{BUCKET}/{DATASET_NEIGHBOR}"
+    fingerprint = draft["source"]["neighbors"][full_name]
+    facts = admin.request("GET", f"/api/v1/system/engines/{store}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+    check(facts["full_name"] == full_name and facts["boundary"]["layout"] == "single" and
+          facts["native_object_format"] == "parquet" and fingerprint != sample["fingerprint"], "expected a separate adjacent Parquet file")
+    grant = grant_read(admin, user, store, draft["recipient"], facts["boundary"]["native_target"], facts, file=DATASET_NEIGHBOR_GRANT)
+    write("parquet-dataset-neighbor.json", {"full_name": full_name, "fingerprint": fingerprint, "grant": grant})
 
 
 def resolve_conflict():
@@ -434,6 +494,8 @@ def main():
         compose()
     elif mode == "seed-geoparquet":
         seed_geoparquet(sys.argv[2])
+    elif mode == "seed-parquet-append":
+        seed_parquet_append()
     elif mode == "inventory":
         parquet_inventory()
     elif mode == "storage":
@@ -448,7 +510,7 @@ def main():
     elif mode == "complete-binding":
         complete_binding(int(sys.argv[2]))
     elif mode == "cleanup":
-        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT):
+        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT, DATASET_NEIGHBOR_GRANT):
             if private(file).is_file():
                 revoke(cleanup=True, file=file)
     elif mode == "revoke":
@@ -459,6 +521,10 @@ def main():
         revoke_geoparquet_read()
     elif mode == "prepare-parquet-dataset":
         prepare_parquet_dataset()
+    elif mode == "append-parquet-dataset":
+        append_parquet_dataset()
+    elif mode == "grant-dataset-neighbor":
+        grant_dataset_neighbor()
     elif mode == "revoke-parquet-dataset":
         status = revoke(file=DATASET_GRANT)
         write("parquet-dataset-revocation.json", {"system_after_revoke_http": status})
