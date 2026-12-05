@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
@@ -47,6 +48,72 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 		}
 		operator := qualify(issuerRole.ID)
 		actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID, AuthorizationVersion: operator.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
+		t.Run("exact MinIO Parquet dataset read and revocation", func(t *testing.T) {
+			tenant := uint(tenantID)
+			engine := models.Engine{Name: "MinIO whole Parquet", EngineType: "minio", TenantID: &tenant, Version: 1,
+				LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "dataset.invalid"}, IdentityKey: models.JSONString(`{"host":"dataset.invalid"}`)}
+			if err := db.Table("system.engines").Create(&engine).Error; err != nil {
+				t.Fatal(err)
+			}
+			root := plugin.ObjectDirectoryPath(engine.ID, "test-bucket", "dataset")
+			fp := commonmodels.GenerateItemFingerprint(engine.ID, root.StringPath())
+			scope := &authorizationfacts.ScopeBoundary{Format: "parquet", RuleVersion: 1, Root: root}
+			facts := authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: engine.ID,
+				ItemFingerprint: fp, ItemType: "object", FullName: root.StringPath(), BasisState: authorizationfacts.AuthorizationBasisComplete, ObservedAt: time.Now(),
+				Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "whole", Scope: scope}}
+			hash, err := facts.ComputeBoundaryHash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.WholeTableRead = &authorizationfacts.Binding{ItemFingerprint: fp, BoundaryHash: hash, Scope: scope}
+			facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "whole", MetadataTarget: &authorizationfacts.MetadataBoundary{
+				Target: root, Layout: "whole", DataType: "table", Format: "parquet", CompositionDigest: strings.Repeat("a", 64)}}
+			metaHash, err := facts.ComputeBoundaryHash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.BoundaryHash = &metaHash
+			svc := NewService(NewRepository(db), func(*models.Engine) bool { return true }).
+				WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenantID uint, fingerprint string) (*authorizationfacts.AuthorizationFacts, error) {
+					if tenantID != tenant || fingerprint != fp {
+						t.Fatal("wrong dataset tenant or fingerprint")
+					}
+					return &facts, nil
+				})).WithIndependentTargetVerifier(independentVerifierFunc(func(context.Context, int64, plugin.EngineCatalogPath) (int64, error) {
+				return engine.Version, nil
+			}))
+			reader := qualify(readerRole.ID)
+			credential := metadataFixtureUserToken(t, db, reader)
+			paths := []plugin.EngineCatalogPath{root}
+			check := func(want bool) {
+				t.Helper()
+				metadata, err := svc.CheckMetaMetadataRead(ctx, credential, shared.SourceMetadataCheckRequest{Targets: paths})
+				if err != nil || metadata.Targets[0].Visible != want {
+					t.Fatalf("dataset metadata visible=%v: %v, %v", want, metadata, err)
+				}
+				seen, err := svc.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, svc, credential), credential, SourceReadCheckRequest{Targets: paths})
+				if want && (err != nil || seen == nil) || !want && !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatalf("dataset readable=%v: %v, %v", want, seen, err)
+				}
+			}
+			check(false)
+			command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: root,
+				ItemFingerprint: fp, ExpectedBoundaryHash: metaHash, RecipientType: "user", RecipientID: reader.PrincipalID,
+				Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Parquet dataset preview"}
+			if _, err := svc.CreateIndependentGrant(ctx, command); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
+				t.Fatalf("metadata hash admitted as whole-table read: %v", err)
+			}
+			command.ExpectedBoundaryHash = hash
+			grant, err := svc.CreateIndependentGrant(ctx, command)
+			if err != nil || len(grant.ScopeBoundary) == 0 || grant.ItemFingerprint != fp {
+				t.Fatalf("dataset Grant = %+v, %v", grant, err)
+			}
+			check(true)
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "Withdraw dataset read"}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+		})
 		for _, kind := range []string{"nfs", "ftp", "minio", "ftp-whitespace", "minio-whitespace", "nfs-whole", "minio-whole", "postgresql", "mysql", "mongodb", "elasticsearch", "redis", "neo4j", "kafka"} {
 			t.Run(kind, func(t *testing.T) {
 				tenant := uint(tenantID)

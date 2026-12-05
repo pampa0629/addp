@@ -126,6 +126,7 @@ type PreviewResolverRequest struct {
 	TrajectorySelection     *models.TrajectorySelection
 	CheckTrajectoryRead     func() error
 	CheckWholeContainerRead func(context.Context, plugin.EngineCatalogPath) error
+	parquetDataset          *parquetDatasetAccess
 	IcebergPage             func(context.Context, *PreviewRequest) (*models.TablePreview, error)
 	CheckNativeTableRead    func(context.Context, plugin.EngineCatalogPath) error
 	CheckTableSchema        func([]datatype.FieldInfo) error
@@ -239,6 +240,12 @@ func (r *PreviewResolver) PreviewWithQueryExecutor(ctx context.Context, req *Pre
 	}
 	if err := checkWholeContainerRead(ctx, req, providerReq); err != nil {
 		return nil, err
+	}
+	if req.IsMinIOParquetDataset() {
+		if err := req.CheckParquetDatasetRead(ctx); err != nil {
+			return nil, err
+		}
+		providerReq.parquetDatasetRoot = &req.parquetDataset.root
 	}
 
 	if req.GridSlice != nil {

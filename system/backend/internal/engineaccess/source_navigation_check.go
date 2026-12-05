@@ -102,14 +102,15 @@ func (s *Service) CheckNotebookNavigation(ctx context.Context, session *iam.Auth
 }
 
 func (s *Service) CheckNotebookTableVisibility(ctx context.Context, session *iam.AuthorizedNotebookEngineCatalog, paths []plugin.EngineCatalogPath) ([]bool, error) {
-	bindings, err := s.resolveMetadataBindings(ctx, session.TenantID, paths)
+	wholeReadHashes := make(map[string]string)
+	bindings, err := s.resolveMetadataBindingsWithIndexVersion(ctx, session.TenantID, paths, nil, nil, wholeReadHashes)
 	if err != nil {
 		return nil, err
 	}
 	if len(bindings) != len(paths) {
 		return nil, errSourceReadRules
 	}
-	read := sourceReadRequest{Action: shared.SourceAccessMetadataRead, TenantID: session.TenantID, Source: userProvenance{PrincipalID: session.PrincipalID, MembershipID: session.MembershipID, AuthorizationVersion: session.AuthorizationVersion}}
+	read := sourceReadRequest{Action: shared.SourceAccessMetadataRead, TenantID: session.TenantID, Source: userProvenance{PrincipalID: session.PrincipalID, MembershipID: session.MembershipID, AuthorizationVersion: session.AuthorizationVersion}, WholeReadHashes: wholeReadHashes}
 	var positions []int
 	visible := make([]bool, len(paths))
 	for i, binding := range bindings {
@@ -236,7 +237,8 @@ func (s *Service) observeNavigation(ctx context.Context, q shared.SourceNavigati
 	}
 	for offset := 0; offset < len(paths); offset += 200 {
 		end := min(offset+200, len(paths))
-		bindings, e := s.resolveMetadataBindings(ctx, tenant, paths[offset:end])
+		wholeReadHashes := make(map[string]string)
+		bindings, e := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths[offset:end], nil, nil, wholeReadHashes)
 		if e != nil {
 			return nil, e
 		}
@@ -245,7 +247,8 @@ func (s *Service) observeNavigation(ctx context.Context, q shared.SourceNavigati
 				continue
 			}
 			for _, g := range exact[exactKeys[offset+i]] {
-				if binding.ItemFingerprint == g.ItemFingerprint && binding.BoundaryHash == g.BoundaryHash {
+				if binding.ItemFingerprint == g.ItemFingerprint && (binding.BoundaryHash == g.BoundaryHash ||
+					(g.Action == shared.SourceAccessRead && wholeReadHashes[binding.ItemFingerprint] == g.BoundaryHash)) {
 					proven[g.RequestID] = true
 				}
 			}

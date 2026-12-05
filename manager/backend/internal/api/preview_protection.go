@@ -5,6 +5,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/logger"
@@ -17,7 +18,7 @@ import (
 )
 
 // writePreviewResult applies protection before serializing the public preview.
-func writePreviewResult(c *gin.Context, result *preview.PreviewResult, rules []dataprotection.Rule, subject dataprotection.SubjectReference, projections []dataprotection.Projection) {
+func writePreviewResult(c *gin.Context, result *preview.PreviewResult, rules []dataprotection.Rule, subject dataprotection.SubjectReference, projections []dataprotection.Projection, confirm ...func() error) {
 	// Native MongoDB and other non-query previews also retain their original
 	// projection contract through the final response boundary.
 	now := time.Now().UTC()
@@ -43,6 +44,16 @@ func writePreviewResult(c *gin.Context, result *preview.PreviewResult, rules []d
 		logger.L().Error("数据预览序列化失败", "error_type", "bigint_representation")
 		managerError(c, http.StatusInternalServerError, manageri18n.MsgPreviewFailed)
 		return
+	}
+	for _, check := range confirm {
+		if check != nil {
+			if err := check(); err != nil {
+				if !writePreviewAuthorizationError(c, err) {
+					writePreviewAuthorizationError(c, commonClient.ErrManagerPreviewReadUnavailable)
+				}
+				return
+			}
+		}
 	}
 	logger.L().Info("数据预览成功", "locator", c.Query("locator"), "preview_type", result.PreviewType)
 	c.JSON(http.StatusOK, wireResult)

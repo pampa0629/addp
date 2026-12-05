@@ -249,6 +249,13 @@ func scopeTableContentReader(req *PreviewRequest, contentReader plugin.ContentRe
 	if req == nil || req.Engine == nil {
 		return nil, fmt.Errorf("engine is required")
 	}
+	if root := req.parquetDatasetRoot; root != nil {
+		if contentReader == nil || catalogProvider == nil {
+			return nil, ErrEngineAccessDenied
+		}
+		reader := newObjectCatalogContentReader(contentReader, catalogProvider, connInfo, root.EngineID, root.Segments[1].Name)
+		return &parquetDatasetContentReader{objectCatalogContentReader: reader, root: *root}, nil
+	}
 	if previewRequestCatalogLeafTerm(req) == "object" {
 		bucket, err := resolveBucket(plugin.GetString(connInfo, "bucket"), req.Schema)
 		if err != nil {

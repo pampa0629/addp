@@ -156,18 +156,19 @@ async function query(page, engine, sql, allowed) {
   return { rows: 41, execution: path(reply).split('/').at(-2) }
 }
 
+function matchesItem(reply, endpoint, target) {
+  if (path(reply) !== endpoint || reply.request().method() !== 'GET') return false
+  const locator = new URL(reply.url()).searchParams.get('locator')
+  if (!locator) return false
+  const actual = new URL(locator)
+  return actual.protocol === target.protocol && actual.host === target.host && matchesRedirectURL(actual, target)
+}
+
 async function observeGeoParquetMetadata(page, api, sample) {
   const treePath = `/api/v1/meta/resource-tree/${sample.engine_id}/ancestors`
   const target = new URL(sample.locator)
-  function matchesItem(reply, endpoint) {
-    if (path(reply) !== endpoint || reply.request().method() !== 'GET') return false
-    const locator = new URL(reply.url()).searchParams.get('locator')
-    if (!locator) return false
-    const actual = new URL(locator)
-    return actual.protocol === target.protocol && actual.host === target.host && matchesRedirectURL(actual, target)
-  }
-  const treeResponse = page.waitForResponse(reply => matchesItem(reply, treePath), responseTimeout)
-  const previewResponse = page.waitForResponse(reply => matchesItem(reply, '/api/v1/manager/preview'), responseTimeout)
+  const treeResponse = page.waitForResponse(reply => matchesItem(reply, treePath, target), responseTimeout)
+  const previewResponse = page.waitForResponse(reply => matchesItem(reply, '/api/v1/manager/preview', target), responseTimeout)
   treeResponse.catch(() => {})
   previewResponse.catch(() => {})
   await page.goto('/manager/data-explorer?locator=' + encodeURIComponent(sample.locator))
@@ -225,6 +226,57 @@ async function observeGeoParquetMetadata(page, api, sample) {
     visible_item_fingerprint: detail.fingerprint, preview_mode: preview.data.mode, rows: preview.data.rows.length,
     capability_status: capability.status, actions: capability.available_actions, manager_tree_visible: true,
     manager_metadata_panel_visible: true, manager_attributes_visible: true
+  }
+}
+
+async function observeParquetDataset(page, dir) {
+  fixtureCommand(dir, 'prepare-parquet-dataset')
+  const sample = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-case.json')))
+  if (sample.grant_http !== 201) return { ...sample, result: 'failed', stage: 'grant' }
+
+  const body = frame(page)
+  const target = new URL(sample.locator)
+  const nextButton = body.getByRole('button', { name: /下一页|Next page/i })
+  const previousButton = body.getByRole('button', { name: /上一页|Previous page/i })
+  async function observePage(number, action) {
+    const response = page.waitForResponse(reply => matchesItem(reply, '/api/v1/manager/preview', target)
+      && new URL(reply.url()).searchParams.get('page') === String(number), responseTimeout)
+    response.catch(() => {})
+    await action()
+    return response
+  }
+  async function readPage(reply, number, count) {
+    const result = await json(reply, `Parquet dataset page ${number}`)
+    expect(result.metadata).toMatchObject({
+      item_id: sample.item_id, item_fingerprint: sample.fingerprint, full_name: sample.full_name
+    })
+    expect(result.data).toMatchObject({ mode: 'table', page: number, page_size: 20, total: 24 })
+    expect(result.data.rows).toHaveLength(count)
+    await expect(body.getByRole('cell', { name: result.data.rows[0].station, exact: true })).toBeVisible()
+    return result.data.rows.map(({ station, day }) => ({ station, day }))
+  }
+  const first = await observePage(1, () => page.goto('/manager/data-explorer?locator=' + encodeURIComponent(sample.locator)))
+  const firstRows = await readPage(first, 1, 20)
+  expect([...new Set(firstRows.map(row => row.day))].sort()).toEqual(['2026-12-01', '2026-12-02'])
+  const next = await observePage(2, () => nextButton.click())
+  const nextRows = await readPage(next, 2, 4)
+  const expected = ['first', 'second'].flatMap((part, n) => Array.from({ length: 12 }, (_, i) => ({
+    station: `sample-${part}-${String(i + 1).padStart(2, '0')}`, day: `2026-12-0${n + 1}`
+  })))
+  expect([...firstRows, ...nextRows].sort((a, b) => a.station.localeCompare(b.station))).toEqual(expected)
+  const back = await observePage(1, () => previousButton.click())
+  expect(await readPage(back, 1, 20)).toEqual(firstRows)
+
+  fixtureCommand(dir, 'revoke-parquet-dataset')
+  const transition = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-revocation.json')))
+  const denied = await observePage(2, () => nextButton.click())
+  expect(denied.url()).toBe(next.url())
+  const rejected = denied.status() === 403
+  if (rejected) expect((await denied.json()).data?.rows).toBeUndefined()
+  return {
+    ...sample, ...transition, result: rejected ? 'passed' : 'failed', stage: 'next_page_after_revoke',
+    first_page_http: first.status(), first_page_rows: firstRows, next_page_http: next.status(), next_page_rows: nextRows,
+    denied_next_page_http: denied.status(), same_page_request: true
   }
 }
 
@@ -423,8 +475,10 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)
     const geoParquetTicket = await observeGeoParquetTicket(page, api, dir)
+    const dataset = await observeParquetDataset(page, dir)
     writeFileSync(resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json'), JSON.stringify({
-      geoparquet_ticket: geoParquetTicket, warehouse_binding: warehouseBinding, commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
+      geoparquet_ticket: geoParquetTicket, parquet_dataset: dataset, warehouse_binding: warehouseBinding,
+      commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
       duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant, grant_revoked: true, next_page_http: 403,
       duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied
     }, null, 2))

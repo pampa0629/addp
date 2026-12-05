@@ -25,7 +25,9 @@ try:
         "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
         "second": "parquet-dataset/day=2026-12-02/part-001.parquet",
     }
-    sample = spark.createDataFrame([(name, f"sample-{name}") for name in files], ["source", "station"])
+    rows = [(name, f"sample-{name}") for name in ("customers", "sales")]
+    rows.extend((name, f"sample-{name}-{index:02d}") for name in ("first", "second") for index in range(1, 13))
+    sample = spark.createDataFrame(rows, ["source", "station"])
     with TemporaryDirectory() as work:
         partitions = Path(work, "partitions")
         sample.coalesce(1).write.partitionBy("source").parquet(str(partitions))
