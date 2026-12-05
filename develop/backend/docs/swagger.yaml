@@ -2933,6 +2933,11 @@ paths:
           description: 审批已过期 | Approval expired
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ToolApprovalErrorResponse'
+        "503":
+          description: trino_no_available_worker：Trino 暂无可用 Worker | No Trino workers
+            are currently available
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
       summary: 执行临时内容 | Execute temporary content
       tags:
       - Execution

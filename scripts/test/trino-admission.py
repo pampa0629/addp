@@ -655,7 +655,7 @@ def configure_online_worker(directory, spec):
     config = coordinator.read_text().replace("node-scheduler.include-coordinator=true",
                                              "node-scheduler.include-coordinator=false")
     config = config.replace("discovery.uri=http://127.0.0.1:8080", "discovery.uri=http://business-trino:8080")
-    coordinator.write_text(config)
+    coordinator.write_text(config + "query-manager.required-workers-max-wait=8s\n")
     worker = directory / "worker.properties"
     worker.write_text("\n".join(
         "coordinator=false" if line == "coordinator=true" else line
@@ -679,6 +679,32 @@ def configure_online_worker(directory, spec):
             f"{directory / 'client-ca.crt'}:/proof/client-ca.crt:ro",
         ],
     }
+
+
+def online_worker(probe, network):
+    container = probe.compose("ps", "-q", "trino-worker", capture_output=True).stdout.strip()
+    if not container:
+        raise ValueError("Trino fixture Worker is not running")
+    image, address = online_node(container, network)
+
+    def ready():
+        try:
+            with urllib.request.urlopen(f"http://{address}:8080/v1/info", timeout=2) as response:
+                info = json.load(response)
+        except OSError:
+            return False
+        return info["coordinator"] is False and info["starting"] is False and info["nodeVersion"]["version"] == "484"
+
+    probe.wait(ready, "dedicated Trino Worker", 120)
+    return container, image, address
+
+
+def online_node(container, network):
+    value = subprocess.check_output(["docker", "inspect", "-f",
+                                     '{{.Image}}|{{with index .NetworkSettings.Networks "' + network +
+                                     '"}}{{.IPAddress}}{{end}}', container], text=True, timeout=15).strip()
+    image, address = value.split("|")
+    return image, str(ip_address(address))
 
 
 def online(action):
@@ -779,6 +805,15 @@ def online(action):
     def client(key):
         return support.GatewayClient(gateway, support.required_environment(key), 30)
 
+    def verify_registration(expected, approval):
+        operator = client("ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")
+        registered = operator.request("GET", f"/api/v1/system/engines/{expected['id']}", (200,)).payload
+        endpoint = urllib.parse.urlsplit(approval["endpoint"])
+        address = {"host": endpoint.hostname, "port": endpoint.port, "protocol": endpoint.scheme}
+        if (registered["id"] != expected["id"] or registered["version"] != expected["version"]
+                or any(registered["connection_info"].get(key) != value for key, value in address.items())):
+            raise ValueError("Trino coordinator registration changed")
+
     grants_file = directory / "grants.json"
     expected_file = directory / "expectations.json"
     if action == "prepare":
@@ -835,24 +870,7 @@ def online(action):
         # The same public entry used by a local owner builds and starts the coordinator.
         business("start")
         probe.compose("up", "-d", "--no-deps", "trino-worker")
-        worker_container = probe.compose("ps", "-q", "trino-worker", capture_output=True).stdout.strip()
-        def node(container):
-            value = subprocess.check_output(["docker", "inspect", "-f",
-                                             '{{.Image}}|{{with index .NetworkSettings.Networks "' + business_network +
-                                             '"}}{{.IPAddress}}{{end}}', container], text=True, timeout=15).strip()
-            image, address = value.split("|")
-            return image, str(ip_address(address))
-
-        worker_image, worker_address = node(worker_container)
-        def ready_worker():
-            try:
-                with urllib.request.urlopen(f"http://{worker_address}:8080/v1/info", timeout=2) as response:
-                    info = json.load(response)
-            except OSError:
-                return False
-            return info["coordinator"] is False and info["starting"] is False and info["nodeVersion"]["version"] == "484"
-
-        probe.wait(ready_worker, "dedicated Trino Worker", 120)
+        worker_container, worker_image, worker_address = online_worker(probe, business_network)
         approval = json.loads((directory / "coordinator.json").read_text())
         endpoint = urllib.parse.urlsplit(approval["endpoint"])
         descriptor = {"name": "Hosted Business Trino", "engine_type": "trino", "engine_origin": "general",
@@ -886,7 +904,7 @@ def online(action):
                 raise ValueError("Trino restart changed the approved deployment")
         if not any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
             raise ValueError("Trino restart invalidated the current deployment approval")
-        coordinator_image, coordinator_address = node(restarted_container)
+        coordinator_image, coordinator_address = online_node(restarted_container, business_network)
         if coordinator_image != worker_image or coordinator_address == worker_address:
             raise ValueError("Trino requires two distinct nodes using the same Business image")
         save_json(output / "trino-worker-topology.json", {
@@ -929,13 +947,7 @@ def online(action):
             if json.loads(develop_approval.read_text()) != initial:
                 raise ValueError("Business rotation modified Develop's approval")
             return
-        operator = client("ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")
-        registered = operator.request("GET", f"/api/v1/system/engines/{expected['id']}", (200,)).payload
-        endpoint = urllib.parse.urlsplit(deployment["endpoint"])
-        if (registered["version"] != expected["version"] or
-                any(registered["connection_info"].get(key) != value for key, value in
-                    {"host": endpoint.hostname, "port": endpoint.port, "protocol": endpoint.scheme}.items())):
-            raise ValueError("certificate rotation changed the Trino registration")
+        verify_registration(expected, deployment)
         if initial == deployment:
             raise ValueError("Trino rotation no longer has an earlier approved leaf")
         next_approval = develop_approval.with_suffix(".next")
@@ -952,6 +964,13 @@ def online(action):
     if action in ("revoke", "cleanup"):
         if not grants_file.exists():
             return
+        if action == "revoke":
+            verify_registration(json.loads(expected_file.read_text()),
+                                json.loads((directory / "coordinator.json").read_text()))
+            lifecycle = output / "trino-worker-rejoin.json"
+            evidence = json.loads(lifecycle.read_text())
+            evidence["registration_verified_after_recovery"] = True
+            save_json(lifecycle, evidence)
         authorizer = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
         grants = json.loads(grants_file.read_text())
         for grant in reversed(grants if action == "cleanup" else grants[1:]):
@@ -961,13 +980,49 @@ def online(action):
             save_json(grants_file, grants)
         return
 
-    if action not in ("run", "denied", "rotation-blocked", "rotation-recovered") or any(os.environ.get(key) for key in (
-            "ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN", "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")):
-        raise ValueError("Trino browser phase must run only with consumer credentials")
-    reports = {"run": "trino-workbench", "denied": "trino-workbench-denied",
-               "rotation-blocked": "trino-rotation-blocked", "rotation-recovered": "trino-rotation-recovered"}
-    report = output / (reports[action] + ".json")
+    if any(os.environ.get(key) for key in ("ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN", "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")):
+        raise ValueError("Trino Worker lifecycle and browser phases must run without fixture operator credentials")
     expected = json.loads(expected_file.read_text())
+    if action in ("stop-worker", "rejoin-worker"):
+        coordinator = subprocess.check_output(["docker", "inspect", "-f", "{{.Id}}", "business-trino"],
+                                              text=True, timeout=15).strip()
+        lifecycle = output / "trino-worker-rejoin.json"
+        previous_topology = json.loads((output / "trino-worker-topology.json").read_text())
+        approved = directory / "certs" / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["version"])
+        state_before = {
+            "coordinator_container": coordinator, "engine_id": expected["id"], "engine_version": expected["version"],
+            "approved_files_sha256": {name: hashlib.sha256((approved / name).read_bytes()).hexdigest()
+                                      for name in ("coordinator.json", "sources.json")},
+            "fixture_grants_sha256": hashlib.sha256(grants_file.read_bytes()).hexdigest(),
+        }
+        if action == "stop-worker":
+            probe.compose("stop", "trino-worker")
+            running = subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}",
+                                               previous_topology["worker_container"]], text=True, timeout=15).strip()
+            if running != "false":
+                raise ValueError("Trino Worker was still running after stop")
+            save_json(lifecycle, {"before_rejoin": state_before, "worker_stopped": True,
+                                  "previous_worker_address": expected["worker_address"]})
+            return
+        evidence = json.loads(lifecycle.read_text())
+        if evidence["before_rejoin"] != state_before or not evidence["worker_stopped"]:
+            raise ValueError("Trino registration prerequisites changed while the Worker was stopped")
+        probe.compose("start", "trino-worker")
+        worker, image, address = online_worker(probe, business_network)
+        if worker != previous_topology["worker_container"] or image != previous_topology["image_id"]:
+            raise ValueError("Trino rejoin did not restart the same fixture Worker")
+        expected["worker_address"] = address
+        save_json(expected_file, expected)
+        evidence.update(worker_rejoined=True, worker_container=worker, rejoined_worker_address=address)
+        save_json(lifecycle, evidence)
+        return
+
+    reports = {"run": "trino-workbench", "denied": "trino-workbench-denied",
+               "rotation-blocked": "trino-rotation-blocked", "rotation-recovered": "trino-rotation-recovered",
+               "worker-unavailable": "trino-worker-unavailable", "worker-recovered": "trino-worker-recovered"}
+    if action not in reports:
+        raise ValueError(f"unknown Trino Hosted action: {action}")
+    report = output / (reports[action] + ".json")
     consumer = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
 
     def query_target_online():
@@ -1027,7 +1082,7 @@ def online(action):
     evidence["native_source_selects_by_address"] = reads_by_address
     evidence["native_source_selects"] = {kind: sum(reads.values()) for kind, reads in reads_by_address.items()}
     save_json(report, evidence)
-    blocked = action in ("denied", "rotation-blocked")
+    blocked = action in ("denied", "rotation-blocked", "worker-unavailable")
     worker_address = expected["worker_address"]
     for engine, reads in reads_by_address.items():
         if (blocked and reads) or (not blocked and (set(reads) != {worker_address} or reads[worker_address] <= 0)):

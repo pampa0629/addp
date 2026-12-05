@@ -105,10 +105,16 @@ func (r *Repository) ListManagedTenants(
 }
 
 func (r *Repository) LockTenantForUpdate(ctx context.Context, tenantID int64) (*Tenant, error) {
+	query := r.db.WithContext(ctx)
+	if database.IsOceanBase(query) {
+		if err := query.Exec("CALL system.lock_iam_tenant_context_writer(?)", tenantID).Error; err != nil {
+			return nil, wrapRepositoryError(err)
+		}
+	} else {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
 	var tenant Tenant
-	err := r.db.WithContext(ctx).
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&tenant, tenantID).Error
+	err := query.First(&tenant, tenantID).Error
 	if err != nil {
 		return nil, wrapRepositoryError(err)
 	}

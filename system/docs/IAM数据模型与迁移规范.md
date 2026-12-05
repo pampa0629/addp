@@ -317,6 +317,10 @@ System 唯一拥有首期 Break-glass 申请、两个独立批准及单次执行
 - 三个 User、凭据、互斥 Role Assignment、审计和永久完成状态在单一事务提交；
 - 任一 User 已存在时拒绝 Bootstrap，不提供 HTTP、弱密码或默认账号旁路。
 
+OceanBase 的 `iam-bootstrap` 使用只注入离线命令的 `ADDP_DATABASE_BOOTSTRAP_USER` 和 `ADDP_DATABASE_BOOTSTRAP_PASSWORD`。部署方为此命令单独开设短期数据库身份，权限限于引导需要的 System 事实、事务锁和审计追加，完成后撤销该身份。System 在线身份对 Bootstrap 状态及 IAM 保护表只有读取权限，普通 User 必须在引导完成后才能建立，在线数据库过程不得分配 Platform Role。首批三员仍使用既有一次性 Secret、连续 TOTP、角色互斥、审计和单事务提交的规则。
+
+在线创建租户保留现有平台授权、首任管理员资格和审计事务。OceanBase 仓储通过限定的定义者权限过程建立租户、成员关系和初始角色，并在同一事务确认初始化。过程沿用数据库保护规则和最后管理员校验。在线身份不得直接写入保护表。受保护的授权读取使用与写入互斥的按主体、按租户行锁，独立读取可并行。提交后按最新授权版本校验既有令牌。
+
 ### 7.2 普通 User 密码重置
 
 平台安全管理员只能为不持有有效 Platform Role 的普通 User 执行受控重置。事务必须替换 Password Hash、清除临时锁定、推进授权版本、撤销全部 Token Family、终止未消费 Ticket/Challenge，并写入高风险审计。
