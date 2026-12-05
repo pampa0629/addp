@@ -145,6 +145,7 @@ func observeManagerPreviewTimings(c *gin.Context) {
 // @Summary 观察当前用户的精确源读取授权 | Observe current precise source read authorization for a user
 // @Description 当前 Tenant 第一方或 OAuth API User，以及精确 manager audience 和唯一 data.preview Scope 的真实委托凭据；固定检查 manager.data_item.read，身份与完整源规则共用只读快照。不开放 Service、Resource Ticket 或其它 System API，无 Grant 整体拒绝，不接收自报身份、execution 或 Permission | Current Tenant first-party or OAuth API User, or a real delegated credential with exact manager audience and sole data.preview scope. Fixed manager.data_item.read and complete source rules share one read-only snapshot. Service, Resource Ticket and other System APIs remain unavailable; missing Grants reject the entire set; caller identity, execution and Permission are not accepted
 // @Description 成功仅为当次源规则观察，不是完整 Allow、访问令牌或可缓存凭据。此独立观察支持源离线时核查 Grant；PG 实际预览和剖析结果须使用 Manager 专用可信交接入口。本接口不访问源端或 Catalog | Success is a point-in-time source observation, not a complete Allow, access token or cacheable credential. It supports checking Grants while sources are offline; actual PG preview and profile-result reads require the dedicated Manager handoff. This endpoint accesses neither the source nor Catalog
+// @Description MinIO 整表 Parquet 每次限普通用户和一个 Meta 整表根，必须持有该 DataItem 当前的精确 read Grant。 | Observing a whole MinIO Parquet dataset requires an ordinary user, one Meta-proven table root and a current exact read Grant on that DataItem.
 // @Tags 源数据读取检查 | Source Data Read Checks
 // @Accept json
 // @Produce json

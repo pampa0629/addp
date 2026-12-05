@@ -155,27 +155,30 @@ class HostedContinuousGateTest(unittest.TestCase):
                     capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, int(bool(altered)), result.stdout + result.stderr)
 
-    def test_mysql_compose_publishes_selected_routes_before_dependent_services(self):
+    def test_compose_publishes_selected_routes_before_dependent_services(self):
         script = SCRIPT.read_text()
-        startup = script[script.index('  run_logged compose_mysql_cdc up'):script.index('  for service in system-backend')]
+        startup = script[script.index('  run_logged compose_continuous up'):script.index('  for service in system-backend')]
+        compose_files = script[script.index('  platform_args=()'):script.index('  stop_online_application()')]
         services = next(line for line in script.splitlines() if line.startswith('  services=('))
         modules = ['system', 'security', 'gateway', 'meta', 'monitor', 'transfer']
         for fail_publish in (False, True):
             with self.subTest(fail_publish=fail_publish):
                 result = subprocess.run(['bash', '-euc', """
 ROOT_DIR=/repo SCRIPT_DIR=/repo/scripts/test
+platform_files=(/repo/docker-compose.yml /repo/scripts/test/docker-compose.continuous-t4.yml /repo/scripts/prod/connect-platform.yml)
 run_logged() {
     printf '%s\n' "$*"
     if [[ "$1" = python3 && "$*" != *--provision* ]]; then return "$FAIL_PUBLISH"; fi
 }
-""" + services + '\n' + startup], env={**os.environ, 'FAIL_PUBLISH': str(int(fail_publish))},
+""" + services + '\n' + compose_files + startup], env={**os.environ, 'FAIL_PUBLISH': str(int(fail_publish))},
                                         capture_output=True, text=True, timeout=10)
                 calls = result.stdout.splitlines()
                 self.assertEqual(result.returncode, int(fail_publish), result.stderr)
-                self.assertEqual(calls[0], 'compose_mysql_cdc up -d --no-deps --wait system-backend')
+                self.assertEqual(calls[0], 'compose_continuous up -d --no-deps --wait system-backend')
                 self.assertEqual(calls[1].split()[-7:], ['--provision', *modules])
                 self.assertEqual(calls[2].split()[-6:], modules)
                 self.assertIn('scripts/prod/publish-module-declarations.py', calls[2])
+                self.assertIn('--compose-file /repo/scripts/prod/connect-platform.yml', calls[2])
                 self.assertEqual(calls[3:] == [], fail_publish)
                 if not fail_publish:
                     self.assertTrue(any(c.endswith(' transfer-continuous-worker') for c in calls[3:]))

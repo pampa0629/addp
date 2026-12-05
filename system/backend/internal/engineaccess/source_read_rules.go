@@ -63,6 +63,7 @@ type sourceReadRequest struct {
 	Targets             []engineplugin.EngineCatalogPath
 	Bindings            []authorizationfacts.Binding
 	NativeObjectFormats map[string]string
+	WholeReadHashes     map[string]string
 }
 
 type sourceReadTargetRule struct {
@@ -94,6 +95,9 @@ func (request sourceReadRequest) encode() ([]engineplugin.EngineCatalogPath, []s
 		return nil, nil, err
 	}
 	batch, err := bindSourceReadTargets(paths, request.Bindings, request.Action, request.NativeObjectFormats)
+	for i := range batch {
+		batch[i].WholeReadHash = request.WholeReadHashes[batch[i].Binding.ItemFingerprint]
+	}
 	return paths, batch, err
 }
 
@@ -101,6 +105,7 @@ type sourceRuleTarget struct {
 	Binding            authorizationfacts.Binding `json:"binding"`
 	Action             string                     `json:"requested_action"`
 	NativeObjectFormat string                     `json:"native_object_format,omitempty"`
+	WholeReadHash      string                     `json:"whole_read_hash,omitempty"`
 }
 
 func bindSourceReadTargets(paths []engineplugin.EngineCatalogPath, bindings []authorizationfacts.Binding, action string, formats map[string]string) ([]sourceRuleTarget, error) {
@@ -237,9 +242,19 @@ func (r *Repository) queryCurrentSourceRules(ctx context.Context, request source
 		timing.queryCount++
 		timing.started = time.Now()
 	}
-	if err := r.db.WithContext(ctx).Raw(query, request.TenantID,
+	lineage := lineageTiming(ctx)
+	var started time.Time
+	if lineage != nil {
+		lineage.ruleQueries++
+		started = time.Now()
+	}
+	err = r.db.WithContext(ctx).Raw(query, request.TenantID,
 		request.Source.PrincipalID, request.Source.MembershipID, request.Source.AuthorizationVersion,
-		string(batch), request.NodeFirst).Scan(&rows).Error; err != nil {
+		string(batch), request.NodeFirst).Scan(&rows).Error
+	if lineage != nil {
+		lineage.ruleSQL += time.Since(started)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if timing != nil && len(rows) > 0 {
@@ -265,7 +280,8 @@ WITH input AS MATERIALIZED (
 const sourceReadRuleCTEs = `, targets AS (
  SELECT primary_path.path, target.value->'binding' AS proven_boundary, target.value->>'native_object_format' AS native_object_format, target.ordinality AS position, target.value->>'requested_action' AS requested_action,
        (primary_path.path->>'engine_id')::bigint AS engine_id,
-       target.value->'binding'->>'item_fingerprint' AS item_fingerprint, target.value->'binding'->>'boundary_hash' AS boundary_hash
+       target.value->'binding'->>'item_fingerprint' AS item_fingerprint, target.value->'binding'->>'boundary_hash' AS boundary_hash,
+       target.value->>'whole_read_hash' AS whole_read_hash
 	FROM input, jsonb_array_elements(input.targets) WITH ORDINALITY AS target(value, ordinality)
  CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(target.value->'binding', 'file_composition') THEN
    (SELECT ref->'target' FROM jsonb_array_elements(target.value->'binding'->'file_composition'->'refs') AS ref
@@ -278,6 +294,7 @@ const sourceReadRuleCTEs = `, targets AS (
  FROM targets target CROSS JOIN input
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
   AND NOT jsonb_exists(target.proven_boundary,'table_uuid')
+  AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR target.requested_action <> 'read')
   AND g.node_recursive IS NOT NULL AND system.source_node_covers(g.catalog_path,g.node_recursive,target.path)
   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(target.proven_boundary->'file_composition'->'refs','[]'::jsonb)) AS ref
     WHERE system.source_node_covers(g.catalog_path,g.node_recursive,ref->'target') IS NOT TRUE)
@@ -291,7 +308,9 @@ const sourceReadRuleCTEs = `, targets AS (
   LEAST(g.expires_at, (SELECT membership_expires_at FROM current_source)) AS effective_expires_at
  FROM targets target CROSS JOIN input
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
-  AND g.node_recursive IS NULL AND g.item_fingerprint = target.item_fingerprint AND g.boundary_hash = target.boundary_hash
+  AND g.node_recursive IS NULL AND g.item_fingerprint = target.item_fingerprint
+  AND (g.boundary_hash = target.boundary_hash OR
+       (target.requested_action='metadata_read' AND g.action='read' AND g.boundary_hash=target.whole_read_hash))
  JOIN recipients r ON r.recipient_type=g.recipient_type AND r.recipient_id=g.recipient_id
  WHERE (NOT input.node_first OR NOT EXISTS (SELECT 1 FROM node_grants n WHERE n.position=target.position))
   AND (g.action = target.requested_action OR (target.requested_action='metadata_read' AND g.action='read'))
@@ -306,6 +325,7 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
      WHEN NOT EXISTS (SELECT 1 FROM system.engines e WHERE e.tenant_id = input.tenant_id
                       AND e.id = target.engine_id AND e.lifecycle_state = 'active'
                       AND (e.engine_type='iceberg_rest') = jsonb_exists(target.proven_boundary,'table_uuid')
+                      AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR e.engine_type='minio')
                       AND (target.requested_action = 'metadata_read' OR
                        ((target.path->'segments'->-1->>'term' <> 'file' OR e.engine_type IN ('ftp','nfs'))
                        AND (target.path->'segments'->-1->>'term' <> 'object' OR e.engine_type IN ('minio','rustfs') OR (e.engine_type='s3' AND target.native_object_format='parquet' AND target.proven_boundary->'native_target' IS NOT NULL))))) THEN 'target_unavailable'

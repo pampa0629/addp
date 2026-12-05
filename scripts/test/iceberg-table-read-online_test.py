@@ -38,6 +38,7 @@ class IcebergHostedTest(unittest.TestCase):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
+                                            "parquet_dataset": {"result": "passed"},
                                             "geoparquet_ticket": {"result": "passed", "storage_stream": {"result": "passed"},
                                                                   "geojson": {"result": "passed"},
                                                                   "metadata_only": {"result": "passed"}}}))
@@ -54,6 +55,39 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(report, json.loads(evidence.read_text()))
             self.assertEqual(report["spark"], {"rows": 41, "application_id": app["id"]})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
+
+    def test_dataset_grant_uses_whole_read_boundary_and_records_refusal(self):
+        fingerprint = "whole-dataset"
+        full_name = f"{runner.BUCKET}/{runner.DATASET}"
+        root = {"engine_id": 3, "segments": [{"term": "prefix", "kind": "prefix", "name": runner.DATASET}]}
+        facts = {"boundary": {"metadata_target": {"target": root}}, "boundary_hash": "metadata-hash",
+                 "whole_table_read": {"item_fingerprint": fingerprint, "boundary_hash": "whole-hash",
+                                      "scope": {"format": "parquet", "root": root}}}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            runner.write("cutover.json", {"recipient": "16"})
+            runner.write("parquet-scan.json", {
+                "minio_engine_id": 3, "minio_scan": "scan-id", "objects": {"dataset_parts": sorted(runner.PARTS)},
+                "minio_data_items": [{"full_name": full_name, "layout": "whole", "format": "parquet", "fingerprint": fingerprint}],
+            })
+
+            def request(method, path, expected, body=None):
+                if method == "GET":
+                    self.assertEqual(path, f"/api/v1/system/engines/3/data-items/{fingerprint}/authorization-facts")
+                    return SimpleNamespace(payload=facts)
+                self.assertEqual(path, "/api/v1/system/engines/3/access_grants")
+                self.assertEqual(body["catalog_path"], root)
+                self.assertEqual(body["expected_boundary_hash"], "whole-hash")
+                self.assertEqual(body["item_fingerprint"], fingerprint)
+                self.assertEqual(body["action"], "read")
+                self.assertNotIn("node_recursive", body)
+                return SimpleNamespace(status=400, payload={"error_code": "invalid_request"})
+
+            with patch.object(runner, "client", return_value=SimpleNamespace(request=request)):
+                runner.prepare_parquet_dataset()
+            case = runner.read("parquet-dataset-case.json")
+            self.assertEqual(case["grant_http"], 400)
+            self.assertEqual(case["grant_error_code"], "invalid_request")
+            self.assertNotIn("locator", case)
 
     def test_geoparquet_revoke_keeps_the_exact_metadata_grant(self):
         target = {"engine_id": 3}

@@ -1,4 +1,4 @@
-CREATE TRIGGER IF NOT EXISTS {{if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
+CREATE TRIGGER IF NOT EXISTS {{if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
 BEFORE INSERT ON {{if .Grant}}engine_access_grants{{else}}engine_access_fulfillment_outcomes{{end}} FOR EACH ROW
 item_guard: BEGIN
     DECLARE v_path, v_parts, v_part, v_leaf, v_refs, v_ref, v_meta, v_comp, v_scope JSON;
@@ -96,7 +96,10 @@ item_guard: BEGIN
                 END IF;
             ELSEIF ((v_root='root' AND (v_leaf_term='file' OR (v_leaf_term='directory'
                     AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name'))) LIKE '%.gdb')))
-                OR (v_root='service' AND v_count>=3 AND v_leaf_term='object')) IS NOT TRUE THEN
+                OR (v_root='service' AND v_count>=3 AND v_leaf_term='object')
+                {{if .Parquet}}OR (v_root='service' AND ((v_count=2 AND v_leaf_term='bucket') OR (v_count>=3 AND v_leaf_term='prefix'))
+                    AND v_scope=JSON_OBJECT('format','parquet','rule_version',1,'root',v_path))
+                {{end}}) IS NOT TRUE THEN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_item_path_leaf';
             END IF;
         END IF;
@@ -142,7 +145,12 @@ item_guard: BEGIN
                         v_scope=JSON_OBJECT('format','filegdb','rule_version',1,'root',v_path)) IS NOT TRUE THEN
                         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_grant_whole_scope';
                     END IF;
-                ELSEIF v_scope IS NOT NULL THEN
+                {{if .Parquet}}ELSEIF v_leaf_term IN ('bucket','prefix') THEN
+                    IF (NEW.action='read' AND NEW.approval_mode='independent' AND v_comp IS NULL AND
+                        v_scope=JSON_OBJECT('format','parquet','rule_version',1,'root',v_path)) IS NOT TRUE THEN
+                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_grant_whole_scope';
+                    END IF;
+                {{end}}ELSEIF v_scope IS NOT NULL THEN
                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_grant_whole_scope';
                 ELSEIF v_leaf_term IN ('file','object') THEN
                     IF v_comp IS NULL THEN
