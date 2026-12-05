@@ -160,7 +160,7 @@ async function query(page, engine, sql, allowed, stations = expectedRows) {
   return { rows: stations.length, execution: path(reply).split('/').at(-2) }
 }
 
-async function observeSnapshotLifecycle(page, duck, api, sample, dir) {
+async function observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint) {
   const report = name => JSON.parse(readFileSync(resolve(dir, name)))
   fixtureCommand(dir, 'stage-lifecycle')
   const lifecycle = report('lifecycle-case.json')
@@ -179,10 +179,20 @@ async function observeSnapshotLifecycle(page, duck, api, sample, dir) {
   await openQuery(duck, sample.duck_name, sql)
   writeFileSync(resolve(dir, 'lifecycle-armed'), '', { flag: 'wx', mode: 0o600 })
   const expired = await runWorkbenchQuery(duck, sample.duck, sql)
+  const execution = {
+    http: expired.reply.status(), status: expired.result.status,
+    execution: path(expired.reply).split('/').at(-2),
+    diagnostic: {
+      stage: expired.result.error_details?.diagnostic?.stage,
+      reason: expired.result.error_details?.diagnostic?.reason
+    },
+    result_rows: expired.result.metadata?.result?.summary?.preview_rows?.length || 0
+  }
+  checkpoint({ result: 'incomplete', develop_expired_snapshot: execution })
   expect(expired.reply.status()).toBe(200)
   expect(expired.result.status).toBe('failed')
-  expect(expired.result.error_details.message).toBe('Iceberg table or authorization changed')
-  expect(expired.result.metadata?.result?.summary?.preview_rows || []).toEqual([])
+  expect(execution.diagnostic).toEqual({ stage: 'execution', reason: 'query_failed' })
+  expect(execution.result_rows).toBe(0)
   expect(report('lifecycle-first-lease.json')).toEqual({ snapshot: versions.pinned, http: 200 })
   expect(report('lifecycle-expired.json')).toEqual({ lease_request: 2, committed: true })
   const next = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' &&
@@ -195,6 +205,14 @@ async function observeSnapshotLifecycle(page, duck, api, sample, dir) {
   const denial = await denied.json()
   expect(denial.error_code).toBe('preview_source_refresh_required')
   expect(denial.data).toBeUndefined()
+  const expiration = {
+    scan_with_pinned_snapshot: lifecycle.scan, pinned_snapshot: versions.pinned,
+    successor_snapshot: versions.successor, catalog_expiration: report('lifecycle-expired.json'),
+    develop_first_lease: report('lifecycle-first-lease.json'),
+    manager_expired_cursor: { http: denied.status(), same_cursor: true, reason: denial.error_code },
+    develop_expired_snapshot: execution
+  }
+  checkpoint({ result: 'incomplete', ...expiration })
   const initialPage = locator => '/api/v1/manager/preview?' + new URLSearchParams({ locator, page: '1', page_size: '20' })
   expect((await api.get(initialPage(lifecycle.locator))).status()).toBe(200)
 
@@ -215,12 +233,7 @@ async function observeSnapshotLifecycle(page, duck, api, sample, dir) {
   expect(readable.data.rows).toEqual([{ station: 'new-table-only' }])
   const newRead = await query(duck, sample.duck, replacementSQL, true, ['new-table-only'])
   return {
-    result: 'passed', scan_with_pinned_snapshot: lifecycle.scan, pinned_snapshot: versions.pinned,
-    successor_snapshot: versions.successor, catalog_expiration: report('lifecycle-expired.json'),
-    develop_first_lease: report('lifecycle-first-lease.json'),
-    manager_expired_cursor: { http: denied.status(), same_cursor: true, reason: denial.error_code },
-    develop_expired_snapshot: { http: expired.reply.status(), status: expired.result.status,
-      execution: path(expired.reply).split('/').at(-2), reason: expired.result.error_details.message },
+    result: 'passed', ...expiration,
     replacement: { ...replacement, manager_http: hidden.status(), develop: rejected,
       ...report('replacement-granted.json'), fresh_develop: newRead }
   }
@@ -554,7 +567,7 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
       duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied
     }
     writeFileSync(evidence, JSON.stringify(receipt, null, 2))
-    const snapshotLifecycle = await observeSnapshotLifecycle(page, duck, api, sample, dir)
-    writeFileSync(evidence, JSON.stringify({ ...receipt, snapshot_lifecycle: snapshotLifecycle }, null, 2))
+    const checkpoint = lifecycle => writeFileSync(evidence, JSON.stringify({ ...receipt, snapshot_lifecycle: lifecycle }, null, 2))
+    checkpoint(await observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint))
   } finally { await api.dispose() }
 })
