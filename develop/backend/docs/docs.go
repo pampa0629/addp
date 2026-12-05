@@ -645,6 +645,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ToolApprovalErrorResponse"
                         }
+                    },
+                    "503": {
+                        "description": "trino_no_available_worker：Trino 暂无可用 Worker | No Trino workers are currently available",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
                     }
                 },
                 "x-addp-auth-mode": "permission",

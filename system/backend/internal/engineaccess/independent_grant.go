@@ -28,6 +28,7 @@ var (
 type IndependentReadIdentity struct {
 	NativeObjectFormat string
 	TableUUID          string
+	ScopeFormat        string
 }
 
 // IndependentTargetVerifier resolves source structure outside IAM locks.
@@ -107,7 +108,8 @@ func prepareIndependentGrant(input CreateIndependentGrantInput) (*sourceGrant, e
 	segments := input.CatalogPath.Segments
 	if err != nil || expiryErr != nil || input.RequestID == uuid.Nil ||
 		input.EngineID <= 0 || int64(input.CatalogPath.EngineID) != input.EngineID ||
-		(input.NodeRecursive == nil && input.Action != shared.SourceAccessMetadataRead && (len(segments) < 2 || !independentReadTargetSegment(segments[len(segments)-1]))) ||
+		(input.NodeRecursive == nil && input.Action != shared.SourceAccessMetadataRead && !authorizationfacts.ValidParquetScopeRoot(input.CatalogPath) &&
+			(len(segments) < 2 || !independentReadTargetSegment(segments[len(segments)-1]))) ||
 		input.RecipientID <= 0 || !oneOfRecipient(input.RecipientType) || !shared.ValidSourceAccessAction(input.Action) || !validReason(input.Reason) {
 		return nil, commonapi.ErrBadRequest
 	}

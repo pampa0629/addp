@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/addp/common/contentio"
@@ -59,7 +60,8 @@ func (r *fakeRuntimeScopeTableReader) Close(context.Context) error {
 }
 
 type recordingCatalogProvider struct {
-	parent plugin.EngineCatalogPath
+	parent   plugin.EngineCatalogPath
+	children []plugin.EngineCatalogEntry
 }
 
 func (p *recordingCatalogProvider) Type() string         { return "recording" }
@@ -84,7 +86,7 @@ func (p *recordingCatalogProvider) StoreSemantics() plugin.StoreSemantics {
 }
 func (p *recordingCatalogProvider) ListChildren(_ context.Context, _ plugin.ConnectionInfo, parent plugin.EngineCatalogPath, _ plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
 	p.parent = parent
-	return nil, nil
+	return p.children, nil
 }
 func (p *recordingCatalogProvider) ResolvePath(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
 	return nil, nil
@@ -148,6 +150,26 @@ func TestObjectCatalogContentReaderListTrimsBucketFromScope(t *testing.T) {
 	}
 	if got := catalog.parent.StringPath(); got != "demo/dataset" {
 		t.Fatalf("catalog path = %q, want demo/dataset", got)
+	}
+}
+
+func TestParquetDatasetReaderRejectsSiblingAndPreservesFullMemberPath(t *testing.T) {
+	ctx := t.Context()
+	root := plugin.ObjectDirectoryPath(7, "demo", "demo")
+	parent := plugin.ObjectDirectoryPath(7, "demo", "demo/day=2026-12-01")
+	member := plugin.ObjectItemPath(7, "demo", "demo/day=2026-12-01/part.parquet")
+	catalog := &recordingCatalogProvider{children: []plugin.EngineCatalogEntry{{Path: member, Role: plugin.EngineCatalogRoleLeaf}}}
+	reader := &parquetDatasetContentReader{root: root, objectCatalogContentReader: newObjectCatalogContentReader(nil, catalog, nil, 7, "demo")}
+	refs, err := reader.List(ctx, contentio.NewRef(parent.StringPath(), contentio.RoleScope))
+	if err != nil || len(refs) != 1 || refs[0].Path != member.StringPath() || reader.objectKey(refs[0].Path) != "demo/day=2026-12-01/part.parquet" {
+		t.Fatalf("scoped list = %+v, %v", refs, err)
+	}
+	catalog.children[0].Path = plugin.ObjectItemPath(7, "demo", "demo-other/part.parquet")
+	if _, err := reader.List(ctx, contentio.NewRef(parent.StringPath(), contentio.RoleScope)); !errors.Is(err, ErrEngineAccessDenied) {
+		t.Fatalf("sibling file accepted: %v", err)
+	}
+	if _, err := reader.List(ctx, contentio.NewRef("demo/demo-other", contentio.RoleScope)); !errors.Is(err, ErrEngineAccessDenied) {
+		t.Fatalf("sibling prefix accepted: %v", err)
 	}
 }
 

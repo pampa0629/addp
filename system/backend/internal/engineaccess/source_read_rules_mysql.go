@@ -21,12 +21,15 @@ func mysqlSourceReadTargets(paths []plugin.EngineCatalogPath, rules []sourceRule
 		Action      string     `json:"action"`
 		Fingerprint string     `json:"fingerprint"`
 		Hash        string     `json:"hash"`
+		WholeHash   string     `json:"whole_hash,omitempty"`
+		Parquet     bool       `json:"parquet"`
 		Nodes       []ancestor `json:"nodes,omitempty"`
 	}
 	targets := make([]target, len(paths))
 	for i, path := range paths {
 		b := rules[i].Binding
-		t := target{Iceberg: b.TableUUID != "", EngineID: path.EngineID, Term: path.Segments[len(path.Segments)-1].Term, Action: rules[i].Action, Fingerprint: b.ItemFingerprint, Hash: b.BoundaryHash}
+		t := target{Iceberg: b.TableUUID != "", EngineID: path.EngineID, Term: path.Segments[len(path.Segments)-1].Term, Action: rules[i].Action,
+			Fingerprint: b.ItemFingerprint, Hash: b.BoundaryHash, WholeHash: rules[i].WholeReadHash, Parquet: b.Scope != nil && b.Scope.Format == "parquet"}
 		covers := func(scope authorization.SourceNodeScope) bool {
 			if !scope.Covers(path) {
 				return false
@@ -40,7 +43,7 @@ func mysqlSourceReadTargets(paths []plugin.EngineCatalogPath, rules []sourceRule
 			}
 			return true
 		}
-		for depth := 1; !t.Iceberg && depth < len(path.Segments); depth++ {
+		for depth := 1; !t.Iceberg && !(t.Parquet && t.Action == authorization.SourceAccessRead) && depth < len(path.Segments); depth++ {
 			node := path
 			node.Segments = path.Segments[:depth]
 			if covers(authorization.SourceNodeScope{Target: node, Recursive: true}) {
@@ -66,9 +69,10 @@ const mysqlCurrentSourceReadRulesSQL = mysqlSourceSubjectInput + sourceReadSubje
  SELECT t.* FROM JSON_TABLE(CAST(? AS JSON),'$[*]' COLUMNS (
    position FOR ORDINALITY, engine_id BIGINT PATH '$.engine_id', term VARCHAR(64) PATH '$.term', iceberg BOOLEAN PATH '$.iceberg',
    action VARCHAR(32) PATH '$.action', fingerprint CHAR(64) PATH '$.fingerprint', boundary_hash CHAR(64) PATH '$.hash',
+   whole_hash CHAR(64) PATH '$.whole_hash', parquet BOOLEAN PATH '$.parquet',
    NESTED PATH '$.nodes[*]' COLUMNS (path JSON PATH '$.path', direct BOOLEAN PATH '$.direct'))) t
 ), targets AS (
- SELECT DISTINCT position,engine_id,term,iceberg,action,fingerprint,boundary_hash FROM expanded
+ SELECT DISTINCT position,engine_id,term,iceberg,action,fingerprint,boundary_hash,whole_hash,parquet FROM expanded
 ), candidates AS (
  SELECT t.position, (g.node_recursive IS NOT NULL) AS is_node,
    COALESCE(LEAST(g.expires_at,s.membership_expires_at),g.expires_at,s.membership_expires_at) AS deadline
@@ -77,7 +81,8 @@ const mysqlCurrentSourceReadRulesSQL = mysqlSourceSubjectInput + sourceReadSubje
  JOIN recipients r ON r.recipient_type=g.recipient_type AND r.recipient_id=g.recipient_id
  WHERE (g.action=t.action OR (t.action='metadata_read' AND g.action='read'))
  AND ` + sourceGrantCurrentPredicate + `
- AND ((g.node_recursive IS NULL AND g.item_fingerprint=t.fingerprint AND g.boundary_hash=t.boundary_hash)
+ AND ((g.node_recursive IS NULL AND g.item_fingerprint=t.fingerprint AND
+       (g.boundary_hash=t.boundary_hash OR (t.action='metadata_read' AND g.action='read' AND g.boundary_hash=t.whole_hash)))
  OR (g.node_recursive IS NOT NULL AND EXISTS (SELECT 1 FROM expanded n
      WHERE n.position=t.position AND n.path=g.catalog_path AND (g.node_recursive OR n.direct))))
 ), ranked AS (
@@ -89,7 +94,7 @@ const mysqlCurrentSourceReadRulesSQL = mysqlSourceSubjectInput + sourceReadSubje
  SELECT t.position,input.observed_at,d.expires_at,
  CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
       WHEN NOT EXISTS (SELECT 1 FROM system.engines e WHERE e.tenant_id=input.tenant_id AND e.id=t.engine_id
-        AND e.lifecycle_state='active' AND (e.engine_type='iceberg_rest')=t.iceberg AND (t.action='metadata_read' OR
+        AND e.lifecycle_state='active' AND (e.engine_type='iceberg_rest')=t.iceberg AND (NOT t.parquet OR e.engine_type='minio') AND (t.action='metadata_read' OR
         ((t.term<>'file' OR e.engine_type IN ('ftp','nfs')) AND (t.term<>'object' OR e.engine_type IN ('minio','rustfs'))))) THEN 'target_unavailable'
       WHEN d.position IS NOT NULL THEN 'grant' ELSE 'no_grant' END AS reason
  FROM targets t CROSS JOIN input LEFT JOIN deadlines d ON d.position=t.position

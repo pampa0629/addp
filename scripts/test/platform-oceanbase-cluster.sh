@@ -13,7 +13,11 @@ observer_home=/root/platform-ob
 nodes=()
 addresses=()
 network=
+credentials=
+bootstrap_container=
 iam_builder=
+system_http=
+redis_http=
 stage=image
 root_password=$(openssl rand -hex 20)
 runtime_password=$(openssl rand -hex 20)
@@ -21,6 +25,22 @@ runtime_password=$(openssl rand -hex 20)
 cleanup() {
   local result=$? node index cleanup_status=passed
   trap - EXIT
+  if [[ -n "$bootstrap_container" ]] && docker container inspect "$bootstrap_container" >/dev/null 2>&1; then
+    docker rm -fv "$bootstrap_container" >/dev/null || cleanup_status=failed
+  fi
+  if [[ -n "$credentials" ]]; then
+    python3 - "$credentials" <<'PY_CLEAN' || cleanup_status=failed
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+for entry in directory.iterdir():
+    entry.unlink()
+directory.rmdir()
+PY_CLEAN
+  fi
+  if [[ -n "$system_http" ]]; then docker rm -fv "$system_http" >/dev/null || cleanup_status=failed; fi
+  if [[ -n "$redis_http" ]]; then docker rm -fv "$redis_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$iam_builder" ]]; then docker rm -fv "$iam_builder" >/dev/null || cleanup_status=failed; fi
   for index in "${!nodes[@]}"; do
     node=${nodes[index]}
@@ -360,7 +380,6 @@ SQL
     -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user@addp_platform" -e ADDP_DATABASE_RUNTIME_PASSWORD \
     "${nodes[0]}" "$observer_home/oceanbase-system-server.test" \
     -test.run '^TestOceanBaseSystemInstallation$' -test.v -test.timeout 240s >"$work/system-installation-$mode.log" 2>&1
-  unset installer_password system_runtime_password
   grep -F -- '--- PASS: TestOceanBaseSystemInstallation ' "$work/system-installation-$mode.log"
   if [[ "$mode" == clean ]]; then
     sql 0 root@addp_platform '' >>"$work/system-installation-reset.log" 2>&1 <<SQL
@@ -370,6 +389,102 @@ DROP USER '$runtime_user'@'${addresses[0]}';
 SQL
   fi
 done
+
+stage=system-http
+if [[ "${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}" == 1 ]]; then
+  make -C "$root" build BUILD_ARGS='--services system-backend' >"$work/http-build.log" 2>&1
+  make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
+  product="$root/dist/release-linux-$arch"
+
+  redis_image=$(docker compose --env-file /dev/null -f "$root/scripts/test/docker-compose.system-infra-configuration-t2.yml" config --no-interpolate --images redis)
+  if ! docker image inspect "$redis_image" >/dev/null 2>&1; then docker pull "$redis_image"; fi
+  redis_password=$(openssl rand -hex 24)
+  REDIS_PASSWORD="$redis_password" ADDP_INFRA_REDIS_CONFIG_PASSWORD="$(openssl rand -hex 24)" \
+    docker run -d --pull never --label "$label" --network "$network" \
+    -e REDIS_PASSWORD -e ADDP_INFRA_REDIS_CONFIG_PASSWORD --tmpfs /run/addp-redis:mode=0700 --tmpfs /data \
+    -v "$root/scripts/infra/redis-authentication.sh:/addp/redis-authentication.sh:ro" \
+    "$redis_image" sh /addp/redis-authentication.sh infra >"$work/http-redis-id.txt"
+  redis_http=$(cat "$work/http-redis-id.txt")
+  redis_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$redis_http")
+
+  bootstrap_user=addp_offline_bootstrap
+  bootstrap_password=$(openssl rand -hex 24)
+  sql 0 root@addp_platform '' <<SQL
+CREATE USER '$bootstrap_user'@'${addresses[0]}' IDENTIFIED BY '$bootstrap_password';
+GRANT SELECT ON system.startup_schema_revision TO '$bootstrap_user'@'${addresses[0]}';
+GRANT SELECT ON system.iam_bootstrap_state TO '$bootstrap_user'@'${addresses[0]}';
+GRANT SELECT ON system.principals TO '$bootstrap_user'@'${addresses[0]}';
+GRANT SELECT ON system.roles TO '$bootstrap_user'@'${addresses[0]}';
+GRANT INSERT, UPDATE ON system.iam_bootstrap_state TO '$bootstrap_user'@'${addresses[0]}';
+GRANT INSERT ON system.principals TO '$bootstrap_user'@'${addresses[0]}';
+GRANT INSERT ON system.users TO '$bootstrap_user'@'${addresses[0]}';
+GRANT INSERT ON system.local_accounts TO '$bootstrap_user'@'${addresses[0]}';
+GRANT INSERT ON system.mfa_credentials TO '$bootstrap_user'@'${addresses[0]}';
+GRANT INSERT ON system.role_assignments TO '$bootstrap_user'@'${addresses[0]}';
+GRANT INSERT ON system.audit_logs TO '$bootstrap_user'@'${addresses[0]}';
+SQL
+  credentials=$(mktemp -d "$work/http-private.XXXXXXXX")
+  bootstrap_container="$name-iam-bootstrap"
+  {
+    printf 'ENV=production\nTZ=Asia/Shanghai\nSYSTEM_BACKEND_PORT=8180\nPUBLIC_API_URL=http://127.0.0.1:8180\nCONSOLE_URL=http://127.0.0.1:8180\n'
+    printf 'ADDP_INFRA_DATABASE_PROVIDER=mysql\nADDP_MYSQL_HOST=%s\nADDP_MYSQL_PORT=2881\nADDP_MYSQL_SSLMODE=disable\n' "${addresses[0]}"
+    printf 'ADDP_DATABASE_RUNTIME_USER=%s@addp_platform\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$runtime_user" "$system_runtime_password"
+    printf 'REDIS_HOST=%s\nREDIS_PASSWORD=%s\n' "$redis_address" "$redis_password"
+    for key in ENCRYPTION_KEY IAM_MFA_ENCRYPTION_KEY OAUTH_USER_CODE_PEPPER; do
+      printf '%s=%s\n' "$key" "$(openssl rand -base64 32)"
+    done
+    while read -r key; do
+      printf '%s=%s\n' "$key" "$(openssl rand -hex 24)"
+    done < <(sed -n 's/.*getEnv("\([A-Z0-9_]*SERVICE_CLIENT_SECRET\)", "").*/\1/p' "$root/system/backend/internal/config/config.go")
+  } >"$credentials/runtime.env"
+  {
+    awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|IAM_MFA_ENCRYPTION_KEY)=/' "$credentials/runtime.env"
+    printf 'ADDP_DATABASE_BOOTSTRAP_USER=%s@addp_platform\nADDP_DATABASE_BOOTSTRAP_PASSWORD=%s\n' "$bootstrap_user" "$bootstrap_password"
+  } >"$credentials/bootstrap.env"
+  unset bootstrap_password redis_password
+  system_http=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+    --env-file "$credentials/runtime.env" -v "$product:/release:ro" "$iam_build_image" /release/system)
+  deadline=$((SECONDS + 60))
+  until docker exec "$system_http" curl -fsS http://127.0.0.1:8180/health/ready >"$work/http-ready.json" 2>/dev/null; do
+    if (( SECONDS >= deadline )) || [[ $(docker inspect --format '{{.State.Running}}' "$system_http") != true ]]; then
+      docker logs "$system_http" >"$work/http-system.log" 2>&1
+      exit 1
+    fi
+    sleep 1
+  done
+  cat >"$credentials/iam-bootstrap" <<'WRAPPER'
+#!/usr/bin/env bash
+set -euo pipefail
+directory=$(cd "$(dirname "$0")" && pwd)
+arguments=("$@")
+if [[ "$1" == apply ]]; then arguments=(apply --manifest bootstrap-manifest.json); fi
+exec docker run --rm -it --pull never --label "$(cat "$directory/label")" --name "$(cat "$directory/container")" \
+  --network "container:$(cat "$directory/db-node")" --env-file "$directory/bootstrap.env" \
+  -v "$(cat "$directory/product"):/release:ro" \
+  -v "$directory:/input:ro" -w /input "$(cat "$directory/image")" \
+  /release/addp-iam-bootstrap "${arguments[@]}"
+WRAPPER
+  chmod 0700 "$credentials/iam-bootstrap"
+  printf '%s\n' "$label" >"$credentials/label"
+  printf '%s\n' "$bootstrap_container" >"$credentials/container"
+  printf '%s\n' "${nodes[0]}" >"$credentials/db-node"
+  printf '%s\n' "$product" >"$credentials/product"
+  printf '%s\n' "$iam_build_image" >"$credentials/image"
+  if docker exec "$system_http" /release/addp-iam-bootstrap prepare >"$work/http-bootstrap-runtime-denied.log" 2>&1; then
+    exit 1
+  fi
+  grep -Fq 'requires dedicated ADDP_DATABASE_BOOTSTRAP credentials' "$work/http-bootstrap-runtime-denied.log"
+  python3 "$root/scripts/test/platform-oceanbase-system-http.py" bootstrap "$credentials" | tee "$work/http-bootstrap.json"
+  sql 0 root@addp_platform '' -e "DROP USER '$bootstrap_user'@'${addresses[0]}';"
+  if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" http "$credentials" "$system_http" | tee "$work/http-oauth.jsonl"; then
+    docker logs "$system_http" >"$work/http-system.log" 2>&1
+    exit 1
+  fi
+  docker rm -fv "$system_http" >/dev/null
+  system_http=
+  docker rm -fv "$redis_http" >/dev/null
+  redis_http=
+fi
 
 stage=failover
 read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas.tsv")

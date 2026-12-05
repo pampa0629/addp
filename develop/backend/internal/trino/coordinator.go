@@ -15,6 +15,9 @@ import (
 	"time"
 )
 
+// ErrNoAvailableWorker indicates the coordinator observed zero active workers.
+var ErrNoAvailableWorker = errors.New("no available Trino worker")
+
 // Coordinator submits one phase credential only to the TLS endpoint of its registered cluster.
 type Coordinator struct {
 	endpoint   *url.URL
@@ -100,13 +103,23 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 				ID, NextURI string
 				Columns     []struct{ Name, Type string }
 				Data        [][]json.RawMessage
-				Error       *struct{}
+				Error       *struct{ ErrorName, Message string }
 			}
 			if resp.StatusCode == http.StatusOK {
 				err = json.NewDecoder(resp.Body).Decode(&page)
 			}
 			resp.Body.Close()
-			if err != nil || page.Error != nil || page.ID == "" || queryID != "" && queryID != page.ID {
+			if err != nil || page.ID == "" || queryID != "" && queryID != page.ID {
+				return "", errors.New("Trino statement did not complete")
+			}
+			if page.Error != nil {
+				// Trino 484 ClusterSizeMonitor shares this error code with other
+				// resource failures. Only its zero-worker report identifies this case.
+				if page.Error.ErrorName == "GENERIC_INSUFFICIENT_RESOURCES" &&
+					strings.HasPrefix(page.Error.Message, "Insufficient active worker nodes. Waited ") &&
+					strings.HasSuffix(page.Error.Message, ", but only 0 workers are active") {
+					return "", ErrNoAvailableWorker
+				}
 				return "", errors.New("Trino statement did not complete")
 			}
 			queryID = page.ID
