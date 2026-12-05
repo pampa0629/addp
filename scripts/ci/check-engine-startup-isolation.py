@@ -46,6 +46,7 @@ RUNTIME_COMPOSE_SERVICES = {
     "pointcloud-workflow-engine",
     "document-workflow-engine",
     "supermap-workflow-engine",
+    "supermap-iserver",
     "spark-workflow-engine",
 }
 
