@@ -80,20 +80,25 @@ func (r *Repository) LockUserAuthorizationSource(ctx context.Context, principalI
 	if _, ok := r.db.Statement.ConnPool.(gorm.TxCommitter); !ok || principalID <= 0 || membershipID <= 0 || tenantID <= 0 {
 		return nil, nil, nil, commonapi.ErrBadRequest
 	}
-	lock := func() *gorm.DB {
-		return r.db.WithContext(ctx).Clauses(clause.Locking{Strength: "SHARE"})
+	query := r.db.WithContext(ctx)
+	if !database.IsOceanBase(query) {
+		query = query.Clauses(clause.Locking{Strength: "SHARE"})
 	}
 	principals, err := r.LockUserAuthorizationPrincipals(ctx, principalID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	var member TenantMembership
-	if err := lock().First(&member, membershipID).Error; err != nil {
+	if err := query.First(&member, membershipID).Error; err != nil {
 		return nil, nil, nil, wrapRepositoryError(err)
 	}
-	var tenant Tenant
-	if err := lock().First(&tenant, tenantID).Error; err != nil {
-		return nil, nil, nil, wrapRepositoryError(err)
+	// The subject slot also protects that subject's membership on OceanBase.
+	if database.IsOceanBase(query) && (member.PrincipalID != principalID || member.TenantID != tenantID) {
+		return nil, nil, nil, commonapi.ErrNotFound
 	}
-	return principals[principalID], &member, &tenant, nil
+	tenant, err := r.LockTenant(ctx, tenantID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return principals[principalID], &member, tenant, nil
 }

@@ -51,7 +51,7 @@ func TestOceanBasePrincipalAuthorizationLocks(t *testing.T) {
 	var principal, unrelated Principal
 	for _, row := range []*Principal{&principal, &unrelated} {
 		row.PrincipalType, row.Status, row.AuthorizationVersion = PrincipalTypeUser, PrincipalStatusActive, 1
-		if err := NewRepository(databases[0]).CreatePrincipal(t.Context(), row); err != nil {
+		if err := databases[0].WithContext(t.Context()).Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

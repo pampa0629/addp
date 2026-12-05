@@ -181,6 +181,7 @@ func (s *BootstrapService) Apply(ctx context.Context, input BootstrapApplyInput)
 				},
 				administrator.passwordHash,
 				now,
+				true,
 			)
 			if err != nil {
 				return err
