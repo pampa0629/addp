@@ -22,6 +22,7 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/service"
+	"github.com/addp/develop/backend/internal/trino"
 	"github.com/gin-gonic/gin"
 )
 
@@ -313,6 +314,7 @@ func (h *ExecutionHandler) ExecuteDevTask(c *gin.Context) {
 // @Failure 403 {object} models.ToolApprovalErrorResponse "审批身份无效 | Invalid approval identity"
 // @Failure 409 {object} models.ToolApprovalErrorResponse "审批状态冲突 | Approval state conflict"
 // @Failure 410 {object} models.ToolApprovalErrorResponse "审批已过期 | Approval expired"
+// @Failure 503 {object} models.ErrorResponse "trino_no_available_worker：Trino 暂无可用 Worker | No Trino workers are currently available"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.execute"]
 // @x-addp-conditional-permissions ["develop.data_read.execute","develop.data_write.execute","develop.data_ddl.execute","develop.data_external_effect.execute","develop.notebook.execute"]
@@ -423,6 +425,13 @@ func (h *ExecutionHandler) ExecuteContent(c *gin.Context) {
 		var confirmationError *service.QueryConfirmationError
 		if errors.As(err, &confirmationError) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQueryConfirmationRequired), "error_code": "query_confirmation_required"})
+			return
+		}
+		if errors.Is(err, trino.ErrNoAvailableWorker) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error":      commoni18n.T(c, developi18n.MsgTrinoNoAvailableWorker),
+				"error_code": "trino_no_available_worker",
+			})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
