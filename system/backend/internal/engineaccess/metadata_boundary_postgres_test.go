@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/addp/common/client"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	shared "github.com/addp/common/authorization"
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	commonmodels "github.com/addp/common/models"
@@ -193,15 +194,19 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 					t.Fatalf("metadata-only Grant reached content search: %+v %v", search, err)
 				}
 				mixed := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{missingTarget, target}}
-				mixedResult, err := service.CheckMetaLineageRead(ctx, credential, mixed)
+				mixedCtx, mixedTiming := ObserveMetaLineageTiming(ctx)
+				mixedResult, err := service.CheckMetaLineageRead(mixedCtx, credential, mixed)
 				if err != nil || !mixedResult.Matches(mixed) || mixedResult.Targets[0].Visible || !mixedResult.Targets[1].Visible {
 					t.Fatal("missing target poisoned a visible target or disclosed existence", err)
 				}
+				assertMetaLineageTiming(t, mixedTiming(), 1)
 				absent := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{missingTarget}}
-				missingResult, err := service.CheckMetaLineageRead(ctx, credential, absent)
+				absentCtx, absentTiming := ObserveMetaLineageTiming(ctx)
+				missingResult, err := service.CheckMetaLineageRead(absentCtx, credential, absent)
 				if err != nil || !missingResult.Matches(absent) || missingResult.Targets[0].Visible {
 					t.Fatal("missing target was not independently invisible", err)
 				}
+				assertMetaLineageTiming(t, absentTiming(), 0)
 				rows, total, err := repo.listAccountGrantRelations(ctx, tenantID, int64(engine.ID), reader.PrincipalID, 1, 100, SourceGrantFilter{})
 				if err != nil || total != 1 || len(rows) != 1 || rows[0].Inspection == nil || !rows[0].Inspection.RuleCovered {
 					t.Fatalf("metadata relation: %+v %d %v", rows, total, err)
@@ -311,4 +316,37 @@ func metadataFixtureUserToken(t *testing.T, db *gorm.DB, user userProvenance) st
 		t.Fatal("User session missing", err)
 	}
 	return session.AccessToken
+}
+
+func assertMetaLineageTiming(t *testing.T, observed slog.Attr, wantQueries int64) {
+	t.Helper()
+	fields := lineageTimingFields(observed.Value)
+	if observed.Key != "meta_lineage" || fields["rule_query_count"].Int64() != wantQueries ||
+		(fields["rule_sql_ns"].Int64() > 0) != (wantQueries > 0) || fields["meta_facts_ns"].Int64() <= 0 {
+		t.Fatalf("invalid lineage query timing: %v", observed)
+	}
+	for _, phase := range []string{"pre_meta_auth", "final_auth"} {
+		phaseFields := lineageTimingFields(fields[phase])
+		begin, wall := phaseFields["outer_transaction_begin_ns"].Int64(), phaseFields["wall_ns"].Int64()
+		if begin <= 0 || wall <= begin {
+			t.Fatalf("invalid outer transaction timing in %s: %v", phase, fields[phase])
+		}
+		iamStages := lineageTimingFields(phaseFields["iam_ns"])
+		if len(iamStages) != 7 {
+			t.Fatalf("expected only the seven existing IAM phases in %s: %v", phase, iamStages)
+		}
+		for _, stage := range []string{"session_snapshot", "role_permissions"} {
+			if duration := iamStages[stage].Int64(); duration <= 0 || duration >= wall {
+				t.Fatalf("invalid IAM phase %s in %s: %v", stage, phase, iamStages)
+			}
+		}
+	}
+}
+
+func lineageTimingFields(value slog.Value) map[string]slog.Value {
+	fields := make(map[string]slog.Value)
+	for _, field := range value.Group() {
+		fields[field.Key] = field.Value
+	}
+	return fields
 }
