@@ -237,6 +237,8 @@ func mapCapabilities(title, address string, extent iserver.Extent) []byte {
 func mapError(c *gin.Context, err error) {
 	status, key := http.StatusServiceUnavailable, "service.map.unavailable"
 	switch {
+	case errors.Is(err, service.ErrMapServiceName):
+		status, key = http.StatusBadRequest, "service.map.invalid_name"
 	case errors.Is(err, service.ErrMapDefinition), errors.Is(err, iserver.ErrConfiguration):
 		status, key = http.StatusBadRequest, "service.map.invalid_definition"
 	case errors.Is(err, service.ErrMapDenied):
