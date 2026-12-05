@@ -56,6 +56,10 @@ Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 
 
 [第三轮 Hosted 47540784130](https://github.com/pampa0629/addp/actions/runs/47540784130/job/145738362659) 固定在 `93338fb1f`。新增时序进入 Develop 执行结果，HTTP 200 响应中的执行状态为 `failed`。测试读取了公开接口隐去的原始错误正文，于该断言结束，首次表级读取、过期提交和随后两条业务结果仍需正式回执确认。Manager 旧游标与同名替换断言本轮未执行。[原始回执](https://github.com/pampa0629/addp/actions/runs/47540784130/artifacts/15943598393)
 
+[第四轮 Hosted 47546684435](https://github.com/pampa0629/addp/actions/runs/47546684435/job/145756780672) 固定在 `0f13cbfa6`。Spark Runtime 镜像构建时，Runner 无法连接现有 Python 包镜像，`filelock` 依赖安装失败。浏览器未启动。已有设施清理通过，Infra 零残留。[原始回执](https://github.com/pampa0629/addp/actions/runs/47546684435/artifacts/15945983831)
+
+[同提交复跑 Hosted 47552460062](https://github.com/pampa0629/addp/actions/runs/47552460062/job/145775045776) 仍固定在 `0f13cbfa6`，另一个 Runner 在 Spark Runtime 镜像的同一个构建步骤无法连接清华 PyPI 镜像，重复重试后安装 `filelock` 失败。浏览器未启动，三个新增断言均无实测结论。退出回执为 `result=failed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[原始回执](https://github.com/pampa0629/addp/actions/runs/47552460062/artifacts/15947995723)
+
 #### Parquet 扫描联验
 
 沿用手工 Hosted 场景 `iceberg-table-read`。同一专用 MinIO 桶内的样本包括两个同结构的独立文件、跨两个 Hive 分区的两个数据集分片，以及写入原生 Iceberg 表生成的真实数据分片。先确认物理对象存在，再通过 Gateway 发起 MinIO 整桶 deep 扫描。由同租户授权管理员读取两个引擎的完整 DataItem 清单，核对独立文件、整个分区根和 Iceberg 逻辑表的身份。合计应为 MinIO 三个 DataItem、Iceberg Catalog 一个 DataItem。
