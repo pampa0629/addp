@@ -24,6 +24,7 @@ import (
 )
 
 var (
+	ErrMapServiceName = errors.New("invalid map service name")
 	ErrMapDefinition  = errors.New("invalid map definition or unresolved source")
 	ErrMapDenied      = errors.New("map access denied")
 	ErrMapUnavailable = errors.New("map unavailable")
@@ -53,7 +54,10 @@ func (s *MapService) List(ctx context.Context, tenant uint) ([]models.MapService
 }
 
 func (s *MapService) Create(ctx context.Context, tenant uint, definition models.MapDefinition) (*models.MapService, error) {
-	if !mapServiceName.MatchString(definition.Name) || strings.TrimSpace(definition.Title) == "" || !iserver.ValidMapName(definition.MapName) {
+	if !mapServiceName.MatchString(definition.Name) {
+		return nil, ErrMapServiceName
+	}
+	if strings.TrimSpace(definition.Title) == "" || !iserver.ValidMapName(definition.MapName) {
 		return nil, ErrMapDefinition
 	}
 	row := models.MapService{TenantID: tenant, MapDefinition: definition}
