@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/repository"
@@ -70,6 +75,77 @@ func TestCaptureSupervisorStartPauseResumeStopLifecycle(t *testing.T) {
 	}
 	if err := supervisor.Stop(context.Background(), task); err != nil {
 		t.Fatalf("second Stop() error = %v", err)
+	}
+}
+
+func TestGuardedPostgresResumePublishesRunningBeforeApplyClaim(t *testing.T) {
+	resource := &models.CaptureResource{
+		ID: 11, TenantID: 2, TaskID: 3, Generation: 1, ResourceVersion: 1,
+		SourceType: models.CaptureSourcePostgreSQL, SourceConnectionFingerprint: "fingerprint",
+		SourcePrincipalID: 4, SourceMembershipID: 5, SourceDefinitionHash: "definition",
+		ConnectorName: "capture", ConnectorStatus: "FAILED", ConnectorError: "authorization expired",
+		Status: models.CaptureStatusFailed, TopicCreated: true, ConnectorCreated: true,
+	}
+	binding := client.CDCSourceBinding{TenantID: 2, TaskID: 3, ApplyIdentity: "apply", DefinitionHash: "definition",
+		Source: client.CDCCaptureSource{CaptureID: 11, Generation: 1, Fingerprint: "fingerprint",
+			Subject: client.CDCCaptureSubject{PrincipalID: 4, MembershipID: 5, DefinitionHash: "definition"}}}
+	digest, err := binding.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restarted atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /addp/cdc-source/" + digest + "/activate":
+			_, _ = fmt.Fprint(w, `{"challenge":"fixture"}`)
+		case "POST /addp/cdc-source/" + digest + "/assertion":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /connectors/capture/config":
+			_, _ = fmt.Fprintf(w, `{"driver.socketFactoryArg":%q}`, digest)
+		case "PUT /connectors/capture/config":
+			_, _ = fmt.Fprint(w, `{}`)
+		case "POST /connectors/capture/restart":
+			restarted.Store(true)
+			w.WriteHeader(http.StatusAccepted)
+		case "GET /connectors/capture/status":
+			state := "FAILED"
+			if restarted.Load() {
+				state = "RUNNING"
+			}
+			_, _ = fmt.Fprintf(w, `{"connector":{"state":"RUNNING"},"tasks":[{"state":%q}]}`, state)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	connect, err := NewConnectClient(server.URL, "", "", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeCaptureStore{resource: resource}
+	s, err := NewSupervisor(store, fakePlanResolver{plan: &CapturePlan{SourceType: models.CaptureSourcePostgreSQL}},
+		connect, &fakeTopicControl{}, &fakeSourceResources{}, SupervisorConfig{
+			TopicRetention: time.Hour, TopicReplication: 1, ProvisioningTimeout: time.Second,
+			StatusPollInterval: time.Millisecond, MonitorInterval: time.Second, SourceProbeTimeout: time.Second,
+			ReadSourceLeaseBinding: func(context.Context, uint, uint) (*client.CDCSourceBinding, error) { return &binding, nil },
+			IssueSourceLease: func(context.Context, uint, uint, client.CDCSourceLeaseRequest) (*client.CDCSourceLease, error) {
+				return &client.CDCSourceLease{Assertion: "fixture"}, nil
+			},
+		}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Resume(t.Context(), &models.TransferTask{ID: 3, TenantID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.GetLatest(t.Context(), 3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restarted.Load() || stored.Status != models.CaptureStatusRunning || stored.ConnectorStatus != "RUNNING" ||
+		stored.ConnectorError != "" || stored.SourceStatus != "ONLINE" || stored.ID != 11 || stored.Generation != 1 {
+		t.Fatalf("Worker would claim before the existing capture was running: %+v", stored)
 	}
 }
 
