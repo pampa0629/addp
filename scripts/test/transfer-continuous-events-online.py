@@ -71,7 +71,7 @@ OWNER_OUTAGE_CHECKS = ['previously_readable', 'event_transport_failure_isolated'
                        'recovered_authorized_reads', 'no_samples']
 PHASES = {'preflight', 'source_scan', 'source_catalog', 'kafka_initial', 'kafka_visibility', 'kafka_browser', 'worker_recovery',
           'kafka_record_failure', 'owner_unavailable', 'reader_revocation', 'kafka_hard_delete', 'kafka_graceful',
-          'cdc_initial', 'cdc_owner_outage', 'cdc_grant_expiry', 'cdc_grant_connect_restart', 'cdc_grant_reauthorize', 'cdc_system_outage',
+          'cdc_initial', 'cdc_owner_outage', 'cdc_grant_expiry', 'cdc_grant_connect_restart', 'cdc_grant_reauthorize', 'cdc_system_outage', 'cdc_grant_revocation',
           'cdc_mutation', 'cdc_monitor_initial', 'cdc_pause', 'cdc_buffer_growth', 'cdc_monitor_resume',
           'cdc_approval', 'cdc_resume', 'cdc_risk', 'cdc_stop', 'scheduled_create', 'scheduled_admission',
           'scheduled_pause', 'scheduled_completion', 'scheduled_scan', 'scheduled_result', 'cleanup', 'deleted_history'}
@@ -2496,6 +2496,11 @@ def failure_diagnostic(phase, error):
                'System is unavailable before fault injection': 'cdc_system_unavailable_before_injection',
                'System remained reachable after fault injection': 'cdc_system_reachable_after_injection',
                'the fault affected more than System or a renewal succeeded during the outage': 'cdc_source_outage_observation_mismatch',
+               'source did not close on the explicit renewal refusal before its live lease expired': 'cdc_source_explicit_denial_not_closed',
+               'post-disconnect transaction appeared before explicit recovery': 'cdc_source_post_disconnect_transaction_leaked',
+               'exact source Grant revocation receipt missing': 'cdc_source_revocation_receipt_missing',
+               'revocation fixture would overlap the existing lease or Grant expiry': 'cdc_source_revocation_overlaps_cutoff',
+               'PostgreSQL disconnected before the scheduled cutoff window': 'cdc_source_disconnected_before_cutoff',
                'PostgreSQL disconnect missed the signed source cutoff': 'cdc_grant_disconnect_outside_deadline',
                'unauthorized recovery changed the replication session, position or target': 'cdc_grant_restart_advanced',
                'reauthorization replaced the capture generation': 'cdc_grant_capture_replaced',
@@ -2826,8 +2831,10 @@ COMMIT;
 
 
 def verify_postgres_source_lease(client, tenant, pg, create, launch, mutate, phase,
-                                 grant_source, revoke_sources, report, checkpoint, *, system_outage):
-    expiry = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=600 if system_outage else 120)
+                                 grant_source, revoke_sources, report, checkpoint, *, continuous_case):
+    system_outage = continuous_case == 'pg-source-system-outage'
+    grant_revocation = continuous_case == 'pg-source-grant-revocation'
+    expiry = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=600 if system_outage or grant_revocation else 120)
     grant_source(['continuous_source'], expiry)
     task = create('cdc')
     path = f'{OWNER}/task-definitions/{task}'
@@ -2919,7 +2926,7 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
             'original physical replication session is missing')
     require(cdc_broker_partition(binding['topic'])['high_watermark'] == initial[0],
             'original position is behind the capture topic')
-    proof_name = 'postgres_source_system_outage' if system_outage else 'postgres_source_grant_expiry'
+    proof_name = continuous_case.replace('pg-', 'postgres-', 1).replace('-', '_')
     evidence = report[proof_name] = {
         'source_commit': os.environ['GITHUB_SHA'], 'task_id': task, 'generation': 1,
         'initial_execution': execution, 'grant_expires_at': expiry.isoformat(),
@@ -2927,110 +2934,177 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         'initial_target_rows_verified': True,
     }
     checkpoint()
-    connect = cdc_connect_container()
-    previous_start = connect_started(connect)
-    controller, controller_state = platform_state('transfer-backend', 'ADDP_ONLINE_CDC_CONTROL_ID')
-    require(not controller_state['Paused'], 'Hosted Transfer control process is not available')
-    if system_outage:
-        phase('cdc_system_outage')
-        system, state = platform_state('system-backend', 'ADDP_ONLINE_CDC_SYSTEM_ID')
-        require(not state['Paused'] and system_ready(), 'System is unavailable before fault injection')
-        previous_renewal = until(last_renewal)
+    def elapsed_ms(end, start):
+        return round((end - start).total_seconds() * 1000)
 
-        def new_renewal():
-            current = last_renewal()
-            return current if current is not None and current['checked_at'] > previous_renewal['checked_at'] else None
-
-        until(new_renewal, timeout=30)
-        paused_process = system
-    else:
-        phase('cdc_grant_expiry')
-        # Leave only Connect able to end the live receiver at the earlier Grant expiry.
-        remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
-        require(remaining > 12, 'source Grant expired before the physical baseline was ready')
-        time.sleep(remaining - 12)
-        paused_process = controller
-    subprocess.run(['docker', 'pause', paused_process], check=True, capture_output=True, timeout=10)
-    pause_observed_at = datetime.now(timezone.utc)
-    try:
-        renewal = last_renewal()
-        require(renewal is not None and cdc_source_session(binding) == ('active', original),
-                'original session or successful System renewal is missing at fault injection')
-        deadline = renewal['expires_at']
-        evidence.update(last_successful_system_renewal_completed_at=renewal['completed_at'].isoformat(),
-                        signed_checked_at=renewal['checked_at'].isoformat(), signed_cutoff_at=deadline.isoformat())
-        if system_outage:
-            evidence['system_pause_observed_at'] = pause_observed_at.isoformat()
-        checkpoint()
-        require(renewal['checked_at'] <= renewal['completed_at'] <= pause_observed_at < deadline,
-                'last successful System renewal is outside the live session window')
-        if system_outage:
-            # System caps the lease at 60 seconds from the start of verification and signs the completion time.
-            require(timedelta(0) < deadline - renewal['checked_at'] <= timedelta(seconds=60)
-                    and expiry > deadline + timedelta(minutes=2),
-                    'signed lease exceeds the 60-second limit or the source Grant is about to expire')
-            require(not system_ready(), 'System remained reachable after fault injection')
-        else:
-            require(deadline == expiry, 'System renewal did not shorten the lease to the Grant expiry')
-
-        if system_outage:
-            time.sleep(max(0, (deadline - datetime.now(timezone.utc)).total_seconds() - 8))
-            require(cdc_source_session(binding) == ('active', original)
-                    and not system_ready(), 'source did not keep its original session during the valid lease')
-            evidence['original_session_active_during_outage_at'] = datetime.now(timezone.utc).isoformat()
-            checkpoint()
-
+    def observe_disconnect(deadline, *, timeout):
         def disconnected():
             state, _ = cdc_source_session(binding)
-            require(state != 'binding_absent', 'source slot or publication disappeared at expiry')
+            require(state != 'binding_absent', 'source slot or publication disappeared at cutoff')
             if state != 'inactive':
                 return None
             return next((stamp for stamp, kind, pid in replication_facts()
                          if kind == 'disconnect' and pid == original[0]), None)
 
-        disconnected_at = until(disconnected, timeout=20)
-        delta = (disconnected_at - deadline).total_seconds()
-        require(-2.5 <= delta <= 0, 'PostgreSQL disconnect missed the signed source cutoff')
+        disconnected_at = until(disconnected, timeout=timeout)
+        require(disconnected_at <= deadline, 'PostgreSQL disconnect missed the signed source cutoff')
         closed = cdc_source_observation(binding)
         require(closed['slot_count'] == closed['publication_count'] == 1
                 and re.fullmatch(r'[0-9A-F]+/[0-9A-F]+', closed['confirmed_flush_lsn'] or ''),
-                'capture expiry did not preserve the source resources and acknowledged WAL position')
-        evidence.update(disconnected_at=disconnected_at.isoformat(), disconnect_from_signed_cutoff_ms=round(1000 * delta),
+                'capture cutoff did not preserve the source resources and acknowledged WAL position')
+        evidence.update(disconnected_at=disconnected_at.isoformat(),
+                        disconnect_from_signed_cutoff_ms=elapsed_ms(disconnected_at, deadline),
                         original_slot_retained=True, expired_confirmed_flush_lsn=closed['confirmed_flush_lsn'])
-        if system_outage:
-            _, live_controller = platform_state('transfer-backend', 'ADDP_ONLINE_CDC_CONTROL_ID')
-            require(not system_ready() and last_renewal() == renewal
-                    and platform_state('system-backend', 'ADDP_ONLINE_CDC_SYSTEM_ID')[1]['Paused']
-                    and not live_controller['Paused'] and live_controller['StartedAt'] == controller_state['StartedAt']
-                    and connect_started(connect) == previous_start,
-                    'the fault affected more than System or a renewal succeeded during the outage')
-            evidence.update(system_unavailable_at_source_cutoff=True, transfer_and_connect_running=True,
-                            disconnect_after_check_ms=round(1000 * (disconnected_at - renewal['checked_at']).total_seconds()))
-        else:
-            evidence.update(disconnect_from_expiry_ms=round(1000 * delta), control_frozen_during_expiry=True)
+        checkpoint()
+        return disconnected_at, closed
+
+    connect = cdc_connect_container()
+    previous_start = connect_started(connect)
+    controller, controller_state = platform_state('transfer-backend', 'ADDP_ONLINE_CDC_CONTROL_ID')
+    require(not controller_state['Paused'], 'Hosted Transfer control process is not available')
+    if grant_revocation:
+        phase('cdc_grant_revocation')
+        require(system_ready() and cdc_source_session(binding) == ('active', original),
+                'System and the original source session must be active before revocation')
+        renewal = until(last_renewal)
+        deadline = renewal['expires_at']
+        require(deadline - datetime.now(timezone.utc) > timedelta(seconds=30) and expiry > deadline,
+                'revocation fixture would overlap the existing lease or Grant expiry')
+        evidence.update(signed_checked_at=renewal['checked_at'].isoformat(), signed_cutoff_at=deadline.isoformat())
+        receipts = revoke_sources()
+        require(len(receipts) == 1 and receipts[0].get('revoked_at'), 'exact source Grant revocation receipt missing')
+        revoked_at = datetime.fromisoformat(receipts[0]['revoked_at'])
+        evidence['grant_revoked_at'] = revoked_at.isoformat()
         checkpoint()
 
+        disconnected_at, closed = observe_disconnect(deadline, timeout=20)
+
+        def close_receipt():
+            result = subprocess.run(['docker', 'logs', '--since', revoked_at.isoformat(), controller],
+                                    capture_output=True, text=True, check=True, timeout=10)
+            for line in (result.stdout + result.stderr).splitlines():
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                if (entry.get('msg'), entry.get('tenant_id'), entry.get('task_id'), entry.get('generation')) == (
+                        'CDC source close acknowledged after authorization denial', tenant, task, 1):
+                    return datetime.fromisoformat(entry['denied_at']), datetime.fromisoformat(entry['time'])
+            return None
+
+        denied_at, acknowledged_at = until(close_receipt, timeout=10)
+        def denial_audit_stamp():
+            return platform.sql("""BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s';
+SELECT min(created_at) FROM system.audit_logs
+WHERE tenant_id=:'tenant'::bigint AND resource_path=:'path' AND created_at >= :'revoked_at'::timestamptz
+ AND event_name='http.request.completed' AND http_method='POST' AND http_status=403;
+COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
+            variables={'tenant': tenant, 'path': f'/api/v1/system/runtime/cdc-tasks/{task}/source-lease',
+                       'revoked_at': revoked_at.isoformat()})
+        denied_audit = until(denial_audit_stamp, timeout=10)
+        evidence.update(system_denial_receipt_at=denied_at.isoformat(), receiver_close_acknowledged_at=acknowledged_at.isoformat(),
+                        revocation_to_denial_ms=elapsed_ms(denied_at, revoked_at),
+                        denial_to_disconnect_ms=elapsed_ms(disconnected_at, denied_at),
+                        system_denial_audit_completed_at=denied_audit)
+        checkpoint()
+        require(bool(denied_audit) and system_ready() and revoked_at <= denied_at <= acknowledged_at < deadline
+                and denied_at - timedelta(milliseconds=1) <= disconnected_at < deadline - timedelta(seconds=10)
+                and connect_started(connect) == previous_start,
+                'source did not close on the explicit renewal refusal before its live lease expired')
         require(physical('mutate-cdc'), 'exclusive PostgreSQL mutation failed')
-        if not system_outage:
-            phase('cdc_grant_connect_restart')
-            subprocess.run(['docker', 'restart', '--time', '10', connect], check=True, capture_output=True, timeout=30)
-            current_start = connect_started(connect)
-            require(current_start != previous_start and cdc_connect_container() == connect,
-                    'owned Connect process did not restart')
-            evidence['connect_restarted_at'] = current_start
+        evidence['post_disconnect_transaction_written'] = True
+        checkpoint()
+    else:
+        if system_outage:
+            phase('cdc_system_outage')
+            system, state = platform_state('system-backend', 'ADDP_ONLINE_CDC_SYSTEM_ID')
+            require(not state['Paused'] and system_ready(), 'System is unavailable before fault injection')
+            previous_renewal = until(last_renewal)
+
+            def new_renewal():
+                current = last_renewal()
+                return current if current is not None and current['checked_at'] > previous_renewal['checked_at'] else None
+
+            until(new_renewal, timeout=30)
+            paused_process = system
+        else:
+            phase('cdc_grant_expiry')
+            # Leave only Connect able to end the live receiver at the earlier Grant expiry.
+            remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
+            require(remaining > 12, 'source Grant expired before the physical baseline was ready')
+            time.sleep(remaining - 12)
+            paused_process = controller
+        subprocess.run(['docker', 'pause', paused_process], check=True, capture_output=True, timeout=10)
+        pause_observed_at = datetime.now(timezone.utc)
+        try:
+            renewal = last_renewal()
+            require(renewal is not None and cdc_source_session(binding) == ('active', original),
+                    'original session or successful System renewal is missing at fault injection')
+            deadline = renewal['expires_at']
+            evidence.update(last_successful_system_renewal_completed_at=renewal['completed_at'].isoformat(),
+                            signed_checked_at=renewal['checked_at'].isoformat(), signed_cutoff_at=deadline.isoformat())
+            if system_outage:
+                evidence['system_pause_observed_at'] = pause_observed_at.isoformat()
+            checkpoint()
+            require(renewal['checked_at'] <= renewal['completed_at'] <= pause_observed_at < deadline,
+                    'last successful System renewal is outside the live session window')
+            if system_outage:
+                # System caps the lease at 60 seconds from the start of verification and signs the completion time.
+                require(timedelta(0) < deadline - renewal['checked_at'] <= timedelta(seconds=60)
+                        and expiry > deadline + timedelta(minutes=2),
+                        'signed lease exceeds the 60-second limit or the source Grant is about to expire')
+                require(not system_ready(), 'System remained reachable after fault injection')
+            else:
+                require(deadline == expiry, 'System renewal did not shorten the lease to the Grant expiry')
+
+            if system_outage:
+                time.sleep(max(0, (deadline - datetime.now(timezone.utc)).total_seconds() - 8))
+                require(cdc_source_session(binding) == ('active', original)
+                        and not system_ready(), 'source did not keep its original session during the valid lease')
+                evidence['original_session_active_during_outage_at'] = datetime.now(timezone.utc).isoformat()
+                checkpoint()
+
+            disconnected_at, closed = observe_disconnect(deadline, timeout=20)
+            require(deadline - disconnected_at <= timedelta(seconds=2.5),
+                    'PostgreSQL disconnected before the scheduled cutoff window')
+            if system_outage:
+                _, live_controller = platform_state('transfer-backend', 'ADDP_ONLINE_CDC_CONTROL_ID')
+                require(not system_ready() and last_renewal() == renewal
+                        and platform_state('system-backend', 'ADDP_ONLINE_CDC_SYSTEM_ID')[1]['Paused']
+                        and not live_controller['Paused'] and live_controller['StartedAt'] == controller_state['StartedAt']
+                        and connect_started(connect) == previous_start,
+                        'the fault affected more than System or a renewal succeeded during the outage')
+                evidence.update(system_unavailable_at_source_cutoff=True, transfer_and_connect_running=True,
+                                disconnect_after_check_ms=elapsed_ms(disconnected_at, renewal['checked_at']))
+            else:
+                evidence.update(disconnect_from_expiry_ms=elapsed_ms(disconnected_at, deadline),
+                                control_frozen_during_expiry=True)
             checkpoint()
 
-            def receiver_refused():
-                ready = subprocess.run(['docker', 'inspect', '-f', '{{.State.Health.Status}}', connect],
-                                       capture_output=True, text=True, check=True, timeout=10)
-                if ready.stdout.strip() != 'healthy':
-                    return False
-                logs = subprocess.run(['docker', 'logs', '--since', current_start, connect],
-                                      capture_output=True, text=True, check=True, timeout=10)
-                return 'No live authorization for this CDC source' in logs.stdout + logs.stderr
-            until(receiver_refused, timeout=150)
-    finally:
-        subprocess.run(['docker', 'unpause', paused_process], check=True, capture_output=True, timeout=10)
+            require(physical('mutate-cdc'), 'exclusive PostgreSQL mutation failed')
+            if not system_outage:
+                phase('cdc_grant_connect_restart')
+                subprocess.run(['docker', 'restart', '--time', '10', connect], check=True, capture_output=True, timeout=30)
+                current_start = connect_started(connect)
+                require(current_start != previous_start and cdc_connect_container() == connect,
+                        'owned Connect process did not restart')
+                evidence['connect_restarted_at'] = current_start
+                checkpoint()
+
+                def receiver_refused():
+                    ready = subprocess.run(['docker', 'inspect', '-f', '{{.State.Health.Status}}', connect],
+                                           capture_output=True, text=True, check=True, timeout=10)
+                    if ready.stdout.strip() != 'healthy':
+                        return False
+                    logs = subprocess.run(['docker', 'logs', '--since', current_start, connect],
+                                          capture_output=True, text=True, check=True, timeout=10)
+                    return 'No live authorization for this CDC source' in logs.stdout + logs.stderr
+                until(receiver_refused, timeout=150)
+        finally:
+            subprocess.run(['docker', 'unpause', paused_process], check=True, capture_output=True, timeout=10)
 
     if system_outage:
         until(system_ready)
@@ -3050,14 +3124,27 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
     if system_outage:
         evidence['source_start_count_before_explicit_recovery'] = 0
     else:
-        evidence.update(restart_receiver_denied=True, restart_slot_start_count=0)
+        if not grant_revocation:
+            evidence.update(restart_receiver_denied=True, restart_slot_start_count=0)
         mutate(client, path + '/resume', expected=(403,))
         mutate(client, path + '/cdc-source-authorization', expected=(403,), method='PUT')
-        revoke_sources()  # A revoke attempt on the expired Grant must return the specific expiry conflict.
+        if not grant_revocation:
+            revoke_sources()  # A revoke attempt on the expired Grant must return the specific expiry conflict.
         require(cdc_source_session(binding) == ('inactive', None)
                 and not any(kind == 'start' and stamp >= disconnected_at for stamp, kind, _ in replication_facts()),
                 'denied recovery reconnected to the source')
-        evidence['expired_grant_denied_resume'] = True
+        if grant_revocation:
+            # Cross two background renewal ticks after the post-disconnect transaction.
+            time.sleep(7)
+            require(cdc_source_session(binding) == ('inactive', None)
+                    and not any(kind == 'start' and stamp >= disconnected_at for stamp, kind, _ in replication_facts())
+                    and cdc_broker_partition(binding['topic'])['high_watermark'] == initial[0]
+                    and positions() == initial and physical('verify-cdc-initial'),
+                    'post-disconnect transaction appeared before explicit recovery')
+            evidence.update(revoked_grant_denied_resume=True, source_start_count_before_explicit_recovery=0,
+                            post_disconnect_transaction_absent_before_recovery=True)
+        else:
+            evidence['expired_grant_denied_resume'] = True
         grant_source(['continuous_source'])
     checkpoint()
 
@@ -3096,8 +3183,11 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         evidence['original_source_grant_remained_valid'] = True
     checkpoint()
     evidence['resumed_confirmed_flush_lsn'] = until(advanced_wal)
-    report['checks'].append('postgres_source_system_outage_cutoff_and_same_position_resume' if system_outage
-                            else 'postgres_source_grant_expiry_restart_denial_and_same_position_resume')
+    report['checks'].append({
+        'pg-source-grant-expiry': 'postgres_source_grant_expiry_restart_denial_and_same_position_resume',
+        'pg-source-system-outage': 'postgres_source_system_outage_cutoff_and_same_position_resume',
+        'pg-source-grant-revocation': 'postgres_source_grant_revocation_cutoff_and_same_position_resume',
+    }[continuous_case])
     checkpoint()
 
 
@@ -3412,6 +3502,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             on_pending=remember, expires_at=expires_at)
 
     def revoke_sources():
+        receipts = []
         for engine, request_id, _, deadline in list(source_grants):
             expired = deadline is not None and datetime.now(timezone.utc) >= deadline
             expected = (409,) if expired else (200, 404)
@@ -3421,6 +3512,8 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
                 require(receipt.get('error_code') == 'engine_access_grant_expired',
                         'timed source Grant cleanup did not confirm natural expiry')
             source_grants[:] = [entry for entry in source_grants if entry[1] != request_id]
+            receipts.append(receipt)
+        return receipts
 
     def phase(name):
         require(name in PHASES, 'invalid continuous acceptance phase')
@@ -3499,11 +3592,11 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
                                    revoke_sources, lambda expires_at=None: grant_source(['continuous_source'], expires_at))
             phase('cleanup')
             return
-        if continuous_case in {'pg-source-grant-expiry', 'pg-source-system-outage'}:
+        if continuous_case in {'pg-source-grant-expiry', 'pg-source-system-outage', 'pg-source-grant-revocation'}:
             phase('cdc_initial')
             verify_postgres_source_lease(client, tenant, pg, create, launch, mutate, phase, grant_source,
                                          revoke_sources, report, checkpoint,
-                                         system_outage=continuous_case == 'pg-source-system-outage')
+                                         continuous_case=continuous_case)
             phase('cleanup')
             return
         phase('source_catalog')
@@ -3929,7 +4022,7 @@ def main():
         require(os.environ.get('ADDP_ONLINE_TEST') == '1', 'standard Online entrypoint required')
         tenant = int(os.environ['ADDP_ONLINE_TEST_TENANT_ID'])
         case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
-        require(case in {'full', 'infra-broker-providers', 'infra-broker-graceful-stop', 'infra-broker-dlq', 'mysql-target', 'pg-source-grant-expiry', 'pg-source-system-outage'},
+        require(case in {'full', 'infra-broker-providers', 'infra-broker-graceful-stop', 'infra-broker-dlq', 'mysql-target', 'pg-source-grant-expiry', 'pg-source-system-outage', 'pg-source-grant-revocation'},
                 'unknown continuous acceptance case')
         needs_business_kafka = case in {'full', 'infra-broker-dlq'}
         pg = int(os.environ['ADDP_ONLINE_CONTINUOUS_PG_ENGINE_ID'])
