@@ -77,6 +77,13 @@ func TestMapPublicationAndCurrentAuthorization(t *testing.T) {
 	const draft = `{"name":"china","title":"China","serving_engine_id":8,"workspace_item_id":9,"map_name":"China"}`
 	const publisherToken = "addp_at_publisher"
 	const endpoint = "/wms/china"
+	for _, name := range []string{"", "iserver服务测试", "China", "1china", "map_1", strings.Repeat("a", 64)} {
+		body := strings.Replace(draft, `"china"`, `"`+name+`"`, 1)
+		resp := call("POST", "/api/v1/service/maps", publisherToken, body, 400)
+		if !strings.Contains(resp.Body.String(), "服务名称") {
+			t.Fatalf("incorrect error for service name %q: %s", name, resp.Body.String())
+		}
+	}
 	call("POST", "/api/v1/service/maps", publisherToken, draft, 201)
 	call("POST", "/api/v1/service/maps/1/publish", "addp_at_viewer", "", 403)
 	query := "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=map&STYLES=&SRS=EPSG:4326&BBOX=114,38,119,42&WIDTH=2&HEIGHT=3&FORMAT=image/png"

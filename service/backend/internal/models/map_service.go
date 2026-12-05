@@ -3,7 +3,7 @@ package models
 import "github.com/addp/common/engine/plugin"
 
 type MapDefinition struct {
-	Name            string `gorm:"size:63;not null;uniqueIndex" json:"name" binding:"required"`
+	Name            string `gorm:"size:63;not null;uniqueIndex" json:"name" validate:"required"`
 	Title           string `gorm:"size:200;not null" json:"title" binding:"required,max=200"`
 	ServingEngineID uint   `gorm:"not null" json:"serving_engine_id" binding:"required"`
 	WorkspaceItemID uint   `gorm:"not null" json:"workspace_item_id" binding:"required"`
