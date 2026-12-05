@@ -9,9 +9,11 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/authorization/authtest"
+	"github.com/addp/common/client"
 	"github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/repository"
+	"github.com/google/uuid"
 )
 
 type cdcApprovalScopeFixture struct {
@@ -109,6 +111,58 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 	if err := repo.WithCDCTargetWrite(ctx, &task, 20, write); err != nil || calls != 1 {
 		t.Fatalf("approved batch: %v calls=%d", err, calls)
 	}
+	if err := db.Model(&task).Update("desired_state", models.TaskDesiredStateRunning).Error; err != nil {
+		t.Fatal(err)
+	}
+	claim := client.CDCApplyClaim{ExecutionID: uuid.NewString(), ClaimProof: uuid.NewString()}
+	item := execution.TaskExecution{
+		ExecutionID: claim.ExecutionID, TenantID: int(task.TenantID), Module: execution.ModuleTransfer,
+		TaskType: execution.TaskTypeSync, SourceTaskID: execution.NewSourceTaskIDFromUint(task.ID),
+		ExecutionBoundary: execution.ExecutionBoundaryContinuous, Status: execution.ExecutionStatusRunning,
+		TriggerType: "manual", Source: execution.ModuleTransfer,
+	}
+	if err := db.Create(&item).Error; err != nil {
+		t.Fatal(err)
+	}
+	hash := repository.RuntimeClaimProofHash(claim.ClaimProof)
+	lease := models.RuntimeLease{TaskID: task.ID, ExecutionID: claim.ExecutionID, OwnerInstanceID: "worker",
+		LeaseUntil: until, HeartbeatAt: started, ClaimedAt: started, FencingToken: 1, ClaimProofHash: &hash}
+	if err := db.Create(&lease).Error; err != nil {
+		t.Fatal(err)
+	}
+	claimRead := func(input client.CDCApplyClaim, want bool) {
+		t.Helper()
+		got, err := s.ReadClaimedCDCTarget(ctx, task.TenantID, task.ID, input)
+		if !want {
+			if got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("invalid claim returned %v, %v", got, err)
+			}
+			return
+		}
+		if err != nil || got == nil || got.Table != review.Target.TableName || got.Revision != review.Approval.Revision {
+			t.Fatalf("claimed target %v, %v", got, err)
+		}
+	}
+	claimRead(claim, true)
+	claimRead(client.CDCApplyClaim{ExecutionID: claim.ExecutionID, ClaimProof: uuid.NewString()}, false)
+	claimRead(client.CDCApplyClaim{ExecutionID: uuid.NewString(), ClaimProof: claim.ClaimProof}, false)
+	if err := db.Model(&lease).Update("lease_until", started).Error; err != nil {
+		t.Fatal(err)
+	}
+	claimRead(claim, false)
+	if err := db.Model(&lease).Update("lease_until", until).Error; err != nil {
+		t.Fatal(err)
+	}
+	newProof := uuid.NewString()
+	if err := db.Model(&lease).Updates(map[string]any{
+		"claim_proof_hash": repository.RuntimeClaimProofHash(newProof),
+		"fencing_token":    2,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	claimRead(claim, false)
+	claim.ClaimProof = newProof
+	claimRead(claim, true)
 	decision.Decision = "revoke"
 	decision.ExpiresAt = nil
 	decision.ReviewedRevision = review.Approval.Revision
@@ -117,6 +171,7 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 		t.Fatalf("revoke: %+v %v", review, err)
 	}
 	ownerRead(false)
+	claimRead(claim, false)
 	if err := repo.WithCDCTargetWrite(ctx, &task, 20, write); !errors.Is(err, commonapi.ErrForbidden) || calls != 1 {
 		t.Fatalf("after revocation: %v writes=%d", err, calls)
 	}
@@ -127,6 +182,7 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 		t.Fatalf("expired: %v writes=%d", err, calls)
 	}
 	ownerRead(false)
+	claimRead(claim, false)
 }
 
 func TestRunningCDCSourceIsIndependentOfTargetApproval(t *testing.T) {

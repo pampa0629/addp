@@ -1408,6 +1408,101 @@
                 ]
             }
         },
+        "/runtime/tasks/{id}/cdc-target/apply-claim-check": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "System 核验当前执行租约及目标写批准 | System checks the active execution lease and target write approval",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Task Approval"
+                ],
+                "summary": "回查领取中的 CDC 任务目标 | Read the target of a claimed CDC task",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "执行与领取凭据 | Execution and claim proof",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCApplyClaim"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.ApprovedCDCTarget"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "transfer.cdc_target.read"
+                ]
+            }
+        },
         "/settings/continuous-policy": {
             "get": {
                 "security": [
@@ -3956,6 +4051,21 @@
                 },
                 "tenant_id": {
                     "type": "integer"
+                }
+            }
+        },
+        "client.CDCApplyClaim": {
+            "type": "object",
+            "required": [
+                "claim_proof",
+                "execution_id"
+            ],
+            "properties": {
+                "claim_proof": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
                 }
             }
         },

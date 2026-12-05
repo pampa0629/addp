@@ -49,6 +49,15 @@ Replay 使用独立 bounded execution 和 execution-scoped apply identity。原 
 
 捕获准入、协议拒绝及漂移阻塞沿[CDC 正式契约](../spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)和[数据库 CDC 语义](../../transfer/docs/transfer-任务语义与同步模式.md#63-数据库-cdc)。
 
+### CDC 数据 Worker 的目标连接
+
+已确认按任务发放目标连接。Transfer Backend 维护任务定义和逐表写批准。持续 Worker 使用独立机器身份向 System 申请已领取任务的目标连接。System 回查 Transfer 的当前执行和批准，按批准中的引擎版本及精确业务表选择连接。
+
+- 申请绑定租户、任务、当前 execution 和该次领取产生的租约凭据。Transfer 从持久状态核验运行状态和租约截止，使用数据库时钟检查逐表批准，同时回查任务定义摘要、应用身份、目标表、批准修订和引擎版本。运行观测中的实例 ID 和 fencing token 可用于识别领取代次，租约凭据只在领取和凭据发放链路传递。
+- System 只对持续 Worker 的专用权限开放发放入口。缺少租约、批准已经撤销或到期、任务绑定或引擎版本变化、事实无法确认时，返回拒绝或不可用。发放响应禁用缓存，响应内容不进入日志。目标库登记和结构变更审批身份由各自的进程保管。
+- Worker 在目标写入事务之外取得连接，避免持有 Transfer 任务锁时经 System 回查同一任务。准备目标和每批应用仍按当前批准、引擎版本和 Provider 的目标表归属检查执行。批准失效时停止后续业务写入和未提交批次的位点推进。
+- 验证依次覆盖授权契约与发布配置、System 和 Transfer 单元门禁、实库租约和批准复核。需复验首次领取、恢复及旧领取被接管，确认无批准、过期、撤销、错表或错引擎版本时无凭据响应、无目标连接和无位点推进。业务 Kafka 任务的来源和目标授权规则落实后，再统一删除持续 Worker 的通用引擎凭据读取权。
+
 ## 四、Continuous 运行时与观测
 
 | 待评估能力 | 现有边界与实施前置 |
