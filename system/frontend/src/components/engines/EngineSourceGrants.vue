@@ -129,7 +129,7 @@ import { iamAPI } from '../../api/iam'
 import { useAuthStore } from '../../store/auth'
 import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget } from '../../utils/engineApprovalCatalog'
 import { captureIndependentGrant } from '../../utils/independentGrant'
-import { observeNativeApprovalBinding } from '@common-ui'
+import { readNativeApprovalFacts } from '@common-ui'
 import TenantMemberSelect from '../iam/TenantMemberSelect.vue'
 import EngineGrantRecipient from './EngineGrantRecipient.vue'
 
@@ -289,7 +289,12 @@ async function create() {
   try {
     const recovering = !!attempt.value
     const captured = attempt.value || await Promise.all(props.requirements.map(async requirement => {
-      const binding = typeof requirement.node_recursive === 'boolean' ? null : await observeNativeApprovalBinding(requirement.catalog_path, enginesAPI.getAuthorizationFacts)
+      let binding = null
+      if (typeof requirement.node_recursive !== 'boolean') {
+        const observed = await readNativeApprovalFacts(requirement.catalog_path, enginesAPI.getAuthorizationFacts)
+        if (observed.state !== 'complete') throw new Error('invalidDataItemBoundary')
+        binding = form.action === 'read' && props.engine.engine_type === 'minio' && observed.readBinding ? observed.readBinding : observed.binding
+      }
       return captureIndependentGrant(props.engine.id, { ...requirement, binding }, form, candidates.value)
     }))
     if (epoch !== generation || !props.authorizationReady || !canCreate.value) return

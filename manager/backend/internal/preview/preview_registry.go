@@ -33,6 +33,7 @@ type PreparedPreviewExecutor func(context.Context, plugin.EnginePlugin, plugin.P
 
 // PreviewRequest 包含生成预览所需的上下文信息。
 type PreviewRequest struct {
+	parquetDatasetRoot  *plugin.EngineCatalogPath
 	TrajectorySelection *models.TrajectorySelection
 	CheckTrajectoryRead func() error
 	// CheckTableSchema validates live native-table facts before reading rows.

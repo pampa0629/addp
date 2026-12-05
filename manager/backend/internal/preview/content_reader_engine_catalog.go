@@ -4,9 +4,11 @@ import (
 	"context"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/addp/common/contentio"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
 	commonJSON "github.com/addp/common/jsonmap"
@@ -81,6 +83,52 @@ func (r *objectCatalogContentReader) objectKey(path string) string {
 		return strings.TrimPrefix(path, bucket+"/")
 	}
 	return path
+}
+
+// Keep the listed paths in full bucket/key form so a prefix with the same
+// name as its bucket cannot be stripped again on a nested read.
+type parquetDatasetContentReader struct {
+	*objectCatalogContentReader
+	root plugin.EngineCatalogPath
+}
+
+func (r *parquetDatasetContentReader) List(ctx context.Context, scope contentio.Ref) ([]contentio.Ref, error) {
+	bucket, prefix, _ := strings.Cut(scope.Path, "/")
+	parent := plugin.ObjectDirectoryPath(r.root.EngineID, bucket, prefix)
+	if parent.StringPath() != scope.Path || !authorizationfacts.ValidParquetScopeRoot(parent) ||
+		len(parent.Segments) < len(r.root.Segments) || !slices.Equal(parent.Segments[:len(r.root.Segments)], r.root.Segments) {
+		return nil, ErrEngineAccessDenied
+	}
+	entries, err := r.catalog.ListChildren(ctx, r.connInfo, parent, plugin.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]contentio.Ref, 0, len(entries))
+	for _, entry := range entries {
+		child := entry.Path
+		if child.EngineID != parent.EngineID || child.Version != parent.Version ||
+			len(child.Segments) != len(parent.Segments)+1 || !slices.Equal(child.Segments[:len(parent.Segments)], parent.Segments) {
+			return nil, ErrEngineAccessDenied
+		}
+		fullPath := child.StringPath()
+		switch entry.Role {
+		case plugin.EngineCatalogRoleBranch:
+			if !authorizationfacts.ValidParquetScopeRoot(child) {
+				return nil, ErrEngineAccessDenied
+			}
+			refs = append(refs, contentio.NewRef(fullPath, contentio.RoleScope))
+		case plugin.EngineCatalogRoleLeaf:
+			if !strings.EqualFold(filepath.Ext(fullPath), ".parquet") {
+				continue
+			}
+			target, err := plugin.ObjectItemPathFromRefPath(parent.EngineID, fullPath)
+			if err != nil || !slices.Equal(child.Segments, target.Segments) {
+				return nil, ErrEngineAccessDenied
+			}
+			refs = append(refs, contentio.NewRef(fullPath, contentio.RoleMain))
+		}
+	}
+	return refs, nil
 }
 
 type fileCatalogContentReader struct {
