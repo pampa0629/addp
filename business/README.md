@@ -74,7 +74,7 @@ Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Tr
 
 同一 CA 下更换协调器叶证书时，由部署方更新 Business 的 `coordinator.p12` 和本地 `coordinator.json` 指纹，再用标准入口重启。待新证书就绪后，部署方在 Develop 原登记版本的目录原子替换 `coordinator.json`，保留端点和来源清单。旧批准仍在时，新查询会在提交阶段被拒绝。批准更新后，新提交自动读取新指纹，无需重启 Develop 或重新登记引擎。
 
-在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。System 使用所在环境的 CA 信任库验证连接。登记成功后，由部署者按返回的引擎 ID 和版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、登记版本仍匹配且当前用户有权查看的来源。
+在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。部署方可在 ADDP 根目录的 `.env` 中设置 `SYSTEM_TRINO_PROBE_CA_FILE`，使用 System 可读的 PEM CA 文件（本机使用绝对路径，例如私有目录内的 `client-ca.crt`）。System 启动时加载该文件，仅用于 Trino 手动和周期探测。文件不可读或不包含可加载的证书时阻止 System 启动。留空使用系统 CA 信任库。登记成功后，由部署者按返回的引擎 ID 和版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、登记版本仍匹配且当前用户有权查看的来源。
 
 页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的源码提交，由所选分支包含该提交。隔离环境经标准脚本启动及重启协调器，核对 System 登记版本和 Develop 批准保持一致。普通用户在 Console 生成模板并执行 PostgreSQL、MySQL 双源联查。隔离场景轮换同一 CA 签发的协调器叶证书，核对旧批准拒绝、新批准恢复。最后撤销其中一个测试来源，复验目录与查询拒绝，并清理临时授权和容器。
 
