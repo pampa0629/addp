@@ -64,6 +64,12 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 沿用同一 MinIO 扫描夹具。两个 Hive 分区分片各写入 12 行且样本值可区分，整表登记为一个 `whole` DataItem。System 使用当前 Meta 整表读边界签发该项的精确 `read` Grant。普通用户经 Console 和 Gateway 打开 Manager 的同一 DataItem，首屏应读到两个分片的样本，下一页读到剩余行。返回首屏后，授权管理员撤销该 Grant。普通用户从原页面再次发出同一下一页请求，必须被拒绝且响应不含数据行。
 
+[首轮 Hosted 47477152340](https://github.com/pampa0629/addp/actions/runs/47477152340/job/145539239744) 验证提交 `76a61040e`。已完成样本写入，随后 Spark Workflow 镜像构建下载依赖时收到 HTTP 429。此轮未执行浏览器内的扫描、签发及分页断言。退出回执为 `result=failed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[清理回执](https://github.com/pampa0629/addp/actions/runs/47477152340/artifacts/15915710894)
+
+[复跑 Hosted 47479839737](https://github.com/pampa0629/addp/actions/runs/47479839737/job/145547931367) 验证同一提交 `76a61040e`。MinIO 深扫 `acc3aab6-3508-4408-9cef-b43ec40e8981` 确认两个分片仅登记为 `lake-fixture/parquet-dataset` 这一个 `whole` DataItem。System 返回该项独立的整表读边界，摘要为 `6ca249f95d7f28ef6e26aec5769114cee7daa5a826450c09e1162aed20e1f2a5`；管理员按该边界提交精确 `read` Grant，收到 HTTP 400，停在签发步骤。跨分片预览、下一页和撤权后的拒绝均未执行。同轮 GeoParquet 仅元数据和 Iceberg 撤权回归通过。退出回执为 `result=failed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47479839737/artifacts/15915719613)
+
+现行 System 独立授权入口对 `read` 校验精确目标类型，MinIO 整表根的终端类型 `prefix` 在签发前被拒绝。后续待确认 System 的精确 Grant 准入及 Manager 每页内容复核，再用原分页断言复验。[System 签发校验](../../system/backend/internal/engineaccess/independent_grant.go)
+
 #### 已有底层 Grant 的 Warehouse 接入
 
 沿用手工 Hosted 场景。绑定前先扫描实际 Iceberg 分片及相邻的普通 Parquet，将分片作为物理 DataItem 授权给普通用户并实读。管理员从 Console 的 System 页面按名称选中 MinIO 后发起注册。验收要求界面给出冲突对象路径，失败请求没有创建 Catalog，原用户仍可按原 Grant 读取。管理员显式撤销物理 Grant 后，核对 System 拒绝原授权，并单独观测绑定前 Manager 的实际预览结果。随后用同一配置完成注册和扫描，核对旧分片地址、完整登记清单、相邻 Parquet 指纹及新表授权下的实际读取。
