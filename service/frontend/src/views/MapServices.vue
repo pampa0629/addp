@@ -29,8 +29,14 @@
     <el-dialog v-model="creating" :title="t('service.map.create')" width="min(720px, 94vw)" @closed="reset">
       <el-alert v-if="formError" type="error" :closable="false" :title="formError" />
       <el-form label-position="top" @submit.prevent="save">
-        <el-form-item :label="t('service.map.name')" required><el-input v-model.trim="form.name" /></el-form-item>
-        <el-form-item :label="t('service.map.serviceTitle')" required><el-input v-model.trim="form.title" /></el-form-item>
+        <el-form-item :label="t('service.map.name')" required :error="nameError">
+          <template #label>
+            {{ t('service.map.name') }}
+            <span class="name-hint">{{ t('service.map.nameRule') }}</span>
+          </template>
+          <el-input v-model="form.name" :aria-invalid="Boolean(nameError)" @input="nameTouched = true" @blur="nameTouched = true" />
+        </el-form-item>
+        <el-form-item :label="t('service.map.titleLabel')" required><el-input v-model.trim="form.title" /></el-form-item>
         <el-form-item :label="t('service.tile.servingEngine')" required>
           <el-select v-model="form.serving_engine_id">
             <el-option v-for="engine in engines" :key="engine.id" :label="engine.name" :value="engine.id" />
@@ -94,7 +100,10 @@ const error = ref('')
 const formError = ref('')
 const previewURL = ref('')
 const previewExtent = ref([])
-const canSave = computed(() => !reading.value && Object.values(form).every(Boolean))
+const nameTouched = ref(false)
+const validName = computed(() => /^[a-z][a-z0-9-]{0,62}$/.test(form.name))
+const nameError = computed(() => nameTouched.value && !validName.value ? t('service.map.nameError') : '')
+const canSave = computed(() => validName.value && !reading.value && Object.values(form).every(Boolean))
 
 const isNFS = engine => engine.engine_type === 'nfs' && !engine.is_builtin
 const isWorkspace = node => node?.type === 'file' &&
@@ -125,6 +134,7 @@ async function openCreate() {
 let selection = 0
 function reset() {
   selection += 1
+  nameTouched.value = false
   Object.assign(form, { name: '', title: '', serving_engine_id: null, workspace_item_id: null, map_name: '' })
   mapNames.value = []
   formError.value = ''
@@ -210,6 +220,7 @@ onMounted(load)
 </script>
 
 <style scoped>
+.name-hint { margin-inline-start: 0.5em; color: var(--el-text-color-secondary); }
 .map-services { padding: 20px; }
 .map-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 </style>

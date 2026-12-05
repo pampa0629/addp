@@ -146,6 +146,9 @@ other = "计算或组合输出引用了受保护字段，暂时无法安全脱�
 [service.err.protection_operation_unsupported]
 other = "当前操作暂不支持所需的数据脱敏保护，本次查询已被阻止。请改用支持该保护规则的执行方式，或联系管理员核对当前引擎和操作的保护能力。"
 
+[service.map.invalid_name]
+other = "服务名称以小写英文字母开头，只能用小写英文字母、数字和连字符（-），最多 63 个字符。"
+
 [service.map.invalid_definition]
 other = "地图定义或来源无效。请确认工作空间、地图、只读数据源和引擎挂载配置，并刷新工作空间元数据。"
 
