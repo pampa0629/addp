@@ -90,6 +90,68 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The full installation grants System DML on the existing principal lock slots.
+	// This isolated fixture needs only the UPDATE privilege required for locking reads.
+	if err := deploy.Exec("GRANT UPDATE ON system.iam_principal_lock_slots TO " + grantee).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Run("tenant_authorization_readers_and_writer", func(t *testing.T) {
+		readers := []*gorm.DB{runtime[0].Begin(), runtime[1].Begin()}
+		for _, reader := range readers {
+			if reader.Error != nil {
+				t.Fatal(reader.Error)
+			}
+			defer reader.Rollback()
+		}
+		verify := func(tx *gorm.DB) error {
+			principal, membership, tenant, err := iam.NewRepository(tx).LockUserAuthorizationSource(t.Context(), 10, 1, 1)
+			if err == nil && (principal.ID != 10 || membership.PrincipalID != 10 || tenant.ID != 1) {
+				return errors.New("authorization facts differ from the selected subject and tenant")
+			}
+			return err
+		}
+		if err := verify(readers[0]); err != nil {
+			t.Fatal(err)
+		}
+		parallel := make(chan error, 1)
+		go func() { parallel <- verify(readers[1]) }()
+		select {
+		case err := <-parallel:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("second authorization reader waited for the first")
+		}
+		entered, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			done <- iam.NewRepository(runtime[2]).Transaction(t.Context(), func(tx *iam.Repository) error {
+				close(entered)
+				_, err := tx.LockTenantForUpdate(t.Context(), 1)
+				return err
+			})
+		}()
+		<-entered
+		for _, reader := range readers {
+			select {
+			case err := <-done:
+				t.Fatalf("tenant writer finished with an authorization reader still active: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if err := reader.Commit().Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("tenant writer waited after both authorization readers committed")
+		}
+	})
+
 	var mysqlErr *mysqldriver.MySQLError
 	err = runtime[1].Exec("UPDATE role_assignments SET status='revoked' WHERE id=1").Error
 	if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1142 {

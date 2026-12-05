@@ -265,7 +265,7 @@ func (s *TenantInvitationService) Register(
 		created, err := s.identity.createLocalUserTx(ctx, tx, CreateLocalUserInput{
 			Username: input.Username, Password: input.Password, DisplayName: input.DisplayName,
 			PrimaryEmail: &email, Locale: input.Locale, Audit: input.Audit,
-		}, passwordHash, now)
+		}, passwordHash, now, false)
 		if err != nil {
 			return err
 		}

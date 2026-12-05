@@ -15,6 +15,7 @@ import (
 
 	commonconfig "github.com/addp/common/config"
 	"github.com/addp/common/infra/bootstrap"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/system/internal/config"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/iamcli"
@@ -120,7 +121,36 @@ func run(args []string, stdin *os.File, stdout *os.File) error {
 }
 
 func openBootstrapDatabase() (*gorm.DB, error) {
-	return bootstrap.OpenPlatformRuntime(config.LoadPlatformDatabase(), "system", &gorm.Config{TranslateError: true, Logger: logger.Default.LogMode(logger.Silent)})
+	options := &gorm.Config{TranslateError: true, Logger: logger.Default.LogMode(logger.Silent)}
+	const credentialPrefix = "ADDP_DATABASE_BOOTSTRAP"
+	cfg := config.LoadPlatformDatabase()
+	user, password := os.Getenv(credentialPrefix+"_USER"), os.Getenv(credentialPrefix+"_PASSWORD")
+	if user != "" || password != "" {
+		if commonconfig.GetEnv("ADDP_INFRA_DATABASE_PROVIDER", "postgres") != "mysql" || user == "" || password == "" {
+			return nil, errors.New("offline OceanBase bootstrap requires an explicit user and password")
+		}
+		db, err := bootstrap.OpenRuntimeDatabase(cfg, "system", credentialPrefix, options)
+		if err != nil {
+			return nil, err
+		}
+		if database.IsOceanBase(db) {
+			return db, nil
+		}
+		closeBootstrapDatabase(db)
+		return nil, errors.New("offline bootstrap credentials require OceanBase")
+	}
+	db, err := bootstrap.OpenPlatformRuntime(cfg, "system", options)
+	if err == nil && database.IsOceanBase(db) {
+		closeBootstrapDatabase(db)
+		return nil, errors.New("OceanBase requires dedicated ADDP_DATABASE_BOOTSTRAP credentials")
+	}
+	return db, err
+}
+
+func closeBootstrapDatabase(db *gorm.DB) {
+	if pool, err := db.DB(); err == nil {
+		_ = pool.Close()
+	}
 }
 
 func readManifest(path string) (*bootstrapManifest, error) {

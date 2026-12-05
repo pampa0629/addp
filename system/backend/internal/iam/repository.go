@@ -53,6 +53,17 @@ func (r *Repository) CreatePrincipal(ctx context.Context, principal *Principal) 
 	if principal == nil {
 		return fmt.Errorf("%w: principal is required", commonapi.ErrBadRequest)
 	}
+	if database.IsOceanBase(r.db) && principal.PrincipalType == PrincipalTypeUser {
+		err := r.db.WithContext(ctx).Raw("CALL system.create_iam_user_principal()").Row().Scan(&principal.ID)
+		if err == nil {
+			principal.AuthorizationVersion = 1
+		}
+		return wrapRepositoryError(err)
+	}
+	return r.createPrincipal(ctx, principal)
+}
+
+func (r *Repository) createPrincipal(ctx context.Context, principal *Principal) error {
 	return wrapRepositoryError(r.db.WithContext(ctx).Create(principal).Error)
 }
 
@@ -247,6 +258,10 @@ func (r *Repository) LockIAMBootstrapTable(ctx context.Context) error {
 }
 
 func (r *Repository) LockIAMBootstrapPrincipalWrites(ctx context.Context) error {
+	// OceanBase online User creation locks the same already-locked bootstrap singleton.
+	if database.IsOceanBase(r.db) {
+		return nil
+	}
 	if r.db.Dialector.Name() == "mysql" {
 		var found []int64
 		return wrapRepositoryError(r.db.WithContext(ctx).Raw("SELECT id FROM system.principals WHERE principal_type='user' LIMIT 1 FOR SHARE").Scan(&found).Error)
@@ -355,6 +370,10 @@ func (r *Repository) CreateTenant(ctx context.Context, tenant *Tenant) error {
 		return err
 	}
 	tenant.Code = normalized
+	if database.IsOceanBase(r.db) {
+		return wrapRepositoryError(r.db.WithContext(ctx).Raw("CALL system.create_iam_tenant(?,?,?)",
+			tenant.Code, tenant.Name, tenant.Description).Row().Scan(&tenant.ID))
+	}
 	return wrapRepositoryError(r.db.WithContext(ctx).Create(tenant).Error)
 }
 
@@ -1123,11 +1142,12 @@ func (r *Repository) LockPrincipal(ctx context.Context, principalID int64) (*Pri
 		if err := lockOceanBasePrincipalWriter(query, principalID); err != nil {
 			return nil, wrapRepositoryError(err)
 		}
+		// The platform dialect reads the current row at READ COMMITTED after the slot locks.
+	} else {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
 	var principal Principal
-	err := query.
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&principal, principalID).Error
+	err := query.First(&principal, principalID).Error
 	if err != nil {
 		return nil, wrapRepositoryError(err)
 	}
@@ -1135,10 +1155,16 @@ func (r *Repository) LockPrincipal(ctx context.Context, principalID int64) (*Pri
 }
 
 func (r *Repository) LockTenant(ctx context.Context, tenantID int64) (*Tenant, error) {
+	query := r.db.WithContext(ctx)
+	if database.IsOceanBase(query) {
+		if err := query.Exec("CALL system.lock_iam_tenant_context_reader(?)", tenantID).Error; err != nil {
+			return nil, wrapRepositoryError(err)
+		}
+	} else {
+		query = query.Clauses(clause.Locking{Strength: "SHARE"})
+	}
 	var tenant Tenant
-	err := r.db.WithContext(ctx).
-		Clauses(clause.Locking{Strength: "SHARE"}).
-		First(&tenant, tenantID).Error
+	err := query.First(&tenant, tenantID).Error
 	if err != nil {
 		return nil, wrapRepositoryError(err)
 	}
@@ -1238,10 +1264,16 @@ func (r *Repository) LockTenantMembershipByID(
 	ctx context.Context,
 	membershipID int64,
 ) (*TenantMembership, error) {
+	query := r.db.WithContext(ctx)
+	if database.IsOceanBase(query) {
+		if err := query.Exec("CALL system.lock_iam_membership_by_id(?)", membershipID).Error; err != nil {
+			return nil, wrapRepositoryError(err)
+		}
+	} else {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
 	var membership TenantMembership
-	err := r.db.WithContext(ctx).
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		First(&membership, membershipID).Error
+	err := query.First(&membership, membershipID).Error
 	if err != nil {
 		return nil, wrapRepositoryError(err)
 	}
