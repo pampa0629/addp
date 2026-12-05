@@ -49,8 +49,16 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 		return nil, errSourceReadRules
 	}
 	timing := managerSearchTiming(ctx)
+	lineage := lineageTiming(ctx)
+	var begin time.Time
+	if lineage != nil {
+		begin = time.Now()
+	}
 	var result *sourceReadRules
 	err := r.readCommitted(ctx, func(tx *Repository) error {
+		if lineage != nil {
+			lineage.final.transactionBegin = time.Since(begin)
+		}
 		auth, err := iam.NewAuthContextService(tx.identity())
 		if err != nil {
 			return err
@@ -61,6 +69,9 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 		current, err := resolve(auth)
 		if timing != nil {
 			timing.observedCredential = time.Since(started)
+		}
+		if lineage != nil {
+			lineage.final.wall = time.Since(begin)
 		}
 		if err != nil {
 			return err
@@ -171,7 +182,15 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 // credential with current rules. Never hold an IAM transaction across owner IO.
 func (r *Repository) resolveSourceCredentialTenant(ctx context.Context, resolve func(*iam.AuthContextService) (*commonauth.AuthContext, error), qualify func(commonauth.AuthContext) error) (int64, error) {
 	var tenantID int64
+	lineage := lineageTiming(ctx)
+	var begin time.Time
+	if lineage != nil {
+		begin = time.Now()
+	}
 	err := r.readCommitted(ctx, func(tx *Repository) error {
+		if lineage != nil {
+			lineage.activeAuth.transactionBegin = time.Since(begin)
+		}
 		auth, err := iam.NewAuthContextService(tx.identity())
 		if err != nil {
 			return err
@@ -201,5 +220,8 @@ func (r *Repository) resolveSourceCredentialTenant(ctx context.Context, resolve 
 		}
 		return nil
 	})
+	if lineage != nil {
+		lineage.activeAuth.wall = time.Since(begin)
+	}
 	return tenantID, err
 }
