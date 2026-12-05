@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/addp/system/internal/iam"
 	"github.com/gin-gonic/gin"
@@ -98,6 +99,29 @@ func TestLoggerMiddlewareWritesGenericRequestWithoutBodyOrQuery(t *testing.T) {
 	if len(writer.events) != 1 || writer.events[0].EventName != "http.request.completed" ||
 		writer.events[0].Result != iam.AuditResultSucceeded || len(writer.events[0].Details) != 1 {
 		t.Fatalf("generic audit event = %#v", writer.events)
+	}
+}
+
+func TestLoggerMiddlewareAuditsOnlyTheSignedCDCSourceDecisionTimes(t *testing.T) {
+	checked := time.Date(2026, 12, 5, 12, 0, 0, 1234, time.UTC)
+	expiry := checked.Add(time.Minute)
+	writer := &requestAuditWriterStub{}
+	router := gin.New()
+	router.Use(LoggerMiddleware(writer))
+	const route = "/api/v1/system/runtime/cdc-tasks/1/source-lease"
+	router.POST(route, func(c *gin.Context) {
+		RecordCDCSourceLeaseWindow(c, checked, expiry)
+		c.JSON(http.StatusOK, gin.H{"assertion": "private-signed-assertion"})
+	})
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, route,
+		strings.NewReader(`{"challenge":"private-challenge"}`)))
+	if len(writer.events) != 1 {
+		t.Fatalf("audit event count = %d, want 1", len(writer.events))
+	}
+	details := writer.events[0].Details
+	if len(details) != 3 || details["cdc_source_checked_at"] != checked.Format(time.RFC3339Nano) ||
+		details["cdc_source_expires_at"] != expiry.Format(time.RFC3339Nano) {
+		t.Fatal("audit did not contain exactly the generic duration and signed decision times")
 	}
 }
 

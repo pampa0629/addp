@@ -10,6 +10,7 @@ import (
 	commonClient "github.com/addp/common/client"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/system/internal/engineaccess"
+	"github.com/addp/system/internal/middleware"
 	"github.com/addp/system/internal/models"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -178,5 +179,6 @@ func (h *EngineHandler) RenewCDCSourceLease(c *gin.Context) {
 		unavailable()
 		return
 	}
+	middleware.RecordCDCSourceLeaseWindow(c, window.CheckedAt, window.ExpiresAt)
 	commonapi.RespondSuccess(c, commonClient.CDCSourceLease{Assertion: assertion})
 }
