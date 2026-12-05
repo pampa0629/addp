@@ -313,7 +313,7 @@ on:
         required: false
         type: string
       native_case:
-        description: Explicit cleanup-native-effects case; mysql-target / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events; manager-preview-load / manager-preview-load-max4 / manager-preview-load-crossover for sql-pool-consumer-flow
+        description: Explicit cleanup-native-effects case; mysql-target / pg-source-grant-expiry / pg-source-system-outage / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events; manager-preview-load / manager-preview-load-max4 / manager-preview-load-crossover for sql-pool-consumer-flow
         required: false
         type: string
       graph_case:

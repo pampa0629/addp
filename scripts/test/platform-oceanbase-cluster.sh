@@ -17,6 +17,7 @@ credentials=
 bootstrap_container=
 iam_builder=
 system_http=
+gateway_http=
 redis_http=
 stage=image
 root_password=$(openssl rand -hex 20)
@@ -39,6 +40,7 @@ for entry in directory.iterdir():
 directory.rmdir()
 PY_CLEAN
   fi
+  if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$system_http" ]]; then docker rm -fv "$system_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$redis_http" ]]; then docker rm -fv "$redis_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$iam_builder" ]]; then docker rm -fv "$iam_builder" >/dev/null || cleanup_status=failed; fi
@@ -392,7 +394,7 @@ done
 
 stage=system-http
 if [[ "${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}" == 1 ]]; then
-  make -C "$root" build BUILD_ARGS='--services system-backend' >"$work/http-build.log" 2>&1
+  make -C "$root" build BUILD_ARGS='--services system-backend,gateway' >"$work/http-build.log" 2>&1
   make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
   product="$root/dist/release-linux-$arch"
 
@@ -426,7 +428,7 @@ SQL
   credentials=$(mktemp -d "$work/http-private.XXXXXXXX")
   bootstrap_container="$name-iam-bootstrap"
   {
-    printf 'ENV=production\nTZ=Asia/Shanghai\nSYSTEM_BACKEND_PORT=8180\nPUBLIC_API_URL=http://127.0.0.1:8180\nCONSOLE_URL=http://127.0.0.1:8180\n'
+    printf 'ENV=production\nTZ=Asia/Shanghai\nSYSTEM_BACKEND_PORT=8180\nPUBLIC_API_URL=http://127.0.0.1:8000\nCONSOLE_URL=http://127.0.0.1:8180\n'
     printf 'ADDP_INFRA_DATABASE_PROVIDER=mysql\nADDP_MYSQL_HOST=%s\nADDP_MYSQL_PORT=2881\nADDP_MYSQL_SSLMODE=disable\n' "${addresses[0]}"
     printf 'ADDP_DATABASE_RUNTIME_USER=%s@addp_platform\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$runtime_user" "$system_runtime_password"
     printf 'REDIS_HOST=%s\nREDIS_PASSWORD=%s\n' "$redis_address" "$redis_password"
@@ -452,6 +454,52 @@ SQL
     fi
     sleep 1
   done
+
+  gateway_user=addp_gateway_runtime
+  gateway_password=$(openssl rand -hex 24)
+  sql 0 root@addp_platform '' >"$work/http-gateway-accounts.log" 2>&1 <<SQL
+CREATE DATABASE gateway;
+GRANT ALL ON gateway.* TO '$installer_user'@'${addresses[0]}';
+CREATE USER '$gateway_user'@'${addresses[0]}' IDENTIFIED BY '$gateway_password';
+GRANT SELECT ON gateway.* TO '$gateway_user'@'${addresses[0]}';
+SQL
+  ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" docker exec \
+    -e "ADDP_DATABASE_DEPLOY_USER=$installer_user@addp_platform" -e ADDP_DATABASE_DEPLOY_PASSWORD \
+    "$system_http" /release/gateway prepare-database >"$work/http-gateway-install.log" 2>&1
+  sql 0 root@addp_platform '' >>"$work/http-gateway-accounts.log" 2>&1 <<SQL
+GRANT INSERT ON gateway.api_access_logs TO '$gateway_user'@'${addresses[0]}';
+SQL
+  publisher_secret=$(openssl rand -hex 24)
+  printf '{"secret":"%s"}\n' "$publisher_secret" | docker exec -i "$system_http" \
+    /release/system provision-module-publisher gateway >"$work/http-gateway-declaration.log" 2>&1
+  ADDP_TEST_PUBLISHER_SECRET="$publisher_secret" python3 -c '
+import json
+import os
+import sys
+
+with open(sys.argv[1]) as artifact:
+    json.dump({"secret": os.environ["ADDP_TEST_PUBLISHER_SECRET"], "declaration": json.load(artifact)}, sys.stdout)
+' "$root/gateway/module-declaration.json" | docker exec -i -e SYSTEM_URL=http://127.0.0.1:8180 "$system_http" \
+    /release/system publish-module-declaration gateway >>"$work/http-gateway-declaration.log" 2>&1
+  unset publisher_secret installer_password system_runtime_password
+  {
+    awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|REDIS_HOST|REDIS_PASSWORD|GATEWAY_SERVICE_CLIENT_SECRET)=/' "$credentials/runtime.env"
+    printf 'ADDP_DATABASE_RUNTIME_USER=%s@addp_platform\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$gateway_user" "$gateway_password"
+    printf 'SYSTEM_URL=http://127.0.0.1:8180\nSERVICE_HOST=127.0.0.1\nGATEWAY_PORT=8000\nGATEWAY_PUBLISHED_PORT=8046\n'
+  } >"$credentials/gateway.env"
+  unset gateway_password
+  gateway_http=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+    --env-file "$credentials/gateway.env" -v "$product:/release:ro" "$iam_build_image" /release/gateway)
+  deadline=$((SECONDS + 60))
+  until docker exec "$gateway_http" curl -fsS http://127.0.0.1:8000/health/ready >"$work/http-gateway-ready.json" 2>/dev/null &&
+    [[ "$(sql 0 root@addp_platform '' -D system -e "SELECT count(*) FROM module_runtime_instances i JOIN module_definitions m ON m.id=i.module_definition_id WHERE m.module_name='gateway' AND i.role='ingress' AND i.status='up'")" == 1 ]]; do
+    if (( SECONDS >= deadline )) || [[ $(docker inspect --format '{{.State.Running}}' "$gateway_http") != true ]]; then
+      docker logs "$gateway_http" >"$work/http-gateway.log" 2>&1
+      exit 1
+    fi
+    sleep 1
+  done
+  printf 'gateway_ingress_up=1\n' >"$work/http-gateway-registration.txt"
   cat >"$credentials/iam-bootstrap" <<'WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -476,10 +524,14 @@ WRAPPER
   grep -Fq 'requires dedicated ADDP_DATABASE_BOOTSTRAP credentials' "$work/http-bootstrap-runtime-denied.log"
   python3 "$root/scripts/test/platform-oceanbase-system-http.py" bootstrap "$credentials" | tee "$work/http-bootstrap.json"
   sql 0 root@addp_platform '' -e "DROP USER '$bootstrap_user'@'${addresses[0]}';"
-  if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" http "$credentials" "$system_http" | tee "$work/http-oauth.jsonl"; then
+  if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" http "$credentials" "$gateway_http" | tee "$work/http-oauth.jsonl"; then
+    docker logs "$gateway_http" >"$work/http-gateway.log" 2>&1
     docker logs "$system_http" >"$work/http-system.log" 2>&1
     exit 1
   fi
+  docker stop --time 10 "$gateway_http" >/dev/null
+  docker rm -fv "$gateway_http" >/dev/null
+  gateway_http=
   docker rm -fv "$system_http" >/dev/null
   system_http=
   docker rm -fv "$redis_http" >/dev/null
