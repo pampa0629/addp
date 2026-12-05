@@ -329,7 +329,7 @@ docker() {
                 self.assertIn("^TestOceanBaseTenantRoleRevocation$", execution)
 
     def test_system_installation_uses_separate_empty_schemas_and_requires_each_mode(self):
-        stage = ENTRY.read_text().split("\nstage=system-installation\n", 1)[1].split("\nstage=failover\n", 1)[0]
+        stage = ENTRY.read_text().split("\nstage=system-installation\n", 1)[1].split("\nstage=system-http\n", 1)[0]
         script = """
 work=$1
 result=$2

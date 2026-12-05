@@ -179,7 +179,7 @@ func (s *PlatformTenantService) initializeTenantTx(ctx context.Context, tx *Repo
 		TenantID: tenant.ID, PrincipalID: administratorID, Status: TenantMembershipStatusActive,
 		SourceType: TenantMembershipSourceManual, JoinedAt: now, CreatedByPrincipalID: &actorID,
 	}
-	if err := tx.CreateTenantMembership(ctx, membership); err != nil {
+	if err := tx.createInitialTenantMembership(ctx, membership); err != nil {
 		return err
 	}
 	role, err := tx.GetActiveBuiltinRoleByKey(ctx, tenantAdministratorRoleKey)
@@ -210,7 +210,7 @@ func (s *PlatformTenantService) initializeTenantTx(ctx context.Context, tx *Repo
 			Status: TenantMembershipStatusActive, SourceType: TenantMembershipSourceBootstrap,
 			JoinedAt: now, CreatedByPrincipalID: &actorID,
 		}
-		if err := tx.CreateTenantMembership(ctx, serviceMembership); err != nil {
+		if err := tx.createInitialTenantMembership(ctx, serviceMembership); err != nil {
 			return err
 		}
 		serviceAssignment := &RoleAssignment{

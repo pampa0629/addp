@@ -198,12 +198,24 @@ func (r *Repository) TenantHasMembershipOrAssignment(ctx context.Context, tenant
 	return exists, wrapRepositoryError(err)
 }
 
+func (r *Repository) createInitialTenantMembership(ctx context.Context, member *TenantMembership) error {
+	if !database.IsOceanBase(r.db) {
+		return r.CreateTenantMembership(ctx, member)
+	}
+	return wrapRepositoryError(r.db.WithContext(ctx).Raw("CALL system.create_iam_initial_membership(?,?,?,?,?)",
+		member.TenantID, member.PrincipalID, member.SourceType, member.JoinedAt, member.CreatedByPrincipalID).Row().Scan(&member.ID))
+}
+
 func (r *Repository) MarkTenantInitialized(
 	ctx context.Context,
 	tenantID int64,
 	actorPrincipalID int64,
 	initializedAt time.Time,
 ) error {
+	if database.IsOceanBase(r.db) {
+		return wrapRepositoryError(r.db.WithContext(ctx).Exec("CALL system.mark_iam_tenant_initialized(?,?,?)",
+			tenantID, actorPrincipalID, initializedAt).Error)
+	}
 	result := r.db.WithContext(ctx).Model(&Tenant{}).
 		Where("id = ? AND initialized_at IS NULL AND initialized_by_principal_id IS NULL", tenantID).
 		Updates(map[string]any{
@@ -277,6 +289,11 @@ func (r *Repository) requireTenantManagedRoleTarget(ctx context.Context, tenantI
 func (r *Repository) CreateTenantRoleAssignment(ctx context.Context, assignment *RoleAssignment) error {
 	if assignment == nil {
 		return commonapi.ErrBadRequest
+	}
+	if database.IsOceanBase(r.db) {
+		return wrapRepositoryError(r.db.WithContext(ctx).Raw("CALL system.create_iam_tenant_role_assignment(?,?,?,?,?,?,?,?)",
+			assignment.TenantID, assignment.PrincipalID, assignment.RoleID, assignment.SourceType,
+			assignment.ValidFrom, assignment.ValidUntil, assignment.CreatedByPrincipalID, assignment.GrantReason).Row().Scan(&assignment.ID))
 	}
 	err := r.db.WithContext(ctx).Create(assignment).Error
 	var postgresError *pgconn.PgError
@@ -531,9 +548,16 @@ func withManagedTenantRoleAssignmentProjection(query *gorm.DB) *gorm.DB {
 }
 
 func (r *Repository) LockTenantRoleAssignment(ctx context.Context, tenantID, assignmentID int64) (*RoleAssignment, error) {
+	query := r.db.WithContext(ctx)
+	if database.IsOceanBase(query) {
+		if err := query.Exec("CALL system.lock_iam_role_assignment(?,?)", tenantID, assignmentID).Error; err != nil {
+			return nil, wrapRepositoryError(err)
+		}
+	} else {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
 	var assignment RoleAssignment
-	err := r.db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id = ? AND tenant_id = ?", assignmentID, tenantID).Take(&assignment).Error
+	err := query.Where("id = ? AND tenant_id = ?", assignmentID, tenantID).Take(&assignment).Error
 	return &assignment, wrapRepositoryError(err)
 }
 

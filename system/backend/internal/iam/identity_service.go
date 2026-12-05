@@ -98,7 +98,7 @@ func (s *IdentityService) CreateLocalUser(
 			return err
 		}
 		var createErr error
-		created, createErr = s.createLocalUserTx(ctx, tx, input, passwordHash, now)
+		created, createErr = s.createLocalUserTx(ctx, tx, input, passwordHash, now, false)
 		return createErr
 	})
 	if err != nil {
@@ -113,9 +113,14 @@ func (s *IdentityService) createLocalUserTx(
 	input CreateLocalUserInput,
 	passwordHash string,
 	now time.Time,
+	bootstrap bool,
 ) (*CreatedLocalUser, error) {
 	principal := &Principal{PrincipalType: PrincipalTypeUser, Status: PrincipalStatusActive}
-	if err := tx.CreatePrincipal(ctx, principal); err != nil {
+	createPrincipal := tx.CreatePrincipal
+	if bootstrap {
+		createPrincipal = tx.createPrincipal
+	}
+	if err := createPrincipal(ctx, principal); err != nil {
 		return nil, err
 	}
 	if err := tx.CreateUser(ctx, &User{
