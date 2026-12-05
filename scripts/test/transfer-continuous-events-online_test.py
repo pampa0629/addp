@@ -94,6 +94,33 @@ class ContinuousRunnerTest(unittest.TestCase):
                 else:
                     self.assertEqual(len(M.read_cdc_transaction('owned', 7, expected)), 3)
 
+    def test_cdc_restart_accepts_only_the_original_connectors_skipped_snapshot_notification(self):
+        expected = [('u', 1), ('d', 2), ('c', 3)]
+        watermark = self.enterContext(patch.object(M, 'cdc_broker_partition', return_value={'high_watermark': 10}))
+        consume = self.enterContext(patch.object(M, 'infra_broker_command'))
+        changes = [{'op': op, 'before': {'id': key}, 'after': {'id': key}} for op, key in expected]
+        notification = {'id': 'note', 'type': 'SKIPPED', 'aggregate_type': 'Initial Snapshot',
+                        'additional_data': {'connector_name': 'original'}, 'timestamp': 1}
+
+        def serialize(records):
+            return '\n'.join(f"0\t{7 + index}\t{json.dumps(record)}" for index, record in enumerate(records))
+
+        consume.return_value = serialize([notification, *changes[:2]])
+        self.assertIsNone(M.read_cdc_transaction('owned', 7, expected, snapshot_skip_connector='original'))
+        watermark.return_value = {'high_watermark': 11}
+        consume.return_value = serialize([notification, *changes])
+        events = M.read_cdc_transaction('owned', 7, expected, snapshot_skip_connector='original')
+        self.assertEqual(events[0], {'partition': 0, 'offset': 7, 'snapshot_notification': 'SKIPPED'})
+        self.assertEqual([(event['offset'], event['op'], event['key']) for event in events[1:]],
+                         [(8, 'u', 1), (9, 'd', 2), (10, 'c', 3)])
+        for invalid in ({**notification, 'type': 'COMPLETED'},
+                        {**notification, 'additional_data': {'connector_name': 'other'}},
+                        {'op': 'r', 'after': {'id': 1}}):
+            with self.subTest(record=invalid):
+                consume.return_value = serialize([invalid, *changes])
+                with self.assertRaises(M.SuiteError):
+                    M.read_cdc_transaction('owned', 7, expected, snapshot_skip_connector='original')
+
     def mock_scan_observer(self, snapshot):
         self.enterContext(patch.dict(os.environ, {
             'ONLINE_SUITE': M.SUITE, 'ADDP_ONLINE_TEST_TENANT_ID': '2',

@@ -84,7 +84,8 @@ func configureSourceSocket(config map[string]string, digest string) {
 }
 
 func (s *Supervisor) resumeGuardedPostgres(ctx context.Context, resource *models.CaptureResource, status *ConnectorStatus) error {
-	if _, err := s.resolveAndProbeSource(ctx, resource); err != nil {
+	plan, err := s.resolveAndProbeSource(ctx, resource)
+	if err != nil {
 		return err
 	}
 	if err := s.checkControlGeneration(ctx, resource); err != nil {
@@ -113,9 +114,15 @@ func (s *Supervisor) resumeGuardedPostgres(ctx context.Context, resource *models
 				return err
 			}
 		}
-		if _, err := s.waitRunning(ctx, resource.ConnectorName, false); err != nil {
+		status, err = s.waitRunning(ctx, resource.ConnectorName, false)
+		if err != nil {
 			return err
 		}
 	}
-	return s.checkControlGeneration(ctx, resource)
+	currentResource, err := s.currentControlGeneration(ctx, resource)
+	if err != nil {
+		return err
+	}
+	// The apply Worker can claim immediately after Resume returns.
+	return s.publishRunning(ctx, currentResource, status, plan)
 }
