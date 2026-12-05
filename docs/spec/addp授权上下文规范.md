@@ -436,6 +436,10 @@ Meta 提供当前身份、布局、规范入口、组成及识别状态；System
 
 **精确与节点范围。** 精确项签发绑定获批摘要；布局、规范入口或组成约束变化须重新批准。节点 Grant 按[持续节点范围](#556-直接批准与授权管理)核当前完整组成，允许范围内合法新项。
 
+**MinIO 多分片 Parquet 预览。** Meta 对独占根内的数据集登记一个 `table/parquet/whole` DataItem，并出具独立的整表读边界。System 的直接授权使用该项的指纹与整表读摘要签发精确 `read` Grant，由既有管理员办理。该范围按 Parquet 规则读取根内的合法分片，新分片沿用同一项 Grant。其成员、相邻路径和一般目录读取不由此获得各自的授权。当前精确读 Grant 支持同项元数据可见，`metadata_read` 继续按独立元数据边界签发。
+
+Manager 预览绑定已选 Meta DataItem 和该项根路径。每页在枚举分片、打开源数据前以及向浏览器交付前，经既有当前用户来源观察核对精确整表 Grant，并沿用 Security 的表格保护。拒绝整页且无部分数据。此准入覆盖 Manager 的表格预览，其他消费者仍按各自来源契约。
+
 原生 single 候选须由统一 Meta Client 证明识别完整、类型化目标与实际读取一致，同名碰撞即拒绝。[读取时裁决](#554-逻辑资源目标与执行约束)。
 
 **精确原生对象。** basic 证明 `object + single`、完整 service／bucket／prefix／object 父链及一致的 `storage.physical_path`。CSV、JSON、Parquet、文本、PNG 使用 `native_target`；refs 可省略，显式 refs 只能是与全名一致的必需主 `main`。TIFF、GeoJSON、模型和带依赖的项沿对应组成规则，未知格式不准入。摘要绑定精确物理身份，不冻结内容版本；沿用 catalog_path／fingerprint／boundary_hash，不覆盖兄弟或未来对象。

@@ -32,6 +32,9 @@ func (r *PreviewResolver) OpenFlatGeobufFeatureReader(
 	if req.Metadata == nil {
 		return nil, ErrPreviewRequiresScannedMeta
 	}
+	if req.IsMinIOParquetDataset() {
+		return nil, ErrEngineAccessDenied
+	}
 	providerReq, err := r.buildProviderRequest(ctx, req)
 	if err != nil {
 		return nil, err
