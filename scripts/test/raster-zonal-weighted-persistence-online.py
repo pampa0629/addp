@@ -407,6 +407,9 @@ def main():
     (Path(env['ADDP_ONLINE_ARTIFACT_DIR'])/'zonal-weighted-persistence.json').write_bytes(encoded(report)); print(json.dumps(report, ensure_ascii=False, sort_keys=True))
 
 if __name__ == '__main__':
-    try: main()
+    from scripts.test.zonal_lineage_cpu import observe_cpu
+    try:
+        with observe_cpu():
+            main()
     except Exception as error:
         print(f'Zonal weighted persistence acceptance failed: {error if isinstance(error, SuiteError) else type(error).__name__}', file=sys.stderr); raise SystemExit(1)
