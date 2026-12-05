@@ -8,21 +8,39 @@ ROOT_DIR=$(cd "$SCRIPT_DIR/../.." && pwd -P)
 ONLINE_SUITE=transfer-continuous-events
 HOSTED_FIXTURE_CONTAINERS=(addp-continuous-pg-online-disposable addp-continuous-kafka-online-disposable)
 continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
-if [[ "$continuous_case" == mysql-target ]]; then
-  export ADDP_ONLINE_TEST_RUN_ID="cdc-mysql-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
-  HOSTED_FIXTURE_CONTAINERS+=(addp-continuous-mysql-online-disposable addp-cdc-image-registry)
+compose_case=0
+if [[ "$continuous_case" == mysql-target || "$continuous_case" == pg-source-grant-expiry ]]; then
+  compose_case=1
+  export ADDP_ONLINE_TEST_RUN_ID="cdc-${continuous_case%%-*}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+  HOSTED_FIXTURE_CONTAINERS+=(addp-cdc-image-registry)
   HOSTED_FIXTURE_COMPOSE_PROJECTS=(addp-platform)
+  platform_files=("$ROOT_DIR/docker-compose.yml" "$SCRIPT_DIR/docker-compose.continuous-t4.yml")
+  if [[ "$continuous_case" == mysql-target ]]; then
+    HOSTED_FIXTURE_CONTAINERS+=(addp-continuous-mysql-online-disposable)
+    platform_files+=("$SCRIPT_DIR/docker-compose.continuous-mysql-t4.yml")
+  else
+    platform_files+=("$ROOT_DIR/scripts/prod/connect-platform.yml")
+  fi
 fi
-compose_mysql_cdc() {
-  docker compose -f "$ROOT_DIR/docker-compose.yml" -f "$SCRIPT_DIR/docker-compose.continuous-mysql-t4.yml" "$@"
+compose_continuous() {
+  docker compose "${platform_args[@]}" "$@"
 }
 stop_online_fixture() {
   local status=0
   if [[ "$continuous_case" == mysql-target ]]; then
     run_logged bash business/scripts/online-continuous-fixture.sh stop-mysql || status=1
+  fi
+  if [[ "$compose_case" == 1 ]]; then
     if docker container inspect addp-cdc-image-registry >/dev/null 2>&1; then
       [[ $(docker inspect -f '{{ index .Config.Labels "com.addp.online-run" }}' addp-cdc-image-registry) == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || return 1
       run_logged docker rm -fv addp-cdc-image-registry || status=1
+    fi
+  fi
+  if [[ "$continuous_case" == pg-source-grant-expiry && -n "${connect_access_link:-}" ]]; then
+    if [[ -L "$connect_access_link" && $(readlink "$connect_access_link") == "$ADDP_ONLINE_SECRET_DIR/connect-access" ]]; then
+      rm "$connect_access_link" || status=1
+    else
+      status=1
     fi
   fi
   run_logged bash business/scripts/online-continuous-fixture.sh stop || status=1
@@ -31,7 +49,7 @@ stop_online_fixture() {
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 case "$continuous_case" in
   full) ;;
-  mysql-target|infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
+  mysql-target|pg-source-grant-expiry|infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
     case "${ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER:?}" in
       redpanda|kafka) export ADDP_INFRA_MESSAGE_PROVIDER="$ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER" ;;
       *) fail 'unknown Infra broker selection' ;;
@@ -104,6 +122,8 @@ if [[ "$continuous_case" == mysql-target ]]; then
   run_logged javac --release 17 -d "$ADDP_ONLINE_SECRET_DIR/cdc-guard-classes" transfer/connect/src/io/addp/cdc/*.java transfer/connect/test/SourceLeaseProbe.java
   (umask 077; openssl genpkey -algorithm ED25519 -out "$ADDP_ONLINE_SECRET_DIR/cdc-signer/key.pem")
   openssl pkey -in "$ADDP_ONLINE_SECRET_DIR/cdc-signer/key.pem" -pubout -out "$ADDP_ONLINE_SECRET_DIR/cdc-source-public.pem"
+fi
+if [[ "$compose_case" == 1 ]]; then
   export REGISTRY=localhost:5001 IMAGE_TAG=latest
   export GOWORK="$ADDP_ONLINE_SECRET_DIR/go.work" GOMODCACHE="$ROOT_DIR/.gomodcache"
   cp "$ROOT_DIR/go.work.sum" "${GOWORK}.sum"
@@ -115,38 +135,69 @@ if [[ "$continuous_case" == mysql-target ]]; then
   services=(system-backend security-backend gateway meta-backend monitor-backend transfer-backend meta-worker transfer-continuous-worker)
   service_list=$(IFS=,; echo "${services[*]}")
   run_logged make build BUILD_ARGS="--arch amd64 --services $service_list"
-  run_logged make build-images IMAGE_BUILD_ARGS="--verify --services $service_list --jobs 1"
+  images=$service_list
+  if [[ "$continuous_case" == pg-source-grant-expiry ]]; then images+=,infra-connect; fi
+  run_logged make build-images IMAGE_BUILD_ARGS="--verify --services $images --jobs 1"
+  if [[ "$continuous_case" == pg-source-grant-expiry ]]; then
+    export TRANSFER_CAPTURE_MONITOR_INTERVAL=3s
+    [[ ! -e "$ROOT_DIR/.dev-state/connect-access" && ! -L "$ROOT_DIR/.dev-state/connect-access" ]] ||
+      fail 'refusing existing Connect security material'
+    run_logged python3 -c 'import runpy,sys; from pathlib import Path; runpy.run_path("scripts/prod/connect-access.py")["prepare"](Path(sys.argv[1]))' "$ADDP_ONLINE_SECRET_DIR/connect-access"
+    mkdir -p "$ROOT_DIR/.dev-state"
+    ln -s "$ADDP_ONLINE_SECRET_DIR/connect-access" "$ROOT_DIR/.dev-state/connect-access"
+    connect_access_link="$ROOT_DIR/.dev-state/connect-access"
+    docker exec "$ADDP_ONLINE_CDC_CONNECT_ID" curl -fsS --max-time 10 http://127.0.0.1:8083/connectors |
+      jq -e '. == []' >/dev/null || fail 'refusing to replace Connect with existing connectors'
+    export KAFKA_CONNECT_IMAGE="$REGISTRY/addp-infra-connect:$IMAGE_TAG"
+    run_logged docker compose -f "$ROOT_DIR/docker-compose.infra.yml" -f "$ROOT_DIR/scripts/prod/connect-infra.yml" \
+      up -d --no-deps --wait kafka-connect
+    ADDP_ONLINE_CDC_CONNECT_ID=$(docker inspect --format '{{.Id}}' addp-kafka-connect)
+    [[ "$ADDP_ONLINE_CDC_CONNECT_ID" =~ ^[0-9a-f]{64}$ &&
+       $(docker inspect --format '{{.Image}}' "$ADDP_ONLINE_CDC_CONNECT_ID") == "$(docker image inspect --format '{{.Id}}' "$KAFKA_CONNECT_IMAGE")" ]] ||
+      fail 'wrong Connect image on Hosted deployment'
+  fi
+  platform_args=()
+  publisher=(python3 scripts/prod/publish-module-declarations.py)
+  for file in "${platform_files[@]}"; do
+    platform_args+=(-f "$file")
+    publisher+=(--compose-file "$file")
+  done
   stop_online_application() {
-    run_logged compose_mysql_cdc down --volumes --remove-orphans || return 1
+    run_logged compose_continuous down --volumes --remove-orphans || return 1
     [[ -z $(docker ps -aq --filter label=com.docker.compose.project=addp-platform) ]]
   }
   application_owned=1
-  run_logged hosted_prepare_compose_database compose_mysql_cdc "$service_list"
+  run_logged hosted_prepare_compose_database compose_continuous "$service_list"
   unset hosted_deploy_password
-  run_logged compose_mysql_cdc up -d --no-deps --wait system-backend
+  run_logged compose_continuous up -d --no-deps --wait system-backend
   declaration_modules=()
   for service in "${services[@]}"; do
     case "$service" in
       gateway|*-backend) declaration_modules+=("${service%-backend}") ;;
     esac
   done
-  publisher=(python3 scripts/prod/publish-module-declarations.py --compose-file "$ROOT_DIR/docker-compose.yml"
-             --compose-file "$SCRIPT_DIR/docker-compose.continuous-mysql-t4.yml")
   run_logged "${publisher[@]}" --provision "${declaration_modules[@]}"
   run_logged "${publisher[@]}" "${declaration_modules[@]}"
-  for service in "${services[@]:1}"; do run_logged compose_mysql_cdc up -d --no-deps --wait "$service"; done
+  for service in "${services[@]:1}"; do run_logged compose_continuous up -d --no-deps --wait "$service"; done
   for service in system-backend transfer-backend transfer-continuous-worker; do
-    cid=$(compose_mysql_cdc ps -q "$service")
+    cid=$(compose_continuous ps -q "$service")
     [[ -n "$cid" ]] || fail "missing $service"
     # Check credential delivery inside the deployed processes without printing any values.
-    case "$service" in
-      system-backend) check='test -r /run/cdc-registrar/pending && test -r /run/cdc-signer/key.pem && test ! -e /run/cdc-approver' ;;
-      transfer-backend) check='test -r /run/cdc-approver/pending && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar' ;;
-      transfer-continuous-worker) check='test ! -e /run/cdc-approver && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar
+    case "$continuous_case:$service" in
+      mysql-target:system-backend) check='test -r /run/cdc-registrar/pending && test -r /run/cdc-signer/key.pem && test ! -e /run/cdc-approver' ;;
+      mysql-target:transfer-backend) check='test -r /run/cdc-approver/pending && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar' ;;
+      pg-source-grant-expiry:system-backend) check='test -r /run/addp-cdc-source/cdc-source-private.pem && test ! -e /run/addp-connect' ;;
+      pg-source-grant-expiry:transfer-backend) check='test -r /run/addp-connect/ca.pem && test -r /run/addp-connect/password && test ! -e /run/addp-cdc-source' ;;
+      *:transfer-continuous-worker) check='test ! -e /run/cdc-approver && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar
+        test ! -e /run/addp-connect && test ! -e /run/addp-cdc-source
         test -n "$INFRA_KAFKA_TRANSFER_PASSWORD"
         test -z "${INFRA_KAFKA_ADMIN_PASSWORD+x}${INFRA_KAFKA_CONNECT_PASSWORD+x}${KAFKA_CONNECT_PASSWORD+x}"' ;;
     esac
     run_logged docker exec "$cid" sh -ec "$check"
+    if [[ "$continuous_case" == pg-source-grant-expiry && "$service" == transfer-backend ]]; then
+      ADDP_ONLINE_CDC_CONTROL_ID=$(docker inspect --format '{{.Id}}' "$cid")
+      export ADDP_ONLINE_CDC_CONTROL_ID
+    fi
   done
 else
   application_owned=1
