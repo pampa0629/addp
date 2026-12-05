@@ -12,10 +12,12 @@ import (
 )
 
 const oceanBaseTenantAdministrationOwner = "system_tenant_administration"
-const oceanBaseTenantAdministrationVersion = 2
+const oceanBaseTenantAdministrationVersion = 3
 
 var oceanBaseTenantAdministrationProtectedTables = map[string]string{
 	"iam_tenant_administration_guard": "tenant_id",
+	"iam_bootstrap_state":             "singleton",
+	"iam_tenant_context_slots":        "tenant_id",
 	"principals":                      "id",
 	"role_assignments":                "id",
 	"roles":                           "id",
@@ -39,6 +41,9 @@ func PrepareOceanBaseTenantAdministration(deploy, runtime *gorm.DB) error {
 	procedures := []string{
 		"protect_tenant_administrator", "revoke_tenant_role_assignment",
 		"set_tenant_membership_lifecycle", "set_iam_principal_status",
+		"create_iam_user_principal", "create_iam_tenant", "create_iam_initial_membership",
+		"create_iam_tenant_role_assignment", "mark_iam_tenant_initialized",
+		"lock_iam_membership_by_id", "lock_iam_role_assignment", "lock_iam_tenant_context_reader", "lock_iam_tenant_context_writer",
 	}
 	definitions := make([]string, len(procedures))
 	for i, procedure := range procedures {
@@ -48,7 +53,33 @@ func PrepareOceanBaseTenantAdministration(deploy, runtime *gorm.DB) error {
 		}
 		definitions[i] = string(ddl)
 	}
+	table, err := oceanBaseTenantAdministrationSQL.ReadFile("oceanbase_tenant_administration/tenant_context_slots.sql")
+	if err != nil {
+		return err
+	}
+	var triggers []string
+	for _, path := range []string{"007_tenants_updated_at.sql", "020_tenants_require_administrator_after_insert.sql"} {
+		sql, err := mysqlIAMFoundationSQL.ReadFile("mysql_iam/" + path)
+		if err != nil {
+			return err
+		}
+		statement, err := database.RenderMySQLDDL(deploy, string(sql))
+		if err != nil {
+			return err
+		}
+		triggers = append(triggers, statement)
+	}
+	for _, path := range []string{"guard_tenant_context.sql", "seed_tenant_context_slots.sql"} {
+		sql, err := oceanBaseTenantAdministrationSQL.ReadFile("oceanbase_tenant_administration/" + path)
+		if err != nil {
+			return err
+		}
+		triggers = append(triggers, string(sql))
+	}
 	return schema.MigrateMySQLVerified(deploy, oceanBaseTenantAdministrationOwner, oceanBaseTenantAdministrationVersion, func(conn *gorm.DB) error {
+		if err := conn.Exec(string(table)).Error; err != nil {
+			return err
+		}
 		if err := conn.Exec(`INSERT INTO system.iam_tenant_administration_guard (tenant_id,generation)
 			SELECT id,1 FROM system.tenants
 			ON DUPLICATE KEY UPDATE generation=iam_tenant_administration_guard.generation`).Error; err != nil {
@@ -62,8 +93,34 @@ func PrepareOceanBaseTenantAdministration(deploy, runtime *gorm.DB) error {
 				return fmt.Errorf("install System OceanBase procedure %s: %w", procedure, err)
 			}
 		}
+		if err := checkSystemMySQLTriggers(conn, triggers); err != nil {
+			return err
+		}
+		if err := conn.Exec(`INSERT INTO system.iam_tenant_context_slots (tenant_id,slot)
+   SELECT tenant.id, slots.slot FROM system.tenants tenant CROSS JOIN JSON_TABLE(
+     '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32]',
+     '$[*]' COLUMNS (slot INT PATH '$')
+   ) slots WHERE NOT EXISTS (
+      SELECT 1 FROM system.iam_tenant_context_slots present WHERE present.tenant_id=tenant.id AND present.slot=slots.slot
+   )`).Error; err != nil {
+			return err
+		}
+		var bootstrapWriteGrants []string
+		if err := runtime.Raw(`SELECT privilege_type FROM information_schema.table_privileges
+    WHERE table_schema='system' AND table_name='iam_bootstrap_state'
+      AND privilege_type IN ('INSERT','UPDATE','DELETE')
+      AND grantee=CONCAT(QUOTE(?),'@',QUOTE(?)) ORDER BY privilege_type`, account, host).
+			Scan(&bootstrapWriteGrants).Error; err != nil {
+			return err
+		}
+		if len(bootstrapWriteGrants) > 0 {
+			return conn.Exec("REVOKE " + strings.Join(bootstrapWriteGrants, ", ") + " ON system.iam_bootstrap_state FROM " + grantee).Error
+		}
 		return nil
 	}, func(conn *gorm.DB) error {
+		if err := checkSystemMySQLTriggers(conn, triggers); err != nil {
+			return err
+		}
 		owner, ownerHost, err := mysqlRuntimeAccount(conn)
 		if err != nil {
 			return err
@@ -103,7 +160,10 @@ func inspectOceanBaseSystemProcedure(conn *gorm.DB, owner, ownerHost, procedure,
 	}
 	_, parameters, _ := strings.Cut(header, procedure+"(")
 	parameters, _, _ = strings.Cut(parameters, "\n)")
-	want := strings.Split(strings.ToLower(strings.Join(strings.Fields(parameters), " ")), ", ")
+	var want []string
+	if parameters := strings.ToLower(strings.Join(strings.Fields(parameters), " ")); parameters != "" {
+		want = strings.Split(parameters, ", ")
+	}
 	for i, param := range want {
 		want[i] = strings.Replace(param, " boolean", " tinyint(1)", 1)
 	}
