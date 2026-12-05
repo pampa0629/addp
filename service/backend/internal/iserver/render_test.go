@@ -38,6 +38,10 @@ func TestGetMapUsesOnlySelectedWholeMapAndAcceptsExpectedPNG(t *testing.T) {
 					w.WriteHeader(http.StatusFound)
 				case "/iserver/services/" + publication.Name + "/wms111/China Map":
 					q := r.URL.Query()
+					if q.Get("REQUEST") == "GetCapabilities" {
+						_, _ = w.Write([]byte(`<WMT_MS_Capabilities><Capability><Layer><Layer><Name>0</Name><SRS>EPSG:4326</SRS><LatLonBoundingBox minx="110" miny="30" maxx="120" maxy="45"/></Layer></Layer></Capability></WMT_MS_Capabilities>`))
+						return
+					}
 					if _, err := r.Cookie("JSESSIONID"); err != nil || r.Method != http.MethodGet || len(q) != 10 ||
 						q.Get("LAYERS") != "0" || q.Get("REQUEST") != "GetMap" || q.Get("BBOX") != "110,30,120,45" || q.Get("FORMAT") != "image/png" {
 						t.Errorf("unexpected upstream WMS request: %s %s", r.Method, r.URL)
