@@ -28,6 +28,7 @@ GEOPARQUET_METADATA_GRANT = "geoparquet-metadata-grant.json"
 SINGLE_FILES = {"warehouse-neighbor/customers.parquet", "warehouse-neighbor/sales.parquet"}
 DATASET = "parquet-dataset"
 PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
+DATASET_GRANT = "parquet-dataset-grant.json"
 
 
 def check(condition, message):
@@ -242,24 +243,57 @@ def expect_hidden_preview(user, locator):
     return reply.status
 
 
-def issue_item_grant(admin, engine, recipient, target, facts, *, action, file):
+def issue_item_grant(admin, engine, recipient, target, facts, *, action, file, statuses=(201,)):
     command = str(uuid.uuid4())
     body = {"request_id": command, "catalog_path": target, "item_fingerprint": facts["item_fingerprint"],
             "expected_boundary_hash": facts["boundary_hash"], "recipient_type": "user", "recipient_id": recipient,
             "action": action, "expiry_mode": "until_revoked", "reason": "Disposable Iceberg browser acceptance"}
     write(file, {"engine": engine, "request": command, "target": target})
-    receipt = admin.request("POST", f"/api/v1/system/engines/{engine}/access_grants", (201,), body).payload
+    reply = admin.request("POST", f"/api/v1/system/engines/{engine}/access_grants", statuses, body)
+    if reply.status != 201:
+        return reply
+    receipt = reply.payload
     check(receipt["request_id"] == command and receipt["recipient_id"] == recipient and
           receipt["action"] == action and receipt["item_fingerprint"] == facts["item_fingerprint"] and
           receipt["boundary_hash"] == facts["boundary_hash"], "grant receipt mismatch")
-    return command
+    return reply
 
 
 def grant_read(admin, user, engine, recipient, target, facts, *, file="grant.json"):
     user.request("POST", CHECK_PATH, (403,), {"targets": [target]})
-    command = issue_item_grant(admin, engine, recipient, target, facts, action="read", file=file)
+    reply = issue_item_grant(admin, engine, recipient, target, facts, action="read", file=file)
     user.request("POST", CHECK_PATH, (200,), {"targets": [target]})
-    return command
+    return reply.payload["request_id"]
+
+
+def prepare_parquet_dataset():
+    draft = read("cutover.json")
+    scan = read("parquet-scan.json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    store, full_name = scan["minio_engine_id"], f"{BUCKET}/{DATASET}"
+    dataset, = [item for item in scan["minio_data_items"] if item["layout"] == "whole"]
+    check(dataset["full_name"] == full_name and dataset["format"] == "parquet", "expected a single Parquet dataset")
+    fingerprint = dataset["fingerprint"]
+    facts = admin.request("GET", f"/api/v1/system/engines/{store}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+    binding = facts["whole_table_read"]
+    scope = binding["scope"]
+    check(binding["item_fingerprint"] == fingerprint and scope["format"] == "parquet" and
+          scope["root"] == facts["boundary"]["metadata_target"]["target"], "wrong read boundary for the scanned dataset")
+    reply = issue_item_grant(admin, store, draft["recipient"], scope["root"], binding, action="read", file=DATASET_GRANT,
+                             statuses=(201, 400, 403, 404, 409, 503))
+    case = {"scan": scan["minio_scan"], "engine_id": store, "full_name": full_name, "fingerprint": fingerprint,
+            "layout": dataset["layout"], "parts": scan["objects"]["dataset_parts"],
+            "grant_http": reply.status, "read_boundary_hash": binding["boundary_hash"]}
+    if reply.status == 201:
+        check(reply.payload["scope"] == scope, "Grant scope differs from the approved dataset")
+        user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+        item = API.find_item(user, store, full_name, "object")
+        check(item["fingerprint"] == fingerprint, "ordinary user's dataset identity differs from the scan")
+        case.update({"grant": reply.payload["request_id"], "item_id": item["id"],
+                     "locator": f"addp://engine/{store}/path/{full_name}?type=object&item_id={item['id']}"})
+    else:
+        case["grant_error_code"] = reply.payload.get("error_code")
+    write("parquet-dataset-case.json", case)
 
 
 def resolve_conflict():
@@ -336,7 +370,7 @@ def prepare_geoparquet():
           "expected the scanned single GeoParquet DataItem")
     target = facts["boundary"]["native_target"]
     metadata_grant = issue_item_grant(admin, store, draft["recipient"], target, facts,
-                                      action="metadata_read", file=GEOPARQUET_METADATA_GRANT)
+                                     action="metadata_read", file=GEOPARQUET_METADATA_GRANT).payload["request_id"]
     grant = grant_read(admin, user, store, draft["recipient"], target, facts, file=GEOPARQUET_GRANT)
     item = API.find_item(user, store, full_name, "object")
     check(item["fingerprint"] == fp, "GeoParquet DataItem identity mismatch")
@@ -414,7 +448,7 @@ def main():
     elif mode == "complete-binding":
         complete_binding(int(sys.argv[2]))
     elif mode == "cleanup":
-        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT):
+        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT):
             if private(file).is_file():
                 revoke(cleanup=True, file=file)
     elif mode == "revoke":
@@ -423,6 +457,11 @@ def main():
         prepare_geoparquet()
     elif mode == "revoke-geoparquet":
         revoke_geoparquet_read()
+    elif mode == "prepare-parquet-dataset":
+        prepare_parquet_dataset()
+    elif mode == "revoke-parquet-dataset":
+        status = revoke(file=DATASET_GRANT)
+        write("parquet-dataset-revocation.json", {"system_after_revoke_http": status})
     elif mode == "browser":
         spark = import_module("scripts.test.spark-online-evidence")
         master = "http://127.0.0.1:18080"
@@ -444,6 +483,8 @@ def main():
               "GeoParquet GeoJSON withdrawal assertion failed; see sanitized browser receipt")
         check(receipt["geoparquet_ticket"]["metadata_only"]["result"] == "passed",
               "GeoParquet metadata-only assertion failed; see sanitized browser receipt")
+        check(receipt["parquet_dataset"]["result"] == "passed",
+              "Parquet dataset Grant and pagination assertion failed; see sanitized browser receipt")
     else:
         raise ValueError("unknown Iceberg fixture operation")
 

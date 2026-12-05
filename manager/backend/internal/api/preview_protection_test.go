@@ -21,6 +21,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func TestPreviewDiscardsPreparedPageWhenParquetReadIsRevoked(t *testing.T) {
+	reply := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(reply)
+	c.Request = httptest.NewRequest("GET", "/preview?page=2", nil)
+	page := &models.TablePreview{Mode: "table", Columns: []string{"station"},
+		Rows: []map[string]interface{}{{"station": "private-second-page"}}}
+	writePreviewResult(c, &preview.PreviewResult{Data: page}, nil, dataprotection.SubjectReference{}, nil,
+		func() error { return commonClient.ErrManagerPreviewReadDenied })
+	if reply.Code != 403 || strings.Contains(reply.Body.String(), "private-second-page") {
+		t.Fatalf("revoked page status=%d body=%s", reply.Code, reply.Body.String())
+	}
+}
+
 func TestPreviewJSONPreservesBigIntWithoutMutatingNativeRows(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {

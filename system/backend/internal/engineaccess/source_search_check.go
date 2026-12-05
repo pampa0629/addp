@@ -66,7 +66,8 @@ func (s *Service) checkSourceVisibilityTargets(ctx context.Context, credential s
 		operationIDs = make([]string, len(request.Targets))
 	}
 	formats := make(map[string]string)
-	bindings, err := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, request.Targets, operationIDs, formats)
+	wholeReadHashes := make(map[string]string)
+	bindings, err := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, request.Targets, operationIDs, formats, wholeReadHashes)
 	if timing != nil {
 		timing.metadataBinding = time.Since(started)
 	}
@@ -88,7 +89,7 @@ func (s *Service) checkSourceVisibilityTargets(ctx context.Context, credential s
 		}
 		metadataPositions[i] = len(rules)
 		paths = append(paths, path)
-		rules = append(rules, sourceRuleTarget{Binding: binding, Action: shared.SourceAccessMetadataRead})
+		rules = append(rules, sourceRuleTarget{Binding: binding, Action: shared.SourceAccessMetadataRead, WholeReadHash: wholeReadHashes[binding.ItemFingerprint]})
 		if binding.MetadataTarget != nil {
 			continue
 		}
