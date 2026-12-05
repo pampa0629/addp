@@ -47,7 +47,7 @@ func TestPrepareOceanBaseTenantRoleRevocationFixture(t *testing.T) {
 	install("001_principals.sql", "005_tenants.sql", "006_tenant_memberships.sql", "017_roles.sql",
 		"018_role_assignments.sql", "010_tenant_memberships_after_update.sql",
 		"028_role_assignments_before_update.sql", "030_role_assignments_after_update.sql",
-		"032_service_principals.sql")
+		"032_service_principals.sql", "007_tenants_updated_at.sql", "112_iam_bootstrap_state.sql")
 	principalTriggers, err := prepareOceanBaseIAMPrincipalLocks(db, nil)
 	if err != nil {
 		t.Fatal(err)
