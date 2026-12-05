@@ -102,6 +102,7 @@ const (
 	MsgQueryTemplateResourceInvalid           = "develop.query.template_resource_invalid"
 	MsgQueryParameterDefinitionsInvalid       = "develop.query.parameter_definitions_invalid"
 	MsgQueryConfirmationRequired              = "develop.query.confirmation_required"
+	MsgTrinoNoAvailableWorker                 = "develop.query.trino_no_available_worker"
 	MsgQueryExportInvalid                     = "develop.query.export_invalid"
 	MsgQueryExportNotFound                    = "develop.query.export_not_found"
 	MsgQueryExportUnsupported                 = "develop.query.export_unsupported"
