@@ -78,6 +78,9 @@ elif args[0]=='exec' and 'psql' in args:
         if os.environ.get('REQUIRE_FINAL_PG') and not (root / 'pg-final-ready').exists():
             raise SystemExit('database system is shutting down')
         if 'CREATE TABLE' in sql: (root / 'sources-created').touch()
+        if 'FROM addp_transfer.apply_positions' in sql:
+            (root / 'target-position.sql').write_text(sql)
+            print(os.environ['TARGET_POSITION'])
         if 'json_build_object' in sql and 'pg_replication_slots' in sql:
             (root / 'source-observation.sql').write_text(sql)
             print(os.environ.get('SOURCE_OBSERVATION','{}'))
@@ -303,6 +306,20 @@ elif args[0]=='exec' and 'produce' in args:
             before = self.trace.read_text()
             self.assertNotEqual(self.run_fixture('observe-cdc-source',name,'owned_pub').returncode,0)
             self.assertEqual(self.trace.read_text(),before)
+
+    def test_grant_expiry_reads_the_exact_owned_target_position(self):
+        identity = '2ee10000-ad11-4f11-a101-100000000000'
+        result = self.run_fixture('observe-kafka-target-position', identity,
+                                  ADDP_ONLINE_CONTINUOUS_CASE='pg-source-grant-expiry',
+                                  TARGET_POSITION='{"next_offset":2}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'next_offset': 2})
+        sql = (self.root / 'target-position.sql').read_text()
+        self.assertIn('BEGIN READ ONLY;', sql)
+        self.assertIn("WHERE apply_identity=:'apply'::uuid", sql)
+        self.assertNotEqual(self.run_fixture('observe-kafka-target-position', identity).returncode, 0)
+        self.assertNotEqual(self.run_fixture('observe-kafka-target-position', identity,
+                                           ADDP_ONLINE_CONTINUOUS_CASE='pg-source-grant-expiry', BAD_OWNER='1').returncode, 0)
 
     def test_grant_expiry_replication_log_matches_only_the_owned_slot_and_original_pid(self):
         log = (

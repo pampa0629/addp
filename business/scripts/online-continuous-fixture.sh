@@ -305,7 +305,8 @@ FROM (SELECT id,label,scan_extra FROM public.$table ORDER BY id LIMIT 3) AS actu
     ;;
   observe-kafka-target-position)
     [[ ( "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-providers ||
-       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-dlq ) &&
+       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-dlq ||
+       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == pg-source-grant-expiry ) &&
        "${2:-}" =~ ^[0-9a-f-]{36}$ ]] || fail 'exact Kafka target apply identity required'
     psql_owned -q -v apply="$2" <<'SQL'
 BEGIN READ ONLY;
