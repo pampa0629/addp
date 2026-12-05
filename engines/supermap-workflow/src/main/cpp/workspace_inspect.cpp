@@ -2,6 +2,7 @@
 #include "runtime_access.hpp"
 #include "supermap_runtime.hpp"
 
+#include "Map/UGLayer.h"
 #include "Toolkit/UGMarkup.h"
 #include "Workspace/UGWorkspace.h"
 #include <openssl/evp.h>
@@ -16,6 +17,7 @@
 
 namespace addp::supermap {
 namespace {
+using UGC::UGLayer;
 using UGC::UGMarkup;
 using UGC::UGString;
 
@@ -117,11 +119,15 @@ Json map_sources(UGC::UGMapStorage &map,
   std::map<std::string, std::set<std::string>> datasets;
   while (xml.FindElem(_U("sml:Layer"))) {
     const auto type = child(xml, _U("sml:LayerType"));
-    if (type == "99")
+    if (type == std::to_string(UGLayer::UG_Layer_Group))
       continue; // Flat group header in the native map definition.
+    if (type != std::to_string(UGLayer::UG_Layer_Normal) &&
+        type != std::to_string(UGLayer::UG_Layer_NetworkLine) &&
+        type != std::to_string(UGLayer::UG_Layer_NetworkPoint))
+      return result;
     const auto alias = child(xml, _U("sml:DataSourceAlias"));
     const auto dataset = child(xml, _U("sml:DatasetName"));
-    if (type != "1" || !sources.count(alias) || dataset.empty())
+    if (!sources.count(alias) || dataset.empty())
       return result;
     datasets[alias].insert(dataset);
   }
