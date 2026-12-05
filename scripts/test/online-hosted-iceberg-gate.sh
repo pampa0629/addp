@@ -87,7 +87,7 @@ compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |
   python3 -m scripts.test.iceberg-table-read-online inventory
 # Save fixture-only controls in the run's private directory before discarding
 # the bootstrap identity from the platform startup environment.
-python3 -m scripts.test.iceberg-table-read-online storage
+python3 -m scripts.test.iceberg-table-read-online storage "$project"
 unset POLARIS_BOOTSTRAP_SECRET POLARIS_DB_PASSWORD POLARIS_STORAGE_ACCESS_KEY POLARIS_STORAGE_SECRET_KEY
 )
 python3 -m scripts.test.iceberg-table-read-online catalog-proxy > "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.log" 2>&1 &

@@ -16,6 +16,15 @@ runner = importlib.import_module("scripts.test.iceberg-table-read-online")
 
 
 class IcebergHostedTest(unittest.TestCase):
+    def test_storage_preparation_records_the_launcher_project(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "ADDP_ONLINE_SECRET_DIR": directory, "POLARIS_TEST_URI": "http://127.0.0.1:8111",
+                "POLARIS_BOOTSTRAP_SECRET": "private", "POLARIS_TEST_STORAGE_ENDPOINT": "http://127.0.0.1:9000",
+                "MINIO_ROOT_USER": "writer", "MINIO_ROOT_PASSWORD": "private"}, clear=True):
+            with patch.object(sys, "argv", ["runner", "storage", "isolated-iceberg"]), patch.object(os, "umask"):
+                runner.main()
+            self.assertEqual(runner.read("catalog-control.json")["project"], "isolated-iceberg")
+
     def test_lifecycle_seed_uses_owned_project_from_fixture_record(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"ADDP_ONLINE_SECRET_DIR": directory}, clear=True):
             runner.write("storage.json", {"connection": {"endpoint": "127.0.0.1:9000", "access_key": "writer", "secret_key": "private"}})

@@ -594,7 +594,7 @@ def main():
         parquet_inventory()
     elif mode == "storage":
         write("catalog-control.json", {"uri": os.environ["POLARIS_TEST_URI"], "secret": os.environ["POLARIS_BOOTSTRAP_SECRET"],
-                                      "project": os.environ["ADDP_ONLINE_ICEBERG_COMPOSE_PROJECT"]})
+                                      "project": sys.argv[2]})
         write("storage.json", {"connection": {
             "endpoint": os.environ["POLARIS_TEST_STORAGE_ENDPOINT"].removeprefix("http://"),
             "access_key": os.environ["MINIO_ROOT_USER"], "secret_key": os.environ["MINIO_ROOT_PASSWORD"],
