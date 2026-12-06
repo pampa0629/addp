@@ -92,6 +92,7 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
         workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
         original = workflow.read_text(encoding="utf-8")
         for old, unsafe, message in (
+            ("ADDP_CI_JOB_STATUS: ${{ job.status }}", "ADDP_CI_JOB_STATUS: ${{ cancelled() }}", "missing verification evidence"),
             ("steps.archive-wheel.outcome", "steps.archive-wheel.conclusion", "missing verification evidence"),
             ("        id: verify-native-database", "        if: false\n        id: verify-native-database", "must actually execute verify-native-database"),
             ("        id: verify-wheel", "        continue-on-error: true\n        id: verify-wheel", "missing verification evidence"),

@@ -264,12 +264,12 @@ def validate_registration(repository: Path) -> list[str]:
         selected = "ADDP_CI_SELECTED: ${{ needs.selection.outputs." + owner + " }}"
         selection = "ADDP_CI_SELECTION_RESULT: ${{ needs.selection.result }}"
         outcomes = " && ".join(f"steps.{step_id}.outcome == 'success'" for step_id, _ in evidence)
-        result = "ADDP_CI_VERIFICATION_RESULT: ${{ cancelled() && 'cancelled' || (" + outcomes + ") && 'success' || 'failure' }}"
+        result = "ADDP_CI_VERIFICATION_RESULT: ${{ job.status == 'cancelled' && 'cancelled' || (" + outcomes + ") && 'success' || 'failure' }}"
         if (
             not first.startswith("name: Require successful selection\n        if: always()\n")
             or not all(fragment in first for fragment in (
-                selected, selection, "ADDP_CI_CANCELLED: ${{ cancelled() }}",
-                'if [[ "$ADDP_CI_CANCELLED" != false || "$ADDP_CI_SELECTION_RESULT" != success || "$ADDP_CI_SELECTED" != true ]]; then',
+                selected, selection, "ADDP_CI_JOB_STATUS: ${{ job.status }}",
+                'if [[ "$ADDP_CI_JOB_STATUS" != success || "$ADDP_CI_SELECTION_RESULT" != success || "$ADDP_CI_SELECTED" != true ]]; then',
                 "exit 1",
             ))
             or not report.startswith("name: Require verification evidence\n        if: always()\n")

@@ -345,11 +345,11 @@ jobs:
       - name: Require successful selection
         if: always()
         env:
-          ADDP_CI_CANCELLED: ${{ cancelled() }}
+          ADDP_CI_JOB_STATUS: ${{ job.status }}
           ADDP_CI_SELECTION_RESULT: ${{ needs.selection.result }}
           ADDP_CI_SELECTED: ${{ needs.selection.outputs.cli }}
         run: |
-          if [[ "$ADDP_CI_CANCELLED" != false || "$ADDP_CI_SELECTION_RESULT" != success || "$ADDP_CI_SELECTED" != true ]]; then
+          if [[ "$ADDP_CI_JOB_STATUS" != success || "$ADDP_CI_SELECTION_RESULT" != success || "$ADDP_CI_SELECTED" != true ]]; then
             echo "::error::Required gate cannot verify with selection result '$ADDP_CI_SELECTION_RESULT' and value '$ADDP_CI_SELECTED'."
             exit 1
           fi
@@ -385,7 +385,7 @@ jobs:
         env:
           ADDP_CI_SELECTED: ${{ needs.selection.outputs.cli }}
           ADDP_CI_SELECTION_RESULT: ${{ needs.selection.result }}
-          ADDP_CI_VERIFICATION_RESULT: ${{ cancelled() && 'cancelled' || (steps.verify-wheel.outcome == 'success' && steps.archive-wheel.outcome == 'success') && 'success' || 'failure' }}
+          ADDP_CI_VERIFICATION_RESULT: ${{ job.status == 'cancelled' && 'cancelled' || (steps.verify-wheel.outcome == 'success' && steps.archive-wheel.outcome == 'success') && 'success' || 'failure' }}
         run: |
           bash scripts/ci/report-selected-gate.sh "CLI product" \
             "$ADDP_CI_SELECTED" "$ADDP_CI_SELECTION_RESULT" "$ADDP_CI_VERIFICATION_RESULT"
@@ -547,11 +547,11 @@ jobs:
       - name: Require successful selection
         if: always()
         env:
-          ADDP_CI_CANCELLED: ${{ cancelled() }}
+          ADDP_CI_JOB_STATUS: ${{ job.status }}
           ADDP_CI_SELECTION_RESULT: ${{ needs.selection.result }}
           ADDP_CI_SELECTED: ${{ needs.selection.outputs.system }}
         run: |
-          if [[ "$ADDP_CI_CANCELLED" != false || "$ADDP_CI_SELECTION_RESULT" != success || "$ADDP_CI_SELECTED" != true ]]; then
+          if [[ "$ADDP_CI_JOB_STATUS" != success || "$ADDP_CI_SELECTION_RESULT" != success || "$ADDP_CI_SELECTED" != true ]]; then
             echo "::error::Required gate cannot verify with selection result '$ADDP_CI_SELECTION_RESULT' and value '$ADDP_CI_SELECTED'."
             exit 1
           fi
@@ -610,7 +610,7 @@ jobs:
         env:
           ADDP_CI_SELECTED: ${{ needs.selection.outputs.system }}
           ADDP_CI_SELECTION_RESULT: ${{ needs.selection.result }}
-          ADDP_CI_VERIFICATION_RESULT: ${{ cancelled() && 'cancelled' || (steps.verify-iam.outcome == 'success' && steps.verify-native-database.outcome == 'success') && 'success' || 'failure' }}
+          ADDP_CI_VERIFICATION_RESULT: ${{ job.status == 'cancelled' && 'cancelled' || (steps.verify-iam.outcome == 'success' && steps.verify-native-database.outcome == 'success') && 'success' || 'failure' }}
         run: |
           bash scripts/ci/report-selected-gate.sh "System IAM PostgreSQL" \
             "$ADDP_CI_SELECTED" "$ADDP_CI_SELECTION_RESULT" "$ADDP_CI_VERIFICATION_RESULT"
