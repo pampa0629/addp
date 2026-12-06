@@ -4965,7 +4965,7 @@ func assertAuthorizationCatalogRetirement(t *testing.T, db *sql.DB) {
 	`).Scan(&activePermissionCount, &disabledPermissionCount); err != nil {
 		t.Fatalf("read retired Permission counts: %v", err)
 	}
-	// Migrations 000326 and 000333 activate the map publication and offline permissions.
+	// Migrations 000326 and 000334 activate the map publication and offline permissions.
 	if activePermissionCount < 345 || disabledPermissionCount != 126 {
 		t.Fatalf("Permission status counts = active:%d disabled:%d, want at least 345 and exactly 126", activePermissionCount, disabledPermissionCount)
 	}

@@ -109,7 +109,7 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 				return nil, ErrAuthorizationBoundaryChanged
 			}
 		}
-		if binding.Scope != nil {
+		if binding.Scope != nil || binding.FileComposition.KMLContainer() {
 			engine, engineErr := s.repository.engine(ctx, tenantID, int64(path.EngineID), false)
 			if engineErr != nil {
 				return nil, engineErr

@@ -281,7 +281,8 @@ const sourceReadRuleCTEs = `, targets AS (
  SELECT primary_path.path, target.value->'binding' AS proven_boundary, target.value->>'native_object_format' AS native_object_format, target.ordinality AS position, target.value->>'requested_action' AS requested_action,
        (primary_path.path->>'engine_id')::bigint AS engine_id,
        target.value->'binding'->>'item_fingerprint' AS item_fingerprint, target.value->'binding'->>'boundary_hash' AS boundary_hash,
-       target.value->>'whole_read_hash' AS whole_read_hash
+       target.value->>'whole_read_hash' AS whole_read_hash,
+       COALESCE(target.value->'binding'->'file_composition'->>'format' IN ('kml','kmz'), false) AS nfs_kml
 	FROM input, jsonb_array_elements(input.targets) WITH ORDINALITY AS target(value, ordinality)
  CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(target.value->'binding', 'file_composition') THEN
    (SELECT ref->'target' FROM jsonb_array_elements(target.value->'binding'->'file_composition'->'refs') AS ref
@@ -295,6 +296,7 @@ const sourceReadRuleCTEs = `, targets AS (
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
   AND NOT jsonb_exists(target.proven_boundary,'table_uuid')
   AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR target.requested_action <> 'read')
+  AND (NOT target.nfs_kml OR target.requested_action <> 'read')
   AND g.node_recursive IS NOT NULL AND system.source_node_covers(g.catalog_path,g.node_recursive,target.path)
   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(target.proven_boundary->'file_composition'->'refs','[]'::jsonb)) AS ref
     WHERE system.source_node_covers(g.catalog_path,g.node_recursive,ref->'target') IS NOT TRUE)
@@ -327,7 +329,8 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
                       AND (e.engine_type='iceberg_rest') = jsonb_exists(target.proven_boundary,'table_uuid')
                       AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR e.engine_type='minio')
                       AND (target.requested_action = 'metadata_read' OR
-                       ((target.path->'segments'->-1->>'term' <> 'file' OR e.engine_type IN ('ftp','nfs'))
+                       ((NOT target.nfs_kml OR e.engine_type='nfs')
+                       AND (target.path->'segments'->-1->>'term' <> 'file' OR e.engine_type IN ('ftp','nfs'))
                        AND (target.path->'segments'->-1->>'term' <> 'object' OR e.engine_type IN ('minio','rustfs') OR (e.engine_type='s3' AND target.native_object_format='parquet' AND target.proven_boundary->'native_target' IS NOT NULL))))) THEN 'target_unavailable'
      WHEN EXISTS (SELECT 1 FROM matched_grants g WHERE g.position = target.position) THEN 'grant'
      ELSE 'no_grant' END AS reason

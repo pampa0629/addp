@@ -78,14 +78,15 @@ class PythonCIRegistrationTest(unittest.TestCase):
                 "          python-version: \"3.12\"\n"
                 f"          requirements-file: {owner}/backend/requirements.txt\n"
                 f"      - run: make {target}\n")
+        scope = "        if: steps.changed-whitespace.outputs.scope == 'full'\n"
         setup = ""
         for owner in ("agent", "copilot"):
-            setup += (f"      - name: Prepare {owner} Swagger environment\n"
+            setup += (f"      - name: Prepare {owner} Swagger environment\n" + scope +
                 "        uses: ./.github/actions/prepare-python-gate\n"
                 f"        with:\n          venv-path: {owner}/backend/venv\n"
                 "          python-version: \"3.12\"\n"
                 f"          requirements-file: {owner}/backend/requirements.txt\n")
-        workflow.write_text(workflow.read_text() + "  platform-consistency:\n    steps:\n" + setup + "      - run: make test-platform-checks\n")
+        workflow.write_text(workflow.read_text() + "  platform-consistency:\n    steps:\n" + setup + "      - run: make test-platform-checks\n" + scope)
         regression = self.repository / "scripts/test/swagger-route-coverage_test.py"
         regression.parent.mkdir(parents=True)
         regression.write_text("# regression fixture\n")
@@ -99,7 +100,7 @@ class PythonCIRegistrationTest(unittest.TestCase):
         self.fastapi_registration()
         self.assertEqual([], MODULE.validate_registration(self.repository))
 
-    def test_platform_requires_unconditional_owner_environment_before_check(self) -> None:
+    def test_platform_requires_owner_environment_in_same_scope_before_check(self) -> None:
         self.fastapi_registration()
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -109,13 +110,13 @@ class PythonCIRegistrationTest(unittest.TestCase):
             platform.replace("agent/backend/venv", "agent/backend/.venv"),
             platform.replace("agent/backend/requirements.txt", "common-python/pyproject.toml"),
             platform.replace('python-version: "3.12"', 'python-version: "3.11"', 1),
-            platform.replace("        uses:", "        if: false\n        uses:", 1),
+            platform.replace("outputs.scope == 'full'", "outputs.scope == 'documentation'", 1),
             platform.replace("    steps:\n", "    steps:\n      - run: make test-platform-checks\n", 1),
         ):
             with self.subTest(platform=changed):
                 workflow.write_text(prefix + "  platform-consistency:\n" + changed)
                 self.assertIn(
-                    "agent/backend/openapi.json: platform Swagger checks require the unconditional owner Python environment before make test-platform-checks",
+                    "agent/backend/openapi.json: platform Swagger checks require the owner Python environment in the same scope before make test-platform-checks",
                     MODULE.validate_registration(self.repository),
                 )
 

@@ -112,6 +112,38 @@ func TestMySQLNodeGrantMustCoverEveryFile(t *testing.T) {
 	}
 }
 
+func TestMySQLKMLContainerRequiresExactNFSRead(t *testing.T) {
+	for _, format := range []string{"kml", "kmz"} {
+		t.Run(format, func(t *testing.T) {
+			primary := engineplugin.FileItemPath(9, "maps/sites."+format)
+			composition, err := authorizationfacts.NewFileCompositionBoundary(format, []authorizationfacts.FileCompositionRef{
+				{Target: primary, Role: "container", Primary: true, Required: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rules := []sourceRuleTarget{
+				{Binding: authorizationfacts.Binding{FileComposition: composition}, Action: "read"},
+				{Binding: authorizationfacts.Binding{FileComposition: composition}, Action: "metadata_read"},
+			}
+			encoded, err := mysqlSourceReadTargets([]engineplugin.EngineCatalogPath{primary, primary}, rules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var targets []struct {
+				NFSKML bool `json:"nfs_kml"`
+				Nodes  []json.RawMessage
+			}
+			if err := json.Unmarshal(encoded, &targets); err != nil {
+				t.Fatal(err)
+			}
+			if len(targets) != 2 || !targets[0].NFSKML || len(targets[0].Nodes) != 0 || len(targets[1].Nodes) != 2 {
+				t.Fatalf("KML read must require a leaf while navigation can use ancestors: %s", encoded)
+			}
+		})
+	}
+}
+
 func TestSourceReadCredentialRejectsIncompleteInputBeforeDatabase(t *testing.T) {
 	path := testFulfillmentRequest().Path
 	for _, targets := range [][]engineplugin.EngineCatalogPath{nil, {engineplugin.TabularNamespacePath(path.EngineID, "schema", "public")}} {
