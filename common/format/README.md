@@ -588,4 +588,4 @@ TIFF 的多成员媒体描述由同一插件的 `MultiMediaInfoProvider.Describe
 
 ## 外部单文件表格读取客户端
 
-`common/format/external.TableClient` 消费 `addp.format.table/v1`。调用方从可信绑定取得插件端点，提供传输所需的身份以及按源版本打开的字节流。Probe 最多发送 8192 字节，Inspect 得到 Common 表定义和格式事实。Read 对同一实例、同一源版本处理分页和连续窗口，交付借用的 Arrow RecordBatch；调用方在回调内复核授权，在整次读取成功后完成目标写入。当前物理类型覆盖测井 LAS 的 Float64 和 null。窗口结束时校验精确行数，取消或消费错误会关闭响应。业务方接入前须完成实际源授权与宿主绑定。
+`common/format/external.TableClient` 消费 `addp.format.table/v1`。Meta、Manager 和 Transfer 可通过 `OpenTenantTable` 按租户和格式从 System 解析已启用版本，向登记的 GeoPython 宿主提供租户服务身份。调用方负责授权具体源文件并按源版本打开字节流。Probe 最多发送 8192 字节，Inspect 得到 Common 表定义和格式事实。Read 对同一实例、同一源版本处理分页和连续窗口，交付借用的 Arrow RecordBatch；调用方在回调内复核授权，在整次读取成功后完成目标写入。当前物理类型覆盖测井 LAS 的 Float64 和 null。窗口结束时校验精确行数，取消或消费错误会关闭响应。每次请求和交付每个批次时核对租户的当前绑定。停用或切换版本会中止旧读取；重新打开时使用当时已核准并启用的版本。

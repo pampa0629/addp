@@ -21,8 +21,10 @@ import (
 
 // TableClient addresses one release on an already authenticated, selected host.
 type TableClient struct {
-	base url.URL
-	http http.Client
+	base         url.URL
+	http         http.Client
+	tenantID     uint
+	checkRelease func(context.Context) error
 }
 
 func NewTableClient(endpoint string, transport http.RoundTripper) (*TableClient, error) {
@@ -110,7 +112,7 @@ type Source struct {
 }
 
 func (c *TableClient) Inspect(ctx context.Context, source Source) (*InspectedTable, error) {
-	if source.TenantID == 0 || source.Locator == "" || source.Version == "" || source.Content == nil {
+	if source.TenantID == 0 || (c.tenantID != 0 && c.tenantID != source.TenantID) || source.Locator == "" || source.Version == "" || source.Content == nil {
 		return nil, fmt.Errorf("versioned source required")
 	}
 	body, err := c.post(ctx, "inspect", nil, source.Content, "application/json")
@@ -181,6 +183,11 @@ func (c *TableClient) Read(ctx context.Context, source Source, table *InspectedT
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if c.checkRelease != nil {
+			if err := c.checkRelease(ctx); err != nil {
+				return err
+			}
 		}
 		if err := deliver(batch); err != nil {
 			return err
