@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/postgresql"
+	"gorm.io/gorm"
 )
 
 const (
@@ -124,11 +127,84 @@ func (p *SDXPostgreSQLTableProvider) EngineCatalogModel() plugin.EngineCatalogMo
 }
 
 func (p *SDXPostgreSQLTableProvider) ListChildren(ctx context.Context, connInfo plugin.ConnectionInfo, parent plugin.EngineCatalogPath, opts plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
-	return p.postgresql.ListChildren(ctx, connInfo, parent, opts)
+	entries, err := p.postgresql.ListChildren(ctx, connInfo, parent, opts)
+	if err != nil {
+		return nil, err
+	}
+	root := plugin.IsEngineCatalogRootPath(parent)
+	var workspace *plugin.EngineCatalogEntry
+	if root {
+		i := slices.IndexFunc(entries, func(entry plugin.EngineCatalogEntry) bool { return entry.Name == "sdx" })
+		if i < 0 || entries[i].LeafCount == nil {
+			return entries, nil
+		}
+		workspace = &entries[i]
+	} else if parent.Segments[len(parent.Segments)-1].Name != "sdx" {
+		return entries, nil
+	}
+	nodes, err := p.networkNodes(ctx, connInfo, parent.EngineID)
+	if err != nil {
+		return nil, err
+	}
+	if root {
+		var count int64
+		if err := nodes.Distinct("t.table_name").Count(&count).Error; err != nil {
+			// The optional workspace count must not prevent navigation of other schemas.
+			var state interface{ SQLState() string }
+			if errors.As(err, &state) && state.SQLState() == "42501" {
+				workspace.LeafCount = nil
+				return entries, nil
+			}
+			return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, err)
+		}
+		*workspace.LeafCount -= int(count)
+		return entries, nil
+	}
+	var names []string
+	if err := nodes.Pluck("t.table_name", &names).Error; err != nil {
+		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, err)
+	}
+	children := make(map[string]bool, len(names))
+	for _, name := range names {
+		children[name] = true
+	}
+	return slices.DeleteFunc(entries, func(e plugin.EngineCatalogEntry) bool { return children[e.Name] }), nil
 }
 
 func (p *SDXPostgreSQLTableProvider) ResolvePath(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
-	return p.postgresql.ResolvePath(ctx, connInfo, path)
+	entry, err := p.postgresql.ResolvePath(ctx, connInfo, path)
+	if err != nil || entry.Table == nil || path.Segments[len(path.Segments)-2].Name != "sdx" {
+		return entry, err
+	}
+	nodes, err := p.networkNodes(ctx, connInfo, path.EngineID)
+	if err != nil {
+		return nil, err
+	}
+	var count int64
+	if err := nodes.Where("t.table_name = ?", entry.Name).Count(&count).Error; err != nil {
+		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, err)
+	}
+	if count != 0 {
+		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorNotFound, fmt.Errorf("catalog table %q not found in namespace %q", entry.Name, "sdx"))
+	}
+	return entry, nil
+}
+
+// Only registered Point (1) children of a Network (4) belong to this group.
+// The SDK uses unquoted PostgreSQL names. Fold only the registration and
+// intersect it with the same login's visible tables, including for counts.
+func (p *SDXPostgreSQLTableProvider) networkNodes(ctx context.Context, connInfo plugin.ConnectionInfo, id uint) (*gorm.DB, error) {
+	db, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{
+		ID: id, Version: plugin.PoolEngineVersion(ctx, id), EngineType: p.postgresql.Type(), ConnectionInfo: connInfo,
+	}, plugin.DefaultPoolConfig())
+	if err != nil {
+		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, err)
+	}
+	return db.WithContext(ctx).Table("sdx.smregister AS child").
+		Joins("JOIN sdx.smregister parent ON parent.smdatasetid = child.smparentid").
+		Joins(`JOIN information_schema.tables t ON t.table_schema = 'sdx' AND t.table_type = 'BASE TABLE'
+            AND t.table_name::text = lower(child.smtablename COLLATE "C")`).
+		Where("parent.smdatasettype = 4 AND child.smdatasettype = 1"), nil
 }
 
 func (p *SDXPostgreSQLTableProvider) DescribeEngineCatalogFacts(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.EngineCatalogFactsOptions) (*plugin.EngineCatalogFacts, error) {
