@@ -1607,6 +1607,7 @@ test-platform-preflight:
 
 # Run lifecycle and Online checks in one Make invocation so shared prerequisites run once.
 test-platform-checks:
+	@$(MAKE) test-common-frontend
 	@$(MAKE) test-format-documentation
 	@$(MAKE) test-infra-minio-cache
 	@$(MAKE) test-platform-review
@@ -1614,7 +1615,6 @@ test-platform-checks:
 	@$(MAKE) test-infra-backup
 	@$(MAKE) test-platform-oceanbase-cluster-runner
 	@$(MAKE) test-business-config
-	@$(MAKE) test-common-frontend
 	@$(MAKE) test-book
 	@$(MAKE) test-local-ci-runner
 	@$(MAKE) test-node-runtime
