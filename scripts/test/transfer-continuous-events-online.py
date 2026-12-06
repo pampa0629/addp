@@ -2830,6 +2830,26 @@ COMMIT;
     return recovered, (topic, initial_facts['connector'])
 
 
+def cdc_source_close_receipt(log_root, instance, tenant, task, generation, revoked_at):
+    for path in sorted((log_root / 'transfer' / instance).glob('*.jsonl')):
+        with path.open() as source:
+            for raw in source:
+                if not raw.endswith('\n') or 'CDC source close acknowledged after authorization denial' not in raw:
+                    continue
+                record = json.loads(raw)
+                if (record.get('module_name'), record.get('role'), record.get('instance_id')) != (
+                        'transfer', 'backend', instance):
+                    continue
+                event = json.loads(record['message'])
+                if (event.get('msg'), event.get('tenant_id'), event.get('task_id'), event.get('generation')) != (
+                        'CDC source close acknowledged after authorization denial', tenant, task, generation):
+                    continue
+                acknowledged_at = datetime.fromisoformat(event['time'])
+                if acknowledged_at >= revoked_at:
+                    return datetime.fromisoformat(event['denied_at']), acknowledged_at
+    return None
+
+
 def verify_postgres_source_lease(client, tenant, pg, create, launch, mutate, phase,
                                  grant_source, revoke_sources, report, checkpoint, *, continuous_case):
     system_outage = continuous_case == 'pg-source-system-outage'
@@ -2966,6 +2986,13 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         phase('cdc_grant_revocation')
         require(system_ready() and cdc_source_session(binding) == ('active', original),
                 'System and the original source session must be active before revocation')
+        instance = subprocess.check_output(
+            ['docker', 'exec', controller, 'sh', '-ec',
+             r'tr "\000" "\n" </proc/1/environ | sed -n "s/^ADDP_PROCESS_INSTANCE_ID=//p"'],
+            text=True, timeout=10).strip()
+        require(re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', instance),
+                'Hosted Transfer Backend process identity mismatch')
+        log_root = ROOT / (os.environ.get('ADDP_RUNTIME_LOG_ROOT') or 'logs/runtime')
         renewal = until(last_renewal)
         deadline = renewal['expires_at']
         require(deadline - datetime.now(timezone.utc) > timedelta(seconds=30) and expiry > deadline,
@@ -2979,22 +3006,8 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
 
         disconnected_at, closed = observe_disconnect(deadline, timeout=20)
 
-        def close_receipt():
-            result = subprocess.run(['docker', 'logs', '--since', revoked_at.isoformat(), controller],
-                                    capture_output=True, text=True, check=True, timeout=10)
-            for line in (result.stdout + result.stderr).splitlines():
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                if (entry.get('msg'), entry.get('tenant_id'), entry.get('task_id'), entry.get('generation')) == (
-                        'CDC source close acknowledged after authorization denial', tenant, task, 1):
-                    return datetime.fromisoformat(entry['denied_at']), datetime.fromisoformat(entry['time'])
-            return None
-
-        denied_at, acknowledged_at = until(close_receipt, timeout=10)
+        denied_at, acknowledged_at = until(
+            lambda: cdc_source_close_receipt(log_root, instance, tenant, task, 1, revoked_at), timeout=10)
         def denial_audit_stamp():
             return platform.sql("""BEGIN READ ONLY;
 SET LOCAL statement_timeout='3s';

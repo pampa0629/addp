@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 import base64
 from copy import deepcopy
 from importlib import import_module
@@ -34,6 +34,39 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_cdc_close_receipt_requires_current_backend_and_exact_capture(self):
+        revoked = datetime.fromisoformat('2026-12-06T01:19:27.696878+08:00')
+        event = {'msg': 'CDC source close acknowledged after authorization denial',
+                 'tenant_id': 2, 'task_id': 1, 'generation': 1,
+                 'denied_at': '2026-12-05T17:19:29.90246359Z',
+                 'time': '2026-12-06T01:19:29.906299275+08:00'}
+        record = {'module_name': 'transfer', 'role': 'backend', 'instance_id': UUID,
+                  'message': json.dumps(event)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = root / 'transfer' / UUID
+            logs.mkdir(parents=True)
+            other = logs.parent / 'bbbbbbbb-1111-4111-8111-111111111111'
+            other.mkdir()
+            (other / 'first.jsonl').write_text(json.dumps(record) + '\n')
+            segment = logs / 'first.jsonl'
+            unrelated = [
+                dict(record, role='worker'),
+                dict(record, instance_id=other.name),
+                dict(record, message=json.dumps(dict(event, tenant_id=3))),
+                dict(record, message=json.dumps(dict(event, task_id=4))),
+                dict(record, message=json.dumps(dict(event, generation=2))),
+                dict(record, message=json.dumps(dict(event, time='2026-12-06T01:19:26+08:00'))),
+            ]
+            segment.write_text(''.join(json.dumps(row) + '\n' for row in unrelated) + json.dumps(record))
+            self.assertIsNone(M.cdc_source_close_receipt(root, UUID, 2, 1, 1, revoked))
+            with segment.open('a') as output:
+                output.write('\n')
+            self.assertEqual(
+                M.cdc_source_close_receipt(root, UUID, 2, 1, 1, revoked),
+                (datetime.fromisoformat(event['denied_at']), datetime.fromisoformat(event['time'])),
+            )
+
     def test_revoked_source_session_observation_requires_exact_active_sender(self):
         with patch.object(M, 'cdc_source_observation') as observe:
             for data, expected in [(None, ('binding_absent', None)),
