@@ -16,6 +16,21 @@ func ClearContentDerivedAttributes(attrs map[string]interface{}) {
 	}
 }
 
+// SameItemFormat reports whether a deep snapshot describes the current reader and item.
+func SameItemFormat(a, b models.JSONMap) bool {
+	for _, key := range []string{"layout", "format", "data_type"} {
+		if commonJSON.String(a, "item", key) != commonJSON.String(b, "item", key) {
+			return false
+		}
+	}
+	for _, key := range []string{"id", "version"} {
+		if commonJSON.String(a, "item.format_plugin", key) != commonJSON.String(b, "item.format_plugin", key) {
+			return false
+		}
+	}
+	return true
+}
+
 // Normalize 保留标准 attributes 分区，并补齐 schema_version。
 func Normalize(attrs models.JSONMap) models.JSONMap {
 	if attrs == nil {

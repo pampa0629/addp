@@ -11,12 +11,32 @@ import (
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/system/internal/iam"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+func TestManagedManualRefreshMatchesMinIOCatalogRoot(t *testing.T) {
+	for _, test := range []struct {
+		query shared.MetadataRefreshQuery
+		want  bool
+	}{
+		{shared.MetadataRefreshQuery{Kind: "engine", Target: plugin.ObjectRootPath(9)}, true},
+		{shared.MetadataRefreshQuery{Kind: "engine", Target: plugin.FileRootPath(9)}, false},
+		{shared.MetadataRefreshQuery{Kind: "node", Target: plugin.ObjectDirectoryPath(9, "addp", "las")}, false},
+		{shared.MetadataRefreshQuery{Kind: "item", Target: plugin.ObjectItemPath(9, "addp", "las/well.las")}, false},
+	} {
+		if err := test.query.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if got := matchesMetadataRefreshEngine("minio", test.query); got != test.want {
+			t.Fatalf("query=%+v got=%t want=%t", test.query, got, test.want)
+		}
+	}
+}
 
 type frozenRefreshFacts map[string]*execution.MetaScanPlanFacts
 
