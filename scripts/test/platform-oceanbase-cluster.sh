@@ -524,11 +524,46 @@ WRAPPER
   grep -Fq 'requires dedicated ADDP_DATABASE_BOOTSTRAP credentials' "$work/http-bootstrap-runtime-denied.log"
   python3 "$root/scripts/test/platform-oceanbase-system-http.py" bootstrap "$credentials" | tee "$work/http-bootstrap.json"
   sql 0 root@addp_platform '' -e "DROP USER '$bootstrap_user'@'${addresses[0]}';"
-  if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" http "$credentials" "$gateway_http" | tee "$work/http-oauth.jsonl"; then
-    docker logs "$gateway_http" >"$work/http-gateway.log" 2>&1
-    docker logs "$system_http" >"$work/http-system.log" 2>&1
-    exit 1
-  fi
+  verify_http() {
+    if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" "$1" "$credentials" "$gateway_http" | tee -a "$work/http-oauth.jsonl"; then
+      docker logs "$gateway_http" >"$work/http-gateway.log" 2>&1
+      docker logs "$system_http" >"$work/http-system.log" 2>&1
+      return 1
+    fi
+  }
+  verify_http before-switch
+
+  stage=system-http-switchover
+  process_format='{{.Id}} {{.State.Running}} {{.State.Pid}} {{.State.StartedAt}} {{.RestartCount}}'
+  docker inspect --format "$process_format" "$system_http" "$gateway_http" >"$work/http-process-before.txt"
+  [[ $(grep -c ' true [1-9][0-9]* ' "$work/http-process-before.txt") == 2 ]]
+  iam_locations="SELECT TABLE_NAME, LS_ID, SVR_IP FROM oceanbase.CDB_OB_TABLE_LOCATIONS
+    WHERE TENANT_ID=$tenant AND DATABASE_NAME='system' AND ROLE='LEADER'
+    AND TABLE_NAME IN ('principals','oauth_device_authorizations') ORDER BY TABLE_NAME"
+  sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-before.tsv"
+  read -r iam_stream iam_old < <(awk '
+    NR==1 && $1=="oauth_device_authorizations" { stream=$2; leader=$3 }
+    NR==2 && $1=="principals" && $2==stream && $3==leader { matched=1 }
+    END { if (NR==2 && matched) print stream, leader; else exit 1 }
+  ' "$work/http-iam-leader-before.tsv")
+  [[ "$iam_stream" =~ ^[0-9]+$ ]]
+  iam_target=${addresses[1]}
+  if [[ "$iam_old" == "$iam_target" ]]; then iam_target=${addresses[2]}; fi
+  sys_sql 0 -e "ALTER SYSTEM SWITCH REPLICA LEADER LS = $iam_stream SERVER = '$iam_target:2882' TENANT = addp_platform;" \
+    >"$work/http-switchover.log" 2>&1
+  printf 'oauth_device_authorizations\t%s\t%s\nprincipals\t%s\t%s\n' \
+    "$iam_stream" "$iam_target" "$iam_stream" "$iam_target" >"$work/http-iam-leader-expected.tsv"
+  deadline=$((SECONDS + 60))
+  until sys_sql 0 -e "SET SESSION ob_query_timeout=5000000; $iam_locations" >"$work/http-iam-leader-after.tsv" 2>>"$work/http-switchover.log" &&
+    cmp -s "$work/http-iam-leader-expected.tsv" "$work/http-iam-leader-after.tsv"; do
+    if (( SECONDS >= deadline )); then echo "System IAM log stream $iam_stream did not move to $iam_target" >&2; exit 1; fi
+    sleep 2
+  done
+  verify_http after-switch
+  docker inspect --format "$process_format" "$system_http" "$gateway_http" >"$work/http-process-after.txt"
+  cmp "$work/http-process-before.txt" "$work/http-process-after.txt"
+  sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-after-oauth.tsv"
+  cmp "$work/http-iam-leader-expected.tsv" "$work/http-iam-leader-after-oauth.tsv"
   docker stop --time 10 "$gateway_http" >/dev/null
   docker rm -fv "$gateway_http" >/dev/null
   gateway_http=
@@ -539,7 +574,8 @@ WRAPPER
 fi
 
 stage=failover
-read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas.tsv")
+sys_sql 0 -e "$locations" >"$work/table-and-index-replicas-before-stop.tsv"
+read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas-before-stop.tsv")
 [[ "$log_stream" =~ ^[0-9]+$ ]]
 for index in "${!addresses[@]}"; do
   if [[ "${addresses[index]}" == "$old_address" ]]; then old_node=$index; else survivor=$index; fi

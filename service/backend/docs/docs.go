@@ -1657,12 +1657,86 @@ const docTemplate = `{
                 ]
             }
         },
+        "/maps/{id}/offline": {
+            "post": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "停用已发布的私有 WMS | Take a published private WMS offline",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "定义 ID | Definition ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.mapServiceDTO"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.offline"
+                ]
+            }
+        },
         "/maps/{id}/publish": {
             "post": {
                 "tags": [
                     "MapService"
                 ],
-                "summary": "以当前用户发布私有 WMS | Publish a private WMS as the current user",
+                "summary": "发布或恢复私有 WMS | Publish or resume a private WMS",
                 "parameters": [
                     {
                         "type": "string",
@@ -5035,7 +5109,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "停用的地图返回 HTTP 503 | An offline map returns HTTP 503",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -5044,7 +5118,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
+                        "description": "停用的地图返回 HTTP 503 | An offline map returns HTTP 503",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -5053,7 +5127,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Forbidden",
+                        "description": "停用的地图返回 HTTP 503 | An offline map returns HTTP 503",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -5062,7 +5136,7 @@ const docTemplate = `{
                         }
                     },
                     "404": {
-                        "description": "Not Found",
+                        "description": "停用的地图返回 HTTP 503 | An offline map returns HTTP 503",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -5071,7 +5145,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Service Unavailable",
+                        "description": "停用的地图返回 HTTP 503 | An offline map returns HTTP 503",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -8304,6 +8378,9 @@ const docTemplate = `{
                 },
                 "name": {
                     "type": "string"
+                },
+                "offline": {
+                    "type": "boolean"
                 },
                 "published": {
                     "type": "boolean"
