@@ -174,7 +174,7 @@ func consumerCatalogService(
 func checkMapPublicationBinding(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	row := models.MapService{TenantID: 7, MapDefinition: models.MapDefinition{
-		Name: "china-storage", Title: "China", ServingEngineID: 8, WorkspaceItemID: 9, MapName: "China",
+		Name: "china-storage", Title: "China", ServingEngineID: 8, SourceItemID: 9, MapName: "China",
 	}}
 	if err := db.Create(&row).Error; err != nil {
 		t.Fatal(err)

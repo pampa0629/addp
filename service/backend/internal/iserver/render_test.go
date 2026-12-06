@@ -3,6 +3,7 @@ package iserver
 import (
 	"bytes"
 	"errors"
+	"github.com/addp/service/internal/wms"
 	"image"
 	"image/png"
 	"net/http"
@@ -14,7 +15,7 @@ import (
 
 func TestGetMapUsesOnlySelectedWholeMapAndAcceptsExpectedPNG(t *testing.T) {
 	publication := Publication{Name: "addp-0123456789abcdef0123456789abcdef", Workspace: "/shared/China.smwu", Map: "China Map"}
-	view := MapView{SRS: "EPSG:4326", Bounds: [4]float64{110, 30, 120, 45}, Width: 2, Height: 3}
+	view := wms.MapView{SRS: "EPSG:4326", Bounds: [4]float64{110, 30, 120, 45}, Width: 2, Height: 3}
 	var raster bytes.Buffer
 	if err := png.Encode(&raster, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
 		t.Fatal(err)

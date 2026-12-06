@@ -4,6 +4,8 @@
       "title": "地图服务",
       "create": "新建地图服务",
       "serviceTitle": "服务标题",
+      "object": "地图或图层",
+      "postgisTable": "PostGIS 源数据表",
       "mapName": "工作空间地图",
       "status": "状态",
       "published": "已发布",

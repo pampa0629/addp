@@ -7,7 +7,7 @@
     <el-alert v-if="error" type="error" :closable="false" :title="error" />
     <el-table :data="services" row-key="id">
       <el-table-column prop="title" :label="t('service.map.serviceTitle')" />
-      <el-table-column prop="map_name" :label="t('service.map.mapName')" />
+      <el-table-column prop="map_name" :label="t('service.map.object')" />
       <el-table-column :label="t('service.map.status')">
         <template #default="{ row }">{{ t(row.offline ? 'service.map.offlineStatus' : row.published ? 'service.map.published' : 'service.map.draft') }}</template>
       </el-table-column>
@@ -41,24 +41,25 @@
         </el-form-item>
         <el-form-item :label="t('service.map.titleLabel')" required><el-input v-model.trim="form.title" /></el-form-item>
         <el-form-item :label="t('service.tile.servingEngine')" required>
-          <el-select v-model="form.serving_engine_id">
+          <el-select v-model="form.serving_engine_id" @change="selectSource(null)">
             <el-option v-for="engine in engines" :key="engine.id" :label="engine.name" :value="engine.id" />
           </el-select>
         </el-form-item>
-        <el-form-item :label="t('service.map.workspace')" required>
+        <el-form-item v-if="currentEngine" :label="t(isGeoServer ? 'service.map.postgisTable' : 'service.map.workspace')" required>
           <ResourceTreePicker
             v-if="creating"
+            :key="form.serving_engine_id"
             api-base-url="/api/v1/meta"
             mode="item"
-            :engine-filter="isNFS"
-            :node-filter="node => ['root', 'directory', 'dir'].includes(node.type) || isWorkspace(node)"
-            :selectable-filter="isWorkspace"
+            :engine-filter="isGeoServer ? isBoundPostgres : isNFS"
+            :node-filter="isGeoServer ? isNativeTableVisibleNode : isWorkspaceVisible"
+            :selectable-filter="isGeoServer ? isNativeTableNode : isWorkspace"
             search-selectable-only
             :show-selection-summary="true"
-            @update:model-value="selectWorkspace"
+            @update:model-value="selectSource"
           />
         </el-form-item>
-        <el-form-item :label="t('service.map.mapName')" required>
+        <el-form-item v-if="currentEngine && !isGeoServer" :label="t('service.map.mapName')" required>
           <el-select v-model="form.map_name" :loading="reading" :no-data-text="t('service.map.noMaps')">
             <el-option v-for="name in mapNames" :key="name" :label="name" :value="name" />
           </el-select>
@@ -78,6 +79,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ResourceTreePicker } from '@common-ui'
+import { isNativeTableNode, isNativeTableVisibleNode } from '../utils/resourceSelection'
 import WmsPreview from '../components/WmsPreview.vue'
 import client from '../api/client'
 import { listServingEngines } from '../api/servingEngines'
@@ -92,7 +94,7 @@ const mayPreview = computed(() => auth.hasPermission('service.data_read.execute'
 const services = ref([])
 const engines = ref([])
 const mapNames = ref([])
-const form = reactive({ name: '', title: '', serving_engine_id: null, workspace_item_id: null, map_name: '' })
+const form = reactive({ name: '', title: '', serving_engine_id: null, source_item_id: null, map_name: '' })
 const loading = ref(false)
 const creating = ref(false)
 const saving = ref(false)
@@ -110,6 +112,10 @@ const validName = computed(() => /^[a-z][a-z0-9-]{0,62}$/.test(form.name))
 const nameError = computed(() => nameTouched.value && !validName.value ? t('service.map.nameError') : '')
 const canSave = computed(() => validName.value && !reading.value && Object.values(form).every(Boolean))
 
+const currentEngine = computed(() => engines.value.find(engine => engine.id === form.serving_engine_id))
+const isGeoServer = computed(() => currentEngine.value?.engine_type === 'geoserver')
+const isBoundPostgres = engine => engine.engine_type === 'postgresql' && Number(engine.id) === currentEngine.value?.source_engine_id
+const isWorkspaceVisible = node => ['root', 'directory', 'dir'].includes(node.type) || isWorkspace(node)
 const isNFS = engine => engine.engine_type === 'nfs' && !engine.is_builtin
 const isWorkspace = node => node?.type === 'file' &&
   (node.metadata?.format || node.metadata?.attributes?.item?.format) === 'smwu'
@@ -140,16 +146,16 @@ let selection = 0
 function reset() {
   selection += 1
   nameTouched.value = false
-  Object.assign(form, { name: '', title: '', serving_engine_id: null, workspace_item_id: null, map_name: '' })
+  Object.assign(form, { name: '', title: '', serving_engine_id: null, source_item_id: null, map_name: '' })
   mapNames.value = []
   formError.value = ''
   reading.value = false
 }
 
-async function selectWorkspace(resource) {
+async function selectSource(resource) {
   const current = ++selection
   const id = resource?.identity?.item_id
-  form.workspace_item_id = id || null
+  form.source_item_id = id || null
   form.map_name = ''
   mapNames.value = []
   formError.value = ''
@@ -158,6 +164,10 @@ async function selectWorkspace(resource) {
   try {
     const item = await client.get('/meta/items/' + id)
     if (current !== selection) return
+    if (isGeoServer.value) {
+      form.map_name = item.name || ''
+      return
+    }
     mapNames.value = item.attributes?.format_info?.smwu?.map_names || []
     if (mapNames.value.length === 1) form.map_name = mapNames.value[0]
   } catch {
@@ -172,7 +182,7 @@ async function save() {
   saving.value = true
   formError.value = ''
   try {
-    await client.post('/service/maps', { ...form, serving_engine_id: Number(form.serving_engine_id), workspace_item_id: Number(form.workspace_item_id) })
+    await client.post('/service/maps', { ...form, serving_engine_id: Number(form.serving_engine_id), source_item_id: Number(form.source_item_id) })
     creating.value = false
     await load()
   } catch (failure) {
