@@ -387,6 +387,7 @@ roles:
       - standard.unit.update
       - system.engine_raster_policy.read
       - system.engine_raster_policy.update
+      - system.format_release.update
       - system.infra_configuration.read
       - system.infra_configuration.update
       - transfer.configuration.read
@@ -540,6 +541,7 @@ roles:
       - service.definition.read
       - system.engine_raster_policy.read
       - system.engine_raster_policy.update
+      - system.format_activation.update
       - workbench.data_application.create
       - workbench.data_application.delete
       - workbench.data_application.execute
