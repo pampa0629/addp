@@ -300,6 +300,9 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             frontend = self.repository / module / "frontend"
             frontend.mkdir(parents=True)
             (frontend / "package.json").write_text('{"scripts":{"build":"vite build"}}\n')
+        ontology = self.repository / "ontology/frontend"
+        ontology.mkdir(parents=True)
+        (ontology / "package.json").write_bytes((SCRIPT.parents[2] / "ontology/frontend/package.json").read_bytes())
         git("add", ".")
         git("commit", "-qm", "frontend matrix fixture")
         base = git("rev-parse", "HEAD")
@@ -314,7 +317,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
                        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
         MODULE.select_frontend_matrix(self.repository, environment)
         self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
-        self.assertIn("Skipped by path selection: other, sample", summary.read_text())
+        self.assertIn("Skipped by path selection: ontology, other, sample", summary.read_text())
 
         dependency = self.repository / "common-frontend/basic/src/shared.mjs"
         dependency.parent.mkdir(parents=True)
@@ -331,12 +334,27 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_EVENT": "schedule"})
         matrix, selected = output.read_text().splitlines()
         self.assertEqual("selected=true", selected)
-        self.assertEqual(["other", "sample"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
+        self.assertEqual(["ontology", "other", "sample"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
 
         output.write_text("")
         with self.assertRaises(subprocess.CalledProcessError):
             MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": "missing-base"})
         self.assertEqual("", output.read_text())
+
+        before_ontology = git("rev-parse", "HEAD")
+        source = ontology / "definition.mjs"
+        source.write_text("export const definition = {}\n")
+        git("add", "ontology")
+        git("commit", "-qm", "Ontology frontend change")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_ontology})
+        matrix, selected = output.read_text().splitlines()
+        self.assertEqual("selected=true", selected)
+        self.assertEqual({"include": [{
+            "module": "ontology",
+            "name": "Ontology",
+            "target": "test-ontology-frontend",
+            "playwright": True,
+        }]}, json.loads(matrix.removeprefix("matrix=")))
 
     def test_rejects_missing_workflow_target(self) -> None:
         self.workflow.write_text("jobs: {}\n", encoding="utf-8")
