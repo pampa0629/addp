@@ -6,7 +6,7 @@ import unittest
 import os
 import json
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -47,10 +47,70 @@ class ContinuousRunnerTest(unittest.TestCase):
             run.return_value.stdout = json.dumps({'offsets': [own]})
             self.assertEqual(M.cdc_connect_source_offset('owned-container', connector),
                              {'partition': {'server': connector}, 'offset': {'lsn': 123, 'ts_usec': 5}})
+            unfinished = dict(own, offset=dict(own['offset'], snapshot='INITIAL', last_snapshot_record=False))
+            run.return_value.stdout = json.dumps({'offsets': [unfinished]})
+            self.assertIsNone(M.cdc_connect_source_offset('owned-container', connector))
+            for completed in ('last_snapshot_record', 'snapshot_completed'):
+                finished = dict(unfinished, offset={**unfinished['offset'], completed: True})
+                run.return_value.stdout = json.dumps({'offsets': [finished]})
+                self.assertEqual(M.cdc_connect_source_offset('owned-container', connector),
+                                 {'partition': {'server': connector}, 'offset': {'lsn': 123, 'ts_usec': 5}})
             for entries in ([dict(own, partition={'server': 'foreign'})], [own, own], [dict(own, offset={'lsn': True})]):
                 run.return_value.stdout = json.dumps({'offsets': entries})
                 with self.assertRaises(M.SuiteError):
                     M.cdc_connect_source_offset('owned-container', connector)
+
+    def test_source_grant_revocation_waits_for_persisted_offset_before_mutating(self):
+        connector = 'addp-cdc-fixture-g1'
+        persisted = {'partition': {'server': connector}, 'offset': {'lsn': 123}}
+        controller = 'b' * 64
+        process = {'Id': controller, 'State': {'Running': True, 'Paused': False}, 'Config': {'Labels': {
+            'com.docker.compose.project': 'addp-platform',
+            'com.docker.compose.service': 'transfer-backend',
+            'com.docker.compose.project.working_dir': str(M.ROOT),
+        }}}
+        facts = json.dumps({'position': {'values': {'initial_snapshot_completed': 'true'}}, 'updated_execution': UUID})
+        for observed, message in (
+            (None, 'resumable Connect source offset was not persisted before Grant revocation'),
+            (persisted, 'System and the original source session must be active before revocation'),
+        ):
+            with self.subTest(observed=observed):
+                report = {}
+                revoke_sources, mutate, phase = Mock(), Mock(), Mock()
+                observer = Mock(side_effect=[None, observed])
+                clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 0, 0, 0, 0, 1, 120]), sleep=Mock())
+                with patch.dict(os.environ, {
+                    'ADDP_ONLINE_SCAN_POSTGRES_ID': 'c' * 64, 'ADDP_ONLINE_CDC_CONTROL_ID': controller,
+                    'GITHUB_SHA': 'd' * 40, 'SYSTEM_URL': 'http://127.0.0.1',
+                }), patch.multiple(
+                    M, time=clock, cdc_connect_source_offset=observer,
+                    cdc_capture_binding=Mock(return_value={'connector': connector, 'slot': 'original', 'topic': 'original'}),
+                    cdc_connect_container=Mock(return_value='connect'),
+                    cdc_source_session=Mock(return_value=('active', [21, 'start'])),
+                    cdc_broker_partition=Mock(return_value={'high_watermark': 7}),
+                    import_module=Mock(return_value=SimpleNamespace(sql=Mock(return_value=facts))),
+                    kafka_checkpoint_offset=Mock(return_value=7), kafka_target_offset=Mock(return_value=7),
+                    physical=Mock(return_value=True), require_transfer_fixture=Mock(), wait_status=Mock(),
+                ), patch.object(M.subprocess, 'check_output', side_effect=['started', json.dumps([process])]), \
+                        patch.object(M.subprocess, 'run', side_effect=[
+                            SimpleNamespace(stdout='2026-12-06T00:00:00+00:00 start 21'),
+                            SimpleNamespace(returncode=1),
+                        ]):
+                    with self.assertRaisesRegex(M.SuiteError, message) as failure:
+                        M.verify_postgres_source_lease(
+                            object(), 2, 3, Mock(return_value=4), Mock(return_value=UUID), mutate, phase,
+                            Mock(), revoke_sources, report, Mock(), continuous_case='pg-source-grant-revocation',
+                        )
+                phase.assert_called_once_with('cdc_grant_revocation')
+                revoke_sources.assert_not_called()
+                mutate.assert_called_once()
+                self.assertTrue(mutate.call_args.args[1].endswith('/pause'))
+                self.assertEqual(observer.call_count, 2)
+                offsets = report['postgres_source_grant_revocation']['connect_source_offsets']
+                self.assertEqual(offsets, {'before_revocation': observed})
+                if observed is None:
+                    self.assertEqual(M.failure_diagnostic('cdc_grant_revocation', failure.exception)['reason'],
+                                     'cdc_source_offset_missing_before_revocation')
 
     def test_unexpected_cdc_count_remains_a_failure_and_reports_only_the_event_sequence(self):
         records = [

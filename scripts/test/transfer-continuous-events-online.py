@@ -528,14 +528,14 @@ def physical(action, *, observe=None):
     return result.returncode == 0
 
 
-def until(operation, timeout=120):
+def until(operation, timeout=120, *, timeout_message='continuous execution did not converge before the deadline'):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = operation()
         if value:
             return value
         time.sleep(1)
-    raise SuiteError('continuous execution did not converge before the deadline')
+    raise SuiteError(timeout_message)
 
 
 CDC_RISK_CODES = {'cdc_source_recovery_lost', 'cdc_buffer_recovery_lost'}
@@ -1649,8 +1649,12 @@ def cdc_connect_source_offset(container, connector):
     entry = reply['offsets'][0]
     require(isinstance(entry, dict) and entry.get('partition') == {'server': connector}
             and isinstance(entry.get('offset'), dict), 'CDC Connect source offset partition differs')
-    offset = {key: entry['offset'][key] for key in ('lsn', 'lsn_proc', 'lsn_commit', 'txId', 'ts_usec')
-              if key in entry['offset'] and entry['offset'][key] is not None}
+    position = entry['offset']
+    if ('snapshot' in position and position.get('last_snapshot_record') is not True
+            and position.get('snapshot_completed') is not True):
+        return None
+    offset = {key: position[key] for key in ('lsn', 'lsn_proc', 'lsn_commit', 'txId', 'ts_usec')
+              if key in position and position[key] is not None}
     require(all(type(value) is int and value >= 0 for value in offset.values())
             and offset.get('lsn', 0) > 0, 'CDC Connect source offset position invalid')
     return {'partition': entry['partition'], 'offset': offset}
@@ -2523,6 +2527,9 @@ def failure_diagnostic(phase, error):
                'the fault affected more than System or a renewal succeeded during the outage': 'cdc_source_outage_observation_mismatch',
                'source did not close on the explicit renewal refusal before its live lease expired': 'cdc_source_explicit_denial_not_closed',
                'post-disconnect transaction appeared before explicit recovery': 'cdc_source_post_disconnect_transaction_leaked',
+               'resumable Connect source offset was not persisted before Grant revocation': 'cdc_source_offset_missing_before_revocation',
+               'persisted CDC Connect source offset disappeared or regressed before resume': 'cdc_source_offset_lost_before_resume',
+               'persisted CDC Connect source offset disappeared or regressed after resume': 'cdc_source_offset_lost_after_resume',
                'exact source Grant revocation receipt missing': 'cdc_source_revocation_receipt_missing',
                'revocation fixture would overlap the existing lease or Grant expiry': 'cdc_source_revocation_overlaps_cutoff',
                'PostgreSQL disconnected before the scheduled cutoff window': 'cdc_source_disconnected_before_cutoff',
@@ -3026,6 +3033,13 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
     require(not controller_state['Paused'], 'Hosted Transfer control process is not available')
     if grant_revocation:
         phase('cdc_grant_revocation')
+        source_offsets = evidence['connect_source_offsets'] = {'before_revocation': None}
+        checkpoint()
+        source_offsets['before_revocation'] = until(
+            lambda: cdc_connect_source_offset(connect, binding['connector']),
+            timeout_message='resumable Connect source offset was not persisted before Grant revocation',
+        )
+        checkpoint()
         require(system_ready() and cdc_source_session(binding) == ('active', original),
                 'System and the original source session must be active before revocation')
         instance = subprocess.check_output(
@@ -3040,9 +3054,6 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         require(deadline - datetime.now(timezone.utc) > timedelta(seconds=30) and expiry > deadline,
                 'revocation fixture would overlap the existing lease or Grant expiry')
         evidence.update(signed_checked_at=renewal['checked_at'].isoformat(), signed_cutoff_at=deadline.isoformat())
-        source_offsets = evidence['connect_source_offsets'] = {
-            'before_revocation': cdc_connect_source_offset(connect, binding['connector']),
-        }
         checkpoint()
         receipts = revoke_sources()
         require(len(receipts) == 1 and receipts[0].get('revoked_at'), 'exact source Grant revocation receipt missing')
@@ -3212,9 +3223,8 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         before = source_offsets['before_revocation']
         current = source_offsets['before_resume'] = cdc_connect_source_offset(connect, binding['connector'])
         checkpoint()
-        if before is not None:
-            require(current is not None and current['offset']['lsn'] >= before['offset']['lsn'],
-                    'persisted CDC Connect source offset disappeared or regressed before resume')
+        require(current is not None and current['offset']['lsn'] >= before['offset']['lsn'],
+                'persisted CDC Connect source offset disappeared or regressed before resume')
     mutate(client, path + '/cdc-source-authorization', expected=(204,), method='PUT')
     resumed = launch(task, 'resume', http_timeout=85)
     evidence['resumed_execution'] = resumed
@@ -3260,10 +3270,10 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
     if grant_revocation:
         current = source_offsets['after_replay'] = cdc_connect_source_offset(connect, binding['connector'])
         checkpoint()
-        before = source_offsets['before_resume']
-        if before is not None:
-            require(current is not None and current['offset']['lsn'] >= before['offset']['lsn'],
-                    'persisted CDC Connect source offset disappeared or regressed after resume')
+        resumed_offset = source_offsets['after_resume']
+        require(resumed_offset is not None and current is not None
+                and source_offsets['before_resume']['offset']['lsn'] <= resumed_offset['offset']['lsn'] <= current['offset']['lsn'],
+                'persisted CDC Connect source offset disappeared or regressed after resume')
     report['checks'].append({
         'pg-source-grant-expiry': 'postgres_source_grant_expiry_restart_denial_and_same_position_resume',
         'pg-source-system-outage': 'postgres_source_system_outage_cutoff_and_same_position_resume',
