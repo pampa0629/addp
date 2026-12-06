@@ -687,3 +687,6 @@ other = "参数类型与算子声明不符：{{.Path}}"
 
 ["develop.engine.invalid_id"]
 other = "无效的引擎 ID。"
+
+[develop.query.trino_source_binding_stale]
+other = "Trino 来源登记已更新"

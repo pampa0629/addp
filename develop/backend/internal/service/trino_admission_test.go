@@ -112,9 +112,9 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 
 	const authority = "http://127.0.0.1:8445"
 	httpClient := &http.Client{Timeout: 10 * time.Second}
-	scenario := func(revokeAt int) {
+	scenario := func(revokeAt, pgVersion int) {
 		t.Helper()
-		response, err := httpClient.Post(authority+"/fixture/scenario?revoke_at="+strconv.Itoa(revokeAt), "", nil)
+		response, err := httpClient.Post(authority+"/fixture/scenario?revoke_at="+strconv.Itoa(revokeAt)+"&pg_version="+strconv.Itoa(pgVersion), "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 			t.Fatalf("fixture scenario failed: %d", response.StatusCode)
 		}
 	}
-	assertObservations := func(count, allowed, denied int) {
+	assertObservations := func(count, allowed, denied, stale int) {
 		t.Helper()
 		response, err := httpClient.Get(authority + "/fixture/observations")
 		if err != nil {
@@ -132,7 +132,7 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 		defer response.Body.Close()
 		var stats map[string]int
 		if err := json.NewDecoder(response.Body).Decode(&stats); err != nil || response.StatusCode != http.StatusOK ||
-			stats["calls"] != count || stats["allowed"] != allowed || stats["denied"] != denied {
+			stats["calls"] != count || stats["allowed"] != allowed || stats["denied"] != denied || stats["stale"] != stale {
 			t.Fatalf("System observation evidence: %+v, %v", stats, err)
 		}
 	}
@@ -169,22 +169,43 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 		result.Rows[0]["amount"] != "-200.987654321098765432" || result.Rows[1]["amount"] != "100.123456789012345678" {
 		t.Fatalf("exact result values: %+v", result.Rows)
 	}
-	assertObservations(2, 2, 0)
+	assertObservations(2, 2, 0, 0)
 	if countContentReads() <= initialReads {
 		t.Fatal("authorized query did not execute on the PostgreSQL source")
 	}
 	for _, observeAt := range []int{1, 2} {
-		scenario(observeAt)
+		scenario(observeAt, 2)
 		before := countContentReads()
 		if result, err := run(); result != nil || !errors.Is(err, client.ErrDevelopQueryReadDenied) {
 			t.Fatalf("revocation before observation %d returned a result: result=%+v error=%v", observeAt, result, err)
 		}
-		assertObservations(observeAt, observeAt-1, 1)
+		assertObservations(observeAt, observeAt-1, 1, 0)
 		if executed := countContentReads() > before; executed != (observeAt == 2) {
 			t.Fatalf("physical read did not match the observation boundary %d", observeAt)
 		}
 	}
-	scenario(0)
+	scenario(0, 2)
+
+	scenario(0, 3)
+	beforeStale := countContentReads()
+	staleResult, staleErr := run()
+	if staleResult != nil || !errors.Is(staleErr, client.ErrTrinoSourceBindingStale) {
+		t.Fatalf("stale source binding: result=%+v error=%v", staleResult, staleErr)
+	}
+	diagnostic := queryFailureDiagnostic(queryErrorCode(staleErr), staleErr.Error(), staleErr)
+	if diagnostic == nil || diagnostic.Stage != "authorization" || diagnostic.Reason != client.TrinoSourceBindingStaleCode {
+		t.Fatalf("stale source diagnostic: %+v", diagnostic)
+	}
+	assertObservations(1, 0, 0, 1)
+	scenario(1, 3)
+	if got, err := run(); got != nil || !errors.Is(err, client.ErrDevelopQueryReadDenied) {
+		t.Fatalf("revoked source took stale path: result=%+v error=%v", got, err)
+	}
+	assertObservations(1, 0, 1, 0)
+	if countContentReads() != beforeStale {
+		t.Fatal("stale binding reached the PostgreSQL source")
+	}
+	scenario(0, 2)
 
 	asyncID := uuid.MustParse(actor.Lease.ExecutionID)
 	runAsync := func(lease execution.Lease) (*FederatedQueryResult, error) {
@@ -197,15 +218,15 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 	if invalid, err := runAsync(wrong); invalid != nil || !errors.Is(err, client.ErrDevelopQueryReadDenied) {
 		t.Fatalf("foreign lease admitted: result=%+v error=%v", invalid, err)
 	}
-	assertObservations(1, 0, 1)
+	assertObservations(1, 0, 1, 0)
 	if countContentReads() != beforeAsync {
 		t.Fatal("foreign lease reached the PostgreSQL source")
 	}
-	scenario(0)
+	scenario(0, 2)
 	if valid, err := runAsync(actor.Lease); valid == nil || valid.RowCount != 2 || err != nil {
 		t.Fatalf("live lease denied: result=%+v error=%v", valid, err)
 	}
-	assertObservations(2, 2, 0)
+	assertObservations(2, 2, 0, 0)
 	if countContentReads() <= beforeAsync {
 		t.Fatal("live lease did not read PostgreSQL")
 	}
@@ -217,16 +238,16 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 	if complete.StatusCode != http.StatusNoContent {
 		t.Fatalf("complete Trino fixture execution: %d", complete.StatusCode)
 	}
-	scenario(0)
+	scenario(0, 2)
 	beforeAsync = countContentReads()
 	if completed, err := runAsync(actor.Lease); completed != nil || !errors.Is(err, client.ErrDevelopQueryReadDenied) {
 		t.Fatalf("completed lease admitted: result=%+v error=%v", completed, err)
 	}
-	assertObservations(1, 0, 1)
+	assertObservations(1, 0, 1, 0)
 	if countContentReads() != beforeAsync {
 		t.Fatal("completed lease reached the PostgreSQL source")
 	}
-	scenario(0)
+	scenario(0, 2)
 
 	now := time.Now().UTC()
 	fields := []datatype.FieldInfo{{Name: "amount", Path: []string{"amount"}, Type: datatype.FieldTypeDecimal, Precision: 38, Scale: 18}}
@@ -260,11 +281,12 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 	}, now); err != nil {
 		t.Fatal(err)
 	}
+	scenario(0, 3)
 	before := countContentReads()
 	if result, err = run(); result != nil || !errors.Is(err, protection.ErrRequired) || gate.HasActiveExecutionsForTenant(int64(tenant)) {
 		t.Fatalf("protected contents admitted: result=%+v error=%v", result, err)
 	}
-	assertObservations(0, 0, 0)
+	assertObservations(0, 0, 0, 0)
 	if countContentReads() != before {
 		t.Fatal("protected query reached the physical PostgreSQL source")
 	}
