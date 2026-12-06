@@ -70,6 +70,11 @@ func exerciseAuthorizationFacts(t *testing.T, db *gorm.DB) {
 		if got := read(); got.Boundary != nil || got.BasisState != authorizationfacts.AuthorizationBasisNeedsRefresh {
 			t.Fatalf("inconsistent layout accepted: %+v", got)
 		}
+		metaattr.ApplyTableItemAttributes(item.Attributes, &datatype.TableInfo{Kind: "table"})
+		recovered := read()
+		if _, err := recovered.ProveNativeTarget(root); err != nil || *recovered.BoundaryHash != *original.BoundaryHash {
+			t.Fatalf("independent table did not recover its own boundary: %+v, %v", recovered, err)
+		}
 	})
 	t.Run("Iceberg table UUID", func(t *testing.T) {
 		item := seedAuthorizationFacts(t, db, "namespace", "table", 407)

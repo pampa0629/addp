@@ -3,6 +3,7 @@ package metaattr
 import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/jsonmap"
 	"github.com/addp/meta/internal/models"
 )
 
@@ -111,6 +112,13 @@ func ApplyTableItemAttributes(attrs models.JSONMap, tableInfo *datatype.TableInf
 	layout := "single"
 	if tableInfo != nil && tableInfo.Native["scope_format"] == datatype.NativeDatasetScope {
 		layout = "whole"
+	} else if tableInfo != nil {
+		// Basic scans merge partial summaries. An omitted native map must
+		// not retain a previous whole-dataset authorization boundary.
+		native := jsonmap.Section(attrs, "type_info.table.native")
+		if native["scope_format"] == datatype.NativeDatasetScope {
+			delete(native, "scope_format")
+		}
 	}
 	SetItem(attrs, "layout", layout)
 	SetItem(attrs, "data_type", string(datatype.Table))
