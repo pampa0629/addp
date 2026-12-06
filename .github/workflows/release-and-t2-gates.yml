@@ -126,6 +126,7 @@ jobs:
             'system/backend/go.sum' \
             'scripts/test/common-python-cli-release-gate.sh' \
             'scripts/test/release-gate.py' \
+            'scripts/test/changed-gate.py' \
             'scripts/ci/check-release-ci-registration.py' \
             'scripts/ci/select-gate-by-paths.sh' \
             'scripts/ci/report-selected-gate.sh' \

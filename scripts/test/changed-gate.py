@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -72,6 +73,22 @@ def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> lis
             )
         )
     )
+
+
+def pull_request_base(repository: Path, head: str, environment: dict[str, str]) -> str:
+    ref = environment.get("GITHUB_REF", "")
+    if re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref):
+        # The event payload can refer to an older base than the merge tree being tested.
+        parents = subprocess.check_output(
+            ["git", "rev-list", "--parents", "-n", "1", head, "--"], cwd=repository, text=True,
+        ).split()
+        if len(parents) != 3:
+            raise MODULE_GATE.ModuleGateError(f"expected two parents for PR merge commit {head}")
+        return parents[1]
+    base = environment.get("ADDP_CI_PR_BASE", "")
+    if not base:
+        raise MODULE_GATE.ModuleGateError("ADDP_CI_PR_BASE is required for pull requests")
+    return base
 
 
 def documentation_only(files: list[str]) -> bool:
@@ -149,16 +166,48 @@ def validate_documentation(repository: Path, reference: str, files: list[str]) -
     print(f"Documentation checks passed for {len(files)} changed Markdown paths.")
 
 
-def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
+def ci_change_base(repository: Path, environment: dict[str, str]) -> str:
     event = environment["ADDP_CI_EVENT"]
     head = environment["ADDP_CI_HEAD"]
     base = ""
     if event == "pull_request":
-        base = environment["ADDP_CI_PR_BASE"]
-        if not base:
-            raise MODULE_GATE.ModuleGateError("ADDP_CI_PR_BASE is required for pull requests")
+        base = pull_request_base(repository, head, environment)
     elif event == "push" and (before := environment.get("ADDP_CI_BEFORE")) and before != "0" * 40:
         base = before
+    return base
+
+
+def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
+    base = ci_change_base(repository, environment)
+    files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
+    shared = ("common-python/*", "engines/docs/workflow_operator_contract.py", "Makefile", ".github/workflows/platform-ci.yml",
+              ".github/actions/prepare-python-gate/*", ".github/actions/ci-gate-summary/*",
+              "scripts/test/changed-gate.py", "scripts/test/module-gate.py",
+              "scripts/ci/check-python-ci-registration.py")
+    extra_inputs = {
+        "document-workflow": ("scripts/dev/document-workflow.sh", "business/fixtures/manager/addp_online_preview_fixture.pptx"),
+        "jupyter": ("scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh", "scripts/utils/node-runtime.sh", ".node-version"),
+        "math-workflow": (),
+        "model3d-workflow": ("common/format/plugins/fbx/testdata/*", "common/format/plugins/gltf/testdata/*",
+                             "business/fixtures/manager/addp_online_model_fixture.gltf",
+                             "business/fixtures/manager/addp_online_gltf_geometry.mesh",
+                             "business/fixtures/manager/addp_online_obj_*.png", "scripts/test/ftp-consumer-flow-online.py",
+                             "scripts/test/online-engine-registration.py", "scripts/test/manager-internal-artifact-lineage-online.py",
+                             "scripts/utils/*.py"),
+        "pointcloud-workflow": ("scripts/dev/pointcloud-workflow.sh", "scripts/dev/ports.sh", "scripts/dev/lifecycle-lock.sh"),
+    }
+    with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        for runtime, extra in extra_inputs.items():
+            patterns = (*shared, f"engines/{runtime}/*", *extra)
+            matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)]
+            selected = bool(matches) or not base
+            print(f"{runtime}: {', '.join(matches) if matches else ('full run' if not base else 'skipped')}")
+            print(f"{runtime.replace('-', '_')}={str(selected).lower()}", file=output)
+
+
+def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
+    head = environment["ADDP_CI_HEAD"]
+    base = ci_change_base(repository, environment)
     scope = "full"
     if base:
         base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
@@ -192,6 +241,9 @@ def affected_modules(repository: Path, files: list[str]) -> list[str]:
         path in GLOBAL_GATE_CONTROL_FILES
         or path.startswith(GLOBAL_GATE_CONTROL_PATHS)
         for path in files
+        # Platform consistency and Execution online already execute this validator.
+        if path not in {"scripts/ci/check-engine-startup-isolation.py",
+                        "scripts/ci/check-engine-startup-isolation_test.py"}
     ):
         return sorted(registered)
 
@@ -422,7 +474,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--base-ref")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--platform-ci", action="store_true")
+    ci = parser.add_mutually_exclusive_group()
+    ci.add_argument("--python-runtime-jobs", action="store_true")
+    ci.add_argument("--platform-ci", action="store_true")
+    ci.add_argument("--ci-pr-base", action="store_true")
     return parser.parse_args()
 
 
@@ -430,6 +485,15 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.python_runtime_jobs:
+            select_python_runtime_jobs(repository, dict(os.environ))
+            return 0
+        if args.ci_pr_base:
+            head = os.environ.get("ADDP_CI_HEAD", "")
+            if not head:
+                raise MODULE_GATE.ModuleGateError("ADDP_CI_HEAD is required")
+            print(pull_request_base(repository, head, dict(os.environ)))
+            return 0
         if args.platform_ci:
             select_platform_scope(repository, dict(os.environ))
             return 0
