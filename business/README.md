@@ -60,13 +60,15 @@ bash business/scripts/restart.sh -trino
 
 启动轮询 `/v1/info`，通过 CA、主机名、叶证书指纹、484 版本、协调器角色和启动状态核对才报就绪。重启复用相同的端点、证书和来源清单。System 的登记和 Develop 的批准仍由平台管理员和部署方办理。
 
-启动时将来源清单只读挂载到 `/etc/addp-trino/sources.json`，Develop 使用同一份清单。每项取自对应 System 引擎登记，例如：
+启动时将来源清单只读挂载到 `/etc/addp-trino/sources.json`，Develop 使用同一份清单。每项记录对应 System 引擎登记，以及部署方核准的 JDBC 主机和账号。以下示例复用宿主机已登记的 PostgreSQL：
 
 ```json
-[{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"postgres","port":5432,"database":"orders","user":"reader"}]
+[{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5433,"database":"business","user":"business","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"}]
 ```
 
-对应的 `/etc/trino/catalog/orders_pg.properties` 指定连接器和 JDBC 地址、连接账号及密码。来源清单只含定位信息。镜像启动时逐项核对连接器、主机、显式端口和账号；PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，Develop 在每次表读取回调中核对数据库名。镜像使用连接器自带的 JDBC 驱动，以实际账号登录并查询当前数据库和账号；两者须与登记一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。来源引擎登记版本变化后，System 会拒绝旧版本的查询授权观察。部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地、保留旧清单时，镜像会拒绝启动。
+对应的 `/etc/trino/catalog/orders_pg.properties` 使用 `jdbc:postgresql://host.docker.internal:5433/business`、`connection-user=trino_reader` 和专用账号的密码。密码只放在 catalog 配置中。为专用账号仅授予所需普通表的 SELECT（PostgreSQL 还需对应 schema 的 USAGE）。若登记用 `localhost` 或 `127.0.0.1`，部署方须先核对 Docker 宿主别名连到原宿主端口及同一实例，再填写 `host.docker.internal`；其他登记地址直接复用。两个 JDBC 字段均为必填，登记的 ID、版本、地址和账号继续供 System 核对授权。
+
+镜像启动时逐项核对连接器、JDBC 主机、显式端口和专用账号。PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，镜像以原登记库名选择数据库，Develop 在每次表读取回调中核对数据库名。实际登录得到的数据库须与登记一致，账号须与 `jdbc_user` 一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。来源引擎登记版本变化后，System 拒绝旧版本的查询授权观察，部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地并保留原清单时，镜像拒绝启动。
 
 Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<引擎版本>/` 下放置只读的 `sources.json` 和 `coordinator.json`。前者与对应 Business 镜像挂载的来源清单逐字节一致。后者记录 HTTPS 端点和协调器叶证书的 DER SHA-256，例如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。部署者可用 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 计算指纹。Develop 使用回调目录中的 `client-ca.crt` 验证证书链，同时校验叶证书指纹。更换登记版本需由部署方批准对应版本；普通引擎编辑者只能修改平台登记。
 
