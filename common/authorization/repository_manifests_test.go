@@ -45,8 +45,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 563 {
-		t.Fatalf("descriptor count = %d, want 563", len(descriptors))
+	if len(descriptors) != 564 {
+		t.Fatalf("descriptor count = %d, want 564", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -124,6 +124,9 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			if (key == "meta.inspect.execute" || key == "system.transfer_field_connection.read" || key == "system.transfer_cdc_target.execute") && role.Key != "tenant.transfer_runtime" {
 				t.Fatalf("unexpected Transfer runtime permission %s on role %s", key, role.Key)
 			}
+			if (key == "system.transfer_cdc_target_connection.read") != (role.Key == "tenant.transfer_continuous_worker_runtime") {
+				t.Fatalf("unexpected CDC target connection permission %s on role %s", key, role.Key)
+			}
 			if (key == "meta.data_item_identity.read" || key == "meta.node_identity.read") && role.Key != "tenant.system_runtime" {
 				t.Fatalf("identity enumeration assigned to %s", role.Key)
 			}
@@ -179,8 +182,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			}
 		}
 	}
-	if len(roles) != 79 {
-		t.Fatalf("role count = %d, want 79", len(roles))
+	if len(roles) != 80 {
+		t.Fatalf("role count = %d, want 80", len(roles))
 	}
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.engine_management_reader", []string{"user"})
 	assertRepositoryRoleScopes(t, roles, "tenant.engine_management_reader", []string{"tenant"})
