@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"image/png"
 	"io"
-	"math"
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,16 +28,13 @@ type MapView struct {
 // GetMap requests the whole map. The caller selects only a viewport. iServer
 // layer identifiers and credential parameters never come from the consumer.
 func (p Publication) GetMap(ctx context.Context, connection plugin.ConnectionInfo, view MapView) ([]byte, error) {
-	if !p.valid() || (view.SRS != "EPSG:4326" && view.SRS != "EPSG:3857") ||
+	if !p.valid() ||
 		view.Width < 1 || view.Height < 1 || view.Width > 2048 || view.Height > 2048 ||
-		view.Bounds[0] >= view.Bounds[2] || view.Bounds[1] >= view.Bounds[3] {
+		!(Extent{view.Bounds[0], view.Bounds[1], view.Bounds[2], view.Bounds[3]}).valid() {
 		return nil, ErrConfiguration
 	}
 	var bounds [4]string
 	for index, value := range view.Bounds {
-		if math.IsNaN(value) || math.IsInf(value, 0) {
-			return nil, ErrConfiguration
-		}
 		bounds[index] = strconv.FormatFloat(value, 'g', -1, 64)
 	}
 	params := url.Values{
@@ -54,6 +51,13 @@ func (p Publication) GetMap(ctx context.Context, connection plugin.ConnectionInf
 	}
 	var data []byte
 	err := supermap_iserver.WithSession(ctx, connection, func(client *http.Client, base string) error {
+		caps, err := p.readCapabilities(ctx, client, base)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(caps.Bounds, func(bounds CRSBounds) bool { return bounds.SRS == view.SRS }) {
+			return ErrConfiguration
+		}
 		endpoint := base + "/services/" + p.Name + "/" + wmsInterface + "/" + url.PathEscape(p.Map)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+params.Encode(), nil)
 		if err != nil {

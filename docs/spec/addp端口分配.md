@@ -27,7 +27,7 @@ Business MinIO 的 API／Console 由其独立部署输入 `MINIO_BIND_HOST` 控�
 
 开发生命周期判定 Runtime 端口归属时必须核对 Compose 标签和工作区。bridge 模式核对 Docker 发布端口；Hosted 宿主网络模式核对实际网络模式、回环监听配置、容器声明端口，以及监听进程是否为容器主进程或其子进程。Hosted Runner 通过 `sudo -n lsof` 读取不同容器 UID 的监听进程；查询失败不能认定归属。不得因容器存在或端口已监听就认定归属，后续模块启动也不得把本轮宿主网络 Runtime 误判为外部服务。
 
-核心容器按生命周期分别组织：`addp-infra` 管理平台基础设施，`business` 管理独立业务数据引擎，`addp-platform` 管理 System、其他业务模块、Gateway、Console、模块 Frontend 和 Nginx，`addp-runtimes` 管理 ADDP 内置计算与 Notebook Runtime。业务模块不按单个模块拆 Compose project；Runtime 可独立启停，不作为业务模块的启动依赖。`addp-platform` 使用根 `docker-compose.yml`，`addp-runtimes` 使用根 `docker-compose.runtimes.yml`；两者通过外部引用 Infra 声明的 `addp-network`，使用稳定服务名与固定容器端口通信。Compose project 用于容器生命周期与 Docker Desktop 分组，不改变 System 的模块注册或 Engine Instance 身份。项目归属及网络边界见[Infra 部署与项目隔离](../../scripts/infra/docs/部署与项目隔离.md#docker-compose-项目)。
+核心容器按生命周期分别组织：`addp-infra` 管理平台基础设施，`business` 管理独立业务数据引擎，`addp-platform` 管理 System、其他业务模块、Gateway、Console、模块 Frontend 和 Nginx，`addp-runtimes` 管理 ADDP 部署的计算、Notebook 和可选服务引擎运行时。业务模块不按单个模块拆 Compose project；Runtime 可独立启停，不作为业务模块的启动依赖。`addp-platform` 使用根 `docker-compose.yml`，`addp-runtimes` 使用根 `docker-compose.runtimes.yml`；平台与计算、Notebook 服务通过 Infra 声明的 `addp-network`，使用稳定服务名与固定容器端口通信。Compose project 用于容器生命周期与 Docker Desktop 分组，不改变 System 的模块注册或 Engine Instance 身份。项目归属及网络边界见[Infra 部署与项目隔离](../../scripts/infra/docs/部署与项目隔离.md#docker-compose-项目)。
 
 主机、Infra 和 Business 的采集来源另由共享 `addp-metrics-sources` 项目组织，统一入口按作用域与类型选择来源；来源与被监控数据库的生命周期分别核验。分组不改变账号、证书、私有卷和网络归属，精确操作及清理边界统一见[采集项目与来源隔离](addp平台运行观测规范.md#采集项目与来源隔离)。项目或容器状态不代表实际采样和业务访问已验收。
 
@@ -311,9 +311,9 @@ Gateway 指标控制面 mTLS 入口通过 `GATEWAY_METRICS_CONTROL_LISTEN` 显�
 
 Go 自身进程指标监听端口由 `ADDP_PROCESS_METRICS_DEPLOYMENTS` 为每个模块/role 显式声明；不占用业务 HTTP 端口、不经 Gateway 暴露、没有隐式默认或冲突避让。监听只接受具体本机 IP 与非零端口；部署负责 Monitor/中心可达性和来源证书 SAN。容器内部和宿主发布地址分别由该部署明确决定，不按节点关系推断。
 
-## 项目自建 SuperMap iServer
+## 本机 SuperMap iServer
 
-独立 Compose 部署的 iServer 管理与上游服务端口为容器内 `8090`，宿主回环首选 `18091`（`ISERVER_PORT`）。ADDP 的地图调用者仍使用已发布服务网关的 WMS 地址。[部署配置](../../engines/supermap-iserver/compose.yaml)
+本机 iServer 属于 `addp-runtimes` 的可选服务。其管理与上游服务使用容器内 `8090`，通过本机 Compose 覆盖配置绑定至宿主回环 `127.0.0.1:${ISERVER_PORT:-18091}`，供原生开发的 Service 访问。地图调用者使用已发布服务网关的 WMS 地址。[本机端口配置](../../scripts/dev/docker-compose.iserver.yml)
 
 ## 确定性浏览器测试
 
