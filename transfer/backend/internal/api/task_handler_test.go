@@ -19,6 +19,7 @@ import (
 	"github.com/addp/common/format"
 	i18nmiddleware "github.com/addp/common/middleware/i18n"
 	"github.com/addp/common/modulelifecycle"
+	"github.com/addp/transfer/internal/capture"
 	"github.com/addp/transfer/internal/enginetest"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
@@ -336,6 +337,28 @@ func TestTaskHandlerResumeSchemaBlockedCDCReturnsConflict(t *testing.T) {
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "结构变化") {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestTaskHandlerPostgresCDCResumeOffsetError(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		code string
+		http int
+	}{
+		{capture.ErrPostgresResumeOffsetInvalid, "transfer_cdc_resume_offset_invalid", http.StatusConflict},
+		{capture.ErrPostgresResumeOffsetUnavailable, "transfer_cdc_resume_offset_unavailable", http.StatusServiceUnavailable},
+	} {
+		t.Run(test.code, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/task-definitions/3/resume", nil)
+			respondTaskServiceError(c, fmt.Errorf("private fixture detail: %w", test.err))
+			if w.Code != test.http || !strings.Contains(w.Body.String(), test.code) ||
+				strings.Contains(w.Body.String(), "private fixture detail") {
+				t.Fatalf("unexpected offset verification response: status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 

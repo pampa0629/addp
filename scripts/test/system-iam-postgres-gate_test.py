@@ -606,9 +606,16 @@ elif args[:2] != ["volume", "ls"]:
         result = self.run_gate(arguments=("--test", "catalog-integrity"))
         self.assertEqual(result.returncode, 0, result.stderr)
         trace = (self.root / "trace-1").read_text()
-        pattern = "^Test(Runner|EngineAccessDelegationRoleForwardMigration|SourceDataAuthorizerRoleForwardMigration|MonitorCDCRiskForwardMigration)AgainstPostgres$"
+        names = (
+            "Runner",
+            "EngineAccessDelegationRoleForwardMigration",
+            "SourceDataAuthorizerRoleForwardMigration",
+            "MonitorCDCRiskForwardMigration",
+            "TransferCDCTargetConnectionForwardMigration",
+        )
+        pattern = "^Test(" + "|".join(names) + ")AgainstPostgres$"
         self.assertIn("./internal/migration -run " + pattern, trace)
-        for name in ("Runner", "EngineAccessDelegationRoleForwardMigration", "SourceDataAuthorizerRoleForwardMigration", "MonitorCDCRiskForwardMigration"):
+        for name in names:
             self.assertIsNotNone(re.fullmatch(pattern, "Test" + name + "AgainstPostgres"))
         for name in ("TestMonitorCDCRiskForwardMigrationAgainstPostgresExtra", "TestOtherMigrationAgainstPostgres", "TestMonitorCDCRiskForwardMigration"):
             self.assertIsNone(re.fullmatch(pattern, name))

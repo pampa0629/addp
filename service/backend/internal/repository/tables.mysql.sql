@@ -196,6 +196,7 @@ CREATE TABLE IF NOT EXISTS map_services (
     workspace_path TEXT NOT NULL DEFAULT (''),
     targets JSON,
     published BOOLEAN NOT NULL DEFAULT FALSE,
+    offline BOOLEAN NOT NULL DEFAULT FALSE,
     UNIQUE KEY idx_map_services_name (name),
     INDEX idx_map_services_tenant_id (tenant_id)
 );
