@@ -12,7 +12,6 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/postgresql"
-	"gorm.io/gorm"
 )
 
 const (
@@ -142,33 +141,25 @@ func (p *SDXPostgreSQLTableProvider) ListChildren(ctx context.Context, connInfo 
 	} else if parent.Segments[len(parent.Segments)-1].Name != "sdx" {
 		return entries, nil
 	}
-	nodes, err := p.networkNodes(ctx, connInfo, parent.EngineID)
+	networks, err := p.networkCatalog(ctx, connInfo, parent.EngineID, "")
 	if err != nil {
-		return nil, err
-	}
-	if root {
-		var count int64
-		if err := nodes.Distinct("t.table_name").Count(&count).Error; err != nil {
-			// The optional workspace count must not prevent navigation of other schemas.
-			var state interface{ SQLState() string }
-			if errors.As(err, &state) && state.SQLState() == "42501" {
-				workspace.LeafCount = nil
-				return entries, nil
-			}
-			return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, err)
+		// An unreadable registry must not prevent navigation of other schemas.
+		var state interface{ SQLState() string }
+		if root && errors.As(err, &state) && state.SQLState() == "42501" {
+			workspace.LeafCount = nil
+			return entries, nil
 		}
-		*workspace.LeafCount -= int(count)
-		return entries, nil
-	}
-	var names []string
-	if err := nodes.Pluck("t.table_name", &names).Error; err != nil {
 		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, err)
 	}
-	children := make(map[string]bool, len(names))
-	for _, name := range names {
-		children[name] = true
+	if root {
+		for _, member := range networks {
+			if member.counted && !member.main {
+				(*workspace.LeafCount)--
+			}
+		}
+		return entries, nil
 	}
-	return slices.DeleteFunc(entries, func(e plugin.EngineCatalogEntry) bool { return children[e.Name] }), nil
+	return slices.DeleteFunc(entries, func(entry plugin.EngineCatalogEntry) bool { return !networks.project(entry) }), nil
 }
 
 func (p *SDXPostgreSQLTableProvider) ResolvePath(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
@@ -176,35 +167,88 @@ func (p *SDXPostgreSQLTableProvider) ResolvePath(ctx context.Context, connInfo p
 	if err != nil || entry.Table == nil || path.Segments[len(path.Segments)-2].Name != "sdx" {
 		return entry, err
 	}
-	nodes, err := p.networkNodes(ctx, connInfo, path.EngineID)
+	networks, err := p.networkCatalog(ctx, connInfo, path.EngineID, entry.Name)
 	if err != nil {
-		return nil, err
-	}
-	var count int64
-	if err := nodes.Where("t.table_name = ?", entry.Name).Count(&count).Error; err != nil {
 		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, err)
 	}
-	if count != 0 {
+	if !networks.project(*entry) {
 		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorNotFound, fmt.Errorf("catalog table %q not found in namespace %q", entry.Name, "sdx"))
 	}
 	return entry, nil
 }
 
-// Only registered Point (1) children of a Network (4) belong to this group.
-// The SDK uses unquoted PostgreSQL names. Fold only the registration and
-// intersect it with the same login's visible tables, including for counts.
-func (p *SDXPostgreSQLTableProvider) networkNodes(ctx context.Context, connInfo plugin.ConnectionInfo, id uint) (*gorm.DB, error) {
+// Track all registered names, even when a physical table is missing or has
+// become a view. Only visible base tables contributed to the PG leaf count.
+type networkMember struct{ main, counted bool }
+type networkCatalog map[string]networkMember
+
+func (networks networkCatalog) project(entry plugin.EngineCatalogEntry) bool {
+	member, registered := networks[entry.Name]
+	if !registered {
+		return true
+	}
+	if !member.main || entry.Table == nil {
+		return false
+	}
+	if entry.Table.Native == nil {
+		entry.Table.Native = map[string]any{}
+	}
+	entry.Table.Native["scope_format"] = datatype.NativeDatasetScope
+	return true
+}
+
+// Resolve both physical members in one catalog snapshot. Count registrations
+// before filtering by visibility: an inaccessible sibling is still a sibling.
+// SDK SQL folds unquoted names; quoted mixed-case tables remain independent.
+func (p *SDXPostgreSQLTableProvider) networkCatalog(ctx context.Context, connInfo plugin.ConnectionInfo, id uint, target string) (networkCatalog, error) {
 	db, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{
 		ID: id, Version: plugin.PoolEngineVersion(ctx, id), EngineType: p.postgresql.Type(), ConnectionInfo: connInfo,
 	}, plugin.DefaultPoolConfig())
 	if err != nil {
-		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorUnavailable, err)
+		return nil, err
 	}
-	return db.WithContext(ctx).Table("sdx.smregister AS child").
-		Joins("JOIN sdx.smregister parent ON parent.smdatasetid = child.smparentid").
-		Joins(`JOIN information_schema.tables t ON t.table_schema = 'sdx' AND t.table_type = 'BASE TABLE'
-            AND t.table_name::text = lower(child.smtablename COLLATE "C")`).
-		Where("parent.smdatasettype = 4 AND child.smdatasettype = 1"), nil
+	const sql = `WITH registered AS (
+		SELECT smdatasetid, smparentid, smdatasettype, lower(smtablename COLLATE "C") AS name,
+		       count(*) OVER (PARTITION BY lower(smtablename COLLATE "C")) AS owners,
+		       count(*) FILTER (WHERE smdatasettype=1) OVER (PARTITION BY smparentid) AS points
+		FROM sdx.smregister
+	), physical AS (
+		SELECT t.table_name::text AS name, c.relkind='r' AND has_table_privilege(c.oid,'SELECT') AS readable
+		FROM information_schema.tables t
+		JOIN pg_catalog.pg_class c ON c.relnamespace='sdx'::regnamespace AND c.relname=t.table_name
+		WHERE t.table_schema='sdx' AND t.table_type='BASE TABLE'
+	)
+	SELECT parent.name AS main, coalesce(child.name,'') AS child,
+           m.name IS NOT NULL AS main_counted, n.name IS NOT NULL AS child_counted,
+	       coalesce(parent.owners=1 AND child.owners=1 AND child.points=1 AND m.readable AND n.readable,false) AS complete
+	FROM registered parent
+	LEFT JOIN registered child ON child.smparentid=parent.smdatasetid AND child.smdatasettype=1
+	LEFT JOIN physical m ON m.name=parent.name
+	LEFT JOIN physical n ON n.name=child.name
+	WHERE parent.smdatasettype=4`
+	var rows []struct {
+		Main, Child                         string
+		Complete, MainCounted, ChildCounted bool
+	}
+	query := db.WithContext(ctx)
+	if target == "" {
+		query = query.Raw(sql)
+	} else {
+		query = query.Raw(sql+" AND (parent.name=? OR child.name=?)", target, target)
+	}
+	if err := query.Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	result := make(networkCatalog)
+	for _, row := range rows {
+		if row.Main != "" {
+			result[row.Main] = networkMember{main: row.Complete, counted: row.MainCounted}
+		}
+		if row.Child != "" {
+			result[row.Child] = networkMember{counted: row.ChildCounted}
+		}
+	}
+	return result, nil
 }
 
 func (p *SDXPostgreSQLTableProvider) DescribeEngineCatalogFacts(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.EngineCatalogFactsOptions) (*plugin.EngineCatalogFacts, error) {

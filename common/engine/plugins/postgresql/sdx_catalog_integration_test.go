@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/postgresql"
 	supermap "github.com/addp/common/engine/plugins/supermap_workflow"
@@ -72,6 +73,9 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 	var names []string
 	for _, entry := range entries {
 		names = append(names, entry.Name)
+		if (entry.Table.Native["scope_format"] == datatype.NativeDatasetScope) != (entry.Name == "roadgraph") {
+			t.Errorf("unexpected network scope for %q", entry.Name)
+		}
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, []string{"Vertices", "roadgraph", "roadgraph_node"}) {
@@ -91,6 +95,54 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 		}
 	}
 
+	main := plugin.TabularItemPath(id, "schema", "sdx", "roadgraph")
+	other := plugin.TabularItemPath(id, "schema", "sdx", "roadgraph_node")
+	check := func(target plugin.EngineCatalogPath, present, dataset bool) {
+		t.Helper()
+		entry, err := provider.ResolvePath(ctx, info, target)
+		if !present {
+			if !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
+				t.Fatalf("unproven member or main: %+v %v", entry, err)
+			}
+			return
+		}
+		if err != nil || entry.Table == nil || (entry.Table.Native["scope_format"] == datatype.NativeDatasetScope) != dataset {
+			t.Fatalf("resolve %v: %+v %v", target, entry, err)
+		}
+	}
+	change := func(sql string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(main, true, true)
+	change(`ALTER TABLE sdx.vertices RENAME TO vertices_detached;
+        CREATE VIEW sdx.vertices AS SELECT 1 AS id;
+        GRANT SELECT ON sdx.vertices TO "` + role + `"`)
+	check(main, false, false)
+	entries, err = provider.ListChildren(ctx, info, schemas[i].Path, plugin.ListOptions{})
+	if err != nil || slices.ContainsFunc(entries, func(e plugin.EngineCatalogEntry) bool { return e.Name == "vertices" || e.Name == "roadgraph" }) {
+		t.Fatalf("registered name replaced by view: %v %v", entries, err)
+	}
+	change(`DROP VIEW sdx.vertices; ALTER TABLE sdx.vertices_detached RENAME TO vertices`)
+	change(`UPDATE sdx.smregister SET smparentid=CASE smdatasetid WHEN 2 THEN 0 ELSE 1 END WHERE smdatasetid IN (2,3)`)
+	check(main, true, true)
+	check(child, true, false)
+	check(other, false, false)
+	change(`REVOKE SELECT ON sdx.roadgraph_node FROM "` + role + `"`)
+	check(main, false, false)
+	check(child, true, false)
+	change(`GRANT SELECT ON sdx.roadgraph_node TO "` + role + `"; UPDATE sdx.smregister SET smparentid=1 WHERE smdatasetid=2`)
+	check(main, false, false)
+	check(other, false, false)
+	change(`UPDATE sdx.smregister SET smparentid=0 WHERE smdatasetid IN (2,3)`)
+	check(main, false, false)
+	change(`UPDATE sdx.smregister SET smparentid=1 WHERE smdatasetid=2;
+		INSERT INTO sdx.smregister VALUES(6,0,1,'VERTICES')`)
+	check(main, false, false)
+	change(`DELETE FROM sdx.smregister WHERE smdatasetid=6`)
+	check(main, true, true)
 	if _, err := db.ExecContext(ctx, `REVOKE SELECT ON sdx.smregister FROM "`+role+`"`); err != nil {
 		t.Fatal(err)
 	}
