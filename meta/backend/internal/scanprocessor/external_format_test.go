@@ -42,11 +42,8 @@ func TestBasicLASRescanUsesContentAndPreservesItem(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/system/runtime/format-bindings":
-			if r.URL.Query().Get("extension") != ".las" {
-				t.Error(r.URL.RawQuery)
-			}
 			choices := []client.ExternalFormatBinding{}
-			if enabled {
+			if enabled && r.URL.Query().Get("extension") == ".las" {
 				choices = append(choices, binding)
 			}
 			json.NewEncoder(w).Encode(choices)
@@ -84,7 +81,7 @@ func TestBasicLASRescanUsesContentAndPreservesItem(t *testing.T) {
 		return r.Item, err
 	}
 	ctx := scanresource.WithCollectionReadCheck(t.Context(), func(context.Context, *commonModels.Engine) error { return nil })
-	ctx = scanresource.WithCommittedContentTargets(ctx, []plugin.EngineCatalogPath{plugin.ObjectItemPath(7, "addp", "well.las"), plugin.ObjectItemPath(7, "addp", "cloud.las"), plugin.ObjectItemPath(7, "addp", "unknown.las")})
+	ctx = scanresource.WithCommittedContentTargets(ctx, []plugin.EngineCatalogPath{plugin.ObjectItemPath(7, "addp", "well.las"), plugin.ObjectItemPath(7, "addp", "cloud.las"), plugin.ObjectItemPath(7, "addp", "unknown.las"), plugin.ObjectItemPath(7, "addp", "readme.txt")})
 	old, err := repo.UpsertItemWithDepth(1, 7, parent, "object", "well.las", "addp/well.las", models.JSONMap{
 		"storage":   map[string]any{"bucket": "addp", "name": "well.las", "physical_path": "addp/well.las"},
 		"item":      map[string]any{"format": "las", "data_type": "point_cloud", "layout": "single"},
@@ -110,6 +107,9 @@ func TestBasicLASRescanUsesContentAndPreservesItem(t *testing.T) {
 	}
 	if _, err := run(ctx, "outside.las", well); err == nil {
 		t.Fatal("outside target accepted")
+	}
+	if _, err := run(ctx, "readme.txt", "unrelated content"); err != nil || probes != 3 {
+		t.Fatalf("unrelated file triggered a probe, probes=%d err=%v", probes, err)
 	}
 	matchAll = true
 	ambiguous, err := run(ctx, "cloud.las", "LASF"+strings.Repeat("\x00", 223))
