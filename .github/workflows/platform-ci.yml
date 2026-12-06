@@ -462,8 +462,41 @@ jobs:
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
                 || '' }}
 
+  platform-build-scope:
+    name: Select Go workspace and product builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select platform scope
+        id: scope
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --platform-ci
+
+      - name: Require a valid platform scope
+        env:
+          ADDP_CI_SCOPE: ${{ steps.scope.outputs.scope }}
+        run: |
+          case "$ADDP_CI_SCOPE" in
+            full|documentation) ;;
+            *) echo "::error::Platform scope selection did not return full or documentation."; exit 1 ;;
+          esac
+
   go-tests:
     name: Go workspace tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -525,6 +558,8 @@ jobs:
 
   product-build:
     name: Product binary build
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
