@@ -554,6 +554,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		"service.data_read.execute",
 		"service.definition.create",
 		"service.definition.delete",
+		"service.definition.offline",
 		"service.definition.publish",
 		"service.definition.read",
 		"service.definition.update",

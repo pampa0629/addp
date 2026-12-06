@@ -69,6 +69,19 @@ WHERE f.revoked_at IS NULL AND EXISTS (
 			return err
 		}
 	}
+	if from < 37 {
+		if err := tx.Exec(`INSERT INTO permissions (permission_key,owner_module,action,risk_level,delegable,allowed_scope_types,tenant_customizable,name_i18n_key,description_i18n_key,status)
+			VALUES ('service.definition.offline','service','offline','high',false,JSON_ARRAY('tenant'),true,'permissions.service.definition.offline.name','permissions.service.definition.offline.description','active')
+			ON DUPLICATE KEY UPDATE status='active'`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+			SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='service.definition.offline'
+			LEFT JOIN role_permissions binding ON binding.role_id=r.id AND binding.permission_id=p.id
+			WHERE r.tenant_id IS NULL AND r.role_key='tenant.service_publisher' AND binding.role_id IS NULL`).Error; err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
