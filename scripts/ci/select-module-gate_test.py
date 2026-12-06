@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -365,6 +366,62 @@ class SelectModuleGateTest(unittest.TestCase):
         mixed = self.commit("common/engine/plugins/doris/new.go") | {"ADDP_CI_PR_BASE": base}
         self.assertTrue(selected(mixed, runtime_engine_messages=("doris",)))
         self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}, runtime_engine_messages=("doris",)))
+
+    def test_bilingual_additive_engine_labels_use_their_frontend_consumers(self) -> None:
+        en = "common-frontend/basic/src/i18n/en.json"
+        zh = "common-frontend/basic/src/i18n/zh-cn.json"
+        key = "fixtureWorkspace"
+        label = f"storageEngine.{key}"
+        self.commit("common/engine/plugins/fixture/plugin.go", f'Field{{ LabelKey: "{label}" }}\n')
+        self.commit("other/frontend/src/editor.js", f't("{label}")\n')
+        self.commit("sample/frontend/package.json", '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}')
+        old = {"storageEngine": {"host": "Host"}, "auth": {"title": "Sign in"}}
+        self.commit(en, json.dumps(old))
+        base = self.commit(zh, json.dumps(old))["ADDP_CI_HEAD"]
+        local = {"storageEngine": {"host": "Host", key: "Workspace"}, "auth": {"title": "Sign in"}}
+
+        def event_with_catalogs(english, chinese):
+            (self.repository / en).write_text(english, encoding="utf-8")
+            (self.repository / zh).write_text(chinese, encoding="utf-8")
+            return self.commit("docs/catalog-snapshot.md", english + "\n" + chinese) | {"ADDP_CI_PR_BASE": base}
+
+        def selected(owner, event):
+            return MODULE.select_module(self.repository, owner, event, frontend=True)[0]
+
+        event = event_with_catalogs(json.dumps(local), json.dumps(local))
+        for owner in ("agent", "other"):
+            self.assertTrue(selected(owner, event))
+        self.assertFalse(selected("sample", event))
+        self.assertTrue(selected("sample", {"ADDP_CI_EVENT": "schedule"}))
+        self.assertTrue(selected("sample", {"ADDP_CI_EVENT": "workflow_dispatch"}))
+
+        for english, chinese in (
+            (json.dumps(local), json.dumps(old)),
+            (json.dumps(local), json.dumps(local).replace(key, "differentWorkspace")),
+            (json.dumps(local).replace(key, "unregisteredWorkspace"), json.dumps(local).replace(key, "unregisteredWorkspace")),
+            (json.dumps(local).replace("Host", "Database host"), json.dumps(local)),
+            (json.dumps(local).replace("Sign in", "Log in"), json.dumps(local)),
+            (json.dumps(local).replace('"Workspace"', '"{name}"'), json.dumps(local)),
+            ('{"storageEngine":{"host":"wrong","host":"Host","fixtureWorkspace":"Workspace"}, "auth":{"title":"Sign in"}}',
+             json.dumps(local)),
+        ):
+            with self.subTest(english=english, chinese=chinese):
+                self.assertTrue(selected("sample", event_with_catalogs(english, chinese)))
+
+        event_with_catalogs(json.dumps(local), json.dumps(local))
+        event = self.commit("sample/frontend/src/form.js") | {"ADDP_CI_PR_BASE": base}
+        self.assertTrue(selected("sample", event))
+
+    def test_develop_keeps_the_existing_backend_export_message_input(self) -> None:
+        self.commit("develop/frontend/package.json", '{"scripts":{"build":"vite build"}}')
+        path = "common/middleware/i18n/locales/en.toml"
+        old = '[export.protection_changed]\nother = "Rules changed"\n'
+        base = self.commit(path, old)["ADDP_CI_HEAD"]
+        additions = '\n["engine.fixture.configuration"]\nother = "Check connection"\n'
+        event = self.commit(path, old + additions) | {"ADDP_CI_PR_BASE": base}
+        self.assertFalse(MODULE.select_module(self.repository, "develop", event, frontend=True)[0])
+        event = self.commit(path, old.replace("Rules changed", "Protection changed") + additions) | {"ADDP_CI_PR_BASE": base}
+        self.assertTrue(MODULE.select_module(self.repository, "develop", event, frontend=True)[0])
 
 
 if __name__ == "__main__":
