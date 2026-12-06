@@ -283,7 +283,9 @@ class GaussDBCertificationTest(unittest.TestCase):
         guard = "inputs.release_suite != 'gaussdb-official-media'"
         for name in ("selection", "cli-product-macos", "system-iam-postgres"):
             job = re.search(r"(?ms)^  " + name + r":\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", workflow).group(1)
-            self.assertIn(guard, next(line for line in job.splitlines() if line.startswith("    if:")))
+            condition = re.search(r"(?m)^    if: [^\n]+(?:\n {6}[^\n]+)*", job)
+            self.assertIsNotNone(condition)
+            self.assertIn(guard, condition[0])
         job = re.search(r"(?ms)^  gaussdb-official-media-certification:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", workflow).group(1)
         self.assertNotIn("needs: selection", job)
         self.assertIn("make test-release RELEASE_SUITE=gaussdb-official-media", job)

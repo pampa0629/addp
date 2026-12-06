@@ -33,6 +33,8 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workfl
 
 构建／安全门禁：
 
+- 两项 GitHub 必需状态沿用 `CLI product gate (macOS Keychain)` 和 `System IAM gate (PostgreSQL 15)`。选路成功、该门禁明确未选中且验证作业确实跳过时，GitHub 直接记录汇总作业 `skipped`，无需再申请 Runner。其余终态由现有汇总入口核实，选路失败、取消、结果缺失，以及应执行的验证被跳过均须报错。按路径的选路读取完整 Git 差异，Git 失败不产生未选中输出，重命名前后的路径一并参与选择。
+
 - `make build-images` 唯一调度，最多两任务、基础镜像预热先行，单／双路同实现；前端仅锁文件安装、Node取根版本，版本变化须选全部前端镜像。Platform核并发上限／失败汇总／日志隔离／中断进程与目录清理，既有产品Job实际构建。
 - `make test-workflow-security` 纳入本地test-platform及System IAM required Job：固定zizmor1.28.0，只扫 `.github/workflows/release-and-t2-gates.yml`，auditor／medium、禁在线审计／自定义配置／忽略。首次下载固定wheel，临时venv退出删除；安装／收集／扫描失败阻断，不依赖ADDP或DB。
 - Manager Hosted Infra MinIO 缓存含编译层 inline 及最终镜像。缓存键绑定 Linux amd64、缓存脚本、Compose 解析出的 MinIO 镜像与构建定义、Dockerfile 和它专用的 ignore 文件。Docker 只接收该 ignore 文件放行的源码目录，缓存键依同一文件纳入这些目录里的 Git 跟踪文件及其执行权限。修改其他 Infra 服务、运行配置或文档沿用原键。只接受精确命中，先核归档摘要，再核镜像身份与架构。全新 Runner 必须实际运行 Compose 构建并确认 Dockerfile RUN 命中及 Server、mc 二进制摘要一致。缺必需热验、归档损坏或构建失败均阻断。部署前删除转移归档，缓存范围限公开固定源码构建层。

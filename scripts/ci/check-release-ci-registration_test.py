@@ -42,10 +42,24 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
             "scripts/test/common-python-cli-release-gate.sh",
             '"$VENV_PYTHON" -m pip install "$WHEEL[dev,inference-langchain]"\n',
         )
+        selection_when = "github.event_name != 'workflow_dispatch'"
+        reporters = ""
+        for job, owner, name in (
+            ("cli-product-macos", "cli", "CLI product gate (macOS Keychain)"),
+            ("system-iam-postgres", "system", "System IAM gate (PostgreSQL 15)"),
+        ):
+            reporters += (
+                f"  {job}:\n    name: {name}\n    needs:\n      - selection\n      - {job}-verification\n"
+                f"    if: >-\n      always() && ({selection_when})\n"
+                f"      && !(needs.selection.result == 'success' && needs.selection.outputs.{owner} == 'false' "
+                f"&& needs.{job}-verification.result == 'skipped')\n"
+                "    steps:\n      - run: bash scripts/ci/report-selected-gate.sh\n"
+            )
         self._write(
             ".github/workflows/release-and-t2-gates.yml",
             "jobs:\n"
             "  selection:\n"
+            f"    if: {selection_when}\n"
             "    steps:\n"
             "      - name: Select CLI product gate\n"
             "        run: bash scripts/ci/select-gate-by-paths.sh scripts/test/release-gate.py system/backend/go.mod system/backend/go.sum\n"
@@ -71,7 +85,7 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
             "        run: npm ci\n"
             "      - working-directory: workbench/frontend\n"
             "        run: npm exec --offline -- playwright install --with-deps chromium\n"
-            "      - run: make test-system-iam-postgres\n",
+            "      - run: make test-system-iam-postgres\n" + reporters,
         )
 
     def tearDown(self) -> None:
@@ -81,6 +95,23 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
         path = self.repository / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+
+    def test_required_reports_only_skip_for_known_unselected_verification(self) -> None:
+        workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
+        original = workflow.read_text(encoding="utf-8")
+        self.assertEqual([], MODULE.validate_registration(self.repository))
+        for job, owner in (("cli-product-macos", "cli"), ("system-iam-postgres", "system")):
+            reporter = MODULE.workflow_job(original, job)
+            for original_text, unsafe in (
+                ("always() &&", "success() &&"),
+                ("needs.selection.result == 'success' && ", ""),
+                (f"needs.selection.outputs.{owner} == 'false'", f"needs.selection.outputs.{owner} != 'true'"),
+                (f" && needs.{job}-verification.result == 'skipped'", ""),
+            ):
+                with self.subTest(job=job, unsafe=unsafe):
+                    workflow.write_text(original.replace(reporter, reporter.replace(original_text, unsafe)), encoding="utf-8")
+                    errors = MODULE.validate_registration(self.repository)
+                    self.assertTrue(any(f"required check {job} must bypass" in error for error in errors), errors)
 
     def test_cli_gate_covers_system_fosite_dependency_files(self) -> None:
         workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
