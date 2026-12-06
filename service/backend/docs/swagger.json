@@ -4995,6 +4995,7 @@
         },
         "/wms/{serviceName}": {
             "get": {
+                "description": "按该地图能力文档声明的 SRS 与 BoundingBox 请求地图，支持超图本地平面坐标。 | GetMap uses the SRS and BoundingBox advertised for the map, including the SuperMap local planar SRS.",
                 "tags": [
                     "MapService"
                 ],

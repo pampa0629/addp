@@ -477,6 +477,8 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   let allowed = true
   let draft
   const bounds = []
+  let srs = 'EPSG:4326'
+  let box = 'minx="114" miny="38" maxx="119" maxy="42"'
   const wmsURL = 'https://publish.example.test/wms/china'
   await page.route('**/api/v1/service/maps', async route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
@@ -499,8 +501,9 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
     }
     if (!allowed) return route.fulfill({ status: 403, headers, json: { error: 'forbidden' } })
     if (query.get('REQUEST') === 'GetCapabilities') return route.fulfill({ headers, body:
-      '<WMT_MS_Capabilities><Capability><Layer><LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/></Layer></Capability></WMT_MS_Capabilities>' })
+      `<WMT_MS_Capabilities><Capability><Layer><SRS>${srs}</SRS><BoundingBox SRS="${srs}" ${box}/></Layer></Capability></WMT_MS_Capabilities>` })
     expect(query.get('LAYERS')).toBe('map')
+    expect(query.get('SRS')).toBe(srs)
     bounds.push(query.get('BBOX').split(',').map(Number))
     const encoded = await page.evaluate(([width, height]) => {
       const canvas = document.createElement('canvas')
@@ -559,4 +562,12 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await page.getByRole('button', { name: '自测' }).click()
   await expectRenderedMap()
   expect(calls).toEqual(['GetCapabilities', 'GetMap', 'GetMap', 'GetCapabilities', 'GetCapabilities', 'GetMap'])
+  await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
+  srs = 'EPSG:0'
+  box = 'minx="48" miny="-7668" maxx="8959" maxy="-56"'
+  await page.getByRole('button', { name: '自测' }).click()
+  await expectRenderedMap()
+  expect(calls.slice(6)).toEqual(['GetCapabilities', 'GetMap'])
+  expect(bounds.at(-1)[1]).toBeLessThan(-1000)
+  expect(bounds.at(-1)[2]).toBeGreaterThan(1000)
 })

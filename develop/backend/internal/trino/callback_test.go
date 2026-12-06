@@ -109,7 +109,7 @@ func TestCoordinatorCertificateAndStatementBinding(t *testing.T) {
 	validate := func(key string) (string, error) {
 		previous = key
 		oldURL := url
-		otherDeployment, err := ReadDeployment([]byte(`[{"catalog":"pg","engine_id":1,"version":3,"engine_type":"postgresql","host":"pg-twin","port":5432,"database":"test","user":"reader"}]`))
+		otherDeployment, err := ReadDeployment([]byte(`[{"catalog":"pg","engine_id":1,"version":3,"engine_type":"postgresql","host":"pg-twin","port":5432,"database":"test","user":"reader","jdbc_host":"pg-twin","jdbc_user":"trino_reader"}]`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +179,7 @@ func rootFromDER(t *testing.T, b []byte) *x509.Certificate {
 
 func testDeployment(t *testing.T) *Deployment {
 	t.Helper()
-	d, err := ReadDeployment([]byte(`[{"catalog":"pg","engine_id":1,"version":2,"engine_type":"postgresql","host":"pg","port":5432,"database":"test","user":"reader"}]`))
+	d, err := ReadDeployment([]byte(`[{"catalog":"pg","engine_id":1,"version":2,"engine_type":"postgresql","host":"pg","port":5432,"database":"test","user":"reader","jdbc_host":"pg","jdbc_user":"trino_reader"}]`))
 	if err != nil {
 		t.Fatal(err)
 	}
