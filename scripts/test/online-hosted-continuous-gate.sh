@@ -9,7 +9,11 @@ ONLINE_SUITE=transfer-continuous-events
 HOSTED_FIXTURE_CONTAINERS=(addp-continuous-pg-online-disposable addp-continuous-kafka-online-disposable)
 continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
 compose_case=0
-if [[ "$continuous_case" == mysql-target || "$continuous_case" == pg-source-grant-expiry ]]; then
+guarded_pg_case=0
+case "$continuous_case" in
+  pg-source-grant-expiry|pg-source-system-outage) guarded_pg_case=1 ;;
+esac
+if [[ "$continuous_case" == mysql-target || "$guarded_pg_case" == 1 ]]; then
   compose_case=1
   export ADDP_ONLINE_TEST_RUN_ID="cdc-${continuous_case%%-*}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
   HOSTED_FIXTURE_CONTAINERS+=(addp-cdc-image-registry)
@@ -36,7 +40,7 @@ stop_online_fixture() {
       run_logged docker rm -fv addp-cdc-image-registry || status=1
     fi
   fi
-  if [[ "$continuous_case" == pg-source-grant-expiry && -n "${connect_access_link:-}" ]]; then
+  if [[ "$guarded_pg_case" == 1 && -n "${connect_access_link:-}" ]]; then
     if [[ -L "$connect_access_link" && $(readlink "$connect_access_link") == "$ADDP_ONLINE_SECRET_DIR/connect-access" ]]; then
       rm "$connect_access_link" || status=1
     else
@@ -49,7 +53,7 @@ stop_online_fixture() {
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 case "$continuous_case" in
   full) ;;
-  mysql-target|pg-source-grant-expiry|infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
+  mysql-target|pg-source-grant-expiry|pg-source-system-outage|infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
     case "${ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER:?}" in
       redpanda|kafka) export ADDP_INFRA_MESSAGE_PROVIDER="$ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER" ;;
       *) fail 'unknown Infra broker selection' ;;
@@ -136,9 +140,9 @@ if [[ "$compose_case" == 1 ]]; then
   service_list=$(IFS=,; echo "${services[*]}")
   run_logged make build BUILD_ARGS="--arch amd64 --services $service_list"
   images=$service_list
-  if [[ "$continuous_case" == pg-source-grant-expiry ]]; then images+=,infra-connect; fi
+  if [[ "$guarded_pg_case" == 1 ]]; then images+=,infra-connect; fi
   run_logged make build-images IMAGE_BUILD_ARGS="--verify --services $images --jobs 1"
-  if [[ "$continuous_case" == pg-source-grant-expiry ]]; then
+  if [[ "$guarded_pg_case" == 1 ]]; then
     export TRANSFER_CAPTURE_MONITOR_INTERVAL=3s
     [[ ! -e "$ROOT_DIR/.dev-state/connect-access" && ! -L "$ROOT_DIR/.dev-state/connect-access" ]] ||
       fail 'refusing existing Connect security material'
@@ -186,17 +190,21 @@ if [[ "$compose_case" == 1 ]]; then
     case "$continuous_case:$service" in
       mysql-target:system-backend) check='test -r /run/cdc-registrar/pending && test -r /run/cdc-signer/key.pem && test ! -e /run/cdc-approver' ;;
       mysql-target:transfer-backend) check='test -r /run/cdc-approver/pending && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar' ;;
-      pg-source-grant-expiry:system-backend) check='test -r /run/addp-cdc-source/cdc-source-private.pem && test ! -e /run/addp-connect' ;;
-      pg-source-grant-expiry:transfer-backend) check='test -r /run/addp-connect/ca.pem && test -r /run/addp-connect/password && test ! -e /run/addp-cdc-source' ;;
+      pg-source-*:system-backend) check='test -r /run/addp-cdc-source/cdc-source-private.pem && test ! -e /run/addp-connect' ;;
+      pg-source-*:transfer-backend) check='test -r /run/addp-connect/ca.pem && test -r /run/addp-connect/password && test ! -e /run/addp-cdc-source' ;;
       *:transfer-continuous-worker) check='test ! -e /run/cdc-approver && test ! -e /run/cdc-signer && test ! -e /run/cdc-registrar
         test ! -e /run/addp-connect && test ! -e /run/addp-cdc-source
         test -n "$INFRA_KAFKA_TRANSFER_PASSWORD"
         test -z "${INFRA_KAFKA_ADMIN_PASSWORD+x}${INFRA_KAFKA_CONNECT_PASSWORD+x}${KAFKA_CONNECT_PASSWORD+x}"' ;;
     esac
     run_logged docker exec "$cid" sh -ec "$check"
-    if [[ "$continuous_case" == pg-source-grant-expiry && "$service" == transfer-backend ]]; then
+    if [[ "$guarded_pg_case" == 1 && "$service" == transfer-backend ]]; then
       ADDP_ONLINE_CDC_CONTROL_ID=$(docker inspect --format '{{.Id}}' "$cid")
       export ADDP_ONLINE_CDC_CONTROL_ID
+    fi
+    if [[ "$continuous_case" == pg-source-system-outage && "$service" == system-backend ]]; then
+      ADDP_ONLINE_CDC_SYSTEM_ID=$(docker inspect --format '{{.Id}}' "$cid")
+      export ADDP_ONLINE_CDC_SYSTEM_ID
     fi
   done
 else

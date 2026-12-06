@@ -58,7 +58,7 @@ bash scripts/local/start.sh
 | Docker 与镜像预检 | `docker info` 不可用或[静态镜像清单](#2-构建镜像)缺项即退出，尚不启动 Infra |
 | Infra | 调用 `scripts/infra/up.sh`；返回非零即退出，不进入平台启动。准备范围与设施检查见[Infra 生命周期指南](../infra/docs/生命周期脚本.md#upsh) |
 | 平台 | 对 `docker-compose.yml` 执行 `up -d --wait --wait-timeout 180 --remove-orphans`；成功后才进入 Runtime 阶段 |
-| 内置 Runtime | 对 `docker-compose.runtimes.yml` 显式启用全部 profiles 后执行同样的 Compose 等待，保持包含 SuperMap 的完整本地容器范围；每个项目各使用 180 秒等待预算，失败即退出。生产发布的 `ADDP_SUPERMAP_WORKFLOW_ENABLED` 不裁剪此入口 |
+| 内置 Runtime | 对 `docker-compose.runtimes.yml` 显式启用 `supermap-workflow` 后执行同样的 Compose 等待。本机可选服务引擎 iServer 独立按需启动；每个项目各使用 180 秒等待预算，失败即退出。生产发布的 `ADDP_SUPERMAP_WORKFLOW_ENABLED` 不裁剪此入口 |
 | 输出结果 | 从实际 Nginx 映射和公开 origin 配置生成地址，再列出平台与 Runtime 状态；不额外请求展示地址 |
 
 Compose 等待依据各服务的 `healthcheck`：配置了探针的服务等待 healthy，未配置探针的服务只等待 running。实际探针见[平台 Compose](../../docker-compose.yml)与[Runtime Compose](../../docker-compose.runtimes.yml)；该结果不证明浏览器入口、认证、业务查询或任务执行可用。
@@ -127,7 +127,7 @@ Console、各模块 Frontend、Backend 和 Gateway 使用 Docker 网络内的服
 
 ### 内置 Runtime (docker-compose.runtimes.yml)
 
-内置计算与 Notebook Runtime 由 `addp-runtimes` 独立管理，通过外部 `addp-network` 连接平台和 Infra；不发布宿主机端口。`scripts/local/start.sh` 在平台就绪后启动 Runtime，`stop.sh` 先停止 Runtime 再停止平台。
+计算和 Notebook Runtime 由 `addp-runtimes` 管理，通过外部 `addp-network` 连接平台和 Infra。`scripts/local/start.sh` 在平台就绪后启动这些 Runtime，`stop.sh` 停止整个运行时项目。可选的本机 iServer 也归入该项目，可按需单独启动并使用宿主回环端口。[本机 iServer 部署](../../service/docs/service核心概念和架构设计.md#多服务引擎发布)
 
 ### 镜像来源
 
