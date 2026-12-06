@@ -102,6 +102,7 @@ func (r *PreviewResolver) runtimeDescriptorListClientForTenant(tenantID *uint) w
 
 // PreviewRequest 新的预览请求（基于 ResourceLocator）
 type PreviewResolverRequest struct {
+	CheckDatasetRead        func(context.Context) error
 	RasterMessage           string
 	MetaItem                *commonModels.MetaItem // Actual tenant-bound Meta record for this synchronous request only.
 	GridSlice               *format.GridSliceSelection

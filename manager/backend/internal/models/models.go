@@ -118,6 +118,7 @@ type MetaItemLite struct {
 
 // TablePreview 表数据预览结果
 type TablePreview struct {
+	DatasetPart    string                                       `json:"dataset_part,omitempty"`
 	Sequential     bool                                         `json:"sequential,omitempty"`
 	NextPageCursor string                                       `json:"next_page_cursor,omitempty"`
 	FinishPage     func(map[string]interface{}) (string, error) `json:"-" swaggerignore:"true"`

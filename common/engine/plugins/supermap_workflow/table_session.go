@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
@@ -179,7 +180,11 @@ func (p *SDXPostgreSQLTableProvider) ResolvePath(ctx context.Context, connInfo p
 
 // Track all registered names, even when a physical table is missing or has
 // become a view. Only visible base tables contributed to the PG leaf count.
-type networkMember struct{ main, counted bool }
+type networkMember struct {
+	main, counted         bool
+	mainID, childID       int
+	mainTable, childTable string
+}
 type networkCatalog map[string]networkMember
 
 func (networks networkCatalog) project(entry plugin.EngineCatalogEntry) bool {
@@ -208,7 +213,7 @@ func (p *SDXPostgreSQLTableProvider) networkCatalog(ctx context.Context, connInf
 		return nil, err
 	}
 	const sql = `WITH registered AS (
-		SELECT smdatasetid, smparentid, smdatasettype, lower(smtablename COLLATE "C") AS name,
+		SELECT smdatasetid, smparentid, smdatasettype, smtablename, lower(smtablename COLLATE "C") AS name,
 		       count(*) OVER (PARTITION BY lower(smtablename COLLATE "C")) AS owners,
 		       count(*) FILTER (WHERE smdatasettype=1) OVER (PARTITION BY smparentid) AS points
 		FROM sdx.smregister
@@ -219,7 +224,9 @@ func (p *SDXPostgreSQLTableProvider) networkCatalog(ctx context.Context, connInf
 		WHERE t.table_schema='sdx' AND t.table_type='BASE TABLE'
 	)
 	SELECT parent.name AS main, coalesce(child.name,'') AS child,
-           m.name IS NOT NULL AS main_counted, n.name IS NOT NULL AS child_counted,
+	       parent.smdatasetid AS main_id, child.smdatasetid AS child_id,
+	       parent.smtablename AS main_table, child.smtablename AS child_table,
+	       m.name IS NOT NULL AS main_counted, n.name IS NOT NULL AS child_counted,
 	       coalesce(parent.owners=1 AND child.owners=1 AND child.points=1 AND m.readable AND n.readable,false) AS complete
 	FROM registered parent
 	LEFT JOIN registered child ON child.smparentid=parent.smdatasetid AND child.smdatasettype=1
@@ -227,7 +234,8 @@ func (p *SDXPostgreSQLTableProvider) networkCatalog(ctx context.Context, connInf
 	LEFT JOIN physical n ON n.name=child.name
 	WHERE parent.smdatasettype=4`
 	var rows []struct {
-		Main, Child                         string
+		Main, Child, MainTable, ChildTable  string
+		MainID, ChildID                     int
 		Complete, MainCounted, ChildCounted bool
 	}
 	query := db.WithContext(ctx)
@@ -242,7 +250,11 @@ func (p *SDXPostgreSQLTableProvider) networkCatalog(ctx context.Context, connInf
 	result := make(networkCatalog)
 	for _, row := range rows {
 		if row.Main != "" {
-			result[row.Main] = networkMember{main: row.Complete, counted: row.MainCounted}
+			result[row.Main] = networkMember{
+				main: row.Complete, counted: row.MainCounted,
+				mainID: row.MainID, childID: row.ChildID,
+				mainTable: row.MainTable, childTable: row.ChildTable,
+			}
 		}
 		if row.Child != "" {
 			result[row.Child] = networkMember{counted: row.ChildCounted}
@@ -336,6 +348,81 @@ func (p *SDXPostgreSQLTableProvider) PrepareTableWrite(ctx context.Context, conn
 	params["spatial"] = opts.SpatialInfo
 	_, err = p.invoke(ctx, operatorTableWritePrepare, params)
 	return err
+}
+
+// OpenNetworkPart accepts a logical root only. No physical member name or
+// arbitrary query is taken from the preview request. The SDK checks both
+// identities again and defers Query until the first batch.
+func (p *SDXPostgreSQLTableProvider) OpenNetworkPart(ctx context.Context, conn plugin.ConnectionInfo, path plugin.EngineCatalogPath, part string, offset int) (plugin.TableReadSession, *plugin.BatchData, error) {
+	if !IsSDXPostgreSQLTablePath(path) || len(path.Segments) != 3 || path.Segments[1].Name != "sdx" || (part != "edges" && part != "nodes") {
+		return nil, nil, fmt.Errorf("invalid network selection")
+	}
+	name := path.Segments[2].Name
+	networks, err := p.networkCatalog(ctx, conn, path.EngineID, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	m := networks[name]
+	if !m.main {
+		return nil, nil, fmt.Errorf("incomplete network")
+	}
+	db, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{
+		ID: path.EngineID, Version: plugin.PoolEngineVersion(ctx, path.EngineID),
+		EngineType: p.postgresql.Type(), ConnectionInfo: conn,
+	}, plugin.DefaultPoolConfig())
+	if err != nil {
+		return nil, nil, err
+	}
+	// SDK opens its private catalog and may attempt DDL. Verify the actual
+	// login cannot mutate workspace objects before invoking the runtime.
+	var source struct {
+		Name     string
+		ReadOnly bool
+	}
+	err = db.WithContext(ctx).Raw(`SELECT smdatasetname AS name,
+   NOT has_schema_privilege('sdx','CREATE')
+   AND has_sequence_privilege('sdx.sm_seq_fieldinfo','SELECT')
+   AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace='sdx'::regnamespace AND
+    (pg_has_role(c.relowner,'USAGE') OR CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'USAGE,UPDATE')
+     WHEN c.relkind IN ('r','p','v','f') THEN has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+       OR has_any_column_privilege(c.oid,'INSERT,UPDATE') ELSE false END))
+   AS read_only FROM sdx.smregister WHERE smdatasetid=? AND smtablename=?`, m.mainID, m.mainTable).Scan(&source).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	if !source.ReadOnly || source.Name == "" {
+		return nil, nil, fmt.Errorf("network requires a read-only workspace login")
+	}
+	params, err := p.tableParams(conn, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	params["protocol"] = SuperMapTableBatchProtocol
+	params["table"] = source.Name
+	params["network"] = map[string]any{
+		"part": part, "offset": offset,
+		"main_id": m.mainID, "child_id": m.childID,
+		"main_table": m.mainTable, "child_table": m.childTable,
+	}
+	result, err := p.invoke(ctx, operatorTableReadOpen, params)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := requiredResultString(result, "session_id")
+	if err != nil {
+		return nil, nil, err
+	}
+	session := &sdxPostgreSQLReadSession{provider: p, sessionID: id}
+	info := &plugin.BatchData{}
+	var spatial datatype.SpatialInfo
+	if decodeResultValue(result.Result["fields"], &info.Fields) != nil || len(info.Fields) == 0 || decodeResultValue(result.Result["spatial"], &spatial) != nil {
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = session.Close(release)
+		return nil, nil, fmt.Errorf("missing network field facts")
+	}
+	info.Spatial = &spatial
+	return session, info, nil
 }
 
 func (p *SDXPostgreSQLTableProvider) OpenTableReadSession(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableReadSessionOptions) (plugin.TableReadSession, error) {
