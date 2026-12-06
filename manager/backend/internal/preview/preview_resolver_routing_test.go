@@ -69,15 +69,6 @@ type previewRuntimeDescriptorClient struct {
 	descriptors []commonModels.EngineRuntimeDescriptor
 }
 
-func (c previewRuntimeDescriptorClient) GetEngineRuntimeDescriptor(_ context.Context, engineID uint) (*commonModels.EngineRuntimeDescriptor, error) {
-	for index := range c.descriptors {
-		if c.descriptors[index].ID == engineID {
-			return &c.descriptors[index], nil
-		}
-	}
-	return nil, fmt.Errorf("runtime descriptor %d not found", engineID)
-}
-
 func (c previewRuntimeDescriptorClient) ListEngineRuntimeDescriptors(context.Context) ([]commonModels.EngineRuntimeDescriptor, error) {
 	return append([]commonModels.EngineRuntimeDescriptor(nil), c.descriptors...), nil
 }
@@ -308,28 +299,28 @@ func TestPGPreviewDoesNotTreatMetaOutageAsMissingScan(t *testing.T) {
 	}
 }
 
-func TestPreviewResolverScopesRuntimeDescriptorClientByTenant(t *testing.T) {
+func TestPreviewResolverScopesRuntimeDescriptorListClientByTenant(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer tenant-runtime-token" {
 			t.Fatalf("runtime descriptor authorization = %q, want tenant token", got)
 		}
-		if r.URL.Path != "/api/v1/system/runtime/engine-descriptors/9" {
+		if r.URL.Path != "/api/v1/system/runtime/engine-descriptors" {
 			t.Fatalf("runtime descriptor path = %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":9,"lifecycle_state":"active"}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":9,"lifecycle_state":"active"}],"total":1,"page":1,"page_size":100}`))
 	}))
 	defer server.Close()
 
 	runtime := client.NewSystemServiceClient(server.URL, previewRuntimeTokenSource{}, server.Client())
 	resolver := NewPreviewResolver(NewPreviewRegistry(), nil, nil, runtime)
 	tenantID := uint(7)
-	scoped := resolver.runtimeDescriptorClientForTenant(&tenantID)
+	scoped := resolver.runtimeDescriptorListClientForTenant(&tenantID)
 	if scoped == nil {
 		t.Fatal("scoped runtime descriptor client is nil")
 	}
-	if _, err := scoped.GetEngineRuntimeDescriptor(context.Background(), 9); err != nil {
-		t.Fatalf("scoped runtime descriptor request failed: %v", err)
+	if descriptors, err := scoped.ListEngineRuntimeDescriptors(t.Context()); err != nil || len(descriptors) != 1 || descriptors[0].ID != 9 {
+		t.Fatalf("scoped runtime descriptor list = %v, %v", descriptors, err)
 	}
 }
 
@@ -844,7 +835,7 @@ func TestAttributeHelpersReadPartitionedSlicesAndNumbers(t *testing.T) {
 	}
 }
 
-func TestBuildProviderRequestSelectsSDXRuntimeOnlyForDataset(t *testing.T) {
+func TestBuildProviderRequestBlocksSDXDatasetWithoutBlockingOrdinaryTables(t *testing.T) {
 	caps := plugin.EngineCapabilities{SchemaVersion: plugin.CapabilitiesSchemaVersion, EngineType: "postgresql"}
 	runtimeID := uint(21)
 	plugin.SetSpatialWorkspacesExtension(&caps, []plugin.SpatialWorkspaceFact{{
@@ -860,13 +851,13 @@ func TestBuildProviderRequestSelectsSDXRuntimeOnlyForDataset(t *testing.T) {
 	resolver := NewPreviewResolver(NewPreviewRegistry(), nil, nil)
 	locator := &resourcetree.ResourceLocator{EngineID: engine.ID, Path: []string{"public", "roads"}, Type: resourcetree.TypeTable}
 	req := &PreviewResolverRequest{Engine: engine, Locator: locator}
-	ordinary, err := resolver.buildProviderRequest(t.Context(), req)
+	ordinary, err := resolver.buildProviderRequest(req)
 	if err != nil || ordinary.EnginePlugin.Type() != "postgresql" || !reflect.DeepEqual(ordinary.ProviderPath, plugin.TabularItemPath(engine.ID, "schema", "public", "roads")) {
 		t.Fatalf("ordinary table did not keep its native Provider: %v, %v", ordinary, err)
 	}
 	locator.Path[0] = "sdx"
-	if dataset, err := resolver.buildProviderRequest(t.Context(), req); err == nil || dataset != nil {
-		t.Fatalf("SDK dataset fell back to the native Provider without its Runtime: %v, %v", dataset, err)
+	if dataset, err := resolver.buildProviderRequest(req); !errors.Is(err, ErrPreviewSourceUnavailable) || dataset != nil {
+		t.Fatalf("SDK dataset must be blocked before resolving a source reader: %v, %v", dataset, err)
 	}
 }
 
@@ -885,7 +876,7 @@ func TestBuildProviderRequestUsesPartitionedPhysicalPath(t *testing.T) {
 		PhysicalPath: "bucket/table.parquet",
 	}
 
-	providerReq, err := resolver.buildProviderRequest(context.Background(), req)
+	providerReq, err := resolver.buildProviderRequest(req)
 	if err != nil {
 		t.Fatalf("buildProviderRequest() error = %v", err)
 	}
@@ -910,7 +901,7 @@ func TestBuildProviderRequestKeepsChildName(t *testing.T) {
 		ChildName: "Cities",
 	}
 
-	providerReq, err := resolver.buildProviderRequest(context.Background(), req)
+	providerReq, err := resolver.buildProviderRequest(req)
 	if err != nil {
 		t.Fatalf("buildProviderRequest() error = %v", err)
 	}

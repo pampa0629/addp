@@ -161,6 +161,10 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 		})
 	})
 	t.Run("Develop query current Grants and final Meta recheck", func(t *testing.T) {
+		// The physical source probe gets its own clock before the existing cases.
+		t.Run("Develop native PostgreSQL source table scans", func(t *testing.T) {
+			exercisePostgreSQLSourceScans(t, db, tenant, admin, roles, newUser, credential)
+		})
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		user, _ := newUser(t, time.Hour)
@@ -260,9 +264,6 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 		if metaCalls != before {
 			t.Fatal("proven empty source enumerated Meta")
 		}
-		t.Run("native PostgreSQL source table scans with an isolated reader", func(t *testing.T) {
-			exercisePostgreSQLSourceScans(t, db, tenant, admin, roles, newUser, user, token, executions, &requestID)
-		})
 		for _, engineType := range []string{"mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "oracle", "highgo", "opengauss", "dameng"} {
 			namespace, otherNamespace := plugin.EngineCatalogTermDatabase, plugin.EngineCatalogTermSchema
 			if engineType == "oracle" || engineType == "highgo" || engineType == "opengauss" || engineType == "dameng" {
@@ -487,10 +488,30 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 	})
 }
 
-func exercisePostgreSQLSourceScans(t *testing.T, db *gorm.DB, tenantID, adminID int64, roles *iam.TenantRoleService, newUser func(*testing.T, time.Duration) (userProvenance, time.Time), user userProvenance, token string, executions *iam.ExecutionAuthorizationService, requestID *string) {
+func exercisePostgreSQLSourceScans(t *testing.T, db *gorm.DB, tenantID, adminID int64, roles *iam.TenantRoleService,
+	newUser func(*testing.T, time.Duration) (userProvenance, time.Time), credential func(*testing.T, userProvenance) string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+	user, _ := newUser(t, time.Hour)
+	role, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{
+		TenantID: tenantID, RoleKey: "custom.native_pg_query_reader", Name: "Native PG query reader",
+		PermissionKeys: []string{"develop.task.execute", "develop.data_read.execute"}, ActorPrincipalID: adminID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roles.CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{
+		TenantID: tenantID, MembershipID: user.MembershipID, RoleIDs: []int64{role.ID}, ActorPrincipalID: adminID, Reason: "Native guarded source fixture",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	token := credential(t, user)
+	executions, err := iam.NewExecutionAuthorizationService(iam.NewRepository(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestID := "develop-native-pg-source-scans"
 	name := "source_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	password := strings.ReplaceAll(uuid.NewString(), "-", "")
 	reader := name + "_reader"
@@ -584,7 +605,7 @@ func exercisePostgreSQLSourceScans(t *testing.T, db *gorm.DB, tenantID, adminID 
 		before := scans()
 		id := uuid.New()
 		issued, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: token, Audience: "develop", ExecutionID: id,
-			Accesses: []iam.ExecutionEngineAccessScope{{EngineID: int64(engine.ID), Effects: []string{"read"}}}, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: requestID}})
+			Accesses: []iam.ExecutionEngineAccessScope{{EngineID: int64(engine.ID), Effects: []string{"read"}}}, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: &requestID}})
 		if err != nil {
 			t.Fatal(err)
 		}

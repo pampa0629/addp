@@ -63,7 +63,7 @@ func (r *PreviewResolver) PrepareProfilePages(ctx context.Context, req *PreviewR
 		req.ChildName != "" || req.RefPath != "" || req.NestedChildPath != "" {
 		return nil, ErrSourceAuthorizationRequired
 	}
-	providerReq, err := r.buildProviderRequest(ctx, req)
+	providerReq, err := r.buildProviderRequest(req)
 	if err != nil {
 		return nil, err
 	}

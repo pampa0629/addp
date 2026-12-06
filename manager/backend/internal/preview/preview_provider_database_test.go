@@ -479,55 +479,6 @@ func executeDatabasePreviewTestPlan(ctx context.Context, _ plugin.EnginePlugin, 
 	return result, &dataprotection.PreparedTableProtection{Apply: func(*plugin.QueryResult) error { return nil }}, err
 }
 
-func TestSDXTablePreviewKeepsGrantChecksAroundSDKRead(t *testing.T) {
-	for _, tc := range []struct {
-		name                                 string
-		denyAt                               int
-		wantChecks, wantDescribes, wantReads int
-	}{
-		{"allowed", 0, 3, 1, 1},
-		{"no initial Grant", 1, 1, 0, 0},
-		{"withdrawn before content", 2, 2, 1, 0},
-		{"withdrawn before delivery", 3, 3, 1, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			target := plugin.TabularItemPath(17, "schema", "sdx", "roads")
-			reader := &recordingDatabasePreviewPlugin{
-				engineType:  "supermap_workflow",
-				sessionData: &plugin.BatchData{Rows: []map[string]interface{}{{"id": int64(1)}}},
-			}
-			denied := errors.New("source read denied")
-			checks := 0
-			req := &PreviewRequest{
-				Engine:       &models.Engine{ID: 17, EngineType: "postgresql"},
-				EnginePlugin: &recordingSessionPreviewPlugin{reader},
-				Schema:       "sdx", Table: "roads", ProviderPath: target, Page: 1, PageSize: 1,
-				CheckNativeTableRead: func(_ context.Context, path plugin.EngineCatalogPath) error {
-					checks++
-					if !reflect.DeepEqual(path, target) {
-						t.Fatal("SDK preview changed its authorized DataItem")
-					}
-					if checks == tc.denyAt {
-						return denied
-					}
-					return nil
-				},
-			}
-			result, err := (&DatabaseTablePreviewProvider{}).Preview(t.Context(), req)
-			if tc.denyAt == 0 {
-				if err != nil || result == nil || len(result.Rows) != 1 {
-					t.Fatalf("authorized SDK preview = %#v, %v", result, err)
-				}
-			} else if result != nil || !errors.Is(err, denied) {
-				t.Fatalf("denied SDK preview = %#v, %v", result, err)
-			}
-			if checks != tc.wantChecks || len(reader.describePaths) != tc.wantDescribes || len(reader.openSessionCalls) != tc.wantReads {
-				t.Fatalf("checks=%d, describes=%d, reads=%d", checks, len(reader.describePaths), len(reader.openSessionCalls))
-			}
-		})
-	}
-}
-
 type recordingDatabasePreviewPlugin struct {
 	engineType       string
 	catalogFacts     *plugin.EngineCatalogFacts

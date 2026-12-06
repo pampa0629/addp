@@ -15,7 +15,6 @@ import (
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/instanceprovider"
 	"github.com/addp/common/engine/plugin"
-	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
 	"github.com/addp/common/engine/workflowaccess"
 	"github.com/addp/common/federatedquery"
 	"github.com/addp/common/format"
@@ -54,8 +53,6 @@ type PreviewResolver struct {
 	registry                 *PreviewRegistry
 	systemClient             *commonClient.SystemClient
 	metaClient               *commonClient.MetaClient
-	runtimeClient            instanceprovider.RuntimeDescriptorClient
-	runtimeClientFactory     func(uint) instanceprovider.RuntimeDescriptorClient
 	runtimeListClient        workflowRuntimeDescriptorListClient
 	runtimeListClientFactory func(uint) workflowRuntimeDescriptorListClient
 }
@@ -69,27 +66,23 @@ func NewPreviewResolver(
 	registry *PreviewRegistry,
 	systemClient *commonClient.SystemClient,
 	metaClient *commonClient.MetaClient,
-	runtimeClients ...instanceprovider.RuntimeDescriptorClient,
+	runtimeClients ...workflowRuntimeDescriptorListClient,
 ) *PreviewResolver {
 	if registry == nil {
 		registry = NewPreviewRegistry()
 	}
 
-	var runtimeClient instanceprovider.RuntimeDescriptorClient
+	var runtimeClient workflowRuntimeDescriptorListClient
 	if len(runtimeClients) > 0 {
 		runtimeClient = runtimeClients[0]
 	}
 	resolver := &PreviewResolver{
-		registry:      registry,
-		systemClient:  systemClient,
-		metaClient:    metaClient,
-		runtimeClient: runtimeClient,
+		registry:          registry,
+		systemClient:      systemClient,
+		metaClient:        metaClient,
+		runtimeListClient: runtimeClient,
 	}
-	resolver.runtimeListClient, _ = runtimeClient.(workflowRuntimeDescriptorListClient)
 	if systemRuntime, ok := runtimeClient.(*commonClient.SystemServiceClient); ok {
-		resolver.runtimeClientFactory = func(tenantID uint) instanceprovider.RuntimeDescriptorClient {
-			return systemRuntime.WithTenantID(tenantID)
-		}
 		resolver.runtimeListClientFactory = func(tenantID uint) workflowRuntimeDescriptorListClient {
 			return systemRuntime.WithTenantID(tenantID)
 		}
@@ -105,16 +98,6 @@ func (r *PreviewResolver) runtimeDescriptorListClientForTenant(tenantID *uint) w
 		return r.runtimeListClient
 	}
 	return r.runtimeListClientFactory(*tenantID)
-}
-
-func (r *PreviewResolver) runtimeDescriptorClientForTenant(tenantID *uint) instanceprovider.RuntimeDescriptorClient {
-	if r == nil {
-		return nil
-	}
-	if r.runtimeClient == nil || tenantID == nil || *tenantID == 0 || r.runtimeClientFactory == nil {
-		return r.runtimeClient
-	}
-	return r.runtimeClientFactory(*tenantID)
 }
 
 // PreviewRequest 新的预览请求（基于 ResourceLocator）
@@ -227,7 +210,7 @@ func (r *PreviewResolver) PreviewWithQueryExecutor(ctx context.Context, req *Pre
 	}
 
 	// 3. 转换为Provider 执行请求
-	providerReq, err := r.buildProviderRequest(ctx, req)
+	providerReq, err := r.buildProviderRequest(req)
 	if err != nil {
 		return nil, err
 	}
@@ -691,7 +674,7 @@ func (r *PreviewResolver) DetectPreviewType(loc *resourcetree.ResourceLocator, e
 	if loc != nil {
 		req.ItemType = strings.ToLower(strings.TrimSpace(string(loc.Type)))
 	}
-	providerReq, err := r.buildProviderRequest(context.Background(), req)
+	providerReq, err := r.buildProviderRequest(req)
 	if err != nil {
 		return "unsupported"
 	}
@@ -707,7 +690,7 @@ func (r *PreviewResolver) DetectPreviewType(loc *resourcetree.ResourceLocator, e
 // 内部辅助方法
 
 // buildProviderRequest 根据 Resolver 请求构造 PreviewProvider 执行请求
-func (r *PreviewResolver) buildProviderRequest(ctx context.Context, req *PreviewResolverRequest) (*PreviewRequest, error) {
+func (r *PreviewResolver) buildProviderRequest(req *PreviewResolverRequest) (*PreviewRequest, error) {
 	schema := ""
 	table := ""
 	providerPath := plugin.EngineCatalogPath{}
@@ -753,16 +736,12 @@ func (r *PreviewResolver) buildProviderRequest(ctx context.Context, req *Preview
 		pageSize = req.Pagination.PageSize
 	}
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var plug plugin.EnginePlugin
-	var err error
+	// Opening a dataset with the SDX SDK can perform source DDL. Keep
+	// private geometry out of the native PostgreSQL preview path as well.
 	if instanceprovider.IsSuperMapSDXPostgreSQLTable(req.Engine, schema, table) {
-		plug, err = instanceprovider.Resolve(ctx, r.runtimeDescriptorClientForTenant(req.TenantID), req.Engine, supermapworkflow.RequiredTableReadOperators()...)
-	} else {
-		plug, err = plugin.Get(req.Engine.EngineType)
+		return nil, ErrPreviewSourceUnavailable
 	}
+	plug, err := plugin.Get(req.Engine.EngineType)
 	if err != nil {
 		return nil, err
 	}
