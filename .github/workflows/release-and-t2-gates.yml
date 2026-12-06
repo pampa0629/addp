@@ -46,6 +46,8 @@ jobs:
       catalog: ${{ steps.catalog.outputs.run }}
       cli: ${{ steps.cli.outputs.run }}
       common: ${{ steps.common.outputs.run }}
+      spark_table: ${{ steps.spark_table.outputs.run }}
+      spark_federation: ${{ steps.spark_federation.outputs.run }}
       gateway: ${{ steps.gateway.outputs.run }}
       inference: ${{ steps.inference.outputs.run }}
       develop: ${{ steps.develop.outputs.run }}
@@ -180,6 +182,26 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common
+
+      - name: Select Spark staged publication
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: spark_table
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table
+
+      - name: Select Spark native federation
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: spark_federation
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation
 
       - name: Select Monitor PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -1397,7 +1419,7 @@ jobs:
   common-spark-table:
     name: Spark staged publication (MySQL and Doris)
     needs: selection
-    if: needs.selection.outputs.common == 'true'
+    if: needs.selection.outputs.spark_table == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1748,7 +1770,7 @@ jobs:
   common-spark-federation:
     name: Spark native federation admission
     needs: selection
-    if: needs.selection.outputs.common == 'true'
+    if: needs.selection.outputs.spark_federation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

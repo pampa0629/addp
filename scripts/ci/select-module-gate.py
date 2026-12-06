@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,18 @@ from pathlib import Path
 
 class SelectionError(RuntimeError):
     pass
+
+
+def registered_t2_inputs(repository: Path, module_name: str, gate: str) -> tuple[str, ...]:
+    if not re.fullmatch(rf"{re.escape(module_name)}-[a-z0-9-]+", gate):
+        raise SelectionError(f"{gate}: expected a {module_name} T2 gate name")
+    script = repository / f"scripts/test/{gate}-gate.sh"
+    content = script.read_text(encoding="utf-8") if script.is_file() else ""
+    declaration = re.search(r"(?m)^# ADDP_T2_INPUT_FILES=(.+)$", content)
+    inputs = tuple(declaration[1].split()) if declaration else ()
+    if not inputs:
+        raise SelectionError(f"{gate}: registered inputs are required")
+    return inputs
 
 
 def load_changed_gate(repository: Path):
@@ -57,11 +70,14 @@ def select_module(
     repository: Path,
     module_name: str,
     environment: dict[str, str],
+    *,
+    t2_gate: str | None = None,
 ) -> tuple[bool, str]:
     changed_gate = load_changed_gate(repository)
     registered = changed_gate.MODULE_GATE.discover_modules(repository)
     if module_name not in registered:
         raise SelectionError(f"unknown module {module_name!r}")
+    inputs = registered_t2_inputs(repository, module_name, t2_gate) if t2_gate else ()
 
     if environment.get("ADDP_CI_FORCE", "false").lower() == "true":
         return True, "forced by caller"
@@ -74,6 +90,12 @@ def select_module(
     if base is None:
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
+    if t2_gate and files:
+        frontends = ("common-frontend/", *(f"{owner}/frontend/" for owner in registered))
+        if all(path.startswith(frontends) for path in files):
+            selected = any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files)
+            reason = "matched" if selected else "no match for"
+            return selected, f"{t2_gate}: {reason} the changed frontend inputs"
     affected = changed_gate.affected_modules(repository, files)
     if module_name in affected:
         return True, f"shared matrix selected {module_name} from {len(files)} changed files"
@@ -84,6 +106,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--module", required=True)
+    parser.add_argument("--t2-gate", help="use this gate's declared inputs for frontend-only changes")
     return parser.parse_args()
 
 
@@ -91,7 +114,7 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
-        selected, reason = select_module(repository, args.module, dict(os.environ))
+        selected, reason = select_module(repository, args.module, dict(os.environ), t2_gate=args.t2_gate)
         output = required_environment(dict(os.environ), "GITHUB_OUTPUT")
         with Path(output).open("a", encoding="utf-8") as handle:
             handle.write(f"run={'true' if selected else 'false'}\n")

@@ -153,6 +153,28 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f"run={str(selected).lower()}\n", output.read_text(encoding="utf-8"))
 
+    def test_t2_declared_frontend_input_selects_only_the_gate_that_consumes_it(self) -> None:
+        gates = self.repository / "scripts/test"
+        gates.joinpath("common-spark-table-gate.sh").write_text("# ADDP_T2_INPUT_FILES=engines/spark-workflow/\n")
+        gates.joinpath("common-spark-federation-gate.sh").write_text("# ADDP_T2_INPUT_FILES=common/client/\n")
+        gates.joinpath("common-rustfs-gate.sh").write_text("# ADDP_T2_INPUT_FILES=common-frontend/basic/src/\n")
+        gates.joinpath("sample-iam-gate.sh").write_text("# ADDP_T2_INPUT_FILES=common-frontend/basic/src/\n")
+        self.commit("docs/start.md")
+        frontend = self.push("common-frontend/basic/src/panel.mjs")
+        self.assertTrue(MODULE.select_module(self.repository, "common", frontend)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", frontend)[0])
+        for gate in ("common-spark-table", "common-spark-federation"):
+            with self.subTest(gate=gate):
+                self.assertFalse(MODULE.select_module(self.repository, "common", frontend, t2_gate=gate)[0])
+                for event in ("schedule", "workflow_dispatch"):
+                    self.assertTrue(MODULE.select_module(self.repository, "common", {"ADDP_CI_EVENT": event}, t2_gate=gate)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "common", frontend, t2_gate="common-rustfs")[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", frontend, t2_gate="sample-iam")[0])
+        backend = self.push("common/client/spark.go") | {"ADDP_CI_BEFORE": frontend["ADDP_CI_BEFORE"]}
+        self.assertTrue(MODULE.select_module(self.repository, "common", backend, t2_gate="common-spark-table")[0])
+        with self.assertRaisesRegex(MODULE.SelectionError, "registered inputs are required"):
+            MODULE.select_module(self.repository, "common", frontend, t2_gate="common-missing")
+
     def test_reporter_refuses_missing_or_unsuccessful_selected_verification(self) -> None:
         reporter = SCRIPT.with_name("report-selected-gate.sh")
         cases = [
