@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -179,7 +180,24 @@ printf '%s\n' "$ADDP_TEST_NODE_VERSION"
                                      self.log.read_text().splitlines())
 
     def test_aggregate_make_gates_reject_before_dispatch(self):
-        self.copy('Makefile')
+        for path in ('.gitignore', 'Makefile', 'scripts/test/changed-gate.py', 'scripts/test/module-gate.py'):
+            self.copy(path)
+        os.symlink(sys.executable, self.bin / 'python3')
+        for command in (
+            ['git', 'init', '-q'],
+            ['git', 'add', '.'],
+            ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+             'commit', '-qm', 'fixture'],
+        ):
+            result = self.run_command(command)
+            self.assertEqual(0, result.returncode, result.stderr)
+        document = self.root / 'docs/plan/验收记录.md'
+        document.parent.mkdir(parents=True)
+        document.write_text('# 验收记录\n')
+        documentation = self.run_command(['make', 'test-changed'], ADDP_TEST_NODE_VERSION='v25.2.1')
+        self.assertEqual(0, documentation.returncode, documentation.stderr)
+        self.assertIn('Documentation checks passed for 1 changed Markdown paths.', documentation.stdout)
+        (self.root / 'code.go').write_text('package fixture\n')
         for args in (['test-changed'], ['test-module', 'MODULE=monitor'], ['test-platform'], ['test']):
             with self.subTest(args=args):
                 result = self.run_command(['make', *args], ADDP_TEST_NODE_VERSION='v25.2.1')
