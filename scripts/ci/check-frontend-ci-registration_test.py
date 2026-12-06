@@ -317,7 +317,41 @@ class FrontendCIRegistrationTest(unittest.TestCase):
                        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
         MODULE.select_frontend_matrix(self.repository, environment)
         self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
-        self.assertIn("Skipped by path selection: ontology, other, sample", summary.read_text())
+        self.assertIn("Skipped by path selection: model, ontology, other, quality, sample", summary.read_text())
+
+        cdc_paths = (
+            ".github/workflows/online-t4-gates.yml",
+            "transfer/backend/internal/capture/source_lease.go",
+            "scripts/test/online-hosted-continuous-gate.sh",
+        )
+        transfer = self.repository / "transfer/frontend"
+        transfer.mkdir(parents=True)
+        (transfer / "package.json").write_text('{"scripts":{"build":"vite build"}}\n')
+        git("add", "transfer")
+        git("commit", "-qm", "register Transfer frontend")
+        before_cdc = git("rev-parse", "HEAD")
+        for name in cdc_paths:
+            path = self.repository / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture\n")
+        git("add", *cdc_paths)
+        git("commit", "-qm", "CDC Hosted and internal capture")
+        output.write_text("")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_cdc})
+        self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
+
+        before_frontend = git("rev-parse", "HEAD")
+        for module in ("model", "quality"):
+            (self.repository / module / "frontend/view.mjs").write_text("export default true\n")
+        git("add", "model", "quality")
+        git("commit", "-qm", "Model and Quality frontends")
+        output.write_text("")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_frontend})
+        matrix, selected = output.read_text().splitlines()
+        self.assertEqual("selected=true", selected)
+        self.assertEqual(["model", "quality"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
+        base = git("rev-parse", "HEAD")
+        environment["ADDP_CI_PR_BASE"] = base
 
         dependency = self.repository / "common-frontend/basic/src/shared.mjs"
         dependency.parent.mkdir(parents=True)
@@ -334,7 +368,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_EVENT": "schedule"})
         matrix, selected = output.read_text().splitlines()
         self.assertEqual("selected=true", selected)
-        self.assertEqual(["ontology", "other", "sample"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
+        self.assertEqual(["model", "ontology", "other", "quality", "sample", "transfer"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
 
         output.write_text("")
         with self.assertRaises(subprocess.CalledProcessError):
@@ -428,9 +462,9 @@ class FrontendCIRegistrationTest(unittest.TestCase):
 
 
 class FrontendJobBudgetTest(unittest.TestCase):
-    def test_preserves_bounded_monitor_and_console_exceptions(self) -> None:
+    def test_preserves_per_frontend_budgets(self) -> None:
         entries = MODULE.frontend_matrix_entries(SCRIPT.parents[2])
-        self.assertEqual({"monitor": 40, "console": 30}, {
+        self.assertEqual({"monitor": 40, "console": 30, "model": 25, "quality": 25}, {
             entry["module"]: entry["timeout_minutes"] for entry in entries if "timeout_minutes" in entry
         })
         job = next(job for job in MODULE.workflow_jobs(SCRIPT.parents[2]) if job.startswith("  frontend-deterministic:"))

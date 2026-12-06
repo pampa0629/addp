@@ -8,9 +8,11 @@
 
 共享main续办遵循[统一发布入口](../../../AGENTS.md)的单写锁／快进规则；`make test-main-publication` 以隔离临时Git仓库／远端核显式续办、基线变化、命令失败及锁竞争，由 `make test-platform` 进入Platform CI。
 
-Platform、Release/T2及Quality Smoke路径门禁各自独占Runner资源，不设workflow／job `concurrency` 分组：保留每轮提交范围与选择，由Runner配额排队，无关后续提交不得取消运行或替换pending。仅 `cancel-in-progress: false` 仍会替换同组pending，不能采用；专用T4继续用原Job资源锁。
+Platform 和 Release/T2 路径门禁各自独占Runner资源，不设workflow／job `concurrency` 分组：保留每轮提交范围与选择，由Runner配额排队，无关后续提交不得取消运行或替换pending。仅 `cancel-in-progress: false` 仍会替换同组pending，不能采用；专用T4继续用原Job资源锁。
 
 Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交的第一父提交为比较基线，按实际进入测试树的差异选路。显式给出分支提交及比较基线的本地回放仍使用两者的 merge-base。`changed-gate.py` 扩散共享依赖和 Owner 输入。文档未命中只跳过该轮，前序代码验收继续。`make test-platform` 的选择及登记回归覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。保留超时、清理、零残留及必需状态汇总。
+
+Platform 在前端登记作业中按 PR 差异生成矩阵，所有模块前端（含 Model、Quality）统一在申请 Runner 前选择，保留各自的 Make 入口、浏览器夹具和运行预算。专用 Online T4 工作流及 Transfer 内部 CDC 捕获实现由对应的后端与在线验收入口验证，单独改动时无需启动前端矩阵。实际改变前端或共享前端输入时仍选择对应消费者，手工及夜间运行覆盖完整矩阵。
 
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含 `docs/plan/`、`docs/spec/testing/scenarios/` 或 `docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
 
