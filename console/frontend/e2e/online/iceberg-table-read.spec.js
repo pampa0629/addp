@@ -228,14 +228,15 @@ async function observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint
   const replacementSQL = 'SELECT * FROM "IcebergLake"."science"."observations"'
   await openQuery(duck, sample.duck_name, replacementSQL)
   const rejected = await query(duck, sample.duck, replacementSQL, false)
+  const replacementDenial = { ...replacement, manager_http: hidden.status(), develop: rejected }
+  checkpoint({ result: 'incomplete', ...expiration, replacement: replacementDenial })
   fixtureCommand(dir, 'grant-replacement')
   const readable = await json(await api.get(initialPage(replacement.locator)), 'replacement under its own Grant')
   expect(readable.data.rows).toEqual([{ station: 'new-table-only' }])
   const newRead = await query(duck, sample.duck, replacementSQL, true, ['new-table-only'])
   return {
     result: 'passed', ...expiration,
-    replacement: { ...replacement, manager_http: hidden.status(), develop: rejected,
-      ...report('replacement-granted.json'), fresh_develop: newRead }
+    replacement: { ...replacementDenial, ...report('replacement-granted.json'), fresh_develop: newRead }
   }
 }
 

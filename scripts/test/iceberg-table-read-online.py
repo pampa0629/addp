@@ -558,9 +558,12 @@ def grant_replacement():
     fingerprint = hashlib.sha256(f"{sample['engine']}:{FULL_NAME}".encode()).hexdigest()
     facts = admin.request("GET", f"/api/v1/system/engines/{sample['engine']}/data-items/{fingerprint}/authorization-facts", (200,)).payload
     check(facts["table_uuid"] == observed["new_uuid"], "replacement generation changed before control grant")
+    # The denial assertions completed while the old Grant was still present.
+    # Retire it explicitly before creating a new Grant for the same relation.
+    after_revoke = revoke(file=LIFECYCLE_GRANT)
     grant = grant_read(admin, client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN"), sample["engine"], sample["principal"],
                        facts["boundary"]["native_target"], facts, file=REPLACEMENT_GRANT)
-    write("replacement-granted.json", {"new_grant": grant})
+    write("replacement-granted.json", {"new_grant": grant, "system_after_old_grant_revoked_http": after_revoke})
 
 
 def configure_lifecycle_policy():

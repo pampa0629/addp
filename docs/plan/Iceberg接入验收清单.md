@@ -60,6 +60,8 @@ Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 
 
 [同提交复跑 Hosted 47552460062](https://github.com/pampa0629/addp/actions/runs/47552460062/job/145775045776) 仍固定在 `0f13cbfa6`，另一个 Runner 在 Spark Runtime 镜像的同一个构建步骤无法连接清华 PyPI 镜像，重复重试后安装 `filelock` 失败。浏览器未启动，三个新增断言均无实测结论。退出回执为 `result=failed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[原始回执](https://github.com/pampa0629/addp/actions/runs/47552460062/artifacts/15947995723)
 
+[官方 PyPI 复验 47594016235](https://github.com/pampa0629/addp/actions/runs/47594016235/job/145906708389) 固定在 `e18ced39`，标准 Spark 镜像成功构建。Develop 首次表级读取固定快照 `140536260201539281`，第二次取证前 Catalog 提交过期。Manager 原游标返回 HTTP 409、`preview_source_refresh_required`，无数据。Develop 同一次执行 `63473ee5-c3c8-4813-9ded-189c842a2e6d` 返回 `failed`、`execution/query_failed`，零结果行。同名表重扫后，原 Grant 的 System、Manager 与 Develop 拒读断言均走完，作业停在签发新 Grant 的正向对照，System 返回 HTTP 409、`engine_access_grant_relation_exists`。后续在保留旧 Grant 完成拒读断言后，由管理员显式撤销旧 Grant 再签发。清理通过，Infra 零残留。[阶段回执](https://github.com/pampa0629/addp/actions/runs/47594016235/artifacts/15964663527)
+
 #### Parquet 扫描联验
 
 沿用手工 Hosted 场景 `iceberg-table-read`。同一专用 MinIO 桶内的样本包括两个同结构的独立文件、跨两个 Hive 分区的两个数据集分片，以及写入原生 Iceberg 表生成的真实数据分片。先确认物理对象存在，再通过 Gateway 发起 MinIO 整桶 deep 扫描。由同租户授权管理员读取两个引擎的完整 DataItem 清单，核对独立文件、整个分区根和 Iceberg 逻辑表的身份。合计应为 MinIO 三个 DataItem、Iceberg Catalog 一个 DataItem。
