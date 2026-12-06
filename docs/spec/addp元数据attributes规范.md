@@ -123,6 +123,8 @@ Kafka topic 第一版 basic scan 只保存 item identity，`attributes.item.data
 
 原生复合表由实例 Provider 在 `TableInfo.Native["scope_format"]` 标明 `native_dataset`。Meta 将其保存为 `type_info.table.native.scope_format`，同时写入 `item.layout=whole`、`item.data_type=table`。两者须一致，且主项为真实 schema 下的表。该标记只说明授权单位，不能代替当前专属关系核验。物理成员、内部登记表及 SDK 类型不进入公共授权事实。
 
+增量扫描先比较当前目录声明与上次保存的授权单位。单表和整项之间发生变化时，即使数据时间和行数未变，也要同步更新布局和标记。恢复为独立表时清除旧整项标记。仅替换已证明归属的专属成员时，授权单位保持不变。
+
 | 输入结构 | attributes 落点 |
 |---|---|
 | `datatype.TableInfo` | `attributes.type_info.table` |
