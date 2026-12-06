@@ -129,7 +129,7 @@ result 200 GET connector-plugins -u "$control"
         go test ./internal/api -run '^TestCDCSourceLeaseStopsPostgresReplication$' -v -count=1
 )
 
-fixture='{"connector.class":"io.debezium.connector.postgresql.PostgresConnector","database.hostname":"cdc-source","database.port":"5432","database.user":"postgres","database.password":"source-fixture","database.dbname":"postgres","topic.prefix":"fixture_events","plugin.name":"pgoutput","slot.name":"fixture_slot","publication.name":"fixture_pub","publication.autocreate.mode":"filtered","table.include.list":"public.orders","tasks.max":"1"}'
+fixture='{"connector.class":"io.debezium.connector.postgresql.PostgresConnector","database.hostname":"cdc-source","database.port":"5432","database.user":"postgres","database.password":"source-fixture","database.dbname":"postgres","topic.prefix":"'"$path"'","plugin.name":"pgoutput","slot.name":"fixture_slot","publication.name":"fixture_pub","publication.autocreate.mode":"filtered","table.include.list":"public.orders","tasks.max":"1"}'
 result 201 PUT "connectors/$path/config" -u "$control" -H 'Content-Type: application/json' --data "$fixture"
 await_slot() {
     local state=$1 value
@@ -158,8 +158,42 @@ await_slot f
 [[ $(sql "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $original_pid") == 0 ]]
 echo 'PostgreSQL observed the original replication session disconnect; slot retained'
 result 403 PUT "connectors/$path/resume" -u "$operator"
-result 202 PUT "connectors/$path/resume" -u "$control"
+run_resume_assertion() {
+    (
+        cd "$root/transfer/backend"
+        ADDP_TEST_CDC_RESUME_CONNECT_CONTAINER="$peer" ADDP_TEST_CDC_RESUME_CONNECTOR="$path" \
+            go test ./internal/capture -run "^TestIntegrationPostgresCDCResumeSourceOffset$/$1$" -v -count=1
+    ) | tee "$d/resume-$1.log"
+    grep -F -- "--- PASS: TestIntegrationPostgresCDCResumeSourceOffset/$1 " "$d/resume-$1.log"
+}
+expect_order_event() {
+    local offset=$1 op=$2 id=$3
+    docker exec "$broker" timeout 25s rpk topic consume "$path.public.orders" -X brokers=broker:29092 \
+        -p 0 -o "$offset" -n 1 -f '%v\n' |
+        python3 -c 'import json, sys
+record = json.load(sys.stdin)
+event = record.get("payload", record)
+actual = (event["op"], event["after"]["id"])
+expected = (sys.argv[1], int(sys.argv[2]))
+if actual != expected:
+    raise SystemExit(f"expected {expected}, got {actual}")
+print(f"Kafka event at offset {sys.argv[3]}: op={actual[0]} order={actual[1]}")
+' "$op" "$id" "$offset"
+}
+expect_order_event 0 r 1
+sql 'INSERT INTO public.orders VALUES (2);'
+run_resume_assertion original_offset
 await_slot t
 resumed_pid=$(sql "SELECT active_pid FROM pg_replication_slots WHERE slot_name='fixture_slot'")
 [[ $original_pid != "$resumed_pid" ]]
 echo 'Transfer identity resumed a new replication session on the same slot'
+expect_order_event 1 c 2
+
+# Simulate a missing persisted source offset on the same stopped connector.
+# The original slot and the target apply facts are kept for the refusal check.
+result 204 PUT "connectors/$path/stop" -u "$operator"
+await_slot f
+result 200 DELETE "connectors/$path/offsets" -u "$control"
+run_resume_assertion missing_offset
+[[ $(sql "SELECT active FROM pg_replication_slots WHERE slot_name='fixture_slot'") == f ]]
+echo 'Transfer refused resume with lost source offset; original PostgreSQL slot remains inactive'

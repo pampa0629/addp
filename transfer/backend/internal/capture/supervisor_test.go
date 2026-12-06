@@ -102,6 +102,8 @@ func TestGuardedPostgresResumePublishesRunningBeforeApplyClaim(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /connectors/capture/config":
 			_, _ = fmt.Fprintf(w, `{"driver.socketFactoryArg":%q}`, digest)
+		case "GET /connectors/capture/offsets":
+			_, _ = fmt.Fprint(w, `{"offsets":[{"partition":{"server":"capture"},"offset":{"lsn":42}}]}`)
 		case "PUT /connectors/capture/config":
 			_, _ = fmt.Fprint(w, `{}`)
 		case "POST /connectors/capture/restart":
@@ -123,7 +125,7 @@ func TestGuardedPostgresResumePublishesRunningBeforeApplyClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &fakeCaptureStore{resource: resource}
+	store := &fakeCaptureStore{resource: resource, snapshotCompleted: true}
 	s, err := NewSupervisor(store, fakePlanResolver{plan: &CapturePlan{SourceType: models.CaptureSourcePostgreSQL}},
 		connect, &fakeTopicControl{}, &fakeSourceResources{}, SupervisorConfig{
 			TopicRetention: time.Hour, TopicReplication: 1, ProvisioningTimeout: time.Second,
@@ -521,16 +523,17 @@ func TestCaptureSupervisorOwnsOracleSchemaHistoryTopic(t *testing.T) {
 }
 
 type fakeCaptureStore struct {
-	historyCalls     int
-	pruneCalls       int
-	historyErr       error
-	observable       []models.CaptureResource
-	reservationErr   error
-	reservationCalls int
-	committed        *int64
-	committedErr     error
-	resource         *models.CaptureResource
-	terminal         bool
+	historyCalls      int
+	pruneCalls        int
+	historyErr        error
+	observable        []models.CaptureResource
+	reservationErr    error
+	reservationCalls  int
+	committed         *int64
+	committedErr      error
+	snapshotCompleted bool
+	resource          *models.CaptureResource
+	terminal          bool
 }
 
 func (f *fakeCaptureStore) RecordMetricHistory(context.Context, uint, time.Time) error {
@@ -777,7 +780,7 @@ func (f *fakeTopicControl) BufferOffsets(context.Context, string) (int64, int64,
 	return f.earliest, f.latest, f.bufferErr
 }
 func (f *fakeCaptureStore) BufferCommittedPosition(context.Context, *models.CaptureResource) (*int64, bool, error) {
-	return f.committed, f.committed != nil, f.committedErr
+	return f.committed, f.snapshotCompleted, f.committedErr
 }
 
 func (f *fakeCaptureStore) ClaimPostgreSQLResources(_ context.Context, resource *models.CaptureResource) error {
