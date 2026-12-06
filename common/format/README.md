@@ -583,3 +583,7 @@ OBJ 复用同一单文档接口返回完整 `mtllib` 原始声明，MTL 的 `obj
 ORC 单文件只读通过 `RuntimeTableProviderFactory` 绑定 source-only access plan；`BoundTableProvider` 的描述、分页和连续读取共用 GeoPython 内部固定 PyORC。平面标量可连续批量读取；声明式嵌套 struct/list 仅开放描述和分页，批量入口明确拒绝，Map/Union 不支持。它不实现未绑定的 io.Reader 表格接口，也不把 ORC 声明为 container 或 whole。范围与预算见[列式文件规范](../../docs/spec/builtin-formats/列式文件与数据容器.md#orc-单文件只读)。
 
 TIFF 的多成员媒体描述由同一插件的 `MultiMediaInfoProvider.DescribeMultiMedia(ctx, reader, refs, options)` 接收已识别的明确成员。该接口不枚举或发现依赖，复用单流 TIFF 元数据解析；PAM／世界文件优先级与预算见[TIFF 空间事实规则](../../docs/spec/addp元数据attributes规范.md#tiff-组件内容版本)。
+
+## 外部单文件表格读取客户端
+
+`common/format/external.TableClient` 消费 `addp.format.table/v1`。调用方从可信绑定取得插件端点，提供传输所需的身份以及按源版本打开的字节流。Probe 最多发送 8192 字节，Inspect 得到 Common 表定义和格式事实。Read 对同一实例、同一源版本处理分页和连续窗口，交付借用的 Arrow RecordBatch；调用方在回调内复核授权，在整次读取成功后完成目标写入。当前物理类型覆盖测井 LAS 的 Float64 和 null。窗口结束时校验精确行数，取消或消费错误会关闭响应。业务方接入前须完成实际源授权与宿主绑定。
