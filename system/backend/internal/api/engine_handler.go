@@ -1072,6 +1072,8 @@ func (h *EngineHandler) RegisterRuntimeEngine(c *gin.Context) {
 			return
 		}
 		requiredRegistrar = "addp-service"
+	case req.EngineType == "geopython_workflow" && req.IsBuiltin:
+		requiredRegistrar = "addp-geopython"
 	case req.EngineType == "spark_workflow" && req.IsBuiltin:
 		requiredRegistrar = "addp-spark"
 	}

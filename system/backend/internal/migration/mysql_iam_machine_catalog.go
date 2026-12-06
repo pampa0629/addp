@@ -82,6 +82,26 @@ WHERE f.revoked_at IS NULL AND EXISTS (
 			return err
 		}
 	}
+	if from < 38 {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key, owner_module, action, risk_level, allowed_scope_types, tenant_customizable, delegable, status, name_i18n_key, description_i18n_key)
+VALUES ('system.format_release.update', 'system', 'update', 'high', JSON_ARRAY('platform'), false, false, 'active', 'permissions.system.format_release.update.name', 'permissions.system.format_release.update.description')`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id, permission_id, source_type)
+SELECT r.id, p.id, 'product' FROM roles r JOIN permissions p ON p.permission_key = 'system.format_release.update'
+WHERE r.role_key = 'platform.system_administrator' AND r.tenant_id IS NULL`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO permissions(permission_key, owner_module, action, risk_level, allowed_scope_types, tenant_customizable, delegable, status, name_i18n_key, description_i18n_key)
+VALUES ('system.format_activation.update', 'system', 'update', 'high', JSON_ARRAY('tenant'), false, false, 'active', 'permissions.system.format_activation.update.name', 'permissions.system.format_activation.update.description')`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id, permission_id, source_type)
+SELECT r.id, p.id, 'product' FROM roles r JOIN permissions p ON p.permission_key = 'system.format_activation.update'
+WHERE r.role_key = 'tenant.administrator' AND r.tenant_id IS NULL`).Error; err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
