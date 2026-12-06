@@ -1857,21 +1857,31 @@ class OntologyPackageCoverageTest(unittest.TestCase):
 
 
 class SuperMapServingComposeTest(unittest.TestCase):
-    def test_project_publisher_uses_scoped_readonly_inputs_and_persistent_options(self):
+    def test_local_publisher_is_opt_in_and_reuses_scoped_inputs_and_options(self):
         env = {**os.environ, "ISERVER_LICENSE_FILE": "/licenses/vendor.lic12",
                "ISERVER_NFS_ROOT": "/managed", "ISERVER_DATA_SUBDIR": "maps/survey",
-               "ISERVER_PORT": "18091"}
-        result = subprocess.run(
-            ["docker", "compose", "--env-file", "/dev/null", "-f", "engines/supermap-iserver/compose.yaml",
-             "config", "--format", "json"], cwd=ROOT, env=env, check=True, text=True, capture_output=True)
-        services = json.loads(result.stdout)["services"]
-        self.assertEqual(set(services), {"iserver"})
-        engine = services["iserver"]
+               "ISERVER_PORT": "18091", "ISERVER_OPTIONS_VOLUME": "existing-iserver-options"}
+        command = ["docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.runtimes.yml"]
+
+        def resolve(*args):
+            result = subprocess.run([*command, *args, "config", "--format", "json"],
+                                    cwd=ROOT, env=env, check=True, text=True, capture_output=True)
+            return json.loads(result.stdout)
+
+        self.assertNotIn("supermap-iserver", resolve("--profile", "supermap-workflow")["services"])
+        runtime = resolve("--profile", "supermap-iserver")
+        self.assertNotIn("ports", runtime["services"]["supermap-iserver"])
+        local = resolve("-f", "scripts/dev/docker-compose.iserver.yml", "--profile", "supermap-iserver")
+        self.assertEqual(local["name"], "addp-runtimes")
+        self.assertEqual(local["volumes"]["iserver-options"], {"external": True, "name": "existing-iserver-options"})
+        engine = local["services"]["supermap-iserver"]
         self.assertRegex(engine["image"], r"@sha256:[0-9a-f]{64}$")
         self.assertFalse(engine.get("privileged"))
-        self.assertEqual([(p["host_ip"], p["target"]) for p in engine["ports"]], [("127.0.0.1", 8090)])
+        self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in engine["ports"]],
+                         [("127.0.0.1", "18091", 8090)])
         mounts = {v["target"]: v for v in engine["volumes"]}
         self.assertEqual(mounts["/opt/iserverOPTs"]["type"], "volume")
+        self.assertEqual(mounts["/opt/iserverOPTs"]["source"], "iserver-options")
         self.assertEqual({path: v["source"] for path, v in mounts.items() if v["type"] == "bind"},
                          {"/opt/SuperMap/License/addp.lic12": "/licenses/vendor.lic12",
                           "/mnt/addp-business-nfs/maps/survey": "/managed/maps/survey"})

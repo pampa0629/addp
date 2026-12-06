@@ -1,6 +1,7 @@
 package preview
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -170,6 +171,73 @@ func TestParquetDatasetReaderRejectsSiblingAndPreservesFullMemberPath(t *testing
 	}
 	if _, err := reader.List(ctx, contentio.NewRef("demo/demo-other", contentio.RoleScope)); !errors.Is(err, ErrEngineAccessDenied) {
 		t.Fatalf("sibling prefix accepted: %v", err)
+	}
+}
+
+type appendableParquetCatalog struct {
+	*recordingContentPlugin
+	members []plugin.EngineCatalogEntry
+}
+
+func (c *appendableParquetCatalog) ListChildren(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath, plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
+	return c.members, nil
+}
+
+func (*appendableParquetCatalog) ResolvePath(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+	return nil, nil
+}
+
+func TestParquetDatasetPreviewPaginatesPastScannedTotal(t *testing.T) {
+	ctx := t.Context()
+	const engineType = "appendable-parquet-fixture"
+	catalog := &appendableParquetCatalog{recordingContentPlugin: &recordingContentPlugin{engineType: engineType, contents: map[string][]byte{}}}
+	plugin.Register(catalog)
+	t.Cleanup(func() { plugin.Unregister(engineType) })
+	writerProvider, err := format.GetTableWriterProvider(format.FormatParquet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scannedTotal := int64(2)
+	info := &datatype.TableInfo{Name: "dataset", RowCount: &scannedTotal, Fields: []datatype.FieldInfo{{Name: "station", Type: datatype.FieldTypeString}}}
+	appendPart := func(name, station string) {
+		t.Helper()
+		var output bytes.Buffer
+		writer, err := writerProvider.OpenTableWriter(ctx, &output, info, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteRows(ctx, []map[string]interface{}{{"station": station}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		target := plugin.ObjectItemPath(7, "demo", "dataset/"+name)
+		catalog.contents[target.StringPath()] = output.Bytes()
+		catalog.members = append(catalog.members, plugin.EngineCatalogEntry{Path: target, Role: plugin.EngineCatalogRoleLeaf})
+	}
+	appendPart("part-1.parquet", "first")
+	appendPart("part-2.parquet", "second")
+	root := plugin.ObjectDirectoryPath(7, "demo", "dataset")
+	req := &PreviewRequest{Engine: &models.Engine{ID: 7, EngineType: engineType}, ScopePath: root.StringPath(),
+		parquetDatasetRoot: &root, Page: 2, PageSize: 1,
+		Attributes: map[string]interface{}{"item": map[string]interface{}{"format": "parquet"},
+			"type_info": map[string]interface{}{"table": datatype.TableInfoPayload(info)}}}
+	provider := NewScopeTablePreviewProvider()
+	last, err := provider.Preview(ctx, req)
+	if err != nil || len(last.Rows) != 1 || last.Rows[0]["station"] != "second" {
+		t.Fatalf("baseline second page = %+v, %v", last, err)
+	}
+
+	appendPart("part-3.parquet", "new")
+	second, err := provider.Preview(ctx, req)
+	if err != nil || len(second.Rows) != 1 || second.Rows[0]["station"] != "second" || !second.HasMore || second.Total != nil {
+		t.Fatalf("after append the second page must expose a next page without leaking the probe row: %+v, %v", second, err)
+	}
+	req.Page = 3
+	third, err := provider.Preview(ctx, req)
+	if err != nil || len(third.Rows) != 1 || third.Rows[0]["station"] != "new" || third.HasMore {
+		t.Fatalf("new third page = %+v, %v", third, err)
 	}
 }
 

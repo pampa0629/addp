@@ -32,6 +32,7 @@ source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 export ADDP_OBSERVABILITY_LOGS_ENABLED=false
 export CONSOLE_URL=http://127.0.0.1:5170 SECURITY_URL=http://127.0.0.1:8194
 export SPARK_WORKFLOW_SHARED_HOST=127.0.0.1
+export ADDP_ONLINE_ICEBERG_COMPOSE_PROJECT="$project"
 export ADDP_ONLINE_TEST_RUN_ID="iceberg-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 infra_owned=1
 hosted_start_platform_infra
@@ -74,6 +75,7 @@ compose cp spark-master:/tmp/addp-parquet-scan "$ADDP_ONLINE_SECRET_DIR/parquet"
 python3 -m venv "$ADDP_ONLINE_SECRET_DIR/arrow"
 "$ADDP_ONLINE_SECRET_DIR/arrow/bin/pip" --disable-pip-version-check install --no-deps --only-binary=:all: pyarrow==25.0.0
 "$ADDP_ONLINE_SECRET_DIR/arrow/bin/python" -m scripts.test.iceberg-table-read-online seed-geoparquet "$ADDP_ONLINE_SECRET_DIR/parquet"
+"$ADDP_ONLINE_SECRET_DIR/arrow/bin/python" -m scripts.test.iceberg-table-read-online seed-parquet-append
 compose cp "$ADDP_ONLINE_SECRET_DIR/parquet" minio:/tmp/addp-parquet-scan
 compose exec -T minio mc cp --recursive /tmp/addp-parquet-scan/ fixture/lake-fixture/ >/dev/null
 compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |

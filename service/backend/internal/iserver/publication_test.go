@@ -94,7 +94,7 @@ func TestPublishEnablesOnlyAfterPrivateACLReadBack(t *testing.T) {
 						w.WriteHeader(http.StatusNotFound)
 						return
 					}
-					_, _ = w.Write([]byte(`<WMT_MS_Capabilities><Capability><Layer><Layer><Name>0</Name><LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/></Layer></Layer></Capability></WMT_MS_Capabilities>`))
+					_, _ = w.Write([]byte(`<WMT_MS_Capabilities><Capability><Layer><Layer><Name>0</Name><SRS>EPSG:4326</SRS><LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/></Layer></Layer></Capability></WMT_MS_Capabilities>`))
 				default:
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)

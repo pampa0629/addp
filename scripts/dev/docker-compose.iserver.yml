@@ -1,0 +1,4 @@
+services:
+  supermap-iserver:
+    ports:
+      - "127.0.0.1:${ISERVER_PORT:-18091}:8090"

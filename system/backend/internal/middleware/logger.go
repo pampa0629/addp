@@ -16,6 +16,18 @@ type RequestAuditWriter interface {
 	Write(context.Context, iam.AuditEvent) error
 }
 
+type cdcSourceLeaseAuditWindow struct {
+	checkedAt time.Time
+	expiresAt time.Time
+}
+
+const cdcSourceLeaseAuditWindowKey = "system.cdc_source.lease_audit_window"
+
+// RecordCDCSourceLeaseWindow records the signed decision times without persisting the assertion.
+func RecordCDCSourceLeaseWindow(c *gin.Context, checkedAt, expiresAt time.Time) {
+	c.Set(cdcSourceLeaseAuditWindowKey, cdcSourceLeaseAuditWindow{checkedAt: checkedAt, expiresAt: expiresAt})
+}
+
 func LoggerMiddleware(writer RequestAuditWriter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if strings.Contains(c.Request.URL.Path, "/internal/") || (c.Request.Method == "GET" && !isRuntimeLogRead(c)) {
@@ -79,6 +91,13 @@ func requestAuditEvent(c *gin.Context, requestID string, duration time.Duration)
 		Metadata: metadata, EventName: "http.request.completed", Result: result, RiskLevel: risk,
 		ModuleName: "system", EntityType: "http_request", EntityID: requestID,
 		Details: map[string]any{"duration_ms": duration.Milliseconds()},
+	}
+	if status == 200 {
+		if window, ok := c.Get(cdcSourceLeaseAuditWindowKey); ok {
+			decision := window.(cdcSourceLeaseAuditWindow)
+			event.Details["cdc_source_checked_at"] = decision.checkedAt.UTC().Format(time.RFC3339Nano)
+			event.Details["cdc_source_expires_at"] = decision.expiresAt.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	if isRuntimeLogRead(c) {
 		event.EventName = "platform.module_log.read"

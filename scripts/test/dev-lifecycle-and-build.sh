@@ -1623,7 +1623,7 @@ for folder in ('local', 'prod'):
                 args = result.stdout.removesuffix('\0').split('\0')
                 assert args == base + (overlay if mode == 'enabled' else []) + invocation, (mode, args)
     else:
-        assert "docker compose -f docker-compose.runtimes.yml --profile '*' up" in start, folder
+        assert "docker compose -f docker-compose.runtimes.yml --profile supermap-workflow up" in start, folder
     command = 'docker compose -f docker-compose.runtimes.yml'
     if folder == 'prod':
         command += ' --env-file .env'
