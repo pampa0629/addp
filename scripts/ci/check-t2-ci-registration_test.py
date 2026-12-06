@@ -842,6 +842,26 @@ class T2CIRegistrationTest(unittest.TestCase):
         )
 
 
+class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
+    def test_spark_job_checks_its_own_inputs_before_requesting_a_runner(self) -> None:
+        path = SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml"
+        jobs = {
+            block.splitlines()[0].strip().removesuffix(":"): block
+            for block in MODULE.yaml_blocks(path.read_text(encoding="utf-8"), r"(?m)^  [a-zA-Z0-9_-]+:\s*$")
+        }
+        selection = jobs["selection"]
+        steps = MODULE.yaml_blocks(selection, r"(?m)^      - name:\s*.+$")
+        for gate, output in (("common-spark-table", "spark_table"), ("common-spark-federation", "spark_federation")):
+            with self.subTest(gate=gate):
+                step = next((step for step in steps if f"\n        id: {output}\n" in step), "")
+                self.assertIn("if: ${{ !startsWith(github.ref, 'refs/tags/v') }}", step)
+                self.assertIn(f"run: python3 scripts/ci/select-module-gate.py --module common --t2-gate {gate}", step)
+                self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
+                self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
+        self.assertIn("needs.selection.outputs.common == 'true'", jobs["common-rustfs"])
+        self.assertIn("needs.selection.outputs.system == 'true'", jobs["system-iam-postgres-verification"])
+
+
 class CommonPostgresExecutionSelectionTest(unittest.TestCase):
     def setUp(self) -> None:
         runner = SCRIPT.parents[1] / "test/common-postgres-gate.sh"
