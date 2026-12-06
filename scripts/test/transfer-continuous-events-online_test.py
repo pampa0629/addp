@@ -34,6 +34,49 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_cdc_connect_source_offset_distinguishes_empty_from_own_persisted_partition(self):
+        connector = 'addp-cdc-fixture-g1'
+        with patch.object(M.subprocess, 'run') as run:
+            run.return_value = SimpleNamespace(stdout='{"offsets":[]}')
+            self.assertIsNone(M.cdc_connect_source_offset('owned-container', connector))
+            command, = run.call_args.args
+            self.assertEqual(command[:4], ['docker', 'exec', 'owned-container', 'curl'])
+            self.assertEqual(command[-1], f'https://localhost:8083/connectors/{connector}/offsets')
+            self.assertIn('/run/addp-connect/health.netrc', command)
+            own = {'partition': {'server': connector}, 'offset': {'lsn': 123, 'ts_usec': 5, 'private': 'fixture'}}
+            run.return_value.stdout = json.dumps({'offsets': [own]})
+            self.assertEqual(M.cdc_connect_source_offset('owned-container', connector),
+                             {'partition': {'server': connector}, 'offset': {'lsn': 123, 'ts_usec': 5}})
+            for entries in ([dict(own, partition={'server': 'foreign'})], [own, own], [dict(own, offset={'lsn': True})]):
+                run.return_value.stdout = json.dumps({'offsets': entries})
+                with self.assertRaises(M.SuiteError):
+                    M.cdc_connect_source_offset('owned-container', connector)
+
+    def test_unexpected_cdc_count_remains_a_failure_and_reports_only_the_event_sequence(self):
+        records = [
+            {'type': 'STARTED', 'aggregate_type': 'Initial Snapshot'},
+            {'type': 'IN_PROGRESS', 'aggregate_type': 'Initial Snapshot'},
+            {'op': 'r', 'after': {'id': 1, 'label': 'private fixture row'}},
+            {'type': 'TABLE_SCAN_COMPLETED', 'aggregate_type': 'Initial Snapshot'},
+            {'op': 'r', 'after': {'id': 3, 'label': 'private fixture row'}},
+            {'type': 'COMPLETED', 'aggregate_type': 'Initial Snapshot'},
+        ]
+        raw = '\n'.join(f"0\t{6 + index}\t{json.dumps(record)}" for index, record in enumerate(records))
+        evidence = []
+        with patch.object(M, 'cdc_broker_partition', return_value={'high_watermark': 12}), \
+                patch.object(M, 'infra_broker_command', return_value=raw):
+            with self.assertRaisesRegex(M.SuiteError, 'unexpected messages in the owned CDC transaction'):
+                M.read_cdc_transaction('owned', 6, [('u', 1), ('d', 2), ('c', 3)],
+                                       snapshot_skip_connector='original', observe_excess=evidence.append)
+        self.assertEqual(evidence, [{'count': 6, 'truncated': False, 'events': [
+            {'partition': 0, 'offset': 6, 'snapshot_notification': 'STARTED'},
+            {'partition': 0, 'offset': 7, 'snapshot_notification': 'IN_PROGRESS'},
+            {'partition': 0, 'offset': 8, 'op': 'r'},
+            {'partition': 0, 'offset': 9, 'snapshot_notification': 'TABLE_SCAN_COMPLETED'},
+            {'partition': 0, 'offset': 10, 'op': 'r'},
+            {'partition': 0, 'offset': 11, 'snapshot_notification': 'COMPLETED'},
+        ]}])
+
     def test_cdc_close_receipt_requires_current_backend_and_exact_capture(self):
         revoked = datetime.fromisoformat('2026-12-06T01:19:27.696878+08:00')
         event = {'msg': 'CDC source close acknowledged after authorization denial',

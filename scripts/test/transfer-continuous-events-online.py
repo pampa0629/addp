@@ -1631,6 +1631,31 @@ def cdc_connect_container():
     return container_id
 
 
+def cdc_connect_source_offset(container, connector):
+    endpoint = f'https://localhost:8083/connectors/{urllib.parse.quote(connector, safe="")}/offsets'
+    try:
+        result = subprocess.run(
+            ['docker', 'exec', container, 'curl', '-fsS', '--max-time', '8',
+             '--cacert', '/run/addp-connect/ca.pem', '--netrc-file', '/run/addp-connect/health.netrc', endpoint],
+            check=True, capture_output=True, text=True, timeout=10)
+        reply = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise SuiteError('CDC Connect source offset observation unavailable') from None
+    require(isinstance(reply, dict) and isinstance(reply.get('offsets'), list),
+            'CDC Connect source offset response invalid')
+    if not reply['offsets']:
+        return None
+    require(len(reply['offsets']) == 1, 'CDC Connect source offset partition differs')
+    entry = reply['offsets'][0]
+    require(isinstance(entry, dict) and entry.get('partition') == {'server': connector}
+            and isinstance(entry.get('offset'), dict), 'CDC Connect source offset partition differs')
+    offset = {key: entry['offset'][key] for key in ('lsn', 'lsn_proc', 'lsn_commit', 'txId', 'ts_usec')
+              if key in entry['offset'] and entry['offset'][key] is not None}
+    require(all(type(value) is int and value >= 0 for value in offset.values())
+            and offset.get('lsn', 0) > 0, 'CDC Connect source offset position invalid')
+    return {'partition': entry['partition'], 'offset': offset}
+
+
 def cdc_source_observation(binding):
     try:
         source = subprocess.run(['bash', 'business/scripts/online-continuous-fixture.sh', 'observe-cdc-source',
@@ -2685,15 +2710,18 @@ def cdc_broker_partition(topic):
     return topics[0]['partitions'][0]
 
 
-def read_cdc_transaction(topic, initial_offset, operations, *, snapshot_skip_connector=None):
+def read_cdc_transaction(topic, initial_offset, operations, *, snapshot_skip_connector=None, observe_excess=None):
     latest = cdc_broker_partition(topic)['high_watermark']
     count = latest - initial_offset
     if count < len(operations):
         return None
-    require(count <= len(operations) + int(snapshot_skip_connector is not None),
-            'unexpected messages in the owned CDC transaction')
+    limit = len(operations) + int(snapshot_skip_connector is not None)
+    excess = count > limit
+    require(not excess or observe_excess is not None, 'unexpected messages in the owned CDC transaction')
+    # Limit the failure evidence to the first 32 records.
+    sample_count = min(count, 32) if excess else count
     raw = infra_broker_command('topic', 'consume', topic, '--partitions', '0', '--offset', str(initial_offset),
-                             '--num', str(count), '--format', '%p\\t%o\\t%v\\n')
+                             '--num', str(sample_count), '--format', '%p\\t%o\\t%v\\n')
     events = []
     changes = []
     for index, line in enumerate(raw.splitlines()):
@@ -2702,7 +2730,18 @@ def read_cdc_transaction(topic, initial_offset, operations, *, snapshot_skip_con
                 'native broker did not deliver the exact CDC transaction')
         decoded = json.loads(payload)
         event = {'partition': 0, 'offset': int(offset)}
-        if snapshot_skip_connector is not None and 'op' not in decoded:
+        if excess:
+            # Project only known event kinds. Never include source payloads or keys in failure evidence.
+            operation = decoded.get('op') if isinstance(decoded, dict) else None
+            notification = decoded.get('type') if isinstance(decoded, dict) else None
+            if operation in ('r', 'c', 'u', 'd', 't'):
+                event['op'] = operation
+            elif (notification in ('STARTED', 'IN_PROGRESS', 'TABLE_SCAN_COMPLETED', 'COMPLETED', 'SKIPPED', 'ABORTED')
+                    and decoded.get('aggregate_type') == 'Initial Snapshot'):
+                event['snapshot_notification'] = notification
+            else:
+                event['kind'] = 'unknown'
+        elif snapshot_skip_connector is not None and 'op' not in decoded:
             additional = decoded.get('additional_data')
             require(set(decoded) == {'id', 'type', 'aggregate_type', 'additional_data', 'timestamp'}
                     and decoded['type'] == 'SKIPPED' and decoded['aggregate_type'] == 'Initial Snapshot'
@@ -2719,6 +2758,9 @@ def read_cdc_transaction(topic, initial_offset, operations, *, snapshot_skip_con
             event.update(op=operation, key=record_value['id'])
             changes.append((operation, record_value['id']))
         events.append(event)
+    if excess:
+        observe_excess({'count': count, 'events': events, 'truncated': len(events) < count})
+        raise SuiteError('unexpected messages in the owned CDC transaction')
     require(len(events) == count, 'native broker did not deliver the exact CDC transaction')
     if snapshot_skip_connector is not None and changes == operations[:len(changes)] and len(changes) < len(operations):
         return None  # The skipped notification can precede the remaining business changes.
@@ -2998,6 +3040,10 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         require(deadline - datetime.now(timezone.utc) > timedelta(seconds=30) and expiry > deadline,
                 'revocation fixture would overlap the existing lease or Grant expiry')
         evidence.update(signed_checked_at=renewal['checked_at'].isoformat(), signed_cutoff_at=deadline.isoformat())
+        source_offsets = evidence['connect_source_offsets'] = {
+            'before_revocation': cdc_connect_source_offset(connect, binding['connector']),
+        }
+        checkpoint()
         receipts = revoke_sources()
         require(len(receipts) == 1 and receipts[0].get('revoked_at'), 'exact source Grant revocation receipt missing')
         revoked_at = datetime.fromisoformat(receipts[0]['revoked_at'])
@@ -3162,6 +3208,13 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
     checkpoint()
 
     phase('cdc_grant_reauthorize')
+    if grant_revocation:
+        before = source_offsets['before_revocation']
+        current = source_offsets['before_resume'] = cdc_connect_source_offset(connect, binding['connector'])
+        checkpoint()
+        if before is not None:
+            require(current is not None and current['offset']['lsn'] >= before['offset']['lsn'],
+                    'persisted CDC Connect source offset disappeared or regressed before resume')
     mutate(client, path + '/cdc-source-authorization', expected=(204,), method='PUT')
     resumed = launch(task, 'resume', http_timeout=85)
     evidence['resumed_execution'] = resumed
@@ -3169,9 +3222,17 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
     require(resumed != execution and cdc_capture_binding(tenant, task, pg, 1) == binding,
             'reauthorization replaced the capture generation')
     evidence['original_generation_and_slot_resumed'] = True
+    if grant_revocation:
+        source_offsets['after_resume'] = cdc_connect_source_offset(connect, binding['connector'])
     checkpoint()
+
+    def record_excess(facts):
+        evidence['unexpected_broker_records'] = facts
+        checkpoint()
+
     delivered = until(lambda: read_cdc_transaction(binding['topic'], initial[0], [('u', 1), ('d', 2), ('c', 3)],
-                                                  snapshot_skip_connector=binding['connector']))
+                                                  snapshot_skip_connector=binding['connector'],
+                                                  observe_excess=record_excess if grant_revocation else None))
     final_offset = initial[0] + len(delivered)
     evidence['broker_events'] = delivered
     checkpoint()
@@ -3196,6 +3257,13 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         evidence['original_source_grant_remained_valid'] = True
     checkpoint()
     evidence['resumed_confirmed_flush_lsn'] = until(advanced_wal)
+    if grant_revocation:
+        current = source_offsets['after_replay'] = cdc_connect_source_offset(connect, binding['connector'])
+        checkpoint()
+        before = source_offsets['before_resume']
+        if before is not None:
+            require(current is not None and current['offset']['lsn'] >= before['offset']['lsn'],
+                    'persisted CDC Connect source offset disappeared or regressed after resume')
     report['checks'].append({
         'pg-source-grant-expiry': 'postgres_source_grant_expiry_restart_denial_and_same_position_resume',
         'pg-source-system-outage': 'postgres_source_system_outage_cutoff_and_same_position_resume',
