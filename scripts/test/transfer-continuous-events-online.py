@@ -348,6 +348,32 @@ def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mu
     until(lambda: verify('verify-mysql-initial'))
     require(verify('verify-mysql-bound', tenant, task, engine, version, approved['approval']['revision']),
             'System registration did not match the approved physical MySQL table')
+    require_transfer_fixture(tenant, task)
+    platform = import_module('scripts.test.execution-retention-readonly-online')
+
+    def dedicated_worker_claim():
+        raw = platform.sql("""BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
+SELECT EXISTS (
+ SELECT 1 FROM transfer.runtime_leases l
+ JOIN transfer.runtime_sessions s ON s.task_id=l.task_id AND s.execution_id=l.execution_id
+  AND s.owner_instance_id=l.owner_instance_id AND s.fencing_token=l.fencing_token
+ JOIN system.audit_logs a ON a.tenant_id=s.tenant_id AND a.created_at >= s.started_at
+ JOIN system.oauth_clients c ON c.service_principal_id=a.principal_id
+ WHERE s.tenant_id=:'tenant'::bigint AND s.task_id=:'task'::bigint AND s.execution_id=:'execution'
+  AND s.stopped_at IS NULL AND l.lease_until > clock_timestamp() AND l.claim_proof_hash IS NOT NULL
+  AND c.client_id='addp-transfer-continuous-worker'
+  AND a.event_name='http.request.completed' AND a.principal_type='service_principal'
+  AND a.http_method='POST' AND a.resource_path=:'target_path' AND a.http_status=200
+);
+COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID'],
+            variables={'tenant': tenant, 'task': task, 'execution': original,
+                       'target_path': f'/api/v1/system/runtime/cdc-tasks/{task}/target-connection'})
+        return raw == 't'
+
+    until(dedicated_worker_claim, timeout=20)
+    report['checks'].append('mysql_target_connection_issued_to_dedicated_worker_with_active_claim')
+    checkpoint()
     require(physical('mutate-cdc'), 'failed to mutate owned source rows')
     until(lambda: verify('verify-mysql-mutated'))
     path = f'{OWNER}/task-definitions/{task}'

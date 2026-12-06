@@ -119,6 +119,16 @@ definitions:
       tenant_id:
         type: integer
     type: object
+  client.CDCApplyClaim:
+    properties:
+      claim_proof:
+        type: string
+      execution_id:
+        type: string
+    required:
+    - claim_proof
+    - execution_id
+    type: object
   client.CDCBufferSample:
     properties:
       committed_offset:
@@ -3711,6 +3721,69 @@ paths:
       security:
       - BearerAuth: []
       summary: 回查任务获批目标 | Read the approved CDC target
+      tags:
+      - Task Approval
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - transfer.cdc_target.read
+  /runtime/tasks/{id}/cdc-target/apply-claim-check:
+    post:
+      consumes:
+      - application/json
+      description: System 核验当前执行租约及目标写批准 | System checks the active execution lease
+        and target write approval
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 执行与领取凭据 | Execution and claim proof
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.CDCApplyClaim'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.ApprovedCDCTarget'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 回查领取中的 CDC 任务目标 | Read the target of a claimed CDC task
       tags:
       - Task Approval
       x-addp-auth-mode: permission

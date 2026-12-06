@@ -192,6 +192,7 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		fulfillmentService.WithAuthorizationFactsReader(metaFacts).WithNodeIdentityReader(metaNodes)
 		transferClient := commonClient.NewTransferClient(cfg.TransferServiceURL, tokens)
 		engineHandler.cdcTargets = transferClient
+		engineHandler.claimedCDCTargets = transferClient
 		engineHandler.cdcSources = transferClient
 		engineHandler.mysqlCDCRegistrarDirectory = cfg.MySQLCDCRegistrarDirectory
 		producers, err := commonClient.NewProductionRegistry(transferClient, commonClient.NewDevelopClient(cfg.DevelopServiceURL, tokens, nil))
