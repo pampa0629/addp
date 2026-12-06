@@ -79,6 +79,41 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 			return session.AccessToken
 		})
 
+		run("WMS PostGIS table requires current map permission and table read", func(t *testing.T, ctx context.Context) {
+			user, _ := newUser(t, time.Hour)
+			service := NewService(repo, nil).WithAuthorizationFactsReader(testMetaFacts{paths: []engineplugin.EngineCatalogPath{path}})
+			sourceGrant := grant(t, "user", user.PrincipalID, nil)
+			session, _ := issue(ctx, t, user, time.Minute)
+			request := SourceReadCheckRequest{Targets: []engineplugin.EngineCatalogPath{path}}
+			check := func(want error) {
+				t.Helper()
+				credential := session.AccessToken
+				current := authenticatedManagerReadRequest(ctx, service, credential)
+				for _, action := range []func(context.Context, string, SourceReadCheckRequest) (*SourceReadCheck, error){
+					service.CheckServiceMapPublishRead, service.CheckServiceMapPreviewRead,
+				} {
+					result, err := action(current, credential, request)
+					if !errors.Is(err, want) || (result == nil) != (want != nil) {
+						t.Fatalf("GeoServer table read check: got %+v %v, want %v", result, err, want)
+					}
+				}
+			}
+			check(commonapi.ErrForbidden)
+			role, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: tenantID, RoleKey: "custom.wms_postgis",
+				Name: "WMS PostGIS fixture", PermissionKeys: []string{ServiceMapPublishPermission, ServiceMapPreviewReadPermission}, ActorPrincipalID: adminID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := roles.CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{TenantID: tenantID, MembershipID: user.MembershipID,
+				RoleIDs: []int64{role.ID}, ActorPrincipalID: adminID, Reason: "Explicit WMS fixture"}); err != nil {
+				t.Fatal(err)
+			}
+			session, _ = issue(ctx, t, user, time.Minute)
+			check(nil)
+			revoke(t, sourceGrant)
+			check(commonapi.ErrForbidden)
+		})
+
 		run("CDC capture rechecks original source Grant", func(t *testing.T, ctx context.Context) {
 			service := NewService(repo, nil).WithAuthorizationFactsReader(testMetaFacts{paths: []engineplugin.EngineCatalogPath{path}})
 			role, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: tenantID, RoleKey: "custom.cdc_capture_execute", Name: "CDC capture execute", PermissionKeys: []string{"transfer.task.execute"}, ActorPrincipalID: adminID})

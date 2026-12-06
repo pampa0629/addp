@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 6
+const SchemaVersion = 7
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -32,6 +32,11 @@ func PrepareDatabase(db *gorm.DB, validate func(*models.QueryService) error) err
 		// tenant-scoped constraint. Replace it in the revision transaction.
 		if err := tx.Exec("ALTER TABLE IF EXISTS service.tile_services DROP CONSTRAINT IF EXISTS unique_tile_service_name, DROP COLUMN IF EXISTS public_access").Error; err != nil {
 			return err
+		}
+		if tx.Migrator().HasColumn(&models.MapService{}, "workspace_item_id") {
+			if err := tx.Exec("ALTER TABLE service.map_services RENAME COLUMN workspace_item_id TO source_item_id").Error; err != nil {
+				return err
+			}
 		}
 		if err := AutoMigrate(tx); err != nil {
 			return err
@@ -56,8 +61,18 @@ func prepareMySQL(db *gorm.DB) error {
 			return err
 		}
 	}
+	if db.Migrator().HasColumn("map_services", "workspace_item_id") {
+		if err := db.Exec("ALTER TABLE map_services RENAME COLUMN workspace_item_id TO source_item_id").Error; err != nil {
+			return err
+		}
+	}
 	if !db.Migrator().HasColumn("map_services", "offline") {
 		if err := db.Exec("ALTER TABLE map_services ADD COLUMN offline BOOLEAN NOT NULL DEFAULT FALSE").Error; err != nil {
+			return err
+		}
+	}
+	if !db.Migrator().HasColumn("map_services", "upstream_store") {
+		if err := db.Exec("ALTER TABLE map_services ADD COLUMN upstream_store TEXT NOT NULL DEFAULT ('')").Error; err != nil {
 			return err
 		}
 	}

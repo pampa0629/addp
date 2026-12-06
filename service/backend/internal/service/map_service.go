@@ -14,11 +14,15 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
+	geo "github.com/addp/common/engine/plugins/geoserver"
 	"github.com/addp/common/engine/plugins/supermap_iserver"
+	commonjson "github.com/addp/common/jsonmap"
 	commonmodels "github.com/addp/common/models"
+	"github.com/addp/service/internal/geoserver"
 	"github.com/addp/service/internal/iserver"
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/protection"
+	"github.com/addp/service/internal/wms"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -77,13 +81,13 @@ type mapSourceFacts struct {
 }
 
 func (s *MapService) bind(ctx context.Context, row *models.MapService, conn plugin.ConnectionInfo) error {
-	item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.WorkspaceItemID)
+	item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.SourceItemID)
 	if err != nil {
 		return fmt.Errorf("%w: workspace metadata", ErrMapUnavailable)
 	}
 	root := plugin.GetString(conn, "workspace_root")
 	engine, err := strconv.ParseUint(plugin.GetString(conn, "nfs_engine_id"), 10, 64)
-	if item == nil || item.TenantID != row.TenantID || item.ID != row.WorkspaceItemID || item.ItemType != "file" ||
+	if item == nil || item.TenantID != row.TenantID || item.ID != row.SourceItemID || item.ItemType != "file" ||
 		err != nil || uint64(item.EngineID) != engine || !path.IsAbs(root) || path.Clean(root) != root ||
 		!validMapSourcePath(item.FullName, ".smwu") {
 		return ErrMapDefinition
@@ -124,14 +128,69 @@ func validMapSourcePath(value, ext string) bool {
 		strings.EqualFold(path.Ext(value), ext) && !strings.ContainsAny(value, "\\\x00\r\n")
 }
 
-func (s *MapService) engine(ctx context.Context, row *models.MapService) (plugin.ConnectionInfo, error) {
+type mapPublication interface {
+	Publish(context.Context, plugin.ConnectionInfo) error
+	MapCapabilities(context.Context, plugin.ConnectionInfo) (wms.Capabilities, error)
+	GetMap(context.Context, plugin.ConnectionInfo, wms.MapView) ([]byte, error)
+}
+
+func (s *MapService) engine(ctx context.Context, row *models.MapService) (*commonmodels.Engine, error) {
 	engine, err := s.system.WithTenantID(row.TenantID).GetEngine(ctx, row.ServingEngineID)
 	if err != nil || engine == nil || engine.ID != row.ServingEngineID || engine.TenantID == nil || *engine.TenantID != row.TenantID ||
-		engine.EngineType != supermap_iserver.Type || engine.EngineOrigin != "general" || engine.IsBuiltin ||
+		!mapEngineType(engine.EngineType) || engine.EngineOrigin != "general" || engine.IsBuiltin ||
 		engine.LifecycleState != commonmodels.EngineLifecycleActive || engine.ConnectionStatus != commonmodels.EngineConnectionOnline {
 		return nil, ErrMapUnavailable
 	}
-	return plugin.ConnectionInfo(engine.ConnectionInfo), nil
+	return engine, nil
+}
+
+func mapEngineType(kind string) bool {
+	return kind == supermap_iserver.Type || kind == geo.Type
+}
+
+func (s *MapService) bindGeoServer(ctx context.Context, row *models.MapService, info plugin.ConnectionInfo) error {
+	connection, err := geo.NewConnection(info)
+	if err != nil {
+		return ErrMapDefinition
+	}
+	item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.SourceItemID)
+	if err != nil {
+		return fmt.Errorf("%w: PostGIS table metadata", ErrMapUnavailable)
+	}
+	if item == nil || item.ID != row.SourceItemID || item.TenantID != row.TenantID ||
+		item.EngineID != connection.SourceEngineID || item.ItemType != "table" ||
+		item.Name != row.MapName || !geo.ValidName(item.Name) ||
+		commonjson.String(item.Attributes, "type_info.table.native", "relkind") != "r" {
+		return ErrMapDefinition
+	}
+	namespace, name, ok := strings.Cut(item.FullName, ".")
+	if !ok || namespace == "" || name != item.Name {
+		return ErrMapDefinition
+	}
+	row.UpstreamStore = connection.Base + connection.StorePath()
+	row.Targets = []plugin.EngineCatalogPath{plugin.TabularItemPath(item.EngineID, plugin.EngineCatalogTermSchema, namespace, name)}
+	return nil
+}
+
+func (s *MapService) publication(ctx context.Context, row *models.MapService, engine *commonmodels.Engine) (mapPublication, error) {
+	if engine.EngineType == supermap_iserver.Type {
+		if row.UpstreamStore != "" {
+			return nil, ErrMapDefinition
+		}
+		return iserver.Publication{Name: row.RemoteName, Workspace: row.WorkspacePath, Map: row.MapName}, nil
+	}
+	connection, err := geo.NewConnection(plugin.ConnectionInfo(engine.ConnectionInfo))
+	if err != nil || len(row.Targets) != 1 || len(row.Targets[0].Segments) != 3 || row.Targets[0].EngineID != connection.SourceEngineID {
+		return nil, ErrMapDefinition
+	}
+	target := row.Targets[0]
+	source, err := s.system.WithTenantID(row.TenantID).GetEngine(ctx, target.EngineID)
+	if err != nil || source == nil || source.ID != target.EngineID || source.TenantID == nil ||
+		*source.TenantID != row.TenantID || source.EngineType != "postgresql" || source.LifecycleState != commonmodels.EngineLifecycleActive {
+		return nil, ErrMapUnavailable
+	}
+	return geoserver.Publication{StoreURL: row.UpstreamStore, Database: plugin.GetString(plugin.ConnectionInfo(source.ConnectionInfo), "database"),
+		Schema: target.Segments[1].Name, Table: target.Segments[2].Name}, nil
 }
 
 func (s *MapService) allowSources(ctx context.Context, row *models.MapService, credential string, publish bool) (func(), error) {
@@ -146,11 +205,15 @@ func (s *MapService) allowSources(ctx context.Context, row *models.MapService, c
 		}
 		return nil, ErrMapUnavailable
 	}
-	nfs, err := plugin.Get("nfs")
+	sourceType := "nfs"
+	if row.UpstreamStore != "" {
+		sourceType = "postgresql"
+	}
+	source, err := plugin.Get(sourceType)
 	if err != nil {
 		return nil, ErrMapUnavailable
 	}
-	release, err := s.protection.BeginCatalogPaths(ctx, row.TenantID, nfs, row.Targets)
+	release, err := s.protection.BeginCatalogPaths(ctx, row.TenantID, source, row.Targets)
 	if errors.Is(err, dataprotection.ErrDenied) {
 		return nil, ErrMapDenied
 	}
@@ -172,13 +235,18 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	if row.Published && !row.Offline {
 		return &row, nil
 	}
-	connection, err := s.engine(ctx, &row)
+	engine, err := s.engine(ctx, &row)
 	if err != nil {
 		return nil, err
 	}
+	connection := plugin.ConnectionInfo(engine.ConnectionInfo)
 	initial := row.RemoteName == ""
 	if initial {
-		if err := s.bind(ctx, &row, connection); err != nil {
+		bind := s.bind
+		if engine.EngineType == geo.Type {
+			bind = s.bindGeoServer
+		}
+		if err := bind(ctx, &row, connection); err != nil {
 			return nil, err
 		}
 	}
@@ -190,7 +258,7 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	if initial {
 		row.RemoteName = "addp-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 		row.PublisherID = actor
-		result := db.Model(&row).Where("remote_name = ''").Select("PublisherID", "RemoteName", "WorkspacePath", "Targets").Updates(&row)
+		result := db.Model(&row).Where("remote_name = ''").Select("PublisherID", "RemoteName", "WorkspacePath", "UpstreamStore", "Targets").Updates(&row)
 		if result.Error != nil {
 			return nil, result.Error
 		}
@@ -198,9 +266,17 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 			return nil, ErrMapInProgress
 		}
 	}
-	publication := iserver.Publication{Name: row.RemoteName, Workspace: row.WorkspacePath, Map: row.MapName}
+	publication, err := s.publication(ctx, &row, engine)
+	if err != nil {
+		return nil, err
+	}
 	if row.Published {
-		if _, err := publication.MapCapabilities(ctx, connection); err != nil {
+		if engine.EngineType == geo.Type {
+			err = publication.Publish(ctx, connection)
+		} else {
+			_, err = publication.MapCapabilities(ctx, connection)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrMapUnavailable, err)
 		}
 		if err := db.Model(&row).Update("offline", false).Error; err != nil {
@@ -240,25 +316,30 @@ func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint) (*mode
 	return &row, nil
 }
 
-func (s *MapService) Access(ctx context.Context, tenant, actor uint, name, credential string) (*models.MapService, iserver.Publication, plugin.ConnectionInfo, func(), error) {
+func (s *MapService) Access(ctx context.Context, tenant, actor uint, name, credential string) (*models.MapService, mapPublication, plugin.ConnectionInfo, func(), error) {
 	var row models.MapService
 	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND name = ? AND published = ?", tenant, name, true).Take(&row).Error; err != nil {
-		return nil, iserver.Publication{}, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if row.PublisherID != actor {
-		return nil, iserver.Publication{}, nil, nil, ErrMapDenied
+		return nil, nil, nil, nil, ErrMapDenied
 	}
 	if row.Offline {
-		return nil, iserver.Publication{}, nil, nil, ErrMapOffline
+		return nil, nil, nil, nil, ErrMapOffline
 	}
 	release, err := s.allowSources(ctx, &row, credential, false)
 	if err != nil {
-		return nil, iserver.Publication{}, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	conn, err := s.engine(ctx, &row)
+	engine, err := s.engine(ctx, &row)
 	if err != nil {
 		release()
-		return nil, iserver.Publication{}, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return &row, iserver.Publication{Name: row.RemoteName, Workspace: row.WorkspacePath, Map: row.MapName}, conn, release, nil
+	publication, err := s.publication(ctx, &row, engine)
+	if err != nil {
+		release()
+		return nil, nil, nil, nil, err
+	}
+	return &row, publication, plugin.ConnectionInfo(engine.ConnectionInfo), release, nil
 }
