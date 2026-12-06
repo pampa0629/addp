@@ -51,6 +51,9 @@ jobs:
       asset: ${{ steps.asset.outputs.run }}
       catalog: ${{ steps.catalog.outputs.run }}
       cli: ${{ steps.cli.outputs.run }}
+      opengauss_provider: ${{ steps.opengauss_provider.outputs.run }}
+      doris_provider: ${{ steps.doris_provider.outputs.run }}
+      oceanbase_provider: ${{ steps.oceanbase_provider.outputs.run }}
       common: ${{ steps.common.outputs.run }}
       spark_table: ${{ steps.spark_table.outputs.run }}
       spark_federation: ${{ steps.spark_federation.outputs.run }}
@@ -61,7 +64,8 @@ jobs:
       meta: ${{ steps.meta.outputs.run }}
       model: ${{ steps.model.outputs.run }}
       monitor: ${{ steps.monitor.outputs.run }}
-      monitor_metrics: ${{ steps.monitor_metrics.outputs.run }}
+      monitor_metrics: ${{ steps.monitor_metrics_matrix.outputs.run }}
+      monitor_metrics_cases: ${{ steps.monitor_metrics_matrix.outputs.cases }}
       orchestrator: ${{ steps.orchestrator.outputs.run }}
       quality: ${{ steps.quality.outputs.run }}
       security: ${{ steps.security.outputs.run }}
@@ -190,6 +194,36 @@ jobs:
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common
 
+      - name: Select opengauss Provider inputs
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: opengauss_provider
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-opengauss --t2-inputs-only --runtime-engine-messages opengauss
+
+      - name: Select doris-decimal Provider inputs
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: doris_provider
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-doris-decimal --t2-inputs-only --runtime-engine-messages doris
+
+      - name: Select oceanbase Provider inputs
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: oceanbase_provider
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-oceanbase --t2-inputs-only --runtime-engine-messages oceanbase
+
       - name: Select Spark staged publication
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         id: spark_table
@@ -198,7 +232,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --isolated-plugin-inputs
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --isolated-plugin-inputs --runtime-engine-messages spark mysql doris
 
       - name: Select Spark native federation
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -208,7 +242,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --isolated-plugin-inputs
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --isolated-plugin-inputs --runtime-engine-messages spark mysql doris
 
       - name: Select Monitor PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -228,7 +262,59 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-metrics
+        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-metrics --isolated-plugin-inputs --runtime-engine-messages
+
+      - name: Select isolated node recovery inputs
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: monitor_node_recovery
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-metrics --t2-case node-recovery
+
+      - name: Select isolated directory publication inputs
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: monitor_directory_publication
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-metrics --t2-case directory-publication
+
+      - name: Build affected Monitor metrics matrix
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: monitor_metrics_matrix
+        env:
+          METRICS_SELECTED: ${{ steps.monitor_metrics.outputs.run }}
+          NODE_RECOVERY_SELECTED: ${{ steps.monitor_node_recovery.outputs.run }}
+          DIRECTORY_PUBLICATION_SELECTED: ${{ steps.monitor_directory_publication.outputs.run }}
+        run: |
+          for selected in "$METRICS_SELECTED" "$NODE_RECOVERY_SELECTED" "$DIRECTORY_PUBLICATION_SELECTED"; do
+            case "$selected" in
+              true|false) ;;
+              *) echo 'Missing Monitor metrics selection result' >&2; exit 1 ;;
+            esac
+          done
+          cases=()
+          if [[ "$METRICS_SELECTED" == true ]]; then
+            cases+=(postgres-source http-quality process-alerts host-resources
+                    filesystem-alerts cgroup-source target-budget block-capacity cdc-native)
+          fi
+          if [[ "$NODE_RECOVERY_SELECTED" == true ]]; then
+            cases+=(node-recovery)
+          fi
+          if [[ "$DIRECTORY_PUBLICATION_SELECTED" == true ]]; then
+            cases+=(directory-publication)
+          fi
+          if (( ${#cases[@]} )); then
+            matrix=$(jq -cn '$ARGS.positional' --args "${cases[@]}")
+            printf 'run=true\ncases=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+          else
+            printf 'run=false\ncases=[]\n' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Select Orchestrator PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -358,7 +444,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-apache-kafka --isolated-plugin-inputs
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-apache-kafka --isolated-plugin-inputs --runtime-engine-messages kafka
 
       - name: Select RustFS declared integration inputs
         id: rustfs_inputs
@@ -1415,7 +1501,7 @@ jobs:
   common-opengauss:
     name: Common Engine Provider integration (openGauss 6.0.6 official media)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.service == 'true' || needs.selection.outputs.transfer == 'true'
+    if: needs.selection.outputs.opengauss_provider == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -1496,7 +1582,7 @@ jobs:
   common-doris-decimal:
     name: Common typed-write Provider integration (Doris 2.1.0)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.transfer == 'true'
+    if: needs.selection.outputs.doris_provider == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1552,7 +1638,7 @@ jobs:
   common-oceanbase:
     name: Common Engine Provider integration (OceanBase CE 4.4.2 LTS)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.service == 'true' || needs.selection.outputs.transfer == 'true'
+    if: needs.selection.outputs.oceanbase_provider == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -2905,7 +2991,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [postgres-source, directory-publication, http-quality, process-alerts, host-resources, filesystem-alerts, cgroup-source, target-budget, block-capacity, node-recovery, cdc-native]
+        case: ${{ fromJSON(needs.selection.outputs.monitor_metrics_cases) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -2913,6 +2999,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        if: matrix.case != 'node-recovery' && matrix.case != 'directory-publication'
         with:
           go-version-file: common/go.mod
           cache: false
@@ -2943,7 +3030,7 @@ jobs:
     name: Monitor metrics infrastructure
     needs: [selection, monitor-metrics-cases]
     if: >-
-      always() && needs.selection.result != 'skipped'
+      always() && !startsWith(github.ref, 'refs/tags/v') && needs.selection.result != 'skipped'
       && !(needs.selection.result == 'success' && needs.selection.outputs.monitor_metrics == 'false' && needs.monitor-metrics-cases.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5

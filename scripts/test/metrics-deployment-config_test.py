@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import subprocess
 import tempfile
+import textwrap
 import unittest
 import urllib.parse
 from unittest import mock
@@ -1320,13 +1321,43 @@ for phase,at in [('published','0.01'),('control_before_enum','1.02'),('enumerate
     def test_ci_requires_every_isolated_metrics_case_and_preserves_budget(self):
         workflow = (ROOT / '.github/workflows/release-and-t2-gates.yml').read_text()
         selection = re.search(r'^  selection:\n(.*?)(?=^  \S|\Z)', workflow, re.M | re.S).group(1)
-        self.assertIn('monitor_metrics: ${{ steps.monitor_metrics.outputs.run }}', selection)
+        self.assertIn('monitor_metrics: ${{ steps.monitor_metrics_matrix.outputs.run }}', selection)
         step = selection.split('id: monitor_metrics\n', 1)[1].split('\n      - name:', 1)[0]
         self.assertIn('run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-metrics', step)
+        self.assertIn('--t2-gate monitor-metrics --t2-case node-recovery', selection)
+        self.assertIn('--t2-gate monitor-metrics --t2-case directory-publication', selection)
+        matrix_step = selection.split('id: monitor_metrics_matrix\n', 1)[1].split('\n      - name:', 1)[0]
+        body = matrix_step.split('        run: |\n', 1)[1]
+        cases = (('true', 'true', 'true'), ('true', 'false', 'false'), ('false', 'true', 'false'),
+                 ('false', 'false', 'true'), ('false', 'false', 'false'), ('true', '', 'false'))
+        for metrics, node, directory in cases:
+            with self.subTest(metrics=metrics, node=node, directory=directory), tempfile.TemporaryDirectory() as work:
+                output = Path(work) / 'github-output'
+                command = subprocess.run(
+                    ['bash', '-e', '-o', 'pipefail', '-c', textwrap.dedent(body)],
+                    env=dict(os.environ, METRICS_SELECTED=metrics, NODE_RECOVERY_SELECTED=node,
+                             DIRECTORY_PUBLICATION_SELECTED=directory, GITHUB_OUTPUT=str(output)),
+                    text=True, capture_output=True, timeout=5,
+                )
+                if not metrics or not node:
+                    self.assertNotEqual(command.returncode, 0)
+                    self.assertFalse(output.exists())
+                    continue
+                self.assertEqual(command.returncode, 0, command.stderr)
+                published = dict(line.split('=', 1) for line in output.read_text().splitlines())
+                expected = ['postgres-source', 'http-quality', 'process-alerts',
+                            'host-resources', 'filesystem-alerts', 'cgroup-source', 'target-budget',
+                            'block-capacity', 'cdc-native'] if metrics == 'true' else []
+                if node == 'true':
+                    expected.append('node-recovery')
+                if directory == 'true':
+                    expected.append('directory-publication')
+                self.assertEqual(json.loads(published['cases']), expected)
+                self.assertEqual(published['run'], str(bool(expected)).lower())
         cases = re.search(r'^  monitor-metrics-cases:\n(.*?)(?=^  \S|\Z)', workflow, re.M | re.S).group(1)
         self.assertIn("if: needs.selection.outputs.monitor_metrics == 'true'", cases)
         self.assertIn('fail-fast: false', cases)
-        self.assertIn('case: [postgres-source, directory-publication, http-quality, process-alerts, host-resources, filesystem-alerts, cgroup-source, target-budget, block-capacity, node-recovery, cdc-native]', cases)
+        self.assertIn('case: ${{ fromJSON(needs.selection.outputs.monitor_metrics_cases) }}', cases)
         self.assertIn('timeout-minutes: 20', cases)
         self.assertIn('MONITOR_METRICS_TEST_ARGS: --case=${{ matrix.case }}', cases)
         self.assertEqual(cases.count('run: make test-monitor-metrics\n'), 1)
@@ -1334,7 +1365,7 @@ for phase,at in [('published','0.01'),('control_before_enum','1.02'),('enumerate
         self.assertIn('name: Monitor metrics infrastructure\n', result)
         self.assertIn('needs: [selection, monitor-metrics-cases]', result)
         condition = " ".join(result.split('    if: >-', 1)[1].split('    runs-on:', 1)[0].split())
-        self.assertEqual(condition, "always() && needs.selection.result != 'skipped' "
+        self.assertEqual(condition, "always() && !startsWith(github.ref, 'refs/tags/v') && needs.selection.result != 'skipped' "
                          "&& !(needs.selection.result == 'success' && needs.selection.outputs.monitor_metrics == 'false' "
                          "&& needs.monitor-metrics-cases.result == 'skipped')")
         self.assertIn('METRICS_SELECTED: ${{ needs.selection.outputs.monitor_metrics }}', result)

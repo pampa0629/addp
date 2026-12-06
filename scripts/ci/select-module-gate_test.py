@@ -57,10 +57,10 @@ class SelectModuleGateTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 
-    def commit(self, relative_path: str) -> dict[str, str]:
+    def commit(self, relative_path: str, content: str = "change\n") -> dict[str, str]:
         path = self.repository / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("change\n", encoding="utf-8")
+        path.write_text(content, encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "change"],
@@ -277,6 +277,94 @@ class SelectModuleGateTest(unittest.TestCase):
             self.repository, "common", kafka_compose, t2_gate="common-apache-kafka",
             isolated_plugin_inputs=True,
         )[0])
+
+    def test_native_gates_use_their_own_input_declarations(self) -> None:
+        providers = ("common-doris-decimal", "common-oceanbase", "common-opengauss")
+        source = SCRIPT.parents[1] / "test"
+        target = self.repository / "scripts/test"
+        for gate in providers:
+            script = f"{gate}-gate.sh"
+            (target / script).write_bytes((source / script).read_bytes())
+        (target / "sample-metrics-gate.sh").write_bytes((source / "monitor-metrics-gate.sh").read_bytes())
+        baseline = self.commit("docs/scoped.md")["ADDP_CI_HEAD"]
+        paths = (
+            ("common/engine/plugins/geoserver/plugin.go", (False, True, False), False),
+            ("common/engine/plugins/builtin/general/init.go", (False, True, False), False),
+            ("common/middleware/i18n/locales/en.toml", (True, True, True), False),
+            ("service/backend/internal/service/map_service.go", (False, False, False), False),
+            ("scripts/test/module-platform-deployment.sh", (False, False, False), False),
+            ("scripts/lib/opengauss-official-media.sh", (False, False, True), False),
+            ("common/engine/plugins/doris/plugin.go", (True, True, False), False),
+            ("scripts/infra/node-recovery.py", (False, False, False), True),
+            ("scripts/utils/deployment-inventory.py", (False, False, False), True),
+            ("scripts/test/docker-compose.monitor-metrics-t2.yml", (False, False, False), False),
+        )
+        for path, expected, node in paths:
+            with self.subTest(path=path):
+                event = self.push(path)
+                self.assertEqual(expected, tuple(MODULE.select_module(
+                    self.repository, "common", event, t2_gate=gate, t2_inputs_only=True,
+                )[0] for gate in providers))
+                self.assertEqual(node, MODULE.select_module(
+                    self.repository, "sample", event, t2_gate="sample-metrics", t2_case="node-recovery",
+                )[0])
+                directory = path in {
+                    "scripts/infra/node-recovery.py", "scripts/utils/deployment-inventory.py",
+                    "scripts/test/docker-compose.monitor-metrics-t2.yml",
+                }
+                self.assertEqual(directory, MODULE.select_module(
+                    self.repository, "sample", event, t2_gate="sample-metrics", t2_case="directory-publication",
+                )[0])
+        mixed = event | {"ADDP_CI_BEFORE": baseline}
+        for gate in providers:
+            self.assertTrue(MODULE.select_module(
+                self.repository, "common", mixed, t2_gate=gate, t2_inputs_only=True,
+            )[0])
+        for event_name in ("schedule", "workflow_dispatch"):
+            self.assertTrue(MODULE.select_module(
+                self.repository, "sample", {"ADDP_CI_EVENT": event_name},
+                t2_gate="sample-metrics", t2_case="node-recovery",
+            )[0])
+        with self.assertRaisesRegex(MODULE.SelectionError, "registered inputs are required"):
+            MODULE.select_module(self.repository, "sample", mixed, t2_gate="sample-metrics", t2_case="missing")
+        with self.assertRaises(subprocess.CalledProcessError):
+            MODULE.select_module(
+                self.repository, "common", mixed | {"ADDP_CI_BEFORE": "missing"},
+                t2_gate=providers[0], t2_inputs_only=True,
+            )
+
+    def test_only_plain_new_messages_for_other_engines_are_deferred(self) -> None:
+        catalog = "common/middleware/i18n/locales/en.toml"
+        old = '["err.forbidden"]\nother = "Forbidden"\n'
+        gate = "common-doris-decimal"
+        (self.repository / f"scripts/test/{gate}-gate.sh").write_text(
+            "# ADDP_T2_INPUT_FILES=common/middleware/i18n/ common/engine/plugins/doris/\n",
+        )
+        base = self.commit(catalog, old)["ADDP_CI_HEAD"]
+        added = '\n["engine.geoserver.unavailable"]\nother = "Unavailable"\n'
+        def selected(event, **options):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate,
+                                        t2_inputs_only=True, **options)[0]
+
+        cases = (
+            (old + added, False),
+            (old + added.replace("geoserver", "doris"), True),
+            (old + added.replace("engine.geoserver.", "auth."), True),
+            (old + added.replace("Unavailable", "{{.Template}}"), True),
+            (old + added + 'one = "Unexpected plural"\n', True),
+            (old.replace("Forbidden", "Access denied") + added, True),
+            (added, True),
+            (old + '[invalid', True),
+        )
+        for text, expected in cases:
+            with self.subTest(catalog=text):
+                event = self.commit(catalog, text) | {"ADDP_CI_PR_BASE": base}
+                self.assertEqual(selected(event, runtime_engine_messages=("doris",)), expected)
+                self.assertTrue(selected(event))
+        self.commit(catalog, old + added)
+        mixed = self.commit("common/engine/plugins/doris/new.go") | {"ADDP_CI_PR_BASE": base}
+        self.assertTrue(selected(mixed, runtime_engine_messages=("doris",)))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}, runtime_engine_messages=("doris",)))
 
 
 if __name__ == "__main__":
