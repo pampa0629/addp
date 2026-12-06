@@ -802,6 +802,7 @@
           "engine_access_delegation": "Engine Access Management Delegation",
           "engine_descriptor": "Engine Descriptor",
           "transfer_cdc_target": "Transfer CDC Target",
+          "transfer_cdc_target_connection": "Claimed Transfer CDC Target Connection",
           "transfer_field_connection": "Transfer Field Recommendation Source Connection",
           "enrollment": "Data Protection Enrollment",
           "entity": "Business Entity",

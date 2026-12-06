@@ -16,6 +16,7 @@ import (
 	"github.com/addp/common/engine/plugins/kafka"
 	"github.com/addp/common/engine/plugins/postgresql"
 	commonExecution "github.com/addp/common/execution"
+	commonModels "github.com/addp/common/models"
 	commonSpatial "github.com/addp/common/spatial"
 	"github.com/addp/transfer/internal/deadletter"
 	"github.com/addp/transfer/internal/models"
@@ -139,7 +140,7 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: states, Progress: progress,
-		WithCDCTargetWrite: allowTestCDCTarget, CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
+		WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
 			TaskID: 42, TenantID: 7, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning,
 			TopicName: "__addp_cdc.7.42.1", ConsumerGroup: "__addp_cdc_consumer.7.42.1",
 			SourceIdentity: "addp://engine/12/path/public/orders?type=table",
@@ -205,9 +206,10 @@ func TestDataSessionRunnerPersistsSnapshotPhaseAcrossBatchesAndSessions(t *testi
 				reader := &fakeChangeStreamReader{batches: []*plugin.ChangeRecordBatch{{Records: []plugin.ChangeRecord{first}}, {Records: []plugin.ChangeRecord{second}}}}
 				progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 2)}
 				scanner := &fakePreparedTargetMetadataScanner{}
+				resolver := planner.StaticEngineResolver{20: {Type: "postgresql", Capabilities: &caps, ConnInfo: plugin.ConnectionInfo{"host": "unused"}}}
 				runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, States: states, Progress: progress, MetadataScanner: scanner,
-					Resolver:           planner.StaticEngineResolver{12: {Type: "postgresql", ConnInfo: plugin.ConnectionInfo{"database": "business"}}, 20: {Type: "postgresql", Capabilities: &caps}},
-					WithCDCTargetWrite: allowTestCDCTarget, CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{TaskID: 42, TenantID: 7, Generation: 1, ConnectorName: "owned", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning, TopicName: "owned", ConsumerGroup: "owned", SourceIdentity: "addp://engine/12/path/public/orders?type=table", SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders", TopicCreated: true, ConnectorCreated: true}},
+					Resolver:           resolver,
+					WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{TaskID: 42, TenantID: 7, Generation: 1, ConnectorName: "owned", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning, TopicName: "owned", ConsumerGroup: "owned", SourceIdentity: "addp://engine/12/path/public/orders?type=table", SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders", TopicCreated: true, ConnectorCreated: true}},
 					InfraKafkaConnection: plugin.ConnectionInfo{"bootstrap_servers": "infra"},
 					GetPlugin: func(kind string) (plugin.EnginePlugin, error) {
 						if kind == "kafka" {
@@ -272,7 +274,7 @@ func TestDataSessionRunnerConsumesRegisteredMySQLCDCGeneration(t *testing.T) {
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: &fakeContinuousStateStore{target: target}, Progress: progress,
-		WithCDCTargetWrite: allowTestCDCTarget, CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
+		WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
 			TaskID: 42, TenantID: 7, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourceMySQL, Status: models.CaptureStatusRunning,
 			TopicName: "__addp_cdc.7.42.1", ConsumerGroup: "__addp_cdc_consumer.7.42.1",
 			SourceIdentity: "addp://engine/12/path/business/orders?type=table",
@@ -327,7 +329,7 @@ func TestDataSessionRunnerRecordsIncompatiblePostgreSQLCDCSchemaField(t *testing
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: &fakeContinuousStateStore{target: target}, Progress: progress,
-		WithCDCTargetWrite: allowTestCDCTarget, CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
+		WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
 			TaskID: 42, TenantID: 7, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning,
 			TopicName: "__addp_cdc.7.42.1", ConsumerGroup: "__addp_cdc_consumer.7.42.1",
 			SourceIdentity: "addp://engine/12/path/public/orders?type=table",
@@ -952,9 +954,32 @@ func (r *diagnosticsChangeStreamReader) PositionRanges(context.Context) ([]plugi
 // Data-plane translator fixtures use a static resolver. Admission and revocation
 // against persisted approvals are exercised by the Transfer authorization tests.
 func allowTestCDCTarget(ctx context.Context, _ *models.TransferTask, _ uint, operation func(context.Context, int64) error) error {
-	return operation(ctx, 0)
+	return operation(ctx, 1)
 }
 func acceptTestCDCSource(context.Context, uint, uint, client.CDCSourceCheck) error { return nil }
+
+func fixtureCDCTargetConnection(resolver planner.StaticEngineResolver) func(context.Context, repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error) {
+	return func(_ context.Context, claim repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error) {
+		spec, err := planner.ParseDatabaseCDCTaskSpec(claim.Task.Config)
+		if err != nil {
+			return nil, err
+		}
+		parent, err := spec.Target.ParentResourceLocator()
+		if err != nil {
+			return nil, err
+		}
+		engine := resolver[parent.EngineID]
+		version := engine.EngineVersion
+		if version == 0 {
+			version = 1
+		}
+		return &client.CDCTargetConnection{
+			EngineID: parent.EngineID, EngineType: engine.Type, EngineVersion: version,
+			Namespace: parent.Path[0], Table: spec.Target.Name,
+			ConnectionInfo: commonModels.ConnectionInfo(engine.ConnInfo),
+		}, nil
+	}
+}
 
 func checkIntegrationCDCSource(engines planner.StaticEngineResolver) func(context.Context, uint, uint, client.CDCSourceCheck) error {
 	return func(_ context.Context, _ uint, engine uint, expected client.CDCSourceCheck) error {
@@ -984,5 +1009,61 @@ func TestCDCSourceMismatchStopsBeforeResolvingTarget(t *testing.T) {
 	}
 	if _, err := runner.buildPlan(context.Background(), claim); !errors.Is(err, changed) {
 		t.Fatalf("expected identity mismatch before target lookup, got %v", err)
+	}
+}
+
+func TestCDCRequiresExactClaimedTargetBeforeOpeningProvider(t *testing.T) {
+	claim := continuousRunnerClaim()
+	claim.Task.TenantID = 7
+	claim.Task.Config = postgresqlCDCRunnerConfig()
+	claim.CDCClaimProof = uuid.NewString()
+	for _, name := range []string{"denied", "wrong table", "wrong engine"} {
+		t.Run(name, func(t *testing.T) {
+			lookupCalled := false
+			runner := DataSessionRunner{
+				ProtectionGate:       allowSourceProtectionGate{},
+				Resolver:             planner.StaticEngineResolver{20: {Type: "postgresql", ConnInfo: plugin.ConnectionInfo{"host": "not a CDC connection"}}},
+				States:               &fakeContinuousStateStore{},
+				Progress:             &fakeContinuousProgressStore{},
+				InfraKafkaConnection: plugin.ConnectionInfo{"bootstrap_servers": "infra"},
+				Captures: &fakeCaptureStore{resource: &models.CaptureResource{
+					Status: models.CaptureStatusRunning, TopicCreated: true, ConnectorCreated: true,
+					SourceType: models.CaptureSourcePostgreSQL, SourceEngineID: 12, SourceDatabase: "business",
+					SourceIdentity: "addp://engine/12/path/public/orders?type=table",
+				}},
+				CheckCDCSource: acceptTestCDCSource,
+				ReadCDCTargetConnection: func(_ context.Context, got repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error) {
+					lookupCalled = true
+					if got.Task.ID != claim.Task.ID || got.CDCClaimProof != claim.CDCClaimProof || got.Execution.ExecutionID != claim.Execution.ExecutionID {
+						t.Fatal("target lookup did not carry the current claim")
+					}
+					if name == "denied" {
+						return nil, errors.New("target approval denied")
+					}
+					read := fixtureCDCTargetConnection(planner.StaticEngineResolver{20: {Type: "postgresql", ConnInfo: plugin.ConnectionInfo{"host": "fixture"}}})
+					result, err := read(t.Context(), got)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if name == "wrong table" {
+						result.Table += "_other"
+					} else {
+						result.EngineID++
+					}
+					return result, nil
+				},
+				WithCDCTargetWrite: func(context.Context, *models.TransferTask, uint, func(context.Context, int64) error) error {
+					t.Fatal("unverified target reached the write gate")
+					return nil
+				},
+				GetPlugin: func(string) (plugin.EnginePlugin, error) {
+					t.Fatal("unverified target reached a provider")
+					return nil, nil
+				},
+			}
+			if err := runner.Run(t.Context(), claim); err == nil || !lookupCalled {
+				t.Fatalf("expected rejection from target lookup, called=%v err=%v", lookupCalled, err)
+			}
+		})
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	commonmodels "github.com/addp/common/models"
 )
 
 // ApprovedCDCTarget is projected from one saved task and its current approval.
@@ -66,6 +68,30 @@ type CDCTargetCheck struct {
 
 type CDCTargetCheckResult struct {
 	Ready bool `json:"ready"`
+}
+
+// CDCTargetConnection is the registered connection for a single claimed CDC target.
+type CDCTargetConnection struct {
+	EngineID       uint                        `json:"engine_id"`
+	EngineVersion  int64                       `json:"engine_version"`
+	EngineType     string                      `json:"engine_type"`
+	Capabilities   *commonmodels.JSONString    `json:"capabilities,omitempty"`
+	ConnectionInfo commonmodels.ConnectionInfo `json:"connection_info"`
+	Namespace      string                      `json:"namespace"`
+	Table          string                      `json:"table"`
+}
+
+func (c *SystemServiceClient) ReadCDCTargetConnection(ctx context.Context, task uint, claim CDCApplyClaim) (*CDCTargetConnection, error) {
+	var result CDCTargetConnection
+	if c == nil || c.tenantID == nil || *c.tenantID == 0 {
+		return nil, fmt.Errorf("CDC target connection requires immutable Tenant context")
+	}
+	transport := newTenantHTTPClient(c.baseURL, c.tenantTokens, c.httpClient).withTenantID(*c.tenantID)
+	path := fmt.Sprintf("/api/v1/system/runtime/cdc-tasks/%d/target-connection", task)
+	if err := transport.doStrictJSONWithPayload(ctx, http.MethodPost, path, claim, &result, 256<<10); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 func (c *SystemServiceClient) PrepareCDCTarget(ctx context.Context, task uint, request CDCTargetCheck) error {

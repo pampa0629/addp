@@ -14,6 +14,7 @@ import (
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/repository"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type cdcApprovalScopeFixture struct {
@@ -35,11 +36,29 @@ func TestCDCTargetApprovalUsesCurrentHumanAndReviewedTable(t *testing.T) {
 	if err := db.Exec("CREATE TABLE transfer.capture_resources (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, task_id INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 1, source_identity TEXT)").Error; err != nil {
 		t.Fatal(err)
 	}
+	checkCDCTargetApprovalAndClaim(t, db)
+}
+
+func checkCDCTargetApprovalAndClaim(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	creator := uint(9)
 	task := models.TransferTask{TenantID: 7, CreatedBy: &creator, Name: "CDC", TaskType: execution.TaskTypeSync, Config: validPostgreSQLCDCTaskConfig()}
 	if err := db.Create(&task).Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		for _, object := range []any{&models.RuntimeLease{}, &models.CDCTargetApproval{}} {
+			if err := db.Where("task_id = ?", task.ID).Delete(object).Error; err != nil {
+				t.Error(err)
+			}
+		}
+		if err := db.Where("tenant_id = ? AND module = ? AND source_task_id = ?", task.TenantID, execution.ModuleTransfer, *execution.NewSourceTaskIDFromUint(task.ID)).Delete(&execution.TaskExecution{}).Error; err != nil {
+			t.Error(err)
+		}
+		if err := db.Unscoped().Delete(&task).Error; err != nil {
+			t.Error(err)
+		}
+	})
 	s := NewTaskService(db, nil, nil)
 	f := &cdcApprovalScopeFixture{authorization.CDCTargetApprovalScope{EngineAccessHandlingScope: authorization.EngineAccessHandlingScope{TenantID: 7, EngineID: 20, Operator: authorization.SharingFulfillmentOperator{PrincipalID: 9, MembershipID: 1, AuthorizationVersion: 1}}, EngineVersion: 2}}
 	s.SetCDCTargetApprovalScope(f)
