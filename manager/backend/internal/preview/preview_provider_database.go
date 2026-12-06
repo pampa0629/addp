@@ -74,6 +74,7 @@ func (p *DatabaseTablePreviewProvider) Preview(ctx context.Context, req *Preview
 	// Every native table route must check current User source access.
 	// PostgreSQL instead authorizes the exact PreparedQuery read set.
 	checkNativeRead := plug.Type() != "postgresql"
+	sdxRead := plug.Type() == "supermap_workflow"
 	if checkNativeRead {
 		if req.CheckNativeTableRead == nil {
 			return nil, ErrSourceAuthorizationRequired
@@ -85,11 +86,13 @@ func (p *DatabaseTablePreviewProvider) Preview(ctx context.Context, req *Preview
 	if plug.Type() == "postgresql" && req.executePrepared == nil {
 		return nil, ErrSourceAuthorizationRequired
 	}
-	if err := plugin.RequirePrewarmedSharedSQLPool(&plugin.Engine{
-		ID: req.Engine.ID, Version: req.Engine.Version, EngineType: plug.Type(),
-		ConnectionInfo: plugin.ConnectionInfo(req.Engine.ConnectionInfo),
-	}); err != nil {
-		return nil, ErrPreviewSourceUnavailable
+	if !sdxRead {
+		if err := plugin.RequirePrewarmedSharedSQLPool(&plugin.Engine{
+			ID: req.Engine.ID, Version: req.Engine.Version, EngineType: plug.Type(),
+			ConnectionInfo: plugin.ConnectionInfo(req.Engine.ConnectionInfo),
+		}); err != nil {
+			return nil, ErrPreviewSourceUnavailable
+		}
 	}
 	batchReader, ok := plug.(plugin.BatchReadableProvider)
 	pageReader, hasPageReader := plug.(plugin.CatalogTablePageReader)
@@ -301,10 +304,15 @@ func (p *DatabaseTablePreviewProvider) Preview(ctx context.Context, req *Preview
 			}
 		}
 	} else {
-		rows, err = p.queryData(ctx, batchReader, sessionReader, connInfo, req.ProviderPath, req.Engine.EngineType, req.Schema, tableName, offset, limit, columns, req.DataScope)
+		rows, err = p.queryData(ctx, batchReader, sessionReader, connInfo, req.ProviderPath, plug.Type(), req.Schema, tableName, offset, limit, columns, req.DataScope)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to query data: %w", err)
+	}
+	if sdxRead {
+		if err := req.CheckNativeTableRead(ctx, req.ProviderPath); err != nil {
+			return nil, err
+		}
 	}
 	hasMore := (total == nil || seek != nil) && len(rows) > pageSize
 	if hasMore {
@@ -404,16 +412,7 @@ func (p *DatabaseTablePreviewProvider) queryData(
 	if engineType == "postgresql" {
 		return nil, ErrSourceAuthorizationRequired
 	}
-	registered, err := plugin.Get(engineType)
-	if err != nil {
-		return nil, err
-	}
-	sqlProvider, ok := registered.(plugin.SQLDialectProvider)
-	if !ok {
-		return nil, fmt.Errorf("engine %s does not provide a SQL dialect", engineType)
-	}
-	dialect := commonquery.ForDialect(sqlProvider.SQLDialect())
-	if sessionReader != nil && (batchReader == nil || dialect.IsOracle()) {
+	if sessionReader != nil && (batchReader == nil || engineType == "oracle" || engineType == "supermap_workflow") {
 		if req := strings.TrimSpace(string(dataScope.Kind)); req != "" && req != "all" {
 			return nil, fmt.Errorf("table preview conditions are not supported by the resolved table provider")
 		}
@@ -428,6 +427,15 @@ func (p *DatabaseTablePreviewProvider) queryData(
 		defer session.Close(ctx)
 		return readSessionPage(ctx, session, offset, limit)
 	}
+	registered, err := plugin.Get(engineType)
+	if err != nil {
+		return nil, err
+	}
+	sqlProvider, ok := registered.(plugin.SQLDialectProvider)
+	if !ok {
+		return nil, fmt.Errorf("engine %s does not provide a SQL dialect", engineType)
+	}
+	dialect := commonquery.ForDialect(sqlProvider.SQLDialect())
 	if batchReader == nil {
 		return nil, fmt.Errorf("table batch reader is required when table read session is unavailable")
 	}

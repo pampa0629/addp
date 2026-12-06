@@ -756,7 +756,13 @@ func (r *PreviewResolver) buildProviderRequest(ctx context.Context, req *Preview
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	plug, err := instanceprovider.Resolve(ctx, r.runtimeDescriptorClientForTenant(req.TenantID), req.Engine, supermapworkflow.RequiredTableReadOperators()...)
+	var plug plugin.EnginePlugin
+	var err error
+	if instanceprovider.IsSuperMapSDXPostgreSQLTable(req.Engine, schema, table) {
+		plug, err = instanceprovider.Resolve(ctx, r.runtimeDescriptorClientForTenant(req.TenantID), req.Engine, supermapworkflow.RequiredTableReadOperators()...)
+	} else {
+		plug, err = plugin.Get(req.Engine.EngineType)
+	}
 	if err != nil {
 		return nil, err
 	}

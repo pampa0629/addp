@@ -844,6 +844,32 @@ func TestAttributeHelpersReadPartitionedSlicesAndNumbers(t *testing.T) {
 	}
 }
 
+func TestBuildProviderRequestSelectsSDXRuntimeOnlyForDataset(t *testing.T) {
+	caps := plugin.EngineCapabilities{SchemaVersion: plugin.CapabilitiesSchemaVersion, EngineType: "postgresql"}
+	runtimeID := uint(21)
+	plugin.SetSpatialWorkspacesExtension(&caps, []plugin.SpatialWorkspaceFact{{
+		Ecosystem: "supermap", Kind: plugin.SpatialWorkspaceSuperMapSDXPostgreSQL,
+		State: plugin.SpatialWorkspaceStateEnabled, BackendEngineType: "postgresql", BoundRuntimeEngineID: &runtimeID,
+	}})
+	raw, err := plugin.MarshalEngineCapabilities(caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capabilities := commonModels.JSONString(raw)
+	engine := &commonModels.Engine{ID: 11, EngineType: "postgresql", Capabilities: &capabilities}
+	resolver := NewPreviewResolver(NewPreviewRegistry(), nil, nil)
+	locator := &resourcetree.ResourceLocator{EngineID: engine.ID, Path: []string{"public", "roads"}, Type: resourcetree.TypeTable}
+	req := &PreviewResolverRequest{Engine: engine, Locator: locator}
+	ordinary, err := resolver.buildProviderRequest(t.Context(), req)
+	if err != nil || ordinary.EnginePlugin.Type() != "postgresql" || !reflect.DeepEqual(ordinary.ProviderPath, plugin.TabularItemPath(engine.ID, "schema", "public", "roads")) {
+		t.Fatalf("ordinary table did not keep its native Provider: %v, %v", ordinary, err)
+	}
+	locator.Path[0] = "sdx"
+	if dataset, err := resolver.buildProviderRequest(t.Context(), req); err == nil || dataset != nil {
+		t.Fatalf("SDK dataset fell back to the native Provider without its Runtime: %v, %v", dataset, err)
+	}
+}
+
 func TestBuildProviderRequestUsesPartitionedPhysicalPath(t *testing.T) {
 	registerPreviewRoutingModelPlugin(t, plugin.ObjectCatalogModel())
 	resolver := NewPreviewResolver(NewPreviewRegistry(), nil, nil)

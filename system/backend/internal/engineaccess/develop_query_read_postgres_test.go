@@ -3,7 +3,11 @@ package engineaccess
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +16,7 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/postgresql"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
 	"github.com/google/uuid"
@@ -255,6 +260,9 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 		if metaCalls != before {
 			t.Fatal("proven empty source enumerated Meta")
 		}
+		t.Run("native PostgreSQL source table scans with an isolated reader", func(t *testing.T) {
+			exercisePostgreSQLSourceScans(t, db, tenant, admin, roles, newUser, user, token, executions, &requestID)
+		})
 		for _, engineType := range []string{"mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "oracle", "highgo", "opengauss", "dameng"} {
 			namespace, otherNamespace := plugin.EngineCatalogTermDatabase, plugin.EngineCatalogTermSchema
 			if engineType == "oracle" || engineType == "highgo" || engineType == "opengauss" || engineType == "dameng" {
@@ -477,4 +485,156 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 			})
 		}
 	})
+}
+
+func exercisePostgreSQLSourceScans(t *testing.T, db *gorm.DB, tenantID, adminID int64, roles *iam.TenantRoleService, newUser func(*testing.T, time.Duration) (userProvenance, time.Time), user userProvenance, token string, executions *iam.ExecutionAuthorizationService, requestID *string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	name := "source_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	password := strings.ReplaceAll(uuid.NewString(), "-", "")
+	reader := name + "_reader"
+	firstTable, secondTable := name+".roads", name+".ungranted"
+	exec := func(statement string) {
+		t.Helper()
+		if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, statement := range []string{"DROP SCHEMA IF EXISTS " + name + " CASCADE", "DROP ROLE IF EXISTS " + reader} {
+			if err := db.Exec(statement).Error; err != nil {
+				t.Error(err)
+			}
+		}
+		var leftovers int
+		if err := db.Raw("SELECT (SELECT count(*) FROM pg_namespace WHERE nspname = ?) + (SELECT count(*) FROM pg_roles WHERE rolname = ?)", name, reader).Scan(&leftovers).Error; err != nil || leftovers != 0 {
+			t.Errorf("isolated source cleanup: leftovers=%d, error=%v", leftovers, err)
+		}
+	})
+	exec("CREATE SCHEMA " + name)
+	exec("CREATE TABLE " + firstTable + " (id bigint NOT NULL)")
+	exec("CREATE TABLE " + secondTable + " (id bigint NOT NULL)")
+	exec("INSERT INTO " + firstTable + " VALUES (42)")
+	exec("INSERT INTO " + secondTable + " VALUES (42)")
+	exec("CREATE ROLE " + reader + " LOGIN PASSWORD '" + password + "'")
+	exec("GRANT USAGE ON SCHEMA " + name + " TO " + reader)
+	exec("GRANT SELECT ON " + firstTable + ", " + secondTable + " TO " + reader)
+
+	dsn, err := url.Parse(os.Getenv("ADDP_SYSTEM_POSTGRES_TEST_DSN"))
+	if err != nil || dsn.Hostname() == "" || dsn.Port() == "" {
+		t.Fatal("the PostgreSQL gate must identify the fixture source")
+	}
+	connection := plugin.ConnectionInfo{"host": dsn.Hostname(), "port": dsn.Port(), "database": strings.TrimPrefix(dsn.Path, "/"),
+		"sslmode": dsn.Query().Get("sslmode"), "user": reader, "password": password}
+	tenant := uint(tenantID)
+	engine := models.Engine{Name: "Native PostgreSQL guarded source fixture", EngineType: "postgresql", TenantID: &tenant,
+		Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "readonly-source.invalid"},
+		IdentityKey: models.JSONString(fmt.Sprintf(`{"host":"%s.invalid"}`, name))}
+	if err := db.WithContext(ctx).Table("system.engines").Create(&engine).Error; err != nil {
+		t.Fatal(err)
+	}
+	first := plugin.TabularItemPath(engine.ID, "schema", name, "roads")
+	second := plugin.TabularItemPath(engine.ID, "schema", name, "ungranted")
+	repo := NewRepository(db)
+	svc := NewService(repo, func(*models.Engine) bool { return true }).
+		WithAuthorizationFactsReader(testMetaFacts{paths: []plugin.EngineCatalogPath{first, second}}).
+		WithIndependentTargetVerifier(independentVerifierFunc(func(_ context.Context, ownTenant int64, target plugin.EngineCatalogPath) (int64, error) {
+			if ownTenant != tenantID || target.EngineID != engine.ID || target.StringPath() != first.StringPath() {
+				t.Fatal("source Grant left the isolated first table")
+			}
+			return engine.Version, nil
+		}))
+	operator, _ := newUser(t, time.Hour)
+	operatorRole, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: tenantID, RoleKey: "custom.native_pg_grant_operator",
+		Name: "Native PG test Grant administrator", PermissionKeys: []string{"system.engine_access_delegation.create", "system.engine_access_grant.create", "system.engine_access_grant.revoke"}, ActorPrincipalID: adminID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roles.CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{TenantID: tenantID, MembershipID: operator.MembershipID,
+		RoleIDs: []int64{operatorRole.ID}, ActorPrincipalID: adminID, Reason: "Isolated PostgreSQL source Grant fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	principal, err := repo.identity().GetPrincipal(ctx, operator.PrincipalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID,
+		AuthorizationVersion: principal.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Minute)}
+	binding := testReadBindings(first)[0]
+	grant, err := svc.CreateIndependentGrant(ctx, CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID),
+		RequestID: uuid.New(), CatalogPath: first, ItemFingerprint: binding.ItemFingerprint, ExpectedBoundaryHash: binding.BoundaryHash,
+		RecipientType: "user", RecipientID: user.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Native guarded source fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Neither fixture table has indexes. A cursor reading their tuples records a
+	// sequential scan; native directory queries and relation locks do not.
+	scans := func() int64 {
+		t.Helper()
+		var count int64
+		if err := db.WithContext(ctx).Raw("SELECT COALESCE(sum(seq_scan),0) FROM pg_stat_user_tables WHERE schemaname=?", name).Scan(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	provider := &postgresql.PostgreSQLPlugin{}
+	execute := func(label, query string, allowed bool) {
+		t.Helper()
+		before := scans()
+		id := uuid.New()
+		issued, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: token, Audience: "develop", ExecutionID: id,
+			Accesses: []iam.ExecutionEngineAccessScope{{EngineID: int64(engine.ID), Effects: []string{"read"}}}, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: requestID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared, err := provider.PrepareQuery(ctx, connection, plugin.QueryRequest{EngineID: engine.ID, Language: "sql", Query: query, Options: plugin.QueryOptions{ReadOnly: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked := false
+		session, err := provider.OpenGuardedQueryReadSession(ctx, prepared, func(ctx context.Context, set *plugin.QueryReadSet) error {
+			checked = true
+			_, err := svc.CheckDevelopQueryRead(ctx, tenantID, client.DevelopQueryReadRequest{
+				AuthorizationID: strconv.FormatInt(issued.ID, 10), ExecutionID: id.String(),
+				EngineID: strconv.Itoa(int(engine.ID)), EngineVersion: strconv.FormatInt(engine.Version, 10), ReadSet: set, SampleCredential: token,
+			})
+			return err
+		})
+		want := int64(0)
+		if allowed {
+			want = 1
+			if err != nil || session == nil || !checked {
+				t.Fatalf("%s: allowed source session=%v, err=%v", label, session, err)
+			}
+			batch, err := session.ReadBatch(ctx, 1)
+			closeErr := session.Close(ctx)
+			if err != nil || closeErr != nil || batch == nil || len(batch.Rows) != 1 || fmt.Sprint(batch.Rows[0]["id"]) != "42" {
+				t.Fatalf("%s: expected source row and closed session, read error=%v, close error=%v", label, err, closeErr)
+			}
+		} else if !checked || session != nil || !errors.Is(err, commonapi.ErrForbidden) {
+			if session != nil {
+				_ = session.Close(ctx)
+			}
+			t.Fatalf("%s: denied source session=%v, err=%v", label, session, err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for observed := scans() - before; ; observed = scans() - before {
+			if observed == want {
+				t.Logf("%s execution=%s PostgreSQL business table scans=%d", label, id, observed)
+				break
+			}
+			if observed > want || time.Now().After(deadline) {
+				t.Fatalf("%s execution=%s PostgreSQL business table scans=%d, want %d", label, id, observed, want)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	single := "SELECT id FROM " + firstTable
+	execute("authorized", single, true)
+	execute("ungranted join", "SELECT a.id FROM "+firstTable+" a JOIN "+secondTable+" b ON a.id=b.id", false)
+	if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "Withdraw before rerun"}); err != nil {
+		t.Fatal(err)
+	}
+	execute("revoked", single, false)
 }
