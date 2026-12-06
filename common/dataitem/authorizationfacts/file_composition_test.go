@@ -38,6 +38,33 @@ func fileCompositionFacts(t *testing.T) AuthorizationFacts {
 	return f
 }
 
+func TestKMLContainerRequiresOneExactPrimaryFile(t *testing.T) {
+	for _, format := range []string{"kml", "kmz"} {
+		t.Run(format, func(t *testing.T) {
+			primary := FileCompositionRef{Target: plugin.FileItemPath(33, "maps/sites."+format), Role: "container", Primary: true, Required: true}
+			boundary, err := NewFileCompositionBoundary(format, []FileCompositionRef{primary})
+			if err != nil || boundary.DataType() != "container" || boundary.Layout() != "single" {
+				t.Fatalf("single-file boundary = %+v, err=%v", boundary, err)
+			}
+			for _, tc := range []struct {
+				name string
+				refs []FileCompositionRef
+			}{
+				{"with external member", []FileCompositionRef{primary, {Target: plugin.FileItemPath(33, "maps/texture.png"), Role: "texture", Required: true}}},
+				{"wrong role", []FileCompositionRef{{Target: primary.Target, Role: "model", Primary: true, Required: true}}},
+				{"wrong extension", []FileCompositionRef{{Target: plugin.FileItemPath(33, "maps/sites.gml"), Role: "container", Primary: true, Required: true}}},
+				{"object", []FileCompositionRef{{Target: plugin.ObjectItemPath(33, "maps", "sites."+format), Role: "container", Primary: true, Required: true}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if _, err := NewFileCompositionBoundary(format, tc.refs); err == nil {
+						t.Fatal("unsupported boundary admitted")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestFileCompositionCanonicalSetAndIsolation(t *testing.T) {
 	refs := modelFileRefs()
 	refs = append(refs, refs[0])

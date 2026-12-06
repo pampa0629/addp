@@ -55,6 +55,8 @@ document-workflow.sh
     image: document
   supermap-workflow-engine:
     image: supermap
+  supermap-iserver:
+    image: iserver
   spark-workflow-engine:
     image: spark
 """,
