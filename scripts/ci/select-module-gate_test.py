@@ -231,6 +231,53 @@ class SelectModuleGateTest(unittest.TestCase):
             ),
         )
 
+    def test_shared_locales_plugins_and_mixed_changes_select_the_actual_gate(self) -> None:
+        gates = self.repository / "scripts/test"
+        (gates / "sample-iam-gate.sh").write_text(
+            "# ADDP_T2_INPUT_FILES=common-frontend/basic/src/i18n/\n")
+        (gates / "common-apache-kafka-gate.sh").write_text(
+            "# ADDP_T2_INPUT_FILES=common/engine/plugins/kafka/\n"
+            "# ADDP_T2_COMPOSE_FILE=scripts/test/kafka-compose.yml\n")
+        (gates / "common-sql-gate.sh").write_text(
+            "# ADDP_T2_INPUT_FILES=scripts/test/module-platform-deployment.sh\n")
+        (self.repository / "sample/frontend").mkdir()
+        (self.repository / "sample/frontend/package.json").write_text(
+            '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}\n')
+        self.commit("docs/baseline.md")
+        samples = (
+            ("common-frontend/basic/src/i18n/en.json", True, False, True, False),
+            ("common/engine/plugins/geoserver/plugin.go", False, True, True, False),
+            ("common/engine/plugins/builtin/general/init.go", False, True, True, False),
+            ("common/engine/plugins/kafka/change_stream.go", False, True, True, True),
+            ("common/engine/plugin/stream.go", True, True, True, True),
+        )
+        for path, frontend, backend, iam, kafka in samples:
+            with self.subTest(path=path):
+                event = self.push(path) | {"ADDP_CI_BACKEND_SELECTION": "true"}
+                self.assertEqual(frontend, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+                self.assertEqual(backend, MODULE.select_module(self.repository, "sample", event)[0])
+                self.assertEqual(iam, MODULE.select_module(self.repository, "sample", event, t2_gate="sample-iam")[0])
+                self.assertEqual(kafka, MODULE.select_module(self.repository, "common", event, t2_gate="common-apache-kafka",
+                                                           isolated_plugin_inputs=True)[0])
+        before = self.push("common-frontend/basic/src/i18n/zh-cn.json")
+        mixed = self.push("common/engine/plugins/geoserver/new.go") | {
+            "ADDP_CI_BACKEND_SELECTION": "true", "ADDP_CI_BEFORE": before["ADDP_CI_BEFORE"]}
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-apache-kafka",
+                                              isolated_plugin_inputs=True)[0])
+        foreign_fixture = self.push("scripts/test/module-platform-deployment.sh")
+        self.assertTrue(MODULE.select_module(self.repository, "common", foreign_fixture)[0])
+        self.assertFalse(MODULE.select_module(
+            self.repository, "common", foreign_fixture, t2_gate="common-apache-kafka",
+            isolated_plugin_inputs=True,
+        )[0])
+        kafka_compose = self.push("scripts/test/kafka-compose.yml")
+        self.assertTrue(MODULE.select_module(
+            self.repository, "common", kafka_compose, t2_gate="common-apache-kafka",
+            isolated_plugin_inputs=True,
+        )[0])
+
 
 if __name__ == "__main__":
     unittest.main()

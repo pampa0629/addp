@@ -37,7 +37,13 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    env:
+      ADDP_CI_BACKEND_SELECTION: "true"
     outputs:
+      trace_inputs: ${{ steps.trace_inputs.outputs.run }}
+      kafka: ${{ steps.kafka.outputs.run }}
+      rustfs_inputs: ${{ steps.rustfs_inputs.outputs.run }}
+      system_backend: ${{ steps.system_backend.outputs.run }}
       agent: ${{ steps.agent.outputs.run }}
       business: ${{ steps.business.outputs.run }}
       trino: ${{ steps.trino.outputs.run }}
@@ -191,7 +197,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --isolated-plugin-inputs
 
       - name: Select Spark native federation
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -201,7 +207,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --isolated-plugin-inputs
 
       - name: Select Monitor PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -315,6 +321,46 @@ jobs:
 
       - name: Select System IAM PostgreSQL gate
         id: system
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module system --t2-gate system-iam-postgres
+
+      - name: Select Monitor HTTP trace integration inputs
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: trace_inputs
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-traces
+
+      - name: Select Apache Kafka CDC and dead letters
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: kafka
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-apache-kafka --isolated-plugin-inputs
+
+      - name: Select RustFS declared integration inputs
+        id: rustfs_inputs
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-rustfs
+
+      - name: Select System backend integration
+        id: system_backend
         env:
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
@@ -469,7 +515,7 @@ jobs:
   system-audit-archive:
     name: System independent audit archive (PostgreSQL and WORM protocol)
     needs: selection
-    if: needs.selection.outputs.system == 'true'
+    if: needs.selection.outputs.system_backend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -579,7 +625,7 @@ jobs:
   system-cleanup-postgres:
     name: System Cleanup admission and coordination (PostgreSQL 15)
     needs: selection
-    if: needs.selection.outputs.system == 'true'
+    if: needs.selection.outputs.system_backend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     services:
@@ -618,7 +664,7 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: System Cleanup admission and coordination (PostgreSQL 15)
-          selected: ${{ needs.selection.outputs.system }}
+          selected: ${{ needs.selection.outputs.system_backend }}
           status: ${{ job.status }}
 
   meta-postgres:
@@ -1118,7 +1164,7 @@ jobs:
   common-apache-kafka:
     name: Apache Kafka CDC and Transfer dead letters
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.transfer == 'true'
+    if: needs.selection.outputs.kafka == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1161,7 +1207,7 @@ jobs:
   common-iceberg-rest:
     name: Iceberg v2 reads (Polaris, MinIO, Spark and DuckDB)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.engines == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.system == 'true'
+    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.engines == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.system_backend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1574,7 +1620,7 @@ jobs:
   common-rustfs:
     name: RustFS provider, persistence and PostgreSQL import (1.0.5)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.system == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.standard == 'true' || needs.selection.outputs.develop == 'true'
+    if: needs.selection.outputs.rustfs_inputs == 'true' || needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.standard == 'true' || needs.selection.outputs.develop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -1641,7 +1687,7 @@ jobs:
   common-redis-core:
     name: System, Gateway and Meta core cache (Redis 7.2.13, Valkey 8.1.9)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.system == 'true' || needs.selection.outputs.gateway == 'true' || needs.selection.outputs.meta == 'true'
+    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.gateway == 'true' || needs.selection.outputs.meta == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -1698,7 +1744,7 @@ jobs:
   common-redis:
     name: Common, System, Meta and Manager key contracts (Redis 7.2.13)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.system == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.meta == 'true'
+    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.meta == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1945,7 +1991,7 @@ jobs:
   common-mysql-data-protection:
     name: Common, Owner protection and Model metric contracts (MySQL 8)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.service == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.model == 'true' || needs.selection.outputs.gateway == 'true' || needs.selection.outputs.system == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.inference == 'true' || needs.selection.outputs.security == 'true'
+    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.service == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.model == 'true' || needs.selection.outputs.gateway == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.inference == 'true' || needs.selection.outputs.security == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -2810,7 +2856,7 @@ jobs:
   system-runtime-log:
     name: System runtime log pipeline
     needs: selection
-    if: needs.selection.outputs.system == 'true'
+    if: needs.selection.outputs.system_backend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -2827,7 +2873,7 @@ jobs:
   system-infra-configuration:
     name: System infrastructure configuration
     needs: selection
-    if: needs.selection.outputs.system == 'true'
+    if: needs.selection.outputs.system_backend == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -2910,7 +2956,7 @@ jobs:
   monitor-traces:
     name: Monitor HTTP trace infrastructure
     needs: selection
-    if: needs.selection.outputs.monitor == 'true'
+    if: needs.selection.outputs.trace_inputs == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

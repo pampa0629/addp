@@ -186,8 +186,19 @@ def file_consumers(repository: Path, pattern: str, marker: str) -> set[str]:
     return consumers
 
 
-def affected_modules(repository: Path, files: list[str]) -> list[str]:
+def affected_modules(
+    repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
+) -> list[str]:
     registered = MODULE_GATE.discover_modules(repository)
+    frontend_reads_backend_catalog = frontend and any(
+        path.startswith("common/middleware/i18n/locales/") for path in files
+    )
+    if frontend:
+        include_t2_inputs = False
+        files = [
+            path for path in files
+            if not path.startswith(("common/engine/plugins/", "common/middleware/i18n/locales/"))
+        ]
     if any(
         path in GLOBAL_GATE_CONTROL_FILES
         or path.startswith(GLOBAL_GATE_CONTROL_PATHS)
@@ -201,6 +212,9 @@ def affected_modules(repository: Path, files: list[str]) -> list[str]:
         if "/" in path and path.split("/", 1)[0] in registered
     }
     roots = {path.split("/", 1)[0] for path in files if "/" in path}
+    # The Develop workbench browser oracle reads the backend rejection catalog.
+    if frontend_reads_backend_catalog:
+        affected.add("develop")
 
     if any(path in {".node-version", "scripts/utils/node-runtime.sh"} for path in files):
         affected.update(file_consumers(repository, "*/frontend/package.json", ""))
@@ -271,14 +285,15 @@ def affected_modules(repository: Path, files: list[str]) -> list[str]:
 
     # Owned disposable service definitions are gate inputs, regardless of their
     # filename. Resolve their owner from the gate declaration, not a DB list.
-    for script in MODULE_GATE.repository_files(repository, "scripts/test/*-gate.sh"):
-        content = (repository / script).read_text(encoding="utf-8")
-        compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
-        if compose and compose.group(1) in files:
-            affected.add(Path(script).name.split("-", 1)[0])
-        inputs = re.search(r"(?m)^# ADDP_T2_INPUT_FILES=([^\n]+)$", content)
-        if inputs and any(MODULE_GATE.gate_input_covers(inputs.group(1).split(), path) for path in files):
-            affected.add(Path(script).name.split("-", 1)[0])
+    if include_t2_inputs:
+        for script in MODULE_GATE.repository_files(repository, "scripts/test/*-gate.sh"):
+            content = (repository / script).read_text(encoding="utf-8")
+            compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
+            if compose and compose.group(1) in files:
+                affected.add(Path(script).name.split("-", 1)[0])
+            inputs = re.search(r"(?m)^# ADDP_T2_INPUT_FILES=([^\n]+)$", content)
+            if inputs and any(MODULE_GATE.gate_input_covers(inputs.group(1).split(), path) for path in files):
+                affected.add(Path(script).name.split("-", 1)[0])
 
     # Native preparation is consumed by the real GDAL owners, not only by
     # platform shell fixtures. Keep the existing module/CI selection shared.
@@ -367,12 +382,13 @@ def affected_modules(repository: Path, files: list[str]) -> list[str]:
         evaluation_match = re.fullmatch(r"evals/([a-z][a-z0-9-]*)-scenarios(?:/.*)?", path)
         if evaluation_match:
             affected.add(evaluation_match.group(1))
-        for module in registered:
-            if re.fullmatch(
-                rf"scripts/test/{re.escape(module)}-.+-gate\.sh",
-                path,
-            ):
-                affected.add(module)
+        if include_t2_inputs:
+            for module in registered:
+                if re.fullmatch(
+                    rf"scripts/test/{re.escape(module)}-.+-gate\.sh",
+                    path,
+                ):
+                    affected.add(module)
 
     if "common" in roots:
         affected.add("common")

@@ -855,11 +855,26 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             with self.subTest(gate=gate):
                 step = next((step for step in steps if f"\n        id: {output}\n" in step), "")
                 self.assertIn("if: ${{ !startsWith(github.ref, 'refs/tags/v') }}", step)
-                self.assertIn(f"run: python3 scripts/ci/select-module-gate.py --module common --t2-gate {gate}", step)
+                self.assertIn(f"\n        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate {gate} --isolated-plugin-inputs\n", step)
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
         self.assertIn("needs.selection.outputs.common == 'true'", jobs["common-rustfs"])
         self.assertIn("needs.selection.outputs.system == 'true'", jobs["system-iam-postgres-verification"])
+        self.assertIn('ADDP_CI_BACKEND_SELECTION: "true"', selection)
+        for output, arguments, consumer in (
+            ("system", "--module system --t2-gate system-iam-postgres", "system-iam-postgres-verification"),
+            ("system_backend", "--module system", "system-cleanup-postgres"),
+            ("rustfs_inputs", "--module common --t2-gate common-rustfs", "common-rustfs"),
+            ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
+            ("kafka", "--module common --t2-gate common-apache-kafka --isolated-plugin-inputs", "common-apache-kafka"),
+        ):
+            with self.subTest(output=output):
+                step = next(step for step in steps if f"\n        id: {output}\n" in step)
+                self.assertIn(f"\n        run: python3 scripts/ci/select-module-gate.py {arguments}\n", step)
+                self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
+                self.assertIn(f"needs.selection.outputs.{output} == 'true'", jobs[consumer])
+        self.assertNotIn("needs.selection.outputs.common", jobs["common-apache-kafka"])
+        self.assertNotIn("needs.selection.outputs.transfer", jobs["common-apache-kafka"])
 
 
 class CommonPostgresExecutionSelectionTest(unittest.TestCase):
