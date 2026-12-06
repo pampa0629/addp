@@ -108,7 +108,11 @@ func ApplyTableItemAttributes(attrs models.JSONMap, tableInfo *datatype.TableInf
 	if attrs == nil {
 		return
 	}
-	SetItem(attrs, "layout", "single")
+	layout := "single"
+	if tableInfo != nil && tableInfo.Native["scope_format"] == datatype.NativeDatasetScope {
+		layout = "whole"
+	}
+	SetItem(attrs, "layout", layout)
 	SetItem(attrs, "data_type", string(datatype.Table))
 	if tableInfo == nil {
 		return

@@ -683,6 +683,11 @@ class TableSessionRuntime::Impl final {
     const TableConnection connection = parse_connection(params);
     ReadSession session;
     session.opened = open_table(connection, true);
+    // A network's node dataset is itself a Point, even when opened by name.
+    const auto parent = session.opened.dataset->dataset->GetParentDataset();
+    if (parent && parent->GetType() == UGC::UGDataset::Network) {
+      throw std::invalid_argument("network nodes cannot be read as an independent table");
+    }
     if (!session.opened.dataset->dataset->GetFieldInfos(session.fields)) {
       throw std::runtime_error("failed to read SuperMap fields; " + last_error_detail());
     }

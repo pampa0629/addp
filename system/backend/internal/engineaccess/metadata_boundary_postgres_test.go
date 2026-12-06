@@ -14,11 +14,13 @@ import (
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -49,6 +51,113 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 		}
 		operator := qualify(issuerRole.ID)
 		actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID, AuthorizationVersion: operator.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
+		t.Run("native dataset grant stays distinct from ordinary table", func(t *testing.T) {
+			tenant := uint(tenantID)
+			engine := models.Engine{Name: "Native dataset", EngineType: "postgresql", TenantID: &tenant, Version: 1, LifecycleState: "active",
+				ConnectionInfo: models.ConnectionInfo{"host": "native-dataset.invalid"}, IdentityKey: models.JSONString(`{"host":"native-dataset.invalid"}`)}
+			if err := db.Table("system.engines").Create(&engine).Error; err != nil {
+				t.Fatal(err)
+			}
+			root := plugin.TabularItemPath(engine.ID, "schema", "survey", "routes")
+			single, err := authorizationfacts.NativeCandidateBinding(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fp := single.ItemFingerprint
+			facts := authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: engine.ID,
+				ItemFingerprint: fp, ItemType: "table", FullName: "survey.routes", BasisState: authorizationfacts.AuthorizationBasisComplete, ObservedAt: time.Now(),
+				Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: root}, BoundaryHash: &single.BoundaryHash}
+			svc := NewService(NewRepository(db), func(*models.Engine) bool { return true }).
+				WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tid uint, key string) (*authorizationfacts.AuthorizationFacts, error) {
+					if tid != tenant || key != fp {
+						t.Fatal("unexpected extra target")
+					}
+					return &facts, nil
+				})).WithIndependentTargetVerifier(independentVerifierFunc(func(context.Context, int64, plugin.EngineCatalogPath) (int64, error) { return engine.Version, nil }))
+			reader := qualify(readerRole.ID)
+			credential := metadataFixtureUserToken(t, db, reader)
+			targets := []plugin.EngineCatalogPath{root}
+			check := func(visible, readable bool) {
+				t.Helper()
+				meta, err := svc.CheckMetaMetadataRead(ctx, credential, shared.SourceMetadataCheckRequest{Targets: targets})
+				if err != nil || len(meta.Targets) != 1 || meta.Targets[0].Visible != visible {
+					t.Fatalf("metadata want %v got %+v %v", visible, meta, err)
+				}
+				got, err := svc.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, svc, credential), credential, SourceReadCheckRequest{Targets: targets})
+				if readable && (err != nil || got == nil) || !readable && !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatalf("read want %v got %+v %v", readable, got, err)
+				}
+			}
+			cmd := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), CatalogPath: root, ItemFingerprint: fp,
+				ExpectedBoundaryHash: single.BoundaryHash, RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessRead,
+				ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Native dataset test"}
+			issue := func() *SourceGrantView {
+				t.Helper()
+				cmd.RequestID = uuid.New()
+				g, err := svc.CreateIndependentGrant(ctx, cmd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return g
+			}
+			revoke := func(g *SourceGrantView) {
+				t.Helper()
+				if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: g.RequestID, Reason: "Withdraw grant"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := issue()
+			check(true, true)
+			facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "whole", Scope: &authorizationfacts.ScopeBoundary{Format: datatype.NativeDatasetScope, RuleVersion: 1, Root: root}}
+			hash, err := facts.ComputeBoundaryHash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.BoundaryHash = &hash
+			check(false, false)
+			cmd.RequestID = uuid.New()
+			if _, err := svc.CreateIndependentGrant(ctx, cmd); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
+				t.Fatalf("stale single digest accepted: %v", err)
+			}
+			revoke(old)
+			cmd.ExpectedBoundaryHash = hash
+			cmd.Action = shared.SourceAccessMetadataRead
+			metaGrant := issue()
+			check(true, false)
+			revoke(metaGrant)
+			cmd.Action = shared.SourceAccessRead
+			whole := issue()
+			if len(whole.ScopeBoundary) == 0 || whole.BoundaryHash != hash {
+				t.Fatal("missing dataset scope")
+			}
+			check(true, true)
+			if _, err := svc.resolveReadBindings(ctx, tenantID, targets); !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("dataset used in raw native read: %v", err)
+			}
+			revoke(whole)
+			check(false, false)
+			// Exercise the database guard independently of the Go wire validator.
+			var row sourceGrant
+			if err := db.Take(&row, "request_id = ?", whole.RequestID).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, mutation := range []string{`{"rule_version":2}`, `{"members":[]}`, `{"root":{}}`} {
+				row.RequestID = uuid.New()
+				if err := db.Raw("SELECT ?::jsonb || ?::jsonb", string(whole.ScopeBoundary), mutation).Row().Scan(&row.ScopeBoundary); err != nil {
+					t.Fatal(err)
+				}
+				var pgErr *pgconn.PgError
+				if err := db.Create(&row).Error; !errors.As(err, &pgErr) || pgErr.ConstraintName != "source_grant_whole_scope" {
+					t.Fatalf("invalid scope %s: %v", mutation, err)
+				}
+			}
+			expiry := time.Now().UTC().Truncate(time.Microsecond).Add(3 * time.Second)
+			cmd.ExpiryMode, cmd.ExpiresAt = shared.SharingExpiryAtTime, &expiry
+			issue()
+			check(true, true)
+			waitForSourceGrantExpiry(t, ctx, db, expiry)
+			check(false, false)
+		})
 		t.Run("exact MinIO Parquet dataset read and revocation", func(t *testing.T) {
 			tenant := uint(tenantID)
 			engine := models.Engine{Name: "MinIO whole Parquet", EngineType: "minio", TenantID: &tenant, Version: 1,

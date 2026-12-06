@@ -1,0 +1,166 @@
+package postgresql_test
+
+import (
+	"crypto/rand"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/postgresql"
+	supermap "github.com/addp/common/engine/plugins/supermap_workflow"
+)
+
+func TestIntegrationPostgresCatalogPreciseReadOnlySDXNetwork(t *testing.T) {
+	db, pg, info := postgresql.OpenPostgresPrepareIntegration(t, false)
+	defer db.Close()
+	ctx := t.Context()
+	role := fmt.Sprintf("sdx_reader_%d", time.Now().UnixNano())
+	password := rand.Text()
+	// The SDK requires the fixed schema. Create all objects atomically and never
+	// adopt (or clean up) a workspace already present in the test database.
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA sdx;
+CREATE ROLE "%[1]s" LOGIN PASSWORD '%[2]s';
+CREATE TABLE sdx.smregister(smdatasetid integer PRIMARY KEY, smparentid integer, smdatasettype integer, smtablename text);
+CREATE TABLE sdx.smfieldinfo(id integer);
+CREATE TABLE sdx.smdatasourceinfo(id integer);
+CREATE TABLE sdx.roadgraph(id integer);
+CREATE TABLE sdx.vertices(id integer);
+CREATE TABLE sdx."Vertices"(id integer);
+CREATE TABLE sdx.roadgraph_node(id integer);
+CREATE TABLE sdx.hidden(id integer);
+CREATE SCHEMA "%[1]s";
+CREATE TABLE "%[1]s".vertices(id integer);
+INSERT INTO sdx.smregister VALUES (1,0,4,'RoadGraph'),(2,1,1,'Vertices'),(3,0,1,'RoadGraph_Node'),(4,5,1,'Hidden'),(5,0,4,'OtherGraph');
+GRANT USAGE ON SCHEMA sdx,"%[1]s" TO "%[1]s";
+GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgraph,sdx.vertices,sdx."Vertices",sdx.roadgraph_node,"%[1]s".vertices TO "%[1]s"`, role, password)); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := db.Exec(`DROP SCHEMA sdx CASCADE; DROP SCHEMA "` + role + `" CASCADE; DROP ROLE "` + role + `"`); err != nil {
+			t.Error(err)
+		}
+		var remains bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT FROM pg_roles WHERE rolname=$1) OR to_regnamespace('sdx') IS NOT NULL OR to_regnamespace($1) IS NOT NULL`, role).Scan(&remains); err != nil || remains {
+			t.Errorf("SDX cleanup: remains=%t err=%v", remains, err)
+		}
+	}()
+	info["user"], info["password"] = role, password
+	provider, err := supermap.NewSDXPostgreSQLTableProvider(plugin.NewHTTPWorkflowRuntimeProvider("supermap_workflow", "SuperMap Workflow"), plugin.ConnectionInfo{"host": "127.0.0.1", "port": 8103, "protocol": "http"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = 970004
+	defer plugin.ClosePool(id)
+	root := plugin.EngineCatalogRootPath(pg.EngineCatalogModel(), id)
+	schemas, err := provider.ListChildren(ctx, info, root, plugin.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(schemas, func(e plugin.EngineCatalogEntry) bool { return e.Name == "sdx" })
+	if i < 0 || schemas[i].LeafCount == nil {
+		t.Fatal("missing SDX count")
+	}
+	if got := *schemas[i].LeafCount; got != 3 {
+		t.Errorf("SDX leaf count %d, want 3", got)
+	}
+	entries, err := provider.ListChildren(ctx, info, schemas[i].Path, plugin.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name)
+		if (entry.Table.Native["scope_format"] == datatype.NativeDatasetScope) != (entry.Name == "roadgraph") {
+			t.Errorf("unexpected network scope for %q", entry.Name)
+		}
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"Vertices", "roadgraph", "roadgraph_node"}) {
+		t.Errorf("SDX catalog %q", names)
+	}
+	child := plugin.TabularItemPath(id, "schema", "sdx", "vertices")
+	if _, err = provider.ResolvePath(ctx, info, child); !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
+		t.Errorf("independent network child: %v", err)
+	}
+	if _, err = pg.ResolvePath(ctx, info, child); err != nil {
+		t.Errorf("native PG resolution changed: %v", err)
+	}
+	for _, target := range [][2]string{{"sdx", "roadgraph"}, {"sdx", "roadgraph_node"}, {"sdx", "Vertices"}, {role, "vertices"}} {
+		entry, err := provider.ResolvePath(ctx, info, plugin.TabularItemPath(id, "schema", target[0], target[1]))
+		if err != nil || entry.Name != target[1] {
+			t.Errorf("resolve %v: entry=%v err=%v", target, entry, err)
+		}
+	}
+
+	main := plugin.TabularItemPath(id, "schema", "sdx", "roadgraph")
+	other := plugin.TabularItemPath(id, "schema", "sdx", "roadgraph_node")
+	check := func(target plugin.EngineCatalogPath, present, dataset bool) {
+		t.Helper()
+		entry, err := provider.ResolvePath(ctx, info, target)
+		if !present {
+			if !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
+				t.Fatalf("unproven member or main: %+v %v", entry, err)
+			}
+			return
+		}
+		if err != nil || entry.Table == nil || (entry.Table.Native["scope_format"] == datatype.NativeDatasetScope) != dataset {
+			t.Fatalf("resolve %v: %+v %v", target, entry, err)
+		}
+	}
+	change := func(sql string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(main, true, true)
+	change(`ALTER TABLE sdx.vertices RENAME TO vertices_detached;
+        CREATE VIEW sdx.vertices AS SELECT 1 AS id;
+        GRANT SELECT ON sdx.vertices TO "` + role + `"`)
+	check(main, false, false)
+	entries, err = provider.ListChildren(ctx, info, schemas[i].Path, plugin.ListOptions{})
+	if err != nil || slices.ContainsFunc(entries, func(e plugin.EngineCatalogEntry) bool { return e.Name == "vertices" || e.Name == "roadgraph" }) {
+		t.Fatalf("registered name replaced by view: %v %v", entries, err)
+	}
+	change(`DROP VIEW sdx.vertices; ALTER TABLE sdx.vertices_detached RENAME TO vertices`)
+	change(`UPDATE sdx.smregister SET smparentid=CASE smdatasetid WHEN 2 THEN 0 ELSE 1 END WHERE smdatasetid IN (2,3)`)
+	check(main, true, true)
+	check(child, true, false)
+	check(other, false, false)
+	change(`REVOKE SELECT ON sdx.roadgraph_node FROM "` + role + `"`)
+	check(main, false, false)
+	check(child, true, false)
+	change(`GRANT SELECT ON sdx.roadgraph_node TO "` + role + `"; UPDATE sdx.smregister SET smparentid=1 WHERE smdatasetid=2`)
+	check(main, false, false)
+	check(other, false, false)
+	change(`UPDATE sdx.smregister SET smparentid=0 WHERE smdatasetid IN (2,3)`)
+	check(main, false, false)
+	change(`UPDATE sdx.smregister SET smparentid=1 WHERE smdatasetid=2;
+		INSERT INTO sdx.smregister VALUES(6,0,1,'VERTICES')`)
+	check(main, false, false)
+	change(`DELETE FROM sdx.smregister WHERE smdatasetid=6`)
+	check(main, true, true)
+	if _, err := db.ExecContext(ctx, `REVOKE SELECT ON sdx.smregister FROM "`+role+`"`); err != nil {
+		t.Fatal(err)
+	}
+	schemas, err = provider.ListChildren(ctx, info, root, plugin.ListOptions{})
+	if err != nil {
+		t.Fatalf("unreadable registry blocked other schemas: %v", err)
+	}
+	i = slices.IndexFunc(schemas, func(e plugin.EngineCatalogEntry) bool { return e.Name == "sdx" })
+	if i < 0 || schemas[i].LeafCount != nil {
+		t.Fatal("must not expose physical count without registry access")
+	}
+	if _, err = provider.ListChildren(ctx, info, schemas[i].Path, plugin.ListOptions{}); !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorUnavailable) {
+		t.Errorf("enumerate without registry: %v", err)
+	}
+	if _, err = provider.ResolvePath(ctx, info, child); !plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorUnavailable) {
+		t.Errorf("resolve without registry: %v", err)
+	}
+	if _, err = provider.ResolvePath(ctx, info, plugin.TabularItemPath(id, "schema", role, "vertices")); err != nil {
+		t.Errorf("independent table outside workspace: %v", err)
+	}
+}
