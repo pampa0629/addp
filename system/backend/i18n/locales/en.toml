@@ -634,3 +634,6 @@ other = "The current CDC source grant or task binding is no longer valid"
 
 [system.cdc_source.unavailable]
 other = "CDC source authorization could not be verified"
+
+[system.engine_access.trino_source_binding_stale]
+other = "A registered Trino source has changed"

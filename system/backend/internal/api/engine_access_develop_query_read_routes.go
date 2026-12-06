@@ -40,6 +40,7 @@ func RegisterDevelopQueryReadRoutes(api *gin.RouterGroup, runtime *IAMRuntime, h
 // Check godoc
 // @Summary 核验 Develop 查询的当前来源读取授权 | Observe current Develop query source read authorization
 // @Description 仅 addp-develop Tenant Service，支持 PostgreSQL、GaussDB、MySQL 和 TiDB 原生只读查询，以及 Spark 的 PostgreSQL／MySQL 联邦只读查询。Provider 提供同次实际执行的完整来源，System 独立读取 Meta 正式身份后最终重核原用户、功能权限及全部当前 Grant。异步查询绑定原 EA 和当前执行租约；样例试读仅接收同次同步原用户凭据，不持久化或记录凭据。不签发 Grant、不返回连接、不授予可复用 Allow | Only addp-develop Tenant Service for native, read-only PostgreSQL, GaussDB, MySQL and TiDB queries and Spark federated PostgreSQL/MySQL reads. Provider facts bind the actual execution. System resolves Meta facts before finally rechecking the original user, functions and all current Grants. Async queries require the original EA and current execution lease; sample reads use only the synchronous original user credential, never persisted or logged. No Grants, connections or reusable Allow are issued
+// @Description Trino 已授权表的来源登记版本不再匹配时，返回 409 trino_source_binding_stale；连接身份仍须匹配 | Trino returns 409 trino_source_binding_stale for authorized tables whose registered source version no longer matches; connection identity must still match
 // @Description PostgreSQL 交互 Notebook 使用原会话派生执行授权及匹配的会话 ID，复核会话、令牌族和当前全部来源 | PostgreSQL interactive Notebook reads bind the derived execution authorization and matching session ID and recheck the session, token family and all current sources
 // @Tags 源数据读取检查 | Source Data Read Checks
 // @Accept json

@@ -12,6 +12,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	commonauth "github.com/addp/common/authorization"
+	"github.com/addp/common/client"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	requestidmiddleware "github.com/addp/common/middleware/requestid"
 	sysi18n "github.com/addp/system/i18n"
@@ -568,6 +569,11 @@ func respondIAMError(c *gin.Context, err error) {
 		status = http.StatusServiceUnavailable
 		messageID = sysi18n.MsgAuthorizationFactsUnavailable
 		code := "authorization_facts_unavailable"
+		errorCode = &code
+	case errors.Is(err, client.ErrTrinoSourceBindingStale):
+		status = http.StatusConflict
+		messageID = sysi18n.MsgTrinoSourceBindingStale
+		code := client.TrinoSourceBindingStaleCode
 		errorCode = &code
 	case errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged):
 		status = http.StatusConflict
