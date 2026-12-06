@@ -1319,7 +1319,12 @@ for phase,at in [('published','0.01'),('control_before_enum','1.02'),('enumerate
 
     def test_ci_requires_every_isolated_metrics_case_and_preserves_budget(self):
         workflow = (ROOT / '.github/workflows/release-and-t2-gates.yml').read_text()
+        selection = re.search(r'^  selection:\n(.*?)(?=^  \S|\Z)', workflow, re.M | re.S).group(1)
+        self.assertIn('monitor_metrics: ${{ steps.monitor_metrics.outputs.run }}', selection)
+        step = selection.split('id: monitor_metrics\n', 1)[1].split('\n      - name:', 1)[0]
+        self.assertIn('run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-metrics', step)
         cases = re.search(r'^  monitor-metrics-cases:\n(.*?)(?=^  \S|\Z)', workflow, re.M | re.S).group(1)
+        self.assertIn("if: needs.selection.outputs.monitor_metrics == 'true'", cases)
         self.assertIn('fail-fast: false', cases)
         self.assertIn('case: [postgres-source, directory-publication, http-quality, process-alerts, host-resources, filesystem-alerts, cgroup-source, target-budget, block-capacity, node-recovery, cdc-native]', cases)
         self.assertIn('timeout-minutes: 20', cases)
@@ -1328,7 +1333,12 @@ for phase,at in [('published','0.01'),('control_before_enum','1.02'),('enumerate
         result = re.search(r'^  monitor-metrics:\n(.*?)(?=^  \S|\Z)', workflow, re.M | re.S).group(1)
         self.assertIn('name: Monitor metrics infrastructure\n', result)
         self.assertIn('needs: [selection, monitor-metrics-cases]', result)
-        self.assertIn("if: always() && needs.selection.result != 'skipped'", result)
+        condition = " ".join(result.split('    if: >-', 1)[1].split('    runs-on:', 1)[0].split())
+        self.assertEqual(condition, "always() && needs.selection.result != 'skipped' "
+                         "&& !(needs.selection.result == 'success' && needs.selection.outputs.monitor_metrics == 'false' "
+                         "&& needs.monitor-metrics-cases.result == 'skipped')")
+        self.assertIn('METRICS_SELECTED: ${{ needs.selection.outputs.monitor_metrics }}', result)
+        self.assertIn('selected: ${{ needs.selection.outputs.monitor_metrics }}', result)
         self.assertIn('METRICS_CASES_RESULT: ${{ needs.monitor-metrics-cases.result }}', result)
         self.assertIn('bash scripts/ci/report-selected-gate.sh', result)
         for selected, selection, verification in [('true', 'success', 'success'), ('true', 'success', 'failure'),
