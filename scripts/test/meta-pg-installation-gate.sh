@@ -163,9 +163,14 @@ SQL
 grep -q '^--- PASS: TestSystemRuntimeHeartbeatRetention ' "$work/retention.log"
 dba -c 'TRUNCATE public.ddl_seen'
 restart_status=0
-python3 "$root/scripts/test/meta-database-restart-contract.py" "$work" postgres || restart_status=$?
-[[ "$(dba -c 'SELECT count(*) FROM public.ddl_seen')" == 0 ]]
-[[ "$(dba -c "SELECT count(*) FROM common.background_runtime_heartbeats WHERE module='meta' AND runtime_name='scan' AND stopped_at IS NOT NULL")" == 2 ]]
+PGPASSWORD="$POSTGRES_PASSWORD" python3 "$root/scripts/test/meta-database-restart-contract.py" "$work" postgres \
+    docker exec -i -e PGPASSWORD "$name" psql -h127.0.0.1 -U postgres -d addp_test -X -qAt -v ON_ERROR_STOP=1 \
+    || restart_status=$?
+runtime_ddl=$(dba -c 'SELECT count(*) FROM public.ddl_seen')
+stopped_heartbeats=$(dba -c "SELECT count(*) FROM common.background_runtime_heartbeats WHERE module='meta' AND runtime_name='scan' AND stopped_at IS NOT NULL")
+echo "PG Meta restart: runtime DDL=$runtime_ddl (expected 0), stopped heartbeats=$stopped_heartbeats (expected 2)"
+test "$runtime_ddl" = 0
+test "$stopped_heartbeats" = 2
 echo 'PG: no successful schema change during two runtime starts and stops'
 test "$restart_status" = 0
 dba -c 'DELETE FROM meta.startup_schema_revision'

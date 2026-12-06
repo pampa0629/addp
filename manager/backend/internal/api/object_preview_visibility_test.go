@@ -70,11 +70,15 @@ func (p *objectVisibilityProvider) Preview(context.Context, *preview.PreviewRequ
 }
 
 func TestObjectPreviewVisibilityAndFinalRecheck(t *testing.T) {
-	for _, kind := range []string{"nfs", "rustfs", "minio"} {
-		t.Run(kind, func(t *testing.T) { exerciseObjectPreviewVisibilityAndFinalRecheck(t, kind) })
+	for _, fixture := range []struct{ kind, format string }{
+		{"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"rustfs", "tiff"}, {"minio", "parquet"},
+	} {
+		t.Run(fixture.kind+"/"+fixture.format, func(t *testing.T) {
+			exerciseObjectPreviewVisibilityAndFinalRecheck(t, fixture.kind, fixture.format)
+		})
 	}
 }
-func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
+func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format string) {
 	// Formal resolver and HTTP owner; only System observations and Provider I/O
 	// are fixtures. No running service or real authorization is mutated.
 	previous, previousErr := plugin.Get(kind)
@@ -131,6 +135,12 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 				itemType = "object"
 			}
 			fullName, name := "images/private.tif", "private.tif"
+			if format == "kml" || format == "kmz" {
+				name = "private." + format
+				fullName = "maps/" + name
+				attributes["item"] = map[string]interface{}{"data_type": "container", "format": format, "layout": "single"}
+				attributes["storage"] = map[string]interface{}{"physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
+			}
 			if kind == "minio" {
 				itemType, fullName, name = "object", "samples/data/private.parquet", "private.parquet"
 				attributes["item"] = map[string]interface{}{"data_type": "table", "format": "parquet", "layout": "single"}
@@ -165,7 +175,13 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind string) {
 			if tc.badLocator {
 				locatorPath = "samples/data/neighbor.parquet"
 			}
-			req := httptest.NewRequest("GET", "/preview?locator="+urlQueryEscape("addp://engine/9/path/"+locatorPath+"?type="+itemType+"&item_id=1"), nil)
+			query := "/preview?locator=" + urlQueryEscape("addp://engine/9/path/"+locatorPath+"?type="+itemType+"&item_id=1")
+			if (format == "kml" || format == "kmz") && tc.reads == 0 {
+				// A saved layer URL must still check the parent Grant before
+				// selecting GeoPython or opening another page.
+				query += "&child_name=sites&page=2"
+			}
+			req := httptest.NewRequest("GET", query, nil)
 			req.Header.Set("Authorization", "Bearer addp_at_original_user")
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, req)

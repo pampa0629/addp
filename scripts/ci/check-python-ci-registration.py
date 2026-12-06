@@ -203,17 +203,19 @@ def validate_registration(repository: Path) -> list[str]:
         platform_jobs = [job for job in jobs if platform_check.search(job)]
         for manifest, owner_setup in fastapi_environments:
             for job in platform_jobs or [""]:
-                gate = platform_check.search(job)
+                steps = workflow_steps(job)
+                gate = next(((start, step) for start, step in steps if platform_check.search(step)), None)
                 if not any(
-                    gate and start < gate.start()
+                    gate and start < gate[0]
                     and PYTHON_GATE_ACTION in step
-                    and not re.search(r"(?m)^\s+if:", step)
+                    and step_setting(step, "if") == step_setting(gate[1], "if")
+                    and not re.search(r"(?m)^\s+continue-on-error:", step)
                     and step_setting(step, "venv-path") == str(Path(manifest).parent / "venv")
                     and step_setting(step, "requirements-file") == manifest
                     and step_setting(step, "python-version") == step_setting(owner_setup, "python-version")
-                    for start, step in workflow_steps(job)
+                    for start, step in steps
                 ):
-                    errors.append(f"{Path(manifest).parent}/openapi.json: platform Swagger checks require the unconditional owner Python environment before make test-platform-checks")
+                    errors.append(f"{Path(manifest).parent}/openapi.json: platform Swagger checks require the owner Python environment in the same scope before make test-platform-checks")
     return errors
 
 
