@@ -312,7 +312,7 @@ async function observeGeoParquetMetadata(page, api, sample) {
   }
 }
 
-async function observeParquetDataset(page, dir) {
+async function observeParquetDataset(page, api, dir) {
   fixtureCommand(dir, 'prepare-parquet-dataset')
   const sample = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-case.json')))
   if (sample.grant_http !== 201) return { ...sample, result: 'failed', stage: 'grant' }
@@ -328,27 +328,60 @@ async function observeParquetDataset(page, dir) {
     await action()
     return response
   }
-  async function readPage(reply, number, count) {
+  async function readPage(reply, number, count, hasMore) {
     const result = await json(reply, `Parquet dataset page ${number}`)
     expect(result.metadata).toMatchObject({
       item_id: sample.item_id, item_fingerprint: sample.fingerprint, full_name: sample.full_name
     })
-    expect(result.data).toMatchObject({ mode: 'table', page: number, page_size: 20, total: 24 })
+    expect(result.data).toMatchObject({ mode: 'table', page: number, page_size: 20, total: null, has_more: hasMore })
     expect(result.data.rows).toHaveLength(count)
     await expect(body.getByRole('cell', { name: result.data.rows[0].station, exact: true })).toBeVisible()
     return result.data.rows.map(({ station, day }) => ({ station, day }))
   }
   const first = await observePage(1, () => page.goto('/manager/data-explorer?locator=' + encodeURIComponent(sample.locator)))
-  const firstRows = await readPage(first, 1, 20)
+  const firstRows = await readPage(first, 1, 20, true)
   expect([...new Set(firstRows.map(row => row.day))].sort()).toEqual(['2026-12-01', '2026-12-02'])
   const next = await observePage(2, () => nextButton.click())
-  const nextRows = await readPage(next, 2, 4)
+  const nextRows = await readPage(next, 2, 4, false)
   const expected = ['first', 'second'].flatMap((part, n) => Array.from({ length: 12 }, (_, i) => ({
     station: `sample-${part}-${String(i + 1).padStart(2, '0')}`, day: `2026-12-0${n + 1}`
   })))
   expect([...firstRows, ...nextRows].sort((a, b) => a.station.localeCompare(b.station))).toEqual(expected)
   const back = await observePage(1, () => previousButton.click())
-  expect(await readPage(back, 1, 20)).toEqual(firstRows)
+  expect(await readPage(back, 1, 20, true)).toEqual(firstRows)
+
+  fixtureCommand(dir, 'append-parquet-dataset')
+  const append = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-append.json')))
+  expect(append).toMatchObject({
+    grant: sample.grant, item_id: sample.item_id, fingerprint: sample.fingerprint, scanned_at: sample.scanned_at, system_read_http: 200
+  })
+  const appendedSecond = await observePage(2, () => nextButton.click())
+  const appendedSecondRows = await readPage(appendedSecond, 2, 20, true)
+  const appendedThird = await observePage(3, () => nextButton.click())
+  const appendedThirdRows = await readPage(appendedThird, 3, 4, false)
+  const newRows = Array.from({ length: 20 }, (_, i) => ({ station: `sample-third-${String(i + 1).padStart(2, '0')}`, day: '2026-12-03' }))
+  expect([...firstRows, ...appendedSecondRows, ...appendedThirdRows].sort((a, b) => a.station.localeCompare(b.station)))
+    .toEqual([...expected, ...newRows])
+  expect(appendedThirdRows.every(row => row.day === '2026-12-03')).toBe(true)
+
+  const neighborPath = '/api/v1/manager/preview'
+  const neighborParams = { locator: sample.neighbor_locator, page: 1, page_size: 20 }
+  const neighborDenied = await api.get(neighborPath, { params: neighborParams })
+  expect(neighborDenied.status()).toBe(404)
+  expect((await neighborDenied.json()).data?.rows).toBeUndefined()
+  fixtureCommand(dir, 'grant-dataset-neighbor')
+  const neighborGrant = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-neighbor.json')))
+  expect(neighborGrant.grant).not.toBe(sample.grant)
+  const neighborAllowed = await api.get(neighborPath, { params: neighborParams })
+  const neighborContent = await json(neighborAllowed, 'separately granted neighboring file')
+  expect(neighborContent.metadata).toMatchObject({ full_name: neighborGrant.full_name, item_fingerprint: neighborGrant.fingerprint })
+  expect(neighborContent.metadata.item_id).not.toBe(sample.item_id)
+  expect(neighborContent.data.rows.map(row => row.station)).toEqual(['sample-customers'])
+
+  const expandedBack = await observePage(2, () => previousButton.click())
+  expect(await readPage(expandedBack, 2, 20, true)).toEqual(appendedSecondRows)
+  const expandedFirst = await observePage(1, () => previousButton.click())
+  expect(await readPage(expandedFirst, 1, 20, true)).toEqual(firstRows)
 
   fixtureCommand(dir, 'revoke-parquet-dataset')
   const transition = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-revocation.json')))
@@ -359,7 +392,10 @@ async function observeParquetDataset(page, dir) {
   return {
     ...sample, ...transition, result: rejected ? 'passed' : 'failed', stage: 'next_page_after_revoke',
     first_page_http: first.status(), first_page_rows: firstRows, next_page_http: next.status(), next_page_rows: nextRows,
-    denied_next_page_http: denied.status(), same_page_request: true
+    denied_next_page_http: denied.status(), same_page_request: true,
+    append: { ...append, second_page_http: appendedSecond.status(), second_page_rows: appendedSecondRows,
+      third_page_http: appendedThird.status(), third_page_rows: appendedThirdRows },
+    neighbor: { ...neighborGrant, before_grant_http: neighborDenied.status(), after_grant_http: neighborAllowed.status() }
   }
 }
 
@@ -558,7 +594,7 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)
     const geoParquetTicket = await observeGeoParquetTicket(page, api, dir)
-    const dataset = await observeParquetDataset(page, dir)
+    const dataset = await observeParquetDataset(page, api, dir)
     const evidence = resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json')
     const receipt = {
       geoparquet_ticket: geoParquetTicket, parquet_dataset: dataset, warehouse_binding: warehouseBinding,

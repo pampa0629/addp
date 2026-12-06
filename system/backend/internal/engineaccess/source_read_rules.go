@@ -242,9 +242,19 @@ func (r *Repository) queryCurrentSourceRules(ctx context.Context, request source
 		timing.queryCount++
 		timing.started = time.Now()
 	}
-	if err := r.db.WithContext(ctx).Raw(query, request.TenantID,
+	lineage := lineageTiming(ctx)
+	var started time.Time
+	if lineage != nil {
+		lineage.ruleQueries++
+		started = time.Now()
+	}
+	err = r.db.WithContext(ctx).Raw(query, request.TenantID,
 		request.Source.PrincipalID, request.Source.MembershipID, request.Source.AuthorizationVersion,
-		string(batch), request.NodeFirst).Scan(&rows).Error; err != nil {
+		string(batch), request.NodeFirst).Scan(&rows).Error
+	if lineage != nil {
+		lineage.ruleSQL += time.Since(started)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if timing != nil && len(rows) > 0 {

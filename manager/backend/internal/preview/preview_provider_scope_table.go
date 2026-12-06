@@ -50,6 +50,10 @@ func (p *ScopeTablePreviewProvider) Preview(ctx context.Context, req *PreviewReq
 
 	offset := int64((page - 1) * pageSize)
 	limit := int64(pageSize)
+	liveDataset := req.parquetDatasetRoot != nil
+	if liveDataset {
+		limit++
+	}
 
 	scopeSampleReader, err := format.GetScopeTableSampleReader(formatType)
 	if err != nil {
@@ -91,9 +95,17 @@ func (p *ScopeTablePreviewProvider) Preview(ctx context.Context, req *PreviewReq
 
 	// 构建列名和列元数据
 	fields := tableInfo.Fields
-	total := int64(len(rows))
-	if tableInfo.RowCount != nil {
-		total = *tableInfo.RowCount
+	var total *int
+	hasMore := liveDataset && len(rows) > pageSize
+	if hasMore {
+		rows = rows[:pageSize]
+	}
+	if !liveDataset {
+		count := int64(len(rows))
+		if tableInfo.RowCount != nil {
+			count = *tableInfo.RowCount
+		}
+		total = models.ExactPreviewTotal(int(count))
 	}
 	columns := make([]string, 0, len(fields))
 	columnMeta := make([]models.ColumnMetadata, 0, len(fields))
@@ -114,7 +126,8 @@ func (p *ScopeTablePreviewProvider) Preview(ctx context.Context, req *PreviewReq
 		Rows:           rows,
 		Page:           page,
 		PageSize:       pageSize,
-		Total:          models.ExactPreviewTotal(int(total)),
+		Total:          total,
+		HasMore:        hasMore,
 	}, nil
 }
 

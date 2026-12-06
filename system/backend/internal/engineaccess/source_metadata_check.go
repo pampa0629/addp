@@ -56,6 +56,10 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 		}
 		return auth.ResolveUserAccessToken(ctx, credential)
 	}
+	timing := lineageTiming(ctx)
+	if timing != nil {
+		timing.activeAuth = &timing.preMeta
+	}
 	tenant, err := s.repository.resolveSourceCredentialTenant(ctx, resolve, qualify)
 	if err != nil {
 		return nil, err
@@ -96,6 +100,9 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 		knownPaths = append(knownPaths, path)
 		bindings = append(bindings, resolved[index])
 		positions = append(positions, index)
+	}
+	if timing != nil {
+		timing.activeAuth = &timing.final
 	}
 	if len(knownPaths) == 0 {
 		currentTenant, err := s.repository.resolveSourceCredentialTenant(ctx, resolve, qualify)

@@ -1,4 +1,4 @@
-"""Verify IAM through the actual System listener on the disposable OceanBase network."""
+"""Verify IAM through the actual Gateway listener on the disposable OceanBase network."""
 import base64
 import json
 import os
@@ -16,12 +16,12 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = runpy.run_path(str(ROOT / "system/backend/cmd/iam-bootstrap/testdata/mysql_cli.py"))
 
 
-class System:
+class SystemAPI:
     def __init__(self, container):
         self.container = container
 
     def call(self, stage, method, path, expected, *, data=None, form=None, token=None):
-        url = f"http://127.0.0.1:8180/api/v1/system{path}"
+        url = f"http://127.0.0.1:8000/api/v1/system{path}"
         lines = [f"url = {json.dumps(url)}", f'request = "{method}"',
                  'write-out = "\\n%{http_code}"', 'max-time = 25']
         if token:
@@ -41,7 +41,7 @@ class System:
             decoded = json.loads(body) if body else {}
         except ValueError as error:
             raise RuntimeError(f"{stage}: HTTP {status} did not return JSON") from error
-        result = {"stage": stage, "http": int(status)}
+        result = {"stage": stage, "http": int(status), "ingress": "gateway"}
         if isinstance(decoded, dict):
             error = decoded.get("error_code") or decoded.get("error")
             if isinstance(error, str) and re.fullmatch("[a-zA-Z0-9_]+", error):
@@ -112,19 +112,31 @@ def verify(work, system):
     browser = system.login("oceanbase-tenant-admin", member_password)
     oauth = system.device_token(browser)
     context = system.call("issued-token-context", "GET", "/auth/context", 200, token=oauth)
-    if context["principal"]["id"] != member["id"] or context["context"]["tenant_id"] != tenant["id"]:
-        raise RuntimeError("OAuth token belongs to an unexpected subject")
+    if (context["principal"]["id"] != member["id"] or context["context"]["tenant_id"] != tenant["id"]
+            or context["context"]["tenant_membership_id"] != membership_id
+            or context["token"]["type"] != "oauth_access_token" or context["client"]["client_id"] != "addp-cli"):
+        raise RuntimeError("OAuth token belongs to an unexpected subject or client")
     grants = context["authorization"]["role_assignments"]
     if not any(grant["assignment_id"] == read_assignment["id"] and "system.engine.read" in grant["permissions"]
                for grant in grants):
         raise RuntimeError("issued OAuth token did not have the additional role")
+    system.call("gateway-authorized-engine-types", "GET", "/engine-types", 200, token=oauth)
     revoked = system.call("revoke-additional-role", "POST", f"/tenant/role_assignments/{read_assignment['id']}/revoke",
                           200, token=browser, data={"reason": "Disposable revocation acceptance"})
     if revoked["status"] != "revoked":
         raise RuntimeError("role revocation was not committed")
+    system.call("gateway-old-oauth-engine-types", "GET", "/engine-types", 401, token=oauth)
     system.call("old-oauth-token-after-role-revoke", "GET", "/auth/context", 401, token=oauth)
     fresh = system.login("oceanbase-tenant-admin", member_password)
-    fresh_context = system.call("new-token-context", "GET", "/auth/context", 200, token=fresh)
+    fresh_oauth = system.device_token(fresh)
+    if fresh_oauth == oauth:
+        raise RuntimeError("OAuth returned the revoked token")
+    system.call("gateway-new-oauth-engine-types", "GET", "/engine-types", 403, token=fresh_oauth)
+    fresh_context = system.call("new-token-context", "GET", "/auth/context", 200, token=fresh_oauth)
+    if (fresh_context["principal"] != context["principal"] or fresh_context["context"] != context["context"]
+            or fresh_context["token"]["type"] != "oauth_access_token"
+            or fresh_context["client"]["client_id"] != context["client"]["client_id"]):
+        raise RuntimeError("fresh OAuth token does not represent the original subject, tenant and client")
     old_version = int(context["authorization"]["authorization_version"])
     new_version = int(fresh_context["authorization"]["authorization_version"])
     if new_version != old_version + 1:
@@ -149,7 +161,7 @@ def main():
         (work / "oauth-test-administrators.json").write_text(json.dumps(admins))
         print(json.dumps({"stage": "offline-bootstrap", "result": "passed", "administrators": len(admins)}))
     elif stage == "http":
-        verify(work, System(sys.argv[3]))
+        verify(work, SystemAPI(sys.argv[3]))
     else:
         raise ValueError("unknown acceptance stage")
 

@@ -14,6 +14,8 @@ import (
 	"github.com/addp/common/buildinfo"
 	commonConfig "github.com/addp/common/config"
 	"github.com/addp/common/dbbridge"
+	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/trino"
 	"github.com/addp/common/httptrace"
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/logger"
@@ -75,6 +77,14 @@ func main() {
 
 	// 加载配置
 	cfg := config.Load()
+	if cfg.TrinoProbeCAFile != "" {
+		trinoPlugin, err := trino.NewWithProbeCA(cfg.TrinoProbeCAFile)
+		if err != nil {
+			logger.L().Error("加载 System Trino 探测 CA 失败", "error", err)
+			os.Exit(1)
+		}
+		engineplugin.Register(trinoPlugin)
+	}
 
 	// 检查端口是否可用
 	if err := commonConfig.CheckPortAvailable(cfg.ServerAddr); err != nil {

@@ -102,8 +102,8 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 		filepath.Join(approval, "client-ca.crt"): pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: coordinator.Certificate().Raw}),
 		filepath.Join(dir, "coordinator.json"):   fmt.Appendf(nil, `{"endpoint":%q,"certificate_sha256":"%x"}`, coordinator.URL, sha256.Sum256(coordinator.Certificate().Raw)),
 		filepath.Join(dir, "sources.json"): []byte(`[
-			{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"pg","port":5432,"database":"db","user":"reader"},
-			{"catalog":"customers_mysql","engine_id":12,"version":3,"engine_type":"mysql","host":"mysql","port":3306,"database":"db","user":"reader"}
+			{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5432,"database":"db","user":"reader","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"},
+			{"catalog":"customers_mysql","engine_id":12,"version":3,"engine_type":"mysql","host":"mysql","port":3306,"database":"db","user":"reader","jdbc_host":"mysql","jdbc_user":"trino_reader"}
 		]`),
 	} {
 		if err := os.WriteFile(path, data, 0o600); err != nil {

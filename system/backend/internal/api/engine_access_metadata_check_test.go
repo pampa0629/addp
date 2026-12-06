@@ -256,7 +256,12 @@ func (f *metadataCheckFixture) CheckMetaLineageRead(ctx context.Context, credent
 }
 
 func TestLineageMetadataCheckUsesLineagePermissionWithoutDelegation(t *testing.T) {
-	target := plugin.TabularItemPath(12, "schema", "public", "C")
+	var logs bytes.Buffer
+	logger.Init(logger.Options{Writer: &logs})
+	t.Cleanup(func() { logger.Init(logger.Options{}) })
+	const targetName = "private_lineage_fixture"
+	const credentialValue = "addp_at_test"
+	target := plugin.TabularItemPath(12, "schema", "public", targetName)
 	body, _ := json.Marshal(authorization.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{target}})
 	for _, tc := range []struct {
 		name, token, permission string
@@ -289,13 +294,14 @@ func TestLineageMetadataCheckUsesLineagePermissionWithoutDelegation(t *testing.T
 				t.Fatal(err)
 			}
 			fixture := &metadataCheckFixture{}
-			router := gin.New()
+			router := modulelifecycle.NewRouter()
 			if err := RegisterEngineAccessMetadataCheckRoutes(router.Group("/api/v1/system"), &IAMRuntime{Authentication: authentication, UserAccessCredential: credential}, &EngineAccessMetadataCheckHandler{service: fixture}); err != nil {
 				t.Fatal(err)
 			}
 			req := httptest.NewRequest("POST", "/api/v1/system/engine-access/metadata-checks/meta-lineage", strings.NewReader(string(body)))
-			req.Header.Set("Authorization", "Bearer addp_at_test")
+			req.Header.Set("Authorization", "Bearer "+credentialValue)
 			response := httptest.NewRecorder()
+			logs.Reset()
 			router.ServeHTTP(response, req)
 			if response.Code != tc.status {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
@@ -306,6 +312,30 @@ func TestLineageMetadataCheckUsesLineagePermissionWithoutDelegation(t *testing.T
 			}
 			if fixture.calls != expected {
 				t.Fatalf("authority called %d times", fixture.calls)
+			}
+			var completion struct {
+				Message     string                      `json:"msg"`
+				RequestID   string                      `json:"request_id"`
+				Diagnostics map[string]map[string]int64 `json:"diagnostics"`
+			}
+			entry := runtimelog.Normalize(runtimelog.Options{Module: "system", Role: "backend", InstanceID: "fixture"}, "stdout", logs.Bytes(), 1, false)
+			if err := json.Unmarshal([]byte(entry.Message), &completion); err != nil || completion.Message != "http.request.completed" ||
+				completion.RequestID == "" || completion.RequestID != response.Header().Get("X-Request-ID") {
+				t.Fatalf("invalid request completion log: %v", err)
+			}
+			fields := completion.Diagnostics["meta_lineage"]
+			keys := []string{"meta_facts_ns", "meta_client_call_count", "meta_client_http_ns", "rule_query_count", "rule_sql_ns"}
+			if len(completion.Diagnostics) != 1 || len(fields) != len(keys) {
+				t.Fatalf("unexpected diagnostic fields: %v", fields)
+			}
+			for _, key := range keys {
+				if value, ok := fields[key]; !ok || value != 0 {
+					t.Fatalf("fixture must not claim a measured stage %s", key)
+				}
+			}
+			if strings.Contains(entry.Message, credentialValue) || strings.Contains(entry.Message, targetName) ||
+				strings.Contains(response.Body.String(), "meta_lineage") {
+				t.Fatal("diagnostics exposed the credential or target, or reached the response")
 			}
 		})
 	}

@@ -54,8 +54,8 @@ func TestNativeCoordinatorCallback(t *testing.T) {
 	}
 	facts := Reads{}
 	sources := map[string]Source{
-		"pg_source":    {Catalog: "pg_source", EngineID: 11, Version: 2, EngineType: "postgresql", Host: "postgres", Port: 5432, Database: "addp_test", User: "reader"},
-		"mysql_source": {Catalog: "mysql_source", EngineID: 12, Version: 3, EngineType: "mysql", Host: "mysql", Port: 3306, Database: "addp_test", User: "reader"},
+		"pg_source":    {Catalog: "pg_source", EngineID: 11, Version: 2, EngineType: "postgresql", Host: "postgres", Port: 5432, Database: "addp_test", User: "registration_reader", JDBCHost: "postgres", JDBCUser: "reader"},
+		"mysql_source": {Catalog: "mysql_source", EngineID: 12, Version: 3, EngineType: "mysql", Host: "mysql", Port: 3306, Database: "addp_test", User: "registration_reader", JDBCHost: "mysql", JDBCUser: "reader"},
 	}
 	for _, read := range plan.Tables() {
 		if read.Source != sources[read.Table.Catalog] {
