@@ -75,7 +75,10 @@ def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> lis
 
 
 def documentation_only(files: list[str]) -> bool:
-    return bool(files) and all(path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md") for path in files)
+    return bool(files) and all(
+        path == "AGENTS.md" or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
+        for path in files
+    )
 
 
 def markdown_lines(document: str):
