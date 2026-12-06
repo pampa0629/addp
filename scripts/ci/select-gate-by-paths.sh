@@ -29,7 +29,7 @@ if [[ "$event_name" == "schedule" || "$event_name" == "workflow_dispatch" ]]; th
 fi
 
 if [[ "$event_name" == "pull_request" ]]; then
-  diff_base=${ADDP_CI_PR_BASE:?ADDP_CI_PR_BASE is required for pull requests}
+  diff_base=$(python3 "$(dirname "${BASH_SOURCE[0]}")/../test/changed-gate.py" --ci-pr-base)
 elif [[ "$event_name" == "push" && -n "${ADDP_CI_BEFORE:-}" && "$ADDP_CI_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
   diff_base=$ADDP_CI_BEFORE
 elif git rev-parse --verify "$head_revision^" >/dev/null 2>&1; then
@@ -38,13 +38,16 @@ else
   select_gate "no parent revision is available"
 fi
 
-while IFS= read -r changed_path; do
+changed_paths=$(mktemp)
+trap 'rm -f -- "$changed_paths"' EXIT
+git diff --name-only --no-renames -z "$diff_base...$head_revision" -- > "$changed_paths"
+while IFS= read -r -d '' changed_path; do
   for registered_pattern in "$@"; do
     if [[ "$changed_path" == $registered_pattern ]]; then
       select_gate "$changed_path matches $registered_pattern"
     fi
   done
-done < <(git diff --name-only "$diff_base...$head_revision")
+done < "$changed_paths"
 
 echo "run=false" >> "$github_output"
 echo "$gate_name gate skipped: no registered path changed."
