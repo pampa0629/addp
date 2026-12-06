@@ -3254,7 +3254,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止、被结构变化阻塞或存在未核清的外部清理操作（error_code=transfer_cleanup_unresolved） | CDC permanently stopped, blocked by schema change, or fenced by an unresolved external cleanup operation (error_code=transfer_cleanup_unresolved)",
+                        "description": "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3272,7 +3272,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "捕获控制面不可用 | Capture control unavailable",
+                        "description": "捕获控制面不可用或暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | Capture control or CDC resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3509,7 +3509,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止、被结构变化阻塞或存在未核清的外部清理操作（error_code=transfer_cleanup_unresolved） | CDC permanently stopped, blocked by schema change, or fenced by an unresolved external cleanup operation (error_code=transfer_cleanup_unresolved)",
+                        "description": "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3519,6 +3519,15 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "服务器错误 | Server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | CDC resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
