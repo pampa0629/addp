@@ -12616,6 +12616,101 @@ const docTemplate = `{
                 ]
             }
         },
+        "/runtime/cdc-tasks/{id}/target-connection": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅持续 Worker 调用。按实际领取的租约回查当前逐表批准和引擎版本 | Continuous Worker only. Check the active claim, exact table approval and engine revision.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "发放已领取 CDC 执行的目标连接 | Issue the target connection of a claimed CDC execution",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "执行领取凭据 | Execution claim proof",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCApplyClaim"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCTargetConnection"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.transfer_cdc_target_connection.read"
+                ]
+            }
+        },
         "/runtime/cdc-tasks/{id}/target-prepare": {
             "post": {
                 "security": [
@@ -20600,6 +20695,21 @@ const docTemplate = `{
                 }
             }
         },
+        "client.CDCApplyClaim": {
+            "type": "object",
+            "required": [
+                "claim_proof",
+                "execution_id"
+            ],
+            "properties": {
+                "claim_proof": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                }
+            }
+        },
         "client.CDCCaptureSourceConnection": {
             "type": "object",
             "properties": {
@@ -20763,6 +20873,32 @@ const docTemplate = `{
             "properties": {
                 "ready": {
                     "type": "boolean"
+                }
+            }
+        },
+        "client.CDCTargetConnection": {
+            "type": "object",
+            "properties": {
+                "capabilities": {
+                    "type": "string"
+                },
+                "connection_info": {
+                    "$ref": "#/definitions/github_com_addp_common_models.ConnectionInfo"
+                },
+                "engine_id": {
+                    "type": "integer"
+                },
+                "engine_type": {
+                    "type": "string"
+                },
+                "engine_version": {
+                    "type": "integer"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "table": {
+                    "type": "string"
                 }
             }
         },

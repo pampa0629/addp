@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 import base64
 from copy import deepcopy
 from importlib import import_module
@@ -6,7 +6,7 @@ import unittest
 import os
 import json
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -34,6 +34,142 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_cdc_connect_source_offset_distinguishes_empty_from_own_persisted_partition(self):
+        connector = 'addp-cdc-fixture-g1'
+        with patch.object(M.subprocess, 'run') as run:
+            run.return_value = SimpleNamespace(stdout='{"offsets":[]}')
+            self.assertIsNone(M.cdc_connect_source_offset('owned-container', connector))
+            command, = run.call_args.args
+            self.assertEqual(command[:4], ['docker', 'exec', 'owned-container', 'curl'])
+            self.assertEqual(command[-1], f'https://localhost:8083/connectors/{connector}/offsets')
+            self.assertIn('/run/addp-connect/health.netrc', command)
+            own = {'partition': {'server': connector}, 'offset': {'lsn': 123, 'ts_usec': 5, 'private': 'fixture'}}
+            run.return_value.stdout = json.dumps({'offsets': [own]})
+            self.assertEqual(M.cdc_connect_source_offset('owned-container', connector),
+                             {'partition': {'server': connector}, 'offset': {'lsn': 123, 'ts_usec': 5}})
+            unfinished = dict(own, offset=dict(own['offset'], snapshot='INITIAL', last_snapshot_record=False))
+            run.return_value.stdout = json.dumps({'offsets': [unfinished]})
+            self.assertIsNone(M.cdc_connect_source_offset('owned-container', connector))
+            for completed in ('last_snapshot_record', 'snapshot_completed'):
+                finished = dict(unfinished, offset={**unfinished['offset'], completed: True})
+                run.return_value.stdout = json.dumps({'offsets': [finished]})
+                self.assertEqual(M.cdc_connect_source_offset('owned-container', connector),
+                                 {'partition': {'server': connector}, 'offset': {'lsn': 123, 'ts_usec': 5}})
+            for entries in ([dict(own, partition={'server': 'foreign'})], [own, own], [dict(own, offset={'lsn': True})]):
+                run.return_value.stdout = json.dumps({'offsets': entries})
+                with self.assertRaises(M.SuiteError):
+                    M.cdc_connect_source_offset('owned-container', connector)
+
+    def test_source_grant_revocation_waits_for_persisted_offset_before_mutating(self):
+        connector = 'addp-cdc-fixture-g1'
+        persisted = {'partition': {'server': connector}, 'offset': {'lsn': 123}}
+        controller = 'b' * 64
+        process = {'Id': controller, 'State': {'Running': True, 'Paused': False}, 'Config': {'Labels': {
+            'com.docker.compose.project': 'addp-platform',
+            'com.docker.compose.service': 'transfer-backend',
+            'com.docker.compose.project.working_dir': str(M.ROOT),
+        }}}
+        facts = json.dumps({'position': {'values': {'initial_snapshot_completed': 'true'}}, 'updated_execution': UUID})
+        for observed, message in (
+            (None, 'resumable Connect source offset was not persisted before Grant revocation'),
+            (persisted, 'System and the original source session must be active before revocation'),
+        ):
+            with self.subTest(observed=observed):
+                report = {}
+                revoke_sources, mutate, phase = Mock(), Mock(), Mock()
+                observer = Mock(side_effect=[None, observed])
+                clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 0, 0, 0, 0, 1, 120]), sleep=Mock())
+                with patch.dict(os.environ, {
+                    'ADDP_ONLINE_SCAN_POSTGRES_ID': 'c' * 64, 'ADDP_ONLINE_CDC_CONTROL_ID': controller,
+                    'GITHUB_SHA': 'd' * 40, 'SYSTEM_URL': 'http://127.0.0.1',
+                }), patch.multiple(
+                    M, time=clock, cdc_connect_source_offset=observer,
+                    cdc_capture_binding=Mock(return_value={'connector': connector, 'slot': 'original', 'topic': 'original'}),
+                    cdc_connect_container=Mock(return_value='connect'),
+                    cdc_source_session=Mock(return_value=('active', [21, 'start'])),
+                    cdc_broker_partition=Mock(return_value={'high_watermark': 7}),
+                    import_module=Mock(return_value=SimpleNamespace(sql=Mock(return_value=facts))),
+                    kafka_checkpoint_offset=Mock(return_value=7), kafka_target_offset=Mock(return_value=7),
+                    physical=Mock(return_value=True), require_transfer_fixture=Mock(), wait_status=Mock(),
+                ), patch.object(M.subprocess, 'check_output', side_effect=['started', json.dumps([process])]), \
+                        patch.object(M.subprocess, 'run', side_effect=[
+                            SimpleNamespace(stdout='2026-12-06T00:00:00+00:00 start 21'),
+                            SimpleNamespace(returncode=1),
+                        ]):
+                    with self.assertRaisesRegex(M.SuiteError, message) as failure:
+                        M.verify_postgres_source_lease(
+                            object(), 2, 3, Mock(return_value=4), Mock(return_value=UUID), mutate, phase,
+                            Mock(), revoke_sources, report, Mock(), continuous_case='pg-source-grant-revocation',
+                        )
+                phase.assert_called_once_with('cdc_grant_revocation')
+                revoke_sources.assert_not_called()
+                mutate.assert_called_once()
+                self.assertTrue(mutate.call_args.args[1].endswith('/pause'))
+                self.assertEqual(observer.call_count, 2)
+                offsets = report['postgres_source_grant_revocation']['connect_source_offsets']
+                self.assertEqual(offsets, {'before_revocation': observed})
+                if observed is None:
+                    self.assertEqual(M.failure_diagnostic('cdc_grant_revocation', failure.exception)['reason'],
+                                     'cdc_source_offset_missing_before_revocation')
+
+    def test_unexpected_cdc_count_remains_a_failure_and_reports_only_the_event_sequence(self):
+        records = [
+            {'type': 'STARTED', 'aggregate_type': 'Initial Snapshot'},
+            {'type': 'IN_PROGRESS', 'aggregate_type': 'Initial Snapshot'},
+            {'op': 'r', 'after': {'id': 1, 'label': 'private fixture row'}},
+            {'type': 'TABLE_SCAN_COMPLETED', 'aggregate_type': 'Initial Snapshot'},
+            {'op': 'r', 'after': {'id': 3, 'label': 'private fixture row'}},
+            {'type': 'COMPLETED', 'aggregate_type': 'Initial Snapshot'},
+        ]
+        raw = '\n'.join(f"0\t{6 + index}\t{json.dumps(record)}" for index, record in enumerate(records))
+        evidence = []
+        with patch.object(M, 'cdc_broker_partition', return_value={'high_watermark': 12}), \
+                patch.object(M, 'infra_broker_command', return_value=raw):
+            with self.assertRaisesRegex(M.SuiteError, 'unexpected messages in the owned CDC transaction'):
+                M.read_cdc_transaction('owned', 6, [('u', 1), ('d', 2), ('c', 3)],
+                                       snapshot_skip_connector='original', observe_excess=evidence.append)
+        self.assertEqual(evidence, [{'count': 6, 'truncated': False, 'events': [
+            {'partition': 0, 'offset': 6, 'snapshot_notification': 'STARTED'},
+            {'partition': 0, 'offset': 7, 'snapshot_notification': 'IN_PROGRESS'},
+            {'partition': 0, 'offset': 8, 'op': 'r'},
+            {'partition': 0, 'offset': 9, 'snapshot_notification': 'TABLE_SCAN_COMPLETED'},
+            {'partition': 0, 'offset': 10, 'op': 'r'},
+            {'partition': 0, 'offset': 11, 'snapshot_notification': 'COMPLETED'},
+        ]}])
+
+    def test_cdc_close_receipt_requires_current_backend_and_exact_capture(self):
+        revoked = datetime.fromisoformat('2026-12-06T01:19:27.696878+08:00')
+        event = {'msg': 'CDC source close acknowledged after authorization denial',
+                 'tenant_id': 2, 'task_id': 1, 'generation': 1,
+                 'denied_at': '2026-12-05T17:19:29.90246359Z',
+                 'time': '2026-12-06T01:19:29.906299275+08:00'}
+        record = {'module_name': 'transfer', 'role': 'backend', 'instance_id': UUID,
+                  'message': json.dumps(event)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = root / 'transfer' / UUID
+            logs.mkdir(parents=True)
+            other = logs.parent / 'bbbbbbbb-1111-4111-8111-111111111111'
+            other.mkdir()
+            (other / 'first.jsonl').write_text(json.dumps(record) + '\n')
+            segment = logs / 'first.jsonl'
+            unrelated = [
+                dict(record, role='worker'),
+                dict(record, instance_id=other.name),
+                dict(record, message=json.dumps(dict(event, tenant_id=3))),
+                dict(record, message=json.dumps(dict(event, task_id=4))),
+                dict(record, message=json.dumps(dict(event, generation=2))),
+                dict(record, message=json.dumps(dict(event, time='2026-12-06T01:19:26+08:00'))),
+            ]
+            segment.write_text(''.join(json.dumps(row) + '\n' for row in unrelated) + json.dumps(record))
+            self.assertIsNone(M.cdc_source_close_receipt(root, UUID, 2, 1, 1, revoked))
+            with segment.open('a') as output:
+                output.write('\n')
+            self.assertEqual(
+                M.cdc_source_close_receipt(root, UUID, 2, 1, 1, revoked),
+                (datetime.fromisoformat(event['denied_at']), datetime.fromisoformat(event['time'])),
+            )
+
     def test_revoked_source_session_observation_requires_exact_active_sender(self):
         with patch.object(M, 'cdc_source_observation') as observe:
             for data, expected in [(None, ('binding_absent', None)),
