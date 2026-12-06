@@ -397,6 +397,8 @@ Monitor 在任务链路复用共享 ChartRenderer 显示积压、捕获延迟及
 ##### 恢复资格与终态判定
 
 - `resume` 只允许从 paused 或可恢复失败状态创建新 execution，继续使用同一 capture generation、connector offset、topic 和 Transfer committed position。
+- PostgreSQL CDC 已有目标提交进度或已应用初始快照的代次，由 Transfer 捕获控制端读取本代次的提交事实，并通过现有 Connect `GET /connectors/{name}/offsets` 核验原 source partition 和可续读的 PostgreSQL LSN。已有进度的代次缺少可核验偏移、偏移属于其他 partition 或仍处于未完成快照时，恢复返回 `409 Conflict`，保留原代次、复制槽、topic 及位点。Connect 或提交事实暂时读不出时返回 `503 Service Unavailable`，可重新发起同一恢复请求。两类失败都须发生在 Connect 激活、配置变更、恢复或创建目标应用 execution 前。目标提交位点证明目标已应用的范围，不能替代 Connect 的源偏移。
+- 尚无捕获代次的合法首次 Start 可以从空源偏移启动初始快照。已有捕获代次且尚无目标提交进度的中断初始化另按现有启动和恢复契约处理。目标已提交的代次不得因偏移缺失而按首次启动重新做快照。
 - CDC 任务处于 `status=blocked` 时，Start 和 Resume 必须返回 `409 Conflict`。对该任务的失败 execution 调用 `POST /executions/:execution_id/retry` 同样返回 `409 Conflict`。只有可审批的 pending additive schema change request 经专用 API 标记为 `applied` 后，任务才收敛为 `status=idle, desired_state=paused`，由用户显式 Resume。 [审批落库与显式恢复](#审批落库与显式恢复)
 - `stop` 是数据库 CDC task 的不可逆终态：停止目标 runtime，停止并删除 connector，删除 ADDP-owned provider 专属资源、data/schema-history topic、consumer group 和 ACL，使原 capture generation 失效。已停止任务不得再次 start/resume；重新同步必须创建新任务和新目标表并重新 initial snapshot。
    `desired_state=stopped` 同时也是 continuous task definition 的初始值，因此不能单独作为数据库 CDC 已进入不可逆终态的判据。永久停止必须以 `transfer.capture_resources` 中当前 generation 的 `status=stopped` 为事实；尚无 capture generation 的新任务允许首次 start。`status=cleanup_failed` 表示不可逆 Stop 已开始但资源清理未完成，此时只允许重试 Stop 清理，不允许 start/resume。
