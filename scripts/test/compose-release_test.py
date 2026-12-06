@@ -1911,6 +1911,20 @@ class SuperMapServingComposeTest(unittest.TestCase):
 
 
 class ProductionServiceAddressTest(unittest.TestCase):
+    def test_protection_consumers_use_the_internal_security_address(self):
+        result = subprocess.run([
+            "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
+            "--profile", "*", "config", "--format", "json",
+        ], cwd=ROOT, capture_output=True, text=True, check=True)
+        services = json.loads(result.stdout)["services"]
+        for name in (
+            "manager-backend", "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker",
+            "develop-backend", "service-backend", "graph-backend",
+        ):
+            with self.subTest(service=name):
+                self.assertEqual(services[name]["environment"].get("SECURITY_URL"),
+                                 "http://security-backend:8194")
+
     def test_meta_processes_resolve_transfer_receipts_via_compose_service(self):
         result = subprocess.run([
             "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
