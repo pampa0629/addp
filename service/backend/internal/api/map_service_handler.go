@@ -107,6 +107,7 @@ func (h mapServiceHandler) dto(c *gin.Context, item models.MapService) mapServic
 }
 
 // @Summary 调用私有地图 WMS 1.1.1 | Call a private map WMS 1.1.1
+// @Description 按该地图能力文档声明的 SRS 与 BoundingBox 请求地图，支持超图本地平面坐标。 | GetMap uses the SRS and BoundingBox advertised for the map, including the SuperMap local planar SRS.
 // @Tags MapService
 // @Param serviceName path string true "地图服务名 | Map service name"
 // @Param REQUEST query string true "WMS 操作 | WMS operation" Enums(GetCapabilities,GetMap)
@@ -134,12 +135,12 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 	}
 	defer release()
 	if strings.EqualFold(query["REQUEST"], "GetCapabilities") {
-		extent, err := publication.MapExtent(ctx, conn)
+		capabilities, err := publication.MapCapabilities(ctx, conn)
 		if err != nil {
 			mapError(c, err)
 			return
 		}
-		c.Data(http.StatusOK, "application/vnd.ogc.wms_xml", mapCapabilities(row.Title, h.maps.URL(row.Name), extent))
+		c.Data(http.StatusOK, "application/vnd.ogc.wms_xml", mapCapabilities(row.Title, h.maps.URL(row.Name), capabilities))
 		return
 	}
 	view, err := parseMapView(query)
@@ -216,7 +217,7 @@ func parseMapView(query map[string]string) (iserver.MapView, error) {
 	return view, nil
 }
 
-func mapCapabilities(title, address string, extent iserver.Extent) []byte {
+func mapCapabilities(title, address string, capabilities iserver.Capabilities) []byte {
 	escape := func(value string) string {
 		var buffer bytes.Buffer
 		_ = xml.EscapeText(&buffer, []byte(value))
@@ -224,14 +225,26 @@ func mapCapabilities(title, address string, extent iserver.Extent) []byte {
 	}
 	resource := `<OnlineResource xmlns:xlink="http://www.w3.org/1999/xlink" xlink:type="simple" xlink:href="` + escape(address) + `"/>`
 	httpGet := `<DCPType><HTTP><Get>` + resource + `</Get></HTTP></DCPType>`
+	var boxes strings.Builder
+	for _, box := range capabilities.Bounds {
+		fmt.Fprintf(&boxes, "<SRS>%s</SRS>", escape(box.SRS))
+	}
+	if extent := capabilities.Geographic; extent != nil {
+		fmt.Fprintf(&boxes, `<LatLonBoundingBox minx="%g" miny="%g" maxx="%g" maxy="%g"/>`,
+			extent.MinX, extent.MinY, extent.MaxX, extent.MaxY)
+	}
+	for _, box := range capabilities.Bounds {
+		fmt.Fprintf(&boxes, `<BoundingBox SRS="%s" minx="%g" miny="%g" maxx="%g" maxy="%g"/>`,
+			escape(box.SRS), box.MinX, box.MinY, box.MaxX, box.MaxY)
+	}
 	return fmt.Appendf(nil, `<?xml version="1.0" encoding="UTF-8"?>
 <WMT_MS_Capabilities version="1.1.1">
 <Service><Name>OGC:WMS</Name><Title>%s</Title>%s</Service>
 <Capability><Request><GetCapabilities><Format>application/vnd.ogc.wms_xml</Format>%s</GetCapabilities><GetMap><Format>image/png</Format>%s</GetMap></Request>
 <Exception><Format>application/vnd.ogc.se_xml</Format></Exception>
-<Layer queryable="0"><Name>map</Name><Title>%s</Title><SRS>EPSG:4326 EPSG:3857</SRS><LatLonBoundingBox minx="%g" miny="%g" maxx="%g" maxy="%g"/></Layer>
+<Layer queryable="0"><Name>map</Name><Title>%s</Title>%s</Layer>
 </Capability></WMT_MS_Capabilities>`,
-		escape(title), resource, httpGet, httpGet, escape(title), extent.MinX, extent.MinY, extent.MaxX, extent.MaxY)
+		escape(title), resource, httpGet, httpGet, escape(title), boxes.String())
 }
 
 func mapError(c *gin.Context, err error) {

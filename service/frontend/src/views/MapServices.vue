@@ -66,7 +66,7 @@
 
     <el-dialog v-model="previewOpen" :title="previewTitle" width="min(1000px, 96vw)">
       <el-input :model-value="previewURL" :aria-label="t('service.map.address')" readonly />
-      <WmsPreview v-if="previewOpen" :url="previewURL" :extent="previewExtent" :title="previewTitle" @failed="previewFailed" />
+      <WmsPreview v-if="previewOpen" :url="previewURL" :extent="previewExtent" :srs="previewSRS" :title="previewTitle" @failed="previewFailed" />
     </el-dialog>
   </section>
 </template>
@@ -100,6 +100,7 @@ const error = ref('')
 const formError = ref('')
 const previewURL = ref('')
 const previewExtent = ref([])
+const previewSRS = ref('')
 const nameTouched = ref(false)
 const validName = computed(() => /^[a-z][a-z0-9-]{0,62}$/.test(form.name))
 const nameError = computed(() => nameTouched.value && !validName.value ? t('service.map.nameError') : '')
@@ -198,9 +199,10 @@ async function preview(row) {
   const base = { SERVICE: 'WMS', VERSION: '1.1.1' }
   try {
     const caps = await client.get(row.wms_url, { params: { ...base, REQUEST: 'GetCapabilities' }, responseType: 'text' })
-    const extent = new DOMParser().parseFromString(caps, 'application/xml').querySelector('LatLonBoundingBox')
-    if (!extent) throw new Error(t('service.map.failed'))
-    previewExtent.value = ['minx', 'miny', 'maxx', 'maxy'].map(key => Number(extent.getAttribute(key)))
+    const box = new DOMParser().parseFromString(caps, 'application/xml').querySelector('Capability > Layer > BoundingBox')
+    if (!box) throw new Error(t('service.map.failed'))
+    previewExtent.value = ['minx', 'miny', 'maxx', 'maxy'].map(key => Number(box.getAttribute(key)))
+    previewSRS.value = box.getAttribute('SRS')
     previewURL.value = row.wms_url
     previewTitle.value = row.title
     previewOpen.value = true
