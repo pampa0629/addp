@@ -49,6 +49,8 @@ docker compose -f docker-compose.runtimes.yml -f scripts/dev/docker-compose.iser
 
 可在同一个项目挂载目录下放置多份 SMWU。每次发布选择其中一张地图，分配独立的 WMS 地址，经网关按各自的工作空间与来源绑定核权。在此 ARM64 镜像上使用文件许可时，首次启动实测厂商脚本先等待 1947 端口约五分钟，之后加载文件许可并启动应用。用专用账号实际出图来核查就绪状态。
 
+地图的坐标系和范围取自 iServer 对所选整图返回的 WMS 能力文档。Service 转发已声明且具有有效范围的 `EPSG:4326`、`EPSG:3857` 和超图本地平面标识 `EPSG:0`。GetCapabilities 仅返回该地图实际可用的 SRS 及其 BoundingBox。平面地图沿用超图 WMS 1.1.1 出图约定，范围使用地图原生坐标，自测使用独立平面视图。可用的地理范围来自上游的经纬度声明。GetMap 复核请求的 SRS 属于该地图已声明的能力。[超图 WMS 坐标系](https://help.supermap.com/iPortal/en/Appendix/Iserver_OGC_Support_EPSG.htm)
+
 Meta 深扫通过已配置的 Workflow Runtime 读取工作空间内的地图定义和直接图层引用。SMWU 内容摘要固定本次解析的文档版本；引用按工作空间在受管引擎中的实际目录定位到 UDB 数据项。解析结果只记录技术事实。Service 发布与渲染只调用所选 iServer；已有 WMS 仍由服务登记入口接入。
 
 验证 UDB 地图发布时，以 iServer 冷启动后的所选整图 GetMap 为准。检查响应类型、PNG 解码结果和样例图面内容。工作空间可列出地图、GetCapabilities 成功、HTTP 200 均可能与数据源打开失败同时出现。相邻地图也应单独验证无法出图。
