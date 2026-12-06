@@ -21,7 +21,7 @@ try:
 
     files = {
         "sales": "warehouse-neighbor/sales.parquet",
-        "customers": "warehouse-neighbor/customers.parquet",
+        "customers": "parquet-dataset-neighbor.parquet",
         "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
         "second": "parquet-dataset/day=2026-12-02/part-001.parquet",
     }
