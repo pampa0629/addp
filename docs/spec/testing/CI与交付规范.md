@@ -12,6 +12,8 @@ Platform、Release/T2及Quality Smoke路径门禁各自独占Runner资源，不�
 
 Push按 `before...sha`，PR按base与本次SHA的merge-base差异，`changed-gate.py` 扩散共享依赖／Owner输入。文档未命中只跳过该轮，不替前序代码验收。`make test-platform` 选择／登记回归须核连续相关提交再追加无关文档、共享依赖、取消／失败／意外跳过；证明前序继续、排队实启、文档只跳自身未命中项。超时、清理、零残留及required check汇总不变。
 
+`make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含 `docs/plan/`、`docs/spec/testing/scenarios/` 或 `docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
+
 ### 独立作业与构建登记
 
 独立 Job 无聚合依赖。登记核实际入口、环境与摘要，路径门禁核 `selected`、命令及终态。独立成功、聚合提前失败和文档跳过分别认定。
@@ -84,7 +86,9 @@ Workflow 管触发、选择、Runner／工具链／独占 Service、标准调用
 
 `make test-platform-oceanbase-cluster` 使用现有固定 OceanBase CE 4.4.2 LTS 镜像，以 obshell 在同一 Docker 内部网络初始化三区三节点。每个 OBServer 配置 12 GiB 内存上限，每区分配一个 5 GiB 租户单元。各节点均一次性创建，客户端在对应节点内连接回环地址，不发布宿主端口。独占 MySQL 兼容租户验证表分区和全局唯一索引的实际副本、不同节点之间的读写、停止索引日志流主节点后的重新选主及跨节点读回。证据写入输出指定的私有临时目录，清理按本轮资源 ID 和标签核验。本门禁覆盖平台数据库候选能力，产品安装、模块迁移与真实业务流程沿各自入口验收。
 
-带 System 与 Gateway HTTP 链路的本机验收执行 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=1 make test-platform-oceanbase-cluster`。该阶段沿用中断续办后的三节点租户与标准构建入口。System、Gateway 和 Redis 仅在隔离网络运行。Gateway 使用独立运行账号和正式模块声明注册为 ingress。以独立短期数据库身份驱动正式 TTY 三员引导，删除该身份后经 Gateway 建立普通 User、租户和首任管理员。用同一 OAuth Token 经 Gateway 请求 `GET /api/v1/system/engine-types`，核对撤权前 200、提交后立即 401。同一用户重新签发的 OAuth Token 对该接口返回 403，其授权上下文仍返回 200。证据只记录 HTTP 状态和关联 ID，临时凭据随阶段清理。
+带 System 与 Gateway HTTP 链路的本机验收执行 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=1 make test-platform-oceanbase-cluster`。该阶段沿用中断续办后的三节点租户与标准构建入口。System、Gateway 和 Redis 仅在隔离网络运行。Gateway 使用独立运行账号和正式模块声明注册为 ingress。以独立短期数据库身份驱动正式 TTY 三员引导，删除该身份后经 Gateway 建立普通 User、租户和首任管理员。用同一 OAuth Token 经 Gateway 请求 `GET /api/v1/system/engine-types`，核对撤权前 200、提交后立即 401。同一用户重新签发的 OAuth Token 对该接口返回 403，其授权上下文仍返回 200。HTTP 证据记录响应状态、测试身份和授权版本，临时凭据随阶段清理。
+
+HTTP 验收在撤权提交后，将 System 主体和 OAuth 设备授权表所在日志流切到另一副本。前后读回日志流 Leader 和两个应用的容器 ID、PID、启动时间及重启次数。切主后，经同一个 Gateway 用仍在原有效期内的令牌再次取得 401。再用同一用户重新走 OAuth 设备授权，核对新令牌的授权版本、已撤销权限和有效的首任管理员角色。随后继续原索引日志流停止主节点的独立验证。
 
 同一集群在停止节点前先调用正式 Common 空库安装逻辑。在事件表 DDL 前触发可控中断，验证运行账号拒绝待安装版本，续办后核对完成版本、运行账号不能建表、事件接口省略计数时持久化空对象及显式 SQL NULL 拒绝。随后使用仅限任务表的独立账号执行 `TestOceanBaseClaimSkipsLockedHead`。测试客户端从首节点网络命名空间直连两台 OBServer，分别持有队首锁和领取下一条待执行任务。`common-*.log` 和 `claim.log` 保存各阶段结果。
 

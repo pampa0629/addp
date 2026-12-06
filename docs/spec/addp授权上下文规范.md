@@ -283,7 +283,7 @@ System 对账号、部门和项目组签发 `metadata_read` 或 `read`；`read` 
 - 普通账号不因属于租户而看到全部元数据。没有目标授权时，树、搜索、计数、详情及血缘不得泄漏不可见目标；可见后代的祖先只返回必要导航事实，不由此暴露兄弟资源。管理／办理职责的最小目标核对投影不转化为通用元数据查看权。
 - 逻辑路径不包含源连接、宿主机绝对路径、挂载配置或凭据。字段注释、默认值和表达式可能带业务值，不能随原始 attributes 无差别返回；白名单展示无内容的技术事实。basic／deep 是采集深度，不决定结果可见级别，低成本采得的行数也不自动公开。
 - 缓存仍按当前权限读取。未来行／列限制必须同时约束结构、样本和统计，无法约束的部分拒绝。
-- **Manager 对象预览。** MinIO 单文件 Parquet、NFS TIFF 与 RustFS 对象使用只读 `POST /engine-access/metadata-checks/manager-object-preview`，绑定 `manager.data_item.read` 及既有 manager audience／data.preview 委托。输入为单个类型化存储叶子。System 在同一最终快照分别判定可见与可读；无授权返回不泄露目标及指纹的 404。仅元数据时不调用内容 Provider，预览的 `preview_type`、`data.mode` 和快显 capability 的 `status` 均为 `metadata_only`。
+- **Manager 对象预览。** MinIO 单文件 Parquet、NFS TIFF／KML／KMZ 与 RustFS 对象使用只读 `POST /engine-access/metadata-checks/manager-object-preview`，绑定 `manager.data_item.read` 及既有 manager audience／data.preview 委托。输入为单个类型化存储叶子。System 在同一最终快照分别判定可见与可读；无授权返回不泄露目标及指纹的 404。仅元数据时不调用内容 Provider，预览的 `preview_type`、`data.mode` 和快显 capability 的 `status` 均为 `metadata_only`。
 - MinIO 单文件 Parquet 以 Meta 登记的 `single` DataItem 为预览单位。Manager 先核对选中存储引擎、租户、逻辑路径与物理对象，再依 System 返回的同一指纹及当前 Grant 读取该文件。每次请求重新裁决，预览交付前复核。
 - **MinIO 单文件 Parquet 原生内容。** `GET /quick-view/flatgeobuf`、`GET /quick-view/geojson`、`GET /downloads/file` 和存储内容流从同租户 Meta DataItem 绑定完整对象路径，以当前连接的 Engine 版本读取。所有出口在读取前及发送内容前通过 `POST /engine-access/read-checks/manager-parquet-content` 复核当前源权限。独立机器 Permission `system.manager_parquet_content.execute` 只给 `tenant.manager_runtime`，System 固定核验 `addp-manager` 租户服务、同租户原用户及 `manager.content.read`。用户凭据限当前普通 User Bearer 或真实的 Manager 浏览器资源票据，票据仅证明本次原生请求的会话。普通用户、委托凭据和其他服务不能调用复核接口，票据继续不能调用通用源授权、其他接口或换取凭据。
 - System 从 Meta 取得同一完整类型化对象路径的现行 `single` 原生 Parquet 边界，并在当前只读规则快照中校验 MinIO 引擎版本、状态和原用户的 `read`。复核仅返回当次观察时点，缺少有效授权或正式边界即拒绝，失败时禁止交付。所有原生内容入口还须通过 Security 的内容保护检查。对象流的整文件与 `Range` 请求共用这一规则，每次请求交付前复核，不缓存内容响应。GeoParquet 与普通 Parquet 使用同一格式和单项授权单位。
@@ -435,6 +435,8 @@ Meta 提供当前身份、布局、规范入口、组成及识别状态；System
 [授权资源描述契约](addp元数据扫描机制规范.md#授权资源描述契约)定义最小 Meta 投影，可表达 PG／MySQL 普通表、MongoDB 集合和已准入的文件组成。不得跨类型或 namespace 复用批准；未接入的布局或消费者不从详情、Catalog 变化或浏览器描述推断支持。[实测范围](#九实施范围与验证)。
 
 **精确与节点范围。** 精确项签发绑定获批摘要；布局、规范入口或组成约束变化须重新批准。节点 Grant 按[持续节点范围](#556-直接批准与授权管理)核当前完整组成，允许范围内合法新项。
+
+**NFS KML／KMZ 预览。** 经 Meta 确认的 `container + single` 文件使用唯一必需主 `container` 成员签发精确 DataItem `read` Grant。只接 NFS，目录 Grant 可提供元数据导航，不能作为这两种格式的内容读取依据。父容器与图层共用原件 Grant，Manager 每次打开或翻页都在请求 GeoPython 前和内容交付前复核当前原用户。仅元数据时交付最小投影，撤销唯一 Grant 后目录导航和预览按剩余有效关系裁决。GeoPython 继续校验实际文件，只读取符合单文件规则的原件；该授权不新增下载、工作流或异步读入口。
 
 **MinIO 多分片 Parquet 预览。** Meta 对独占根内的数据集登记一个 `table/parquet/whole` DataItem，并出具独立的整表读边界。System 的直接授权使用该项的指纹与整表读摘要签发精确 `read` Grant，由既有管理员办理。该范围按 Parquet 规则读取根内的合法分片，新分片沿用同一项 Grant。其成员、相邻路径和一般目录读取不由此获得各自的授权。当前精确读 Grant 支持同项元数据可见，`metadata_read` 继续按独立元数据边界签发。
 

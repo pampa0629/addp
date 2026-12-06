@@ -1,11 +1,15 @@
 """Deterministic ownership and failure-cleanup checks for the OceanBase gate."""
 
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -374,6 +378,82 @@ docker() {
                     self.assertIn(f"GRANT SELECT ON system.* TO 'addp_system_{mode}_runtime'@'192.0.2.10';", sql)
                     for schema in ("common", "system"):
                         self.assertIn(f"GRANT ALL ON {schema}.* TO 'addp_system_{mode}_deploy'@'192.0.2.10' WITH GRANT OPTION;", sql)
+
+    def test_http_switchover_requires_actual_iam_leader_and_unchanged_processes(self):
+        stage = ENTRY.read_text().split("\n  verify_http before-switch\n", 1)[1]
+        stage = "verify_http before-switch\n" + stage.split('\n  docker stop --time 10 "$gateway_http"', 1)[0]
+        stubs = r"""
+work=$1
+result=$2
+tenant=1002
+system_http=system
+gateway_http=gateway
+addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
+verify_http() {
+    printf '%s\n' "$1" >>"$work/order.txt"
+    if [[ "$1" == after-switch ]]; then cmp "$work/http-iam-leader-expected.tsv" "$work/http-iam-leader-after.tsv"; fi
+}
+docker() {
+    test "$1" = inspect && test "$4 $5" = 'system gateway'
+    local gateway_pid=200
+    if [[ "$result" == replaced ]] && grep -qx after-switch "$work/order.txt"; then gateway_pid=201; fi
+    printf 'system true 100 started 0\ngateway true %s started 0\n' "$gateway_pid"
+}
+sys_sql() {
+    test "$1 $2" = '0 -e'
+    if [[ "$3" == "ALTER SYSTEM SWITCH REPLICA LEADER LS = 1001 SERVER = '192.0.2.12:2882' TENANT = addp_platform;" ]]; then
+        printf 'switch\n' >>"$work/order.txt"
+        return
+    fi
+    [[ "$3" == *'CDB_OB_TABLE_LOCATIONS'* && "$3" == *"DATABASE_NAME='system'"* ]] || return 19
+    local address=192.0.2.11
+    if grep -qx switch "$work/order.txt" && [[ "$result" != no-leader ]]; then address=192.0.2.12; fi
+    printf 'oauth_device_authorizations\t1001\t%s\nprincipals\t1001\t%s\n' "$address" "$address"
+}
+sleep() { SECONDS=$((SECONDS + 61)); }
+"""
+        for result in ("passed", "no-leader", "replaced"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "switch", directory, result],
+                                     text=True, capture_output=True, timeout=5)
+                self.assertEqual(run.returncode == 0, result == "passed", run.stderr)
+                order = (Path(directory) / "order.txt").read_text().splitlines()
+                self.assertEqual(order, ["before-switch", "switch"] + ([] if result == "no-leader" else ["after-switch"]))
+
+    def test_post_switch_uses_original_token_and_reads_administrator_assignment(self):
+        verify = runpy.run_path(str(ENTRY.with_name("platform-oceanbase-system-http.py")))["verify_after_switch"]
+        identity = {"principal": {"id": 112}, "context": {"tenant_id": 1, "tenant_membership_id": 1},
+                    "token": {"type": "oauth_access_token"}, "client": {"client_id": "addp-cli"}}
+        context = dict(identity, authorization={"authorization_version": 4})
+        fresh_context = dict(identity, authorization={"authorization_version": 5, "role_assignments": []})
+        calls = []
+
+        class System:
+            def call(self, stage, method, path, status, *, token):
+                calls.append((path, status, token))
+                if stage == "new-token-context":
+                    return fresh_context
+                if stage == "new-session-retains-administrator":
+                    return {"status": "active", "role_key": "tenant.administrator"}
+                return {}
+
+            def device_token(self, browser):
+                calls.append(("issue", 200, browser))
+                return {"access_token": "new-oauth"}
+
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as evidence:
+            work = Path(directory)
+            state = work / "oauth-switchover.json"
+            state.write_text(json.dumps({"oauth": "old-oauth", "browser": "browser-session",
+                                         "context": context, "administrator_id": 12,
+                                         "revoked_id": 135, "expires_at": time.monotonic() + 300}))
+            verify(work, System())
+            self.assertFalse(state.exists())
+            self.assertGreater(json.loads(evidence.getvalue())["old_token_remaining_seconds"], 0)
+        self.assertEqual(calls, [("/engine-types", 401, "old-oauth"), ("/auth/context", 401, "old-oauth"),
+                                 ("issue", 200, "browser-session"), ("/engine-types", 403, "new-oauth"),
+                                 ("/auth/context", 200, "new-oauth"),
+                                 ("/tenant/role_assignments/12", 200, "browser-session")])
 
 
 if __name__ == "__main__":

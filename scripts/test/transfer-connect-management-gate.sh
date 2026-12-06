@@ -129,37 +129,81 @@ result 200 GET connector-plugins -u "$control"
         go test ./internal/api -run '^TestCDCSourceLeaseStopsPostgresReplication$' -v -count=1
 )
 
-fixture='{"connector.class":"io.debezium.connector.postgresql.PostgresConnector","database.hostname":"cdc-source","database.port":"5432","database.user":"postgres","database.password":"source-fixture","database.dbname":"postgres","topic.prefix":"fixture_events","plugin.name":"pgoutput","slot.name":"fixture_slot","publication.name":"fixture_pub","publication.autocreate.mode":"filtered","table.include.list":"public.orders","tasks.max":"1"}'
+fixture='{"connector.class":"io.debezium.connector.postgresql.PostgresConnector","database.hostname":"cdc-source","database.port":"5432","database.user":"postgres","database.password":"source-fixture","database.dbname":"postgres","topic.prefix":"'"$path"'","plugin.name":"pgoutput","slot.name":"fixture_slot","publication.name":"fixture_pub","publication.autocreate.mode":"filtered","table.include.list":"public.orders","tasks.max":"1"}'
 result 201 PUT "connectors/$path/config" -u "$control" -H 'Content-Type: application/json' --data "$fixture"
 await_slot() {
     local state=$1 value
     for _ in $(seq 1 25); do
-        value=$(sql "SELECT active FROM pg_replication_slots WHERE slot_name='fixture_slot'")
-        if [[ $value == "$state" ]]; then return 0; fi
+        value=$(sql "SELECT CASE WHEN active THEN active_pid::text ELSE 'inactive' END FROM pg_replication_slots WHERE slot_name='fixture_slot'") || return 1
+        if [[ $state == active && $value =~ ^[1-9][0-9]*$ ]]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+        if [[ $state == inactive && $value == inactive ]]; then return 0; fi
         sleep 1
     done
-    printf "PostgreSQL slot did not become active=%s\n" "$state" >&2
+    printf "PostgreSQL fixture_slot did not reach %s with the expected replication PID state\n" "$state" >&2
     return 1
 }
-await_slot t
-original_pid=$(sql "SELECT active_pid FROM pg_replication_slots WHERE slot_name='fixture_slot'")
+await_slot active >/dev/null
 start_connect "$peer" kafka-connect-2
 endpoint=https://kafka-connect-2:8083
+peer_ready=false
 for _ in $(seq 1 60); do
     if docker exec "$connect" curl -fsS --cacert /run/addp-connect/ca.pem --max-time 2 -u "$operator" \
         "$endpoint/connectors/$path/status" >/dev/null 2>&1 &&
-        docker logs "$peer" 2>&1 | rg 'Finished starting connectors and tasks' >/dev/null; then
+        docker logs "$peer" 2>&1 | grep -F 'Finished starting connectors and tasks' >/dev/null; then
+        peer_ready=true
         break
     fi
     sleep 1
 done
+if [[ $peer_ready != true ]]; then
+    echo 'Peer Connect did not finish starting connectors and tasks' >&2
+    exit 1
+fi
+# A peer can trigger reassignment. Observe the fixture slot again just before stop.
+original_pid=$(await_slot active)
 result 204 PUT "connectors/$path/stop" -u "$operator"
-await_slot f
+await_slot inactive
 [[ $(sql "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $original_pid") == 0 ]]
-echo 'PostgreSQL observed the original replication session disconnect; slot retained'
+printf 'PostgreSQL observed replication PID %s disconnect; fixture_slot retained\n' "$original_pid"
 result 403 PUT "connectors/$path/resume" -u "$operator"
-result 202 PUT "connectors/$path/resume" -u "$control"
-await_slot t
-resumed_pid=$(sql "SELECT active_pid FROM pg_replication_slots WHERE slot_name='fixture_slot'")
+run_resume_assertion() {
+    (
+        cd "$root/transfer/backend"
+        ADDP_TEST_CDC_RESUME_CONNECT_CONTAINER="$peer" ADDP_TEST_CDC_RESUME_CONNECTOR="$path" \
+            go test ./internal/capture -run "^TestIntegrationPostgresCDCResumeSourceOffset$/$1$" -v -count=1
+    ) | tee "$d/resume-$1.log"
+    grep -F -- "--- PASS: TestIntegrationPostgresCDCResumeSourceOffset/$1 " "$d/resume-$1.log"
+}
+expect_order_event() {
+    local offset=$1 op=$2 id=$3
+    docker exec "$broker" timeout 25s rpk topic consume "$path.public.orders" -X brokers=broker:29092 \
+        -p 0 -o "$offset" -n 1 -f '%v\n' |
+        python3 -c 'import json, sys
+record = json.load(sys.stdin)
+event = record.get("payload", record)
+actual = (event["op"], event["after"]["id"])
+expected = (sys.argv[1], int(sys.argv[2]))
+if actual != expected:
+    raise SystemExit(f"expected {expected}, got {actual}")
+print(f"Kafka event at offset {sys.argv[3]}: op={actual[0]} order={actual[1]}")
+' "$op" "$id" "$offset"
+}
+expect_order_event 0 r 1
+sql 'INSERT INTO public.orders VALUES (2);'
+run_resume_assertion original_offset
+resumed_pid=$(await_slot active)
 [[ $original_pid != "$resumed_pid" ]]
-echo 'Transfer identity resumed a new replication session on the same slot'
+printf 'Transfer identity resumed replication with PID %s on fixture_slot\n' "$resumed_pid"
+expect_order_event 1 c 2
+
+# Simulate a missing persisted source offset on the same stopped connector.
+# The original slot and the target apply facts are kept for the refusal check.
+result 204 PUT "connectors/$path/stop" -u "$operator"
+await_slot inactive
+result 200 DELETE "connectors/$path/offsets" -u "$control"
+run_resume_assertion missing_offset
+[[ $(sql "SELECT active FROM pg_replication_slots WHERE slot_name='fixture_slot'") == f ]]
+echo 'Transfer refused resume with lost source offset; original PostgreSQL slot remains inactive'

@@ -462,22 +462,35 @@ def validate_registration(repository: Path) -> list[str]:
         )
         consistency_job = consistency_match.group("job") if consistency_match else ""
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
+        full_scope = "        if: steps.changed-whitespace.outputs.scope == 'full'"
+        documentation_scope = "        if: steps.changed-whitespace.outputs.scope == 'documentation'"
         if (
             len(consistency_steps) < 2
             or "uses: actions/checkout@" not in consistency_steps[0]
             or "id: changed-whitespace" not in consistency_steps[1]
-            or re.search(r"(?m)^        if:", consistency_steps[1])
+            or "        run: python3 scripts/test/changed-gate.py --platform-ci" not in consistency_steps[1].splitlines()
+            or re.search(r"(?m)^        (?:if|continue-on-error):", consistency_steps[1])
         ):
             errors.append("Platform CI must check whitespace immediately after checkout")
+        if (
+            len(consistency_steps) < 3
+            or not re.search(r"(?m)^(?: {8})?id: documentation-gate$", consistency_steps[2])
+            or re.findall(r"(?m)^        if:.*$", consistency_steps[2]) != [documentation_scope]
+            or "          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}" not in consistency_steps[2].splitlines()
+            or "        run: make test-changed" not in consistency_steps[2].splitlines()
+            or re.search(r"(?m)^        continue-on-error:", consistency_steps[2])
+        ):
+            errors.append("Platform CI must run the shared documentation checks on the selected base")
         preflight_steps = [step for step in consistency_steps if re.search(
             r"(?m)^(?: {8})?run: make test-platform-preflight[ \t]*$", step
         )]
         if (
             len(preflight_steps) != 1
-            or len(consistency_steps) < 3
-            or preflight_steps[0] != consistency_steps[2]
+            or len(consistency_steps) < 4
+            or preflight_steps[0] != consistency_steps[3]
             or "id: platform-preflight" not in preflight_steps[0]
-            or re.search(r"(?m)^        (?:if|continue-on-error):", preflight_steps[0])
+            or re.findall(r"(?m)^        if:.*$", preflight_steps[0]) != [full_scope]
+            or re.search(r"(?m)^        continue-on-error:", preflight_steps[0])
         ):
             errors.append("Platform CI must run platform preflight once, immediately after whitespace checks")
         checks_steps = [step for step in consistency_steps if re.search(
@@ -485,11 +498,14 @@ def validate_registration(repository: Path) -> list[str]:
         )]
         if (
             len(checks_steps) != 1
-            or consistency_steps.index(checks_steps[0]) <= 2
-            or re.search(r"(?m)^        (?:if|continue-on-error):", checks_steps[0])
+            or consistency_steps.index(checks_steps[0]) <= 3
+            or re.findall(r"(?m)^        if:.*$", checks_steps[0]) != [full_scope]
+            or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
         ):
             errors.append("Platform CI must run the remaining checks once after a successful preflight")
+        elif any(full_scope not in step.splitlines() for step in consistency_steps[3:consistency_steps.index(checks_steps[0])]):
+            errors.append("Platform CI must restrict toolchain preparation to the full scope")
         install = re.search(r"(?m)^\s*sudo apt-get install[^\n]*\bripgrep\b[^\n]*$", consistency_job)
         check = re.search(r"(?m)^\s*(?:-\s*)?run:\s*make test-platform-checks\s*$", consistency_job)
         if not install or not check or install.end() > check.start():

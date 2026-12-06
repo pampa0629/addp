@@ -160,3 +160,9 @@ other = "地图服务暂时不可用。"
 
 [service.map.not_found]
 other = "未找到地图服务。"
+
+[service.map.offline]
+other = "地图服务已停用。"
+
+[service.map.draft]
+other = "草稿尚未发布，无法停用。"

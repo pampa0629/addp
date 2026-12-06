@@ -358,46 +358,48 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check changed commits for whitespace errors
+      - name: Check whitespace and select platform checks
         id: changed-whitespace
         env:
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$ADDP_CI_EVENT" == "pull_request" ]]; then
-            git diff --check "$ADDP_CI_PR_BASE...$ADDP_CI_HEAD"
-          elif [[ "$ADDP_CI_EVENT" == "push" && \
-                  -n "$ADDP_CI_BEFORE" && \
-                  "$ADDP_CI_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
-            git diff --check "$ADDP_CI_BEFORE...$ADDP_CI_HEAD"
-          else
-            git show --check --format= "$ADDP_CI_HEAD"
-          fi
+        run: python3 scripts/test/changed-gate.py --platform-ci
+
+      - name: Run documentation checks
+        id: documentation-gate
+        if: steps.changed-whitespace.outputs.scope == 'documentation'
+        env:
+          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}
+        run: make test-changed
 
       - name: Run platform consistency preflight
         id: platform-preflight
+        if: steps.changed-whitespace.outputs.scope == 'full'
         run: make test-platform-preflight
 
       - name: Set up Go
+        if: steps.changed-whitespace.outputs.scope == 'full'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: common/go.mod
           cache: false
 
       - name: Set up Node.js
+        if: steps.changed-whitespace.outputs.scope == 'full'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Validate Node runtime and rejection boundaries
+        if: steps.changed-whitespace.outputs.scope == 'full'
         run: |
           make check-node-runtime test-node-runtime test-dev-environment
           make dev-doctor
 
       - name: Install platform check dependencies
+        if: steps.changed-whitespace.outputs.scope == 'full'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ripgrep
@@ -406,6 +408,7 @@ jobs:
           command -v openssl
 
       - name: Prepare Agent Swagger environment
+        if: steps.changed-whitespace.outputs.scope == 'full'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: agent/backend/venv
@@ -416,6 +419,7 @@ jobs:
           requirements-file: agent/backend/requirements.txt
 
       - name: Prepare Copilot Swagger environment
+        if: steps.changed-whitespace.outputs.scope == 'full'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: copilot/backend/venv
@@ -426,17 +430,20 @@ jobs:
           editable-install: ./common-python[dev,inference-langchain]
 
       - name: Prepare Console topology discovery dependencies
+        if: steps.changed-whitespace.outputs.scope == 'full'
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: console/frontend
 
       - name: Prepare Manager geometry discovery dependencies
+        if: steps.changed-whitespace.outputs.scope == 'full'
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: manager/frontend
 
       - name: Run platform consistency gate
         id: platform-gate
+        if: steps.changed-whitespace.outputs.scope == 'full'
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
         run: make test-platform-checks
 
@@ -446,9 +453,10 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
+                || steps.documentation-gate.outcome == 'failure' && 'documentation'
                 || steps.platform-preflight.outcome == 'failure' && 'preflight'
                 || steps.platform-gate.outcome == 'failure' && 'gate'
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
@@ -505,6 +513,7 @@ jobs:
           cache-dependency-path: |
             common/go.sum
             system/backend/go.sum
+            transfer/backend/go.sum
 
       - name: Set up JVM
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
