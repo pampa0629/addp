@@ -190,6 +190,8 @@ manifest 当前最小结构：
 }
 ```
 
+外部可执行发布使用 `ParseExternalTableRelease(io.Reader)` 校验声明。上面的静态 descriptor 导入仅注册识别信息。平台核准与租户启用消费独立的发布声明，详见[外部格式插件协议](../../docs/spec/addp外部格式插件协议.md)。
+
 ## Info Provider 与 Content Reader
 
 Info provider 只返回元数据，主要服务 Meta 写入 `type_info.*`、`format_info.*` 或 `capabilities.*`。Content reader 读取内容数据，主要服务 Manager、Transfer 或其他上层消费方。
