@@ -46,6 +46,8 @@ jobs:
       catalog: ${{ steps.catalog.outputs.run }}
       cli: ${{ steps.cli.outputs.run }}
       common: ${{ steps.common.outputs.run }}
+      spark_table: ${{ steps.spark_table.outputs.run }}
+      spark_federation: ${{ steps.spark_federation.outputs.run }}
       gateway: ${{ steps.gateway.outputs.run }}
       inference: ${{ steps.inference.outputs.run }}
       develop: ${{ steps.develop.outputs.run }}
@@ -53,6 +55,7 @@ jobs:
       meta: ${{ steps.meta.outputs.run }}
       model: ${{ steps.model.outputs.run }}
       monitor: ${{ steps.monitor.outputs.run }}
+      monitor_metrics: ${{ steps.monitor_metrics.outputs.run }}
       orchestrator: ${{ steps.orchestrator.outputs.run }}
       quality: ${{ steps.quality.outputs.run }}
       security: ${{ steps.security.outputs.run }}
@@ -181,6 +184,26 @@ jobs:
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common
 
+      - name: Select Spark staged publication
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: spark_table
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table
+
+      - name: Select Spark native federation
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: spark_federation
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation
+
       - name: Select Monitor PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         id: monitor
@@ -190,6 +213,16 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module monitor
+
+      - name: Select Monitor metrics infrastructure
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: monitor_metrics
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-metrics
 
       - name: Select Orchestrator PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -1397,7 +1430,7 @@ jobs:
   common-spark-table:
     name: Spark staged publication (MySQL and Doris)
     needs: selection
-    if: needs.selection.outputs.common == 'true'
+    if: needs.selection.outputs.spark_table == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1748,7 +1781,7 @@ jobs:
   common-spark-federation:
     name: Spark native federation admission
     needs: selection
-    if: needs.selection.outputs.common == 'true'
+    if: needs.selection.outputs.spark_federation == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -2822,7 +2855,7 @@ jobs:
   monitor-metrics-cases:
     name: Monitor metrics infrastructure (${{ matrix.case }})
     needs: selection
-    if: needs.selection.outputs.monitor == 'true'
+    if: needs.selection.outputs.monitor_metrics == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -2863,7 +2896,9 @@ jobs:
   monitor-metrics:
     name: Monitor metrics infrastructure
     needs: [selection, monitor-metrics-cases]
-    if: always() && needs.selection.result != 'skipped'
+    if: >-
+      always() && needs.selection.result != 'skipped'
+      && !(needs.selection.result == 'success' && needs.selection.outputs.monitor_metrics == 'false' && needs.monitor-metrics-cases.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2872,7 +2907,7 @@ jobs:
           persist-credentials: false
       - name: Require every selected metrics case
         env:
-          METRICS_SELECTED: ${{ needs.selection.outputs.monitor }}
+          METRICS_SELECTED: ${{ needs.selection.outputs.monitor_metrics }}
           METRICS_SELECTION_RESULT: ${{ needs.selection.result }}
           METRICS_CASES_RESULT: ${{ needs.monitor-metrics-cases.result }}
         run: bash scripts/ci/report-selected-gate.sh "Monitor metrics infrastructure" "$METRICS_SELECTED" "$METRICS_SELECTION_RESULT" "$METRICS_CASES_RESULT"
@@ -2883,7 +2918,7 @@ jobs:
         with:
           gate: Monitor metrics infrastructure
           status: ${{ job.status }}
-          selected: ${{ needs.selection.outputs.monitor }}
+          selected: ${{ needs.selection.outputs.monitor_metrics }}
 
   monitor-traces:
     name: Monitor HTTP trace infrastructure
