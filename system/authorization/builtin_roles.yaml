@@ -1,5 +1,5 @@
 schema_version: addp.builtin_roles/v1
-manifest_version: 161
+manifest_version: 163
 roles:
   - key: platform.agent_runtime
     role_type: platform_builtin
@@ -1231,6 +1231,7 @@ roles:
       - service.data_read.execute
       - service.definition.create
       - service.definition.delete
+      - service.definition.offline
       - service.definition.publish
       - service.definition.read
       - service.definition.update

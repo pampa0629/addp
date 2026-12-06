@@ -14,7 +14,21 @@ import urllib.error
 import urllib.request
 
 
-def run(binary, env, live_url):
+def worker_heartbeat_visible(command, pid):
+    # The Worker instance ID embeds its PID between the hostname and UUID.
+    sql = (
+        "SELECT count(*) FROM common.background_runtime_heartbeats "
+        "WHERE module='meta' AND role='execution_worker' AND runtime_name='scan' AND stopped_at IS NULL "
+        f"AND instance_id LIKE '%-{pid}-%';\n"
+    )
+    result = subprocess.run(command, input=sql, capture_output=True, text=True, timeout=5)
+    count = result.stdout.strip()
+    if result.returncode != 0 or count not in {"0", "1"}:
+        raise RuntimeError(f"could not verify the active Meta Worker heartbeat (probe exit {result.returncode})")
+    return count == "1"
+
+
+def run(binary, env, live_url, heartbeat_probe):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
         log = path / "output"
@@ -33,10 +47,12 @@ def run(binary, env, live_url):
                         except (OSError, urllib.error.URLError):
                             pass
                     elif "meta bounded worker started" in log.read_text():
-                        break
+                        if worker_heartbeat_visible(heartbeat_probe, proc.pid):
+                            break
                     time.sleep(0.15)
                 else:
-                    raise RuntimeError(f"{binary.name} startup timed out")
+                    expected = "HTTP liveness" if live_url else "an active Worker heartbeat"
+                    raise RuntimeError(f"{binary.name} startup timed out waiting for {expected}")
             finally:
                 if proc.poll() is None:
                     proc.send_signal(signal.SIGTERM)
@@ -59,6 +75,9 @@ def run(binary, env, live_url):
 
 def main():
     work, provider = Path(sys.argv[1]).resolve(), sys.argv[2]
+    heartbeat_probe = sys.argv[3:]
+    if not heartbeat_probe:
+        raise SystemExit("an isolated database command is required to observe the Worker heartbeat")
     issues = set()
     for i in range(2):
         for binary in ("meta-worker", "meta-server"):
@@ -78,8 +97,9 @@ def main():
             else:
                 raise ValueError("unknown platform database")
             live = f"http://127.0.0.1:{port}/health/live" if binary == "meta-server" else None
-            issues.update(run(work/binary, env, live))
-            print(f"{provider} {binary} startup {i+1}: {'HTTP live' if live else 'worker started'}, stopped cleanly", flush=True)
+            issues.update(run(work/binary, env, live, heartbeat_probe))
+            readiness = "HTTP live" if live else "worker started, active heartbeat verified"
+            print(f"{provider} {binary} startup {i+1}: {readiness}, stopped cleanly", flush=True)
 
     if issues:
         raise SystemExit("\n".join(sorted(issues)))

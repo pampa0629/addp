@@ -151,11 +151,16 @@ func TestMySQLIAMFoundation(t *testing.T) {
 			if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key='transfer.cdc_source.read'").Row().Scan(&cdcSourcePermissions); err != nil || cdcSourcePermissions != 0 {
 				t.Fatalf("revision 33 contains %d revision 35 CDC source permissions: %v", cdcSourcePermissions, err)
 			}
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 37, "mysql_iam", installMySQLIAMCatalogThrough37); err != nil {
 				t.Fatal(err)
 			}
-			if err := RequireMySQLIAMFoundation(db); err != nil {
+			if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 37); err != nil {
 				t.Fatal(err)
+			}
+			if !t.Run("revision 37 to 38 keeps WMS permission and backfills CDC worker", func(t *testing.T) {
+				assertCDCWorkerUpgradeFromMySQL37(t, db)
+			}) {
+				t.FailNow()
 			}
 			var updatedAt time.Time
 			if err := db.Raw("SELECT updated_at FROM permissions WHERE permission_key='service.definition.publish'").Row().Scan(&updatedAt); err != nil {
@@ -737,4 +742,73 @@ func testMySQLBrowserSession(t *testing.T, db *gorm.DB) {
 		}
 	})
 
+}
+
+func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	repo := iam.NewRepository(db)
+	administrator := iam.Principal{PrincipalType: iam.PrincipalTypeUser, Status: iam.PrincipalStatusActive}
+	if err := repo.CreatePrincipal(t.Context(), &administrator); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateUser(t.Context(), &iam.User{ID: administrator.ID, DisplayName: "CDC Migration Administrator"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO tenants (code,name) VALUES ('cdc-before-38','CDC existing tenant')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	var tenantID int64
+	if err := db.Raw("SELECT id FROM tenants WHERE code='cdc-before-38'").Row().Scan(&tenantID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO tenant_memberships (tenant_id,principal_id,source_type,joined_at)
+		VALUES (?,?,'bootstrap',CURRENT_TIMESTAMP(6))`, tenantID, administrator.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,valid_from,source_type)
+		SELECT ?,id,'tenant',?,CURRENT_TIMESTAMP(6),'bootstrap'
+		FROM roles WHERE role_key='tenant.administrator' AND tenant_id IS NULL`, administrator.ID, tenantID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`UPDATE tenants SET initialized_at=CURRENT_TIMESTAMP(6),initialized_by_principal_id=?
+		WHERE id=?`, administrator.ID, tenantID).Error; err != nil {
+		t.Fatal(err)
+	}
+	wmsPermission := func() (int64, time.Time) {
+		t.Helper()
+		var id int64
+		var updatedAt time.Time
+		if err := db.Raw(`SELECT p.id,p.updated_at FROM permissions p
+			JOIN role_permissions b ON b.permission_id=p.id
+			JOIN roles r ON r.id=b.role_id
+			WHERE p.permission_key='service.definition.offline' AND r.role_key='tenant.service_publisher'`).Row().Scan(&id, &updatedAt); err != nil {
+			t.Fatal(err)
+		}
+		return id, updatedAt
+	}
+	id, updatedAt := wmsPermission()
+	if err := MigrateMySQLIAMFoundation(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequireMySQLIAMFoundation(db); err != nil {
+		t.Fatal(err)
+	}
+	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {
+		t.Fatal("the existing WMS permission or binding changed")
+	}
+	var role, permissions, state string
+	if err := db.Raw(`SELECT r.role_key,GROUP_CONCAT(p.permission_key ORDER BY p.permission_key),c.status
+		FROM oauth_clients c
+		JOIN tenant_memberships m ON m.principal_id=c.service_principal_id AND m.tenant_id=? AND m.status='active'
+		JOIN role_assignments a ON a.principal_id=m.principal_id AND a.tenant_id=m.tenant_id AND a.status='active'
+		JOIN roles r ON r.id=a.role_id
+		JOIN role_permissions b ON b.role_id=r.id
+		JOIN permissions p ON p.id=b.permission_id
+		WHERE c.client_id='addp-transfer-continuous-worker' AND c.client_secret_hash IS NULL
+		GROUP BY r.role_key,c.status`, tenantID).Row().Scan(&role, &permissions, &state); err != nil {
+		t.Fatal(err)
+	}
+	if role != "tenant.transfer_continuous_worker_runtime" || permissions != "system.transfer_cdc_target_connection.read" || state != "disabled" {
+		t.Fatalf("unexpected CDC Worker catalog: role=%q permissions=%q client=%q", role, permissions, state)
+	}
 }
