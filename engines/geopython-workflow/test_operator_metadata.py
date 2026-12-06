@@ -2138,7 +2138,7 @@ def test_vector_reproject_direct_masks_execution_faults(stage, monkeypatch, capl
 def test_dem_viewshed_has_one_workflow_only_raster_contract():
     operators = {item['id']: item for item in list_operators()}
     spec = operators['raster_viewshed']
-    assert len([item for item in operators.values() if 'workflow' in item['execution_modes'] and item['category_path'][0] == '栅格处理']) == 68
+    assert len([item for item in operators.values() if 'workflow' in item['execution_modes'] and item['category_path'][0] == '栅格处理']) == 69
     assert spec['category_path'] == ['栅格处理', '地形分析']
     assert spec['execution_modes'] == ['workflow'] and spec['effects'] == ['read']
     params = {param['name']: param for param in spec['parameters']}
