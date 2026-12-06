@@ -9,7 +9,8 @@ import (
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
-	"github.com/addp/common/dbbridge"
+	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/instanceprovider"
 	engineplugin "github.com/addp/common/engine/plugin"
 	commonexecution "github.com/addp/common/execution"
 	"github.com/addp/system/internal/engineaccess"
@@ -25,8 +26,19 @@ type IndependentGrantTargetVerifier struct {
 	resolve func(context.Context, *models.Engine, engineplugin.EngineCatalogPath) (*engineplugin.EngineCatalogEntry, error)
 }
 
+type grantRuntimeLookup struct {
+	engines  *EngineService
+	tenantID uint
+}
+
+func (l grantRuntimeLookup) GetEngineRuntimeDescriptor(_ context.Context, id uint) (*models.EngineRuntimeDescriptor, error) {
+	return l.engines.GetRuntimeDescriptor(id, l.tenantID)
+}
+
 func NewIndependentGrantTargetVerifier(engines *EngineService) *IndependentGrantTargetVerifier {
-	return &IndependentGrantTargetVerifier{engines: engines, resolve: dbbridge.ResolveEngineCatalogPath}
+	return &IndependentGrantTargetVerifier{engines: engines, resolve: func(ctx context.Context, engine *models.Engine, path engineplugin.EngineCatalogPath) (*engineplugin.EngineCatalogEntry, error) {
+		return instanceprovider.ResolveCatalogPath(ctx, grantRuntimeLookup{engines, *engine.TenantID}, engine, path)
+	}}
 }
 
 func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context.Context, tenantID int64, path engineplugin.EngineCatalogPath, identity engineaccess.IndependentReadIdentity) (int64, error) {
@@ -77,6 +89,10 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 	last := path.Segments[len(path.Segments)-1]
 	if actualErr != nil || !bytes.Equal(wanted, actual) || last.Term != entry.Term || last.Kind != entry.Kind {
 		return 0, commonapi.ErrBadRequest
+	}
+	dataset := entry.Table != nil && entry.Table.Native["scope_format"] == datatype.NativeDatasetScope
+	if dataset != (identity.ScopeFormat == datatype.NativeDatasetScope) {
+		return 0, engineaccess.ErrAuthorizationBoundaryChanged
 	}
 	if engine.EngineType == "iceberg_rest" && (entry.Table == nil || identity.TableUUID == "" || entry.Table.Native["table_uuid"] != identity.TableUUID) {
 		return 0, engineaccess.ErrAuthorizationBoundaryChanged

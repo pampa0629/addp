@@ -121,6 +121,8 @@ Kafka topic 第一版 basic scan 只保存 item identity，`attributes.item.data
 
 `common/datatype` 只处理自身结构和 JSON payload 的相互转换，不承载 `attributes` 分区路径语义，也不提供从完整 `meta_item.attributes` 读取标准分区的入口。读取或写入 `type_info.*`、`capabilities.*`、`access_index.*` 等路径是 Meta normalizer、MetaClient 消费方或上层模块的职责；它们取出对应分区后，才可调用 `datatype.*FromPayload` 等通用转换函数。
 
+原生复合表由实例 Provider 在 `TableInfo.Native["scope_format"]` 标明 `native_dataset`。Meta 将其保存为 `type_info.table.native.scope_format`，同时写入 `item.layout=whole`、`item.data_type=table`。两者须一致，且主项为真实 schema 下的表。该标记只说明授权单位，不能代替当前专属关系核验。物理成员、内部登记表及 SDK 类型不进入公共授权事实。
+
 | 输入结构 | attributes 落点 |
 |---|---|
 | `datatype.TableInfo` | `attributes.type_info.table` |
