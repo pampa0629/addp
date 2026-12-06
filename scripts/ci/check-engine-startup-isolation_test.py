@@ -57,6 +57,9 @@ document-workflow.sh
     image: supermap
   supermap-iserver:
     image: iserver
+  geoserver:
+    profiles: [geoserver]
+    image: geoserver
   spark-workflow-engine:
     image: spark
 """,
@@ -96,9 +99,23 @@ func main() {
         self.assertTrue(any("case manager" in error and "START_DUCKDB" in error for error in errors), errors)
 
     def test_rejects_compose_runtime_dependency(self) -> None:
-        dependency = "    depends_on:\n      duckdb-engine:\n        condition: service_healthy\n"
-        errors = CHECKER.validate(self.repository(manager_dep=dependency))
-        self.assertTrue(any("manager-backend" in error and "duckdb-engine" in error for error in errors), errors)
+        for runtime in ("duckdb-engine", "geoserver"):
+            with self.subTest(runtime=runtime):
+                dependency = f"    depends_on:\n      {runtime}:\n        condition: service_healthy\n"
+                errors = CHECKER.validate(self.repository(manager_dep=dependency))
+                self.assertTrue(any("manager-backend" in error and runtime in error for error in errors), errors)
+
+    def test_rejects_geoserver_in_platform_project(self) -> None:
+        root = self.repository()
+        platform = root / "docker-compose.yml"
+        runtimes = root / "docker-compose.runtimes.yml"
+        geoserver = "  geoserver:\n    profiles: [geoserver]\n    image: geoserver\n"
+        platform.write_text(platform.read_text(encoding="utf-8") + geoserver, encoding="utf-8")
+        runtimes.write_text(runtimes.read_text(encoding="utf-8").replace(geoserver, ""), encoding="utf-8")
+        self.assertEqual(CHECKER.validate(root), [
+            "docker-compose.yml Engine Runtime geoserver belongs in docker-compose.runtimes.yml",
+            "docker-compose.runtimes.yml Engine Runtime geoserver is missing",
+        ])
 
     def test_rejects_runtime_system_start_order_dependency(self) -> None:
         dependency = "    depends_on:\n      system-backend:\n        condition: service_healthy\n"
