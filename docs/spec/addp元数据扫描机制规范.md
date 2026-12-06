@@ -401,6 +401,8 @@ System 凭可靠 DataItem 身份与组成办理，deep 与 Catalog 编目独立�
 
 GeoPackage 的授权身份来自 basic 已提交的 `item.format=geopackage`、`item.data_type=container`、`item.layout=single`、唯一必需主 container ref、规范物理路径和完整父链。内部图层、表和事务文件不另设 ACL。basic 不读整文件；deep 失败、内部检查未通过或发现事务文件不改变已提交的单文件逻辑边界。授权事实只读该边界。
 
+NFS KML／KMZ 的基础扫描身份按 `container + single`、规范物理路径和完整父链投影为唯一必需主 `container`。扫描未保存 refs 时，由已确认的单文件身份派生主成员；有 refs 时只接受同一主文件。GeoPython 在实际读取时校验 XML 或 KMZ 内容，格式校验失败禁止展示数据。授权事实投影不解析图层、不打开源文件。
+
 #### GeoPackage 单文件完整性观察
 
 - **观察含义。** deep 按需记录 `format_info.geopackage.integrity_verified`，true 表示本次原生核验与源一致，false 表示未获证明。它不改变 basic 的主 ref，不新增 composition_complete 授权条件。

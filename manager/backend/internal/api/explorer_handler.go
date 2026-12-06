@@ -110,7 +110,7 @@ func bearerToken(c *gin.Context) string {
 // @Description 根据资源定位符预览数据内容，支持表格、消息主题、文件等多种资源 | Preview data content by resource locator, including tables, message topics, files, and more
 // @Description Redis 键值数据集需先完成 Meta 扫描；key_cursor 浏览一个实时 SCAN 批次，key_name 选择原生键值，二者互斥且仅 page=1 | Redis keyspace requires scanned Meta identity; key_cursor browses a live SCAN batch, key_name selects one native value; mutually exclusive and page=1 only
 // @Description 键列表含有界原生值样本：string 最多 256 字节，集合最多 3 个条目；truncated 表示样本不完整 | Key lists include bounded native value samples: up to 256 bytes for strings or 3 collection entries; truncated marks an incomplete sample
-// @Description NFS TIFF 对象预览按当前原用户分别检查元数据与读取权；仅元数据时以metadata_only返回白名单结构、不返回统计、摘要或内容地址；交付完整结果前重新核验 | NFS TIFF object previews check current original-user metadata and read access separately. Metadata-only results use metadata_only and contain whitelisted structure, without statistics, digests or content addresses; full delivery rechecks current access
+// @Description NFS TIFF／KML／KMZ 预览按当前原用户分别检查元数据与读取权；仅元数据时以metadata_only返回白名单结构、不返回统计、摘要或内容地址；交付完整结果前重新核验 | NFS TIFF, KML and KMZ previews check current original-user metadata and read access separately. Metadata-only results use metadata_only and contain whitelisted structure, without statistics, digests or content addresses; full delivery rechecks current access
 // @Description PostgreSQL 使用当前用户或委托工具凭据核验不可变分页计划的全部来源，并应用本地字段保护；未授权来源或依赖无法证明时拒绝读取 | PostgreSQL checks every source of an immutable page plan with the current user or delegated tool credential and applies local field protection; unauthorized or unprovable sources are rejected before reading
 // @Param key_cursor query string false "键空间浏览游标 | Keyspace browse cursor"
 // @Param key_name query string false "规范内容键令牌 k:Base64URL | Canonical content key token k:Base64URL"
@@ -134,6 +134,7 @@ func bearerToken(c *gin.Context) string {
 // @Failure 422 {object} map[string]interface{} "轨迹点数或扫描预算超限、源数据无效，或 ClickHouse 可见文本编码无效（preview_text_encoding_invalid） | Trajectory budget exceeded, invalid source data, or invalid visible ClickHouse text encoding (preview_text_encoding_invalid)"
 // @Description MinIO 单文件 Parquet 按 Meta DataItem 核验当前读取授权；无可见授权返回 404，仅允许看元数据时返回 metadata_only，不返回数据行 | MinIO single-file Parquet checks current read access for the scanned DataItem; invisible items return 404 and metadata-only grants return metadata_only without rows
 // @Description MinIO 整表 Parquet 每页读取和交付前均核验同一 Meta DataItem 的精确 read Grant；撤权返回 403，不交付数据行 | A whole MinIO Parquet dataset checks the scanned DataItem's exact read Grant before each page is read and delivered; revoked reads return 403 without rows
+// @Description MinIO 整表 Parquet 的 total 为 null，has_more 按当前分片内容判断。 | For whole MinIO Parquet datasets, total is null and has_more reflects the current shards.
 // @Param grid_slice query string false "数值容器网格切片JSON：variable/indices/x/y/width/height，最多4096格；另需manager.content.read | Numeric container grid selection JSON, at most 4096 cells; additionally requires manager.content.read"
 // @Param child_name query string false "容器内部 child 名称，例如 Excel 工作表 | Container child name, e.g. Excel sheet"
 // @Param ref_path query string false "multi child 内的 ref 路径 | Ref path inside a multi child"

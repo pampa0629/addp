@@ -127,8 +127,8 @@ func TestTrinoSourceAuthority(t *testing.T) {
 
 	tenantID := uint(tenant.ID)
 	engines := []models.Engine{
-		{ID: 11, Name: "PostgreSQL proof", EngineType: "postgresql", Version: 2, ConnectionInfo: models.ConnectionInfo{"host": "postgres", "port": 5432, "database": "addp_test", "user": "reader"}},
-		{ID: 12, Name: "MySQL proof", EngineType: "mysql", Version: 3, ConnectionInfo: models.ConnectionInfo{"host": "mysql", "port": 3306, "database": "addp_test", "user": "reader"}},
+		{ID: 11, Name: "PostgreSQL proof", EngineType: "postgresql", Version: 2, ConnectionInfo: models.ConnectionInfo{"host": "postgres", "port": 5432, "database": "addp_test", "user": "registration_reader"}},
+		{ID: 12, Name: "MySQL proof", EngineType: "mysql", Version: 3, ConnectionInfo: models.ConnectionInfo{"host": "mysql", "port": 3306, "database": "addp_test", "user": "registration_reader"}},
 		{ID: 21, Name: "Trino proof", EngineType: "trino", Version: 1, ConnectionInfo: models.ConnectionInfo{"host": "127.0.0.1", "port": 8443, "protocol": "https"}},
 	}
 	var scope []iam.ExecutionEngineAccessScope
@@ -241,8 +241,8 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectedSources := map[string]client.TrinoCatalogSource{
-		"11": {Catalog: "pg_source", EngineType: "postgresql", Host: "postgres", Port: 5432, Database: "addp_test", User: "reader"},
-		"12": {Catalog: "mysql_source", EngineType: "mysql", Host: "mysql", Port: 3306, Database: "addp_test", User: "reader"},
+		"11": {Catalog: "pg_source", EngineType: "postgresql", Host: "postgres", Port: 5432, Database: "addp_test", User: "registration_reader"},
+		"12": {Catalog: "mysql_source", EngineType: "mysql", Host: "mysql", Port: 3306, Database: "addp_test", User: "registration_reader"},
 	}
 	raw, err := dbbridge.GenerateCapabilities("trino")
 	if err != nil {

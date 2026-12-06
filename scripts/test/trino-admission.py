@@ -27,6 +27,7 @@ GO_COMPILER = "golang:1.24@sha256:d2d2bc1c84f7e60d7d2438a3836ae7d0c847f4888464e7
 PYTHON = "python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89"
 ADMIN = "fixture-admin-only"
 READER = "fixture-reader-only"
+REGISTRATION_READER = "fixture-registration-reader"
 PG_SQL = ["postgres", "psql", "-XqAt", "-U", "postgres", "-d", "addp_test", "-v", "ON_ERROR_STOP=1"]
 MY_SQL = ["mysql", "env", f"MYSQL_PWD={ADMIN}", "mysql", "-h127.0.0.1", "-uroot", "-NB",
           "--unbuffered", "--default-character-set=utf8mb4", "addp_test"]
@@ -112,9 +113,9 @@ class Probe:
                 f"connection-password={READER}\n", encoding="utf-8")
         save_json(directory / "sources.json", [
             dict(catalog="pg_source", engine_id=11, version=2, engine_type="postgresql", host="postgres",
-                 port=5432, database="addp_test", user="reader"),
+                 port=5432, database="addp_test", user="registration_reader", jdbc_host="postgres", jdbc_user="reader"),
             dict(catalog="mysql_source", engine_id=12, version=3, engine_type="mysql", host="mysql",
-                 port=3306, database="addp_test", user="reader"),
+                 port=3306, database="addp_test", user="registration_reader", jdbc_host="mysql", jdbc_user="reader"),
         ])
         (directory / "access-control.properties").write_text(
             "access-control.name=opa\nopa.policy.uri=http://policy:8081/allow\n", encoding="utf-8")
@@ -156,7 +157,7 @@ class Probe:
             return False
         return True
 
-    def seed(self, *, include_twin=True):
+    def seed(self, *, native_admission=True):
         self.wait(lambda: self.ready("postgres", "pg_isready", "-h127.0.0.1", "-U", "postgres"),
                   "PostgreSQL readiness", 90)
         self.wait(lambda: self.ready(*MY_SQL, "-e", "SELECT 1"), "MySQL readiness", 150)
@@ -166,11 +167,12 @@ class Probe:
                 (9007199254740993, 1, 100.123456789012345678, 701),
                 (-9007199254740993, 2, -200.987654321098765432, 702);
             CREATE USER reader WITH PASSWORD '{READER}';
-            GRANT USAGE ON SCHEMA public TO reader;
-            CREATE VIEW orders_view AS SELECT id FROM orders;
-            GRANT SELECT ON orders, orders_view TO reader;
+            CREATE USER registration_reader WITH PASSWORD '{REGISTRATION_READER}';
+            GRANT USAGE ON SCHEMA public TO reader, registration_reader;
+            GRANT SELECT ON orders TO reader, registration_reader;
         """)
-        if include_twin:
+        if native_admission:
+            self.sql(PG_SQL, "CREATE VIEW orders_view AS SELECT id FROM orders; GRANT SELECT ON orders_view TO reader;")
             twin = ["pg-twin", *PG_SQL[1:]]
             self.wait(lambda: self.ready("pg-twin", "pg_isready", "-h127.0.0.1", "-U", "postgres"),
                       "second PostgreSQL readiness", 90)
@@ -184,11 +186,16 @@ class Probe:
         self.sql(MY_SQL, f"""
             CREATE TABLE customers (id int PRIMARY KEY, label varchar(64));
             INSERT INTO customers VALUES (1, '中文  '), (2, NULL);
-            CREATE VIEW slow_read AS SELECT IF(SLEEP(45)=0, id, NULL) AS held FROM customers;
             CREATE USER 'reader'@'%' IDENTIFIED BY '{READER}';
+            CREATE USER 'registration_reader'@'%' IDENTIFIED BY '{REGISTRATION_READER}';
             GRANT SELECT ON addp_test.customers TO 'reader'@'%';
-            GRANT SELECT ON addp_test.slow_read TO 'reader'@'%';
+            GRANT SELECT ON addp_test.customers TO 'registration_reader'@'%';
         """)
+        if native_admission:
+            self.sql(MY_SQL, """
+                CREATE VIEW slow_read AS SELECT IF(SLEEP(45)=0, id, NULL) AS held FROM customers;
+                GRANT SELECT ON addp_test.slow_read TO 'reader'@'%';
+            """)
 
     def sql(self, command, statement):
         return self.compose("exec", "-T", *command, capture_output=True,
@@ -388,19 +395,28 @@ class Probe:
         definition["services"]["trino"]["image"] = image
         save_json(config, definition)
         swapped = self.directory / "pg-twin.properties"
-        swapped.write_text((self.directory / "catalog/pg_source.properties").read_text()
-                           .replace("postgres:5432", "pg-twin:5432"))
+        approved_settings = (self.directory / "catalog/pg_source.properties").read_text()
+        swapped.write_text(approved_settings.replace("postgres:5432", "pg-twin:5432"))
         command = ["docker", "compose", "-p", self.project, "-f", str(config), "run", "--rm", "--no-deps",
                    "-v", f"{swapped}:/etc/trino/catalog/pg_source.properties:ro", "--entrypoint", "java",
                    "trino", "-cp", "/opt/addp-trino:/usr/lib/trino/lib/*:/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/plugin/mysql/*", "StaticCatalogDeployment"]
         rejected = subprocess.run(command, capture_output=True, text=True, timeout=30)
         assert rejected.returncode != 0 and "catalog endpoint differs" in rejected.stderr, "same-name database admission"
-        swapped.write_text((self.directory / "catalog/pg_source.properties").read_text()
-                           .replace("connection-password=" + READER, "connection-password=unusable-fixture"))
+        # Keep the host and account fixed, but redirect the catalog to the
+        # PostgreSQL instance's existing maintenance database.
+        swapped.write_text(approved_settings.replace("/addp_test", "/postgres"))
+        changed_database = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert changed_database.returncode != 0 and "catalog endpoint differs" in changed_database.stderr
+        swapped.write_text(approved_settings.replace("connection-user=reader", "connection-user=registration_reader"))
+        wrong_account = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert wrong_account.returncode != 0 and "unverified connector configuration" in wrong_account.stderr
+        swapped.write_text(approved_settings.replace("connection-password=" + READER, "connection-password=unusable-fixture"))
         bad_login = subprocess.run(command, capture_output=True, text=True, timeout=30)
         assert bad_login.returncode != 0 and "source database login could not be verified" in bad_login.stderr
         assert "unusable-fixture" not in bad_login.stderr
         save_json(self.output / "deployment.json", {"second_pg_marker": 73, "repointed_catalog_rejected": True,
+                                                   "same_server_database_change_rejected": True,
+                                                   "unapproved_jdbc_account_rejected": True,
                                                    "unverified_login_rejected": True})
         self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
         self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
@@ -746,7 +762,7 @@ def online(action):
         spec["networks"] = {"default": {"name": business_network, "labels": {"com.addp.owner": "business"}}}
         save_json(directory / "compose.json", spec)
         probe.compose("up", "-d", "postgres", "mysql")
-        probe.seed(include_twin=False)
+        probe.seed(native_admission=False)
         probe.sql(MY_SQL, "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON;")
         network = business_network
         port = 8444
@@ -813,6 +829,13 @@ def online(action):
         if (registered["id"] != expected["id"] or registered["version"] != expected["version"]
                 or any(registered["connection_info"].get(key) != value for key, value in address.items())):
             raise ValueError("Trino coordinator registration changed")
+        for source in expected["sources"]:
+            current = operator.request("GET", f"/api/v1/system/engines/{source['engine_id']}", (200,)).payload
+            if (current["id"] != source["engine_id"] or current["version"] != source["version"]
+                    or current["engine_type"] != source["engine_type"]
+                    or any(current["connection_info"].get(key) != source[key]
+                           for key in ("host", "port", "database", "user"))):
+                raise ValueError("Trino source registration changed")
 
     grants_file = directory / "grants.json"
     expected_file = directory / "expectations.json"
@@ -845,7 +868,8 @@ def online(action):
             if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", address):
                 raise ValueError("source has no address on the owned Trino fixture network")
             name = "Trino source " + kind
-            info = {"host": address, "port": port, "database": "addp_test", "user": "reader", "password": READER}
+            info = {"host": address, "port": port, "database": "addp_test",
+                    "user": "registration_reader", "password": REGISTRATION_READER}
             if kind == "postgresql":
                 info["sslmode"] = "disable"
             descriptor = {"name": name, "engine_type": kind, "engine_origin": "general", "connection_info": info}
@@ -853,7 +877,8 @@ def online(action):
             registered = operator.request("GET", f"/api/v1/system/engines/{engine}", (200,)).payload
             version = int(registered["version"])
             sources.append({"engine_id": engine, "version": version, "engine_type": kind, "catalog": catalog,
-                            "host": address, "port": port, "database": "addp_test", "user": "reader"})
+                            "host": address, "port": port, "database": "addp_test", "user": info["user"],
+                            "jdbc_host": address, "jdbc_user": "reader"})
             sql_url = f"jdbc:{kind}://{address}:{port}" + ("/addp_test" if kind == "postgresql" else "")
             (directory / "catalog" / f"{catalog}.properties").write_text(
                 f"connector.name={kind}\nconnection-url={sql_url}\nconnection-user=reader\nconnection-password={READER}\n")
@@ -904,6 +929,7 @@ def online(action):
                 raise ValueError("Trino restart changed the approved deployment")
         if not any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
             raise ValueError("Trino restart invalidated the current deployment approval")
+        verify_registration({"id": target, "version": current["version"], "sources": sources}, approval)
         coordinator_image, coordinator_address = online_node(restarted_container, business_network)
         if coordinator_image != worker_image or coordinator_address == worker_address:
             raise ValueError("Trino requires two distinct nodes using the same Business image")
@@ -916,11 +942,11 @@ def online(action):
         save_json(output / "trino-business-lifecycle.json", {
             "engine_id": target, "engine_version": current["version"], "endpoint": approval["endpoint"],
             "original_container": original_container, "restarted_container": restarted_container,
-            "idempotent_start": True, "approval_reused": True,
+            "idempotent_start": True, "approval_reused": True, "sources": sources,
         })
         save_json(expected_file, {"name": descriptor["name"], "id": target, "version": current["version"],
                                  "worker_address": worker_address,
-                                 "items": items, "tenant": str(tenant),
+                                 "items": items, "sources": sources, "tenant": str(tenant),
                                  "user": auth["principal"]["id"], "permissions": sorted(permissions), "query": JOIN.strip()})
         return
     if action in ("rotate", "approve-rotation"):

@@ -272,7 +272,7 @@ test-dameng-official-media-release:
 test-module: check-node-runtime ## 运行指定模块的 T0-T3 门禁；用法：make test-module MODULE=standard
 	@python3 scripts/test/module-gate.py --repository "$(CURDIR)" --module "$(MODULE)" $(if $(filter 1,$(GO_ONLY)),--go-only,)
 
-test-changed: check-node-runtime ## 根据相对 HEAD 或 BASE_REF 的改动运行受影响 T0-T3 门禁
+test-changed: ## 根据相对 HEAD 或 BASE_REF 的改动运行受影响 T0-T3 门禁
 	@python3 scripts/test/changed-gate.py --repository "$(CURDIR)" $(if $(BASE_REF),--base-ref "$(BASE_REF)",)
 
 local-ci: ## 在专用 macOS checkout 运行辅助 T0-T3 巡检；无拉取全量用 LOCAL_CI_ARGS="--no-fetch --full"

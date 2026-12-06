@@ -6,6 +6,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Map from 'ol/Map'
 import View from 'ol/View'
+import Projection from 'ol/proj/Projection'
 import ImageLayer from 'ol/layer/Image'
 import ImageSource from 'ol/source/Image'
 import { getHeight, getWidth } from 'ol/extent'
@@ -15,6 +16,7 @@ import client from '../api/client'
 const props = defineProps({
   url: { type: String, required: true },
   extent: { type: Array, required: true },
+  srs: { type: String, required: true },
   title: { type: String, required: true }
 })
 const emit = defineEmits(['failed'])
@@ -33,7 +35,7 @@ async function loadViewport(extent, resolution) {
     const blob = await client.get(props.url, {
       params: {
         SERVICE: 'WMS', VERSION: '1.1.1', REQUEST: 'GetMap', LAYERS: 'map',
-        STYLES: '', SRS: 'EPSG:4326', BBOX: extent.join(','),
+        STYLES: '', SRS: props.srs, BBOX: extent.join(','),
         WIDTH: width, HEIGHT: height, FORMAT: 'image/png'
       },
       responseType: 'blob', signal: lifetime.signal
@@ -47,7 +49,9 @@ async function loadViewport(extent, resolution) {
 }
 
 onMounted(() => {
-  const projection = 'EPSG:4326'
+  const projection = props.srs === 'EPSG:0'
+    ? new Projection({ code: props.srs, units: 'm', extent: props.extent })
+    : props.srs
   const view = new View({ projection, extent: props.extent, showFullExtent: true, enableRotation: false })
   map = new Map({
     target: target.value, view, pixelRatio: 1,

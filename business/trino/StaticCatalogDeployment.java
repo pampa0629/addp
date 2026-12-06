@@ -17,7 +17,7 @@ import static io.airlift.configuration.ConfigurationLoader.loadPropertiesFrom;
 // identifies these exact System bindings even after a same-name redeployment.
 public final class StaticCatalogDeployment {
     public record Source(String catalog, long engine_id, long version, String engine_type,
-                         String host, int port, String database, String user) {}
+                         String host, int port, String database, String user, String jdbc_host, String jdbc_user) {}
 
     public static void main(String[] args) {
         try {
@@ -48,13 +48,16 @@ public final class StaticCatalogDeployment {
             String kind = source.engine_type();
             require(("postgresql".equals(kind) || "mysql".equals(kind)) && kind.equals(settings.get("connector.name")) &&
                     source.port() > 0 && source.port() <= 65535 && !source.database().isEmpty() &&
-                    !source.user().isEmpty() && !source.user().contains("${") && source.user().equals(settings.get("connection-user")) &&
+                    source.user() != null && !source.user().isEmpty() &&
+                    source.jdbc_user() != null && !source.jdbc_user().isEmpty() && !source.jdbc_user().contains("${") &&
+                    source.jdbc_user().equals(settings.get("connection-user")) &&
                     Set.of("connector.name", "connection-user", "connection-password", "connection-url").containsAll(settings.keySet()),
                     "unverified connector configuration");
             URI uri = new URI(settings.get("connection-url").substring("jdbc:".length()));
             String url = settings.get("connection-url");
             String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
-            require(url.startsWith("jdbc:" + kind + "://") && uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.host()) &&
+            require(url.startsWith("jdbc:" + kind + "://") && uri.getHost() != null &&
+                    uri.getHost().equalsIgnoreCase(source.jdbc_host()) && validJdbcHost(source.host(), source.jdbc_host()) &&
                     uri.getPort() == source.port() && uri.getUserInfo() == null && uri.getFragment() == null &&
                     expectedPath.equals(uri.getRawPath()) && !source.database().matches(".*[/;%?#].*") &&
                     (uri.getRawQuery() == null || (kind.equals("postgresql") ? "sslmode=verify-full" : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
@@ -98,13 +101,18 @@ public final class StaticCatalogDeployment {
         System.out.println(snapshot);
     }
 
+    private static boolean validJdbcHost(String registered, String jdbc) {
+        return jdbc.equalsIgnoreCase(registered) || (jdbc.equalsIgnoreCase("host.docker.internal") &&
+                ("localhost".equalsIgnoreCase(registered) || "127.0.0.1".equals(registered)));
+    }
+
     // Run the identity check on the same JDBC URL and with the same source
     // account as the connector. It reads no business table.
     private static void verifyLogin(Source source, String url, String password) throws Exception {
         boolean postgres = source.engine_type().equals("postgresql");
         Class.forName(postgres ? "org.postgresql.Driver" : "com.mysql.cj.jdbc.Driver");
         var credentials = new Properties();
-        credentials.setProperty("user", source.user());
+        credentials.setProperty("user", source.jdbc_user());
         if (password != null) {
             if (password.startsWith("${ENV:") && password.endsWith("}")) {
                 password = System.getenv(password.substring(6, password.length() - 1));
@@ -125,7 +133,7 @@ public final class StaticCatalogDeployment {
                 if (!postgres && account != null && account.lastIndexOf('@') >= 0) {
                     account = account.substring(0, account.lastIndexOf('@'));
                 }
-                require(source.user().equals(account), "source account identity differs");
+                require(source.jdbc_user().equals(account), "source account identity differs");
             }
         }
         catch (SQLException failure) {
