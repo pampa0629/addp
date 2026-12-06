@@ -1,5 +1,5 @@
-# ADDP 内置计算与 Notebook Runtime，独立于平台模块部署。
-# 与 addp-platform、addp-infra 共用外部 addp-network。
+# ADDP 部署的计算、Notebook 和可选服务引擎运行时。
+# 计算和 Notebook 服务通过外部 addp-network 连接平台与 Infra。
 name: addp-runtimes
 
 services:
@@ -282,6 +282,28 @@ services:
       retries: 30
       start_period: 60s
 
+  supermap-iserver:
+    profiles: [supermap-iserver]
+    image: registry.cn-beijing.aliyuncs.com/supermap/iserver:12.1.1.0-arm64@sha256:03b674e979ec6d0ba2eb9ad9fcd47b8757ed7f45a80d75ea7225141f6aac2cfc
+    platform: linux/arm64
+    restart: unless-stopped
+    volumes:
+      - type: volume
+        source: iserver-options
+        target: /opt/iserverOPTs
+      - type: bind
+        source: ${ISERVER_LICENSE_FILE:-/opt/addp/iserver/license.lic12}
+        target: /opt/SuperMap/License/addp.lic12
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ISERVER_NFS_ROOT:-./business/nfs/data}/${ISERVER_DATA_SUBDIR:-supermap}
+        target: /mnt/addp-business-nfs/${ISERVER_DATA_SUBDIR:-supermap}
+        read_only: true
+        bind:
+          create_host_path: false
+
 networks:
   addp-network:
     external: true
@@ -290,3 +312,6 @@ networks:
 volumes:
   notebook-launcher: {}
   notebook-jobs: {}
+  iserver-options:
+    external: true
+    name: ${ISERVER_OPTIONS_VOLUME:-addp-runtimes_iserver-options}

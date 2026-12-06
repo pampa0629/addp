@@ -7,9 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 )
 
-// Source is the non-secret subset of a System registration frozen at deployment.
+// Source binds a frozen System registration to the deployment's JDBC connection.
 type Source struct {
 	Catalog    string `json:"catalog"`
 	EngineID   uint   `json:"engine_id"`
@@ -19,6 +20,8 @@ type Source struct {
 	Port       uint16 `json:"port"`
 	Database   string `json:"database"`
 	User       string `json:"user"`
+	JDBCHost   string `json:"jdbc_host"`
+	JDBCUser   string `json:"jdbc_user"`
 }
 
 type Deployment struct {
@@ -38,13 +41,19 @@ func ReadDeployment(data []byte) (*Deployment, error) {
 	ids := make(map[uint]bool, len(sources))
 	for _, s := range sources {
 		if s.EngineID == 0 || s.Version <= 0 || ids[s.EngineID] || s.Catalog == "" || d.sources[s.Catalog].EngineID != 0 ||
-			(s.EngineType != "mysql" && s.EngineType != "postgresql") || s.Host == "" || s.Port == 0 || s.Database == "" || s.User == "" {
+			(s.EngineType != "mysql" && s.EngineType != "postgresql") || s.Host == "" || s.Port == 0 || s.Database == "" ||
+			s.User == "" || s.JDBCUser == "" || strings.Contains(s.JDBCUser, "${") || !validJDBCHost(s.Host, s.JDBCHost) {
 			return nil, errors.New("invalid Trino catalog binding")
 		}
 		ids[s.EngineID] = true
 		d.sources[s.Catalog] = s
 	}
 	return d, nil
+}
+
+func validJDBCHost(registered, jdbc string) bool {
+	return strings.EqualFold(registered, jdbc) || (strings.EqualFold(jdbc, "host.docker.internal") &&
+		(strings.EqualFold(registered, "localhost") || registered == "127.0.0.1"))
 }
 
 func (d *Deployment) Source(table Table) (Source, bool) {

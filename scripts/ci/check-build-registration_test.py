@@ -220,11 +220,15 @@ class BuildRegistrationTest(unittest.TestCase):
             ".github/workflows/platform-ci.yml",
             "jobs:\n  platform-consistency:\n    steps:\n"
             "      - uses: actions/checkout@sha\n"
-            "      - id: changed-whitespace\n        run: git show --check\n"
-            "      - id: platform-preflight\n        run: make test-platform-preflight\n"
-            "      - uses: actions/setup-go@sha\n"
+            "      - id: changed-whitespace\n        run: python3 scripts/test/changed-gate.py --platform-ci\n"
+            "      - id: documentation-gate\n        if: steps.changed-whitespace.outputs.scope == 'documentation'\n"
+            "        env:\n          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}\n        run: make test-changed\n"
+            "      - id: platform-preflight\n        if: steps.changed-whitespace.outputs.scope == 'full'\n"
+            "        run: make test-platform-preflight\n"
+            "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.scope == 'full'\n"
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
-            "      - run: make test-platform-checks\n"
+            "        if: steps.changed-whitespace.outputs.scope == 'full'\n"
+            "      - run: make test-platform-checks\n        if: steps.changed-whitespace.outputs.scope == 'full'\n"
             "  go-tests:\n    steps:\n"
             "      - run: make test-go\n        env:\n          ADDP_CI_SUMMARY_FILE: go.md\n"
             "      - uses: ./.github/actions/ci-gate-summary\n        with:\n          details-file: go.md\n"
@@ -443,7 +447,7 @@ class BuildRegistrationTest(unittest.TestCase):
     def test_platform_whitespace_step_runs_before_dependencies(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
-        step = "      - id: changed-whitespace\n        run: git show --check\n"
+        step = "      - id: changed-whitespace\n        run: python3 scripts/test/changed-gate.py --platform-ci\n"
         for changed in (
             original.replace(step, "").replace("      - run: make test-platform-checks\n", step + "      - run: make test-platform-checks\n"),
             original.replace(step, step.replace("        run:", "        if: false\n        run:")),
@@ -455,8 +459,9 @@ class BuildRegistrationTest(unittest.TestCase):
     def test_platform_preflight_is_required_before_toolchain_preparation(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
-        step = "      - id: platform-preflight\n        run: make test-platform-preflight\n"
-        go_setup = "      - uses: actions/setup-go@sha\n"
+        scope = "        if: steps.changed-whitespace.outputs.scope == 'full'\n"
+        step = "      - id: platform-preflight\n" + scope + "        run: make test-platform-preflight\n"
+        go_setup = "      - uses: actions/setup-go@sha\n" + scope
         for changed in (
             original.replace(step, ""),
             original.replace(step + go_setup, go_setup + step),
@@ -477,6 +482,21 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(original.replace(step, replacement))
                 self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
                               MODULE.validate_registration(self.repository))
+
+    def test_platform_requires_the_documentation_gate_and_scopes_toolchain_preparation(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        for source, replacement, message in (
+            ("        run: make test-changed\n", "        run: 'true'\n",
+             "Platform CI must run the shared documentation checks on the selected base"),
+            ("          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}\n", "",
+             "Platform CI must run the shared documentation checks on the selected base"),
+            ("      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.scope == 'full'\n",
+             "      - uses: actions/setup-go@sha\n", "Platform CI must restrict toolchain preparation to the full scope"),
+        ):
+            with self.subTest(source=source):
+                workflow.write_text(original.replace(source, replacement))
+                self.assertIn(message, MODULE.validate_registration(self.repository))
 
     def test_local_platform_gate_keeps_both_stages(self) -> None:
         makefile = self.repository / "Makefile"

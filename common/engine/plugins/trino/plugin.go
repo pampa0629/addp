@@ -3,11 +3,15 @@ package trino
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -22,13 +26,30 @@ const (
 	RuntimeAPI = "trino.statement/v1"
 )
 
-type Plugin struct{}
+type Plugin struct {
+	probeTransport *http.Transport
+}
 
 func init()                               { plugin.Register(&Plugin{}) }
 func (*Plugin) Type() string              { return Type }
 func (*Plugin) DisplayName() string       { return "Trino" }
 func (*Plugin) EngineOrigin() string      { return "general" }
 func (*Plugin) RegistrationGroup() string { return plugin.EngineRegistrationGroupCompute }
+
+// NewWithProbeCA confines deployment-provided trust to this plugin's HTTPS probe.
+func NewWithProbeCA(path string) (*Plugin, error) {
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read Trino probe CA: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("Trino probe CA file contains no PEM certificates")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	return &Plugin{probeTransport: transport}, nil
+}
 
 func (*Plugin) ConnectionSpec() plugin.ConnectionSpec {
 	return plugin.NewConnectionSpec(
@@ -85,6 +106,9 @@ func (p *Plugin) TestConnection(ctx context.Context, info plugin.ConnectionInfo)
 		return err
 	}
 	client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if p.probeTransport != nil {
+		client.Transport = p.probeTransport
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/v1/info", nil)
 	if err != nil {
 		return commoni18n.NewMessageError("engine.trino.configuration")
