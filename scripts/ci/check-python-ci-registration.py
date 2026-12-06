@@ -182,6 +182,16 @@ def validate_registration(repository: Path) -> list[str]:
             owner_setup = next((step for _, step in workflow_steps(target_job) if PYTHON_GATE_ACTION in step), "")
             fastapi_environments.append((manifest, owner_setup))
         selector_owner = manifest.split("/", 1)[0]
+        if "    needs: common-python-tests\n" in target_job:
+            output = owner.replace("-", "_")
+            binding = "    if: needs.common-python-tests.outputs." + output + " == 'true'\n"
+            source = next((job for job in jobs if job.startswith("  common-python-tests:\n")), "")
+            expected_output = f"      {output}: " + "${{ steps.runtimes.outputs." + output + " }}"
+            producer = next((step for _, step in workflow_steps(source) if step_setting(step, "id") == "runtimes"), "")
+            if (binding not in target_job or expected_output not in source.splitlines()
+                or step_setting(producer, "run") != "python3 scripts/test/changed-gate.py --python-runtime-jobs"):
+                errors.append(f"{manifest}: runtime selection must wire its own output before allocating a runner")
+            continue
         if not re.search(
             rf"{re.escape(MODULE_GATE_SELECTOR)}\s+--module\s+['\"]?{re.escape(selector_owner)}['\"]?",
             target_job,

@@ -315,6 +315,10 @@ Go 自身进程指标监听端口由 `ADDP_PROCESS_METRICS_DEPLOYMENTS` 为每�
 
 本机 iServer 属于 `addp-runtimes` 的可选服务。其管理与上游服务使用容器内 `8090`，通过本机 Compose 覆盖配置绑定至宿主回环 `127.0.0.1:${ISERVER_PORT:-18091}`，供原生开发的 Service 访问。地图调用者使用已发布服务网关的 WMS 地址。[本机端口配置](../../scripts/dev/docker-compose.iserver.yml)
 
+## 本机 GeoServer
+
+GeoServer 是 `addp-runtimes` 的可选服务，容器内端口为 `8080`。本机使用 Compose 覆盖配置绑定至宿主回环 `127.0.0.1:${GEOSERVER_PORT:-18092}`。该端口供引擎管理与 Service 后端访问，地图调用者使用统一网关的 WMS 地址。[本机端口配置](../../scripts/dev/docker-compose.geoserver.yml)
+
 ## 确定性浏览器测试
 
 T3 Vite 夹具不占用模块开发端口，也不使用固定的 41xx 端口表。共享浏览器启动器为每轮申请临时回环端口并持有端口租约，统一注入 Console 代理、模块重定向和测试地址；实际绑定冲突直接失败，不复用占用者。退出后释放当轮租约与运行资源。Online T4 的显式部署端口保持其独立约束。

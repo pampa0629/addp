@@ -330,14 +330,27 @@ jobs:
     name: Frontend CI registration
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      frontend_matrix: ${{ steps.frontends.outputs.matrix }}
+      frontend_selected: ${{ steps.frontends.outputs.selected }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Run Frontend CI registration
         run: make test-frontend-ci-registration
+
+      - name: Select affected frontend matrix
+        id: frontends
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/check-frontend-ci-registration.py --select-matrix
 
       - name: Summarize Frontend CI registration
         if: always()
@@ -606,12 +619,27 @@ jobs:
     name: Common Python tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
+      jupyter: ${{ steps.runtimes.outputs.jupyter }}
+      math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
+      model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
+      pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Select dependent Python runtime jobs
+        id: runtimes
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --python-runtime-jobs
 
       - name: Select Common Python gate
         id: selection
@@ -648,6 +676,8 @@ jobs:
 
   document-workflow-tests:
     name: Document Workflow tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.document_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -657,17 +687,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare Document Workflow test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -680,11 +700,9 @@ jobs:
           editable-install: ./common-python
 
       - name: Run Document Workflow tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-document-workflow
 
       - name: Install Document native system libraries
-        if: steps.selection.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -693,11 +711,9 @@ jobs:
             libgpgme11t64 libgpgmepp6t64
 
       - name: Prepare private Document native dependencies
-        if: steps.selection.outputs.run == 'true'
         run: engines/document-workflow/.venv/bin/python engines/document-workflow/native_setup.py prepare .dev-state/document-native
 
       - name: Run Document native conversion gate
-        if: steps.selection.outputs.run == 'true'
         env:
           DOCUMENT_NATIVE_PYTHON: engines/document-workflow/.venv/bin/python
         run: make test-document-native
@@ -707,11 +723,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Document Workflow tests
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   jupyter-runtime-tests:
     name: Jupyter Runtime deterministic tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.jupyter == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -720,16 +737,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
       - name: Prepare owner Python gate
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -740,7 +748,6 @@ jobs:
           requirements-file: engines/jupyter/requirements.txt
           editable-install: ./common-python[infra-minio]
       - name: Verify Notebook Runtime
-        if: steps.selection.outputs.run == 'true'
         run: make test-jupyter
 
   supermap-workflow-core-tests:
@@ -783,6 +790,8 @@ jobs:
 
   math-workflow-tests:
     name: Math Workflow deterministic tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.math_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -792,17 +801,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare Math Workflow test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -815,7 +814,6 @@ jobs:
           editable-install: ./common-python
 
       - name: Run Math Workflow tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-math-workflow
 
       - name: Summarize Math Workflow gate
@@ -823,11 +821,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Math Workflow deterministic tests
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   model3d-workflow-tests:
     name: Model3D Workflow tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.model3d_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -837,17 +836,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare Model3D Workflow test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: engines/model3d-workflow/.venv
@@ -859,11 +848,9 @@ jobs:
           editable-install: ./common-python
 
       - name: Prepare pinned OpenSKP repair
-        if: steps.selection.outputs.run == 'true'
         run: engines/model3d-workflow/.venv/bin/python engines/model3d-workflow/skp_dependency.py prepare
 
       - name: Run Model3D Workflow tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-model3d-workflow
 
       - name: Summarize Model3D Workflow gate
@@ -871,7 +858,6 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Model3D Workflow tests
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   spark-workflow-tests:
@@ -976,6 +962,8 @@ jobs:
 
   pointcloud-workflow-tests:
     name: PointCloud native PDAL tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.pointcloud_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -985,17 +973,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare PointCloud deterministic test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -1008,11 +986,9 @@ jobs:
           editable-install: ./common-python
 
       - name: Run PointCloud deterministic tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-pointcloud-workflow
 
       - name: Install isolated Conda tool
-        if: steps.selection.outputs.run == 'true'
         uses: conda-incubator/setup-miniconda@fc2d68f6413eb2d87b895e92f8584b5b94a10167 # v3.3.0
         with:
           miniforge-version: "25.3.1-0"
@@ -1020,7 +996,6 @@ jobs:
           auto-activate-base: false
 
       - name: Prepare native PointCloud runtime
-        if: steps.selection.outputs.run == 'true'
         run: |
           export ROOT_DIR="$PWD"
           source scripts/dev/ports.sh
@@ -1030,7 +1005,6 @@ jobs:
           engines/pointcloud-workflow/venv/bin/python -m pip install -r engines/pointcloud-workflow/requirements-dev.txt
 
       - name: Run real five-format COPC conversions
-        if: steps.selection.outputs.run == 'true'
         run: make test-pointcloud-native
 
       - name: Summarize PointCloud gate
@@ -1038,7 +1012,6 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: PointCloud native PDAL tests
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   geopython-workflow-tests:
@@ -1119,6 +1092,7 @@ jobs:
       - name: Select Agent offline evaluation gate
         id: selection
         env:
+          ADDP_CI_BACKEND_SELECTION: "true"
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
@@ -1180,6 +1154,7 @@ jobs:
       - name: Select Copilot backend gate
         id: selection
         env:
+          ADDP_CI_BACKEND_SELECTION: "true"
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
@@ -1233,7 +1208,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module model
+        run: python3 scripts/ci/select-module-gate.py --module model --frontend
 
       - name: Prepare Model frontend environment
         if: steps.selection.outputs.run == 'true'
@@ -1275,86 +1250,13 @@ jobs:
 
   frontend-deterministic:
     name: ${{ matrix.name }} frontend (test, build)
+    needs: frontend-ci-registration
+    if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - module: agent
-            name: Agent
-            target: test-agent-frontend
-            playwright: true
-          - module: asset
-            name: Asset
-            target: test-asset-frontend
-          - module: catalog
-            name: Catalog
-            target: test-catalog-frontend
-          - module: console
-            name: Console
-            target: test-console-frontend
-            playwright: true
-            timeout_minutes: 30
-          - module: develop
-            name: Develop
-            target: test-develop-frontend
-            playwright: true
-          - module: graph
-            name: Graph
-            target: test-graph-frontend
-          - module: inference
-            name: Inference
-            target: test-inference-frontend
-            playwright: true
-          - module: manager
-            name: Manager
-            target: test-manager-frontend
-            playwright: true
-          - module: meta
-            name: Meta
-            target: test-meta-frontend
-          - module: monitor
-            name: Monitor
-            target: test-monitor-frontend
-            playwright: true
-            timeout_minutes: 40
-          # 同时覆盖编排编辑器交互和关联编排路由（根 Makefile 标准入口）。
-          - module: ontology
-            name: Ontology
-            target: test-ontology-frontend
-            playwright: true
-          - module: orchestrator
-            name: Orchestrator
-            target: test-orchestrator-frontend
-            playwright: true
-          - module: portal
-            name: Portal
-            target: test-portal-frontend
-            playwright: true
-          - module: service
-            name: Service
-            target: test-service-frontend
-          - module: standard
-            name: Standard
-            target: test-standard-frontend
-            playwright: true
-          - module: security
-            name: Security
-            target: test-security-frontend
-            playwright: true
-          - module: system
-            name: System
-            target: test-system-frontend
-            playwright: true
-          - module: transfer
-            name: Transfer
-            target: test-transfer-frontend
-            playwright: true
-          - module: workbench
-            name: Workbench
-            target: test-workbench-frontend
-            playwright: true
+      matrix: ${{ fromJSON(needs.frontend-ci-registration.outputs.frontend_matrix) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1362,93 +1264,83 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select ${{ matrix.name }} frontend gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module '${{ matrix.module }}'
-
       - name: Prepare ${{ matrix.name }} frontend environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: ${{ matrix.module }}/frontend
 
       - name: Install Manager dependencies for Console metadata access integration
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: manager/frontend
         run: npm ci
 
       - name: Install Develop dependencies for Console execution result navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: develop/frontend
         run: npm ci
 
       - name: Install Quality dependencies for Console execution result navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: quality/frontend
         run: npm ci
 
       - name: Install Orchestrator dependencies for Console execution result navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: orchestrator/frontend
         run: npm ci
 
       - name: Install Transfer dependencies for Console execution result navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: transfer/frontend
         run: npm ci
 
       - name: Install Service dependencies for Console query-form integration
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: service/frontend
         run: npm ci
 
       - name: Install Meta dependencies for Console manual-scan dialog integration
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: meta/frontend
         run: npm ci
 
       - name: Install Catalog dependencies for Console coverage navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: catalog/frontend
         run: npm ci
 
       - name: Install System dependencies for Console module query navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: system/frontend
         run: npm ci
 
       - name: Install Monitor dependencies for Console target navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: monitor/frontend
         run: npm ci
 
       - name: Install Graph dependencies for Console ontology navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: graph/frontend
         run: npm ci
 
       - name: Install Agent dependencies for Console session navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: agent/frontend
         run: npm ci
 
       - name: Install Console dependencies for Workbench delivery runtime integration
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'workbench'
+        if: matrix.module == 'workbench'
         working-directory: console/frontend
         run: npm ci
 
       - name: Install Security dependencies for Console authorization refresh forms
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: security/frontend
         run: npm ci
 
       - name: Configure Console Ubuntu archive
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         run: |
           set -euo pipefail
           test -f /etc/apt/apt-mirrors.txt
@@ -1457,20 +1349,19 @@ jobs:
           printf '%s\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
 
       - name: Install Chromium for ${{ matrix.name }} Playwright tests
-        if: steps.selection.outputs.run == 'true' && matrix.playwright == true
+        if: matrix.playwright == true
         working-directory: ${{ matrix.module }}/frontend
         run: npx playwright install --with-deps chromium
 
       - name: Run ${{ matrix.name }} frontend gate
         id: frontend-gate
-        if: steps.selection.outputs.run == 'true'
         env:
           TMPDIR: ${{ runner.temp }}
         run: make ${{ matrix.target }}
 
       - name: Upload browser failure evidence
         id: browser-evidence
-        if: failure() && matrix.playwright == true && steps.selection.outputs.run == 'true'
+        if: failure() && matrix.playwright == true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ matrix.module }}-browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1478,21 +1369,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Report skipped ${{ matrix.name }} frontend gate
-        if: steps.selection.outputs.run != 'true'
-        run: echo "${{ matrix.name }} frontend gate did not run because no registered path changed."
-
       - name: Summarize ${{ matrix.name }} frontend gate
         if: always()
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: ${{ matrix.name }} frontend
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
           gate-outcome: ${{ steps.frontend-gate.outcome }}
           failure-stage: >-
-            ${{ steps.selection.outcome == 'failure' && 'selection'
-                || steps.frontend-gate.outcome == 'failure' && 'gate'
-                || job.status == 'failure' && steps.selection.outputs.run == 'true' && steps.frontend-gate.outcome != 'success' && 'preparation'
+            ${{ steps.frontend-gate.outcome == 'failure' && 'gate'
+                || job.status == 'failure' && steps.frontend-gate.outcome != 'success' && 'preparation'
                 || steps.browser-evidence.outcome == 'failure' && 'evidence-upload'
                 || '' }}

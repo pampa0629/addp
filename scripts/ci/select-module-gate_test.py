@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -57,10 +58,10 @@ class SelectModuleGateTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 
-    def commit(self, relative_path: str) -> dict[str, str]:
+    def commit(self, relative_path: str, content: str = "change\n") -> dict[str, str]:
         path = self.repository / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("change\n", encoding="utf-8")
+        path.write_text(content, encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "change"],
@@ -153,6 +154,28 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f"run={str(selected).lower()}\n", output.read_text(encoding="utf-8"))
 
+    def test_t2_declared_frontend_input_selects_only_the_gate_that_consumes_it(self) -> None:
+        gates = self.repository / "scripts/test"
+        gates.joinpath("common-spark-table-gate.sh").write_text("# ADDP_T2_INPUT_FILES=engines/spark-workflow/\n")
+        gates.joinpath("common-spark-federation-gate.sh").write_text("# ADDP_T2_INPUT_FILES=common/client/\n")
+        gates.joinpath("common-rustfs-gate.sh").write_text("# ADDP_T2_INPUT_FILES=common-frontend/basic/src/\n")
+        gates.joinpath("sample-iam-gate.sh").write_text("# ADDP_T2_INPUT_FILES=common-frontend/basic/src/\n")
+        self.commit("docs/start.md")
+        frontend = self.push("common-frontend/basic/src/panel.mjs")
+        self.assertTrue(MODULE.select_module(self.repository, "common", frontend)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", frontend)[0])
+        for gate in ("common-spark-table", "common-spark-federation"):
+            with self.subTest(gate=gate):
+                self.assertFalse(MODULE.select_module(self.repository, "common", frontend, t2_gate=gate)[0])
+                for event in ("schedule", "workflow_dispatch"):
+                    self.assertTrue(MODULE.select_module(self.repository, "common", {"ADDP_CI_EVENT": event}, t2_gate=gate)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "common", frontend, t2_gate="common-rustfs")[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", frontend, t2_gate="sample-iam")[0])
+        backend = self.push("common/client/spark.go") | {"ADDP_CI_BEFORE": frontend["ADDP_CI_BEFORE"]}
+        self.assertTrue(MODULE.select_module(self.repository, "common", backend, t2_gate="common-spark-table")[0])
+        with self.assertRaisesRegex(MODULE.SelectionError, "registered inputs are required"):
+            MODULE.select_module(self.repository, "common", frontend, t2_gate="common-missing")
+
     def test_reporter_refuses_missing_or_unsuccessful_selected_verification(self) -> None:
         reporter = SCRIPT.with_name("report-selected-gate.sh")
         cases = [
@@ -208,6 +231,197 @@ class SelectModuleGateTest(unittest.TestCase):
                 {"ADDP_CI_FORCE": "true"},
             ),
         )
+
+    def test_shared_locales_plugins_and_mixed_changes_select_the_actual_gate(self) -> None:
+        gates = self.repository / "scripts/test"
+        (gates / "sample-iam-gate.sh").write_text(
+            "# ADDP_T2_INPUT_FILES=common-frontend/basic/src/i18n/\n")
+        (gates / "common-apache-kafka-gate.sh").write_text(
+            "# ADDP_T2_INPUT_FILES=common/engine/plugins/kafka/\n"
+            "# ADDP_T2_COMPOSE_FILE=scripts/test/kafka-compose.yml\n")
+        (gates / "common-sql-gate.sh").write_text(
+            "# ADDP_T2_INPUT_FILES=scripts/test/module-platform-deployment.sh\n")
+        (self.repository / "sample/frontend").mkdir()
+        (self.repository / "sample/frontend/package.json").write_text(
+            '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}\n')
+        self.commit("docs/baseline.md")
+        samples = (
+            ("common-frontend/basic/src/i18n/en.json", True, False, True, False),
+            ("common/engine/plugins/geoserver/plugin.go", False, True, True, False),
+            ("common/engine/plugins/builtin/general/init.go", False, True, True, False),
+            ("common/engine/plugins/kafka/change_stream.go", False, True, True, True),
+            ("common/engine/plugin/stream.go", True, True, True, True),
+        )
+        for path, frontend, backend, iam, kafka in samples:
+            with self.subTest(path=path):
+                event = self.push(path) | {"ADDP_CI_BACKEND_SELECTION": "true"}
+                self.assertEqual(frontend, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+                self.assertEqual(backend, MODULE.select_module(self.repository, "sample", event)[0])
+                self.assertEqual(iam, MODULE.select_module(self.repository, "sample", event, t2_gate="sample-iam")[0])
+                self.assertEqual(kafka, MODULE.select_module(self.repository, "common", event, t2_gate="common-apache-kafka",
+                                                           isolated_plugin_inputs=True)[0])
+        before = self.push("common-frontend/basic/src/i18n/zh-cn.json")
+        mixed = self.push("common/engine/plugins/geoserver/new.go") | {
+            "ADDP_CI_BACKEND_SELECTION": "true", "ADDP_CI_BEFORE": before["ADDP_CI_BEFORE"]}
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-apache-kafka",
+                                              isolated_plugin_inputs=True)[0])
+        foreign_fixture = self.push("scripts/test/module-platform-deployment.sh")
+        self.assertTrue(MODULE.select_module(self.repository, "common", foreign_fixture)[0])
+        self.assertFalse(MODULE.select_module(
+            self.repository, "common", foreign_fixture, t2_gate="common-apache-kafka",
+            isolated_plugin_inputs=True,
+        )[0])
+        kafka_compose = self.push("scripts/test/kafka-compose.yml")
+        self.assertTrue(MODULE.select_module(
+            self.repository, "common", kafka_compose, t2_gate="common-apache-kafka",
+            isolated_plugin_inputs=True,
+        )[0])
+
+    def test_native_gates_use_their_own_input_declarations(self) -> None:
+        providers = ("common-doris-decimal", "common-oceanbase", "common-opengauss")
+        source = SCRIPT.parents[1] / "test"
+        target = self.repository / "scripts/test"
+        for gate in providers:
+            script = f"{gate}-gate.sh"
+            (target / script).write_bytes((source / script).read_bytes())
+        (target / "sample-metrics-gate.sh").write_bytes((source / "monitor-metrics-gate.sh").read_bytes())
+        baseline = self.commit("docs/scoped.md")["ADDP_CI_HEAD"]
+        paths = (
+            ("common/engine/plugins/geoserver/plugin.go", (False, True, False), False),
+            ("common/engine/plugins/builtin/general/init.go", (False, True, False), False),
+            ("common/middleware/i18n/locales/en.toml", (True, True, True), False),
+            ("service/backend/internal/service/map_service.go", (False, False, False), False),
+            ("scripts/test/module-platform-deployment.sh", (False, False, False), False),
+            ("scripts/lib/opengauss-official-media.sh", (False, False, True), False),
+            ("common/engine/plugins/doris/plugin.go", (True, True, False), False),
+            ("scripts/infra/node-recovery.py", (False, False, False), True),
+            ("scripts/utils/deployment-inventory.py", (False, False, False), True),
+            ("scripts/test/docker-compose.monitor-metrics-t2.yml", (False, False, False), False),
+        )
+        for path, expected, node in paths:
+            with self.subTest(path=path):
+                event = self.push(path)
+                self.assertEqual(expected, tuple(MODULE.select_module(
+                    self.repository, "common", event, t2_gate=gate, t2_inputs_only=True,
+                )[0] for gate in providers))
+                self.assertEqual(node, MODULE.select_module(
+                    self.repository, "sample", event, t2_gate="sample-metrics", t2_case="node-recovery",
+                )[0])
+                directory = path in {
+                    "scripts/infra/node-recovery.py", "scripts/utils/deployment-inventory.py",
+                    "scripts/test/docker-compose.monitor-metrics-t2.yml",
+                }
+                self.assertEqual(directory, MODULE.select_module(
+                    self.repository, "sample", event, t2_gate="sample-metrics", t2_case="directory-publication",
+                )[0])
+        mixed = event | {"ADDP_CI_BEFORE": baseline}
+        for gate in providers:
+            self.assertTrue(MODULE.select_module(
+                self.repository, "common", mixed, t2_gate=gate, t2_inputs_only=True,
+            )[0])
+        for event_name in ("schedule", "workflow_dispatch"):
+            self.assertTrue(MODULE.select_module(
+                self.repository, "sample", {"ADDP_CI_EVENT": event_name},
+                t2_gate="sample-metrics", t2_case="node-recovery",
+            )[0])
+        with self.assertRaisesRegex(MODULE.SelectionError, "registered inputs are required"):
+            MODULE.select_module(self.repository, "sample", mixed, t2_gate="sample-metrics", t2_case="missing")
+        with self.assertRaises(subprocess.CalledProcessError):
+            MODULE.select_module(
+                self.repository, "common", mixed | {"ADDP_CI_BEFORE": "missing"},
+                t2_gate=providers[0], t2_inputs_only=True,
+            )
+
+    def test_only_plain_new_messages_for_other_engines_are_deferred(self) -> None:
+        catalog = "common/middleware/i18n/locales/en.toml"
+        old = '["err.forbidden"]\nother = "Forbidden"\n'
+        gate = "common-doris-decimal"
+        (self.repository / f"scripts/test/{gate}-gate.sh").write_text(
+            "# ADDP_T2_INPUT_FILES=common/middleware/i18n/ common/engine/plugins/doris/\n",
+        )
+        base = self.commit(catalog, old)["ADDP_CI_HEAD"]
+        added = '\n["engine.geoserver.unavailable"]\nother = "Unavailable"\n'
+        def selected(event, **options):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate,
+                                        t2_inputs_only=True, **options)[0]
+
+        cases = (
+            (old + added, False),
+            (old + added.replace("geoserver", "doris"), True),
+            (old + added.replace("engine.geoserver.", "auth."), True),
+            (old + added.replace("Unavailable", "{{.Template}}"), True),
+            (old + added + 'one = "Unexpected plural"\n', True),
+            (old.replace("Forbidden", "Access denied") + added, True),
+            (added, True),
+            (old + '[invalid', True),
+        )
+        for text, expected in cases:
+            with self.subTest(catalog=text):
+                event = self.commit(catalog, text) | {"ADDP_CI_PR_BASE": base}
+                self.assertEqual(selected(event, runtime_engine_messages=("doris",)), expected)
+                self.assertTrue(selected(event))
+        self.commit(catalog, old + added)
+        mixed = self.commit("common/engine/plugins/doris/new.go") | {"ADDP_CI_PR_BASE": base}
+        self.assertTrue(selected(mixed, runtime_engine_messages=("doris",)))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}, runtime_engine_messages=("doris",)))
+
+    def test_bilingual_additive_engine_labels_use_their_frontend_consumers(self) -> None:
+        en = "common-frontend/basic/src/i18n/en.json"
+        zh = "common-frontend/basic/src/i18n/zh-cn.json"
+        key = "fixtureWorkspace"
+        label = f"storageEngine.{key}"
+        self.commit("common/engine/plugins/fixture/plugin.go", f'Field{{ LabelKey: "{label}" }}\n')
+        self.commit("other/frontend/src/editor.js", f't("{label}")\n')
+        self.commit("sample/frontend/package.json", '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}')
+        old = {"storageEngine": {"host": "Host"}, "auth": {"title": "Sign in"}}
+        self.commit(en, json.dumps(old))
+        base = self.commit(zh, json.dumps(old))["ADDP_CI_HEAD"]
+        local = {"storageEngine": {"host": "Host", key: "Workspace"}, "auth": {"title": "Sign in"}}
+
+        def event_with_catalogs(english, chinese):
+            (self.repository / en).write_text(english, encoding="utf-8")
+            (self.repository / zh).write_text(chinese, encoding="utf-8")
+            return self.commit("docs/catalog-snapshot.md", english + "\n" + chinese) | {"ADDP_CI_PR_BASE": base}
+
+        def selected(owner, event):
+            return MODULE.select_module(self.repository, owner, event, frontend=True)[0]
+
+        event = event_with_catalogs(json.dumps(local), json.dumps(local))
+        for owner in ("agent", "other"):
+            self.assertTrue(selected(owner, event))
+        self.assertFalse(selected("sample", event))
+        self.assertTrue(selected("sample", {"ADDP_CI_EVENT": "schedule"}))
+        self.assertTrue(selected("sample", {"ADDP_CI_EVENT": "workflow_dispatch"}))
+
+        for english, chinese in (
+            (json.dumps(local), json.dumps(old)),
+            (json.dumps(local), json.dumps(local).replace(key, "differentWorkspace")),
+            (json.dumps(local).replace(key, "unregisteredWorkspace"), json.dumps(local).replace(key, "unregisteredWorkspace")),
+            (json.dumps(local).replace("Host", "Database host"), json.dumps(local)),
+            (json.dumps(local).replace("Sign in", "Log in"), json.dumps(local)),
+            (json.dumps(local).replace('"Workspace"', '"{name}"'), json.dumps(local)),
+            ('{"storageEngine":{"host":"wrong","host":"Host","fixtureWorkspace":"Workspace"}, "auth":{"title":"Sign in"}}',
+             json.dumps(local)),
+        ):
+            with self.subTest(english=english, chinese=chinese):
+                self.assertTrue(selected("sample", event_with_catalogs(english, chinese)))
+
+        event_with_catalogs(json.dumps(local), json.dumps(local))
+        event = self.commit("sample/frontend/src/form.js") | {"ADDP_CI_PR_BASE": base}
+        self.assertTrue(selected("sample", event))
+
+    def test_develop_keeps_the_existing_backend_export_message_input(self) -> None:
+        self.commit("develop/frontend/package.json", '{"scripts":{"build":"vite build"}}')
+        path = "common/middleware/i18n/locales/en.toml"
+        old = '[export.protection_changed]\nother = "Rules changed"\n'
+        base = self.commit(path, old)["ADDP_CI_HEAD"]
+        additions = '\n["engine.fixture.configuration"]\nother = "Check connection"\n'
+        event = self.commit(path, old + additions) | {"ADDP_CI_PR_BASE": base}
+        self.assertFalse(MODULE.select_module(self.repository, "develop", event, frontend=True)[0])
+        event = self.commit(path, old.replace("Rules changed", "Protection changed") + additions) | {"ADDP_CI_PR_BASE": base}
+        self.assertTrue(MODULE.select_module(self.repository, "develop", event, frontend=True)[0])
 
 
 if __name__ == "__main__":

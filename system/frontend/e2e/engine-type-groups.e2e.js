@@ -319,6 +319,44 @@ test('Iceberg warehouse registration selects the named storage engine and submit
   await expect.poll(() => writes.find(w => w.path.endsWith('/engines'))?.body.connection_info.storage_engine_id).toBe(2)
 })
 
+const geoServerFields = [
+  { key: 'workspace', labelKey: 'geoServerWorkspace', zh: 'GeoServer 工作区', en: 'GeoServer workspace' },
+  { key: 'datastore', labelKey: 'geoServerStore', zh: 'GeoServer PostGIS 存储', en: 'GeoServer PostGIS store' },
+  { key: 'source_engine_id', labelKey: 'geoServerSourceEngine', zh: '对应的 ADDP PostgreSQL 引擎 ID', en: 'Bound ADDP PostgreSQL engine ID' },
+  { key: 'datastore_host', labelKey: 'geoServerStoreHost', zh: 'GeoServer 存储的数据库主机', en: 'Database host used by GeoServer' },
+  { key: 'datastore_port', labelKey: 'geoServerStorePort', zh: 'GeoServer 存储的数据库端口', en: 'Database port used by GeoServer' }
+]
+
+for (const [language, label, register, title] of [
+  ['zh-cn', 'zh', '注册通用引擎', '新建通用引擎'],
+  ['en', 'en', 'Register General Engine', 'New General Engine']
+]) {
+  test(`GeoServer connection field labels use the selected language (${language})`, async ({ page }) => {
+    const geoServer = {
+      ...descriptor('geoserver', 'GeoServer', 'serving'),
+      connection_spec: { schema_version: 'engine.connection/v1', fields: [
+        { key: 'base_url', label_key: 'storageEngine.endpoint', input: 'text', required: true, identity: true },
+        { key: 'user', label_key: 'storageEngine.username', input: 'text', required: true },
+        { key: 'password', label_key: 'storageEngine.password', input: 'password', required: true, sensitive: true },
+        ...geoServerFields.map(({ key, labelKey }) => ({
+          key, label_key: `storageEngine.${labelKey}`, input: 'text', required: true,
+          ...(key === 'workspace' || key === 'datastore' ? { identity: true } : {})
+        }))
+      ] }
+    }
+    const writes = await fixture(page, language, [...descriptors, geoServer])
+    await page.getByRole('button', { name: register, exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: title, exact: true })
+    await sidebar(dialog).getByRole('button', { name: language === 'en' ? 'Serving' : '服务引擎' }).click()
+    await sidebar(dialog).getByRole('button', { name: 'GeoServer', exact: true }).click()
+    for (const field of geoServerFields) {
+      const control = dialog.locator('.el-form-item').filter({ has: page.getByText(field[label], { exact: true }) })
+      await expect(control.getByRole('textbox')).toBeVisible()
+    }
+    expect(writes).toEqual([])
+  })
+}
+
 test('project iServer registration submits the dedicated account and role with its service endpoint', async ({ page }) => {
   const iserver = {
     ...descriptor('supermap_iserver', 'SuperMap iServer', 'serving'),
