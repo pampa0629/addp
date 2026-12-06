@@ -2624,7 +2624,9 @@ jobs:
     needs:
       - selection
       - cli-product-macos-verification
-    if: always() && (github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission'))
+    if: >-
+      always() && (github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission'))
+      && !(needs.selection.result == 'success' && needs.selection.outputs.cli == 'false' && needs.cli-product-macos-verification.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2650,7 +2652,9 @@ jobs:
     needs:
       - selection
       - system-iam-postgres-verification
-    if: always() && (github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission'))
+    if: >-
+      always() && (github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission'))
+      && !(needs.selection.result == 'success' && needs.selection.outputs.system == 'false' && needs.system-iam-postgres-verification.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
