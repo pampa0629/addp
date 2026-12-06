@@ -397,7 +397,10 @@ func (p *PostgreSQLPlugin) listNamespacesQuery() (string, []interface{}) {
 		args = append(args, table)
 	}
 	tableFilter := ""
-	if len(tablePlaceholders) > 0 {
+	if p.identity == nil {
+		tableFilter = `AND (lower(table_name) NOT IN (` + superMapSDXSystemTableSQLList() + `)
+			OR table_schema NOT IN (SELECT schema_name FROM (` + superMapSDXSchemasSQL() + `) workspaces))`
+	} else if len(tablePlaceholders) > 0 {
 		tableFilter = "AND lower(table_name) NOT IN (" + strings.Join(tablePlaceholders, ", ") + ")"
 	}
 
@@ -415,9 +418,7 @@ func (p *PostgreSQLPlugin) listNamespacesQuery() (string, []interface{}) {
 			 FROM information_schema.tables
 			 WHERE table_schema = s.schema_name
 			   AND table_type = 'BASE TABLE'
-			   ` + tableFilter + `
-			   AND (lower(table_name) NOT IN (` + superMapSDXSystemTableSQLList() + `)
-			        OR table_schema NOT IN (SELECT schema_name FROM (` + superMapSDXSchemasSQL() + `) workspaces))) as leaf_count
+			   ` + tableFilter + `) as leaf_count
 		FROM (SELECT nspname AS schema_name FROM pg_catalog.pg_namespace) s
 		WHERE lower(schema_name) NOT IN (` + strings.Join(placeholders, ", ") + `)
 		  AND has_schema_privilege(s.schema_name, 'USAGE')
@@ -488,7 +489,7 @@ func (p *PostgreSQLPlugin) queryTables(ctx context.Context, db *gorm.DB, schema 
 	var rows []postgresTableRow
 
 	var superMapSDXDetected bool
-	if target == nil || isSuperMapSDXTableName(*target) {
+	if p.identity == nil && (target == nil || isSuperMapSDXTableName(*target)) {
 		var err error
 		superMapSDXDetected, err = p.hasSuperMapSDXSystemTables(ctx, db, schema)
 		if err != nil {

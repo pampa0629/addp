@@ -176,7 +176,7 @@ PG／HighGo V4.5 按显式 `ProtocolIdentity.CatalogFacts` 共用回调。索引
 
 **SuperMap。** 目录由 PG 枚举。`supermap/sdx_postgresql` 在 `bound_runtime_engine_id` 绑定实例先验 direct 算子，SDK Table Session 返回虚拟 SmGeometry、EWKB、精确行数和空间事实。私有 geometry 只在该 Runtime 解码，Meta 不存 bytea，Manager／Transfer／common/spatial 不解码。普通 PG／PostGIS 沿原 Provider；`supermap/sdx_postgis` 可复用 PG／PostGIS，注册、索引、bounds 和刷新归 Workspace Controller。
 
-PostgreSQL 插件在每个有 USAGE 的 schema 内独立统计已知 SDX 系统表名，同一 schema 至少命中三种才识别为工作区。实例探测、schema 计数、列表与精确查询使用同一判断。工作区外的同名表以及仅有 `sm` 前缀的业务表按原生目录权限呈现。引擎内部读取登记、索引和字段描述由 Provider 负责，业务 Grant 只覆盖目标数据集，直接查询系统表不能借用该 Grant。
+仅原生 PostgreSQL 插件识别 SDX 工作区。复用 PostgreSQL 协议的其他引擎按自身声明过滤系统表。插件在每个有 USAGE 的 schema 内独立统计已知 SDX 系统表名，同一 schema 至少命中三种才识别为工作区。实例探测、schema 计数、列表与精确查询使用同一判断。工作区外的同名表以及仅有 `sm` 前缀的业务表按原生目录权限呈现。引擎内部读取登记、索引和字段描述由 Provider 负责，业务 Grant 只覆盖目标数据集，直接查询系统表不能借用该 Grant。
 
 引擎插件依据[登记关系和 SDK 事实](../../engines/supermap-workflow/README.md#sdx-for-postgresql-数据集归属)识别主项及专属子项，整组对应一个 DataItem。独立引用的业务表、原始影像按各自 DataItem 核权。Meta、System 和消费模块只使用通用数据项身份、组成和来源，禁止按厂商表名、后缀或类型码推断归属。复合数据集开放前须验证主子关系、实际读取范围和撤权行为。
 

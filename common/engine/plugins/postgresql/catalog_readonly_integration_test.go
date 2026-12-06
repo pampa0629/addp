@@ -165,6 +165,37 @@ func TestIntegrationPostgresCatalogPreciseReadOnly(t *testing.T) {
 				}
 			}
 		}
+		// The same source catalog through a protocol adapter must use only
+		// that engine's system-table declarations, even with all SDX markers.
+		adapter := NewProtocolCompatiblePlugin(ProtocolIdentity{
+			EngineType:             "test_adapter",
+			AdditionalSystemTables: []string{"smfieldinfo"},
+		})
+		adapterEntries, err := adapter.listNamespaces(ctx, reader, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var adapterCount int
+		for _, entry := range adapterEntries {
+			if entry.Name == workspace && entry.LeafCount != nil {
+				adapterCount = *entry.LeafCount
+			}
+		}
+		tables, err := adapter.listTables(ctx, reader, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make(map[string]bool)
+		for _, table := range tables {
+			names[table.Name] = true
+		}
+		if adapterCount != 2 || len(tables) != 2 || !names["sm_business"] || !names["smregister"] {
+			t.Fatalf("protocol catalog count=%d tables=%v", adapterCount, names)
+		}
+		table, err := adapter.getTable(ctx, reader, workspace, "smregister")
+		if err != nil || table == nil || table.Name != "smregister" {
+			t.Fatalf("protocol exact table=%v error=%v", table, err)
+		}
 		if _, err := db.ExecContext(ctx, `DROP TABLE "`+workspace+`".smdatasourceinfo`); err != nil {
 			t.Fatal(err)
 		}
