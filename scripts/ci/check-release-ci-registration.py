@@ -220,6 +220,28 @@ def validate_registration(repository: Path) -> list[str]:
             )
 
     selection_job = workflow_job(workflow, "selection")
+    selection_when = re.search(r"(?m)^    if: (.+)$", selection_job)
+    for job_id, gate_name, owner in (
+        ("cli-product-macos", "CLI product gate (macOS Keychain)", "cli"),
+        ("system-iam-postgres", "System IAM gate (PostgreSQL 15)", "system"),
+    ):
+        verification = f"{job_id}-verification"
+        reporter = workflow_job(workflow, job_id)
+        header, _, steps = reporter.partition("    steps:\n")
+        condition = re.search(r"(?m)^    if: >-\n((?:^ {6}[^\n]+\n)+)", header)
+        expected = (
+            f"always() && ({selection_when[1] if selection_when else ''}) "
+            f"&& !(needs.selection.result == 'success' && needs.selection.outputs.{owner} == 'false' "
+            f"&& needs.{verification}.result == 'skipped')"
+        )
+        if (
+            f"    name: {gate_name}\n" not in header
+            or f"    needs:\n      - selection\n      - {verification}\n" not in header
+            or not selection_when or not condition or " ".join(condition[1].split()) != expected
+            or "bash scripts/ci/report-selected-gate.sh" not in steps
+        ):
+            errors.append(f"required check {job_id} must bypass its Runner only after successful non-selection and skipped verification")
+
     cli_selection = re.search(
         r"(?ms)^      - name: Select CLI product gate\n(?P<step>.*?)(?=^      - |\Z)",
         selection_job,
