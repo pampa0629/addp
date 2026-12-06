@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: service
-manifest_version: 10
+manifest_version: 11
 permissions:
   - key: service.catalog.read
     allowed_scope_types: [tenant]
@@ -63,7 +63,7 @@ permissions:
     risk_level: high
     tenant_customizable: true
     delegable: false
-    status: disabled
+    status: active
     name_i18n_key: permissions.service.definition.offline.name
     description_i18n_key: permissions.service.definition.offline.description
   - key: service.definition.publish
