@@ -85,7 +85,7 @@ D8汇流累积`raster_flow_accumulation_d8`仅有一个`measure=count/area`选�
 | 栅格处理 | 波段处理 | 2 | `raster_stack`、`raster_select_bands` |
 | 栅格处理 | 基础计算 | 6 | `raster_band_math`、`raster_aggregate`、`raster_proximity`、`raster_interpolate_idw`、`raster_point_density`、`raster_line_density` |
 | 栅格处理 | 分类处理 | 6 | `raster_reclassify`、`raster_nibble`、`raster_boundary_clean`、`raster_sieve`、`raster_region_group`、`raster_thin` |
-| 栅格处理 | 地形分析 | 12 | `raster_slope`、`raster_aspect`、`raster_hillshade`、`raster_curvature`、`raster_tpi`、`raster_tri`、`raster_roughness`、`raster_twi`、`raster_spi`、`raster_contour`、`raster_line_of_sight`、`raster_viewshed` |
+| 栅格处理 | 地形分析 | 13 | `raster_slope`、`raster_aspect`、`raster_hillshade`、`raster_curvature`、`raster_tpi`、`raster_tri`、`raster_roughness`、`raster_twi`、`raster_spi`、`raster_elevation_profile`、`raster_contour`、`raster_line_of_sight`、`raster_viewshed` |
 | 栅格处理 | 水流分析 | 5 | `raster_fill_depressions`、`raster_flow_direction_d8`、`raster_flow_accumulation_d8`、`raster_flow_accumulation_weighted_d8`、`raster_flow_length_d8` |
 | 栅格处理 | 汇水分析 | 4 | `raster_drainage_basins_d8`、`raster_snap_pour_points`、`raster_watershed_d8`、`raster_subcatchments_d8` |
 | 栅格处理 | 河网分析 | 5 | `raster_stream_order_d8`、`raster_stream_link_d8`、`raster_stream_to_vector_d8`、`raster_distance_to_stream_d8`、`raster_hand_d8` |
@@ -301,7 +301,7 @@ SPI只有`raster_spi`一个入口：显式m2汇流面积与degree/percent坡度�
 
 栅格矢量分区统计同一入口新增`method=class_frequency`，默认summary原八项、百分位、外权重与面积模式保持。频数模式显式指定唯一非空`id_field`，按原面行序／类别升序展开原属性和完整面几何，以有效分类数为比例分母，无有效分类保留null诊断行；孔洞、覆盖、重叠独立及原生有效性保持，不与权重／百分位／面积模式混用。
 
-`raster_sample_lines`按显式米制间距沿二维LineString生成里程Point，保留起终点、源编号与全部业务属性，再调用唯一点位取样核心提供cell／bilinear值及outside／nodata状态。要求同一已知线性单位二维投影CRS、有效正长度及显式唯一非空来源ID；不自动投影、修复、插补或截断样本数，源值不转高程单位。两项沿既有GeoPackage保存和严格清理，Native／Linux／Hosted／UI／容量分别记账，独立Hosted另议。
+`raster_sample_lines`按显式米制间距沿二维LineString生成里程Point，保留起终点、源编号与全部业务属性，再调用唯一点位取样核心提供cell／bilinear值及outside／nodata状态。要求同一已知线性单位二维投影CRS、有效正长度及显式唯一非空来源ID；不自动投影、修复、插补或截断样本数，源值不转高程单位。DEM 沿线高程剖面共用同一取样路径，沿[高程剖面契约](../../../docs/spec/workflow/栅格算子契约.md#dem-沿线高程剖面)显式准入高程单位并输出米制高程。点位、沿线与剖面均沿既有GeoPackage保存和严格清理，Native／Linux／Hosted／UI／容量分别记账，独立Hosted另议。
 
 
 ## 包含与相交筛选

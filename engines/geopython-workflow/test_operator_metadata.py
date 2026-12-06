@@ -1190,7 +1190,7 @@ def test_workflow_categories_have_one_explicit_two_level_owner():
         (("栅格处理", "波段处理"), "raster_stack raster_select_bands"),
         (("栅格处理", "基础计算"), "raster_band_math raster_aggregate raster_proximity raster_interpolate_idw raster_point_density raster_line_density"),
         (("栅格处理", "分类处理"), "raster_reclassify raster_nibble raster_boundary_clean raster_sieve raster_region_group raster_thin"),
-        (("栅格处理", "地形分析"), "raster_slope raster_aspect raster_hillshade raster_curvature raster_tpi raster_tri raster_roughness raster_twi raster_spi raster_contour raster_line_of_sight raster_viewshed"),
+        (("栅格处理", "地形分析"), "raster_slope raster_aspect raster_hillshade raster_curvature raster_tpi raster_tri raster_roughness raster_twi raster_spi raster_elevation_profile raster_contour raster_line_of_sight raster_viewshed"),
         (("栅格处理", "水流分析"), "raster_fill_depressions raster_flow_direction_d8 raster_flow_accumulation_d8 raster_flow_accumulation_weighted_d8 raster_flow_length_d8"),
         (("栅格处理", "汇水分析"), "raster_drainage_basins_d8 raster_snap_pour_points raster_watershed_d8 raster_subcatchments_d8"),
         (("栅格处理", "河网分析"), "raster_stream_order_d8 raster_stream_link_d8 raster_stream_to_vector_d8 raster_distance_to_stream_d8 raster_hand_d8"),
@@ -1779,6 +1779,21 @@ def test_raster_sample_lines_one_explicit_metre_sampling_entry_and_standard_nati
     recipe=(Path(__file__).resolve().parents[2]/'Makefile').read_text().split('test-geopython-workflow:',1)[1].split('\n.PHONY:',1)[0]
     assert all(name in recipe for name in('test_raster_vector_zonal_frequency.py','test_raster_sample_lines.py','test_raster_compute.py','test_operator_metadata.py'))
     assert not any(v['id']in('raster_profile_lines','raster_line_profile')for v in list_operators())
+
+
+def test_raster_elevation_profile_metadata_is_a_single_terrain_workflow_entry():
+    [spec] = [item for item in list_operators() if item['id'] == 'raster_elevation_profile']
+    params = {item['name']: item for item in spec['parameters']}
+    assert set(params) == {
+        'input_raster', 'input_gdf', 'band', 'id_field', 'spacing_metres', 'elevation_unit', 'method'
+    }
+    assert {name for name, item in params.items() if item['required']} == set(params) - {'method'}
+    assert params['elevation_unit']['enum'] == ['metre', 'foot', 'us_survey_foot']
+    assert params['method']['default'] == 'cell' and params['method']['enum'] == ['cell', 'bilinear']
+    assert spec['output_ports'][0]['type'] == 'GeoDataFrame'
+    assert spec['category_path'] == ['栅格处理', '地形分析']
+    assert spec['effects'] == ['read'] and spec['execution_modes'] == ['workflow']
+    assert spec['detailed_description']['workflow_example']['params']['elevation_unit'] == 'metre'
 
 
 def test_vector_union_metadata_is_explicit_binary_polygon_partition_without_list_alias():
