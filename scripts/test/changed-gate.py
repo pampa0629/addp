@@ -74,6 +74,22 @@ def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> lis
     )
 
 
+def pull_request_base(repository: Path, head: str, environment: dict[str, str]) -> str:
+    ref = environment.get("GITHUB_REF", "")
+    if re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref):
+        # The event payload can refer to an older base than the merge tree being tested.
+        parents = subprocess.check_output(
+            ["git", "rev-list", "--parents", "-n", "1", head, "--"], cwd=repository, text=True,
+        ).split()
+        if len(parents) != 3:
+            raise MODULE_GATE.ModuleGateError(f"expected two parents for PR merge commit {head}")
+        return parents[1]
+    base = environment.get("ADDP_CI_PR_BASE", "")
+    if not base:
+        raise MODULE_GATE.ModuleGateError("ADDP_CI_PR_BASE is required for pull requests")
+    return base
+
+
 def documentation_only(files: list[str]) -> bool:
     return bool(files) and all(path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md") for path in files)
 
@@ -154,9 +170,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     head = environment["ADDP_CI_HEAD"]
     base = ""
     if event == "pull_request":
-        base = environment["ADDP_CI_PR_BASE"]
-        if not base:
-            raise MODULE_GATE.ModuleGateError("ADDP_CI_PR_BASE is required for pull requests")
+        base = pull_request_base(repository, head, environment)
     elif event == "push" and (before := environment.get("ADDP_CI_BEFORE")) and before != "0" * 40:
         base = before
     scope = "full"
@@ -438,7 +452,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--base-ref")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--platform-ci", action="store_true")
+    ci = parser.add_mutually_exclusive_group()
+    ci.add_argument("--platform-ci", action="store_true")
+    ci.add_argument("--ci-pr-base", action="store_true")
     return parser.parse_args()
 
 
@@ -446,6 +462,12 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.ci_pr_base:
+            head = os.environ.get("ADDP_CI_HEAD", "")
+            if not head:
+                raise MODULE_GATE.ModuleGateError("ADDP_CI_HEAD is required")
+            print(pull_request_base(repository, head, dict(os.environ)))
+            return 0
         if args.platform_ci:
             select_platform_scope(repository, dict(os.environ))
             return 0
