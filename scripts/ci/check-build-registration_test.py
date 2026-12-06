@@ -906,7 +906,8 @@ def event(kind):
     with (root/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         with (root/'events').open('a') as output:
-            output.write(json.dumps({'kind':kind,'name':name,'pid':os.getpid(),'group':os.getpgrp(),'args':args})+'\\n')
+            output.write(json.dumps({'kind':kind,'name':name,'pid':os.getpid(),'group':os.getpgrp(),'args':args,
+                                     'spark_pip_index':os.environ.get('SPARK_PIP_INDEX_URL')})+'\\n')
 def interrupted(signum,frame):
     raise SystemExit(128+signum)
 signal.signal(signal.SIGTERM,interrupted)
@@ -943,6 +944,21 @@ sys.exit(9 if name==os.environ.get('FAKE_FAILURE') else 0)
     def run_builder(self, *args, **extra):
         return subprocess.run(['bash',str(self.builder),'--verify','--services',','.join(self.services),*args],
                               env=dict(self.env,**extra),text=True,capture_output=True,timeout=20)
+
+    def test_spark_public_index_reaches_only_the_spark_build_argument(self):
+        spark = self.root / "engines/spark-workflow"
+        spark.mkdir(parents=True)
+        (spark / "Dockerfile").write_text("FROM scratch\n")
+        self.services = ["spark-workflow-engine", "console"]
+        index = "https://pypi.org/simple"
+        result = self.run_builder(SPARK_PIP_INDEX_URL=index)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        builds = {row["name"]: row for row in self.events() if row["kind"] == "start"}
+        spark_build = builds["spark-workflow-engine"]
+        self.assertEqual(spark_build["spark_pip_index"], index)
+        position = spark_build["args"].index("SPARK_PIP_INDEX_URL")
+        self.assertEqual(spark_build["args"][position - 1], "--build-arg")
+        self.assertNotIn("SPARK_PIP_INDEX_URL", builds["console"]["args"])
 
     def events(self):
         path = self.root/'events'
