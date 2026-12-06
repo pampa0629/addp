@@ -375,14 +375,8 @@ func (p *PostgreSQLPlugin) GORMDialect() string {
 func (p *PostgreSQLPlugin) listNamespaces(ctx context.Context, db *gorm.DB, root plugin.EngineCatalogPath) ([]plugin.EngineCatalogEntry, error) {
 	var rows []postgresNamespaceRow
 
-	superMapSDXDetected, err := p.hasSuperMapSDXSystemTables(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-
-	query, args := p.listNamespacesQuery(superMapSDXDetected)
-
-	err = db.WithContext(ctx).Raw(query, args...).Scan(&rows).Error
+	query, args := p.listNamespacesQuery()
+	err := db.WithContext(ctx).Raw(query, args...).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to list namespaces: %w", err)
 	}
@@ -394,8 +388,8 @@ func (p *PostgreSQLPlugin) listNamespaces(ctx context.Context, db *gorm.DB, root
 	return namespaces, nil
 }
 
-func (p *PostgreSQLPlugin) listNamespacesQuery(superMapSDXDetected bool) (string, []interface{}) {
-	systemTables := p.catalogSystemTableNames(superMapSDXDetected)
+func (p *PostgreSQLPlugin) listNamespacesQuery() (string, []interface{}) {
+	systemTables := p.additionalSystemTableNames()
 	tablePlaceholders := make([]string, len(systemTables))
 	args := make([]interface{}, 0, len(systemTables)+len(p.systemSchemaNames()))
 	for index, table := range systemTables {
@@ -421,7 +415,9 @@ func (p *PostgreSQLPlugin) listNamespacesQuery(superMapSDXDetected bool) (string
 			 FROM information_schema.tables
 			 WHERE table_schema = s.schema_name
 			   AND table_type = 'BASE TABLE'
-			   ` + tableFilter + `) as leaf_count
+			   ` + tableFilter + `
+			   AND (lower(table_name) NOT IN (` + superMapSDXSystemTableSQLList() + `)
+			        OR table_schema NOT IN (SELECT schema_name FROM (` + superMapSDXSchemasSQL() + `) workspaces))) as leaf_count
 		FROM (SELECT nspname AS schema_name FROM pg_catalog.pg_namespace) s
 		WHERE lower(schema_name) NOT IN (` + strings.Join(placeholders, ", ") + `)
 		  AND has_schema_privilege(s.schema_name, 'USAGE')
@@ -494,7 +490,7 @@ func (p *PostgreSQLPlugin) queryTables(ctx context.Context, db *gorm.DB, schema 
 	var superMapSDXDetected bool
 	if target == nil || isSuperMapSDXTableName(*target) {
 		var err error
-		superMapSDXDetected, err = p.hasSuperMapSDXSystemTables(ctx, db)
+		superMapSDXDetected, err = p.hasSuperMapSDXSystemTables(ctx, db, schema)
 		if err != nil {
 			return nil, err
 		}
@@ -705,18 +701,29 @@ func (p *PostgreSQLPlugin) rejectHiddenCatalogPath(path plugin.EngineCatalogPath
 	return nil
 }
 
-func (p *PostgreSQLPlugin) hasSuperMapSDXSystemTables(ctx context.Context, db *gorm.DB) (bool, error) {
-	var count int64
-	err := db.WithContext(ctx).Raw(`
-		SELECT COUNT(*)
-		FROM information_schema.tables
-		WHERE table_schema NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-		  AND lower(table_name) IN (` + superMapSDXSystemTableSQLList() + `)
-	`).Scan(&count).Error
+// Keep the workspace evidence scoped to one schema even when the reader
+// has SELECT on only some of its tables. Business leaves still come from
+// information_schema.tables under the source account's privileges.
+func superMapSDXSchemasSQL() string {
+	return `SELECT n.nspname AS schema_name, COUNT(DISTINCT lower(c.relname)) AS system_count
+		FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r', 'p')
+		  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+		  AND has_schema_privilege(n.oid, 'USAGE')
+		  AND lower(c.relname) IN (` + superMapSDXSystemTableSQLList() + `)
+		GROUP BY n.nspname
+		HAVING COUNT(DISTINCT lower(c.relname)) >= ` + fmt.Sprint(superMapSDXSystemTableThreshold)
+}
+
+func (p *PostgreSQLPlugin) hasSuperMapSDXSystemTables(ctx context.Context, db *gorm.DB, schema string) (bool, error) {
+	var detected bool
+	err := db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM (`+superMapSDXSchemasSQL()+`) workspaces
+		WHERE schema_name = ?)`, schema).Scan(&detected).Error
 	if err != nil {
 		return false, fmt.Errorf("failed to detect SuperMap spatial workspace system tables: %w", err)
 	}
-	return count >= superMapSDXSystemTableThreshold, nil
+	return detected, nil
 }
 
 func (p *PostgreSQLPlugin) filterSystemTables(tables []datatype.TableInfo, superMapSDXDetected bool) []datatype.TableInfo {

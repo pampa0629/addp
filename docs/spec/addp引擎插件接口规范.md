@@ -160,7 +160,7 @@ PG／HighGo V4.5 按显式 `ProtocolIdentity.CatalogFacts` 共用回调。索引
 
 | 引擎 | namespace／原生事实 | 过滤与独有边界 |
 | --- | --- | --- |
-| PostgreSQL | schema；`pg_namespace`、`information_schema.tables/columns`、`pg_class`、`pg_stat_user_tables`。BASE TABLE／VIEW 映射 table／view，其余标准化为小写下划线；约束记录主键，`col_description` 提供注释，`pg_class.reltuples` 估算。 | 以 `pg_namespace`＋USAGE 取可见 schema，不依赖 `information_schema.schemata` 的角色归属过滤。隐藏 pg_catalog、information_schema、pg_toast、pg_temp_*、pg_toast_*；SDX 两种工作区隐藏 sm* 系统 leaf；显式计数不 ANALYZE。 |
+| PostgreSQL | schema；`pg_namespace`、`information_schema.tables/columns`、`pg_class`、`pg_stat_user_tables`。BASE TABLE／VIEW 映射 table／view，其余标准化为小写下划线；约束记录主键，`col_description` 提供注释，`pg_class.reltuples` 估算。 | 以 `pg_namespace`＋USAGE 取可见 schema，不依赖 `information_schema.schemata` 的角色归属过滤。隐藏 pg_catalog、information_schema、pg_toast、pg_temp_*、pg_toast_*；SDX 两种工作区仅在各自 schema 内隐藏已识别的系统表；显式计数不 ANALYZE。 |
 | GaussDB Kernel 507.0.T1 | schema；独立 `gaussdb` driver，复用已验目录／普通字段映射。主键依 `pg_constraint.conkey` 的 `generate_subscripts` 顺序，不用 WITH ORDINALITY／相关 FROM SRF。 | PG 过滤加原生精确系统名单。只准非空间只读 Provider；无索引、完整约束或分区扩展。原生 A 模式空串仍存 NULL。 |
 | openGauss | schema；`engine_type=opengauss`，显式转发已认证 PG catalog、字段、主键、约束及索引。 | 在 PG 规则之外另排除 blockchain、cstore、db4ai、dbe_perf、dbe_pldeveloper、dbe_sql_util、dbe_pldebugger、snapshot、sqladvisor、pkg_service、coverage。 |
 | KingbaseES V9R1C10 PG 模式 | schema；`engine_type=kingbase`，显式转发已认证 PG facts。 | 额外隐藏 anon、dbms_job、dbms_scheduler、dbms_utility、perf、pg_bitmapindex、src_restrict、sys_catalog、sys_hm、sysaudit、sysmac、xlog_record_read 及 public 下 sys_stat_statements／sys_stat_statements_all，计数和解析同规则。 |
@@ -175,6 +175,10 @@ PG／HighGo V4.5 按显式 `ProtocolIdentity.CatalogFacts` 共用回调。索引
 **HighGo V4.5。** 独立 `highgo` 以 `ProtocolIdentity.DriverName` 将探测、池和会话绑定 SM3 驱动，认证失败不换驱动。只报普通字段、索引、命名约束及字段分区。非空间 prepare／batch／COPY 和事务替换复用 PG，提交标记 `highgo.table_write_session`；空间及任意写 SQL 连接前拒绝。只删除精确可见 Facts 下 kind=table／relkind=r 的非空间表，无 CASCADE 或删 schema；隐藏或缺失不执行，其他错误上报。见《数据引擎扩展指南》。
 
 **SuperMap。** 目录由 PG 枚举。`supermap/sdx_postgresql` 在 `bound_runtime_engine_id` 绑定实例先验 direct 算子，SDK Table Session 返回虚拟 SmGeometry、EWKB、精确行数和空间事实。私有 geometry 只在该 Runtime 解码，Meta 不存 bytea，Manager／Transfer／common/spatial 不解码。普通 PG／PostGIS 沿原 Provider；`supermap/sdx_postgis` 可复用 PG／PostGIS，注册、索引、bounds 和刷新归 Workspace Controller。
+
+PostgreSQL 插件在每个有 USAGE 的 schema 内独立统计已知 SDX 系统表名，同一 schema 至少命中三种才识别为工作区。实例探测、schema 计数、列表与精确查询使用同一判断。工作区外的同名表以及仅有 `sm` 前缀的业务表按原生目录权限呈现。引擎内部读取登记、索引和字段描述由 Provider 负责，业务 Grant 只覆盖目标数据集，直接查询系统表不能借用该 Grant。
+
+引擎插件依据[登记关系和 SDK 事实](../../engines/supermap-workflow/README.md#sdx-for-postgresql-数据集归属)识别主项及专属子项，整组对应一个 DataItem。独立引用的业务表、原始影像按各自 DataItem 核权。Meta、System 和消费模块只使用通用数据项身份、组成和来源，禁止按厂商表名、后缀或类型码推断归属。复合数据集开放前须验证主子关系、实际读取范围和撤权行为。
 
 **Oracle 11g 与后续版本。** 查 ALL_TAB_COLUMNS 确认 SYS.ALL_USERS 是否有 [ORACLE_MAINTAINED（自 12.1.0.2）](https://docs.oracle.com/database/121/REFRN/GUID-DDD25C8F-7EC9-46BC-ABEA-529C64FA09E2.htm)，有则加 `ORACLE_MAINTAINED = 'N'`。聚合前精确排除系统 schema（含 Enterprise Manager、Warehouse Builder、Expression Filter、内置 APEX），可见业务 schema（如 HR、SCOTT）仍保留。探测失败直接报错，不按前缀猜测或遇 ORA-00904 重发。仅证明目录和 Basic／Deep。
 
