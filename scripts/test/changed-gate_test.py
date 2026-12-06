@@ -70,14 +70,42 @@ class ChangedGateTest(unittest.TestCase):
         )
         for files in samples:
             self.assertTrue(MODULE.documentation_only(files))
+        self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
+        self.assertTrue(MODULE.documentation_only(["AGENTS.md", *samples[0]]))
         for path in (
             "sample/backend/example.go", ".github/workflows/platform-ci.yml", "scripts/test/changed-gate_test.py",
             "scripts/build/compile.sh", "docs/spec/addp技术栈规约.md", "docs/spec/builtin-formats/GeoPackage.md",
             "docs/books/数据治理100问/README.md", "skills/develop/SKILL.md", "docs/plan/a.json",
+            "system/AGENTS.md", "common/execution/clock.go", "common-python/pyproject.toml",
         ):
             with self.subTest(path=path):
                 self.assertFalse(MODULE.documentation_only(samples[0] + [path]))
+                self.assertFalse(MODULE.documentation_only(["AGENTS.md", path]))
         self.assertFalse(MODULE.documentation_only([]))
+
+    def test_root_instruction_change_uses_documentation_gate_and_checks_links(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        document = self.repository / "AGENTS.md"
+        document.write_text("# 协作约定\n\n[标准入口](Makefile)\n", encoding="utf-8")
+        subprocess.run(["git", "add", "AGENTS.md"], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "instructions"],
+                       cwd=self.repository, check=True)
+
+        scope_output = self.repository.parent / (self.repository.name + "-scope.out")
+        self.addCleanup(scope_output.unlink, missing_ok=True)
+        MODULE.select_platform_scope(self.repository, {
+            "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": base, "ADDP_CI_HEAD": "HEAD",
+            "GITHUB_OUTPUT": str(scope_output),
+        })
+        self.assertEqual(f"scope=documentation\nbase={base}\n", scope_output.read_text())
+
+        command = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base]
+        passed = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn("documentation T0", passed.stdout)
+        document.write_text("# 协作约定\n\n[标准入口](missing.md)\n", encoding="utf-8")
+        failed = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(1, failed.returncode)
+        self.assertIn("AGENTS.md: missing repository link target missing.md", failed.stderr)
 
     def test_ci_scope_preserves_non_document_paths_renamed_to_documentation(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
