@@ -9,6 +9,7 @@ import (
 
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format/plugins/envi"
 	"github.com/addp/common/format/plugins/fbx"
 	commonModels "github.com/addp/common/models"
@@ -77,6 +78,41 @@ func seedFileAuthorizationFacts(t *testing.T, db *gorm.DB, engineID uint, format
 
 func exerciseFileAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	t.Run("KML and KMZ scanned single-file boundaries", func(t *testing.T) {
+		for i, format := range []string{"kml", "kmz"} {
+			item := seedFileAuthorizationFacts(t, db, uint(8130+i), format)
+			identity := map[string]any{"format": format, "data_type": "container", "layout": "single"}
+			item.Attributes["item"] = identity
+			meta := NewMetadataQueryService(db)
+			factsFor := func() *authorizationfacts.AuthorizationFacts {
+				t.Helper()
+				if err := db.Save(&item).Error; err != nil {
+					t.Fatal(err)
+				}
+				facts, err := meta.GetDataItemAuthorizationFacts(context.Background(), item.TenantID, item.Fingerprint)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return facts
+			}
+			first := factsFor()
+			binding, err := first.ProvePrimaryTarget(plugin.FileItemPath(item.EngineID, item.FullName))
+			if err != nil || len(binding.FileComposition.Refs) != 1 || binding.FileComposition.Refs[0].Role != "container" {
+				t.Fatalf("%s primary binding = %+v, err=%v", format, binding, err)
+			}
+			refs := []map[string]any{{"path": item.FullName, "role": "main", "required": true, "primary": true}}
+			identity["refs"] = refs
+			explicit := factsFor()
+			if explicit.BoundaryHash == nil || *explicit.BoundaryHash != binding.BoundaryHash {
+				t.Fatalf("%s explicit single main changed identity: %+v", format, explicit)
+			}
+			identity["refs"] = append(refs, map[string]any{"path": "models/extra.png", "role": "texture", "required": true})
+			external := factsFor()
+			if external.Boundary == nil || external.Boundary.FileComposition != nil || external.Boundary.MetadataTarget == nil {
+				t.Fatalf("%s sidecar must remain metadata only: %+v", format, external)
+			}
+		}
+	})
 	t.Run("JPEG and scanned TIFF composition", func(t *testing.T) {
 		for i, kind := range []string{"jpeg", "tiff"} {
 			item := seedFileAuthorizationFacts(t, db, uint(790+i), kind)

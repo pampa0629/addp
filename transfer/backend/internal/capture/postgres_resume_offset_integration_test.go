@@ -89,5 +89,8 @@ func (transport dockerConnectTransport) RoundTrip(req *http.Request) (*http.Resp
 	if err != nil {
 		return nil, fmt.Errorf("decode Connect fixture HTTP status: %w", err)
 	}
+	if req.Method == http.MethodPut && strings.HasSuffix(req.URL.Path, "/resume") && status != http.StatusAccepted {
+		return nil, fmt.Errorf("Connect fixture resume returned HTTP %d, want %d", status, http.StatusAccepted)
+	}
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(response[:separator]))}, nil
 }
