@@ -53,14 +53,12 @@ def required_environment(environment: dict[str, str], name: str) -> str:
     return value
 
 
-def selection_base(
+def push_or_parent_base(
     repository: Path,
     event: str,
     head: str,
     environment: dict[str, str],
 ) -> str | None:
-    if event == "pull_request":
-        return required_environment(environment, "ADDP_CI_PR_BASE")
     before = environment.get("ADDP_CI_BEFORE", "")
     if event == "push" and before and before != "0" * 40:
         return before
@@ -131,7 +129,13 @@ def select_module(
         return True, f"{event} event"
 
     head = required_environment(environment, "ADDP_CI_HEAD")
-    base = selection_base(repository, event, head, environment)
+    if event == "pull_request":
+        try:
+            base = changed_gate.pull_request_base(repository, head, environment)
+        except changed_gate.MODULE_GATE.ModuleGateError as error:
+            raise SelectionError(str(error)) from error
+    else:
+        base = push_or_parent_base(repository, event, head, environment)
     if base is None:
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
