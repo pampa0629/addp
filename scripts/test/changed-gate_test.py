@@ -699,6 +699,18 @@ class ChangedGateTest(unittest.TestCase):
             MODULE.affected_modules(self.repository, [".github/workflows/platform-ci.yml"]),
         )
 
+    def test_independent_ci_controls_do_not_expand_module_selection(self) -> None:
+        paths = [
+            ".github/workflows/infra-minio-cache.yml", "scripts/ci/minio-build-cache_test.py",
+            "scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py",
+        ]
+        for frontend in (True, False):
+            with self.subTest(frontend=frontend):
+                self.assertEqual([], MODULE.affected_modules(self.repository, paths, frontend=frontend))
+                self.assertEqual(["sample"], MODULE.affected_modules(
+                    self.repository, paths + ["sample/src/example.go"], frontend=frontend,
+                ))
+
     def test_changed_files_between_uses_merge_base_range(self) -> None:
         base = subprocess.run(
             ["git", "rev-parse", "HEAD"],

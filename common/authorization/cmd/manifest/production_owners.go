@@ -195,7 +195,7 @@ func checkProductionOwnerCI(root string) error {
 	for _, step := range job.Steps {
 		if step.ID == "selection" && step.If == "" {
 			selected = strings.Contains(step.Run, "bash scripts/ci/select-gate-by-paths.sh")
-			for _, pattern := range []string{"Makefile", ".github/workflows/platform-ci.yml", "scripts/ci/*", "common/*", "*/authorization/*", "*/backend/*"} {
+			for _, pattern := range []string{"Makefile", ".github/workflows/platform-ci.yml", "scripts/ci/select-gate-by-paths.sh", "scripts/test/changed-gate.py", "scripts/test/module-gate.py", "common/*", "*/authorization/*", "*/backend/*"} {
 				selected = selected && strings.Contains(step.Run, "'"+pattern+"'")
 			}
 		}
