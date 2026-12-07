@@ -1,5 +1,6 @@
 """Verify IAM through Gateway before and after the OceanBase log stream switches leaders."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import runpy
 import secrets
 import subprocess
 import sys
+from threading import Event
 import time
 import urllib.parse
 
@@ -20,10 +22,10 @@ class SystemAPI:
     def __init__(self, container):
         self.container = container
 
-    def call(self, stage, method, path, expected, *, data=None, form=None, token=None):
+    def request(self, method, path, *, data=None, form=None, token=None, timeout=25):
         url = f"http://127.0.0.1:8000/api/v1/system{path}"
         lines = [f"url = {json.dumps(url)}", f'request = "{method}"',
-                 'write-out = "\\n%{http_code}"', 'max-time = 25']
+                 'write-out = "\\n%{http_code}"', f'max-time = {timeout}']
         if token:
             lines.append(f'header = {json.dumps("Authorization: Bearer " + token)}')
         if form is not None:
@@ -34,20 +36,24 @@ class SystemAPI:
                           f"data-binary = {json.dumps(json.dumps(data))}"])
         response = subprocess.run(
             ["docker", "exec", "-i", self.container, "curl", "-sS", "-K", "-"],
-            input="\n".join(lines) + "\n", text=True, capture_output=True, check=True,
+            input="\n".join(lines) + "\n", text=True, capture_output=True, check=True, timeout=timeout + 2,
         )
         body, status = response.stdout.rsplit("\n", 1)
+        return int(status), body
+
+    def call(self, stage, method, path, expected, *, data=None, form=None, token=None):
+        status, body = self.request(method, path, data=data, form=form, token=token)
         try:
             decoded = json.loads(body) if body else {}
         except ValueError as error:
             raise RuntimeError(f"{stage}: HTTP {status} did not return JSON") from error
-        result = {"stage": stage, "http": int(status), "ingress": "gateway"}
+        result = {"stage": stage, "http": status, "ingress": "gateway"}
         if isinstance(decoded, dict):
             error = decoded.get("error_code") or decoded.get("error")
             if isinstance(error, str) and re.fullmatch("[a-zA-Z0-9_]+", error):
                 result["error"] = error
         print(json.dumps(result), flush=True)
-        if int(status) != expected:
+        if status != expected:
             raise RuntimeError(f"{stage}: HTTP {status}, expected {expected}")
         return decoded
 
@@ -151,6 +157,20 @@ def verify_after_switch(work, system):
         raise RuntimeError("OAuth returned the revoked token")
     system.call("gateway-new-oauth-engine-types", "GET", "/engine-types", 403, token=fresh_oauth)
     fresh_context = system.call("new-token-context", "GET", "/auth/context", 200, token=fresh_oauth)
+    check_current_authorization(context, fresh_context)
+    remaining = system.call("new-session-retains-administrator", "GET", f"/tenant/role_assignments/{state['administrator_id']}",
+                            200, token=browser)
+    if remaining["status"] != "active" or remaining["role_key"] != "tenant.administrator":
+        raise RuntimeError("revocation altered the initial tenant administrator")
+    print(json.dumps({"result": "passed", "tenant_id": context["context"]["tenant_id"],
+                      "principal_id": context["principal"]["id"],
+                      "membership_id": context["context"]["tenant_membership_id"],
+                      "revoked_assignment_id": state["revoked_id"], "old_token_remaining_seconds": remaining_seconds,
+                      "authorization_version_before": int(context["authorization"]["authorization_version"]),
+                      "authorization_version_after": int(fresh_context["authorization"]["authorization_version"])}))
+
+
+def check_current_authorization(context, fresh_context):
     if (fresh_context["principal"] != context["principal"] or fresh_context["context"] != context["context"]
             or fresh_context["token"]["type"] != "oauth_access_token"
             or fresh_context["client"]["client_id"] != context["client"]["client_id"]):
@@ -161,15 +181,89 @@ def verify_after_switch(work, system):
         raise RuntimeError("role revocation did not advance the subject version exactly once")
     if any("system.engine.read" in grant["permissions"] for grant in fresh_context["authorization"]["role_assignments"]):
         raise RuntimeError("a new session still carries the revoked engine read permission")
-    remaining = system.call("new-session-retains-administrator", "GET", f"/tenant/role_assignments/{state['administrator_id']}",
-                            200, token=browser)
-    if remaining["status"] != "active" or remaining["role_key"] != "tenant.administrator":
-        raise RuntimeError("revocation altered the initial tenant administrator")
-    print(json.dumps({"result": "passed", "tenant_id": context["context"]["tenant_id"],
-                      "principal_id": context["principal"]["id"],
-                      "membership_id": context["context"]["tenant_membership_id"],
-                      "revoked_assignment_id": state["revoked_id"], "old_token_remaining_seconds": remaining_seconds,
-                      "authorization_version_before": old_version, "authorization_version_after": new_version}))
+
+
+def sample_authorization(system, lane, token, expected, evidence, finished):
+    stopped_file = evidence / "http-fault-stopped-ns"
+    ready_file = evidence / f"http-fault-{lane}-ready"
+    eligible = []
+    records = []
+    nominal = 401 if lane == "revoked" else 200
+    with (evidence / f"http-fault-{lane}.jsonl").open("x", buffering=1) as trace:
+        while not finished.is_set():
+            started = time.monotonic_ns()
+            try:
+                status, body = system.request("GET", "/auth/context", token=token, timeout=2)
+                error = None
+            except subprocess.TimeoutExpired:
+                status, error = None, "timeout"
+            except subprocess.CalledProcessError as exc:
+                status, error = None, f"transport_exit_{exc.returncode}"
+            ended = time.monotonic_ns()
+            record = {"started_ns": started, "ended_ns": ended, "status": status, "transport_error": error}
+            trace.write(json.dumps(record) + "\n")
+            records.append(record)
+            if lane == "revoked" and status is not None and 200 <= status < 400:
+                raise RuntimeError(f"revoked token was accepted or redirected, HTTP {status}")
+            if lane == "valid" and status == 200:
+                check_current_authorization(expected, json.loads(body))
+            if status == nominal and not ready_file.exists():
+                ready_file.write_text(f"{ended}\n")
+            if stopped_file.exists() and started >= int(stopped_file.read_text()):
+                if status == nominal:
+                    eligible.append(ended)
+                else:
+                    eligible.clear()
+                if len(eligible) == 3:
+                    target = evidence / f"http-fault-{lane}-recovered-ns"
+                    if not target.exists():
+                        temporary = target.with_suffix(".tmp")
+                        temporary.write_text(f"{eligible[0]}\n")
+                        temporary.rename(target)
+            finished.wait(max(0, 0.5 - (ended - started) / 1_000_000_000))
+    return records
+
+
+def observe_failover(work, system, evidence):
+    state = json.loads((work / "oauth-switchover.json").read_text())
+    control = system.device_token(state["browser"])["access_token"]
+    context = system.call("fault-control-token-context", "GET", "/auth/context", 200, token=control)
+    check_current_authorization(state["context"], context)
+    finished = Event()
+    deadline = time.monotonic() + 155
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        workers = {
+            lane: pool.submit(sample_authorization, system, lane, token, state["context"], evidence, finished)
+            for lane, token in (("revoked", state["oauth"]), ("valid", control))
+        }
+        try:
+            while not (evidence / "http-fault-finished").exists():
+                for worker in workers.values():
+                    if worker.done():
+                        worker.result()
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("the IAM fault observation did not finish")
+                time.sleep(0.1)
+        finally:
+            finished.set()
+        records = {lane: worker.result() for lane, worker in workers.items()}
+    started = int((evidence / "http-fault-started-ns").read_text())
+    stopped = int((evidence / "http-fault-stopped-ns").read_text())
+    leader = int((evidence / "http-fault-new-leader-ns").read_text())
+    recovered = int((evidence / "http-fault-valid-recovered-ns").read_text())
+    by_status = {}
+    for lane, samples in records.items():
+        by_status[lane] = {}
+        for item in samples:
+            if item["ended_ns"] >= started:
+                status = str(item["status"] or item["transport_error"])
+                by_status[lane][status] = by_status[lane].get(status, 0) + 1
+    print(json.dumps({"result": "passed", "sample_interval_ms": 500,
+                      "stop_to_first_stable_read_ms": (recovered - started) / 1_000_000,
+                      "confirmed_stop_to_first_stable_read_ms": (recovered - stopped) / 1_000_000,
+                      "stop_to_new_leader_observed_ms": (leader - started) / 1_000_000,
+                      "first_stable_read_minus_observed_leader_ms": (recovered - leader) / 1_000_000,
+                      "samples_from_fault": by_status}))
 
 
 def main():
@@ -184,6 +278,8 @@ def main():
         verify_before_switch(work, SystemAPI(sys.argv[3]))
     elif stage == "after-switch":
         verify_after_switch(work, SystemAPI(sys.argv[3]))
+    elif stage == "observe-failover":
+        observe_failover(work, SystemAPI(sys.argv[3]), Path(sys.argv[4]))
     else:
         raise ValueError("unknown acceptance stage")
 
