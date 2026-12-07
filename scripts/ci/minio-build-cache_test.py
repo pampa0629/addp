@@ -259,6 +259,24 @@ class MinioBuildCacheTest(unittest.TestCase):
             self.assertEqual(originals, {key: os.environ[key] for key in required})
         self.assertEqual(len(issued), len(set(issued)))
 
+    def test_workflow_paths_follow_minio_build_context(self):
+        workflow = (ROOT / ".github/workflows/infra-minio-cache.yml").read_text()
+        expected = {CACHE.DOCKERFILE.as_posix(), CACHE.IGNORE_FILE.as_posix()}
+        for rule in (ROOT / CACHE.IGNORE_FILE).read_text().splitlines():
+            if rule.startswith("!") and rule.endswith("/**"):
+                expected.add(f"{CACHE.CONTEXT}/{rule[1:]}")
+        for event in ("push", "pull_request"):
+            with self.subTest(event=event):
+                lines = workflow.split(f"\n  {event}:\n", 1)[1].splitlines()
+                paths = set()
+                for line in lines:
+                    if not line.startswith("    "):
+                        break
+                    entry = line.strip().removeprefix("- ")
+                    if entry.startswith(f"{CACHE.CONTEXT}/"):
+                        paths.add(entry)
+                self.assertEqual(expected, paths)
+
     def test_standard_registration_keeps_two_runners_and_manager_pilot(self):
         make = (ROOT / "Makefile").read_text()
         self.assertIn("test-infra-minio-cache:", make)
