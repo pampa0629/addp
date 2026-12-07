@@ -14,17 +14,19 @@
       <el-table-column :label="t('service.map.address')" min-width="260">
         <template #default="{ row }"><el-input v-if="row.wms_url" :model-value="row.wms_url" readonly /></template>
       </el-table-column>
-      <el-table-column :label="t('service.map.actions')" width="130">
+      <el-table-column :label="t('service.map.actions')" width="208">
         <template #default="{ row }">
-          <el-button v-if="mayPublish && (!row.published || (row.offline && row.publisher_self))" text type="primary" :loading="active === row.id" @click="changePublication(row, 'publish')">
-            {{ t(row.offline ? 'service.map.resume' : 'service.map.publish') }}
-          </el-button>
-          <el-button v-if="row.publisher_self && !row.offline && mayOffline" text type="primary" :loading="active === row.id" @click="changePublication(row, 'offline')">
-            {{ t('service.map.offline') }}
-          </el-button>
-          <el-button v-if="row.publisher_self && !row.offline && mayPreview" text type="primary" :loading="active === row.id" @click="preview(row)">
-            {{ t('service.map.preview') }}
-          </el-button>
+          <div class="map-actions">
+            <el-button v-if="mayPublish && (!row.published || (row.offline && row.publisher_self))" text type="primary" :loading="active === row.id" @click="changePublication(row, 'publish')">
+              {{ t(row.offline ? 'service.map.resume' : 'service.map.publish') }}
+            </el-button>
+            <el-button v-if="row.publisher_self && !row.offline && mayOffline" text type="primary" :loading="active === row.id" @click="changePublication(row, 'offline')">
+              {{ t('service.map.offline') }}
+            </el-button>
+            <el-button v-if="row.publisher_self && !row.offline && mayPreview" text type="primary" :loading="active === row.id" @click="preview(row)">
+              {{ t('service.map.preview') }}
+            </el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -229,4 +231,6 @@ onMounted(load)
 .name-hint { margin-inline-start: 0.5em; color: var(--el-text-color-secondary); }
 .map-services { padding: 20px; }
 .map-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.map-actions { display: flex; align-items: center; gap: 8px; }
+.map-actions :deep(.el-button) { margin: 0; padding-inline: 4px; }
 </style>
