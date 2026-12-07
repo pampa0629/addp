@@ -153,6 +153,36 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f"run={str(selected).lower()}\n", output.read_text(encoding="utf-8"))
 
+    def test_path_selector_rejects_a_failed_diff_without_recording_skip(self) -> None:
+        environment = self.commit("docs/说明.md") | {"ADDP_CI_PR_BASE": "missing-base"}
+        output = self.repository / "selection-output"
+        result = subprocess.run(
+            ["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")), "CLI product", "common-python/*"],
+            cwd=self.repository, env={**os.environ, **environment, "GITHUB_OUTPUT": str(output)},
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("missing-base", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_path_selector_matches_unicode_paths_and_both_sides_of_a_rename(self) -> None:
+        environment = self.commit("common-python/测试\nfixture.py")
+        self.base = environment["ADDP_CI_HEAD"]
+        (self.repository / "docs").mkdir()
+        subprocess.run(["git", "mv", "common-python/测试\nfixture.py", "docs/旧输入.md"],
+                       cwd=self.repository, check=True)
+        renamed = self.commit("docs/说明.md")
+        output = self.repository / "selection-output"
+        for event in (environment, renamed):
+            with self.subTest(head=event["ADDP_CI_HEAD"]):
+                output.write_text("", encoding="utf-8")
+                subprocess.run(
+                    ["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")), "CLI product", "common-python/*"],
+                    cwd=self.repository, env={**os.environ, **event, "GITHUB_OUTPUT": str(output)},
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertEqual("run=true\n", output.read_text(encoding="utf-8"))
+
     def test_reporter_refuses_missing_or_unsuccessful_selected_verification(self) -> None:
         reporter = SCRIPT.with_name("report-selected-gate.sh")
         cases = [

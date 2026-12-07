@@ -1619,5 +1619,26 @@ else:
         self.assertNotIn("NEO4J_T2_CLEANUP zero_residuals", result.stdout)
 
 
+class NightlyWorkflowRegistrationTest(unittest.TestCase):
+    def test_ordinary_main_workflows_share_one_nightly_window(self) -> None:
+        workflows = SCRIPT.parents[2] / ".github/workflows"
+        expected = {
+            "platform-ci.yml": ["17 17 * * *"],
+            "release-and-t2-gates.yml": ["17 17 * * *"],
+            "quality-frontend-smoke.yml": ["17 17 * * *"],
+            "online-t4-gates.yml": ["30 20 * * *"],
+            "online-mysql-platform.yml": [],
+            "vector-topology-capacity.yml": [],
+            "infra-minio-cache.yml": [],
+        }
+        for workflow, schedules in expected.items():
+            with self.subTest(workflow=workflow):
+                source = (workflows / workflow).read_text(encoding="utf-8")
+                events = re.search(r"(?m)^on:\n((?:^ +[^\n]+\n)+)", source)
+                self.assertIsNotNone(events)
+                actual = [cron.strip().strip("\"'") for cron in re.findall(r"(?m)^    - cron: (.+)$", events[1])]
+                self.assertEqual(schedules, actual)
+
+
 if __name__ == "__main__":
     unittest.main()

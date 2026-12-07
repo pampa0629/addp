@@ -29,15 +29,21 @@ Platform consistency 在检出及空白检查后运行 `make test-platform-prefl
 
 共享前端两Job复用统一摘要，不装共享库node_modules或启浏览器／产品／DB；`make test-platform` 继续聚合同入口，独立性及无条件调用由前端登记回归约束。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
 
+`Frontend CI registration` 在同一 Runner 上按已有共享影响选择生成前端矩阵，并记录本轮选中及跳过的模块。矩阵仅为选中的模块申请 Runner。模块来自 Git 跟踪的前端包，浏览器需求来自已有 `test:e2e` 声明。Model 和 Quality 沿专用作业。空选择跳过矩阵，登记或选路失败、取消时保留上游终态，矩阵随依赖阻断。选中作业沿原 Make 入口、浏览器证据和时限执行。
+
 Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workflow SHA、run、attempt、Job、gate。`selected` 为选择，`job_status` 为摘要当时状态，`gate_outcome` 为实际门禁，`failure_stage` 为已识别阶段。Platform consistency 与通用前端矩阵接入步骤及失败阶段，未知值为 JSON `null`。最终状态、步骤时间与无摘要取消查 Actions API；T4 产品 SHA 查场景报告。
 
 构建／安全门禁：
+
+- 两项 GitHub 必需状态沿用 `CLI product gate (macOS Keychain)` 和 `System IAM gate (PostgreSQL 15)`，由实际装包验证和 PostgreSQL 验证作业直接提供。只有正常选路明确未选中的非发布轮次可跳过作业，独立手工专项沿原入口。选路失败、缺失、取消，或所需测试和证据步骤未成功时，必需检查不能成功。发布 tag 继续等待这两个作业的完整结果，CLI 作业实际归档 wheel。按路径的选路读取完整 Git 差异，Git 失败不产生未选中输出，重命名前后的路径一并参与选择。
 
 - `make build-images` 唯一调度，最多两任务、基础镜像预热先行，单／双路同实现；前端仅锁文件安装、Node取根版本，版本变化须选全部前端镜像。Platform核并发上限／失败汇总／日志隔离／中断进程与目录清理，既有产品Job实际构建。
 - `make test-workflow-security` 纳入本地test-platform及System IAM required Job：固定zizmor1.28.0，只扫 `.github/workflows/release-and-t2-gates.yml`，auditor／medium、禁在线审计／自定义配置／忽略。首次下载固定wheel，临时venv退出删除；安装／收集／扫描失败阻断，不依赖ADDP或DB。
 - Manager Hosted Infra MinIO 缓存含编译层 inline 及最终镜像。缓存键绑定 Linux amd64、缓存脚本、Compose 解析出的 MinIO 镜像与构建定义、Dockerfile 和它专用的 ignore 文件。Docker 只接收该 ignore 文件放行的源码目录，缓存键依同一文件纳入这些目录里的 Git 跟踪文件及其执行权限。修改其他 Infra 服务、运行配置或文档沿用原键。只接受精确命中，先核归档摘要，再核镜像身份与架构。全新 Runner 必须实际运行 Compose 构建并确认 Dockerfile RUN 命中及 Server、mc 二进制摘要一致。缺必需热验、归档损坏或构建失败均阻断。部署前删除转移归档，缓存范围限公开固定源码构建层。
 
 ### 作业预算与聚合复用
+
+常规夜间 CI 由 Platform CI、Release and T2 gates 和 Quality frontend smoke 各自于北京时间 01:17 从默认分支 `main` 自然触发。各作业使用本次事件的 `github.sha`，巡检以每个 Run 的 `head_sha` 和实际步骤为准。GitHub 可能延迟触发，各工作流之间如遇主线前进，分别记录各自的提交。夜间使用全量影响选择，运行平台一致性、Go 与前端、产品二进制和现有镜像选择、常规 Release/T2 实库与 CLI 验证，以及 Quality 前端。原 04:30 的 Online T4 独立运行。签名发布、官方介质认证、手工容量和 MySQL Hosted 验收仍按各自原入口，MinIO 固定源构建缓存仍按 Infra 输入触发。
 
 <a id="frontend-deterministic-job-budget"></a>
 
@@ -86,7 +92,9 @@ Workflow 管触发、选择、Runner／工具链／独占 Service、标准调用
 
 `make test-platform-oceanbase-cluster` 使用现有固定 OceanBase CE 4.4.2 LTS 镜像，以 obshell 在同一 Docker 内部网络初始化三区三节点。每个 OBServer 配置 12 GiB 内存上限，每区分配一个 5 GiB 租户单元。各节点均一次性创建，客户端在对应节点内连接回环地址，不发布宿主端口。独占 MySQL 兼容租户验证表分区和全局唯一索引的实际副本、不同节点之间的读写、停止索引日志流主节点后的重新选主及跨节点读回。证据写入输出指定的私有临时目录，清理按本轮资源 ID 和标签核验。本门禁覆盖平台数据库候选能力，产品安装、模块迁移与真实业务流程沿各自入口验收。
 
-带 System 与 Gateway HTTP 链路的本机验收执行 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=1 make test-platform-oceanbase-cluster`。该阶段沿用中断续办后的三节点租户与标准构建入口。System、Gateway 和 Redis 仅在隔离网络运行。Gateway 使用独立运行账号和正式模块声明注册为 ingress。以独立短期数据库身份驱动正式 TTY 三员引导，删除该身份后经 Gateway 建立普通 User、租户和首任管理员。用同一 OAuth Token 经 Gateway 请求 `GET /api/v1/system/engine-types`，核对撤权前 200、提交后立即 401。同一用户重新签发的 OAuth Token 对该接口返回 403，其授权上下文仍返回 200。证据只记录 HTTP 状态和关联 ID，临时凭据随阶段清理。
+带 System 与 Gateway HTTP 链路的本机验收执行 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=1 make test-platform-oceanbase-cluster`。该阶段沿用中断续办后的三节点租户与标准构建入口。System、Gateway 和 Redis 仅在隔离网络运行。Gateway 使用独立运行账号和正式模块声明注册为 ingress。以独立短期数据库身份驱动正式 TTY 三员引导，删除该身份后经 Gateway 建立普通 User、租户和首任管理员。用同一 OAuth Token 经 Gateway 请求 `GET /api/v1/system/engine-types`，核对撤权前 200、提交后立即 401。同一用户重新签发的 OAuth Token 对该接口返回 403，其授权上下文仍返回 200。HTTP 证据记录响应状态、测试身份和授权版本，临时凭据随阶段清理。
+
+HTTP 验收在撤权提交后，将 System 主体和 OAuth 设备授权表所在日志流切到另一副本。前后读回日志流 Leader 和两个应用的容器 ID、PID、启动时间及重启次数。切主后，经同一个 Gateway 用仍在原有效期内的令牌再次取得 401。再用同一用户重新走 OAuth 设备授权，核对新令牌的授权版本、已撤销权限和有效的首任管理员角色。随后继续原索引日志流停止主节点的独立验证。
 
 同一集群在停止节点前先调用正式 Common 空库安装逻辑。在事件表 DDL 前触发可控中断，验证运行账号拒绝待安装版本，续办后核对完成版本、运行账号不能建表、事件接口省略计数时持久化空对象及显式 SQL NULL 拒绝。随后使用仅限任务表的独立账号执行 `TestOceanBaseClaimSkipsLockedHead`。测试客户端从首节点网络命名空间直连两台 OBServer，分别持有队首锁和领取下一条待执行任务。`common-*.log` 和 `claim.log` 保存各阶段结果。
 
