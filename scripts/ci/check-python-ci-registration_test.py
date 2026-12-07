@@ -151,6 +151,22 @@ class PythonCIRegistrationTest(unittest.TestCase):
         (self.repository / "scripts/test/swagger-route-coverage_test.py").unlink()
         self.assertIn("FastAPI Swagger checks must retain their regression and coverage entry in test-authorization", MODULE.validate_registration(self.repository))
 
+    def test_runtime_job_requires_its_own_output_from_the_selector_step(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        source = (
+            "  common-python-tests:\n    outputs:\n      sample: ${{ steps.runtimes.outputs.sample }}\n"
+            "    steps:\n      - name: Select dependent Python runtime jobs\n        id: runtimes\n"
+            "        run: python3 scripts/test/changed-gate.py --python-runtime-jobs\n"
+        )
+        actual = workflow.read_text().replace("  sample-tests:\n", source + "  sample-tests:\n"
+            "    needs: common-python-tests\n    if: needs.common-python-tests.outputs.sample == 'true'\n")
+        workflow.write_text(actual)
+        self.assertEqual([], MODULE.validate_registration(self.repository))
+        for broken in ("steps.runtimes.outputs.sample", "id: runtimes", "needs.common-python-tests.outputs.sample"):
+            with self.subTest(broken=broken):
+                workflow.write_text(actual.replace(broken, broken + "_wrong"))
+                self.assertTrue(any("wire its own output" in error for error in MODULE.validate_registration(self.repository)))
+
     def test_accepts_complete_registration(self) -> None:
         self.assertEqual([], MODULE.validate_registration(self.repository))
 

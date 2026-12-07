@@ -16,6 +16,10 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 
 Go workspace tests 与 Product binary build 在申请测试 Runner 前复用同一文档范围选择。只有已登记的纯说明文档 PR／push 跳过这两项，混合变更、业务输入及空差异均保留完整验证。main 的定时和手工运行执行这两个既有入口，保留 Go 全仓组合检查、JVM CDC 探针、正式产品编译和镜像验证。选路失败、取消或输出缺失阻断该轮，原发布资格仍检查实际 Platform CI 结果。
 
+普通 PR 按三层选择。触发条件和覆盖周期独立、输入范围明确的工作流可用 `on.pull_request.paths` 限定入口。承载必需状态的入口保留触发，在现有选择作业中按合成树差异、测试实际编译或读取的输入生成布尔值或矩阵。可选作业用 `jobs.<id>.if` 接收结果，矩阵只展开命中的模块或用例。步骤级 `if` 用于已选作业内部。调整选路时，用完整混合改动回放，并用真实依赖命中的正例验证覆盖。实际收益按 Runner 分配、排队和合并关键路径核对。
+
+Document、Jupyter、Math、Model3D、PointCloud 和 GeoPython 的确定性和配套原生测试，在现有 Common Python 作业中按各 Runtime 的源代码、共享 Python 包、测试夹具和实际准备脚本选择；选中后使用原 Make 入口和预算。定时、手工与无增量基线的 push 覆盖全部六项。GeoPython 的共享夹具与本地影响选择共用登记，并覆盖 NetCDF 原生文件、GDAL 开发脚本及 `engines/docs` 契约。选路出错导致上游失败。界面可显示跳过的作业，这些作业不分配 Runner。引擎启动隔离校验脚本及其单测由 Platform consistency 和 Execution online 验证；同时修改业务代码时，业务门禁按其余输入选择。
+
 ### 独立作业与构建登记
 
 独立 Job 无聚合依赖。登记核实际入口、环境与摘要，路径门禁核 `selected`、命令及终态。独立成功、聚合提前失败和文档跳过分别认定。

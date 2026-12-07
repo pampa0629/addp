@@ -64,6 +64,50 @@ class ChangedGateTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 
+    def test_python_runtime_inputs_and_full_events(self):
+        def selected(paths, event="push"):
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+            for name in paths:
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+            subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@localhost", "commit",
+                            "-qm", "inputs", "--allow-empty"], cwd=self.repository, check=True)
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "output"
+                MODULE.select_python_runtime_jobs(self.repository, {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
+                    "GITHUB_OUTPUT": str(output),
+                })
+                return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+
+        self.assertEqual(set(), selected(["common/engine/plugins/geoserver/plugin.go",
+                                          "common-frontend/basic/src/i18n/en.json",
+                                          "scripts/ci/check-engine-startup-isolation.py"]))
+        self.assertEqual({"model3d_workflow", "document_workflow", "jupyter"}, selected([
+            "common/format/plugins/fbx/testdata/composition-cases.json", "scripts/dev/jupyter-env.sh",
+            "business/fixtures/manager/addp_online_preview_fixture.pptx"]))
+        self.assertEqual({"pointcloud_workflow", "geopython_workflow"}, selected(["scripts/dev/lifecycle-lock.sh"]))
+        self.assertEqual({"math_workflow"}, selected(["engines/math-workflow/api_server.py"]))
+        for path in ("business/testdata/netcdf4/fixture.nc", "scripts/test/raster-nibble-persistence-online.py",
+                     "common/format/plugins/kml/testdata/simple-features.kml", "business/scripts/online-orc-fixture.py",
+                     "engines/docs/workflow-engine-api-v1.yaml"):
+            with self.subTest(path=path):
+                self.assertEqual({"geopython_workflow"}, selected([path]))
+        all_jobs = {"geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow", "document_workflow", "jupyter"}
+        self.assertEqual(all_jobs, selected(["common-python/pyproject.toml"]))
+        self.assertEqual(all_jobs, selected([], "schedule"))
+        self.assertEqual(all_jobs, selected([], "workflow_dispatch"))
+        with self.assertRaises(MODULE.MODULE_GATE.ModuleGateError):
+            selected([], "pull_request")
+
+    def test_platform_validator_does_not_expand_other_changes(self):
+        paths = ["scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py"]
+        self.assertEqual([], MODULE.affected_modules(self.repository, paths))
+        self.assertEqual(MODULE.affected_modules(self.repository, ["sample/backend/main.go"]),
+                         MODULE.affected_modules(self.repository, paths + ["sample/backend/main.go"]))
+
     def test_documentation_scope_accepts_the_three_report_samples_and_rejects_mixed_changes(self):
         samples = (
             ["docs/plan/栅格算子体系后续专题.md", "docs/spec/testing/scenarios/D8水文分析.md"],
