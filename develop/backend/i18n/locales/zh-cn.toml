@@ -454,6 +454,21 @@ other = "线与栅格须具有相同明确的二维投影CRS及相同已知有�
 [develop.workflow.operator_raster_line_sample_numeric]
 other = "沿线采样长度、里程或坐标超出有限Float64范围，非零距离及不同里程须可区分"
 
+[develop.workflow.operator_raster_profile_unit]
+other = "DEM 沿线高程剖面须声明高程单位 metre、foot 或 us_survey_foot"
+
+[develop.workflow.operator_raster_profile_unit_conflict]
+other = "DEM 高程波段单位无法识别或与声明单位不一致"
+
+[develop.workflow.operator_raster_profile_scale]
+other = "DEM 高程波段须先显式应用 scale/offset"
+
+[develop.workflow.operator_raster_profile_complex]
+other = "DEM 沿线高程剖面不支持复数高程或复数 alpha 波段"
+
+[develop.workflow.operator_raster_profile_numeric]
+other = "DEM 沿线高程剖面采样或换算为米时超出有限 Float64 范围，非零值不能下溢为零"
+
 [develop.workflow.operator_raster_idw_power]
 other = "IDW距离幂次必须为非布尔整数1、2或3"
 
