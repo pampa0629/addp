@@ -514,3 +514,6 @@ func TestIntegrationPostgresPrepareTableWriteSessionReplace(t *testing.T) {
 		})
 	}
 }
+
+// OpenPostgresPrepareIntegration shares the gate connection with external provider tests.
+var OpenPostgresPrepareIntegration = openPostgresPrepareIntegration

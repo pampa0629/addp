@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# ADDP_T2_INPUT_FILES=scripts/lib/opengauss-official-media.sh common/go.mod common/go.sum go.work go.work.sum common/contentio/ common/datatype/ common/engine/plugin/ common/engine/plugins/objectstore/ common/engine/plugins/opengauss/ common/engine/plugins/postgresql/ common/engine/plugins/shared/ common/engine/plugins/shared/writetest/ common/engine/workflowaccess/ common/format/ common/format/mappers/mysql/ common/format/mappers/postgresql/ common/inference/ common/jsonmap/ common/logger/ common/middleware/i18n/ common/mimetype/ common/models/ common/query/ common/query/plan/ common/query/sqlcompile/ common/resourcetree/ common/resume/
 # common-opengauss-gate.sh - Run the hosted-only openGauss Provider contract.
 # ADDP_T2_HOSTED_ONLY=opengauss
 

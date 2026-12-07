@@ -2922,6 +2922,16 @@ const docTemplate = `{
                 "summary": "数据预览 | Data preview",
                 "parameters": [
                     {
+                        "enum": [
+                            "edges",
+                            "nodes"
+                        ],
+                        "type": "string",
+                        "description": "网络主项预览分部，默认弧段，响应 data.dataset_part 回显所选分部 | Network dataset part, defaults to edges and is returned in data.dataset_part",
+                        "name": "dataset_part",
+                        "in": "query"
+                    },
+                    {
                         "type": "string",
                         "description": "键空间浏览游标 | Keyspace browse cursor",
                         "name": "key_cursor",

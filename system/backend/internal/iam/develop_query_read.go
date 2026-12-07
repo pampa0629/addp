@@ -10,6 +10,7 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
+	"github.com/addp/common/logger"
 	commonmodels "github.com/addp/common/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -24,16 +25,16 @@ func (s *ExecutionAuthorizationService) ObserveDevelopQueryRead(ctx context.Cont
 	if request.Validate() != nil || tenantID <= 0 || prepare == nil {
 		return nil, commonapi.ErrBadRequest
 	}
-	var original *ExecutionAuthorization
+	var original *qualifiedDevelopQueryRead
 	err := s.repository.ReadOnlyRepeatableReadTransaction(ctx, func(tx *Repository) error {
 		var err error
-		original, _, err = tx.qualifyDevelopQueryRead(ctx, tenantID, request)
+		original, err = tx.qualifyDevelopQueryRead(ctx, tenantID, request)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	verify, err := prepare(ctx, original)
+	verify, err := prepare(ctx, original.ExecutionAuthorization)
 	if err != nil {
 		return nil, err
 	}
@@ -42,20 +43,21 @@ func (s *ExecutionAuthorizationService) ObserveDevelopQueryRead(ctx context.Cont
 	}
 	var result *client.DevelopQueryReadObservation
 	err = s.repository.ReadOnlyRepeatableReadTransaction(ctx, func(tx *Repository) error {
-		current, expires, err := tx.qualifyDevelopQueryRead(ctx, tenantID, request)
+		current, err := tx.qualifyDevelopQueryRead(ctx, tenantID, request)
 		if err != nil {
 			return err
 		}
-		if !sameUserExecutionActor(current, original) || current.ID != original.ID || current.ExecutionID != original.ExecutionID {
+		if !sameUserExecutionActor(current.ExecutionAuthorization, original.ExecutionAuthorization) || current.ID != original.ID || current.ExecutionID != original.ExecutionID {
 			return ErrExecutionAuthorizationPermissionDenied
 		}
-		observation, err := verify(ctx, tx.db, current)
+		observation, err := verify(ctx, tx.db, current.ExecutionAuthorization)
 		if err != nil {
 			return err
 		}
 		if observation == nil || observation.ObservedAt.IsZero() {
 			return ErrExecutionAuthorizationUnavailable
 		}
+		expires := current.expiresAt
 		if !observation.ExpiresAt.IsZero() && observation.ExpiresAt.Before(expires) {
 			expires = observation.ExpiresAt
 		}
@@ -66,17 +68,41 @@ func (s *ExecutionAuthorizationService) ObserveDevelopQueryRead(ctx context.Cont
 		if !expires.After(now) {
 			return ErrExecutionAuthorizationUnavailable
 		}
+		// Disclose drift only after all current table rules and the execution
+		// authority have passed. A stale binding never yields an observation.
+		if len(current.versionChanges) > 0 {
+			for _, change := range current.versionChanges {
+				logger.L().WarnContext(ctx, "Trino source binding is stale", "tenant_id", tenantID,
+					"execution_id", request.ExecutionID, "trino_engine_id", request.EngineID,
+					"source_engine_id", change.engineID, "catalog", change.catalog,
+					"approved_version", change.approved, "current_version", change.current)
+			}
+			return client.ErrTrinoSourceBindingStale
+		}
 		result = &client.DevelopQueryReadObservation{ObservedAt: now.UTC(), ExpiresAt: expires.UTC()}
 		return nil
 	})
 	return result, err
 }
 
-func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64, request client.DevelopQueryReadRequest) (*ExecutionAuthorization, time.Time, error) {
+type trinoSourceVersionChange struct {
+	engineID int64
+	catalog  string
+	approved string
+	current  int64
+}
+
+type qualifiedDevelopQueryRead struct {
+	*ExecutionAuthorization
+	expiresAt      time.Time
+	versionChanges []trinoSourceVersionChange
+}
+
+func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64, request client.DevelopQueryReadRequest) (*qualifiedDevelopQueryRead, error) {
 	id, _ := strconv.ParseInt(request.AuthorizationID, 10, 64)
 	a, err := r.GetExecutionAuthorization(ctx, id)
 	if err != nil {
-		return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+		return nil, ErrExecutionAuthorizationUnavailable
 	}
 	audience := execution.AudienceDevelop
 	if request.EngineID == "" {
@@ -84,41 +110,41 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 	} else if len(request.SourceVersions) > 0 {
 		audience = a.Audience
 		if audience != execution.AudienceSpark && audience != execution.AudienceTrino {
-			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 	}
 	if (audience == execution.AudienceTrino) != (request.TrinoSources != nil) {
-		return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+		return nil, ErrExecutionAuthorizationPermissionDenied
 	}
 	if a.Audience != audience || a.SourceType != executionAuthorizationSourceUser || a.TenantID != tenantID ||
 		a.ExecutionID.String() != request.ExecutionID || a.SealedAt == nil || a.RevokedAt != nil ||
 		(a.SourceNotebookSessionAuthorizationID != nil) != (request.NotebookSessionID != "") || a.InternalTask != nil || a.SourceReadScope != nil || a.DevelopFileScope != nil || a.CleanupScope != nil {
-		return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+		return nil, ErrExecutionAuthorizationPermissionDenied
 	}
 	principal, err := r.GetPrincipal(ctx, a.ActorPrincipalID)
 	if err != nil {
-		return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+		return nil, ErrExecutionAuthorizationUnavailable
 	}
 	membership, err := r.GetTenantMembershipByID(ctx, a.TenantMembershipID)
 	if err != nil {
-		return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+		return nil, ErrExecutionAuthorizationUnavailable
 	}
 	tenant, err := r.GetTenant(ctx, a.TenantID)
 	if err != nil {
-		return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+		return nil, ErrExecutionAuthorizationUnavailable
 	}
 	now, err := r.CurrentDatabaseTime(ctx)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
 	if principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive || principal.AuthorizationVersion != a.IssuedAuthorizationVersion ||
 		membership.PrincipalID != principal.ID || membership.TenantID != a.TenantID || membership.Status != TenantMembershipStatusActive ||
 		membership.ExpiresAt != nil && !membership.ExpiresAt.After(now) || tenant.Status != TenantStatusActive || !a.ExpiresAt.After(now) {
-		return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+		return nil, ErrExecutionAuthorizationUnavailable
 	}
 	permissions, err := r.ListEffectiveRoleAssignmentPermissions(ctx, principal.ID, principal.PrincipalType, ContextTypeTenant, &membership.TenantID, &membership.ID, now)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
 	expires := a.ExpiresAt
 	required := []string{developExecutionPermission, executionEffectPermissions["read"]}
@@ -140,7 +166,7 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 			}
 		}
 		if !until.After(now) {
-			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 		if until.Before(expires) {
 			expires = until
@@ -155,86 +181,92 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		versions[id] = version
 	}
 	namespaces := make(map[uint]string, len(versions))
+	var versionChanges []trinoSourceVersionChange
 	for id, version := range versions {
 		engineID, _ := strconv.ParseInt(id, 10, 64)
 		access, err := r.GetExecutionAuthorizationEngineAccess(ctx, a.ID, engineID)
 		if err != nil || !containsAllExecutionEffects(access.Effects, []string{"read"}) {
-			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 		var kind string
 		engine := r.db.WithContext(ctx).Table("system.engines").Select("engine_type").
 			Where("id=? AND tenant_id=? AND lifecycle_state='active' AND deleted_at IS NULL", engineID, tenantID)
-		if id == request.EngineID && audience == execution.AudienceDevelop && request.NotebookSessionID == "" {
-			engine = engine.Where("version=? OR (engine_type IN ? AND ? BETWEEN pool_only_since_version AND version)", version, []string{"postgresql", "mysql"}, version)
-		} else {
-			engine = engine.Where("version=?", version)
-		}
 		if source, bound := request.TrinoSources[id]; bound {
 			var registered commonmodels.Engine
-			err = engine.Select("engine_type", "connection_info").Take(&registered).Error
+			err = engine.Select("engine_type", "connection_info", "version").Take(&registered).Error
 			if err != nil {
-				return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+				return nil, ErrExecutionAuthorizationUnavailable
 			}
 			info := plugin.ConnectionInfo(registered.ConnectionInfo)
 			port := plugin.GetInt(info, "port")
 			if port == 0 {
 				enginePlugin, lookupErr := plugin.Get(registered.EngineType)
 				if lookupErr != nil {
-					return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+					return nil, ErrExecutionAuthorizationUnavailable
 				}
 				port = enginePlugin.DefaultPort()
 			}
 			if registered.EngineType != source.EngineType || !strings.EqualFold(plugin.GetString(info, "host"), source.Host) ||
 				port != int(source.Port) || plugin.GetString(info, "database") != source.Database || plugin.GetString(info, "user") != source.User {
-				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+				return nil, ErrExecutionAuthorizationPermissionDenied
+			}
+			if strconv.FormatInt(registered.Version, 10) != version {
+				versionChanges = append(versionChanges, trinoSourceVersionChange{
+					engineID: engineID, catalog: source.Catalog, approved: version, current: registered.Version,
+				})
 			}
 			kind = registered.EngineType
 		} else {
+			if id == request.EngineID && audience == execution.AudienceDevelop && request.NotebookSessionID == "" {
+				engine = engine.Where("version=? OR (engine_type IN ? AND ? BETWEEN pool_only_since_version AND version)", version, []string{"postgresql", "mysql"}, version)
+			} else {
+				engine = engine.Where("version=?", version)
+			}
 			err = engine.Scan(&kind).Error
 		}
 		if err != nil || kind == "" {
-			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+			return nil, ErrExecutionAuthorizationUnavailable
 		}
 		if request.NotebookSessionID != "" && kind != "postgresql" {
-			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 		if len(request.SourceVersions) > 0 && id == request.EngineID {
 			if kind != audience {
-				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
 			continue
 		}
 		switch kind {
 		case "iceberg_rest":
 			if (audience != execution.AudienceSpark && audience != execution.AudienceDuckDB) || request.SourceVersions[id] == "" || request.NotebookSessionID != "" {
-				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
 			namespaces[uint(engineID)] = "namespace"
 		case "postgresql":
 			namespaces[uint(engineID)] = plugin.EngineCatalogTermSchema
 		case "mysql":
 			if audience == execution.AudienceDuckDB {
-				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
 			namespaces[uint(engineID)] = plugin.EngineCatalogTermDatabase
 		case "gaussdb", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "oracle", "highgo", "opengauss", "dameng":
 			if audience != execution.AudienceDevelop {
-				return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
 			namespaces[uint(engineID)] = plugin.EngineCatalogTermSchema
 			if kind != "gaussdb" && kind != "oracle" && kind != "highgo" && kind != "opengauss" && kind != "dameng" {
 				namespaces[uint(engineID)] = plugin.EngineCatalogTermDatabase
 			}
 		default:
-			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+			return nil, ErrExecutionAuthorizationUnavailable
 		}
 	}
 	for _, path := range request.ReadSet.Paths {
 		if source, ok := request.TrinoSources[strconv.FormatUint(uint64(path.EngineID), 10)]; ok && source.EngineType == "mysql" && path.Segments[1].Name != source.Database {
-			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 		if path.Segments[1].Term != namespaces[path.EngineID] {
-			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 	}
 	if membership.ExpiresAt != nil && membership.ExpiresAt.Before(expires) {
@@ -243,35 +275,35 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 	if request.NotebookSessionID != "" {
 		session, err := r.GetNotebookSessionAuthorization(ctx, *a.SourceNotebookSessionAuthorizationID)
 		if err != nil || session.SessionID.String() != request.NotebookSessionID || session.Audience != notebookSessionAudience || !containsNotebookSessionOperation(session.Operations, notebookExecutionAccessOperation) || session.RevokedAt != nil || session.ExpiresAt.Before(a.ExpiresAt) || session.TenantID != a.TenantID || session.ActorPrincipalID != principal.ID || session.TenantMembershipID != membership.ID || session.IssuedAuthorizationVersion != a.IssuedAuthorizationVersion {
-			return nil, time.Time{}, ErrNotebookSessionAuthorizationForbidden
+			return nil, ErrNotebookSessionAuthorizationForbidden
 		}
 		family, err := r.GetRefreshTokenFamily(ctx, session.TokenFamilyID)
 		if err != nil || family.PrincipalID != principal.ID || family.ContextType != ContextTypeTenant || family.TenantMembershipID == nil || *family.TenantMembershipID != membership.ID || family.RevokedAt != nil {
-			return nil, time.Time{}, ErrNotebookSessionAuthorizationForbidden
+			return nil, ErrNotebookSessionAuthorizationForbidden
 		}
 		expires = earlierTime(expires, family.ExpiresAt)
 	} else if request.SampleCredential != "" {
 		if a.SourceExecutionAttempt != nil || a.SourceExecutionLeaseToken != nil {
-			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 		auth, err := NewAuthContextService(r)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, err
 		}
 		user, err := auth.ResolveUserAccessToken(ctx, request.SampleCredential)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, err
 		}
 		if user == nil || user.Principal.Type != "user" || user.Delegation != nil || user.Context.Type != "tenant" || user.Context.TenantID == nil || user.Context.TenantMembershipID == nil ||
 			*user.Context.TenantID != strconv.FormatInt(a.TenantID, 10) || *user.Context.TenantMembershipID != strconv.FormatInt(a.TenantMembershipID, 10) ||
 			user.Principal.ID != strconv.FormatInt(a.ActorPrincipalID, 10) || user.Authorization.AuthorizationVersion != strconv.FormatInt(a.IssuedAuthorizationVersion, 10) ||
 			!developUserExecutionCredential(user, developExecutionPermission, executionEffectPermissions["read"]) {
-			return nil, time.Time{}, ErrExecutionAuthorizationPermissionDenied
+			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 		// A synchronous sample credential cannot turn a queued/running execution
 		// into an unleased request, including attempts that have already ended.
 		if err := r.db.WithContext(ctx).Table("common.task_executions").Where("execution_id=?", a.ExecutionID).Count(&count).Error; err != nil || count != 0 {
-			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+			return nil, ErrExecutionAuthorizationUnavailable
 		}
 		if user.Token.ExpiresAt.Before(expires) {
 			expires = user.Token.ExpiresAt
@@ -279,7 +311,7 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 	} else {
 		lease, _ := uuid.Parse(request.LeaseToken)
 		if (a.SourceExecutionAttempt == nil) != (a.SourceExecutionLeaseToken == nil) || a.SourceExecutionAttempt != nil && (*a.SourceExecutionAttempt != request.Attempt || *a.SourceExecutionLeaseToken != lease) {
-			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+			return nil, ErrExecutionAuthorizationUnavailable
 		}
 		var claim struct {
 			LeaseExpiresAt       time.Time
@@ -291,7 +323,7 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 			Where("e.execution_id=? AND e.execution_authorization_id=? AND e.tenant_id=? AND e.module='develop' AND e.task_type='query' AND e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_expires_at>? AND e.actor_principal_id=? AND e.actor_tenant_membership_id=? AND e.issued_authorization_version=?", a.ExecutionID, a.ID, a.TenantID, request.Attempt, lease, now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).
 			Where("e.parent_execution_id IS NULL OR (p.module='orchestrator' AND p.status='running' AND p.lease_expires_at>? AND p.actor_principal_id=? AND p.actor_tenant_membership_id=? AND p.issued_authorization_version=?)", now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).Scan(&claim)
 		if query.Error != nil || query.RowsAffected != 1 || a.SourceExecutionAttempt != nil && claim.ParentExecutionID == nil {
-			return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+			return nil, ErrExecutionAuthorizationUnavailable
 		}
 		if claim.LeaseExpiresAt.Before(expires) {
 			expires = claim.LeaseExpiresAt
@@ -302,7 +334,7 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 
 	}
 	if !expires.After(now) {
-		return nil, time.Time{}, ErrExecutionAuthorizationUnavailable
+		return nil, ErrExecutionAuthorizationUnavailable
 	}
-	return a, expires, nil
+	return &qualifiedDevelopQueryRead{ExecutionAuthorization: a, expiresAt: expires, versionChanges: versionChanges}, nil
 }

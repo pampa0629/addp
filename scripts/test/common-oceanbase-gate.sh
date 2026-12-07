@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# ADDP_T2_INPUT_FILES=common/go.mod common/go.sum go.work go.work.sum common/api/ common/authorization/ common/buildinfo/ common/client/ common/config/ common/configuration/ common/contentio/ common/dataitem/ common/dataprotection/ common/dataquality/ common/datatype/ common/dbbridge/ common/engine/ common/events/ common/execution/ common/federatedquery/ common/format/ common/httpmetrics/ common/httptrace/ common/inference/ common/infra/ common/jsonmap/ common/logger/ common/middleware/ common/mimetype/ common/models/ common/processmetrics/ common/production/ common/query/ common/resourcetree/ common/resume/
 # ADDP_T2_SERVICES=oceanbase
 # ADDP_T2_REQUIRED_ENV=ADDP_TEST_OCEANBASE_PASSWORD|ADDP_LOCAL_CI_OCEANBASE
 # common-oceanbase-gate.sh - Run OceanBase Engine Provider integration tests against a disposable database.

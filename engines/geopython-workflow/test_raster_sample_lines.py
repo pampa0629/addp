@@ -430,3 +430,203 @@ def test_sample_lines_repeated_business_fid_real_save_and_source_old_immutabilit
     assert source.read_bytes()==source_bytes and old.read_bytes()==old_bytes
     pd.testing.assert_frame_equal(frame,original,check_exact=True)
     assert {p.name for p in tmp_path.iterdir()}=={source.name,target.name,old.name}
+
+
+def _profile_dem(path, values, *, band_unit='m', horizontal=1., scale=1., offset=0.):
+    horizontal_name = 'metre' if horizontal == 1. else 'foot'
+    path, crs, *_ = _source(path, values, unit=horizontal, unit_name=horizontal_name)
+    dataset = gdal.Open(str(path), gdal.GA_Update)
+    band = dataset.GetRasterBand(2)
+    band.SetUnitType(band_unit)
+    band.SetScale(scale)
+    band.SetOffset(offset)
+    band = dataset = None
+    return path, crs
+
+
+@pytest.mark.parametrize('method', ['cell', 'bilinear'])
+@pytest.mark.parametrize('vertical,band_unit,horizontal,factor', [
+    ('metre', 'm', .3048, 1.),
+    ('foot', 'ft', 1., .3048),
+    ('us_survey_foot', 'US survey foot', 1., 1200 / 3937),
+    ('metre', '', 1., 1.),
+])
+def test_elevation_profile_keeps_gaps_and_converts_axes_independently(
+        tmp_path, method, vertical, band_unit, horizontal, factor):
+    values = np.full((8, 8), -9999.)
+    values[0, :6] = [-12., 0., -9999., 30., 42., 66.]
+    path, crs = _profile_dem(tmp_path / 'dem.tif', values, band_unit=band_unit, horizontal=horizontal)
+    frame = _frame([
+        LineString([(x + .5, 7.5) for x in range(-1, 6)]),
+        LineString([(.5, 6.5), (1.5, 6.5)]),
+    ], crs)
+    frame['sample_value'] = pd.array([11., 12.], dtype='Float64')
+    original = frame.copy()
+    before = path.read_bytes()
+    with c.raster_workspace():
+        result = c.raster_elevation_profile(c.raster_load(_plan(path)), frame, 2, 'line_id',
+                                            horizontal, vertical, method)
+    assert result.columns.tolist() == [*frame.columns, 'distance_m', 'elevation_m', 'sample_status']
+    assert result.crs == frame.crs and result.geometry.name == 'trace'
+    assert str(result.elevation_m.dtype) == 'Float64'
+    assert result.line_id.tolist() == [11] * 7 + [12] * 2
+    assert result.sample_value.tolist() == [11.] * 7 + [12.] * 2
+    assert result.distance_m.tolist() == [i * horizontal for i in range(7)] + [0., horizontal]
+    assert [(p.x, p.y) for p in result.geometry] == [
+        (x + .5, 7.5) for x in range(-1, 6)
+    ] + [(.5, 6.5), (1.5, 6.5)]
+    assert result.sample_status.tolist() == [
+        'outside', 'ok', 'ok', 'nodata', 'ok', 'ok', 'ok', 'nodata', 'nodata'
+    ]
+    assert result.elevation_m.isna().tolist() == [True, False, False, True, False, False, False, True, True]
+    assert result.elevation_m.dropna().tolist() == [z * factor for z in (-12., 0., 30., 42., 66.)]
+    pd.testing.assert_frame_equal(frame, original)
+    assert path.read_bytes() == before
+
+
+def test_elevation_profile_bilinear_requires_all_positive_support(tmp_path):
+    values = np.full((8, 8), -9999.)
+    values[0, :5] = [-12., 0., -9999., 30., 42.]
+    path, crs = _profile_dem(tmp_path / 'dem.tif', values, band_unit='ft')
+    frame = _frame([LineString([(.75, 7.5), (3.75, 7.5)])], crs)
+    with c.raster_workspace():
+        result = c.raster_elevation_profile(c.raster_load(_plan(path)), frame, 2, 'line_id',
+                                            1., 'foot', method='bilinear')
+    assert result.distance_m.tolist() == [0., 1., 2., 3.]
+    assert result.sample_status.tolist() == ['ok', 'nodata', 'nodata', 'ok']
+    assert result.elevation_m.isna().tolist() == [False, True, True, False]
+    assert result.elevation_m.dropna().tolist() == [-9. * .3048, 33. * .3048]
+
+
+@pytest.mark.parametrize('language', ['zh-cn', 'en'])
+@pytest.mark.parametrize('unit,band_unit,scale,offset,code', [
+    (None, 'm', 1., 0., 'unit'),
+    (True, 'm', 1., 0., 'unit'),
+    ('', 'm', 1., 0., 'unit'),
+    ('ft', 'ft', 1., 0., 'unit'),
+    ('foot', 'US survey foot', 1., 0., 'unit-conflict'),
+    ('metre', 'unknown', 1., 0., 'unit-conflict'),
+    ('metre', 'm', .1, 0., 'scale'),
+    ('metre', 'm', 1., 500., 'scale'),
+])
+def test_elevation_profile_rejects_unconfirmed_units_and_unapplied_encoding(
+        tmp_path, monkeypatch, language, unit, band_unit, scale, offset, code):
+    path, crs = _profile_dem(tmp_path / 'dem.tif', np.full((8, 8), -9999.),
+                             band_unit=band_unit, scale=scale, offset=offset)
+    frame = _frame([LineString([(.5, 7.5), (1.5, 7.5)])], crs)
+    with c.raster_workspace():
+        loaded = c.raster_load(_plan(path))
+        monkeypatch.setattr(c, '_blocks', lambda *args, **kwargs: pytest.fail('read pixels before unit admission'))
+        with c.raster_error_language(language), pytest.raises(c.OperatorInputError) as error:
+            c.raster_elevation_profile(loaded, frame, 2, 'line_id', 1., unit)
+    assert str(error.value) == c._PROFILE_MESSAGES[code][language == 'en']
+
+
+@pytest.mark.parametrize('language', ['zh-cn', 'en'])
+@pytest.mark.parametrize('case,band,expected', [
+    ('underflow', 2, 'numeric'),
+    ('collision', 2, 'columns'),
+    ('band', 0, 'band'),
+    ('alpha', 3, 'alpha'),
+])
+def test_elevation_profile_rejects_numeric_field_and_band_errors(tmp_path, language, case, band, expected):
+    value = math.ulp(0.) if case == 'underflow' else 42.
+    path, crs = _profile_dem(tmp_path / 'dem.tif', np.full((8, 8), value), band_unit='ft')
+    frame = _frame([LineString([(.5, 7.5), (1.5, 7.5)])], crs)
+    if case == 'collision':
+        frame['elevation_m'] = None
+    messages = {'underflow': c._PROFILE_MESSAGES, 'collision': c._SAMPLE_LINES_MESSAGES}
+    with c.raster_workspace(), c.raster_error_language(language), pytest.raises(c.OperatorInputError) as error:
+        c.raster_elevation_profile(c.raster_load(_plan(path)), frame, band, 'line_id', 1., 'foot')
+    assert str(error.value) == messages.get(case, c._SAMPLE_POINTS_MESSAGES)[expected][language == 'en']
+
+
+@pytest.mark.parametrize('language', ['zh-cn', 'en'])
+@pytest.mark.parametrize('complex_band', [1, 2])
+def test_elevation_profile_rejects_complex_elevation_or_coverage(monkeypatch, language, complex_band):
+    reference = osr.SpatialReference()
+    reference.ImportFromEPSG(3857)
+    dataset = gdal.GetDriverByName('MEM').Create('', 4, 4, 0)
+    for index in (1, 2):
+        dataset.AddBand(gdal.GDT_CFloat64 if index == complex_band else gdal.GDT_Float64)
+    dataset.GetRasterBand(2).SetColorInterpretation(gdal.GCI_AlphaBand)
+    dataset.SetProjection(reference.ExportToWkt())
+    dataset.SetGeoTransform((0, 1, 0, 4, 0, -1))
+    frame = _frame([LineString([(.5, 3.5), (1.5, 3.5)])], reference.ExportToWkt())
+    monkeypatch.setattr(c, '_open', lambda _: dataset)
+    with c.raster_error_language(language), pytest.raises(c.OperatorInputError) as error:
+        c.raster_elevation_profile(object(), frame, 1, 'line_id', 1., 'metre')
+    assert str(error.value) == c._PROFILE_MESSAGES['complex'][language == 'en']
+
+
+@pytest.mark.parametrize('language', ['zh-cn', 'en'])
+@pytest.mark.parametrize('case', ['save', 'empty', 'unit-conflict'])
+def test_elevation_profile_workflow_geopackage_and_frozen_diagnostic(tmp_path, case, language):
+    from osgeo import ogr
+    import api_server
+
+    values = np.full((8, 8), -9999.)
+    values[0, :4] = [10., 20., -9999., 40.]
+    path, crs = _profile_dem(tmp_path / 'dem.tif', values, band_unit='ft')
+    lines = [] if case == 'empty' else [LineString([(.5, 7.5), (3.5, 7.5)])]
+    source = tmp_path / 'lines.gpkg'
+    _frame(lines, crs).to_file(source, engine='pyogrio', driver='GPKG', layer='lines', index=False)
+    out = tmp_path / 'elevation.gpkg'
+    before = {p: p.read_bytes() for p in (path, source)}
+    tasks = [
+        {'id': 'dem', 'operator': 'raster_load', 'depends_on': [], 'params': {'access_plan': _plan(path)}},
+        {'id': 'lines', 'operator': 'load', 'depends_on': [],
+         'params': {'connection_info': {'mount_path': str(tmp_path)}, 'path': source.name}},
+        {'id': 'profile', 'operator': 'raster_elevation_profile', 'depends_on': ['dem', 'lines'],
+         'params': {'input_raster': {'$ref': 'dem'}, 'input_gdf': {'$ref': 'lines'}, 'band': 2,
+                    'id_field': 'line_id', 'spacing_metres': 1.,
+                    'elevation_unit': 'metre' if case == 'unit-conflict' else 'foot'}},
+        {'id': 'save', 'operator': 'save', 'depends_on': ['profile'],
+         'params': {'input_df': {'$ref': 'profile'}, 'connection_info': {'mount_path': str(tmp_path)},
+                    'path': out.name, 'mode': 'fail'}},
+    ]
+    client = api_server.app.test_client()
+    response = client.post('/api/workflow', headers={'Accept-Language': language}, json={
+        'workflow_def': {'tasks': tasks},
+        'runtime': {'tenant_id': 7, 'execution_authorization': {'id': 1, 'effects': ['read', 'write']}},
+    })
+    assert response.status_code == 202, response.json
+    endpoint = '/api/executions/' + response.json['execution_id']
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        status = client.get(endpoint, headers={'Accept-Language': 'en' if language == 'zh-cn' else 'zh-cn'}).json
+        if status['status'] in ('success', 'failed'):
+            break
+        time.sleep(.01)
+    assert {p: p.read_bytes() for p in before} == before
+    if case == 'unit-conflict':
+        assert status['status'] == 'failed' and status['error_code'] == 'INVALID_PARAMS', status
+        assert status['diagnostic']['reason'] == 'operator_raster_profile_unit_conflict'
+        assert status['diagnostic']['operator'] == {
+            'node_index': 3, 'operator_id': 'raster_elevation_profile', 'parameter': 'elevation_unit'
+        }
+        assert c._PROFILE_MESSAGES['unit-conflict'][language == 'en'] in status['error']
+        assert client.get(endpoint, headers={'Accept-Language': language}).json['error'] == status['error']
+        assert not out.exists()
+        return
+    assert status['status'] == 'success' and out.stat().st_size > 0, status
+    dataset = ogr.Open(str(out))
+    layer = dataset.GetLayer(0)
+    assert layer.GetSpatialRef().IsSame(osr.SpatialReference(wkt=crs))
+    definition = layer.GetLayerDefn()
+    assert definition.GetFieldDefn(definition.GetFieldIndex('elevation_m')).GetType() == ogr.OFTReal
+    expected = [] if case == 'empty' else [
+        (0., 10. * .3048, 'ok'), (1., 20. * .3048, 'ok'), (2., None, 'nodata'), (3., 40. * .3048, 'ok')
+    ]
+    assert layer.GetFeatureCount() == len(expected)
+    preview = json.loads(status['all_results']['profile'])
+    assert len(preview['features']) == len(expected)
+    for feature, shown, (distance, elevation, sample_status) in zip(layer, preview['features'], expected):
+        point = feature.GetGeometryRef()
+        assert (point.GetX(), point.GetY()) == (distance + .5, 7.5)
+        assert feature.GetField('line_id') == 11
+        assert feature.GetField('distance_m') == distance
+        assert feature.GetField('elevation_m') == elevation
+        assert feature.GetField('sample_status') == sample_status
+        assert shown['properties']['sample_status'] == sample_status
+        assert shown['properties']['elevation_m'] == (None if elevation is None else pytest.approx(elevation))

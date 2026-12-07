@@ -493,10 +493,12 @@ def validate_registration(repository: Path) -> list[str]:
             errors.append(f"{script}: selection step id {owner} is missing")
             errors.append(f"{script}: shared module change selector is missing")
             continue
-        if not re.search(
-            rf"python3\s+scripts/ci/select-module-gate\.py\s+--module\s+['\"]?{re.escape(owner)}['\"]?",
-            selection_step,
-        ):
+        selector = (
+            r'bash\s+scripts/ci/select-gate-by-paths\.sh\s+"Service PostgreSQL"'
+            if owner == "service"
+            else rf"python3\s+scripts/ci/select-module-gate\.py\s+--module\s+['\"]?{re.escape(owner)}['\"]?"
+        )
+        if not re.search(selector, selection_step):
             errors.append(f"{script}: shared module change selector is missing")
 
     for script, target, owner, services, compose_path in discover_owned_service_gates(repository):
