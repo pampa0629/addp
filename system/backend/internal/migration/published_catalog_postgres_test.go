@@ -74,15 +74,15 @@ func assertPublishedRoleBindingsAndRisks(t *testing.T, db *sql.DB) {
 			  AND role.role_key = 'tenant.service_publisher'
 			  AND role.allowed_scope_types = ARRAY['tenant']::text[]
 			  AND role.allowed_principal_types = ARRAY['user']::text[]
-			  AND permission.permission_key = 'service.definition.publish'
+			  AND permission.permission_key IN ('service.definition.publish', 'service.definition.offline')
 			  AND permission.status = 'active'
 			  AND permission.allowed_scope_types = ARRAY['tenant']::text[]
 			  AND permission.delegable = false
 		`).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
-		if count != 1 {
-			t.Fatalf("tenant User Service map publication bindings = %d, want 1", count)
+		if count != 2 {
+			t.Fatalf("tenant User Service map publication and offline bindings = %d, want 2", count)
 		}
 	})
 }

@@ -51,7 +51,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	db := tileProtocolTestDB(t)
 	if err := db.Exec(`CREATE TABLE service.map_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
 		serving_engine_id INTEGER, workspace_item_id INTEGER, map_name TEXT, publisher_id INTEGER, remote_name TEXT DEFAULT '',
-		workspace_path TEXT DEFAULT '', targets JSON, published BOOLEAN DEFAULT FALSE)`).Error; err != nil {
+		workspace_path TEXT DEFAULT '', targets JSON, published BOOLEAN DEFAULT FALSE, offline BOOLEAN NOT NULL DEFAULT FALSE)`).Error; err != nil {
 		t.Fatal(err)
 	}
 	store, err := projectionstore.Migrate(db, "service", "service", nil)
@@ -91,6 +91,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}
 	const draft = `{"name":"china","title":"China","serving_engine_id":8,"workspace_item_id":9,"map_name":"China"}`
 	const publisherToken = "addp_at_publisher"
+	const offlineEndpoint = "/api/v1/service/maps/1/offline"
 	const endpoint = "/wms/china"
 	for _, name := range []string{"", "iserver服务测试", "China", "1china", "map_1", strings.Repeat("a", 64)} {
 		body := strings.Replace(draft, `"china"`, `"`+name+`"`, 1)
@@ -100,6 +101,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		}
 	}
 	call("POST", "/api/v1/service/maps", publisherToken, draft, 201)
+	call("POST", offlineEndpoint, publisherToken, "", 409)
 	call("POST", "/api/v1/service/maps/1/publish", "addp_at_viewer", "", 403)
 	query := "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=map&STYLES=&SRS=" + srs + "&BBOX=" + bbox + "&WIDTH=2&HEIGHT=3&FORMAT=image/png"
 	call("GET", endpoint+query, publisherToken, "", 404)
@@ -134,6 +136,34 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		unsupported = "EPSG:4326"
 	}
 	call("GET", endpoint+strings.Replace(query, "SRS="+srs, "SRS="+unsupported, 1), publisherToken, "", 400)
+	call("POST", offlineEndpoint, "", "", 401)
+	call("POST", offlineEndpoint, "addp_at_viewer", "", 403)
+	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 403)
+	disabled := call("POST", offlineEndpoint, publisherToken, "", 200)
+	var offline mapServiceDTO
+	if err := json.Unmarshal(disabled.Body.Bytes(), &offline); err != nil || !offline.Published || !offline.Offline || offline.URL != public.URL {
+		t.Fatal("offline did not preserve the publication and address:", disabled.Body.String())
+	}
+	call("POST", offlineEndpoint, publisherToken, "", 200)
+	capabilitiesURL := endpoint + "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities"
+	call("GET", capabilitiesURL, publisherToken, "", 503)
+	if body := call("GET", endpoint+query, publisherToken, "", 503).Body.String(); !strings.Contains(body, "已停用") {
+		t.Fatal("offline map returned the wrong error:", body)
+	}
+	call("GET", endpoint+query, "addp_at_viewer", "", 403)
+	grant.Store(false)
+	call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+	call("GET", endpoint+query, publisherToken, "", 503)
+	grant.Store(true)
+	resumed := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 200)
+	var active mapServiceDTO
+	if err := json.Unmarshal(resumed.Body.Bytes(), &active); err != nil || active.Offline || active.URL != public.URL {
+		t.Fatal("resume did not restore the original address:", resumed.Body.String())
+	}
+	restored := call("GET", endpoint+query, publisherToken, "", 200).Body.Bytes()
+	if !bytes.Equal(before, restored) {
+		t.Fatal("resumed WMS returned a different PNG")
+	}
 }
 
 func mapAuthorityFixture(t *testing.T, connection plugin.ConnectionInfo, grant *atomic.Bool, checked *atomic.Int32) *httptest.Server {
@@ -147,7 +177,10 @@ func mapAuthorityFixture(t *testing.T, connection plugin.ConnectionInfo, grant *
 			permissions := []string{"service.definition.read", "service.definition.create", "service.data_read.execute"}
 			switch r.Header.Get("Authorization") {
 			case "Bearer addp_at_publisher":
-				permissions = append(permissions, "service.definition.publish")
+				permissions = append(permissions, "service.definition.publish", "service.definition.offline")
+			case "Bearer addp_at_other_publisher":
+				facts.Principal.ID = "2"
+				permissions = append(permissions, "service.definition.publish", "service.definition.offline")
 			case "Bearer addp_at_viewer":
 				facts.Principal.ID = "2"
 			default:

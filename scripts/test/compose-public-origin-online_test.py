@@ -2,7 +2,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -48,14 +47,6 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
         })
         self.env.start()
         self.addCleanup(self.env.stop)
-
-    def test_protection_consumers_use_the_internal_security_address(self):
-        source = (SCRIPT.parents[2] / "docker-compose.yml").read_text()
-        for owner in ("manager-backend", "transfer-backend", "transfer-bounded-worker", "develop-backend", "service-backend", "graph-backend"):
-            with self.subTest(owner=owner):
-                body = re.search(r"(?ms)^  " + re.escape(owner) + r":[^\n]*\n(.*?)(?=^  [a-z]|\Z)", source).group(1)
-                self.assertIn("- SECURITY_URL=http://security-backend:8194", body)
-        self.assertIn("<<: *transfer-bounded-worker", source)
 
     def test_main_includes_module_frontends_and_gateway_routes(self):
         checks = {

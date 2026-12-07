@@ -9,17 +9,20 @@
       <el-table-column prop="title" :label="t('service.map.serviceTitle')" />
       <el-table-column prop="map_name" :label="t('service.map.mapName')" />
       <el-table-column :label="t('service.map.status')">
-        <template #default="{ row }">{{ t(row.published ? 'service.map.published' : 'service.map.draft') }}</template>
+        <template #default="{ row }">{{ t(row.offline ? 'service.map.offlineStatus' : row.published ? 'service.map.published' : 'service.map.draft') }}</template>
       </el-table-column>
       <el-table-column :label="t('service.map.address')" min-width="260">
         <template #default="{ row }"><el-input v-if="row.wms_url" :model-value="row.wms_url" readonly /></template>
       </el-table-column>
       <el-table-column :label="t('service.map.actions')" width="130">
         <template #default="{ row }">
-          <el-button v-if="!row.published && mayPublish" text type="primary" :loading="active === row.id" @click="publish(row)">
-            {{ t('service.map.publish') }}
+          <el-button v-if="mayPublish && (!row.published || (row.offline && row.publisher_self))" text type="primary" :loading="active === row.id" @click="changePublication(row, 'publish')">
+            {{ t(row.offline ? 'service.map.resume' : 'service.map.publish') }}
           </el-button>
-          <el-button v-if="row.publisher_self && mayPreview" text type="primary" :loading="active === row.id" @click="preview(row)">
+          <el-button v-if="row.publisher_self && !row.offline && mayOffline" text type="primary" :loading="active === row.id" @click="changePublication(row, 'offline')">
+            {{ t('service.map.offline') }}
+          </el-button>
+          <el-button v-if="row.publisher_self && !row.offline && mayPreview" text type="primary" :loading="active === row.id" @click="preview(row)">
             {{ t('service.map.preview') }}
           </el-button>
         </template>
@@ -84,6 +87,7 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const mayCreate = computed(() => auth.hasPermission('service.definition.create'))
 const mayPublish = computed(() => auth.hasPermission('service.definition.publish'))
+const mayOffline = computed(() => auth.hasPermission('service.definition.offline'))
 const mayPreview = computed(() => auth.hasPermission('service.data_read.execute'))
 const services = ref([])
 const engines = ref([])
@@ -178,12 +182,12 @@ async function save() {
   }
 }
 
-async function publish(row) {
+async function changePublication(row, action) {
   if (active.value !== null) return
   active.value = row.id
   error.value = ''
   try {
-    await client.post('/service/maps/' + row.id + '/publish', {}, { timeout: 90_000 })
+    await client.post('/service/maps/' + row.id + '/' + action, {}, { timeout: 90_000 })
     await load()
   } catch (failure) {
     error.value = failure.response?.data?.error || t('service.map.failed')
