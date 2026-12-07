@@ -8,6 +8,7 @@ import (
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	geo "github.com/addp/common/engine/plugins/geoserver"
 	native "github.com/addp/common/engine/plugins/native_serving"
 	iserver "github.com/addp/common/engine/plugins/supermap_iserver"
 	auth "github.com/addp/common/middleware/auth"
@@ -30,8 +31,14 @@ func TestServingEngineChoicesMatchTheRequestedServiceType(t *testing.T) {
 	gis := descriptor(73, &iserver.Plugin{}, false)
 	disabled, otherNative := gis, local
 	disabled.ID, disabled.LifecycleState, otherNative.ID = 74, "disabled", 75
-	rows := []commonmodels.EngineRuntimeDescriptor{local, gis, disabled, otherNative}
+	geoEngine := descriptor(76, &geo.Plugin{}, false)
+	rows := []commonmodels.EngineRuntimeDescriptor{local, gis, disabled, otherNative, geoEngine}
 	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/system/engines/76" {
+			tenant := uint(7)
+			_ = json.NewEncoder(w).Encode(commonmodels.Engine{ID: 76, TenantID: &tenant, ConnectionInfo: commonmodels.ConnectionInfo{"source_engine_id": "2"}})
+			return
+		}
 		if r.URL.Path != "/api/v1/system/runtime/engine-descriptors" || r.Header.Get("Authorization") != "Bearer addp_at_owner" {
 			http.NotFound(w, r)
 			return
@@ -65,8 +72,15 @@ func TestServingEngineChoicesMatchTheRequestedServiceType(t *testing.T) {
 			continue
 		}
 		var body struct{ Data []service.ServingEngineOption }
-		if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || len(body.Data) != 1 || body.Data[0].ID != tc.id || len(body.Data[0].Publications) == 0 {
+		if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || len(body.Data) == 0 || body.Data[0].ID != tc.id || len(body.Data[0].Publications) == 0 {
 			t.Fatalf("%s: %s", tc.kind, resp.Body.String())
+		}
+		if tc.kind == "map" {
+			if len(body.Data) != 2 || body.Data[1].ID != 76 || body.Data[1].EngineType != "geoserver" || body.Data[1].SourceEngineID != 2 {
+				t.Fatalf("expected GeoServer and its source engine: %+v", body.Data)
+			}
+		} else if len(body.Data) != 1 {
+			t.Fatalf("foreign serving engine in tile choices: %+v", body.Data)
 		}
 		for _, p := range body.Data[0].Publications {
 			if p.ServiceType != tc.kind {

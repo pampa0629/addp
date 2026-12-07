@@ -110,7 +110,7 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
           boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:'container',format:ftp,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: 'single', file_composition: { format: ftp, refs: [
             ...(ftp === 'obj' ? [{ target: modelPath('model.mtl'), role: 'material_library', required: true, primary: false }] : []),
             ...(['3ds', 'dae', 'obj'].includes(ftp) ? [{ target: modelPath('TEST.PNG'), role: 'texture', required: true, primary: false }] : []),
-            { target: primary, role: ftp === 'geojson' ? 'data' : 'model', required: true, primary: true }
+            { target: primary, role: { geojson: 'data', kml: 'container', kmz: 'container' }[ftp] || 'model', required: true, primary: true }
           ] } } : null })
       }
       const candidates = collection ? nativeItems : [tablePath, { ...tablePath, segments: [...schemaPath.segments, { term: 'table', kind: 'table', name: 'persons' }] }]
@@ -752,7 +752,7 @@ async function selectFTPModel(page, format) {
   await tree.getByRole('textbox').fill(`model.${format}`)
   await resourceOption(tree, `model.${format}`).click()
 }
-for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
+for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
   const { reads, writes } = await fixture(page, { allowed: [...grantPermissions, 'catalog.entry.read'], ftp: format, sourceType })
   const expectedPath = format === 'gdb' ? gdbPath : sourceType === 'minio' ? minioObjectPath : ftpFilePath
   await selectFTPModel(page, format)
@@ -762,7 +762,7 @@ for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'],
   const confirmation = page.locator('.el-message-box')
   await expect(confirmation).toContainText(format === 'gdb' ? '当前及以后新增的子表／要素类' : '完整文件组成')
   await expect(confirmation).toContainText(`Models / model.${format}`)
-  if (format === 'stl' || format === 'glb' || format === 'fbx') {
+  if (['stl', 'glb', 'fbx', 'kml', 'kmz'].includes(format)) {
     await expect(confirmation).not.toContainText('TEST.PNG')
     await expect(confirmation).not.toContainText('model.mtl')
   }

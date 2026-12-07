@@ -209,7 +209,7 @@ Manifest 固定 `schema_version=addp.workflow.private-files/v2`，包含十进�
 
 异步 `GET /api/executions/{execution_id}` 的失败快照可附 `diagnostic`，仅用于已类型化的参数错误且要求 `status=failed`、`error_code=INVALID_PARAMS`。结构沿唯一 `addp.execution-failure/v3`：`stage=execution`、受控 `reason` 及 `operator={node_index,operator_id,parameter?,field?}`；严格拒绝未知字段、自由文本、值及非法组合。节点序号对应原 workflow_def.tasks 的1起始位置而非拓扑调度顺序，算子必须来自该节点。字段限制、首批组合和展示边界见[执行监控规范](../tasks/执行监控.md#租户执行诊断)。后端Owner须再次与冻结定义绑定，不因错误字符串包含“参数”或“distance”推断诊断。成功、未知异常、目标冲突与定义错误不携带本参数诊断；查询已失败记录HTTP200不表示业务成功。
 
-点位栅格采样（`raster_sample_points`）与沿线栅格采样（`raster_sample_lines`）的节点诊断组合见 [OpenAPI 的 `WorkflowInputDiagnostic`](../../../engines/docs/workflow-engine-api-v1.yaml)。波段及 alpha 定位到 `band`，采样方法定位到 `method`，几何及输出列冲突定位到 `input_gdf`，栅格网格及采样值精度定位到 `input_raster`。沿线间距和编号分别定位到 `spacing_metres` 和 `id_field`。CRS 冲突及无法定位单一参数的沿线里程或坐标数值错误省略 `parameter`。这些组合均省略 `field`。
+点位栅格采样（`raster_sample_points`）与沿线栅格采样（`raster_sample_lines`）的节点诊断组合见 [OpenAPI 的 `WorkflowInputDiagnostic`](../../../engines/docs/workflow-engine-api-v1.yaml)。波段及 alpha 定位到 `band`，采样方法定位到 `method`，几何及输出列冲突定位到 `input_gdf`，栅格网格及采样值精度定位到 `input_raster`。沿线间距和编号分别定位到 `spacing_metres` 和 `id_field`。CRS 冲突及无法定位单一参数的沿线里程或坐标数值错误省略 `parameter`。这些组合均省略 `field`。DEM 沿线高程剖面（`raster_elevation_profile`）沿用沿线取样诊断。缺失、非法或冲突的高程单位绑定 `elevation_unit`，未应用的编码、复数波段及剖面数值范围绑定 `input_raster`。
 
 矢量面分区统计（`raster_vector_zonal_statistics`）按同一契约报告分类频数、百分位、外部权重和面积权重的已知输入拒绝。波段与数据源按实际角色绑定，统计列冲突绑定 `input_gdf`，跨输入 CRS 或互斥关系省略 `parameter`。输出字段仍由固定原因及登记参数描述。Develop 按冻结提交语言解析原节点消息，完整组合以 OpenAPI 的 `WorkflowInputDiagnostic` 为准。
 

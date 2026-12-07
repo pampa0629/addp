@@ -2,12 +2,13 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"sync/atomic"
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	geo "github.com/addp/common/engine/plugins/geoserver"
 	native "github.com/addp/common/engine/plugins/native_serving"
-	iserver "github.com/addp/common/engine/plugins/supermap_iserver"
 	"github.com/addp/common/engine/selection"
 	commonmodels "github.com/addp/common/models"
 )
@@ -23,6 +24,8 @@ func NewServingEngineCatalog(system *commonClient.SystemServiceClient) *ServingE
 
 type ServingEngineOption struct {
 	ID               uint                        `json:"id"`
+	SourceEngineID   uint                        `json:"source_engine_id,omitempty"`
+	EngineType       string                      `json:"engine_type"`
 	Name             string                      `json:"name"`
 	ConnectionStatus string                      `json:"connection_status"`
 	Publications     []plugin.ServingPublication `json:"publications"`
@@ -38,7 +41,7 @@ func (s *ServingEngineCatalog) option(d *commonmodels.EngineRuntimeDescriptor, s
 			return nil, nil
 		}
 	case "map":
-		if d.EngineType != iserver.Type || d.EngineOrigin != "general" || d.IsBuiltin {
+		if !mapEngineType(d.EngineType) || d.EngineOrigin != "general" || d.IsBuiltin {
 			return nil, nil
 		}
 	default:
@@ -51,7 +54,7 @@ func (s *ServingEngineCatalog) option(d *commonmodels.EngineRuntimeDescriptor, s
 	if caps == nil || caps.Serving == nil {
 		return nil, nil
 	}
-	option := &ServingEngineOption{ID: d.ID, Name: d.Name, ConnectionStatus: d.ConnectionStatus}
+	option := &ServingEngineOption{ID: d.ID, EngineType: d.EngineType, Name: d.Name, ConnectionStatus: d.ConnectionStatus}
 	for _, p := range caps.Serving.Publications {
 		if p.ServiceType == serviceType {
 			option.Publications = append(option.Publications, p)
@@ -75,6 +78,20 @@ func (s *ServingEngineCatalog) List(ctx context.Context, tenantID uint, serviceT
 			return nil, err
 		}
 		if option != nil {
+			if option.EngineType == geo.Type {
+				engine, err := s.system.WithTenantID(tenantID).GetEngine(ctx, option.ID)
+				if err != nil {
+					return nil, err
+				}
+				if engine == nil || engine.ID != option.ID || engine.TenantID == nil || *engine.TenantID != tenantID {
+					continue
+				}
+				sourceID, err := strconv.ParseUint(plugin.GetString(plugin.ConnectionInfo(engine.ConnectionInfo), "source_engine_id"), 10, 64)
+				if err != nil || sourceID == 0 {
+					continue
+				}
+				option.SourceEngineID = uint(sourceID)
+			}
 			options = append(options, *option)
 		}
 	}

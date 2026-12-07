@@ -257,7 +257,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 
 	// Fixture control and observations are serial. The two routes share exactly
 	// the same immutable authorization and the same database-backed Grant state.
-	calls, allowed, denied, revokeAt := 0, 0, 0, 0
+	calls, allowed, denied, stale, revokeAt := 0, 0, 0, 0, 0
 	handler := http.NewServeMux()
 	var mu sync.Mutex
 	handler.HandleFunc("GET /api/v1/system/runtime/engine-descriptors/21", func(w http.ResponseWriter, r *http.Request) {
@@ -279,7 +279,17 @@ func TestTrinoSourceAuthority(t *testing.T) {
 				return
 			}
 		}
-		calls, allowed, denied, revokeAt = 0, 0, 0, n
+		version, err := strconv.Atoi(r.URL.Query().Get("pg_version"))
+		if err != nil || (version != 2 && version != 3) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := db.WithContext(r.Context()).Table("system.engines").Where("id = ? AND tenant_id = ?", 11, tenant.ID).UpdateColumn("version", version).Error; err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		calls, allowed, denied, stale, revokeAt = 0, 0, 0, 0, n
 		w.WriteHeader(http.StatusNoContent)
 	})
 	handler.HandleFunc("POST /fixture/complete", func(w http.ResponseWriter, r *http.Request) {
@@ -293,7 +303,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	handler.HandleFunc("GET /fixture/observations", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]int{"calls": calls, "allowed": allowed, "denied": denied})
+		_ = json.NewEncoder(w).Encode(map[string]int{"calls": calls, "allowed": allowed, "denied": denied, "stale": stale})
 	})
 	handler.HandleFunc("POST /api/v1/system/engine-access/read-observations/develop-query", func(w http.ResponseWriter, r *http.Request) {
 		var request client.DevelopQueryReadRequest
@@ -322,6 +332,12 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		if errors.Is(err, commonapi.ErrForbidden) {
 			denied++
 			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, client.ErrTrinoSourceBindingStale) {
+			stale++
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error_code": client.TrinoSourceBindingStaleCode})
 			return
 		}
 		if err != nil {

@@ -787,12 +787,27 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		return id, updatedAt
 	}
 	id, updatedAt := wmsPermission()
-	if err := MigrateMySQLIAMFoundation(db); err != nil {
+	if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 38, "mysql_iam", installMySQLIAMCatalogThrough38); err != nil {
 		t.Fatal(err)
 	}
-	if err := RequireMySQLIAMFoundation(db); err != nil {
+	if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 38); err != nil {
 		t.Fatal(err)
 	}
+	var pluginPermissions int
+	if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('system.format_release.update','system.format_activation.update')").Row().Scan(&pluginPermissions); err != nil || pluginPermissions != 0 {
+		t.Fatalf("revision 38 contains %d format plugin permissions: %v", pluginPermissions, err)
+	}
+	t.Run("revision 38 to 39 installs format plugin permissions", func(t *testing.T) {
+		if err := MigrateMySQLIAMFoundation(db); err != nil {
+			t.Fatal(err)
+		}
+		if err := RequireMySQLIAMFoundation(db); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('system.format_release.update','system.format_activation.update')").Row().Scan(&pluginPermissions); err != nil || pluginPermissions != 2 {
+			t.Fatalf("revision 39 contains %d format plugin permissions: %v", pluginPermissions, err)
+		}
+	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {
 		t.Fatal("the existing WMS permission or binding changed")
 	}

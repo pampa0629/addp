@@ -158,7 +158,7 @@ test('protection refusals remain distinct from data permissions without exposing
 test('operator input contract matches the canonical runtime tuples and rejects unproven fields', () => {
   const source = read('../../../common-python/addp_common/workflow_runtime/errors.py')
   const canonical = [...source.matchAll(/\('([^']+)', '([^']+)', '([^']*)'\): '([^']*)'/g)].map(match => [match[1],match[2],match[4],match[3]])
-  assert.equal(canonical.length, 283)
+  assert.equal(canonical.length, 300)
   const actual = operatorInputRules.map(rule => [...rule])
   assert.deepEqual(actual.sort(), canonical.sort())
   for (const [operator_id, reason, parameter, field] of canonical) {
@@ -935,6 +935,50 @@ test('cleanup uses the System parent for lookup and the selected execution for r
     assert.equal(buildExecutionResultRoute({ ...execution, source: 'orchestrator' }), '')
   }
   assert.equal(buildExecutionResultRoute({ ...child, module: 'unknown' }), '')
+})
+
+test('DEM profile diagnostics display only the approved bilingual node and parameter details', () => {
+  const cases = [
+    ['operator_raster_profile_unit', 'elevation_unit'],
+    ['operator_raster_profile_unit_conflict', 'elevation_unit'],
+    ['operator_raster_profile_scale', 'input_raster'],
+    ['operator_raster_profile_complex', 'input_raster'],
+    ['operator_raster_profile_numeric', 'input_raster']
+  ]
+  for (const locale of ['zh-cn', 'en']) {
+    const strings = JSON.parse(read(`../src/i18n/${locale}.json`)).common.executionFailure
+    const translate = (key, values) => {
+      const message = key.split('.').slice(2).reduce((result, part) => result[part], strings)
+      return message.replace(/\{(\w+)\}/g, (_, name) => values[name])
+    }
+    for (const [reason, parameter] of cases) {
+      const operator = { operator_id: 'raster_elevation_profile', node_index: 4, parameter }
+      const diagnostic = { schema_version: 'addp.execution-failure/v3', stage: 'execution', reason, operator }
+      const present = value => executionFailurePresentation({
+        category: 'invalid_input', diagnostic: value, message: 'private /tmp/dem.tif'
+      }, translate)
+      const displayed = present(diagnostic)
+      assert.equal(displayed.operator, locale === 'zh-cn' ? 'DEM 沿线高程剖面' : 'DEM elevation profile along lines')
+      assert.equal(displayed.node, locale === 'zh-cn' ? '定义中的第 4 个节点' : 'Node 4 in the workflow definition')
+      assert.equal(displayed.parameter, strings.operatorParameters[parameter])
+      assert.equal(displayed.reason, strings.reasons[reason])
+      assert.equal(displayed.action, strings.actions[reason])
+      assert.doesNotMatch(JSON.stringify(displayed), /private|\/tmp\/dem\.tif/)
+      for (const invalid of [
+        { ...operator, parameter: 'band' },
+        { ...operator, operator_id: 'raster_sample_lines' },
+        { ...operator, field: 'private' }
+      ]) {
+        const rejected = present({ ...diagnostic, operator: invalid })
+        assert.equal(rejected.operator, '')
+        assert.equal(rejected.node, '')
+        assert.equal(rejected.parameter, '')
+        assert.equal(rejected.reason, strings.invalid_input)
+        assert.equal(rejected.action, strings.unrecordedAction)
+        assert.doesNotMatch(JSON.stringify(rejected), /private|\/tmp\/dem\.tif/)
+      }
+    }
+  }
 })
 
 test('delimited header diagnostics localize only confirmed column numbers', () => {

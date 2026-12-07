@@ -221,9 +221,9 @@ if [[ $owner == service && $provider == mysql ]]; then
 DROP TABLE map_services;
 ALTER TABLE tile_services DROP COLUMN serving_engine_id, ADD COLUMN public_access BOOLEAN NOT NULL DEFAULT TRUE;
 INSERT INTO tile_services (tenant_id,service_name,title,protocols,created_by) VALUES (7,'legacy-tiles','Legacy tiles',JSON_OBJECT('tms',JSON_OBJECT(),'xyz',JSON_OBJECT('enabled',true)),42);
-UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=6;
+UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=7;
 SQL
-  runtime outdated service 2 6
+  runtime outdated service 2 7
   "${prepare[@]}"
   [[ $(service_mysql <<<"SELECT created_by FROM tile_services WHERE tenant_id=7 AND service_name='legacy-tiles'") == 42 ]]
   [[ $(service_mysql <<<"SELECT COUNT(*) FROM tile_services WHERE service_name='legacy-tiles' AND serving_engine_id IS NULL AND NOT JSON_CONTAINS_PATH(protocols,'one','$.tms') AND JSON_EXTRACT(protocols,'$.xyz.enabled')=true") == 1 ]]
@@ -231,18 +231,18 @@ SQL
   cmp service-fresh.sql service-upgraded.sql
 
   service_mysql <<'SQL'
-INSERT INTO map_services (tenant_id,name,title,serving_engine_id,workspace_item_id,map_name,publisher_id,remote_name,workspace_path,published)
+INSERT INTO map_services (tenant_id,name,title,serving_engine_id,source_item_id,map_name,publisher_id,remote_name,workspace_path,published)
 VALUES (7,'existing-map','Existing map',14,21,'Example',42,'addp-existing','shared/example.smwu',TRUE);
-ALTER TABLE map_services DROP COLUMN offline;
-UPDATE startup_schema_revision SET version=5 WHERE owner='service' AND version=6;
+ALTER TABLE map_services DROP COLUMN offline, DROP COLUMN upstream_store, RENAME COLUMN source_item_id TO workspace_item_id;
+UPDATE startup_schema_revision SET version=5 WHERE owner='service' AND version=7;
 SQL
-  runtime outdated service 5 6
+  runtime outdated service 5 7
   "${prepare[@]}"
-  [[ $(service_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='service'") == 6 ]]
-  [[ $(service_mysql <<<"SELECT COUNT(*) FROM map_services WHERE tenant_id=7 AND name='existing-map' AND publisher_id=42 AND remote_name='addp-existing' AND published AND NOT offline") == 1 ]]
+  [[ $(service_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='service'") == 7 ]]
+  [[ $(service_mysql <<<"SELECT COUNT(*) FROM map_services WHERE tenant_id=7 AND name='existing-map' AND publisher_id=42 AND remote_name='addp-existing' AND source_item_id=21 AND upstream_store='' AND published AND NOT offline") == 1 ]]
   snapshot >service-v5-upgraded.sql
   cmp service-fresh.sql service-v5-upgraded.sql
-  echo 'MySQL Service upgrade 5→6 retains existing published maps and matches the fresh schema'
+  echo 'MySQL Service upgrade 5→7 retains existing published maps and matches the fresh schema'
 fi
 snapshot >installed.sql
 if [[ "$owner" == monitor ]]; then

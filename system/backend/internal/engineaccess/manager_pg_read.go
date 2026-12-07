@@ -29,6 +29,12 @@ func (s *Service) CheckManagerPGRead(ctx context.Context, tenantID int64, reques
 	paths := make([]plugin.EngineCatalogPath, len(request.Sources))
 	for i, binding := range request.Sources {
 		paths[i] = binding.NativeTarget
+		if binding.Scope != nil {
+			if !preview {
+				return nil, commonapi.ErrForbidden
+			}
+			paths[i] = binding.Scope.Root
+		}
 	}
 	qualify := qualifyManagerProfileResultRead
 	if preview {

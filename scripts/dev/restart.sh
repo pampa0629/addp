@@ -80,6 +80,8 @@ if [ -f ".env" ]; then
     source .env
     set +a
 fi
+source "${SCRIPT_DIR}/worker-units.sh"
+addp_check_native_cdc_secret_source || exit 1
 source "${ROOT_DIR}/scripts/infra/ports.sh"
 if addp_infra_ready core; then
     ADDP_INFRA_PORT_SCOPE=core addp_infra_read_actual_ports
@@ -161,6 +163,10 @@ if [ "$RESTART_ALL" = true ] && [ ${#RESTART_MODULES[@]} -gt 0 ]; then
   exit 1
 fi
 
+if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ] && addp_selects_transfer_workers "$RESTART_ALL" "${RESTART_MODULES[@]}"; then
+  python3 "${SCRIPT_DIR}/process-metrics-launch.py" --check-native-cdc-secret "$ROOT_DIR" || exit 1
+fi
+
 if [[ "${ADDP_ONLINE_HOST:-0}" != 1 ]]; then
   source "${SCRIPT_DIR}/platform-database.sh"
   addp_dev_select_database || exit 1
@@ -174,7 +180,6 @@ echo ""
 if [[ "${ADDP_OBSERVABILITY_METRICS_ENABLED:-false}" == true && -n "${ADDP_DEV_PROCESS_METRICS_PLAN:-}" ]]; then
   python3 "${ROOT_DIR}/scripts/infra/generate-metrics-config.py" --check-budget || exit 1
 fi
-source "${SCRIPT_DIR}/worker-units.sh"
 for family in quality-worker meta-worker transfer-bounded-worker transfer-continuous-worker; do
   addp_worker_units "$family" >/dev/null || exit 1
 done

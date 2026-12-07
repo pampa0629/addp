@@ -49,8 +49,11 @@ func (s *FederatedQueryService) executePreparedFederation(
 	}
 	observe := func() (*client.DevelopQueryReadObservation, error) {
 		decision, err := observeSQLSourceRead(ctx, s.systemClient, tenantID, observation)
-		if errors.Is(err, client.ErrDevelopQueryReadDenied) {
+		switch {
+		case errors.Is(err, client.ErrDevelopQueryReadDenied):
 			err = plugin.NewQueryError("develop.query.source_read_denied", err)
+		case errors.Is(err, client.ErrTrinoSourceBindingStale):
+			err = plugin.NewQueryError(client.TrinoSourceBindingStaleCode, err)
 		}
 		return decision, err
 	}
