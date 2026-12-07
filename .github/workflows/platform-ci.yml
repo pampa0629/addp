@@ -622,6 +622,7 @@ jobs:
     outputs:
       document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
       jupyter: ${{ steps.runtimes.outputs.jupyter }}
+      geopython_workflow: ${{ steps.runtimes.outputs.geopython_workflow }}
       math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
       model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
       pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
@@ -1016,6 +1017,8 @@ jobs:
 
   geopython-workflow-tests:
     name: GeoPython GDAL tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.geopython_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1025,23 +1028,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Install GDAL system libraries
-        if: steps.selection.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y gdal-bin libgdal-dev libhdf5-dev libnetcdf-dev libaec-dev build-essential pkg-config unixodbc odbc-mdbtools
 
       - name: Prepare GeoPython test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -1054,7 +1046,6 @@ jobs:
           editable-install: ./common-python
 
       - name: Install matching GDAL bindings
-        if: steps.selection.outputs.run == 'true'
         run: |
           export ROOT_DIR="$PWD"
           source scripts/dev/lifecycle-lock.sh
@@ -1063,11 +1054,9 @@ jobs:
           addp_prepare_gdal_arrow_dependencies "$ROOT_DIR/engines/geopython-workflow" "GeoPython CI" "$ROOT_DIR/common-python"
 
       - name: Run NetCDF native composition regression
-        if: steps.selection.outputs.run == 'true'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate
@@ -1075,7 +1064,7 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: GeoPython GDAL tests
-          selected: ${{ steps.selection.outputs.run }}
+          selected: ${{ needs.common-python-tests.outputs.geopython_workflow }}
           status: ${{ job.status }}
 
   agent-offline-evaluation:

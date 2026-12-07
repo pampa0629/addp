@@ -177,6 +177,109 @@ def ci_change_base(repository: Path, environment: dict[str, str]) -> str:
     return base
 
 
+def geopython_fixture_input(path: str) -> bool:
+    # Shared by the module gate and the hosted native suite. Its Python tests
+    # also import the independent Online fixtures and their helpers.
+    if path.startswith("business/testdata/netcdf4/") or fnmatchcase(path, "business/fixtures/manager/*.grib2"):
+        return True
+    return path in {
+        "business/scripts/online-vector-topology-fixture.py",
+        "business/scripts/online-raster-minio-fixture.py",
+        "business/scripts/online-raster-capacity-fixture.py",
+        "business/scripts/online-raster-contour-fixture.py",
+        "business/scripts/online-raster-polygonize-fixture.py",
+        "business/scripts/online-vector-rasterize-fixture.py",
+        "business/scripts/online-vector-zonal-statistics-fixture.py",
+        "scripts/test/vector-zonal-statistics-persistence-online.py",
+        "business/scripts/online-raster-proximity-fixture.py",
+        "scripts/test/raster-proximity-persistence-online.py",
+        "business/scripts/online-raster-boundary-clean-fixture.py",
+        "business/scripts/online-raster-fill-depressions-fixture.py",
+        "business/scripts/online-raster-flow-direction-d8-fixture.py", "business/scripts/online-raster-flow-accumulation-d8-fixture.py", "business/scripts/online-raster-drainage-basins-d8-fixture.py", "business/scripts/online-raster-flow-length-d8-fixture.py", "business/scripts/online-raster-flow-accumulation-area-d8-fixture.py", "business/scripts/online-raster-distance-to-stream-d8-fixture.py", "business/scripts/online-raster-hand-d8-fixture.py", "business/scripts/online-raster-curvature-fixture.py", "business/scripts/online-raster-profile-curvature-fixture.py", "business/scripts/online-raster-cut-fill-fixture.py", "business/scripts/online-raster-surface-area-fixture.py", "business/scripts/online-raster-line-of-sight-fixture.py", "business/scripts/online-raster-twi-fixture.py", "business/scripts/online-raster-spi-fixture.py", "business/scripts/online-raster-sieve-fixture.py", "business/scripts/online-raster-focal-percentile-fixture.py", 'business/scripts/online-raster-focal-variety-fixture.py','business/scripts/online-raster-focal-circle-fixture.py', 'business/scripts/online-raster-focal-circle-orthogonal-fixture.py', 'business/scripts/online-raster-focal-circle-weighted-fixture.py', 'business/scripts/online-raster-boundary-clean-two-rounds-fixture.py','business/scripts/online-raster-region-group-fixture.py','business/scripts/online-raster-focal-weighted-mean-fixture.py','business/scripts/online-raster-focal-weighted-stddev-fixture.py','business/scripts/online-raster-focal-weighted-sum-fixture.py','business/scripts/online-raster-proximity-rectangular-fixture.py', 'business/scripts/online-raster-proximity-orthogonal-fixture.py', 'business/scripts/online-raster-sieve-protected-fixture.py','business/scripts/online-raster-sieve-area-fixture.py', "business/scripts/online-raster-tangential-curvature-fixture.py", "business/scripts/online-raster-plan-curvature-fixture.py", "business/scripts/online-raster-tpi-fixture.py", "business/scripts/online-raster-tri-fixture.py", "business/scripts/online-raster-roughness-fixture.py", "business/scripts/online-raster-flow-length-upstream-d8-fixture.py", "business/scripts/online-raster-stream-order-d8-fixture.py", "business/scripts/online-raster-stream-shreve-d8-fixture.py","business/scripts/online-raster-stream-to-vector-d8-fixture.py", "business/scripts/online-raster-stream-link-d8-fixture.py", "business/scripts/online-raster-flow-accumulation-weighted-d8-fixture.py", "business/scripts/online-raster-watershed-d8-fixture.py", "business/scripts/online-raster-subcatchments-d8-fixture.py", "business/scripts/online-raster-snap-pour-points-fixture.py",
+        "scripts/test/raster-fill-depressions-persistence-online.py",
+        "scripts/test/raster-flow-direction-d8-persistence-online.py", "scripts/test/raster-flow-accumulation-d8-persistence-online.py", "scripts/test/raster-drainage-basins-d8-persistence-online.py", "scripts/test/raster-flow-length-d8-persistence-online.py", "scripts/test/raster-flow-accumulation-area-d8-persistence-online.py", "scripts/test/raster-distance-to-stream-d8-persistence-online.py", "scripts/test/raster-hand-d8-persistence-online.py", "scripts/test/raster-curvature-persistence-online.py", "scripts/test/raster-profile-curvature-persistence-online.py", "scripts/test/raster-cut-fill-persistence-online.py", "scripts/test/raster-surface-area-persistence-online.py", "scripts/test/raster-line-of-sight-persistence-online.py", "scripts/test/raster-twi-persistence-online.py", "scripts/test/raster-spi-persistence-online.py", "scripts/test/raster-sieve-persistence-online.py", "scripts/test/raster-focal-percentile-persistence-online.py", 'scripts/test/raster-focal-variety-persistence-online.py','scripts/test/raster-focal-circle-persistence-online.py', 'scripts/test/raster-focal-circle-orthogonal-persistence-online.py', 'scripts/test/raster-focal-circle-weighted-persistence-online.py', 'scripts/test/raster-boundary-clean-two-rounds-persistence-online.py','scripts/test/raster-region-group-persistence-online.py','scripts/test/raster-focal-weighted-mean-persistence-online.py','scripts/test/raster-focal-weighted-stddev-persistence-online.py','scripts/test/raster-focal-weighted-sum-persistence-online.py','scripts/test/raster-proximity-rectangular-persistence-online.py', 'scripts/test/raster-proximity-orthogonal-persistence-online.py', 'scripts/test/raster-sieve-protected-persistence-online.py','scripts/test/raster-sieve-area-persistence-online.py', "scripts/test/raster-tangential-curvature-persistence-online.py", "scripts/test/raster-plan-curvature-persistence-online.py", "scripts/test/raster-tpi-persistence-online.py", "scripts/test/raster-tri-persistence-online.py", "scripts/test/raster-roughness-persistence-online.py", "scripts/utils/online_raster_lineage.py", "scripts/test/online-raster-lineage_test.py", "scripts/test/raster-flow-length-upstream-d8-persistence-online.py", "scripts/test/raster-stream-order-d8-persistence-online.py", "scripts/test/raster-stream-shreve-d8-persistence-online.py","scripts/test/raster-stream-to-vector-d8-persistence-online.py", "scripts/test/raster-stream-link-d8-persistence-online.py", "scripts/test/raster-flow-accumulation-weighted-d8-persistence-online.py", "scripts/test/raster-watershed-d8-persistence-online.py", "scripts/test/raster-subcatchments-d8-persistence-online.py", "scripts/test/raster-snap-pour-points-persistence-online.py",
+        "business/scripts/online-raster-thin-fixture.py",
+        "scripts/test/raster-thin-persistence-online.py",
+        "scripts/test/raster-boundary-clean-persistence-online.py",
+        "business/scripts/online-raster-focal-mode-fixture.py",
+        "scripts/test/raster-focal-mode-persistence-online.py",
+        "business/scripts/online-raster-band-recommendation-fixture.py",
+        "scripts/test/raster-band-recommendation-workflow-online.py",
+        "business/scripts/online-raster-statistics-percentile-fixture.py", "business/scripts/online-raster-statistics-percentiles-fixture.py", 'business/scripts/online-raster-zonal-percentile-fixture.py', 'business/scripts/online-raster-zonal-percentiles-fixture.py','business/scripts/online-raster-zonal-class-frequency-fixture.py','business/scripts/online-raster-zonal-weighted-fixture.py','business/scripts/online-raster-zonal-weighted-stddev-fixture.py', 'business/scripts/online-vector-zonal-percentile-fixture.py', 'business/scripts/online-vector-zonal-percentiles-fixture.py','business/scripts/online-raster-sample-points-fixture.py','business/scripts/online-raster-sample-points-bilinear-fixture.py', 'business/scripts/online-vector-zonal-class-frequency-fixture.py', 'business/scripts/online-raster-sample-lines-fixture.py', 'business/scripts/online-raster-interpolate-idw-fixture.py', 'business/scripts/online-raster-interpolate-idw-min-points-fixture.py', 'business/scripts/online-raster-interpolate-idw-max-points-fixture.py', 'business/scripts/online-raster-interpolate-idw-power-fixture.py', 'business/scripts/online-raster-point-density-fixture.py', 'business/scripts/online-raster-line-density-fixture.py', 'business/scripts/online-raster-line-density-weighted-fixture.py', 'business/scripts/online-raster-line-kernel-density-fixture.py', 'business/scripts/online-raster-point-kernel-density-fixture.py', 'business/scripts/online-raster-point-density-weighted-fixture.py', 'business/scripts/online-raster-focal-percentiles-fixture.py', 'business/scripts/online-raster-focal-square-seven-fixture.py','business/scripts/online-vector-zonal-weighted-fixture.py','business/scripts/online-vector-zonal-weighted-stddev-fixture.py','business/scripts/online-vector-zonal-area-weighted-fixture.py','business/scripts/online-vector-zonal-area-weighted-stddev-fixture.py',
+        "scripts/test/raster-statistics-percentile-workflow-online.py", "scripts/test/raster-statistics-percentiles-workflow-online.py", 'scripts/test/raster-zonal-percentile-persistence-online.py', 'scripts/test/raster-zonal-percentiles-persistence-online.py','scripts/test/raster-zonal-class-frequency-persistence-online.py','scripts/test/raster-zonal-weighted-persistence-online.py','scripts/test/raster-zonal-weighted-stddev-persistence-online.py', 'scripts/test/vector-zonal-percentile-persistence-online.py', 'scripts/test/vector-zonal-percentiles-persistence-online.py','scripts/test/raster-sample-points-persistence-online.py','scripts/test/raster-sample-points-bilinear-persistence-online.py', 'scripts/test/vector-zonal-class-frequency-persistence-online.py', 'scripts/test/raster-sample-lines-persistence-online.py', 'scripts/test/raster-interpolate-idw-persistence-online.py', 'scripts/test/raster-interpolate-idw-min-points-persistence-online.py', 'scripts/test/raster-interpolate-idw-max-points-persistence-online.py', 'scripts/test/raster-interpolate-idw-power-persistence-online.py', 'scripts/test/raster-point-density-persistence-online.py', 'scripts/test/raster-line-density-persistence-online.py', 'scripts/test/raster-line-density-weighted-persistence-online.py', 'scripts/test/raster-line-kernel-density-persistence-online.py', 'scripts/test/raster-point-kernel-density-persistence-online.py', 'scripts/test/raster-point-density-weighted-persistence-online.py', 'scripts/test/raster-focal-percentiles-persistence-online.py', 'scripts/test/raster-focal-square-seven-persistence-online.py','scripts/test/vector-zonal-weighted-persistence-online.py','scripts/test/vector-zonal-weighted-stddev-persistence-online.py','scripts/test/vector-zonal-area-weighted-persistence-online.py','scripts/test/vector-zonal-area-weighted-stddev-persistence-online.py',
+        "business/scripts/online-raster-nibble-capacity-fixture.py",
+        "scripts/test/raster-nibble-capacity-online.py",
+        "business/scripts/online-raster-disk-pressure-fixture.py",
+        "scripts/test/raster-disk-pressure-online.py",
+        "business/scripts/online-raster-nibble-fixture.py",
+        "scripts/test/raster-nibble-persistence-online.py",
+        "business/scripts/online-raster-focal-statistics-fixture.py",
+        "scripts/test/raster-focal-statistics-persistence-online.py",
+        "business/scripts/online-raster-zonal-statistics-fixture.py",
+        "scripts/test/raster-zonal-statistics-persistence-online.py",
+        "scripts/test/vector-rasterize-persistence-online.py",
+        "scripts/utils/online_vector_persistence.py",
+        "scripts/utils/online_nfs_fixture.py",
+        "scripts/test/raster-polygonize-persistence-online.py",
+        "scripts/test/raster-contour-persistence-online.py",
+        "scripts/test/raster-workflow-online.py",
+        "scripts/test/raster-image-export-online.py",
+        "scripts/test/raster-image-export-online_test.py",
+        "scripts/test/raster-workflow-capacity-online.py",
+        "scripts/test/vector-topology-capacity.py",
+        "scripts/test/vector-topology-capacity_test.py",
+        "scripts/utils/capacity_resources.py",
+        "business/ftp/seed.py",
+        "business/scripts/online-avro-fixture.py",
+        "business/scripts/online-delimited-fixture.py",
+        "business/scripts/online-envi-fixture.py",
+        "business/scripts/online-feather-fixture.py",
+        "business/scripts/online-grib-fixture.py",
+        "business/scripts/online-netcdf-fixture.py",
+        "business/scripts/online-orc-fixture.py",
+        "business/scripts/online-raster-aspect-orthogonal-fixture.py",
+        "business/scripts/online-raster-hillshade-orthogonal-fixture.py",
+        "business/scripts/online-raster-sight-orthogonal-fixture.py",
+        "business/scripts/online-raster-slope-orthogonal-fixture.py",
+        "business/scripts/online-raster-viewshed-fixture.py",
+        "business/scripts/online-vector-pmtiles-fixture.py",
+        "common/format/plugins/kml/testdata/simple-features.kml",
+        "scripts/test/continuous-execution-faults.py",
+        "scripts/test/execution-retention-readonly-online.py",
+        "scripts/test/ftp-consumer-flow-online.py",
+        "scripts/test/manager-avro-online.py",
+        "scripts/test/manager-delimited-online.py",
+        "scripts/test/manager-envi-online.py",
+        "scripts/test/manager-feather-online.py",
+        "scripts/test/manager-filegdb-export-online.py",
+        "scripts/test/manager-filegdb-online.py",
+        "scripts/test/manager-filegdb-physical.py",
+        "scripts/test/manager-grib-online.py",
+        "scripts/test/manager-img-online.py",
+        "scripts/test/manager-internal-artifact-lineage-online.py",
+        "scripts/test/manager-kml-export-online.py",
+        "scripts/test/manager-netcdf-online.py",
+        "scripts/test/manager-orc-online.py",
+        "scripts/test/manager-tiff-metadata-grant-online.py",
+        "scripts/test/manager-upload-initial-online.py",
+        "scripts/test/metadata-refresh-scope-online.py",
+        "scripts/test/online-engine-registration.py",
+        "scripts/test/online-file-model-minio-fixture.py",
+        "scripts/test/online-file-model-nfs-fixture.py",
+        "scripts/test/online-table-fixture-support.py",
+        "scripts/test/orchestrator-execution-faults.py",
+        "scripts/test/raster-aspect-orthogonal-persistence-online.py",
+        "scripts/test/raster-hillshade-orthogonal-persistence-online.py",
+        "scripts/test/raster-sight-orthogonal-persistence-online.py",
+        "scripts/test/raster-slope-orthogonal-persistence-online.py",
+        "scripts/test/raster-viewshed-persistence-online.py",
+        "scripts/test/security-transfer-protection-online.py",
+        "scripts/test/vector-pmtiles-workflow-online.py",
+        "scripts/test/vector-topology-persistence-online.py",
+        "scripts/utils/online-api.py",
+    }
+
+
 def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     base = ci_change_base(repository, environment)
     files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
@@ -187,6 +290,8 @@ def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) ->
     extra_inputs = {
         "document-workflow": ("scripts/dev/document-workflow.sh", "business/fixtures/manager/addp_online_preview_fixture.pptx"),
         "jupyter": ("scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh", "scripts/utils/node-runtime.sh", ".node-version"),
+        "geopython-workflow": ("engines/docs/*", "scripts/dev/geopython-workflow.sh", "scripts/dev/gdal-env.sh",
+                              "scripts/dev/gdal-arrow.py", "scripts/dev/lifecycle-lock.sh"),
         "math-workflow": (),
         "model3d-workflow": ("common/format/plugins/fbx/testdata/*", "common/format/plugins/gltf/testdata/*",
                              "business/fixtures/manager/addp_online_model_fixture.gltf",
@@ -199,7 +304,8 @@ def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) ->
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for runtime, extra in extra_inputs.items():
             patterns = (*shared, f"engines/{runtime}/*", *extra)
-            matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)]
+            matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
+                       or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
             selected = bool(matches) or not base
             print(f"{runtime}: {', '.join(matches) if matches else ('full run' if not base else 'skipped')}")
             print(f"{runtime.replace('-', '_')}={str(selected).lower()}", file=output)
@@ -277,62 +383,7 @@ def affected_modules(
     if any(path.startswith("scripts/build/") or path == "scripts/prod/release-images.py" for path in files):
         affected.update(file_consumers(repository, "*/frontend/tests/*", "scripts/build/"))
 
-    # GeoPython's Native tests import the same independent physical fixture and
-    # scene definitions as Raster T4; changing only those must still run GDAL.
-    if any(path in {
-        "business/scripts/online-vector-topology-fixture.py",
-        "business/scripts/online-raster-minio-fixture.py",
-        "business/scripts/online-raster-capacity-fixture.py",
-        "business/scripts/online-raster-contour-fixture.py",
-        "business/scripts/online-raster-polygonize-fixture.py",
-        "business/scripts/online-vector-rasterize-fixture.py",
-        "business/scripts/online-vector-zonal-statistics-fixture.py",
-        "scripts/test/vector-zonal-statistics-persistence-online.py",
-        "business/scripts/online-raster-proximity-fixture.py",
-        "scripts/test/raster-proximity-persistence-online.py",
-        "business/scripts/online-raster-boundary-clean-fixture.py",
-        "business/scripts/online-raster-fill-depressions-fixture.py",
-        "business/scripts/online-raster-flow-direction-d8-fixture.py", "business/scripts/online-raster-flow-accumulation-d8-fixture.py", "business/scripts/online-raster-drainage-basins-d8-fixture.py", "business/scripts/online-raster-flow-length-d8-fixture.py", "business/scripts/online-raster-flow-accumulation-area-d8-fixture.py", "business/scripts/online-raster-distance-to-stream-d8-fixture.py", "business/scripts/online-raster-hand-d8-fixture.py", "business/scripts/online-raster-curvature-fixture.py", "business/scripts/online-raster-profile-curvature-fixture.py", "business/scripts/online-raster-cut-fill-fixture.py", "business/scripts/online-raster-surface-area-fixture.py", "business/scripts/online-raster-line-of-sight-fixture.py", "business/scripts/online-raster-twi-fixture.py", "business/scripts/online-raster-spi-fixture.py", "business/scripts/online-raster-sieve-fixture.py", "business/scripts/online-raster-focal-percentile-fixture.py", 'business/scripts/online-raster-focal-variety-fixture.py','business/scripts/online-raster-focal-circle-fixture.py', 'business/scripts/online-raster-focal-circle-orthogonal-fixture.py', 'business/scripts/online-raster-focal-circle-weighted-fixture.py', 'business/scripts/online-raster-boundary-clean-two-rounds-fixture.py','business/scripts/online-raster-region-group-fixture.py','business/scripts/online-raster-focal-weighted-mean-fixture.py','business/scripts/online-raster-focal-weighted-stddev-fixture.py','business/scripts/online-raster-focal-weighted-sum-fixture.py','business/scripts/online-raster-proximity-rectangular-fixture.py', 'business/scripts/online-raster-proximity-orthogonal-fixture.py', 'business/scripts/online-raster-sieve-protected-fixture.py','business/scripts/online-raster-sieve-area-fixture.py', "business/scripts/online-raster-tangential-curvature-fixture.py", "business/scripts/online-raster-plan-curvature-fixture.py", "business/scripts/online-raster-tpi-fixture.py", "business/scripts/online-raster-tri-fixture.py", "business/scripts/online-raster-roughness-fixture.py", "business/scripts/online-raster-flow-length-upstream-d8-fixture.py", "business/scripts/online-raster-stream-order-d8-fixture.py", "business/scripts/online-raster-stream-shreve-d8-fixture.py","business/scripts/online-raster-stream-to-vector-d8-fixture.py", "business/scripts/online-raster-stream-link-d8-fixture.py", "business/scripts/online-raster-flow-accumulation-weighted-d8-fixture.py", "business/scripts/online-raster-watershed-d8-fixture.py", "business/scripts/online-raster-subcatchments-d8-fixture.py", "business/scripts/online-raster-snap-pour-points-fixture.py",
-        "scripts/test/raster-fill-depressions-persistence-online.py",
-        "scripts/test/raster-flow-direction-d8-persistence-online.py", "scripts/test/raster-flow-accumulation-d8-persistence-online.py", "scripts/test/raster-drainage-basins-d8-persistence-online.py", "scripts/test/raster-flow-length-d8-persistence-online.py", "scripts/test/raster-flow-accumulation-area-d8-persistence-online.py", "scripts/test/raster-distance-to-stream-d8-persistence-online.py", "scripts/test/raster-hand-d8-persistence-online.py", "scripts/test/raster-curvature-persistence-online.py", "scripts/test/raster-profile-curvature-persistence-online.py", "scripts/test/raster-cut-fill-persistence-online.py", "scripts/test/raster-surface-area-persistence-online.py", "scripts/test/raster-line-of-sight-persistence-online.py", "scripts/test/raster-twi-persistence-online.py", "scripts/test/raster-spi-persistence-online.py", "scripts/test/raster-sieve-persistence-online.py", "scripts/test/raster-focal-percentile-persistence-online.py", 'scripts/test/raster-focal-variety-persistence-online.py','scripts/test/raster-focal-circle-persistence-online.py', 'scripts/test/raster-focal-circle-orthogonal-persistence-online.py', 'scripts/test/raster-focal-circle-weighted-persistence-online.py', 'scripts/test/raster-boundary-clean-two-rounds-persistence-online.py','scripts/test/raster-region-group-persistence-online.py','scripts/test/raster-focal-weighted-mean-persistence-online.py','scripts/test/raster-focal-weighted-stddev-persistence-online.py','scripts/test/raster-focal-weighted-sum-persistence-online.py','scripts/test/raster-proximity-rectangular-persistence-online.py', 'scripts/test/raster-proximity-orthogonal-persistence-online.py', 'scripts/test/raster-sieve-protected-persistence-online.py','scripts/test/raster-sieve-area-persistence-online.py', "scripts/test/raster-tangential-curvature-persistence-online.py", "scripts/test/raster-plan-curvature-persistence-online.py", "scripts/test/raster-tpi-persistence-online.py", "scripts/test/raster-tri-persistence-online.py", "scripts/test/raster-roughness-persistence-online.py", "scripts/utils/online_raster_lineage.py", "scripts/test/online-raster-lineage_test.py", "scripts/test/raster-flow-length-upstream-d8-persistence-online.py", "scripts/test/raster-stream-order-d8-persistence-online.py", "scripts/test/raster-stream-shreve-d8-persistence-online.py","scripts/test/raster-stream-to-vector-d8-persistence-online.py", "scripts/test/raster-stream-link-d8-persistence-online.py", "scripts/test/raster-flow-accumulation-weighted-d8-persistence-online.py", "scripts/test/raster-watershed-d8-persistence-online.py", "scripts/test/raster-subcatchments-d8-persistence-online.py", "scripts/test/raster-snap-pour-points-persistence-online.py",
-        "business/scripts/online-raster-thin-fixture.py",
-        "scripts/test/raster-thin-persistence-online.py",
-        "scripts/test/raster-boundary-clean-persistence-online.py",
-        "business/scripts/online-raster-focal-mode-fixture.py",
-        "scripts/test/raster-focal-mode-persistence-online.py",
-        "business/scripts/online-raster-band-recommendation-fixture.py",
-        "scripts/test/raster-band-recommendation-workflow-online.py",
-        "business/scripts/online-raster-statistics-percentile-fixture.py", "business/scripts/online-raster-statistics-percentiles-fixture.py", 'business/scripts/online-raster-zonal-percentile-fixture.py', 'business/scripts/online-raster-zonal-percentiles-fixture.py','business/scripts/online-raster-zonal-class-frequency-fixture.py','business/scripts/online-raster-zonal-weighted-fixture.py','business/scripts/online-raster-zonal-weighted-stddev-fixture.py', 'business/scripts/online-vector-zonal-percentile-fixture.py', 'business/scripts/online-vector-zonal-percentiles-fixture.py','business/scripts/online-raster-sample-points-fixture.py','business/scripts/online-raster-sample-points-bilinear-fixture.py', 'business/scripts/online-vector-zonal-class-frequency-fixture.py', 'business/scripts/online-raster-sample-lines-fixture.py', 'business/scripts/online-raster-interpolate-idw-fixture.py', 'business/scripts/online-raster-interpolate-idw-min-points-fixture.py', 'business/scripts/online-raster-interpolate-idw-max-points-fixture.py', 'business/scripts/online-raster-interpolate-idw-power-fixture.py', 'business/scripts/online-raster-point-density-fixture.py', 'business/scripts/online-raster-line-density-fixture.py', 'business/scripts/online-raster-line-density-weighted-fixture.py', 'business/scripts/online-raster-line-kernel-density-fixture.py', 'business/scripts/online-raster-point-kernel-density-fixture.py', 'business/scripts/online-raster-point-density-weighted-fixture.py', 'business/scripts/online-raster-focal-percentiles-fixture.py', 'business/scripts/online-raster-focal-square-seven-fixture.py','business/scripts/online-vector-zonal-weighted-fixture.py','business/scripts/online-vector-zonal-weighted-stddev-fixture.py','business/scripts/online-vector-zonal-area-weighted-fixture.py','business/scripts/online-vector-zonal-area-weighted-stddev-fixture.py',
-        "scripts/test/raster-statistics-percentile-workflow-online.py", "scripts/test/raster-statistics-percentiles-workflow-online.py", 'scripts/test/raster-zonal-percentile-persistence-online.py', 'scripts/test/raster-zonal-percentiles-persistence-online.py','scripts/test/raster-zonal-class-frequency-persistence-online.py','scripts/test/raster-zonal-weighted-persistence-online.py','scripts/test/raster-zonal-weighted-stddev-persistence-online.py', 'scripts/test/vector-zonal-percentile-persistence-online.py', 'scripts/test/vector-zonal-percentiles-persistence-online.py','scripts/test/raster-sample-points-persistence-online.py','scripts/test/raster-sample-points-bilinear-persistence-online.py', 'scripts/test/vector-zonal-class-frequency-persistence-online.py', 'scripts/test/raster-sample-lines-persistence-online.py', 'scripts/test/raster-interpolate-idw-persistence-online.py', 'scripts/test/raster-interpolate-idw-min-points-persistence-online.py', 'scripts/test/raster-interpolate-idw-max-points-persistence-online.py', 'scripts/test/raster-interpolate-idw-power-persistence-online.py', 'scripts/test/raster-point-density-persistence-online.py', 'scripts/test/raster-line-density-persistence-online.py', 'scripts/test/raster-line-density-weighted-persistence-online.py', 'scripts/test/raster-line-kernel-density-persistence-online.py', 'scripts/test/raster-point-kernel-density-persistence-online.py', 'scripts/test/raster-point-density-weighted-persistence-online.py', 'scripts/test/raster-focal-percentiles-persistence-online.py', 'scripts/test/raster-focal-square-seven-persistence-online.py','scripts/test/vector-zonal-weighted-persistence-online.py','scripts/test/vector-zonal-weighted-stddev-persistence-online.py','scripts/test/vector-zonal-area-weighted-persistence-online.py','scripts/test/vector-zonal-area-weighted-stddev-persistence-online.py',
-        "business/scripts/online-raster-nibble-capacity-fixture.py",
-        "scripts/test/raster-nibble-capacity-online.py",
-        "business/scripts/online-raster-disk-pressure-fixture.py",
-        "scripts/test/raster-disk-pressure-online.py",
-        "business/scripts/online-raster-nibble-fixture.py",
-        "scripts/test/raster-nibble-persistence-online.py",
-        "business/scripts/online-raster-focal-statistics-fixture.py",
-        "scripts/test/raster-focal-statistics-persistence-online.py",
-        "business/scripts/online-raster-zonal-statistics-fixture.py",
-        "scripts/test/raster-zonal-statistics-persistence-online.py",
-        "scripts/test/vector-rasterize-persistence-online.py",
-        "scripts/utils/online_vector_persistence.py",
-        "scripts/utils/online_nfs_fixture.py",
-        "scripts/test/raster-polygonize-persistence-online.py",
-        "scripts/test/raster-contour-persistence-online.py",
-        "scripts/test/raster-workflow-online.py",
-        "scripts/test/raster-image-export-online.py",
-        "scripts/test/raster-image-export-online_test.py",
-        "scripts/test/raster-workflow-capacity-online.py",
-        "scripts/test/vector-topology-capacity.py",
-        "scripts/test/vector-topology-capacity_test.py",
-        "scripts/utils/capacity_resources.py",
-    } for path in files):
-        affected.add("engines")
-
-    # NetCDF Native tests consume the independent byte encoder and fixed NC4
-    # files. Fixture-only edits must select the real GDAL owner as well.
-    if any(path == "business/scripts/online-netcdf-fixture.py" or
-           path.startswith("business/testdata/netcdf4/") for path in files):
+    if any(geopython_fixture_input(path) for path in files):
         affected.add("engines")
 
     # Owned disposable service definitions are gate inputs, regardless of their

@@ -88,9 +88,14 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"model3d_workflow", "document_workflow", "jupyter"}, selected([
             "common/format/plugins/fbx/testdata/composition-cases.json", "scripts/dev/jupyter-env.sh",
             "business/fixtures/manager/addp_online_preview_fixture.pptx"]))
-        self.assertEqual({"pointcloud_workflow"}, selected(["scripts/dev/lifecycle-lock.sh"]))
+        self.assertEqual({"pointcloud_workflow", "geopython_workflow"}, selected(["scripts/dev/lifecycle-lock.sh"]))
         self.assertEqual({"math_workflow"}, selected(["engines/math-workflow/api_server.py"]))
-        all_jobs = {"math_workflow", "pointcloud_workflow", "model3d_workflow", "document_workflow", "jupyter"}
+        for path in ("business/testdata/netcdf4/fixture.nc", "scripts/test/raster-nibble-persistence-online.py",
+                     "common/format/plugins/kml/testdata/simple-features.kml", "business/scripts/online-orc-fixture.py",
+                     "engines/docs/workflow-engine-api-v1.yaml"):
+            with self.subTest(path=path):
+                self.assertEqual({"geopython_workflow"}, selected([path]))
+        all_jobs = {"geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow", "document_workflow", "jupyter"}
         self.assertEqual(all_jobs, selected(["common-python/pyproject.toml"]))
         self.assertEqual(all_jobs, selected([], "schedule"))
         self.assertEqual(all_jobs, selected([], "workflow_dispatch"))
