@@ -258,6 +258,7 @@ jobs:
             'scripts/infra/ports.sh' \
             'scripts/utils/observability-env.sh' \
             'scripts/ci/select-gate-by-paths.sh' \
+            'scripts/test/changed-gate.py' \
             '.github/workflows/release-and-t2-gates.yml' \
             '.github/actions/ci-gate-summary/*'
 

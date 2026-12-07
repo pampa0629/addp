@@ -173,6 +173,7 @@ class SelectModuleGateTest(unittest.TestCase):
             ("scripts/test/module-platform-deployment.sh", True),
             ("scripts/test/docker-compose.local-macos-ci.yml", True),
             ("scripts/infra/ports.sh", True),
+            ("scripts/test/changed-gate.py", True),
             (".github/workflows/release-and-t2-gates.yml", True),
         )
         events = []
@@ -181,6 +182,7 @@ class SelectModuleGateTest(unittest.TestCase):
             events.append((path, event, selected))
             events.append((path, {
                 **event, "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
+                "GITHUB_REF": "refs/pull/1/head",
             }, selected))
         for event in ("schedule", "workflow_dispatch"):
             events.append((event, {**events[0][1], "ADDP_CI_EVENT": event}, True))
