@@ -14,6 +14,8 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含 `docs/plan/`、`docs/spec/testing/scenarios/` 或 `docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
 
+MinIO 缓存工作流和其登记测试由专用的构建、复用作业及平台契约测试验证。引擎启动隔离检查器及其测试由平台的 `test-engine-startup-isolation` 验证。这些文件单独变更时，模块选路只考虑显式登记的消费方；同一 PR 的其他文件仍按各自影响范围选路。生产者登记按自身工作流、选路脚本与业务输入触发。
+
 ### 独立作业与构建登记
 
 独立 Job 无聚合依赖。登记核实际入口、环境与摘要，路径门禁核 `selected`、命令及终态。独立成功、聚合提前失败和文档跳过分别认定。

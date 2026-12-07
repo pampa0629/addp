@@ -276,7 +276,9 @@ jobs:
           bash scripts/ci/select-gate-by-paths.sh "Production owner registration" \
             'Makefile' \
             '.github/workflows/platform-ci.yml' \
-            'scripts/ci/*' \
+            'scripts/ci/select-gate-by-paths.sh' \
+            'scripts/test/changed-gate.py' \
+            'scripts/test/module-gate.py' \
             'common/*' \
             '*/authorization/*' \
             '*/backend/*'
