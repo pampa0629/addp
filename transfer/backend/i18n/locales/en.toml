@@ -40,6 +40,12 @@ other = "This database change synchronization task is permanently stopped and ca
 [transfer.cdc.capture_unavailable]
 other = "The database change capture control plane is unavailable"
 
+[transfer.cdc.resume_offset_invalid]
+other = "This capture generation has committed target progress and lacks a usable original source offset. Resume was refused."
+
+[transfer.cdc.resume_offset_unavailable]
+other = "The resume offset for this capture generation could not be verified. Please try again later."
+
 [transfer.cdc.schema_change_blocked]
 other = "A source schema change blocked synchronization. Review the schema change request. Only added nullable non-spatial fields can be manually approved; other changes require a permanent stop and a new task."
 

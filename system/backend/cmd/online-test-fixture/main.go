@@ -1275,6 +1275,11 @@ func run(args []string, environment []string) error {
 		if *suite == "iceberg-table-read" {
 			values["ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME"] = "external-online-source-initializer"
 			values["ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD"] = sourcePassword
+			policy, err := fixturePolicyPlatformSession(ctx, repository, identity, selectionService, "iceberg")
+			if err != nil {
+				return err
+			}
+			values["ADDP_ONLINE_ICEBERG_POLICY_TOKEN"] = policy.AccessToken
 		}
 		if *suite == "manager-internal-artifact-lineage" && os.Getenv("ADDP_ONLINE_MANAGER_CASE") == "native-envi" {
 			values["ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME"] = "external-online-source-initializer"
@@ -1876,6 +1881,7 @@ func writeEnvironmentFile(path string, values map[string]string) error {
 		"ADDP_ONLINE_PARENT_USER_PASSWORD",
 		"ADDP_ONLINE_PEER_USER_ACCESS_TOKEN",
 		"ADDP_ONLINE_RASTER_POLICY_PLATFORM_TOKEN",
+		"ADDP_ONLINE_ICEBERG_POLICY_TOKEN",
 		"ADDP_ONLINE_RASTER_POLICY_TENANT_TOKEN",
 		"ADDP_ONLINE_READ_USER_ACCESS_TOKEN",
 		"ADDP_ONLINE_READ_USER_USERNAME",

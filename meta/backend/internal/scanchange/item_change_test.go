@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/addp/common/datatype"
+	commonJSON "github.com/addp/common/jsonmap"
+	"github.com/addp/meta/internal/metaattr"
 	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/scanresource"
 )
@@ -19,6 +21,27 @@ func TestShouldUpdateTableUsesUpdatedAt(t *testing.T) {
 
 	if !ShouldUpdateTable(item, table) {
 		t.Fatal("table should update when source updated_at is newer")
+	}
+}
+
+func TestTableScopeChangePrecedesDataTimestamp(t *testing.T) {
+	stamp := time.Now()
+	item := &models.MetaItem{DataUpdatedAt: &stamp, Attributes: models.JSONMap{}}
+	single := datatype.TableInfo{Kind: "table", UpdatedAt: &stamp}
+	whole := single
+	whole.Native = map[string]any{"scope_format": datatype.NativeDatasetScope}
+	metaattr.ApplyTableItemAttributes(item.Attributes, &single)
+	if !ShouldUpdateTable(item, whole) {
+		t.Error("unchanged source time suppressed the new dataset boundary")
+	}
+	metaattr.ApplyTableItemAttributes(item.Attributes, &whole)
+	if ShouldUpdateTable(item, whole) || !ShouldUpdateTable(item, single) {
+		t.Error("only the change back to an independent table requires an update")
+	}
+	metaattr.ApplyTableItemAttributes(item.Attributes, &single)
+	if commonJSON.String(item.Attributes, "item", "layout") != "single" ||
+		commonJSON.String(item.Attributes, "type_info.table.native", "scope_format") != "" || ShouldUpdateTable(item, single) {
+		t.Fatal("stale whole-table marker after an independent table refresh")
 	}
 }
 

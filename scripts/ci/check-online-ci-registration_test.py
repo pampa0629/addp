@@ -4828,6 +4828,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 output = self.repository / "selection-output"
                 output.unlink(missing_ok=True)
                 env = {k: v for k, v in os.environ.items() if not k.startswith("ADDP_CI_")}
+                env.pop("GITHUB_REF", None)  # These fixtures compare direct commits, not the enclosing CI merge ref.
                 env.update(ADDP_CI_EVENT=event, ADDP_CI_BEFORE=before, ADDP_CI_HEAD=head,
                            ADDP_CI_PR_BASE=before, GITHUB_OUTPUT=str(output))
                 result = subprocess.run(["bash", str(script), *arguments[2:]], cwd=self.repository,

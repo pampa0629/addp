@@ -2,10 +2,12 @@ package scanruntime
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/meta/internal/scanresource"
 )
 
 func TestResolveObjectCatalogTargetDistinguishesObjectAndPrefix(t *testing.T) {
@@ -43,6 +45,21 @@ func TestResolveObjectCatalogTargetDistinguishesObjectAndPrefix(t *testing.T) {
 	}
 	if prefixTarget.Bucket != "addp" || prefixTarget.Prefix != "contain" || prefixTarget.Object != "" {
 		t.Fatalf("prefix target = %#v, want prefix", prefixTarget)
+	}
+}
+
+func TestObjectCatalogRechecksBeforeEnumerationAndLookup(t *testing.T) {
+	denied := errors.New("management revoked")
+	ctx := scanresource.WithCollectionReadCheck(t.Context(), func(context.Context, *commonModels.Engine) error {
+		return denied
+	})
+	resource := &commonModels.Engine{ID: 9}
+	// A nil provider panics if execution reaches source I/O after revocation.
+	if _, err := listObjectCatalogLeaves(ctx, resource, nil, "addp", "las", true); !errors.Is(err, denied) {
+		t.Fatalf("enumeration error = %v", err)
+	}
+	if _, err := resolveObjectCatalogTarget(ctx, resource, nil, "addp/las/well.las"); !errors.Is(err, denied) {
+		t.Fatalf("lookup error = %v", err)
 	}
 }
 
