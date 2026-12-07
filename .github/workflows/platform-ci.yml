@@ -463,9 +463,13 @@ jobs:
               "$owner/*" 'common/*' 'Makefile' '.node-version' 'go.work*' \
               '.github/*' 'scripts/ci/*' 'scripts/test/module-gate*'
           done
+          # Workflow and failure diagnostic files still use the original Go gates.
+          connect_common_inputs='common/!('
+          connect_common_inputs+='engine/plugin/workflow_input_diagnostic.go|engine/plugin/workflow_input_diagnostic_test.go|'
+          connect_common_inputs+='execution/failure_diagnostic.go|execution/failure_diagnostic_test.go)'
           ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="${{ github.event_name != 'pull_request' }}" \
             bash scripts/ci/select-gate-by-paths.sh "Connect CDC authorization" \
-              'transfer/connect/*' 'system/backend/*' 'transfer/backend/*' 'common/*' \
+              'transfer/connect/*' 'system/backend/*' 'transfer/backend/*' "$connect_common_inputs" \
               'scripts/prod/connect-access.py' 'scripts/test/transfer-connect-management-gate.sh' \
               'Makefile' 'go.work*' '.github/workflows/platform-ci.yml' \
               'scripts/ci/select-gate-by-paths.sh' 'scripts/test/changed-gate.py'

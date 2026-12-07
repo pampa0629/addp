@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -205,6 +206,76 @@ class SelectModuleGateTest(unittest.TestCase):
                     capture_output=True, text=True, check=True,
                 )
                 self.assertEqual("run=true\n", output.read_text(encoding="utf-8"))
+
+    def test_platform_go_and_connect_selection_runs_before_runner_allocation(self) -> None:
+        workflow = (SCRIPT.resolve().parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        step = workflow.split("      - name: Select affected jobs\n", 1)[1].split("\n  go-tests:", 1)[0]
+        shell = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        selector = SCRIPT.with_name("select-gate-by-paths.sh")
+        self.commit("scripts/ci/select-gate-by-paths.sh", selector.read_text())
+        keys = {"system", "develop", "transfer", "connect"}
+        go_jobs = keys - {"connect"}
+        cases = (
+            ("common/engine/plugin/workflow_input_diagnostic.go", go_jobs),
+            ("common/engine/plugin/workflow_input_diagnostic_test.go", go_jobs),
+            ("common/execution/failure_diagnostic.go", go_jobs),
+            ("common/execution/failure_diagnostic_test.go", go_jobs),
+            ("common/execution/failure_diagnostic_neighbors.go", keys),
+            ("system/backend/internal/api/cdc_source_replication_test.go", {"system", "connect"}),
+            ("system/backend/internal/api/cdc_source_signer.go", {"system", "connect"}),
+            ("develop/backend/internal/service/workflow.go", {"develop"}),
+            ("transfer/backend/internal/capture/postgres_resume_offset.go", {"transfer", "connect"}),
+            ("common/client/system_cdc_source.go", keys),
+            ("transfer/connect/Dockerfile", {"transfer", "connect"}),
+            ("transfer/connect/control/io/addp/cdc/ConnectManagementAccess.java", {"transfer", "connect"}),
+            ("scripts/prod/connect-access.py", {"connect"}),
+            ("scripts/test/transfer-connect-management-gate.sh", {"connect"}),
+        )
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "github-output"
+
+            def select(environment):
+                output.unlink(missing_ok=True)
+                force = str(environment["ADDP_CI_EVENT"] != "pull_request").lower()
+                command = shell.replace("${{ github.event_name != 'pull_request' }}", force)
+                return subprocess.run(
+                    ["bash", "-e", "-c", command], cwd=self.repository,
+                    env=os.environ | {"ADDP_CI_FORCE": "false", "GITHUB_OUTPUT": str(output)} | environment,
+                    text=True, capture_output=True, timeout=10,
+                )
+
+            for relative_path, expected in cases:
+                event = self.push(relative_path)
+                event |= {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"]}
+                with self.subTest(path=relative_path):
+                    result = select(event)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
+
+            release_change = self.push("scripts/prod/release-images.py")
+            release_change["ADDP_CI_PR_BASE"] = release_change["ADDP_CI_BEFORE"]
+            for event_name, expected in (
+                ("pull_request", set()), ("push", {"connect"}), ("schedule", keys), ("workflow_dispatch", keys),
+            ):
+                with self.subTest(event=event_name):
+                    ref = "refs/pull/1/head" if event_name == "pull_request" else "refs/heads/main"
+                    result = select(release_change | {"ADDP_CI_EVENT": event_name, "GITHUB_REF": ref})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
+
+            self.commit("common/execution/failure_diagnostic.go", "diagnostic update\n")
+            mixed = self.commit("scripts/prod/connect-access.py", "credential update\n")
+            result = select(mixed | {"ADDP_CI_PR_BASE": release_change["ADDP_CI_HEAD"]})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+                             {key: "true" for key in keys})
+
+            result = select(release_change | {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": "missing-base"})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing-base", result.stderr)
+            self.assertFalse(output.exists())
 
     def test_reporter_refuses_missing_or_unsuccessful_selected_verification(self) -> None:
         reporter = SCRIPT.with_name("report-selected-gate.sh")
