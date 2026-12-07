@@ -25,6 +25,15 @@ class OnlineCIRegistrationTest(unittest.TestCase):
                 if gate.name == "online-hosted-redis-core-gate.sh":
                     self.assertIn('== "$PINNED"', source)
                     continue
+                delegate = re.search(
+                    r'(?m)^exec bash "\$SCRIPT_DIR/(online-hosted-[a-z0-9-]+-gate\.sh)" --[a-z0-9-]+ "\$@"$',
+                    source,
+                )
+                if delegate:
+                    lifecycle = gate.with_name(delegate[1])
+                    self.assertTrue(lifecycle.is_file() and lifecycle != gate)
+                    source = lifecycle.read_text()
+                self.assertIn("infra_owned=1", source)
                 first_up = source.split("infra_owned=1", 1)[1].lstrip().splitlines()[0]
                 if "HARNESS=" in source:
                     self.assertEqual(first_up, "hosted_start_selected_platform_infra")
@@ -1538,6 +1547,38 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             with self.subTest(matrix=before),self.assertRaises(CHECK.RegistrationError):
                 CHECK.validate_raster_sample_lines(self.repository, {'raster-sample-lines-persistence'})
             target.write_text(original)
+    def test_dem_elevation_profile_requires_manual_isolation_and_full_check_budget(self):
+        source = Path(__file__).resolve().parents[2]
+        files = ('scripts/test/online-gate.py', '.github/workflows/online-t4-gates.yml',
+                 'scripts/test/online-hosted-raster-elevation-profile-gate.sh',
+                 'business/scripts/online-raster-sample-lines-fixture.py',
+                 'scripts/test/raster-sample-lines-persistence-online.py', 'scripts/utils/online_raster_lineage.py',
+                 'engines/geopython-workflow/test_online_raster_sample_lines_fixture.py', 'Makefile')
+        for relative in files:
+            target = self.repository/relative
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(source/relative,target)
+        suite = {'raster-elevation-profile-persistence'}
+        CHECK.validate_raster_elevation_profile(self.repository, suite)
+        tests = (
+            (files[1], "&& inputs.suite != 'raster-elevation-profile-persistence'"),
+            (files[2], '--elevation-profile'),
+            (files[3], "'unit_conflict', 'unit_scale'"),
+            (files[4], '(16,52,968,69,104)'),
+            (files[5], "'raster-elevation-profile-persistence': 52"),
+        )
+        for filename, marker in tests:
+            target = self.repository/filename
+            original = target.read_text()
+            with self.subTest(filename=filename, marker=marker):
+                self.assertIn(marker, original)
+                target.write_text(original.replace(marker, ' ' if filename == files[1] else "'omitted'", 1))
+                try:
+                    with self.assertRaises(CHECK.RegistrationError):
+                        CHECK.validate_raster_elevation_profile(self.repository, suite)
+                finally:
+                    target.write_text(original)
+
     def test_interpolate_idw_requires_exact_cog_matrix_budget_and_regressions(self):
         source = Path(__file__).resolve().parents[2]
         required = CHECK.INTERPOLATE_IDW_REQUIRED

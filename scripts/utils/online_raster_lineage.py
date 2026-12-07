@@ -20,7 +20,7 @@ BASE = importlib.import_module('scripts.test.execution-retention-readonly-online
 SuiteError = importlib.import_module('scripts.test.manager-internal-artifact-lineage-online').SuiteError
 SUITES = {'raster-cut-fill-persistence': 'cut-fill-lineage', 'raster-tpi-persistence': 'tpi-lineage', 'raster-tri-persistence': 'tri-lineage', 'raster-roughness-persistence': 'roughness-lineage', 'raster-surface-area-persistence': 'surface-area-lineage', 'raster-twi-persistence': 'twi-lineage', 'raster-spi-persistence': 'spi-lineage', 'raster-sieve-persistence': 'sieve-lineage', 'raster-focal-percentile-persistence': 'percentile-lineage', 'raster-focal-variety-persistence': 'variety-lineage', 'raster-focal-circle-persistence': 'circle-lineage', 'raster-focal-circle-orthogonal-persistence': 'circle-orthogonal-lineage', 'raster-focal-circle-weighted-persistence': 'circle-weighted-lineage', 'raster-boundary-clean-two-rounds-persistence': 'boundary-two-rounds-lineage', 'raster-region-group-persistence': 'region-lineage', 'raster-focal-weighted-mean-persistence': 'weighted_mean-lineage', 'raster-focal-weighted-stddev-persistence': 'weighted_stddev-lineage', 'raster-focal-weighted-sum-persistence': 'weighted_sum-lineage', 'raster-proximity-rectangular-persistence': 'proximity_rectangular-lineage', 'raster-proximity-orthogonal-persistence': 'proximity_orthogonal-lineage', 'raster-sieve-protected-persistence': 'sieve-protected-lineage', 'raster-sieve-area-persistence': 'sieve-area-lineage', 'raster-zonal-percentile-persistence': 'zonal-percentile-lineage',
     'raster-zonal-percentiles-persistence': 'zonal-percentiles-lineage', 'raster-zonal-class-frequency-persistence': 'zonal-class-frequency-lineage', 'raster-zonal-weighted-persistence': 'zonal-weighted-lineage', 'raster-zonal-weighted-stddev-persistence': 'zonal-weighted-stddev-lineage', 'vector-zonal-percentile-persistence': 'vector-zonal-percentile-lineage',
-    'vector-zonal-percentiles-persistence': 'vector-zonal-percentiles-lineage', 'raster-sample-points-persistence': 'raster-sample-points-lineage', 'raster-sample-points-bilinear-persistence': 'raster-sample-points-bilinear-lineage', 'vector-zonal-class-frequency-persistence': 'vector-zonal-class-frequency-lineage', 'raster-sample-lines-persistence': 'raster-sample-lines-lineage',
+    'vector-zonal-percentiles-persistence': 'vector-zonal-percentiles-lineage', 'raster-sample-points-persistence': 'raster-sample-points-lineage', 'raster-sample-points-bilinear-persistence': 'raster-sample-points-bilinear-lineage', 'vector-zonal-class-frequency-persistence': 'vector-zonal-class-frequency-lineage', 'raster-sample-lines-persistence': 'raster-sample-lines-lineage', 'raster-elevation-profile-persistence': 'raster-elevation-profile-lineage',
     'raster-line-of-sight-persistence': 'line-of-sight-lineage',
     'raster-statistics-percentile-workflow': 'statistics-percentile-workflow-lineage',
     'raster-statistics-percentiles-workflow': 'statistics-percentiles-workflow-lineage',
@@ -84,6 +84,7 @@ EXECUTION_INVENTORY_LIMITS = {
     'raster-sample-points-persistence': 42,
     'raster-sample-points-bilinear-persistence': 48,
     'raster-sample-lines-persistence': 54,
+    'raster-elevation-profile-persistence': 52,
     'raster-zonal-class-frequency-persistence': 68,
     'raster-zonal-percentile-persistence': 54,
     'vector-zonal-percentile-persistence': 42,
@@ -115,7 +116,7 @@ def boundary(env):
     prefix = suite.removesuffix('-persistence')
     if suite not in (
         'raster-focal-percentiles-persistence', 'raster-focal-square-seven-persistence', 'raster-sample-points-persistence',
-        'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
+        'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence', 'raster-elevation-profile-persistence',
         'raster-interpolate-idw-persistence', 'raster-interpolate-idw-min-points-persistence',
         'raster-interpolate-idw-max-points-persistence', 'raster-interpolate-idw-power-persistence',
         'raster-point-density-persistence', 'raster-point-kernel-density-persistence',
@@ -165,7 +166,7 @@ def read_failed_execution(env, identifier, tenant, principal, workflow, *, expec
             'failed execution observation requires an approved Hosted suite')
     if expected_message is not None:
         require(env.get('ONLINE_SUITE') in ('raster-sample-points-persistence',
-                                         'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
+                                         'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence', 'raster-elevation-profile-persistence',
                                          'vector-zonal-percentile-persistence',
                                          'vector-zonal-percentiles-persistence',
                                          'vector-zonal-weighted-persistence',
