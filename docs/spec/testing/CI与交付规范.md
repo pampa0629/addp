@@ -14,6 +14,8 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含 `docs/plan/`、`docs/spec/testing/scenarios/` 或 `docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
 
+Go workspace tests 与 Product binary build 在申请测试 Runner 前复用同一文档范围选择。只有已登记的纯说明文档 PR／push 跳过这两项，混合变更、业务输入及空差异均保留完整验证。main 的定时和手工运行执行这两个既有入口，保留 Go 全仓组合检查、JVM CDC 探针、正式产品编译和镜像验证。选路失败、取消或输出缺失阻断该轮，原发布资格仍检查实际 Platform CI 结果。
+
 ### 独立作业与构建登记
 
 独立 Job 无聚合依赖。登记核实际入口、环境与摘要，路径门禁核 `selected`、命令及终态。独立成功、聚合提前失败和文档跳过分别认定。
