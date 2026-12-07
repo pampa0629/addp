@@ -800,6 +800,8 @@
           "develop_query_read_check": "Develop Query Source Read Check",
           "engine_access_deny": "Source Read Deny",
           "engine_access_delegation": "Engine Access Management Delegation",
+          "format_activation": "Format Plugin Activation",
+          "format_release": "Format Plugin Release",
           "engine_descriptor": "Engine Descriptor",
           "transfer_cdc_target": "Transfer CDC Target",
           "transfer_cdc_target_connection": "Claimed Transfer CDC Target Connection",
