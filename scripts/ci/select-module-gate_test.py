@@ -74,6 +74,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 check=True, capture_output=True, text=True,
             ).stdout.strip(),
             "ADDP_CI_PR_BASE": self.base,
+            "GITHUB_REF": "refs/pull/1/head",
         }
 
     def test_selects_only_affected_module(self) -> None:
