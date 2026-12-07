@@ -203,6 +203,15 @@ class ContinuousWorkerUnitsTest(WorkerUnitsTest):
     module = 'transfer'
     setting = 'ADDP_DEV_TRANSFER_CONTINUOUS_WORKER_REPLICAS'
 
+    def setUp(self):
+        super().setUp()
+        (self.root / 'scripts/utils').mkdir()
+        shutil.copy2(ROOT / 'scripts/utils/private-state.py', self.root / 'scripts/utils/private-state.py')
+        secret = self.root / '.dev-state/transfer-continuous-worker.key'
+        secret.parent.mkdir()
+        secret.touch(mode=0o600)
+        secret.write_text('disposable-continuous-worker-fixture\n')
+
     def test_fixed_owner_cannot_be_shared_by_two_workers(self):
         code, _ = self.run_shell('addp_worker_units '+self.family,
                                  TRANSFER_CONTINUOUS_WORKER_INSTANCE_ID='fixed-owner')

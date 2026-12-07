@@ -163,6 +163,10 @@ if [ "$RESTART_ALL" = true ] && [ ${#RESTART_MODULES[@]} -gt 0 ]; then
   exit 1
 fi
 
+if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ] && addp_selects_transfer_workers "$RESTART_ALL" "${RESTART_MODULES[@]}"; then
+  python3 "${SCRIPT_DIR}/process-metrics-launch.py" --check-native-cdc-secret "$ROOT_DIR" || exit 1
+fi
+
 if [[ "${ADDP_ONLINE_HOST:-0}" != 1 ]]; then
   source "${SCRIPT_DIR}/platform-database.sh"
   addp_dev_select_database || exit 1

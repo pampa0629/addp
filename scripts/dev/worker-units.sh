@@ -7,6 +7,19 @@ addp_check_native_cdc_secret_source() {
   fi
 }
 
+# The same selection drives start.sh and the pre-stop check in restart.sh.
+addp_selects_transfer_workers() {
+  [ "$1" != true ] || return 0
+  shift
+  local module
+  for module in "$@"; do
+    case "$module" in
+      manager|transfer|gateway|console) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 addp_worker_units() {
   local family="$1" setting count
   case "$family" in

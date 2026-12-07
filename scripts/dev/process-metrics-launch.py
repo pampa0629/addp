@@ -17,6 +17,7 @@ SDK_ENV = "ADDP_PROCESS_METRICS_DEPLOYMENTS"
 INVALID = "dev_process_metrics_plan_invalid"
 FIELDS = {"module_name", "role", "listen", "endpoint", "tls_dir"}
 CDC_SECRET_ENV = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
+CDC_SECRET_FILE = ".dev-state/transfer-continuous-worker.key"
 CDC_SECRET_OWNERS = {
     ("system", "system", "backend"),
     ("transfer-continuous-worker-1", "transfer", "worker"),
@@ -73,6 +74,25 @@ def select_deployment(raw, unit, module, role):
     return json.dumps([selected], ensure_ascii=False, separators=(",", ":"))
 
 
+def read_native_cdc_secret(root, *, optional=False):
+    path = root / CDC_SECRET_FILE
+    if optional and not os.path.lexists(path):
+        return None
+    private_state = Path(__file__).resolve().parents[1] / "utils/private-state.py"
+    try:
+        value, _ = runpy.run_path(str(private_state))["read"](path, 0o600)
+    except FileNotFoundError:
+        raise ValueError(f"Missing {CDC_SECRET_FILE}") from None
+    except (OSError, ValueError):
+        raise ValueError(f"Invalid {CDC_SECRET_FILE}: requires a private file with mode 0600") from None
+    value = value.removesuffix("\n")
+    if optional and not value:
+        return None
+    if not 32 <= len(value.encode("utf-8")) <= 72 or value != value.strip() or "\n" in value or "\r" in value:
+        raise ValueError(f"Invalid {CDC_SECRET_FILE}: requires a single-line 32–72 byte secret without surrounding whitespace")
+    return value
+
+
 def launch(argv, environment):
     if len(argv) < 5:
         print("Usage: process-metrics-launch.py UNIT MODULE ROLE RECEIVER PROGRAM [ARGS...]", file=sys.stderr)
@@ -84,16 +104,11 @@ def launch(argv, environment):
         if child.get("ADDP_ONLINE_HOSTED") != "1":
             # Native dotenv loaders also read the root .env. Keep this
             # credential in private state, outside their shared input.
-            path = Path(child.get("PROJECT_ROOT") or ".") / ".dev-state/transfer-continuous-worker.key"
-            cdc_secret = None
-            if os.path.lexists(path):
-                try:
-                    private_state = Path(__file__).resolve().parents[1] / "utils/private-state.py"
-                    value, _ = runpy.run_path(str(private_state))["read"](path, 0o600)
-                    cdc_secret = value.removesuffix("\n")
-                except (OSError, ValueError):
-                    print("Invalid .dev-state/transfer-continuous-worker.key", file=sys.stderr)
-                    return 1
+            try:
+                cdc_secret = read_native_cdc_secret(Path(child.get("PROJECT_ROOT") or "."), optional=unit == "system")
+            except ValueError as error:
+                print(error, file=sys.stderr)
+                return 1
         if cdc_secret is not None:
             child[CDC_SECRET_ENV] = cdc_secret
     provider = child.get("ADDP_INFRA_SEARCH_PROVIDER") or "meilisearch"
@@ -124,5 +139,16 @@ def launch(argv, environment):
     os.execvpe(receiver, [receiver, "launch", "--module", module, "--role", role, "--", *program], child)
 
 
+def main(argv):
+    if len(argv) == 2 and argv[0] == "--check-native-cdc-secret":
+        try:
+            read_native_cdc_secret(Path(argv[1]))
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+        return 0
+    return launch(argv, os.environ)
+
+
 if __name__ == "__main__":
-    sys.exit(launch(sys.argv[1:], os.environ))
+    sys.exit(main(sys.argv[1:]))

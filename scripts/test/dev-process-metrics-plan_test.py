@@ -144,11 +144,12 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
             env["PROJECT_ROOT"] = str(directory)
             env.pop("ADDP_ONLINE_HOSTED", None)
             env.pop(CDC_SECRET_ENV, None)
-            if cdc_secret_source == "native":
+            if cdc_secret_source in ("native", "native-empty"):
                 secret_file = directory / ".dev-state/transfer-continuous-worker.key"
                 secret_file.parent.mkdir()
                 secret_file.touch(mode=0o600)
-                secret_file.write_text(CDC_SECRET_FIXTURE + "\n")
+                if cdc_secret_source == "native":
+                    secret_file.write_text(CDC_SECRET_FIXTURE + "\n")
             elif cdc_secret_source == "hosted":
                 env["ADDP_ONLINE_HOSTED"] = "1"
                 env[CDC_SECRET_ENV] = CDC_SECRET_FIXTURE
@@ -201,7 +202,10 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
 
     def test_real_exec_preserves_receiver_pid_arguments_and_business_environment(self):
         for unit, entry in self.plan.items():
-            result, stderr = self.run_receiver(unit, entry["module_name"], entry["role"], self.raw)
+            secret_source = "native" if unit == "transfer-continuous-worker-1" else None
+            result, stderr = self.run_receiver(
+                unit, entry["module_name"], entry["role"], self.raw, cdc_secret_source=secret_source,
+            )
             self.assertEqual(json.loads(result["sdk"]), [entry])
             self.assertEqual(stderr, "")
 
@@ -241,6 +245,13 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
                     self.assertEqual(result.returncode, 1)
                     self.assertIn(".dev-state/transfer-continuous-worker.key", result.stderr)
                     self.assertNotIn(CDC_SECRET_FIXTURE, result.stderr)
+
+    def test_system_can_start_without_enabling_the_optional_cdc_identity(self):
+        for source in (None, "native-empty"):
+            with self.subTest(source=source):
+                result, stderr = self.run_receiver("system", "system", "backend", "", cdc_secret_source=source)
+                self.assertFalse(result["cdc_secret_present"])
+                self.assertEqual(stderr, "")
 
     def test_unselected_and_disabled_sources_receive_explicit_empty_sdk_input(self):
         for plan in ("", "{}", self.raw):
