@@ -461,6 +461,8 @@ def validate_registration(repository: Path) -> list[str]:
             platform_workflow,
         )
         consistency_job = consistency_match.group("job") if consistency_match else ""
+        if re.search(r"(?m)^    (?:if|needs|continue-on-error):", consistency_job):
+            errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
         full_scope = "        if: steps.changed-whitespace.outputs.scope == 'full'"
         documentation_scope = "        if: steps.changed-whitespace.outputs.scope == 'documentation'"
@@ -642,8 +644,14 @@ def validate_registration(repository: Path) -> list[str]:
     ]:
         errors.append("Makefile platform preflight must run the publication, build and change-selection checks")
     platform_recipe = make_recipe(makefile, "test-platform-checks") or ""
-    if "$(MAKE) test-dev-lifecycle" not in platform_recipe:
-        errors.append("Makefile test-platform must run test-dev-lifecycle")
+    if "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1" not in platform_recipe.splitlines():
+        errors.append("Makefile test-platform must run dev lifecycle and Online checks together")
+    online_target = re.search(r"(?m)^test-online-runner:([^#\n]*)", makefile)
+    online_dependencies = online_target[1].split() if online_target else []
+    for owner in ("test-redis-core-online-runner", "test-notebook-storage-online-runner",
+                  "test-online-registration-unit"):
+        if owner not in online_dependencies:
+            errors.append(f"Makefile test-online-runner must include {owner}")
 
     format_docs_recipe = make_recipe(makefile, "test-format-documentation") or ""
     if "cd common && GOWORK=off go test ./format/builtin -run '^TestFormatDocumentation$$' -count=1" not in format_docs_recipe:

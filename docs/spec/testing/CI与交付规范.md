@@ -27,6 +27,8 @@ Go workspace tests 与 Product binary build 在申请测试 Runner 前复用同�
 | `Frontend CI registration`／`make test-frontend-ci-registration` | Ubuntu24.04／10分钟，Runner Python3；所有Platform事件无路径或矩阵跳过。 |
 | `Execution online CI runner`／`make test-execution-online-ci-runner` | 独立确定性Graph/Cleanup编排、准入／报告／恢复／登记T0/T1，不启动产品／DB／T4；输入闭包、push/PR及schedule/manual选择沿统一检查，跳过须 `selected:false`。 |
 
+固定 Redis HTTP 夹具、Notebook 存储编排及其 Go 探针、Online 全量登记由 Platform consistency 的 `make test-online-runner` 执行一次。它们的源码、测试和构建输入仍走 PR／push 的完整平台检查，定时和手工运行也执行。独立 Execution online 作业继续检查 Graph/Cleanup 与相关观察器和分发，使用同一 Make 入口与 10 分钟预算。两个作业分别报告实际结论。任一受影响作业失败或取消时，沿该作业继续核验。
+
 Platform consistency 在检出及空白检查后运行 `make test-platform-preflight`，仅用 Git、Bash、Make、Python 核发布事务、构建登记和影响选择。成功后准备 Go、Node、Swagger 和前端依赖，再跑 `make test-platform-checks`。本地 `make test-platform` 先核 Node 主版本，再按同序各执行一次。前置失败摘要为 `preflight`，完整检查未运行。
 
 共享前端两Job复用统一摘要，不装共享库node_modules或启浏览器／产品／DB；`make test-platform` 继续聚合同入口，独立性及无条件调用由前端登记回归约束。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。

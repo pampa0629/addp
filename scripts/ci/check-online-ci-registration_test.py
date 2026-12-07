@@ -4926,6 +4926,24 @@ test-comment:
         self.assertIn("scripts/test/online-raster-lineage_test.py",
                       CHECK.make_target_commands((root / "Makefile").read_text(), "test-raster-tpi-online-runner"))
 
+    def test_platform_owns_the_expensive_shared_checks_once(self):
+        root = SCRIPT.parents[2]
+        platform, execution = (
+            subprocess.run(["make", "--no-print-directory", "-n", target],
+                           cwd=root, check=True, capture_output=True, text=True, timeout=60).stdout
+            for target in ("test-platform-checks", "test-execution-online-ci-runner")
+        )
+        for command in (
+            "unittest scripts/test/redis-core-http-online_test.py",
+            "unittest scripts/test/develop-notebook-storage-online_test.py",
+            "go test ./internal/api -run '^TestNotebookCatalogCapabilityProbeRequiresBoundedRequest$'",
+            "unittest scripts/ci/check-online-ci-registration_test.py",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(platform.count(command), 1)
+                self.assertNotIn(command, execution)
+        self.assertNotIn("python3 scripts/ci/check-online-ci-registration.py --repository", execution)
+
     def test_owner_syntax_preflight_fails_before_shared_tests_under_parallel_make(self):
         root = SCRIPT.parents[2]
         makefile = root / 'Makefile'
