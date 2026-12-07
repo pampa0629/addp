@@ -81,6 +81,31 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertFalse(MODULE.documentation_only(samples[0] + [path]))
         self.assertFalse(MODULE.documentation_only([]))
 
+    def test_external_format_pr_uses_only_format_platform_checks(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        paths = ["common/format/external/table.go", "docs/spec/addp外部格式插件协议.md"]
+        for rel in paths:
+            path = self.repository / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture\n", encoding="utf-8")
+        subprocess.run(["git", "add", *paths], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "external format"], cwd=self.repository, check=True)
+        output = self.repository / "output"
+        env = {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": base, "ADDP_CI_HEAD": "HEAD",
+               "GITHUB_OUTPUT": str(output)}
+        MODULE.select_platform_scope(self.repository, env)
+        self.assertEqual(f"scope=full\nbase={base}\nplatform_checks=external-format\n", output.read_text())
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base})
+        self.assertEqual(f"scope=full\nbase={base}\nplatform_checks=full\n", output.read_text())
+        for other in ("common/format/external/tenant.go", "common/client/system_format_reader.go",
+                      "system/authorization/manifest.yaml",
+                      "common/go.mod", ".github/workflows/platform-ci.yml"):
+            with self.subTest(other=other):
+                self.assertFalse(MODULE.external_table_format_only(paths + [other]))
+        self.assertFalse(MODULE.external_table_format_only(paths[1:]))
+
     def test_ci_scope_preserves_non_document_paths_renamed_to_documentation(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         folder = self.repository / "docs/plan"
@@ -96,15 +121,15 @@ class ChangedGateTest(unittest.TestCase):
         }
         MODULE.select_platform_scope(self.repository, environment)
         output = Path(environment["GITHUB_OUTPUT"])
-        self.assertEqual(f"scope=documentation\nbase={base}\n", output.read_text())
+        self.assertEqual(f"scope=documentation\nbase={base}\nplatform_checks=documentation\n", output.read_text())
         output.write_text("")
         MODULE.select_platform_scope(self.repository, environment | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base})
-        self.assertEqual(f"scope=documentation\nbase={base}\n", output.read_text())
+        self.assertEqual(f"scope=documentation\nbase={base}\nplatform_checks=documentation\n", output.read_text())
         for event in ("schedule", "workflow_dispatch", "push"):
             with self.subTest(event=event):
                 output.write_text("")
                 MODULE.select_platform_scope(self.repository, environment | {"ADDP_CI_EVENT": event})
-                self.assertEqual("scope=full\nbase=\n", output.read_text())
+                self.assertEqual("scope=full\nbase=\nplatform_checks=full\n", output.read_text())
         subprocess.run(["git", "mv", "sample/backend/go.mod", "docs/plan/旧编译输入.md"],
                        cwd=self.repository, check=True)
         files = MODULE.changed_files(self.repository, base)
@@ -115,7 +140,7 @@ class ChangedGateTest(unittest.TestCase):
                        cwd=self.repository, check=True)
         output.write_text("")
         MODULE.select_platform_scope(self.repository, environment | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base})
-        self.assertEqual(f"scope=full\nbase={base}\n", output.read_text())
+        self.assertEqual(f"scope=full\nbase={base}\nplatform_checks=full\n", output.read_text())
 
     def test_ci_selectors_compare_the_synthetic_merge_to_its_first_parent(self):
         def git(*args):
@@ -168,7 +193,7 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertEqual("", output.read_text())
 
         def check_selection(head, scope, run, images):
-            expectations = (f"scope={scope}\nbase={actual}\n", run, run, images)
+            expectations = (f"scope={scope}\nbase={actual}\nplatform_checks={scope}\n", run, run, images)
             for (name, command), expected in zip(commands.items(), expectations, strict=True):
                 with self.subTest(selector=name, scope=scope):
                     output.write_text("")

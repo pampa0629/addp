@@ -61,6 +61,14 @@ Online聚合只沿Make依赖图串行复用分发／选择／栅格血缘观察�
 
 GeoPython使用现有公开 `ubuntu-24.04` 四CPU Runner（[规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)），不升规格或预算。完整pytest收集集合与串行相同、每例执行一次，NetCDF前置子集仍独立；pytest-xdist只为测试依赖，Worker独立临时目录／动态端口，无共享可变文件或产品服务。`--max-worker-restart=0` 禁崩溃重启，失败／不完整均阻断，不放宽资源／像元／耗时／清理；产品Gunicorn仍单Worker，本地优化与Linux完整Job证据分开。
 
+### PR 合并前的验证范围
+
+只涉及外部表格格式契约、读取器及对应说明的 PR，在 Platform consistency 的原前置检查后运行 `make test-format-documentation`。完整 Go 工作区、产品构建和受影响的实库门禁继续按原选择执行。涉及具体模块接入、权限、迁移、共享依赖或 CI 编排的混合改动执行完整平台一致性；主线 push、夜间及手工检查沿用现有范围。
+
+改动需要在合并前验证时，选择可直接发现该改动引入的回归的最小入口。PR 写明变更输入、消费这些输入的测试及其可发现的故障。增加门禁须说明现有覆盖缺口；同一提交的等效编译、真实服务或行为验证只运行一次。权限、迁移、公共契约与核心业务保留直接验证。其余广覆盖进入已验证实际执行的夜间回归；夜间结果保留固定提交与失败证据。
+
+在申请 Runner 前完成选路，未知或失败的选择须使检查失败。评估改造时记录从 PR 就绪到相关门禁通过的排队和执行、Runner 实跑分钟、重复申请，以及相关检查通过到合入的时长。检查项数量作为诊断数据。
+
 ### Workflow 的职责与变更闭包
 
 Workflow 管触发、选择、Runner／工具链／独占 Service、标准调用、时限／并发、证据和 required check。业务 SQL、夹具、选择表达式、启停和清理留标准入口。自动发现不另建清单，`make test-platform` 核登记。
