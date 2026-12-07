@@ -802,6 +802,7 @@
           "engine_access_delegation": "引擎授权管理委派",
           "engine_descriptor": "引擎描述",
           "transfer_cdc_target": "Transfer CDC 目标",
+          "transfer_cdc_target_connection": "已领取 Transfer CDC 任务的目标连接",
           "transfer_field_connection": "Transfer 字段推荐源表连接",
           "enrollment": "数据保护纳管",
           "entity": "业务实体",
