@@ -702,3 +702,6 @@ other = "Parameter type differs from the operator declaration: {{.Path}}"
 
 ["develop.engine.invalid_id"]
 other = "Invalid engine ID."
+
+[develop.query.trino_source_binding_stale]
+other = "A registered Trino source has changed"

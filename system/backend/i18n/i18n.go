@@ -21,6 +21,7 @@ const (
 	MsgInitialProductionPending                      = "system.engine_access_initial_grant.pending"
 	MsgAdministratorChangeConflict                   = "system.iam.administrator_change_conflict"
 	MsgAuthorizationFactsUnavailable                 = "system.engine_access.authorization_facts_unavailable"
+	MsgTrinoSourceBindingStale                       = "system.engine_access.trino_source_binding_stale"
 	MsgAuthorizationBoundaryChanged                  = "system.engine_access.authorization_boundary_changed"
 	MsgAuthorizationTargetNotFound                   = "system.engine_access.authorization_target_not_found"
 	MsgIndependentGrantConflict                      = "system.engine_access_grant_command_conflict"
