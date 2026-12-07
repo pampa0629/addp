@@ -38,17 +38,40 @@ ENTRY_PARAMETERS = {
     **dict.fromkeys(('spacing_boolean', 'spacing_list', 'spacing_null', 'spacing_string'), 'spacing_metres'),
 }
 
+PROFILE_ENTRY_PARAMETERS = {
+    problem: parameter for problem, parameter in ENTRY_PARAMETERS.items()
+    if problem in fixture.PROFILE_FAILURES
+}
+PROFILE_ENTRY_PARAMETERS.update(unit_missing='elevation_unit', unit_boolean='elevation_unit')
+PROFILE_MESSAGES = {
+    **MESSAGES,
+    'collision_elevation': MESSAGES['collision_value'],
+    'unit_empty': ('DEM 沿线高程剖面须声明高程单位 metre、foot 或 us_survey_foot',
+                   'DEM elevation profiles require elevation_unit metre, foot or us_survey_foot'),
+    'unit_unknown': ('DEM 高程波段单位无法识别或与声明单位不一致',
+                     'DEM band elevation unit is unknown or conflicts with elevation_unit'),
+    'unit_scale': ('DEM 高程波段须先显式应用 scale/offset',
+                   'DEM encoded scale/offset must be applied before terrain analysis'),
+}
+PROFILE_MESSAGES.update(unit_alias=PROFILE_MESSAGES['unit_empty'], unit_conflict=PROFILE_MESSAGES['unit_unknown'],
+                        unit_offset=PROFILE_MESSAGES['unit_scale'])
+
+
 class DiagnosticClient(base.DiagnosticClient):
     diagnostic_name = 'raster-sample-lines-submission-error.json'
     diagnostic_schema = 'addp.raster-sample-lines-submission-diagnostic/v1'
 
-def case_inputs(name):return [fixture.CASES[name][1],fixture.CASES[name][0]]
-def definition(sources,parent,name,*,invalid=None,language='zh-cn'):
- if name not in fixture.CASES or invalid not in(None,*FAILURES)or language not in('zh-cn','en')or(invalid and name!='cell.gpkg'):raise SuiteError('unknown exact line sampling case')
- raster,vector,mode,method,spacing=fixture.CASES[name]
- if invalid in('different_crs','geographic','point','polygon','multiline','zero_line','z_line','collision_distance','collision_value','collision_status'):vector=invalid.replace('_','-')+'.gpkg'
+def case_inputs(name, scope=fixture.LINE_SCOPE):return [scope.CASES[name][1],scope.CASES[name][0]]
+def definition(sources,parent,name,*,invalid=None,language='zh-cn',scope=fixture.LINE_SCOPE):
+ profile = scope is fixture.PROFILE_SCOPE
+ failures = fixture.PROFILE_FAILURES if profile else FAILURES
+ if name not in scope.CASES or invalid not in(None,*failures)or language not in('zh-cn','en')or(invalid and name!='cell.gpkg'):raise SuiteError('unknown exact line sampling case')
+ raster,vector,mode,method,spacing=scope.CASES[name]
+ if invalid in('different_crs','geographic','point','polygon','multiline','zero_line','z_line','collision_distance','collision_value','collision_elevation','collision_status'):vector=invalid.replace('_','-')+'.gpkg'
  if invalid=='geographic':raster='geographic.tif'
  if invalid=='id_duplicate':vector='duplicate.gpkg'
+ if profile and invalid in ('unit_unknown','unit_scale','unit_offset'):
+  raster = 'profile-'+invalid[5:]+'.tif'
  tasks=[{'id':'values','operator':'raster_load','depends_on':[],'params':{'locator':sources[raster]}},{'id':'lines','operator':'load','depends_on':[],'params':{'locator':sources[vector]}}]
  params={'input_raster':{'$ref':'values'},'input_gdf':{'$ref':'lines'},'band':2,'id_field':'source_row','spacing_metres':spacing,'method':method}
  if invalid and invalid.startswith('band_'):params['band']={'zero':0,'high':99,'boolean':True,'string':'2','null':None}[invalid[5:]]
@@ -58,12 +81,17 @@ def definition(sources,parent,name,*,invalid=None,language='zh-cn'):
  if invalid and invalid.startswith('spacing_'):params['spacing_metres']={'zero':0,'negative':-1,'boolean':True,'string':'1','null':None,'list':[1]}[invalid[8:]]
  if invalid=='id_geometry':params['id_field']='shape'
  if invalid in('id_null','id_unknown'):params['id_field']=None if invalid=='id_null'else'absent'
- tasks.append({'id':'sample','operator':'raster_sample_lines','depends_on':['values','lines'],'params':params})
+ if profile:
+  if method is None:params.pop('method')
+  if invalid!='unit_missing':
+   params['elevation_unit']={'unit_boolean':True,'unit_empty':'','unit_alias':'ft',
+                              'unit_conflict':'foot'}.get(invalid,mode)
+ tasks.append({'id':'sample','operator':'raster_elevation_profile' if profile else 'raster_sample_lines','depends_on':['values','lines'],'params':params})
  tasks.append({'id':'save','operator':'save','depends_on':['sample'],'params':{'input_df':{'$ref':'sample'},'target_parent_locator':parent,'target_name':f'failed-{invalid}-{language}.gpkg'if invalid else name,'mode':'fail'}})
  return {'tasks':tasks}
 
-def expected_lineage(sources,name,target):
- inputs=[{'port':'input.'+role,'locator':sources[source]}for role,source in zip(('lines','values'),case_inputs(name))]
+def expected_lineage(sources,name,target,scope=fixture.LINE_SCOPE):
+ inputs=[{'port':'input.'+role,'locator':sources[source]}for role,source in zip(('lines','values'),case_inputs(name,scope))]
  return {'schema_version':'addp.lineage-facts/v1','inputs':inputs,'outputs':[{'port':'output.save','locator':target,'write_mode':'create'}],
  'operations':[{'kind':'derive','operator':'save','input_ports':[v['port']for v in inputs],'output_ports':['output.save']}]}
 
@@ -75,7 +103,7 @@ def validate_preview(preview,expected,name):
   try:fixture.validate_properties(obj(feature.get('properties'),'properties'),wanted['properties'],name)
   except fixture.FixtureError as error:raise SuiteError(str(error))from error
 
-def check_physical(value, sources, previous, anchor, names):
+def check_physical(value, sources, previous, anchor, names, scope=fixture.LINE_SCOPE):
     if (value.get('runtime_workspaces_removed') is not True or value.get('publication_staging_empty') is not True
         or type(value.get('runtime_business_mounts')) is not int or value['runtime_business_mounts'] != 0
         or value.get('full_source_pixels_verified') is not True or value.get('full_source_vectors_verified') is not True
@@ -84,27 +112,27 @@ def check_physical(value, sources, previous, anchor, names):
         or set(obj(value.get('targets'), 'physical targets')) != set(names)):
         raise SuiteError('complete source/GeoPackage/count/cache/cleanup evidence differs')
     cache=obj(value.get('archived_oracle'),'original frozen oracle')
-    if set(cache)!={fixture.ORACLE}or cache[fixture.ORACLE].get('sha256')!=anchor or cache[fixture.ORACLE].get('path')!='raster-sample-lines-oracle/'+fixture.ORACLE or type(cache[fixture.ORACLE].get('size_bytes'))is not int or cache[fixture.ORACLE]['size_bytes']<=0:raise SuiteError('frozen oracle archive differs')
+    if set(cache)!={scope.ORACLE}or cache[scope.ORACLE].get('sha256')!=anchor or cache[scope.ORACLE].get('path')!=scope.PREFIX+'-oracle/'+scope.ORACLE or type(cache[scope.ORACLE].get('size_bytes'))is not int or cache[scope.ORACLE]['size_bytes']<=0:raise SuiteError('frozen oracle archive differs')
     archives = obj(value.get('archived_gpkgs'), 'original GeoPackages')
-    if set(archives) != set(names) or set(obj(value.get('archived_sources'), 'original sources')) != set(fixture.SOURCES): raise SuiteError('archive inventory differs')
+    if set(archives) != set(names) or set(obj(value.get('archived_sources'), 'original sources')) != set(scope.SOURCES): raise SuiteError('archive inventory differs')
     for source, fact in sources.items():
         if (type(fact.get('size_bytes')) is not int or fact['size_bytes'] <= 0 or not isinstance(fact.get('sha256'), str)
-            or not re.fullmatch('[0-9a-f]{64}', fact['sha256']) or value['archived_sources'][source] != {'path': 'raster-sample-lines-sources/'+source, **fact}): raise SuiteError('original source hash/size differs')
+            or not re.fullmatch('[0-9a-f]{64}', fact['sha256']) or value['archived_sources'][source] != {'path': scope.PREFIX+'-sources/'+source, **fact}): raise SuiteError('original source hash/size differs')
     for name, fact in value['targets'].items():
         storage_ids = fact.get('storage_fids')
         storage_column = fact.get('storage_fid_column')
         if (fact.get('independent_storage_fid_verified') is not True
             or not isinstance(storage_column,str) or not storage_column
-            or storage_column.casefold() in {field.casefold() for field,_ in fixture.schema(name)}
+            or storage_column.casefold() in {field.casefold() for field,_ in fixture.schema(name,scope)}
             or not isinstance(storage_ids,list) or any(type(identifier) is not int for identifier in storage_ids)
             or len(set(storage_ids)) != fact.get('feature_count') or len(storage_ids) != fact.get('feature_count')):
             raise SuiteError('independent unique storage FID proof differs')
-        if (fact.get('complete_geometry_attributes_statistics_verified') is not True or fact.get('schema')!=[list(v) for v in fixture.schema(name)]
-            or fact.get('crs')!='EPSG:'+str(fixture.vector_crs(fixture.CASES[name][1])) or not isinstance(fact.get('layer_name'),str) or not fact['layer_name']
+        if (fact.get('complete_geometry_attributes_statistics_verified') is not True or fact.get('schema')!=[list(v) for v in fixture.schema(name,scope)]
+            or fact.get('crs')!='EPSG:'+str(fixture.vector_crs(scope.CASES[name][1])) or not isinstance(fact.get('layer_name'),str) or not fact['layer_name']
             or type(fact.get('feature_count')) is not int or fact['feature_count']<0
             or type(fact.get('size_bytes')) is not int or fact['size_bytes']<=0
             or not isinstance(fact.get('sha256'),str) or not re.fullmatch('[0-9a-f]{64}',fact['sha256'])
-            or archives[name]!={'path':'raster-sample-lines-gpkgs/'+name,**{k:fact[k] for k in ('size_bytes','sha256')}}):raise SuiteError('full GeoPackage schema/size/hash/archive proof differs')
+            or archives[name]!={'path':scope.PREFIX+'-gpkgs/'+name,**{k:fact[k] for k in ('size_bytes','sha256')}}):raise SuiteError('full GeoPackage schema/size/hash/archive proof differs')
         if name in previous and fact!=previous[name]:raise SuiteError('previous complete GeoPackage changed')
 
 def validate_item(item,fact,name,expected_rows):
@@ -116,7 +144,7 @@ def fixture_call(repository, env, action, names, timeout):
     if action not in ('oracle', 'verify', 'cleanup-oracle'): raise SuiteError('unknown oracle action')
     result = subprocess.run([sys.executable, 'business/scripts/online-raster-sample-lines-fixture.py', action, *names],
                             cwd=repository, env=dict(env), capture_output=True, text=True, timeout=min(150, timeout))
-    if result.returncode: raise SuiteError('independent point sampling GeoPackage verification failed: '+result.stderr[-1000:])
+    if result.returncode: raise SuiteError('independent line sampling GeoPackage verification failed: '+result.stderr[-1000:])
     return obj(json.loads(result.stdout), 'point sampling physical evidence')
 
 def current(execution, identity, identifier, dag, runtime, language, status):
@@ -142,9 +170,18 @@ LINE_NODE_GROUPS = {
 
 
 def node_diagnostic(problem, dag):
+    operator_id = next(task['operator'] for task in dag['tasks'] if task['id'] == 'sample')
+    groups = LINE_NODE_GROUPS
+    if operator_id == 'raster_elevation_profile':
+        groups = {**groups,
+            'operator_raster_profile_unit': ('elevation_unit', {'unit_empty','unit_alias'}),
+            'operator_raster_profile_unit_conflict': ('elevation_unit', {'unit_unknown','unit_conflict'}),
+            'operator_raster_profile_scale': ('input_raster', {'unit_scale','unit_offset'}),
+            'operator_raster_line_sample_columns': ('input_gdf', {'collision_distance','collision_elevation','collision_status'}),
+        }
     node_index, = (index for index, task in enumerate(dag['tasks'], 1) if task['id'] == 'sample')
-    (reason, parameter), = ((code, key) for code, (key, problems) in LINE_NODE_GROUPS.items() if problem in problems)
-    operator = {'operator_id': 'raster_sample_lines', 'node_index': node_index}
+    (reason, parameter), = ((code, key) for code, (key, problems) in groups.items() if problem in problems)
+    operator = {'operator_id': operator_id, 'node_index': node_index}
     if parameter:
         operator['parameter'] = parameter
     return {'schema_version': 'addp.execution-failure/v3', 'stage': 'execution',
@@ -153,7 +190,13 @@ def node_diagnostic(problem, dag):
 
 def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_reader=lineage.read_current,
                  *, failed_reader=lineage.read_failed_execution,
-                 inventory_reader=lineage.check_execution_inventory):
+                 inventory_reader=lineage.check_execution_inventory, scope=fixture.LINE_SCOPE):
+    profile = scope is fixture.PROFILE_SCOPE
+    failures_to_run = fixture.PROFILE_FAILURES if profile else FAILURES
+    entry_parameters = PROFILE_ENTRY_PARAMETERS if profile else ENTRY_PARAMETERS
+    messages = PROFILE_MESSAGES if profile else MESSAGES
+    prefix = scope.PREFIX
+    env_prefix = 'ADDP_ONLINE_'+prefix.upper().replace('-','_')
     env = dict(env); started = time.monotonic(); budget = float(env.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '600'))
     if not math.isfinite(budget) or budget != 600: raise SuiteError('line sampling business budget must be exactly 600 seconds')
     source_expiry = (datetime.now(timezone.utc) + timedelta(seconds=budget)).replace(microsecond=0)
@@ -167,7 +210,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         return left
     client = BudgetClient(client, remaining); directory = Path(env['ADDP_ONLINE_ARTIFACT_DIR']); directory.mkdir(parents=True, exist_ok=True)
     stages = []; primary = cleanup_error = report = publication = None
-    terminal_dir = directory/'raster-sample-lines-terminal-responses'
+    terminal_dir = directory/(prefix+'-terminal-responses')
     terminal_dir.mkdir()
     terminal_evidence = {}
 
@@ -185,19 +228,19 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         return response.payload
 
     def progress(status):
-        (directory/'raster-sample-lines-progress.json').write_bytes(encoded({'suite': SUITE, 'result': status,
+        (directory/(prefix+'-progress.json')).write_bytes(encoded({'suite': scope.SUITE, 'result': status,
             'budget_ms': 600000, 'elapsed_ms': round((time.monotonic()-started)*1000), 'stages': stages}))
     try:
         tenant = positive(env['ADDP_ONLINE_TEST_TENANT_ID'], 'tenant')
         if tenant <= 1: raise SuiteError('line sampling acceptance forbids default tenant')
         identity = raster.validate_identity(client, tenant, required_permissions=raster.EDITOR_PERMISSIONS)
-        engine = positive(env['ADDP_ONLINE_RASTER_SAMPLE_LINES_NFS_ENGINE_ID'], 'NFS engine')
-        scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in fixture.SOURCES}
+        engine = positive(env[env_prefix+'_NFS_ENGINE_ID'], 'NFS engine')
+        scopes = {name: f'addp://engine/{engine}/path/{name}?type=file' for name in scope.SOURCES}
         principal = int(identity['principal_id'])
-        publication = sampling.SamplingFilePublication(env, client, tenant, principal, engine, directory, remaining, cleanup_remaining, fixture)
+        publication = sampling.SamplingFilePublication(env, client, tenant, principal, engine, directory, remaining, cleanup_remaining, scope)
         scan = publication.prepare(scopes, expires_at=source_expiry)
-        items = {name: support.find_fixture_item(client, engine, name, 'line sampling source') for name in fixture.SOURCES}
-        sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in fixture.SOURCES}
+        items = {name: support.find_fixture_item(client, engine, name, 'line sampling source') for name in scope.SOURCES}
+        sources = {name: scopes[name]+f'&item_id={items[name]["id"]}' for name in scope.SOURCES}
         source_scan_identity = base.validate_scan(raster.wait_execution(publication.issuer, 'meta', scan, remaining()), scan, None, tenant, int(publication.grants.operator), engine)
         source_snapshots = {name: publication.meta_snapshot(item['id'], name, 'basic') for name, item in items.items()}
         before = {name: visible for name, (visible, _) in source_snapshots.items()}
@@ -210,25 +253,25 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         runtime = positive(selected[0].get('id'), 'Runtime'); parent = f'addp://engine/{engine}/path/outputs?type=directory'
         baseline = physical_runner(repository, env, 'oracle', [], remaining()); remaining()
         anchor = baseline.get('oracle_sha256'); expected = obj(baseline.get('expectations'), 'independent expectations')
-        if set(expected) != set(fixture.CASES) or not isinstance(anchor, str) or not re.fullmatch('[0-9a-f]{64}', anchor): raise SuiteError('sixteen frozen independent expectations required')
-        expected = copy.deepcopy(expected); env['ADDP_ONLINE_RASTER_SAMPLE_LINES_ORACLE_SHA256'] = anchor
-        immutable(directory/'raster-sample-lines-expectations.json', encoded(expected))
-        check_physical(baseline, baseline.get('sources'), {}, anchor, [])
-        for name in fixture.SOURCES:
+        if set(expected) != set(scope.CASES) or not isinstance(anchor, str) or not re.fullmatch('[0-9a-f]{64}', anchor): raise SuiteError('sixteen frozen independent expectations required')
+        expected = copy.deepcopy(expected); env[env_prefix+'_ORACLE_SHA256'] = anchor
+        immutable(directory/(prefix+'-expectations.json'), encoded(expected))
+        check_physical(baseline, baseline.get('sources'), {}, anchor, [], scope)
+        for name in scope.SOURCES:
             if source_facts_before[name]['size_bytes'] != baseline['sources'][name]['size_bytes']:
                 raise SuiteError(f'physical/Meta source size differs for {name}')
         publication.check_scan_inventory([scan], [], 'unexpected source initialization scan')
         physical_calls, full_checks = 1, 0; cases, failures, names, scans, previous = [], [], [], [], {}
-        for index, name in enumerate(fixture.CASES, 1):
+        for index, name in enumerate(scope.CASES, 1):
             stages.append({'case': name, 'status': 'running'}); progress('running')
-            language = 'zh-cn' if index % 2 else 'en'; dag = definition(sources, parent, name); target = parent.replace('/outputs?type=directory', '/outputs/'+name+'?type=file')
+            language = 'zh-cn' if index % 2 else 'en'; dag = definition(sources, parent, name, scope=scope); target = parent.replace('/outputs?type=directory', '/outputs/'+name+'?type=file')
             identifier = raster.submit(SubmittedLanguageClient(client, language), runtime, dag, execution_timeout=min(180, max(1, int(remaining()))))
             publication.approve(identifier, 'outputs/'+name)
             label = f'success-{index:02d}'
             execution = wait_with_evidence(identifier, label, 'success')
             current(execution, identity, identifier, dag, runtime, language, 'success')
-            wanted = expected_lineage(sources, name, target)
-            evidence = lineage.collect(env, SUITE, identifier, name, wanted, execution, tenant, int(identity['principal_id']), dag, lineage_reader); remaining()
+            wanted = expected_lineage(sources, name, target, scope)
+            evidence = lineage.collect(env, scope.SUITE, identifier, name, wanted, execution, tenant, int(identity['principal_id']), dag, lineage_reader); remaining()
             facts = sampling.validate_publication(execution, engine, name, target)
             lineage.validate(facts, wanted, public=True)
             proof = publication.produced(identifier, 'outputs/'+name)
@@ -243,7 +286,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
             readonly.actor(monitor, identity, 'develop')
             if monitor.get('execution_id') != identifier or 'tenant_id' in monitor or monitor.get('status') != 'success' or obj(monitor.get('metadata'), 'metadata').get('lineage_facts') != facts: raise SuiteError('Monitor current output lineage differs')
             names.append(name); native = physical_runner(repository, env, 'verify', names, remaining()); remaining()
-            check_physical(native, baseline['sources'], previous, anchor, names); previous = copy.deepcopy(native['targets'])
+            check_physical(native, baseline['sources'], previous, anchor, names, scope); previous = copy.deepcopy(native['targets'])
             physical_calls += 1; full_checks += len(names)
             item0 = support.find_fixture_item(client, engine, 'outputs/'+name, 'GeoPackage')
             item, item_facts = publication.meta_snapshot(item0['id'], 'outputs/'+name, 'basic')
@@ -269,20 +312,24 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
             case['size_evidence'] = validate_item(item_facts, case['physical'], name, expected[name])
             immutable(directory/('target-'+name+'-public-before.json'), encoded(item))
             immutable(directory/('target-'+name+'-meta-before.json'), encoded(item_facts))
-            case['lineage'] = [raster.wait_lineage(client, items[name]['id'], case['target_item_id'], case['execution_id'], remaining()) for name in case_inputs(case['name'])]
+            case['lineage'] = [raster.wait_lineage(client, items[name]['id'], case['target_item_id'], case['execution_id'], remaining()) for name in case_inputs(case['name'],scope)]
         preparation_scans = [scan, enriched]
         publication.check_scan_inventory(preparation_scans, scans, 'unexpected automatic scan inventory')
         edges = {name: source_edges(client, item['id']) for name, item in items.items()}
         known_executions = [case['execution_id'] for case in cases]
-        for problem in FAILURES:
+        for problem in failures_to_run:
             for language in ('zh-cn', 'en'):
                 stages.append({'problem': problem, 'language': language, 'status': 'running'}); progress('running')
-                dag = definition(sources, parent, 'cell.gpkg', invalid=problem, language=language)
+                dag = definition(sources, parent, 'cell.gpkg', invalid=problem, language=language, scope=scope)
                 failure = {'problem': problem, 'language': language, 'no_publication_or_scan_or_lineage': True}
-                parameter = ENTRY_PARAMETERS.get(problem)
+                parameter = entry_parameters.get(problem)
                 if parameter is not None:
+                    issue = {}
+                    if problem == 'unit_missing':
+                        issue = {'issue_code': 'required_parameter_missing',
+                                 'issue_message': '算子 raster_elevation_profile 缺少必填公开参数: elevation_unit'}
                     raw = base.reject_workflow_parameter(
-                        client, runtime, dag, 'sample', parameter, language, min(180, max(1, int(remaining())))
+                        client, runtime, dag, 'sample', parameter, language, min(180, max(1, int(remaining()))), **issue
                     )
                     inventory_reader(env, tenant, known_executions)
                     remaining()
@@ -301,7 +348,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
                     if (details.get('category') != 'execution_failed' or details.get('code') != 'develop.workflow.invalid_params'
                         or details.get('diagnostic') != diagnostic):
                         raise SuiteError('wrong exact failure task/cause')
-                    cause = MESSAGES[problem][language == 'en']
+                    cause = messages[problem][language == 'en']
                     failed_identity = failed_reader(env, identifier, tenant, principal, dag, expected_message=cause)
                     if failed_identity.get('localized_message_matches') is not True:
                         raise SuiteError('stored sample node message differs from its submitted language')
@@ -317,7 +364,7 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
                                    diagnostic=diagnostic, exact_cause=cause, internal_execution_identity=failed_identity)
                 publication.check_scan_inventory(preparation_scans, scans, 'failed execution added scan')
                 if any(source_edges(client, item['id']) != edges[name] for name, item in items.items()): raise SuiteError('failed execution added derived lineage')
-                native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names)
+                native = physical_runner(repository, env, 'verify', names, remaining()); remaining(); check_physical(native, baseline['sources'], previous, anchor, names, scope)
                 physical_calls += 1; full_checks += len(names)
                 if parameter is None:
                     full_name = publication.unresolved[identifier]
@@ -328,11 +375,19 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
                 stages[-1]['status'] = 'passed'; progress('running')
         inventory_reader(env, tenant, known_executions)
         remaining()
-        if sum(failure['rejection_stage'] == 'develop_entry' for failure in failures) != 18:
+        if profile:
+            if expected['cell.gpkg'] != expected['default-cell.gpkg']:
+                raise SuiteError('default cell oracle differs from explicit cell')
+            if native['targets']['cell.gpkg']['profile_segments'] != native['targets']['default-cell.gpkg']['profile_segments']:
+                raise SuiteError('default cell physical profile segments differ')
+            if (len(cases), len(failures), full_checks, physical_calls, len(terminal_evidence)) != (16,52,968,69,104):
+                raise SuiteError('all 16 profile saves, 52 failures, 968 full checks, 69 physical calls and 104 terminal responses required')
+        else:
+            if len(cases) != 16 or len(failures) != 56 or full_checks != 1032 or physical_calls != 73: raise SuiteError('all 16 successes, 56 failures, 1032 GeoPackage checks and 73 physical calls required')
+            if len(terminal_evidence) != 108:
+                raise SuiteError('108 original Develop and Monitor terminal responses required')
+        if sum(failure['rejection_stage'] == 'develop_entry' for failure in failures) != (16 if profile else 18):
             raise SuiteError('exact Develop entry rejection count differs')
-        if len(cases) != 16 or len(failures) != 56 or full_checks != 1032 or physical_calls != 73: raise SuiteError('all 16 successes, 56 failures, 1032 GeoPackage checks and 73 physical calls required')
-        if len(terminal_evidence) != 108:
-            raise SuiteError('108 original Develop and Monitor terminal responses required')
         targets_after = {case['target_item_id']: publication.meta_snapshot(case['target_item_id'], 'outputs/'+case['name'], 'deep')
                          for case in cases}
         immutable(directory/'target-public-after.json', encoded({key: visible for key, (visible, _) in targets_after.items()}))
@@ -344,9 +399,9 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
         immutable(directory/'source-meta-facts-after.json', encoded({name: facts for name, (_, facts) in sources_after.items()}))
         if sources_after != source_snapshots:
             raise SuiteError('source metadata changed')
-        lineage.verify_archive(env, SUITE, cases); remaining()
-        immutable(directory/'raster-sample-lines-expectations.json', encoded(expected))
-        report = {'schema_version': 'addp.'+SUITE+'/v1', 'suite': SUITE, 'result': 'passed', 'identity': identity,
+        lineage.verify_archive(env, scope.SUITE, cases); remaining()
+        immutable(directory/(prefix+'-expectations.json'), encoded(expected))
+        report = {'schema_version': 'addp.'+scope.SUITE+'/v1', 'suite': scope.SUITE, 'result': 'passed', 'identity': identity,
                   'run_id': env['ADDP_ONLINE_TEST_RUN_ID'], 'sources': sources, 'runtime_engine_id': runtime,
                   'source_scan_execution_id': scan, 'source_scan_identity': source_scan_identity, 'target_enrichment_scan': enriched_identity,
                   'cases': cases, 'failed_parameters': failures, 'full_target_checks': full_checks, 'physical_verification_calls': physical_calls,
@@ -379,8 +434,15 @@ def run_scenario(repository, env, client, physical_runner=fixture_call, lineage_
 
 def main():
     env = dict(os.environ)
-    report = run_scenario(Path(__file__).resolve().parents[2], env, DiagnosticClient(env['GATEWAY_URL'], env['ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'], 30, env['ADDP_ONLINE_ARTIFACT_DIR']))
-    (Path(env['ADDP_ONLINE_ARTIFACT_DIR'])/'raster-sample-lines-persistence.json').write_bytes(encoded(report)); print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    scope = fixture.PROFILE_SCOPE if sys.argv[1:] == ['--elevation-profile'] else fixture.LINE_SCOPE
+    if env['ONLINE_SUITE'] != scope.SUITE:
+        raise SuiteError('dispatched suite differs from line sampling fixture scope')
+    client = DiagnosticClient(env['GATEWAY_URL'], env['ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'], 30, env['ADDP_ONLINE_ARTIFACT_DIR'])
+    if scope is fixture.PROFILE_SCOPE:
+        client.diagnostic_name = scope.PREFIX+'-submission-error.json'
+        client.diagnostic_schema = 'addp.'+scope.PREFIX+'-submission-diagnostic/v1'
+    report = run_scenario(Path(__file__).resolve().parents[2], env, client, scope=scope)
+    (Path(env['ADDP_ONLINE_ARTIFACT_DIR'])/(scope.SUITE+'.json')).write_bytes(encoded(report)); print(json.dumps(report, ensure_ascii=False, sort_keys=True))
 
 if __name__ == '__main__':
     try: main()

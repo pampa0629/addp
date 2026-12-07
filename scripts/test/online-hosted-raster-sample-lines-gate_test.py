@@ -1,4 +1,6 @@
 import importlib
+from pathlib import Path
+import shutil
 base=importlib.import_module('scripts.test.online-hosted-raster-contour-gate_test')
 
 class HostedApprovedHostedGateTest(base.HostedContourGateTest):
@@ -8,9 +10,10 @@ class HostedApprovedHostedGateTest(base.HostedContourGateTest):
 
     def setUp(self):
         super().setUp()
-        fixture=self.host.repository/'business/scripts/online-raster-sample-lines-fixture.py'
-        fixture.write_text(fixture.read_text().replace("root/'sample-lines-","root/'raster-sample-lines-"))
-        make=self.host.bin/'make';make.write_text(make.read_text().replace('ADDP_ONLINE_SAMPLE_LINES_','ADDP_ONLINE_RASTER_SAMPLE_LINES_'))
+        fixture=self.host.repository/f'business/scripts/online-raster-{self.prefix}-fixture.py'
+        fixture.write_text(fixture.read_text().replace(f"root/'{self.prefix}-",f"root/'raster-{self.prefix}-"))
+        make=self.host.bin/'make';make.write_text(make.read_text().replace('ADDP_ONLINE_'+self.prefix.upper().replace('-','_')+'_',
+            'ADDP_ONLINE_RASTER_'+self.prefix.upper().replace('-','_')+'_'))
         self.host._write_repository_script('scripts/utils/online_raster_lineage.py', """
             import os,sys
             assert sys.argv[1:]==['prepare']
@@ -44,3 +47,18 @@ class HostedApprovedHostedGateTest(base.HostedContourGateTest):
         except subprocess.TimeoutExpired as error:
             trace=self.host.trace.read_text()if self.host.trace.exists()else'missing lifecycle trace'
             self.fail('Hosted simulation timed out at unchanged 60s limit: '+trace)
+
+
+class HostedElevationProfileGateTest(HostedApprovedHostedGateTest):
+    prefix = 'elevation-profile'
+
+    def setUp(self):
+        super().setUp()
+        repository = self.host.repository
+        (repository/'business/scripts/online-raster-elevation-profile-fixture.py').rename(
+            repository/'business/scripts/online-raster-sample-lines-fixture.py')
+        gate = 'online-hosted-raster-sample-lines-gate.sh'
+        shutil.copy2(Path(__file__).with_name(gate),repository/'scripts/test'/gate)
+        import subprocess
+        subprocess.run(['git','add','.'],cwd=repository,check=True)
+        subprocess.run(['git','commit','-qm','same-source profile Hosted lifecycle'],cwd=repository,check=True)

@@ -99,27 +99,29 @@ def test_archive_existing_bytes_are_not_repaired_or_overwritten(complete_sources
  with pytest.raises(f.FixtureError):f.archive_files(root/'outputs',tmp_path,list(f.CASES),files,f.PREFIX+'-gpkgs')
  assert p.read_bytes()==changed
 
-def test_worker_stdin_frozen_source_run_scope_poison_and_cleanup(tmp_path):
+@pytest.mark.parametrize('scope', [f.LINE_SCOPE, f.PROFILE_SCOPE], ids=['line-sampling','elevation-profile'])
+def test_worker_stdin_frozen_source_run_scope_poison_and_cleanup(tmp_path,scope):
  script=Path(f.__file__).read_text();sha=hashlib.sha256(script.encode()).hexdigest()
- scratch=tmp_path.resolve();root=scratch/('addp-'+f.PREFIX+'-owned')
- root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text(f.PREFIX+'-123-1')
+ scratch=tmp_path.resolve();root=scratch/('addp-'+scope.PREFIX+'-owned')
+ root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text(scope.PREFIX+'-123-1')
  env={**os.environ,'TMPDIR':str(scratch)}
- def call(action,*names):return subprocess.run([sys.executable,'-','--worker',action,str(root),*names],input=script.encode(),cwd=tmp_path,env=env,capture_output=True)
+ mode = ['--elevation-profile'] if scope is f.PROFILE_SCOPE else []
+ def call(action,*names):return subprocess.run([sys.executable,'-','--worker',action,str(root),*mode,*names],input=script.encode(),cwd=tmp_path,env=env,capture_output=True)
  seeded=call('seed');assert seeded.returncode==0,seeded.stderr
  baseline=call('oracle',sha);assert baseline.returncode==0,baseline.stderr;anchor=json.loads(baseline.stdout)['oracle_sha256']
  assert call('verify',anchor,sha).returncode==0
- original = f.archive_files(root, tmp_path, [f.ORACLE], {}, f.PREFIX + '-oracle')[f.ORACLE]
+ original = f.archive_files(root, tmp_path, [scope.ORACLE], {}, scope.PREFIX + '-oracle')[scope.ORACLE]
  assert all(not part.startswith('.') for part in Path(original['path']).parts)
  assert original['sha256'] == anchor
- assert (tmp_path / original['path']).read_bytes() == (root / f.ORACLE).read_bytes()
+ assert (tmp_path / original['path']).read_bytes() == (root / scope.ORACLE).read_bytes()
  residual=scratch/'addp-raster-execution-leftover';residual.mkdir()
  failure=call('verify',anchor,sha)
  assert failure.returncode==1 and b'Runtime execution workspace residual' in failure.stderr
  residual.rmdir()
  assert call('verify',anchor,'b'*64).returncode!=0
- (root/'.addp-online-owner').write_text(f.PREFIX+'-124-1');assert call('verify',anchor,sha).returncode!=0;(root/'.addp-online-owner').write_text(f.PREFIX+'-123-1')
- (root/f.ORACLE).chmod(0o644);assert call('verify',anchor,sha).returncode!=0
- (root/f.ORACLE).write_bytes(b'{}');assert call('verify',anchor,sha).returncode!=0
+ (root/'.addp-online-owner').write_text(scope.PREFIX+'-124-1');assert call('verify',anchor,sha).returncode!=0;(root/'.addp-online-owner').write_text(scope.PREFIX+'-123-1')
+ (root/scope.ORACLE).chmod(0o644);assert call('verify',anchor,sha).returncode!=0
+ (root/scope.ORACLE).write_bytes(b'{}');assert call('verify',anchor,sha).returncode!=0
  assert json.loads(call('cleanup-oracle').stdout)['oracle_cache_removed']is True
 
 def test_oracle_is_independent_of_product_computation_and_readers(monkeypatch):
@@ -128,3 +130,105 @@ def test_oracle_is_independent_of_product_computation_and_readers(monkeypatch):
  for name in('raster_sample_lines','_blocks','_open','_vector_zone_blocks','_sample_point_groups'):
   if hasattr(c,name):monkeypatch.setattr(c,name,forbidden)
  assert set(f.oracle())==set(f.CASES)
+
+
+@pytest.fixture(scope='module')
+def elevation_profile_sources(tmp_path_factory):
+    root = tmp_path_factory.mktemp('elevation-profile')
+    (root/'outputs').mkdir()
+    (root/'.addp-online-owner').write_text(f.PROFILE_PREFIX+'-123-1')
+    scope = f.PROFILE_SCOPE
+    initial = f.seed(root, scope)
+    expected = f.oracle(scope)
+    (root/scope.ORACLE).write_bytes(f.encoded(expected))
+    previews = {}
+    sources = {name: name for name in scope.SOURCES}
+    for name in scope.CASES:
+        dag = m.definition(sources, 'parent', name, scope=scope)
+        localize(dag, root, root/'outputs'/name)
+        result = execute_workflow(dag)
+        assert result['status'] == 'success', result
+        previews[name] = json.loads(result['final_result'])
+        proof = f.verify(root, list(previews), expected, scope)
+        assert proof['sources'] == initial['sources'] and proof['full_gpkg_checks'] == len(previews)
+    return root, initial, expected, previews
+
+
+def test_elevation_profile_complete_gpkg_archive_and_gap_segments(elevation_profile_sources, tmp_path):
+    root, initial, expected, previews = elevation_profile_sources
+    scope = f.PROFILE_SCOPE
+    observed = f.verify(root, list(scope.CASES), expected, scope)
+    assert observed['full_gpkg_checks'] == 16 and observed['sources'] == initial['sources']
+    assert observed['targets']['cell.gpkg']['profile_segments'] == [
+        [[1, 2.], [1, 4.]], [[1, 8.], [1, 10.], [1, 12.], [1, 14.]]
+    ]
+    assert observed['targets']['default-cell.gpkg']['profile_segments'] == observed['targets']['cell.gpkg']['profile_segments']
+    assert observed['targets']['all-invalid.gpkg']['profile_segments'] == []
+    assert observed['targets']['empty.gpkg']['feature_count'] == 0
+    assert observed['targets']['business-fid.gpkg']['storage_fid_column'].casefold() != 'fid'
+    for name in ('nodata-gap.gpkg', 'mask-gap.gpkg', 'alpha-gap.gpkg'):
+        rows = [row['properties'] for row in expected[name]]
+        assert [row['sample_status'] for row in rows[:5]] == ['outside','ok','ok','nodata','ok']
+        assert [row['elevation_m'] for row in rows[:5]] == [None,-12.,0.,None,30.]
+    supports = [row['properties'] for row in expected['bilinear-gap.gpkg']]
+    assert [row['sample_status'] for row in supports[:5]] == ['ok','nodata','nodata','ok','ok']
+    assert supports[6]['elevation_m'] == 0.
+    archives = f.archive_files(root/'outputs', tmp_path, list(scope.CASES), {}, scope.PREFIX+'-gpkgs')
+    assert len(archives) == 16
+    for name in scope.CASES:
+        m.validate_preview(previews[name], expected[name], name)
+        raw = (root/'outputs'/name).read_bytes()
+        assert (tmp_path/archives[name]['path']).read_bytes() == raw
+        assert (archives[name]['size_bytes'], archives[name]['sha256']) == (len(raw), hashlib.sha256(raw).hexdigest())
+
+
+@pytest.mark.parametrize('problem', [problem for problem in f.PROFILE_FAILURES if problem not in m.PROFILE_ENTRY_PARAMETERS])
+@pytest.mark.parametrize('language', ['zh-cn','en'])
+def test_elevation_profile_exact_bilingual_node_rejections(elevation_profile_sources, tmp_path, monkeypatch,
+                                                         problem, language):
+    import workflow_engine
+    root, initial, expected, _ = elevation_profile_sources
+    scope = f.PROFILE_SCOPE
+    dag = m.definition({name: name for name in scope.SOURCES}, 'parent', 'cell.gpkg',
+                       invalid=problem, language=language, scope=scope)
+    target = tmp_path/'failed.gpkg'
+    localize(dag, root, target)
+    workspaces = []
+    original = workflow_engine._execute_operator
+
+    def track(operator, params):
+        if operator == 'raster_elevation_profile':
+            workspaces.append(params['input_raster'].workspace)
+        return original(operator, params)
+
+    monkeypatch.setattr(workflow_engine, '_execute_operator', track)
+    with pytest.raises(WorkflowExecutionError) as error:
+        GeoPythonWorkflowRunner(language=language).execute(dag)
+    assert error.value.error_code == 'INVALID_PARAMS'
+    assert str(error.value) == '任务 sample 执行失败: '+m.PROFILE_MESSAGES[problem][language == 'en']
+    assert error.value.diagnostic == m.node_diagnostic(problem, dag)
+    assert workspaces and all(not workspace.exists() for workspace in workspaces)
+    assert list(tmp_path.iterdir()) == []
+    assert f.verify(root,list(scope.CASES),expected,scope)['sources'] == initial['sources']
+
+
+@pytest.mark.parametrize('column,value', [('elevation_m', 0.), ('sample_status', 'ok'), ('distance_m', 7.)])
+def test_elevation_profile_actual_gpkg_gap_corruption_is_rejected(elevation_profile_sources,tmp_path,column,value):
+    from osgeo import ogr
+    root, _, expected, _ = elevation_profile_sources
+    name = 'cell.gpkg'
+    output = tmp_path/name
+    shutil.copyfile(root/'outputs'/name, output)
+    dataset = ogr.Open(str(output),1)
+    layer = dataset.GetLayer(0)
+    for row in layer:
+        if row.GetField('sample_status') == 'nodata':
+            row.SetField(column,value)
+            assert layer.SetFeature(row) == ogr.OGRERR_NONE
+            break
+    else:
+        pytest.fail('the actual GeoPackage has no NoData gap to corrupt')
+    row = layer = dataset = None
+    with pytest.raises(f.FixtureError):
+        f.verify_profile_segments(output, f.verify(root,[*f.PROFILE_CASES],expected,f.PROFILE_SCOPE)['targets'][name],
+                                  expected[name])

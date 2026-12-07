@@ -1213,6 +1213,10 @@ test-raster-sample-lines-online-runner: test-gate-selection-unit test-raster-lin
 	@bash -n scripts/test/online-hosted-raster-sample-lines-gate.sh
 	@python3 -m unittest scripts/test/raster-sample-lines-persistence-online_test.py scripts/test/online-raster-sample-lines-fixture_test.py scripts/test/online-hosted-raster-sample-lines-gate_test.py
 
+.PHONY: test-raster-elevation-profile-online-runner
+test-raster-elevation-profile-online-runner: test-raster-sample-lines-online-runner ## 验证16条DEM剖面GeoPackage保存、52次双语拒绝、968次全检和600秒清理
+	@bash -n scripts/test/online-hosted-raster-elevation-profile-gate.sh
+
 .PHONY: test-raster-interpolate-idw-online-runner
 test-raster-interpolate-idw-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证独立16条COG成功链、双语拒绝、原字节归档与600秒生命周期
 	@bash -n scripts/test/online-hosted-raster-interpolate-idw-gate.sh
@@ -1276,6 +1280,7 @@ test-raster-focal-square-seven-online-runner: test-gate-selection-unit test-rast
 .PHONY: test-raster-sample-points-bilinear-online-runner
 test-raster-sample-points-bilinear-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证双线性点位栅格采样16成功52失败968次GeoPackage全检及600秒隔离生命周期
 	@bash -n scripts/test/online-hosted-raster-sample-points-bilinear-gate.sh
+	@python3 -m unittest scripts.test.raster-sample-lines-persistence-online_test.ElevationProfileHostedWorkflowTest
 	@python3 -m unittest scripts/test/raster-sample-points-bilinear-persistence-online_test.py scripts/test/online-raster-sample-points-bilinear-fixture_test.py scripts/test/online-hosted-raster-sample-points-bilinear-gate_test.py
 
 .PHONY: test-vector-zonal-weighted-online-runner

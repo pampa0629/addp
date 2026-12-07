@@ -1,4 +1,5 @@
 import copy
+from functools import partial
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib
@@ -12,20 +13,29 @@ from unittest.mock import patch
 m = importlib.import_module('scripts.test.raster-sample-lines-persistence-online')
 point_tests = importlib.import_module('scripts.test.raster-sample-points-persistence-online_test')
 
-def expectations():
+def expectations(scope=m.fixture.LINE_SCOPE):
+ if scope is m.fixture.PROFILE_SCOPE:
+    return {name: ([] if name=='empty.gpkg' else [
+        {'properties': {'source_row':1,'distance_m':float(index),'elevation_m':height,'sample_status':status},
+         'geometry_wkb':'','geometry_coordinates':[101.+index,198.5]}
+        for index,(height,status) in enumerate(((0.,'ok'),(None,'nodata'),(42.,'ok')))])
+        for name in scope.CASES}
  return {name:([]if name=='empty.gpkg'else[{'properties':{'source_row':1,'label':'point-1','nullable_label':None,'business_value':-2.5,'sample_value':0.,'sample_status':'ok'},'geometry_wkb':'','geometry_coordinates':[101.,198.5]}])for name in m.fixture.CASES}
 
-def physical(repository,env,action,names,timeout):
+def physical(repository,env,action,names,timeout,*,scope=m.fixture.LINE_SCOPE):
     assert 0<timeout<=600
     if action=='cleanup-oracle':return {'oracle_cache_removed':True}
-    sources={name:{'size_bytes':4096,'sha256':hashlib.sha256(name.encode()).hexdigest()} for name in m.fixture.SOURCES}
-    targets={name:{'size_bytes':256,'sha256':hashlib.sha256(name.encode()).hexdigest(),'feature_count':len(expectations()[name]),'schema':[list(v) for v in m.fixture.schema(name)],
-        'storage_fids':list(range(len(expectations()[name]))),'storage_fid_column':'_internal_fid','independent_storage_fid_verified':True,'layer_name':'result','crs':'EPSG:'+str(m.fixture.vector_crs(m.fixture.CASES[name][1])),'complete_geometry_attributes_statistics_verified':True} for name in names}
+    sources={name:{'size_bytes':4096,'sha256':hashlib.sha256(name.encode()).hexdigest()} for name in scope.SOURCES}
+    targets={name:{'size_bytes':256,'sha256':hashlib.sha256(name.encode()).hexdigest(),'feature_count':len(expectations(scope)[name]),'schema':[list(v) for v in m.fixture.schema(name,scope)],
+        'storage_fids':list(range(len(expectations(scope)[name]))),'storage_fid_column':'_internal_fid','independent_storage_fid_verified':True,'layer_name':'result','crs':'EPSG:'+str(m.fixture.vector_crs(scope.CASES[name][1])),'complete_geometry_attributes_statistics_verified':True} for name in names}
+    if scope is m.fixture.PROFILE_SCOPE:
+        for name, fact in targets.items():
+            fact['profile_segments'] = [] if name=='empty.gpkg' else [[[1,0.]],[[1,2.]]]
     result={'sources':sources,'targets':targets,'full_gpkg_checks':len(names),'runtime_workspaces_removed':True,'publication_staging_empty':True,'runtime_business_mounts':0,'full_source_pixels_verified':True,'full_source_vectors_verified':True,'oracle_sha256':'a'*64,
-        'archived_oracle':{m.fixture.ORACLE:{'path':'raster-sample-lines-oracle/'+m.fixture.ORACLE,'size_bytes':2048,'sha256':'a'*64}},
-        'archived_sources':{n:{'path':'raster-sample-lines-sources/'+n,**v} for n,v in sources.items()},
-        'archived_gpkgs':{n:{'path':'raster-sample-lines-gpkgs/'+n,**{k:v[k] for k in ('size_bytes','sha256')}} for n,v in targets.items()}}
-    if action=='oracle':result['expectations']=expectations()
+        'archived_oracle':{scope.ORACLE:{'path':scope.PREFIX+'-oracle/'+scope.ORACLE,'size_bytes':2048,'sha256':'a'*64}},
+        'archived_sources':{n:{'path':scope.PREFIX+'-sources/'+n,**v} for n,v in sources.items()},
+        'archived_gpkgs':{n:{'path':scope.PREFIX+'-gpkgs/'+n,**{k:v[k] for k in ('size_bytes','sha256')}} for n,v in targets.items()}}
+    if action=='oracle':result['expectations']=expectations(scope)
     return result
 
 class Client(point_tests.Client):
@@ -241,3 +251,76 @@ class NewHostedWorkflowTest(unittest.TestCase):
             elif problem=='duplicate':fact['storage_fids']=[1,1]
             else:fact['independent_storage_fid_verified']=1
             with self.subTest(problem=problem),self.assertRaises(m.SuiteError):m.check_physical(value,good['sources'],{},'a'*64,[name])
+
+
+
+class ProfileClient(point_tests.Client):
+    def preview(self, name):
+        return {'type':'FeatureCollection','features':[
+            {'type':'Feature','geometry':{'type':'Point','coordinates':row['geometry_coordinates']},
+             'properties':row['properties']} for row in expectations(m.fixture.PROFILE_SCOPE)[name]
+        ]}
+
+    def request(self, method, path, expected, body=None, headers=None):
+        response = super().request(method, path, expected, body, headers)
+        if method=='POST' and path=='/api/v1/develop/executions' and expected==(400,):
+            tasks = body['content']['workflow_definition']['tasks']
+            if tasks[-1]['params']['target_name'].startswith('failed-unit_missing-'):
+                issue, = response.payload['errors']
+                issue.update(code='required_parameter_missing',
+                             message='算子 raster_elevation_profile 缺少必填公开参数: elevation_unit')
+                response.raw=json.dumps(response.payload).encode()
+        return response
+
+
+class ElevationProfileHostedWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.relations = []
+        self.env = {
+            'ONLINE_SUITE': m.fixture.PROFILE_SUITE, 'ADDP_ONLINE_TEST_TENANT_ID':'2',
+            'ADDP_ONLINE_RASTER_ELEVATION_PROFILE_NFS_ENGINE_ID':'3', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS':'600',
+            'ADDP_ONLINE_TEST_RUN_ID':'raster-elevation-profile-123-1', 'ADDP_ONLINE_TEST_USER_ACCESS_TOKEN':'user',
+            'ADDP_ONLINE_ARTIFACT_DIR':str(self.root/'evidence'), 'GATEWAY_URL':'mock',
+            'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN':'test-issuer',
+        }
+
+    def test_elevation_profile_full_matrix_and_exact_original_evidence(self):
+        scope = m.fixture.PROFILE_SCOPE
+        contract = SimpleNamespace(**{**vars(m), 'fixture':scope,
+            'expected_lineage':partial(m.expected_lineage,scope=scope),
+            'run_scenario':partial(m.run_scenario,scope=scope), 'MESSAGES':m.PROFILE_MESSAGES,
+            'ENTRY_PARAMETERS':m.PROFILE_ENTRY_PARAMETERS, 'online_api':m.sampling.online_api,
+            'registration':m.sampling.registration,
+        })
+        calls = []
+
+        def worker(*args):
+            calls.append((args[2], list(args[3])))
+            return physical(*args, scope=scope)
+
+        with patch.object(point_tests,'m',contract):
+            client = ProfileClient()
+            report = point_tests.SamplePointsWorkflowTest.run_case(self,client,worker)
+        self.assertEqual((len(report['cases']),len(report['failed_parameters']),report['full_target_checks'],
+                          report['physical_verification_calls'],len(report['terminal_evidence'])),
+                         (16,52,968,69,104))
+        self.assertEqual(sum(len(names) for action,names in calls if action=='verify'),968)
+        self.assertEqual(set(report['archived_gpkgs']),set(scope.CASES))
+        self.assertEqual(len(client.executions),52)
+        self.assertEqual(len(client.approval),52)
+        self.assertEqual(len(self.relations),32)
+        for case in report['cases']:
+            observed = [(source,target) for source,target,execution in self.relations if execution==case['execution_id']]
+            self.assertEqual(observed, [(client.items[name]['id'],case['target_item_id']) for name in m.case_inputs(case['name'],scope)])
+            self.assertEqual(case['scan_identity']['parent_execution_id'],case['execution_id'])
+        for language in ('zh-cn','en'):
+            stages = [failure['rejection_stage'] for failure in report['failed_parameters'] if failure['language']==language]
+            self.assertEqual((stages.count('develop_entry'), stages.count('sample_node')), (8,18))
+        proof = json.loads((self.root/'evidence'/f'{scope.PREFIX}-publication.json').read_bytes())
+        self.assertEqual(len(proof['revocations']),2*(len(scope.SOURCES)+16))
+        self.assertFalse(proof['pending'])
+        self.assertEqual(report['grant_cleanup'],'passed')
+        self.assertTrue(report['oracle_cache_removed'])
