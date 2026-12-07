@@ -93,6 +93,7 @@ fi
 
 export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 source "${SCRIPT_DIR}/worker-units.sh"
+addp_check_native_cdc_secret_source || exit 1
 meta_units=$(addp_worker_units meta-worker) || exit 1
 quality_units=$(addp_worker_units quality-worker) || exit 1
 QUALITY_WORKER_UNITS=()
@@ -355,6 +356,11 @@ enable_single_module_common_dependencies() {
 }
 
 # 根据选择的模块设置启动标志
+if [ "$EXACT_PROCESS" = false ] && addp_selects_transfer_workers "$START_ALL" "${SELECTED_MODULES[@]}"; then
+  START_TRANSFER_BOUNDED_WORKER=true
+  START_TRANSFER_CONTINUOUS_WORKER=true
+fi
+
 if [ "$START_ALL" = true ]; then
   # 启动所有模块
   START_SYSTEM_BACKEND=true
@@ -366,8 +372,6 @@ if [ "$START_ALL" = true ]; then
   START_META_WORKER=true
   START_TRANSFER_BACKEND=true
   START_TRANSFER_FRONTEND=true
-  START_TRANSFER_BOUNDED_WORKER=true
-  START_TRANSFER_CONTINUOUS_WORKER=true
   START_ORCHESTRATOR_BACKEND=true
   START_ORCHESTRATOR_FRONTEND=true
   START_DEVELOP_BACKEND=true
@@ -448,8 +452,6 @@ else
       START_MANAGER_BACKEND=true
       START_MANAGER_FRONTEND=true
       START_TRANSFER_BACKEND=true
-      START_TRANSFER_BOUNDED_WORKER=true
-      START_TRANSFER_CONTINUOUS_WORKER=true
       ;;
     meta)
       START_META_FRONTEND=true
@@ -457,8 +459,6 @@ else
     transfer)
       START_TRANSFER_BACKEND=true
       START_TRANSFER_FRONTEND=true
-      START_TRANSFER_BOUNDED_WORKER=true
-      START_TRANSFER_CONTINUOUS_WORKER=true
       ;;
     orchestrator)
       START_ORCHESTRATOR_BACKEND=true
@@ -565,8 +565,6 @@ else
     gateway)
       START_MANAGER_BACKEND=true
       START_TRANSFER_BACKEND=true
-      START_TRANSFER_BOUNDED_WORKER=true
-      START_TRANSFER_CONTINUOUS_WORKER=true
       START_ORCHESTRATOR_BACKEND=true
       START_DEVELOP_BACKEND=true
       START_SERVICE_BACKEND=true
@@ -589,8 +587,6 @@ else
       START_META_FRONTEND=true
       START_TRANSFER_BACKEND=true
       START_TRANSFER_FRONTEND=true
-      START_TRANSFER_BOUNDED_WORKER=true
-      START_TRANSFER_CONTINUOUS_WORKER=true
       START_ORCHESTRATOR_BACKEND=true
       START_ORCHESTRATOR_FRONTEND=true
       START_DEVELOP_BACKEND=true
@@ -937,6 +933,7 @@ if [ -f "${ROOT_DIR}/.env" ]; then
   # shellcheck source=/dev/null
   source "${ROOT_DIR}/.env"
   set +a
+  addp_check_native_cdc_secret_source || exit 1
   export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 fi
 
@@ -1059,6 +1056,7 @@ if [ "${ADDP_ONLINE_HOST:-0}" != 1 ] && [ -f "${ROOT_DIR}/.env" ]; then
   set -a
   source "${ROOT_DIR}/.env"
   set +a
+  addp_check_native_cdc_secret_source || exit 1
   export -n DEVELOP_ADMISSION_REDIS_PASSWORD
   export ADDP_RUNTIME_LOG_ROOT="${ADDP_RUNTIME_LOG_ROOT:-${PROJECT_ROOT}/logs/runtime}"
   case "$ADDP_RUNTIME_LOG_ROOT" in /*) ;; *) export ADDP_RUNTIME_LOG_ROOT="${PROJECT_ROOT}/${ADDP_RUNTIME_LOG_ROOT}" ;; esac
