@@ -355,7 +355,11 @@ def affected_modules(
         include_t2_inputs = False
         files = [
             path for path in files
-            if not path.startswith(("common/engine/plugins/", "common/middleware/i18n/locales/"))
+            if path != ".github/workflows/online-t4-gates.yml"
+            and not path.startswith((
+                "common/engine/plugins/", "common/middleware/i18n/locales/",
+                "transfer/backend/internal/capture/",
+            ))
         ]
     if any(
         path in GLOBAL_GATE_CONTROL_FILES
