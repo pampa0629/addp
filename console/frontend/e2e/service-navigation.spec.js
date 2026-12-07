@@ -487,7 +487,12 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
     return route.fulfill({ status: 201, json: draft })
   })
   await page.route('**/api/v1/service/maps/1/publish', route => {
-    draft = { ...draft, published: true, publisher_self: true, wms_url: wmsURL }
+    draft = { ...draft, published: true, offline: false, publisher_self: true, wms_url: wmsURL }
+    return route.fulfill({ json: draft })
+  })
+  await page.route('**/api/v1/service/maps/1/offline', route => {
+    expect(route.request().method()).toBe('POST')
+    draft = { ...draft, offline: true }
     return route.fulfill({ json: draft })
   })
   await page.route(wmsURL + '?*', async route => {
@@ -570,4 +575,15 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   expect(calls.slice(6)).toEqual(['GetCapabilities', 'GetMap'])
   expect(bounds.at(-1)[1]).toBeLessThan(-1000)
   expect(bounds.at(-1)[2]).toBeGreaterThan(1000)
+  await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
+  const service = page.getByRole('row', { name: /China 地图/ })
+  await service.getByRole('button', { name: '停用', exact: true }).click()
+  await expect(service).toContainText('已停用')
+  await expect(service.getByRole('textbox')).toHaveValue(wmsURL)
+  await expect(service.getByRole('button', { name: '自测' })).toHaveCount(0)
+  await service.getByRole('button', { name: '恢复' }).click()
+  await expect(service).toContainText('已发布')
+  await expect(service.getByRole('textbox')).toHaveValue(wmsURL)
+  await service.getByRole('button', { name: '自测' }).click()
+  await expectRenderedMap()
 })

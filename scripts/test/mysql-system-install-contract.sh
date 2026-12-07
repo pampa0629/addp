@@ -85,7 +85,24 @@ test -s "$work/schema-before"
 "$work/system-server" prepare-database system
 schema_commands > "$work/schema-after"
 diff -u "$work/schema-before" "$work/schema-after"
-test "$(echo "SELECT COUNT(*) FROM oauth_clients WHERE client_type='confidential' AND status='disabled' AND client_secret_hash IS NULL" | admin)" = 54
+disabled_clients=$(admin <<<"SELECT COUNT(*) FROM oauth_clients WHERE client_type='confidential' AND status='disabled' AND client_secret_hash IS NULL")
+if [[ "$disabled_clients" != 55 ]]; then
+    printf 'Expected 55 disabled confidential clients without secrets, found %s\n' "$disabled_clients" >&2
+    exit 1
+fi
+cdc_worker=$(admin <<'SQL'
+SELECT COUNT(*) FROM oauth_clients c
+JOIN service_principals s ON s.id=c.service_principal_id
+WHERE c.client_id='addp-transfer-continuous-worker' AND s.name=c.client_id
+  AND c.client_type='confidential' AND c.status='disabled' AND c.client_secret_hash IS NULL
+  AND NOT EXISTS (SELECT 1 FROM role_assignments a WHERE a.principal_id=s.id AND a.scope_type='platform');
+SQL
+)
+if [[ "$cdc_worker" != 1 ]]; then
+    echo 'Expected the CDC continuous Worker client to be disabled, without a secret or a platform role' >&2
+    exit 1
+fi
+printf 'MySQL IAM fresh install has %s disabled confidential clients, including the CDC continuous Worker with no platform role\n' "$disabled_clients"
 test "$(echo "SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-cli' AND status='active' AND client_type='public' AND service_principal_id IS NULL" | admin)" = 1
 test "$(echo "SELECT COUNT(*) FROM role_assignments WHERE scope_type='platform' AND source_type='bootstrap'" | admin)" = 53
 test "$(echo "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND definer='iam_installer@%'" | admin)" = "$expected"

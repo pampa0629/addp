@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,7 @@ class ChangedGateTest(unittest.TestCase):
             "common-python/pyproject.toml": "[project]\nname='common-python'\n",
             "agent/backend/requirements.txt": "-e ../../common-python\n",
             "agent/frontend/package.json": "{}\n",
+            "scripts/build/build-images.sh": "local services=(\n  system-backend:system/backend\n  sample-backend:sample/backend\n)\n",
             "Makefile": (
                 "test-platform:\n\t@true\n"
                 "test-sample-frontend:\n\t@true\n"
@@ -70,14 +72,42 @@ class ChangedGateTest(unittest.TestCase):
         )
         for files in samples:
             self.assertTrue(MODULE.documentation_only(files))
+        self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
+        self.assertTrue(MODULE.documentation_only(["AGENTS.md", *samples[0]]))
         for path in (
             "sample/backend/example.go", ".github/workflows/platform-ci.yml", "scripts/test/changed-gate_test.py",
             "scripts/build/compile.sh", "docs/spec/addp技术栈规约.md", "docs/spec/builtin-formats/GeoPackage.md",
             "docs/books/数据治理100问/README.md", "skills/develop/SKILL.md", "docs/plan/a.json",
+            "system/AGENTS.md", "common/execution/clock.go", "common-python/pyproject.toml",
         ):
             with self.subTest(path=path):
                 self.assertFalse(MODULE.documentation_only(samples[0] + [path]))
+                self.assertFalse(MODULE.documentation_only(["AGENTS.md", path]))
         self.assertFalse(MODULE.documentation_only([]))
+
+    def test_root_instruction_change_uses_documentation_gate_and_checks_links(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        document = self.repository / "AGENTS.md"
+        document.write_text("# 协作约定\n\n[标准入口](Makefile)\n", encoding="utf-8")
+        subprocess.run(["git", "add", "AGENTS.md"], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "instructions"],
+                       cwd=self.repository, check=True)
+
+        scope_output = self.repository.parent / (self.repository.name + "-scope.out")
+        self.addCleanup(scope_output.unlink, missing_ok=True)
+        MODULE.select_platform_scope(self.repository, {
+            "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": base, "ADDP_CI_HEAD": "HEAD",
+            "GITHUB_OUTPUT": str(scope_output),
+        })
+        self.assertEqual(f"scope=documentation\nbase={base}\n", scope_output.read_text())
+
+        command = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base]
+        passed = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn("documentation T0", passed.stdout)
+        document.write_text("# 协作约定\n\n[标准入口](missing.md)\n", encoding="utf-8")
+        failed = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(1, failed.returncode)
+        self.assertIn("AGENTS.md: missing repository link target missing.md", failed.stderr)
 
     def test_ci_scope_preserves_non_document_paths_renamed_to_documentation(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
@@ -114,6 +144,73 @@ class ChangedGateTest(unittest.TestCase):
         output.write_text("")
         MODULE.select_platform_scope(self.repository, environment | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base})
         self.assertEqual(f"scope=full\nbase={base}\n", output.read_text())
+
+    def test_ci_selectors_compare_the_synthetic_merge_to_its_first_parent(self):
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                cwd=self.repository, text=True,
+            ).strip()
+
+        shared = self.repository / "scripts/test"
+        shared.mkdir(parents=True)
+        for script in (SCRIPT, SCRIPT.with_name("module-gate.py")):
+            (shared / script.name).write_bytes(script.read_bytes())
+        (self.repository / "common/source.go").write_text("package common\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "selector fixtures")
+        stale = git("rev-parse", "HEAD")
+        (self.repository / "common/main-only.go").write_text("package common\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "main advances")
+        actual = git("rev-parse", "HEAD")
+
+        git("switch", "-qc", "pr", stale)
+        report = self.repository / "docs/plan/report.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("# Validation\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "PR report")
+        git("switch", "-q", "--detach", actual)
+        git("merge", "--no-ff", "-qm", "GitHub merge result", "pr")
+        merged = git("rev-parse", "HEAD")
+        output = self.repository / "output"
+        environment = os.environ | {
+            "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": stale, "ADDP_CI_HEAD": merged,
+            "GITHUB_REF": "refs/pull/44/merge", "GITHUB_OUTPUT": str(output),
+        }
+        ci = SCRIPT.parents[1] / "ci"
+        commands = {
+            "platform": [sys.executable, str(SCRIPT), "--platform-ci"],
+            "module": [sys.executable, str(ci / "select-module-gate.py"), "--module", "sample"],
+            "paths": ["bash", str(ci / "select-gate-by-paths.sh"), "Shared", "common/*"],
+            "images": [sys.executable, str(ci / "select-image-services.py")],
+        }
+        for name, command in commands.items():
+            with self.subTest(selector=name):
+                output.write_text("")
+                failed = subprocess.run(command, cwd=self.repository, capture_output=True, text=True,
+                                        env=environment | {"ADDP_CI_HEAD": actual})
+                self.assertNotEqual(0, failed.returncode)
+                self.assertIn("expected two parents", failed.stderr)
+                self.assertEqual("", output.read_text())
+
+        def check_selection(head, scope, run, images):
+            expectations = (f"scope={scope}\nbase={actual}\n", run, run, images)
+            for (name, command), expected in zip(commands.items(), expectations, strict=True):
+                with self.subTest(selector=name, scope=scope):
+                    output.write_text("")
+                    result = subprocess.run(command, cwd=self.repository, env=environment | {"ADDP_CI_HEAD": head},
+                                            capture_output=True, text=True, check=True)
+                    self.assertEqual(expected, result.stdout if name == "images" else output.read_text())
+
+        check_selection(merged, "documentation", "run=false\n", "system-backend\n")
+        git("switch", "-q", "pr")
+        git("mv", "common/source.go", "docs/plan/previous-input.md")
+        git("commit", "-qm", "rename a shared input")
+        git("switch", "-q", "--detach", actual)
+        git("merge", "--no-ff", "-qm", "GitHub merge result with removed source", "pr")
+        check_selection(git("rev-parse", "HEAD"), "full", "run=true\n", "system-backend,sample-backend\n")
 
     def test_documentation_gate_checks_relative_targets_anchors_and_actions_references(self):
         path = "docs/spec/testing/scenarios/业务.md"
@@ -311,6 +408,14 @@ class ChangedGateTest(unittest.TestCase):
             ["alias", "sample"],
             MODULE.affected_modules(self.repository, ["common-frontend/basic/index.js"]),
         )
+
+    def test_frontend_uses_the_actual_backend_translation_consumer(self) -> None:
+        inputs = ["common/middleware/i18n/locales/en.toml", "common/engine/plugins/geoserver/plugin.go"]
+        self.assertEqual(["develop"], MODULE.affected_modules(SCRIPT.parents[2], inputs, frontend=True))
+        self.assertEqual([], MODULE.affected_modules(
+            SCRIPT.parents[2], ["scripts/test/module-platform-deployment.sh"], frontend=True))
+        self.assertIn("service", MODULE.affected_modules(
+            SCRIPT.parents[2], ["scripts/test/module-platform-deployment.sh"]))
 
     def test_service_frontend_changes_include_console_query_editor_gate(self) -> None:
         for name in ("console", "service"):

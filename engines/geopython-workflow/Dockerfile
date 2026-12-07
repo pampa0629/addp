@@ -83,7 +83,7 @@ COPY engines/geopython-workflow/operators/ ./operators/
 COPY engines/geopython-workflow/geometry_batches.py .
 COPY engines/geopython-workflow/raster_resources.py engines/geopython-workflow/runtime_metrics.py ./
 COPY engines/geopython-workflow/workflow_engine.py .
-COPY engines/geopython-workflow/api_server.py .
+COPY engines/geopython-workflow/api_server.py engines/geopython-workflow/format_plugin_host.py ./
 COPY engines/geopython-workflow/private_execution.py engines/geopython-workflow/private_files.py engines/geopython-workflow/private_file_api.py ./
 COPY engines/geopython-workflow/container_entrypoint.sh .
 

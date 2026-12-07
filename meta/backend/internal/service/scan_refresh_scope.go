@@ -35,7 +35,12 @@ func (s *ScanExecutionService) SetMetadataRefreshScopeClient(client metadataRefr
 }
 
 func (s *ScanExecutionService) prepareManualRefreshScope(ctx context.Context, origin *execution.TaskExecution, resource *commonmodels.Engine, req *models.ScanRequest, scope scanflow.Scope) (*authorization.MetadataRefreshScope, error) {
-	if origin == nil || (resource.EngineType != "postgresql" && resource.EngineType != "nfs") {
+	// Object plugin discovery uses the existing managed manual scan contract.
+	// Keep interactive item/node refresh on its existing engine profiles.
+	objectPaths := resource.EngineType == "minio" && scope.Source == "meta" &&
+		len(scope.CatalogPaths) > 0 && req.ItemID == 0 && req.NodeID == 0 &&
+		len(scope.Targets) == 0 && len(scope.RefGroups) == 0
+	if origin == nil || (resource.EngineType != "postgresql" && resource.EngineType != "nfs" && !objectPaths) {
 		return nil, nil
 	}
 	if s.refreshScopes == nil {
@@ -112,8 +117,11 @@ func (s *ScanExecutionService) manualRefreshQuery(ctx context.Context, tenant ui
 	// forged source label. Their immutable raw selectors still limit execution.
 	if len(req.Targets) > 0 || len(scope.CatalogPaths) > 0 || len(scope.RefGroups) > 0 || req.EngineID > 0 {
 		root := plugin.FileRootPath(resource.ID)
-		if resource.EngineType == "postgresql" {
+		switch resource.EngineType {
+		case "postgresql":
 			root = plugin.EngineCatalogRootPath(plugin.TabularCatalogModel("schema"), resource.ID)
+		case "minio":
+			root = plugin.ObjectRootPath(resource.ID)
 		}
 		return authorization.MetadataRefreshQuery{Kind: "engine", Target: root}, nil
 	}

@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/meta/internal/metaattr"
 	"github.com/addp/meta/internal/metatest"
 	"github.com/addp/meta/internal/models"
 	"github.com/google/uuid"
@@ -38,6 +41,41 @@ func seedAuthorizationFacts(t *testing.T, db *gorm.DB, namespaceTerm, itemType s
 
 func exerciseAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	t.Run("native dataset from provider table summary", func(t *testing.T) {
+		item := seedAuthorizationFacts(t, db, "schema", "table", 4099)
+		root := plugin.TabularItemPath(item.EngineID, "schema", "Out.door", item.Name)
+		svc := NewMetadataQueryService(db)
+		read := func() *authorizationfacts.AuthorizationFacts {
+			t.Helper()
+			if err := db.Save(&item).Error; err != nil {
+				t.Fatal(err)
+			}
+			facts, err := svc.GetDataItemAuthorizationFacts(t.Context(), item.TenantID, item.Fingerprint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return facts
+		}
+		original := read()
+		metaattr.ApplyTableItemAttributes(item.Attributes, plugin.EngineCatalogEntryTableSummary(&datatype.TableInfo{Kind: "table", Native: map[string]any{"scope_format": datatype.NativeDatasetScope}}))
+		facts := read()
+		b, err := facts.ProvePrimaryTarget(root)
+		if err != nil || b.Scope == nil || b.Scope.Format != datatype.NativeDatasetScope || b.ItemFingerprint != original.ItemFingerprint || b.BoundaryHash == *original.BoundaryHash {
+			t.Fatalf("whole target %+v: %v", facts, err)
+		}
+		if _, err := facts.ProveNativeTarget(root); err == nil {
+			t.Fatal("dataset became a raw table")
+		}
+		metaattr.SetItem(item.Attributes, "layout", "single")
+		if got := read(); got.Boundary != nil || got.BasisState != authorizationfacts.AuthorizationBasisNeedsRefresh {
+			t.Fatalf("inconsistent layout accepted: %+v", got)
+		}
+		metaattr.ApplyTableItemAttributes(item.Attributes, &datatype.TableInfo{Kind: "table"})
+		recovered := read()
+		if _, err := recovered.ProveNativeTarget(root); err != nil || *recovered.BoundaryHash != *original.BoundaryHash {
+			t.Fatalf("independent table did not recover its own boundary: %+v, %v", recovered, err)
+		}
+	})
 	t.Run("Iceberg table UUID", func(t *testing.T) {
 		item := seedAuthorizationFacts(t, db, "namespace", "table", 407)
 		// One literal dot in the first native namespace and a slash in the second.

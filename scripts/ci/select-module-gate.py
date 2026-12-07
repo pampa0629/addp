@@ -6,13 +6,33 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 
 class SelectionError(RuntimeError):
     pass
+
+
+def registered_t2_inputs(
+    repository: Path, module_name: str, gate: str, case: str | None = None,
+) -> tuple[str, ...]:
+    if not re.fullmatch(rf"{re.escape(module_name)}-[a-z0-9-]+", gate):
+        raise SelectionError(f"{gate}: expected a {module_name} T2 gate name")
+    script = repository / f"scripts/test/{gate}-gate.sh"
+    content = script.read_text(encoding="utf-8") if script.is_file() else ""
+    key = "ADDP_T2_INPUT_FILES" if case is None else f"ADDP_T2_CASE_INPUT_FILES[{case}]"
+    declaration = re.search(rf"(?m)^# {re.escape(key)}=(.+)$", content)
+    inputs = tuple(declaration[1].split()) if declaration else ()
+    if not inputs:
+        raise SelectionError(f"{gate}: registered inputs are required")
+    compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
+    if compose and case is None:
+        inputs += (compose[1],)
+    return (*inputs, script.relative_to(repository).as_posix())
 
 
 def load_changed_gate(repository: Path):
@@ -33,14 +53,12 @@ def required_environment(environment: dict[str, str], name: str) -> str:
     return value
 
 
-def selection_base(
+def push_or_parent_base(
     repository: Path,
     event: str,
     head: str,
     environment: dict[str, str],
 ) -> str | None:
-    if event == "pull_request":
-        return required_environment(environment, "ADDP_CI_PR_BASE")
     before = environment.get("ADDP_CI_BEFORE", "")
     if event == "push" and before and before != "0" * 40:
         return before
@@ -53,15 +71,56 @@ def selection_base(
     return f"{head}^" if parent.returncode == 0 else None
 
 
+def only_adds_unrelated_engine_messages(
+    repository: Path, base: str, head: str, path: str, engines: tuple[str, ...],
+) -> bool:
+    if path not in {"common/middleware/i18n/locales/en.toml", "common/middleware/i18n/locales/zh-cn.toml"}:
+        return False
+    snapshots = [
+        subprocess.run(["git", "show", f"{revision}:{path}"], cwd=repository, capture_output=True)
+        for revision in (base, head)
+    ]
+    if any(snapshot.returncode for snapshot in snapshots):
+        return False
+    try:
+        before, after = (tomllib.loads(snapshot.stdout.decode("utf-8")) for snapshot in snapshots)
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+    added = after.keys() - before.keys()
+    if not added or any(after.get(key) != value for key, value in before.items()):
+        return False
+    for key in added:
+        engine_key = re.fullmatch(r"engine\.([a-z0-9_-]+)\.[a-z0-9_.-]+", key)
+        message = after[key]
+        if not engine_key or engine_key[1] in engines:
+            return False
+        if not isinstance(message, dict) or message.keys() != {"other"}:
+            return False
+        value = message["other"]
+        if not isinstance(value, str) or not value.strip() or "{{" in value or "}}" in value:
+            return False
+    return True
+
+
 def select_module(
     repository: Path,
     module_name: str,
     environment: dict[str, str],
+    *,
+    t2_gate: str | None = None,
+    frontend: bool = False,
+    isolated_plugin_inputs: bool = False,
+    t2_inputs_only: bool = False,
+    t2_case: str | None = None,
+    runtime_engine_messages: tuple[str, ...] | None = None,
 ) -> tuple[bool, str]:
     changed_gate = load_changed_gate(repository)
     registered = changed_gate.MODULE_GATE.discover_modules(repository)
     if module_name not in registered:
         raise SelectionError(f"unknown module {module_name!r}")
+    inputs = registered_t2_inputs(repository, module_name, t2_gate, t2_case) if t2_gate else ()
+    if (isolated_plugin_inputs or t2_inputs_only or t2_case or runtime_engine_messages is not None) and not inputs:
+        raise SelectionError("scoped T2 selection requires a registered T2 gate")
 
     if environment.get("ADDP_CI_FORCE", "false").lower() == "true":
         return True, "forced by caller"
@@ -70,11 +129,35 @@ def select_module(
         return True, f"{event} event"
 
     head = required_environment(environment, "ADDP_CI_HEAD")
-    base = selection_base(repository, event, head, environment)
+    if event == "pull_request":
+        try:
+            base = changed_gate.pull_request_base(repository, head, environment)
+        except changed_gate.MODULE_GATE.ModuleGateError as error:
+            raise SelectionError(str(error)) from error
+    else:
+        base = push_or_parent_base(repository, event, head, environment)
     if base is None:
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
-    affected = changed_gate.affected_modules(repository, files)
+    if runtime_engine_messages is not None and any(path.startswith("common/middleware/i18n/locales/") for path in files):
+        diff_base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+        files = [path for path in files if not only_adds_unrelated_engine_messages(
+            repository, diff_base, head, path, runtime_engine_messages,
+        )]
+    if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
+        return True, f"{t2_gate}: matched its registered inputs"
+    if t2_inputs_only or t2_case:
+        controls = {"Makefile", "scripts/ci/select-module-gate.py", "scripts/test/changed-gate.py",
+                    "scripts/test/module-gate.py", ".github/workflows/release-and-t2-gates.yml"}
+        if controls.intersection(files) or any(path.startswith(".github/actions/ci-gate-summary/") for path in files):
+            return True, "gate command or selector changed"
+        return False, f"{t2_gate}: no registered inputs changed"
+    if (t2_gate or environment.get("ADDP_CI_BACKEND_SELECTION") == "true") and not frontend:
+        frontends = ("common-frontend/", *(f"{owner}/frontend/" for owner in registered))
+        files = [path for path in files if not path.startswith(frontends)]
+    if isolated_plugin_inputs:
+        files = [path for path in files if not path.startswith("common/engine/plugins/")]
+    affected = changed_gate.affected_modules(repository, files, frontend=frontend, include_t2_inputs=t2_gate is None)
     if module_name in affected:
         return True, f"shared matrix selected {module_name} from {len(files)} changed files"
     return False, f"shared matrix did not select {module_name} from {len(files)} changed files"
@@ -84,6 +167,15 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--module", required=True)
+    parser.add_argument("--t2-gate", help="include the inputs declared by this T2 gate")
+    parser.add_argument("--frontend", action="store_true", help="select inputs consumed by the frontend gate")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--isolated-plugin-inputs", action="store_true",
+                       help="select engine plugin paths only through the gate's declared inputs")
+    scope.add_argument("--t2-inputs-only", action="store_true", help="select only declared T2 inputs and CI controls")
+    parser.add_argument("--t2-case", help="select the declared inputs for one T2 case")
+    parser.add_argument("--runtime-engine-messages", nargs="*", default=None, metavar="ENGINE",
+                        help="defer additive messages for other engines to workspace and nightly validation")
     return parser.parse_args()
 
 
@@ -91,7 +183,11 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
-        selected, reason = select_module(repository, args.module, dict(os.environ))
+        selected, reason = select_module(repository, args.module, dict(os.environ), t2_gate=args.t2_gate,
+                                         frontend=args.frontend, isolated_plugin_inputs=args.isolated_plugin_inputs,
+                                         t2_inputs_only=args.t2_inputs_only, t2_case=args.t2_case,
+                                         runtime_engine_messages=None if args.runtime_engine_messages is None else
+                                         tuple(args.runtime_engine_messages))
         output = required_environment(dict(os.environ), "GITHUB_OUTPUT")
         with Path(output).open("a", encoding="utf-8") as handle:
             handle.write(f"run={'true' if selected else 'false'}\n")

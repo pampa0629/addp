@@ -160,3 +160,9 @@ other = "The map service is temporarily unavailable."
 
 [service.map.not_found]
 other = "Map service not found."
+
+[service.map.offline]
+other = "The map service is offline."
+
+[service.map.draft]
+other = "Publish the draft before taking it offline."

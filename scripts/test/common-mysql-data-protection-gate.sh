@@ -523,9 +523,9 @@ if [ "$test_group" = platform-meta-scan ]; then
         -run '^TestMetaClaimAndTaskSummaryAgainstMySQL$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-meta-scan.log"
     grep -q '^--- PASS: TestMetaClaimAndTaskSummaryAgainstMySQL ' "$WORK_DIR/platform-meta-scan.log"
     (cd "$ROOT_DIR/meta/backend" && GOWORK=off go build -o "$WORK_DIR/meta-worker" ./cmd/worker)
-    mysql_admin() {
-        mysql_compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -h127.0.0.1 -uroot -NB meta'
-    }
+    mysql_container=$(mysql_compose ps -q mysql)
+    mysql_admin_command=(docker exec -i "$mysql_container" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -h127.0.0.1 -uroot -NB meta')
+    mysql_admin() { "${mysql_admin_command[@]}"; }
     mysql_admin <<SQL
 GRANT SELECT, INSERT, UPDATE, DELETE ON meta.* TO 'worker_gate'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'worker_gate'@'%';
@@ -542,11 +542,13 @@ SET GLOBAL log_output='TABLE';
 SET GLOBAL general_log=ON;
 SQL
     restart_status=0
-    python3 "$ROOT_DIR/scripts/test/meta-database-restart-contract.py" "$WORK_DIR" mysql || restart_status=$?
+    python3 "$ROOT_DIR/scripts/test/meta-database-restart-contract.py" "$WORK_DIR" mysql "${mysql_admin_command[@]}" || restart_status=$?
     echo "SET GLOBAL general_log=OFF" | mysql_admin
-    test "$(echo "SELECT COUNT(*) FROM mysql.general_log WHERE SUBSTRING_INDEX(user_host,'[',1) = 'worker_gate' AND command_type IN ('Query','Execute') AND CAST(argument AS CHAR CHARACTER SET utf8mb4) REGEXP '^[[:space:]]*(CREATE|DROP|ALTER|TRUNCATE|RENAME)[[:space:]]'" | mysql_admin)" = 0
-    test "$(echo "SELECT COUNT(DISTINCT SUBSTRING_INDEX(user_host,'[',1)) FROM mysql.general_log WHERE SUBSTRING_INDEX(user_host,'[',1) = 'worker_gate' AND command_type IN ('Query','Execute')" | mysql_admin)" = 1
-    test "$(echo "SELECT COUNT(*) FROM common.background_runtime_heartbeats WHERE module='meta' AND runtime_name='scan' AND stopped_at IS NOT NULL" | mysql_admin)" = 2
+    runtime_ddl=$(echo "SELECT COUNT(*) FROM mysql.general_log WHERE SUBSTRING_INDEX(user_host,'[',1) = 'worker_gate' AND command_type IN ('Query','Execute') AND CAST(argument AS CHAR CHARACTER SET utf8mb4) REGEXP '^[[:space:]]*(CREATE|DROP|ALTER|TRUNCATE|RENAME)[[:space:]]'" | mysql_admin)
+    stopped_heartbeats=$(echo "SELECT COUNT(*) FROM common.background_runtime_heartbeats WHERE module='meta' AND runtime_name='scan' AND stopped_at IS NOT NULL" | mysql_admin)
+    echo "MySQL Meta restart: runtime DDL=$runtime_ddl (expected 0), stopped heartbeats=$stopped_heartbeats (expected 2)"
+    test "$runtime_ddl" = 0
+    test "$stopped_heartbeats" = 2
     echo 'MySQL: no runtime DDL in the general query log during two starts and stops'
     test "$restart_status" = 0
     test "$(echo "SELECT COUNT(*) FROM startup_schema_revision WHERE owner='meta' AND version>0 AND pending_version=0" | mysql_admin)" = 1

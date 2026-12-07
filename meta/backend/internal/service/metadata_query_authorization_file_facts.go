@@ -46,10 +46,10 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	}
 	// This first projection describes one file DataItem, never its internal
 	// tables. Object storage is not admitted by the GeoPackage file contract.
-	if format == "geopackage" && item.ItemType != plugin.EngineCatalogTermFile {
+	identity := authorizationfacts.FileCompositionBoundary{Format: format}
+	if (format == "geopackage" || identity.KMLContainer()) && item.ItemType != plugin.EngineCatalogTermFile {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
-	identity := authorizationfacts.FileCompositionBoundary{Format: format}
 	if format == "tiff" {
 		identity.SourceLayout = layout
 		if layout != "single" && layout != "multi" {
@@ -114,11 +114,11 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 			return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 		}
 	}
-	if !hasRefs && layout == "single" && (format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.ImageFormat()) {
+	if !hasRefs && layout == "single" && (format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.KMLContainer() || identity.ImageFormat()) {
 		required := true
 		refs = []fileAuthorizationRef{{Path: item.FullName, Role: identity.PrimaryRole(), Required: &required, Primary: true}}
 	}
-	if (identity.ImageFormat() || format == "geojson" || format == "grib") && hasRefs {
+	if (identity.ImageFormat() || format == "geojson" || format == "grib" || identity.KMLContainer()) && hasRefs {
 		for i := range refs {
 			if refs[i].Primary && refs[i].Role == "main" {
 				refs[i].Role = identity.PrimaryRole()
