@@ -14,6 +14,7 @@ import (
 	commonAuth "github.com/addp/common/middleware/auth"
 	i18nmiddleware "github.com/addp/common/middleware/i18n"
 	transferI18n "github.com/addp/transfer/i18n"
+	"github.com/addp/transfer/internal/capture"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
 	"github.com/addp/transfer/internal/repository"
@@ -317,7 +318,8 @@ func (h *TaskHandler) DeleteTask(c *gin.Context) {
 // @Success 202 {object} models.RunApprovalRequired "需要用户手动批准运行 | Explicit user run approval required"
 // @Failure 403 {object} map[string]string "需要当前租户用户身份 | Current tenant User identity required"
 // @Failure 400 {object} map[string]string "参数错误或任务已在运行 | Bad request or task already running"
-// @Failure 409 {object} map[string]string "CDC 已永久停止、被结构变化阻塞或存在未核清的外部清理操作（error_code=transfer_cleanup_unresolved） | CDC permanently stopped, blocked by schema change, or fenced by an unresolved external cleanup operation (error_code=transfer_cleanup_unresolved)"
+// @Failure 409 {object} map[string]string "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)"
+// @Failure 503 {object} map[string]string "暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | CDC resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)"
 // @Failure 500 {object} map[string]string "服务器错误 | Server error"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["transfer.task.execute"]
@@ -681,8 +683,8 @@ func (h *TaskHandler) PauseTask(c *gin.Context) {
 // @Success 200 {object} map[string]string
 // @Failure 401 {object} map[string]string "当前用户凭据失效 | Current User credential is no longer valid"
 // @Failure 403 {object} map[string]string "需要当前租户用户身份 | Current tenant User identity required"
-// @Failure 409 {object} map[string]string "CDC 已永久停止、被结构变化阻塞或存在未核清的外部清理操作（error_code=transfer_cleanup_unresolved） | CDC permanently stopped, blocked by schema change, or fenced by an unresolved external cleanup operation (error_code=transfer_cleanup_unresolved)"
-// @Failure 503 {object} map[string]string "捕获控制面不可用 | Capture control unavailable"
+// @Failure 409 {object} map[string]string "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)"
+// @Failure 503 {object} map[string]string "捕获控制面不可用或暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | Capture control or CDC resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)"
 // @Failure 500 {object} map[string]string
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["transfer.task.update"]
@@ -811,6 +813,20 @@ func respondTaskServiceError(c *gin.Context, err error) {
 	}
 	if errors.Is(err, service.ErrCDCSchemaChangeBlocked) {
 		c.JSON(http.StatusConflict, gin.H{"error": i18nmiddleware.T(c, "transfer.cdc.schema_change_blocked")})
+		return
+	}
+	if errors.Is(err, capture.ErrPostgresResumeOffsetInvalid) {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":      i18nmiddleware.T(c, "transfer.cdc.resume_offset_invalid"),
+			"error_code": "transfer_cdc_resume_offset_invalid",
+		})
+		return
+	}
+	if errors.Is(err, capture.ErrPostgresResumeOffsetUnavailable) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error":      i18nmiddleware.T(c, "transfer.cdc.resume_offset_unavailable"),
+			"error_code": "transfer_cdc_resume_offset_unavailable",
+		})
 		return
 	}
 	if errors.Is(err, service.ErrCDCCaptureControlUnavailable) {

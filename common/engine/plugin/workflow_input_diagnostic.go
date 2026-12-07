@@ -348,8 +348,12 @@ func (o *WorkflowOperatorFailure) Valid(reason string) bool {
 			parameter, ok = "method", true
 		}
 
-	case "raster_sample_lines":
+	case "raster_sample_lines", "raster_elevation_profile":
 		switch reason {
+		case "operator_raster_profile_unit", "operator_raster_profile_unit_conflict":
+			parameter, ok = "elevation_unit", o.OperatorID == "raster_elevation_profile"
+		case "operator_raster_profile_scale", "operator_raster_profile_complex", "operator_raster_profile_numeric":
+			parameter, ok = "input_raster", o.OperatorID == "raster_elevation_profile"
 		case "operator_raster_sample_band", "operator_raster_sample_alpha":
 			parameter, ok = "band", true
 		case "operator_raster_sample_grid", "operator_raster_sample_numeric":

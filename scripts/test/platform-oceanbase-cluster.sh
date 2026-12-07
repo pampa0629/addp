@@ -19,6 +19,9 @@ iam_builder=
 system_http=
 gateway_http=
 redis_http=
+http_probe_pid=
+iam_fault_node=
+http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
 stage=image
 root_password=$(openssl rand -hex 20)
 runtime_password=$(openssl rand -hex 20)
@@ -26,6 +29,10 @@ runtime_password=$(openssl rand -hex 20)
 cleanup() {
   local result=$? node index cleanup_status=passed
   trap - EXIT
+  if [[ -n "$http_probe_pid" ]]; then
+    kill "$http_probe_pid" 2>/dev/null || true
+    wait "$http_probe_pid" 2>/dev/null || true
+  fi
   if [[ -n "$bootstrap_container" ]] && docker container inspect "$bootstrap_container" >/dev/null 2>&1; then
     docker rm -fv "$bootstrap_container" >/dev/null || cleanup_status=failed
   fi
@@ -393,7 +400,7 @@ SQL
 done
 
 stage=system-http
-if [[ "${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}" == 1 ]]; then
+if [[ "$http_mode" == 1 || "$http_mode" == failover ]]; then
   make -C "$root" build BUILD_ARGS='--services system-backend,gateway' >"$work/http-build.log" 2>&1
   make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
   product="$root/dist/release-linux-$arch"
@@ -540,26 +547,97 @@ WRAPPER
   iam_locations="SELECT TABLE_NAME, LS_ID, SVR_IP FROM oceanbase.CDB_OB_TABLE_LOCATIONS
     WHERE TENANT_ID=$tenant AND DATABASE_NAME='system' AND ROLE='LEADER'
     AND TABLE_NAME IN ('principals','oauth_device_authorizations') ORDER BY TABLE_NAME"
+  iam_leader() {
+    awk '
+      NR==1 && $1=="oauth_device_authorizations" { stream=$2; leader=$3 }
+      NR==2 && $1=="principals" && $2==stream && $3==leader { matched=1 }
+      END { if (NR==2 && matched) print stream, leader; else exit 1 }
+    ' "$1"
+  }
   sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-before.tsv"
-  read -r iam_stream iam_old < <(awk '
-    NR==1 && $1=="oauth_device_authorizations" { stream=$2; leader=$3 }
-    NR==2 && $1=="principals" && $2==stream && $3==leader { matched=1 }
-    END { if (NR==2 && matched) print stream, leader; else exit 1 }
-  ' "$work/http-iam-leader-before.tsv")
+  read -r iam_stream iam_old < <(iam_leader "$work/http-iam-leader-before.tsv")
   [[ "$iam_stream" =~ ^[0-9]+$ ]]
-  iam_target=${addresses[1]}
-  if [[ "$iam_old" == "$iam_target" ]]; then iam_target=${addresses[2]}; fi
-  sys_sql 0 -e "ALTER SYSTEM SWITCH REPLICA LEADER LS = $iam_stream SERVER = '$iam_target:2882' TENANT = addp_platform;" \
-    >"$work/http-switchover.log" 2>&1
-  printf 'oauth_device_authorizations\t%s\t%s\nprincipals\t%s\t%s\n' \
-    "$iam_stream" "$iam_target" "$iam_stream" "$iam_target" >"$work/http-iam-leader-expected.tsv"
-  deadline=$((SECONDS + 60))
-  until sys_sql 0 -e "SET SESSION ob_query_timeout=5000000; $iam_locations" >"$work/http-iam-leader-after.tsv" 2>>"$work/http-switchover.log" &&
-    cmp -s "$work/http-iam-leader-expected.tsv" "$work/http-iam-leader-after.tsv"; do
-    if (( SECONDS >= deadline )); then echo "System IAM log stream $iam_stream did not move to $iam_target" >&2; exit 1; fi
-    sleep 2
-  done
-  verify_http after-switch
+  plan_iam_switch() {
+    iam_target=${addresses[1]}
+    if [[ "$iam_old" == "$iam_target" ]]; then iam_target=${addresses[2]}; fi
+    sys_sql 0 -e "ALTER SYSTEM SWITCH REPLICA LEADER LS = $iam_stream SERVER = '$iam_target:2882' TENANT = addp_platform;" \
+      >"$work/http-switchover.log" 2>&1
+    printf 'oauth_device_authorizations\t%s\t%s\nprincipals\t%s\t%s\n' \
+      "$iam_stream" "$iam_target" "$iam_stream" "$iam_target" >"$work/http-iam-leader-expected.tsv"
+    deadline=$((SECONDS + 60))
+    until sys_sql 0 -e "SET SESSION ob_query_timeout=5000000; $iam_locations" >"$work/http-iam-leader-after.tsv" 2>>"$work/http-switchover.log" &&
+      cmp -s "$work/http-iam-leader-expected.tsv" "$work/http-iam-leader-after.tsv"; do
+      if (( SECONDS >= deadline )); then echo "System IAM log stream $iam_stream did not move to $iam_target" >&2; exit 1; fi
+      sleep 2
+    done
+  }
+  if [[ "$http_mode" == failover ]]; then
+    stage=system-http-failover
+    if [[ "$iam_old" == "${addresses[0]}" ]]; then
+      plan_iam_switch
+      mv "$work/http-iam-leader-before.tsv" "$work/http-iam-leader-initial.tsv"
+      mv "$work/http-iam-leader-after.tsv" "$work/http-iam-leader-before.tsv"
+      iam_old=$iam_target
+    fi
+    for index in 1 2; do
+      if [[ "${addresses[index]}" == "$iam_old" ]]; then iam_fault_node=$index; fi
+    done
+    [[ -n "$iam_fault_node" ]]
+
+    python3 "$root/scripts/test/platform-oceanbase-system-http.py" observe-failover "$credentials" "$gateway_http" "$work" \
+      >"$work/http-fault-sampler.log" 2>&1 &
+    http_probe_pid=$!
+    await_probe() {
+      until [[ -s "$1" && -s "$2" ]]; do
+        if (( SECONDS >= deadline )) || ! kill -0 "$http_probe_pid" 2>/dev/null; then
+          cat "$work/http-fault-sampler.log" >&2
+          echo "Gateway did not reach the $3 sample condition" >&2
+          exit 1
+        fi
+        sleep 0.2
+      done
+    }
+    record_time() {
+      python3 -c 'import time; print(time.monotonic_ns())' >"$1.tmp"
+      mv "$1.tmp" "$1"
+    }
+    deadline=$((SECONDS + 45))
+    await_probe "$work/http-fault-revoked-ready" "$work/http-fault-valid-ready" ready
+    # Recheck placement after the sampler has established both baselines.
+    sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-at-injection.tsv"
+    cmp "$work/http-iam-leader-before.tsv" "$work/http-iam-leader-at-injection.tsv"
+    record_time "$work/http-fault-started-ns"
+    docker stop --time 0 "${nodes[iam_fault_node]}" >"$work/http-fault-stopped-node.txt"
+    [[ $(docker inspect --format '{{.State.Running}}' "${nodes[iam_fault_node]}") == false ]]
+    record_time "$work/http-fault-stopped-ns"
+    deadline=$((SECONDS + 120))
+    while true; do
+      if sys_sql 0 -e "SET SESSION ob_query_timeout=5000000; $iam_locations" >"$work/http-iam-leader-after.tsv" 2>>"$work/http-fault-election.log" &&
+        read -r observed_stream iam_target < <(iam_leader "$work/http-iam-leader-after.tsv") &&
+        [[ "$observed_stream" == "$iam_stream" && "$iam_target" != "$iam_old" ]]; then
+        for index in "${!addresses[@]}"; do
+          if [[ "${addresses[index]}" == "$iam_target" ]]; then iam_new_node=$index; fi
+        done
+        [[ -z "${iam_new_node:-}" ]] || break
+      fi
+      if (( SECONDS >= deadline )); then echo "No new IAM leader for log stream $iam_stream" >&2; exit 1; fi
+      sleep 0.5
+    done
+    record_time "$work/http-fault-new-leader-ns"
+    await_probe "$work/http-fault-revoked-recovered-ns" "$work/http-fault-valid-recovered-ns" recovered
+    verify_http after-switch
+    touch "$work/http-fault-finished"
+    if ! wait "$http_probe_pid"; then
+      cat "$work/http-fault-sampler.log" >&2
+      exit 1
+    fi
+    http_probe_pid=
+    tail -1 "$work/http-fault-sampler.log" | tee "$work/http-fault-recovery.json"
+    cp "$work/http-iam-leader-after.tsv" "$work/http-iam-leader-expected.tsv"
+  else
+    plan_iam_switch
+    verify_http after-switch
+  fi
   docker inspect --format "$process_format" "$system_http" "$gateway_http" >"$work/http-process-after.txt"
   cmp "$work/http-process-before.txt" "$work/http-process-after.txt"
   sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-after-oauth.tsv"
@@ -574,28 +652,33 @@ WRAPPER
 fi
 
 stage=failover
-sys_sql 0 -e "$locations" >"$work/table-and-index-replicas-before-stop.tsv"
-read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas-before-stop.tsv")
-[[ "$log_stream" =~ ^[0-9]+$ ]]
-for index in "${!addresses[@]}"; do
-  if [[ "${addresses[index]}" == "$old_address" ]]; then old_node=$index; else survivor=$index; fi
-done
-docker stop --time 1 "${nodes[old_node]}" >"$work/stopped-node.txt"
-[[ $(docker inspect --format '{{.State.Running}}' "${nodes[old_node]}") == false ]]
-query="SELECT SVR_IP FROM oceanbase.CDB_OB_LS_LOCATIONS WHERE TENANT_ID=$tenant AND LS_ID=$log_stream AND ROLE='LEADER'"
-deadline=$((SECONDS + 120))
-while true; do
-  new_address=$(sys_sql "$survivor" -e "SET SESSION ob_query_timeout=5000000; $query" 2>>"$work/election-query-errors.log" || true)
-  if [[ "$new_address" != "$old_address" ]]; then
-    for index in "${!addresses[@]}"; do
-      if [[ "${addresses[index]}" == "$new_address" ]]; then new_node=$index; fi
-    done
-    [[ -z "${new_node:-}" ]] || break
-  fi
-  if (( SECONDS >= deadline )); then echo "No new leader for tenant log stream $log_stream" >&2; exit 1; fi
-  sleep 2
-done
-printf 'tenant_id=%s\nindex_ls_id=%s\nbefore=%s\nafter=%s\n' "$tenant" "$log_stream" "$old_address" "$new_address" >"$work/election.txt"
+if [[ -n "$iam_fault_node" ]]; then
+  old_node=$iam_fault_node
+  new_node=$iam_new_node
+else
+  sys_sql 0 -e "$locations" >"$work/table-and-index-replicas-before-stop.tsv"
+  read -r log_stream old_address < <(awk -F '\t' '$7=="LEADER" && $9=="uk_probe_ref" { print $4, $6; exit }' "$work/table-and-index-replicas-before-stop.tsv")
+  [[ "$log_stream" =~ ^[0-9]+$ ]]
+  for index in "${!addresses[@]}"; do
+    if [[ "${addresses[index]}" == "$old_address" ]]; then old_node=$index; else survivor=$index; fi
+  done
+  docker stop --time 1 "${nodes[old_node]}" >"$work/stopped-node.txt"
+  [[ $(docker inspect --format '{{.State.Running}}' "${nodes[old_node]}") == false ]]
+  query="SELECT SVR_IP FROM oceanbase.CDB_OB_LS_LOCATIONS WHERE TENANT_ID=$tenant AND LS_ID=$log_stream AND ROLE='LEADER'"
+  deadline=$((SECONDS + 120))
+  while true; do
+    new_address=$(sys_sql "$survivor" -e "SET SESSION ob_query_timeout=5000000; $query" 2>>"$work/election-query-errors.log" || true)
+    if [[ "$new_address" != "$old_address" ]]; then
+      for index in "${!addresses[@]}"; do
+        if [[ "${addresses[index]}" == "$new_address" ]]; then new_node=$index; fi
+      done
+      [[ -z "${new_node:-}" ]] || break
+    fi
+    if (( SECONDS >= deadline )); then echo "No new leader for tenant log stream $log_stream" >&2; exit 1; fi
+    sleep 2
+  done
+  printf 'tenant_id=%s\nindex_ls_id=%s\nbefore=%s\nafter=%s\n' "$tenant" "$log_stream" "$old_address" "$new_address" >"$work/election.txt"
+fi
 for index in "${!addresses[@]}"; do
   if [[ "$index" != "$new_node" && "$index" != "$old_node" ]]; then reader=$index; fi
 done

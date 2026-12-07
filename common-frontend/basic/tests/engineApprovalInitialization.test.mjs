@@ -323,6 +323,46 @@ test('ENVI approval requires a complete same-directory raster/header pair', asyn
  }
 })
 
+test('KML and KMZ approval requires one exact container file', async () => {
+  for (const format of ['kml', 'kmz']) {
+    const target = filePath(`field-sites.${format.toUpperCase()}`)
+    const facts = (path, fingerprint) => ({
+      schema_version: 'meta.data_item_authorization_facts/v1',
+      engine_id: path.engine_id,
+      item_type: path.segments.at(-1).term,
+      full_name: path.segments.slice(1).map(part => part.name).join('/'),
+      item_fingerprint: fingerprint,
+      basis_state: 'complete',
+      boundary_hash: 'd'.repeat(64),
+      boundary: {
+        layout: 'single',
+        file_composition: {
+          format,
+          refs: [{ target: structuredClone(path), role: 'container', primary: true, required: true }]
+        }
+      }
+    })
+    const binding = await observeNativeApprovalBinding(target, async (_, fingerprint) => facts(target, fingerprint))
+    assert.deepEqual(binding.file_composition.refs[0].target, target)
+    for (const change of [
+      value => { value.boundary.file_composition.refs[0].role = 'model' },
+      value => { value.boundary.file_composition.refs[0].required = false },
+      value => { value.boundary.file_composition.refs.push({ target: filePath('extra.png'), role: 'texture', primary: false, required: true }) }
+    ]) {
+      await assert.rejects(observeNativeApprovalBinding(target, async (_, fingerprint) => {
+        const value = facts(target, fingerprint)
+        change(value)
+        return value
+      }), /invalidDataItemBoundary/)
+    }
+    for (const invalid of [filePath('field-sites.gml'), objectPath(`field-sites.${format}`)]) {
+      await assert.rejects(observeNativeApprovalBinding(invalid, async (_, fingerprint) => (
+        facts(invalid, fingerprint)
+      )), /invalidDataItemBoundary/)
+    }
+  }
+})
+
 test('TIFF approval preserves the scanned layout and exact image boundary', async () => {
   const target = filePath('scene.TIF')
   const makeFacts = (fingerprint, layout) => ({

@@ -193,7 +193,16 @@ func checkMapPublicationBinding(t *testing.T, db *gorm.DB) {
 	if err := db.Where("tenant_id = ? AND name = ?", 7, row.Name).Take(&actual).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !actual.Published || actual.RemoteName != row.RemoteName || actual.PublisherID != 15 || len(actual.Targets) != 2 || actual.Targets[1].StringPath() != "China400.udb" {
+	if !actual.Published || actual.Offline || actual.RemoteName != row.RemoteName || actual.PublisherID != 15 || len(actual.Targets) != 2 || actual.Targets[1].StringPath() != "China400.udb" {
 		t.Fatalf("map publication binding did not round trip: %+v", actual)
+	}
+	if err := db.Model(&row).Update("offline", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Take(&actual, row.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !actual.Published || !actual.Offline || actual.RemoteName != row.RemoteName {
+		t.Fatalf("offline state lost the map binding: %+v", actual)
 	}
 }
