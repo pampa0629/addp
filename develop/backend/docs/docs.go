@@ -408,7 +408,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "授权状态冲突 | Authorization conflict",
+                        "description": "授权状态冲突或 trino_source_binding_stale | Authorization conflict or trino_source_binding_stale",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true

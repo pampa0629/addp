@@ -13,6 +13,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dbbridge"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/geoserver"
 	"github.com/addp/common/engine/plugins/icebergrest"
 	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	iserver "github.com/addp/common/engine/plugins/supermap_iserver"
@@ -108,7 +109,7 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 		return nil, false, ErrResourceForbidden
 	}
 	switch kind := strings.ToLower(strings.TrimSpace(req.EngineType)); kind {
-	case icebergrest.Type, iserver.Type, trinoplugin.Type:
+	case icebergrest.Type, iserver.Type, geoserver.Type, trinoplugin.Type:
 		req.EngineType = kind
 		if err := engineplugin.ValidateConnectionInfo(kind, engineplugin.ConnectionInfo(req.ConnectionInfo)); err != nil {
 			return nil, false, err
@@ -216,7 +217,7 @@ func (s *EngineService) CreateInternal(req *models.EngineCreateRequest, tenantID
 		return nil, errors.New("无效的请求数据")
 	}
 
-	if strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) || strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) || strings.EqualFold(strings.TrimSpace(req.EngineType), iserver.Type) {
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) || strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) || projectMapPublisher(req.EngineType) {
 		return nil, ErrResourceForbidden
 	}
 	identityKey, err := buildConnectionIdentityKey(req.EngineType, req.ConnectionInfo)
@@ -1097,13 +1098,18 @@ func (s *EngineService) GetForConnection(id, tenantID uint) (*models.Engine, err
 	return &engineCopy, nil
 }
 
+func projectMapPublisher(kind string) bool {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	return kind == iserver.Type || kind == geoserver.Type
+}
+
 // GetForServiceDetail limits publishing and catalog credentials to their consuming module.
 func (s *EngineService) GetForServiceDetail(ctx context.Context, id, tenant uint, clientID string) (*models.Engine, error) {
 	engine, err := s.GetForConnection(id, tenant)
 	if err != nil {
 		return nil, err
 	}
-	if (engine.EngineType == icebergrest.Type && clientID != "addp-meta") || (engine.EngineType == iserver.Type && clientID != "addp-service") {
+	if (engine.EngineType == icebergrest.Type && clientID != "addp-meta") || (projectMapPublisher(engine.EngineType) && clientID != "addp-service") {
 		return s.sanitizeResource(engine), nil
 	}
 	if clientID == "addp-meta" {
@@ -1121,7 +1127,7 @@ func (s *EngineService) GetForExecution(id, tenantID uint) (*models.Engine, erro
 	if err != nil {
 		return nil, err
 	}
-	if engine.EngineType == icebergrest.Type || engine.EngineType == iserver.Type || !engineselection.IsAvailable(engine) {
+	if engine.EngineType == icebergrest.Type || projectMapPublisher(engine.EngineType) || !engineselection.IsAvailable(engine) {
 		return nil, ErrResourceForbidden
 	}
 	return engine, nil
@@ -1182,9 +1188,9 @@ func (s *EngineService) mergePlainConnectionInfo(engineType string, original, up
 		merged[k] = strVal
 	}
 
-	// A saved iServer account belongs to its endpoint. A connection test or
+	// A saved GIS publisher account belongs to its endpoint. A connection test or
 	// instance move to another endpoint requires a newly supplied password.
-	if engineType == iserver.Type {
+	if projectMapPublisher(engineType) {
 		before := engineplugin.NormalizeConnectionIdentityValue("base_url", engineplugin.ConnectionInfo(original), nil)
 		after := engineplugin.NormalizeConnectionIdentityValue("base_url", engineplugin.ConnectionInfo(merged), nil)
 		password, _ := updated["password"].(string)
@@ -1707,7 +1713,7 @@ func (s *EngineService) CreateEngine(engine *models.Engine) (*models.Engine, boo
 	if engine == nil {
 		return nil, false, errors.New("无效的引擎数据")
 	}
-	if strings.EqualFold(strings.TrimSpace(engine.EngineType), icebergrest.Type) || strings.EqualFold(strings.TrimSpace(engine.EngineType), iserver.Type) {
+	if strings.EqualFold(strings.TrimSpace(engine.EngineType), icebergrest.Type) || projectMapPublisher(engine.EngineType) {
 		return nil, false, ErrResourceForbidden
 	}
 	if strings.TrimSpace(engine.LifecycleState) == "" {
@@ -2124,7 +2130,7 @@ func (s *EngineService) GetForCleanupConnection(ctx context.Context, tx *gorm.DB
 	if err != nil {
 		return nil, err
 	}
-	if item.TenantID == nil || *item.TenantID != tenantID || item.IsBuiltin || item.EngineType == iserver.Type {
+	if item.TenantID == nil || *item.TenantID != tenantID || item.IsBuiltin || projectMapPublisher(item.EngineType) {
 		return nil, commonapi.ErrForbidden
 	}
 	if item.LifecycleState != models.EngineLifecycleDeleting || item.ExternalArtifactPolicy != models.ExternalArtifactPolicyDelete {

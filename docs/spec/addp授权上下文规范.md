@@ -428,6 +428,8 @@ Infra PG／MySQL 均须约束 Grant 形态、归属、动作、期限、撤销�
 
 **原生复合数据集整项授权。** 引擎以主项的 `server/schema/table` 目录路径登记一个 DataItem。Meta 确认整项事实后，使用 `layout=whole` 和 `scope={format: "native_dataset", rule_version: 1, root: 主项目录路径}`。独立办理的 `metadata_read` 或 `read` 绑定同一主项。主项指纹保持稳定，整项摘要与同路径的 `single` 摘要不同。旧单表授权不得自动扩为整项授权，整项许可也不提供逐表 SQL、直接访问子项或枚举内部对象的能力。
 
+Manager 固定 PG 预览检查允许原用户携带一项由 Meta 证明的原生整项绑定，沿用当前授权、引擎状态和字段保护。整项不与其他来源混合，不用于剖析、委托或普通 SQL。
+
 每次读取由引擎插件证明当前专属组成并在业务读取前检查可读性。合法更换的专属成员随主项生效，脱离的成员立即退出。无法确认当前归属、存在歧义或缺少必需成员时拒绝。引擎内部维护目录仅随操作使用，外部独立业务表仍须单独核权。通用授权链路只核对主项、当前 Grant 与请求操作，插件负责解释系统表、类型及 SDK 关系。原有撤销、到期及交付前重核规则不变。
 
 **NFS FileGDB 整项授权。** basic scan 确认后，`.gdb` 根目录对应一个 `item_type=file` 的 whole DataItem。其唯一范围为 `scope: {format: "filegdb", rule_version: 1, root: EngineCatalogPath}`。Tenant、Engine、DataItem、规范根及格式规则决定摘要，合法新增子表／要素类沿用该范围；改根、改格式或范围外资源不能继承，不枚举内部文件、另签子表 Grant 或接受外部 refs。内容边界的 scope、native_target、file_composition 与元数据专用 metadata_target 四者互斥。

@@ -110,6 +110,7 @@ const (
 	MsgQueryResultProtectionRequired          = "develop.query.result_protection_required"
 	MsgQuerySourceReferenceUnavailable        = "develop.query.source_reference_unavailable"
 	MsgQueryPreparationTimeout                = "develop.query.preparation_timeout"
+	MsgTrinoSourceBindingStale                = "develop.query.trino_source_binding_stale"
 	MsgQuerySourceReadDenied                  = "develop.query.source_read_denied"
 	MsgNotebookExecutionForbidden             = "develop.notebook.execution_permission_denied"
 	MsgNotebookEngineListFailed               = "develop.notebook.engine_list_failed"

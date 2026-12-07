@@ -282,6 +282,24 @@ services:
       retries: 30
       start_period: 60s
 
+  geoserver:
+    profiles: [geoserver]
+    image: docker.osgeo.org/geoserver:2.28.2@sha256:4f25018703dabd617c00c74753ac2aa02829c555578db365e8c338722754cb88
+    restart: unless-stopped
+    environment:
+      SKIP_DEMO_DATA: "true"
+      GEOSERVER_ADMIN_PASSWORD_FILE: /run/secrets/geoserver-admin-password
+    volumes:
+      - geoserver-data:/opt/geoserver_data
+      - type: bind
+        source: ${GEOSERVER_ADMIN_PASSWORD_FILE:-/opt/addp/geoserver/admin-password}
+        target: /run/secrets/geoserver-admin-password
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - addp-network
+
   supermap-iserver:
     profiles: [supermap-iserver]
     image: registry.cn-beijing.aliyuncs.com/supermap/iserver:12.1.1.0-arm64@sha256:03b674e979ec6d0ba2eb9ad9fcd47b8757ed7f45a80d75ea7225141f6aac2cfc
@@ -312,6 +330,7 @@ networks:
 volumes:
   notebook-launcher: {}
   notebook-jobs: {}
+  geoserver-data: {}
   iserver-options:
     external: true
     name: ${ISERVER_OPTIONS_VOLUME:-addp-runtimes_iserver-options}

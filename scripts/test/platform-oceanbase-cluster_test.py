@@ -385,6 +385,7 @@ docker() {
         stubs = r"""
 work=$1
 result=$2
+http_mode=1
 tenant=1002
 system_http=system
 gateway_http=gateway
@@ -420,6 +421,67 @@ sleep() { SECONDS=$((SECONDS + 61)); }
                 order = (Path(directory) / "order.txt").read_text().splitlines()
                 self.assertEqual(order, ["before-switch", "switch"] + ([] if result == "no-leader" else ["after-switch"]))
 
+    def test_http_fault_stops_the_iam_leader_after_gateway_warms(self):
+        stage = ENTRY.read_text().split("\n  verify_http before-switch\n", 1)[1]
+        stage = "verify_http before-switch\n" + stage.split('\n  docker stop --time 10 "$gateway_http"', 1)[0]
+        stubs = r"""
+work=$1
+root=$work
+credentials=$work
+http_mode=failover
+tenant=1002
+system_http=system
+gateway_http=gateway
+nodes=(sql-endpoint iam-leader third-observer)
+addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
+verify_http() {
+    printf '%s\n' "$1" >>"$work/order.txt"
+    if [[ "$1" == after-switch ]]; then
+        [[ -s "$work/http-fault-new-leader-ns" && -s "$work/http-fault-valid-recovered-ns" ]]
+    fi
+}
+docker() {
+    if [[ "$*" == 'stop --time 0 iam-leader' ]]; then
+        [[ -s "$work/http-fault-revoked-ready" && -s "$work/http-fault-valid-ready" ]]
+        printf 'stopped\n' >>"$work/order.txt"
+        printf 'iam-leader\n'
+        return
+    fi
+    if [[ "$1" == inspect && "$4" == iam-leader ]]; then
+        printf 'false\n'
+    else
+        test "$1" = inspect && test "$4 $5" = 'system gateway'
+        printf 'system true 100 started 0\ngateway true 200 started 0\n'
+    fi
+}
+sys_sql() {
+    [[ "$1 $2" == '0 -e' && "$3" == *'CDB_OB_TABLE_LOCATIONS'* ]] || return 19
+    local address=192.0.2.11
+    if grep -qx stopped "$work/order.txt"; then address=192.0.2.12; fi
+    printf 'oauth_device_authorizations\t1002\t%s\nprincipals\t1002\t%s\n' "$address" "$address"
+}
+python3() {
+    if [[ "$1" == -c ]]; then command python3 "$@"; return; fi
+    test "$2 $4" = 'observe-failover gateway'
+    printf 'seeded\n' >>"$work/order.txt"
+    printf '100\n' | tee "$work/http-fault-valid-ready" >"$work/http-fault-revoked-ready"
+    until [[ -s "$work/http-fault-stopped-ns" ]]; do sleep 0.05; done
+    printf '200\n' | tee "$work/http-fault-valid-recovered-ns" >"$work/http-fault-revoked-recovered-ns"
+    until [[ -f "$work/http-fault-finished" ]]; do sleep 0.05; done
+    printf '{"result":"passed"}\n'
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "fault", directory],
+                                 text=True, capture_output=True, timeout=8)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            work = Path(directory)
+            self.assertEqual((work / "order.txt").read_text().splitlines(),
+                             ["before-switch", "seeded", "stopped", "after-switch"])
+            self.assertIn("192.0.2.12", (work / "http-iam-leader-after-oauth.tsv").read_text())
+            self.assertLess(int((work / "http-fault-started-ns").read_text()),
+                            int((work / "http-fault-new-leader-ns").read_text()))
+
     def test_post_switch_uses_original_token_and_reads_administrator_assignment(self):
         verify = runpy.run_path(str(ENTRY.with_name("platform-oceanbase-system-http.py")))["verify_after_switch"]
         identity = {"principal": {"id": 112}, "context": {"tenant_id": 1, "tenant_membership_id": 1},
@@ -454,6 +516,41 @@ sleep() { SECONDS=$((SECONDS + 61)); }
                                  ("issue", 200, "browser-session"), ("/engine-types", 403, "new-oauth"),
                                  ("/auth/context", 200, "new-oauth"),
                                  ("/tenant/role_assignments/12", 200, "browser-session")])
+
+    def test_fault_samples_do_not_count_transport_errors_or_accept_revoked_tokens(self):
+        sample = runpy.run_path(str(ENTRY.with_name("platform-oceanbase-system-http.py")))["sample_authorization"]
+        identity = {"principal": {"id": 1}, "context": {"tenant_id": 2}, "token": {"type": "oauth_access_token"},
+                    "client": {"client_id": "addp-cli"}}
+        before = dict(identity, authorization={"authorization_version": 4})
+        after = dict(identity, authorization={"authorization_version": 5, "role_assignments": []})
+
+        class System:
+            def __init__(self, *statuses):
+                self.statuses = iter(statuses)
+            def request(self, method, path, *, token, timeout):
+                status = next(self.statuses)
+                if status is None:
+                    raise subprocess.TimeoutExpired(["curl"], timeout)
+                return status, json.dumps(after)
+
+        class Timeline:
+            def __init__(self, samples):
+                self.samples = samples
+            def is_set(self):
+                return self.samples == 0
+            def wait(self, _):
+                self.samples -= 1
+
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            (evidence / "http-fault-stopped-ns").write_text(str(time.monotonic_ns()))
+            samples = sample(System(200, None, 200, 200, 200), "valid", "control", before, evidence, Timeline(5))
+            self.assertIsNone(samples[1]["status"])
+            self.assertEqual(samples[1]["transport_error"], "timeout")
+            recovered = int((evidence / "http-fault-valid-recovered-ns").read_text())
+            self.assertEqual(recovered, samples[2]["ended_ns"])
+            with self.assertRaisesRegex(RuntimeError, "revoked token"):
+                sample(System(200), "revoked", "old", before, evidence, Timeline(1))
 
 
 if __name__ == "__main__":

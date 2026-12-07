@@ -297,6 +297,7 @@
         "configuration_invalid": "Execution configuration is invalid; the query was not submitted to the engine.",
         "timeout_invalid": "The execution timeout is missing or invalid.",
         "result_limit_invalid": "The query result row limit is missing or invalid.",
+        "trino_source_binding_stale": "A registered Trino source has changed",
         "source_reference_unavailable": "The source reference does not match an available source for this query.",
         "query_preparation_timeout": "The runtime timed out while preparing the query.",
         "query_template_invalid": "The query content and parameter definitions do not match; the query was not submitted to the engine.",
@@ -467,6 +468,7 @@
         "configuration_invalid": "Check the query engine and parameters, then execute again. Contact an administrator if it persists.",
         "timeout_invalid": "Ask an administrator to check the query timeout policy, then execute again.",
         "result_limit_invalid": "Ask an administrator to check the query result limit policy, then execute again.",
+        "trino_source_binding_stale": "Ask your deployment administrator to verify and update the Trino source binding, then rerun the query.",
         "source_reference_unavailable": "Double-click the table in the workbench resource tree to insert its full name with the correct case.",
         "query_preparation_timeout": "Use the execution ID to check runtime preparation logs, including driver startup and source connection times.",
         "query_template_invalid": "Check that table parameters use unqualified parameter names. If a platform-bound query still fails, contact an administrator.",
@@ -1387,6 +1389,11 @@
     }
   },
   "storageEngine": {
+    "geoServerWorkspace": "GeoServer workspace",
+    "geoServerStore": "GeoServer PostGIS store",
+    "geoServerSourceEngine": "Bound ADDP PostgreSQL engine ID",
+    "geoServerStoreHost": "Database host used by GeoServer",
+    "geoServerStorePort": "Database port used by GeoServer",
     "iServerNFSEngine": "NFS engine ID for the shared directory",
     "iServerWorkspaceRoot": "Read-only mount root on iServer",
     "iServerPublicationRole": "Dedicated iServer publication role",
