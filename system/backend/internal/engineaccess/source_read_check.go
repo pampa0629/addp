@@ -146,8 +146,8 @@ func (s *Service) checkSourceRead(ctx context.Context, credential string, reques
 		return nil, commonapi.ErrForbidden
 	}
 	formats := make(map[string]string)
-	allowParquetScope := preview && request.ExpectedSource == nil && entry.Token.Type != "delegated_access_token" && len(paths) == 1
-	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, paths, formats, allowParquetScope)
+	allowDatasetScope := preview && request.ExpectedSource == nil && entry.Token.Type != "delegated_access_token" && len(paths) == 1
+	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, paths, formats, allowDatasetScope)
 	if err != nil {
 		return nil, err
 	}
