@@ -18,13 +18,14 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	if err := json.Unmarshal(mysqlIAMMachineCatalogV14, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17} {
+	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38} {
 		var tenantCatalog machineCatalog
 		if err := json.Unmarshal(data, &tenantCatalog); err != nil {
 			t.Fatal(err)
 		}
 		catalog.Roles = append(catalog.Roles, tenantCatalog.Roles...)
 		catalog.Permissions = append(catalog.Permissions, tenantCatalog.Permissions...)
+		catalog.Services = append(catalog.Services, tenantCatalog.Services...)
 	}
 	assertInstalledPermissionDescriptors(t, db, catalog.Permissions)
 	expected := make(map[string]platformMachine)
@@ -38,7 +39,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 		COALESCE(r.role_key,''),COALESCE(a.grant_reason,''),COALESCE(a.source_type,''),COALESCE(a.scope_type,''),
 		a.tenant_id IS NULL AND a.valid_until IS NULL
 		FROM system.oauth_clients c LEFT JOIN system.service_principals s ON s.id=c.service_principal_id
-		LEFT JOIN system.principals p ON p.id=s.id LEFT JOIN system.role_assignments a ON a.principal_id=s.id AND a.status='active'
+		LEFT JOIN system.principals p ON p.id=s.id LEFT JOIN system.role_assignments a ON a.principal_id=s.id AND a.scope_type='platform' AND a.status='active'
 		LEFT JOIN system.roles r ON r.id=a.role_id ORDER BY c.client_id`)
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +116,10 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 			r.Permissions = []string{"meta.catalog.read", "standard.domain.read", "standard.element.read", "system.cleanup_authorization.execute", "system.engine_catalog.read", "system.engine_descriptor.read", "system.execution_authorization.execute"}
 		}
 		switch r.Key {
+		case "platform.system_administrator":
+			r.Permissions = append(r.Permissions, "system.format_release.update")
+		case "tenant.administrator":
+			r.Permissions = append(r.Permissions, "system.format_activation.update")
 		case "tenant.duckdb_runtime", "tenant.spark_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.read")
 		case "tenant.develop_runtime":
@@ -122,7 +127,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 		case "tenant.manager_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.create", "system.manager_parquet_content.execute")
 		case "tenant.service_publisher":
-			r.Permissions = append(r.Permissions, "service.definition.publish")
+			r.Permissions = append(r.Permissions, "service.definition.publish", "service.definition.offline")
 		}
 		slices.Sort(r.Permissions)
 		slices.Sort(actual[r.Key])

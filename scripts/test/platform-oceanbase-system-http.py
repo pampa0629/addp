@@ -1,4 +1,4 @@
-"""Verify IAM through the actual Gateway listener on the disposable OceanBase network."""
+"""Verify IAM through Gateway before and after the OceanBase log stream switches leaders."""
 import base64
 import json
 import os
@@ -71,14 +71,13 @@ class SystemAPI:
         self.call("device-approval", "POST", "/oauth/device/authorizations", 204, token=browser,
                   data={"user_code": device["user_code"], "approve": True})
         time.sleep(device["interval"] + 0.2)
-        response = self.call("oauth-token", "POST", "/oauth/token", 200, form={
+        return self.call("oauth-token", "POST", "/oauth/token", 200, form={
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
             "client_id": "addp-cli", "device_code": device["device_code"],
         })
-        return response["access_token"]
 
 
-def verify(work, system):
+def verify_before_switch(work, system):
     administrators = json.loads((work / "oauth-test-administrators.json").read_text())
     owner = system.login(*administrators["platform.system_administrator"])
     security = system.login(*administrators["platform.security_administrator"])
@@ -110,7 +109,9 @@ def verify(work, system):
                                     "reason": "Disposable revocation acceptance"})
     read_assignment, = assignments
     browser = system.login("oceanbase-tenant-admin", member_password)
-    oauth = system.device_token(browser)
+    issued_at = time.monotonic()
+    issued = system.device_token(browser)
+    oauth = issued["access_token"]
     context = system.call("issued-token-context", "GET", "/auth/context", 200, token=oauth)
     if (context["principal"]["id"] != member["id"] or context["context"]["tenant_id"] != tenant["id"]
             or context["context"]["tenant_membership_id"] != membership_id
@@ -127,8 +128,25 @@ def verify(work, system):
         raise RuntimeError("role revocation was not committed")
     system.call("gateway-old-oauth-engine-types", "GET", "/engine-types", 401, token=oauth)
     system.call("old-oauth-token-after-role-revoke", "GET", "/auth/context", 401, token=oauth)
-    fresh = system.login("oceanbase-tenant-admin", member_password)
-    fresh_oauth = system.device_token(fresh)
+    browser = system.login("oceanbase-tenant-admin", member_password)
+    with (work / "oauth-switchover.json").open("x") as state:
+        json.dump({"oauth": oauth, "expires_at": issued_at + issued["expires_in"], "browser": browser,
+                   "context": context, "administrator_id": initial["id"], "revoked_id": read_assignment["id"]}, state)
+
+
+def verify_after_switch(work, system):
+    state_path = work / "oauth-switchover.json"
+    state = json.loads(state_path.read_text())
+    state_path.unlink()
+    oauth = state["oauth"]
+    context = state["context"]
+    browser = state["browser"]
+    system.call("after-switch-old-oauth-engine-types", "GET", "/engine-types", 401, token=oauth)
+    system.call("after-switch-old-oauth-context", "GET", "/auth/context", 401, token=oauth)
+    remaining_seconds = int(state["expires_at"] - time.monotonic())
+    if remaining_seconds <= 0:
+        raise RuntimeError("the original OAuth token expired before the post-switch rejection was verified")
+    fresh_oauth = system.device_token(browser)["access_token"]
     if fresh_oauth == oauth:
         raise RuntimeError("OAuth returned the revoked token")
     system.call("gateway-new-oauth-engine-types", "GET", "/engine-types", 403, token=fresh_oauth)
@@ -143,12 +161,14 @@ def verify(work, system):
         raise RuntimeError("role revocation did not advance the subject version exactly once")
     if any("system.engine.read" in grant["permissions"] for grant in fresh_context["authorization"]["role_assignments"]):
         raise RuntimeError("a new session still carries the revoked engine read permission")
-    remaining = system.call("new-session-retains-administrator", "GET", f"/tenant/role_assignments/{initial['id']}",
-                            200, token=fresh)
+    remaining = system.call("new-session-retains-administrator", "GET", f"/tenant/role_assignments/{state['administrator_id']}",
+                            200, token=browser)
     if remaining["status"] != "active" or remaining["role_key"] != "tenant.administrator":
         raise RuntimeError("revocation altered the initial tenant administrator")
-    print(json.dumps({"result": "passed", "tenant_id": tenant["id"], "principal_id": member["id"],
-                      "membership_id": membership_id, "revoked_assignment_id": read_assignment["id"],
+    print(json.dumps({"result": "passed", "tenant_id": context["context"]["tenant_id"],
+                      "principal_id": context["principal"]["id"],
+                      "membership_id": context["context"]["tenant_membership_id"],
+                      "revoked_assignment_id": state["revoked_id"], "old_token_remaining_seconds": remaining_seconds,
                       "authorization_version_before": old_version, "authorization_version_after": new_version}))
 
 
@@ -160,8 +180,10 @@ def main():
         admins = CLI["main"](work, return_administrators=True)
         (work / "oauth-test-administrators.json").write_text(json.dumps(admins))
         print(json.dumps({"stage": "offline-bootstrap", "result": "passed", "administrators": len(admins)}))
-    elif stage == "http":
-        verify(work, SystemAPI(sys.argv[3]))
+    elif stage == "before-switch":
+        verify_before_switch(work, SystemAPI(sys.argv[3]))
+    elif stage == "after-switch":
+        verify_after_switch(work, SystemAPI(sys.argv[3]))
     else:
         raise ValueError("unknown acceptance stage")
 

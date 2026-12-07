@@ -1,5 +1,8 @@
 import importlib.util
+import os
+import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -42,36 +45,22 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
             "scripts/test/common-python-cli-release-gate.sh",
             '"$VENV_PYTHON" -m pip install "$WHEEL[dev,inference-langchain]"\n',
         )
+        workflow = (SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml").read_text(encoding="utf-8")
+        selection = MODULE.workflow_job(workflow, "selection")
+        policy = next(line for line in selection.splitlines() if line.startswith("    if: "))
+        guard = selection[selection.index("      - name: Validate required gate selections"):]
+
         self._write(
             ".github/workflows/release-and-t2-gates.yml",
             "jobs:\n"
             "  selection:\n"
+            f"{policy}\n"
             "    steps:\n"
             "      - name: Select CLI product gate\n"
             "        run: bash scripts/ci/select-gate-by-paths.sh scripts/test/release-gate.py system/backend/go.mod system/backend/go.sum\n"
-            "  cli-product-macos-verification:\n"
-            "    steps:\n"
-            "      - run: make test-release RELEASE_SUITE=common-python-cli\n"
-            "        env:\n"
-            "          ADDP_RELEASE_ARTIFACT_DIR: /tmp/release\n"
-            "      - uses: actions/upload-artifact@0123456789abcdef\n"
-            "        with:\n"
-            "          path: /tmp/release\n"
-            "      - uses: ./.github/actions/ci-gate-summary\n"
-            "        with:\n"
-            "          details-file: /tmp/release/release-summary.md\n"
-            "  system-iam-postgres-verification:\n"
-            "    steps:\n"
-            "      - name: Audit release workflow\n"
-            "        run: make test-workflow-security\n"
-            "      - uses: ./.github/actions/prepare-frontend-gate\n"
-            "        with:\n"
-            "          frontend-directory: workbench/frontend\n"
-            "      - working-directory: portal/frontend\n"
-            "        run: npm ci\n"
-            "      - working-directory: workbench/frontend\n"
-            "        run: npm exec --offline -- playwright install --with-deps chromium\n"
-            "      - run: make test-system-iam-postgres\n",
+            + guard
+            + "".join(f"  {job}:\n{MODULE.workflow_job(workflow, job)}"
+                      for job in ("cli-product-macos-verification", "system-iam-postgres-verification", "release-cli")),
         )
 
     def tearDown(self) -> None:
@@ -81,6 +70,62 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
         path = self.repository / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+
+    def test_required_jobs_only_skip_for_successful_non_selection(self) -> None:
+        workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
+        original = workflow.read_text(encoding="utf-8")
+        self.assertEqual([], MODULE.validate_registration(self.repository))
+        for job, owner in (("cli-product-macos", "cli"), ("system-iam-postgres", "system")):
+            verification = MODULE.workflow_job(original, job + "-verification")
+            for old, unsafe in (
+                ("always() &&", "success() &&"),
+                ("needs.selection.result != 'success' || ", ""),
+                (f"needs.selection.outputs.{owner} != 'false'", f"needs.selection.outputs.{owner} == 'true'"),
+                ("cancelled() || startsWith(github.ref, 'refs/tags/v') || ", ""),
+            ):
+                with self.subTest(job=job, unsafe=unsafe):
+                    workflow.write_text(original.replace(verification, verification.replace(old, unsafe)), encoding="utf-8")
+                    errors = MODULE.validate_registration(self.repository)
+                    self.assertTrue(any(f"required check {job} must use" in error for error in errors), errors)
+
+    def test_required_jobs_reject_masked_or_missing_evidence(self) -> None:
+        workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
+        original = workflow.read_text(encoding="utf-8")
+        for old, unsafe, message in (
+            ("ADDP_CI_JOB_STATUS: ${{ job.status }}", "ADDP_CI_JOB_STATUS: ${{ cancelled() }}", "missing verification evidence"),
+            ("steps.archive-wheel.outcome", "steps.archive-wheel.conclusion", "missing verification evidence"),
+            ("        id: verify-native-database", "        if: false\n        id: verify-native-database", "must actually execute verify-native-database"),
+            ("        id: verify-wheel", "        continue-on-error: true\n        id: verify-wheel", "missing verification evidence"),
+            ("name: Require successful selection\n        if: always()", "name: Require successful selection\n        if: success()", "missing verification evidence"),
+            ("ADDP_CI_IAM_SELECTED: ${{ steps.system.outputs.run }}", "ADDP_CI_IAM_SELECTED: false", "must reject missing or invalid required gate outputs"),
+            ("      - system-iam-postgres-verification\n", "", "CLI tag publication must wait"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, original)
+                workflow.write_text(original.replace(old, unsafe, 1), encoding="utf-8")
+                self.assertTrue(any(message in error for error in MODULE.validate_registration(self.repository)), message)
+
+    def test_required_jobs_run_the_shared_reporter_with_actual_outcomes(self) -> None:
+        workflow = (self.repository / ".github/workflows/release-and-t2-gates.yml").read_text(encoding="utf-8")
+        for job in ("cli-product-macos-verification", "system-iam-postgres-verification"):
+            verification = MODULE.workflow_job(workflow, job)
+            step = verification.split("      - name: Require verification evidence\n", 1)[1].split("      - ", 1)[0]
+            command = textwrap.dedent(step.split("        run: |\n", 1)[1])
+            for selection, selected, outcome, passed in (
+                ("success", "true", "success", True),
+                ("success", "true", "skipped", False),
+                ("success", "true", "cancelled", False),
+                ("success", "", "success", False),
+                ("failure", "true", "success", False),
+            ):
+                with self.subTest(job=job, selection=selection, selected=selected, outcome=outcome):
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", command], cwd=SCRIPT.parents[2],
+                        env={**os.environ, "ADDP_CI_SELECTION_RESULT": selection,
+                             "ADDP_CI_SELECTED": selected, "ADDP_CI_VERIFICATION_RESULT": outcome},
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(passed, result.returncode == 0, result.stdout + result.stderr)
 
     def test_cli_gate_covers_system_fosite_dependency_files(self) -> None:
         workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
@@ -212,7 +257,7 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
         workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
         workflow.write_text(
             workflow.read_text(encoding="utf-8").replace(
-                "          details-file: /tmp/release/release-summary.md\n", ""
+                "          details-file: ${{ runner.temp }}/addp-cli-release-gate/release-summary.md\n", ""
             ),
             encoding="utf-8",
         )
@@ -225,9 +270,7 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
         workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
         workflow.write_text(
             workflow.read_text(encoding="utf-8").replace(
-                "      - uses: actions/upload-artifact@0123456789abcdef\n"
-                "        with:\n"
-                "          path: /tmp/release\n",
+                "        uses: actions/upload-artifact@",
                 "",
             ),
             encoding="utf-8",

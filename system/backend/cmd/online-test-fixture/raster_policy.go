@@ -14,7 +14,15 @@ func rasterPolicyIdentities(ctx context.Context, repository *iam.Repository, ide
 	if err != nil {
 		return nil, err
 	}
-	user, err := createUser(ctx, identity, "external-online-raster-platform")
+	platform, err := fixturePolicyPlatformSession(ctx, repository, identity, selection, "raster")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"ADDP_ONLINE_RASTER_POLICY_PLATFORM_TOKEN": platform.AccessToken, "ADDP_ONLINE_RASTER_POLICY_TENANT_TOKEN": tenant.AccessToken}, nil
+}
+
+func fixturePolicyPlatformSession(ctx context.Context, repository *iam.Repository, identity *iam.IdentityService, selection *iam.ContextSelectionService, fixture string) (*iam.IssuedBrowserSession, error) {
+	user, err := createUser(ctx, identity, "external-online-"+fixture+"-platform")
 	if err != nil {
 		return nil, err
 	}
@@ -22,14 +30,10 @@ func rasterPolicyIdentities(ctx context.Context, repository *iam.Repository, ide
 	if err != nil {
 		return nil, err
 	}
-	if _, err = repository.CreateBootstrapRoleAssignment(ctx, user.PrincipalID, "platform.system_administrator", "Disposable raster resource policy management", now); err != nil {
+	if _, err = repository.CreateBootstrapRoleAssignment(ctx, user.PrincipalID, "platform.system_administrator", "Disposable "+fixture+" policy management", now); err != nil {
 		return nil, err
 	}
-	platform, err := issueRasterPolicySession(ctx, repository, selection, user.PrincipalID, iam.ContextTypePlatform, iam.SessionAuthentication{Methods: []string{"password", "totp"}, AssuranceLevel: iam.AssuranceLevelAAL2}, "raster-policy-platform-session")
-	if err != nil {
-		return nil, err
-	}
-	return map[string]string{"ADDP_ONLINE_RASTER_POLICY_PLATFORM_TOKEN": platform.AccessToken, "ADDP_ONLINE_RASTER_POLICY_TENANT_TOKEN": tenant.AccessToken}, nil
+	return issueRasterPolicySession(ctx, repository, selection, user.PrincipalID, iam.ContextTypePlatform, iam.SessionAuthentication{Methods: []string{"password", "totp"}, AssuranceLevel: iam.AssuranceLevelAAL2}, fixture+"-policy-platform-session")
 }
 
 // Use the same authority clock as IAM instead of the fixture host's clock.

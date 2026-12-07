@@ -205,6 +205,11 @@
         "operator_raster_line_sample_id": "沿线采样须显式指定现有非几何、非空且唯一的标量编号字段",
         "operator_raster_line_sample_crs": "线与栅格须具有相同明确的二维投影CRS及相同已知有限正水平线性单位",
         "operator_raster_line_sample_numeric": "沿线采样长度、里程或坐标超出有限Float64范围，非零距离及不同里程须可区分",
+        "operator_raster_profile_unit": "DEM 高程单位必须为米、国际英尺或美制测量英尺。",
+        "operator_raster_profile_unit_conflict": "DEM 波段的高程单位无法识别，或与所选高程单位冲突。",
+        "operator_raster_profile_scale": "DEM 波段使用了非默认的比例或偏移。",
+        "operator_raster_profile_complex": "DEM 高程剖面要求高程波段和透明度波段均为实数类型。",
+        "operator_raster_profile_numeric": "采样或换算后的高程超出有限 Float64 范围，或非零高程下溢为零。",
         "operator_raster_idw_power": "IDW距离幂次必须为非布尔整数1、2或3",
         "operator_raster_idw_max_points": "IDW最多支撑点数必须为非布尔正整数，省略时不限",
         "operator_raster_idw_point_counts": "IDW最多支撑点数不得小于最少支撑点数",
@@ -370,6 +375,11 @@
         "operator_raster_line_sample_id": "按算子说明修正标出的参数后再执行。",
         "operator_raster_line_sample_crs": "核对栅格与矢量的坐标系和单位，按算子要求统一后再执行。",
         "operator_raster_line_sample_numeric": "按算子说明核对参数组合再执行。",
+        "operator_raster_profile_unit": "确认 DEM 的源单位并选择对应的高程单位。",
+        "operator_raster_profile_unit_conflict": "核对所选波段的单位元数据和声明的高程单位。",
+        "operator_raster_profile_scale": "先应用波段的比例和偏移以解码高程，再重新执行。",
+        "operator_raster_profile_complex": "使用实数类型的高程数据。若存在透明度波段，也应使用实数类型。",
+        "operator_raster_profile_numeric": "核对 DEM 高程数值范围和所选单位后再执行。",
         "operator_raster_idw_power": "按算子说明修正标出的参数后再执行。",
         "operator_raster_idw_max_points": "按算子说明修正标出的参数后再执行。",
         "operator_raster_idw_point_counts": "设定最少和最多支撑点数，确保最多值大于或等于最少值。",
@@ -631,6 +641,7 @@
       "operatorNames": {
         "raster_sample_points": "点位栅格采样",
         "raster_sample_lines": "沿线栅格采样",
+        "raster_elevation_profile": "DEM 沿线高程剖面",
         "raster_vector_zonal_statistics": "矢量面分区统计",
         "raster_interpolate_idw": "IDW 插值",
         "raster_point_density": "点密度",
@@ -687,6 +698,7 @@
       "operatorParameters": {
         "id_field": "编号字段",
         "spacing_metres": "采样间距（米）",
+        "elevation_unit": "高程单位",
         "input_raster": "输入栅格",
         "band": "波段",
         "reference_raster": "模板栅格",
@@ -1774,6 +1786,10 @@
       "standard_runtime": {
         "name": "数据标准执行运行时",
         "description": "供 Standard 读取租户成员、执行标准文档解析并更新模型标准引用。"
+      },
+      "transfer_continuous_worker_runtime": {
+        "name": "Transfer 持续 Worker",
+        "description": "读取已领取 CDC 执行的获批目标连接。"
       },
       "transfer_runtime": {
         "name": "数据传输执行运行时",

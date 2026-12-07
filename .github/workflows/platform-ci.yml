@@ -8,7 +8,7 @@ on:
     branches:
       - main
   schedule:
-    - cron: "30 18 * * *"
+    - cron: "17 17 * * *"
   workflow_dispatch:
 
 permissions:
@@ -20,6 +20,8 @@ permissions:
 jobs:
   system-go-ci-runner:
     name: System Go CI runner
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.system == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -29,32 +31,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select System Go CI runner
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "System Go CI runner" \
-            'system/*' \
-            'common/*' \
-            'Makefile' \
-            '.node-version' \
-            'go.work*' \
-            '.github/*' \
-            'scripts/ci/*' \
-            'scripts/test/module-gate*'
-
       - name: Set up Node.js
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Set up Go
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: system/backend/go.mod
@@ -63,7 +45,6 @@ jobs:
             common/go.sum
 
       - name: Run System Go T1
-        if: steps.selection.outputs.run == 'true'
         run: make test-module MODULE=system GO_ONLY=1
 
       - name: Summarize System Go CI runner
@@ -71,11 +52,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: System Go CI runner
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   develop-go-ci-runner:
     name: Develop Go CI runner
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.develop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -85,32 +67,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select Develop Go CI runner
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "Develop Go CI runner" \
-            'develop/*' \
-            'common/*' \
-            'Makefile' \
-            '.node-version' \
-            'go.work*' \
-            '.github/*' \
-            'scripts/ci/*' \
-            'scripts/test/module-gate*'
-
       - name: Set up Node.js
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Set up Go
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: develop/backend/go.mod
@@ -119,7 +81,6 @@ jobs:
             common/go.sum
 
       - name: Run Develop Go T1
-        if: steps.selection.outputs.run == 'true'
         run: make test-module MODULE=develop GO_ONLY=1
 
       - name: Summarize Develop Go CI runner
@@ -127,11 +88,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Develop Go CI runner
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   transfer-go-ci-runner:
     name: Transfer Go CI runner
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.transfer == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -141,32 +103,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select Transfer Go CI runner
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "Transfer Go CI runner" \
-            'transfer/*' \
-            'common/*' \
-            'Makefile' \
-            '.node-version' \
-            'go.work*' \
-            '.github/*' \
-            'scripts/ci/*' \
-            'scripts/test/module-gate*'
-
       - name: Set up Node.js
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Set up Go
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: transfer/backend/go.mod
@@ -175,7 +117,6 @@ jobs:
             common/go.sum
 
       - name: Run Transfer Go T1
-        if: steps.selection.outputs.run == 'true'
         run: make test-module MODULE=transfer GO_ONLY=1
 
       - name: Summarize Transfer Go CI runner
@@ -183,7 +124,6 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Transfer Go CI runner
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   execution-online-ci-runner:
@@ -330,14 +270,27 @@ jobs:
     name: Frontend CI registration
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      frontend_matrix: ${{ steps.frontends.outputs.matrix }}
+      frontend_selected: ${{ steps.frontends.outputs.selected }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Run Frontend CI registration
         run: make test-frontend-ci-registration
+
+      - name: Select affected frontend matrix
+        id: frontends
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/check-frontend-ci-registration.py --select-matrix
 
       - name: Summarize Frontend CI registration
         if: always()
@@ -462,8 +415,65 @@ jobs:
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
                 || '' }}
 
+  platform-build-scope:
+    name: Select platform build and test jobs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+      system: ${{ steps.selection.outputs.system }}
+      develop: ${{ steps.selection.outputs.develop }}
+      transfer: ${{ steps.selection.outputs.transfer }}
+      connect: ${{ steps.selection.outputs.connect }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select platform scope
+        id: scope
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --platform-ci
+
+      - name: Require a valid platform scope
+        env:
+          ADDP_CI_SCOPE: ${{ steps.scope.outputs.scope }}
+        run: |
+          case "$ADDP_CI_SCOPE" in
+            full|documentation) ;;
+            *) echo "::error::Platform scope selection did not return full or documentation."; exit 1 ;;
+          esac
+
+      - name: Select affected jobs
+        id: selection
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          for owner in system develop transfer; do
+            ADDP_CI_OUTPUT_KEY="$owner" bash scripts/ci/select-gate-by-paths.sh "$owner Go CI runner" \
+              "$owner/*" 'common/*' 'Makefile' '.node-version' 'go.work*' \
+              '.github/*' 'scripts/ci/*' 'scripts/test/module-gate*'
+          done
+          ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="${{ github.event_name != 'pull_request' }}" \
+            bash scripts/ci/select-gate-by-paths.sh "Connect CDC authorization" \
+              'transfer/connect/*' 'system/backend/*' 'transfer/backend/*' 'common/*' \
+              'scripts/prod/connect-access.py' 'scripts/test/transfer-connect-management-gate.sh' \
+              'Makefile' 'go.work*' '.github/workflows/platform-ci.yml' \
+              'scripts/ci/select-gate-by-paths.sh' 'scripts/test/changed-gate.py'
+
   go-tests:
     name: Go workspace tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -498,6 +508,8 @@ jobs:
 
   connect-cdc-authorization:
     name: Connect CDC authorization
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.connect == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -513,6 +525,7 @@ jobs:
           cache-dependency-path: |
             common/go.sum
             system/backend/go.sum
+            transfer/backend/go.sum
 
       - name: Set up JVM
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -525,6 +538,8 @@ jobs:
 
   product-build:
     name: Product binary build
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -581,6 +596,7 @@ jobs:
         env:
           IMAGE_SERVICES: ${{ steps.image-selection.outputs.services }}
           ADDP_CI_SUMMARY_FILE: ${{ runner.temp }}/product-images-summary.md
+          SPARK_PIP_INDEX_URL: https://pypi.org/simple
         run: make build-images IMAGE_BUILD_ARGS="--verify --services $IMAGE_SERVICES"
 
       - name: Verify Jupyter container isolation with real kernels
@@ -1118,6 +1134,7 @@ jobs:
       - name: Select Agent offline evaluation gate
         id: selection
         env:
+          ADDP_CI_BACKEND_SELECTION: "true"
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
@@ -1179,6 +1196,7 @@ jobs:
       - name: Select Copilot backend gate
         id: selection
         env:
+          ADDP_CI_BACKEND_SELECTION: "true"
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
@@ -1232,7 +1250,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module model
+        run: python3 scripts/ci/select-module-gate.py --module model --frontend
 
       - name: Prepare Model frontend environment
         if: steps.selection.outputs.run == 'true'
@@ -1274,86 +1292,13 @@ jobs:
 
   frontend-deterministic:
     name: ${{ matrix.name }} frontend (test, build)
+    needs: frontend-ci-registration
+    if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - module: agent
-            name: Agent
-            target: test-agent-frontend
-            playwright: true
-          - module: asset
-            name: Asset
-            target: test-asset-frontend
-          - module: catalog
-            name: Catalog
-            target: test-catalog-frontend
-          - module: console
-            name: Console
-            target: test-console-frontend
-            playwright: true
-            timeout_minutes: 30
-          - module: develop
-            name: Develop
-            target: test-develop-frontend
-            playwright: true
-          - module: graph
-            name: Graph
-            target: test-graph-frontend
-          - module: inference
-            name: Inference
-            target: test-inference-frontend
-            playwright: true
-          - module: manager
-            name: Manager
-            target: test-manager-frontend
-            playwright: true
-          - module: meta
-            name: Meta
-            target: test-meta-frontend
-          - module: monitor
-            name: Monitor
-            target: test-monitor-frontend
-            playwright: true
-            timeout_minutes: 40
-          # 同时覆盖编排编辑器交互和关联编排路由（根 Makefile 标准入口）。
-          - module: ontology
-            name: Ontology
-            target: test-ontology-frontend
-            playwright: true
-          - module: orchestrator
-            name: Orchestrator
-            target: test-orchestrator-frontend
-            playwright: true
-          - module: portal
-            name: Portal
-            target: test-portal-frontend
-            playwright: true
-          - module: service
-            name: Service
-            target: test-service-frontend
-          - module: standard
-            name: Standard
-            target: test-standard-frontend
-            playwright: true
-          - module: security
-            name: Security
-            target: test-security-frontend
-            playwright: true
-          - module: system
-            name: System
-            target: test-system-frontend
-            playwright: true
-          - module: transfer
-            name: Transfer
-            target: test-transfer-frontend
-            playwright: true
-          - module: workbench
-            name: Workbench
-            target: test-workbench-frontend
-            playwright: true
+      matrix: ${{ fromJSON(needs.frontend-ci-registration.outputs.frontend_matrix) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1361,93 +1306,83 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select ${{ matrix.name }} frontend gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module '${{ matrix.module }}'
-
       - name: Prepare ${{ matrix.name }} frontend environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: ${{ matrix.module }}/frontend
 
       - name: Install Manager dependencies for Console metadata access integration
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: manager/frontend
         run: npm ci
 
       - name: Install Develop dependencies for Console execution result navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: develop/frontend
         run: npm ci
 
       - name: Install Quality dependencies for Console execution result navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: quality/frontend
         run: npm ci
 
       - name: Install Orchestrator dependencies for Console execution result navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: orchestrator/frontend
         run: npm ci
 
       - name: Install Transfer dependencies for Console execution result navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: transfer/frontend
         run: npm ci
 
       - name: Install Service dependencies for Console query-form integration
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: service/frontend
         run: npm ci
 
       - name: Install Meta dependencies for Console manual-scan dialog integration
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: meta/frontend
         run: npm ci
 
       - name: Install Catalog dependencies for Console coverage navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: catalog/frontend
         run: npm ci
 
       - name: Install System dependencies for Console module query navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: system/frontend
         run: npm ci
 
       - name: Install Monitor dependencies for Console target navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: monitor/frontend
         run: npm ci
 
       - name: Install Graph dependencies for Console ontology navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: graph/frontend
         run: npm ci
 
       - name: Install Agent dependencies for Console session navigation
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: agent/frontend
         run: npm ci
 
       - name: Install Console dependencies for Workbench delivery runtime integration
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'workbench'
+        if: matrix.module == 'workbench'
         working-directory: console/frontend
         run: npm ci
 
       - name: Install Security dependencies for Console authorization refresh forms
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         working-directory: security/frontend
         run: npm ci
 
       - name: Configure Console Ubuntu archive
-        if: steps.selection.outputs.run == 'true' && matrix.module == 'console'
+        if: matrix.module == 'console'
         run: |
           set -euo pipefail
           test -f /etc/apt/apt-mirrors.txt
@@ -1456,20 +1391,19 @@ jobs:
           printf '%s\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
 
       - name: Install Chromium for ${{ matrix.name }} Playwright tests
-        if: steps.selection.outputs.run == 'true' && matrix.playwright == true
+        if: matrix.playwright == true
         working-directory: ${{ matrix.module }}/frontend
         run: npx playwright install --with-deps chromium
 
       - name: Run ${{ matrix.name }} frontend gate
         id: frontend-gate
-        if: steps.selection.outputs.run == 'true'
         env:
           TMPDIR: ${{ runner.temp }}
         run: make ${{ matrix.target }}
 
       - name: Upload browser failure evidence
         id: browser-evidence
-        if: failure() && matrix.playwright == true && steps.selection.outputs.run == 'true'
+        if: failure() && matrix.playwright == true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ matrix.module }}-browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1477,21 +1411,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Report skipped ${{ matrix.name }} frontend gate
-        if: steps.selection.outputs.run != 'true'
-        run: echo "${{ matrix.name }} frontend gate did not run because no registered path changed."
-
       - name: Summarize ${{ matrix.name }} frontend gate
         if: always()
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: ${{ matrix.name }} frontend
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
           gate-outcome: ${{ steps.frontend-gate.outcome }}
           failure-stage: >-
-            ${{ steps.selection.outcome == 'failure' && 'selection'
-                || steps.frontend-gate.outcome == 'failure' && 'gate'
-                || job.status == 'failure' && steps.selection.outputs.run == 'true' && steps.frontend-gate.outcome != 'success' && 'preparation'
+            ${{ steps.frontend-gate.outcome == 'failure' && 'gate'
+                || job.status == 'failure' && steps.frontend-gate.outcome != 'success' && 'preparation'
                 || steps.browser-evidence.outcome == 'failure' && 'evidence-upload'
                 || '' }}
