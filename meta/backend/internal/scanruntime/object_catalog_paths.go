@@ -18,7 +18,14 @@ type objectCatalogPathTarget struct {
 }
 
 func listObjectCatalogBucketNodes(ctx context.Context, resource *commonModels.Engine, catalogProvider plugin.EngineCatalogProvider) ([]plugin.EngineCatalogEntry, error) {
-	nodes, err := catalogProvider.ListChildren(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), plugin.ObjectRootPath(resource.ID), plugin.ListOptions{})
+	path := plugin.ObjectRootPath(resource.ID)
+	if err := scanresource.CheckRefreshEnumeration(ctx, path, false); err != nil {
+		return nil, err
+	}
+	if err := scanresource.CheckCollectionRead(ctx, resource); err != nil {
+		return nil, err
+	}
+	nodes, err := catalogProvider.ListChildren(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), path, plugin.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +49,14 @@ func listObjectCatalogLeaves(
 	if resource.CatalogOwnsObject(bucketName, prefix) {
 		return nil, nil
 	}
-	nodes, err := catalogProvider.ListChildren(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), plugin.ObjectDirectoryPath(resource.ID, bucketName, prefix), plugin.ListOptions{Recursive: recursive})
+	path := plugin.ObjectDirectoryPath(resource.ID, bucketName, prefix)
+	if err := scanresource.CheckRefreshEnumeration(ctx, path, recursive); err != nil {
+		return nil, err
+	}
+	if err := scanresource.CheckCollectionRead(ctx, resource); err != nil {
+		return nil, err
+	}
+	nodes, err := catalogProvider.ListChildren(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), path, plugin.ListOptions{Recursive: recursive})
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +91,14 @@ func resolveObjectCatalogTarget(
 		target.Prefix = objectPath
 		return target, nil
 	}
-	node, err := catalogProvider.ResolvePath(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), plugin.ObjectItemPath(resource.ID, bucketName, objectPath))
+	path := plugin.ObjectItemPath(resource.ID, bucketName, objectPath)
+	if err := scanresource.CheckRefreshContent(ctx, path); err != nil {
+		return target, err
+	}
+	if err := scanresource.CheckCollectionRead(ctx, resource); err != nil {
+		return target, err
+	}
+	node, err := catalogProvider.ResolvePath(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), path)
 	if err == nil && node != nil && node.Role == plugin.EngineCatalogRoleLeaf {
 		target.Object = objectPath
 		return target, nil
@@ -92,7 +113,14 @@ func readObjectCatalogLeaf(
 	catalogProvider plugin.EngineCatalogProvider,
 	bucketName, objectPath string,
 ) ([]plugin.EngineCatalogEntry, error) {
-	node, err := catalogProvider.ResolvePath(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), plugin.ObjectItemPath(resource.ID, bucketName, objectPath))
+	path := plugin.ObjectItemPath(resource.ID, bucketName, objectPath)
+	if err := scanresource.CheckRefreshContent(ctx, path); err != nil {
+		return nil, err
+	}
+	if err := scanresource.CheckCollectionRead(ctx, resource); err != nil {
+		return nil, err
+	}
+	node, err := catalogProvider.ResolvePath(ctx, plugin.ConnectionInfo(resource.ConnectionInfo), path)
 	if err != nil {
 		return nil, err
 	}

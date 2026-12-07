@@ -4785,6 +4785,31 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 with self.assertRaisesRegex(CHECK.RegistrationError, missing):
                     CHECK.validate_execution_runner_ci(self.repository)
 
+    def test_execution_input_parsing_reuses_identical_source_and_resolves_each_location(self):
+        from unittest.mock import patch
+
+        makefile = self.repository / "Makefile"
+        makefile.write_text("test-execution-online-ci-runner:\n\t@python3 case-a/main.py case-b/main.py\n")
+        source = "from pathlib import Path\nPath('sibling-fixture.txt').read_text()\n"
+        for dirname in ("case-a", "case-b"):
+            folder = self.repository / dirname
+            folder.mkdir()
+            (folder / "main.py").write_text(source)
+            (folder / "sibling-fixture.txt").touch()
+
+        with patch.object(CHECK.ast, "parse", wraps=CHECK.ast.parse) as parse:
+            inputs = CHECK.execution_runner_ci_inputs(self.repository)
+            self.assertTrue({"case-a/sibling-fixture.txt", "case-b/sibling-fixture.txt"} <= inputs)
+            self.assertEqual(1, parse.call_count)
+
+            (self.repository / "case-a/sibling-fixture.txt").unlink()
+            (self.repository / "case-b/updated-fixture.txt").touch()
+            (self.repository / "case-b/main.py").write_text(source.replace("sibling-fixture", "updated-fixture"))
+            inputs = CHECK.execution_runner_ci_inputs(self.repository)
+            self.assertIn("case-b/updated-fixture.txt", inputs)
+            self.assertTrue({"case-a/sibling-fixture.txt", "case-b/sibling-fixture.txt"}.isdisjoint(inputs))
+            self.assertEqual(2, parse.call_count)
+
     def test_execution_runner_real_selector_keeps_code_and_docs_evidence_separate(self):
         import os
         import shlex
@@ -4828,6 +4853,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 output = self.repository / "selection-output"
                 output.unlink(missing_ok=True)
                 env = {k: v for k, v in os.environ.items() if not k.startswith("ADDP_CI_")}
+                env.pop("GITHUB_REF", None)  # These fixtures compare direct commits, not the enclosing CI merge ref.
                 env.update(ADDP_CI_EVENT=event, ADDP_CI_BEFORE=before, ADDP_CI_HEAD=head,
                            ADDP_CI_PR_BASE=before, GITHUB_OUTPUT=str(output))
                 result = subprocess.run(["bash", str(script), *arguments[2:]], cwd=self.repository,

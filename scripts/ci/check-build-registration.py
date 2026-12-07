@@ -552,6 +552,39 @@ def validate_registration(repository: Path) -> list[str]:
         elif "ADDP_CI_SUMMARY_FILE" not in go_job or "details-file:" not in go_job:
             errors.append("Platform CI Go workspace gate must publish module diagnostics")
 
+        scope_match = re.search(
+            r"(?ms)^  platform-build-scope:\s*\n(?P<job>.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)",
+            platform_workflow,
+        )
+        scope_job = scope_match.group("job") if scope_match else ""
+        scope_expected = (
+            "      scope: ${{ steps.scope.outputs.scope }}",
+            "          fetch-depth: 0",
+            "        id: scope",
+            "          ADDP_CI_BEFORE: ${{ github.event.before }}",
+            "          ADDP_CI_EVENT: ${{ github.event_name }}",
+            "          ADDP_CI_HEAD: ${{ github.sha }}",
+            "          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}",
+            "        run: python3 scripts/test/changed-gate.py --platform-ci",
+            "          ADDP_CI_SCOPE: ${{ steps.scope.outputs.scope }}",
+            '          case "$ADDP_CI_SCOPE" in',
+            "            full|documentation) ;;",
+            "            *) echo \"::error::Platform scope selection did not return full or documentation.\"; exit 1 ;;",
+        )
+        if any(line not in scope_job.splitlines() for line in scope_expected) or re.search(
+            r"(?m)^ +(?:if|needs|continue-on-error):", scope_job
+        ):
+            errors.append("Platform CI must run and validate the shared scope before build runners are allocated")
+        for label, job in (("Go workspace", go_job), ("product build", product_job)):
+            header = job.partition("    steps:\n")[0]
+            if (
+                "    needs: platform-build-scope" not in header.splitlines()
+                or re.findall(r"(?m)^    if:.*$", header)
+                != ["    if: needs.platform-build-scope.outputs.scope == 'full'"]
+                or re.search(r"(?m)^ +continue-on-error:", job)
+            ):
+                errors.append(f"Platform CI {label} must depend on a successful full scope before running")
+
     if not release_workflow_path.is_file():
         errors.append(".github/workflows/release-and-t2-gates.yml is missing")
     else:

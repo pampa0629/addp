@@ -204,19 +204,22 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
             if operation=='start':
                 directory.mkdir()
                 (directory/'callback-listen').write_text('172.20.0.1:8444')
-            if operation in ('prepare','cleanup','revoke','approve-rotation'):
+            if operation in ('prepare','cleanup','revoke','approve-rotation','advance-source-version','approve-source-version'):
                 assert os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN']=='source-token'
                 assert os.environ['ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN']=='provisioner-token'
             if operation=='prepare':
                 (directory/'grants.json').write_text('[]')
             if operation in ('rotate','rotation-blocked','rotation-recovered','denied',
-                             'stop-worker','worker-unavailable','rejoin-worker','worker-recovered'):
+                             'stop-worker','worker-unavailable','rejoin-worker','worker-recovered',
+                             'source-binding-stale','source-binding-recovered'):
                 assert 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN' not in os.environ
                 assert 'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN' not in os.environ
                 assert os.environ['ADDP_ONLINE_TEST_USER_USERNAME']=='external-online-consumer'
             if operation=='rotation-blocked' and os.environ.get('ADDP_TEST_SUITE_FAIL')=='rotation':
                 sys.exit(1)
             if operation=='worker-unavailable' and os.environ.get('ADDP_TEST_SUITE_FAIL')=='worker':
+                sys.exit(1)
+            if operation=='source-binding-stale' and os.environ.get('ADDP_TEST_SUITE_FAIL')=='stale':
                 sys.exit(1)
         """)
         self.host._executable('make', '''
@@ -230,7 +233,7 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
         ''')
         subprocess.run(['git','add','.'],cwd=self.host.repository,check=True)
         subprocess.run(['git','commit','-qm','trino gate fixture'],cwd=self.host.repository,check=True)
-        for failure in ('', 'baseline', 'rotation', 'worker'):
+        for failure in ('', 'baseline', 'rotation', 'worker', 'stale'):
             self.host.trace.unlink(missing_ok=True)
             result=self.run_gate(ONLINE_SUITE_INPUT='trino-consumer-flow', ADDP_TEST_SUITE_FAIL=failure)
             self.assertEqual(result.returncode == 0, not failure, result.stderr+result.stdout)
@@ -239,16 +242,20 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
                    'make:test-online ONLINE_SUITE=trino-consumer-flow']
             if failure != 'baseline':
                 order.extend(('trino:rotate','trino:rotation-blocked'))
-            if failure in ('', 'worker'):
+            if failure in ('', 'worker', 'stale'):
                 order.extend(('trino:approve-rotation','trino:rotation-recovered','trino:stop-worker','trino:worker-unavailable'))
             else:
                 if failure == 'baseline':
                     self.assertNotIn('trino:rotate', trace)
                 self.assertNotIn('trino:approve-rotation', trace)
-            if not failure:
-                order.extend(('trino:rejoin-worker','trino:worker-recovered','trino:revoke','trino:denied'))
+            if failure in ('', 'stale'):
+                order.extend(('trino:rejoin-worker','trino:worker-recovered','trino:advance-source-version','trino:source-binding-stale'))
             else:
                 self.assertNotIn('trino:rejoin-worker', trace)
+            if not failure:
+                order.extend(('trino:approve-source-version','trino:source-binding-recovered','trino:revoke','trino:denied'))
+            else:
+                self.assertNotIn('trino:approve-source-version', trace)
                 self.assertNotIn('trino:denied', trace)
             order.extend(('trino:cleanup','application-stop','trino:stop','infra-down'))
             positions = [trace.index(step + '\n' if step.startswith('trino:') else step) for step in order]

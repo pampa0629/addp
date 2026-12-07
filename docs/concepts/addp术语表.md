@@ -318,6 +318,7 @@
 | format detection | 格式探测 | 对给定资源动态判断其文件格式的过程。 | 回答“当前资源像什么格式”。 |
 | FormatDescriptor | 格式描述符 | 一个 format 的静态事实源。 | 只描述格式身份、识别规则、默认 data type 和 layout；不声明 Go provider / reader / writer 可用性。 |
 | FormatPlugin | 格式插件 | 一个文件格式包在 `common/format` 中的最小代码身份入口。 | 至少实现 `Format()`；可按需同时实现 `FormatDescriptorProvider`、info provider、content reader 或 writer provider。 |
+| 外部格式插件 | 可独立交付的格式实现 | 由平台核准具体发布版本，租户启用后通过已登记的计算 Runtime 提供格式能力。 | Format 标识数据，插件版本标识解析实现，Engine Instance 标识执行位置。见[外部格式插件协议](../spec/addp外部格式插件协议.md)。 |
 | FormatCapabilitySnapshot | 格式能力诊断快照 | 由 `FormatDescriptor` 和当前进程已注册 plugin 的接口断言临时派生的诊断视图。 | 仅用于展示或测试诊断，不是事实源；业务调用方应直接查询具体 provider / reader。 |
 
 ### 声明式嵌套字段

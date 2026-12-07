@@ -11,6 +11,7 @@ import (
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/scanresource"
@@ -65,8 +66,10 @@ func (s *ScanExecutionService) bindCollectionRead(ctx context.Context, run *exec
 		if err := s.checkScanCancellation(callCtx, run.TenantID, run.ExecutionID); err != nil {
 			return err
 		}
+		objectPaths := resource != nil && resource.EngineType == "minio" && refresh != nil &&
+			refresh.Query.Kind == "engine" && refresh.Query.Target.Segments[0].Term == plugin.EngineCatalogTermService
 		if resource != nil && (resource.ID != facts.EngineID || resource.TenantID == nil || int(*resource.TenantID) != run.TenantID ||
-			(refresh == nil && resource.EngineType != "postgresql") || (refresh != nil && ((resource.EngineType != "postgresql" && resource.EngineType != "nfs") || (resource.EngineType == "postgresql") != (refresh.Query.Target.Segments[0].Term == "server"))) || strconv.FormatInt(resource.Version, 10) != facts.EngineVersion) {
+			(refresh == nil && resource.EngineType != "postgresql") || (refresh != nil && !objectPaths && ((resource.EngineType != "postgresql" && resource.EngineType != "nfs") || (resource.EngineType == "postgresql") != (refresh.Query.Target.Segments[0].Term == "server"))) || strconv.FormatInt(resource.Version, 10) != facts.EngineVersion) {
 			return commonapi.ErrForbidden
 		}
 		observed, err := s.collectionAuthorization.CheckMetaCollection(callCtx, uint(run.TenantID), request)
