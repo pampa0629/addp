@@ -34,8 +34,7 @@ func (s *Service) checkMetaRefreshExecution(ctx context.Context, actor Actor, re
 		if err != nil {
 			return err
 		}
-		if engine.Version <= 0 || strconv.FormatInt(engine.Version, 10) != facts.EngineVersion || engine.LifecycleState != "active" || engine.DeletedAt != nil || (engine.EngineType != "postgresql" && engine.EngineType != "nfs") ||
-			(engine.EngineType == "postgresql") != (scope.Query.Target.Segments[0].Term == "server") {
+		if engine.Version <= 0 || strconv.FormatInt(engine.Version, 10) != facts.EngineVersion || engine.LifecycleState != "active" || engine.DeletedAt != nil || !matchesMetadataRefreshEngine(engine.EngineType, scope.Query) {
 			return commonapi.ErrForbidden
 		}
 		var run struct {

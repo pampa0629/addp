@@ -89,7 +89,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+from format_plugin_host import FormatPluginHost
+
 app = Flask(__name__)
+format_plugin_host = FormatPluginHost(app)
 CORS(app)  # 启用跨域
 
 # 启动时间（用于计算 uptime）
@@ -541,6 +544,9 @@ def register_to_system():
         "is_builtin": True  # 内置引擎，对所有租户可见
     }
 
+    if format_plugin_host.plugins:
+        payload["capabilities"]["extensions"] = {"format_plugins": format_plugin_host.declarations()}
+
     try:
         logger.info(f"📤 发送注册请求到: {system_url}/api/v1/system/runtime/engines")
         logger.info(f"📦 Payload: {payload}")
@@ -550,6 +556,9 @@ def register_to_system():
         logger.info(f"📥 收到响应: status={status_code}, body={body[:500]}")
         if status_code == 202:
             logger.info("✅ Successfully registered to System Backend")
+            if format_plugin_host.plugins:
+                import json
+                format_plugin_host.engine_id = int(json.loads(body)["engine_id"])
             if os.getenv('ADDP_GEOPYTHON_METRICS_ENDPOINT'):
                 from json import loads
                 from runtime_metrics import start

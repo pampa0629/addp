@@ -23,7 +23,7 @@ func (r *PreviewResolver) ReadPMTilesTileFromURI(ctx context.Context, locatorURI
 	if formatNameFromMetaAttributes(req.MetadataAttributes()) != "pmtiles" {
 		return nil, false, nil
 	}
-	providerReq, err := r.buildProviderRequest(ctx, req)
+	providerReq, err := r.buildProviderRequest(req)
 	if err != nil {
 		return nil, true, err
 	}
