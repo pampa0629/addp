@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -147,6 +148,48 @@ class SelectModuleGateTest(unittest.TestCase):
                 result = subprocess.run(
                     ["bash", str(selector), "CLI product", "common-python/*"],
                     cwd=self.repository,
+                    env={**os.environ, **event, "GITHUB_OUTPUT": str(output)},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(f"run={str(selected).lower()}\n", output.read_text(encoding="utf-8"))
+
+    def test_service_postgres_selects_only_its_inputs(self) -> None:
+        workflow = SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml"
+        step = workflow.read_text(encoding="utf-8").split("      - name: Select Service PostgreSQL gate\n", 1)[1]
+        run = step.split("\n      - name:", 1)[0].split("        run: |\n", 1)[1]
+        command = shlex.split(run.replace("\\\n", ""))
+        self.assertEqual(command[:2], ["bash", "scripts/ci/select-gate-by-paths.sh"])
+        command[1] = str(SCRIPT.with_name("select-gate-by-paths.sh"))
+        output = self.repository / "selection-output"
+        cases = (
+            ("service/frontend/src/views/MapServices.vue", False),
+            ("console/frontend/e2e/service-navigation.spec.js", False),
+            ("common-frontend/components/Map.vue", False),
+            ("docs/acceptance.md", False),
+            ("service/backend/internal/service/map_service.go", True),
+            ("system/backend/internal/migration/sql/map_publish.up.sql", True),
+            ("common/infra/bootstrap/startup.go", True),
+            ("scripts/test/module-platform-deployment.sh", True),
+            ("scripts/test/docker-compose.local-macos-ci.yml", True),
+            ("scripts/infra/ports.sh", True),
+            (".github/workflows/release-and-t2-gates.yml", True),
+        )
+        events = []
+        for path, selected in cases:
+            event = self.push(path)
+            events.append((path, event, selected))
+            events.append((path, {
+                **event, "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
+            }, selected))
+        for event in ("schedule", "workflow_dispatch"):
+            events.append((event, {**events[0][1], "ADDP_CI_EVENT": event}, True))
+
+        for path, event, selected in events:
+            with self.subTest(path=path, event=event["ADDP_CI_EVENT"]):
+                output.write_text("", encoding="utf-8")
+                result = subprocess.run(
+                    command, cwd=self.repository,
                     env={**os.environ, **event, "GITHUB_OUTPUT": str(output)},
                     capture_output=True, text=True,
                 )

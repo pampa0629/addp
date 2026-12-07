@@ -241,7 +241,25 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module service
+        run: |
+          bash scripts/ci/select-gate-by-paths.sh "Service PostgreSQL" \
+            'service/backend/*' \
+            'system/backend/*' \
+            'common/*' \
+            'go.work*' \
+            'Makefile' \
+            'scripts/test/service-postgres-gate.sh' \
+            'scripts/test/module-platform-deployment.sh' \
+            'scripts/test/module-platform-startup.py' \
+            'scripts/test/common-mysql-data-protection-gate.sh' \
+            'scripts/test/docker-compose.local-macos-ci.yml' \
+            'scripts/prod/prepare-module-databases.sh' \
+            'scripts/infra/platform-database.sh' \
+            'scripts/infra/ports.sh' \
+            'scripts/utils/observability-env.sh' \
+            'scripts/ci/select-gate-by-paths.sh' \
+            '.github/workflows/release-and-t2-gates.yml' \
+            '.github/actions/ci-gate-summary/*'
 
       - name: Select Meta PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}

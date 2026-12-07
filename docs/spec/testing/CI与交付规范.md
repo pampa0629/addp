@@ -12,6 +12,8 @@ Platform、Release/T2及Quality Smoke路径门禁各自独占Runner资源，不�
 
 Push按 `before...sha`，PR按base与本次SHA的merge-base差异，`changed-gate.py` 扩散共享依赖／Owner输入。文档未命中只跳过该轮，不替前序代码验收。`make test-platform` 选择／登记回归须核连续相关提交再追加无关文档、共享依赖、取消／失败／意外跳过；证明前序继续、排队实启、文档只跳自身未命中项。超时、清理、零残留及required check汇总不变。
 
+Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common Go 依赖、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具的实际输入申请 Runner。Service、Console 的纯前端改动沿现有前端门禁验证。定时与原常规手工入口继续运行 Service 实库作业。
+
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含 `docs/plan/`、`docs/spec/testing/scenarios/` 或 `docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
 
 ### 独立作业与构建登记
