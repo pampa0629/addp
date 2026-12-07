@@ -229,10 +229,37 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.scope == 'full'\n"
             "      - run: make test-platform-checks\n        if: steps.changed-whitespace.outputs.scope == 'full'\n"
-            "  go-tests:\n    steps:\n"
+            "  platform-build-scope:\n"
+            "    outputs:\n"
+            "      scope: ${{ steps.scope.outputs.scope }}\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@sha\n"
+            "        with:\n          fetch-depth: 0\n"
+            "      - name: Select platform scope\n"
+            "        id: scope\n"
+            "        env:\n"
+            "          ADDP_CI_BEFORE: ${{ github.event.before }}\n"
+            "          ADDP_CI_EVENT: ${{ github.event_name }}\n"
+            "          ADDP_CI_HEAD: ${{ github.sha }}\n"
+            "          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}\n"
+            "        run: python3 scripts/test/changed-gate.py --platform-ci\n"
+            "      - name: Require a valid platform scope\n"
+            "        env:\n          ADDP_CI_SCOPE: ${{ steps.scope.outputs.scope }}\n"
+            "        run: |\n"
+            '          case "$ADDP_CI_SCOPE" in\n'
+            "            full|documentation) ;;\n"
+            '            *) echo "::error::Platform scope selection did not return full or documentation."; exit 1 ;;\n'
+            "          esac\n"
+            "  go-tests:\n"
+            "    needs: platform-build-scope\n"
+            "    if: needs.platform-build-scope.outputs.scope == 'full'\n"
+            "    steps:\n"
             "      - run: make test-go\n        env:\n          ADDP_CI_SUMMARY_FILE: go.md\n"
             "      - uses: ./.github/actions/ci-gate-summary\n        with:\n          details-file: go.md\n"
-            "  product-build:\n    steps:\n"
+            "  product-build:\n"
+            "    needs: platform-build-scope\n"
+            "    if: needs.platform-build-scope.outputs.scope == 'full'\n"
+            "    steps:\n"
             "      - uses: actions/checkout@sha\n        with:\n          fetch-depth: 0\n"
             "      - run: make build BUILD_ARGS=--force\n"
             "      - run: echo \"services=$(make --no-print-directory select-image-services)\"\n"
@@ -455,6 +482,25 @@ class BuildRegistrationTest(unittest.TestCase):
             with self.subTest(workflow=changed):
                 workflow.write_text(changed)
                 self.assertIn("Platform CI must check whitespace immediately after checkout", MODULE.validate_registration(self.repository))
+
+    def test_expensive_platform_jobs_use_a_successful_validated_scope(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        source_error = "Platform CI must run and validate the shared scope before build runners are allocated"
+        for old, new, error in (
+            ("      scope: ${{ steps.scope.outputs.scope }}", "      scope: full", source_error),
+            ("            full|documentation) ;;", "            *) ;;", source_error),
+            ("  platform-build-scope:\n", "  platform-build-scope:\n    continue-on-error: true\n", source_error),
+            ("  go-tests:\n    needs: platform-build-scope\n", "  go-tests:\n",
+             "Platform CI Go workspace must depend on a successful full scope before running"),
+            ("  product-build:\n    needs: platform-build-scope\n    if: needs.platform-build-scope.outputs.scope == 'full'",
+             "  product-build:\n    needs: platform-build-scope\n    if: always()",
+             "Platform CI product build must depend on a successful full scope before running"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, original)
+                workflow.write_text(original.replace(old, new, 1))
+                self.assertIn(error, MODULE.validate_registration(self.repository))
 
     def test_platform_preflight_is_required_before_toolchain_preparation(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
