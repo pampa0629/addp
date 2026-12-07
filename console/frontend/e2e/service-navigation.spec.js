@@ -452,6 +452,44 @@ test('tile detail adds, edits and deletes a layer under its original parent', as
   expect(methods).toEqual(['POST', 'PUT', 'DELETE'])
 })
 
+test('GeoServer chooses the bound PostgreSQL table for a map draft', async ({ page }) => {
+  const root = 'addp://engine/2/path/?type=root&node_id=1'
+  const locator = 'addp://engine/2/path/public/test_points?type=table&item_id=53'
+  await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [
+    { id: 19, name: 'GeoServer', engine_type: 'geoserver', source_engine_id: 2, connection_status: 'online' }
+  ] } }))
+  await page.route('**/api/v1/meta/engines', route => route.fulfill({ json: [
+    { id: 2, name: 'Business PostgreSQL', engine_type: 'postgresql', lifecycle_state: 'active', connection_status: 'online' },
+    { id: 3, name: 'Other PostgreSQL', engine_type: 'postgresql', lifecycle_state: 'active', connection_status: 'online' }
+  ] }))
+  await page.route('**/api/v1/meta/resource-tree/2**', route => route.fulfill({ json: {
+    id: root, locator: root, label: 'Business PostgreSQL', type: 'root', hasChildren: true, children: [
+      { id: locator, locator, label: 'test_points', type: 'table', metadata: { item_id: 53, data_type: 'table' } }
+    ]
+  } }))
+  await page.route('**/api/v1/meta/items/53', route => route.fulfill({ json: { id: 53, name: 'test_points' } }))
+  await page.route('**/api/v1/service/maps', async route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { data: [] } })
+    expect(route.request().postDataJSON()).toEqual({
+      name: 'geoserver-points', title: '测试点', serving_engine_id: 19, source_item_id: 53, map_name: 'test_points'
+    })
+    return route.fulfill({ status: 201, json: { id: 1 } })
+  })
+
+  await page.goto(`${standaloneURL}#/maps`)
+  await page.getByRole('button', { name: '新建地图服务' }).click()
+  await page.getByRole('textbox', { name: /服务名称/ }).fill('geoserver-points')
+  await page.getByRole('textbox', { name: '服务标题（可用中文）' }).fill('测试点')
+  await expect(page.getByText('PostGIS 源数据表', { exact: true })).toBeVisible()
+  await expect(page.getByText('SMWU 工作空间', { exact: true })).toHaveCount(0)
+  await page.getByText('请选择存储引擎', { exact: true }).click()
+  await expect(page.getByRole('option', { name: /Other PostgreSQL/ })).toHaveCount(0)
+  await page.getByRole('option', { name: /Business PostgreSQL/ }).click()
+  await page.getByText('test_points', { exact: true }).click()
+  await page.getByRole('button', { name: '保存定义' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
 test('map workspace draft publishes and previews through its fixed WMS URL', async ({ page }) => {
   const root = 'addp://engine/9/path/?type=root&node_id=2'
   const locator = 'addp://engine/9/path/China.smwu?type=file&item_id=71'
@@ -483,7 +521,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await page.route('**/api/v1/service/maps', async route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
     draft = { ...route.request().postDataJSON(), id: 1, published: false }
-    expect(draft).toMatchObject({ name: 'china', title: 'China 地图', serving_engine_id: 8, workspace_item_id: 71, map_name: 'China' })
+    expect(draft).toMatchObject({ name: 'china', title: 'China 地图', serving_engine_id: 8, source_item_id: 71, map_name: 'China' })
     return route.fulfill({ status: 201, json: draft })
   })
   await page.route('**/api/v1/service/maps/1/publish', route => {

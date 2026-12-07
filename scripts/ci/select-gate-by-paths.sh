@@ -14,8 +14,10 @@ event_name=${ADDP_CI_EVENT:?ADDP_CI_EVENT is required}
 head_revision=${ADDP_CI_HEAD:?ADDP_CI_HEAD is required}
 github_output=${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}
 
+output_key=${ADDP_CI_OUTPUT_KEY:-run}
+
 select_gate() {
-  echo "run=true" >> "$github_output"
+  echo "$output_key=true" >> "$github_output"
   echo "$gate_name gate selected: $1."
   exit 0
 }
@@ -49,5 +51,5 @@ while IFS= read -r -d '' changed_path; do
   done
 done < "$changed_paths"
 
-echo "run=false" >> "$github_output"
+echo "$output_key=false" >> "$github_output"
 echo "$gate_name gate skipped: no registered path changed."

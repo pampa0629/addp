@@ -47,6 +47,7 @@ RUNTIME_COMPOSE_SERVICES = {
     "document-workflow-engine",
     "supermap-workflow-engine",
     "supermap-iserver",
+    "geoserver",
     "spark-workflow-engine",
 }
 

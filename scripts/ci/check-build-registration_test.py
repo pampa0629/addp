@@ -204,8 +204,9 @@ class BuildRegistrationTest(unittest.TestCase):
             "\t@python3 scripts/ci/select-module-gate_test.py\n\t@python3 scripts/test/changed-gate_test.py\n\n"
             "test-platform-checks:\n\t@python3 scripts/ci/update-cli-version_test.py\n"
             "\t@$(MAKE) test-format-documentation\n"
-            "\t@$(MAKE) test-dev-lifecycle\n"
+            "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
             "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n\n"
+            "test-online-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
             "test-execution-fixtures:\n"
             "\t@python3 scripts/test/schema-ownership-gates_test.py ExecutionFixtureGateTest\n"
             "\t@bash scripts/test/check-execution-test-fixtures.sh\n\n"
@@ -232,10 +233,37 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
             "      - name: Run external format documentation checks\n        id: external-format-gate\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
             "        run: make test-format-documentation\n"
-            "  go-tests:\n    steps:\n"
+            "  platform-build-scope:\n"
+            "    outputs:\n"
+            "      scope: ${{ steps.scope.outputs.scope }}\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@sha\n"
+            "        with:\n          fetch-depth: 0\n"
+            "      - name: Select platform scope\n"
+            "        id: scope\n"
+            "        env:\n"
+            "          ADDP_CI_BEFORE: ${{ github.event.before }}\n"
+            "          ADDP_CI_EVENT: ${{ github.event_name }}\n"
+            "          ADDP_CI_HEAD: ${{ github.sha }}\n"
+            "          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}\n"
+            "        run: python3 scripts/test/changed-gate.py --platform-ci\n"
+            "      - name: Require a valid platform scope\n"
+            "        env:\n          ADDP_CI_SCOPE: ${{ steps.scope.outputs.scope }}\n"
+            "        run: |\n"
+            '          case "$ADDP_CI_SCOPE" in\n'
+            "            full|documentation) ;;\n"
+            '            *) echo "::error::Platform scope selection did not return full or documentation."; exit 1 ;;\n'
+            "          esac\n"
+            "  go-tests:\n"
+            "    needs: platform-build-scope\n"
+            "    if: needs.platform-build-scope.outputs.scope == 'full'\n"
+            "    steps:\n"
             "      - run: make test-go\n        env:\n          ADDP_CI_SUMMARY_FILE: go.md\n"
             "      - uses: ./.github/actions/ci-gate-summary\n        with:\n          details-file: go.md\n"
-            "  product-build:\n    steps:\n"
+            "  product-build:\n"
+            "    needs: platform-build-scope\n"
+            "    if: needs.platform-build-scope.outputs.scope == 'full'\n"
+            "    steps:\n"
             "      - uses: actions/checkout@sha\n        with:\n          fetch-depth: 0\n"
             "      - run: make build BUILD_ARGS=--force\n"
             "      - run: echo \"services=$(make --no-print-directory select-image-services)\"\n"
@@ -389,8 +417,8 @@ class BuildRegistrationTest(unittest.TestCase):
         makefile = self.repository / "Makefile"
         original = makefile.read_text(encoding="utf-8")
         for removed, expected in (
-            ("\t@$(MAKE) test-dev-lifecycle\n",
-             "Makefile test-platform must run test-dev-lifecycle"),
+            ("\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n",
+             "Makefile test-platform must run dev lifecycle and Online checks together"),
             ("\t@bash scripts/test/dev-lifecycle-and-build.sh\n",
              "Makefile test-dev-lifecycle must run the dev lifecycle tests"),
             ("\t@$(MAKE) test-format-documentation\n",
@@ -459,6 +487,25 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(changed)
                 self.assertIn("Platform CI must check whitespace immediately after checkout", MODULE.validate_registration(self.repository))
 
+    def test_expensive_platform_jobs_use_a_successful_validated_scope(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        source_error = "Platform CI must run and validate the shared scope before build runners are allocated"
+        for old, new, error in (
+            ("      scope: ${{ steps.scope.outputs.scope }}", "      scope: full", source_error),
+            ("            full|documentation) ;;", "            *) ;;", source_error),
+            ("  platform-build-scope:\n", "  platform-build-scope:\n    continue-on-error: true\n", source_error),
+            ("  go-tests:\n    needs: platform-build-scope\n", "  go-tests:\n",
+             "Platform CI Go workspace must depend on a successful full scope before running"),
+            ("  product-build:\n    needs: platform-build-scope\n    if: needs.platform-build-scope.outputs.scope == 'full'",
+             "  product-build:\n    needs: platform-build-scope\n    if: always()",
+             "Platform CI product build must depend on a successful full scope before running"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, original)
+                workflow.write_text(original.replace(old, new, 1))
+                self.assertIn(error, MODULE.validate_registration(self.repository))
+
     def test_platform_preflight_is_required_before_toolchain_preparation(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -480,10 +527,41 @@ class BuildRegistrationTest(unittest.TestCase):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
         step = "      - run: make test-platform-checks\n"
-        for replacement in ("", step + "        if: always()\n", step + "      - run: make test-platform\n"):
+        for replacement in ("", step + "        if: always()\n", step + "      - run: make test-platform\n",
+                            step + "        continue-on-error: true\n"):
             with self.subTest(replacement=replacement):
                 workflow.write_text(original.replace(step, replacement))
                 self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
+                              MODULE.validate_registration(self.repository))
+
+    def test_platform_job_cannot_skip_or_mask_shared_online_checks(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        job = "  platform-consistency:\n"
+        for control in ("if: false", "continue-on-error: true", "needs: execution-online-ci-runner"):
+            with self.subTest(control=control):
+                workflow.write_text(original.replace(job, job + f"    {control}\n"))
+                self.assertIn("Platform CI must run independently without masking failures",
+                              MODULE.validate_registration(self.repository))
+
+    def test_platform_cannot_keep_lifecycle_while_omitting_online_checks(self) -> None:
+        makefile = self.repository / "Makefile"
+        original = makefile.read_text()
+        invocation = "$(MAKE) test-dev-lifecycle test-online-runner -j1"
+        for replacement in ("$(MAKE) test-dev-lifecycle", invocation + " || true"):
+            with self.subTest(replacement=replacement):
+                makefile.write_text(original.replace(invocation, replacement))
+                self.assertIn("Makefile test-platform must run dev lifecycle and Online checks together",
+                              MODULE.validate_registration(self.repository))
+
+    def test_platform_must_select_each_shared_online_owner(self) -> None:
+        makefile = self.repository / "Makefile"
+        original = makefile.read_text()
+        for owner in ("test-redis-core-online-runner", "test-notebook-storage-online-runner",
+                      "test-online-registration-unit"):
+            with self.subTest(owner=owner):
+                makefile.write_text(original.replace(f" {owner}", ""))
+                self.assertIn(f"Makefile test-online-runner must include {owner}",
                               MODULE.validate_registration(self.repository))
 
     def test_platform_requires_the_documentation_gate_and_scopes_toolchain_preparation(self) -> None:

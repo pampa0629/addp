@@ -20,6 +20,8 @@ permissions:
 jobs:
   system-go-ci-runner:
     name: System Go CI runner
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.system == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -29,32 +31,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select System Go CI runner
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "System Go CI runner" \
-            'system/*' \
-            'common/*' \
-            'Makefile' \
-            '.node-version' \
-            'go.work*' \
-            '.github/*' \
-            'scripts/ci/*' \
-            'scripts/test/module-gate*'
-
       - name: Set up Node.js
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Set up Go
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: system/backend/go.mod
@@ -63,7 +45,6 @@ jobs:
             common/go.sum
 
       - name: Run System Go T1
-        if: steps.selection.outputs.run == 'true'
         run: make test-module MODULE=system GO_ONLY=1
 
       - name: Summarize System Go CI runner
@@ -71,11 +52,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: System Go CI runner
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   develop-go-ci-runner:
     name: Develop Go CI runner
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.develop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -85,32 +67,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select Develop Go CI runner
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "Develop Go CI runner" \
-            'develop/*' \
-            'common/*' \
-            'Makefile' \
-            '.node-version' \
-            'go.work*' \
-            '.github/*' \
-            'scripts/ci/*' \
-            'scripts/test/module-gate*'
-
       - name: Set up Node.js
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Set up Go
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: develop/backend/go.mod
@@ -119,7 +81,6 @@ jobs:
             common/go.sum
 
       - name: Run Develop Go T1
-        if: steps.selection.outputs.run == 'true'
         run: make test-module MODULE=develop GO_ONLY=1
 
       - name: Summarize Develop Go CI runner
@@ -127,11 +88,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Develop Go CI runner
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   transfer-go-ci-runner:
     name: Transfer Go CI runner
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.transfer == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -141,32 +103,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select Transfer Go CI runner
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "Transfer Go CI runner" \
-            'transfer/*' \
-            'common/*' \
-            'Makefile' \
-            '.node-version' \
-            'go.work*' \
-            '.github/*' \
-            'scripts/ci/*' \
-            'scripts/test/module-gate*'
-
       - name: Set up Node.js
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Set up Go
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: transfer/backend/go.mod
@@ -175,7 +117,6 @@ jobs:
             common/go.sum
 
       - name: Run Transfer Go T1
-        if: steps.selection.outputs.run == 'true'
         run: make test-module MODULE=transfer GO_ONLY=1
 
       - name: Summarize Transfer Go CI runner
@@ -183,7 +124,6 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Transfer Go CI runner
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   execution-online-ci-runner:
@@ -299,31 +239,6 @@ jobs:
         with:
           gate: Production owner registration
           selected: ${{ steps.selection.outputs.run }}
-          status: ${{ job.status }}
-
-  common-frontend-tests:
-    name: Common frontend contracts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-
-      - name: Run Common frontend contracts
-        run: make test-common-frontend
-
-      - name: Summarize Common frontend contracts
-        if: always()
-        uses: ./.github/actions/ci-gate-summary
-        with:
-          gate: Common frontend contracts
           status: ${{ job.status }}
 
   frontend-ci-registration:
@@ -505,8 +420,65 @@ jobs:
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
                 || '' }}
 
+  platform-build-scope:
+    name: Select platform build and test jobs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+      system: ${{ steps.selection.outputs.system }}
+      develop: ${{ steps.selection.outputs.develop }}
+      transfer: ${{ steps.selection.outputs.transfer }}
+      connect: ${{ steps.selection.outputs.connect }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select platform scope
+        id: scope
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --platform-ci
+
+      - name: Require a valid platform scope
+        env:
+          ADDP_CI_SCOPE: ${{ steps.scope.outputs.scope }}
+        run: |
+          case "$ADDP_CI_SCOPE" in
+            full|documentation) ;;
+            *) echo "::error::Platform scope selection did not return full or documentation."; exit 1 ;;
+          esac
+
+      - name: Select affected jobs
+        id: selection
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          for owner in system develop transfer; do
+            ADDP_CI_OUTPUT_KEY="$owner" bash scripts/ci/select-gate-by-paths.sh "$owner Go CI runner" \
+              "$owner/*" 'common/*' 'Makefile' '.node-version' 'go.work*' \
+              '.github/*' 'scripts/ci/*' 'scripts/test/module-gate*'
+          done
+          ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="${{ github.event_name != 'pull_request' }}" \
+            bash scripts/ci/select-gate-by-paths.sh "Connect CDC authorization" \
+              'transfer/connect/*' 'system/backend/*' 'transfer/backend/*' 'common/*' \
+              'scripts/prod/connect-access.py' 'scripts/test/transfer-connect-management-gate.sh' \
+              'Makefile' 'go.work*' '.github/workflows/platform-ci.yml' \
+              'scripts/ci/select-gate-by-paths.sh' 'scripts/test/changed-gate.py'
+
   go-tests:
     name: Go workspace tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -541,6 +513,8 @@ jobs:
 
   connect-cdc-authorization:
     name: Connect CDC authorization
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.connect == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -569,6 +543,8 @@ jobs:
 
   product-build:
     name: Product binary build
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -650,12 +626,28 @@ jobs:
     name: Common Python tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
+      jupyter: ${{ steps.runtimes.outputs.jupyter }}
+      geopython_workflow: ${{ steps.runtimes.outputs.geopython_workflow }}
+      math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
+      model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
+      pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Select dependent Python runtime jobs
+        id: runtimes
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --python-runtime-jobs
 
       - name: Select Common Python gate
         id: selection
@@ -692,6 +684,8 @@ jobs:
 
   document-workflow-tests:
     name: Document Workflow tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.document_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -701,17 +695,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare Document Workflow test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -724,11 +708,9 @@ jobs:
           editable-install: ./common-python
 
       - name: Run Document Workflow tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-document-workflow
 
       - name: Install Document native system libraries
-        if: steps.selection.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -737,11 +719,9 @@ jobs:
             libgpgme11t64 libgpgmepp6t64
 
       - name: Prepare private Document native dependencies
-        if: steps.selection.outputs.run == 'true'
         run: engines/document-workflow/.venv/bin/python engines/document-workflow/native_setup.py prepare .dev-state/document-native
 
       - name: Run Document native conversion gate
-        if: steps.selection.outputs.run == 'true'
         env:
           DOCUMENT_NATIVE_PYTHON: engines/document-workflow/.venv/bin/python
         run: make test-document-native
@@ -751,11 +731,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Document Workflow tests
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   jupyter-runtime-tests:
     name: Jupyter Runtime deterministic tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.jupyter == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -764,16 +745,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
       - name: Prepare owner Python gate
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -784,7 +756,6 @@ jobs:
           requirements-file: engines/jupyter/requirements.txt
           editable-install: ./common-python[infra-minio]
       - name: Verify Notebook Runtime
-        if: steps.selection.outputs.run == 'true'
         run: make test-jupyter
 
   supermap-workflow-core-tests:
@@ -827,6 +798,8 @@ jobs:
 
   math-workflow-tests:
     name: Math Workflow deterministic tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.math_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -836,17 +809,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare Math Workflow test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -859,7 +822,6 @@ jobs:
           editable-install: ./common-python
 
       - name: Run Math Workflow tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-math-workflow
 
       - name: Summarize Math Workflow gate
@@ -867,11 +829,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Math Workflow deterministic tests
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   model3d-workflow-tests:
     name: Model3D Workflow tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.model3d_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -881,17 +844,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare Model3D Workflow test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: engines/model3d-workflow/.venv
@@ -903,11 +856,9 @@ jobs:
           editable-install: ./common-python
 
       - name: Prepare pinned OpenSKP repair
-        if: steps.selection.outputs.run == 'true'
         run: engines/model3d-workflow/.venv/bin/python engines/model3d-workflow/skp_dependency.py prepare
 
       - name: Run Model3D Workflow tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-model3d-workflow
 
       - name: Summarize Model3D Workflow gate
@@ -915,7 +866,6 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Model3D Workflow tests
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   spark-workflow-tests:
@@ -1020,6 +970,8 @@ jobs:
 
   pointcloud-workflow-tests:
     name: PointCloud native PDAL tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.pointcloud_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1029,17 +981,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare PointCloud deterministic test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -1052,11 +994,9 @@ jobs:
           editable-install: ./common-python
 
       - name: Run PointCloud deterministic tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-pointcloud-workflow
 
       - name: Install isolated Conda tool
-        if: steps.selection.outputs.run == 'true'
         uses: conda-incubator/setup-miniconda@fc2d68f6413eb2d87b895e92f8584b5b94a10167 # v3.3.0
         with:
           miniforge-version: "25.3.1-0"
@@ -1064,7 +1004,6 @@ jobs:
           auto-activate-base: false
 
       - name: Prepare native PointCloud runtime
-        if: steps.selection.outputs.run == 'true'
         run: |
           export ROOT_DIR="$PWD"
           source scripts/dev/ports.sh
@@ -1074,7 +1013,6 @@ jobs:
           engines/pointcloud-workflow/venv/bin/python -m pip install -r engines/pointcloud-workflow/requirements-dev.txt
 
       - name: Run real five-format COPC conversions
-        if: steps.selection.outputs.run == 'true'
         run: make test-pointcloud-native
 
       - name: Summarize PointCloud gate
@@ -1082,11 +1020,12 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: PointCloud native PDAL tests
-          selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
   geopython-workflow-tests:
     name: GeoPython GDAL tests
+    needs: common-python-tests
+    if: needs.common-python-tests.outputs.geopython_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1096,23 +1035,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Install GDAL system libraries
-        if: steps.selection.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y gdal-bin libgdal-dev libhdf5-dev libnetcdf-dev libaec-dev build-essential pkg-config unixodbc odbc-mdbtools
 
       - name: Prepare GeoPython test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -1125,7 +1053,6 @@ jobs:
           editable-install: ./common-python
 
       - name: Install matching GDAL bindings
-        if: steps.selection.outputs.run == 'true'
         run: |
           export ROOT_DIR="$PWD"
           source scripts/dev/lifecycle-lock.sh
@@ -1134,11 +1061,9 @@ jobs:
           addp_prepare_gdal_arrow_dependencies "$ROOT_DIR/engines/geopython-workflow" "GeoPython CI" "$ROOT_DIR/common-python"
 
       - name: Run NetCDF native composition regression
-        if: steps.selection.outputs.run == 'true'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate
@@ -1146,7 +1071,7 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: GeoPython GDAL tests
-          selected: ${{ steps.selection.outputs.run }}
+          selected: ${{ needs.common-python-tests.outputs.geopython_workflow }}
           status: ${{ job.status }}
 
   agent-offline-evaluation:
@@ -1258,64 +1183,6 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Copilot backend tests
-          selected: ${{ steps.selection.outputs.run }}
-          status: ${{ job.status }}
-
-  model-frontend:
-    name: Model frontend (unit, E2E, build)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Select Model frontend gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module model --frontend
-
-      - name: Prepare Model frontend environment
-        if: steps.selection.outputs.run == 'true'
-        uses: ./.github/actions/prepare-frontend-gate
-        with:
-          frontend-directory: model/frontend
-
-      - name: Install Chromium for Playwright
-        if: steps.selection.outputs.run == 'true'
-        working-directory: model/frontend
-        run: npx playwright install --with-deps chromium
-
-      - name: Run Model frontend gate
-        if: steps.selection.outputs.run == 'true'
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: make test-model-frontend
-
-      - name: Upload Model browser failure evidence
-        if: failure() && steps.selection.outputs.run == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: model-browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/addp-model-playwright-results-*/
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Report skipped Model frontend gate
-        if: steps.selection.outputs.run != 'true'
-        run: echo "Model frontend gate did not run because no registered path changed."
-
-      - name: Summarize Model frontend gate
-        if: always()
-        uses: ./.github/actions/ci-gate-summary
-        with:
-          gate: Model frontend
           selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 

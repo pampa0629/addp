@@ -8,6 +8,7 @@ import (
 	_ "github.com/addp/common/engine/plugins/falkordb"
 	_ "github.com/addp/common/engine/plugins/ftp"
 	_ "github.com/addp/common/engine/plugins/gaussdb"
+	_ "github.com/addp/common/engine/plugins/geoserver"
 	_ "github.com/addp/common/engine/plugins/hdfs"
 	_ "github.com/addp/common/engine/plugins/highgo"
 	_ "github.com/addp/common/engine/plugins/icebergrest"

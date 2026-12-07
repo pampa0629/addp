@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 )
 
@@ -23,6 +24,12 @@ func (r ManagerPGReadCheckRequest) Validate() error {
 		!(strings.HasPrefix(r.UserCredential, "addp_at_") || strings.HasPrefix(r.UserCredential, "addp_dat_")) ||
 		len(r.Sources) == 0 || len(r.Sources) > 200 {
 		return errors.New("invalid Manager PG read handoff")
+	}
+	if scope := r.Sources[0].Scope; scope != nil {
+		if len(r.Sources) != 1 || scope.Format != datatype.NativeDatasetScope || !strings.HasPrefix(r.UserCredential, "addp_at_") {
+			return errors.New("invalid native dataset preview")
+		}
+		return r.Sources[0].Validate()
 	}
 	seen := map[string]bool{}
 	for _, source := range r.Sources {

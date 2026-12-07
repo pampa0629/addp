@@ -58,6 +58,7 @@ export const useExplorerStore = defineStore('explorer', {
 
     // 预览数据
     previewData: null,
+    datasetSelection: null,
     previewError: null,
     activeChildPreviewData: null,
     previewLoading: false,
@@ -505,6 +506,7 @@ export const useExplorerStore = defineStore('explorer', {
      * 加载预览数据
      */
     async loadPreview(locator, page = 1, childName = '', refPath = '', nestedChildPath = '', childKey = '', graphSample = null, containerSelection = null) {
+      if (this.datasetSelection?.locator !== locator) this.datasetSelection = null
       const normalizedChildName = childName || ''
       const normalizedChildKey = childKey || normalizedChildName
       const normalizedRefPath = refPath || ''
@@ -544,6 +546,9 @@ export const useExplorerStore = defineStore('explorer', {
           page,
           page_size: this.pagination.pageSize,
           ...requestTablePage(this.tablePageHistory, locator, this.pagination.pageSize, page)
+        }
+        if (this.datasetSelection && !isChildPreview) {
+          params.dataset_part = this.datasetSelection.part
         }
         if (normalizedChildName) {
           params.child_name = normalizedChildName
@@ -620,6 +625,12 @@ export const useExplorerStore = defineStore('explorer', {
           }
         }
       }
+    },
+
+    async selectDatasetPart(part) {
+      if (!this.selectedLocator || !this.previewData?.dataset_part || !['edges', 'nodes'].includes(part)) return
+      this.datasetSelection = { locator: this.selectedLocator, part }
+      await this.loadPreview(this.selectedLocator, 1)
     },
 
     defaultContainerChildName(preview) {
@@ -720,6 +731,7 @@ export const useExplorerStore = defineStore('explorer', {
      * 清空依赖实时引擎访问的预览状态，同时保留当前资源树和选择身份。
      */
     clearPreview() {
+      this.datasetSelection = null
       this.selectedChildName = ''
       this.selectedChildKey = ''
       this.selectedRefPath = ''

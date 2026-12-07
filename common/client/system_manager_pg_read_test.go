@@ -9,8 +9,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 )
 
@@ -111,6 +113,41 @@ func TestManagerPGHandoffRejectsInvalidEvidenceBeforeTransport(t *testing.T) {
 		mutate(&r)
 		if r.Validate() == nil || !errors.Is(c.CheckManagerPGPreviewRead(t.Context(), 3, r.UserCredential, r.Sources), ErrManagerPreviewReadDenied) {
 			t.Fatal("invalid evidence accepted")
+		}
+	}
+}
+
+func TestManagerPGDatasetRequiresOneUserBoundItem(t *testing.T) {
+	single := managerPGSources(t)[0]
+	facts := authorizationfacts.AuthorizationFacts{
+		SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: 12, ItemType: "table",
+		FullName: "public.C", ItemFingerprint: single.ItemFingerprint, ObservedAt: time.Now(),
+		BasisState: authorizationfacts.AuthorizationBasisComplete,
+		Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "whole", Scope: &authorizationfacts.ScopeBoundary{
+			Format: datatype.NativeDatasetScope, RuleVersion: 1, Root: single.NativeTarget,
+		}},
+	}
+	hash, err := facts.ComputeBoundaryHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts.BoundaryHash = &hash
+	whole, err := facts.ApprovedBinding()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const user = "addp_at_user"
+	request := ManagerPGReadCheckRequest{UserCredential: user, Sources: []authorizationfacts.Binding{whole}}
+	if err := request.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []ManagerPGReadCheckRequest{
+		{UserCredential: "addp_dat_tool", Sources: request.Sources},
+		{UserCredential: user, Sources: []authorizationfacts.Binding{whole, single}},
+		{UserCredential: user, Sources: []authorizationfacts.Binding{single, whole}},
+	} {
+		if invalid.Validate() == nil {
+			t.Fatal("delegated or mixed dataset preview accepted")
 		}
 	}
 }

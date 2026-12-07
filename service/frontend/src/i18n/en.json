@@ -4,6 +4,8 @@
       "title": "Map services",
       "create": "New map service",
       "serviceTitle": "Service title",
+      "object": "Map or layer",
+      "postgisTable": "PostGIS source table",
       "mapName": "Workspace map",
       "status": "Status",
       "published": "Published",

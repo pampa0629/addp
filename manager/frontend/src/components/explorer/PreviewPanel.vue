@@ -13,6 +13,12 @@
           >
             {{ currentItemFormatLabel }}
           </el-tag>
+          <el-radio-group v-if="previewData?.dataset_part" size="small"
+            :model-value="previewData.dataset_part" :disabled="loading"
+            :aria-label="t('manager.explorer.networkPart')" @change="changeNetworkPart">
+            <el-radio-button value="edges">{{ t('manager.explorer.networkEdges') }}</el-radio-button>
+            <el-radio-button value="nodes">{{ t('manager.explorer.networkNodes') }}</el-radio-button>
+          </el-radio-group>
           <!-- 表格空间信息 -->
           <div v-if="showTableInfo" class="table-info">
             <!-- 空间标签（带 tooltip）-->
@@ -626,6 +632,13 @@ const props = defineProps({
 
 const emit = defineEmits(['page-change', 'navigate', 'child-change', 'item-refreshed'])
 const store = useExplorerStore()
+const changeNetworkPart = async part => {
+  try {
+    await store.selectDatasetPart(part)
+  } catch {
+    // loadPreview clears the previous rows and sets the shared error view.
+  }
+}
 
 const activeMultiRefPath = ref('')
 const activeGraphSampleKey = ref('')

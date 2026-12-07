@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -186,7 +187,7 @@ def validate_documentation(repository: Path, reference: str, files: list[str]) -
     print(f"Documentation checks passed for {len(files)} changed Markdown paths.")
 
 
-def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
+def ci_change_base(repository: Path, environment: dict[str, str]) -> str:
     event = environment["ADDP_CI_EVENT"]
     head = environment["ADDP_CI_HEAD"]
     base = ""
@@ -194,80 +195,15 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         base = pull_request_base(repository, head, environment)
     elif event == "push" and (before := environment.get("ADDP_CI_BEFORE")) and before != "0" * 40:
         base = before
-    scope = "full"
-    platform_checks = "full"
-    if base:
-        base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
-        files = changed_files_between(repository, base, head)
-        if documentation_only(files):
-            scope = "documentation"
-            platform_checks = "documentation"
-        else:
-            subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
-            if event == "pull_request" and external_table_format_only(files):
-                platform_checks = "external-format"
-    else:
-        subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
-    with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
-    print(f"Platform consistency scope: {platform_checks}.")
+    return base
 
 
-def file_consumers(repository: Path, pattern: str, marker: str) -> set[str]:
-    consumers = set()
-    for relative_path in MODULE_GATE.git_files(repository, pattern):
-        path = repository / relative_path
-        # git ls-files still reports tracked paths deleted in the worktree. A
-        # rename or removal must not make the changed gate try to read them.
-        if not path.is_file():
-            continue
-        if marker in path.read_text(encoding="utf-8", errors="ignore"):
-            consumers.add(relative_path.split("/", 1)[0])
-    return consumers
-
-
-def affected_modules(
-    repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
-) -> list[str]:
-    registered = MODULE_GATE.discover_modules(repository)
-    frontend_reads_backend_catalog = frontend and any(
-        path.startswith("common/middleware/i18n/locales/") for path in files
-    )
-    if frontend:
-        include_t2_inputs = False
-        files = [
-            path for path in files
-            if not path.startswith(("common/engine/plugins/", "common/middleware/i18n/locales/"))
-        ]
-    if any(
-        path in GLOBAL_GATE_CONTROL_FILES
-        or path.startswith(GLOBAL_GATE_CONTROL_PATHS)
-        for path in files
-    ):
-        return sorted(registered)
-
-    affected = {
-        path.split("/", 1)[0]
-        for path in files
-        if "/" in path and path.split("/", 1)[0] in registered
-    }
-    roots = {path.split("/", 1)[0] for path in files if "/" in path}
-    # The Develop workbench browser oracle reads the backend rejection catalog.
-    if frontend_reads_backend_catalog:
-        affected.add("develop")
-
-    if any(path in {".node-version", "scripts/utils/node-runtime.sh"} for path in files):
-        affected.update(file_consumers(repository, "*/frontend/package.json", ""))
-
-    if "scripts/test/frontend-browser-gate.mjs" in files:
-        affected.update(file_consumers(repository, "*/frontend/package.json", "frontend-browser-gate.mjs"))
-
-    if any(path.startswith("scripts/build/") or path == "scripts/prod/release-images.py" for path in files):
-        affected.update(file_consumers(repository, "*/frontend/tests/*", "scripts/build/"))
-
-    # GeoPython's Native tests import the same independent physical fixture and
-    # scene definitions as Raster T4; changing only those must still run GDAL.
-    if any(path in {
+def geopython_fixture_input(path: str) -> bool:
+    # Shared by the module gate and the hosted native suite. Its Python tests
+    # also import the independent Online fixtures and their helpers.
+    if path.startswith("business/testdata/netcdf4/") or fnmatchcase(path, "business/fixtures/manager/*.grib2"):
+        return True
+    return path in {
         "business/scripts/online-vector-topology-fixture.py",
         "business/scripts/online-raster-minio-fixture.py",
         "business/scripts/online-raster-capacity-fixture.py",
@@ -314,13 +250,170 @@ def affected_modules(
         "scripts/test/vector-topology-capacity.py",
         "scripts/test/vector-topology-capacity_test.py",
         "scripts/utils/capacity_resources.py",
-    } for path in files):
-        affected.add("engines")
+        "business/ftp/seed.py",
+        "business/scripts/online-avro-fixture.py",
+        "business/scripts/online-delimited-fixture.py",
+        "business/scripts/online-envi-fixture.py",
+        "business/scripts/online-feather-fixture.py",
+        "business/scripts/online-grib-fixture.py",
+        "business/scripts/online-netcdf-fixture.py",
+        "business/scripts/online-orc-fixture.py",
+        "business/scripts/online-raster-aspect-orthogonal-fixture.py",
+        "business/scripts/online-raster-hillshade-orthogonal-fixture.py",
+        "business/scripts/online-raster-sight-orthogonal-fixture.py",
+        "business/scripts/online-raster-slope-orthogonal-fixture.py",
+        "business/scripts/online-raster-viewshed-fixture.py",
+        "business/scripts/online-vector-pmtiles-fixture.py",
+        "common/format/plugins/kml/testdata/simple-features.kml",
+        "scripts/test/continuous-execution-faults.py",
+        "scripts/test/execution-retention-readonly-online.py",
+        "scripts/test/ftp-consumer-flow-online.py",
+        "scripts/test/manager-avro-online.py",
+        "scripts/test/manager-delimited-online.py",
+        "scripts/test/manager-envi-online.py",
+        "scripts/test/manager-feather-online.py",
+        "scripts/test/manager-filegdb-export-online.py",
+        "scripts/test/manager-filegdb-online.py",
+        "scripts/test/manager-filegdb-physical.py",
+        "scripts/test/manager-grib-online.py",
+        "scripts/test/manager-img-online.py",
+        "scripts/test/manager-internal-artifact-lineage-online.py",
+        "scripts/test/manager-kml-export-online.py",
+        "scripts/test/manager-netcdf-online.py",
+        "scripts/test/manager-orc-online.py",
+        "scripts/test/manager-tiff-metadata-grant-online.py",
+        "scripts/test/manager-upload-initial-online.py",
+        "scripts/test/metadata-refresh-scope-online.py",
+        "scripts/test/online-engine-registration.py",
+        "scripts/test/online-file-model-minio-fixture.py",
+        "scripts/test/online-file-model-nfs-fixture.py",
+        "scripts/test/online-table-fixture-support.py",
+        "scripts/test/orchestrator-execution-faults.py",
+        "scripts/test/raster-aspect-orthogonal-persistence-online.py",
+        "scripts/test/raster-hillshade-orthogonal-persistence-online.py",
+        "scripts/test/raster-sight-orthogonal-persistence-online.py",
+        "scripts/test/raster-slope-orthogonal-persistence-online.py",
+        "scripts/test/raster-viewshed-persistence-online.py",
+        "scripts/test/security-transfer-protection-online.py",
+        "scripts/test/vector-pmtiles-workflow-online.py",
+        "scripts/test/vector-topology-persistence-online.py",
+        "scripts/utils/online-api.py",
+    }
 
-    # NetCDF Native tests consume the independent byte encoder and fixed NC4
-    # files. Fixture-only edits must select the real GDAL owner as well.
-    if any(path == "business/scripts/online-netcdf-fixture.py" or
-           path.startswith("business/testdata/netcdf4/") for path in files):
+
+def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
+    base = ci_change_base(repository, environment)
+    files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
+    shared = ("common-python/*", "engines/docs/workflow_operator_contract.py", "Makefile", ".github/workflows/platform-ci.yml",
+              ".github/actions/prepare-python-gate/*", ".github/actions/ci-gate-summary/*",
+              "scripts/test/changed-gate.py", "scripts/test/module-gate.py",
+              "scripts/ci/check-python-ci-registration.py")
+    extra_inputs = {
+        "document-workflow": ("scripts/dev/document-workflow.sh", "business/fixtures/manager/addp_online_preview_fixture.pptx"),
+        "jupyter": ("scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh", "scripts/utils/node-runtime.sh", ".node-version"),
+        "geopython-workflow": ("engines/docs/*", "scripts/dev/geopython-workflow.sh", "scripts/dev/gdal-env.sh",
+                              "scripts/dev/gdal-arrow.py", "scripts/dev/lifecycle-lock.sh"),
+        "math-workflow": (),
+        "model3d-workflow": ("common/format/plugins/fbx/testdata/*", "common/format/plugins/gltf/testdata/*",
+                             "business/fixtures/manager/addp_online_model_fixture.gltf",
+                             "business/fixtures/manager/addp_online_gltf_geometry.mesh",
+                             "business/fixtures/manager/addp_online_obj_*.png", "scripts/test/ftp-consumer-flow-online.py",
+                             "scripts/test/online-engine-registration.py", "scripts/test/manager-internal-artifact-lineage-online.py",
+                             "scripts/utils/*.py"),
+        "pointcloud-workflow": ("scripts/dev/pointcloud-workflow.sh", "scripts/dev/ports.sh", "scripts/dev/lifecycle-lock.sh"),
+    }
+    with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        for runtime, extra in extra_inputs.items():
+            patterns = (*shared, f"engines/{runtime}/*", *extra)
+            matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
+                       or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
+            selected = bool(matches) or not base
+            print(f"{runtime}: {', '.join(matches) if matches else ('full run' if not base else 'skipped')}")
+            print(f"{runtime.replace('-', '_')}={str(selected).lower()}", file=output)
+
+
+def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
+    head = environment["ADDP_CI_HEAD"]
+    base = ci_change_base(repository, environment)
+    scope = "full"
+    platform_checks = "full"
+    if base:
+        base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+        files = changed_files_between(repository, base, head)
+        if documentation_only(files):
+            scope = "documentation"
+            platform_checks = "documentation"
+        else:
+            subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
+            if environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
+                platform_checks = "external-format"
+    else:
+        subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
+    with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+    print(f"Platform consistency scope: {platform_checks}.")
+
+
+def file_consumers(repository: Path, pattern: str, marker: str) -> set[str]:
+    consumers = set()
+    for relative_path in MODULE_GATE.git_files(repository, pattern):
+        path = repository / relative_path
+        # git ls-files still reports tracked paths deleted in the worktree. A
+        # rename or removal must not make the changed gate try to read them.
+        if not path.is_file():
+            continue
+        if marker in path.read_text(encoding="utf-8", errors="ignore"):
+            consumers.add(relative_path.split("/", 1)[0])
+    return consumers
+
+
+def affected_modules(
+    repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
+) -> list[str]:
+    registered = MODULE_GATE.discover_modules(repository)
+    frontend_reads_backend_catalog = frontend and any(
+        path.startswith("common/middleware/i18n/locales/") for path in files
+    )
+    if frontend:
+        include_t2_inputs = False
+        files = [
+            path for path in files
+            if path != ".github/workflows/online-t4-gates.yml"
+            and not path.startswith((
+                "common/engine/plugins/", "common/middleware/i18n/locales/",
+                "transfer/backend/internal/capture/",
+            ))
+        ]
+    if any(
+        path in GLOBAL_GATE_CONTROL_FILES
+        or path.startswith(GLOBAL_GATE_CONTROL_PATHS)
+        for path in files
+        # Platform consistency and Execution online already execute this validator.
+        if path not in {"scripts/ci/check-engine-startup-isolation.py",
+                        "scripts/ci/check-engine-startup-isolation_test.py"}
+    ):
+        return sorted(registered)
+
+    affected = {
+        path.split("/", 1)[0]
+        for path in files
+        if "/" in path and path.split("/", 1)[0] in registered
+    }
+    roots = {path.split("/", 1)[0] for path in files if "/" in path}
+    # The Develop workbench browser oracle reads the backend rejection catalog.
+    if frontend_reads_backend_catalog:
+        affected.add("develop")
+
+    if any(path in {".node-version", "scripts/utils/node-runtime.sh"} for path in files):
+        affected.update(file_consumers(repository, "*/frontend/package.json", ""))
+
+    if "scripts/test/frontend-browser-gate.mjs" in files:
+        affected.update(file_consumers(repository, "*/frontend/package.json", "frontend-browser-gate.mjs"))
+
+    if any(path.startswith("scripts/build/") or path == "scripts/prod/release-images.py" for path in files):
+        affected.update(file_consumers(repository, "*/frontend/tests/*", "scripts/build/"))
+
+    if any(geopython_fixture_input(path) for path in files):
         affected.add("engines")
 
     # Owned disposable service definitions are gate inputs, regardless of their
@@ -479,6 +572,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-ref")
     parser.add_argument("--dry-run", action="store_true")
     ci = parser.add_mutually_exclusive_group()
+    ci.add_argument("--python-runtime-jobs", action="store_true")
     ci.add_argument("--platform-ci", action="store_true")
     ci.add_argument("--ci-pr-base", action="store_true")
     return parser.parse_args()
@@ -488,6 +582,9 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.python_runtime_jobs:
+            select_python_runtime_jobs(repository, dict(os.environ))
+            return 0
         if args.ci_pr_base:
             head = os.environ.get("ADDP_CI_HEAD", "")
             if not head:
