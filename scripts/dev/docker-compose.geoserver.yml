@@ -1,0 +1,4 @@
+services:
+  geoserver:
+    ports:
+      - "127.0.0.1:${GEOSERVER_PORT:-18092}:8080"

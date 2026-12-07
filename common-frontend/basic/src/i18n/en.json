@@ -1389,6 +1389,11 @@
     }
   },
   "storageEngine": {
+    "geoServerWorkspace": "GeoServer workspace",
+    "geoServerStore": "GeoServer PostGIS store",
+    "geoServerSourceEngine": "Bound ADDP PostgreSQL engine ID",
+    "geoServerStoreHost": "Database host used by GeoServer",
+    "geoServerStorePort": "Database port used by GeoServer",
     "iServerNFSEngine": "NFS engine ID for the shared directory",
     "iServerWorkspaceRoot": "Read-only mount root on iServer",
     "iServerPublicationRole": "Dedicated iServer publication role",
