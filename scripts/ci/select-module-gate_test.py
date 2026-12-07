@@ -88,6 +88,40 @@ class SelectModuleGateTest(unittest.TestCase):
             MODULE.select_module(self.repository, "other", environment),
         )
 
+    def test_independent_release_job_selects_its_wiring_and_real_inputs(self) -> None:
+        path = MODULE.RELEASE_WORKFLOW
+        # Keep this fixture in sync with the real selection/consumer contract.
+        source = (SCRIPT.parents[2] / path).read_text()
+        gate = "monitor-traces"
+        self.commit("scripts/test/monitor-traces-gate.sh", "# ADDP_T2_INPUT_FILES=monitor/backend/trace.go\n")
+        self.commit("monitor/backend/go.mod", "module example.com/monitor\n")
+        baseline = self.commit(path, source)
+        self.base = baseline["ADDP_CI_HEAD"]
+        event = self.commit("scripts/ci/check-t2-ci-registration_test.py")
+        self.assertFalse(MODULE.select_module(self.repository, "monitor", event, t2_gate=gate)[0])
+        for marker, replacement, expected in (
+            ("- name: Select doris-decimal Provider inputs", "- name: Select sibling database inputs", False),
+            ("- name: Select Monitor HTTP trace integration inputs", "- name: Select Trace inputs", True),
+            ("run: make test-monitor-traces\n", "run: make test-monitor-traces TRACE_DEBUG=1\n", True),
+            ("  contents: read", "  contents: write", True),
+            ("- name: Check out repository", "- name: Prepare repository", True),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+                event = self.commit(path, source.replace(marker, replacement, 1))
+                self.assertEqual(expected, MODULE.select_module(self.repository, "monitor", event, t2_gate=gate)[0])
+        self.commit(path, source)
+        mixed = self.commit("monitor/backend/trace.go")
+        self.assertTrue(MODULE.select_module(self.repository, "monitor", mixed, t2_gate=gate)[0])
+
+    def test_release_wiring_only_selects_actual_frontend_changes(self) -> None:
+        self.commit(MODULE.RELEASE_WORKFLOW)
+        event = self.commit("scripts/ci/check-t2-ci-registration_test.py")
+        self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+
     def test_gate_control_change_selects_every_module(self) -> None:
         environment = self.commit(".github/workflows/platform-ci.yml")
         self.assertTrue(MODULE.select_module(self.repository, "sample", environment)[0])

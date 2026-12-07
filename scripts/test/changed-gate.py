@@ -211,7 +211,8 @@ def affected_modules(
         include_t2_inputs = False
         files = [
             path for path in files
-            if not path.startswith(("common/engine/plugins/", "common/middleware/i18n/locales/"))
+            if path not in {".github/workflows/release-and-t2-gates.yml", "scripts/ci/check-t2-ci-registration_test.py"}
+            and not path.startswith(("common/engine/plugins/", "common/middleware/i18n/locales/"))
         ]
     if any(
         path in GLOBAL_GATE_CONTROL_FILES
