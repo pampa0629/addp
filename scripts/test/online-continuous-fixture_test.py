@@ -321,7 +321,7 @@ elif args[0]=='exec' and 'produce' in args:
         self.assertNotEqual(self.run_fixture('observe-kafka-target-position', identity,
                                            ADDP_ONLINE_CONTINUOUS_CASE='pg-source-grant-expiry', BAD_OWNER='1').returncode, 0)
 
-    def test_grant_expiry_replication_log_matches_only_the_owned_slot_and_original_pid(self):
+    def test_guarded_cdc_replication_log_matches_only_the_owned_slot_and_original_pid(self):
         log = (
             '2026-12-05 01:00:00.000 UTC [41] LOG:  received replication command: START_REPLICATION SLOT "owned_slot" LOGICAL 0/0\n'
             '2026-12-05 01:00:01.001 UTC [75] LOG:  received replication command: START_REPLICATION SLOT "owned_slot_other" LOGICAL 0/1\n'
@@ -329,18 +329,20 @@ elif args[0]=='exec' and 'produce' in args:
             '2026-12-05 01:00:03.003 UTC [41] LOG:  disconnection: private client information\n'
             '2026-12-05 01:00:04.004 UTC [52] LOG:  received replication command: START_REPLICATION SLOT owned_slot LOGICAL 0/2\n'
         )
-        opts = dict(ONLINE_SUITE='transfer-continuous-events', ADDP_ONLINE_CONTINUOUS_CASE='pg-source-grant-expiry',
-                    PG_REPLICATION_LOG=log)
         args = ('observe-cdc-grant-replication-log', 'owned_slot', '41')
-        result = self.run_fixture(*args, **opts)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [
-            '2026-12-05T01:00:00.000Z start 41',
-            '2026-12-05T01:00:03.003Z disconnect 41',
-            '2026-12-05T01:00:04.004Z start 52',
-        ])
-        self.assertNotEqual(self.run_fixture(*args, **opts, BAD_OWNER='1').returncode, 0)
-        self.assertNotEqual(self.run_fixture(*args, **opts, PG_REPLICATION_LOG_FAIL='1').returncode, 0)
+        for case in ('pg-source-grant-expiry', 'pg-source-system-outage', 'pg-source-grant-revocation'):
+            with self.subTest(case=case):
+                opts = dict(ONLINE_SUITE='transfer-continuous-events',
+                            ADDP_ONLINE_CONTINUOUS_CASE=case, PG_REPLICATION_LOG=log)
+                result = self.run_fixture(*args, **opts)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [
+                    '2026-12-05T01:00:00.000Z start 41',
+                    '2026-12-05T01:00:03.003Z disconnect 41',
+                    '2026-12-05T01:00:04.004Z start 52',
+                ])
+                self.assertNotEqual(self.run_fixture(*args, **opts, BAD_OWNER='1').returncode, 0)
+                self.assertNotEqual(self.run_fixture(*args, **opts, PG_REPLICATION_LOG_FAIL='1').returncode, 0)
         self.assertNotEqual(self.run_fixture(*args, ADDP_ONLINE_CONTINUOUS_CASE='full').returncode, 0)
 
     def test_risk_fault_requires_suite_and_container_owner(self):

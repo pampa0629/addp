@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 36
+const mysqlIAMFoundationVersion int64 = 39
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -119,7 +119,7 @@ func MigrateMySQLSourceGrantCatalog(db *gorm.DB) error {
 }
 
 const mysqlEngineCatalogOwner = "system_engine_catalog"
-const mysqlEngineCatalogVersion int64 = 4
+const mysqlEngineCatalogVersion int64 = 5
 
 func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 	return migrateSystemMySQL(db, mysqlEngineCatalogOwner, mysqlEngineCatalogVersion, "mysql_engine_catalog", nil)

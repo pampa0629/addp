@@ -54,6 +54,19 @@ HTTP 层使用独立线程池，确保长时间 SuperMap 算子执行期间，`/
 
 `sgm_to_osgb` 同时支持 workflow 与 direct：访问计划接受单文件 `file/sgm` 源、`file/osgb` 目标，两端复用 NFS `mounted_path` 和 MinIO/S3 `object_store` 访问能力，目标只允许 `create/replace`。算子先把主文件置于私有目录，通过 SDK 原始材质模式读取非空网格实际绑定材质（含按面子材质）的贴图引用，忽略未使用的材质表条目，依次精确准备同目录图片和 `Textures/` 内的同名图片；首期只接受这两种已验证的扁平布局及 SDK `UGMaterial` 源材质封装，其他材质封装明确拒绝，不列举或递归下载 S3 目录。只在本地文件不存在或 S3 返回 404 时尝试下一候选；403、网络错误、越界符号链接及损坏图片均拒绝生成。随后统一将外部图片复制为私有编号文件及小写扩展名，由 SDK 保存带对应引用的临时 SGM，再读取完整骨架、核对源几何数量并导出 OSGB，并重读核验顶点、三角面数量及非空贴图像素，验证成功后才发布；`create` 不覆盖已有对象。Common 的 SGM 插件仅声明格式身份，不加载 SDK。Manager 依次调用本算子及 Model3D `osgb_to_glb`，中间 OSGB 不形成业务 item；Develop 单独使用时发布业务 OSGB。当前 SDK 的厂商样例通过真实转换回归，其他版本、复杂材质及动画需另行验证，不将其计为全部支持。
 
+### SDX+ for PostgreSQL 数据集归属
+
+持证 iObjects C++ 在隔离 PostgreSQL 中创建数据集后，可将 SDK 返回的 ID 与同一工作区的登记行对照。以下关系只用于引擎内识别。对外沿用 [Provider 目录与数据项契约](../../docs/spec/addp引擎插件接口规范.md#原生目录与空间工作区核验)。
+
+| 实测对象 | 登记与核对方式 |
+| --- | --- |
+| 属性、点、线、面 | `smregister` 分别记录数据集 ID、逻辑名、底层表名。同一 schema 中的普通 SQL 表可以没有登记。 |
+| 网络 | SDK `GetChildDataset()` 返回的结点 ID 对应子行 `smdatasetid`，子行 `smparentid` 指向网络主行。 |
+| 栅格、单波段及多波段影像 | 从 `smimgregister` 取得逻辑名和底层表名。三波段样例的 `smbandregister` 中三行通过同一 `smdatasetid` 归属主项。 |
+| 镶嵌 | 空镶嵌样例的主行在 `smimgregister`，三个矢量子项在 `smregister`，均以 `smparentid` 指向主项。独立原始影像保留自己的来源身份。 |
+
+登记名与 PostgreSQL 实际标识符可能存在大小写差异。插件须核实同一工作区内唯一的物理对象，保留带引号同名表的区别。前缀、后缀及分组只用于展示或定位线索。上述创建实验覆盖登记结构，复合数据集的正式读取仍需验证 SDK 只读行为及主项授权。
+
 ### SDX+ 网络数据集的读取边界
 
 网络弧段和专属结点归属一个网络 DataItem。绑定 SDX+ for PostgreSQL 的 Provider 在 `sdx` 内按 `smregister` 的网络主项、点子项及父 ID 识别归属。目录计数、枚举和精确定位均不将专属结点列为独立表。登记表名按 SDK 发出的 PostgreSQL 非引号标识符匹配，带引号的异名物理表、相似后缀及其他 schema 的表保留各自身份。表会话在业务查询前复核 SDK 的父项类型，拒绝将网络结点作为独立点数据集读取。

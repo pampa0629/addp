@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS runtime_leases (
     `lease_until` DATETIME(6) NOT NULL,
     `heartbeat_at` DATETIME(6) NOT NULL,
     `fencing_token` bigint NOT NULL,
+    `claim_proof_hash` VARCHAR(64),
     `claimed_at` DATETIME(6) NOT NULL,
     `created_at` DATETIME(6),
     `updated_at` DATETIME(6),

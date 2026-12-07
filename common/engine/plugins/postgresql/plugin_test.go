@@ -74,7 +74,7 @@ func TestProtocolCompatibleCatalogFiltersAdditionalSystemSchemasBeforeLeafCounts
 		t.Fatal("business schema public must remain visible")
 	}
 
-	query, args := protocol.listNamespacesQuery(false)
+	query, args := protocol.listNamespacesQuery()
 	if !strings.Contains(query, "SELECT nspname AS schema_name FROM pg_catalog.pg_namespace") || strings.Contains(query, "information_schema.schemata") {
 		t.Fatal("namespace enumeration must preserve explicit USAGE grants across protocol engines")
 	}
