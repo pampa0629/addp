@@ -12,7 +12,7 @@ Platform、Release/T2及Quality Smoke路径门禁各自独占Runner资源，不�
 
 Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交的第一父提交为比较基线，按实际进入测试树的差异选路。显式给出分支提交及比较基线的本地回放仍使用两者的 merge-base。`changed-gate.py` 扩散共享依赖和 Owner 输入。文档未命中只跳过该轮，前序代码验收继续。`make test-platform` 的选择及登记回归覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。保留超时、清理、零残留及必需状态汇总。
 
-`make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含 `docs/plan/`、`docs/spec/testing/scenarios/` 或 `docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
+`make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含根 `AGENTS.md` 或 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。根 `AGENTS.md` 记录人工及开发代理的协作约定，现有产品、构建和测试入口不读取其正文；如新增实际消费者，须同步调整影响选择。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
 
 ### 独立作业与构建登记
 

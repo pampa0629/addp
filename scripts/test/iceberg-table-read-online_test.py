@@ -16,6 +16,26 @@ runner = importlib.import_module("scripts.test.iceberg-table-read-online")
 
 
 class IcebergHostedTest(unittest.TestCase):
+    def test_storage_preparation_records_the_launcher_project(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "ADDP_ONLINE_SECRET_DIR": directory, "POLARIS_TEST_URI": "http://127.0.0.1:8111",
+                "POLARIS_BOOTSTRAP_SECRET": "private", "POLARIS_TEST_STORAGE_ENDPOINT": "http://127.0.0.1:9000",
+                "MINIO_ROOT_USER": "writer", "MINIO_ROOT_PASSWORD": "private"}, clear=True):
+            with patch.object(sys, "argv", ["runner", "storage", "isolated-iceberg"]), patch.object(os, "umask"):
+                runner.main()
+            self.assertEqual(runner.read("catalog-control.json")["project"], "isolated-iceberg")
+
+    def test_lifecycle_seed_uses_owned_project_from_fixture_record(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"ADDP_ONLINE_SECRET_DIR": directory}, clear=True):
+            runner.write("storage.json", {"connection": {"endpoint": "127.0.0.1:9000", "access_key": "writer", "secret_key": "private"}})
+            runner.write("catalog-control.json", {"uri": "http://127.0.0.1:8111", "secret": "private", "project": "isolated-iceberg"})
+            with patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as docker, \
+                    patch.object(runner, "polaris_lifecycle", side_effect=RuntimeError("stop after seed")):
+                with self.assertRaisesRegex(RuntimeError, "stop after seed"):
+                    runner.stage_lifecycle()
+            self.assertEqual(docker.call_args.args[0][:4], ["docker", "compose", "-p", "isolated-iceberg"])
+            self.assertEqual(docker.call_args.kwargs["env"]["POLARIS_TEST_URI"], "http://127.0.0.1:8111")
+
     def test_disposable_business_services(self):
         services = {k: {"image": k, "container_name": "shared", "profiles": ["polaris"], "ports": ["8181:8181"]}
                     for k in ("minio", "polaris-db", "polaris-bootstrap", "polaris", "spark-master", "unrelated")}
@@ -39,6 +59,7 @@ class IcebergHostedTest(unittest.TestCase):
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
                                             "parquet_dataset": {"result": "passed"},
+                                            "snapshot_lifecycle": {"result": "passed"},
                                             "geoparquet_ticket": {"result": "passed", "storage_stream": {"result": "passed"},
                                                                   "geojson": {"result": "passed"},
                                                                   "metadata_only": {"result": "passed"}}}))
