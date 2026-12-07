@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -18,6 +20,9 @@ class RegistrationError(RuntimeError):
 
 FRONTEND_GATE_ACTION = "uses: ./.github/actions/prepare-frontend-gate"
 MODULE_GATE_SELECTOR = "python3 scripts/ci/select-module-gate.py"
+MATRIX_SELECTOR = "python3 scripts/ci/check-frontend-ci-registration.py --select-matrix"
+DEDICATED_FRONTENDS = {"model", "quality"}
+FRONTEND_MATRIX_TIMEOUTS = {"console": 30, "monitor": 40}
 
 
 def git_files(repository: Path, pattern: str) -> list[str]:
@@ -44,10 +49,55 @@ def discover_frontends(repository: Path) -> list[str]:
         scripts = package.get("scripts")
         if not isinstance(scripts, dict) or not scripts.get("build"):
             raise RegistrationError(f"{relative_path} must declare scripts.build")
-        modules.append(relative_path.split("/", 1)[0])
+        module = relative_path.split("/", 1)[0]
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", module):
+            raise RegistrationError(f"{relative_path} has an invalid frontend module name")
+        modules.append(module)
     if not modules:
         raise RegistrationError("no tracked */frontend/package.json files found")
     return sorted(modules)
+
+
+def frontend_matrix_entries(repository: Path) -> list[dict]:
+    entries = []
+    for module in discover_frontends(repository):
+        if module in DEDICATED_FRONTENDS:
+            continue
+        package = json.loads((repository / module / "frontend/package.json").read_text(encoding="utf-8"))
+        entry = {"module": module, "name": module.capitalize(), "target": f"test-{module}-frontend"}
+        if any(name.startswith("test:e2e") for name in package["scripts"]):
+            entry["playwright"] = True
+        if module in FRONTEND_MATRIX_TIMEOUTS:
+            entry["timeout_minutes"] = FRONTEND_MATRIX_TIMEOUTS[module]
+        entries.append(entry)
+    return entries
+
+
+def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> None:
+    output = environment.get("GITHUB_OUTPUT")
+    if not output:
+        raise RegistrationError("GITHUB_OUTPUT is required for frontend matrix selection")
+    selector = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
+    selected, skipped = [], []
+    for entry in frontend_matrix_entries(repository):
+        module = entry["module"]
+        try:
+            run, reason = selector["select_module"](repository, module, environment, frontend=True)
+        except selector["SelectionError"] as error:
+            raise RegistrationError(str(error)) from error
+        print(f"{module} frontend {'selected' if run else 'skipped'}: {reason}.", flush=True)
+        if run:
+            selected.append(entry)
+        else:
+            skipped.append(module)
+    if summary := environment.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as handle:
+            handle.write("## Frontend matrix selection\n\n")
+            handle.write(f"- Selected: {', '.join(entry['module'] for entry in selected) or 'none'}\n")
+            handle.write(f"- Skipped by path selection: {', '.join(skipped) or 'none'}\n")
+    matrix = json.dumps({"include": selected}, separators=(",", ":"))
+    with Path(output).open("a", encoding="utf-8") as handle:
+        handle.write(f"matrix={matrix}\nselected={'true' if selected else 'false'}\n")
 
 
 def workflow_jobs(repository: Path) -> list[str]:
@@ -150,40 +200,53 @@ def validate_browser_isolation(repository: Path) -> list[str]:
 
 
 def validate_frontend_job_budgets(jobs: list[str]) -> list[str]:
-    """Keep only the bounded Monitor and Console frontend Job exceptions."""
-    errors = []
     for job in jobs:
-        if not job.startswith("  frontend-deterministic:"):
-            continue
-        header = job.split("\n    strategy:", 1)[0]
-        if not re.search(r"(?m)^    timeout-minutes:\s*\$\{\{\s*matrix\.timeout_minutes\s*\|\|\s*20\s*\}\}\s*$", header):
-            errors.append("frontend-deterministic: job budget must use matrix.timeout_minutes with a 20 minute default")
-        matrix = job.split("\n    steps:", 1)[0]
-        entries = list(re.finditer(r"(?m)^\s*- module:\s*([a-z][a-z0-9-]*)\s*$", matrix))
-        required_owners = {"monitor": 0, "console": 0}
-        for index, match in enumerate(entries):
-            owner = match.group(1)
-            entry = matrix[match.end():entries[index + 1].start() if index + 1 < len(entries) else len(matrix)]
-            budgets = re.findall(r"(?m)^\s*timeout_minutes:\s*([^\n]*)", entry)
-            if owner in required_owners:
-                required_owners[owner] += 1
-            if owner in required_owners:
-                expected = "40" if owner == "monitor" else "30"
-                if budgets != [expected]:
-                    errors.append(f"{owner}: frontend Job must retain its bounded {expected} minute budget")
-            elif budgets and budgets != ["20"]:
-                errors.append(f"{owner}: frontend Job must retain the 20 minute default")
-        for owner, count in required_owners.items():
-            if count != 1:
-                errors.append(f"frontend-deterministic: exactly one {owner} budget entry is required")
-    return errors
+        if job.startswith("  frontend-deterministic:") and not re.search(
+            r"(?m)^    timeout-minutes: \$\{\{ matrix\.timeout_minutes \|\| 20 \}\}$", job,
+        ):
+            return ["frontend-deterministic: job budget must use matrix.timeout_minutes with a 20 minute default"]
+    return []
 
 
-def validate_console_browser_preparation(jobs: list[str]) -> list[str]:
+def validate_frontend_matrix_routing(jobs: list[str]) -> list[str]:
+    matrix = next((job for job in jobs if job.startswith("  frontend-deterministic:\n")), "")
+    if not matrix:
+        return []
+    registrar = next((job for job in jobs if job.startswith("  frontend-ci-registration:\n")), "")
+    routing = (
+        "    needs: frontend-ci-registration",
+        "    if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'",
+        "      matrix: ${{ fromJSON(needs.frontend-ci-registration.outputs.frontend_matrix) }}",
+        "        run: make ${{ matrix.target }}",
+    )
+    exports = (
+        "      frontend_matrix: ${{ steps.frontends.outputs.matrix }}",
+        "      frontend_selected: ${{ steps.frontends.outputs.selected }}",
+        "          fetch-depth: 0",
+    )
+    steps = re.split(r"(?m)^      - ", registrar)
+    selection = [step for step in steps if "        id: frontends" in step.splitlines()]
+    gate_steps = [step for step in re.split(r"(?m)^      - ", matrix)
+                  if "        run: make ${{ matrix.target }}" in step.splitlines()]
+    if (any(line not in matrix.splitlines() for line in routing)
+        or any(line not in registrar.splitlines() for line in exports)
+        or len(selection) != 1
+        or f"        run: {MATRIX_SELECTOR}" not in selection[0].splitlines()
+        or not all(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}" in selection[0].splitlines()
+                   for key, expression in (("BEFORE", "github.event.before"), ("EVENT", "github.event_name"),
+                                           ("HEAD", "github.sha"), ("PR_BASE", "github.event.pull_request.base.sha")))
+        or re.search(r"(?m)^        (?:if|continue-on-error):", selection[0])
+        or len(gate_steps) != 1 or re.search(r"(?m)^        if:", gate_steps[0])
+        or "continue-on-error:" in matrix):
+        return ["frontend-deterministic: select and report the matrix before runner allocation via Frontend CI registration"]
+    return []
+
+
+def validate_console_browser_preparation(jobs: list[str], *, has_console: bool = True) -> list[str]:
     """Keep Console's Ubuntu archive choice scoped to its disposable runner."""
     errors = []
     for job in jobs:
-        if not job.startswith("  frontend-deterministic:") or not re.search(r"- module:\s*console\s*$", job, re.M):
+        if not job.startswith("  frontend-deterministic:") or not has_console:
             continue
         steps = re.split(r"(?m)^      - ", job)
         configured = [step for step in steps if step.startswith("name: Configure Console Ubuntu archive\n")]
@@ -191,7 +254,7 @@ def validate_console_browser_preparation(jobs: list[str]) -> list[str]:
             errors.append("console: exactly one scoped Ubuntu archive preparation step is required")
             continue
         step = configured[0]
-        if not re.search(r"(?m)^        if: steps\.selection\.outputs\.run == 'true' && matrix\.module == 'console'$", step):
+        if not re.search(r"(?m)^        if: matrix\.module == 'console'$", step):
             errors.append("console: Ubuntu archive preparation must select only the Console gate")
         required = (
             "set -euo pipefail",
@@ -214,16 +277,14 @@ def validate_registration(repository: Path) -> list[str]:
     jobs = workflow_jobs(repository)
     errors: list[str] = []
     modules = discover_frontends(repository)
+    matrix_job = next((job for job in jobs if job.startswith("  frontend-deterministic:\n")), None)
     for module in modules:
         target = f"test-{module}-frontend"
         if not re.search(rf"(?m)^{re.escape(target)}\s*:", makefile):
             errors.append(f"{module}: Makefile target {target} is missing")
-        target_job = next(
-            (
-                job
-                for job in jobs
-                if re.search(rf"(?m)(?:target:\s*|make\s+){re.escape(target)}\s*$", job)
-            ),
+        matrix_selector = module not in DEDICATED_FRONTENDS
+        target_job = matrix_job if matrix_selector else next(
+            (job for job in jobs if re.search(rf"(?m)^\s*(?:-\s*)?run:\s*make\s+{re.escape(target)}\s*$", job)),
             None,
         )
         if target_job is None:
@@ -235,13 +296,6 @@ def validate_registration(repository: Path) -> list[str]:
         direct_selector = re.search(
             rf"{re.escape(MODULE_GATE_SELECTOR)}\s+--module\s+['\"]?{re.escape(module)}['\"]?",
             target_job,
-        )
-        matrix_selector = (
-            MODULE_GATE_SELECTOR in target_job
-            and "--module '${{ matrix.module }}'" in target_job
-            and module in re.findall(
-                r"(?m)^\s*- module:\s*([a-z][a-z0-9-]*)\s*$", target_job
-            )
         )
         if direct_selector is None and not matrix_selector:
             errors.append(f"{module}: shared module change selector is missing from {target} job")
@@ -259,13 +313,8 @@ def validate_registration(repository: Path) -> list[str]:
                 errors.append(f"{module}: root frontend gate must run a declared Playwright suite")
             if not re.search(r"playwright install (?:--with-deps )?chromium", target_job):
                 errors.append(f"{module}: frontend CI job must install Chromium")
-            if "matrix.playwright" in target_job:
-                entry = re.search(
-                    rf"(?m)^\s*- module:\s*{re.escape(module)}\s*\n(?P<body>(?:(?!\s*- module:|\s*steps:)[^\n]*\n)*)",
-                    target_job,
-                )
-                if not entry or not re.search(r"(?m)^\s*playwright:\s*true\s*$", entry.group("body")):
-                    errors.append(f"{module}: frontend CI matrix must enable Playwright")
+            if matrix_selector and not re.search(r"(?m)^        if: matrix\.playwright == true$", target_job):
+                errors.append(f"{module}: frontend CI matrix must enable Playwright installation")
             steps = re.split(r"(?m)^      - ", target_job)
             # A registered owner does not install the other frontends started by
             # its real iframe fixtures. Verify their locked CI dependencies too.
@@ -291,7 +340,7 @@ def validate_registration(repository: Path) -> list[str]:
                 errors.append(f"{module}: frontend Playwright matrix must upload browser failure evidence")
             for artifact_step in artifact_steps:
                 if matrix_selector and not re.search(
-                    r"(?m)^\s*if:\s*failure\(\)\s*&&\s*matrix\.playwright\s*==\s*true\s*&&",
+                    r"(?m)^\s*if:\s*failure\(\)\s*&&\s*matrix\.playwright\s*==\s*true\s*$",
                     artifact_step,
                 ):
                     errors.append(f"{module}: browser failure evidence must cover the Playwright matrix")
@@ -313,7 +362,8 @@ def validate_registration(repository: Path) -> list[str]:
                 f"{module}: root test target dependency {target} is missing"
             )
     errors.extend(validate_frontend_job_budgets(jobs))
-    errors.extend(validate_console_browser_preparation(jobs))
+    errors.extend(validate_frontend_matrix_routing(jobs))
+    errors.extend(validate_console_browser_preparation(jobs, has_console="console" in modules))
     errors.extend(validate_browser_isolation(repository))
     return errors
 
@@ -347,12 +397,17 @@ def validate_independent_frontend_jobs(jobs: list[str]) -> list[str]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
+    parser.add_argument("--select-matrix", action="store_true")
     return parser.parse_args()
 
 
 def main() -> int:
-    repository = parse_args().repository.resolve()
+    args = parse_args()
+    repository = args.repository.resolve()
     try:
+        if args.select_matrix:
+            select_frontend_matrix(repository, dict(os.environ))
+            return 0
         errors = validate_registration(repository)
         errors.extend(validate_independent_frontend_jobs(workflow_jobs(repository)))
     except (RegistrationError, json.JSONDecodeError, subprocess.CalledProcessError) as error:

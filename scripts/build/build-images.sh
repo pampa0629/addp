@@ -391,6 +391,10 @@ check_service_changed() {
     local cache_dir=".build-cache"
     local cache_file="${cache_dir}/${service}-${IMAGE_TAG}.timestamp"
 
+    if [[ "$service" == spark-workflow-engine && -n "${SPARK_PIP_INDEX_URL:-}" ]]; then
+        return 1
+    fi
+
     # Check if image exists in registry using tags API
     local tags_response=$(curl -s "${registry_api}/${repository_prefix}addp-${service}/tags/list")
 
@@ -839,6 +843,10 @@ build_service() {
 
     # Build command differs for native vs multi-arch
     local build_cmd
+    local spark_index_arg=""
+    if [[ "$service" == spark-workflow-engine && -n "${SPARK_PIP_INDEX_URL:-}" ]]; then
+        spark_index_arg="--build-arg SPARK_PIP_INDEX_URL"
+    fi
 
     # Extract architecture for BUILD_ARG (first platform if multiple)
     local arch=$(echo "$BUILD_PLATFORMS" | sed 's|linux/||' | cut -d',' -f1)
@@ -863,7 +871,6 @@ build_service() {
             fi
         fi
 
-        build_cmd="$build_cmd ${build_context}"
     else
         # Native platform build with regular docker (load to local)
         build_cmd="docker build \
@@ -883,8 +890,8 @@ build_service() {
             fi
         fi
 
-        build_cmd="$build_cmd ${build_context}"
     fi
+    build_cmd="$build_cmd $spark_index_arg ${build_context}"
 
     echo -e "${YELLOW}Executing: ${build_cmd}${NC}"
 

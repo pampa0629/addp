@@ -28,6 +28,23 @@ describe('explorer preview failure state', () => {
     vi.clearAllMocks()
   })
 
+  it('keeps network pages on the same DataItem and drops rows when access is withdrawn', async () => {
+    const store = useExplorerStore()
+    mocks.get.mockResolvedValueOnce({ ...preview, dataset_part: 'edges' })
+    await store.loadPreview(locator)
+    mocks.get.mockResolvedValueOnce({ ...preview, dataset_part: 'nodes' })
+    await store.selectDatasetPart('nodes')
+    expect(mocks.get.mock.lastCall[1].params).toMatchObject({ locator, page: 1, dataset_part: 'nodes' })
+    expect(mocks.get.mock.lastCall[1].params).not.toHaveProperty('child_name')
+    mocks.get.mockRejectedValueOnce(failure(403))
+    await expect(store.loadPreview(locator, 2)).rejects.toBeDefined()
+    expect(mocks.get.mock.lastCall[1].params).toMatchObject({ locator, page: 2, dataset_part: 'nodes' })
+    expect(store.previewData).toBeNull()
+    mocks.get.mockResolvedValueOnce(preview)
+    await store.loadPreview(otherLocator)
+    expect(mocks.get.mock.lastCall[1].params).not.toHaveProperty('dataset_part')
+  })
+
   it.each([403, 404, 500, 503])('keeps HTTP %s distinct from an empty preview and clears old data', async status => {
     const store = useExplorerStore()
     store.previewData = preview

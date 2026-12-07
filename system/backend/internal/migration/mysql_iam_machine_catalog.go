@@ -23,6 +23,9 @@ var mysqlIAMAdministratorCatalogV16 []byte
 //go:embed mysql_iam_v17.json
 var mysqlIAMFunctionalRolesV17 []byte
 
+//go:embed mysql_iam_v38.json
+var mysqlIAMTransferCDCWorkerV38 []byte
+
 type platformMachine struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name"`
@@ -40,6 +43,58 @@ type machineCatalog struct {
 var platformAdministratorRoles = []string{"platform.system_administrator", "platform.security_administrator", "platform.audit_administrator"}
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough38(tx, from); err != nil {
+		return err
+	}
+	if from < 39 {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key, owner_module, action, risk_level, allowed_scope_types, tenant_customizable, delegable, status, name_i18n_key, description_i18n_key)
+VALUES ('system.format_release.update', 'system', 'update', 'high', JSON_ARRAY('platform'), false, false, 'active', 'permissions.system.format_release.update.name', 'permissions.system.format_release.update.description')`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id, permission_id, source_type)
+SELECT r.id, p.id, 'product' FROM roles r JOIN permissions p ON p.permission_key = 'system.format_release.update'
+WHERE r.role_key = 'platform.system_administrator' AND r.tenant_id IS NULL`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO permissions(permission_key, owner_module, action, risk_level, allowed_scope_types, tenant_customizable, delegable, status, name_i18n_key, description_i18n_key)
+VALUES ('system.format_activation.update', 'system', 'update', 'high', JSON_ARRAY('tenant'), false, false, 'active', 'permissions.system.format_activation.update.name', 'permissions.system.format_activation.update.description')`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id, permission_id, source_type)
+SELECT r.id, p.id, 'product' FROM roles r JOIN permissions p ON p.permission_key = 'system.format_activation.update'
+WHERE r.role_key = 'tenant.administrator' AND r.tenant_id IS NULL`).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough38(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough37(tx, from); err != nil {
+		return err
+	}
+	if from < 38 {
+		if err := installMySQLCatalogRevision(tx, mysqlIAMTransferCDCWorkerV38); err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO tenant_memberships (tenant_id, principal_id, status, source_type, joined_at, created_by_principal_id)
+SELECT t.id,s.id,'active','bootstrap',t.initialized_at,t.initialized_by_principal_id
+FROM tenants t JOIN service_principals s ON s.name='addp-transfer-continuous-worker'
+WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_assignments (principal_id, role_id, scope_type, tenant_id, status, valid_from, source_type, grant_reason)
+SELECT s.id,r.id,'tenant',t.id,'active',t.initialized_at,'bootstrap','built-in service runtime'
+FROM tenants t JOIN service_principals s ON s.name='addp-transfer-continuous-worker'
+JOIN roles r ON r.role_key='tenant.transfer_continuous_worker_runtime' AND r.tenant_id IS NULL
+WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough37(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough34(tx, from); err != nil {
 		return err
 	}

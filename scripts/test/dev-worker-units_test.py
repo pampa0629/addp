@@ -178,7 +178,7 @@ start_module_workers "$WORKER_MODULE" "'''+str(os.getpid())+'''" 12345 "${META_W
     def test_restart_rejects_invalid_selection_before_stop(self):
         # Execute production restart preflight with no lifecycle side effects.
         source = (ROOT/'scripts/dev/restart.sh').read_text()
-        preflight = source[source.index('source "${SCRIPT_DIR}/worker-units.sh"'):source.index('STOP_ARGS=()')]
+        preflight = source[source.index('for family in quality-worker'):source.index('STOP_ARGS=()')]
         body = 'SCRIPT_DIR='+shlex.quote(str(ROOT/'scripts/dev'))+'\n'+preflight+'\ntouch stopped'
         code, _ = self.run_shell(body, **{self.setting:'3'})
         self.assertNotEqual(code, 0)
@@ -202,6 +202,15 @@ class ContinuousWorkerUnitsTest(WorkerUnitsTest):
     family = 'transfer-continuous-worker'
     module = 'transfer'
     setting = 'ADDP_DEV_TRANSFER_CONTINUOUS_WORKER_REPLICAS'
+
+    def setUp(self):
+        super().setUp()
+        (self.root / 'scripts/utils').mkdir()
+        shutil.copy2(ROOT / 'scripts/utils/private-state.py', self.root / 'scripts/utils/private-state.py')
+        secret = self.root / '.dev-state/transfer-continuous-worker.key'
+        secret.parent.mkdir()
+        secret.touch(mode=0o600)
+        secret.write_text('disposable-continuous-worker-fixture\n')
 
     def test_fixed_owner_cannot_be_shared_by_two_workers(self):
         code, _ = self.run_shell('addp_worker_units '+self.family,

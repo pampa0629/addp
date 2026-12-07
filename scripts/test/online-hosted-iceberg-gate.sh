@@ -11,9 +11,16 @@ RUNTIME_IMAGE=localhost:5001/addp-spark-workflow-engine:online-iceberg
 HOSTED_FIXTURE_IMAGES=("$RUNTIME_IMAGE" localhost:5001/python:3.11-slim-bookworm localhost:5001/eclipse-temurin:11-jre-jammy)
 HOSTED_FIXTURE_CONTAINERS=("$RUNTIME_CONTAINER" "$HOSTED_SPARK_REGISTRY")
 HOSTED_FIXTURE_COMPOSE_PROJECTS=("$project")
+catalog_proxy_pid=
 compose() { docker compose -p "$project" -f "$ADDP_ONLINE_SECRET_DIR/compose.json" "$@"; }
 stop_online_fixture() {
   local status=0 kind remaining
+  if [[ -n "$catalog_proxy_pid" ]]; then
+    if kill -0 "$catalog_proxy_pid" 2>/dev/null; then
+      kill "$catalog_proxy_pid" || status=1
+    fi
+    wait "$catalog_proxy_pid" || [[ $? == 143 ]] || status=1
+  fi
   if [[ -f "$ADDP_ONLINE_SECRET_DIR/compose.json" ]]; then
     compose down --volumes --remove-orphans || status=1
     for kind in container network volume; do
@@ -80,10 +87,19 @@ compose cp "$ADDP_ONLINE_SECRET_DIR/parquet" minio:/tmp/addp-parquet-scan
 compose exec -T minio mc cp --recursive /tmp/addp-parquet-scan/ fixture/lake-fixture/ >/dev/null
 compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |
   python3 -m scripts.test.iceberg-table-read-online inventory
-# Discard the warehouse bootstrap identity before launching platform services.
+# Save fixture-only controls in the run's private directory before discarding
+# the bootstrap identity from the platform startup environment.
+python3 -m scripts.test.iceberg-table-read-online storage "$project"
 unset POLARIS_BOOTSTRAP_SECRET POLARIS_DB_PASSWORD POLARIS_STORAGE_ACCESS_KEY POLARIS_STORAGE_SECRET_KEY
-python3 -m scripts.test.iceberg-table-read-online storage
 )
+python3 -m scripts.test.iceberg-table-read-online catalog-proxy > "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.log" 2>&1 &
+catalog_proxy_pid=$!
+for attempt in {1..50}; do
+  [[ ! -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json" ]] || break
+  kill -0 "$catalog_proxy_pid"
+  sleep 0.1
+done
+test -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json"
 application_owned=1
 hosted_start_native_modules -system -security -meta -manager -develop -duckdb
 start_online_spark_image_registry
@@ -91,6 +107,7 @@ start_online_spark_runtime online-iceberg iceberg
 run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
 run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite iceberg-table-read --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online prepare)
+(source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online configure-lifecycle-policy)
 source "$IDENTITY_ENV"
-unset ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
+unset ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN ADDP_ONLINE_ICEBERG_POLICY_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"

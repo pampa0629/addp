@@ -6889,8 +6889,8 @@ const docTemplate = `{
                 "map_name",
                 "name",
                 "serving_engine_id",
-                "title",
-                "workspace_item_id"
+                "source_item_id",
+                "title"
             ],
             "properties": {
                 "map_name": {
@@ -6903,12 +6903,12 @@ const docTemplate = `{
                 "serving_engine_id": {
                     "type": "integer"
                 },
+                "source_item_id": {
+                    "type": "integer"
+                },
                 "title": {
                     "type": "string",
                     "maxLength": 200
-                },
-                "workspace_item_id": {
-                    "type": "integer"
                 }
             }
         },
@@ -8037,6 +8037,9 @@ const docTemplate = `{
                 "connection_status": {
                     "type": "string"
                 },
+                "engine_type": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "integer"
                 },
@@ -8048,6 +8051,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/plugin.ServingPublication"
                     }
+                },
+                "source_engine_id": {
+                    "type": "integer"
                 }
             }
         },
@@ -8365,8 +8371,8 @@ const docTemplate = `{
                 "map_name",
                 "name",
                 "serving_engine_id",
-                "title",
-                "workspace_item_id"
+                "source_item_id",
+                "title"
             ],
             "properties": {
                 "id": {
@@ -8391,15 +8397,15 @@ const docTemplate = `{
                 "serving_engine_id": {
                     "type": "integer"
                 },
+                "source_item_id": {
+                    "type": "integer"
+                },
                 "title": {
                     "type": "string",
                     "maxLength": 200
                 },
                 "wms_url": {
                     "type": "string"
-                },
-                "workspace_item_id": {
-                    "type": "integer"
                 }
             }
         },

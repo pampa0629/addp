@@ -146,8 +146,8 @@ func (s *Service) checkSourceRead(ctx context.Context, credential string, reques
 		return nil, commonapi.ErrForbidden
 	}
 	formats := make(map[string]string)
-	allowParquetScope := preview && request.ExpectedSource == nil && entry.Token.Type != "delegated_access_token" && len(paths) == 1
-	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, paths, formats, allowParquetScope)
+	allowDatasetScope := preview && request.ExpectedSource == nil && entry.Token.Type != "delegated_access_token" && len(paths) == 1
+	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, paths, formats, allowDatasetScope)
 	if err != nil {
 		return nil, err
 	}
@@ -174,8 +174,8 @@ func (s *Service) checkSourceRead(ctx context.Context, credential string, reques
 
 const ServiceMapPreviewReadPermission = "service.data_read.execute"
 
-// CheckServiceMapPreviewRead observes the current User's workspace and all
-// bound datasource grants before the publication can serve a map.
+// CheckServiceMapPreviewRead observes the current User's read grants on the
+// bound map sources before the publication can serve a map.
 func (s *Service) CheckServiceMapPreviewRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
 	return s.checkServiceMapRead(ctx, credential, request, ServiceMapPreviewReadPermission)
 }
@@ -187,27 +187,57 @@ func (s *Service) CheckServiceMapPublishRead(ctx context.Context, credential str
 }
 
 func (s *Service) checkServiceMapRead(ctx context.Context, credential string, request SourceReadCheckRequest, permission string) (*SourceReadCheck, error) {
-	if request.ExpectedSource != nil || len(request.Targets) < 2 {
+	if request.ExpectedSource != nil || len(request.Targets) == 0 {
 		return nil, commonapi.ErrBadRequest
 	}
-	for index, target := range request.Targets {
-		file, err := engineplugin.RequireFileLeafPath(target)
-		extension := ".udb"
-		if index == 0 {
-			extension = ".smwu"
-		}
-		if err != nil || target.EngineID != request.Targets[0].EngineID || !strings.EqualFold(path.Ext(file), extension) {
+	checkBindings := s.checkServiceMapBindings
+	if len(request.Targets) == 1 {
+		target := request.Targets[0]
+		parts := target.Segments
+		if len(parts) != 3 || !reflect.DeepEqual(target, engineplugin.TabularItemPath(target.EngineID,
+			engineplugin.EngineCatalogTermSchema, parts[1].Name, parts[2].Name)) {
 			return nil, commonapi.ErrBadRequest
 		}
+		checkBindings = s.checkServiceMapPostGISTable
+	} else if !validServiceMapWorkspace(request.Targets) {
+		return nil, commonapi.ErrBadRequest
 	}
 	return s.checkSourceRead(ctx, credential, request, false, func(current commonauth.AuthContext) error {
 		if current.Token.Type != "first_party_access_token" {
 			return commonapi.ErrForbidden
 		}
 		return qualifyOrdinarySourceUser(current, permission)
-	}, s.checkServiceMapBindings)
+	}, checkBindings)
 }
 
+func validServiceMapWorkspace(targets []engineplugin.EngineCatalogPath) bool {
+	for index, target := range targets {
+		file, err := engineplugin.RequireFileLeafPath(target)
+		extension := ".udb"
+		if index == 0 {
+			extension = ".smwu"
+		}
+		if err != nil || target.EngineID != targets[0].EngineID || !strings.EqualFold(path.Ext(file), extension) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) checkServiceMapPostGISTable(ctx context.Context, tenantID int64, bindings []authorizationfacts.Binding) error {
+	table, err := bindings[0].PrimaryTarget()
+	if err != nil {
+		return commonapi.ErrForbidden
+	}
+	engine, err := s.repository.engine(ctx, tenantID, int64(table.EngineID), false)
+	if err != nil {
+		return err
+	}
+	if engine.EngineType != "postgresql" {
+		return commonapi.ErrForbidden
+	}
+	return nil
+}
 func (s *Service) checkServiceMapBindings(ctx context.Context, tenantID int64, bindings []authorizationfacts.Binding) error {
 	for index, binding := range bindings {
 		format := "udb"

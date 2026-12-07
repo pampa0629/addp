@@ -347,12 +347,14 @@ test_start_selects_module_dependency_union() {
   python3 - "$ROOT_DIR" <<'PY'
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
-source = (Path(sys.argv[1]) / 'scripts/dev/start.sh').read_text()
+root = Path(sys.argv[1])
+source = (root / 'scripts/dev/start.sh').read_text()
 selection = source[source.index('# 解析命令行参数'):source.index('source "${SCRIPT_DIR}/platform-database.sh"')]
-script = 'show_usage() { exit 1; }\n' + selection + '''
+script = 'source ' + shlex.quote(str(root / 'scripts/dev/worker-units.sh')) + '\nshow_usage() { exit 1; }\n' + selection + '''
 for flag in START_SYSTEM_BACKEND START_META_BACKEND START_META_WORKER START_GATEWAY START_CONSOLE START_ASSET_BACKEND START_ASSET_FRONTEND START_QUALITY_BACKEND START_QUALITY_WORKER START_STANDARD_BACKEND START_CATALOG_BACKEND; do
     echo "$flag=${!flag}"
 done
@@ -368,6 +370,11 @@ for args in (['-asset'], ['-asset', '-quality'], ['-quality', '-asset'], ['-asse
     if '-quality' in args: expected.update(('START_QUALITY_BACKEND', 'START_QUALITY_WORKER', 'START_STANDARD_BACKEND'))
     if any(arg not in ('-catalog', '-asset') for arg in args): expected.update(('START_META_BACKEND', 'START_META_WORKER'))
     assert {flag for flag, value in flags.items() if value == 'true'} == expected, (args, flags)
+for args in ([], ['-all'], ['-transfer'], ['-system', '-manager'], ['-gateway'], ['-console'], ['-system']):
+    check = '\nprintf "%s\\n" "$START_TRANSFER_CONTINUOUS_WORKER"\n'
+    result = subprocess.run(['bash', '-c', script + check, '_', *args], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, (args, result.stderr)
+    assert result.stdout.splitlines()[-1] == ('false' if args == ['-system'] else 'true'), (args, result.stdout)
 for args in (['-all', '-asset'], ['-asset', '-all'], ['-bogus']):
     result = subprocess.run(['bash', '-c', script, '_', *args], env=env, capture_output=True, text=True)
     assert result.returncode != 0, (args, result.stdout)
@@ -393,19 +400,22 @@ repository, temporary = map(Path, sys.argv[1:])
 root = (temporary / 'scoped-restart').resolve()
 dev = root / 'scripts/dev'
 dev.mkdir(parents=True)
-for name in ('restart.sh', 'stop.sh', 'ports.sh', 'lifecycle-lock.sh', 'node-dependencies.sh', 'jupyter-env.sh', 'worker-units.sh'):
+for name in ('restart.sh', 'stop.sh', 'ports.sh', 'lifecycle-lock.sh', 'node-dependencies.sh', 'jupyter-env.sh', 'worker-units.sh', 'process-metrics-launch.py'):
     shutil.copy2(repository / 'scripts/dev' / name, dev / name)
 (root / 'scripts/utils').mkdir()
 shutil.copy2(repository / '.node-version', root / '.node-version')
 shutil.copy2(repository / 'scripts/utils/node-runtime.sh', root / 'scripts/utils/node-runtime.sh')
 (root / 'scripts/utils/colors.sh').write_text('YELLOW= RED= GREEN= NC=\n')
-for name in ('deployment-inventory.py','metrics-project.py'):
+for name in ('deployment-inventory.py','metrics-project.py','private-state.py'):
     shutil.copy2(repository / 'scripts/utils' / name, root / 'scripts/utils' / name)
 (dev / 'platform-database.sh').write_text('addp_dev_select_database() { :; }\n')
 (root / 'scripts/infra').mkdir()
 (root / 'scripts/infra/ports.sh').write_text('addp_infra_ready() { return 0; }\naddp_infra_read_actual_ports() { :; }\n')
 (root / '.dev-pids').mkdir()
 (root / '.dev-state').mkdir()
+secret = root / '.dev-state/transfer-continuous-worker.key'
+secret.touch(mode=0o600)
+secret.write_text('disposable-continuous-worker-fixture\n')
 (root / 'scripts/swagger').mkdir()
 for name in ('gen-swagger.sh', 'check-route-coverage.sh'):
     path = root / 'scripts/swagger' / name
@@ -466,7 +476,7 @@ for name in ('system', 'manager', 'asset', 'asset-frontend', 'quality', 'quality
     if pidfile.exists():
         os.kill(int(pidfile.read_text()), 0)
         continue
-    command = [sys.executable, str(root / 'server.py'), name, str(ports[name])] if name in ports else [sys.executable, '-c', 'import time; time.sleep(120)']
+    command = [sys.executable, str(root / 'server.py'), name, str(ports[name])] if name in ports else [sys.executable, '-c', 'import signal; signal.pause()']
     if name == 'asset-frontend':
         command = [sys.executable, str(root / 'launcher.py'), str(root / 'server.py'), name, str(ports[name])]
     with (root / 'process-stderr.log').open('ab') as errors:
@@ -626,6 +636,11 @@ runtimes = ('spark-workflow', 'geopython-workflow', 'pointcloud-workflow', 'docu
             'math-workflow', 'supermap-workflow', 'jupyter', 'copilot', 'agent', 'duckdb')
 cases = [(name, args, failure) for name, args, failure in (
     ('all', ['-all'], ''), ('default', [], ''),
+    ('cdc-default-missing', [], 'cdc-missing'), ('cdc-all-missing', ['-all'], 'cdc-missing'),
+    ('cdc-transfer-invalid-mode', ['-transfer'], 'cdc-mode'),
+    ('cdc-manager-empty', ['-system', '-manager'], 'cdc-empty'),
+    ('cdc-gateway-missing', ['-gateway'], 'cdc-missing'),
+    ('cdc-hosted-transfer', ['-transfer'], ''),
     ('selected', ['-system', '-asset', '-meta'], ''), ('single', ['-system'], ''),
     ('mixed', ['-system', '-pointcloud-workflow', '-pointcloud-workflow'], ''),
     ('runtime-union', ['-pointcloud-workflow', '-document-workflow'], ''),
@@ -654,8 +669,19 @@ for name, args, failure in cases:
     (root / 'scripts/utils').mkdir()
     shutil.copy2(repository / '.node-version', root / '.node-version')
     shutil.copy2(repository / 'scripts/utils/node-runtime.sh', root / 'scripts/utils/node-runtime.sh')
-    for filename in ('restart.sh', 'lifecycle-lock.sh', 'node-dependencies.sh', 'jupyter-env.sh', 'worker-units.sh'):
+    for filename in ('restart.sh', 'lifecycle-lock.sh', 'node-dependencies.sh', 'jupyter-env.sh', 'worker-units.sh', 'process-metrics-launch.py'):
         shutil.copy2(repository / 'scripts/dev' / filename, dev / filename)
+    shutil.copy2(repository / 'scripts/utils/private-state.py', root / 'scripts/utils/private-state.py')
+    all_modules = args in ([], ['-all'])
+    selects_transfer = all_modules or any(arg in ('-transfer', '-manager', '-gateway') for arg in args)
+    if selects_transfer and failure != 'cdc-missing' and name != 'cdc-hosted-transfer':
+        secret = root / '.dev-state/transfer-continuous-worker.key'
+        secret.parent.mkdir()
+        secret.touch(mode=0o600)
+        if failure != 'cdc-empty':
+            secret.write_text('disposable-continuous-worker-fixture\n')
+        if failure == 'cdc-mode':
+            secret.chmod(0o644)
     with (dev/'lifecycle-lock.sh').open('a') as helper:
         helper.write("""
 addp_prepare_python_backend() {
@@ -742,6 +768,8 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     for binary in ('system', 'asset', 'meta', 'meta-worker', 'gateway'):
         (bins / ('addp-' + binary)).write_text('old binary')
     env = {k: v for k, v in os.environ.items() if not k.startswith('ADDP_LIFECYCLE_')}
+    env.pop('TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET', None)
+    env['ADDP_ONLINE_HOSTED'] = '1' if name == 'cdc-hosted-transfer' else '0'
     env.update(ADDP_DATABASE_RUNTIME_USER='fixture-runtime', ADDP_DATABASE_RUNTIME_PASSWORD='fixture-password',
                PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
                FIXTURE_RUNTIMES=' '.join(runtimes), FAIL_PHASE=failure,
@@ -752,10 +780,16 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     assert (result.returncode != 0) == bool(failure), (name, result.stdout + result.stderr)
     assert not (root / 'go-calls').exists(), 'restart must not clear the global Go cache'
     assert all(p.stat().st_mtime_ns == 1_600_000_000_000_000_000 for p in sources), 'source timestamps changed'
+    if failure.startswith('cdc-'):
+        assert '.dev-state/transfer-continuous-worker.key' in result.stderr, (name, result.stderr)
+        assert 'disposable-continuous-worker-fixture' not in result.stderr, name
+        assert not (root / 'events').exists(), (name, 'stop or preparation was called')
+        assert all((root / (runtime + '.active')).exists() for runtime in runtimes), name
+        assert not (root / '.dev-state/lifecycle.lock').exists(), name
+        continue
     events = (root / 'events').read_text().splitlines()
-    all_modules = args in ([], ['-all'])
     selected = list(dict.fromkeys(arg[1:] for arg in args)) if not all_modules else list(runtimes)
-    swagger = 'all' if all_modules else ' '.join(module for module in selected if module in ('system', 'asset', 'meta'))
+    swagger = 'all' if all_modules else ' '.join(module for module in selected if module in ('system', 'asset', 'meta', 'transfer'))
     stop = 'stop ' + ('' if all_modules else ' '.join('-' + module for module in selected))
     expected = []
     failed = False
@@ -795,6 +829,7 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
         assert (bins / ('addp-' + binary)).read_text() == 'old binary'
     assert not (root / '.dev-state/lifecycle.lock').exists(), 'restart leaked its lock'
 print('PASS: full/scoped restart stops before dependency sync; stop/prepare failures, deduplication, cache and unrelated runtimes')
+print('PASS: invalid native CDC credentials prevent stop; Hosted and unrelated scopes proceed without a native key')
 PY
 }
 

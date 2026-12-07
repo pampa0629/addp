@@ -151,6 +151,12 @@ func TestRegisterRuntimeEngineCreatesNewIDForDifferentPhysicalEndpoint(t *testin
 
 	router := gin.New()
 	handler := NewEngineHandler(service.NewEngineService(repo, nil, nil))
+	router.Use(func(c *gin.Context) {
+		if err := sharedauth.SetAuthContextForGin(c, testIAMServiceActorContext("platform", "addp-geopython")); err != nil {
+			t.Fatal(err)
+		}
+		c.Next()
+	})
 	router.POST("/api/v1/system/runtime/engines", handler.RegisterRuntimeEngine)
 	request := httptest.NewRequest(
 		http.MethodPost,

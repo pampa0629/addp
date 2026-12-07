@@ -160,7 +160,7 @@ PG／HighGo V4.5 按显式 `ProtocolIdentity.CatalogFacts` 共用回调。索引
 
 | 引擎 | namespace／原生事实 | 过滤与独有边界 |
 | --- | --- | --- |
-| PostgreSQL | schema；`pg_namespace`、`information_schema.tables/columns`、`pg_class`、`pg_stat_user_tables`。BASE TABLE／VIEW 映射 table／view，其余标准化为小写下划线；约束记录主键，`col_description` 提供注释，`pg_class.reltuples` 估算。 | 以 `pg_namespace`＋USAGE 取可见 schema，不依赖 `information_schema.schemata` 的角色归属过滤。隐藏 pg_catalog、information_schema、pg_toast、pg_temp_*、pg_toast_*；SDX 两种工作区隐藏 sm* 系统 leaf；显式计数不 ANALYZE。 |
+| PostgreSQL | schema；`pg_namespace`、`information_schema.tables/columns`、`pg_class`、`pg_stat_user_tables`。BASE TABLE／VIEW 映射 table／view，其余标准化为小写下划线；约束记录主键，`col_description` 提供注释，`pg_class.reltuples` 估算。 | 以 `pg_namespace`＋USAGE 取可见 schema，不依赖 `information_schema.schemata` 的角色归属过滤。隐藏 pg_catalog、information_schema、pg_toast、pg_temp_*、pg_toast_*；SDX 两种工作区仅在各自 schema 内隐藏已识别的系统表；显式计数不 ANALYZE。 |
 | GaussDB Kernel 507.0.T1 | schema；独立 `gaussdb` driver，复用已验目录／普通字段映射。主键依 `pg_constraint.conkey` 的 `generate_subscripts` 顺序，不用 WITH ORDINALITY／相关 FROM SRF。 | PG 过滤加原生精确系统名单。只准非空间只读 Provider；无索引、完整约束或分区扩展。原生 A 模式空串仍存 NULL。 |
 | openGauss | schema；`engine_type=opengauss`，显式转发已认证 PG catalog、字段、主键、约束及索引。 | 在 PG 规则之外另排除 blockchain、cstore、db4ai、dbe_perf、dbe_pldeveloper、dbe_sql_util、dbe_pldebugger、snapshot、sqladvisor、pkg_service、coverage。 |
 | KingbaseES V9R1C10 PG 模式 | schema；`engine_type=kingbase`，显式转发已认证 PG facts。 | 额外隐藏 anon、dbms_job、dbms_scheduler、dbms_utility、perf、pg_bitmapindex、src_restrict、sys_catalog、sys_hm、sysaudit、sysmac、xlog_record_read 及 public 下 sys_stat_statements／sys_stat_statements_all，计数和解析同规则。 |
@@ -175,6 +175,10 @@ PG／HighGo V4.5 按显式 `ProtocolIdentity.CatalogFacts` 共用回调。索引
 **HighGo V4.5。** 独立 `highgo` 以 `ProtocolIdentity.DriverName` 将探测、池和会话绑定 SM3 驱动，认证失败不换驱动。只报普通字段、索引、命名约束及字段分区。非空间 prepare／batch／COPY 和事务替换复用 PG，提交标记 `highgo.table_write_session`；空间及任意写 SQL 连接前拒绝。只删除精确可见 Facts 下 kind=table／relkind=r 的非空间表，无 CASCADE 或删 schema；隐藏或缺失不执行，其他错误上报。见《数据引擎扩展指南》。
 
 **SuperMap。** 目录由 PG 枚举。`supermap/sdx_postgresql` 在 `bound_runtime_engine_id` 绑定实例先验 direct 算子，SDK Table Session 返回虚拟 SmGeometry、EWKB、精确行数和空间事实。私有 geometry 只在该 Runtime 解码，Meta 不存 bytea，Manager／Transfer／common/spatial 不解码。普通 PG／PostGIS 沿原 Provider；`supermap/sdx_postgis` 可复用 PG／PostGIS，注册、索引、bounds 和刷新归 Workspace Controller。
+
+仅原生 PostgreSQL 插件识别 SDX 工作区。复用 PostgreSQL 协议的其他引擎按自身声明过滤系统表。插件在每个有 USAGE 的 schema 内独立统计已知 SDX 系统表名，同一 schema 至少命中三种才识别为工作区。实例探测、schema 计数、列表与精确查询使用同一判断。工作区外的同名表以及仅有 `sm` 前缀的业务表按原生目录权限呈现。引擎内部读取登记、索引和字段描述由 Provider 负责，业务 Grant 只覆盖目标数据集，直接查询系统表不能借用该 Grant。
+
+引擎插件依据[登记关系和 SDK 事实](../../engines/supermap-workflow/README.md#sdx-for-postgresql-数据集归属)识别主项及专属子项，整组对应一个 DataItem。独立引用的业务表、原始影像按各自 DataItem 核权。Meta、System 和消费模块只使用通用数据项身份、组成和来源，禁止按厂商表名、后缀或类型码推断归属。复合数据集开放前须验证主子关系、实际读取范围和撤权行为。
 
 **Oracle 11g 与后续版本。** 查 ALL_TAB_COLUMNS 确认 SYS.ALL_USERS 是否有 [ORACLE_MAINTAINED（自 12.1.0.2）](https://docs.oracle.com/database/121/REFRN/GUID-DDD25C8F-7EC9-46BC-ABEA-529C64FA09E2.htm)，有则加 `ORACLE_MAINTAINED = 'N'`。聚合前精确排除系统 schema（含 Enterprise Manager、Warehouse Builder、Expression Filter、内置 APEX），可见业务 schema（如 HR、SCOTT）仍保留。探测失败直接报错，不按前缀猜测或遇 ORA-00904 重发。仅证明目录和 Basic／Deep。
 
@@ -477,6 +481,8 @@ SQLQueryRuntimeProvider.ExecuteSQL() 是 SQL／batch read 适配 helper。新增
 `PreparedFederatedQueryProvider` 在受控会话交付 QueryReadPlan、各源实际 Catalog Model、单次 Execute 和 Close。Develop 不解析 SQL 或拿候选补证，来源未证拒绝。Spark 只走准备 → 保护 → 执行，首期拒绝已纳管计算目标，未承诺脱敏或跨请求缓存。
 
 **Trino 484。** Business Trino 为联邦计算目标。Develop 承接协调器的受认证回调，以原人员执行绑定签发独立的只读受众 `trino`。首版来源限已登记的 PostgreSQL、MySQL 普通表。入队时固定来源引擎 ID、目标引擎版本及部署批准摘要。准备阶段固定 SQL、来源实例版本和表列集合，执行回调须匹配该集合；实际读前与结果交付前均由 System 重新核验当前来源授权。表列证明还须通过共享数据保护。只有通过上述链路的目标才可在工作台开放。首版仅接受部署时可以核对实际连接的静态 catalog。部署绑定须关联协调器、来源引擎 ID 和登记版本；System 在每次来源授权观察中核对登记类型、主机、端口、数据库及连接账号。静态清单另以 `jdbc_host`、`jdbc_user` 明确容器实际连接的主机和专用只读账号；这两项属于部署事实。JDBC 沿用登记端口及数据库，主机使用登记地址，或由部署方确认 `localhost`／`127.0.0.1` 经 Docker 的 `host.docker.internal` 指向同一宿主端口上的同一实例。镜像核对实际登录的库和 JDBC 账号。MySQL 回调中的 database 必须与已绑定的库一致。来源授权继续使用原登记事实与版本。协调器的首次批准和证书轮换由部署方办理。Develop 从部署方提供的只读目录按租户 ID、目标引擎 ID 及登记版本选择批准记录。记录固定 HTTPS 端点、协调器证书和来源清单。普通引擎编辑与查询请求均无权提供或替换这些信任材料；缺少匹配记录时拒绝提交查询。 Business 镜像在 Worker 实际读取的 JDBC 连接上核验普通表类型，并保持源端事务至读取结束；取消须传到正在等锁的源端语句。视图、无法证明具体表的读取计划均拒绝。部署固定关闭聚合、连接和 Top N 下推，聚合与排序由 Trino 完成。
+
+当已批准来源的登记版本发生变化且登记连接身份仍匹配时，System 先核验当前执行资格和本次全部表的当前读取授权，再报告绑定过期。读取仍以批准版本完全匹配为前提。Develop 在查询工作台提示用户联系部署方重新核对并批准来源。System 运维日志记录租户、查询执行、目标和来源引擎 ID、catalog、批准版本及当前版本。登记连接身份不匹配或读取授权不足时沿用已有拒绝结果。
 
 由 Develop 接入原生协议的通用引擎使用 `NativeFederatedQueryProvider` 规范化协调器地址，协议适配和部署批准留在 Develop。System 以协调器 HTTPS 主机和端口登记 Business Trino，声明只读联邦查询能力。连接检测使用 TLS 验证及原生协调器信息，核对 HTTPS 主机名、版本、角色与启动状态。部署方可为 System 的 Trino 探测配置专用 PEM CA，配置后仅使用该 CA 文件中的信任根，未配置时使用系统信任库。手动测试与周期探测共享这一配置。Develop 只展示有部署批准的登记。工作台的来源按当前已批准的来源引擎 ID、登记版本和有效数据可见性筛选。联邦引用的首段使用部署批准的真实 catalog 名，后续各段沿用 Source Owner 确认的原始名称。
 

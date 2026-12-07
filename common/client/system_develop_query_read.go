@@ -128,7 +128,10 @@ type DevelopQueryReadObservation struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
+const TrinoSourceBindingStaleCode = "trino_source_binding_stale"
+
 var (
+	ErrTrinoSourceBindingStale     = errors.New("Trino source binding is stale")
 	ErrDevelopQueryReadDenied      = errors.New("Develop query source read is not permitted")
 	ErrDevelopQueryReadUnavailable = errors.New("Develop query source authorization is unavailable")
 )
@@ -152,6 +155,11 @@ func (c *SystemServiceClient) CheckDevelopQueryRead(ctx context.Context, request
 	status, err := bound.doJSON(ctx, http.MethodPost, "/api/v1/system/engine-access/read-observations/develop-query", token, request, &result, 4096)
 	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound {
 		return nil, ErrDevelopQueryReadDenied
+	}
+	if status == http.StatusConflict {
+		if code, _ := SystemAPIErrorCode(err); code == TrinoSourceBindingStaleCode {
+			return nil, ErrTrinoSourceBindingStale
+		}
 	}
 	if err != nil || status != http.StatusOK || result.ObservedAt.IsZero() || !result.ExpiresAt.After(result.ObservedAt) {
 		return nil, ErrDevelopQueryReadUnavailable

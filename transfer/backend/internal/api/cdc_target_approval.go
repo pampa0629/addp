@@ -5,10 +5,12 @@ import (
 	"net/http"
 
 	commonAPI "github.com/addp/common/api"
+	"github.com/addp/common/client"
 	commonAuth "github.com/addp/common/middleware/auth"
 	i18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/transfer/internal/models"
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"gorm.io/gorm"
 )
 
@@ -97,6 +99,43 @@ func (h *TaskHandler) ReadApprovedCDCTarget(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, v)
+}
+
+// ReadClaimedCDCTarget godoc
+// @Summary 回查领取中的 CDC 任务目标 | Read the target of a claimed CDC task
+// @Description System 核验当前执行租约及目标写批准 | System checks the active execution lease and target write approval
+// @Tags Task Approval
+// @Accept json
+// @Produce json
+// @Param id path int true "任务 ID | Task ID"
+// @Param request body client.CDCApplyClaim true "执行与领取凭据 | Execution and claim proof"
+// @Success 200 {object} client.ApprovedCDCTarget
+// @Failure 400,401,403,404,500 {object} map[string]string
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["transfer.cdc_target.read"]
+// @Router /runtime/tasks/{id}/cdc-target/apply-claim-check [post]
+func (h *TaskHandler) ReadClaimedCDCTarget(c *gin.Context) {
+	id, ok := commonAPI.ParseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	var req client.CDCApplyClaim
+	if err := commonAPI.BindOptionalJSONStrict(c, &req); err != nil || binding.Validator.ValidateStruct(&req) != nil {
+		commonAPI.BadRequestError(c, i18n.T(c, i18n.MsgInvalidParams))
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	v, err := h.taskService.ReadClaimedCDCTarget(c.Request.Context(), commonAuth.GetTenantID(c), id, req)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		commonAPI.NotFoundError(c, i18n.T(c, "transfer.task.not_found"))
+		return
+	}
+	if err != nil {
+		respondTaskServiceError(c, err)
+		return
+	}
 	c.JSON(http.StatusOK, v)
 }
 

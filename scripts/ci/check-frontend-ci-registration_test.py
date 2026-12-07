@@ -41,14 +41,35 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.workflow = self.repository / ".github/workflows/platform-ci.yml"
         self.workflow.write_text(
             "jobs:\n"
-            "  frontend-tests:\n"
-            "    matrix:\n"
-            "      include:\n"
-            "        - module: sample\n"
-            "          target: test-sample-frontend\n"
+            "  frontend-ci-registration:\n"
+            "    outputs:\n"
+            "      frontend_matrix: ${{ steps.frontends.outputs.matrix }}\n"
+            "      frontend_selected: ${{ steps.frontends.outputs.selected }}\n"
             "    steps:\n"
-            "      - run: python3 scripts/ci/select-module-gate.py --module '${{ matrix.module }}'\n"
-            "      - uses: ./.github/actions/prepare-frontend-gate\n",
+            "      - name: Check out\n"
+            "        with:\n"
+            "          fetch-depth: 0\n"
+            "      - name: Select affected frontend matrix\n"
+            "        id: frontends\n"
+            "        env:\n"
+            "          ADDP_CI_BEFORE: ${{ github.event.before }}\n"
+            "          ADDP_CI_EVENT: ${{ github.event_name }}\n"
+            "          ADDP_CI_HEAD: ${{ github.sha }}\n"
+            "          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}\n"
+            "        run: python3 scripts/ci/check-frontend-ci-registration.py --select-matrix\n"
+            "  frontend-deterministic:\n"
+            "    needs: frontend-ci-registration\n"
+            "    if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'\n"
+            "    timeout-minutes: ${{ matrix.timeout_minutes || 20 }}\n"
+            "    strategy:\n"
+            "      matrix: ${{ fromJSON(needs.frontend-ci-registration.outputs.frontend_matrix) }}\n"
+            "    steps:\n"
+            "      - name: Prepare frontend\n"
+            "        uses: ./.github/actions/prepare-frontend-gate\n"
+            "      - name: Run frontend gate\n"
+            "        env:\n"
+            "          TMPDIR: ${{ runner.temp }}\n"
+            "        run: make ${{ matrix.target }}\n",
             encoding="utf-8",
         )
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
@@ -67,24 +88,22 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         path.write_text(json.dumps(package), encoding="utf-8")
         makefile = self.repository / "Makefile"
         makefile.write_text(makefile.read_text() + "\t@cd sample/frontend && npm run test:e2e\n", encoding="utf-8")
-        self.workflow.write_text(
-            self.workflow.read_text().replace(
-                "          target: test-sample-frontend\n",
-                "          target: test-sample-frontend\n          playwright: true\n",
+        workflow = self.workflow.read_text()
+        if "Install Chromium" not in workflow:
+            workflow = workflow.replace(
+                "      - name: Run frontend gate\n",
+                "      - name: Install Chromium\n"
+                "        if: matrix.playwright == true\n"
+                "        run: npx playwright install --with-deps chromium\n"
+                "      - name: Run frontend gate\n",
             ) + (
-                "      - if: matrix.playwright == true\n        run: npx playwright install --with-deps chromium\n"
-                "      - name: Run frontend gate\n"
-                "        env:\n"
-                "          TMPDIR: ${{ runner.temp }}\n"
-                "        run: make ${{ matrix.target }}\n"
                 "      - name: Upload browser failure evidence\n"
-                "        if: failure() && matrix.playwright == true && steps.selection.outputs.run == 'true'\n"
+                "        if: failure() && matrix.playwright == true\n"
                 "        uses: actions/upload-artifact@fixed-test-ref\n"
                 "        with:\n"
                 "          path: ${{ runner.temp }}/addp-${{ matrix.module }}-playwright-results-*/\n"
-            ),
-            encoding="utf-8",
-        )
+            )
+        self.workflow.write_text(workflow, encoding="utf-8")
 
     def write_isolated_fixture(self) -> None:
         frontend = self.repository / "sample/frontend"
@@ -259,10 +278,83 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.workflow.write_text(self.workflow.read_text().replace("npx playwright install --with-deps chromium", "true"))
         self.assertIn("sample: frontend CI job must install Chromium", MODULE.validate_registration(self.repository))
 
-    def test_rejects_browser_matrix_flag_removed_from_one_module(self) -> None:
+    def test_browser_matrix_metadata_comes_from_the_declared_suite(self) -> None:
+        self.assertNotIn("playwright", MODULE.frontend_matrix_entries(self.repository)[0])
         self.enable_browser_suite()
-        self.workflow.write_text(self.workflow.read_text().replace("          playwright: true\n", ""))
-        self.assertIn("sample: frontend CI matrix must enable Playwright", MODULE.validate_registration(self.repository))
+        self.assertIs(MODULE.frontend_matrix_entries(self.repository)[0]["playwright"], True)
+        self.workflow.write_text(self.workflow.read_text().replace("if: matrix.playwright == true", "if: false"))
+        self.assertIn("sample: frontend CI matrix must enable Playwright installation", MODULE.validate_registration(self.repository))
+
+    def test_matrix_selection_preserves_shared_inputs_and_blocks_invalid_history(self) -> None:
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                cwd=self.repository, text=True,
+            ).strip()
+
+        shared_scripts = self.repository / "scripts/test"
+        shared_scripts.mkdir(parents=True)
+        for name in ("changed-gate.py", "module-gate.py"):
+            (shared_scripts / name).write_bytes((SCRIPT.parents[1] / "test" / name).read_bytes())
+        for module in ("other", "model", "quality"):
+            frontend = self.repository / module / "frontend"
+            frontend.mkdir(parents=True)
+            (frontend / "package.json").write_text('{"scripts":{"build":"vite build"}}\n')
+        ontology = self.repository / "ontology/frontend"
+        ontology.mkdir(parents=True)
+        (ontology / "package.json").write_bytes((SCRIPT.parents[2] / "ontology/frontend/package.json").read_bytes())
+        git("add", ".")
+        git("commit", "-qm", "frontend matrix fixture")
+        base = git("rev-parse", "HEAD")
+        report = self.repository / "docs/plan/notes.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("# Notes\n")
+        git("add", ".")
+        git("commit", "-qm", "docs only")
+        output = self.repository / "output"
+        summary = self.repository / "summary"
+        environment = {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_PR_BASE": base,
+                       "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
+        MODULE.select_frontend_matrix(self.repository, environment)
+        self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
+        self.assertIn("Skipped by path selection: ontology, other, sample", summary.read_text())
+
+        dependency = self.repository / "common-frontend/basic/src/shared.mjs"
+        dependency.parent.mkdir(parents=True)
+        dependency.write_text("export const value = true\n")
+        git("add", "common-frontend")
+        git("commit", "-qm", "shared frontend change")
+        output.write_text("")
+        MODULE.select_frontend_matrix(self.repository, environment)
+        matrix, selected = output.read_text().splitlines()
+        self.assertEqual("selected=true", selected)
+        self.assertEqual(["sample"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
+
+        output.write_text("")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_EVENT": "schedule"})
+        matrix, selected = output.read_text().splitlines()
+        self.assertEqual("selected=true", selected)
+        self.assertEqual(["ontology", "other", "sample"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
+
+        output.write_text("")
+        with self.assertRaises(subprocess.CalledProcessError):
+            MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": "missing-base"})
+        self.assertEqual("", output.read_text())
+
+        before_ontology = git("rev-parse", "HEAD")
+        source = ontology / "definition.mjs"
+        source.write_text("export const definition = {}\n")
+        git("add", "ontology")
+        git("commit", "-qm", "Ontology frontend change")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_ontology})
+        matrix, selected = output.read_text().splitlines()
+        self.assertEqual("selected=true", selected)
+        self.assertEqual({"include": [{
+            "module": "ontology",
+            "name": "Ontology",
+            "target": "test-ontology-frontend",
+            "playwright": True,
+        }]}, json.loads(matrix.removeprefix("matrix=")))
 
     def test_rejects_missing_workflow_target(self) -> None:
         self.workflow.write_text("jobs: {}\n", encoding="utf-8")
@@ -286,7 +378,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
     def test_rejects_gate_without_standard_environment_setup(self) -> None:
         self.workflow.write_text(
             self.workflow.read_text(encoding="utf-8").replace(
-                "      - uses: ./.github/actions/prepare-frontend-gate\n", ""
+                "        uses: ./.github/actions/prepare-frontend-gate\n", ""
             ),
             encoding="utf-8",
         )
@@ -295,19 +387,21 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             MODULE.validate_registration(self.repository),
         )
 
-    def test_rejects_missing_shared_module_change_selector(self) -> None:
-        self.workflow.write_text(
-            self.workflow.read_text(encoding="utf-8").replace(
-                "      - run: python3 scripts/ci/select-module-gate.py --module '${{ matrix.module }}'\n",
-                "      - run: true\n",
-            ),
-            encoding="utf-8",
-        )
-        errors = MODULE.validate_registration(self.repository)
-        self.assertIn(
-            "sample: shared module change selector is missing from test-sample-frontend job",
-            errors,
-        )
+    def test_rejects_missing_or_bypassed_matrix_selection(self) -> None:
+        original = self.workflow.read_text()
+        for before, after in (
+            ("        run: python3 scripts/ci/check-frontend-ci-registration.py --select-matrix", "        run: true"),
+            ("if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'", "if: always()"),
+            ("          fetch-depth: 0", "          fetch-depth: 1"),
+            ("id: frontends", "id: frontends\n        continue-on-error: true"),
+            ("needs: frontend-ci-registration", "needs: other"),
+            ("run: make ${{ matrix.target }}", "run: true"),
+            ("name: Run frontend gate", "name: Run frontend gate\n        if: false"),
+        ):
+            with self.subTest(after=after):
+                self.workflow.write_text(original.replace(before, after))
+                self.assertIn("frontend-deterministic: select and report the matrix before runner allocation via Frontend CI registration",
+                              MODULE.validate_registration(self.repository))
 
     def test_requires_agent_frontend_directly_in_root_aggregate(self) -> None:
         frontend = self.repository / "agent/frontend"
@@ -326,16 +420,6 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             + "\ntest-agent-frontend:\n\t@cd agent/frontend && npm test\n",
             encoding="utf-8",
         )
-        self.workflow.write_text(
-            self.workflow.read_text(encoding="utf-8")
-            .replace(
-                "        - module: sample\n",
-                "        - module: agent\n"
-                "          target: test-agent-frontend\n"
-                "        - module: sample\n",
-            ),
-            encoding="utf-8",
-        )
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         self.assertIn(
             "agent: root test target dependency test-agent-frontend is missing",
@@ -344,54 +428,16 @@ class FrontendCIRegistrationTest(unittest.TestCase):
 
 
 class FrontendJobBudgetTest(unittest.TestCase):
-    def job(self) -> str:
-        return """  frontend-deterministic:
-    timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
-    strategy:
-      matrix:
-        include:
-          - module: monitor
-            target: test-monitor-frontend
-            timeout_minutes: 40
-          - module: console
-            target: test-console-frontend
-            timeout_minutes: 30
-          - module: sample
-            target: test-sample-frontend
-    steps:
-      - run: make ${{ matrix.target }}
-"""
-
-    def test_accepts_only_bounded_monitor_and_console_exceptions(self) -> None:
-        self.assertEqual([], MODULE.validate_frontend_job_budgets([self.job()]))
+    def test_preserves_bounded_monitor_and_console_exceptions(self) -> None:
+        entries = MODULE.frontend_matrix_entries(SCRIPT.parents[2])
+        self.assertEqual({"monitor": 40, "console": 30}, {
+            entry["module"]: entry["timeout_minutes"] for entry in entries if "timeout_minutes" in entry
+        })
+        job = next(job for job in MODULE.workflow_jobs(SCRIPT.parents[2]) if job.startswith("  frontend-deterministic:"))
+        self.assertEqual([], MODULE.validate_frontend_job_budgets([job]))
+        for replacement in ("30", "${{ matrix.timeout_minutes || 30 }}"):
+            self.assertTrue(MODULE.validate_frontend_job_budgets([job.replace("${{ matrix.timeout_minutes || 20 }}", replacement)]))
         self.assertEqual([], MODULE.validate_frontend_job_budgets(["  unrelated:\n    timeout-minutes: 60\n"]))
-
-    def test_rejects_lost_timeout_and_owner_expansion(self) -> None:
-        for before, after in [
-            ("${{ matrix.timeout_minutes || 20 }}", "30"),
-            ("${{ matrix.timeout_minutes || 20 }}", "${{ matrix.timeout_minutes || 30 }}"),
-            ("            timeout_minutes: 40\n", ""),
-            ("timeout_minutes: 40", "timeout_minutes: 20"),
-            ("timeout_minutes: 40", "timeout_minutes: 30"),
-            ("timeout_minutes: 40", "timeout_minutes: 60"),
-            ("timeout_minutes: 40", "timeout_minutes: invalid"),
-            ("timeout_minutes: 40", "timeout_minutes: 40\n            timeout_minutes: 60"),
-            ("target: test-sample-frontend", "target: test-sample-frontend\n            timeout_minutes: 30"),
-            ("target: test-sample-frontend", "target: test-sample-frontend\n            timeout_minutes: 40"),
-            ("            timeout_minutes: 30\n", ""),
-            *[("timeout_minutes: 30", f"timeout_minutes: {value}")
-              for value in ['20', '40', '60', 'invalid', '30\n            timeout_minutes: 30']],
-        ]:
-            with self.subTest(after=after):
-                self.assertTrue(MODULE.validate_frontend_job_budgets([self.job().replace(before, after)]))
-
-    def test_console_and_monitor_entries_are_required_once(self) -> None:
-        for owner in ['monitor', 'console']:
-            entry = f"          - module: {owner}\n            target: test-{owner}-frontend\n"
-            entry += f"            timeout_minutes: {40 if owner == 'monitor' else 30}\n"
-            for replacement in ['', entry + entry]:
-                with self.subTest(owner=owner, replacement=replacement):
-                    self.assertTrue(MODULE.validate_frontend_job_budgets([self.job().replace(entry, replacement)]))
 
 
 class ConsoleBrowserPreparationTest(unittest.TestCase):

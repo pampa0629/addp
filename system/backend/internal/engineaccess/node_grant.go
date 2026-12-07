@@ -7,6 +7,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/authorization"
 )
@@ -85,7 +86,18 @@ func validateIndependentGrantTarget(input CreateIndependentGrantInput) error {
 			}
 			return nil
 		}
-		return validateExpectedPrimary(input.CatalogPath, input.ItemFingerprint, input.ExpectedBoundaryHash)
+		err := validateExpectedPrimary(input.CatalogPath, input.ItemFingerprint, input.ExpectedBoundaryHash)
+		if err == nil {
+			return nil
+		}
+		// The same primary path can identify a whole dataset. Its digest must
+		// match exactly here and the owner facts are checked again at issuance.
+		whole := authorizationfacts.Binding{ItemFingerprint: input.ItemFingerprint, BoundaryHash: input.ExpectedBoundaryHash,
+			Scope: &authorizationfacts.ScopeBoundary{Format: datatype.NativeDatasetScope, RuleVersion: 1, Root: input.CatalogPath}}
+		if whole.Validate() == nil {
+			return nil
+		}
+		return err
 	}
 	if input.ItemFingerprint != "" || input.ExpectedBoundaryHash != "" {
 		return commonapi.ErrBadRequest

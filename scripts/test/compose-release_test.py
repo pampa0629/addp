@@ -1165,6 +1165,34 @@ esac
             self.assertEqual((root / ".addp-publication").stat().st_mode & 0o7777, 0o700)
 
 
+class FormatImageVerificationTest(unittest.TestCase):
+    def test_matches_only_running_container_platform_manifest(self):
+        container = "a" * 64
+        digest = "sha256:" + "b" * 64
+        manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": digest,
+                    "platform": {"os": "linux", "architecture": "arm64"}}
+        state = {"id": container, "status": "running", "started_at": "2026-12-06T01:02:03Z", "manifest": manifest}
+        inventory = release.load_module("test_format_inventory", "scripts/utils/deployment-inventory.py")
+        docker = Mock(return_value=json.dumps(state))
+        with patch.object(release, "load_module", return_value=inventory), patch.object(
+                inventory, "local_docker", return_value=(docker, {"id": "docker-fixture"}, "linux_docker")):
+            self.assertEqual(release.verify_format_image(container, digest), {
+                "container_id": container, "docker_engine_id": "docker-fixture", "started_at": state["started_at"],
+                "platform": "linux/arm64", "manifest_digest": digest})
+            for changes in ({"status": "paused"}, {"id": "d" * 64}, {"manifest": None},
+                            {"manifest": dict(manifest, digest=IMAGE_ID)}, {"manifest": dict(manifest, platform={})},
+                            {"manifest": dict(manifest, mediaType="application/vnd.oci.image.index.v1+json")},
+                            {"manifest": dict(manifest, mediaType="application/vnd.oci.image.config.v1+json")}):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    docker.return_value = json.dumps(dict(state, **changes))
+                    release.verify_format_image(container, digest)
+            docker.reset_mock()
+            for identity, expected in ((container[:12], digest), (container, "latest")):
+                with self.assertRaises(ValueError):
+                    release.verify_format_image(identity, expected)
+            docker.assert_not_called()
+
+
 class ReleaseVerificationTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -1395,6 +1423,25 @@ class RuntimeSelectionTest(unittest.TestCase):
             "kafka-connect": {"server"}, "system-backend": {"system"}, "transfer-backend": {"transfer"},
         })
 
+
+    def test_cdc_target_credential_only_reaches_system_and_continuous_worker(self):
+        key = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
+        credential = "fixed-cdc-test-credential"
+        env = {**os.environ, key: credential, "ADDP_DEPLOYMENT_PROJECT": "cdc-fixture",
+               "ADDP_DEPLOYMENT_NETWORK": "cdc-network"}
+        for compose in ("docker-compose.yml", "scripts/prod/system-meta-gateway.yml"):
+            with self.subTest(compose=compose):
+                result = subprocess.run(
+                    ["docker", "compose", "--env-file", ".env.example", "-f", compose,
+                     "--profile", "*", "config", "--format", "json"],
+                    cwd=ROOT, env=env, check=True, capture_output=True,
+                )
+                services = json.loads(result.stdout)["services"]
+                recipients = {name for name, service in services.items()
+                              if credential in service.get("environment", {}).values()}
+                self.assertEqual(recipients, {"system-backend", "transfer-continuous-worker"})
+                for recipient in recipients:
+                    self.assertEqual(services[recipient]["environment"][key], credential)
 
     def test_develop_admission_redis_credentials_in_rendered_services(self):
         scoped = "isolated-admission-subscriber"
@@ -1891,7 +1938,49 @@ class SuperMapServingComposeTest(unittest.TestCase):
                 self.assertFalse(v["bind"].get("create_host_path", False))
 
 
+class GeoServerServingComposeTest(unittest.TestCase):
+    def test_local_geoserver_is_opt_in_with_persistent_data_and_loopback_port(self):
+        command = ["docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.runtimes.yml"]
+        env = {**os.environ, "GEOSERVER_ADMIN_PASSWORD_FILE": "/secrets/geoserver-admin", "GEOSERVER_PORT": "18092"}
+
+        def resolve(*args):
+            result = subprocess.run([*command, *args, "config", "--format", "json"],
+                                    cwd=ROOT, env=env, check=True, text=True, capture_output=True)
+            return json.loads(result.stdout)
+
+        self.assertNotIn("geoserver", resolve("--profile", "supermap-iserver")["services"])
+        base = resolve("--profile", "geoserver")
+        self.assertNotIn("ports", base["services"]["geoserver"])
+        local = resolve("-f", "scripts/dev/docker-compose.geoserver.yml", "--profile", "geoserver")
+        self.assertEqual(local["name"], "addp-runtimes")
+        engine = local["services"]["geoserver"]
+        self.assertRegex(engine["image"], r"^docker\.osgeo\.org/geoserver:.+@sha256:[0-9a-f]{64}$")
+        self.assertFalse(engine.get("privileged"))
+        self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in engine["ports"]],
+                         [("127.0.0.1", "18092", 8080)])
+        mounts = {v["target"]: v for v in engine["volumes"]}
+        self.assertEqual(mounts["/opt/geoserver_data"]["source"], "geoserver-data")
+        secret = mounts["/run/secrets/geoserver-admin-password"]
+        self.assertEqual(secret["source"], "/secrets/geoserver-admin")
+        self.assertTrue(secret["read_only"])
+        self.assertFalse(secret["bind"].get("create_host_path", False))
+
+
 class ProductionServiceAddressTest(unittest.TestCase):
+    def test_protection_consumers_use_the_internal_security_address(self):
+        result = subprocess.run([
+            "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
+            "--profile", "*", "config", "--format", "json",
+        ], cwd=ROOT, capture_output=True, text=True, check=True)
+        services = json.loads(result.stdout)["services"]
+        for name in (
+            "manager-backend", "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker",
+            "develop-backend", "service-backend", "graph-backend",
+        ):
+            with self.subTest(service=name):
+                self.assertEqual(services[name]["environment"].get("SECURITY_URL"),
+                                 "http://security-backend:8194")
+
     def test_meta_processes_resolve_transfer_receipts_via_compose_service(self):
         result = subprocess.run([
             "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",

@@ -3,6 +3,7 @@ package authorizationfacts
 import (
 	"errors"
 
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/jsonmap"
 	"github.com/addp/common/models"
@@ -17,7 +18,8 @@ func NativeTableBindingFromMeta(item models.MetaItem, target plugin.EngineCatalo
 		item.EngineID != target.EngineID || len(target.Segments) != 3 ||
 		target.Segments[1].Term != plugin.EngineCatalogTermSchema ||
 		target.Segments[2].Term != plugin.EngineCatalogTermTable ||
-		jsonmap.String(item.Attributes, "item", "layout") != "single" {
+		jsonmap.String(item.Attributes, "item", "layout") != "single" ||
+		jsonmap.String(item.Attributes, "type_info.table.native", "scope_format") == datatype.NativeDatasetScope {
 		return Binding{}, errors.New("incomplete native table Meta evidence")
 	}
 	kind := jsonmap.String(item.Attributes, "type_info.table", "kind")
