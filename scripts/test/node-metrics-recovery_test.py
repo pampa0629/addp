@@ -405,13 +405,13 @@ class NodeRecoveryTest(unittest.TestCase):
         gate=(ROOT/'scripts/test/monitor-metrics-gate.sh').read_text()
         self.assertIn('--case=node-recovery) metrics_case=node-recovery ;;',gate)
         self.assertIn('exec bash "$ROOT_DIR/scripts/test/node-recovery-fixture.sh"',gate)
-        inputs=gate.split('# ADDP_T2_INPUT_FILES=',1)[1].splitlines()[0].split()
+        inputs=gate.split('# ADDP_T2_CASE_INPUT_FILES[node-recovery]=',1)[1].splitlines()[0].split()
         for name in ('scripts/infra/node-recovery.py','scripts/test/node-metrics-recovery_test.py',
                      'scripts/test/node-metrics-recovery-probe.py','scripts/test/node-recovery-fixture.sh'):
             self.assertIn(name,inputs)
         workflow=(ROOT/'.github/workflows/release-and-t2-gates.yml').read_text()
-        matrix=workflow.split('  monitor-metrics-cases:',1)[1].split('  monitor-metrics:',1)[0]
-        self.assertRegex(matrix, r'(?m)^\s*case: \[[^\n]*\bnode-recovery(?=,|\])')
+        selection=workflow.split('        id: monitor_metrics_matrix\n',1)[1].split('\n      - name:',1)[0]
+        self.assertIn('cases+=(node-recovery)',selection)
 
 
 if __name__=='__main__':unittest.main()

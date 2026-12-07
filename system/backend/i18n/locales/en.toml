@@ -591,6 +591,15 @@ other = "Verify the saved per-table approval and register it on the approved MyS
 [system.cdc_target.registration_failed]
 other = "Cannot register the approved MySQL CDC target. Check the System registrar identity and database setup."
 
+[permissions.system.transfer_cdc_target_connection.read.name]
+other = "Read a claimed Transfer CDC target connection"
+[permissions.system.transfer_cdc_target_connection.read.description]
+other = "Issue a target connection to the continuous worker after checking its execution claim and exact table approval."
+[roles.tenant.transfer_continuous_worker_runtime.name]
+other = "Transfer continuous worker"
+[roles.tenant.transfer_continuous_worker_runtime.description]
+other = "Read the approved target connection for a claimed CDC execution."
+
 [permissions.system.transfer_field_connection.read.name]
 other = "Read Transfer field recommendation connection"
 [permissions.system.transfer_field_connection.read.description]

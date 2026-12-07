@@ -27,24 +27,36 @@ admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
 # Reconstruct each previously deployed guard in the gate-owned database.
-# Recover v7 and v6 from the emitted item guard.
+# Recover v8, v7 and v6 from the emitted item guard.
+awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_whole_item_target$/{emit=1}
+    emit && /ELSEIF v_leaf_term=.table. AND v_scope IS NOT NULL THEN/{skip=1}
+    emit && /ELSEIF v_scope IS NOT NULL THEN/{skip=0}
+    emit && !skip {
+        sub("source_grant_whole_item_target","source_grant_dataset_item_target")
+        sub(/^                AND v_comp IS NULL\) IS NOT TRUE THEN$/, "                AND v_scope IS NULL AND v_comp IS NULL) IS NOT TRUE THEN")
+        print
+    }
+    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/dataset-item-v8.sql"
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_dataset_item_target$/{emit=1}
     emit && /OR \(v_root=.service. AND \(\(v_count=2 AND v_leaf_term=.bucket./{skip_scope=1; next}
     emit && skip_scope{skip_scope=0; next}
     emit && /ELSEIF v_leaf_term IN \(.bucket.,.prefix.\) THEN/{skip=1; next}
     emit && /ELSEIF v_scope IS NOT NULL THEN/{skip=0}
     emit && !skip {sub("source_grant_dataset_item_target","source_grant_native_item_target"); print}
-    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/native-item-v7.sql"
+    emit && /^END\$\$/{exit}' "$work/dataset-item-v8.sql" > "$work/native-item-v7.sql"
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/{emit=1}
     emit && /IF JSON_EXTRACT\(v_path,.*segments\[1\].term/{skip=1}
     emit && /target_loop: LOOP/{skip=0}
     emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
-for revision in 4 5 6 7; do
-    admin <<<"DROP TRIGGER source_grant_dataset_item_target"
+for revision in 4 5 6 7 8; do
+    admin <<<"DROP TRIGGER source_grant_whole_item_target"
     old_guard=source_grant_item_target
-    if [ "$revision" = 7 ]; then
+    if [ "$revision" = 8 ]; then
+        old_guard=source_grant_dataset_item_target
+        { echo 'DELIMITER $$'; cat "$work/dataset-item-v8.sql"; } | admin
+    elif [ "$revision" = 7 ]; then
         old_guard=source_grant_native_item_target
         { echo 'DELIMITER $$'; cat "$work/native-item-v7.sql"; } | admin
     else
@@ -53,7 +65,7 @@ for revision in 4 5 6 7; do
     fi
     if [ "$revision" = 6 ]; then
         { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
-    elif [ "$revision" != 7 ]; then
+    elif [ "$revision" -lt 7 ]; then
         old_guard=source_grant_catalog_node
         if [ "$revision" = 4 ]; then old_guard=source_grant_node_target; fi
         {
@@ -83,7 +95,7 @@ for revision in 4 5 6 7; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 8
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 9
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -235,6 +247,7 @@ CALL system.persist_source_grant('independent',$(uuid 125),7,$engine,$path,NULL,
 SQL
 }
 iceberg="JSON_ARRAY_INSERT(JSON_SET($table_path,'$.engine_id',86,'$.segments[1].term','namespace','$.segments[1].name','a.b','$.segments[2].name','表'),'$.segments[2]',JSON_OBJECT('term','namespace','kind','namespace','name','team/data'))"
+dataset="JSON_OBJECT('format','native_dataset','rule_version',1,'root',$table_path)"
 iceberg_fp="SHA2('86:a.b/team%2Fdata/%E8%A1%A8',256)"
 filegdb="JSON_SET($directory,'$.segments[1].name','survey.gdb')"
 whole="JSON_OBJECT('format','filegdb','rule_version',1,'root',$filegdb)"
@@ -246,6 +259,8 @@ sidecar="JSON_SET($file_path,'$.segments[1].name','scene.tif.msk')"
 refs="JSON_ARRAY(JSON_OBJECT('target',$raster,'primary',true,'required',true,'role','image'),JSON_OBJECT('target',$sidecar,'primary',false,'required',false,'role','mask'))"
 tiff="JSON_OBJECT('format','tiff','source_layout','multi','refs',$refs)"
 for target_call in \
+    "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL "$dataset" NULL read)" \
+    "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL "$dataset" NULL metadata_read)" \
     "$(precise_call 86 "$iceberg" "$iceberg_fp" NULL NULL NULL read)" \
     "$(precise_call 99 "$filegdb" "SHA2('99:survey.gdb',256)" NULL "$whole" NULL read)" \
     "$(precise_call 98 "$prefix" "SHA2('98:reports/quarter',256)" NULL "$parquet" NULL read)" \
@@ -255,6 +270,9 @@ for target_call in \
     test "$(caller system_gate <<<"START TRANSACTION; $target_call; SELECT COUNT(*) FROM system.engine_access_grants WHERE request_id=$(uuid 125); ROLLBACK;")" = 1
 done
 for target_call in \
+    "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL "JSON_SET($dataset,'$.rule_version',2)" NULL read)" \
+    "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL "JSON_SET($dataset,'$.root.segments[2].name','other')" NULL read)" \
+    "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL "JSON_SET($dataset,'$.members',JSON_ARRAY())" NULL read)" \
     "$(precise_call 86 "$iceberg" "SHA2('86:a.b/team/data/表',256)" NULL NULL NULL read)" \
     "$(precise_call 99 "$filegdb" "SHA2('99:survey.gdb',256)" NULL NULL NULL read)" \
     "$(precise_call 98 "$prefix" "SHA2('98:reports/quarter',256)" NULL NULL NULL read)" \

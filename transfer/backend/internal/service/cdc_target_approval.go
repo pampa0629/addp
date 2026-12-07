@@ -12,6 +12,7 @@ import (
 	"github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
+	"github.com/addp/transfer/internal/repository"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -148,6 +149,14 @@ func (s *TaskService) ReviewCDCTarget(ctx context.Context, id, tenant uint, deci
 
 // ReadApprovedCDCTarget checks the saved definition under the same task lock used by reviewers.
 func (s *TaskService) ReadApprovedCDCTarget(ctx context.Context, tenant, id uint) (*client.ApprovedCDCTarget, error) {
+	return s.readApprovedCDCTarget(ctx, tenant, id, nil)
+}
+
+func (s *TaskService) ReadClaimedCDCTarget(ctx context.Context, tenant, id uint, claim client.CDCApplyClaim) (*client.ApprovedCDCTarget, error) {
+	return s.readApprovedCDCTarget(ctx, tenant, id, &claim)
+}
+
+func (s *TaskService) readApprovedCDCTarget(ctx context.Context, tenant, id uint, claim *client.CDCApplyClaim) (*client.ApprovedCDCTarget, error) {
 	var result client.ApprovedCDCTarget
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var task models.TransferTask
@@ -158,8 +167,15 @@ func (s *TaskService) ReadApprovedCDCTarget(ctx context.Context, tenant, id uint
 		if err != nil {
 			return err
 		}
+		var lease models.RuntimeLease
+		if claim != nil {
+			lease, err = readCDCApplyClaim(tx, &task, *claim)
+			if err != nil {
+				return err
+			}
+		}
 		var row models.CDCTargetApproval
-		if err := tx.Where("tenant_id = ? AND task_id = ?", tenant, id).Take(&row).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("tenant_id = ? AND task_id = ?", tenant, id).Take(&row).Error; err != nil {
 			return err
 		}
 		now, err := execution.DatabaseNow(tx)
@@ -168,6 +184,9 @@ func (s *TaskService) ReadApprovedCDCTarget(ctx context.Context, tenant, id uint
 		}
 		expected.EngineVersion = row.EngineVersion
 		if row.CDCTargetBinding != expected || row.EngineVersion <= 0 || row.ApproverID <= 0 || row.RevokedAt != nil || !row.ExpiresAt.After(now) {
+			return commonapi.ErrForbidden
+		}
+		if claim != nil && (row.FirstStartedAt == nil || !lease.LeaseUntil.After(now)) {
 			return commonapi.ErrForbidden
 		}
 		spec, err := planner.ParseDatabaseCDCTaskSpec(task.Config)
@@ -189,6 +208,31 @@ func (s *TaskService) ReadApprovedCDCTarget(ctx context.Context, tenant, id uint
 		return nil, err
 	}
 	return &result, nil
+}
+
+func readCDCApplyClaim(tx *gorm.DB, task *models.TransferTask, claim client.CDCApplyClaim) (models.RuntimeLease, error) {
+	var lease models.RuntimeLease
+	if task.DesiredState != models.TaskDesiredStateRunning || claim.ExecutionID == "" || claim.ClaimProof == "" {
+		return lease, commonapi.ErrForbidden
+	}
+	var item execution.TaskExecution
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("execution_id = ? AND tenant_id = ? AND module = ? AND task_type = ? AND execution_boundary = ? AND source_task_id = ? AND status = ?",
+			claim.ExecutionID, task.TenantID, execution.ModuleTransfer, execution.TaskTypeSync,
+			execution.ExecutionBoundaryContinuous, strconv.FormatUint(uint64(task.ID), 10), execution.ExecutionStatusRunning).Take(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return lease, commonapi.ErrForbidden
+	}
+	if err != nil {
+		return lease, err
+	}
+	err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("task_id = ? AND execution_id = ? AND claim_proof_hash = ? AND owner_instance_id <> '' AND fencing_token > 0",
+			task.ID, item.ExecutionID, repository.RuntimeClaimProofHash(claim.ClaimProof)).Take(&lease).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return lease, commonapi.ErrForbidden
+	}
+	return lease, err
 }
 
 func readCDCSourceBinding(tx *gorm.DB, task *models.TransferTask, spec planner.DatabaseCDCTaskSpec) (client.CDCCaptureSource, error) {
