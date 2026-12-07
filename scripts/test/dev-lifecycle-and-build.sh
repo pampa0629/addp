@@ -476,7 +476,7 @@ for name in ('system', 'manager', 'asset', 'asset-frontend', 'quality', 'quality
     if pidfile.exists():
         os.kill(int(pidfile.read_text()), 0)
         continue
-    command = [sys.executable, str(root / 'server.py'), name, str(ports[name])] if name in ports else [sys.executable, '-c', 'import time; time.sleep(120)']
+    command = [sys.executable, str(root / 'server.py'), name, str(ports[name])] if name in ports else [sys.executable, '-c', 'import signal; signal.pause()']
     if name == 'asset-frontend':
         command = [sys.executable, str(root / 'launcher.py'), str(root / 'server.py'), name, str(ports[name])]
     with (root / 'process-stderr.log').open('ab') as errors:
