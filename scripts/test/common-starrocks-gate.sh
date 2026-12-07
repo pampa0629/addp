@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ADDP_T2_HOSTED_ONLY=starrocks
-# ADDP_T2_INPUT_FILES=business/starrocks/ business/docker-compose.yml common/engine/certification/starrocks/ common/engine/plugins/starrocks/ common/engine/plugin/ common/engine/plugins/shared/ scripts/test/readonly-sql-consumer-flow-online.py
+# ADDP_T2_INPUT_FILES=business/docker-compose.yml business/starrocks/ common/api/ common/contentio/ common/datatype/ common/engine/certification/starrocks/ common/engine/plugin/ common/engine/plugins/objectstore/ common/engine/plugins/shared/ common/engine/plugins/starrocks/ common/engine/workflowaccess/ common/format/ common/go.mod common/go.sum common/inference/ common/jsonmap/ common/middleware/i18n/ common/mimetype/ common/models/ common/query/ common/resourcetree/ common/resume/ scripts/test/readonly-sql-consumer-flow-online.py
 # The Business owner manages disposable docker run / docker rm resources.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
