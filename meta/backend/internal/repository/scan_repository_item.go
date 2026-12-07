@@ -67,7 +67,7 @@ func (r *ScanRepository) UpdateItemByIDWithDepth(
 
 	attrs = metaattr.Normalize(attrs)
 	now := time.Now()
-	scannedDepth := mergeScannedDepth(item.ScannedDepth, scanDepth)
+	scannedDepth := itemScanDepth(&item, attrs, scanDepth)
 	updates := map[string]interface{}{
 		"engine_id":       engineID,
 		"node_id":         node.ID,
@@ -166,11 +166,7 @@ func (r *ScanRepository) UpsertItemSelective(
 
 	// 更新已有记录（包括恢复软删除的记录）
 	now := time.Now()
-	scannedDepth = mergeScannedDepth(item.ScannedDepth, scanDepth)
-	if attrs != nil && commonJSON.String(item.Attributes, "item", "layout") != commonJSON.String(attrs, "item", "layout") {
-		// 内容布局重新裁决后，旧布局的深度完成状态不证明新布局已经增强。
-		scannedDepth = mergeScannedDepth(models.ScannedDepthNone, scanDepth)
-	}
+	scannedDepth = itemScanDepth(&item, attrs, scanDepth)
 	// A newer Iceberg metadata file can describe a recreated table or changed schema.
 	if scanDepth == models.ScannedDepthBasic && commonJSON.String(attrs, "item", "format") == "iceberg" {
 		native := "type_info.table.native"
@@ -330,4 +326,11 @@ func (r *ScanRepository) GetItemByFingerprint(tenantID uint, fingerprint string)
 		return nil, err
 	}
 	return &item, nil
+}
+
+func itemScanDepth(previous *models.MetaItem, attrs models.JSONMap, requested string) string {
+	if attrs != nil && !metaattr.SameItemFormat(previous.Attributes, attrs) {
+		return mergeScannedDepth(models.ScannedDepthNone, requested)
+	}
+	return mergeScannedDepth(previous.ScannedDepth, requested)
 }
