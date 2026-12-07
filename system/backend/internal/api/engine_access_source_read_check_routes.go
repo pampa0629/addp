@@ -264,12 +264,12 @@ func (h *EngineAccessSourceReadCheckHandler) OpenTransferFieldConnection(c *gin.
 
 // CheckServiceMapPreview godoc
 // @Summary 核验地图服务自测的来源读取权 | Check sources for map service preview
-// @Description 第一方租户用户提交已绑定的工作空间和全部 UDB 目标。复核当前功能权限及完整来源读权。 | Check the first-party tenant user's current function permission and read access to every bound workspace and UDB source.
+// @Description 复核第一方租户用户当前的功能权限和所有绑定来源的读权。 | Check the first-party tenant user's current function permission and read access to all bound sources.
 // @Tags 源数据读取检查 | Source Data Read Checks
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Param request body engineaccess.SourceReadCheckRequest true "工作空间目标在首位且至少包含一个 UDB 目标 | Workspace target first, followed by at least one UDB target"
+// @Param request body engineaccess.SourceReadCheckRequest true "SMWU 及其 UDB 目标，或一个 PostGIS 普通表 | An SMWU with its UDB targets, or one ordinary PostGIS table"
 // @Success 200 {object} engineaccess.SourceReadCheck
 // @Failure 400,401,403,409,500,503 {object} IAMErrorResponse
 // @x-addp-auth-mode "permission"
@@ -281,12 +281,12 @@ func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapPreview(c *gin.Conte
 
 // CheckServiceMapPublish godoc
 // @Summary 核验地图服务发布的来源读取权 | Check sources for map service publication
-// @Description 第一方租户用户提交已绑定的工作空间和全部 UDB 目标。复核当前功能权限及完整来源读权。 | Check the first-party tenant user's current function permission and read access to every bound workspace and UDB source.
+// @Description 复核第一方租户用户当前的功能权限和所有绑定来源的读权。 | Check the first-party tenant user's current function permission and read access to all bound sources.
 // @Tags 源数据读取检查 | Source Data Read Checks
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Param request body engineaccess.SourceReadCheckRequest true "工作空间目标在首位且至少包含一个 UDB 目标 | Workspace target first, followed by at least one UDB target"
+// @Param request body engineaccess.SourceReadCheckRequest true "SMWU 及其 UDB 目标，或一个 PostGIS 普通表 | An SMWU with its UDB targets, or one ordinary PostGIS table"
 // @Success 200 {object} engineaccess.SourceReadCheck
 // @Failure 400,401,403,409,500,503 {object} IAMErrorResponse
 // @x-addp-auth-mode "permission"

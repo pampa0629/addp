@@ -135,6 +135,6 @@ Quality 专业执行列表和详情同时要求 `monitor.execution.read` 与 `qu
 
 验证至少覆盖严格规则契约、租户隔离、并发版本、规则跨方案复用及同方案多目标、固定修订不漂移、显式升级、引用删除保护、来源冻结、手动与编排授权、真实 PG 的全部规则与空值/空表/组合键口径、过期租约写入拒绝、超时、质量失败阻断、问题闭环、旧任务迁移、前端创建编辑执行、Swagger、权限清单、Console/Monitor 导航及 TaskProvider 唯一入口。
 
-跨表断言复用现有标准入口：`make test-quality-backend` 覆盖表达式边界、作用域、绑定精确匹配、标识符引用及数值精度；`make test-quality-postgres` 在 `addp_test` 中覆盖存在性、嵌套参照、重复行、NULL、空表和聚合对账，清理自建测试 Schema；`make test-quality-frontend` 覆盖结构化编辑、延迟目标绑定、修订升级及双语词条。测试文件自动纳入现有 Quality T1、`release-and-t2-gates.yml` 的 Quality PG 任务和 `quality-frontend-smoke.yml`，无新增服务、数据库或独立执行入口。
+跨表断言复用现有标准入口：`make test-quality-backend` 覆盖表达式边界、作用域、绑定精确匹配、标识符引用及数值精度；`make test-quality-postgres` 在 `addp_test` 中覆盖存在性、嵌套参照、重复行、NULL、空表和聚合对账，清理自建测试 Schema；`make test-quality-frontend` 覆盖结构化编辑、延迟目标绑定、修订升级及双语词条。测试文件自动纳入现有 Quality T1、`release-and-t2-gates.yml` 的 Quality PG 任务和 `platform-ci.yml` 的前端矩阵，无新增服务、数据库或独立执行入口。
 
 标准入口：make test-module MODULE=quality、make test-quality-postgres、make test-quality-frontend；受影响的共享、权限、编排和前端消费者同时纳入 make test-changed。本地 PG 只使用 addp_test，IAM 只使用 addp_iam_test。

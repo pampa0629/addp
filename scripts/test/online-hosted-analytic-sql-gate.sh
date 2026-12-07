@@ -85,6 +85,10 @@ if [ "$engine_type" = trino ]; then
   run_logged python3 -m scripts.test.trino-admission --online worker-unavailable
   run_logged python3 -m scripts.test.trino-admission --online rejoin-worker
   run_logged python3 -m scripts.test.trino-admission --online worker-recovered
+  run_logged bash -c 'source "$1"; python3 -m scripts.test.trino-admission --online advance-source-version' _ "$IDENTITY_ENV"
+  run_logged python3 -m scripts.test.trino-admission --online source-binding-stale
+  run_logged bash -c 'source "$1"; python3 -m scripts.test.trino-admission --online approve-source-version' _ "$IDENTITY_ENV"
+  run_logged python3 -m scripts.test.trino-admission --online source-binding-recovered
   run_logged bash -c 'source "$1"; python3 -m scripts.test.trino-admission --online revoke' _ "$IDENTITY_ENV"
   run_logged python3 -m scripts.test.trino-admission --online denied
   exit 0

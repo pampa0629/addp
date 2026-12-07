@@ -111,6 +111,7 @@ Platform CI 的产品构建 Job 在 GitHub 独占 Ubuntu runner 上先移除未�
 | `REGISTRY` | `localhost:5001` | 镜像目标 Registry |
 | `IMAGE_TAG` | `latest` | 镜像标签，可由 `--tag` 覆盖 |
 | `BUILD_TYPE` | `release` | 读取对应类型的预编译 Go 产物，须与编译时一致 |
+| `SPARK_PIP_INDEX_URL` | Spark Dockerfile 中的清华 PyPI 镜像 | 只指定 Spark Workflow 镜像构建时使用的 Python 包索引。显式设置时执行构建，依赖层按索引参与缓存。GitHub 产品镜像门禁和 Hosted Spark 联验显式使用 `https://pypi.org/simple` |
 
 ### 构建的服务列表
 

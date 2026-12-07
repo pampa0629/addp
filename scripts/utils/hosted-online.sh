@@ -57,7 +57,8 @@ stop_online_product_runtime() {
 start_online_spark_runtime() {
   local tag=$1
   RUNTIME_REPORT=$2
-  run_logged make build-images IMAGE_BUILD_ARGS="--services spark-workflow-engine --tag $tag --verify --jobs 1"
+  SPARK_PIP_INDEX_URL=https://pypi.org/simple \
+    run_logged make build-images IMAGE_BUILD_ARGS="--services spark-workflow-engine --tag $tag --verify --jobs 1"
   runtime_owned=1
   export ADDP_ONLINE_SPARK_RUNTIME_URL="http://127.0.0.1:$SPARK_WORKFLOW_PORT"
   # No command override: exercise exactly the product image's default entry.

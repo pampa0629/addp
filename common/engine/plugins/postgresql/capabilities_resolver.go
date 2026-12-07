@@ -148,23 +148,14 @@ func queryPostgresInstanceCapabilityFacts(ctx context.Context, db *sql.DB) (post
 }
 
 func postgresCapabilityFactsQuery() string {
-	return `
+	return `WITH workspaces AS (` + superMapSDXSchemasSQL() + `)
 		SELECT
 			EXISTS(SELECT 1 FROM pg_proc WHERE proname = 'postgis_version'),
 			EXISTS(SELECT 1 FROM pg_proc WHERE proname = 'st_extent'),
 			EXISTS(SELECT 1 FROM pg_proc WHERE proname = 'st_transform'),
 			EXISTS(SELECT 1 FROM pg_type WHERE typname = 'vector'),
-			COALESCE((
-				SELECT COUNT(*)
-				FROM information_schema.tables
-				WHERE table_schema NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-				  AND lower(table_name) IN (` + superMapSDXSystemTableSQLList() + `)
-			), 0),
-			COALESCE((
-				SELECT COUNT(*)
-				FROM information_schema.schemata
-				WHERE lower(schema_name) = 'sdx'
-			), 0),
+			COALESCE((SELECT MAX(system_count) FROM workspaces), 0),
+			(SELECT COUNT(*) FROM workspaces WHERE lower(schema_name) = 'sdx'),
 			COALESCE((
 				SELECT COUNT(*)
 				FROM information_schema.schemata

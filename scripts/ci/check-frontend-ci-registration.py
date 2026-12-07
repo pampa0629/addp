@@ -19,10 +19,8 @@ class RegistrationError(RuntimeError):
 
 
 FRONTEND_GATE_ACTION = "uses: ./.github/actions/prepare-frontend-gate"
-MODULE_GATE_SELECTOR = "python3 scripts/ci/select-module-gate.py"
 MATRIX_SELECTOR = "python3 scripts/ci/check-frontend-ci-registration.py --select-matrix"
-DEDICATED_FRONTENDS = {"model", "quality"}
-FRONTEND_MATRIX_TIMEOUTS = {"console": 30, "monitor": 40}
+FRONTEND_MATRIX_TIMEOUTS = {"console": 30, "model": 25, "monitor": 40, "quality": 25}
 
 
 def git_files(repository: Path, pattern: str) -> list[str]:
@@ -61,8 +59,6 @@ def discover_frontends(repository: Path) -> list[str]:
 def frontend_matrix_entries(repository: Path) -> list[dict]:
     entries = []
     for module in discover_frontends(repository):
-        if module in DEDICATED_FRONTENDS:
-            continue
         package = json.loads((repository / module / "frontend/package.json").read_text(encoding="utf-8"))
         entry = {"module": module, "name": module.capitalize(), "target": f"test-{module}-frontend"}
         if any(name.startswith("test:e2e") for name in package["scripts"]):
@@ -82,7 +78,7 @@ def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> Non
     for entry in frontend_matrix_entries(repository):
         module = entry["module"]
         try:
-            run, reason = selector["select_module"](repository, module, environment)
+            run, reason = selector["select_module"](repository, module, environment, frontend=True)
         except selector["SelectionError"] as error:
             raise RegistrationError(str(error)) from error
         print(f"{module} frontend {'selected' if run else 'skipped'}: {reason}.", flush=True)
@@ -277,28 +273,17 @@ def validate_registration(repository: Path) -> list[str]:
     jobs = workflow_jobs(repository)
     errors: list[str] = []
     modules = discover_frontends(repository)
-    matrix_job = next((job for job in jobs if job.startswith("  frontend-deterministic:\n")), None)
+    target_job = next((job for job in jobs if job.startswith("  frontend-deterministic:\n")), None)
     for module in modules:
         target = f"test-{module}-frontend"
         if not re.search(rf"(?m)^{re.escape(target)}\s*:", makefile):
             errors.append(f"{module}: Makefile target {target} is missing")
-        matrix_selector = module not in DEDICATED_FRONTENDS
-        target_job = matrix_job if matrix_selector else next(
-            (job for job in jobs if re.search(rf"(?m)^\s*(?:-\s*)?run:\s*make\s+{re.escape(target)}\s*$", job)),
-            None,
-        )
         if target_job is None:
             errors.append(f"{module}: GitHub Actions target {target} is missing")
             errors.append(f"{module}: shared module change selector is missing")
             continue
         if FRONTEND_GATE_ACTION not in target_job:
             errors.append(f"{module}: standard frontend gate setup is missing from {target} job")
-        direct_selector = re.search(
-            rf"{re.escape(MODULE_GATE_SELECTOR)}\s+--module\s+['\"]?{re.escape(module)}['\"]?",
-            target_job,
-        )
-        if direct_selector is None and not matrix_selector:
-            errors.append(f"{module}: shared module change selector is missing from {target} job")
         package = json.loads((repository / module / "frontend/package.json").read_text(encoding="utf-8"))
         browser_scripts = [
             name for name, command in package.get("scripts", {}).items()
@@ -313,7 +298,7 @@ def validate_registration(repository: Path) -> list[str]:
                 errors.append(f"{module}: root frontend gate must run a declared Playwright suite")
             if not re.search(r"playwright install (?:--with-deps )?chromium", target_job):
                 errors.append(f"{module}: frontend CI job must install Chromium")
-            if matrix_selector and not re.search(r"(?m)^        if: matrix\.playwright == true$", target_job):
+            if not re.search(r"(?m)^        if: matrix\.playwright == true$", target_job):
                 errors.append(f"{module}: frontend CI matrix must enable Playwright installation")
             steps = re.split(r"(?m)^      - ", target_job)
             # A registered owner does not install the other frontends started by
@@ -328,18 +313,17 @@ def validate_registration(repository: Path) -> list[str]:
                 matching = [step for step in steps if re.search(
                     rf"(?m)^\s*working-directory:\s*{re.escape(relative)}\s*$", step
                 ) and re.search(r"(?m)^\s*run:\s*npm ci\s*$", step)]
-                if matrix_selector:
-                    matching = [step for step in matching if re.search(
-                        rf"matrix\.module\s*==\s*['\"]{re.escape(module)}['\"]", step
-                    )]
+                matching = [step for step in matching if re.search(
+                    rf"matrix\.module\s*==\s*['\"]{re.escape(module)}['\"]", step
+                )]
                 if not matching:
                     errors.append(f"{module}: browser fixture {relative} lacks locked CI dependency installation")
             artifact_steps = [step for step in steps if "actions/upload-artifact@" in step
                               and "playwright-results-*/" in step]
-            if matrix_selector and not artifact_steps:
+            if not artifact_steps:
                 errors.append(f"{module}: frontend Playwright matrix must upload browser failure evidence")
             for artifact_step in artifact_steps:
-                if matrix_selector and not re.search(
+                if not re.search(
                     r"(?m)^\s*if:\s*failure\(\)\s*&&\s*matrix\.playwright\s*==\s*true\s*$",
                     artifact_step,
                 ):
@@ -369,39 +353,28 @@ def validate_registration(repository: Path) -> list[str]:
 
 
 def validate_independent_frontend_jobs(jobs: list[str]) -> list[str]:
-    """Keep the existing shared checks runnable without the platform aggregate."""
+    """Check the independent frontend registration job."""
+    target = "test-frontend-ci-registration"
+    matching = [job for job in jobs if job.startswith("  frontend-ci-registration:\n")]
+    if len(matching) != 1:
+        return [f"{target}: exactly one independent Linux CI job is required"]
     errors = []
-    for job_id, target in (
-        ("common-frontend-tests", "test-common-frontend"),
-        ("frontend-ci-registration", "test-frontend-ci-registration"),
+    job = matching[0]
+    if re.search(r"(?m)^    (?:needs|if|services|strategy):", job) or "continue-on-error:" in job:
+        errors.append(f"{target}: independent CI job must run without dependencies or skip conditions")
+    if not re.search(r"(?m)^    runs-on: ubuntu-24\.04$", job) or not re.search(
+        r"(?m)^    timeout-minutes: 10$", job
     ):
-        matching = [job for job in jobs if job.startswith(f"  {job_id}:\n")]
-        if len(matching) != 1:
-            errors.append(f"{target}: exactly one independent Linux CI job is required")
-            continue
-        job = matching[0]
-        if re.search(r"(?m)^    (?:needs|if|services|strategy):", job) or "continue-on-error:" in job:
-            errors.append(f"{target}: independent CI job must run without dependencies or skip conditions")
-        if not re.search(r"(?m)^    runs-on: ubuntu-24\.04$", job) or not re.search(
-            r"(?m)^    timeout-minutes: 10$", job
-        ):
-            errors.append(f"{target}: independent CI job must use Ubuntu 24.04 with a 10 minute budget")
-        steps = re.split(r"(?m)^      - ", job)[1:]
-        gates = [step for step in steps if re.search(rf"(?m)^        run: make {target}$", step)]
-        if len(gates) != 1 or re.search(r"(?m)^        if:", gates[0]):
-            errors.append(f"{target}: independent CI job must unconditionally run its standard Make entry")
-        summaries = [step for step in steps if "uses: ./.github/actions/ci-gate-summary" in step]
-        if len(summaries) != 1 or not re.search(r"(?m)^        if: always\(\)$", summaries[0]) or (
-            "status: ${{ job.status }}" not in summaries[0] or "selected:" in summaries[0]
-        ):
-            errors.append(f"{target}: independent CI job must always report its actual status as selected")
-        if target == "test-common-frontend":
-            node_steps = [step for step in steps if "uses: actions/setup-node@" in step]
-            if len(node_steps) != 1 or "node-version-file: .node-version" not in node_steps[0] or (
-                re.search(r"(?m)^        if:", node_steps[0]) or not gates
-                or steps.index(node_steps[0]) > steps.index(gates[0])
-            ):
-                errors.append(f"{target}: independent CI job must prepare the declared Node runtime before testing")
+        errors.append(f"{target}: independent CI job must use Ubuntu 24.04 with a 10 minute budget")
+    steps = re.split(r"(?m)^      - ", job)[1:]
+    gates = [step for step in steps if re.search(rf"(?m)^        run: make {target}$", step)]
+    if len(gates) != 1 or re.search(r"(?m)^        if:", gates[0]):
+        errors.append(f"{target}: independent CI job must unconditionally run its standard Make entry")
+    summaries = [step for step in steps if "uses: ./.github/actions/ci-gate-summary" in step]
+    if len(summaries) != 1 or not re.search(r"(?m)^        if: always\(\)$", summaries[0]) or (
+        "status: ${{ job.status }}" not in summaries[0] or "selected:" in summaries[0]
+    ):
+        errors.append(f"{target}: independent CI job must always report its actual status as selected")
     return errors
 
 
@@ -429,7 +402,7 @@ def main() -> int:
             print(f"Frontend CI registration check failed: {error}", file=sys.stderr)
         return 1
     count = len(discover_frontends(repository))
-    print(f"Frontend CI registration check passed: {count} tracked frontends are registered; independent shared frontend jobs are registered.")
+    print(f"Frontend CI registration check passed: {count} tracked frontends are registered; frontend registration job verified.")
     return 0
 
 

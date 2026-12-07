@@ -317,7 +317,41 @@ class FrontendCIRegistrationTest(unittest.TestCase):
                        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
         MODULE.select_frontend_matrix(self.repository, environment)
         self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
-        self.assertIn("Skipped by path selection: ontology, other, sample", summary.read_text())
+        self.assertIn("Skipped by path selection: model, ontology, other, quality, sample", summary.read_text())
+
+        cdc_paths = (
+            ".github/workflows/online-t4-gates.yml",
+            "transfer/backend/internal/capture/source_lease.go",
+            "scripts/test/online-hosted-continuous-gate.sh",
+        )
+        transfer = self.repository / "transfer/frontend"
+        transfer.mkdir(parents=True)
+        (transfer / "package.json").write_text('{"scripts":{"build":"vite build"}}\n')
+        git("add", "transfer")
+        git("commit", "-qm", "register Transfer frontend")
+        before_cdc = git("rev-parse", "HEAD")
+        for name in cdc_paths:
+            path = self.repository / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture\n")
+        git("add", *cdc_paths)
+        git("commit", "-qm", "CDC Hosted and internal capture")
+        output.write_text("")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_cdc})
+        self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
+
+        before_frontend = git("rev-parse", "HEAD")
+        for module in ("model", "quality"):
+            (self.repository / module / "frontend/view.mjs").write_text("export default true\n")
+        git("add", "model", "quality")
+        git("commit", "-qm", "Model and Quality frontends")
+        output.write_text("")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_frontend})
+        matrix, selected = output.read_text().splitlines()
+        self.assertEqual("selected=true", selected)
+        self.assertEqual(["model", "quality"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
+        base = git("rev-parse", "HEAD")
+        environment["ADDP_CI_PR_BASE"] = base
 
         dependency = self.repository / "common-frontend/basic/src/shared.mjs"
         dependency.parent.mkdir(parents=True)
@@ -334,7 +368,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_EVENT": "schedule"})
         matrix, selected = output.read_text().splitlines()
         self.assertEqual("selected=true", selected)
-        self.assertEqual(["ontology", "other", "sample"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
+        self.assertEqual(["model", "ontology", "other", "quality", "sample", "transfer"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
 
         output.write_text("")
         with self.assertRaises(subprocess.CalledProcessError):
@@ -428,9 +462,9 @@ class FrontendCIRegistrationTest(unittest.TestCase):
 
 
 class FrontendJobBudgetTest(unittest.TestCase):
-    def test_preserves_bounded_monitor_and_console_exceptions(self) -> None:
+    def test_preserves_per_frontend_budgets(self) -> None:
         entries = MODULE.frontend_matrix_entries(SCRIPT.parents[2])
-        self.assertEqual({"monitor": 40, "console": 30}, {
+        self.assertEqual({"monitor": 40, "console": 30, "model": 25, "quality": 25}, {
             entry["module"]: entry["timeout_minutes"] for entry in entries if "timeout_minutes" in entry
         })
         job = next(job for job in MODULE.workflow_jobs(SCRIPT.parents[2]) if job.startswith("  frontend-deterministic:"))
@@ -509,17 +543,15 @@ class ConsoleBrowserPreparationTest(unittest.TestCase):
 class IndependentFrontendJobsTest(unittest.TestCase):
     def jobs(self) -> list[str]:
         return [job for job in MODULE.workflow_jobs(SCRIPT.parents[2])
-                if job.startswith(("  common-frontend-tests:\n", "  frontend-ci-registration:\n"))]
+                if job.startswith("  frontend-ci-registration:\n")]
 
-    def test_real_workflow_registers_both_independent_checks(self) -> None:
+    def test_real_workflow_registers_independent_frontend_registration(self) -> None:
         self.assertEqual([], MODULE.validate_independent_frontend_jobs(self.jobs()))
 
     def test_rejects_missing_or_duplicate_jobs(self) -> None:
         jobs = self.jobs()
-        for index in range(2):
-            for changed in [jobs[:index] + jobs[index + 1:], jobs + [jobs[index]]]:
-                with self.subTest(index=index, jobs=len(changed)):
-                    self.assertTrue(MODULE.validate_independent_frontend_jobs(changed))
+        self.assertTrue(MODULE.validate_independent_frontend_jobs([]))
+        self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs + jobs))
 
     def test_rejects_platform_dependencies_and_skips(self) -> None:
         for field in ['needs: platform-consistency', "if: false", 'services: {}',
@@ -529,12 +561,12 @@ class IndependentFrontendJobsTest(unittest.TestCase):
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
 
     def test_rejects_omitted_conditional_or_masked_standard_commands(self) -> None:
-        for target in ['test-common-frontend', 'test-frontend-ci-registration']:
-            for replacement in ['run: true', f"if: false\n        run: make {target}",
-                                f'run: make {target} || true', 'run: make test-platform']:
-                with self.subTest(target=target, replacement=replacement):
-                    jobs = [job.replace(f'run: make {target}', replacement) for job in self.jobs()]
-                    self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
+        target = 'test-frontend-ci-registration'
+        for replacement in ['run: true', f"if: false\n        run: make {target}",
+                            f'run: make {target} || true', 'run: make test-platform']:
+            with self.subTest(target=target, replacement=replacement):
+                jobs = [job.replace(f'run: make {target}', replacement) for job in self.jobs()]
+                self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
 
     def test_rejects_missing_or_conditional_summary(self) -> None:
         for before, after in [('if: always()', 'if: success()'),
@@ -545,24 +577,21 @@ class IndependentFrontendJobsTest(unittest.TestCase):
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(
                     [job.replace(before, after) for job in self.jobs()]))
 
-    def test_rejects_runtime_or_budget_drift(self) -> None:
+    def test_rejects_runner_or_budget_drift(self) -> None:
         for before, after in [('runs-on: ubuntu-24.04', 'runs-on: macos-latest'),
-                              ('timeout-minutes: 10', 'timeout-minutes: 20'),
-                              ('uses: actions/setup-node@', 'uses: actions/setup-go@'),
-                              ('node-version-file: .node-version', 'node-version: 22'),
-                              ('name: Set up Node.js', 'name: Set up Node.js\n        if: false')]:
+                              ('timeout-minutes: 10', 'timeout-minutes: 20')]:
             with self.subTest(after=after):
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(
                     [job.replace(before, after) for job in self.jobs()]))
 
-    def test_rejects_node_preparation_after_gate(self) -> None:
-        jobs = self.jobs()
-        job = jobs[0]
-        steps = re.split(r"(?m)^      - ", job)
-        node = next(step for step in steps if 'uses: actions/setup-node@' in step)
-        gate = next(step for step in steps if 'run: make test-common-frontend' in step)
-        jobs[0] = job.replace(node, '__NODE_STEP__').replace(gate, node).replace('__NODE_STEP__', gate)
-        self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
+    def test_common_frontend_contracts_run_once_in_full_platform_checks(self) -> None:
+        repository = SCRIPT.parents[2]
+        makefile = (repository / 'Makefile').read_text()
+        recipe = re.search(r'(?m)^test-platform-checks:[^\n]*\n((?:\t[^\n]*\n)+)', makefile)
+        self.assertIsNotNone(recipe)
+        self.assertEqual(1, recipe[1].splitlines().count('\t@$(MAKE) test-common-frontend'))
+        for job in MODULE.workflow_jobs(repository):
+            self.assertNotIn('run: make test-common-frontend\n', job)
 
 
 if __name__ == "__main__":

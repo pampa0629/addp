@@ -189,7 +189,7 @@ CREATE TABLE IF NOT EXISTS map_services (
     name VARCHAR(63) NOT NULL,
     title VARCHAR(200) NOT NULL,
     serving_engine_id BIGINT UNSIGNED NOT NULL,
-    workspace_item_id BIGINT UNSIGNED NOT NULL,
+    source_item_id BIGINT UNSIGNED NOT NULL,
     map_name VARCHAR(200) NOT NULL,
     publisher_id BIGINT UNSIGNED NOT NULL,
     remote_name VARCHAR(37) NOT NULL DEFAULT '',
@@ -197,6 +197,7 @@ CREATE TABLE IF NOT EXISTS map_services (
     targets JSON,
     published BOOLEAN NOT NULL DEFAULT FALSE,
     offline BOOLEAN NOT NULL DEFAULT FALSE,
+    upstream_store TEXT NOT NULL DEFAULT (''),
     UNIQUE KEY idx_map_services_name (name),
     INDEX idx_map_services_tenant_id (tenant_id)
 );

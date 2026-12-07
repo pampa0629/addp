@@ -1146,17 +1146,17 @@ definitions:
         type: string
       serving_engine_id:
         type: integer
+      source_item_id:
+        type: integer
       title:
         maxLength: 200
         type: string
-      workspace_item_id:
-        type: integer
     required:
     - map_name
     - name
     - serving_engine_id
+    - source_item_id
     - title
-    - workspace_item_id
     type: object
   github_com_addp_service_internal_models.MetricSourceRequest:
     properties:
@@ -1928,6 +1928,8 @@ definitions:
     properties:
       connection_status:
         type: string
+      engine_type:
+        type: string
       id:
         type: integer
       name:
@@ -1936,6 +1938,8 @@ definitions:
         items:
           $ref: '#/definitions/plugin.ServingPublication'
         type: array
+      source_engine_id:
+        type: integer
     type: object
   github_com_addp_service_internal_service.UpdateRuntimePolicyInput:
     properties:
@@ -2153,19 +2157,19 @@ definitions:
         type: boolean
       serving_engine_id:
         type: integer
+      source_item_id:
+        type: integer
       title:
         maxLength: 200
         type: string
       wms_url:
         type: string
-      workspace_item_id:
-        type: integer
     required:
     - map_name
     - name
     - serving_engine_id
+    - source_item_id
     - title
-    - workspace_item_id
     type: object
   plan.Aggregate:
     properties:

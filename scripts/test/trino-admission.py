@@ -987,6 +987,79 @@ def online(action):
             "ca_sha256": hashlib.sha256((certs / "client-ca.crt").read_bytes()).hexdigest(),
         })
         return
+    if action in ("advance-source-version", "approve-source-version"):
+        expected = json.loads(expected_file.read_text())
+        source_file = directory / "sources.json"
+        approval = json.loads((directory / "coordinator.json").read_text())
+        approved_file = directory / "certs" / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["version"]) / "sources.json"
+        original = source_file.read_bytes()
+        if original != approved_file.read_bytes() or json.loads(original) != expected["sources"]:
+            raise ValueError("Trino started with different Business and Develop source bindings")
+        operator = client("ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")
+        pg = expected["sources"][0]
+        if pg["engine_type"] != "postgresql":
+            raise ValueError("expected an isolated PostgreSQL source")
+        path = f"/api/v1/system/engines/{pg['engine_id']}"
+        evidence_file = output / "trino-source-binding-versions.json"
+        grants_sha256 = hashlib.sha256(grants_file.read_bytes()).hexdigest()
+        if action == "advance-source-version":
+            verify_registration(expected, approval)
+            current = operator.request("PUT", path, (200,), {"version": pg["version"],
+                                       "description": "Isolated Trino binding version acceptance"}).payload
+            if current["version"] <= pg["version"]:
+                raise ValueError("the isolated PostgreSQL registration did not advance")
+            next_version = current["version"]
+            evidence = {"source_engine_id": pg["engine_id"], "catalog": pg["catalog"],
+                        "approved_version": pg["version"], "current_version": next_version,
+                        "before_manifest_sha256": hashlib.sha256(original).hexdigest(),
+                        "grants_sha256": grants_sha256}
+            pg["version"] = next_version
+            verify_registration(expected, approval)
+            save_json(evidence_file, evidence)
+            return
+        stale_report = json.loads((output / "trino-source-binding-stale.json").read_text())
+        evidence = json.loads(evidence_file.read_text())
+        if (evidence["approved_version"] != pg["version"] or evidence["source_engine_id"] != pg["engine_id"]
+                or evidence["before_manifest_sha256"] != hashlib.sha256(original).hexdigest()
+                or evidence["grants_sha256"] != grants_sha256
+                or stale_report["error_code"] != "trino_source_binding_stale"
+                or stale_report["native_source_selects"] != {"postgresql": 0, "mysql": 0}):
+            raise ValueError("missing stale binding proof or original table grants")
+        log_fields = {
+            "msg": "Trino source binding is stale", "execution_id": stale_report["execution_id"],
+            "tenant_id": int(expected["tenant"]), "trino_engine_id": str(expected["id"]),
+            "source_engine_id": pg["engine_id"], "catalog": pg["catalog"],
+            "approved_version": str(pg["version"]), "current_version": evidence["current_version"],
+        }
+        log_root = Path(os.environ.get("ADDP_RUNTIME_LOG_ROOT") or root / "logs/runtime")
+
+        def matching_system_log():
+            for log in (log_root / "system").glob("*/*.jsonl"):
+                with log.open() as entries:
+                    for line in entries:
+                        if not line.endswith("\n") or log_fields["msg"] not in line:
+                            continue
+                        entry = json.loads(json.loads(line)["message"])
+                        if all(entry.get(key) == value for key, value in log_fields.items()):
+                            return {key: entry[key] for key in log_fields}
+
+        evidence["operator_log"] = probe.wait(matching_system_log, "Trino stale binding in System runtime logs")
+        pg["version"] = evidence["current_version"]
+        verify_registration(expected, approval)
+        probe.compose("stop", "trino-worker")
+        save_json(source_file, expected["sources"])
+        next_approval = approved_file.with_suffix(".next")
+        next_approval.write_bytes(source_file.read_bytes())
+        next_approval.replace(approved_file)
+        business("restart")
+        probe.compose("start", "trino-worker")
+        _, _, expected["worker_address"] = online_worker(probe, business_network)
+        verify_registration(expected, approval)
+        save_json(expected_file, expected)
+        evidence["approved_manifest_sha256"] = hashlib.sha256(approved_file.read_bytes()).hexdigest()
+        save_json(evidence_file, evidence)
+        return
+
     if action in ("revoke", "cleanup"):
         if not grants_file.exists():
             return
@@ -1045,7 +1118,8 @@ def online(action):
 
     reports = {"run": "trino-workbench", "denied": "trino-workbench-denied",
                "rotation-blocked": "trino-rotation-blocked", "rotation-recovered": "trino-rotation-recovered",
-               "worker-unavailable": "trino-worker-unavailable", "worker-recovered": "trino-worker-recovered"}
+               "worker-unavailable": "trino-worker-unavailable", "worker-recovered": "trino-worker-recovered",
+               "source-binding-stale": "trino-source-binding-stale", "source-binding-recovered": "trino-source-binding-recovered"}
     if action not in reports:
         raise ValueError(f"unknown Trino Hosted action: {action}")
     report = output / (reports[action] + ".json")
@@ -1108,7 +1182,7 @@ def online(action):
     evidence["native_source_selects_by_address"] = reads_by_address
     evidence["native_source_selects"] = {kind: sum(reads.values()) for kind, reads in reads_by_address.items()}
     save_json(report, evidence)
-    blocked = action in ("denied", "rotation-blocked", "worker-unavailable")
+    blocked = action in ("denied", "rotation-blocked", "worker-unavailable", "source-binding-stale")
     worker_address = expected["worker_address"]
     for engine, reads in reads_by_address.items():
         if (blocked and reads) or (not blocked and (set(reads) != {worker_address} or reads[worker_address] <= 0)):

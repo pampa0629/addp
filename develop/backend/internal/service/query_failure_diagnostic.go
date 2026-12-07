@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
@@ -67,6 +68,8 @@ func queryFailureDiagnostic(code, message string, cause error) *commonExecution.
 		if errors.As(cause, &snapshot) {
 			reason = snapshot.reason
 		}
+	case client.TrinoSourceBindingStaleCode:
+		stage, reason = "authorization", code
 	case "develop.query.source_read_denied":
 		stage, reason = "authorization", "permission_denied"
 	case "develop.query.authorization_failed":
