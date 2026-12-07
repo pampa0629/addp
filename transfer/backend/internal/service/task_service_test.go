@@ -941,7 +941,13 @@ func newTransferTaskServiceTestDB(t *testing.T) *gorm.DB {
 				task_id INTEGER NOT NULL,
 				execution_id TEXT NOT NULL,
 				owner_instance_id TEXT NOT NULL DEFAULT '',
-				lease_until DATETIME NOT NULL
+				lease_until DATETIME NOT NULL,
+				heartbeat_at DATETIME,
+				claimed_at DATETIME,
+				fencing_token INTEGER NOT NULL DEFAULT 0,
+				claim_proof_hash TEXT,
+				created_at DATETIME,
+				updated_at DATETIME
 			)
 	`).Error; err != nil {
 		t.Fatalf("create runtime_leases table: %v", err)

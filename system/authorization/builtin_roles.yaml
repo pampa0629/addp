@@ -1,5 +1,5 @@
 schema_version: addp.builtin_roles/v1
-manifest_version: 161
+manifest_version: 163
 roles:
   - key: platform.agent_runtime
     role_type: platform_builtin
@@ -1231,6 +1231,7 @@ roles:
       - service.data_read.execute
       - service.definition.create
       - service.definition.delete
+      - service.definition.offline
       - service.definition.publish
       - service.definition.read
       - service.definition.update
@@ -1315,6 +1316,14 @@ roles:
       - transfer.cdc_source.read
       - transfer.cdc_target.read
       - transfer.production_receipt.read
+  - key: tenant.transfer_continuous_worker_runtime
+    role_type: tenant_builtin
+    name_i18n_key: roles.tenant.transfer_continuous_worker_runtime.name
+    description_i18n_key: roles.tenant.transfer_continuous_worker_runtime.description
+    allowed_scope_types: [tenant]
+    allowed_principal_types: [service_principal]
+    permissions:
+      - system.transfer_cdc_target_connection.read
   - key: tenant.transfer_runtime
     role_type: tenant_builtin
     name_i18n_key: roles.tenant.transfer_runtime.name
