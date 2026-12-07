@@ -273,7 +273,7 @@ class ChangedGateTest(unittest.TestCase):
                                             capture_output=True, text=True, check=True)
                     self.assertEqual(expected, result.stdout if name == "images" else output.read_text())
 
-        check_selection(merged, "documentation", "run=false\n", "system-backend\n")
+        check_selection(merged, "documentation", "run=false\n", "\n")
         git("switch", "-q", "pr")
         git("mv", "common/source.go", "docs/plan/previous-input.md")
         git("commit", "-qm", "rename a shared input")

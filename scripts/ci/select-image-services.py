@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shlex
@@ -12,12 +13,16 @@ import sys
 from pathlib import Path
 
 
-BASELINE_SERVICES = {
-    "system-backend",
-    "agent-backend",
-    "console",
-    "nginx",
+FULL_BUILD_INPUTS = {
+    ".dockerignore",
+    ".github/workflows/platform-ci.yml",
+    "Makefile",
+    "scripts/build/build-images.sh",
+    "scripts/build/compile.sh",
+    "scripts/ci/select-image-services.py",
 }
+MAIN_EVENTS = {"push", "schedule", "workflow_dispatch"}
+PRODUCT_IMAGE_STEP = "Verify selected product images"
 HOSTED_RUNNER_EXCLUSIONS = {
     "supermap-workflow-engine",
 }
@@ -44,10 +49,12 @@ def select_services(
     changed_paths: set[str],
 ) -> list[str]:
     available = {name for name, _ in registrations}
-    selected = BASELINE_SERVICES & available
+    selected: set[str] = set()
     hosted = available - HOSTED_RUNNER_EXCLUSIONS
+    if FULL_BUILD_INPUTS.intersection(changed_paths):
+        return [name for name, _ in registrations if name in hosted]
 
-    if changed_paths & {".github/workflows/platform-ci.yml", "docker-compose.runtimes.yml", "scripts/test/jupyter-isolation.py",
+    if changed_paths & {"docker-compose.runtimes.yml", "scripts/test/jupyter-isolation.py",
                         "scripts/test/jupyter-isolation.sh", "scripts/test/docker-compose.jupyter-isolation.yml",
                         "scripts/dev/docker-compose.jupyter.yml"}:
         selected.add("jupyter-engine")
@@ -56,16 +63,15 @@ def select_services(
         if changed_path.endswith("/module-declaration.json"):
             module = changed_path.split("/")[0]
             selected.update({module if module == "gateway" else module + "-backend"} & hosted)
-        if changed_path == ".dockerignore":
-            selected.update(hosted)
-            continue
         for name, directory in registrations:
             if name in HOSTED_RUNNER_EXCLUSIONS:
                 continue
             if changed_path == directory or changed_path.startswith(directory + "/"):
                 selected.add(name)
 
-    if any(path == "common" or path.startswith("common/") for path in changed_paths):
+    if {"go.work", "go.work.sum"}.intersection(changed_paths) or any(
+        path == "common" or path.startswith("common/") for path in changed_paths
+    ):
         selected.update(
             name
             for name in hosted
@@ -76,7 +82,7 @@ def select_services(
             or name.endswith("-worker")
         )
 
-    if ".node-version" in changed_paths or any(
+    if {".node-version", "scripts/utils/node-runtime.sh"}.intersection(changed_paths) or any(
         path == "common-frontend" or path.startswith("common-frontend/")
         for path in changed_paths
     ):
@@ -100,7 +106,42 @@ def select_services(
     return [name for name, _ in registrations if name in selected]
 
 
-def changed_paths_from_git(repository: Path) -> set[str]:
+def workflow_data(endpoint: str) -> dict:
+    return json.loads(subprocess.check_output(["gh", "api", endpoint], text=True, timeout=20))
+
+
+def validated_main_image_base(repository: Path, head: str, repository_name: str, current_run: str) -> str | None:
+    root = f"repos/{repository_name}/actions"
+    runs = workflow_data(f"{root}/workflows/platform-ci.yml/runs?branch=main&per_page=100")["workflow_runs"]
+    # Prefer the newest validated commit in main history, independent of queue and finish order.
+    by_sha = {}
+    for run in runs:
+        if run["event"] in MAIN_EVENTS and str(run["id"]) != current_run:
+            by_sha.setdefault(run["head_sha"], []).append(run)
+    history = subprocess.check_output(
+        ["git", "rev-list", "--first-parent", head], cwd=repository, text=True,
+    ).splitlines()
+    for sha in history:
+        if sha not in by_sha:
+            continue
+        workflow = subprocess.check_output(
+            ["git", "show", f"{sha}:.github/workflows/platform-ci.yml"], cwd=repository, text=True,
+        )
+        if f"- name: {PRODUCT_IMAGE_STEP}\n" not in workflow:
+            continue
+        for run in by_sha[sha]:
+            jobs = workflow_data(f"{root}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")["jobs"]
+            if any(
+                job["name"] == "Product binary build" and job["conclusion"] == "success"
+                and any(step["name"] == PRODUCT_IMAGE_STEP and step["conclusion"] == "success"
+                        for step in (job.get("steps") or []))
+                for job in jobs
+            ):
+                return sha
+    return None
+
+
+def changed_paths_from_git(repository: Path, image_base: str | None = None) -> set[str]:
     event = os.environ.get("ADDP_CI_EVENT", "")
     head = os.environ.get("ADDP_CI_HEAD", "HEAD")
     if event == "pull_request":
@@ -109,7 +150,9 @@ def changed_paths_from_git(repository: Path) -> set[str]:
             [sys.executable, str(selector), "--repository", str(repository), "--ci-pr-base"],
             env=os.environ | {"ADDP_CI_HEAD": head}, text=True,
         ).strip()
-    elif event == "push" and os.environ.get("ADDP_CI_BEFORE", "") not in {
+    elif image_base:
+        base = image_base
+    elif event in MAIN_EVENTS and os.environ.get("ADDP_CI_BEFORE", "") not in {
         "",
         "0" * 40,
     }:
@@ -146,8 +189,19 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
-    changed_paths = set(args.changed_path) or changed_paths_from_git(repository)
-    services = select_services(repository, registered_services(repository), changed_paths)
+    event = os.environ.get("ADDP_CI_EVENT")
+    repository_name = os.environ.get("GITHUB_REPOSITORY")
+    registrations = registered_services(repository)
+    image_base = None
+    if not args.changed_path and event in MAIN_EVENTS and repository_name:
+        head = os.environ["ADDP_CI_HEAD"]
+        image_base = validated_main_image_base(repository, head, repository_name, os.environ["GITHUB_RUN_ID"])
+        print(f"Product image coverage base: {image_base or 'initial validation'}", file=sys.stderr)
+        if image_base is None:
+            print(",".join(name for name, _ in registrations if name not in HOSTED_RUNNER_EXCLUSIONS))
+            return 0
+    changed_paths = set(args.changed_path) or changed_paths_from_git(repository, image_base)
+    services = select_services(repository, registrations, changed_paths)
     print(",".join(services))
     return 0
 

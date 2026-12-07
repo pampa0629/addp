@@ -91,7 +91,7 @@ build: ## 编译全部正式 Go 服务与 Worker；附加参数使用 BUILD_ARGS
 build-images: ## 构建全部正式 ADDP 镜像；附加参数使用 IMAGE_BUILD_ARGS="..."
 	@bash scripts/build/build-images.sh $(IMAGE_BUILD_ARGS)
 
-select-image-services: ## 输出 CI 基线及当前改动影响的镜像服务列表
+select-image-services: ## 输出当前差异影响的 CI 镜像服务列表
 	@python3 scripts/ci/select-image-services.py --repository "$(CURDIR)"
 
 .PHONY: prepare-cli-release check-cli-release

@@ -16,7 +16,7 @@ Platform 在前端登记作业中按 PR 差异生成矩阵，所有模块前端�
 
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含根 `AGENTS.md` 或 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。根 `AGENTS.md` 记录人工及开发代理的协作约定，现有产品、构建和测试入口不读取其正文；如新增实际消费者，须同步调整影响选择。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
 
-Go workspace tests 与 Product binary build 在申请测试 Runner 前复用同一文档范围选择。只有已登记的纯说明文档 PR／push 跳过这两项，混合变更、业务输入及空差异均保留完整验证。main 的定时和手工运行执行这两个既有入口，保留 Go 全仓组合检查、JVM CDC 探针、正式产品编译和镜像验证。选路失败、取消或输出缺失阻断该轮，原发布资格仍检查实际 Platform CI 结果。
+Go workspace tests 在申请 Runner 前使用平台范围选择。产品构建在申请 Runner 前选镜像，PR 基于合成提交差异，main push、定时及手工运行基于最近一次已验证镜像的 main 祖先提交。各触发方式共用镜像输入规则。未选中镜像时跳过产品构建。首次无有效基线时验证全部支持的登记镜像，随后只补累计变更。失败、取消、跳过的构建不能推进基线，原发布资格仍检查实际 Platform CI 结果。
 
 普通 PR 按三层选择。触发条件和覆盖周期独立、输入范围明确的工作流可用 `on.pull_request.paths` 限定入口。承载必需状态的入口保留触发，在现有选择作业中按合成树差异、测试实际编译或读取的输入生成布尔值或矩阵。可选作业用 `jobs.<id>.if` 接收结果，矩阵只展开命中的模块或用例。步骤级 `if` 用于已选作业内部。调整选路时，用完整混合改动回放，并用真实依赖命中的正例验证覆盖。实际收益按 Runner 分配、排队和合并关键路径核对。
 
@@ -54,7 +54,7 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workfl
 
 ### 作业预算与聚合复用
 
-常规夜间 CI 由 Platform CI 和 Release and T2 gates 各自于北京时间 01:17 从默认分支 `main` 自然触发。各作业使用本次事件的 `github.sha`，巡检以每个 Run 的 `head_sha` 和实际步骤为准。GitHub 可能延迟触发，各工作流之间如遇主线前进，分别记录各自的提交。夜间使用全量影响选择，运行平台一致性、Go 与前端、产品二进制和现有镜像选择、常规 Release/T2 实库与 CLI 验证，以及 Platform 前端矩阵中的 Quality 路由、浏览器和构建测试。原 04:30 的 Online T4 独立运行。签名发布、官方介质认证、手工容量和 MySQL Hosted 验收仍按各自原入口，MinIO 固定源构建缓存仍按 Infra 输入触发。
+常规夜间 CI 由 Platform CI 和 Release and T2 gates 各自于北京时间 01:17 从默认分支 `main` 自然触发。各作业使用本次事件的 `github.sha`，巡检以每个 Run 的 `head_sha` 和实际步骤为准。GitHub 可能延迟触发，各工作流之间如遇主线前进，分别记录各自的提交。夜间运行平台一致性、Go 与前端、常规 Release/T2 实库与 CLI 验证，以及 Platform 前端矩阵中的 Quality 路由、浏览器和构建测试。产品构建按已通过的累计镜像基线计算影响，只验证选中的镜像。原 04:30 的 Online T4 独立运行。签名发布、官方介质认证、手工容量和 MySQL Hosted 验收仍按各自原入口，MinIO 固定源构建缓存仍按 Infra 输入触发。
 
 <a id="frontend-deterministic-job-budget"></a>
 
