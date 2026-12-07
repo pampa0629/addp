@@ -33,6 +33,11 @@ CREATE TABLE system.format_plugin_activations (
     FOREIGN KEY (engine_id, format_id) REFERENCES system.format_plugin_deployments(engine_id, format_id)
 );
 
+CREATE INDEX idx_format_plugin_deployments_release
+    ON system.format_plugin_deployments(plugin_id, release_version, format_id);
+CREATE INDEX idx_format_plugin_activations_deployment
+    ON system.format_plugin_activations(engine_id, format_id);
+
 INSERT INTO system.permissions(permission_key, owner_module, action, risk_level, allowed_scope_types, tenant_customizable, delegable, status, name_i18n_key, description_i18n_key)
 VALUES ('system.format_release.update', 'system', 'update', 'high', ARRAY['platform']::text[], false, false, 'active', 'permissions.system.format_release.update.name', 'permissions.system.format_release.update.description');
 

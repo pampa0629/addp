@@ -11,7 +11,7 @@ continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
 compose_case=0
 guarded_pg_case=0
 case "$continuous_case" in
-  pg-source-grant-expiry|pg-source-system-outage) guarded_pg_case=1 ;;
+  pg-source-grant-expiry|pg-source-system-outage|pg-source-grant-revocation) guarded_pg_case=1 ;;
 esac
 if [[ "$continuous_case" == mysql-target || "$guarded_pg_case" == 1 ]]; then
   compose_case=1
@@ -53,7 +53,7 @@ stop_online_fixture() {
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 case "$continuous_case" in
   full) ;;
-  mysql-target|pg-source-grant-expiry|pg-source-system-outage|infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
+  mysql-target|pg-source-grant-expiry|pg-source-system-outage|pg-source-grant-revocation|infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
     case "${ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER:?}" in
       redpanda|kafka) export ADDP_INFRA_MESSAGE_PROVIDER="$ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER" ;;
       *) fail 'unknown Infra broker selection' ;;

@@ -8,7 +8,7 @@ on:
     branches:
       - main
   schedule:
-    - cron: "30 18 * * *"
+    - cron: "17 17 * * *"
   workflow_dispatch:
 
 permissions:
@@ -513,6 +513,7 @@ jobs:
           cache-dependency-path: |
             common/go.sum
             system/backend/go.sum
+            transfer/backend/go.sum
 
       - name: Set up JVM
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
