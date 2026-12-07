@@ -232,6 +232,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "  platform-build-scope:\n"
             "    outputs:\n"
             "      scope: ${{ steps.scope.outputs.scope }}\n"
+            "      images: ${{ steps.images.outputs.services }}\n"
             "    steps:\n"
             "      - uses: actions/checkout@sha\n"
             "        with:\n          fetch-depth: 0\n"
@@ -250,6 +251,11 @@ class BuildRegistrationTest(unittest.TestCase):
             "            full|documentation) ;;\n"
             '            *) echo "::error::Platform scope selection did not return full or documentation."; exit 1 ;;\n'
             "          esac\n"
+            "      - name: Select affected product images\n"
+            "        id: images\n"
+            "        run: |\n"
+            "          services=$(make --no-print-directory select-image-services)\n"
+            '          echo "services=$services" >> "$GITHUB_OUTPUT"\n'
             "  go-tests:\n"
             "    needs: platform-build-scope\n"
             "    if: needs.platform-build-scope.outputs.scope == 'full'\n"
@@ -258,14 +264,14 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - uses: ./.github/actions/ci-gate-summary\n        with:\n          details-file: go.md\n"
             "  product-build:\n"
             "    needs: platform-build-scope\n"
-            "    if: needs.platform-build-scope.outputs.scope == 'full'\n"
+            "    if: needs.platform-build-scope.outputs.images != ''\n"
             "    steps:\n"
             "      - uses: actions/checkout@sha\n        with:\n          fetch-depth: 0\n"
             "      - run: make build BUILD_ARGS=--force\n"
-            "      - run: echo \"services=$(make --no-print-directory select-image-services)\"\n"
             "      - run: make registry-start\n"
-            "      - run: make build-images IMAGE_BUILD_ARGS=\"--verify --services $IMAGE_SERVICES\"\n"
-            "        env:\n          ADDP_CI_SUMMARY_FILE: images.md\n"
+            "      - name: Verify selected product images\n"
+            "        run: make build-images IMAGE_BUILD_ARGS=\"--verify --services $IMAGE_SERVICES\"\n"
+            "        env:\n          IMAGE_SERVICES: ${{ needs.platform-build-scope.outputs.images }}\n          ADDP_CI_SUMMARY_FILE: images.md\n"
             "      - uses: ./.github/actions/ci-gate-summary\n        with:\n          details-file: images.md\n",
         )
         self._write(
@@ -492,10 +498,10 @@ class BuildRegistrationTest(unittest.TestCase):
             ("            full|documentation) ;;", "            *) ;;", source_error),
             ("  platform-build-scope:\n", "  platform-build-scope:\n    continue-on-error: true\n", source_error),
             ("  go-tests:\n    needs: platform-build-scope\n", "  go-tests:\n",
-             "Platform CI Go workspace must depend on a successful full scope before running"),
-            ("  product-build:\n    needs: platform-build-scope\n    if: needs.platform-build-scope.outputs.scope == 'full'",
+             "Platform CI Go workspace must depend on successful input selection before running"),
+            ("  product-build:\n    needs: platform-build-scope\n    if: needs.platform-build-scope.outputs.images != ''",
              "  product-build:\n    needs: platform-build-scope\n    if: always()",
-             "Platform CI product build must depend on a successful full scope before running"),
+             "Platform CI product build must depend on successful input selection before running"),
         ):
             with self.subTest(old=old):
                 self.assertIn(old, original)
@@ -575,7 +581,7 @@ class BuildRegistrationTest(unittest.TestCase):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         workflow.write_text(
             workflow.read_text(encoding="utf-8").replace(
-                "      - run: make build-images IMAGE_BUILD_ARGS=\"--verify --services $IMAGE_SERVICES\"\n",
+                "        run: make build-images IMAGE_BUILD_ARGS=\"--verify --services $IMAGE_SERVICES\"\n",
                 "",
             ),
             encoding="utf-8",
@@ -589,13 +595,13 @@ class BuildRegistrationTest(unittest.TestCase):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         workflow.write_text(
             workflow.read_text(encoding="utf-8").replace(
-                "      - run: echo \"services=$(make --no-print-directory select-image-services)\"\n",
+                "          services=$(make --no-print-directory select-image-services)\n",
                 "",
             ),
             encoding="utf-8",
         )
         self.assertIn(
-            "Platform CI must select baseline and affected product images",
+            "Platform CI must run and validate the shared scope before build runners are allocated",
             MODULE.validate_registration(self.repository),
         )
 

@@ -71,11 +71,8 @@ class SelectImageServicesTest(unittest.TestCase):
             self.repository, self.registrations, set(paths)
         )
 
-    def test_keeps_representative_baseline_for_unrelated_change(self) -> None:
-        self.assertEqual(
-            ["system-backend", "agent-backend", "console", "nginx"],
-            self._select("docs/README.md"),
-        )
+    def test_unrelated_paths_select_no_images(self) -> None:
+        self.assertEqual([], self._select("docs/README.md"))
 
     def test_module_change_selects_all_registered_images_in_directory(self) -> None:
         selected = self._select("meta/backend/internal/service/example.go")
@@ -89,7 +86,7 @@ class SelectImageServicesTest(unittest.TestCase):
 
     def test_node_version_change_selects_all_frontend_images(self) -> None:
         self.assertEqual(
-            ["system-backend", "agent-backend", "console", "meta-frontend", "nginx"],
+            ["console", "meta-frontend"],
             self._select(".node-version"),
         )
 
@@ -127,44 +124,71 @@ class SelectImageServicesTest(unittest.TestCase):
             set(selected),
         )
 
-    def test_push_event_reads_exact_changed_paths(self) -> None:
-        subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
-        subprocess.run(
-            ["git", "config", "user.email", "ci@example.invalid"],
-            cwd=self.repository,
-            check=True,
-        )
-        subprocess.run(
-            ["git", "config", "user.name", "CI"],
-            cwd=self.repository,
-            check=True,
-        )
-        self._write("docs/README.md", "before\n")
+    def commit(self, path: str, content: str) -> str:
+        self._write(path, content)
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
-        subprocess.run(["git", "commit", "-qm", "before"], cwd=self.repository, check=True)
-        before = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=self.repository, text=True
-        ).strip()
-        self._write("meta/backend/Dockerfile", "FROM scratch\n")
-        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
-        subprocess.run(["git", "commit", "-qm", "after"], cwd=self.repository, check=True)
-        head = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=self.repository, text=True
+        subprocess.run(["git", "commit", "-qm", path], cwd=self.repository, check=True)
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.repository, text=True,
         ).strip()
 
-        with patch.dict(
-            os.environ,
-            {
-                "ADDP_CI_EVENT": "push",
-                "ADDP_CI_BEFORE": before,
-                "ADDP_CI_HEAD": head,
-            },
-            clear=False,
-        ):
-            self.assertEqual(
-                {"meta/backend/Dockerfile"},
-                MODULE.changed_paths_from_git(self.repository),
-            )
+    def init_history(self) -> str:
+        subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
+        subprocess.run(["git", "config", "user.email", "ci@example.invalid"], cwd=self.repository, check=True)
+        subprocess.run(["git", "config", "user.name", "CI"], cwd=self.repository, check=True)
+        return self.commit(".github/workflows/platform-ci.yml", "      - name: Verify selected product images\n")
+
+    def test_main_events_use_the_same_cumulative_inputs(self) -> None:
+        before = self.init_history()
+        self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        head = self.commit("docs/README.md", "new documentation\n")
+        for event in ("push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head,
+            }, clear=True):
+                changed = MODULE.changed_paths_from_git(self.repository, before)
+                self.assertEqual(["meta-backend", "meta-worker"],
+                                 MODULE.select_services(self.repository, self.registrations, changed))
+                self.assertEqual(set(), MODULE.changed_paths_from_git(self.repository, head))
+
+    def test_main_image_base_ignores_failed_cancelled_skipped_and_pr_results(self) -> None:
+        anchor = self.init_history()
+        failed = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        cancelled = self.commit("docs/README.md", "new documentation\n")
+        head = self.commit("meta/backend/README.md", "other change\n")
+        runs = {"workflow_runs": [
+            {"id": i, "event": event, "head_sha": sha, "run_attempt": 2}
+            for i, event, sha in [
+                (1, "push", anchor), (2, "push", failed), (3, "schedule", cancelled),
+                (4, "push", head), (5, "pull_request", head), (6, "schedule", head),
+            ]
+        ]}
+        attempts = {
+            1: ("success", "success"), 2: ("failure", "failure"), 3: ("cancelled", "success"),
+            4: ("skipped", None),
+        }
+
+        def response(endpoint: str) -> dict:
+            if "/workflows/" in endpoint:
+                return runs
+            run_id = int(endpoint.split("/runs/", 1)[1].split("/")[0])
+            self.assertIn("/attempts/2/", endpoint)
+            job, step = attempts[run_id]
+            return {"jobs": [{
+                "name": "Product binary build", "conclusion": job,
+                "steps": [{"name": MODULE.PRODUCT_IMAGE_STEP, "conclusion": step}],
+            }]}
+
+        with patch.object(MODULE, "workflow_data", side_effect=response):
+            self.assertEqual(anchor, MODULE.validated_main_image_base(self.repository, head, "addp/test", "6"))
+
+    def test_push_event_reads_exact_changed_paths_for_local_replay(self) -> None:
+        before = self.init_history()
+        head = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        with patch.dict(os.environ, {
+            "ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": before, "ADDP_CI_HEAD": head,
+        }, clear=True):
+            self.assertEqual({"meta/backend/Dockerfile"}, MODULE.changed_paths_from_git(self.repository))
 
 
 if __name__ == "__main__":
