@@ -80,6 +80,8 @@ if [ -f ".env" ]; then
     source .env
     set +a
 fi
+source "${SCRIPT_DIR}/worker-units.sh"
+addp_check_native_cdc_secret_source || exit 1
 source "${ROOT_DIR}/scripts/infra/ports.sh"
 if addp_infra_ready core; then
     ADDP_INFRA_PORT_SCOPE=core addp_infra_read_actual_ports
@@ -174,7 +176,6 @@ echo ""
 if [[ "${ADDP_OBSERVABILITY_METRICS_ENABLED:-false}" == true && -n "${ADDP_DEV_PROCESS_METRICS_PLAN:-}" ]]; then
   python3 "${ROOT_DIR}/scripts/infra/generate-metrics-config.py" --check-budget || exit 1
 fi
-source "${SCRIPT_DIR}/worker-units.sh"
 for family in quality-worker meta-worker transfer-bounded-worker transfer-continuous-worker; do
   addp_worker_units "$family" >/dev/null || exit 1
 done

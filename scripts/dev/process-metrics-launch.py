@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
-"""Inject one development launch unit's metrics input, then exec its receiver.
+"""Inject one development launch unit's inputs, then exec its receiver.
 
 The SDK owns address, certificate and listener validation. This adapter owns
-only the development plan and the current launch unit's deployment binding.
+the development plan and the current launch unit's process environment.
 """
 
 import json
 import os
+from pathlib import Path
 import re
+import runpy
 import sys
 
 PLAN_ENV = "ADDP_DEV_PROCESS_METRICS_PLAN"
 SDK_ENV = "ADDP_PROCESS_METRICS_DEPLOYMENTS"
 INVALID = "dev_process_metrics_plan_invalid"
 FIELDS = {"module_name", "role", "listen", "endpoint", "tls_dir"}
+CDC_SECRET_ENV = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
+CDC_SECRET_OWNERS = {
+    ("system", "system", "backend"),
+    ("transfer-continuous-worker-1", "transfer", "worker"),
+    ("transfer-continuous-worker-2", "transfer", "worker"),
+}
 
 
 def unique_object(pairs):
@@ -71,6 +79,23 @@ def launch(argv, environment):
         return 2
     unit, module, role, receiver, *program = argv
     child = dict(environment)
+    cdc_secret = child.pop(CDC_SECRET_ENV, None)
+    if (unit, module, role) in CDC_SECRET_OWNERS:
+        if child.get("ADDP_ONLINE_HOSTED") != "1":
+            # Native dotenv loaders also read the root .env. Keep this
+            # credential in private state, outside their shared input.
+            path = Path(child.get("PROJECT_ROOT") or ".") / ".dev-state/transfer-continuous-worker.key"
+            cdc_secret = None
+            if os.path.lexists(path):
+                try:
+                    private_state = Path(__file__).resolve().parents[1] / "utils/private-state.py"
+                    value, _ = runpy.run_path(str(private_state))["read"](path, 0o600)
+                    cdc_secret = value.removesuffix("\n")
+                except (OSError, ValueError):
+                    print("Invalid .dev-state/transfer-continuous-worker.key", file=sys.stderr)
+                    return 1
+        if cdc_secret is not None:
+            child[CDC_SECRET_ENV] = cdc_secret
     provider = child.get("ADDP_INFRA_SEARCH_PROVIDER") or "meilisearch"
     for name in list(child):
         owner_key = re.fullmatch(r"ADDP_(MEILISEARCH|ELASTICSEARCH)_([A-Z]+)_(KEY|USER|PASSWORD)", name)

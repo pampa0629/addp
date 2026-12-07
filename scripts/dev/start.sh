@@ -93,6 +93,7 @@ fi
 
 export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 source "${SCRIPT_DIR}/worker-units.sh"
+addp_check_native_cdc_secret_source || exit 1
 meta_units=$(addp_worker_units meta-worker) || exit 1
 quality_units=$(addp_worker_units quality-worker) || exit 1
 QUALITY_WORKER_UNITS=()
@@ -937,6 +938,7 @@ if [ -f "${ROOT_DIR}/.env" ]; then
   # shellcheck source=/dev/null
   source "${ROOT_DIR}/.env"
   set +a
+  addp_check_native_cdc_secret_source || exit 1
   export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 fi
 
@@ -1059,6 +1061,7 @@ if [ "${ADDP_ONLINE_HOST:-0}" != 1 ] && [ -f "${ROOT_DIR}/.env" ]; then
   set -a
   source "${ROOT_DIR}/.env"
   set +a
+  addp_check_native_cdc_secret_source || exit 1
   export -n DEVELOP_ADMISSION_REDIS_PASSWORD
   export ADDP_RUNTIME_LOG_ROOT="${ADDP_RUNTIME_LOG_ROOT:-${PROJECT_ROOT}/logs/runtime}"
   case "$ADDP_RUNTIME_LOG_ROOT" in /*) ;; *) export ADDP_RUNTIME_LOG_ROOT="${PROJECT_ROOT}/${ADDP_RUNTIME_LOG_ROOT}" ;; esac

@@ -11,6 +11,8 @@ from unittest import mock
 
 LAUNCH = importlib.import_module("scripts.dev.process-metrics-launch")
 ROOT = Path(__file__).resolve().parents[2]
+CDC_SECRET_ENV = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
+CDC_SECRET_FIXTURE = "disposable-continuous-worker-fixture"
 
 
 def deployment(module, role, port):
@@ -112,7 +114,7 @@ class ProcessMetricsPlanTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             LAUNCH.select_deployment('界' * (100 << 10), "meta", "meta", "backend")
 
-    def run_receiver(self, unit, module, role, plan, inherited=""):
+    def run_receiver(self, unit, module, role, plan, inherited="", *, cdc_secret_source=None):
         with tempfile.TemporaryDirectory(prefix="addp-dev-process-metrics-") as folder:
             directory = Path(folder)
             output = directory / "received.json"
@@ -124,7 +126,10 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
     'has_sdk': 'ADDP_PROCESS_METRICS_DEPLOYMENTS' in os.environ,
     'sdk': os.environ.get('ADDP_PROCESS_METRICS_DEPLOYMENTS'),
     'has_plan': 'ADDP_DEV_PROCESS_METRICS_PLAN' in os.environ,
-    'business': os.environ.get('TEST_BUSINESS_VALUE')}))
+    'business': os.environ.get('TEST_BUSINESS_VALUE'),
+    'cdc_secret_present': 'TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET' in os.environ,
+    'cdc_secret_matches': os.environ.get('TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET')
+                          == 'disposable-continuous-worker-fixture'}))
 """)
             # Execute the existing shell/interpreter, not a fresh executable
             # shebang file whose startup can consume the 10s deadline. The
@@ -136,6 +141,17 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
             env = dict(os.environ, ADDP_DEV_PROCESS_METRICS_PLAN=plan,
                        ADDP_PROCESS_METRICS_DEPLOYMENTS=inherited,
                        TEST_OUTPUT=str(output), TEST_BUSINESS_VALUE="unchanged")
+            env["PROJECT_ROOT"] = str(directory)
+            env.pop("ADDP_ONLINE_HOSTED", None)
+            env.pop(CDC_SECRET_ENV, None)
+            if cdc_secret_source == "native":
+                secret_file = directory / ".dev-state/transfer-continuous-worker.key"
+                secret_file.parent.mkdir()
+                secret_file.touch(mode=0o600)
+                secret_file.write_text(CDC_SECRET_FIXTURE + "\n")
+            elif cdc_secret_source == "hosted":
+                env["ADDP_ONLINE_HOSTED"] = "1"
+                env[CDC_SECRET_ENV] = CDC_SECRET_FIXTURE
             with subprocess.Popen([sys.executable, str(ROOT / "scripts/dev/process-metrics-launch.py"),
                                    unit, module, role, "/bin/sh", "/owned/program", "argument with spaces"],
                                   cwd=directory, env=env, stdout=subprocess.PIPE,
@@ -188,6 +204,43 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
             result, stderr = self.run_receiver(unit, entry["module_name"], entry["role"], self.raw)
             self.assertEqual(json.loads(result["sdk"]), [entry])
             self.assertEqual(stderr, "")
+
+    def test_cdc_secret_is_injected_only_into_its_owners(self):
+        units = (
+            ("system", "system", "backend", True),
+            ("transfer-continuous-worker-1", "transfer", "worker", True),
+            ("transfer-continuous-worker-2", "transfer", "worker", True),
+            ("transfer", "transfer", "backend", False),
+            ("transfer-bounded-worker-1", "transfer", "worker", False),
+            ("transfer-bounded-worker-2", "transfer", "worker", False),
+            ("meta-worker-1", "meta", "worker", False),
+            ("gateway", "gateway", "ingress", False),
+            ("agent", "agent", "backend", False),
+        )
+        for source in ("native", "hosted"):
+            for unit, module, role, expected in units:
+                with self.subTest(source=source, unit=unit):
+                    result, stderr = self.run_receiver(unit, module, role, "", cdc_secret_source=source)
+                    self.assertIs(result["cdc_secret_present"], expected)
+                    self.assertIs(result["cdc_secret_matches"], expected)
+                    self.assertEqual(stderr, "")
+
+    def test_native_lifecycle_rejects_a_cdc_secret_in_root_dotenv(self):
+        with tempfile.TemporaryDirectory(prefix="addp-dev-cdc-dotenv-") as folder:
+            (Path(folder) / ".env").write_text(f"{CDC_SECRET_ENV}={CDC_SECRET_FIXTURE}\n")
+            env = dict(os.environ, ADDP_ONLINE_HOSTED="0", SCRIPT_DIR=str(ROOT / "scripts/dev"))
+            for script in ("start.sh", "restart.sh"):
+                source = (ROOT / "scripts/dev" / script).read_text()
+                guard = "addp_check_native_cdc_secret_source || exit 1"
+                preflight = source[source.index('# 加载 .env 配置'):source.index(guard) + len(guard)]
+                with self.subTest(script=script):
+                    result = subprocess.run(
+                        ["bash", "-c", preflight], cwd=folder, env=env,
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(".dev-state/transfer-continuous-worker.key", result.stderr)
+                    self.assertNotIn(CDC_SECRET_FIXTURE, result.stderr)
 
     def test_unselected_and_disabled_sources_receive_explicit_empty_sdk_input(self):
         for plan in ("", "{}", self.raw):

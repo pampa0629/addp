@@ -178,7 +178,7 @@ start_module_workers "$WORKER_MODULE" "'''+str(os.getpid())+'''" 12345 "${META_W
     def test_restart_rejects_invalid_selection_before_stop(self):
         # Execute production restart preflight with no lifecycle side effects.
         source = (ROOT/'scripts/dev/restart.sh').read_text()
-        preflight = source[source.index('source "${SCRIPT_DIR}/worker-units.sh"'):source.index('STOP_ARGS=()')]
+        preflight = source[source.index('for family in quality-worker'):source.index('STOP_ARGS=()')]
         body = 'SCRIPT_DIR='+shlex.quote(str(ROOT/'scripts/dev'))+'\n'+preflight+'\ntouch stopped'
         code, _ = self.run_shell(body, **{self.setting:'3'})
         self.assertNotEqual(code, 0)

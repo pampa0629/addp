@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # Native Worker launch units; source only, no service or environment mutation.
+addp_check_native_cdc_secret_source() {
+  if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ] && [ -n "${TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET:-}" ]; then
+    echo '原生开发请将持续 Worker 专用凭据放入 .dev-state/transfer-continuous-worker.key，根 .env 和调用环境中的 TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET 须留空。' >&2
+    return 1
+  fi
+}
+
 addp_worker_units() {
   local family="$1" setting count
   case "$family" in
