@@ -1165,6 +1165,34 @@ esac
             self.assertEqual((root / ".addp-publication").stat().st_mode & 0o7777, 0o700)
 
 
+class FormatImageVerificationTest(unittest.TestCase):
+    def test_matches_only_running_container_platform_manifest(self):
+        container = "a" * 64
+        digest = "sha256:" + "b" * 64
+        manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": digest,
+                    "platform": {"os": "linux", "architecture": "arm64"}}
+        state = {"id": container, "status": "running", "started_at": "2026-12-06T01:02:03Z", "manifest": manifest}
+        inventory = release.load_module("test_format_inventory", "scripts/utils/deployment-inventory.py")
+        docker = Mock(return_value=json.dumps(state))
+        with patch.object(release, "load_module", return_value=inventory), patch.object(
+                inventory, "local_docker", return_value=(docker, {"id": "docker-fixture"}, "linux_docker")):
+            self.assertEqual(release.verify_format_image(container, digest), {
+                "container_id": container, "docker_engine_id": "docker-fixture", "started_at": state["started_at"],
+                "platform": "linux/arm64", "manifest_digest": digest})
+            for changes in ({"status": "paused"}, {"id": "d" * 64}, {"manifest": None},
+                            {"manifest": dict(manifest, digest=IMAGE_ID)}, {"manifest": dict(manifest, platform={})},
+                            {"manifest": dict(manifest, mediaType="application/vnd.oci.image.index.v1+json")},
+                            {"manifest": dict(manifest, mediaType="application/vnd.oci.image.config.v1+json")}):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    docker.return_value = json.dumps(dict(state, **changes))
+                    release.verify_format_image(container, digest)
+            docker.reset_mock()
+            for identity, expected in ((container[:12], digest), (container, "latest")):
+                with self.assertRaises(ValueError):
+                    release.verify_format_image(identity, expected)
+            docker.assert_not_called()
+
+
 class ReleaseVerificationTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

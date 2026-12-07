@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 38
+const mysqlIAMFoundationVersion int64 = 39
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 8
+const mysqlSourceGrantCatalogVersion = 9
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -119,7 +119,7 @@ func MigrateMySQLSourceGrantCatalog(db *gorm.DB) error {
 }
 
 const mysqlEngineCatalogOwner = "system_engine_catalog"
-const mysqlEngineCatalogVersion int64 = 4
+const mysqlEngineCatalogVersion int64 = 5
 
 func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 	return migrateSystemMySQL(db, mysqlEngineCatalogOwner, mysqlEngineCatalogVersion, "mysql_engine_catalog", nil)
@@ -267,8 +267,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			var oldItem, oldNativeItem string
-			for _, mode := range []struct{ Grant, Iceberg, Parquet bool }{{}, {Grant: true}, {Grant: true, Iceberg: true}, {Grant: true, Iceberg: true, Parquet: true}} {
+			var oldItem, oldNativeItem, oldDatasetItem string
+			for _, mode := range []struct{ Grant, Iceberg, Parquet, NativeDataset bool }{
+				{}, {Grant: true}, {Grant: true, Iceberg: true}, {Grant: true, Iceberg: true, Parquet: true},
+				{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true},
+			} {
 				var trigger strings.Builder
 				if err := identity.Execute(&trigger, mode); err != nil {
 					return err
@@ -281,7 +284,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					oldNativeItem = trigger.String()
 					continue
 				}
-				if mode.Parquet {
+				if mode.Parquet && !mode.NativeDataset {
+					oldDatasetItem = trigger.String()
+					continue
+				}
+				if mode.NativeDataset {
 					triggers = append(triggers, mysqlSourceGrantNode)
 				}
 				triggers = append(triggers, trigger.String())
@@ -292,6 +299,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			for _, old := range []struct{ name, ddl string }{
 				{"source_grant_item_target", oldItem},
 				{"source_grant_native_item_target", oldNativeItem},
+				{"source_grant_dataset_item_target", oldDatasetItem},
 				{"source_grant_node_target", mysqlSourceGrantNodeV4},
 				{"source_grant_catalog_node", mysqlSourceGrantNodeV5},
 			} {
@@ -304,7 +312,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					if old.name == "source_grant_node_target" {
 						position = oldPosition
 					}
-					if old.name == "source_grant_native_item_target" {
+					if old.name == "source_grant_native_item_target" || old.name == "source_grant_dataset_item_target" {
 						position = len(withOld) - 1
 					}
 					withOld = slices.Insert(withOld, position, old.ddl)
