@@ -22,6 +22,8 @@ Go workspace tests 与 Product binary build 在申请测试 Runner 前复用同�
 
 Document、Jupyter、Math、Model3D、PointCloud 和 GeoPython 的确定性和配套原生测试，在现有 Common Python 作业中按各 Runtime 的源代码、共享 Python 包、测试夹具和实际准备脚本选择；选中后使用原 Make 入口和预算。定时、手工与无增量基线的 push 覆盖全部六项。GeoPython 的共享夹具与本地影响选择共用登记，并覆盖 NetCDF 原生文件、GDAL 开发脚本及 `engines/docs` 契约。选路出错导致上游失败。界面可显示跳过的作业，这些作业不分配 Runner。引擎启动隔离校验脚本及其单测由 Platform consistency 和 Execution online 验证；同时修改业务代码时，业务门禁按其余输入选择。
 
+Release/T2 的独立作业按实际消费的工作流配置选路。共享工作流仅调整其他门禁的标准选择步骤、对应输出或独立作业时，已有门禁继续按该 PR 的其余文件判断。事件、权限、公共准备步骤、本门禁的选择或执行定义变化时保留验证。模块前端选择忽略 Release/T2 工作流和 T2 登记单测，混合改动仍按其余输入选择前端。T2 登记单测由 `make test-t2-ci-registration` 执行。夜间和全量手工入口继续覆盖原范围。
+
 ### 独立作业与构建登记
 
 独立 Job 无聚合依赖。登记核实际入口、环境与摘要，路径门禁核 `selected`、命令及终态。独立成功、聚合提前失败和文档跳过分别认定。
