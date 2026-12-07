@@ -308,26 +308,26 @@ jobs:
         run: make test-platform-preflight
 
       - name: Set up Go
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: common/go.mod
           cache: false
 
       - name: Set up Node.js
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Validate Node runtime and rejection boundaries
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         run: |
           make check-node-runtime test-node-runtime test-dev-environment
           make dev-doctor
 
       - name: Install platform check dependencies
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ripgrep
@@ -336,7 +336,7 @@ jobs:
           command -v openssl
 
       - name: Prepare Agent Swagger environment
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: agent/backend/venv
@@ -347,7 +347,7 @@ jobs:
           requirements-file: agent/backend/requirements.txt
 
       - name: Prepare Copilot Swagger environment
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: copilot/backend/venv
@@ -358,22 +358,52 @@ jobs:
           editable-install: ./common-python[dev,inference-langchain]
 
       - name: Prepare Console topology discovery dependencies
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: console/frontend
 
       - name: Prepare Manager geometry discovery dependencies
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: manager/frontend
 
       - name: Run platform consistency gate
         id: platform-gate
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full'
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
         run: make test-platform-checks
+
+      - name: Set up Go for format documentation
+        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: common/go.mod
+          cache: false
+
+      - name: Run external format documentation checks
+        id: external-format-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'
+        run: make test-format-documentation
+
+      - name: Require the selected platform checks
+        env:
+          CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
+          DOCUMENTATION: ${{ steps.documentation-gate.outcome }}
+          FORMAT: ${{ steps.external-format-gate.outcome }}
+          FULL: ${{ steps.platform-gate.outcome }}
+        run: |
+          case "$CHECKS" in
+            documentation) result=$DOCUMENTATION ;;
+            external-format) result=$FORMAT ;;
+            full) result=$FULL ;;
+            *) echo "::error::Invalid platform checks selection '$CHECKS'"; exit 1 ;;
+          esac
+          if [[ "$result" != success ]]; then
+            echo "::error::Selected platform checks '$CHECKS' did not succeed"
+            exit 1
+          fi
 
       - name: Summarize platform consistency gate
         if: always()
@@ -381,12 +411,12 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'
                 || steps.platform-preflight.outcome == 'failure' && 'preflight'
-                || steps.platform-gate.outcome == 'failure' && 'gate'
+                || (steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure') && 'gate'
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
                 || '' }}
 

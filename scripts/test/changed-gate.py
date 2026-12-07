@@ -133,6 +133,24 @@ def markdown_anchors(document: str) -> set[str]:
     return anchors | headings
 
 
+def external_table_format_only(files: list[str]) -> bool:
+    code_inputs = {
+        "common/format/external/table.go",
+        "common/format/external/table_test.go",
+        "common/format/external_table_release.go",
+        "common/format/external_table_release_test.go",
+    }
+    documentation = {
+        "common/format/README.md",
+        "docs/concepts/addp术语表.md",
+        "docs/spec/addp外部格式插件协议.md",
+        "docs/spec/addp数据类型与格式能力规范.md",
+    }
+    return bool(code_inputs.intersection(files)) and all(
+        path in code_inputs or path in documentation or documentation_only([path]) for path in files
+    )
+
+
 def validate_documentation(repository: Path, reference: str, files: list[str]) -> None:
     subprocess.run(["git", "diff", "--check", reference, "--"], cwd=repository, check=True)
     untracked = set(git_paths(repository, ["ls-files", "--others", "--exclude-standard", "-z"]))
@@ -318,17 +336,22 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
     scope = "full"
+    platform_checks = "full"
     if base:
         base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
-        if documentation_only(changed_files_between(repository, base, head)):
+        files = changed_files_between(repository, base, head)
+        if documentation_only(files):
             scope = "documentation"
+            platform_checks = "documentation"
         else:
             subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
+            if environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
+                platform_checks = "external-format"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        output.write(f"scope={scope}\nbase={base}\n")
-    print(f"Platform consistency scope: {scope}.")
+        output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+    print(f"Platform consistency scope: {platform_checks}.")
 
 
 def file_consumers(repository: Path, pattern: str, marker: str) -> set[str]:
