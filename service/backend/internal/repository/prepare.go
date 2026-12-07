@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -53,6 +53,11 @@ func prepareMySQL(db *gorm.DB) error {
 	}
 	for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlTables), ";"), ";") {
 		if err := db.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	if !db.Migrator().HasColumn("map_services", "offline") {
+		if err := db.Exec("ALTER TABLE map_services ADD COLUMN offline BOOLEAN NOT NULL DEFAULT FALSE").Error; err != nil {
 			return err
 		}
 	}

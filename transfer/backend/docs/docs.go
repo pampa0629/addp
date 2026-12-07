@@ -1415,6 +1415,101 @@ const docTemplate = `{
                 ]
             }
         },
+        "/runtime/tasks/{id}/cdc-target/apply-claim-check": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "System 核验当前执行租约及目标写批准 | System checks the active execution lease and target write approval",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Task Approval"
+                ],
+                "summary": "回查领取中的 CDC 任务目标 | Read the target of a claimed CDC task",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "执行与领取凭据 | Execution and claim proof",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.CDCApplyClaim"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.ApprovedCDCTarget"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "transfer.cdc_target.read"
+                ]
+            }
+        },
         "/settings/continuous-policy": {
             "get": {
                 "security": [
@@ -3159,7 +3254,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止、被结构变化阻塞或存在未核清的外部清理操作（error_code=transfer_cleanup_unresolved） | CDC permanently stopped, blocked by schema change, or fenced by an unresolved external cleanup operation (error_code=transfer_cleanup_unresolved)",
+                        "description": "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3177,7 +3272,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "捕获控制面不可用 | Capture control unavailable",
+                        "description": "捕获控制面不可用或暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | Capture control or CDC resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3414,7 +3509,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止、被结构变化阻塞或存在未核清的外部清理操作（error_code=transfer_cleanup_unresolved） | CDC permanently stopped, blocked by schema change, or fenced by an unresolved external cleanup operation (error_code=transfer_cleanup_unresolved)",
+                        "description": "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3424,6 +3519,15 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "服务器错误 | Server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | CDC resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3963,6 +4067,21 @@ const docTemplate = `{
                 },
                 "tenant_id": {
                     "type": "integer"
+                }
+            }
+        },
+        "client.CDCApplyClaim": {
+            "type": "object",
+            "required": [
+                "claim_proof",
+                "execution_id"
+            ],
+            "properties": {
+                "claim_proof": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
                 }
             }
         },

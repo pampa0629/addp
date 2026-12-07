@@ -119,6 +119,16 @@ definitions:
       tenant_id:
         type: integer
     type: object
+  client.CDCApplyClaim:
+    properties:
+      claim_proof:
+        type: string
+      execution_id:
+        type: string
+    required:
+    - claim_proof
+    - execution_id
+    type: object
   client.CDCBufferSample:
     properties:
       committed_offset:
@@ -3716,6 +3726,69 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - transfer.cdc_target.read
+  /runtime/tasks/{id}/cdc-target/apply-claim-check:
+    post:
+      consumes:
+      - application/json
+      description: System 核验当前执行租约及目标写批准 | System checks the active execution lease
+        and target write approval
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 执行与领取凭据 | Execution and claim proof
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.CDCApplyClaim'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.ApprovedCDCTarget'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 回查领取中的 CDC 任务目标 | Read the target of a claimed CDC task
+      tags:
+      - Task Approval
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - transfer.cdc_target.read
   /settings/continuous-policy:
     get:
       produces:
@@ -4889,9 +4962,10 @@ paths:
               type: string
             type: object
         "409":
-          description: CDC 已永久停止、被结构变化阻塞或存在未核清的外部清理操作（error_code=transfer_cleanup_unresolved）
-            | CDC permanently stopped, blocked by schema change, or fenced by an unresolved
-            external cleanup operation (error_code=transfer_cleanup_unresolved)
+          description: CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid）
+            | CDC permanently stopped, blocked by schema change, fenced by unresolved
+            external cleanup (transfer_cleanup_unresolved), or missing a usable original
+            source offset (transfer_cdc_resume_offset_invalid)
           schema:
             additionalProperties:
               type: string
@@ -4903,7 +4977,9 @@ paths:
               type: string
             type: object
         "503":
-          description: 捕获控制面不可用 | Capture control unavailable
+          description: 捕获控制面不可用或暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable）
+            | Capture control or CDC resume offset verification is temporarily unavailable
+            (transfer_cdc_resume_offset_unavailable)
           schema:
             additionalProperties:
               type: string
@@ -5071,15 +5147,23 @@ paths:
               type: string
             type: object
         "409":
-          description: CDC 已永久停止、被结构变化阻塞或存在未核清的外部清理操作（error_code=transfer_cleanup_unresolved）
-            | CDC permanently stopped, blocked by schema change, or fenced by an unresolved
-            external cleanup operation (error_code=transfer_cleanup_unresolved)
+          description: CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid）
+            | CDC permanently stopped, blocked by schema change, fenced by unresolved
+            external cleanup (transfer_cleanup_unresolved), or missing a usable original
+            source offset (transfer_cdc_resume_offset_invalid)
           schema:
             additionalProperties:
               type: string
             type: object
         "500":
           description: 服务器错误 | Server error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: 暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | CDC
+            resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)
           schema:
             additionalProperties:
               type: string
