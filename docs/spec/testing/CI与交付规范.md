@@ -41,6 +41,8 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workfl
 
 ### 作业预算与聚合复用
 
+常规夜间 CI 由 Platform CI、Release and T2 gates 和 Quality frontend smoke 各自于北京时间 01:17 从默认分支 `main` 自然触发。各作业使用本次事件的 `github.sha`，巡检以每个 Run 的 `head_sha` 和实际步骤为准。GitHub 可能延迟触发，各工作流之间如遇主线前进，分别记录各自的提交。夜间使用全量影响选择，运行平台一致性、Go 与前端、产品二进制和现有镜像选择、常规 Release/T2 实库与 CLI 验证，以及 Quality 前端。原 04:30 的 Online T4 独立运行。签名发布、官方介质认证、手工容量和 MySQL Hosted 验收仍按各自原入口，MinIO 固定源构建缓存仍按 Infra 输入触发。
+
 <a id="frontend-deterministic-job-budget"></a>
 
 `frontend-deterministic` 默认20分钟，例外沿当前workflow矩阵：
