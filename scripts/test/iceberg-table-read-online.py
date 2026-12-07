@@ -1,5 +1,7 @@
 """One disposable warehouse, a tenant User and the standard Console clients."""
 import hashlib
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from importlib import import_module
@@ -9,7 +11,7 @@ import struct
 import sys
 import time
 import uuid
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 REG = import_module("scripts.test.online-engine-registration")
 API = import_module("scripts.test.security-transfer-protection-online")
@@ -31,6 +33,8 @@ SINGLE_FILES = {DATASET_NEIGHBOR, "warehouse-neighbor/sales.parquet"}
 PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
 APPENDED_PART = f"{DATASET}/day=2026-12-03/part-002.parquet"
 DATASET_GRANT = "parquet-dataset-grant.json"
+LIFECYCLE_GRANT = "iceberg-lifecycle-grant.json"
+REPLACEMENT_GRANT = "iceberg-replacement-grant.json"
 DATASET_NEIGHBOR_GRANT = "parquet-dataset-neighbor-grant.json"
 
 
@@ -50,6 +54,71 @@ def write(name, value):
 
 def read(name):
     return json.loads(private(name).read_text())
+
+
+def polaris_lifecycle(operation, receipt):
+    control = read("catalog-control.json")
+    subprocess.run([sys.executable, "scripts/test/polaris-catalog.py", operation, str(private(receipt))],
+                   env={**os.environ, "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"]},
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=25)
+
+
+def catalog_proxy():
+    """Forward real Polaris responses and commit expiration before the second Develop lease."""
+    upstream = urlsplit(read("catalog-control.json")["uri"])
+    check(upstream.scheme == "http" and upstream.hostname == "127.0.0.1" and upstream.port,
+          "fixture Polaris must bind to an isolated loopback port")
+    leases = 0
+
+    class CatalogHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def forward(self):
+            nonlocal leases
+            lifecycle_lease = 0
+            if (self.command == "GET" and urlsplit(self.path).path.endswith("/science/tables/observations")
+                    and self.headers.get("X-Iceberg-Access-Delegation") == "vended-credentials"
+                    and private("lifecycle-armed").is_file() and leases < 2):
+                leases += 1
+                lifecycle_lease = leases
+                if leases == 2:
+                    try:
+                        polaris_lifecycle("expire-lifecycle", "lifecycle-versions.json")
+                        write("lifecycle-expired.json", {"lease_request": leases, "committed": True})
+                    except (OSError, subprocess.SubprocessError):
+                        self.send_error(502)
+                        return
+            payload = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            headers = {k: v for k, v in self.headers.items()
+                       if k.lower() in {"accept", "authorization", "content-type", "x-iceberg-access-delegation"}}
+            connection = HTTPConnection(upstream.hostname, upstream.port, timeout=20)
+            try:
+                connection.request(self.command, self.path, body=payload, headers=headers)
+                response = connection.getresponse()
+                content = response.read()
+                if lifecycle_lease == 1 and response.status == 200:
+                    metadata = json.loads(content)["metadata"]
+                    versions = read("lifecycle-versions.json")
+                    pinned = str(metadata["current-snapshot-id"])
+                    check(metadata["table-uuid"] == versions["table_uuid"] and pinned == versions["pinned"],
+                          "the first lease did not select the staged snapshot")
+                    write("lifecycle-first-lease.json", {"snapshot": pinned, "http": response.status})
+                self.send_response(response.status)
+                self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+            finally:
+                connection.close()
+
+        do_GET = do_POST = forward
+
+    # The relevant Catalog loads are sequential in one Develop execution. No
+    # product response is fabricated, including for the pinned lease.
+    with ThreadingHTTPServer(("127.0.0.1", 0), CatalogHandler) as server:
+        write("catalog-proxy.json", {"uri": f"http://127.0.0.1:{server.server_port}/api/catalog"})
+        server.serve_forever()
 
 
 def compose():
@@ -231,7 +300,7 @@ def prepare():
     preview_shard(user, neighbor_locator, ["sample-sales"])
     write("cutover.json", {
         "store": store, "cluster": cluster, "recipient": recipient, "tenant": str(tenant), "issuer": issuer,
-        "catalog": {"catalog_uri": storage["catalog_uri"], "client_id": reader["client_id"],
+        "catalog": {"catalog_uri": read("catalog-proxy.json")["uri"], "client_id": reader["client_id"],
                     "client_secret": reader["client_secret"], "oauth_scope": "PRINCIPAL_ROLE:table_reader",
                     "warehouse": BUCKET, "bucket": BUCKET, "prefix": "warehouse"},
         "source": {"name": name, "locator": locator, "scan": scan, "fingerprint": fingerprint, "grant": grant,
@@ -417,6 +486,96 @@ def complete_binding(engine):
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
 
 
+def stage_lifecycle():
+    storage = read("storage.json")["connection"]
+    control = read("catalog-control.json")
+    env = {**os.environ, "AWS_ACCESS_KEY_ID": storage["access_key"], "AWS_SECRET_ACCESS_KEY": storage["secret_key"],
+           "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"],
+           "POLARIS_TEST_STORAGE_ENDPOINT": "http://" + storage["endpoint"]}
+    with private("lifecycle-seed.log").open("x") as log:
+        result = subprocess.run(["docker", "compose", "-p", control["project"],
+            "-f", str(private("compose.json")), "exec", "-T",
+            *[flag for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "POLARIS_TEST_URI",
+                              "POLARIS_BOOTSTRAP_SECRET", "POLARIS_TEST_STORAGE_ENDPOINT") for flag in ("-e", key)],
+            "spark-master", "sh", "-ec", 'jars=$(find /tmp/iceberg-jars -name "*.jar" | paste -sd, -); '
+            'exec /opt/spark/bin/spark-submit --jars "$jars" /tmp/iceberg-table-seed.py lifecycle'],
+            env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+    if result.returncode != 0:
+        import re
+        types = sorted(set(re.findall(r"\b[\w.]+(?:Exception|Error)\b",
+                                      private("lifecycle-seed.log").read_text(errors="replace"))))
+        raise RuntimeError(f"isolated lifecycle Spark writer failed: {types[:20]}")
+    polaris_lifecycle("stage-lifecycle", "lifecycle-versions.json")
+    sample = read("case.json")
+    scan, facts = lifecycle_scan()
+    check(facts["table_uuid"] == sample["uuid"], "staging changed the logical table UUID")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    grant = grant_read(admin, user, sample["engine"], sample["principal"], facts["boundary"]["native_target"],
+                       facts, file=LIFECYCLE_GRANT)
+    item = API.find_item(user, sample["engine"], FULL_NAME, "table")
+    check(item["fingerprint"] == facts["item_fingerprint"], "authorized DataItem differs from the staged table")
+    write("lifecycle-case.json", {"grant": grant, "scan": scan, "locator": API.build_item_locator(sample["engine"], item)})
+
+
+def lifecycle_scan():
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    engine = read("case.json")["engine"]
+    scan = API.wait_for_scan(admin, engine, time.monotonic() + 180)
+    fingerprint = hashlib.sha256(f"{engine}:{FULL_NAME}".encode()).hexdigest()
+    facts = admin.request("GET", f"/api/v1/system/engines/{engine}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+    check(facts["basis_state"] == "complete" and facts["item_fingerprint"] == fingerprint, "missing exact scanned table")
+    return scan, facts
+
+
+def replace_lifecycle():
+    polaris_lifecycle("replace-lifecycle", "replacement.json")
+    scan, facts = lifecycle_scan()
+    original = read(LIFECYCLE_GRANT)
+    state = read("replacement.json")
+    check(facts["table_uuid"] == state["new_uuid"] and state["old_uuid"] == read("case.json")["uuid"],
+          "Meta did not observe the replacement UUID")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    boundary = facts["boundary"]["native_target"]
+    check(boundary == original["target"], "replacement changed the logical path")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    filters = urlencode({"recipient_type": "user", "recipient_id": read("case.json")["principal"],
+                         "catalog_path": json.dumps(boundary)})
+    history = admin.request("GET", f"/api/v1/system/engines/{original['engine']}/access_grants/history?{filters}", (200,)).payload
+    old, = [row for row in history["data"] if row["request_id"] == original["request"]]
+    check(old["revocation"] is None and old["boundary_hash"] != facts["boundary_hash"], "original Grant must remain on the old boundary")
+    denied = user.request("POST", CHECK_PATH, (403,), {"targets": [boundary]}).status
+    locator = urlsplit(read("lifecycle-case.json")["locator"])
+    query = urlencode([(key, value) for key, value in parse_qsl(locator.query) if key != "item_id"])
+    write("replacement-observed.json", {**state, "scan": scan, "old_grant": original["request"],
+          "old_grant_revoked": False, "system_http": denied, "locator": locator._replace(query=query).geturl()})
+
+
+def grant_replacement():
+    observed = read("replacement-observed.json")
+    sample = read("case.json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    fingerprint = hashlib.sha256(f"{sample['engine']}:{FULL_NAME}".encode()).hexdigest()
+    facts = admin.request("GET", f"/api/v1/system/engines/{sample['engine']}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+    check(facts["table_uuid"] == observed["new_uuid"], "replacement generation changed before control grant")
+    # The denial assertions completed while the old Grant was still present.
+    # Retire it explicitly before creating a new Grant for the same relation.
+    after_revoke = revoke(file=LIFECYCLE_GRANT)
+    grant = grant_read(admin, client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN"), sample["engine"], sample["principal"],
+                       facts["boundary"]["native_target"], facts, file=REPLACEMENT_GRANT)
+    write("replacement-granted.json", {"new_grant": grant, "system_after_old_grant_revoked_http": after_revoke})
+
+
+def configure_lifecycle_policy():
+    platform = client("ADDP_ONLINE_ICEBERG_POLICY_TOKEN")
+    route = "/api/v1/develop/settings/execution-policy"
+    policy = platform.request("GET", route, (200,)).payload
+    check(policy["scope_type"] == "platform", "expected isolated platform execution-policy authority")
+    updated = platform.request("PUT", route, (200,), {**policy, "query_result_limit": 2002,
+                                                     "default_query_timeout": 90}).payload
+    check(updated["query_result_limit"] == 2002, "Develop did not accept the multi-page fixture limit")
+
+
 def prepare_geoparquet():
     draft = read("cutover.json")
     admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
@@ -499,7 +658,9 @@ def main():
     elif mode == "inventory":
         parquet_inventory()
     elif mode == "storage":
-        write("storage.json", {"catalog_uri": os.environ["POLARIS_TEST_URI"] + "/api/catalog", "connection": {
+        write("catalog-control.json", {"uri": os.environ["POLARIS_TEST_URI"], "secret": os.environ["POLARIS_BOOTSTRAP_SECRET"],
+                                      "project": sys.argv[2]})
+        write("storage.json", {"connection": {
             "endpoint": os.environ["POLARIS_TEST_STORAGE_ENDPOINT"].removeprefix("http://"),
             "access_key": os.environ["MINIO_ROOT_USER"], "secret_key": os.environ["MINIO_ROOT_PASSWORD"],
             "bucket": "lake-fixture", "use_ssl": False}})
@@ -510,7 +671,8 @@ def main():
     elif mode == "complete-binding":
         complete_binding(int(sys.argv[2]))
     elif mode == "cleanup":
-        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT, DATASET_NEIGHBOR_GRANT):
+        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT, DATASET_NEIGHBOR_GRANT,
+                     LIFECYCLE_GRANT, REPLACEMENT_GRANT):
             if private(file).is_file():
                 revoke(cleanup=True, file=file)
     elif mode == "revoke":
@@ -528,6 +690,16 @@ def main():
     elif mode == "revoke-parquet-dataset":
         status = revoke(file=DATASET_GRANT)
         write("parquet-dataset-revocation.json", {"system_after_revoke_http": status})
+    elif mode == "catalog-proxy":
+        catalog_proxy()
+    elif mode == "stage-lifecycle":
+        stage_lifecycle()
+    elif mode == "replace-lifecycle":
+        replace_lifecycle()
+    elif mode == "grant-replacement":
+        grant_replacement()
+    elif mode == "configure-lifecycle-policy":
+        configure_lifecycle_policy()
     elif mode == "browser":
         spark = import_module("scripts.test.spark-online-evidence")
         master = "http://127.0.0.1:18080"
@@ -551,6 +723,8 @@ def main():
               "GeoParquet metadata-only assertion failed; see sanitized browser receipt")
         check(receipt["parquet_dataset"]["result"] == "passed",
               "Parquet dataset Grant and pagination assertion failed; see sanitized browser receipt")
+        check(receipt["snapshot_lifecycle"]["result"] == "passed",
+              "Iceberg pinned read and table generation assertion failed")
     else:
         raise ValueError("unknown Iceberg fixture operation")
 
