@@ -29,7 +29,7 @@ if [[ "$event_name" == "schedule" || "$event_name" == "workflow_dispatch" ]]; th
 fi
 
 if [[ "$event_name" == "pull_request" ]]; then
-  diff_base=${ADDP_CI_PR_BASE:?ADDP_CI_PR_BASE is required for pull requests}
+  diff_base=$(python3 "$(dirname "${BASH_SOURCE[0]}")/../test/changed-gate.py" --ci-pr-base)
 elif [[ "$event_name" == "push" && -n "${ADDP_CI_BEFORE:-}" && "$ADDP_CI_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
   diff_base=$ADDP_CI_BEFORE
 elif git rev-parse --verify "$head_revision^" >/dev/null 2>&1; then

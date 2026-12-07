@@ -31,7 +31,7 @@ func TestTenantFormatActivationLifecycle(t *testing.T) {
 	if err = db.AutoMigrate(&models.Engine{}); err != nil {
 		t.Fatal(err)
 	}
-	ddl, err := migration.EmbeddedSQL.ReadFile("sql/000336_format_plugin_activation.up.sql")
+	ddl, err := migration.EmbeddedSQL.ReadFile("sql/000337_format_plugin_activation.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
