@@ -23,6 +23,9 @@ var mysqlIAMAdministratorCatalogV16 []byte
 //go:embed mysql_iam_v17.json
 var mysqlIAMFunctionalRolesV17 []byte
 
+//go:embed mysql_iam_v38.json
+var mysqlIAMTransferCDCWorkerV38 []byte
+
 type platformMachine struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name"`
@@ -40,6 +43,31 @@ type machineCatalog struct {
 var platformAdministratorRoles = []string{"platform.system_administrator", "platform.security_administrator", "platform.audit_administrator"}
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough37(tx, from); err != nil {
+		return err
+	}
+	if from < 38 {
+		if err := installMySQLCatalogRevision(tx, mysqlIAMTransferCDCWorkerV38); err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO tenant_memberships (tenant_id, principal_id, status, source_type, joined_at, created_by_principal_id)
+SELECT t.id,s.id,'active','bootstrap',t.initialized_at,t.initialized_by_principal_id
+FROM tenants t JOIN service_principals s ON s.name='addp-transfer-continuous-worker'
+WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_assignments (principal_id, role_id, scope_type, tenant_id, status, valid_from, source_type, grant_reason)
+SELECT s.id,r.id,'tenant',t.id,'active',t.initialized_at,'bootstrap','built-in service runtime'
+FROM tenants t JOIN service_principals s ON s.name='addp-transfer-continuous-worker'
+JOIN roles r ON r.role_key='tenant.transfer_continuous_worker_runtime' AND r.tenant_id IS NULL
+WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough37(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough34(tx, from); err != nil {
 		return err
 	}
@@ -66,6 +94,19 @@ WHERE f.revoked_at IS NULL AND EXISTS (
  SELECT 1 FROM role_assignments a JOIN roles r ON r.id=a.role_id
  WHERE a.principal_id=f.principal_id AND a.status='active' AND r.tenant_id IS NULL AND r.role_key='tenant.manager_runtime'
 )`).Error; err != nil {
+			return err
+		}
+	}
+	if from < 37 {
+		if err := tx.Exec(`INSERT INTO permissions (permission_key,owner_module,action,risk_level,delegable,allowed_scope_types,tenant_customizable,name_i18n_key,description_i18n_key,status)
+			VALUES ('service.definition.offline','service','offline','high',false,JSON_ARRAY('tenant'),true,'permissions.service.definition.offline.name','permissions.service.definition.offline.description','active')
+			ON DUPLICATE KEY UPDATE status='active'`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+			SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='service.definition.offline'
+			LEFT JOIN role_permissions binding ON binding.role_id=r.id AND binding.permission_id=p.id
+			WHERE r.tenant_id IS NULL AND r.role_key='tenant.service_publisher' AND binding.role_id IS NULL`).Error; err != nil {
 			return err
 		}
 	}

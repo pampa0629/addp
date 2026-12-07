@@ -29,6 +29,8 @@ var (
 	ErrMapDenied      = errors.New("map access denied")
 	ErrMapUnavailable = errors.New("map unavailable")
 	ErrMapInProgress  = errors.New("map publication changed")
+	ErrMapOffline     = errors.New("map offline")
+	ErrMapDraft       = errors.New("map not published")
 )
 
 var mapServiceName = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")
@@ -167,7 +169,7 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	if row.PublisherID != 0 && row.PublisherID != actor {
 		return nil, ErrMapDenied
 	}
-	if row.Published {
+	if row.Published && !row.Offline {
 		return &row, nil
 	}
 	connection, err := s.engine(ctx, &row)
@@ -197,6 +199,16 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 		}
 	}
 	publication := iserver.Publication{Name: row.RemoteName, Workspace: row.WorkspacePath, Map: row.MapName}
+	if row.Published {
+		if _, err := publication.MapCapabilities(ctx, connection); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrMapUnavailable, err)
+		}
+		if err := db.Model(&row).Update("offline", false).Error; err != nil {
+			return nil, err
+		}
+		row.Offline = false
+		return &row, nil
+	}
 	if err := publication.Publish(ctx, connection); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMapUnavailable, err)
 	}
@@ -207,6 +219,27 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	return &row, nil
 }
 
+func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint) (*models.MapService, error) {
+	var row models.MapService
+	db := s.db.WithContext(ctx)
+	if err := db.Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	if !row.Published {
+		return nil, ErrMapDraft
+	}
+	if row.PublisherID != actor {
+		return nil, ErrMapDenied
+	}
+	if !row.Offline {
+		if err := db.Model(&row).Update("offline", true).Error; err != nil {
+			return nil, err
+		}
+		row.Offline = true
+	}
+	return &row, nil
+}
+
 func (s *MapService) Access(ctx context.Context, tenant, actor uint, name, credential string) (*models.MapService, iserver.Publication, plugin.ConnectionInfo, func(), error) {
 	var row models.MapService
 	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND name = ? AND published = ?", tenant, name, true).Take(&row).Error; err != nil {
@@ -214,6 +247,9 @@ func (s *MapService) Access(ctx context.Context, tenant, actor uint, name, crede
 	}
 	if row.PublisherID != actor {
 		return nil, iserver.Publication{}, nil, nil, ErrMapDenied
+	}
+	if row.Offline {
+		return nil, iserver.Publication{}, nil, nil, ErrMapOffline
 	}
 	release, err := s.allowSources(ctx, &row, credential, false)
 	if err != nil {

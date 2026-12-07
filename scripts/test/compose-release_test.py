@@ -1396,6 +1396,25 @@ class RuntimeSelectionTest(unittest.TestCase):
         })
 
 
+    def test_cdc_target_credential_only_reaches_system_and_continuous_worker(self):
+        key = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
+        credential = "fixed-cdc-test-credential"
+        env = {**os.environ, key: credential, "ADDP_DEPLOYMENT_PROJECT": "cdc-fixture",
+               "ADDP_DEPLOYMENT_NETWORK": "cdc-network"}
+        for compose in ("docker-compose.yml", "scripts/prod/system-meta-gateway.yml"):
+            with self.subTest(compose=compose):
+                result = subprocess.run(
+                    ["docker", "compose", "--env-file", ".env.example", "-f", compose,
+                     "--profile", "*", "config", "--format", "json"],
+                    cwd=ROOT, env=env, check=True, capture_output=True,
+                )
+                services = json.loads(result.stdout)["services"]
+                recipients = {name for name, service in services.items()
+                              if credential in service.get("environment", {}).values()}
+                self.assertEqual(recipients, {"system-backend", "transfer-continuous-worker"})
+                for recipient in recipients:
+                    self.assertEqual(services[recipient]["environment"][key], credential)
+
     def test_develop_admission_redis_credentials_in_rendered_services(self):
         scoped = "isolated-admission-subscriber"
         default = "isolated-platform-redis"
@@ -1892,6 +1911,20 @@ class SuperMapServingComposeTest(unittest.TestCase):
 
 
 class ProductionServiceAddressTest(unittest.TestCase):
+    def test_protection_consumers_use_the_internal_security_address(self):
+        result = subprocess.run([
+            "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
+            "--profile", "*", "config", "--format", "json",
+        ], cwd=ROOT, capture_output=True, text=True, check=True)
+        services = json.loads(result.stdout)["services"]
+        for name in (
+            "manager-backend", "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker",
+            "develop-backend", "service-backend", "graph-backend",
+        ):
+            with self.subTest(service=name):
+                self.assertEqual(services[name]["environment"].get("SECURITY_URL"),
+                                 "http://security-backend:8194")
+
     def test_meta_processes_resolve_transfer_receipts_via_compose_service(self):
         result = subprocess.run([
             "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",

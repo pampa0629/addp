@@ -15,6 +15,10 @@ import (
 // Strict machine-history transport: exact HTTP 200, bounded closed JSON, no
 // redirect or implicit mutation retry. Unknown responses are never a miss.
 func (c tenantHTTPClient) doStrictJSON(ctx context.Context, method, path string, result any, limit int64) error {
+	return c.doStrictJSONWithPayload(ctx, method, path, nil, result, limit)
+}
+
+func (c tenantHTTPClient) doStrictJSONWithPayload(ctx context.Context, method, path string, payload, result any, limit int64) error {
 	if c.httpClient == nil || c.tokenSource == nil || c.baseURL == "" || c.tenantID == nil || *c.tenantID == 0 || limit <= 0 {
 		return errors.New("strict Tenant request is not configured")
 	}
@@ -25,11 +29,22 @@ func (c tenantHTTPClient) doStrictJSON(ctx context.Context, method, path string,
 	if token == "" {
 		return errors.New("strict Tenant request requires Service credential")
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
+	var bodyReader io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return errors.New("invalid strict Tenant request payload")
+		}
+		bodyReader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
 	if err != nil {
 		return errors.New("invalid strict Tenant request")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	transport := *c.httpClient
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := httptrace.Do(&transport, req, c.baseURL)

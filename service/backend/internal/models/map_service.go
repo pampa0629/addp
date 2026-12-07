@@ -21,6 +21,7 @@ type MapService struct {
 	WorkspacePath string                     `gorm:"type:text;not null;default:''" json:"-"`
 	Targets       []plugin.EngineCatalogPath `gorm:"serializer:json;type:jsonb" json:"-"`
 	Published     bool                       `gorm:"not null;default:false" json:"published"`
+	Offline       bool                       `gorm:"not null;default:false" json:"offline"`
 }
 
 func (MapService) TableName() string { return "service.map_services" }
