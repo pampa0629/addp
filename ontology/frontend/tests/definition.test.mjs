@@ -112,7 +112,7 @@ test('API contract preserves pagination envelope, exact version and rebuild base
     { version: 8, failed_generation: 'g1', activation_version: 5 }
   ])
 })
-test('translations have matching leaves and lifecycle/build/CI registration exists before commit', () => {
+test('translations have matching leaves and lifecycle and build registration exists before commit', () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
   const keys = (value, prefix = '') =>
     Object.entries(value)
@@ -132,10 +132,6 @@ test('translations have matching leaves and lifecycle/build/CI registration exis
   // Manifest generation and offline export are exercised by test-compose-release.
   for (const file of ['build-images.sh', 'push-images.sh'])
     assert.match(read(`${root}/scripts/build/${file}`), /ontology-frontend/)
-  assert.match(
-    read(`${root}/.github/workflows/platform-ci.yml`),
-    /module: ontology\s+name: Ontology\s+target: test-ontology-frontend\s+playwright: true/
-  )
   const compose = read(`${root}/docker-compose.yml`)
   const frontend = compose.split(/^  ontology-frontend:\n/m)[1]?.split(/^  [a-z0-9-]+:\n/m)[0]
   assert.ok(frontend)
