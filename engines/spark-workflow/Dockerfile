@@ -25,8 +25,8 @@ ENV PATH="$JAVA_HOME/bin:$PATH"
 # 设置工作目录
 WORKDIR /app
 
-# 配置 pip 使用清华源
-RUN pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
+# 标准构建入口可为 Spark 指定 Python 包索引。
+ARG SPARK_PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
 # 从公共包的唯一事实源读取其依赖。
 COPY engines/spark-workflow/requirements.txt .
@@ -40,7 +40,8 @@ Path("/tmp/addp-common-requirements.txt").write_text(
     "\n".join(project["project"]["dependencies"]) + "\n"
 )
 PY
-RUN pip install --no-cache-dir --upgrade pip \
+RUN export PIP_INDEX_URL="${SPARK_PIP_INDEX_URL}" \
+    && pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r /tmp/addp-common-requirements.txt -r requirements.txt
 
 COPY common-python/README.md /common-python/README.md

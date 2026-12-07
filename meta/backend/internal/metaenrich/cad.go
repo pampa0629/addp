@@ -34,7 +34,7 @@ func EnrichSingleCADItem(
 	if catalogPathFor == nil {
 		catalogPathFor = plugin.FileItemPathForEngine(engineID)
 	}
-	peek, err := readSingleFilePeek(ctx, contentReader, connInfo, catalogPathFor(physicalPath))
+	peek, err := ReadSingleFilePeek(ctx, contentReader, connInfo, catalogPathFor(physicalPath))
 	if err != nil {
 		return err
 	}

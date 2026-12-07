@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -9,7 +10,10 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts/factstest"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
+	commonmodels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metatest"
+	"github.com/addp/meta/internal/models"
+	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scantask"
 )
 
@@ -64,5 +68,38 @@ func TestRefreshRangeDedupKeepsNonrecursiveChildAndIndependentSources(t *testing
 	}
 	if len(input) != 2 {
 		t.Fatal("dedup changed original Grant sources")
+	}
+}
+
+func TestManualMinIOCatalogPathsRequestManagedScope(t *testing.T) {
+	ctx := WithScanRefreshCredential(withMetaTestUserOrigin(t.Context(), 7, 33), "ordinary-user")
+	run := scantask.NewManualExecution(7, 33, 9, 0, "object_storage", nil, []string{"business/las/"}, nil, "basic", false, "meta", time.Now())
+	if err := execution.ApplyUserOrigin(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	resource := &commonmodels.Engine{ID: 9, EngineType: "minio", Version: 3}
+	root := plugin.ObjectRootPath(resource.ID)
+	scope := scanflow.Scope{Source: "meta", CatalogPaths: []string{"business/las/"}}
+	want := authorization.MetadataRefreshQuery{Kind: "engine", Target: root}
+	service := NewScanExecutionService(nil, nil, nil, nil)
+	calls := 0
+	service.SetMetadataRefreshScopeClient(refreshScopeClientFunc(func(_ context.Context, credential string, query authorization.MetadataRefreshQuery) (*authorization.MetadataRefreshScope, error) {
+		calls++
+		if credential != "ordinary-user" || !reflect.DeepEqual(query, want) {
+			t.Fatalf("credential=%q query=%+v", credential, query)
+		}
+		return &authorization.MetadataRefreshScope{
+			TenantID: 7, EngineVersion: "3", Query: want, ObservedAt: time.Now(),
+			Operator: authorization.SharingFulfillmentOperator{PrincipalID: *run.ActorPrincipalID, MembershipID: *run.ActorTenantMembershipID, AuthorizationVersion: *run.IssuedAuthorizationVersion},
+			Ranges:   []authorization.MetadataRefreshRange{{Node: &authorization.SourceNodeScope{Target: root, Recursive: true}}},
+		}, nil
+	}))
+	req := &models.ScanRequest{EngineID: 9, CatalogPaths: scope.CatalogPaths}
+	if observed, err := service.prepareManualRefreshScope(ctx, run, resource, req, scope); err != nil || observed == nil {
+		t.Fatalf("scope=%+v error=%v", observed, err)
+	}
+	scope.Source = "console"
+	if observed, err := service.prepareManualRefreshScope(ctx, run, resource, req, scope); err != nil || observed != nil || calls != 1 {
+		t.Fatalf("registration scope=%+v calls=%d error=%v", observed, calls, err)
 	}
 }

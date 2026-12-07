@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -103,7 +104,11 @@ def changed_paths_from_git(repository: Path) -> set[str]:
     event = os.environ.get("ADDP_CI_EVENT", "")
     head = os.environ.get("ADDP_CI_HEAD", "HEAD")
     if event == "pull_request":
-        base = os.environ.get("ADDP_CI_PR_BASE", "")
+        selector = Path(__file__).parents[1] / "test/changed-gate.py"
+        base = subprocess.check_output(
+            [sys.executable, str(selector), "--repository", str(repository), "--ci-pr-base"],
+            env=os.environ | {"ADDP_CI_HEAD": head}, text=True,
+        ).strip()
     elif event == "push" and os.environ.get("ADDP_CI_BEFORE", "") not in {
         "",
         "0" * 40,
@@ -122,13 +127,13 @@ def changed_paths_from_git(repository: Path) -> set[str]:
     if not base:
         raise RuntimeError(f"base revision is required for {event or 'this'} event")
     result = subprocess.run(
-        ["git", "diff", "--name-only", f"{base}...{head}"],
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
         cwd=repository,
         check=True,
         capture_output=True,
         text=True,
     )
-    return set(result.stdout.splitlines())
+    return set(result.stdout.split("\0")) - {""}
 
 
 def parse_args() -> argparse.Namespace:
