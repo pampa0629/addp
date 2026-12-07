@@ -38,6 +38,12 @@ GLOBAL_GATE_CONTROL_FILES = {
     "scripts/test/module-gate.py",
     "scripts/test/module-gate_test.py",
 }
+SCOPED_CI_CONTROL_FILES = {
+    ".github/workflows/infra-minio-cache.yml",
+    "scripts/ci/minio-build-cache_test.py",
+    "scripts/ci/check-engine-startup-isolation.py",
+    "scripts/ci/check-engine-startup-isolation_test.py",
+}
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
 MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s()]+))(?:[ \t]+\"[^\"\n]*\")?\)")
 MARKDOWN_REFERENCE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))")
@@ -250,11 +256,8 @@ def affected_modules(
         ]
     if any(
         path in GLOBAL_GATE_CONTROL_FILES
-        or path.startswith(GLOBAL_GATE_CONTROL_PATHS)
+        or (path.startswith(GLOBAL_GATE_CONTROL_PATHS) and path not in SCOPED_CI_CONTROL_FILES)
         for path in files
-        # Platform consistency and Execution online already execute this validator.
-        if path not in {"scripts/ci/check-engine-startup-isolation.py",
-                        "scripts/ci/check-engine-startup-isolation_test.py"}
     ):
         return sorted(registered)
 

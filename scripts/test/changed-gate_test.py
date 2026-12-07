@@ -97,12 +97,6 @@ class ChangedGateTest(unittest.TestCase):
         with self.assertRaises(MODULE.MODULE_GATE.ModuleGateError):
             selected([], "pull_request")
 
-    def test_platform_validator_does_not_expand_other_changes(self):
-        paths = ["scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py"]
-        self.assertEqual([], MODULE.affected_modules(self.repository, paths))
-        self.assertEqual(MODULE.affected_modules(self.repository, ["sample/backend/main.go"]),
-                         MODULE.affected_modules(self.repository, paths + ["sample/backend/main.go"]))
-
     def test_documentation_scope_accepts_the_three_report_samples_and_rejects_mixed_changes(self):
         samples = (
             ["docs/plan/栅格算子体系后续专题.md", "docs/spec/testing/scenarios/D8水文分析.md"],
@@ -640,6 +634,18 @@ class ChangedGateTest(unittest.TestCase):
             ["agent", "alias", "common", "common-python", "other", "sample"],
             MODULE.affected_modules(self.repository, [".github/workflows/platform-ci.yml"]),
         )
+
+    def test_independent_ci_controls_do_not_expand_module_selection(self) -> None:
+        paths = [
+            ".github/workflows/infra-minio-cache.yml", "scripts/ci/minio-build-cache_test.py",
+            "scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py",
+        ]
+        for frontend in (True, False):
+            with self.subTest(frontend=frontend):
+                self.assertEqual([], MODULE.affected_modules(self.repository, paths, frontend=frontend))
+                self.assertEqual(["sample"], MODULE.affected_modules(
+                    self.repository, paths + ["sample/src/example.go"], frontend=frontend,
+                ))
 
     def test_changed_files_between_uses_merge_base_range(self) -> None:
         base = subprocess.run(

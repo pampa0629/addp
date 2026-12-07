@@ -144,3 +144,7 @@ make ports-validate
 ### 部署私有文件与 Docker 传输
 
 `private-state.py` 是 PostgreSQL／Redis 生命周期共用的私有目录、非阻塞锁、受限读取和 CAS 原子发布内核；拒绝符号链接、归属／权限漂移及版本冲突，不包含数据库认证规则。`deployment-docker.py` 统一核验本地 Unix Docker context、固定传输预算及容器事实，拒绝远程 Engine，不打印原始命令、凭据或 Docker 错误。数据库协议与来源启停仍各由 Infra 的 PostgreSQL／Redis 生命周期拥有，不能通过该工具绕开标准入口。确定性验证复用 `make test-monitor-metrics-config`、`make test-monitor-redis-source-unit`；真实数据库读取分别沿现有来源 T2。
+
+### 外部格式插件的 OCI 镜像核对
+
+平台部署操作员在容器所在的宿主机执行 `python3 scripts/prod/release-images.py verify-format-image --container <完整容器ID> --digest sha256:<64位小写十六进制>`。摘要取自发布制品中目标平台的 OCI image manifest。命令通过当前本地 Unix Docker context 读取运行状态和实际 manifest，输出 Docker Engine ID、容器 ID、启动时间、平台和已核对摘要。拒绝索引、配置对象、标签、已停止的容器和摘要不匹配。此结果记录检查当时的镜像身份；System 的核准、租户启用及调用时的实例身份另行裁决。复验入口为 `make test-compose-release`。

@@ -75,6 +75,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 check=True, capture_output=True, text=True,
             ).stdout.strip(),
             "ADDP_CI_PR_BASE": self.base,
+            "GITHUB_REF": "refs/pull/1/head",
         }
 
     def test_selects_only_affected_module(self) -> None:
@@ -310,7 +311,7 @@ class SelectModuleGateTest(unittest.TestCase):
         )[0])
 
     def test_native_gates_use_their_own_input_declarations(self) -> None:
-        providers = ("common-doris-decimal", "common-oceanbase", "common-opengauss")
+        providers = ("common-doris-decimal", "common-oceanbase", "common-opengauss", "common-gaussdb")
         source = SCRIPT.parents[1] / "test"
         target = self.repository / "scripts/test"
         for gate in providers:
@@ -319,16 +320,22 @@ class SelectModuleGateTest(unittest.TestCase):
         (target / "sample-metrics-gate.sh").write_bytes((source / "monitor-metrics-gate.sh").read_bytes())
         baseline = self.commit("docs/scoped.md")["ADDP_CI_HEAD"]
         paths = (
-            ("common/engine/plugins/geoserver/plugin.go", (False, True, False), False),
-            ("common/engine/plugins/builtin/general/init.go", (False, True, False), False),
-            ("common/middleware/i18n/locales/en.toml", (True, True, True), False),
-            ("service/backend/internal/service/map_service.go", (False, False, False), False),
-            ("scripts/test/module-platform-deployment.sh", (False, False, False), False),
-            ("scripts/lib/opengauss-official-media.sh", (False, False, True), False),
-            ("common/engine/plugins/doris/plugin.go", (True, True, False), False),
-            ("scripts/infra/node-recovery.py", (False, False, False), True),
-            ("scripts/utils/deployment-inventory.py", (False, False, False), True),
-            ("scripts/test/docker-compose.monitor-metrics-t2.yml", (False, False, False), False),
+            ("common/engine/plugins/geoserver/plugin.go", (False, True, False, False), False),
+            ("common/engine/plugins/builtin/general/init.go", (False, True, False, False), False),
+            ("common/middleware/i18n/locales/en.toml", (True, True, True, True), False),
+            ("service/backend/internal/service/map_service.go", (False, False, False, False), False),
+            ("scripts/test/module-platform-deployment.sh", (False, False, False, False), False),
+            ("scripts/lib/opengauss-official-media.sh", (False, False, True, False), False),
+            ("common/engine/plugins/doris/plugin.go", (True, True, False, False), False),
+            ("common/engine/plugins/gaussdb/guarded.go", (False, True, False, True), False),
+            ("common/engine/plugins/postgresql/reader.go", (False, True, True, True), False),
+            ("business/gaussdb/init.sql", (False, False, False, True), False),
+            ("business/scripts/online-gaussdb-consumer-fixture.py", (False, False, False, True), False),
+            ("scripts/lib/gaussdb-official-media.sh", (False, False, False, True), False),
+            ("transfer/backend/internal/executor/legacy.go", (False, False, False, False), False),
+            ("scripts/infra/node-recovery.py", (False, False, False, False), True),
+            ("scripts/utils/deployment-inventory.py", (False, False, False, False), True),
+            ("scripts/test/docker-compose.monitor-metrics-t2.yml", (False, False, False, False), False),
         )
         for path, expected, node in paths:
             with self.subTest(path=path):
@@ -352,6 +359,10 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.repository, "common", mixed, t2_gate=gate, t2_inputs_only=True,
             )[0])
         for event_name in ("schedule", "workflow_dispatch"):
+            self.assertTrue(MODULE.select_module(
+                self.repository, "common", {"ADDP_CI_EVENT": event_name},
+                t2_gate="common-gaussdb", t2_inputs_only=True,
+            )[0])
             self.assertTrue(MODULE.select_module(
                 self.repository, "sample", {"ADDP_CI_EVENT": event_name},
                 t2_gate="sample-metrics", t2_case="node-recovery",
