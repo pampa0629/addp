@@ -51,6 +51,110 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 		}
 		operator := qualify(issuerRole.ID)
 		actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID, AuthorizationVersion: operator.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
+		t.Run("SDX PostgreSQL table uses existing exact and node Grants", func(t *testing.T) {
+			tenant := uint(tenantID)
+			engine := models.Engine{Name: "Isolated SDX authorization", EngineType: "postgresql", TenantID: &tenant,
+				Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "sdx-grant.invalid"},
+				IdentityKey: models.JSONString(`{"host":"sdx-grant.invalid"}`)}
+			if err := db.Table("system.engines").Create(&engine).Error; err != nil {
+				t.Fatal(err)
+			}
+			root := plugin.EngineCatalogRootPath(plugin.TabularCatalogModel("schema"), engine.ID)
+			namespace := plugin.TabularNamespacePath(engine.ID, "schema", "sdx")
+			dataset := plugin.TabularItemPath(engine.ID, "schema", "sdx", "roads")
+			outside := plugin.TabularItemPath(engine.ID, "schema", "public", "roads")
+			future := plugin.TabularItemPath(engine.ID, "schema", "sdx", "future")
+			futureNamespace := plugin.TabularItemPath(engine.ID, "schema", "future_schema", "roads")
+			facts := &testMetaFacts{paths: []plugin.EngineCatalogPath{dataset, outside}}
+			repo := NewRepository(db)
+			svc := NewService(repo, func(*models.Engine) bool { return true }).WithAuthorizationFactsReader(facts)
+			svc.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, actualTenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
+				if actualTenant != tenant || q.Target.EngineID != engine.ID {
+					t.Fatal("node identity left the fixture tenant or engine")
+				}
+				return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
+			}))
+			svc.WithIndependentTargetVerifier(independentVerifierFunc(func(_ context.Context, wantTenant int64, target plugin.EngineCatalogPath) (int64, error) {
+				if wantTenant != tenantID || target.StringPath() != dataset.StringPath() || target.EngineID != engine.ID {
+					t.Fatal("exact dataset verification left the proven target")
+				}
+				return engine.Version, nil
+			}))
+			reader := qualify(readerRole.ID)
+			token := metadataFixtureUserToken(t, db, reader)
+			check := func(target plugin.EngineCatalogPath, allow bool) {
+				t.Helper()
+				result, err := svc.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, svc, token), token, SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{target}})
+				if (allow && (err != nil || result == nil)) || (!allow && (result != nil || !errors.Is(err, commonapi.ErrForbidden))) {
+					t.Fatalf("%s: allow=%v, result=%+v, err=%v", target.StringPath(), allow, result, err)
+				}
+			}
+			revoke := func(id uuid.UUID) {
+				t.Helper()
+				if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: id, Reason: "Withdraw SDX test Grant"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(dataset, false)
+			binding := testReadBindings(dataset)[0]
+			grantInput := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(),
+				CatalogPath: dataset, ItemFingerprint: binding.ItemFingerprint, ExpectedBoundaryHash: binding.BoundaryHash,
+				RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessRead,
+				ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "SDX authorization fixture"}
+			grant, err := svc.CreateIndependentGrant(ctx, grantInput)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(dataset, true)
+			check(outside, false)
+			revoke(grant.RequestID)
+			check(dataset, false)
+
+			recursive := false
+			grantInput.RequestID, grantInput.CatalogPath = uuid.New(), namespace
+			grantInput.ItemFingerprint, grantInput.ExpectedBoundaryHash, grantInput.NodeRecursive = "", "", &recursive
+			grant, err = svc.CreateIndependentGrant(ctx, grantInput)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.paths = append(facts.paths, future)
+			check(dataset, true)
+			check(future, true)
+			check(outside, false)
+			revoke(grant.RequestID)
+			check(future, false)
+
+			now, err := repo.wallClock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expires := now.Add(2 * time.Second)
+			recursive = true
+			grantInput.RequestID, grantInput.CatalogPath, grantInput.ExpiryMode, grantInput.ExpiresAt = uuid.New(), root, shared.SharingExpiryAtTime, &expires
+			grant, err = svc.CreateIndependentGrant(ctx, grantInput)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.paths = append(facts.paths, futureNamespace)
+			check(dataset, true)
+			check(futureNamespace, true)
+			deadline := time.Now().Add(4 * time.Second)
+			for {
+				now, err := repo.wallClock(ctx)
+				if err != nil || time.Now().After(deadline) {
+					t.Fatalf("database clock did not reach the fixture expiry: %v", err)
+				}
+				if !now.Before(expires) {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			check(dataset, false)
+			check(futureNamespace, false)
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "Close expired SDX test Grant"}); !errors.Is(err, ErrGrantRevocationExpired) {
+				t.Fatalf("naturally expired Grant must be terminal: %v", err)
+			}
+		})
 		t.Run("native dataset grant stays distinct from ordinary table", func(t *testing.T) {
 			tenant := uint(tenantID)
 			engine := models.Engine{Name: "Native dataset", EngineType: "postgresql", TenantID: &tenant, Version: 1, LifecycleState: "active",
