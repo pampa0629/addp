@@ -21,11 +21,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/api/task_handler.go",
       "anchor": "func validDelegatedTaskCreation(",
-      "commit": "91d08ae6066d11f9bc837e2825cd0ee41883d259",
-      "sha256": "5f609f17c9cddf074a5e0ccdff077d7545e9f8da0c6cd96a143d2ebb59224d03",
+      "commit": "d3889e6d4f5ef94b90a5895959a017b2d64fc6fb",
+      "sha256": "fc2188d77749c1cea5e0bb9bc446ada6a600c29fa4eecf185ed6ed75110b124f",
       "use": {
-        "zh-cn": "预检 API 注解说明新增范围。委托创建、启动审批、三项预检权限和三态响应契约保持原定义。",
-        "en": "The preflight API annotation documents the new scope. Delegated creation, start approval, the three preflight permissions and the three-state response contract retain their definitions."
+        "zh-cn": "委托创建仍只保存禁用、无调度、无自动扫描的原生表快照任务。启动审批、只读预检权限和预检三态响应维持原契约。已有 PostgreSQL CDC 代次恢复时，原位点不可续读返回 409，暂时无法核验返回 503。委托创建不进入此恢复流程。",
+        "en": "Delegated creation still only saves disabled native table snapshot tasks with no schedule or automatic scan. Start approval, read-only preflight permissions and the three-state preflight response retain their existing contracts. Resuming an existing PostgreSQL CDC generation returns 409 for an unusable original source offset and 503 when verification is temporarily unavailable. Delegated creation does not enter this recovery flow."
       }
     },
     {

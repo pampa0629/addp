@@ -1775,6 +1775,10 @@
         "name": "数据标准执行运行时",
         "description": "供 Standard 读取租户成员、执行标准文档解析并更新模型标准引用。"
       },
+      "transfer_continuous_worker_runtime": {
+        "name": "Transfer 持续 Worker",
+        "description": "读取已领取 CDC 执行的获批目标连接。"
+      },
       "transfer_runtime": {
         "name": "数据传输执行运行时",
         "description": "供 Transfer 使用引擎和元数据，并消费用户派生的数据传输授权。"

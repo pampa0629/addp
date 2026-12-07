@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -102,6 +103,8 @@ func TestGuardedPostgresResumePublishesRunningBeforeApplyClaim(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /connectors/capture/config":
 			_, _ = fmt.Fprintf(w, `{"driver.socketFactoryArg":%q}`, digest)
+		case "GET /connectors/capture/offsets":
+			_, _ = fmt.Fprint(w, `{"offsets":[{"partition":{"server":"capture"},"offset":{"lsn":42}}]}`)
 		case "PUT /connectors/capture/config":
 			_, _ = fmt.Fprint(w, `{}`)
 		case "POST /connectors/capture/restart":
@@ -123,7 +126,7 @@ func TestGuardedPostgresResumePublishesRunningBeforeApplyClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &fakeCaptureStore{resource: resource}
+	store := &fakeCaptureStore{resource: resource, snapshotCompleted: true}
 	s, err := NewSupervisor(store, fakePlanResolver{plan: &CapturePlan{SourceType: models.CaptureSourcePostgreSQL}},
 		connect, &fakeTopicControl{}, &fakeSourceResources{}, SupervisorConfig{
 			TopicRetention: time.Hour, TopicReplication: 1, ProvisioningTimeout: time.Second,
@@ -146,6 +149,72 @@ func TestGuardedPostgresResumePublishesRunningBeforeApplyClaim(t *testing.T) {
 	if !restarted.Load() || stored.Status != models.CaptureStatusRunning || stored.ConnectorStatus != "RUNNING" ||
 		stored.ConnectorError != "" || stored.SourceStatus != "ONLINE" || stored.ID != 11 || stored.Generation != 1 {
 		t.Fatalf("Worker would claim before the existing capture was running: %+v", stored)
+	}
+}
+
+func TestCDCSourceRenewalDenialClosesReceiverAndLogsAcknowledgment(t *testing.T) {
+	resource := &models.CaptureResource{
+		ID: 11, TenantID: 2, TaskID: 3, Generation: 4,
+		SourceType: models.CaptureSourcePostgreSQL, SourceConnectionFingerprint: "fingerprint",
+		SourcePrincipalID: 5, SourceMembershipID: 6, SourceDefinitionHash: "definition",
+	}
+	binding := client.CDCSourceBinding{TenantID: 2, TaskID: 3, ApplyIdentity: "apply", DefinitionHash: "definition",
+		Source: client.CDCCaptureSource{CaptureID: 11, Generation: 4, Fingerprint: "fingerprint",
+			Subject: client.CDCCaptureSubject{PrincipalID: 5, MembershipID: 6, DefinitionHash: "definition"}}}
+	digest, err := binding.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "/addp/cdc-source/" + digest
+	actions := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST " + endpoint + "/challenge":
+			actions <- "challenge"
+			_, _ = fmt.Fprint(w, `{"challenge":"private-fixture"}`)
+		case "DELETE " + endpoint:
+			actions <- "close"
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	connect, err := NewConnectClient(server.URL, "", "", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	s := &Supervisor{
+		connect: connect,
+		config: SupervisorConfig{
+			ReadSourceLeaseBinding: func(context.Context, uint, uint) (*client.CDCSourceBinding, error) { return &binding, nil },
+			IssueSourceLease: func(context.Context, uint, uint, client.CDCSourceLeaseRequest) (*client.CDCSourceLease, error) {
+				return nil, &client.SystemAPIError{StatusCode: http.StatusForbidden}
+			},
+		},
+		logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+	}
+	_, err = s.exchangeSourceLease(t.Context(), resource, false)
+	if !errors.Is(err, errCDCSourceLeaseEnded) || len(actions) != 2 || <-actions != "challenge" || <-actions != "close" {
+		t.Fatalf("denial failed to close receiver: %v", err)
+	}
+	var entry struct {
+		Message    string    `json:"msg"`
+		TenantID   uint      `json:"tenant_id"`
+		TaskID     uint      `json:"task_id"`
+		Generation uint64    `json:"generation"`
+		DeniedAt   time.Time `json:"denied_at"`
+		LoggedAt   time.Time `json:"time"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Message != "CDC source close acknowledged after authorization denial" || entry.TenantID != 2 ||
+		entry.TaskID != 3 || entry.Generation != 4 || entry.DeniedAt.IsZero() || entry.LoggedAt.Before(entry.DeniedAt) ||
+		bytes.Contains(logs.Bytes(), []byte("private-fixture")) || bytes.Contains(logs.Bytes(), []byte(digest)) {
+		t.Fatal("invalid acknowledgment log")
 	}
 }
 
@@ -521,16 +590,17 @@ func TestCaptureSupervisorOwnsOracleSchemaHistoryTopic(t *testing.T) {
 }
 
 type fakeCaptureStore struct {
-	historyCalls     int
-	pruneCalls       int
-	historyErr       error
-	observable       []models.CaptureResource
-	reservationErr   error
-	reservationCalls int
-	committed        *int64
-	committedErr     error
-	resource         *models.CaptureResource
-	terminal         bool
+	historyCalls      int
+	pruneCalls        int
+	historyErr        error
+	observable        []models.CaptureResource
+	reservationErr    error
+	reservationCalls  int
+	committed         *int64
+	committedErr      error
+	snapshotCompleted bool
+	resource          *models.CaptureResource
+	terminal          bool
 }
 
 func (f *fakeCaptureStore) RecordMetricHistory(context.Context, uint, time.Time) error {
@@ -777,7 +847,7 @@ func (f *fakeTopicControl) BufferOffsets(context.Context, string) (int64, int64,
 	return f.earliest, f.latest, f.bufferErr
 }
 func (f *fakeCaptureStore) BufferCommittedPosition(context.Context, *models.CaptureResource) (*int64, bool, error) {
-	return f.committed, f.committed != nil, f.committedErr
+	return f.committed, f.snapshotCompleted, f.committedErr
 }
 
 func (f *fakeCaptureStore) ClaimPostgreSQLResources(_ context.Context, resource *models.CaptureResource) error {

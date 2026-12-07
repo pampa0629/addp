@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dbbridge"
 	engineplugin "github.com/addp/common/engine/plugin"
 	engineselection "github.com/addp/common/engine/selection"
@@ -208,4 +209,11 @@ func (i *WorkflowContainerInspector) resolveRuntime(
 		message += "; discovery failures: " + strings.Join(failures, "; ")
 	}
 	return nil, nil, nil, fmt.Errorf("%s", message)
+}
+
+func (i *WorkflowContainerInspector) FormatBindingClient() *client.SystemServiceClient {
+	if i == nil || i.engineService == nil {
+		return nil
+	}
+	return i.engineService.systemClient
 }

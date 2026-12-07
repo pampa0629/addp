@@ -251,7 +251,7 @@ func (r *Repository) ListBuiltinServiceRuntimeBindings(ctx context.Context) ([]B
 		 AND principal.status = 'active'
 		JOIN system.roles role
 		  ON role.tenant_id IS NULL
-		 AND role.role_key = CONCAT('tenant.', REPLACE(service_principal.name, 'addp-', ''), '_runtime')
+		 AND role.role_key = CONCAT('tenant.', REPLACE(SUBSTRING(service_principal.name, 6), '-', '_'), '_runtime')
 		 AND role.role_type = 'tenant_builtin'
 		 AND role.status = 'active'
 		WHERE service_principal.owner_scope = 'platform'

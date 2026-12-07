@@ -1,0 +1,11 @@
+{
+  "permissions": [
+    {"key": "system.transfer_cdc_target_connection.read", "owner_module": "system", "action": "read", "risk_level": "high", "allowed_scope_types": ["tenant"], "tenant_customizable": false, "delegable": false, "status": "active", "name_i18n_key": "permissions.system.transfer_cdc_target_connection.read.name", "description_i18n_key": "permissions.system.transfer_cdc_target_connection.read.description"}
+  ],
+  "roles": [
+    {"key": "tenant.transfer_continuous_worker_runtime", "role_type": "tenant_builtin", "allowed_scope_types": ["tenant"], "allowed_principal_types": ["service_principal"], "name_i18n_key": "roles.tenant.transfer_continuous_worker_runtime.name", "description_i18n_key": "roles.tenant.transfer_continuous_worker_runtime.description", "permissions": ["system.transfer_cdc_target_connection.read"]}
+  ],
+  "services": [
+    {"id": "addp-transfer-continuous-worker", "display_name": "ADDP Transfer continuous worker", "description": "ADDP Transfer continuous worker"}
+  ]
+}

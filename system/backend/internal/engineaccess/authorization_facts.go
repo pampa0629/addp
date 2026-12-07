@@ -8,6 +8,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/authorization"
 )
@@ -72,7 +73,7 @@ func (s *Service) resolveReadBindings(ctx context.Context, tenantID int64, paths
 
 // Formats are current Meta observations indexed by exact identity. They are
 // intentionally kept outside the durable Grant identity and boundary digest.
-func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath, formats map[string]string, allowParquetScope bool) ([]authorizationfacts.Binding, error) {
+func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath, formats map[string]string, allowDatasetScope bool) ([]authorizationfacts.Binding, error) {
 	if s == nil || s.authorizationFacts == nil || tenantID <= 0 {
 		return nil, ErrAuthorizationFactsUnavailable
 	}
@@ -96,7 +97,7 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 		}
 		engineType := "nfs"
 		var binding authorizationfacts.Binding
-		if allowParquetScope && authorizationfacts.ValidParquetScopeRoot(path) {
+		if allowDatasetScope && authorizationfacts.ValidParquetScopeRoot(path) {
 			if facts.WholeTableRead == nil || !reflect.DeepEqual(facts.WholeTableRead.Scope.Root, path) {
 				return nil, commonapi.ErrForbidden
 			}
@@ -109,7 +110,14 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 				return nil, ErrAuthorizationBoundaryChanged
 			}
 		}
-		if binding.Scope != nil {
+		// Only independent issuance (with live Provider verification) and
+		// single-item observation accept logical datasets. SQL and other native
+		// consumers must still prove a single native table.
+		if binding.Scope != nil && binding.Scope.Format == datatype.NativeDatasetScope {
+			if !allowDatasetScope {
+				return nil, commonapi.ErrForbidden
+			}
+		} else if binding.Scope != nil || binding.FileComposition.KMLContainer() {
 			engine, engineErr := s.repository.engine(ctx, tenantID, int64(path.EngineID), false)
 			if engineErr != nil {
 				return nil, engineErr
@@ -133,8 +141,8 @@ func (s *Service) verifyApprovedBoundary(ctx context.Context, tenantID int64, pa
 	return err
 }
 
-func (s *Service) resolveApprovedBoundary(ctx context.Context, tenantID int64, path plugin.EngineCatalogPath, fingerprint, expectedHash string, formats map[string]string, allowParquetScope bool) (*authorizationfacts.Binding, error) {
-	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, []plugin.EngineCatalogPath{path}, formats, allowParquetScope)
+func (s *Service) resolveApprovedBoundary(ctx context.Context, tenantID int64, path plugin.EngineCatalogPath, fingerprint, expectedHash string, formats map[string]string, allowDatasetScope bool) (*authorizationfacts.Binding, error) {
+	bindings, err := s.resolveReadBindingFacts(ctx, tenantID, []plugin.EngineCatalogPath{path}, formats, allowDatasetScope)
 	if err != nil {
 		return nil, err
 	}

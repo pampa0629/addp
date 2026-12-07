@@ -432,6 +432,27 @@ def verify(filename, inherited):
     return filename
 
 
+def verify_format_image(container, digest):
+    inventory = load_module("format_image_inventory", "scripts/utils/deployment-inventory.py")
+    if not inventory.identifier(container) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError("expected a full container ID and a sha256 manifest digest")
+    docker, engine, _ = inventory.local_docker()
+    template = ('{"id":{{json .Id}},"status":{{json .State.Status}},'
+                '"started_at":{{json .State.StartedAt}},"manifest":{{json .ImageManifestDescriptor}}}')
+    observation = json.loads(docker("container", "inspect", "--format", template, container))
+    if observation["id"] != container or observation["status"] != "running":
+        raise ValueError("the selected container is not running")
+    manifest = observation["manifest"] or {}
+    if (manifest.get("mediaType") != "application/vnd.oci.image.manifest.v1+json"
+            or manifest.get("digest") != digest):
+        raise ValueError("running image differs from the selected OCI image manifest")
+    platform = manifest.get("platform") or {}
+    if platform.get("os") != "linux" or platform.get("architecture") not in {"amd64", "arm64"}:
+        raise ValueError("running image has no supported Linux platform")
+    return {"docker_engine_id": engine["id"], "container_id": container, "started_at": observation["started_at"],
+            "manifest_digest": digest, "platform": "linux/" + platform["architecture"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -440,10 +461,15 @@ def main():
     prepare_parser.add_argument("--registry", default="localhost:5001")
     verify_parser = actions.add_parser("verify")
     verify_parser.add_argument("--manifest", type=Path, default=ROOT / "dist/compose-release/manifest.json")
+    image_parser = actions.add_parser("verify-format-image", help="Check a running format plugin against its OCI image manifest")
+    image_parser.add_argument("--container", required=True)
+    image_parser.add_argument("--digest", required=True)
     args = parser.parse_args()
     try:
         if args.action == "prepare":
             prepare(args.tag, args.registry)
+        elif args.action == "verify-format-image":
+            print(json.dumps(verify_format_image(args.container, args.digest), sort_keys=True))
         else:
             filename = verify(args.manifest, os.environ)
             print(filename)

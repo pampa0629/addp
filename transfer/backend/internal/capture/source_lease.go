@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/addp/common/client"
 	"github.com/addp/transfer/internal/models"
@@ -62,9 +63,13 @@ func (s *Supervisor) exchangeSourceLease(ctx context.Context, resource *models.C
 	if err != nil {
 		status, _ := client.SystemAPIStatusCode(err)
 		if status == http.StatusForbidden {
+			deniedAt := time.Now().UTC()
 			if closeErr := connect.do(ctx, http.MethodDelete, endpoint, nil, nil, http.StatusNoContent); closeErr != nil {
 				return "", fmt.Errorf("%w: close receiver: %v", errCDCSourceLeaseEnded, closeErr)
 			}
+			s.logger.Info("CDC source close acknowledged after authorization denial",
+				"tenant_id", resource.TenantID, "task_id", resource.TaskID, "generation", resource.Generation,
+				"denied_at", deniedAt)
 			return "", errCDCSourceLeaseEnded
 		}
 		return "", err

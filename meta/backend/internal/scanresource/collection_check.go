@@ -24,3 +24,10 @@ func CheckCollectionRead(ctx context.Context, resource *commonmodels.Engine) err
 	}
 	return nil
 }
+
+// HasDelegatedContentScope distinguishes an owner-checked scan with bounded
+// file targets from a context that only allows ordinary local catalog work.
+func HasDelegatedContentScope(ctx context.Context) bool {
+	check, _ := ctx.Value(collectionReadCheckKey{}).(CollectionReadCheck)
+	return check != nil && (MetadataRefreshScope(ctx) != nil || hasCommittedContentTargets(ctx))
+}
