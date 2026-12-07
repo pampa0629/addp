@@ -1172,6 +1172,11 @@ def _sample_point_groups(geometries, width, height, transform, method):
 
 def raster_sample_points(input_raster, input_gdf, band, method='cell'):
     """Keep every Point; sample stored cells or exact centre-based bilinear support."""
+    return _sample_raster_points(input_raster, input_gdf, band, method)
+
+
+def _sample_raster_points(input_raster, input_gdf, band, method, *, elevation_unit=None):
+    value_field = 'sample_value' if elevation_unit is None else 'elevation_m'
     if not isinstance(method, str) or method not in ('cell', 'bilinear'):
         raise _sample_points_error('method')
     if not isinstance(input_gdf, gpd.GeoDataFrame):
@@ -1180,7 +1185,7 @@ def raster_sample_points(input_raster, input_gdf, band, method='cell'):
         geometries = input_gdf.geometry
     except AttributeError as cause:
         raise _sample_points_error('gdf') from cause
-    if not input_gdf.columns.is_unique or any(name in input_gdf.columns for name in ('sample_value', 'sample_status')):
+    if not input_gdf.columns.is_unique or any(name in input_gdf.columns for name in (value_field, 'sample_status')):
         raise _sample_points_error('columns')
     for point in geometries:
         if (point is None or point.is_empty or point.geom_type != 'Point' or has_z(point) or has_m(point)
@@ -1198,7 +1203,8 @@ def raster_sample_points(input_raster, input_gdf, band, method='cell'):
             raise _sample_points_error('grid')
         if type(band) is not int or not 1 <= band <= dataset.RasterCount:
             raise _sample_points_error('band')
-        if dataset.GetRasterBand(band).GetColorInterpretation() == gdal.GCI_AlphaBand:
+        selected = dataset.GetRasterBand(band)
+        if selected.GetColorInterpretation() == gdal.GCI_AlphaBand:
             raise _sample_points_error('alpha')
         indices = [band]
         for index in range(1, dataset.RasterCount+1):
@@ -1206,10 +1212,15 @@ def raster_sample_points(input_raster, input_gdf, band, method='cell'):
             if index != band and candidate.GetColorInterpretation() != gdal.GCI_AlphaBand:
                 continue
             if gdal.DataTypeIsComplex(candidate.DataType):
+                if elevation_unit is not None:
+                    raise _elevation_profile_error('complex')
                 raise _sample_points_error('complex')
             if index != band:
                 indices.append(index)
         candidate = None
+        if elevation_unit is not None:
+            _validate_dem_band_encoding(selected, elevation_unit, _elevation_profile_error)
+            metres_per_unit = _ELEVATION_METRES[elevation_unit]
         groups, required = _sample_point_groups(geometries, dataset.RasterXSize, dataset.RasterYSize, transform, method)
         values = [None]*len(geometries)
         statuses = ['outside' if count < 0 else 'nodata' for count in required]
@@ -1244,17 +1255,27 @@ def raster_sample_points(input_raster, input_gdf, band, method='cell'):
                 try:
                     number = float(totals[position])
                 except OverflowError as cause:
+                    if elevation_unit is not None:
+                        raise _elevation_profile_error('numeric') from cause
                     raise _sample_points_error('result') from cause
                 if not math.isfinite(number) or (number == 0 and totals[position] != 0):
+                    if elevation_unit is not None:
+                        raise _elevation_profile_error('numeric')
                     raise _sample_points_error('result')
                 values[position] = number
+            if elevation_unit is not None:
+                height = values[position]
+                metres = height * metres_per_unit
+                if not math.isfinite(metres) or (height != 0 and metres == 0):
+                    raise _elevation_profile_error('numeric')
+                values[position] = metres
             statuses[position] = 'ok'
         result = input_gdf.copy()
-        result['sample_value'] = pd.array(values, dtype='Float64')
+        result[value_field] = pd.array(values, dtype='Float64')
         result['sample_status'] = pd.array(statuses, dtype='string')
         return result
     finally:
-        candidate = dataset = None
+        selected = candidate = dataset = None
 
 
 _SAMPLE_LINES_MESSAGES = {
@@ -1328,7 +1349,21 @@ def _line_sample_positions(line, spacing, units):
 
 
 def raster_sample_lines(input_raster, input_gdf, band, id_field, spacing_metres, method='cell'):
-    """Generate metre chainages, then use the sole existing point sampler."""
+    """Sample stored values at metre chainages along each line."""
+    return _sample_raster_lines(input_raster, input_gdf, band, id_field, spacing_metres, method)
+
+
+def raster_elevation_profile(input_raster, input_gdf, band, id_field, spacing_metres,
+                             elevation_unit, method='cell'):
+    """Return profile samples with elevation in metres and explicit gaps."""
+    if not isinstance(elevation_unit, str) or elevation_unit not in _ELEVATION_METRES:
+        raise _elevation_profile_error('unit')
+    return _sample_raster_lines(input_raster, input_gdf, band, id_field, spacing_metres, method,
+                                elevation_unit=elevation_unit)
+
+
+def _sample_raster_lines(input_raster, input_gdf, band, id_field, spacing_metres, method, *,
+                         elevation_unit=None):
     if not isinstance(method, str) or method not in ('cell', 'bilinear'):
         raise _sample_lines_error('method')
     try:
@@ -1346,7 +1381,8 @@ def raster_sample_lines(input_raster, input_gdf, band, id_field, spacing_metres,
         raise _sample_lines_error('gdf') from cause
     if not input_gdf.columns.is_unique or sum(isinstance(dtype, gpd.array.GeometryDtype) for dtype in input_gdf.dtypes) != 1:
         raise _sample_lines_error('gdf')
-    if any(name in input_gdf.columns for name in ('distance_m', 'sample_value', 'sample_status')):
+    value_field = 'sample_value' if elevation_unit is None else 'elevation_m'
+    if any(name in input_gdf.columns for name in ('distance_m', value_field, 'sample_status')):
         raise _sample_lines_error('columns')
     _raster_feature_ids(input_gdf, id_field, _sample_lines_error)
     for line in geometries:
@@ -1377,7 +1413,9 @@ def raster_sample_lines(input_raster, input_gdf, band, id_field, spacing_metres,
     generated = input_gdf.iloc[parents].copy().reset_index(drop=True)
     generated[geometries.name] = gpd.GeoSeries(points, index=generated.index, crs=input_gdf.crs)
     generated['distance_m'] = pd.array(distances, dtype='Float64')
-    return raster_sample_points(input_raster, generated, band, method=method)
+    if elevation_unit is None:
+        return raster_sample_points(input_raster, generated, band, method=method)
+    return _sample_raster_points(input_raster, generated, band, method, elevation_unit=elevation_unit)
 
 
 def _raster_feature_ids(input_gdf, id_field, error):
@@ -4710,6 +4748,38 @@ def _fill_error(code):
     return ValueError(_FILL_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
 
 
+_DEM_ENCODING_MESSAGES = {
+    'unit-conflict': ('DEM 高程波段单位无法识别或与声明单位不一致',
+                      'DEM band elevation unit is unknown or conflicts with elevation_unit'),
+    'scale': ('DEM 高程波段须先显式应用 scale/offset',
+              'DEM encoded scale/offset must be applied before terrain analysis'),
+}
+
+
+def _validate_dem_band_encoding(source_band, elevation_unit, error):
+    unit = source_band.GetUnitType().strip().lower()
+    if unit and _ELEVATION_UNIT_NAMES.get(unit) != elevation_unit:
+        raise error('unit-conflict')
+    if source_band.GetScale() not in (None, 1) or source_band.GetOffset() not in (None, 0):
+        raise error('scale')
+
+
+_PROFILE_MESSAGES = {
+    **_DEM_ENCODING_MESSAGES,
+    'unit': ('DEM 沿线高程剖面须声明高程单位 metre、foot 或 us_survey_foot',
+             'DEM elevation profiles require elevation_unit metre, foot or us_survey_foot'),
+    'complex': ('DEM 沿线高程剖面不支持复数高程或复数 alpha 波段',
+                'DEM elevation profiles do not support complex elevation or alpha bands'),
+    'numeric': ('DEM 沿线高程剖面采样或换算为米时超出有限 Float64 范围，非零值不能下溢为零',
+                'DEM profile sampling and metre conversion require finite Float64 values without nonzero underflow to zero'),
+}
+
+
+def _elevation_profile_error(code):
+    message = _PROFILE_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0]
+    return OperatorInputError('operator_raster_profile_' + code.replace('-', '_'), message)
+
+
 def _dem_admission(input_raster, elevation_unit, band, minimum_size, *, diagnostic=None,
                    grid_units=None):
     # One DEM admission path; preserve native values for consumers needing exact comparisons.
@@ -4735,11 +4805,8 @@ def _dem_admission(input_raster, elevation_unit, band, minimum_size, *, diagnost
         raise diagnostic(code) from error
     if source_band.GetColorInterpretation() == gdal.GCI_AlphaBand:
         raise invalid('alpha', 'DEM elevation band cannot be alpha')
-    unit = source_band.GetUnitType().strip().lower()
-    if unit and _ELEVATION_UNIT_NAMES.get(unit) != elevation_unit:
-        raise invalid('unit-conflict', 'DEM band elevation unit is unknown or conflicts with elevation_unit')
-    if source_band.GetScale() not in (None, 1) or source_band.GetOffset() not in (None, 0):
-        raise invalid('scale', 'DEM encoded scale/offset must be applied before terrain analysis')
+    _validate_dem_band_encoding(source_band, elevation_unit,
+                                lambda code: invalid(code, _DEM_ENCODING_MESSAGES[code][1]))
     # _blocks excludes alpha coverage; reject complex alpha before numeric decoding.
     for index in range(1, dataset.RasterCount + 1):
         candidate = dataset.GetRasterBand(index)
@@ -7130,6 +7197,16 @@ _SPECS = [
     (raster_slope, OperatorCategory.RASTER_TERRAIN, 'DEM 坡度', [*_DEM_PARAMS(), _param('slope_unit', 'str', '坡度输出单位；北向矩形／严格正交旋转网格按实际轴长计算Horn 3×3，保留完整原网格', 'degree', False, enum=['degree', 'percent'])], 'raster', ['read']),
     (raster_aspect, OperatorCategory.RASTER_TERRAIN, 'DEM 坡向', _DEM_PARAMS('显式高程单位；北向矩形或严格正交旋转网格，Horn 3×3，输出投影网格北起顺时针下坡角度'), 'raster', ['read']),
     (raster_hillshade, OperatorCategory.RASTER_TERRAIN, 'DEM 地形晕渲', [*_DEM_PARAMS(), _param('azimuth', 'float', '支持北向矩形或严格正交旋转网格，光源方位角从投影网格北起顺时针 [0,360)', 315., False), _param('altitude', 'float', '光照高度角 (0,90]', 45., False)], 'raster', ['read']),
+    (raster_elevation_profile, OperatorCategory.RASTER_TERRAIN, 'DEM 沿线高程剖面', [
+        _INPUT(),
+        _param('input_gdf', 'GeoDataFrame', '同投影CRS的有效二维LineString；保留编号和业务属性', role='input'),
+        _param('band', 'int', '显式一基高程数据波段'),
+        _param('id_field', 'str', '显式现有非几何、非空且唯一的来源编号字段'),
+        _param('spacing_metres', 'float', '有限正米制间距，保留起终点及里程'),
+        _param('elevation_unit', 'str', '显式高程单位，结果 elevation_m 统一为米', enum=list(_ELEVATION_METRES)),
+        _param('method', 'str', 'cell 取原像元或 bilinear 中心插值；无效和范围外保留断点',
+               'cell', False, enum=['cell', 'bilinear']),
+    ], 'GeoDataFrame', ['read']),
     (raster_contour, OperatorCategory.RASTER_TERRAIN, 'DEM 等值线', [*_DEM_PARAMS(), _param('interval', 'float', '等高距（米），与指定高程二选一', None, False), _param('levels', 'list[float]', '严格递增的指定高程（米）', None, False)], 'GeoDataFrame', ['read']),
     (raster_line_of_sight, OperatorCategory.RASTER_TERRAIN, 'DEM 两点通视', [
         _INPUT(), _param('band', 'int', '显式一基高程数据波段'),
@@ -7175,8 +7252,10 @@ for function, category, label, params, output, effects in _SPECS:
         examples.update({'band': 1, 'foreground_value': 1})
     if name == 'raster_sample_points':
         examples.update({'input_gdf': {'$ref': 'points'}, 'band': 1})
-    if name == 'raster_sample_lines':
+    if name in ('raster_sample_lines', 'raster_elevation_profile'):
         examples.update({'input_gdf': {'$ref': 'lines'}, 'band': 1, 'id_field': 'line_id', 'spacing_metres': 10., 'method': 'cell'})
+    if name == 'raster_elevation_profile':
+        examples['elevation_unit'] = 'metre'
     if name == 'raster_region_group':
         examples.update({'band': 1, 'connectivity': 4})
     if name == 'raster_sieve':

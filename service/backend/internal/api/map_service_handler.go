@@ -70,7 +70,7 @@ func (h mapServiceHandler) Create(c *gin.Context) {
 	c.JSON(http.StatusCreated, h.dto(c, *row))
 }
 
-// @Summary 以当前用户发布私有 WMS | Publish a private WMS as the current user
+// @Summary 发布或恢复私有 WMS | Publish or resume a private WMS
 // @Tags MapService
 // @Param id path string true "定义 ID | Definition ID"
 // @Success 200 {object} mapServiceDTO
@@ -96,6 +96,32 @@ func (h mapServiceHandler) Publish(c *gin.Context) {
 	c.JSON(http.StatusOK, h.dto(c, *row))
 }
 
+// @Summary 停用已发布的私有 WMS | Take a published private WMS offline
+// @Tags MapService
+// @Param id path string true "定义 ID | Definition ID"
+// @Success 200 {object} mapServiceDTO
+// @Failure 400,403,404,409,503 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.offline"]
+// @Router /maps/{id}/offline [post]
+func (h mapServiceHandler) Offline(c *gin.Context) {
+	tenant, user, ok := firstPartyUser(c)
+	if !ok {
+		mapError(c, service.ErrMapDenied)
+		return
+	}
+	id, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return
+	}
+	row, err := h.maps.Offline(c.Request.Context(), tenant, user, id)
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, h.dto(c, *row))
+}
+
 func (h mapServiceHandler) dto(c *gin.Context, item models.MapService) mapServiceDTO {
 	dto := mapServiceDTO{MapService: item}
 	if item.Published {
@@ -112,7 +138,7 @@ func (h mapServiceHandler) dto(c *gin.Context, item models.MapService) mapServic
 // @Param serviceName path string true "地图服务名 | Map service name"
 // @Param REQUEST query string true "WMS 操作 | WMS operation" Enums(GetCapabilities,GetMap)
 // @Success 200 {string} string "WMS XML 或 PNG | WMS XML or PNG"
-// @Failure 400,401,403,404,503 {object} map[string]string
+// @Failure 400,401,403,404,503 {object} map[string]string "停用的地图返回 HTTP 503 | An offline map returns HTTP 503"
 // @x-addp-auth-mode "authenticated"
 // @Router /wms/{serviceName} [get]
 func (h mapServiceHandler) WMS(c *gin.Context) {
@@ -254,6 +280,10 @@ func mapError(c *gin.Context, err error) {
 		status, key = http.StatusBadRequest, "service.map.invalid_name"
 	case errors.Is(err, service.ErrMapDefinition), errors.Is(err, iserver.ErrConfiguration):
 		status, key = http.StatusBadRequest, "service.map.invalid_definition"
+	case errors.Is(err, service.ErrMapOffline):
+		status, key = http.StatusServiceUnavailable, "service.map.offline"
+	case errors.Is(err, service.ErrMapDraft):
+		status, key = http.StatusConflict, "service.map.draft"
 	case errors.Is(err, service.ErrMapDenied):
 		status, key = http.StatusForbidden, i18n.MsgForbidden
 	case errors.Is(err, gorm.ErrRecordNotFound):

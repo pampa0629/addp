@@ -454,6 +454,21 @@ other = "Lines and raster require the same explicit two-dimensional projected CR
 [develop.workflow.operator_raster_line_sample_numeric]
 other = "Line sampling length, chainage or coordinates exceed finite Float64 range; nonzero distances and distinct chainages must remain representable"
 
+[develop.workflow.operator_raster_profile_unit]
+other = "DEM elevation profiles require elevation_unit metre, foot or us_survey_foot"
+
+[develop.workflow.operator_raster_profile_unit_conflict]
+other = "DEM band elevation unit is unknown or conflicts with elevation_unit"
+
+[develop.workflow.operator_raster_profile_scale]
+other = "DEM encoded scale/offset must be applied before terrain analysis"
+
+[develop.workflow.operator_raster_profile_complex]
+other = "DEM elevation profiles do not support complex elevation or alpha bands"
+
+[develop.workflow.operator_raster_profile_numeric]
+other = "DEM profile sampling and metre conversion require finite Float64 values without nonzero underflow to zero"
+
 [develop.workflow.operator_raster_idw_power]
 other = "IDW distance power must be the integer 1, 2 or 3, excluding booleans"
 
