@@ -655,3 +655,6 @@ other = "Enable and disable tenant format plugins"
 
 ["permissions.system.format_activation.update.description"]
 other = "Enable and disable tenant format plugins"
+
+[system.engine_access.trino_source_binding_stale]
+other = "A registered Trino source has changed"
