@@ -372,6 +372,7 @@ func newTransferCleanupTestDB(t *testing.T) *gorm.DB {
 		lease_until DATETIME NOT NULL,
 		heartbeat_at DATETIME,
 		fencing_token INTEGER,
+		claim_proof_hash TEXT,
 		claimed_at DATETIME,
 		created_at DATETIME,
 		updated_at DATETIME

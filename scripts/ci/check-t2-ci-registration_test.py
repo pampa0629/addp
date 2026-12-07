@@ -862,7 +862,6 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
         self.assertIn("needs.selection.outputs.common == 'true'", jobs["common-rustfs"])
-        self.assertIn("needs.selection.outputs.system == 'true'", jobs["system-iam-postgres-verification"])
         self.assertIn('ADDP_CI_BACKEND_SELECTION: "true"', selection)
         for output, arguments, consumer in (
             ("system", "--module system --t2-gate system-iam-postgres", "system-iam-postgres-verification"),
@@ -871,6 +870,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
             ("kafka", "--module common --t2-gate common-apache-kafka --isolated-plugin-inputs --runtime-engine-messages kafka", "common-apache-kafka"),
             ("doris_provider", "--module common --t2-gate common-doris-decimal --t2-inputs-only --runtime-engine-messages doris", "common-doris-decimal"),
+            ("gaussdb_provider", "--module common --t2-gate common-gaussdb --t2-inputs-only --runtime-engine-messages gaussdb postgresql", "common-gaussdb"),
             ("oceanbase_provider", "--module common --t2-gate common-oceanbase --t2-inputs-only --runtime-engine-messages oceanbase", "common-oceanbase"),
             ("opengauss_provider", "--module common --t2-gate common-opengauss --t2-inputs-only --runtime-engine-messages opengauss", "common-opengauss"),
         ):
@@ -878,9 +878,11 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 step = next(step for step in steps if f"\n        id: {output}\n" in step)
                 self.assertIn(f"\n        run: python3 scripts/ci/select-module-gate.py {arguments}\n", step)
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
-                self.assertIn(f"needs.selection.outputs.{output} == 'true'", jobs[consumer])
+                condition = "!= 'false'" if output == "system" else "== 'true'"
+                self.assertIn(f"needs.selection.outputs.{output} {condition}", jobs[consumer])
         self.assertNotIn("needs.selection.outputs.common", jobs["common-apache-kafka"])
         self.assertNotIn("needs.selection.outputs.transfer", jobs["common-apache-kafka"])
+        self.assertIn("\n    if: needs.selection.outputs.gaussdb_provider == 'true'\n", jobs["common-gaussdb"])
 
 
 class CommonPostgresExecutionSelectionTest(unittest.TestCase):
@@ -1658,6 +1660,26 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cleanup could not verify resources", result.stderr)
         self.assertNotIn("NEO4J_T2_CLEANUP zero_residuals", result.stdout)
+
+
+class NightlyWorkflowRegistrationTest(unittest.TestCase):
+    def test_ordinary_main_workflows_share_one_nightly_window(self) -> None:
+        workflows = SCRIPT.parents[2] / ".github/workflows"
+        expected = {
+            "platform-ci.yml": ["17 17 * * *"],
+            "release-and-t2-gates.yml": ["17 17 * * *"],
+            "online-t4-gates.yml": ["30 20 * * *"],
+            "online-mysql-platform.yml": [],
+            "vector-topology-capacity.yml": [],
+            "infra-minio-cache.yml": [],
+        }
+        for workflow, schedules in expected.items():
+            with self.subTest(workflow=workflow):
+                source = (workflows / workflow).read_text(encoding="utf-8")
+                events = re.search(r"(?m)^on:\n((?:^ +[^\n]+\n)+)", source)
+                self.assertIsNotNone(events)
+                actual = [cron.strip().strip("\"'") for cron in re.findall(r"(?m)^    - cron: (.+)$", events[1])]
+                self.assertEqual(schedules, actual)
 
 
 if __name__ == "__main__":

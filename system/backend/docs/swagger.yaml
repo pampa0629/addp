@@ -728,6 +728,16 @@ definitions:
       rule_version:
         type: integer
     type: object
+  client.CDCApplyClaim:
+    properties:
+      claim_proof:
+        type: string
+      execution_id:
+        type: string
+    required:
+    - claim_proof
+    - execution_id
+    type: object
   client.CDCCaptureSourceConnection:
     properties:
       connection_info:
@@ -839,6 +849,23 @@ definitions:
     properties:
       ready:
         type: boolean
+    type: object
+  client.CDCTargetConnection:
+    properties:
+      capabilities:
+        type: string
+      connection_info:
+        $ref: '#/definitions/github_com_addp_common_models.ConnectionInfo'
+      engine_id:
+        type: integer
+      engine_type:
+        type: string
+      engine_version:
+        type: integer
+      namespace:
+        type: string
+      table:
+        type: string
     type: object
   client.CleanupConnectionEngine:
     properties:
@@ -15893,6 +15920,69 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - system.engine_descriptor.read
+  /runtime/cdc-tasks/{id}/target-connection:
+    post:
+      consumes:
+      - application/json
+      description: 仅持续 Worker 调用。按实际领取的租约回查当前逐表批准和引擎版本 | Continuous Worker only. Check
+        the active claim, exact table approval and engine revision.
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 执行领取凭据 | Execution claim proof
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.CDCApplyClaim'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/client.CDCTargetConnection'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 发放已领取 CDC 执行的目标连接 | Issue the target connection of a claimed CDC execution
+      tags:
+      - 运行时控制面 | Runtime Control Plane
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.transfer_cdc_target_connection.read
   /runtime/cdc-tasks/{id}/target-prepare:
     post:
       consumes:

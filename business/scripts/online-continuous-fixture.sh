@@ -31,7 +31,7 @@ if [ "${ONLINE_SUITE:-}" = cleanup-native-effects ]; then
 fi
 guarded_pg_case=0
 case "${ADDP_ONLINE_CONTINUOUS_CASE:-}" in
-  pg-source-grant-expiry|pg-source-system-outage) guarded_pg_case=1 ;;
+  pg-source-grant-expiry|pg-source-system-outage|pg-source-grant-revocation) guarded_pg_case=1 ;;
 esac
 action=${1:-}
 if [[ "$action" == *-mysql || "$action" == verify-mysql-* || "$action" == emit-mysql-* ]]; then
@@ -106,7 +106,7 @@ root=Path(os.environ['ADDP_ONLINE_SECRET_DIR'])
 descriptors={
  'pg':{'name':'Hosted continuous PostgreSQL','description':'Disposable PostgreSQL CDC source and target','engine_type':'postgresql','engine_origin':'general','connection_info':{'host':os.environ['CONTINUOUS_PG_HOST'],'port':5432,'database':'continuous_fixture','user':'postgres','password':os.environ['POSTGRES_PASSWORD'],'sslmode':'disable'}},
 }
-if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') not in {'infra-broker-providers', 'infra-broker-graceful-stop', 'mysql-target', 'pg-source-grant-expiry', 'pg-source-system-outage'}:
+if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') not in {'infra-broker-providers', 'infra-broker-graceful-stop', 'mysql-target', 'pg-source-grant-expiry', 'pg-source-system-outage', 'pg-source-grant-revocation'}:
  descriptors['kafka']={'name':'Hosted business Kafka','description':'Disposable business Kafka continuous source','engine_type':'kafka','engine_origin':'general','connection_info':{'bootstrap_servers':os.environ['CONTINUOUS_KAFKA_BOOTSTRAP']}}
 for kind,value in descriptors.items():
  fd=os.open(root/f'continuous-{kind}.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)

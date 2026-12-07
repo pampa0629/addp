@@ -161,7 +161,7 @@ func runIntegrationDatabaseCDCToOracleTargetLifecycle(t *testing.T, sourceType s
 	task.ApplyIdentity = claim.Task.ApplyIdentity
 	runner := &DataSessionRunner{
 		ProtectionGate: allowSourceProtectionGate{},
-		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, WithCDCTargetWrite: repository.NewTaskRepository(infraDB).WithCDCTargetWrite, CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
+		Resolver:       resolver, States: stateRepo, Progress: leaseRepo, WithCDCTargetWrite: repository.NewTaskRepository(infraDB).WithCDCTargetWrite, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: captureRepo,
 		InfraKafkaConnection: cdcDataTransferKafkaConnection(), PollTimeout: 500 * time.Millisecond,
 		DiagnosticsInterval: time.Second,
 		GetPlugin: func(engineType string) (engineplugin.EnginePlugin, error) {

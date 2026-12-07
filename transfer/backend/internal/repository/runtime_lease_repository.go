@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +12,7 @@ import (
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/transfer/internal/models"
+	"github.com/addp/transfer/internal/planner"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -18,9 +21,15 @@ import (
 var ErrRuntimeLeaseLost = errors.New("continuous runtime lease lost")
 
 type RuntimeLeaseClaim struct {
-	Task      models.TransferTask
-	Execution commonExecution.TaskExecution
-	Lease     models.RuntimeLease
+	Task          models.TransferTask
+	Execution     commonExecution.TaskExecution
+	Lease         models.RuntimeLease
+	CDCClaimProof string `json:"-"`
+}
+
+func RuntimeClaimProofHash(proof string) string {
+	digest := sha256.Sum256([]byte(proof))
+	return hex.EncodeToString(digest[:])
 }
 
 type ContinuousProgress struct {
@@ -145,12 +154,19 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 			TaskID: taskID, ExecutionID: execution.ExecutionID, OwnerInstanceID: owner,
 			LeaseUntil: now.Add(duration), HeartbeatAt: now, FencingToken: token, ClaimedAt: claimedAt,
 		}
+		var proof string
+		if planner.IsDatabaseCDCTaskConfig(task.Config) {
+			proof = uuid.NewString()
+			hash := RuntimeClaimProofHash(proof)
+			lease.ClaimProofHash = &hash
+		}
 		if err == nil {
 			lease.ID = existing.ID
 			if err := tx.Model(&existing).Updates(map[string]interface{}{
 				"execution_id": lease.ExecutionID, "owner_instance_id": owner,
 				"lease_until": lease.LeaseUntil, "heartbeat_at": now,
 				"fencing_token": token, "claimed_at": claimedAt,
+				"claim_proof_hash": lease.ClaimProofHash,
 			}).Error; err != nil {
 				return err
 			}
@@ -176,7 +192,7 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 		if err := appendContinuousRuntimeEvent(tx, task, execution, lease, commonExecution.EventInput{Kind: "started"}, true); err != nil {
 			return err
 		}
-		claim = &RuntimeLeaseClaim{Task: task, Execution: execution, Lease: lease}
+		claim = &RuntimeLeaseClaim{Task: task, Execution: execution, Lease: lease, CDCClaimProof: proof}
 		claim.Execution.Status = commonExecution.ExecutionStatusRunning
 		claim.Execution.Metadata = metadata
 		return nil
