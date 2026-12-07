@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# ADDP_T2_INPUT_FILES=common/go.mod common/go.sum go.work go.work.sum common/contentio/ common/datatype/ common/engine/plugin/ common/engine/plugins/doris/ common/engine/plugins/objectstore/ common/engine/plugins/shared/ common/engine/plugins/shared/writetest/ common/engine/workflowaccess/ common/format/ common/format/mappers/mysql/ common/inference/ common/jsonmap/ common/middleware/i18n/ common/mimetype/ common/models/ common/query/ common/query/plan/ common/resourcetree/ common/resume/
 # common-doris-decimal-gate.sh - Verify Doris decimal and typed JSON writes against a disposable database.
 # ADDP_T2_HOSTED_ONLY=doris
 

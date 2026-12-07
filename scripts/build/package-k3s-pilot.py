@@ -40,7 +40,11 @@ def archive_identities(path: Path) -> dict[str, str]:
 def system_secret_keys(compose: str) -> list[str]:
     system = compose.split("\n  system-backend:\n", 1)[1].split("\n  system-frontend:", 1)[0]
     keys = set(re.findall(r"^      - ([A-Z0-9_]+_SERVICE_CLIENT_SECRET)=", system, re.M))
-    return sorted(keys - {"LOG_OBSERVER_SERVICE_CLIENT_SECRET", "PROMETHEUS_SERVICE_CLIENT_SECRET"})
+    return sorted(keys - {
+        "LOG_OBSERVER_SERVICE_CLIENT_SECRET",
+        "PROMETHEUS_SERVICE_CLIENT_SECRET",
+        "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET",
+    })
 
 
 def package(commit: str, destination: Path, infra_release: Path | None, builder_registry: str) -> None:

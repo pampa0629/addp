@@ -53,6 +53,11 @@ func PrepareDatabase(db *gorm.DB) error {
 					}
 				}
 			}
+			if !tx.Migrator().HasColumn(&models.RuntimeLease{}, "ClaimProofHash") {
+				if err := tx.Migrator().AddColumn(&models.RuntimeLease{}, "ClaimProofHash"); err != nil {
+					return fmt.Errorf("add CDC runtime claim proof column: %w", err)
+				}
+			}
 			if err := cleanup.PrepareMySQLResultTable(tx, "transfer"); err != nil {
 				return err
 			}

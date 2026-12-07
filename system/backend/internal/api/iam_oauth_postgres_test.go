@@ -143,6 +143,55 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	router.Use(runtime.OAuthFailureAudit)
 	router.POST("/api/v1/system/oauth/token", runtime.OAuthHandler.Token)
 
+	t.Run("continuous worker receives only the CDC target connection authority", func(t *testing.T) {
+		const worker = "addp-transfer-continuous-worker"
+		for _, machine := range []struct{ clientID, role string }{
+			{worker, "tenant.transfer_continuous_worker_runtime"}, {"addp-transfer", "tenant.transfer_runtime"},
+		} {
+			if err := db.Exec(`INSERT INTO system.tenant_memberships
+				(tenant_id,principal_id,status,source_type,joined_at,created_by_principal_id)
+				SELECT ?,id,'active','bootstrap',now(),id FROM system.service_principals WHERE name=?`, tenantID, machine.clientID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec(`INSERT INTO system.role_assignments
+				(principal_id,role_id,scope_type,tenant_id,status,valid_from,source_type,grant_reason)
+				SELECT s.id,r.id,'tenant',?,'active',now(),'bootstrap','test runtime'
+				FROM system.service_principals s JOIN system.roles r ON r.role_key=? AND r.tenant_id IS NULL
+				WHERE s.name=?`, tenantID, machine.role, machine.clientID).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		tokenFor := func(name string) string {
+			return decodeIAMAccessToken(t, performIAMOAuthClientCredentialsFormRequest(t, router, name, secrets[name],
+				url.Values{"tenant_id": {strconv.FormatInt(tenantID, 10)}}))
+		}
+		workerToken := tokenFor(worker)
+		workerActor, err := runtime.AuthContextService.ResolveAccessToken(ctx, workerToken)
+		if err != nil || len(workerActor.Authorization.RoleAssignments) != 1 ||
+			!slices.Equal(workerActor.Authorization.RoleAssignments[0].Permissions, []string{"system.transfer_cdc_target_connection.read"}) {
+			t.Fatalf("unexpected continuous worker authority: %v", err)
+		}
+		product := SetupRouter(db, testIAMRuntimeConfig(), fixtureRouterRedis(t), service.NewModuleRegistryService(repository.NewModuleRegistryRepository(db)))
+		for _, c := range []struct {
+			token, path string
+			status      int
+		}{
+			{workerToken, "target-connection", http.StatusServiceUnavailable}, // The test has no external Transfer owner.
+			{tokenFor("addp-transfer"), "target-connection", http.StatusForbidden},
+			{workerToken, "target-prepare", http.StatusForbidden},
+		} {
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/system/runtime/cdc-tasks/17/"+c.path,
+				strings.NewReader(`{"execution_id":"9d1e190a-283f-4fb2-8373-83741fe2d0e3","claim_proof":"41f9a93f-1616-4eca-9d11-41f414affc16"}`))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer "+c.token)
+			w := httptest.NewRecorder()
+			product.ServeHTTP(w, request)
+			if w.Code != c.status {
+				t.Fatalf("%s: status=%d want=%d", c.path, w.Code, c.status)
+			}
+		}
+	})
+
 	observerSecret := "node-138-observer-test-credential-0123456789"
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := provisioner.ProvisionLogObserver(ctx, "node-138", observerSecret); err != nil {
@@ -677,38 +726,39 @@ func performIAMOAuthClientCredentialsFormRequest(t *testing.T, router http.Handl
 
 func testBuiltinServiceClientSecrets(prefix string) map[string]string {
 	return map[string]string{
-		"addp-system":       "",
-		"addp-jupyter":      "",
-		"addp-supermap":     "",
-		"addp-agent":        prefix + "-agent-0123456789abcdef0123456789abcdef",
-		"addp-asset":        prefix + "-asset-0123456789abcdef0123456789abcdef",
-		"addp-catalog":      prefix + "-catalog-0123456789abcdef0123456789abcdef",
-		"addp-workbench":    prefix + "-workbench-0123456789abcdef0123456789abcdef",
-		"addp-copilot":      prefix + "-copilot-0123456789abcdef0123456789abcdef",
-		"addp-ontology":     prefix + "-ontology-0123456789abcdef0123456789abcdef",
-		"addp-develop":      prefix + "-develop-0123456789abcdef0123456789abcdef",
-		"addp-document":     prefix + "-document-0123456789abcdef0123456789abcdef",
-		"addp-duckdb":       prefix + "-duckdb-0123456789abcdef0123456789abcdef",
-		"addp-gateway":      prefix + "-gateway-0123456789abcdef0123456789abcdef",
-		"addp-graph":        prefix + "-graph-0123456789abcdef0123456789abcdef",
-		"addp-geopython":    prefix + "-geopython-0123456789abcdef0123456789abcdef",
-		"addp-manager":      prefix + "-manager-0123456789abcdef0123456789abcdef",
-		"addp-inference":    prefix + "-inference-0123456789abcdef0123456789abcdef",
-		"addp-meta":         prefix + "-meta-0123456789abcdef0123456789abcdef",
-		"addp-model":        prefix + "-model-0123456789abcdef0123456789abcdef",
-		"addp-model3d":      prefix + "-model3d-0123456789abcdef0123456789abcdef",
-		"addp-monitor":      prefix + "-monitor-0123456789abcdef0123456789abcdef",
-		"addp-prometheus":   "",
-		"addp-log-observer": prefix + "-log-observer-0123456789abcdef0123456789",
-		"addp-orchestrator": prefix + "-orchestrator-0123456789abcdef0123456789abcdef",
-		"addp-portal":       prefix + "-portal-0123456789abcdef0123456789abcdef",
-		"addp-quality":      prefix + "-quality-0123456789abcdef0123456789abcdef",
-		"addp-security":     prefix + "-security-0123456789abcdef0123456789abcdef",
-		"addp-pointcloud":   prefix + "-pointcloud-0123456789abcdef0123456789abcdef",
-		"addp-service":      prefix + "-service-0123456789abcdef0123456789abcdef",
-		"addp-standard":     prefix + "-standard-0123456789abcdef0123456789abcdef",
-		"addp-spark":        prefix + "-spark-0123456789abcdef0123456789abcdef",
-		"addp-transfer":     prefix + "-transfer-0123456789abcdef0123456789abcdef",
+		"addp-system":                     "",
+		"addp-jupyter":                    "",
+		"addp-supermap":                   "",
+		"addp-agent":                      prefix + "-agent-0123456789abcdef0123456789abcdef",
+		"addp-asset":                      prefix + "-asset-0123456789abcdef0123456789abcdef",
+		"addp-catalog":                    prefix + "-catalog-0123456789abcdef0123456789abcdef",
+		"addp-workbench":                  prefix + "-workbench-0123456789abcdef0123456789abcdef",
+		"addp-copilot":                    prefix + "-copilot-0123456789abcdef0123456789abcdef",
+		"addp-ontology":                   prefix + "-ontology-0123456789abcdef0123456789abcdef",
+		"addp-develop":                    prefix + "-develop-0123456789abcdef0123456789abcdef",
+		"addp-document":                   prefix + "-document-0123456789abcdef0123456789abcdef",
+		"addp-duckdb":                     prefix + "-duckdb-0123456789abcdef0123456789abcdef",
+		"addp-gateway":                    prefix + "-gateway-0123456789abcdef0123456789abcdef",
+		"addp-graph":                      prefix + "-graph-0123456789abcdef0123456789abcdef",
+		"addp-geopython":                  prefix + "-geopython-0123456789abcdef0123456789abcdef",
+		"addp-manager":                    prefix + "-manager-0123456789abcdef0123456789abcdef",
+		"addp-inference":                  prefix + "-inference-0123456789abcdef0123456789abcdef",
+		"addp-meta":                       prefix + "-meta-0123456789abcdef0123456789abcdef",
+		"addp-model":                      prefix + "-model-0123456789abcdef0123456789abcdef",
+		"addp-model3d":                    prefix + "-model3d-0123456789abcdef0123456789abcdef",
+		"addp-monitor":                    prefix + "-monitor-0123456789abcdef0123456789abcdef",
+		"addp-prometheus":                 "",
+		"addp-log-observer":               prefix + "-log-observer-0123456789abcdef0123456789",
+		"addp-orchestrator":               prefix + "-orchestrator-0123456789abcdef0123456789abcdef",
+		"addp-portal":                     prefix + "-portal-0123456789abcdef0123456789abcdef",
+		"addp-quality":                    prefix + "-quality-0123456789abcdef0123456789abcdef",
+		"addp-security":                   prefix + "-security-0123456789abcdef0123456789abcdef",
+		"addp-pointcloud":                 prefix + "-pointcloud-0123456789abcdef0123456789abcdef",
+		"addp-service":                    prefix + "-service-0123456789abcdef0123456789abcdef",
+		"addp-standard":                   prefix + "-standard-0123456789abcdef0123456789abcdef",
+		"addp-spark":                      prefix + "-spark-0123456789abcdef0123456789abcdef",
+		"addp-transfer":                   prefix + "-transfer-0123456789abcdef0123456789abcdef",
+		"addp-transfer-continuous-worker": prefix + "-cdc-worker-0123456789abcdef0123456789",
 	}
 }
 

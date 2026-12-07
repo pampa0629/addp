@@ -11,6 +11,11 @@ func ShouldUpdateTable(existingItem *models.MetaItem, tableInfo datatype.TableIn
 	if existingItem == nil {
 		return true
 	}
+	wasDataset := commonJSON.String(existingItem.Attributes, "type_info.table.native", "scope_format") == datatype.NativeDatasetScope
+	isDataset := tableInfo.Native["scope_format"] == datatype.NativeDatasetScope
+	if wasDataset != isDataset || (isDataset && commonJSON.String(existingItem.Attributes, "item", "layout") != "whole") {
+		return true
+	}
 	if tableInfo.UpdatedAt != nil && existingItem.DataUpdatedAt != nil {
 		return tableInfo.UpdatedAt.After(*existingItem.DataUpdatedAt)
 	}

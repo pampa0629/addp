@@ -218,3 +218,22 @@ func TestIndependentReadGrantRequiresLiveIcebergUUID(t *testing.T) {
 		}
 	}
 }
+
+func TestIndependentGrantRequiresCurrentDatasetShape(t *testing.T) {
+	tenant := uint(7)
+	engine := &models.Engine{ID: 3, TenantID: &tenant, EngineType: "postgresql", Version: 21, LifecycleState: models.EngineLifecycleActive}
+	path := plugin.TabularItemPath(3, "schema", "survey", "roads")
+	table := &datatype.TableInfo{Kind: "table"}
+	verifier := &IndependentGrantTargetVerifier{engines: independentEngineLookup{engine: engine}, resolve: func(context.Context, *models.Engine, plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+		return &plugin.EngineCatalogEntry{Path: path, Role: "leaf", Kind: "table", Term: "table", Table: table}, nil
+	}}
+	for _, live := range []string{"", datatype.NativeDatasetScope} {
+		table.Native = map[string]any{"scope_format": live}
+		for _, requested := range []string{"", datatype.NativeDatasetScope} {
+			version, err := verifier.VerifyIndependentReadTarget(t.Context(), int64(tenant), path, engineaccess.IndependentReadIdentity{ScopeFormat: requested})
+			if live == requested && (err != nil || version != engine.Version) || live != requested && !errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged) {
+				t.Fatalf("live=%q requested=%q version=%d err=%v", live, requested, version, err)
+			}
+		}
+	}
+}

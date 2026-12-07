@@ -111,6 +111,21 @@ func (s *Service) GetMetadataRefreshScope(ctx context.Context, credential string
 	return current, current.Validate()
 }
 
+// matchesMetadataRefreshEngine keeps the catalog coordinate bound to its
+// engine. MinIO is enabled only for managed manual scans.
+func matchesMetadataRefreshEngine(engineType string, query shared.MetadataRefreshQuery) bool {
+	switch engineType {
+	case "postgresql":
+		return query.Target.Segments[0].Term == plugin.EngineCatalogTermServer
+	case "nfs":
+		return query.Target.Segments[0].Term == plugin.EngineCatalogTermRoot
+	case "minio":
+		return query.Kind == "engine" && query.Target.Segments[0].Term == plugin.EngineCatalogTermService
+	default:
+		return false
+	}
+}
+
 // Explicit centralized manual scans consume engine administration authority,
 // independently from data visibility. They can bootstrap an unscanned engine.
 func (s *Service) getManagedManualScanScope(ctx context.Context, credential string, query shared.MetadataRefreshQuery) (*shared.MetadataRefreshScope, error) {
@@ -154,7 +169,7 @@ func (s *Service) getManagedManualScanScope(ctx context.Context, credential stri
 		if err != nil {
 			return err
 		}
-		if engine.Version <= 0 || (engine.EngineType != "postgresql" && engine.EngineType != "nfs") || (engine.EngineType == "postgresql") != (query.Target.Segments[0].Term == "server") {
+		if engine.Version <= 0 || !matchesMetadataRefreshEngine(engine.EngineType, query) {
 			return commonapi.ErrForbidden
 		}
 		now, err := tx.wallClock(ctx)
@@ -211,8 +226,7 @@ func (s *Service) readMetadataRefreshScope(ctx context.Context, credential strin
 		if err != nil {
 			return err
 		}
-		if engine == nil || engine.Version <= 0 || engine.LifecycleState != "active" || engine.DeletedAt != nil || (engine.EngineType != "postgresql" && engine.EngineType != "nfs") ||
-			(engine.EngineType == "postgresql") != (query.Target.Segments[0].Term == "server") {
+		if engine == nil || engine.Version <= 0 || engine.LifecycleState != "active" || engine.DeletedAt != nil || !matchesMetadataRefreshEngine(engine.EngineType, query) {
 			return commonapi.ErrForbidden
 		}
 		ranges, err := tx.metadataRefreshRanges(ctx, tenant, userProvenance{PrincipalID: principal, MembershipID: member, AuthorizationVersion: version}, query)
