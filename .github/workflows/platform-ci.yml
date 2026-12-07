@@ -1156,64 +1156,6 @@ jobs:
           selected: ${{ steps.selection.outputs.run }}
           status: ${{ job.status }}
 
-  model-frontend:
-    name: Model frontend (unit, E2E, build)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Select Model frontend gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module model --frontend
-
-      - name: Prepare Model frontend environment
-        if: steps.selection.outputs.run == 'true'
-        uses: ./.github/actions/prepare-frontend-gate
-        with:
-          frontend-directory: model/frontend
-
-      - name: Install Chromium for Playwright
-        if: steps.selection.outputs.run == 'true'
-        working-directory: model/frontend
-        run: npx playwright install --with-deps chromium
-
-      - name: Run Model frontend gate
-        if: steps.selection.outputs.run == 'true'
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: make test-model-frontend
-
-      - name: Upload Model browser failure evidence
-        if: failure() && steps.selection.outputs.run == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: model-browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/addp-model-playwright-results-*/
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Report skipped Model frontend gate
-        if: steps.selection.outputs.run != 'true'
-        run: echo "Model frontend gate did not run because no registered path changed."
-
-      - name: Summarize Model frontend gate
-        if: always()
-        uses: ./.github/actions/ci-gate-summary
-        with:
-          gate: Model frontend
-          selected: ${{ steps.selection.outputs.run }}
-          status: ${{ job.status }}
-
   frontend-deterministic:
     name: ${{ matrix.name }} frontend (test, build)
     needs: frontend-ci-registration
