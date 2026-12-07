@@ -2,8 +2,14 @@ package postgresql_test
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,6 +123,57 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 		}
 	}
 	check(main, true, true)
+	change(`ALTER TABLE sdx.smregister ADD COLUMN smdatasetname text;
+ UPDATE sdx.smregister SET smdatasetname='NetworkItem' WHERE smdatasetid=1;
+ CREATE SEQUENCE sdx.sm_seq_fieldinfo;
+ GRANT SELECT ON SEQUENCE sdx.sm_seq_fieldinfo TO "` + role + `"`)
+	var opens atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/operators/table.read_close/invoke" {
+			fmt.Fprint(w, `{"status":"success"}`)
+			return
+		}
+		var req struct {
+			Params struct {
+				Table   string
+				Network map[string]any
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Params.Table != "NetworkItem" || req.Params.Network["child_table"] != "Vertices" || req.Params.Network["part"] != "nodes" ||
+			req.Params.Network["offset"] != float64(20) {
+			t.Error("missing live registration")
+		}
+		opens.Add(1)
+		fmt.Fprint(w, `{"status":"success","session_id":"network-test","fields":[{"name":"shape","type":"geometry"}],"spatial":{"primary_geometry_column":"shape"}}`)
+	}))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	port, _ := strconv.Atoi(u.Port())
+	reader, err := supermap.NewSDXPostgreSQLTableProvider(plugin.NewHTTPWorkflowRuntimeProvider("supermap_workflow", "SuperMap Workflow"), plugin.ConnectionInfo{"host": u.Hostname(), "port": port, "protocol": "http"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, _, err := reader.OpenNetworkPart(ctx, info, main, "nodes", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = session.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(target plugin.EngineCatalogPath, part string) {
+		t.Helper()
+		if _, _, err := reader.OpenNetworkPart(ctx, info, target, part, 0); err == nil || opens.Load() != 1 {
+			t.Fatalf("unexpected SDK open for %s %s", target.StringPath(), part)
+		}
+	}
+	refuse(child, "nodes")
+	refuse(main, "vertices")
+	change(`GRANT CREATE ON SCHEMA sdx TO "` + role + `"`)
+	refuse(main, "edges")
+	change(`REVOKE CREATE ON SCHEMA sdx FROM "` + role + `"; GRANT UPDATE ON sdx.vertices TO "` + role + `"`)
+	refuse(main, "nodes")
+	change(`REVOKE UPDATE ON sdx.vertices FROM "` + role + `"`)
 	change(`ALTER TABLE sdx.vertices RENAME TO vertices_detached;
         CREATE VIEW sdx.vertices AS SELECT 1 AS id;
         GRANT SELECT ON sdx.vertices TO "` + role + `"`)

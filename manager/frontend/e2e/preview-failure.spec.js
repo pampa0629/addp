@@ -176,3 +176,34 @@ for (const locale of ['zh-cn', 'en']) for (const [boundary, leave] of [['create'
     }
   })
 }
+
+for (const locale of ['zh-cn', 'en']) {
+  test(`network parts keep the logical item and clear denied rows in ${locale}`, async ({ page }) => {
+    await installBackend(page, locale, 200)
+    const locator = itemLocator('first')
+    const selections = []
+    await page.route('**/manager/preview?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      const part = params.get('dataset_part')
+      selections.push([params.get('locator'), part, params.get('child_name'), params.get('page')])
+      if (part === 'edges') return json(route, { error: 'denied' }, 403)
+      return json(route, {
+        preview_type: 'table',
+        data: {
+          mode: 'table', dataset_part: part || 'edges', columns: ['id'],
+          rows: [{ id: part === 'nodes' ? 'node-result' : 'edge-result' }], page: 1, page_size: 20, total: 1
+        }
+      })
+    })
+    await page.goto(`/data-explorer?locator=${encodeURIComponent(locator)}`)
+    await expect(page.getByRole('cell', { name: 'edge-result' })).toBeVisible()
+    await page.getByText(locale === 'zh-cn' ? '结点' : 'Nodes', { exact: true }).click()
+    await expect(page.getByRole('cell', { name: 'node-result' })).toBeVisible()
+    await page.getByText(locale === 'zh-cn' ? '弧段' : 'Edges', { exact: true }).click()
+    await expect(page.getByTestId('preview-failure')).toContainText(
+      locale === 'zh-cn' ? '无权读取此数据项' : 'No permission to read this data item'
+    )
+    await expect(page.getByText('node-result')).toHaveCount(0)
+    expect(selections).toEqual([null, 'nodes', 'edges'].map(part => [locator, part, null, '1']))
+  })
+}
