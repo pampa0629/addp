@@ -1132,6 +1132,7 @@ jobs:
       - name: Select Agent offline evaluation gate
         id: selection
         env:
+          ADDP_CI_BACKEND_SELECTION: "true"
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
@@ -1193,6 +1194,7 @@ jobs:
       - name: Select Copilot backend gate
         id: selection
         env:
+          ADDP_CI_BACKEND_SELECTION: "true"
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
@@ -1246,7 +1248,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module model
+        run: python3 scripts/ci/select-module-gate.py --module model --frontend
 
       - name: Prepare Model frontend environment
         if: steps.selection.outputs.run == 'true'
