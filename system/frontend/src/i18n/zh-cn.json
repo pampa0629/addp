@@ -800,6 +800,8 @@
           "develop_query_read_check": "Develop 查询来源读取核验",
           "engine_access_deny": "源读取拒绝规则",
           "engine_access_delegation": "引擎授权管理委派",
+          "format_activation": "格式插件启用",
+          "format_release": "格式插件发布",
           "engine_descriptor": "引擎描述",
           "transfer_cdc_target": "Transfer CDC 目标",
           "transfer_cdc_target_connection": "已领取 Transfer CDC 任务的目标连接",

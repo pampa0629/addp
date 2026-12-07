@@ -14,7 +14,7 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 
 Platform 在前端登记作业中按 PR 差异生成矩阵，所有模块前端（含 Model、Quality）统一在申请 Runner 前选择，保留各自的 Make 入口、浏览器夹具和运行预算。专用 Online T4 工作流及 Transfer 内部 CDC 捕获实现由对应的后端与在线验收入口验证，单独改动时无需启动前端矩阵。实际改变前端或共享前端输入时仍选择对应消费者，手工及夜间运行覆盖完整矩阵。
 
-`make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含 `docs/plan/`、`docs/spec/testing/scenarios/` 或 `docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
+`make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含根 `AGENTS.md` 或 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。根 `AGENTS.md` 记录人工及开发代理的协作约定，现有产品、构建和测试入口不读取其正文；如新增实际消费者，须同步调整影响选择。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。任何其他路径参与变更时使用原平台和 Owner 门禁。技术栈、内置格式、书稿等由程序或测试消费的文档，以及手工／定时运行，继续进入完整平台门禁。路径判定考虑重命名前后两端。
 
 ### 独立作业与构建登记
 

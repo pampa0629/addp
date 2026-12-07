@@ -65,6 +65,24 @@ func Resolve(ctx context.Context, runtimeClient RuntimeDescriptorClient, engine 
 	return supermapworkflow.NewSDXPostgreSQLTableProvider(workflowRuntime, plugin.ConnectionInfo(runtimeEngine.ConnectionInfo))
 }
 
+// ResolveCatalogPath keeps a live authorization lookup on the same instance
+// provider as discovery, without requiring a workspace runtime for other paths.
+func ResolveCatalogPath(ctx context.Context, runtimeClient RuntimeDescriptorClient, engine *models.Engine, path plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+	if len(path.Segments) != 3 || path.Segments[1].Term != plugin.EngineCatalogTermSchema || path.Segments[2].Term != plugin.EngineCatalogTermTable ||
+		!IsSuperMapSDXPostgreSQLTable(engine, path.Segments[1].Name, path.Segments[2].Name) {
+		return dbbridge.ResolveEngineCatalogPath(ctx, engine, path)
+	}
+	provider, err := Resolve(ctx, runtimeClient, engine)
+	if err != nil {
+		return nil, err
+	}
+	catalog, ok := provider.(plugin.EngineCatalogProvider)
+	if !ok {
+		return nil, fmt.Errorf("engine %d has no instance catalog provider", engine.ID)
+	}
+	return catalog.ResolvePath(plugin.WithPoolEngineVersion(ctx, engine.ID, engine.Version), plugin.ConnectionInfo(engine.ConnectionInfo), path)
+}
+
 // IsSuperMapSDXPostgreSQL reports whether an Engine Instance declares the
 // SuperMap SDX+ for PostgreSQL workspace. It is used to keep PostgreSQL/PostGIS
 // SQL paths from accidentally opening SuperMap private geometry blobs.

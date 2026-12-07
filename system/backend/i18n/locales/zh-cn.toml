@@ -643,3 +643,15 @@ other = "当前 CDC 源表授权已失效或任务绑定已变化"
 
 [system.cdc_source.unavailable]
 other = "暂时无法核验 CDC 源表授权"
+
+["permissions.system.format_release.update.name"]
+other = "核准与撤回格式插件发布"
+
+["permissions.system.format_release.update.description"]
+other = "核准与撤回格式插件发布"
+
+["permissions.system.format_activation.update.name"]
+other = "启用与停用本租户格式插件"
+
+["permissions.system.format_activation.update.description"]
+other = "启用与停用本租户格式插件"

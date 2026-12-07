@@ -228,7 +228,7 @@ func TestIntegrationPostgresManagerPreviewPreparedPageReadSet(t *testing.T) {
 			}
 			info["pool_max_open_conns"], info["pool_max_idle_conns"] = index+1, 0
 			engine := &models.Engine{ID: engineID, EngineType: "postgresql", Version: int64(index + 1), ConnectionInfo: map[string]interface{}(info)}
-			req, err := resolver.buildProviderRequest(ctx, &PreviewResolverRequest{
+			req, err := resolver.buildProviderRequest(&PreviewResolverRequest{
 				Locator: locator, Engine: engine, ItemType: "table",
 				Pagination: &Pagination{Page: index + 1, PageSize: 1},
 			})

@@ -35,7 +35,7 @@ func (r *PreviewResolver) OpenFlatGeobufFeatureReader(
 	if req.IsMinIOParquetDataset() {
 		return nil, ErrEngineAccessDenied
 	}
-	providerReq, err := r.buildProviderRequest(ctx, req)
+	providerReq, err := r.buildProviderRequest(req)
 	if err != nil {
 		return nil, err
 	}
