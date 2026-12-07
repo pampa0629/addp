@@ -220,6 +220,82 @@ def validate_registration(repository: Path) -> list[str]:
             )
 
     selection_job = workflow_job(workflow, "selection")
+    selection_when = re.search(r"(?m)^    if: (.+)$", selection_job)
+    selection_guard = selection_job.partition("      - name: Validate required gate selections\n")[2]
+    if not all(fragment in selection_guard for fragment in (
+        "ADDP_CI_CLI_SELECTED: ${{ steps.cli.outputs.run }}",
+        "ADDP_CI_IAM_SELECTED: ${{ steps.system.outputs.run }}",
+        'for selected in "$ADDP_CI_CLI_SELECTED" "$ADDP_CI_IAM_SELECTED"; do',
+        'if [[ "$selected" != true && "$selected" != false ]]; then',
+        "exit 1",
+    )) or re.search(r"(?m)^        (?:if|continue-on-error):", selection_guard):
+        errors.append("selection must reject missing or invalid required gate outputs")
+    for job_id, gate_name, owner, evidence in (
+        ("cli-product-macos", "CLI product gate (macOS Keychain)", "cli", (
+            ("verify-wheel", "run: make test-release RELEASE_SUITE=common-python-cli"),
+            ("archive-wheel", "uses: actions/upload-artifact@"),
+        )),
+        ("system-iam-postgres", "System IAM gate (PostgreSQL 15)", "system", (
+            ("verify-iam", "run: make test-system-iam-postgres"),
+            ("verify-native-database", "run: make test-dev-platform-database"),
+        )),
+    ):
+        verification = f"{job_id}-verification"
+        job = workflow_job(workflow, verification)
+        header, _, steps = job.partition("    steps:\n")
+        condition = re.search(r"(?m)^    if: >-\n((?:^ {6}[^\n]+\n)+)", header)
+        expected = (
+            f"always() && ({selection_when[1] if selection_when else ''}) "
+            "&& (cancelled() || startsWith(github.ref, 'refs/tags/v') || "
+            f"needs.selection.result != 'success' || needs.selection.outputs.{owner} != 'false')"
+        )
+        if (
+            f"    name: {gate_name}\n" not in header
+            or workflow.count(f"    name: {gate_name}\n") != 1
+            or workflow_job(workflow, job_id)
+            or "    needs: selection\n" not in header
+            or not selection_when or not condition or " ".join(condition[1].split()) != expected
+        ):
+            errors.append(f"required check {job_id} must use the actual verification job and bypass only known non-selection")
+
+        parts = re.split(r"(?m)^      - ", steps)[1:]
+        first = parts[0] if parts else ""
+        report = next((step for step in parts if step.startswith("name: Require verification evidence\n")), "")
+        selected = "ADDP_CI_SELECTED: ${{ needs.selection.outputs." + owner + " }}"
+        selection = "ADDP_CI_SELECTION_RESULT: ${{ needs.selection.result }}"
+        outcomes = " && ".join(f"steps.{step_id}.outcome == 'success'" for step_id, _ in evidence)
+        result = "ADDP_CI_VERIFICATION_RESULT: ${{ job.status == 'cancelled' && 'cancelled' || (" + outcomes + ") && 'success' || 'failure' }}"
+        if (
+            not first.startswith("name: Require successful selection\n        if: always()\n")
+            or not all(fragment in first for fragment in (
+                selected, selection, "ADDP_CI_JOB_STATUS: ${{ job.status }}",
+                'if [[ "$ADDP_CI_JOB_STATUS" != success || "$ADDP_CI_SELECTION_RESULT" != success || "$ADDP_CI_SELECTED" != true ]]; then',
+                "exit 1",
+            ))
+            or not report.startswith("name: Require verification evidence\n        if: always()\n")
+            or not all(fragment in report for fragment in (
+                selected, selection, result, "bash scripts/ci/report-selected-gate.sh",
+                '"$ADDP_CI_SELECTED" "$ADDP_CI_SELECTION_RESULT" "$ADDP_CI_VERIFICATION_RESULT"',
+            ))
+            or re.search(r"(?m)^ +continue-on-error:", job)
+        ):
+            errors.append(f"required check {job_id} must fail on invalid selection or missing verification evidence in its own job")
+        for step_id, command in evidence:
+            test_step = next((step for step in parts if f"        id: {step_id}\n" in step), "")
+            if command not in test_step or re.search(r"(?m)^        if:", test_step):
+                errors.append(f"required check {job_id} must actually execute {step_id}")
+
+    release = workflow_job(workflow, "release-cli")
+    if (
+        "    if: startsWith(github.ref, 'refs/tags/v')\n" not in release
+        or not re.search(
+            r"(?m)^    needs:\n      - selection\n      - cli-product-macos-verification\n"
+            r"      - cli-release-eligibility\n      - system-iam-postgres-verification\n",
+            release,
+        )
+    ):
+        errors.append("CLI tag publication must wait for eligibility and both actual verification jobs")
+
     cli_selection = re.search(
         r"(?ms)^      - name: Select CLI product gate\n(?P<step>.*?)(?=^      - |\Z)",
         selection_job,

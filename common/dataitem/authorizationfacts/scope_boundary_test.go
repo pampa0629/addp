@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/models"
 )
@@ -97,5 +98,47 @@ func TestWholeParquetTableBinding(t *testing.T) {
 	}
 	if err := (&ScopeBoundary{Format: "filegdb", RuleVersion: 1, Root: root}).Validate(42); err == nil {
 		t.Fatal("object prefix accepted as FileGDB")
+	}
+}
+
+func TestNativeDatasetScopeIsNotASingleTable(t *testing.T) {
+	root := plugin.TabularItemPath(23, "schema", "survey", "routes")
+	single, err := NativeCandidateBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := AuthorizationFacts{SchemaVersion: AuthorizationFactsSchemaV1, EngineID: 23, ItemType: "table", FullName: "survey.routes",
+		ItemFingerprint: single.ItemFingerprint, ObservedAt: time.Now(), BasisState: AuthorizationBasisComplete,
+		Boundary: &AuthorizationBoundary{Layout: "whole", Scope: &ScopeBoundary{Format: datatype.NativeDatasetScope, RuleVersion: 1, Root: root}}}
+	hash, err := f.ComputeBoundaryHash()
+	if err != nil || hash == single.BoundaryHash {
+		t.Fatalf("dataset boundary: %s, %v", hash, err)
+	}
+	f.BoundaryHash = &hash
+	b, err := f.ProvePrimaryTarget(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(b)
+	var got Binding
+	if err != nil || json.Unmarshal(raw, &got) != nil || got.Validate() != nil || got.Scope == nil || got.BoundaryHash != hash {
+		t.Fatalf("invalid whole binding %s: %v", raw, err)
+	}
+	if _, err := f.ProveNativeTarget(root); err == nil {
+		t.Fatal("dataset used as ordinary table")
+	}
+	if _, err := f.ProvePrimaryTarget(plugin.TabularItemPath(23, "schema", "survey", "points")); err == nil {
+		t.Fatal("independent access to a member")
+	}
+	b.BoundaryHash = single.BoundaryHash
+	single.BoundaryHash = hash
+	if b.Validate() == nil || single.Validate() == nil {
+		t.Fatal("accepted exchanged digests")
+	}
+	for _, path := range []plugin.EngineCatalogPath{plugin.TabularItemPath(23, "database", "survey", "routes"), plugin.TabularItemPath(24, "schema", "survey", "routes"), plugin.FileDirectoryPath(23, "test.gdb"), plugin.ObjectDirectoryPath(23, "b", "routes")} {
+		scope := ScopeBoundary{Format: datatype.NativeDatasetScope, RuleVersion: 1, Root: path}
+		if scope.Validate(23) == nil {
+			t.Fatalf("accepted invalid root %+v", path)
+		}
 	}
 }
