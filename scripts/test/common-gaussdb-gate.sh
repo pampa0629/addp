@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_HOSTED_ONLY=gaussdb
 # Verified-media disposable docker run / docker rm lifecycle is delegated to the shared Business fixture.
-# ADDP_T2_INPUT_FILES=business/gaussdb/ business/scripts/online-gaussdb-consumer-fixture.py scripts/lib/gaussdb-official-media.sh common/engine/plugins/gaussdb/
+# ADDP_T2_INPUT_FILES=business/gaussdb/ business/scripts/online-gaussdb-consumer-fixture.py scripts/lib/gaussdb-official-media.sh common/go.mod common/go.sum common/api/ common/contentio/ common/datatype/ common/engine/plugin/ common/engine/plugins/gaussdb/ common/engine/plugins/objectstore/ common/engine/plugins/postgresql/ common/engine/plugins/shared/ common/engine/workflowaccess/ common/format/ common/inference/ common/jsonmap/ common/logger/ common/middleware/i18n/ common/mimetype/ common/models/ common/query/ common/resourcetree/ common/resume/
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 export ADDP_GAUSSDB_FIXTURE_DIR

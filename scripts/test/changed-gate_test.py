@@ -406,6 +406,14 @@ class ChangedGateTest(unittest.TestCase):
             MODULE.affected_modules(self.repository, ["common-frontend/basic/index.js"]),
         )
 
+    def test_frontend_uses_the_actual_backend_translation_consumer(self) -> None:
+        inputs = ["common/middleware/i18n/locales/en.toml", "common/engine/plugins/geoserver/plugin.go"]
+        self.assertEqual(["develop"], MODULE.affected_modules(SCRIPT.parents[2], inputs, frontend=True))
+        self.assertEqual([], MODULE.affected_modules(
+            SCRIPT.parents[2], ["scripts/test/module-platform-deployment.sh"], frontend=True))
+        self.assertIn("service", MODULE.affected_modules(
+            SCRIPT.parents[2], ["scripts/test/module-platform-deployment.sh"]))
+
     def test_service_frontend_changes_include_console_query_editor_gate(self) -> None:
         for name in ("console", "service"):
             path = self.repository / name / "frontend" / "package.json"
