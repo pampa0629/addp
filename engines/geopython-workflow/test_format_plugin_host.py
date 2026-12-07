@@ -1,0 +1,80 @@
+import json
+from threading import Thread
+
+from flask import Flask, Response, jsonify, request
+import pytest
+from werkzeug.serving import make_server
+
+from format_plugin_host import FormatPluginHost
+
+
+@pytest.fixture
+def serve():
+    servers = []
+
+    def start(app):
+        server = make_server("127.0.0.1", 0, app, threaded=True)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        servers.append((server, thread))
+        return f"http://127.0.0.1:{server.server_port}"
+
+    yield start
+    for server, thread in servers:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_geo_host_forwards_only_bound_release_and_authorized_bytes(serve, tmp_path, monkeypatch):
+    plugin = Flask("independent-reader")
+    calls = []
+
+    @plugin.post("/<op>")
+    def parse(op):
+        calls.append((op, dict(request.args), request.get_data(), request.headers.get("Authorization")))
+        return Response(b"payload", content_type="application/vnd.apache.arrow.stream")
+
+    digest = "sha256:" + "a" * 64
+    release = dict(plugin_id="geology.well-log-las", version="1.0", manifest_digest=digest,
+                   protocol="addp.format.table/v1")
+    file = tmp_path / "formats.json"
+    file.write_text(json.dumps([dict(release, endpoint=serve(plugin))]))
+    monkeypatch.setenv("GEOPYTHON_FORMAT_PLUGINS_FILE", str(file))
+    system = Flask("system")
+    binding = dict(engine_id=7, manifest_digest=digest, manifest=dict(protocol=release["protocol"],
+                   descriptor=dict(id=release["plugin_id"], version="1.0", format="well_log_las")))
+    enabled = True
+
+    @system.get("/api/v1/system/runtime/format-bindings/well_log_las")
+    def resolve():
+        assert request.headers["Authorization"] == "Bearer owner-service"
+        return jsonify(binding) if enabled else ("", 404)
+
+    monkeypatch.setenv("SYSTEM_URL", serve(system))
+    app = Flask("host")
+    host = FormatPluginHost(app)
+    assert host.declarations() == [release]
+    host.engine_id = 7
+    caller = app.test_client()
+    base = f"/api/formats/well_log_las/{digest}"
+    def post(path, body=b"source", auth=True):
+        return caller.post(base + path, data=body, content_type="application/octet-stream",
+                           headers={"Authorization": "Bearer owner-service"} if auth else {})
+    assert post("/read", auth=False).status_code == 401
+    assert post("/probe", b"x" * 8193).status_code == 400
+    for path in ("/probe", "/inspect", "/read?offset=20&limit=3", "/read?offset=0"):
+        response = post(path)
+        assert (response.status_code, response.data) == (200, b"payload")
+        response.close()
+    assert calls == [(op, args, b"source", None) for op, args in [
+        ("probe", {}), ("inspect", {}), ("read", {"offset":"20","limit":"3"}), ("read", {"offset":"0"})]]
+    enabled = False
+    assert post("/read").status_code == 404
+    enabled = True
+    binding["manifest_digest"] = "sha256:" + "b" * 64
+    assert post("/read").status_code == 409
+    binding["manifest_digest"] = digest
+    binding["engine_id"] = 8
+    assert post("/read").status_code == 409
+    assert len(calls) == 4

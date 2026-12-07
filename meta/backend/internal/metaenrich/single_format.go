@@ -13,7 +13,7 @@ import (
 	"github.com/addp/meta/internal/models"
 )
 
-const singleFileFormatPeekBytes int64 = 8192
+const SingleFileFormatPeekBytes int64 = 8192
 
 // identifySingleFile 在任何类型 provider 被调用前确认单文件身份。
 // 容器插件的表能力属于 child，不能沿用历史快照中误写的父级 table 身份。
@@ -51,14 +51,14 @@ func DetectSingleFileFormat(
 	catalogPath plugin.EngineCatalogPath,
 	fallbackPath string,
 ) (format.FormatType, error) {
-	peek, err := readSingleFilePeek(ctx, contentReader, connInfo, catalogPath)
+	peek, err := ReadSingleFilePeek(ctx, contentReader, connInfo, catalogPath)
 	if err != nil {
 		return format.FormatUnknown, err
 	}
 	return format.DetectFormat(fallbackPath, peek), nil
 }
 
-func readSingleFilePeek(
+func ReadSingleFilePeek(
 	ctx context.Context,
 	contentReader plugin.ContentReadableProvider,
 	connInfo plugin.ConnectionInfo,
@@ -74,7 +74,7 @@ func readSingleFilePeek(
 	}
 	defer reader.Close()
 
-	peek, err := io.ReadAll(io.LimitReader(reader, singleFileFormatPeekBytes))
+	peek, err := io.ReadAll(io.LimitReader(reader, SingleFileFormatPeekBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func openSingleFilePeekReader(
 	catalogPath plugin.EngineCatalogPath,
 ) (io.ReadCloser, error) {
 	if rangeReader, ok := contentReader.(plugin.RangeReadableProvider); ok {
-		return rangeReader.OpenRange(ctx, connInfo, catalogPath, plugin.ReadOptions{Length: singleFileFormatPeekBytes})
+		return rangeReader.OpenRange(ctx, connInfo, catalogPath, plugin.ReadOptions{Length: SingleFileFormatPeekBytes})
 	}
 	return contentReader.OpenContent(ctx, connInfo, catalogPath, plugin.ReadOptions{})
 }

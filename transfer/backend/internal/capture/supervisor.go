@@ -232,6 +232,11 @@ func (s *Supervisor) Resume(ctx context.Context, task *models.TransferTask) erro
 			admission.Connection.Subject.DefinitionHash != resource.SourceDefinitionHash) {
 		return fmt.Errorf("capture generation changed after source authorization")
 	}
+	if resource.SourceType == models.CaptureSourcePostgreSQL {
+		if err := s.checkPostgresResumeOffset(ctx, resource); err != nil {
+			return err
+		}
+	}
 	if err := s.plans.CheckResumeTarget(ctx, task); err != nil {
 		return err
 	}

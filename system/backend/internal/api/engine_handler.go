@@ -45,6 +45,9 @@ type EngineHandler struct {
 	cdcTargets interface {
 		ReadApprovedCDCTarget(context.Context, uint, uint) (*commonClient.ApprovedCDCTarget, error)
 	}
+	claimedCDCTargets interface {
+		ReadClaimedCDCTarget(context.Context, uint, uint, commonClient.CDCApplyClaim) (*commonClient.ApprovedCDCTarget, error)
+	}
 	mysqlCDCRegistrarDirectory string
 	engineService              *service.EngineService
 	storageEngineService       *service.StorageEngineService
@@ -1072,6 +1075,8 @@ func (h *EngineHandler) RegisterRuntimeEngine(c *gin.Context) {
 			return
 		}
 		requiredRegistrar = "addp-service"
+	case req.EngineType == "geopython_workflow" && req.IsBuiltin:
+		requiredRegistrar = "addp-geopython"
 	case req.EngineType == "spark_workflow" && req.IsBuiltin:
 		requiredRegistrar = "addp-spark"
 	}

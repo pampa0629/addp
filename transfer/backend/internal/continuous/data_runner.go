@@ -18,6 +18,7 @@ import (
 	"github.com/addp/common/datatype"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/kafka"
+	commonModels "github.com/addp/common/models"
 	"github.com/addp/transfer/internal/deadletter"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
@@ -52,6 +53,7 @@ type PluginGetter func(engineType string) (engineplugin.EnginePlugin, error)
 
 type DataSessionRunner struct {
 	WithCDCTargetWrite       func(context.Context, *models.TransferTask, uint, func(context.Context, int64) error) error
+	ReadCDCTargetConnection  func(context.Context, repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error)
 	CheckCDCSource           func(context.Context, uint, uint, client.CDCSourceCheck) error
 	Resolver                 planner.EngineResolver
 	States                   ContinuousStateStore
@@ -449,7 +451,6 @@ func (r *DataSessionRunner) mapPartitionRecords(
 }
 
 func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.RuntimeLeaseClaim) (*planner.ContinuousPlan, error) {
-	resolver := planner.BindEngineResolver(r.Resolver, claim.Task.TenantID)
 	if planner.IsDatabaseCDCTaskConfig(claim.Task.Config) {
 		if r.Captures == nil {
 			return nil, fmt.Errorf("database CDC data runner requires capture resource store")
@@ -488,21 +489,30 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		if err != nil {
 			return nil, err
 		}
-		if r.WithCDCTargetWrite == nil {
-			return nil, fmt.Errorf("database CDC target approval gate is required")
+		if r.WithCDCTargetWrite == nil || r.ReadCDCTargetConnection == nil {
+			return nil, fmt.Errorf("database CDC requires task-scoped target connection and write authorization")
 		}
-		var bindings planner.DatabaseCDCBindings
-		err = r.WithCDCTargetWrite(ctx, &claim.Task, targetRef.ID, func(writeCtx context.Context, approvedVersion int64) error {
-			var resolveErr error
-			bindings, resolveErr = planner.ResolveDatabaseCDCEndpoints(spec, source, resolver)
-			if resolveErr != nil {
-				return resolveErr
-			}
-			if bindings.Target.EngineVersion != approvedVersion {
-				return fmt.Errorf("CDC target connection does not match approved engine revision")
-			}
-			return writeCtx.Err()
+		parent, err := spec.Target.ParentResourceLocator()
+		if err != nil {
+			return nil, err
+		}
+		connection, err := r.ReadCDCTargetConnection(ctx, claim)
+		if err != nil {
+			return nil, fmt.Errorf("read database CDC target connection: %w", err)
+		}
+		if connection == nil || connection.EngineID != targetRef.ID || connection.EngineVersion <= 0 ||
+			len(parent.Path) != 1 || connection.Namespace != parent.Path[0] || connection.Table != spec.Target.Name ||
+			len(connection.ConnectionInfo) == 0 {
+			return nil, fmt.Errorf("CDC target connection does not match task target")
+		}
+		target, err := planner.EngineBindingFromEngine(&commonModels.Engine{
+			ID: connection.EngineID, Version: connection.EngineVersion, EngineType: connection.EngineType,
+			Capabilities: connection.Capabilities, ConnectionInfo: connection.ConnectionInfo,
 		})
+		if err != nil {
+			return nil, err
+		}
+		bindings, err := planner.ResolveDatabaseCDCEndpoints(spec, source, planner.StaticEngineResolver{targetRef.ID: target})
 		if err != nil {
 			return nil, err
 		}
@@ -519,7 +529,7 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 	if err != nil {
 		return nil, fmt.Errorf("parse continuous task: %w", err)
 	}
-	plan, err := planner.BuildContinuousPlan(spec, resolver)
+	plan, err := planner.BuildContinuousPlan(spec, planner.BindEngineResolver(r.Resolver, claim.Task.TenantID))
 	if err != nil {
 		return nil, fmt.Errorf("build continuous plan: %w", err)
 	}

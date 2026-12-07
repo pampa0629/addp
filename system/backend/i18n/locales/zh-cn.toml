@@ -591,6 +591,15 @@ other = "复核已保存的逐表批准，在获批的 MySQL 目标库登记绑�
 [system.cdc_target.registration_failed]
 other = "无法登记获批的 MySQL CDC 目标，请检查 System 登记身份及目标库设施。"
 
+[permissions.system.transfer_cdc_target_connection.read.name]
+other = "读取已领取 Transfer CDC 任务的目标连接"
+[permissions.system.transfer_cdc_target_connection.read.description]
+other = "核验执行租约和逐表批准后，向持续 Worker 发放目标连接。"
+[roles.tenant.transfer_continuous_worker_runtime.name]
+other = "Transfer 持续 Worker"
+[roles.tenant.transfer_continuous_worker_runtime.description]
+other = "读取已领取 CDC 执行的获批目标连接。"
+
 [permissions.system.transfer_field_connection.read.name]
 other = "读取 Transfer 字段推荐专用连接"
 [permissions.system.transfer_field_connection.read.description]
@@ -634,3 +643,18 @@ other = "当前 CDC 源表授权已失效或任务绑定已变化"
 
 [system.cdc_source.unavailable]
 other = "暂时无法核验 CDC 源表授权"
+
+["permissions.system.format_release.update.name"]
+other = "核准与撤回格式插件发布"
+
+["permissions.system.format_release.update.description"]
+other = "核准与撤回格式插件发布"
+
+["permissions.system.format_activation.update.name"]
+other = "启用与停用本租户格式插件"
+
+["permissions.system.format_activation.update.description"]
+other = "启用与停用本租户格式插件"
+
+[system.engine_access.trino_source_binding_stale]
+other = "Trino 来源登记已更新"

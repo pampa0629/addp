@@ -20,6 +20,52 @@ class RegistrationError(RuntimeError):
     pass
 
 
+@lru_cache(maxsize=512)
+def execution_reference_candidates(text: str) -> tuple[tuple[str, bool], ...]:
+    """Reuse parsing for identical text and resolve file paths in the caller."""
+    nodes = tuple(ast.walk(ast.parse(text)))
+    bindings = {}
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    bindings.setdefault(target.id, []).append(node.value)
+    def strings(node):
+        values = set()
+        pending_nodes = [node]
+        seen_names = set()
+        while pending_nodes:
+            for item in ast.walk(pending_nodes.pop()):
+                if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                    values.add(item.value)
+                elif isinstance(item, ast.Name) and item.id not in seen_names:
+                    seen_names.add(item.id)
+                    pending_nodes.extend(bindings.get(item.id, []))
+        return values
+    candidates = [(value, False) for value in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", text)]
+    for node in nodes:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            candidates.append((node.value, False))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or "", *((node.module + "." if node.module else "") + alias.name for alias in node.names)]
+            for module in modules:
+                candidates.extend(((module.replace(".", "/") + ".py", True), (module.replace(".", "/") + "/__init__.py", True)))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"import_module", "spec_from_file_location"}:
+            arguments = node.args[:1] if node.func.attr == "import_module" else node.args[1:2]
+            for argument in arguments:
+                for value in strings(argument):
+                    candidates.append((value.replace(".", "/") + ".py" if node.func.attr == "import_module" and re.fullmatch(r"[\w-]+(?:\.[\w-]+)+", value) else value, True))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            parts, current = [], node
+            while isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div) and isinstance(current.right, ast.Constant) and isinstance(current.right.value, str):
+                parts.insert(0, current.right.value)
+                current = current.left
+            if parts:
+                candidates.append(("/".join(parts), False))
+    return tuple((candidate, imported) for candidate, imported in dict.fromkeys(candidates)
+                 if re.fullmatch(r"[.\w-]+(?:/[.\w*-]+)*", candidate) and ".." not in Path(candidate).parts)
+
+
 def execution_runner_ci_inputs(repository: Path) -> set[str]:
     """Follow executed Python imports; static source reads are inputs, not programs."""
     # Use the same source inventory as changed-gate: tracked files (including
@@ -51,55 +97,15 @@ def execution_runner_ci_inputs(repository: Path) -> set[str]:
             initializer = str(parent / "__init__.py")
             if (repository / initializer).is_file() and initializer not in parsed:
                 pending.append((initializer, True))
-        text = path.read_text()
-        tree = ast.parse(text)
-        bindings = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        bindings.setdefault(target.id, []).append(node.value)
-        def strings(node):
-            values = set()
-            pending_nodes = [node]
-            seen_names = set()
-            while pending_nodes:
-                for item in ast.walk(pending_nodes.pop()):
-                    if isinstance(item, ast.Constant) and isinstance(item.value, str):
-                        values.add(item.value)
-                    elif isinstance(item, ast.Name) and item.id not in seen_names:
-                        seen_names.add(item.id)
-                        pending_nodes.extend(bindings.get(item.id, []))
-            return values
-        candidates = [(value, False) for value in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", text)]
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                candidates.append((node.value, False))
-            elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or "", *((node.module + "." if node.module else "") + alias.name for alias in node.names)]
-                for module in modules:
-                    candidates.extend(((module.replace(".", "/") + ".py", True), (module.replace(".", "/") + "/__init__.py", True)))
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"import_module", "spec_from_file_location"}:
-                arguments = node.args[:1] if node.func.attr == "import_module" else node.args[1:2]
-                for argument in arguments:
-                    for value in strings(argument):
-                        candidates.append((value.replace(".", "/") + ".py" if node.func.attr == "import_module" and re.fullmatch(r"[\w-]+(?:\.[\w-]+)+", value) else value, True))
-            elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-                parts, current = [], node
-                while isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div) and isinstance(current.right, ast.Constant) and isinstance(current.right.value, str):
-                    parts.insert(0, current.right.value)
-                    current = current.left
-                if parts:
-                    candidates.append(("/".join(parts), False))
-        for candidate, imported in candidates:
-            if not re.fullmatch(r"[.\w-]+(?:/[.\w*-]+)*", candidate) or ".." in Path(candidate).parts:
-                continue
+        directory = path.parent.relative_to(repository)
+        for candidate, imported in execution_reference_candidates(path.read_text()):
             # A bare name is only a sibling source file, never a development .env.
-            values = [str(path.parent.relative_to(repository) / candidate)]
+            values = [str(directory / candidate)]
             if "/" in candidate:
                 values.append(candidate)
             for value in values:
-                if value in source_files and (repository / value).is_file() and (value not in inputs or imported and value not in parsed):
+                if (value in source_files and (value not in inputs or imported and value not in parsed)
+                    and (repository / value).is_file()):
                     pending.append((value, imported))
     return inputs
 

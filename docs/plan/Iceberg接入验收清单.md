@@ -13,7 +13,7 @@
 | 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 Hosted 已验证冲突保留原 Grant，显式撤销后可重新绑定。Hosted 复验已确认普通 MinIO 单文件 Parquet 预览在绑定前随原 Grant 撤销立即拒绝，相邻独立 Grant 可用 |
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
-| 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | Meta PostgreSQL 已验证新快照保留授权边界、同名重建改变边界。System PostgreSQL、MySQL 均已验证旧 Grant 无法读取新表；Common 拒绝过期快照和缺失元数据。Manager 与 Develop 的入口回归覆盖固定快照分页，经过 Gateway 的现场验收待执行 |
+| 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | PostgreSQL、MySQL 与模块回归已覆盖绑定。完整 Hosted 已验证经 Console 和 Gateway 的 Manager 原游标拒绝、Develop 固定快照拒绝，以及旧 Grant 拒读同名新表，见[实测回执](#同名表重建与旧快照过期联验) |
 | Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署已验证普通用户在两个页面的实际读取，见下方回执 |
 | System 平台数据库使用 MySQL | 通过标准部署入口升级授权触发器，保留原有授权记录 | 独占 MySQL 已覆盖第 4、5、6 版触发器升级、重放、含中文和斜线的路径写入及同名重建后的读判定 |
 | 选择其他计算引擎 | 按运行时、原生连接器和凭据能力逐一验收 | 当前原生读取覆盖 Spark 3.5.0、DuckDB 1.4.5 和 Iceberg v2，其他计算引擎尚无本轮读取证据 |
@@ -45,6 +45,29 @@
 | Develop 选择 Spark | 返回相同的 41 个站点值，执行 `b984036c-7b1d-45ba-9e9f-17208a454898`，独占集群应用 `app-20261203041424-0000` 已完成 | 新执行 `42aa8741-3314-4594-8d0c-9036a228ca69` 因 `permission_denied` 失败，无结果行 |
 
 Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状态为 `failed`，诊断阶段为 `authorization`。浏览器末次核对仍为原用户和原租户。Hosted 汇总为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。同一夹具版本的[独占协议与双引擎门禁](https://github.com/pampa0629/addp/actions/runs/47020141089/job/143967198787)也已通过。
+
+#### 同名表重建与旧快照过期联验
+
+Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 `read` Grant。普通用户通过 Console 和 Gateway 打开 Manager 首屏，再在 Develop 用 DuckDB 执行需读取多页的查询。夹具在 Develop 第一次表级凭据读取成功、第二次请求到达时，通过 Catalog 提交真实快照过期。核对 Manager 原游标及 Develop 同一次固定快照执行均拒绝交付数据，同时以当前快照读取做对照。随后以新 UUID 替换同名表并重新扫描，在保留旧 Grant 的情况下验证两处内容入口均被拒绝，再为新表签发独立 Grant 验证恢复读取。
+
+[首轮 Hosted 47534615928](https://github.com/pampa0629/addp/actions/runs/47534615928/job/145719180361) 固定在 `c9ba7dd2e`。已有 Iceberg 41 行读取与撤权、GeoParquet 和 Parquet 多分片浏览器断言完成。新增场景在准备多页快照时缺少隔离的 Compose 项目名，未触发快照过期和同名重建。退出回执为 `result=failed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[原始回执](https://github.com/pampa0629/addp/actions/runs/47534615928/artifacts/15939948618)
+
+[第二轮 Hosted 47539069168](https://github.com/pampa0629/addp/actions/runs/47539069168/job/145733001306) 固定在 `37b73d47f`。Spark 已写入 41 行，准备夹具记录时发现本分支的启动脚本只有局部 Compose 项目名。作业在 Console 启动前结束，修正为启动脚本把项目名显式传入私有夹具记录。[原始回执](https://github.com/pampa0629/addp/actions/runs/47539069168/artifacts/15940923974)
+
+[第三轮 Hosted 47540784130](https://github.com/pampa0629/addp/actions/runs/47540784130/job/145738362659) 固定在 `93338fb1f`。新增时序进入 Develop 执行结果，HTTP 200 响应中的执行状态为 `failed`。测试读取了公开接口隐去的原始错误正文，于该断言结束，首次表级读取、过期提交和随后两条业务结果仍需正式回执确认。Manager 旧游标与同名替换断言本轮未执行。[原始回执](https://github.com/pampa0629/addp/actions/runs/47540784130/artifacts/15943598393)
+
+[第四轮 Hosted 47546684435](https://github.com/pampa0629/addp/actions/runs/47546684435/job/145756780672) 固定在 `0f13cbfa6`。Spark Runtime 镜像构建时，Runner 无法连接现有 Python 包镜像，`filelock` 依赖安装失败。浏览器未启动。已有设施清理通过，Infra 零残留。[原始回执](https://github.com/pampa0629/addp/actions/runs/47546684435/artifacts/15945983831)
+
+[同提交复跑 Hosted 47552460062](https://github.com/pampa0629/addp/actions/runs/47552460062/job/145775045776) 仍固定在 `0f13cbfa6`，另一个 Runner 在 Spark Runtime 镜像的同一个构建步骤无法连接清华 PyPI 镜像，重复重试后安装 `filelock` 失败。浏览器未启动，三个新增断言均无实测结论。退出回执为 `result=failed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[原始回执](https://github.com/pampa0629/addp/actions/runs/47552460062/artifacts/15947995723)
+
+[官方 PyPI 复验 47594016235](https://github.com/pampa0629/addp/actions/runs/47594016235/job/145906708389) 固定在 `e18ced39`，标准 Spark 镜像成功构建。Develop 首次表级读取固定快照 `140536260201539281`，第二次取证前 Catalog 提交过期。Manager 原游标返回 HTTP 409、`preview_source_refresh_required`，无数据。Develop 同一次执行 `63473ee5-c3c8-4813-9ded-189c842a2e6d` 返回 `failed`、`execution/query_failed`，零结果行。同名表重扫后，原 Grant 的 System、Manager 与 Develop 拒读断言均走完，作业停在签发新 Grant 的正向对照，System 返回 HTTP 409、`engine_access_grant_relation_exists`。后续在保留旧 Grant 完成拒读断言后，由管理员显式撤销旧 Grant 再签发。清理通过，Infra 零残留。[阶段回执](https://github.com/pampa0629/addp/actions/runs/47594016235/artifacts/15964663527)
+
+**完整联验通过。** [Hosted 47596700856](https://github.com/pampa0629/addp/actions/runs/47596700856/job/145915269319) 固定在 `f77c6fbf502832884bdea9d72d001645ee248ce3`。标准构建成功从官方 PyPI 安装 Spark Runtime 所需的 Python 包。普通用户经 Console 和 Gateway 读取本次独占的 Polaris、MinIO warehouse 内的表。
+
+- **旧快照过期。** Meta 扫描 `9ec3ee92-e2b3-418d-91dd-1750f7bd8d03` 后，Develop 以普通用户运行 DuckDB 查询。首次表级读取返回 HTTP 200，固定快照 `9051349529421191477`。第二次表级请求到达时，Catalog 切换到快照 `1476985919869318238` 并确认旧快照已过期。Manager 用原游标请求下一页返回 HTTP 409、`preview_source_refresh_required`，无数据，同一用户重新读当前快照首屏返回 HTTP 200。Develop 同一次执行 `4cd6164b-b72a-416e-b81d-ce7c066faf81` 返回 `failed`、`execution/query_failed`，零结果行。
+- **同名表更换 UUID。** Meta 重扫 `ce43b593-b425-407d-9df3-6ccadeea625e` 在原表名下识别 UUID `61512350-16d9-4608-97ad-a9884aec5afc`，旧 UUID 为 `cece401b-c1f8-4a76-9c15-b413c3036625`。旧 Grant `cfe1d142-4751-4e28-a59d-6bc891676a74` 保留时，System 当前读权和 Manager 预览均返回 HTTP 403，Develop 新执行因 `permission_denied` 失败。管理员显式撤销旧 Grant 后仍拒读。签发新 Grant `f6c25c4b-fa25-46c0-9883-72b3271bbd8a` 后，Manager 与 Develop 各读到新表唯一的 `new-table-only` 对照行。
+
+同轮 GeoParquet、MinIO Parquet 追加分片与原 Iceberg 双引擎撤权回归通过。退出回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47596700856/artifacts/15966663106)
 
 #### Parquet 扫描联验
 

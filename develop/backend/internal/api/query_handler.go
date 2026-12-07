@@ -152,7 +152,7 @@ type TestConnectionRequest struct {
 // @Failure 400 {object} map[string]interface{}
 // @Failure 401 {object} map[string]interface{} "需要登录 | Authentication required"
 // @Failure 403 {object} map[string]interface{} "无执行或数据读取权限，或数据保护校验未通过 | Execution/data-read permission denied or data protection required"
-// @Failure 409 {object} map[string]interface{} "授权状态冲突 | Authorization conflict"
+// @Failure 409 {object} map[string]interface{} "授权状态冲突或 trino_source_binding_stale | Authorization conflict or trino_source_binding_stale"
 // @Failure 422 {object} map[string]interface{} "所选数据项为空或当前业务库没有可用真实样例 | The selected data item is empty or no real sample data is available"
 // @Failure 500 {object} map[string]interface{}
 // @Failure 503 {object} map[string]interface{} "授权服务不可用 | Authorization service unavailable"
@@ -377,6 +377,10 @@ func (h *QueryHandler) writeConnectionTestError(c *gin.Context, err error) {
 }
 
 func (h *QueryHandler) writeSQLExecutionError(c *gin.Context, err error) {
+	if errors.Is(err, commonClient.ErrTrinoSourceBindingStale) {
+		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, developi18n.MsgTrinoSourceBindingStale), "error_code": commonClient.TrinoSourceBindingStaleCode})
+		return
+	}
 	switch plugin.QueryErrorCodeOf(err) {
 	case plugin.QueryErrorCodeSourceReferenceUnavailable:
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQuerySourceReferenceUnavailable), "error_code": plugin.QueryErrorCodeSourceReferenceUnavailable})

@@ -182,6 +182,28 @@ func TestWorkflowLineageRetainsBothTIFFInputsForClassifiedGeoPackage(t *testing.
 	}
 }
 
+func TestWorkflowLineageBindsElevationProfileToDEMAndLineSources(t *testing.T) {
+	const dem = "addp://engine/11/path/sources/dem.tif?type=file"
+	const lines = "addp://engine/12/path/sources/routes.gpkg?type=file"
+	const unrelated = "addp://engine/12/path/sources/other.gpkg?type=file"
+	const target = "addp://engine/12/path/outputs/profile.gpkg?type=file"
+	task := lineageWorkflowTask(
+		lineageWorkflowNode("dem", "raster_load", map[string]interface{}{"locator": dem}),
+		lineageWorkflowNode("lines", "load", map[string]interface{}{"locator": lines}),
+		lineageWorkflowNode("unrelated", "load", map[string]interface{}{"locator": unrelated}),
+		lineageWorkflowNode("profile", "raster_elevation_profile", map[string]interface{}{
+			"input_raster": map[string]interface{}{"$ref": "dem"},
+			"input_gdf":    map[string]interface{}{"$ref": "lines"},
+		}, "dem", "lines", "unrelated"),
+		lineageWorkflowNode("save", "save", map[string]interface{}{"input_df": map[string]interface{}{"$ref": "profile"}}, "profile"),
+	)
+	facts := developLineageFacts(task, workflowExecutionOutputs([]WorkflowProducedTarget{{TaskID: "save", Locator: target, WriteMode: "create"}}))
+	assertWorkflowLineageEdges(t, facts, dem+" -> "+target, lines+" -> "+target)
+	if len(facts.Outputs) != 1 || facts.Outputs[0].WriteMode != "create" {
+		t.Fatalf("unexpected elevation profile output: %#v", facts.Outputs)
+	}
+}
+
 func TestWorkflowLineageDoesNotInventSourcesFromExecutionOrder(t *testing.T) {
 	task := lineageWorkflowTask(
 		lineageWorkflowNode("load", "load", map[string]interface{}{"locator": "unrelated-source"}),
