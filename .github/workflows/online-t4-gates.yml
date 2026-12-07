@@ -2,7 +2,7 @@ name: Online T4 gates
 
 on:
   schedule:
-    - cron: "30 20 * * *"
+    - cron: "7 16 * * *"
   workflow_dispatch:
     inputs:
       suite:
