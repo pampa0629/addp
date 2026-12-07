@@ -16,7 +16,7 @@ if [[ "$action" =~ ^(check|start|restart)$ ]]; then
     export ADDP_TRINO_HTTPS_PORT
 fi
 if [ "$action" = check ]; then
-    echo "Trino 配置已通过文件、批准地址及 CA 检查，HTTPS 回环端口为 $ADDP_TRINO_HTTPS_PORT。"
+    echo "Trino 配置已通过文件、批准地址及 CA 检查，HTTPS 回环端口为 ${ADDP_TRINO_HTTPS_PORT}。"
     exit 0
 fi
 
@@ -58,7 +58,7 @@ for ((attempt=0; attempt<60; attempt++)); do
     status=0
     python3 "$PROJECT_ROOT/trino/config.py" probe || status=$?
     if [ "$status" = 0 ]; then
-        echo "Business Trino 484 已就绪，HTTPS 端口 $ADDP_TRINO_HTTPS_PORT。"
+        echo "Business Trino 484 已就绪，HTTPS 端口 ${ADDP_TRINO_HTTPS_PORT}。"
         exit 0
     fi
     if [ "$status" = 2 ]; then exit 1; fi

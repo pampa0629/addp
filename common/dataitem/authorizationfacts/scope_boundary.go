@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/jsonmap"
 )
@@ -24,6 +25,12 @@ func (b *ScopeBoundary) Validate(engineID uint) error {
 		return errors.New("invalid whole container boundary")
 	}
 	switch b.Format {
+	case datatype.NativeDatasetScope:
+		if len(b.Root.Segments) == 3 && b.Root.Segments[1].Term == plugin.EngineCatalogTermSchema {
+			if kind, _, err := nativeSingleIdentity(b.Root); err == nil && kind == plugin.EngineCatalogTermTable {
+				return nil
+			}
+		}
 	case "filegdb":
 		if ValidWholeScopeRoot(b.Root) {
 			return nil

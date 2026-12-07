@@ -2,6 +2,9 @@ package datatype
 
 import "time"
 
+// NativeDatasetScope marks a provider-owned aggregate rooted at one native table.
+const NativeDatasetScope = "native_dataset"
+
 // TableInfo is the common type info for table data items.
 type TableInfo struct {
 	Name              string                 `json:"name,omitempty"`

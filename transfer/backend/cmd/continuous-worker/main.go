@@ -102,6 +102,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("continuous worker Service Token Source 初始化失败: %v", err)
 	}
+	cdcTargetTokens, err := commonClient.NewOAuthServiceTokenSource(cfg.SystemServiceURL, "addp-transfer-continuous-worker", os.Getenv("TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"), nil)
+	if err != nil {
+		log.Fatalf("continuous worker 需要有效的 TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET: %v", err)
+	}
+	cdcTargetClient := commonClient.NewSystemServiceClient(cfg.SystemServiceURL, cdcTargetTokens, nil)
 	metaClient := commonClient.NewMetaClient(cfg.MetaServiceURL, tokenSource)
 	systemClient := commonClient.NewSystemClient(cfg.SystemServiceURL, tokenSource)
 	systemRuntimeClient := commonClient.NewSystemServiceClient(cfg.SystemServiceURL, tokenSource, nil)
@@ -117,6 +122,10 @@ func main() {
 	taskRepository := repository.NewTaskRepository(db)
 	lookupTarget := transferprotection.EngineDescriptorLookup(systemRuntimeClient)
 	runner := &continuous.DataSessionRunner{
+		ReadCDCTargetConnection: func(ctx context.Context, claim repository.RuntimeLeaseClaim) (*commonClient.CDCTargetConnection, error) {
+			return cdcTargetClient.WithTenantID(claim.Task.TenantID).ReadCDCTargetConnection(ctx, claim.Task.ID,
+				commonClient.CDCApplyClaim{ExecutionID: claim.Execution.ExecutionID, ClaimProof: claim.CDCClaimProof})
+		},
 		WithCDCTargetWrite: func(ctx context.Context, task *models.TransferTask, engineID uint, operation func(context.Context, int64) error) error {
 			return taskRepository.WithCDCTargetWrite(ctx, task, engineID, func(writeCtx context.Context, approvedVersion int64) error {
 				engine, err := lookupTarget(writeCtx, task.TenantID, engineID)

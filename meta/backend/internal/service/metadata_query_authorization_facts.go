@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	commonjson "github.com/addp/common/jsonmap"
 	commonmodels "github.com/addp/common/models"
@@ -51,7 +52,12 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 			return nil
 		}
 		tableKind := commonjson.String(item.Attributes, "type_info.table", "kind")
-		if (item.ItemType == "table" && tableKind != "" && tableKind != "table") || (item.ItemType != "table" && item.ItemType != "collection") || (layout != "" && layout != "single") {
+		dataset := commonjson.String(item.Attributes, "type_info.table.native", "scope_format") == datatype.NativeDatasetScope
+		if dataset && (layout != "whole" || item.ItemType != "table" || tableKind != "table" || commonjson.String(item.Attributes, "item", "data_type") != "table") {
+			facts.BasisState = authorizationfacts.AuthorizationBasisNeedsRefresh
+			return facts.Validate()
+		}
+		if (item.ItemType == "table" && tableKind != "" && tableKind != "table") || (item.ItemType != "table" && item.ItemType != "collection") || (!dataset && layout != "" && layout != "single") {
 			facts.BasisState = authorizationfacts.AuthorizationBasisUnsupported
 			return projectMetadataAuthorizationFacts(lookup, item, facts)
 		}
@@ -107,7 +113,13 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 		if item.ItemType == "collection" {
 			target = plugin.EngineCatalogBranchLeafPath(plugin.DynamicSchemaCatalogModel(), item.EngineID, parent.NodeType, parent.Name, plugin.EngineCatalogTermCollection, plugin.EngineCatalogKindCollection, item.Name)
 		}
-		if item.ItemType == "table" && parent.NodeType == plugin.EngineCatalogTermSchema {
+		if dataset {
+			if parent.NodeType != plugin.EngineCatalogTermSchema {
+				facts.BasisState = authorizationfacts.AuthorizationBasisNeedsRefresh
+				return facts.Validate()
+			}
+			facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "whole", Scope: &authorizationfacts.ScopeBoundary{Format: datatype.NativeDatasetScope, RuleVersion: 1, Root: target}}
+		} else if item.ItemType == "table" && parent.NodeType == plugin.EngineCatalogTermSchema {
 			binding, err := authorizationfacts.NativeTableBindingFromMeta(commonmodels.MetaItem{ID: item.ID, NodeID: item.NodeID, TenantID: item.TenantID, EngineID: item.EngineID, Name: item.Name, FullName: item.FullName, ItemType: item.ItemType, Fingerprint: item.Fingerprint, Attributes: item.Attributes}, target)
 			if err != nil {
 				facts.BasisState = authorizationfacts.AuthorizationBasisNeedsRefresh

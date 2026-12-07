@@ -167,6 +167,7 @@ type RuntimeLease struct {
 	LeaseUntil      time.Time `gorm:"not null;index:idx_transfer_runtime_leases_lease_until" json:"lease_until"`
 	HeartbeatAt     time.Time `gorm:"not null" json:"heartbeat_at"`
 	FencingToken    uint64    `gorm:"not null" json:"fencing_token"`
+	ClaimProofHash  *string   `gorm:"type:varchar(64);default:null" json:"-"`
 	ClaimedAt       time.Time `gorm:"not null" json:"claimed_at"`
 	CreatedAt       time.Time `gorm:"autoCreateTime" json:"created_at"`
 	UpdatedAt       time.Time `gorm:"autoUpdateTime" json:"updated_at"`

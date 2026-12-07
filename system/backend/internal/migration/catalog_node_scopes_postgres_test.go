@@ -15,11 +15,20 @@ import (
 func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 	testAuthorizationFactsMigration(t, "000312_business_node_profiles.up.sql", 312, 0, func(db *sql.DB) func() {
 		owner, tenant := seedInitializedMigrationTenant(t, db, "business-nodes", "Business nodes")
-		var membership, version int64
-		if err := db.QueryRow(`SELECT m.id,p.authorization_version FROM system.tenant_memberships m
-			JOIN system.principals p ON p.id=m.principal_id WHERE m.principal_id=$1 AND m.tenant_id=$2`, owner, tenant).Scan(&membership, &version); err != nil {
-			t.Fatal(err)
+		type grantActor struct {
+			membership int64
+			version    int64
 		}
+		readActor := func() grantActor {
+			t.Helper()
+			var actor grantActor
+			if err := db.QueryRow(`SELECT m.id,p.authorization_version FROM system.tenant_memberships m
+                JOIN system.principals p ON p.id=m.principal_id WHERE m.principal_id=$1 AND m.tenant_id=$2`, owner, tenant).Scan(&actor.membership, &actor.version); err != nil {
+				t.Fatal(err)
+			}
+			return actor
+		}
+		beforeUpgrade := readActor()
 		engines := map[string]uint{}
 		for _, kind := range []string{"gaussdb", "ftp", "rustfs"} {
 			var id uint
@@ -29,32 +38,32 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 			}
 			engines[kind] = id
 		}
-		check := func(path plugin.EngineCatalogPath, recursive bool, action string, allowed bool) {
+		check := func(actor grantActor, path plugin.EngineCatalogPath, recursive bool, action, wantConstraint string) {
 			t.Helper()
 			raw, err := json.Marshal(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, err = db.Exec(`INSERT INTO system.engine_access_grants(request_id,approval_mode,tenant_id,engine_id,catalog_path,item_fingerprint,boundary_hash,node_recursive,recipient_type,recipient_id,action,expiry_mode,operator_principal_id,operator_membership_id,operator_authorization_version,reason)
-				VALUES($1,'independent',$2,$3,$4::jsonb,'','',$5,'user',$6,$7,'until_revoked',$6,$8,$9,'Business node profile fixture')`, uuid.New(), tenant, path.EngineID, string(raw), recursive, owner, action, membership, version)
-			if allowed {
+				VALUES($1,'independent',$2,$3,$4::jsonb,'','',$5,'user',$6,$7,'until_revoked',$6,$8,$9,'Business node profile fixture')`, uuid.New(), tenant, path.EngineID, string(raw), recursive, owner, action, actor.membership, actor.version)
+			if wantConstraint == "" {
 				if err != nil {
 					t.Fatal(err)
 				}
 				return
 			}
 			var violation *pq.Error
-			if !errors.As(err, &violation) || violation.Constraint != "source_grant_node_engine" {
-				t.Fatalf("expected node engine constraint for %v, got %v", path, err)
+			if !errors.As(err, &violation) || violation.Code != "23514" || violation.Constraint != wantConstraint {
+				t.Fatalf("expected constraint %s for %v, got %v", wantConstraint, path, err)
 			}
 		}
 		gaussRoot := plugin.EngineCatalogRootPath(plugin.TabularCatalogModel(plugin.EngineCatalogTermSchema), engines["gaussdb"])
 		roots := []plugin.EngineCatalogPath{gaussRoot, plugin.FileRootPath(engines["ftp"]), plugin.ObjectRootPath(engines["rustfs"])}
 		for _, root := range roots {
-			check(root, true, "read", false)
+			check(beforeUpgrade, root, true, "read", "source_grant_node_engine")
 		}
 		return func() {
-			check(plugin.FileDirectoryPath(engines["ftp"], "existing"), false, "read", true)
+			check(beforeUpgrade, plugin.FileDirectoryPath(engines["ftp"], "existing"), false, "read", "")
 			grants := func() string {
 				t.Helper()
 				var snapshot string
@@ -74,10 +83,21 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 					t.Fatalf("unexpected deployed migration: %s %s", name, digest)
 				}
 			}
+			ledger := func() string {
+				t.Helper()
+				var snapshot string
+				if err := db.QueryRow(`SELECT jsonb_agg(to_jsonb(c) ORDER BY version)::text
+                    FROM system.schema_migration_checksums c`).Scan(&snapshot); err != nil {
+					t.Fatal(err)
+				}
+				return snapshot
+			}
 			checkOriginal()
 			saved := grants()
 			runner := NewRunner(os.Getenv("ADDP_SYSTEM_POSTGRES_TEST_DSN"))
-			for range 2 {
+			var current grantActor
+			var applied string
+			for pass := range 2 {
 				if err := runner.Run(t.Context()); err != nil {
 					t.Fatal(err)
 				}
@@ -85,6 +105,19 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 				if grants() != saved {
 					t.Fatal("migration changed existing Grants")
 				}
+				if pass == 0 {
+					current = readActor()
+					applied = ledger()
+					if current.membership != beforeUpgrade.membership || current.version <= beforeUpgrade.version {
+						t.Fatalf("expected role changes to advance the same actor: before=%+v after=%+v", beforeUpgrade, current)
+					}
+				} else if readActor() != current || ledger() != applied {
+					t.Fatal("migration replay changed actor identity or the migration ledger")
+				}
+			}
+			check(beforeUpgrade, plugin.FileDirectoryPath(engines["ftp"], "stale"), false, "read", "engine_access_grant_actor")
+			if grants() != saved {
+				t.Fatal("rejected stale actor changed existing Grants")
 			}
 			nodes := []plugin.EngineCatalogPath{
 				plugin.TabularNamespacePath(engines["gaussdb"], "schema", "sales"),
@@ -94,13 +127,13 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 			}
 			for _, action := range []string{"metadata_read", "read"} {
 				for _, root := range roots {
-					check(root, true, action, true)
+					check(current, root, true, action, "")
 				}
 				for _, node := range nodes {
-					check(node, false, action, true)
+					check(current, node, false, action, "")
 				}
 			}
-			check(plugin.ObjectRootPath(engines["rustfs"]), false, "read", false)
+			check(current, plugin.ObjectRootPath(engines["rustfs"]), false, "read", "source_grant_node_engine")
 		}
 	})
 }
