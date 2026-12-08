@@ -26,7 +26,9 @@ Platform 工作流变更按镜像实际消费的配置选路。产品构建作�
 
 普通 PR 按三层选择。触发条件和覆盖周期独立、输入范围明确的工作流可用 `on.pull_request.paths` 限定入口。承载必需状态的入口保留触发，在现有选择作业中按合成树差异、测试实际编译或读取的输入生成布尔值或矩阵。可选作业用 `jobs.<id>.if` 接收结果，矩阵只展开命中的模块或用例。步骤级 `if` 用于已选作业内部。调整选路时，用完整混合改动回放，并用真实依赖命中的正例验证覆盖。实际收益按 Runner 分配、排队和合并关键路径核对。
 
-Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common Go 依赖、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具的实际输入申请 Runner。Service、Console 的纯前端改动沿现有前端门禁验证。全量手工和首次无定时基线时保留 Service 实库。
+Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common 运行时 Go 输入、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具申请 Runner。Release/T2 YAML 差异只计入 Service 作业、自身与共享选择配置及工作流公共配置的变化。Service、Console 的纯前端改动沿现有前端门禁验证。全量手工和首次无定时基线时保留 Service 实库。
+
+Online 登记脚本及配套单测由 Platform 的 Online 登记验证。生产归属登记的 `production_owners.go` 和配套单测由独立 Production Owner 作业及 Go workspace 验证。这四个固定输入在按差异选择的前端矩阵和 Release/T2 运行时门禁中排除。同一差异中其他文件逐路径选择，Common 运行时授权代码、权限登记、服务和夹具仍按实际消费者验证。
 
 Document、Jupyter、Math、Model3D、PointCloud 和 GeoPython 的确定性和配套原生测试，在现有 Platform 选路作业中按各 Runtime 的源代码、共享 Python 包、测试夹具和实际准备脚本选择；选中后使用原 Make 入口和预算。定时、手工与无增量基线的 push 覆盖全部六项。GeoPython 的共享夹具与本地影响选择共用登记，并覆盖 NetCDF 原生文件、GDAL 开发脚本及 `engines/docs` 契约。选路出错导致上游失败。界面可显示跳过的作业，这些作业不分配 Runner。引擎启动隔离校验脚本及其单测由 Platform consistency 和 Execution online 验证；同时修改业务代码时，业务门禁按其余输入选择。
 

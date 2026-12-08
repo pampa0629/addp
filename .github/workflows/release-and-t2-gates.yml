@@ -436,6 +436,7 @@ jobs:
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_RELEASE_WORKFLOW_JOB: service-postgres
         run: |
           bash scripts/ci/select-gate-by-paths.sh "Service PostgreSQL" \
             'service/backend/*' \

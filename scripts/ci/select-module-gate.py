@@ -127,7 +127,7 @@ def only_adds_unrelated_engine_messages(
 
 
 RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
-RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner"}
+RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner", "service-postgres"}
 
 
 def independent_job_inputs(workflow: dict, gate: str) -> dict | None:
@@ -393,6 +393,9 @@ def select_module(
     if base is None:
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
+    backend_selection = environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
+    if backend_selection:
+        files = [path for path in files if path not in changed_gate.REGISTRATION_ONLY_FILES]
     frontend_owners = frozenset()
     route_owners = frozenset()
     has_shared_frontend_catalogs = frontend and SHARED_FRONTEND_CATALOGS.issubset(files)
@@ -429,7 +432,7 @@ def select_module(
         if controls.intersection(files) or any(path.startswith(".github/actions/ci-gate-summary/") for path in files):
             return True, "gate command or selector changed"
         return False, f"{t2_gate}: no registered inputs changed"
-    if (t2_gate or environment.get("ADDP_CI_BACKEND_SELECTION") == "true") and not frontend:
+    if (t2_gate or backend_selection) and not frontend:
         frontends = ("common-frontend/", *(f"{owner}/frontend/" for owner in registered))
         files = [path for path in files if not path.startswith(frontends)]
     if isolated_plugin_inputs:
