@@ -175,12 +175,16 @@ func checkProductionOwnerCI(root string) error {
 	}
 	var workflow struct {
 		Jobs map[string]struct {
-			Needs any    `yaml:"needs"`
-			If    string `yaml:"if"`
-			Steps []struct {
-				ID  string `yaml:"id"`
-				If  string `yaml:"if"`
-				Run string `yaml:"run"`
+			Needs           any               `yaml:"needs"`
+			If              string            `yaml:"if"`
+			ContinueOnError string            `yaml:"continue-on-error"`
+			Outputs         map[string]string `yaml:"outputs"`
+			Steps           []struct {
+				ID              string            `yaml:"id"`
+				If              string            `yaml:"if"`
+				ContinueOnError string            `yaml:"continue-on-error"`
+				Run             string            `yaml:"run"`
+				Env             map[string]string `yaml:"env"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
@@ -188,23 +192,38 @@ func checkProductionOwnerCI(root string) error {
 		return err
 	}
 	job, found := workflow.Jobs["production-owner-registration"]
-	if !found || job.Needs != nil || job.If != "" {
-		return fmt.Errorf("production owner CI must be registered independently of aggregate jobs")
+	if !found || job.Needs != "platform-build-scope" ||
+		job.If != "needs.platform-build-scope.outputs.production_owner == 'true'" || job.ContinueOnError != "" {
+		return fmt.Errorf("production owner CI must depend only on its successful shared selection")
 	}
-	selected, executed := false, false
-	for _, step := range job.Steps {
-		if step.ID == "selection" && step.If == "" {
-			selected = strings.Contains(step.Run, "bash scripts/ci/select-gate-by-paths.sh")
-			for _, pattern := range []string{"Makefile", ".github/workflows/platform-ci.yml", "scripts/ci/select-gate-by-paths.sh", "scripts/test/changed-gate.py", "scripts/test/module-gate.py", "common/*", "*/authorization/*", "*/backend/*"} {
-				selected = selected && strings.Contains(step.Run, "'"+pattern+"'")
-			}
+	scope := workflow.Jobs["platform-build-scope"]
+	if scope.If != "" || scope.ContinueOnError != "" ||
+		scope.Outputs["production_owner"] != "${{ steps.production_owner.outputs.run }}" {
+		return fmt.Errorf("production owner CI must export the shared selector's result")
+	}
+	selected := false
+	for _, step := range scope.Steps {
+		if step.ID != "production_owner" || step.If != "" || step.ContinueOnError != "" {
+			continue
 		}
-		if strings.TrimSpace(step.Run) == "make test-production-owner-registration" && step.If == "steps.selection.outputs.run == 'true'" {
+		selected = strings.Contains(step.Run, "bash scripts/ci/select-gate-by-paths.sh") &&
+			len(step.Env) == 4 &&
+			step.Env["ADDP_CI_BEFORE"] == "${{ github.event.before }}" &&
+			step.Env["ADDP_CI_EVENT"] == "${{ github.event_name }}" &&
+			step.Env["ADDP_CI_HEAD"] == "${{ github.sha }}" &&
+			step.Env["ADDP_CI_PR_BASE"] == "${{ github.event.pull_request.base.sha }}"
+		for _, pattern := range []string{"Makefile", ".github/workflows/platform-ci.yml", "scripts/ci/select-gate-by-paths.sh", "scripts/test/changed-gate.py", "scripts/test/module-gate.py", "common/*", "*/authorization/*", "*/backend/*"} {
+			selected = selected && strings.Contains(step.Run, "'"+pattern+"'")
+		}
+	}
+	executed := false
+	for _, step := range job.Steps {
+		if strings.TrimSpace(step.Run) == "make test-production-owner-registration" && step.If == "" && step.ContinueOnError == "" {
 			executed = true
 		}
 	}
 	if !selected || !executed {
-		return fmt.Errorf("production owner CI is missing its path coverage or standard gate execution")
+		return fmt.Errorf("production owner CI is missing its path coverage, event range or standard gate execution")
 	}
 	source, err = os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {

@@ -288,7 +288,7 @@ class SelectModuleGateTest(unittest.TestCase):
 
     def test_platform_go_and_connect_selection_runs_before_runner_allocation(self) -> None:
         workflow = (SCRIPT.resolve().parents[2] / ".github/workflows/platform-ci.yml").read_text()
-        step = workflow.split("      - name: Select affected jobs\n", 1)[1].split("\n  go-tests:", 1)[0]
+        step = workflow.split("      - name: Select affected jobs\n", 1)[1].split("\n      - name:", 1)[0]
         shell = textwrap.dedent(step.split("        run: |\n", 1)[1])
         selector = SCRIPT.with_name("select-gate-by-paths.sh")
         self.commit("scripts/ci/select-gate-by-paths.sh", selector.read_text())
