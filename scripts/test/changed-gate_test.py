@@ -103,10 +103,22 @@ class ChangedGateTest(unittest.TestCase):
             selected([], "pull_request")
 
     def test_platform_validator_does_not_expand_other_changes(self):
-        paths = ["scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py"]
+        paths = ["scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py",
+                 "scripts/ci/check-online-ci-registration.py", "scripts/ci/check-online-ci-registration_test.py"]
         self.assertEqual([], MODULE.affected_modules(self.repository, paths))
         self.assertEqual(MODULE.affected_modules(self.repository, ["sample/backend/main.go"]),
                          MODULE.affected_modules(self.repository, paths + ["sample/backend/main.go"]))
+
+    def test_registration_only_changes_do_not_expand_the_frontend_matrix(self):
+        paths = ["scripts/ci/check-online-ci-registration.py", "scripts/ci/check-online-ci-registration_test.py",
+                 "common/authorization/cmd/manifest/production_owners.go",
+                 "common/authorization/cmd/manifest/production_owners_test.go"]
+        self.assertEqual([], MODULE.affected_modules(self.repository, paths, frontend=True))
+        for source in ("sample/frontend/src/view.js", "common/authorization/runtime.go"):
+            with self.subTest(source=source):
+                expected = MODULE.affected_modules(self.repository, [source], frontend=True)
+                self.assertTrue(expected)
+                self.assertEqual(expected, MODULE.affected_modules(self.repository, paths + [source], frontend=True))
 
     def test_documentation_scope_accepts_the_three_report_samples_and_rejects_mixed_changes(self):
         samples = (

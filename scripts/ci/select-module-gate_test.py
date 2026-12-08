@@ -171,18 +171,19 @@ class SelectModuleGateTest(unittest.TestCase):
         output = self.repository / "selection-output"
         selector = SCRIPT.with_name("select-gate-by-paths.sh")
         cases = (
-            (workflow.replace("postgres:15", "postgis/postgis:15-3.4"), None, (False, False)),
-            (workflow.replace("macos-15", "macos-16"), None, (True, False)),
-            (workflow.replace("timeout-minutes: 60", "timeout-minutes: 50"), None, (False, True)),
-            (workflow.replace("checkout@v7", "checkout@v8"), None, (True, True)),
-            (workflow.replace("postgres:15", "postgis/postgis:15-3.4"), "common-python/example.py", (True, False)),
+            (workflow.replace("postgres:15", "postgis/postgis:15-3.4"), None, (False, False, True)),
+            (workflow.replace("macos-15", "macos-16"), None, (True, False, False)),
+            (workflow.replace("timeout-minutes: 60", "timeout-minutes: 50"), None, (False, True, False)),
+            (workflow.replace("checkout@v7", "checkout@v8"), None, (True, True, True)),
+            (workflow.replace("postgres:15", "postgis/postgis:15-3.4"), "common-python/example.py", (True, False, True)),
+            (workflow.replace("macos-15", "macos-16"), "common/authorization/runtime.go", (True, False, True)),
         )
         for source, direct_change, expected in cases:
             head = self.commit(path, source)["ADDP_CI_HEAD"]
             if direct_change:
                 head = self.commit(direct_change)["ADDP_CI_HEAD"]
-            for job, direct, selected in zip(("cli-product-macos-verification", "duckdb-postgres-scanner"),
-                                             ("common-python/*", "engines/duckdb/*"), expected):
+            for job, direct, selected in zip(("cli-product-macos-verification", "duckdb-postgres-scanner", "service-postgres"),
+                                             ("common-python/*", "engines/duckdb/*", "common/*"), expected):
                 with self.subTest(job=job, selected=selected):
                     output.write_text("", encoding="utf-8")
                     subprocess.run(
@@ -318,7 +319,9 @@ class SelectModuleGateTest(unittest.TestCase):
     def test_service_postgres_selects_only_its_inputs(self) -> None:
         workflow = SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml"
         step = workflow.read_text(encoding="utf-8").split("      - name: Select Service PostgreSQL gate\n", 1)[1]
-        run = step.split("\n      - name:", 1)[0].split("        run: |\n", 1)[1]
+        step = step.split("\n      - name:", 1)[0]
+        self.assertIn("ADDP_CI_RELEASE_WORKFLOW_JOB: service-postgres", step)
+        run = step.split("        run: |\n", 1)[1]
         command = shlex.split(run.replace("\\\n", ""))
         self.assertEqual(command[:2], ["bash", "scripts/ci/select-gate-by-paths.sh"])
         command[1] = str(SCRIPT.with_name("select-gate-by-paths.sh"))
@@ -331,11 +334,13 @@ class SelectModuleGateTest(unittest.TestCase):
             ("service/backend/internal/service/map_service.go", True),
             ("system/backend/internal/migration/sql/map_publish.up.sql", True),
             ("common/infra/bootstrap/startup.go", True),
+            ("common/authorization/cmd/manifest/production_owners.go", False),
+            ("common/authorization/cmd/manifest/production_owners_test.go", False),
+            ("common/authorization/runtime.go", True),
             ("scripts/test/module-platform-deployment.sh", True),
             ("scripts/test/docker-compose.local-macos-ci.yml", True),
             ("scripts/infra/ports.sh", True),
             ("scripts/test/changed-gate.py", True),
-            (".github/workflows/release-and-t2-gates.yml", True),
         )
         events = []
         for path, selected in cases:
@@ -345,6 +350,9 @@ class SelectModuleGateTest(unittest.TestCase):
                 **event, "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
                 "GITHUB_REF": "refs/pull/1/head",
             }, selected))
+            events.append((path, {
+                **event, "ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": event["ADDP_CI_BEFORE"],
+            }, selected))
         for event in ("schedule", "workflow_dispatch"):
             events.append((event, {**events[0][1], "ADDP_CI_EVENT": event}, True))
 
@@ -353,11 +361,27 @@ class SelectModuleGateTest(unittest.TestCase):
                 output.write_text("", encoding="utf-8")
                 result = subprocess.run(
                     command, cwd=self.repository,
-                    env={**os.environ, **event, "GITHUB_OUTPUT": str(output)},
+                    env={**os.environ, **event, "GITHUB_OUTPUT": str(output), "ADDP_CI_BACKEND_SELECTION": "true",
+                         "ADDP_CI_RELEASE_WORKFLOW_JOB": "service-postgres"},
                     capture_output=True, text=True,
                 )
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f"run={str(selected).lower()}\n", output.read_text(encoding="utf-8"))
+
+    def test_release_runtime_selectors_ignore_registration_only_changes(self) -> None:
+        self.commit("scripts/test/common-sample-gate.sh", "# ADDP_T2_INPUT_FILES=common/authorization/\n")
+        self.base = self.commit("docs/start.md")["ADDP_CI_HEAD"]
+        release = {"ADDP_CI_BACKEND_SELECTION": "true"}
+        for path in ("common/authorization/cmd/manifest/production_owners.go",
+                     "common/authorization/cmd/manifest/production_owners_test.go",
+                     "scripts/ci/check-online-ci-registration.py",
+                     "scripts/ci/check-online-ci-registration_test.py"):
+            event = self.commit(path) | release
+            self.assertFalse(MODULE.select_module(self.repository, "common", event)[0], path)
+            self.assertFalse(MODULE.select_module(self.repository, "common", event, t2_gate="common-sample")[0], path)
+        mixed = self.commit("common/authorization/runtime.go") | release
+        self.assertTrue(MODULE.select_module(self.repository, "common", mixed)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-sample")[0])
 
     def test_path_selector_rejects_a_failed_diff_without_recording_skip(self) -> None:
         environment = self.commit("docs/说明.md") | {"ADDP_CI_PR_BASE": "missing-base"}

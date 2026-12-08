@@ -44,6 +44,12 @@ SCOPED_CI_CONTROL_FILES = {
     "scripts/ci/check-engine-startup-isolation.py",
     "scripts/ci/check-engine-startup-isolation_test.py",
 }
+REGISTRATION_ONLY_FILES = {
+    "scripts/ci/check-online-ci-registration.py",
+    "scripts/ci/check-online-ci-registration_test.py",
+    "common/authorization/cmd/manifest/production_owners.go",
+    "common/authorization/cmd/manifest/production_owners_test.go",
+}
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
 MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s()]+))(?:[ \t]+\"[^\"\n]*\")?\)")
 MARKDOWN_REFERENCE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))")
@@ -384,7 +390,7 @@ def affected_modules(
         include_t2_inputs = False
         files = [
             path for path in files
-            if path not in {
+            if path not in REGISTRATION_ONLY_FILES and path not in {
                 ".github/workflows/online-t4-gates.yml",
                 ".github/workflows/release-and-t2-gates.yml",
                 "scripts/ci/check-t2-ci-registration_test.py",
@@ -396,7 +402,8 @@ def affected_modules(
         ]
     if any(
         path in GLOBAL_GATE_CONTROL_FILES
-        or (path.startswith(GLOBAL_GATE_CONTROL_PATHS) and path not in SCOPED_CI_CONTROL_FILES)
+        or (path.startswith(GLOBAL_GATE_CONTROL_PATHS)
+            and path not in SCOPED_CI_CONTROL_FILES and path not in REGISTRATION_ONLY_FILES)
         for path in files
     ):
         return sorted(registered)
@@ -582,6 +589,7 @@ def parse_args() -> argparse.Namespace:
     ci.add_argument("--python-runtime-jobs", action="store_true")
     ci.add_argument("--platform-ci", action="store_true")
     ci.add_argument("--ci-pr-base", action="store_true")
+    ci.add_argument("--ci-release-paths", nargs=2, metavar=("BASE", "HEAD"))
     return parser.parse_args()
 
 
@@ -597,6 +605,14 @@ def main() -> int:
             if not head:
                 raise MODULE_GATE.ModuleGateError("ADDP_CI_HEAD is required")
             print(pull_request_base(repository, head, dict(os.environ)))
+            return 0
+        if args.ci_release_paths:
+            base, head = args.ci_release_paths
+            exclusions = [f":(exclude,literal){path}" for path in sorted(REGISTRATION_ONLY_FILES)]
+            subprocess.run(
+                ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--", *exclusions],
+                cwd=repository, check=True,
+            )
             return 0
         if args.platform_ci:
             select_platform_scope(repository, dict(os.environ))

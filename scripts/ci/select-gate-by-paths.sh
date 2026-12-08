@@ -45,7 +45,12 @@ fi
 
 changed_paths=$(mktemp)
 trap 'rm -f -- "$changed_paths"' EXIT
-git diff --name-only --no-renames -z "$diff_base...$head_revision" -- > "$changed_paths"
+if [[ "${ADDP_CI_BACKEND_SELECTION:-false}" == "true" ]]; then
+  python3 "$(dirname "${BASH_SOURCE[0]}")/../test/changed-gate.py" \
+    --ci-release-paths "$diff_base" "$head_revision" > "$changed_paths"
+else
+  git diff --name-only --no-renames -z "$diff_base...$head_revision" -- > "$changed_paths"
+fi
 while IFS= read -r -d '' changed_path; do
   for registered_pattern in "$@"; do
     if [[ "$changed_path" == $registered_pattern ]]; then
