@@ -1673,7 +1673,7 @@ class NightlyWorkflowRegistrationTest(unittest.TestCase):
         expected = {
             "platform-ci.yml": ["17 17 * * *"],
             "release-and-t2-gates.yml": ["17 17 * * *"],
-            "online-t4-gates.yml": ["30 20 * * *"],
+            "online-t4-gates.yml": ["7 16 * * *"],
             "online-mysql-platform.yml": [],
             "vector-topology-capacity.yml": [],
             "infra-minio-cache.yml": [],
