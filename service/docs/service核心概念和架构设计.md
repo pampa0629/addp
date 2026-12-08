@@ -30,7 +30,7 @@ SuperMap 地图发布绑定工作空间数据项和选定地图。普通编辑�
 
 GeoServer 首期使用项目管理员预置的私有 PostGIS 存储及独立要素图层。管理员在 System 登记端点、专用账号、受管 PostgreSQL 引擎 ID，以及 GeoServer 工作区与存储名称。存储使用业务数据库的只读账号。登记时明确 GeoServer 侧访问该数据库的主机和端口，以支持容器与宿主机访问同一数据库的不同地址。Service 通过 REST 核对工作区、存储、数据库、schema 和要素类型的原生表名，拒绝 SQL 虚拟表。首期限定图层名称与原生表名一致。发布、恢复和每次出图都使用同一个受管表的当前读权和数据保护判定。发布仅建立 ADDP 入口，保留项目方预置的存储、图层和样式。部署方应在 GeoServer 侧拒绝匿名访问，Service 在发布和恢复时验证该图层的匿名 GetMap 无法出图。
 
-本机启动使用 `docker-compose.runtimes.yml` 与 `scripts/dev/docker-compose.geoserver.yml`。设置 `GEOSERVER_ADMIN_PASSWORD_FILE` 为部署管理的密码文件绝对路径，再用两份 Compose 文件执行 `up -d --no-deps geoserver`。配置保存到 `geoserver-data` 卷。System 中登记 `http://127.0.0.1:18092/geoserver`，使用专用账号。GeoServer 对存储 REST 查询要求工作区目录管理资格。部署方在专用工作区为该角色开放目录资格、目标存储与要素类型的 REST GET 和私有 WMS，REST 写权限归管理员。独立部署使用其实际 URL。[GeoServer 容器说明](https://docs.geoserver.org/stable/en/user/installation/docker/) · [GeoServer 图层安全](https://docs.geoserver.org/stable/en/user/security/layer/)
+本机启动使用 `docker-compose.runtimes.yml` 与 `scripts/dev/docker-compose.geoserver.yml`。设置 `GEOSERVER_ADMIN_PASSWORD_FILE` 为部署管理的密码文件绝对路径，再用两份 Compose 文件执行 `up -d --no-deps geoserver`。密码文件用于首次初始化 `geoserver-data` 卷的安全目录。已有安全目录的实例从卷读取账号、角色和权限，管理员密码轮换在 GeoServer 中完成。System 中登记 `http://127.0.0.1:18092/geoserver`，使用专用账号。GeoServer 对存储 REST 查询要求工作区目录管理资格。部署方在专用工作区为该角色开放目录资格、目标存储与要素类型的 REST GET 和私有 WMS，REST 写权限归管理员。独立部署使用其实际 URL。[GeoServer 容器说明](https://docs.geoserver.org/stable/en/user/installation/docker/) · [GeoServer 图层安全](https://docs.geoserver.org/stable/en/user/security/layer/)
 
 首期 iServer 通过预先配置的只读共享目录，直接打开 ADDP 受管的原 SMWU。工作空间中引用 UDB 的连接也须设为只读。发布记录保存工作空间数据项、选定地图，以及本次发布时核准的来源数据项和成员范围。数据源别名只用于匹配地图内的引用，实际存储身份由 ADDP 核对。发布无需另存 SMWU 或复制 UDB/UDD。
 
