@@ -170,6 +170,7 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
   test.skip(!process.env.ADDP_ONLINE_TRINO_EXPECTATIONS, 'Trino Hosted fixture is required')
   const phase = required('ADDP_ONLINE_TRINO_PHASE')
   const denied = phase === 'denied'
+  const staleBinding = phase === 'source-binding-stale'
   const workerUnavailable = phase === 'worker-unavailable'
   const submissionFailure = workerUnavailable ? '暂无可用 Worker'
     : phase === 'rotation-blocked' ? 'Trino coordinator request failed' : null
@@ -201,7 +202,7 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
       await frame.getByRole('option', { name: new RegExp(expected.name) }).click()
     }
     const sources = await json(await sourcesResponse, 'Trino target source directory')
-    const items = denied ? expected.items.slice(0, 1) : expected.items
+    const items = denied ? expected.items.slice(0, 1) : staleBinding ? expected.items.slice(1) : expected.items
     expect(sources.map(source => ({ id: source.id, catalog: source.catalog_name })))
       .toEqual(items.map(item => ({ id: item.id, catalog: item.catalog })))
     const tree = frame.locator('.catalog-panel')
@@ -209,7 +210,10 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
     if (!denied) {
       for (const item of items) await expect(tree.getByRole('treeitem', { name: item.name, exact: true })).toBeVisible()
     }
-    if (!denied && !submissionFailure) {
+    if (staleBinding) {
+      await expect(tree.getByRole('treeitem', { name: expected.items[0].name, exact: true })).toHaveCount(0)
+    }
+    if (!denied && !staleBinding && !submissionFailure) {
       const source = items[0]
       await selectSearchResult(tree.locator('.resource-tree-picker'), source.table, source.table)
       const response = page.waitForResponse(response => {
@@ -266,11 +270,20 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
     expect(new URL(terminal.url()).pathname).toBe(`/api/v1/develop/executions/${started.execution_id}/result`)
     const result = await json(terminal, 'Trino asynchronous result')
     expect(result.execution_id).toBe(started.execution_id)
-    expect(result.status).toBe(denied ? 'failed' : 'success')
-    if (denied) {
-      expect(result.error_details.code).toBe('develop.query.source_read_denied')
+    expect(result.status).toBe(denied || staleBinding ? 'failed' : 'success')
+    let visibleError
+    if (denied || staleBinding) {
+      expect(result.error_details.code).toBe(staleBinding ? 'trino_source_binding_stale' : 'develop.query.source_read_denied')
       expect(result.metadata?.result).toBeFalsy()
-      await expect(frame.locator('.result-panel').getByText('执行失败', { exact: true })).toBeVisible()
+      const resultPanel = frame.locator('.result-panel')
+      await expect(resultPanel.getByText('执行失败', { exact: true })).toBeVisible()
+      if (staleBinding) {
+        expect(result.error_details.diagnostic).toMatchObject({ stage: 'authorization', reason: 'trino_source_binding_stale' })
+        const message = resultPanel.getByText('Trino 来源登记已更新', { exact: true })
+        await expect(message).toBeVisible()
+        await expect(resultPanel.getByText('请联系部署方核对并更新 Trino 的来源绑定，再重新执行查询。', { exact: true })).toBeVisible()
+        visibleError = await message.innerText()
+      }
     } else {
       expect(result.metadata.result.summary.preview_rows).toEqual([
         { id: '-9007199254740993', amount: '-200.987654321098765432', label: null },
@@ -283,7 +296,7 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
     writeFileSync(reportPath, JSON.stringify({
       execution_id: started.execution_id, status: result.status, sources, template, visible_in_manager: false,
       engine_id: expected.id, principal_id: user.principalID, rows: result.metadata?.result?.summary?.preview_rows,
-      error_code: result.error_details?.code
+      error_code: result.error_details?.code, visible_error: visibleError
     }, null, 2))
   } finally {
     await gateway.dispose()

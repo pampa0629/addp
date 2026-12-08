@@ -25,6 +25,15 @@ class OnlineCIRegistrationTest(unittest.TestCase):
                 if gate.name == "online-hosted-redis-core-gate.sh":
                     self.assertIn('== "$PINNED"', source)
                     continue
+                delegate = re.search(
+                    r'(?m)^exec bash "\$SCRIPT_DIR/(online-hosted-[a-z0-9-]+-gate\.sh)" --[a-z0-9-]+ "\$@"$',
+                    source,
+                )
+                if delegate:
+                    lifecycle = gate.with_name(delegate[1])
+                    self.assertTrue(lifecycle.is_file() and lifecycle != gate)
+                    source = lifecycle.read_text()
+                self.assertIn("infra_owned=1", source)
                 first_up = source.split("infra_owned=1", 1)[1].lstrip().splitlines()[0]
                 if "HARNESS=" in source:
                     self.assertEqual(first_up, "hosted_start_selected_platform_infra")
@@ -1538,6 +1547,38 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             with self.subTest(matrix=before),self.assertRaises(CHECK.RegistrationError):
                 CHECK.validate_raster_sample_lines(self.repository, {'raster-sample-lines-persistence'})
             target.write_text(original)
+    def test_dem_elevation_profile_requires_manual_isolation_and_full_check_budget(self):
+        source = Path(__file__).resolve().parents[2]
+        files = ('scripts/test/online-gate.py', '.github/workflows/online-t4-gates.yml',
+                 'scripts/test/online-hosted-raster-elevation-profile-gate.sh',
+                 'business/scripts/online-raster-sample-lines-fixture.py',
+                 'scripts/test/raster-sample-lines-persistence-online.py', 'scripts/utils/online_raster_lineage.py',
+                 'engines/geopython-workflow/test_online_raster_sample_lines_fixture.py', 'Makefile')
+        for relative in files:
+            target = self.repository/relative
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(source/relative,target)
+        suite = {'raster-elevation-profile-persistence'}
+        CHECK.validate_raster_elevation_profile(self.repository, suite)
+        tests = (
+            (files[1], "&& inputs.suite != 'raster-elevation-profile-persistence'"),
+            (files[2], '--elevation-profile'),
+            (files[3], "'unit_conflict', 'unit_scale'"),
+            (files[4], '(16,52,968,69,104)'),
+            (files[5], "'raster-elevation-profile-persistence': 52"),
+        )
+        for filename, marker in tests:
+            target = self.repository/filename
+            original = target.read_text()
+            with self.subTest(filename=filename, marker=marker):
+                self.assertIn(marker, original)
+                target.write_text(original.replace(marker, ' ' if filename == files[1] else "'omitted'", 1))
+                try:
+                    with self.assertRaises(CHECK.RegistrationError):
+                        CHECK.validate_raster_elevation_profile(self.repository, suite)
+                finally:
+                    target.write_text(original)
+
     def test_interpolate_idw_requires_exact_cog_matrix_budget_and_regressions(self):
         source = Path(__file__).resolve().parents[2]
         required = CHECK.INTERPOLATE_IDW_REQUIRED
@@ -4726,8 +4767,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             ("    steps:", "    continue-on-error: true\n    steps:"),
             ("    steps:", "    concurrency: execution-runner\n    steps:"),
             ("    steps:", "    strategy: {}\n    steps:"),
-            ("        id: selection", "        if: false\n        id: selection"),
-            ("          ADDP_CI_BEFORE:", "          ADDP_CI_FORCE: true\n          ADDP_CI_BEFORE:"),
+            ("    needs: platform-build-scope", "    needs: platform-consistency"),
+            ("    if: needs.platform-build-scope.outputs.execution_online == 'true'", "    if: always()"),
             ("actions/setup-node@", "unregistered/action@"),
             ("actions/setup-go@", "unregistered/action@"),
             ("go-version-file: system/backend/go.mod", "go-version: 1.26"),
@@ -4735,12 +4776,11 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             ("make test-execution-online-ci-runner", "make test-cleanup-native-online-runner"),
             ("make test-execution-online-ci-runner", "make test-execution-online-ci-runner || true"),
             ("make check-node-runtime", "true"),
-            ("if: steps.selection.outputs.run == 'true'", "if: false"),
+            ("        run: |\n          make check-node-runtime", "        if: false\n        run: |\n          make check-node-runtime"),
             ("if: always()", "if: success()"),
-            ("selected: ${{ steps.selection.outputs.run }}", 'selected: "true"'),
+            ('selected: "true"', 'selected: "false"'),
             ("status: ${{ job.status }}", 'status: "success"'),
             ("node-version-file: .node-version", "node-version: 24"),
-            ("ADDP_CI_BEFORE: ${{ github.event.before }}", 'ADDP_CI_BEFORE: "HEAD^"'),
         )
         for old, new in mutations:
             with self.subTest(old=old, new=new):
@@ -4749,12 +4789,27 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                     CHECK.validate_execution_runner_ci(self.repository)
         self.workflow.write_text(self.original)
 
+    def test_execution_runner_rejects_missing_or_forced_upstream_selection(self):
+        changes = (
+            ("steps.execution_online.outputs.run", "steps.production_owner.outputs.run"),
+            ("        id: execution_online", "        if: false\n        id: execution_online"),
+            ("        id: execution_online\n        env:", "        id: execution_online\n        env:\n          ADDP_CI_FORCE: true"),
+            ("        id: execution_online\n        env:\n          ADDP_CI_BEFORE: ${{ github.event.before }}",
+             '        id: execution_online\n        env:\n          ADDP_CI_BEFORE: "HEAD^"'),
+        )
+        for old, new in changes:
+            with self.subTest(old=old):
+                self.assertIn(old, self.original)
+                self.workflow.write_text(self.original.replace(old, new))
+                with self.assertRaises(CHECK.RegistrationError):
+                    CHECK.validate_execution_runner_ci(self.repository)
+
     def test_execution_runner_rejects_each_missing_selection_input(self):
         import fnmatch
         import shlex
         from unittest.mock import patch
-        job = re.search(r"(?ms)^  execution-online-ci-runner:\n.*?(?=^  [a-zA-Z0-9_-]+:\n|\Z)", self.original).group()
-        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", job).group(1)
+        step = re.search(r"(?ms)^      - name: Select execution online CI runner\n.*?(?=^      - name:|\Z)", self.original)[0]
+        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", step)[1]
         patterns = shlex.split(selector.replace("\\\n", ""))[3:]
         actual_inputs = CHECK.execution_runner_ci_inputs(self.source)
         for pattern in patterns:
@@ -4785,13 +4840,38 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 with self.assertRaisesRegex(CHECK.RegistrationError, missing):
                     CHECK.validate_execution_runner_ci(self.repository)
 
+    def test_execution_input_parsing_reuses_identical_source_and_resolves_each_location(self):
+        from unittest.mock import patch
+
+        makefile = self.repository / "Makefile"
+        makefile.write_text("test-execution-online-ci-runner:\n\t@python3 case-a/main.py case-b/main.py\n")
+        source = "from pathlib import Path\nPath('sibling-fixture.txt').read_text()\n"
+        for dirname in ("case-a", "case-b"):
+            folder = self.repository / dirname
+            folder.mkdir()
+            (folder / "main.py").write_text(source)
+            (folder / "sibling-fixture.txt").touch()
+
+        with patch.object(CHECK.ast, "parse", wraps=CHECK.ast.parse) as parse:
+            inputs = CHECK.execution_runner_ci_inputs(self.repository)
+            self.assertTrue({"case-a/sibling-fixture.txt", "case-b/sibling-fixture.txt"} <= inputs)
+            self.assertEqual(1, parse.call_count)
+
+            (self.repository / "case-a/sibling-fixture.txt").unlink()
+            (self.repository / "case-b/updated-fixture.txt").touch()
+            (self.repository / "case-b/main.py").write_text(source.replace("sibling-fixture", "updated-fixture"))
+            inputs = CHECK.execution_runner_ci_inputs(self.repository)
+            self.assertIn("case-b/updated-fixture.txt", inputs)
+            self.assertTrue({"case-a/sibling-fixture.txt", "case-b/sibling-fixture.txt"}.isdisjoint(inputs))
+            self.assertEqual(2, parse.call_count)
+
     def test_execution_runner_real_selector_keeps_code_and_docs_evidence_separate(self):
         import os
         import shlex
         import subprocess
-        job = re.search(r"(?ms)^  execution-online-ci-runner:\n.*?(?=^  [a-zA-Z0-9_-]+:\n|\Z)", self.original)
-        self.assertIsNotNone(job)
-        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", job.group()).group(1)
+        step = re.search(r"(?ms)^      - name: Select execution online CI runner\n.*?(?=^      - name:|\Z)", self.original)
+        self.assertIsNotNone(step)
+        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", step[0])[1]
         arguments = shlex.split(selector.replace("\\\n", ""))
         script = self.source / arguments[1]
         def git(*args):
@@ -4900,6 +4980,24 @@ test-comment:
             self.assertIn("scripts/test/online-gate_test.py", commands)
         self.assertIn("scripts/test/online-raster-lineage_test.py",
                       CHECK.make_target_commands((root / "Makefile").read_text(), "test-raster-tpi-online-runner"))
+
+    def test_platform_owns_the_expensive_shared_checks_once(self):
+        root = SCRIPT.parents[2]
+        platform, execution = (
+            subprocess.run(["make", "--no-print-directory", "-n", target],
+                           cwd=root, check=True, capture_output=True, text=True, timeout=60).stdout
+            for target in ("test-platform-checks", "test-execution-online-ci-runner")
+        )
+        for command in (
+            "unittest scripts/test/redis-core-http-online_test.py",
+            "unittest scripts/test/develop-notebook-storage-online_test.py",
+            "go test ./internal/api -run '^TestNotebookCatalogCapabilityProbeRequiresBoundedRequest$'",
+            "unittest scripts/ci/check-online-ci-registration_test.py",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(platform.count(command), 1)
+                self.assertNotIn(command, execution)
+        self.assertNotIn("python3 scripts/ci/check-online-ci-registration.py --repository", execution)
 
     def test_owner_syntax_preflight_fails_before_shared_tests_under_parallel_make(self):
         root = SCRIPT.parents[2]

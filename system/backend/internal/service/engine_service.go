@@ -1756,8 +1756,15 @@ func (s *EngineService) refreshRuntimeRegistration(existing, submitted *models.E
 		return nil, false, err
 	}
 	candidate := *existing
-	if existing.EngineType == "spark_workflow" && (existing.IsBuiltin || submitted.IsBuiltin) {
-		if !existing.IsBuiltin || !submitted.IsBuiltin || submitted.RuntimeRegistrar != "addp-spark" {
+	var registrar string
+	switch existing.EngineType {
+	case "spark_workflow":
+		registrar = "addp-spark"
+	case "geopython_workflow":
+		registrar = "addp-geopython"
+	}
+	if registrar != "" && (existing.IsBuiltin || submitted.IsBuiltin) {
+		if !existing.IsBuiltin || !submitted.IsBuiltin || submitted.RuntimeRegistrar != registrar {
 			return nil, false, ErrResourceForbidden
 		}
 		stored, err := engineplugin.RuntimeBaseURL(engineplugin.ConnectionInfo(existing.ConnectionInfo))

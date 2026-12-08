@@ -461,8 +461,12 @@ def validate_registration(repository: Path) -> list[str]:
             platform_workflow,
         )
         consistency_job = consistency_match.group("job") if consistency_match else ""
+        if re.search(r"(?m)^    (?:if|needs|continue-on-error):", consistency_job):
+            errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
         full_scope = "        if: steps.changed-whitespace.outputs.scope == 'full'"
+        full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
+        external_format_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'"
         documentation_scope = "        if: steps.changed-whitespace.outputs.scope == 'documentation'"
         if (
             len(consistency_steps) < 2
@@ -499,14 +503,23 @@ def validate_registration(repository: Path) -> list[str]:
         if (
             len(checks_steps) != 1
             or consistency_steps.index(checks_steps[0]) <= 3
-            or re.findall(r"(?m)^        if:.*$", checks_steps[0]) != [full_scope]
+            or re.findall(r"(?m)^        if:.*$", checks_steps[0]) != [full_platform_scope]
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
         ):
             errors.append("Platform CI must run the remaining checks once after a successful preflight")
-        elif any(full_scope not in step.splitlines() for step in consistency_steps[3:consistency_steps.index(checks_steps[0])]):
+        elif any(full_platform_scope not in step.splitlines() for step in consistency_steps[4:consistency_steps.index(checks_steps[0])]):
             errors.append("Platform CI must restrict toolchain preparation to the full scope")
         install = re.search(r"(?m)^\s*sudo apt-get install[^\n]*\bripgrep\b[^\n]*$", consistency_job)
+        format_steps = [step for step in consistency_steps if external_format_scope in step.splitlines()]
+        if (len(format_steps) != 2
+            or "uses: actions/setup-go@" not in format_steps[0]
+            or "        id: external-format-gate" not in format_steps[1].splitlines()
+            or "        run: make test-format-documentation" not in format_steps[1].splitlines()
+            or any(re.search(r"(?m)^        continue-on-error:", step) for step in format_steps)
+            or consistency_steps.index(format_steps[0]) <= 3):
+            errors.append("Platform CI must prepare Go and run the external format documentation check in its own scope")
+
         check = re.search(r"(?m)^\s*(?:-\s*)?run:\s*make test-platform-checks\s*$", consistency_job)
         if not install or not check or install.end() > check.start():
             errors.append("Platform CI must install ripgrep before make test-platform-checks")
@@ -526,8 +539,6 @@ def validate_registration(repository: Path) -> list[str]:
             errors.append("Platform CI product build must check out full Git history")
         if 'make registry-start' not in product_job:
             errors.append("Platform CI product build must start the standard local registry")
-        if "make --no-print-directory select-image-services" not in product_job:
-            errors.append("Platform CI must select baseline and affected product images")
         if not re.search(
             r'(?m)^\s*(?:-\s*)?run:\s*make\s+build-images\s+'
             r'IMAGE_BUILD_ARGS="--verify\s+--services\s+\$IMAGE_SERVICES"\s*$',
@@ -549,6 +560,50 @@ def validate_registration(repository: Path) -> list[str]:
             errors.append("Platform CI go-tests job is missing")
         elif "ADDP_CI_SUMMARY_FILE" not in go_job or "details-file:" not in go_job:
             errors.append("Platform CI Go workspace gate must publish module diagnostics")
+
+        scope_match = re.search(
+            r"(?ms)^  platform-build-scope:\s*\n(?P<job>.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)",
+            platform_workflow,
+        )
+        scope_job = scope_match.group("job") if scope_match else ""
+        scope_expected = (
+            "      scope: ${{ steps.scope.outputs.scope }}",
+            "      images: ${{ steps.images.outputs.services }}",
+            "        id: images",
+            "          services=$(make --no-print-directory select-image-services)",
+            '          echo "services=$services" >> "$GITHUB_OUTPUT"',
+            "          fetch-depth: 0",
+            "        id: scope",
+            "          ADDP_CI_BEFORE: ${{ github.event.before }}",
+            "          ADDP_CI_EVENT: ${{ github.event_name }}",
+            "          ADDP_CI_HEAD: ${{ github.sha }}",
+            "          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}",
+            "        run: python3 scripts/test/changed-gate.py --platform-ci",
+            "          ADDP_CI_SCOPE: ${{ steps.scope.outputs.scope }}",
+            '          case "$ADDP_CI_SCOPE" in',
+            "            full|documentation) ;;",
+            "            *) echo \"::error::Platform scope selection did not return full or documentation.\"; exit 1 ;;",
+        )
+        if any(line not in scope_job.splitlines() for line in scope_expected) or re.search(
+            r"(?m)^ +(?:if|needs|continue-on-error):", scope_job
+        ):
+            errors.append("Platform CI must run and validate the shared scope before build runners are allocated")
+        for label, job, condition in (
+            ("Go workspace", go_job, "needs.platform-build-scope.outputs.scope == 'full'"),
+            ("product build", product_job, "needs.platform-build-scope.outputs.images != ''"),
+        ):
+            header = job.partition("    steps:\n")[0]
+            if (
+                "    needs: platform-build-scope" not in header.splitlines()
+                or re.findall(r"(?m)^    if:.*$", header) != [f"    if: {condition}"]
+                or re.search(r"(?m)^ +continue-on-error:", job)
+            ):
+                errors.append(f"Platform CI {label} must depend on successful input selection before running")
+        if (
+            "      - name: Verify selected product images" not in product_job.splitlines()
+            or "          IMAGE_SERVICES: ${{ needs.platform-build-scope.outputs.images }}" not in product_job.splitlines()
+        ):
+            errors.append("Platform CI must verify the exact image selection and report it as a completed step")
 
     if not release_workflow_path.is_file():
         errors.append(".github/workflows/release-and-t2-gates.yml is missing")
@@ -609,8 +664,14 @@ def validate_registration(repository: Path) -> list[str]:
     ]:
         errors.append("Makefile platform preflight must run the publication, build and change-selection checks")
     platform_recipe = make_recipe(makefile, "test-platform-checks") or ""
-    if "$(MAKE) test-dev-lifecycle" not in platform_recipe:
-        errors.append("Makefile test-platform must run test-dev-lifecycle")
+    if "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1" not in platform_recipe.splitlines():
+        errors.append("Makefile test-platform must run dev lifecycle and Online checks together")
+    online_target = re.search(r"(?m)^test-online-runner:([^#\n]*)", makefile)
+    online_dependencies = online_target[1].split() if online_target else []
+    for owner in ("test-redis-core-online-runner", "test-notebook-storage-online-runner",
+                  "test-online-registration-unit"):
+        if owner not in online_dependencies:
+            errors.append(f"Makefile test-online-runner must include {owner}")
 
     format_docs_recipe = make_recipe(makefile, "test-format-documentation") or ""
     if "cd common && GOWORK=off go test ./format/builtin -run '^TestFormatDocumentation$$' -count=1" not in format_docs_recipe:

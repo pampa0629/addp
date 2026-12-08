@@ -643,3 +643,18 @@ other = "The current CDC source grant or task binding is no longer valid"
 
 [system.cdc_source.unavailable]
 other = "CDC source authorization could not be verified"
+
+["permissions.system.format_release.update.name"]
+other = "Approve and withdraw format plugin releases"
+
+["permissions.system.format_release.update.description"]
+other = "Approve and withdraw format plugin releases"
+
+["permissions.system.format_activation.update.name"]
+other = "Enable and disable tenant format plugins"
+
+["permissions.system.format_activation.update.description"]
+other = "Enable and disable tenant format plugins"
+
+[system.engine_access.trino_source_binding_stale]
+other = "A registered Trino source has changed"

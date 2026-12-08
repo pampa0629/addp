@@ -52,7 +52,12 @@ class ModuleGateTest(unittest.TestCase):
     def test_go_ci_jobs_use_independent_canonical_go_only_owner_gates(self) -> None:
         repository = SCRIPT.resolve().parents[2]
         workflow = (repository / '.github/workflows/platform-ci.yml').read_text()
-        for owner in ('system', 'transfer'):
+        selection = workflow.split('  platform-build-scope:\n', 1)[1].split('\n  go-tests:', 1)[0]
+        self.assertIn('for owner in system develop transfer;', selection)
+        for path in ('"$owner/*"', "'common/*'", "'Makefile'", "'.node-version'",
+                     "'go.work*'", "'.github/*'", "'scripts/ci/*'", "'scripts/test/module-gate*'"):
+            self.assertIn(path, selection)
+        for owner in ('system', 'develop', 'transfer'):
             with self.subTest(owner=owner):
                 match = re.search(
                     rf'(?ms)^  {owner}-go-ci-runner:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)',
@@ -60,7 +65,7 @@ class ModuleGateTest(unittest.TestCase):
                 )
                 self.assertIsNotNone(match)
                 block = match.group(1)
-                self.assertNotRegex(block, r'(?m)^    (needs|services|concurrency):')
+                self.assertNotRegex(block, r'(?m)^    (services|concurrency):')
                 self.assertIn('runs-on: ubuntu-24.04', block)
                 self.assertIn('timeout-minutes: 20', block)
                 command = re.search(r'run: make test-module MODULE=(\w+) GO_ONLY=1', block)
@@ -71,17 +76,55 @@ class ModuleGateTest(unittest.TestCase):
                 self.assertEqual(steps[0].command, ('go', 'test', './...'))
                 self.assertEqual(steps[0].cwd, repository / owner / 'backend')
                 self.assertEqual(steps[0].excluded_environment, MODULE.GO_T1_EXCLUDED_ENVIRONMENT)
-                self.assertIn('bash scripts/ci/select-gate-by-paths.sh', block)
-                for path in (f"'{owner}/*'", "'common/*'", "'Makefile'", "'.node-version'",
-                             "'go.work*'", "'.github/*'", "'scripts/ci/*'", "'scripts/test/module-gate*'"):
-                    self.assertIn(path, block)
-                self.assertEqual(block.count("if: steps.selection.outputs.run == 'true'"), 3)
+                self.assertIn('needs: platform-build-scope', block)
+                self.assertIn(f"if: needs.platform-build-scope.outputs.{owner} == 'true'", block)
                 self.assertIn('node-version-file: .node-version', block)
                 self.assertIn(f'go-version-file: {owner}/backend/go.mod', block)
                 self.assertIn(f'{owner}/backend/go.sum', block)
                 self.assertIn('common/go.sum', block)
-                self.assertIn('selected: ${{ steps.selection.outputs.run }}', block)
                 self.assertIn('status: ${{ job.status }}', block)
+
+    def test_connect_cdc_runs_for_its_pr_inputs_and_on_main(self) -> None:
+        workflow = (SCRIPT.resolve().parents[2] / '.github/workflows/platform-ci.yml').read_text()
+        selector = workflow.split('      - name: Select affected jobs\n', 1)[1].split('\n      - name:', 1)[0]
+        self.assertIn("github.event_name != 'pull_request'", selector)
+        connect = selector.split('ADDP_CI_OUTPUT_KEY=connect', 1)[1]
+        self.assertIn('"$connect_common_inputs"', connect)
+        for path in ('transfer/connect/*', 'system/backend/*', 'transfer/backend/*',
+                     'scripts/prod/connect-access.py', 'scripts/test/transfer-connect-management-gate.sh',
+                     'Makefile', 'go.work*', '.github/workflows/platform-ci.yml'):
+            self.assertIn(f"'{path}'", connect)
+        job = workflow.split('  connect-cdc-authorization:\n', 1)[1].split('\n  product-build:', 1)[0]
+        self.assertIn("if: needs.platform-build-scope.outputs.connect == 'true'", job)
+        self.assertIn('run: make test-transfer-connect-management', job)
+
+    def test_platform_optional_jobs_use_upstream_selection_before_starting_services(self) -> None:
+        workflow = (SCRIPT.resolve().parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", workflow))
+        selection = jobs["platform-build-scope"]
+        for job_id, output, producer, command in (
+            ("execution-online-ci-runner", "execution_online", "execution_online", '"Execution online CI runner"'),
+            ("production-owner-registration", "production_owner", "production_owner", '"Production owner registration"'),
+            ("common-python-tests", "common_python", "common_python", "--module common-python"),
+            ("spark-workflow-tests", "spark_workflow", "spark_workflow", "--module engines"),
+            ("supermap-workflow-core-tests", "supermap_workflow", "spark_workflow", "--module engines"),
+            ("raster-mosaic-runtime-tests", "raster_mosaic_runtime", "raster_mosaic_runtime", "--module manager"),
+            ("agent-offline-evaluation", "agent", "agent", "--module agent"),
+            ("copilot-tests", "copilot", "copilot", "--module copilot"),
+        ):
+            with self.subTest(job=job_id):
+                job = jobs[job_id]
+                self.assertIn("    needs: platform-build-scope\n", job)
+                self.assertIn(f"    if: needs.platform-build-scope.outputs.{output} == 'true'\n", job)
+                self.assertIn(f"      {output}: ${{{{ steps.{producer}.outputs.run }}}}\n", selection)
+                step = re.search(rf"(?ms)^        id: {producer}\n.*?(?=^      - name:|\Z)", selection)
+                self.assertIsNotNone(step)
+                self.assertIn(command, step[0])
+                if output in ("agent", "copilot"):
+                    self.assertIn('ADDP_CI_BACKEND_SELECTION: "true"', step[0])
+                if output == "copilot":
+                    self.assertIn("      postgres:", job)
+                    self.assertNotIn("    services:", selection)
 
     def test_system_cleanup_declares_its_real_hosted_consumer_inputs(self) -> None:
         repository = SCRIPT.resolve().parents[2]

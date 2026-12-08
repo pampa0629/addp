@@ -146,8 +146,12 @@ func TestProductionOwnerCIRejectsMissingOrBlockedRegistration(t *testing.T) {
 	}
 	tests := []struct{ name, file, before, after string }{
 		{"missing job", "workflow", "  production-owner-registration:", "  removed-production-owner-registration:"},
-		{"upstream dependency", "workflow", "  production-owner-registration:", "  production-owner-registration:\n    needs: platform-tests"},
-		{"disabled job", "workflow", "  production-owner-registration:", "  production-owner-registration:\n    if: 'false'"},
+		{"upstream dependency", "workflow", "name: Production owner registration\n    needs: platform-build-scope", "name: Production owner registration\n    needs: platform-tests"},
+		{"disabled job", "workflow", "if: needs.platform-build-scope.outputs.production_owner == 'true'", "if: 'false'"},
+		{"wrong selector output", "workflow", "production_owner: ${{ steps.production_owner.outputs.run }}", "production_owner: ${{ steps.execution_online.outputs.run }}"},
+		{"skipped selector step", "workflow", "id: production_owner\n", "id: production_owner\n        if: 'false'\n"},
+		{"forced selection", "workflow", "id: production_owner\n        env:\n", "id: production_owner\n        env:\n          ADDP_CI_FORCE: true\n"},
+		{"skipped gate step", "workflow", "run: make test-production-owner-registration", "if: 'false'\n        run: make test-production-owner-registration"},
 		{"removed execution", "workflow", "run: make test-production-owner-registration", "run: echo skipped"},
 		{"narrowed manifest selection", "workflow", "'*/authorization/*'", "'develop/authorization/*'"},
 		{"missing standard target", "make", "test-production-owner-registration: ##", "removed-production-owner-registration: ##"},

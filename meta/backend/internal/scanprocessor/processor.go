@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
@@ -77,6 +78,7 @@ type WorkspaceInspector interface {
 }
 
 type Processor struct {
+	formatSystem       *client.SystemServiceClient
 	workspaceInspector WorkspaceInspector
 	repo               *metaRepo.ScanRepository
 	indexer            AssetIndexer
@@ -90,6 +92,11 @@ type Processor struct {
 func (p Processor) WithContainerInspector(inspector metaenrich.ContainerInspector) Processor {
 	p.workspaceInspector, _ = inspector.(WorkspaceInspector)
 	p.containerInspector = inspector
+	if host, ok := inspector.(interface {
+		FormatBindingClient() *client.SystemServiceClient
+	}); ok {
+		p.formatSystem = host.FormatBindingClient()
+	}
 	if tables, ok := inspector.(metaenrich.RuntimeTableInspector); ok {
 		p.tableInspector = tables
 	}
@@ -138,19 +145,27 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 	progress := scanflow.FileProgressFrom(ctx)
 	attrs := prepareAttributes(&input)
 	isDeepScan := strings.EqualFold(input.ScanDepth, "deep")
-	if isDeepScan {
+	identity, err := p.identifyTableCandidate(ctx, &input, attrs, isDeepScan)
+	if err != nil {
+		return Result{}, err
+	}
+	if isDeepScan && !identity.finished {
 		progress.Operation("enriching", input.PhysicalPath)
 		enrichedAttrs, err := p.enrichDeep(ctx, &input, attrs)
 		if err != nil {
 			return Result{}, err
 		}
 		attrs = enrichedAttrs
-	} else {
+	} else if !isDeepScan {
 		existing, found, err := p.repo.FindItemByFullName(input.TenantID, input.EngineID, input.FullName)
 		if err != nil {
 			return Result{}, err
 		}
-		if found && existing.ScannedDepth == models.ScannedDepthDeep &&
+		if found && identity.examined && !metaattr.SameItemFormat(existing.Attributes, attrs) {
+			metaattr.ClearContentDerivedAttributes(attrs)
+			metaattr.ClearContentDerivedAttributes(input.Detected.Attributes)
+			input.Detected.Fields = nil
+		} else if found && existing.ScannedDepth == models.ScannedDepthDeep &&
 			commonJSON.String(existing.Attributes, "item", "layout") == commonJSON.String(attrs, "item", "layout") {
 			preserved := metaattr.Normalize(existing.Attributes)
 			confirmedFormat := commonJSON.String(existing.Attributes, "item", "format")

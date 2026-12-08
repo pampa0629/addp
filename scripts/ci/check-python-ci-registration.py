@@ -182,15 +182,22 @@ def validate_registration(repository: Path) -> list[str]:
             owner_setup = next((step for _, step in workflow_steps(target_job) if PYTHON_GATE_ACTION in step), "")
             fastapi_environments.append((manifest, owner_setup))
         selector_owner = manifest.split("/", 1)[0]
-        if "    needs: common-python-tests\n" in target_job:
+        if "    needs: platform-build-scope\n" in target_job:
             output = owner.replace("-", "_")
-            binding = "    if: needs.common-python-tests.outputs." + output + " == 'true'\n"
-            source = next((job for job in jobs if job.startswith("  common-python-tests:\n")), "")
-            expected_output = f"      {output}: " + "${{ steps.runtimes.outputs." + output + " }}"
-            producer = next((step for _, step in workflow_steps(source) if step_setting(step, "id") == "runtimes"), "")
-            if (binding not in target_job or expected_output not in source.splitlines()
-                or step_setting(producer, "run") != "python3 scripts/test/changed-gate.py --python-runtime-jobs"):
-                errors.append(f"{manifest}: runtime selection must wire its own output before allocating a runner")
+            binding = f"    if: needs.platform-build-scope.outputs.{output} == 'true'\n"
+            source = next((job for job in jobs if job.startswith("  platform-build-scope:\n")), "")
+            selectors = (
+                (output, "run", f"python3 scripts/ci/select-module-gate.py --module {selector_owner}"),
+                ("runtimes", output, "python3 scripts/test/changed-gate.py --python-runtime-jobs"),
+            )
+            steps = {step_setting(step, "id"): step for _, step in workflow_steps(source)}
+            if binding not in target_job or not any(
+                f"      {output}: ${{{{ steps.{step_id}.outputs.{field} }}}}" in source.splitlines()
+                and step_setting(steps.get(step_id, ""), "run") == command
+                and not re.search(r"(?m)^        (?:if|continue-on-error):", steps[step_id])
+                for step_id, field, command in selectors
+            ):
+                errors.append(f"{manifest}: Python selection must wire its own output before allocating a runner")
             continue
         if not re.search(
             rf"{re.escape(MODULE_GATE_SELECTOR)}\s+--module\s+['\"]?{re.escape(selector_owner)}['\"]?",

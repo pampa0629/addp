@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Owned bilinear sampling sources; frozen independent centre-area GeoPackage oracle."""
 from __future__ import annotations
+from contextlib import closing
 from decimal import Decimal,localcontext
 from fractions import Fraction
 import hashlib
@@ -9,6 +10,8 @@ import json
 import math
 import os
 from pathlib import Path
+import sqlite3
+from types import SimpleNamespace
 import re
 import subprocess
 import sys
@@ -43,6 +46,54 @@ FAILURES=('band_zero','band_high','band_boolean','band_string','band_null','alph
 RASTERS=('values.tif','feet.tif','survey-feet.tif','rotated.tif','invalid.tif','coverage.tif','geographic.tif')
 VECTORS=('lines.gpkg','feet.gpkg','survey-feet.gpkg','corners.gpkg','short.gpkg','closed.gpkg','endpoint.gpkg','rotated.gpkg','outside.gpkg','fid.gpkg','upper-fid.gpkg','mixed-fid.gpkg','duplicate.gpkg','different-crs.gpkg','geographic.gpkg','point.gpkg','polygon.gpkg','multiline.gpkg','zero-line.gpkg','z-line.gpkg','collision-distance.gpkg','collision-value.gpkg','collision-status.gpkg')
 SOURCES=RASTERS+VECTORS
+PROFILE_CASES = {
+    'cell.gpkg': ('profile-metre.tif', 'profile-gaps.gpkg', 'metre', 'cell', 2.),
+    'metre-bilinear.gpkg': ('profile-metre.tif', 'profile-supports.gpkg', 'metre', 'bilinear', 2.),
+    'foot-cell.gpkg': ('profile-foot.tif', 'survey-feet.gpkg', 'foot', 'cell', .5),
+    'foot-bilinear.gpkg': ('profile-foot.tif', 'survey-feet.gpkg', 'foot', 'bilinear', .5),
+    'survey-cell.gpkg': ('profile-survey.tif', 'feet.gpkg', 'us_survey_foot', 'cell', .5),
+    'survey-bilinear.gpkg': ('profile-survey.tif', 'feet.gpkg', 'us_survey_foot', 'bilinear', .5),
+    'declared-unit.gpkg': ('profile-unlabeled.tif', 'lines.gpkg', 'foot', 'cell', 1.),
+    'default-cell.gpkg': ('profile-metre.tif', 'profile-gaps.gpkg', 'metre', None, 2.),
+    'nodata-gap.gpkg': ('profile-metre.tif', 'profile-gaps.gpkg', 'metre', 'bilinear', 2.),
+    'mask-gap.gpkg': ('profile-mask.tif', 'profile-gaps.gpkg', 'metre', 'cell', 2.),
+    'alpha-gap.gpkg': ('profile-alpha.tif', 'profile-gaps.gpkg', 'metre', 'cell', 2.),
+    'bilinear-gap.gpkg': ('profile-mask.tif', 'profile-supports.gpkg', 'metre', 'bilinear', 2.),
+    'reverse-corner.gpkg': ('profile-metre.tif', 'profile-reverse.gpkg', 'metre', 'bilinear', 1.),
+    'business-fid.gpkg': ('profile-metre.tif', 'fid.gpkg', 'metre', 'cell', 1.),
+    'all-invalid.gpkg': ('profile-invalid.tif', 'lines.gpkg', 'metre', 'bilinear', 1.),
+    'empty.gpkg': ('profile-metre.tif', 'profile-empty.gpkg', 'metre', 'cell', 1.),
+}
+PROFILE_FAILURES = (
+    'unit_missing', 'unit_boolean', 'band_boolean', 'band_string', 'band_null',
+    'spacing_boolean', 'spacing_string', 'method_null', 'unit_empty', 'unit_alias',
+    'unit_unknown', 'unit_conflict', 'unit_scale', 'unit_offset', 'band_zero', 'band_high',
+    'alpha', 'spacing_zero', 'spacing_negative', 'method_unknown', 'id_duplicate',
+    'multiline', 'different_crs', 'collision_distance', 'collision_elevation', 'collision_status',
+)
+PROFILE_RASTERS = (
+    'profile-metre.tif', 'profile-foot.tif', 'profile-survey.tif', 'profile-unlabeled.tif',
+    'profile-mask.tif', 'profile-alpha.tif', 'profile-invalid.tif', 'profile-unknown.tif',
+    'profile-scale.tif', 'profile-offset.tif',
+)
+PROFILE_VECTORS = (
+    'profile-gaps.gpkg', 'profile-supports.gpkg', 'profile-reverse.gpkg', 'profile-empty.gpkg',
+    'lines.gpkg', 'feet.gpkg', 'survey-feet.gpkg', 'fid.gpkg', 'duplicate.gpkg', 'multiline.gpkg',
+    'different-crs.gpkg', 'collision-distance.gpkg', 'collision-elevation.gpkg', 'collision-status.gpkg',
+)
+PROFILE_PREFIX = 'raster-elevation-profile'
+PROFILE_SUITE = PROFILE_PREFIX + '-persistence'
+PROFILE_ORACLE = PROFILE_PREFIX + '-expected.json'
+PROFILE_FACTORS = {'metre': Fraction(1), 'foot': Fraction(381, 1250), 'us_survey_foot': Fraction(1200, 3937)}
+
+LINE_SCOPE = SimpleNamespace(PREFIX=PREFIX, SUITE=SUITE, RUNTIME=RUNTIME, ORACLE=ORACLE,
+                             RASTERS=RASTERS, VECTORS=VECTORS, SOURCES=SOURCES, CASES=CASES)
+PROFILE_SCOPE = SimpleNamespace(
+    PREFIX=PROFILE_PREFIX, SUITE=PROFILE_SUITE, RUNTIME='addp-'+PROFILE_PREFIX+'-runtime',
+    ORACLE=PROFILE_ORACLE, RASTERS=PROFILE_RASTERS, VECTORS=PROFILE_VECTORS,
+    SOURCES=PROFILE_RASTERS+PROFILE_VECTORS, CASES=PROFILE_CASES,
+)
+
 ATTRS=[('source_row','Integer64'),('label','String'),('nullable_label','String'),('_addp_fid','Integer64'),('_ADDP_FID_1','String')]
 class FixtureError(RuntimeError):pass
 def command(args,**kwargs):return subprocess.run(args,check=True,capture_output=True,text=True,timeout=120,**kwargs).stdout.strip()
@@ -50,8 +101,8 @@ if sys.argv[1:2]!=['--worker']:
  sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
  from scripts.utils.online_nfs_fixture import NFSExport,FixtureError,run_private_publication_oracle
  archive_files=importlib.import_module('business.scripts.online-raster-zonal-percentile-fixture').archive_files
-def guard(env=os.environ):return NFSExport(PREFIX,command,publication_staging=True).guard(env)
-def owned_root(secret):return NFSExport(PREFIX,command,publication_staging=True).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+def guard(env=os.environ, *, scope=LINE_SCOPE):return NFSExport(scope.PREFIX,command,publication_staging=True).guard(env)
+def owned_root(secret, *, scope=LINE_SCOPE):return NFSExport(scope.PREFIX,command,publication_staging=True).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
 def encoded(value):return (json.dumps(value,allow_nan=False,sort_keys=True)+'\n').encode()
 def digest(path):
  if path.is_symlink() or not path.is_file() or path.stat().st_size<=0:raise FixtureError('expected a positive ordinary file')
@@ -65,8 +116,29 @@ def source_arrays(name):
  if name=='feet.tif':crs=2222
  if name=='survey-feet.tif':crs=2277
  if name=='geographic.tif':crs=4326
+ if name.startswith('profile-'):
+  values[0,:7]=[-12.,0.,-9999.,30.,42.,66.,90.]
+  if name in ('profile-mask.tif','profile-alpha.tif'):
+   values[0,2]=12.
+   if name=='profile-mask.tif':mask[0,2]=0
+   else:alpha[0,2]=0
+  if name=='profile-invalid.tif':values[:]=-9999.
+  if name in ('profile-foot.tif','profile-survey.tif'):
+   crs=2277 if name=='profile-foot.tif' else 2222
+   values=np.where(np.isfinite(values)&(values!=-9999.),values*100_000.,values)
  if name=='rotated.tif':grid=(100.,2.,.5,200.,.25,-3.)
  return np.stack([np.zeros(shape),values,alpha]),mask,'Float64',-9999.,crs,grid
+
+def band_encoding(name, index):
+    if not name.startswith('profile-'):
+        return 17., 500., ''
+    if index != 2:
+        return None, None, ''
+    unit = {'profile-foot.tif': 'ft', 'profile-survey.tif': 'US survey foot',
+            'profile-unlabeled.tif': '', 'profile-unknown.tif': 'unknown'}.get(name, 'm')
+    scale, offset = {'profile-scale.tif': (17., 0.), 'profile-offset.tif': (1., 500.)}.get(name, (None, None))
+    return scale, offset, unit
+
 
 def xy(grid,u,v):
  a,b,c,d,e,f=map(Fraction,grid);u,v=Fraction(u),Fraction(v)
@@ -75,7 +147,7 @@ def xy(grid,u,v):
 def vector_crs(name):return {'feet.gpkg':2222,'survey-feet.gpkg':2277,'geographic.gpkg':4326,'different-crs.gpkg':4326}.get(name,3857)
 def vector_schema(name):
  field={'fid.gpkg':'fid','upper-fid.gpkg':'FID','mixed-fid.gpkg':'FiD'}.get(name)
- return ATTRS+([(field,'Integer64')]if field else[])+([(name[10:-5].replace('distance','distance_m').replace('value','sample_value').replace('status','sample_status'),'String')]if name.startswith('collision-')else[])
+ return ATTRS+([(field,'Integer64')]if field else[])+([(name[10:-5].replace('distance','distance_m').replace('value','sample_value').replace('status','sample_status').replace('elevation','elevation_m'),'String')]if name.startswith('collision-')else[])
 def vector_spec(name):
  from shapely.geometry import Point,Polygon,LineString,MultiLineString
  raster='rotated.tif'if name=='rotated.gpkg'else'values.tif';grid=source_arrays(raster)[5]
@@ -86,6 +158,10 @@ def vector_spec(name):
  if name=='endpoint.gpkg':routes=[[(.5,5.5),(2.5,5.5)]]
  if name=='outside.gpkg':routes=[[(-3.5,.5),(-.5,.5)]]
  if name=='zero-line.gpkg':routes=[[(1.,1.),(1.,1.)]]
+ if name=='profile-gaps.gpkg':routes=[[(-.5,.5),(6.5,.5)]]
+ if name=='profile-supports.gpkg':routes=[[(.75,.5),(4.75,.5)],[(.5,.5),(4.5,.5)]]
+ if name=='profile-reverse.gpkg':routes=[[(4.5,3.5),(4.5,.5),(.5,.5)]]
+ if name=='profile-empty.gpkg':routes=[]
  shapes=[LineString([xy(grid,*p)for p in route])for route in routes]
  if name=='point.gpkg':shapes=[Point(*xy(grid,1,1))]
  if name=='polygon.gpkg':shapes=[Polygon([xy(grid,*p)for p in[(0,0),(3,0),(0,3),(0,0)]])]
@@ -99,11 +175,13 @@ def vector_spec(name):
   rows.append((props,shape,0,0))
  return rows
 
-def schema(name):return vector_schema(CASES[name][1])+[('distance_m','Real'),('sample_value','Real'),('sample_status','String')]
-def seed(root):
+def schema(name, scope=LINE_SCOPE):
+    field = 'elevation_m' if scope is PROFILE_SCOPE else 'sample_value'
+    return vector_schema(scope.CASES[name][1])+[('distance_m','Real'),(field,'Real'),('sample_status','String')]
+def seed(root, scope=LINE_SCOPE):
  from osgeo import gdal,ogr,osr
- if any((root/n).exists()for n in (*SOURCES,ORACLE))or list((root/'outputs').iterdir()):raise FixtureError('refusing to overwrite source or previous result')
- for name in RASTERS:
+ if any((root/n).exists()for n in (*scope.SOURCES,scope.ORACLE))or list((root/'outputs').iterdir()):raise FixtureError('refusing to overwrite source or previous result')
+ for name in scope.RASTERS:
   data,mask,dtype,nodata,crs,grid=source_arrays(name)
   ds=gdal.GetDriverByName('GTiff').Create(str(root/name),data.shape[2],data.shape[1],3,getattr(gdal,'GDT_'+dtype),options=['COMPRESS=DEFLATE','TILED=YES','BLOCKXSIZE=512','BLOCKYSIZE=512'])
   reference=osr.SpatialReference();reference.ImportFromEPSG(crs);ds.SetProjection(reference.ExportToWkt())
@@ -113,13 +191,16 @@ def seed(root):
    if dtype=='Int64':band.SetNoDataValueAsInt64(nodata)
    elif dtype=='UInt64':band.SetNoDataValueAsUInt64(nodata)
    else:band.SetNoDataValue(nodata)
-   band.SetScale(17.);band.SetOffset(500.)
+   scale,offset,unit=band_encoding(name,index)
+   if scale is not None:band.SetScale(scale)
+   if offset is not None:band.SetOffset(offset)
+   if unit:band.SetUnitType(unit)
   ds.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
   with gdal.config_option('GDAL_TIFF_INTERNAL_MASK','YES'):ds.CreateMaskBand(gdal.GMF_PER_DATASET)
   ds.GetRasterBand(1).GetMaskBand().WriteArray(mask);band=ds=None
- for name in VECTORS:
+ for name in scope.VECTORS:
   rows=vector_spec(name);ds=ogr.GetDriverByName('GPKG').CreateDataSource(str(root/name));reference=osr.SpatialReference();reference.ImportFromEPSG(vector_crs(name))
-  kind=ogr.wkbUnknown
+  kind=ogr.wkbLineString if name=='profile-empty.gpkg' else ogr.wkbUnknown
   layer=ds.CreateLayer('points',reference,kind,options=['GEOMETRY_NAME=shape','SPATIAL_INDEX=NO','FID=_source_pk'])
   for key,typ in vector_schema(name):layer.CreateField(ogr.FieldDefn(key,{'Integer':ogr.OFTInteger,'Integer64':ogr.OFTInteger64,'String':ogr.OFTString,'Real':ogr.OFTReal}[typ]))
   for props,shape,_,_ in rows:
@@ -130,7 +211,7 @@ def seed(root):
    if layer.CreateFeature(feature)!=ogr.OGRERR_NONE:raise FixtureError('source point insert failed')
    feature=None
   layer=ds=None
- return {'sources':{n:digest(root/n)for n in SOURCES}}
+ return {'sources':{n:digest(root/n)for n in scope.SOURCES}}
 
 def in_cell(point,grid,c,r,w=1,h=1):
  # Independent quadrilateral half-plane tests, no affine inversion or product helper.
@@ -197,24 +278,28 @@ def chain_oracle(line, spacing, unit):
     return answer
 
 
-def oracle():
+def oracle(scope=LINE_SCOPE):
  import numpy as np
  results={}
- for name,(raster,vector,mode,method,spacing)in CASES.items():
+ profile = scope is PROFILE_SCOPE
+ value_field = 'elevation_m' if profile else 'sample_value'
+ for name,(raster,vector,mode,method,spacing)in scope.CASES.items():
   data,mask,_,nd,crs,grid=source_arrays(raster);height,width=mask.shape;unit=__import__('pyproj').CRS.from_epsg(crs).axis_info[0].unit_conversion_factor;rows=[]
   for props,line,_,_ in vector_spec(vector):
    for distance,coords in chain_oracle(line,spacing,unit):
     from shapely.geometry import Point
     point=Point(*coords);a,b,c,d,e,f=map(Fraction,grid);x,y=Fraction(coords[0])-a,Fraction(coords[1])-d;u,v=(f*x-c*y)/(b*f-c*e),(b*y-e*x)/(b*f-c*e)
-    if method=='cell':
+    if method in (None,'cell'):
      index=cell(point,grid,width,height,u,v);support=None if index is None else[(*index,Fraction(1))]
     else:support=centre_support(point,grid,width,height,u,v)
     value=None;status='outside'
     if support is not None:
      status='nodata'
      if all(0<=r<height and 0<=c<width and mask[r,c]!=0 and np.isfinite(data[1,r,c])and data[1,r,c]!=nd and np.isfinite(data[2,r,c])and data[2,r,c]!=nd and data[2,r,c]>0 for r,c,w in support):
-      value=float(sum((Fraction(float(data[1,r,c]))*w for r,c,w in support),Fraction(0)));status='ok'
-    rows.append({'properties':{**props,'distance_m':distance,'sample_value':value,'sample_status':status},'geometry_wkb':point.wkb_hex,'geometry_coordinates':list(coords)})
+      value=float(sum((Fraction(float(data[1,r,c]))*w for r,c,w in support),Fraction(0)))
+      if profile:value*=float(PROFILE_FACTORS[mode])
+      status='ok'
+    rows.append({'properties':{**props,'distance_m':distance,value_field:value,'sample_status':status},'geometry_wkb':point.wkb_hex,'geometry_coordinates':list(coords)})
   results[name]=rows
  return results
 
@@ -250,11 +335,11 @@ def verify_vector(path,expected,expected_schema,crs_code,*,name=None):
  fact={'layer_name':layer.GetName(),'feature_count':count,'schema':[list(v)for v in actual_schema],'crs':'EPSG:'+str(crs_code),'complete_geometry_attributes_statistics_verified':True,'storage_fid_column':layer.GetFIDColumn(),'storage_fids':ids,'independent_storage_fid_verified':True}
  layer=ds=None;return fact
 
-def verify(root,names,expectations):
+def verify(root,names,expectations,scope=LINE_SCOPE):
  import numpy as np
  from osgeo import gdal,osr
- if len(set(names))!=len(names)or any(n not in CASES for n in names):raise FixtureError('unexpected target names')
- allowed={*SOURCES,'outputs','.addp-online-owner',ORACLE}
+ if len(set(names))!=len(names)or any(n not in scope.CASES for n in names):raise FixtureError('unexpected target names')
+ allowed={*scope.SOURCES,'outputs','.addp-online-owner',scope.ORACLE}
  stage=root/'.addp-publication'
  if stage.is_dir():
   allowed.add(stage.name)
@@ -263,76 +348,124 @@ def verify(root,names,expectations):
  if set(p.name for p in root.iterdir())!=allowed:raise FixtureError('unexpected source sidecar/private file')
  if set(p.name for p in(root/'outputs').iterdir())!=set(names):raise FixtureError('unexpected output or failed target')
  result={'sources':{},'targets':{},'full_gpkg_checks':len(names),'full_source_pixels_verified':True,'full_source_vectors_verified':True}
- for name in RASTERS:
+ for name in scope.RASTERS:
   data,mask,dtype,nodata,crs,grid=source_arrays(name);ds=gdal.Open(str(root/name))
   if ds is None or ds.GetDriver().ShortName!='GTiff'or ds.RasterCount!=3 or(ds.RasterYSize,ds.RasterXSize)!=mask.shape or ds.GetFileList()!=[str(root/name)]or ds.GetGeoTransform(can_return_null=True)!=grid:raise FixtureError('source grid/type/inventory changed')
   reference=osr.SpatialReference();reference.ImportFromEPSG(crs);actual=osr.SpatialReference(wkt=ds.GetProjection());actual.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER);reference.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
   if not ds.GetProjection()or not actual.IsSame(reference):raise FixtureError('source CRS changed')
   for index,values in enumerate(data,1):
    band=ds.GetRasterBand(index);nd=band.GetNoDataValueAsInt64()if dtype=='Int64'else band.GetNoDataValueAsUInt64()if dtype=='UInt64'else band.GetNoDataValue()
-   if band.DataType!=getattr(gdal,'GDT_'+dtype)or nd!=nodata or band.GetScale()!=17. or band.GetOffset()!=500. or band.GetColorInterpretation()!=(gdal.GCI_AlphaBand if index==3 else gdal.GCI_GrayIndex if index==1 else gdal.GCI_Undefined)or not np.array_equal(band.ReadAsArray(),values,equal_nan=True)or not np.array_equal(band.GetMaskBand().ReadAsArray(),mask):raise FixtureError('complete source pixels/mask/NoData/scale changed')
+   scale,offset,unit=band_encoding(name,index)
+   if band.DataType!=getattr(gdal,'GDT_'+dtype)or nd!=nodata or band.GetScale()!=scale or band.GetOffset()!=offset or band.GetUnitType()!=unit or band.GetColorInterpretation()!=(gdal.GCI_AlphaBand if index==3 else gdal.GCI_GrayIndex if index==1 else gdal.GCI_Undefined)or not np.array_equal(band.ReadAsArray(),values,equal_nan=True)or not np.array_equal(band.GetMaskBand().ReadAsArray(),mask):raise FixtureError(f'source pixels/mask/NoData/encoding differ: {name} band {index}')
   band=ds=None;result['sources'][name]=digest(root/name)
- for name in VECTORS:
+ for name in scope.VECTORS:
   expected=[{'properties':p,'geometry_wkb':shape.wkb_hex}for p,shape,_,_ in vector_spec(name)]
   verify_vector(root/name,expected,vector_schema(name),vector_crs(name));result['sources'][name]=digest(root/name)
  for name in names:
-  raster,vector,*_=CASES[name];fact=verify_vector(root/'outputs'/name,expectations[name],schema(name),vector_crs(vector),name=name)
+  raster,vector,*_=scope.CASES[name];path=root/'outputs'/name
+  fact=verify_vector(path,expectations[name],schema(name,scope),vector_crs(vector),name=name)
+  if scope is PROFILE_SCOPE:
+   fact['profile_segments']=verify_profile_segments(path,fact,expectations[name])
   result['targets'][name]={**digest(root/'outputs'/name),**fact}
  return result
 
-def oracle_scope(root,script_sha):
+def profile_segments(rows):
+    segments = []
+    previous_id = None
+    segment = None
+    for line_id, distance, elevation, status in rows:
+        if status != 'ok':
+            if status not in ('nodata', 'outside') or elevation is not None:
+                raise FixtureError('profile gap must retain its status and SQL NULL elevation')
+            segment = None
+        else:
+            if elevation is None or not math.isfinite(elevation):
+                raise FixtureError('valid profile sample lacks finite elevation')
+            if segment is None or line_id != previous_id:
+                segment = []
+                segments.append(segment)
+            segment.append([line_id, distance])
+        previous_id = line_id
+    return segments
+
+
+def verify_profile_segments(path, fact, expected):
+    def quote(name):
+        return '"' + name.replace('"', '""') + '"'
+
+    table, fid = map(quote, (fact['layer_name'], fact['storage_fid_column']))
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro&immutable=1', uri=True)) as db:
+        if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+            raise FixtureError('GeoPackage SQLite integrity check failed')
+        actual = db.execute(
+            f'SELECT source_row,distance_m,elevation_m,sample_status FROM {table} ORDER BY {fid}'
+        ).fetchall()
+    wanted = [tuple(row['properties'][key] for key in ('source_row','distance_m','elevation_m','sample_status'))
+              for row in expected]
+    if actual != wanted or profile_segments(actual) != profile_segments(wanted):
+        raise FixtureError('SQL elevation/NULL or continuous profile segments differ')
+    return profile_segments(actual)
+
+
+def oracle_scope(root,script_sha,scope=LINE_SCOPE):
  marker=root/'.addp-online-owner'
- if root.is_symlink()or root.resolve()!=root or marker.is_symlink()or not marker.is_file()or not re.fullmatch(PREFIX+r'-[0-9]+-[0-9]+',marker.read_text()):raise FixtureError('invalid oracle owned root/run')
- return {'root':str(root),'run_id':marker.read_text(),'fixture_sha256':script_sha,'source_files':{n:digest(root/n)for n in SOURCES}}
+ if root.is_symlink()or root.resolve()!=root or marker.is_symlink()or not marker.is_file()or not re.fullmatch(scope.PREFIX+r'-[0-9]+-[0-9]+',marker.read_text()):raise FixtureError('invalid oracle owned root/run')
+ return {'root':str(root),'run_id':marker.read_text(),'fixture_sha256':script_sha,'source_files':{n:digest(root/n)for n in scope.SOURCES}}
 
 def worker(action, root, names):
-    if action == 'seed' and not names: return seed(root)
+    scope = LINE_SCOPE
+    if names[:1] == ['--elevation-profile']:
+        scope, names = PROFILE_SCOPE, names[1:]
+    if action == 'seed' and not names: return seed(root,scope)
     if action == 'cleanup-oracle':
-        path = root/ORACLE
+        path = root/scope.ORACLE
         if path.is_symlink(): raise FixtureError('oracle symlink')
         path.unlink(missing_ok=True); return {'oracle_cache_removed': not path.exists()}
     if action == 'oracle' and len(names)==1 and re.fullmatch('[0-9a-f]{64}',names[0]):
-        expectations = oracle(); raw = encoded({'schema':'addp.line-sampling-oracle/v1','scope':oracle_scope(root,names[0]),'expectations':expectations})
-        with (root/ORACLE).open('xb') as stream: stream.write(raw)
-        (root/ORACLE).chmod(0o444); anchor = hashlib.sha256(raw).hexdigest(); names=[]
+        expectations = oracle(scope); raw = encoded({'schema':'addp.line-sampling-oracle/v1','scope':oracle_scope(root,names[0],scope),'expectations':expectations})
+        with (root/scope.ORACLE).open('xb') as stream: stream.write(raw)
+        (root/scope.ORACLE).chmod(0o444); anchor = hashlib.sha256(raw).hexdigest(); names=[]
     elif action == 'verify' and len(names)>=2 and all(re.fullmatch('[0-9a-f]{64}',v)for v in names[:2]):
-        anchor, script_sha, names = names[0], names[1], names[2:]; path = root/ORACLE
+        anchor, script_sha, names = names[0], names[1], names[2:]; path = root/scope.ORACLE
         if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != anchor: raise FixtureError('oracle cache hash changed')
         envelope = json.loads(path.read_bytes())
-        if envelope.get('schema')!='addp.line-sampling-oracle/v1' or envelope.get('scope')!=oracle_scope(root,script_sha):raise FixtureError('oracle root/run/source/script scope changed')
+        if envelope.get('schema')!='addp.line-sampling-oracle/v1' or envelope.get('scope')!=oracle_scope(root,script_sha,scope):raise FixtureError('oracle root/run/source/script scope changed')
         if path.stat().st_mode & 0o222:raise FixtureError('oracle cache became writable')
         expectations = envelope['expectations']
-        if set(expectations) != set(CASES): raise FixtureError('oracle scope changed')
+        if set(expectations) != set(scope.CASES): raise FixtureError('oracle scope changed')
     else: raise FixtureError('unknown oracle action or anchor')
     # Hosted mounts this already verified NFS root at its original path.
     if any(candidate != root for candidate in Path(tempfile.gettempdir()).resolve().glob('addp-raster-*')):
         raise FixtureError('Runtime execution workspace residual')
-    result = {**verify(root, names, expectations), 'runtime_workspaces_removed': True, 'oracle_sha256': anchor}
+    result = {**verify(root, names, expectations, scope), 'runtime_workspaces_removed': True, 'oracle_sha256': anchor}
     if action == 'oracle': result['expectations'] = expectations
     return result
 
-def runtime_worker(action, root, names=()):
-    return run_private_publication_oracle(command, RUNTIME, SUITE, Path(__file__), action, root, names)
+def runtime_worker(action, root, names=(), scope=LINE_SCOPE):
+    if scope is PROFILE_SCOPE:
+        names = ('--elevation-profile', *names)
+    return run_private_publication_oracle(command, scope.RUNTIME, scope.SUITE, Path(__file__), action, root, names)
 
 
 def main(action):
-    secret = guard()
-    if action in {'start', 'stop'}: return NFSExport(PREFIX, command, publication_staging=True).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
-    root = owned_root(secret); state = secret/(PREFIX+'-source.json')
+    scope = PROFILE_SCOPE if os.environ.get("ONLINE_SUITE") == PROFILE_SUITE else LINE_SCOPE
+    secret = guard(scope=scope)
+    if action in {'start', 'stop'}: return NFSExport(scope.PREFIX, command, publication_staging=True).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+    root = owned_root(secret, scope=scope); state = secret/(scope.PREFIX+'-source.json')
     args = sys.argv[2:]; script_sha=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if action=='oracle':args=[script_sha]
-    if action == 'verify': args = [os.environ['ADDP_ONLINE_RASTER_SAMPLE_LINES_ORACLE_SHA256'],script_sha,*args]
-    result = runtime_worker(action, root, args)
+    if action == 'verify': args = [os.environ['ADDP_ONLINE_'+scope.PREFIX.upper().replace('-','_')+'_ORACLE_SHA256'],script_sha,*args]
+    result = runtime_worker(action, root, args, scope)
     if action == 'seed':
         with state.open('xb') as stream: stream.write(encoded(result))
     elif action != 'cleanup-oracle':
         if result['sources'] != json.loads(state.read_bytes())['sources']: raise FixtureError('source file changed')
         artifacts = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR'])
-        history = secret/(PREFIX+'-archives.json'); old = json.loads(history.read_bytes()) if history.exists() else {'sources': {}, 'targets': {}, 'oracle': {}}
+        history = secret/(scope.PREFIX+'-archives.json'); old = json.loads(history.read_bytes()) if history.exists() else {'sources': {}, 'targets': {}, 'oracle': {}}
         if action != 'oracle' and not history.is_file(): raise FixtureError('source archive history missing')
-        result['archived_oracle']=archive_files(root,artifacts,[ORACLE],old['oracle'],PREFIX+'-oracle')
-        result['archived_sources'] = archive_files(root, artifacts, SOURCES, old['sources'], 'raster-sample-lines-sources')
-        result['archived_gpkgs'] = archive_files(root/'outputs', artifacts, sys.argv[2:], old['targets'], 'raster-sample-lines-gpkgs')
+        result['archived_oracle']=archive_files(root,artifacts,[scope.ORACLE],old['oracle'],scope.PREFIX+'-oracle')
+        result['archived_sources'] = archive_files(root, artifacts, scope.SOURCES, old['sources'], scope.PREFIX+'-sources')
+        result['archived_gpkgs'] = archive_files(root/'outputs', artifacts, sys.argv[2:], old['targets'], scope.PREFIX+'-gpkgs')
         history.write_bytes(encoded({'sources': result['archived_sources'], 'targets': result['archived_gpkgs'],'oracle':result['archived_oracle']}))
     return result
 
