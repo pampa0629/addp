@@ -417,7 +417,7 @@ def affected_modules(
     if "scripts/test/frontend-browser-gate.mjs" in files:
         affected.update(file_consumers(repository, "*/frontend/package.json", "frontend-browser-gate.mjs"))
 
-    if any(path.startswith("scripts/build/") or path == "scripts/prod/release-images.py" for path in files):
+    if {"scripts/build/build-images.sh", "scripts/build/push-images.sh"}.intersection(files):
         affected.update(file_consumers(repository, "*/frontend/tests/*", "scripts/build/"))
 
     if any(geopython_fixture_input(path) for path in files):

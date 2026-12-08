@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -183,6 +184,91 @@ def release_job_unchanged(repository: Path, base: str, head: str, gate: str) -> 
     return before is not None and before == after
 
 
+SHARED_FRONTEND_CATALOGS = frozenset(
+    f"common-frontend/basic/src/i18n/{locale}.json" for locale in ("en", "zh-cn")
+)
+ENGINE_FIELD_LABEL = r"storageEngine\.[a-zA-Z][a-zA-Z0-9_]*"
+
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+@lru_cache(maxsize=32)
+def added_connection_labels(repository: Path, base: str, head: str) -> frozenset[str]:
+    label_sets = []
+    for path in sorted(SHARED_FRONTEND_CATALOGS):
+        try:
+            before, after = (
+                json.loads(
+                    subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository, stderr=subprocess.PIPE),
+                    object_pairs_hook=unique_json_object,
+                )
+                for revision in (base, head)
+            )
+        except (ValueError, subprocess.CalledProcessError):
+            return frozenset()
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return frozenset()
+        old_labels = before.pop("storageEngine", None)
+        new_labels = after.pop("storageEngine", None)
+        if json.dumps(before, sort_keys=True) != json.dumps(after, sort_keys=True):
+            return frozenset()
+        if not isinstance(old_labels, dict) or not isinstance(new_labels, dict):
+            return frozenset()
+        retained_labels = {key: new_labels[key] for key in old_labels.keys() & new_labels.keys()}
+        if json.dumps(old_labels, sort_keys=True) != json.dumps(retained_labels, sort_keys=True):
+            return frozenset()
+        added = new_labels.keys() - old_labels.keys()
+        if not added or any(
+            not re.fullmatch(ENGINE_FIELD_LABEL, f"storageEngine.{key}")
+            or not isinstance(new_labels[key], str)
+            or not new_labels[key].strip()
+            or any(char in new_labels[key] for char in "{}@")
+            for key in added
+        ):
+            return frozenset()
+        label_sets.append(frozenset(f"storageEngine.{key}" for key in added))
+    if label_sets[0] != label_sets[1]:
+        return frozenset()
+    labels = label_sets[0]
+    declarations = subprocess.run(
+        ["git", "grep", "-h", "-o", "-E", r'LabelKey:[[:space:]]*"'+ENGINE_FIELD_LABEL+'"',
+         head, "--", "common/engine/plugins/", ":(exclude)*_test.go"],
+        cwd=repository, capture_output=True, text=True,
+    )
+    if declarations.returncode != 0 or not labels <= set(re.findall(ENGINE_FIELD_LABEL, declarations.stdout)):
+        return frozenset()
+    return labels
+
+
+@lru_cache(maxsize=32)
+def frontend_label_consumers(repository: Path, head: str, labels: frozenset[str]) -> frozenset[str]:
+    # System renders the API connection descriptor. Agent loads the shared
+    # catalog while mounting the real module login adapters.
+    consumers = {"system", "agent"}
+    patterns = [argument for label in sorted(labels) for argument in ("-e", label)]
+    references = subprocess.run(
+        ["git", "grep", "-l", "-z", "-F", *patterns, head, "--", "*/frontend/**", "common-frontend/"],
+        cwd=repository, capture_output=True, text=True,
+    )
+    if references.returncode not in (0, 1):
+        return frozenset()
+    for reference in references.stdout.split("\0"):
+        if not reference:
+            continue
+        owner = reference.split(":", 1)[1].split("/", 1)[0]
+        if owner == "common-frontend":
+            return frozenset()
+        consumers.add(owner)
+    return frozenset(consumers)
+
+
 def select_module(
     repository: Path,
     module_name: str,
@@ -220,10 +306,21 @@ def select_module(
     if base is None:
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
-    if runtime_engine_messages is not None and any(path.startswith("common/middleware/i18n/locales/") for path in files):
+    frontend_owners = frozenset()
+    has_shared_frontend_catalogs = frontend and SHARED_FRONTEND_CATALOGS.issubset(files)
+    filters_backend_catalog = frontend or runtime_engine_messages is not None
+    has_backend_catalog = filters_backend_catalog and any(path.startswith("common/middleware/i18n/locales/") for path in files)
+    if has_shared_frontend_catalogs or has_backend_catalog:
         diff_base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+    if has_shared_frontend_catalogs:
+        labels = added_connection_labels(repository, diff_base, head)
+        if labels:
+            frontend_owners = frontend_label_consumers(repository, head, labels)
+        if frontend_owners:
+            files = [path for path in files if path not in SHARED_FRONTEND_CATALOGS]
+    if has_backend_catalog:
         files = [path for path in files if not only_adds_unrelated_engine_messages(
-            repository, diff_base, head, path, runtime_engine_messages,
+            repository, diff_base, head, path, runtime_engine_messages or (),
         )]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
         return True, f"{t2_gate}: matched its registered inputs"
@@ -245,6 +342,8 @@ def select_module(
     if isolated_plugin_inputs:
         files = [path for path in files if not path.startswith("common/engine/plugins/")]
     affected = changed_gate.affected_modules(repository, files, frontend=frontend, include_t2_inputs=t2_gate is None)
+    if module_name in frontend_owners:
+        return True, f"{module_name} consumes the new connection field labels"
     if module_name in affected:
         return True, f"shared matrix selected {module_name} from {len(files)} changed files"
     return False, f"shared matrix did not select {module_name} from {len(files)} changed files"

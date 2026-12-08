@@ -326,13 +326,20 @@ class ChangedGateTest(unittest.TestCase):
     def test_product_build_changes_select_frontend_registration_consumers(self):
         path = self.repository / "sample/frontend/tests/registration.test.mjs"
         path.parent.mkdir(parents=True)
-        path.write_text("read('scripts/build/build-images.sh')\n")
+        path.write_text("read('scripts/build/build-images.sh')\nread('scripts/build/push-images.sh')\n")
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
-        for changed in ("scripts/build/build-images.sh", "scripts/build/push-images.sh",
-                        "scripts/build/package.sh", "scripts/prod/release-images.py"):
-            with self.subTest(path=changed):
-                self.assertEqual(["sample"], MODULE.affected_modules(self.repository, [changed]))
-        self.assertEqual([], MODULE.affected_modules(self.repository, ["scripts/docs/构建打包与推送.md"]))
+        for frontend in (False, True):
+            for changed, expected in (
+                ("scripts/build/build-images.sh", ["sample"]),
+                ("scripts/build/push-images.sh", ["sample"]),
+                ("scripts/build/package.sh", []),
+                ("scripts/prod/release-images.py", []),
+                ("scripts/docs/构建打包与推送.md", []),
+            ):
+                with self.subTest(path=changed, frontend=frontend):
+                    self.assertEqual(expected, MODULE.affected_modules(self.repository, [changed], frontend=frontend))
+        release_step = MODULE.plan_changed(self.repository, ["scripts/prod/release-images.py"])
+        self.assertEqual([MODULE.MODULE_GATE.platform_step(self.repository)], release_step)
 
     def test_agent_model_definition_change_selects_producer_and_consumer(self) -> None:
         path = self.repository / "ontology/backend/go.mod"
@@ -427,9 +434,12 @@ class ChangedGateTest(unittest.TestCase):
     def test_declared_external_inputs_select_gate_owner(self) -> None:
         path = self.repository / "scripts/test/sample-graph-gate.sh"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# ADDP_T2_INPUT_FILES=docker-compose.infra.yml .env.example\n")
+        release = ["scripts/prod/release-images.py"]
+        path.write_text("# ADDP_T2_INPUT_FILES=docker-compose.infra.yml .env.example scripts/prod/release-images.py\n")
         self.assertEqual(["sample"], MODULE.affected_modules(self.repository, ["docker-compose.infra.yml"]))
         self.assertEqual(["sample"], MODULE.affected_modules(self.repository, [".env.example"]))
+        self.assertEqual(["sample"], MODULE.affected_modules(self.repository, release))
+        self.assertEqual([], MODULE.affected_modules(self.repository, release, frontend=True))
 
     def test_mysql_platform_fixture_changes_select_existing_database_gates(self) -> None:
         repository = Path(__file__).resolve().parents[2]
