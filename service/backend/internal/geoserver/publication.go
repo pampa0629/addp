@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -15,7 +16,10 @@ import (
 	"github.com/addp/service/internal/wms"
 )
 
-var ErrBinding = errors.New("GeoServer feature type does not match the managed PostGIS table")
+var (
+	ErrBinding   = errors.New("GeoServer feature type does not match the managed PostGIS table")
+	ErrLayerRead = errors.New("cannot read the configured GeoServer feature type")
+)
 
 type Publication struct {
 	StoreURL, Database, Schema, Table string
@@ -46,7 +50,7 @@ func (p Publication) binding(ctx context.Context, connection plugin.ConnectionIn
 		} `json:"featureType"`
 	}
 	if err := c.ReadJSON(ctx, c.StorePath()+"/featuretypes/"+p.Table+".json", &feature); err != nil {
-		return c, err
+		return c, fmt.Errorf("%w: %w", ErrLayerRead, err)
 	}
 	ft := feature.Type
 	if !ft.Enabled || ft.Name != p.Table || ft.NativeName != p.Table ||

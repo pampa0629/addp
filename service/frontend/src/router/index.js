@@ -119,7 +119,7 @@ const routes = [
       },
 
       {
-        path: 'maps',
+        path: 'maps/:id(\\d+)?',
         name: 'MapServices',
         component: () => import('../views/MapServices.vue'),
         meta: { requiresAuth: true, title: '地图服务' }
