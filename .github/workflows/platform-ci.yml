@@ -380,8 +380,12 @@ jobs:
     name: Select platform build and test jobs
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      images: ${{ steps.images.outputs.services }}
       system: ${{ steps.selection.outputs.system }}
       develop: ${{ steps.selection.outputs.develop }}
       transfer: ${{ steps.selection.outputs.transfer }}
@@ -424,6 +428,17 @@ jobs:
             full|documentation) ;;
             *) echo "::error::Platform scope selection did not return full or documentation."; exit 1 ;;
           esac
+
+      - name: Select affected product images
+        id: images
+        env:
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          services=$(make --no-print-directory select-image-services)
+          echo "services=$services" >> "$GITHUB_OUTPUT"
 
       - name: Select affected jobs
         id: selection
@@ -645,7 +660,7 @@ jobs:
   product-build:
     name: Product binary build
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.scope == 'full'
+    if: needs.platform-build-scope.outputs.images != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -686,27 +701,18 @@ jobs:
       - name: Compile all product binaries
         run: make build BUILD_ARGS=--force
 
-      - name: Select baseline and affected product images
-        id: image-selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: echo "services=$(make --no-print-directory select-image-services)" >> "$GITHUB_OUTPUT"
-
       - name: Start disposable image registry
         run: make registry-start
 
-      - name: Verify baseline and affected product images
+      - name: Verify selected product images
         env:
-          IMAGE_SERVICES: ${{ steps.image-selection.outputs.services }}
+          IMAGE_SERVICES: ${{ needs.platform-build-scope.outputs.images }}
           ADDP_CI_SUMMARY_FILE: ${{ runner.temp }}/product-images-summary.md
           SPARK_PIP_INDEX_URL: https://pypi.org/simple
         run: make build-images IMAGE_BUILD_ARGS="--verify --services $IMAGE_SERVICES"
 
       - name: Verify Jupyter container isolation with real kernels
-        if: ${{ !cancelled() && contains(format(',{0},', steps.image-selection.outputs.services), ',jupyter-engine,') }}
+        if: ${{ !cancelled() && contains(format(',{0},', needs.platform-build-scope.outputs.images), ',jupyter-engine,') }}
         run: make test-jupyter-container
 
       - name: Report product build disk usage
