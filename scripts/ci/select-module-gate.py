@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -102,6 +103,86 @@ def only_adds_unrelated_engine_messages(
     return True
 
 
+RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
+
+
+def independent_job_inputs(workflow: dict, gate: str) -> dict | None:
+    """Compare a direct selection consumer with its own output and shared setup."""
+    jobs = workflow.get("jobs", {})
+    job = jobs.get(gate, {})
+    selection = jobs.get("selection", {})
+    condition = re.fullmatch(r"(?:always\(\) && )?needs\.selection\.outputs\.(\w+) == 'true'", str(job.get("if", "")))
+    if job.get("needs") != "selection" or selection.get("needs") or not condition:
+        return None
+    output = condition[1]
+    # A consumer reading another result or output needs the complete workflow.
+    body = json.dumps({k: v for k, v in job.items() if k != "needs"})
+    if "needs" in re.sub(rf"needs\.selection\.outputs\.{re.escape(output)}\b", "", body):
+        return None
+    outputs = selection.get("outputs", {})
+    if outputs.get(output) != "${{ steps." + output + ".outputs.run }}":
+        return None
+    other_jobs = json.dumps({key: value for key, value in jobs.items() if key not in (gate, "selection")})
+    if f"needs.selection.outputs.{output}" in other_jobs or re.search(
+        r"needs(?:\[|\.selection\[|\.selection\.outputs(?!\.))", other_jobs
+    ):
+        return None
+    steps = selection["steps"]
+    source = next((step for step in steps if step.get("id") == output), {})
+    if not re.search(rf"(?:^| )--t2-gate {re.escape(gate)}(?: |$)", source.get("run", "")):
+        return None
+    expressions = json.dumps(steps)
+    if re.search(r"\bsteps\b(?!\.[\w-]+\.)", expressions):
+        return None
+    retained_steps = []
+    retained_outputs = dict(outputs)
+    for step in steps:
+        step_id = step.get("id")
+        # Only ordinary invocations of the read-only selector have isolated
+        # outputs. Common checkout, shell programs and referenced steps stay.
+        if (step_id and step_id != output
+                and set(step) <= {"name", "id", "if", "env", "run"}
+                and all(key.startswith("ADDP_CI_") for key in step.get("env", {}))
+                and re.fullmatch(r"python3 scripts/ci/select-module-gate\.py [a-zA-Z0-9_ -]+", step.get("run", ""))
+                and f"steps.{step_id}." not in expressions
+                and outputs.get(step_id) == "${{ steps." + step_id + ".outputs.run }}"):
+            retained_outputs.pop(step_id)
+        else:
+            retained_steps.append(step)
+    return {**workflow, "jobs": {gate: job, "selection": {
+        **selection, "outputs": retained_outputs, "steps": retained_steps,
+    }}}
+
+
+def release_job_unchanged(repository: Path, base: str, head: str, gate: str) -> bool:
+    ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+    sources = []
+    for revision in (ancestor, head):
+        snapshot = subprocess.run(["git", "show", f"{revision}:{RELEASE_WORKFLOW}"], cwd=repository, capture_output=True)
+        if snapshot.returncode:
+            return False
+        sources.append(snapshot.stdout.decode())
+    # Preserve scalar spelling and quoting. A YAML 1.1 loader alone folds
+    # e.g. a changed env value from "yes" to "on" into the same boolean.
+    parse_workflows = """
+      puts JSON.generate(JSON.parse(STDIN.read).map do |source|
+        tree = Psych.parse_stream(source)
+        next nil if tree.any? { |n| (n.respond_to?(:anchor) && n.anchor) || (n.respond_to?(:tag) && n.tag) }
+        tree.grep(Psych::Nodes::Scalar).each do |n|
+          n.value = [n.style, n.value].to_json unless n.plain
+          n.tag = 'tag:yaml.org,2002:str'
+        end
+        YAML.safe_load(tree.yaml)
+      end)
+    """
+    decoded = subprocess.check_output(
+        ["ruby", "-rjson", "-ryaml", "-e", parse_workflows],
+        input=json.dumps(sources), text=True,
+    )
+    before, after = (independent_job_inputs(workflow, gate) if workflow else None for workflow in json.loads(decoded))
+    return before is not None and before == after
+
+
 def select_module(
     repository: Path,
     module_name: str,
@@ -146,6 +227,12 @@ def select_module(
         )]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
         return True, f"{t2_gate}: matched its registered inputs"
+    if t2_gate:
+        # Registration tests are exercised by the platform preflight. Explicitly
+        # declared runtime inputs have already been selected above.
+        files = [path for path in files if path != "scripts/ci/check-t2-ci-registration_test.py"]
+        if RELEASE_WORKFLOW in files and release_job_unchanged(repository, base, head, t2_gate):
+            files.remove(RELEASE_WORKFLOW)
     if t2_inputs_only or t2_case:
         controls = {"Makefile", "scripts/ci/select-module-gate.py", "scripts/test/changed-gate.py",
                     "scripts/test/module-gate.py", ".github/workflows/release-and-t2-gates.yml"}
