@@ -632,7 +632,8 @@
         "recentCleanup": "系统资源回收",
         "recentConfiguration": "平台配置管理",
         "hostNodes": "主机管理",
-        "engineDeployments": "引擎纳管"
+        "engineDeployments": "引擎纳管",
+        "formatPlugins": "格式插件"
       }
     },
     "personalCenter": "个人中心",

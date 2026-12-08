@@ -1,5 +1,39 @@
 {
   "system": {
+    "formatPlugins": {
+      "title": "格式插件",
+      "format": "格式 ID",
+      "plugin": "插件 ID",
+      "version": "发布版本",
+      "digest": "OCI 镜像摘要",
+      "host": "宿主引擎",
+      "state": "状态",
+      "actions": "操作",
+      "empty": "暂无格式插件",
+      "approve": "核准发布",
+      "withdraw": "撤回",
+      "enable": "启用",
+      "disable": "停用",
+      "engineID": "宿主引擎 ID",
+      "manifest": "插件清单（JSON）",
+      "verified": "已核对宿主实际运行的镜像与此摘要一致",
+      "invalidManifest": "请输入有效的 JSON 对象。",
+      "requestFailed": "格式插件操作失败，请刷新后核对当前状态。",
+      "saved": "操作已完成",
+      "states": {
+        "approved": "已核准",
+        "withdrawn": "已撤回",
+        "enabled": "已启用",
+        "selectedUnavailable": "已选择，暂不可用",
+        "available": "可启用",
+        "unavailable": "暂不可用"
+      },
+      "confirm": {
+        "withdraw": "撤回 {plugin} 的 {version} 版本后，使用该版本的租户将无法继续读取。",
+        "disable": "停用本租户的 {format} 格式插件？",
+        "enable": "使用 {host} 上的 {plugin} 处理本租户的 {format} 格式？如已有选择，将由本次选择替换。"
+      }
+    },
     "login": {
       "title": "系统管理登录"
     },

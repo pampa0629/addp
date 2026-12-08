@@ -1,0 +1,239 @@
+<template>
+  <section v-if="scope" class="format-plugins">
+    <header class="format-plugins__header">
+      <h2>{{ t('system.formatPlugins.title') }}</h2>
+      <div>
+        <el-button :loading="loading" :disabled="saving" @click="loadList">
+          {{ t('system.module.refresh') }}
+        </el-button>
+        <el-button v-if="platform" type="primary" :disabled="saving" @click="openApproval">
+          {{ t('system.formatPlugins.approve') }}
+        </el-button>
+      </div>
+    </header>
+    <el-alert v-if="listError" :title="listError" type="error" :closable="false" show-icon />
+    <el-table v-loading="loading" :data="rows" border>
+      <el-table-column prop="format_id" :label="t('system.formatPlugins.format')" min-width="130" show-overflow-tooltip />
+      <el-table-column prop="plugin_id" :label="t('system.formatPlugins.plugin')" min-width="190" show-overflow-tooltip />
+      <el-table-column :label="t('system.formatPlugins.version')" min-width="96">
+        <template #default="{ row }">{{ row.release_version || '—' }}</template>
+      </el-table-column>
+      <el-table-column v-if="platform" prop="manifest_digest" :label="t('system.formatPlugins.digest')" min-width="240" show-overflow-tooltip />
+      <el-table-column v-else :label="t('system.formatPlugins.host')" min-width="170" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.engine_name }} (#{{ row.engine_id }})</template>
+      </el-table-column>
+      <el-table-column :label="t('system.formatPlugins.state')" min-width="145">
+        <template #default="{ row }">
+          <el-tag :type="platform ? (row.approved ? 'success' : 'info') : (row.selected && row.available ? 'success' : 'info')">
+            {{ t(`system.formatPlugins.states.${rowState(row)}`) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('system.formatPlugins.actions')" width="122">
+        <template #default="{ row }">
+          <el-button
+            v-if="platform ? row.approved : row.selected || row.available"
+            text
+            :type="platform || row.selected ? 'danger' : 'primary'"
+            :disabled="saving || loading"
+            @click="confirmChange(row)"
+          >
+            {{ t(`system.formatPlugins.${rowAction(row)}`) }}
+          </el-button>
+        </template>
+      </el-table-column>
+      <template #empty><el-empty :description="t('system.formatPlugins.empty')" :image-size="72" /></template>
+    </el-table>
+    <el-pagination v-if="total > size" v-model:current-page="page" :page-size="size" :total="total" layout="total, prev, pager, next" />
+
+    <el-dialog v-if="platform" v-model="approvalOpen" :title="t('system.formatPlugins.approve')" width="min(640px, calc(100vw - 24px))"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form label-position="top" :disabled="saving" @submit.prevent="submitApproval">
+        <el-form-item :label="t('system.formatPlugins.engineID')" required>
+          <el-input-number v-model="approval.engineID" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :controls="false" />
+        </el-form-item>
+        <el-form-item :label="t('system.formatPlugins.digest')" required>
+          <el-input v-model.trim="approval.digest" maxlength="71" />
+        </el-form-item>
+        <el-form-item :label="t('system.formatPlugins.manifest')" required>
+          <el-input v-model="approval.manifest" type="textarea" :rows="7" />
+        </el-form-item>
+        <el-checkbox v-model="approval.verified">{{ t('system.formatPlugins.verified') }}</el-checkbox>
+        <el-alert v-if="approvalError" :title="approvalError" type="error" :closable="false" show-icon />
+      </el-form>
+      <template #footer>
+        <el-button :disabled="saving" @click="approvalOpen = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!approvalReady" @click="submitApproval">
+          {{ t('system.formatPlugins.approve') }}
+        </el-button>
+      </template>
+    </el-dialog>
+  </section>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { allowsConsoleRoute } from '@common-ui'
+import { useAuthStore } from '../store/auth'
+import { formatPluginsAPI } from '../api/formatPlugins'
+
+const { t } = useI18n()
+const auth = useAuthStore()
+const platform = computed(() => auth.contextType === 'platform')
+const canManage = computed(() => allowsConsoleRoute('/system/format-plugins', auth.contextType, auth.permissions))
+const scope = computed(() => {
+  const context = auth.authContext
+  if (!canManage.value || context?.principal?.type !== 'user' || context.delegation) return null
+  return [auth.contextType, context.context?.tenant_id, context.principal.id].join('/')
+})
+
+const page = ref(1)
+const size = 20
+const total = ref(0)
+const rows = ref([])
+const loading = ref(false)
+const listError = ref('')
+const saving = ref(false)
+const approvalOpen = ref(false)
+const approvalError = ref('')
+const emptyApproval = () => ({ engineID: undefined, digest: '', manifest: '', verified: false })
+const approval = ref(emptyApproval())
+const approvalReady = computed(() => approval.value.verified && Number.isSafeInteger(approval.value.engineID) &&
+  approval.value.engineID > 0 && /^sha256:[0-9a-f]{64}$/.test(approval.value.digest) && !!approval.value.manifest.trim())
+
+let read
+function message(error) {
+  return error?.response?.data?.error || t('system.formatPlugins.requestFailed')
+}
+
+async function loadList() {
+  if (!scope.value) return
+  read?.abort()
+  const request = new AbortController()
+  read = request
+  loading.value = true
+  listError.value = ''
+  try {
+    const params = { page: page.value, page_size: size }
+    const response = await (platform.value ? formatPluginsAPI.listReleases : formatPluginsAPI.listChoices)(params, request.signal)
+    if (request.signal.aborted) return
+    total.value = response.total
+    const last = Math.max(1, response.total_pages)
+    if (page.value > last) page.value = last
+    else rows.value = response.data
+  } catch (error) {
+    if (!request.signal.aborted) listError.value = message(error)
+  } finally {
+    if (!request.signal.aborted) loading.value = false
+  }
+}
+
+watch(scope, () => {
+  read?.abort()
+  loading.value = false
+  listError.value = ''
+  approvalOpen.value = false
+  rows.value = []
+  total.value = 0
+  if (page.value !== 1) page.value = 1
+  else loadList()
+}, { immediate: true })
+watch(page, loadList)
+onBeforeUnmount(() => read?.abort())
+
+function rowState(row) {
+  if (platform.value) return row.approved ? 'approved' : 'withdrawn'
+  if (row.selected) return row.available ? 'enabled' : 'selectedUnavailable'
+  return row.available ? 'available' : 'unavailable'
+}
+function rowAction(row) {
+  if (platform.value) return 'withdraw'
+  return row.selected ? 'disable' : 'enable'
+}
+
+async function confirmChange(row) {
+  const targetScope = scope.value
+  const action = rowAction(row)
+  if (saving.value || !targetScope) return
+  try {
+    await ElMessageBox.confirm(t(`system.formatPlugins.confirm.${action}`, {
+      plugin: row.plugin_id, version: row.release_version, format: row.format_id, host: row.engine_name
+    }), t(`system.formatPlugins.${action}`), {
+      confirmButtonText: t(`system.formatPlugins.${action}`),
+      cancelButtonText: t('common.cancel'),
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+  if (scope.value !== targetScope || saving.value) return
+  saving.value = true
+  try {
+    if (action === 'withdraw') await formatPluginsAPI.withdraw(row.plugin_id, row.release_version)
+    else if (action === 'disable') await formatPluginsAPI.disable(row.format_id)
+    else await formatPluginsAPI.enable(row.format_id, { engine_id: row.engine_id, plugin_id: row.plugin_id })
+    if (targetScope === scope.value) {
+      ElMessage.success(t('system.formatPlugins.saved'))
+      await loadList()
+    }
+  } catch (error) {
+    if (targetScope === scope.value) ElMessage.error(message(error))
+  } finally {
+    saving.value = false
+  }
+}
+
+function openApproval() {
+  approval.value = emptyApproval()
+  approvalError.value = ''
+  approvalOpen.value = true
+}
+async function submitApproval() {
+  const targetScope = scope.value
+  if (!targetScope || !platform.value || !approvalReady.value || saving.value) return
+  let manifest
+  try {
+    manifest = JSON.parse(approval.value.manifest)
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new SyntaxError()
+  } catch {
+    approvalError.value = t('system.formatPlugins.invalidManifest')
+    return
+  }
+  approvalError.value = ''
+  saving.value = true
+  try {
+    await formatPluginsAPI.approve({
+      engine_id: approval.value.engineID, manifest_digest: approval.value.digest, manifest
+    })
+    if (targetScope === scope.value) {
+      approvalOpen.value = false
+      ElMessage.success(t('system.formatPlugins.saved'))
+      await loadList()
+    }
+  } catch (error) {
+    if (targetScope === scope.value) approvalError.value = message(error)
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<style scoped>
+.format-plugins {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.format-plugins__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.format-plugins__header h2 {
+  margin: 0;
+}
+</style>

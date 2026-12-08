@@ -4184,6 +4184,36 @@ definitions:
         - suspended
         type: string
     type: object
+  github_com_addp_system_internal_repository.FormatReleaseSummary:
+    properties:
+      approved:
+        type: boolean
+      format_id:
+        type: string
+      manifest_digest:
+        type: string
+      plugin_id:
+        type: string
+      release_version:
+        type: string
+    type: object
+  github_com_addp_system_internal_repository.TenantFormatChoice:
+    properties:
+      available:
+        type: boolean
+      engine_id:
+        type: integer
+      engine_name:
+        type: string
+      format_id:
+        type: string
+      plugin_id:
+        type: string
+      release_version:
+        type: string
+      selected:
+        type: boolean
+    type: object
   github_com_addp_system_internal_service.RasterEngineSummary:
     properties:
       id:
@@ -4387,6 +4417,21 @@ definitions:
     - engine_id
     - manifest
     - manifest_digest
+    type: object
+  internal_api.FormatReleasePage:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/github_com_addp_system_internal_repository.FormatReleaseSummary'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+      total_pages:
+        type: integer
     type: object
   internal_api.GetTaskHistoryResponse:
     properties:
@@ -6223,6 +6268,21 @@ definitions:
         $ref: '#/definitions/github_com_addp_system_internal_models.ConnectionInfo'
     required:
     - connection_info
+    type: object
+  internal_api.TenantFormatChoicePage:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/github_com_addp_system_internal_repository.TenantFormatChoice'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+      total_pages:
+        type: integer
     type: object
   models.AuditLogCreateRequest:
     properties:
@@ -14174,6 +14234,51 @@ paths:
       x-addp-required-permissions:
       - platform.engine_deployment.read
   /platform/format-releases:
+    get:
+      description: 返回平台核准或撤回的格式发布 | Returns approved or withdrawn platform format
+        releases
+      parameters:
+      - default: 1
+        description: 页码 | Page
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: 每页数量 | Page size
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.FormatReleasePage'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询已登记的格式发布 | List registered format releases
+      tags:
+      - 格式插件 | Format plugins
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.format_release.update
     put:
       consumes:
       - application/json
@@ -19248,6 +19353,52 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - system.engine_raster_policy.read
+  /tenant/format-activations:
+    get:
+      description: 返回平台核准的候选和本租户保存的选项 | Returns platform-approved candidates and this
+        tenant's saved choices
+      parameters:
+      - default: 1
+        description: 页码 | Page
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: 每页数量 | Page size
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.TenantFormatChoicePage'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询本租户的格式插件选项 | List format plugin choices for the tenant
+      tags:
+      - 格式插件 | Format plugins
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.format_activation.update
   /tenant/format-activations/{format}:
     delete:
       description: 停用租户格式 | Disable a format for the tenant

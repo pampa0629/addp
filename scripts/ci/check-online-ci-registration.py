@@ -154,8 +154,15 @@ def validate_execution_runner_ci(repository: Path) -> None:
             and not re.search(r"(?m)^        (?:if|continue-on-error):", step[0])
             and not re.search(r"(?m)^    (?:if|continue-on-error):", scope[0])):
         raise RegistrationError("Execution runner must wire its own selector before allocating a runner")
-    event_inputs = {"BEFORE": "github.event.before", "EVENT": "github.event_name",
-                    "HEAD": "github.sha", "PR_BASE": "github.event.pull_request.base.sha"}
+    # Image-only PRs deliberately present an empty push range. Every other
+    # event must keep its original type and comparison range.
+    image_only = "steps.image_control.outputs.only == 'true'"
+    event_inputs = {
+        "BEFORE": f"{image_only} && github.sha || github.event.before",
+        "EVENT": f"{image_only} && 'push' || github.event_name",
+        "HEAD": "github.sha",
+        "PR_BASE": "github.event.pull_request.base.sha",
+    }
     if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", step[0]) != list(event_inputs)
         or any(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}\n" not in step[0]
                for key, expression in event_inputs.items())):

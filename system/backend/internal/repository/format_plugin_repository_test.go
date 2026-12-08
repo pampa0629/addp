@@ -107,8 +107,20 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	if err := approve("1.0", d2); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("mismatched deployment: %v", err)
 	}
+	choice := func(tenant uint, selected, available bool, version string) {
+		t.Helper()
+		rows, total, err := repository.ListTenantFormatChoices(t.Context(), db, tenant, 1, 20)
+		if err != nil || total != 1 || len(rows) != 1 {
+			t.Fatalf("choices %v total %d: %v", rows, total, err)
+		}
+		row := rows[0]
+		if row.Selected != selected || row.Available != available || row.ReleaseVersion != version || row.EngineName != engine.Name || row.EngineID != engine.ID || row.PluginID != plugin || row.FormatID != fmtID {
+			t.Fatalf("unexpected choice %+v", row)
+		}
+	}
 	must(approve("1.0", d1))
 	lookup(tenantA, "")
+	choice(tenantA, false, true, "1.0")
 	for _, tenant := range []uint{tenantA, tenantB} {
 		must(repository.EnableFormatPlugin(db, tenant, engine.ID, fmtID, plugin))
 		lookup(tenant, "1.0")
@@ -126,7 +138,10 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	}
 	lookup(tenantB, "")
 	lookup(tenantA, "1.0")
+	choice(tenantA, true, true, "1.0")
+	choice(tenantB, false, true, "1.0")
 	deploy("1.0", d2)
+	choice(tenantA, true, false, "1.0")
 	if err := approve("1.0", d2); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("republished version: %v", err)
 	}
@@ -137,10 +152,19 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	lookup(tenantB, "")
 	must(repository.WithdrawFormatRelease(db, plugin, "2.0"))
 	lookup(tenantA, "")
+	choice(tenantA, true, false, "2.0")
+	if offered, total, err := repository.ListTenantFormatChoices(t.Context(), db, tenantB, 1, 20); err != nil || total != 0 || len(offered) != 0 {
+		t.Fatalf("withdrawn release visible as foreign tenant selection: %v, %d, %v", offered, total, err)
+	}
+	releases, total, err := repository.ListFormatReleases(t.Context(), db, 2, 1)
+	if err != nil || total != 2 || len(releases) != 1 || releases[0].ReleaseVersion != "2.0" || releases[0].Approved || releases[0].ManifestDigest != d2 {
+		t.Fatalf("release page %v total %d: %v", releases, total, err)
+	}
 	must(approve("2.0", d2))
 	lookup(tenantA, "2.0")
 	must(db.Model(&engine).Update("connection_status", models.EngineConnectionOffline).Error)
 	lookup(tenantA, "")
+	choice(tenantA, true, false, "2.0")
 	must(repository.DisableFormatPlugin(db, tenantA, fmtID))
 	must(db.Model(&engine).Update("connection_status", models.EngineConnectionOnline).Error)
 	lookup(tenantA, "")

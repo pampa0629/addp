@@ -66,6 +66,12 @@ const routes = [
         meta: { requiresAuth: true, title: '模块管理-addp', requiredPermissions: ['platform.module.read'] }
       },
       { path: 'engine-deployments', name: 'EngineDeployments', component: () => import('../views/EngineDeployments.vue'), meta: { requiresAuth: true, requiredPermissions: ['platform.engine_deployment.read'] } },
+      {
+        path: 'format-plugins',
+        name: 'FormatPlugins',
+        component: () => import('../views/FormatPlugins.vue'),
+        meta: { requiresAuth: true }
+      },
       { path: 'engine-deployments/:deployment_id', name: 'EngineDeploymentDetail', component: () => import('../views/EngineDeployments.vue'), meta: { requiresAuth: true, requiredPermissions: ['platform.engine_deployment.read'] } },
       { path: 'host-admission', name: 'HostAdmission', component: () => import('../views/HostAdmission.vue'), meta: { requiresAuth: true, requiredPermissions: ['platform.host_node.read'] } },
       {
@@ -125,7 +131,7 @@ const router = createRouter({
   routes
 })
 
-import { createAuthGuard } from '@common-ui'
+import { allowsConsoleRoute, createAuthGuard } from '@common-ui'
 
 router.beforeEach(createAuthGuard(useAuthStore, {
   router, moduleName: 'System',
@@ -135,6 +141,9 @@ router.beforeEach(createAuthGuard(useAuthStore, {
 router.beforeEach((to) => {
   const authStore = useAuthStore()
   if (!authStore.isAuthenticated) return true
+  if (to.name === 'FormatPlugins' && !allowsConsoleRoute('/system/format-plugins', authStore.contextType, authStore.permissions)) {
+    return { name: 'Home' }
+  }
   const required = to.meta?.requiredPermissions || []
   const any = to.meta?.anyPermissions || []
   if (required.some((permission) => !authStore.hasPermission(permission))) return { name: 'Home' }
