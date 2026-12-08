@@ -127,6 +127,7 @@ def only_adds_unrelated_engine_messages(
 
 
 RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
+RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner"}
 
 
 def independent_job_inputs(workflow: dict, gate: str) -> dict | None:
@@ -207,6 +208,16 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
 
 def release_job_unchanged(repository: Path, base: str, head: str, gate: str) -> bool:
     snapshots = workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
+    if gate in RELEASE_PATH_JOBS:
+        # Shell selectors share the full selection job. Compare it and the
+        # consumer while leaving independent Release/T2 jobs out of scope.
+        scoped = []
+        for workflow in snapshots:
+            jobs = workflow.get("jobs", {}) if workflow else {}
+            if jobs.get(gate, {}).get("needs") != "selection" or "selection" not in jobs:
+                return False
+            scoped.append({**workflow, "jobs": {gate: jobs[gate], "selection": jobs["selection"]}})
+        return scoped[0] == scoped[1]
     before, after = (independent_job_inputs(workflow, gate) if workflow else None for workflow in snapshots)
     return before is not None and before == after
 
@@ -215,6 +226,8 @@ SHARED_FRONTEND_CATALOGS = frozenset(
     f"common-frontend/basic/src/i18n/{locale}.json" for locale in ("en", "zh-cn")
 )
 ENGINE_FIELD_LABEL = r"storageEngine\.[a-zA-Z][a-zA-Z0-9_]*"
+SHARED_ROUTE_ACCESS = "common-frontend/basic/src/authorization/consoleRouteAccess.js"
+ROUTE_RULE = r"(?:platform|tenant)\('[a-z0-9_.-]+'(?:, '[a-z0-9_.-]+')*\)"
 
 
 def unique_json_object(pairs):
@@ -278,22 +291,69 @@ def added_connection_labels(repository: Path, base: str, head: str) -> frozenset
 def frontend_label_consumers(repository: Path, head: str, labels: frozenset[str]) -> frozenset[str]:
     # System renders the API connection descriptor. Agent loads the shared
     # catalog while mounting the real module login adapters.
-    consumers = {"system", "agent"}
-    patterns = [argument for label in sorted(labels) for argument in ("-e", label)]
+    consumers = frontend_literal_consumers(repository, head, sorted(labels))
+    return frozenset() if consumers is None else frozenset({"system", "agent"} | consumers)
+
+
+def frontend_literal_consumers(
+    repository: Path, head: str, literals: list[str], *, exclude: str | None = None,
+) -> set[str] | None:
+    patterns = [argument for literal in literals for argument in ("-e", literal)]
+    paths = ["*/frontend/**", "common-frontend/"]
+    if exclude:
+        paths.append(f":(exclude){exclude}")
     references = subprocess.run(
-        ["git", "grep", "-l", "-z", "-F", *patterns, head, "--", "*/frontend/**", "common-frontend/"],
+        ["git", "grep", "-l", "-z", "-F", *patterns, head, "--", *paths],
         cwd=repository, capture_output=True, text=True,
     )
     if references.returncode not in (0, 1):
-        return frozenset()
+        return None
+    consumers = set()
     for reference in references.stdout.split("\0"):
         if not reference:
             continue
         owner = reference.split(":", 1)[1].split("/", 1)[0]
         if owner == "common-frontend":
-            return frozenset()
+            return None
         consumers.add(owner)
-    return frozenset(consumers)
+    return consumers
+
+
+@lru_cache(maxsize=32)
+def added_authorization_route_consumers(repository: Path, base: str, head: str) -> frozenset[str]:
+    snapshots = []
+    for revision in (base, head):
+        source = subprocess.run(
+            ["git", "show", f"{revision}:{SHARED_ROUTE_ACCESS}"],
+            cwd=repository, capture_output=True, text=True,
+        )
+        if source.returncode:
+            return frozenset()
+        snapshots.append(source.stdout)
+    before, after = snapshots
+    old, new = before.splitlines(keepends=True), after.splitlines(keepends=True)
+    if len(new) != len(old) + 1:
+        return frozenset()
+    index = next((i for i, (left, right) in enumerate(zip(old, new)) if left != right), len(old))
+    if new[:index] + new[index + 1:] != old:
+        return frozenset()
+    table = re.search(r"(?ms)^export const CONSOLE_ROUTE_ACCESS = \{\n.*?^\}", after)
+    offset = sum(map(len, new[:index]))
+    rule = re.fullmatch(rf"  '(/([a-z0-9-]+)/([a-z0-9-]+))': \[{ROUTE_RULE}(?:, {ROUTE_RULE})*\],\n", new[index])
+    if not table or not table.start() < offset < table.end() or not rule:
+        return frozenset()
+    route, owner, leaf = rule.groups()
+    if re.search(rf"['\"]{re.escape(route)}(?:/|['\"])", before):
+        return frozenset()
+    declaration = subprocess.run(
+        ["git", "grep", "-q", "-E", rf"^[[:blank:]]*([{{][[:blank:]]*)?path:[[:blank:]]*['\"]/?{leaf}['\"]", head,
+         "--", f"{owner}/frontend/src/router/"],
+        cwd=repository, capture_output=True,
+    )
+    if declaration.returncode != 0:
+        return frozenset()
+    consumers = frontend_literal_consumers(repository, head, [route], exclude=SHARED_ROUTE_ACCESS)
+    return frozenset() if consumers is None else frozenset({"console", owner} | consumers)
 
 
 def select_module(
@@ -334,10 +394,12 @@ def select_module(
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
     frontend_owners = frozenset()
+    route_owners = frozenset()
     has_shared_frontend_catalogs = frontend and SHARED_FRONTEND_CATALOGS.issubset(files)
+    has_shared_route = frontend and SHARED_ROUTE_ACCESS in files
     filters_backend_catalog = frontend or runtime_engine_messages is not None
     has_backend_catalog = filters_backend_catalog and any(path.startswith("common/middleware/i18n/locales/") for path in files)
-    if has_shared_frontend_catalogs or has_backend_catalog:
+    if has_shared_frontend_catalogs or has_shared_route or has_backend_catalog:
         diff_base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
     if has_shared_frontend_catalogs:
         labels = added_connection_labels(repository, diff_base, head)
@@ -345,6 +407,10 @@ def select_module(
             frontend_owners = frontend_label_consumers(repository, head, labels)
         if frontend_owners:
             files = [path for path in files if path not in SHARED_FRONTEND_CATALOGS]
+    if has_shared_route:
+        route_owners = added_authorization_route_consumers(repository, diff_base, head)
+        if route_owners:
+            files.remove(SHARED_ROUTE_ACCESS)
     if has_backend_catalog:
         files = [path for path in files if not only_adds_unrelated_engine_messages(
             repository, diff_base, head, path, runtime_engine_messages or (),
@@ -371,6 +437,8 @@ def select_module(
     affected = changed_gate.affected_modules(repository, files, frontend=frontend, include_t2_inputs=t2_gate is None)
     if module_name in frontend_owners:
         return True, f"{module_name} consumes the new connection field labels"
+    if module_name in route_owners:
+        return True, f"{module_name} consumes the new authorization route"
     if module_name in affected:
         return True, f"shared matrix selected {module_name} from {len(files)} changed files"
     return False, f"shared matrix did not select {module_name} from {len(files)} changed files"
@@ -382,6 +450,7 @@ def parse_args() -> argparse.Namespace:
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--module")
     operation.add_argument("--release-schedule-base", action="store_true")
+    operation.add_argument("--release-workflow-job", nargs=3, metavar=("JOB", "BASE", "HEAD"))
     parser.add_argument("--t2-gate", help="include the inputs declared by this T2 gate")
     parser.add_argument("--frontend", action="store_true", help="select inputs consumed by the frontend gate")
     scope = parser.add_mutually_exclusive_group()
@@ -400,6 +469,12 @@ def main() -> int:
     try:
         if args.release_schedule_base:
             print(release_schedule_base(repository, dict(os.environ)))
+            return 0
+        if args.release_workflow_job:
+            job, base, head = args.release_workflow_job
+            if job not in RELEASE_PATH_JOBS:
+                raise SelectionError(f"unknown Release path selector job {job!r}")
+            print(str(release_job_unchanged(repository, base, head, job)).lower())
             return 0
         selected, reason = select_module(repository, args.module, dict(os.environ), t2_gate=args.t2_gate,
                                          frontend=args.frontend, isolated_plugin_inputs=args.isolated_plugin_inputs,
