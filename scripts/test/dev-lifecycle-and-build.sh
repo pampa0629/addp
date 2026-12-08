@@ -389,7 +389,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -439,7 +438,14 @@ def shutdown(*args):
     Path('stopped-' + sys.argv[1]).write_text(str(os.getpid()))
     sys.exit(0)
 signal.signal(signal.SIGTERM, shutdown)
-http.server.HTTPServer(('127.0.0.1', int(sys.argv[2])), http.server.BaseHTTPRequestHandler).serve_forever()
+port = int(sys.argv[2])
+with http.server.HTTPServer(('127.0.0.1', port), http.server.BaseHTTPRequestHandler) as server:
+    if port == 0:
+        receipt = Path('listening-port-' + sys.argv[1])
+        temporary_receipt = receipt.with_suffix('.tmp')
+        temporary_receipt.write_text(str(server.server_port))
+        temporary_receipt.replace(receipt)
+    server.serve_forever()
 ''')
 launcher = root / 'launcher.py'
 launcher.write_text('''
@@ -450,18 +456,11 @@ Path('frontend-child.pid').write_text(str(child.pid))
 while True: time.sleep(1)
 ''')
 names = ('system', 'manager', 'asset', 'asset-frontend', 'quality', 'quality-worker-1', 'quality-worker-2', 'meta', 'meta-worker-1', 'meta-worker-2', 'transfer', 'transfer-bounded-worker-1', 'transfer-bounded-worker-2', 'transfer-continuous-worker-1', 'transfer-continuous-worker-2')
-ports = {}
-for name in names:
-    if 'worker' in name:
-        continue
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        ports[name] = sock.getsockname()[1]
-config = root / 'ports.json'
-config.write_text(json.dumps(ports))
 variables = {'system': 'SYSTEM_BACKEND_PORT', 'manager': 'MANAGER_BACKEND_PORT', 'asset': 'ASSET_BACKEND_PORT',
              'asset-frontend': 'ASSET_FE_PORT', 'quality': 'QUALITY_BACKEND_PORT', 'meta': 'META_BACKEND_PORT', 'transfer': 'TRANSFER_BACKEND_PORT'}
-(root / '.dev-state/ports.env').write_text(''.join(f'{variables[name]}={port}\n' for name, port in ports.items()))
+config = root / 'ports.json'
+# The initial listeners allocate their own ports and keep them bound.
+config.write_text(json.dumps(dict.fromkeys(variables, 0)))
 start = root / 'start.py'
 start.write_text('''
 import json, os, subprocess, sys
@@ -550,8 +549,19 @@ def require_alive(name, state, operation, result):
         }) from error
 try:
     subprocess.run(['bash', str(dev / 'start.sh'), '-system', '-manager', '-asset', '-quality', '-meta', '-transfer'], env=env, check=True)
-    ready()
     remember()
+    receipts = {name: root / ('listening-port-' + name) for name in variables}
+    for _ in range(150):
+        if all(path.is_file() for path in receipts.values()):
+            break
+        time.sleep(.02)
+    else:
+        missing = [name for name, path in receipts.items() if not path.is_file()]
+        raise AssertionError(('fixture listeners did not bind', missing, (root / 'process-stderr.log').read_text()))
+    ports = {name: int(path.read_text()) for name, path in receipts.items()}
+    config.write_text(json.dumps(ports))
+    (root / '.dev-state/ports.env').write_text(''.join(f'{variables[name]}={port}\n' for name, port in ports.items()))
+    ready()
     (root / 'manager/frontend/node_modules/.vite').mkdir(parents=True)
     marker = root / 'manager/frontend/node_modules/.vite/keep'
     marker.write_text('keep')
