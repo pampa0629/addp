@@ -1393,6 +1393,8 @@
     "geoServerStore": "GeoServer PostGIS store",
     "geoServerSourceEngine": "Bound ADDP PostgreSQL engine ID",
     "geoServerStoreHost": "Database host used by GeoServer",
+    "geoServerProvisionUser": "PostgreSQL delegation account",
+    "geoServerProvisionPassword": "PostgreSQL delegation password",
     "geoServerStorePort": "Database port used by GeoServer",
     "iServerNFSEngine": "NFS engine ID for the shared directory",
     "iServerWorkspaceRoot": "Read-only mount root on iServer",

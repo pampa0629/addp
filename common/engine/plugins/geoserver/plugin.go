@@ -2,8 +2,10 @@
 package geoserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +44,8 @@ func (*Plugin) ConnectionSpec() plugin.ConnectionSpec {
 		plugin.ConnectionFieldSpec{Key: "source_engine_id", LabelKey: "storageEngine.geoServerSourceEngine", Input: plugin.ConnectionFieldText, Required: true},
 		plugin.ConnectionFieldSpec{Key: "datastore_host", LabelKey: "storageEngine.geoServerStoreHost", Input: plugin.ConnectionFieldText, Required: true},
 		plugin.ConnectionFieldSpec{Key: "datastore_port", LabelKey: "storageEngine.geoServerStorePort", Input: plugin.ConnectionFieldText, Required: true},
+		plugin.ConnectionFieldSpec{Key: "provision_user", LabelKey: "storageEngine.geoServerProvisionUser", Input: plugin.ConnectionFieldText},
+		plugin.ConnectionFieldSpec{Key: "provision_password", LabelKey: "storageEngine.geoServerProvisionPassword", Input: plugin.ConnectionFieldPassword, Sensitive: true},
 	)
 }
 
@@ -59,6 +63,7 @@ func (*Plugin) Capabilities() plugin.EngineCapabilities {
 
 type Connection struct {
 	Base, User, Password, Workspace, Store, StoreHost, StorePort string
+	ProvisionUser, ProvisionPassword                             string
 	SourceEngineID                                               uint
 }
 
@@ -90,13 +95,14 @@ func NewConnection(info plugin.ConnectionInfo) (Connection, error) {
 	host, port := plugin.GetString(info, "datastore_host"), plugin.GetString(info, "datastore_port")
 	portNumber, portErr := strconv.ParseUint(port, 10, 16)
 	id, idErr := strconv.ParseUint(plugin.GetString(info, "source_engine_id"), 10, 64)
-	if !ValidName(workspace) || !ValidName(store) || strings.ContainsAny(host, " /\\\r\n") ||
+	provision, secret := plugin.GetString(info, "provision_user"), plugin.GetString(info, "provision_password")
+	if (provision == "") != (secret == "") || !ValidName(workspace) || !ValidName(store) || strings.ContainsAny(host, " /\\\r\n") ||
 		portErr != nil || portNumber == 0 || idErr != nil || id == 0 {
 		return Connection{}, invalid
 	}
 	return Connection{Base: strings.TrimRight(raw, "/"), User: plugin.GetString(info, "user"),
 		Password: plugin.GetString(info, "password"), Workspace: workspace, Store: store,
-		SourceEngineID: uint(id), StoreHost: host, StorePort: strconv.FormatUint(portNumber, 10)}, nil
+		ProvisionUser: provision, ProvisionPassword: secret, SourceEngineID: uint(id), StoreHost: host, StorePort: strconv.FormatUint(portNumber, 10)}, nil
 }
 
 var httpClient = &http.Client{Timeout: 12 * time.Second,
@@ -113,6 +119,46 @@ func (c Connection) Get(ctx context.Context, endpoint string, authenticated bool
 	return httpClient.Do(request)
 }
 
+// New features are empty until the publisher verifies anonymous WMS denial.
+const ManagedPrefix = "addp-wms-"
+
+func (c Connection) CreateStagedFeature(ctx context.Context, layer, table string) error {
+	return c.writeFeature(ctx, http.MethodPost, c.StorePath()+"/featuretypes", map[string]string{
+		"name": layer, "nativeName": table, "abstract": "ADDP " + layer, "cqlFilter": "EXCLUDE",
+	}, http.StatusCreated)
+}
+
+func (c Connection) ActivateFeature(ctx context.Context, layer string) error {
+	if !strings.HasPrefix(layer, ManagedPrefix) || !ValidName(layer) {
+		return i18n.NewMessageError("engine.geoserver.configuration")
+	}
+	return c.writeFeature(ctx, http.MethodPut, c.StorePath()+"/featuretypes/"+layer+".json", map[string]string{"cqlFilter": "INCLUDE"}, http.StatusOK)
+}
+
+func (c Connection) writeFeature(ctx context.Context, method, endpoint string, fields map[string]string, want int) error {
+	body, err := json.Marshal(map[string]any{"featureType": fields})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.Base+endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(c.User, c.Password)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		return i18n.NewMessageError("engine.geoserver.unavailable")
+	}
+	return nil
+}
+
+var ErrNotFound = errors.New("GeoServer catalog resource not found")
+
 func (c Connection) StorePath() string {
 	return "/rest/workspaces/" + c.Workspace + "/datastores/" + c.Store
 }
@@ -123,6 +169,9 @@ func (c Connection) ReadJSON(ctx context.Context, endpoint string, result any) e
 		return i18n.NewMessageError("engine.geoserver.unavailable")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return ErrNotFound
+	}
 	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(result) != nil {
 		return i18n.NewMessageError("engine.geoserver.unavailable")
 	}
@@ -158,7 +207,7 @@ func (c Connection) ReadStore(ctx context.Context) (map[string]string, error) {
 	if parameters["dbtype"] != "postgis" || parameters["host"] != c.StoreHost || parameters["port"] != c.StorePort {
 		return nil, i18n.NewMessageError("engine.geoserver.configuration")
 	}
-	return map[string]string{"database": parameters["database"], "schema": parameters["schema"], "jndiReferenceName": parameters["jndiReferenceName"]}, nil
+	return map[string]string{"user": parameters["user"], "database": parameters["database"], "schema": parameters["schema"], "jndiReferenceName": parameters["jndiReferenceName"]}, nil
 }
 
 func (*Plugin) TestConnection(ctx context.Context, info plugin.ConnectionInfo) error {

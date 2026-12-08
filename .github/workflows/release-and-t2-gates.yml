@@ -2667,7 +2667,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c
+        image: postgis/postgis:15-3.4@sha256:3f4a5d48e0be9580ed70ed618cd039ce57bbb2dd113053d3836e28513f1f87cd
         env:
           POSTGRES_USER: addp_ci
           POSTGRES_PASSWORD: addp_ci_password

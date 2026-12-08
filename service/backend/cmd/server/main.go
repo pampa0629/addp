@@ -27,6 +27,7 @@ import (
 	"github.com/addp/common/schema"
 	"github.com/addp/service/internal/api"
 	"github.com/addp/service/internal/config"
+	"github.com/addp/service/internal/geoserver"
 	serviceprotection "github.com/addp/service/internal/protection"
 	"github.com/addp/service/internal/repository"
 	serviceInternal "github.com/addp/service/internal/service"
@@ -167,7 +168,7 @@ func main() {
 	registeredServiceService := serviceInternal.NewRegisteredServiceService(registeredServiceRepo, publishedOrigin)
 
 	// 瓦片服务
-	mapServices := serviceInternal.NewMapService(db, systemServiceClient, metaClient, protectionGate, publishedOrigin)
+	mapServices := serviceInternal.NewMapService(db, systemServiceClient, metaClient, protectionGate, publishedOrigin, geoserver.EnsureTableRead)
 	servingEngines := serviceInternal.NewServingEngineCatalog(systemServiceClient)
 	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin, servingEngines)
 

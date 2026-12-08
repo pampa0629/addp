@@ -161,6 +161,12 @@ other = "This service name is already in use. Choose a different name."
 [service.map.geoserver_layer_read]
 other = "Cannot read the GeoServer layer. Publish a PostGIS layer with the same name in the configured workspace and store, and grant the service account read-only table access and access to the layer metadata."
 
+[service.map.postgis_delegation]
+other = "Cannot grant the GeoServer store account read access to this spatial table. Check the PostgreSQL delegation account and its database configuration."
+
+[service.map.geoserver_provision]
+other = "GeoServer could not create or read back the layer. Check the store and the dedicated account’s feature type creation and read permissions."
+
 [service.map.unavailable]
 other = "The map service is temporarily unavailable."
 

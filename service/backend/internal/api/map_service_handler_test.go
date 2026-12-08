@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -19,6 +20,7 @@ import (
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/dataprotection/projectionstore"
 	"github.com/addp/common/engine/plugin"
+	geo "github.com/addp/common/engine/plugins/geoserver"
 	_ "github.com/addp/common/engine/plugins/nfs"
 	_ "github.com/addp/common/engine/plugins/postgresql"
 	commonmodels "github.com/addp/common/models"
@@ -37,26 +39,32 @@ func TestMapPublicationAndCurrentAuthorization(t *testing.T) {
 		{"local planar", "EPSG:0", "48,-7668,8959,-56", `minx="48" miny="-7668" maxx="8959" maxy="-56"`, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			testMapPublicationAndCurrentAuthorization(t, test.srs, test.bbox, test.bounds, test.geographic, false)
+			testMapPublicationAndCurrentAuthorization(t, test.srs, test.bbox, test.bounds, test.geographic, false, false)
 		})
 	}
 }
 
 func TestGeoServerMapPublicationAndCurrentAuthorization(t *testing.T) {
-	testMapPublicationAndCurrentAuthorization(t, "EPSG:4326", "114,38,119,42", `minx="114" miny="38" maxx="119" maxy="42"`, `<LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/>`, true)
+	for _, fixture := range []struct {
+		name   string
+		native bool
+	}{{"existing project layer", true}, {"new private layer", false}} {
+		t.Run(fixture.name, func(t *testing.T) {
+			testMapPublicationAndCurrentAuthorization(t, "EPSG:4326", "114,38,119,42", `minx="114" miny="38" maxx="119" maxy="42"`, `<LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/>`, true, fixture.native)
+		})
+	}
 }
 
-func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, geographic string, useGeoServer bool) {
+func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, geographic string, useGeoServer, nativeLayer bool) {
 	var raster bytes.Buffer
 	if err := png.Encode(&raster, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
 		t.Fatal(err)
 	}
 	var upstream *httptest.Server
 	var publicGeoServer atomic.Bool
-	var blockedGeoServerLayer atomic.Bool
-	var reboundGeoServer atomic.Bool
+	var reboundGeoServer, layerCreated, blockedGeoServerLayer, activated atomic.Bool
 	if useGeoServer {
-		upstream = newMapGeoServerFixture(t, raster.Bytes(), bounds, geographic, &publicGeoServer, &reboundGeoServer, &blockedGeoServerLayer)
+		upstream = newMapGeoServerFixture(t, raster.Bytes(), bounds, geographic, &publicGeoServer, &reboundGeoServer, &layerCreated, &blockedGeoServerLayer, &activated, nativeLayer)
 	} else {
 		upstream = newMapIServerFixture(t, raster.Bytes(), srs, bbox, bounds, geographic)
 	}
@@ -89,7 +97,12 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	defer system.Close()
 	tenantClient := client.NewSystemServiceClient(system.URL, apiRoleTestTokens{}, system.Client())
 	meta := client.NewMetaClient(system.URL, apiRoleTestTokens{})
-	maps := service.NewMapService(db, tenantClient, meta, protection.NewGate(store), "https://publish.example.test")
+	maps := service.NewMapService(db, tenantClient, meta, protection.NewGate(store), "https://publish.example.test", func(ctx context.Context, source *commonmodels.Engine, c geo.Connection, schema, table, reader string) error {
+		if (nativeLayer && publicGeoServer.Load()) || !grant.Load() || checked.Load() == 0 || source.ID != 12 || schema != "public" || table != "test_points" || reader != "reader" {
+			t.Fatal("table read delegation outside authorized binding")
+		}
+		return nil
+	})
 	cfg := &config.Config{}
 	cfg.SystemServiceURL = system.URL
 	router := SetupRouter(cfg, db, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, maps, modulelifecycle.NewStandalone("service"))
@@ -136,9 +149,18 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		}
 		call("GET", endpoint+query, publisherToken, "", 404)
 		blockedGeoServerLayer.Store(false)
+		grant.Store(false)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+		if layerCreated.Load() {
+			t.Fatal("GeoServer layer created without data read permission")
+		}
+		grant.Store(true)
 		publicGeoServer.Store(true)
 		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503)
 		call("GET", endpoint+query, publisherToken, "", 404)
+		if layerCreated.Load() == nativeLayer || activated.Load() {
+			t.Fatal("public probe released real features")
+		}
 		publicGeoServer.Store(false)
 		checked.Store(0)
 	}
@@ -368,14 +390,15 @@ func newMapIServerFixture(t *testing.T, raster []byte, srs, bbox, bounds, geogra
 	}))
 }
 
-func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic string, public, rebound, blockedLayer *atomic.Bool) *httptest.Server {
+func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic string, public, rebound, created, blockedLayer, activated *atomic.Bool, nativeLayer bool) *httptest.Server {
 	t.Helper()
+	var layer atomic.Value
+	layer.Store("")
+	if nativeLayer {
+		layer.Store("test_points")
+	}
+	const collection = "/geoserver/rest/workspaces/managed/datastores/store/featuretypes"
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("unexpected GeoServer mutation: %s", r.Method)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		user, password, _ := r.BasicAuth()
 		if user != "publisher" || password != "fixture" {
 			if r.URL.Path != "/geoserver/wms" || !public.Load() {
@@ -386,26 +409,72 @@ func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic stri
 			w.Write(raster)
 			return
 		}
+		if r.Method == http.MethodPost && r.URL.Path == collection {
+			var body map[string]map[string]string
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				t.Error("invalid create payload")
+			}
+			f := body["featureType"]
+			alias := f["name"]
+			if nativeLayer || len(body) != 1 || len(f) != 4 || !strings.HasPrefix(alias, geo.ManagedPrefix) || f["abstract"] != "ADDP "+alias || f["nativeName"] != "test_points" || f["cqlFilter"] != "EXCLUDE" || created.Swap(true) {
+				t.Error("unexpected staged layer")
+			}
+			layer.Store(alias)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		name := layer.Load().(string)
+		if r.Method == http.MethodPut && created.Load() && r.URL.Path == collection+"/"+name+".json" {
+			var body map[string]map[string]string
+			if json.NewDecoder(r.Body).Decode(&body) != nil || len(body["featureType"]) != 1 || body["featureType"]["cqlFilter"] != "INCLUDE" || public.Load() || activated.Swap(true) {
+				t.Error("unexpected activation")
+			}
+			return
+		}
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected mutation: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(405)
+			return
+		}
 		switch r.URL.Path {
 		case "/geoserver/rest/workspaces/managed/datastores/store.json":
-			w.Write([]byte(`{"dataStore":{"name":"store","type":"PostGIS","enabled":true,"connectionParameters":{"entry":[{"@key":"dbtype","$":"postgis"},{"@key":"host","$":"source"},{"@key":"port","$":"5432"},{"@key":"database","$":"business"},{"@key":"schema","$":"public"}]}}}`))
-		case "/geoserver/rest/workspaces/managed/datastores/store/featuretypes/test_points.json":
+			w.Write([]byte(`{"dataStore":{"name":"store","type":"PostGIS","enabled":true,"connectionParameters":{"entry":[{"@key":"user","$":"reader"},{"@key":"dbtype","$":"postgis"},{"@key":"host","$":"source"},{"@key":"port","$":"5432"},{"@key":"database","$":"business"},{"@key":"schema","$":"public"}]}}}`))
+		case collection + "/test_points.json":
 			if blockedLayer.Load() {
 				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if nativeLayer {
+				native := "test_points"
+				if rebound.Load() {
+					native = "other_table"
+				}
+				fmt.Fprintf(w, `{"featureType":{"enabled":true,"name":"test_points","nativeName":%q,"store":{"name":"managed:store"},"namespace":{"name":"managed"}}}`, native)
+				return
+			}
+
+			http.NotFound(w, r)
+		case collection + "/" + name + ".json":
+			if !created.Load() {
+				http.NotFound(w, r)
 				return
 			}
 			native := "test_points"
 			if rebound.Load() {
 				native = "other_table"
 			}
-			fmt.Fprintf(w, `{"featureType":{"enabled":true,"name":"test_points","nativeName":%q,"store":{"name":"managed:store"},"namespace":{"name":"managed"}}}`, native)
+			filter := "EXCLUDE"
+			if activated.Load() {
+				filter = "INCLUDE"
+			}
+			fmt.Fprintf(w, `{"featureType":{"enabled":true,"name":%q,"nativeName":%q,"abstract":%q,"cqlFilter":%q,"store":{"name":"managed:store"},"namespace":{"name":"managed"}}}`, name, native, "ADDP "+name, filter)
 		case "/geoserver/wms":
 			values := r.URL.Query()
 			switch values.Get("REQUEST") {
 			case "GetCapabilities":
-				fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><SRS>EPSG:4326</SRS><Layer><Name>managed:other</Name></Layer><Layer><Name>managed:test_points</Name>%s<BoundingBox SRS="EPSG:4326" %s/></Layer></Layer></Capability></WMT_MS_Capabilities>`, geographic, bounds)
+				fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><SRS>EPSG:4326</SRS><Layer><Name>managed:other</Name></Layer><Layer><Name>managed:%s</Name>%s<BoundingBox SRS="EPSG:4326" %s/></Layer></Layer></Capability></WMT_MS_Capabilities>`, name, geographic, bounds)
 			case "GetMap":
-				if values.Get("LAYERS") != "managed:test_points" {
+				if values.Get("LAYERS") != "managed:"+name {
 					t.Error("GetMap requested a layer outside its managed binding")
 				}
 				w.Header().Set("Content-Type", "image/png")

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -16,55 +16,107 @@ import (
 	"github.com/addp/service/internal/wms"
 )
 
-var (
-	ErrBinding   = errors.New("GeoServer feature type does not match the managed PostGIS table")
-	ErrLayerRead = errors.New("cannot read the configured GeoServer feature type")
-)
+var ErrBinding = errors.New("GeoServer feature type does not match the managed PostGIS table")
+
+var ErrLayerRead = errors.New("cannot read the configured GeoServer feature type")
+var ErrProvisionLayer = errors.New("GeoServer feature type creation failed")
 
 type Publication struct {
-	StoreURL, Database, Schema, Table string
+	StoreURL, Database, Schema, Table, RemoteName string
+	EnsureRead                                    func(context.Context, geo.Connection, string) error
 }
 
-func (p Publication) binding(ctx context.Context, connection plugin.ConnectionInfo) (geo.Connection, error) {
+func (p Publication) layer() string {
+	if strings.HasPrefix(p.RemoteName, geo.ManagedPrefix) {
+		return p.RemoteName
+	}
+	return p.Table
+}
+
+type featureDescription struct {
+	Type struct {
+		Name, NativeName, CQLFilter, Abstract string
+		Enabled                               bool
+		Metadata                              json.RawMessage
+		Store, Namespace                      struct{ Name string }
+	} `json:"featureType"`
+}
+
+func (p Publication) feature(ctx context.Context, c geo.Connection) (bool, error) {
+	var feature featureDescription
+	if err := c.ReadJSON(ctx, c.StorePath()+"/featuretypes/"+p.layer()+".json", &feature); err != nil {
+		return false, errors.Join(ErrLayerRead, err)
+	}
+	ft := feature.Type
+	if !ft.Enabled || ft.Name != p.layer() || ft.NativeName != p.Table || ft.Store.Name != c.Workspace+":"+c.Store || ft.Namespace.Name != c.Workspace ||
+		bytes.Contains(ft.Metadata, []byte(`"JDBC_VIRTUAL_TABLE"`)) {
+		return false, ErrBinding
+	}
+	if strings.HasPrefix(p.RemoteName, geo.ManagedPrefix) {
+		if ft.Abstract != "ADDP "+p.RemoteName || (ft.CQLFilter != "EXCLUDE" && ft.CQLFilter != "INCLUDE") {
+			return false, ErrBinding
+		}
+		return ft.CQLFilter == "EXCLUDE", nil
+	}
+	if strings.TrimSpace(ft.CQLFilter) != "" {
+		return false, ErrBinding
+	}
+	return false, nil
+}
+
+func (p Publication) store(ctx context.Context, connection plugin.ConnectionInfo) (geo.Connection, string, error) {
 	c, err := geo.NewConnection(connection)
 	if err != nil {
-		return c, err
+		return c, "", err
 	}
-	if !geo.ValidName(p.Table) || c.Base+c.StorePath() != p.StoreURL {
-		return c, ErrBinding
+	if !geo.ValidName(p.Table) || !geo.ValidName(p.layer()) || c.Base+c.StorePath() != p.StoreURL {
+		return c, "", ErrBinding
 	}
 	store, err := c.ReadStore(ctx)
 	if err != nil {
+		return c, "", err
+	}
+	if store["database"] != p.Database || store["schema"] != p.Schema || store["jndiReferenceName"] != "" || store["user"] == "" {
+		return c, "", ErrBinding
+	}
+	return c, store["user"], nil
+}
+
+func (p Publication) binding(ctx context.Context, connection plugin.ConnectionInfo) (geo.Connection, error) {
+	c, _, err := p.store(ctx, connection)
+	if err != nil {
 		return c, err
 	}
-	if store["database"] != p.Database || store["schema"] != p.Schema ||
-		store["jndiReferenceName"] != "" {
+	staged, err := p.feature(ctx, c)
+	if staged {
 		return c, ErrBinding
 	}
-	var feature struct {
-		Type struct {
-			Name, NativeName, CQLFilter string
-			Enabled                     bool
-			Metadata                    json.RawMessage
-			Store, Namespace            struct{ Name string }
-		} `json:"featureType"`
-	}
-	if err := c.ReadJSON(ctx, c.StorePath()+"/featuretypes/"+p.Table+".json", &feature); err != nil {
-		return c, fmt.Errorf("%w: %w", ErrLayerRead, err)
-	}
-	ft := feature.Type
-	if !ft.Enabled || ft.Name != p.Table || ft.NativeName != p.Table ||
-		ft.Store.Name != c.Workspace+":"+c.Store || ft.Namespace.Name != c.Workspace ||
-		bytes.Contains(ft.Metadata, []byte(`"JDBC_VIRTUAL_TABLE"`)) || strings.TrimSpace(ft.CQLFilter) != "" {
-		return c, ErrBinding
-	}
-	return c, nil
+	return c, err
 }
 
 func (p Publication) Publish(ctx context.Context, connection plugin.ConnectionInfo) error {
-	c, err := p.binding(ctx, connection)
+	c, reader, err := p.store(ctx, connection)
 	if err != nil {
 		return err
+	}
+	staged, err := p.feature(ctx, c)
+	missing := errors.Is(err, geo.ErrNotFound) && strings.HasPrefix(p.RemoteName, geo.ManagedPrefix)
+	if err != nil && !missing {
+		return err
+	}
+	if missing {
+		// GeoServer reads the table schema when creating the empty feature type.
+		if err := p.EnsureRead(ctx, c, reader); err != nil {
+			return err
+		}
+		createErr := c.CreateStagedFeature(ctx, p.layer(), p.Table)
+		staged, err = p.feature(ctx, c)
+		if err != nil {
+			return errors.Join(ErrProvisionLayer, createErr, err)
+		}
+		if createErr == nil && !staged {
+			return ErrBinding
+		}
 	}
 	caps, err := p.capabilities(ctx, c)
 	if err != nil {
@@ -72,28 +124,56 @@ func (p Publication) Publish(ctx context.Context, connection plugin.ConnectionIn
 	}
 	bounds := caps.Bounds[0]
 	view := wms.MapView{SRS: bounds.SRS, Bounds: [4]float64{bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY}, Width: 64, Height: 64}
-	address := "/wms?" + view.Parameters(c.Workspace+":"+p.Table).Encode()
-	response, err := c.Get(ctx, address, false)
-	if err != nil {
+	address := "/wms?" + view.Parameters(c.Workspace+":"+p.layer()).Encode()
+	if err := checkAnonymous(ctx, c, address); err != nil {
 		return err
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	response.Body.Close()
-	// GeoServer's HIDE and MIXED modes can use a WMS LayerNotDefined exception
-	// or an HTTP rejection to hide a private layer. Successful anonymous PNG is
-	// never eligible for an ADDP private publication.
-	if err != nil || (response.StatusCode != http.StatusUnauthorized &&
-		response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusNotFound &&
-		!(response.StatusCode == http.StatusOK && bytes.Contains(body, []byte(`code="LayerNotDefined"`)))) {
-		return ErrBinding
+	if !missing {
+		// An existing feature type can already serve data. Verify privacy
+		// before giving its store any missing database privilege.
+		if err := p.EnsureRead(ctx, c, reader); err != nil {
+			return err
+		}
 	}
-	response, err = c.Get(ctx, address, true)
+	if staged {
+		if err := c.ActivateFeature(ctx, p.layer()); err != nil {
+			return errors.Join(ErrProvisionLayer, err)
+		}
+		if _, err := p.binding(ctx, connection); err != nil {
+			return err
+		}
+	}
+	response, err := c.Get(ctx, address, true)
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
 	_, err = wms.ReadPNG(response, view)
 	return err
+}
+
+func checkAnonymous(ctx context.Context, c geo.Connection, address string) error {
+	response, err := c.Get(ctx, address, false)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return nil
+	case http.StatusOK:
+		var report struct {
+			XMLName    xml.Name `xml:"ServiceExceptionReport"`
+			Exceptions []struct {
+				Code string `xml:"code,attr"`
+			} `xml:"ServiceException"`
+		}
+		if xml.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&report) == nil &&
+			len(report.Exceptions) == 1 && report.Exceptions[0].Code == "LayerNotDefined" {
+			return nil
+		}
+	}
+	return ErrBinding
 }
 
 func (p Publication) MapCapabilities(ctx context.Context, connection plugin.ConnectionInfo) (wms.Capabilities, error) {
@@ -114,7 +194,7 @@ func (p Publication) capabilities(ctx context.Context, c geo.Connection) (wms.Ca
 	if response.StatusCode != http.StatusOK {
 		return wms.Capabilities{}, wms.ErrResponse
 	}
-	return wms.DecodeCapabilities(io.LimitReader(response.Body, 4<<20), c.Workspace+":"+p.Table, false)
+	return wms.DecodeCapabilities(io.LimitReader(response.Body, 4<<20), c.Workspace+":"+p.layer(), false)
 }
 
 func (p Publication) GetMap(ctx context.Context, connection plugin.ConnectionInfo, view wms.MapView) ([]byte, error) {
@@ -129,7 +209,7 @@ func (p Publication) GetMap(ctx context.Context, connection plugin.ConnectionInf
 	if !slices.ContainsFunc(caps.Bounds, func(bounds wms.CRSBounds) bool { return bounds.SRS == view.SRS }) {
 		return nil, wms.ErrView
 	}
-	addr := "/wms?" + view.Parameters(c.Workspace+":"+p.Table).Encode()
+	addr := "/wms?" + view.Parameters(c.Workspace+":"+p.layer()).Encode()
 	response, err := c.Get(ctx, addr, true)
 	if err != nil {
 		return nil, err
