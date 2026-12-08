@@ -39,6 +39,9 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     env:
       ADDP_CI_BACKEND_SELECTION: "true"
     outputs:
@@ -50,6 +53,7 @@ jobs:
       business: ${{ steps.business.outputs.run }}
       trino: ${{ steps.trino.outputs.run }}
       engines: ${{ steps.engines.outputs.run }}
+      duckdb_scanner: ${{ steps.duckdb_scanner.outputs.run }}
       asset: ${{ steps.asset.outputs.run }}
       catalog: ${{ steps.catalog.outputs.run }}
       cli: ${{ steps.cli.outputs.run }}
@@ -86,6 +90,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Resolve successful Release and T2 schedule base
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: |
+          base=$(python3 scripts/ci/select-module-gate.py --release-schedule-base)
+          echo "Release and T2 schedule base: ${base:-initial validation}"
+          echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Select Business Trino connector
         id: trino
@@ -128,6 +142,18 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module engines
+
+      - name: Select DuckDB scanner gate
+        id: duckdb_scanner
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bash scripts/ci/select-gate-by-paths.sh "DuckDB PostgreSQL scanner" \
+            'engines/duckdb/*' 'scripts/test/engines-duckdb-postgres-scanner-gate.sh' \
+            'scripts/dev/build-identity.sh' 'scripts/dev/start.sh' 'scripts/test/docker-compose.spark-federation-t2.yml' 'Makefile' '.github/workflows/release-and-t2-gates.yml'
 
       - name: Select CLI product gate
         id: cli
@@ -2149,7 +2175,7 @@ jobs:
   duckdb-postgres-scanner:
     name: DuckDB PostgreSQL scanner
     needs: selection
-    if: needs.selection.outputs.engines == 'true'
+    if: needs.selection.outputs.engines == 'true' && needs.selection.outputs.duckdb_scanner == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -2157,29 +2183,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select DuckDB scanner gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "DuckDB PostgreSQL scanner" \
-            'engines/duckdb/*' 'scripts/test/engines-duckdb-postgres-scanner-gate.sh' \
-            'scripts/dev/build-identity.sh' 'scripts/dev/start.sh' 'scripts/test/docker-compose.spark-federation-t2.yml' 'Makefile' '.github/workflows/release-and-t2-gates.yml'
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
-        if: steps.selection.outputs.run == 'true'
         with:
           go-version-file: engines/duckdb/go.mod
           cache: false
       - name: Install native build dependencies
-        if: steps.selection.outputs.run == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends cmake ninja-build bison flex patch libssl-dev
       - name: Verify the native scanner and Runtime
-        if: steps.selection.outputs.run == 'true'
         run: make test-engines-duckdb-postgres-scanner
 
   common-elasticsearch:

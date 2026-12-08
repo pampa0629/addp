@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("select-module-gate.py")
@@ -90,6 +91,58 @@ class SelectModuleGateTest(unittest.TestCase):
             (False, "shared matrix did not select other from 1 changed files"),
             MODULE.select_module(self.repository, "other", environment),
         )
+
+    def test_release_schedule_base_uses_latest_successful_first_parent(self) -> None:
+        covered = self.commit("sample/backend/checked.go")["ADDP_CI_HEAD"]
+        failed = self.commit("sample/backend/failed.go")["ADDP_CI_HEAD"]
+        head = self.commit("docs/current.md")["ADDP_CI_HEAD"]
+        lookup = MODULE.subprocess.check_output
+        runs = [
+            (1, self.base, "schedule", "success"),
+            (2, covered, "schedule", "success"),
+            (3, failed, "schedule", "failure"),
+            (4, failed, "schedule", "cancelled"),
+            (5, head, "push", "success"),
+            (6, head, "schedule", "success"),
+            (7, "0" * 40, "schedule", "success"),
+        ]
+
+        def command(arguments, **kwargs):
+            if arguments[:2] == ["gh", "api"]:
+                self.assertIn("release-and-t2-gates.yml/runs?branch=main&event=schedule", arguments[-1])
+                return json.dumps({"workflow_runs": [
+                    {"id": run_id, "head_sha": sha, "event": event, "status": "completed", "conclusion": result}
+                    for run_id, sha, event, result in runs
+                ]})
+            return lookup(arguments, **kwargs)
+
+        environment = {"ADDP_CI_HEAD": head, "GITHUB_REPOSITORY": "addp/test", "GITHUB_RUN_ID": "6"}
+        with patch.object(MODULE.subprocess, "check_output", side_effect=command):
+            self.assertEqual(covered, MODULE.release_schedule_base(self.repository, environment))
+            runs.clear()
+            self.assertEqual("", MODULE.release_schedule_base(self.repository, environment))
+
+    def test_schedule_selectors_reuse_push_paths_over_cumulative_inputs(self) -> None:
+        self.commit("sample/backend/new.go")
+        head = self.commit("docs/followup.md")["ADDP_CI_HEAD"]
+        selector = SCRIPT.with_name("select-gate-by-paths.sh")
+        output = self.repository / "output"
+        cases = ((self.base, True), (head, False), ("", True))
+        for base, expected in cases:
+            with self.subTest(base=base):
+                environment = {
+                    "ADDP_CI_EVENT": "schedule",
+                    "ADDP_CI_HEAD": head,
+                    "ADDP_CI_SCHEDULE_BASE": base,
+                    "GITHUB_OUTPUT": str(output),
+                }
+                self.assertEqual(expected, MODULE.select_module(self.repository, "sample", environment)[0])
+                output.write_text("", encoding="utf-8")
+                subprocess.run(
+                    ["bash", str(selector), "sample", "sample/backend/*"],
+                    cwd=self.repository, env=os.environ | environment, check=True, capture_output=True,
+                )
+                self.assertEqual(f"run={str(expected).lower()}\n", output.read_text(encoding="utf-8"))
 
     def test_independent_release_job_selects_its_wiring_and_real_inputs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW

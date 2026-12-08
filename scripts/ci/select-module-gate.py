@@ -61,6 +61,8 @@ def push_or_parent_base(
     head: str,
     environment: dict[str, str],
 ) -> str | None:
+    if event == "schedule":
+        return environment.get("ADDP_CI_SCHEDULE_BASE") or None
     before = environment.get("ADDP_CI_BEFORE", "")
     if event == "push" and before and before != "0" * 40:
         return before
@@ -71,6 +73,26 @@ def push_or_parent_base(
         text=True,
     )
     return f"{head}^" if parent.returncode == 0 else None
+
+
+def release_schedule_base(repository: Path, environment: dict[str, str]) -> str:
+    head = required_environment(environment, "ADDP_CI_HEAD")
+    repository_name = required_environment(environment, "GITHUB_REPOSITORY")
+    current_run = required_environment(environment, "GITHUB_RUN_ID")
+    endpoint = (
+        f"repos/{repository_name}/actions/workflows/release-and-t2-gates.yml/runs"
+        "?branch=main&event=schedule&status=success&per_page=100"
+    )
+    runs = json.loads(subprocess.check_output(["gh", "api", endpoint], text=True, timeout=20))["workflow_runs"]
+    validated_shas = {
+        run["head_sha"] for run in runs
+        if run["event"] == "schedule" and run["status"] == "completed"
+        and run["conclusion"] == "success" and str(run["id"]) != current_run
+    }
+    history = subprocess.check_output(
+        ["git", "rev-list", "--first-parent", head], cwd=repository, text=True,
+    ).splitlines()
+    return next((sha for sha in history if sha in validated_shas), "")
 
 
 def only_adds_unrelated_engine_messages(
@@ -297,7 +319,7 @@ def select_module(
     if environment.get("ADDP_CI_FORCE", "false").lower() == "true":
         return True, "forced by caller"
     event = required_environment(environment, "ADDP_CI_EVENT")
-    if event in {"schedule", "workflow_dispatch"}:
+    if event == "workflow_dispatch" or (event == "schedule" and not environment.get("ADDP_CI_SCHEDULE_BASE")):
         return True, f"{event} event"
 
     head = required_environment(environment, "ADDP_CI_HEAD")
@@ -357,7 +379,9 @@ def select_module(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
-    parser.add_argument("--module", required=True)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--module")
+    operation.add_argument("--release-schedule-base", action="store_true")
     parser.add_argument("--t2-gate", help="include the inputs declared by this T2 gate")
     parser.add_argument("--frontend", action="store_true", help="select inputs consumed by the frontend gate")
     scope = parser.add_mutually_exclusive_group()
@@ -374,6 +398,9 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.release_schedule_base:
+            print(release_schedule_base(repository, dict(os.environ)))
+            return 0
         selected, reason = select_module(repository, args.module, dict(os.environ), t2_gate=args.t2_gate,
                                          frontend=args.frontend, isolated_plugin_inputs=args.isolated_plugin_inputs,
                                          t2_inputs_only=args.t2_inputs_only, t2_case=args.t2_case,
@@ -383,7 +410,7 @@ def main() -> int:
         with Path(output).open("a", encoding="utf-8") as handle:
             handle.write(f"run={'true' if selected else 'false'}\n")
         print(f"{args.module} gate {'selected' if selected else 'skipped'}: {reason}.")
-    except (SelectionError, subprocess.CalledProcessError) as error:
+    except (SelectionError, subprocess.SubprocessError) as error:
         print(f"Module gate selection failed: {error}", file=sys.stderr)
         return 1
     return 0
