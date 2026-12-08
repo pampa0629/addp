@@ -144,6 +144,55 @@ class SelectModuleGateTest(unittest.TestCase):
                 )
                 self.assertEqual(f"run={str(expected).lower()}\n", output.read_text(encoding="utf-8"))
 
+    def test_release_path_selectors_ignore_only_unrelated_workflow_jobs(self) -> None:
+        path = MODULE.RELEASE_WORKFLOW
+        workflow = textwrap.dedent("""\
+            on: pull_request
+            jobs:
+              selection:
+                runs-on: ubuntu-24.04
+                steps:
+                  - uses: actions/checkout@v7
+              cli-product-macos-verification:
+                needs: selection
+                runs-on: macos-15
+              duckdb-postgres-scanner:
+                needs: selection
+                runs-on: ubuntu-24.04
+                timeout-minutes: 60
+              service-postgres:
+                needs: selection
+                runs-on: ubuntu-24.04
+                services:
+                  pg:
+                    image: postgres:15
+            """)
+        base = self.commit(path, workflow)["ADDP_CI_HEAD"]
+        output = self.repository / "selection-output"
+        selector = SCRIPT.with_name("select-gate-by-paths.sh")
+        cases = (
+            (workflow.replace("postgres:15", "postgis/postgis:15-3.4"), None, (False, False)),
+            (workflow.replace("macos-15", "macos-16"), None, (True, False)),
+            (workflow.replace("timeout-minutes: 60", "timeout-minutes: 50"), None, (False, True)),
+            (workflow.replace("checkout@v7", "checkout@v8"), None, (True, True)),
+            (workflow.replace("postgres:15", "postgis/postgis:15-3.4"), "common-python/example.py", (True, False)),
+        )
+        for source, direct_change, expected in cases:
+            head = self.commit(path, source)["ADDP_CI_HEAD"]
+            if direct_change:
+                head = self.commit(direct_change)["ADDP_CI_HEAD"]
+            for job, direct, selected in zip(("cli-product-macos-verification", "duckdb-postgres-scanner"),
+                                             ("common-python/*", "engines/duckdb/*"), expected):
+                with self.subTest(job=job, selected=selected):
+                    output.write_text("", encoding="utf-8")
+                    subprocess.run(
+                        ["bash", str(selector), job, direct, path], cwd=self.repository, check=True,
+                        env=os.environ | {"ADDP_CI_EVENT": "push", "ADDP_CI_HEAD": head, "ADDP_CI_BEFORE": base,
+                                          "ADDP_CI_RELEASE_WORKFLOW_JOB": job, "GITHUB_OUTPUT": str(output)},
+                        capture_output=True,
+                    )
+                    self.assertEqual(f"run={str(selected).lower()}\n", output.read_text())
+
     def test_independent_release_job_selects_its_wiring_and_real_inputs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW
         # Keep this fixture in sync with the real selection/consumer contract.
@@ -610,6 +659,30 @@ class SelectModuleGateTest(unittest.TestCase):
         mixed = self.commit("common/engine/plugins/doris/new.go") | {"ADDP_CI_PR_BASE": base}
         self.assertTrue(selected(mixed, runtime_engine_messages=("doris",)))
         self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}, runtime_engine_messages=("doris",)))
+
+    def test_additive_authorization_route_only_selects_its_frontend_consumers(self) -> None:
+        path = MODULE.SHARED_ROUTE_ACCESS
+        before = (
+            "export const CONSOLE_ROUTE_ACCESS = {\n"
+            "  '/sample/existing': [platform('sample.read')],\n"
+            "}\n"
+        )
+        added = "  '/sample/format-plugins': [platform('sample.update'), tenant('sample.activate')],\n"
+        base = self.commit(path, before)["ADDP_CI_HEAD"]
+        inserted = before.replace("}\n", added + "}\n")
+        route = self.commit(path, inserted)["ADDP_CI_HEAD"]
+        self.assertEqual(frozenset(), MODULE.added_authorization_route_consumers(self.repository, base, route))
+        self.commit("sample/frontend/src/router/index.js", "const routes = [\n  { path: 'format-plugins' },\n]\n")
+        head = self.commit("other/frontend/src/access.js", "export const route = '/sample/format-plugins'\n")["ADDP_CI_HEAD"]
+        self.assertEqual(frozenset({"console", "sample", "other"}),
+                         MODULE.added_authorization_route_consumers(self.repository, base, head))
+        changed = self.commit(path, inserted.replace("'sample.read'", "'sample.manage'"))["ADDP_CI_HEAD"]
+        self.assertEqual(frozenset(), MODULE.added_authorization_route_consumers(self.repository, base, changed))
+        self.commit(path, inserted)
+        shared = self.commit("common-frontend/basic/src/new-link.js", "export const route = '/sample/format-plugins'\n")
+        self.assertEqual(frozenset(), MODULE.added_authorization_route_consumers(
+            self.repository, base, shared["ADDP_CI_HEAD"],
+        ))
 
     def test_bilingual_additive_engine_labels_use_their_frontend_consumers(self) -> None:
         en = "common-frontend/basic/src/i18n/en.json"

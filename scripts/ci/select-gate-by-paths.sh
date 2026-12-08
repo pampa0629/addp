@@ -49,6 +49,15 @@ git diff --name-only --no-renames -z "$diff_base...$head_revision" -- > "$change
 while IFS= read -r -d '' changed_path; do
   for registered_pattern in "$@"; do
     if [[ "$changed_path" == $registered_pattern ]]; then
+      if [[ "$changed_path" == ".github/workflows/release-and-t2-gates.yml" &&
+            -n "${ADDP_CI_RELEASE_WORKFLOW_JOB:-}" ]]; then
+        unchanged=$(python3 "$(dirname "${BASH_SOURCE[0]}")/select-module-gate.py" \
+          --release-workflow-job "$ADDP_CI_RELEASE_WORKFLOW_JOB" "$diff_base" "$head_revision")
+        if [[ "$unchanged" == "true" ]]; then
+          echo "$gate_name gate: its workflow inputs are unchanged."
+          break
+        fi
+      fi
       select_gate "$changed_path matches $registered_pattern"
     fi
   done
