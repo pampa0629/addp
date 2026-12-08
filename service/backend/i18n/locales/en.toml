@@ -153,7 +153,13 @@ other = "Start with a lowercase English letter. Use only lowercase English lette
 other = "The map definition or source is invalid. Check the workspace, map, read-only data sources, and engine mount, then refresh workspace metadata."
 
 [service.map.conflict]
-other = "The map service name is in use or publication is in progress."
+other = "The map publication is already in progress."
+
+[service.map.name_conflict]
+other = "This service name is already in use. Choose a different name."
+
+[service.map.geoserver_layer_read]
+other = "Cannot read the GeoServer layer. Publish a PostGIS layer with the same name in the configured workspace and store, and grant the service account read-only table access and access to the layer metadata."
 
 [service.map.unavailable]
 other = "The map service is temporarily unavailable."

@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts/factstest"
 	"github.com/addp/common/engine/plugin"
@@ -71,7 +73,7 @@ func TestRefreshRangeDedupKeepsNonrecursiveChildAndIndependentSources(t *testing
 	}
 }
 
-func TestManualMinIOCatalogPathsRequestManagedScope(t *testing.T) {
+func TestManualMinIOExplicitSelectorsRequestManagedScope(t *testing.T) {
 	ctx := WithScanRefreshCredential(withMetaTestUserOrigin(t.Context(), 7, 33), "ordinary-user")
 	run := scantask.NewManualExecution(7, 33, 9, 0, "object_storage", nil, []string{"business/las/"}, nil, "basic", false, "meta", time.Now())
 	if err := execution.ApplyUserOrigin(ctx, run); err != nil {
@@ -101,5 +103,30 @@ func TestManualMinIOCatalogPathsRequestManagedScope(t *testing.T) {
 	scope.Source = "console"
 	if observed, err := service.prepareManualRefreshScope(ctx, run, resource, req, scope); err != nil || observed != nil || calls != 1 {
 		t.Fatalf("registration scope=%+v calls=%d error=%v", observed, calls, err)
+	}
+
+	for _, target := range []string{
+		"addp://engine/9/path/business/las?type=prefix",
+		"addp://engine/9/path/business/las/well.las?type=object",
+	} {
+		t.Run(target, func(t *testing.T) {
+			scope := scanflow.Scope{Source: "meta", Targets: []string{target}}
+			req := &models.ScanRequest{EngineID: 9, Targets: scope.Targets}
+			before := calls
+			if observed, err := service.prepareManualRefreshScope(ctx, run, resource, req, scope); err != nil || observed == nil || calls != before+1 {
+				t.Fatalf("picker scope=%+v error=%v calls=%d", observed, err, calls-before)
+			}
+			scope.Source = "manager"
+			if observed, err := service.prepareManualRefreshScope(ctx, run, resource, req, scope); err != nil || observed != nil || calls != before+1 {
+				t.Fatalf("manager scope=%+v error=%v calls=%d", observed, err, calls-before)
+			}
+		})
+	}
+	targets := []string{"addp://engine/9/path/business/las/well.las?type=object"}
+	service.SetMetadataRefreshScopeClient(refreshScopeClientFunc(func(context.Context, string, authorization.MetadataRefreshQuery) (*authorization.MetadataRefreshScope, error) {
+		return nil, commonapi.ErrForbidden
+	}))
+	if observed, err := service.prepareManualRefreshScope(ctx, run, resource, &models.ScanRequest{EngineID: 9, Targets: targets}, scanflow.Scope{Source: "meta", Targets: targets}); !errors.Is(err, commonapi.ErrForbidden) || observed != nil {
+		t.Fatalf("denied picker scope=%+v error=%v", observed, err)
 	}
 }

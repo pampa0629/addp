@@ -23,18 +23,21 @@ import (
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/protection"
 	"github.com/addp/service/internal/wms"
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
 var (
-	ErrMapServiceName = errors.New("invalid map service name")
-	ErrMapDefinition  = errors.New("invalid map definition or unresolved source")
-	ErrMapDenied      = errors.New("map access denied")
-	ErrMapUnavailable = errors.New("map unavailable")
-	ErrMapInProgress  = errors.New("map publication changed")
-	ErrMapOffline     = errors.New("map offline")
-	ErrMapDraft       = errors.New("map not published")
+	ErrMapServiceName  = errors.New("invalid map service name")
+	ErrMapNameConflict = errors.New("map service name is already in use")
+	ErrMapDefinition   = errors.New("invalid map definition or unresolved source")
+	ErrMapDenied       = errors.New("map access denied")
+	ErrMapUnavailable  = errors.New("map unavailable")
+	ErrMapInProgress   = errors.New("map publication changed")
+	ErrMapOffline      = errors.New("map offline")
+	ErrMapDraft        = errors.New("map not published")
 )
 
 var mapServiceName = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")
@@ -68,7 +71,24 @@ func (s *MapService) Create(ctx context.Context, tenant uint, definition models.
 	}
 	row := models.MapService{TenantID: tenant, MapDefinition: definition}
 	err := s.db.WithContext(ctx).Create(&row).Error
+	if mapNameConflict(err) {
+		return nil, ErrMapNameConflict
+	}
 	return &row, err
+}
+
+func mapNameConflict(err error) bool {
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23505" && pgErr.ConstraintName == "idx_service_map_services_name"
+	}
+	var myErr *mysql.MySQLError
+	return errors.As(err, &myErr) && myErr.Number == 1062 &&
+		(strings.HasSuffix(myErr.Message, ".idx_map_services_name'") ||
+			strings.HasSuffix(myErr.Message, "'idx_map_services_name'"))
 }
 
 type mapSourceFacts struct {

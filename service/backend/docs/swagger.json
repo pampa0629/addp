@@ -1635,7 +1635,7 @@
                         }
                     },
                     "409": {
-                        "description": "Conflict",
+                        "description": "服务名称已被使用 | Service name is already in use",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1783,7 +1783,7 @@
                         }
                     },
                     "503": {
-                        "description": "Service Unavailable",
+                        "description": "地图服务不可用，或无法读取已配置的 GeoServer 图层元数据 | Map service unavailable or configured GeoServer layer metadata could not be read",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {

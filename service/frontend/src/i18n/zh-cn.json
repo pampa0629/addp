@@ -1,6 +1,14 @@
 {
   "service": {
     "map": {
+      "search": "搜索服务名称、标题或图层",
+      "allStatuses": "全部状态",
+      "detailTitle": "地图服务详情",
+      "notFound": "未找到地图服务。",
+      "source": "来源路径或表名",
+      "sourceItemId": "数据项 ID",
+      "nameConflict": "服务名称已被使用，请使用其他名称。",
+      "actionFailed": "{title} · {action}失败",
       "title": "地图服务",
       "create": "新建地图服务",
       "serviceTitle": "服务标题",

@@ -153,7 +153,13 @@ other = "服务名称以小写英文字母开头，只能用小写英文字母�
 other = "地图定义或来源无效。请确认工作空间、地图、只读数据源和引擎挂载配置，并刷新工作空间元数据。"
 
 [service.map.conflict]
-other = "地图服务名已被使用，或发布正在进行。"
+other = "地图正在发布，请稍后刷新。"
+
+[service.map.name_conflict]
+other = "服务名称已被使用，请使用其他名称。"
+
+[service.map.geoserver_layer_read]
+other = "无法读取 GeoServer 的目标图层。请确认同名 PostGIS 图层已在该引擎配置的工作区和存储中发布，并为专用账号配置该数据表的只读访问和图层元数据读取权限。"
 
 [service.map.unavailable]
 other = "地图服务暂时不可用。"

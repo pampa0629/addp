@@ -467,18 +467,37 @@ test('GeoServer chooses the bound PostgreSQL table for a map draft', async ({ pa
       { id: locator, locator, label: 'test_points', type: 'table', metadata: { item_id: 53, data_type: 'table' } }
     ]
   } }))
-  await page.route('**/api/v1/meta/items/53', route => route.fulfill({ json: { id: 53, name: 'test_points' } }))
+  await page.route('**/api/v1/meta/items/53', route => route.fulfill({
+    json: { id: 53, name: 'test_points', full_name: 'public.test_points' }
+  }))
+  let draft
+  let layerReadable = false
+  const duplicateMessage = '服务名称已被使用，请使用其他名称。'
+  const layerError = 'GeoServer 无法读取所选图层。'
+  const wmsURL = 'https://publish.example.test/wms/geoserver-points-r2'
   await page.route('**/api/v1/service/maps', async route => {
-    if (route.request().method() === 'GET') return route.fulfill({ json: { data: [] } })
-    expect(route.request().postDataJSON()).toEqual({
-      name: 'geoserver-points', title: '测试点', serving_engine_id: 19, source_item_id: 53, map_name: 'test_points'
+    if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
+    const definition = route.request().postDataJSON()
+    if (definition.name === 'geoserver-points') {
+      return route.fulfill({ status: 409, json: { error: duplicateMessage } })
+    }
+    expect(definition).toEqual({
+      name: 'geoserver-points-r2', title: '测试点', serving_engine_id: 19, source_item_id: 53, map_name: 'test_points'
     })
-    return route.fulfill({ status: 201, json: { id: 1 } })
+    draft = { ...definition, id: 1, published: false }
+    return route.fulfill({ status: 201, json: draft })
+  })
+  await page.route('**/api/v1/service/maps/1/publish', route => {
+    if (!layerReadable) return route.fulfill({ status: 503, json: { error: layerError } })
+    draft = { ...draft, published: true, publisher_self: true, wms_url: wmsURL }
+    return route.fulfill({ json: draft })
   })
 
   await page.goto(`${standaloneURL}#/maps`)
   await page.getByRole('button', { name: '新建地图服务' }).click()
-  await page.getByRole('textbox', { name: /服务名称/ }).fill('geoserver-points')
+  const form = page.getByRole('dialog', { name: '新建地图服务' })
+  const nameInput = form.getByRole('textbox', { name: /服务名称/ })
+  await nameInput.fill('geoserver-points')
   await page.getByRole('textbox', { name: '服务标题（可用中文）' }).fill('测试点')
   await expect(page.getByText('PostGIS 源数据表', { exact: true })).toBeVisible()
   await expect(page.getByText('SMWU 工作空间', { exact: true })).toHaveCount(0)
@@ -486,8 +505,46 @@ test('GeoServer chooses the bound PostgreSQL table for a map draft', async ({ pa
   await expect(page.getByRole('option', { name: /Other PostgreSQL/ })).toHaveCount(0)
   await page.getByRole('option', { name: /Business PostgreSQL/ }).click()
   await page.getByText('test_points', { exact: true }).click()
-  await page.getByRole('button', { name: '保存定义' }).click()
+  const save = page.getByRole('button', { name: '保存定义' })
+  await save.click()
+  await expect(nameInput).toHaveAttribute('aria-invalid', 'true')
+  await expect(form.getByText(duplicateMessage)).toBeVisible()
+  await expect(save).toBeDisabled()
+  await nameInput.fill('geoserver-points-r2')
+  await save.click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  const row = page.getByRole('row').filter({ hasText: '测试点' })
+  await row.getByRole('button', { name: '发布' }).click()
+  await expect(page.getByText('测试点 · 发布失败')).toBeVisible()
+  await expect(page.getByText(layerError)).toBeVisible()
+
+  layerReadable = true
+  await row.getByRole('button', { name: '发布' }).click()
+  await expect(row.getByText('已发布', { exact: true })).toBeVisible()
+  await row.getByRole('button', { name: '详情' }).click()
+  await expect(page).toHaveURL(`${standaloneURL}#/maps/1`)
+  await page.reload()
+  const detail = page.getByRole('dialog', { name: '地图服务详情' })
+  for (const value of ['geoserver-points-r2', 'GeoServer', 'public.test_points', '53', '已发布']) {
+    await expect(detail.getByText(value, { exact: true })).toBeVisible()
+  }
+  await expect(detail.getByRole('textbox', { name: 'WMS 地址' })).toHaveValue(wmsURL)
+  await page.keyboard.press('Escape')
+  await expect(detail).toHaveCount(0)
+
+  const search = page.getByRole('textbox', { name: /搜索/ })
+  await search.fill('不存在')
+  await expect(row).toHaveCount(0)
+  await search.fill('geoserver-points-r2')
+  await expect(row).toBeVisible()
+  const status = page.getByRole('combobox', { name: '状态' })
+  await status.press('Enter')
+  await page.getByRole('option', { name: '草稿' }).click()
+  await expect(row).toHaveCount(0)
+  await status.press('Enter')
+  await page.getByRole('option', { name: '已发布' }).click()
+  await expect(row).toBeVisible()
 })
 
 test('map workspace draft publishes and previews through its fixed WMS URL', async ({ page }) => {
@@ -569,8 +626,9 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   }
   await page.goto(`${standaloneURL}#/maps`)
   await page.getByRole('button', { name: '新建地图服务' }).click()
-  const name = page.getByRole('textbox', { name: /服务名称/ })
-  const nameField = page.locator('.el-form-item').filter({ has: name })
+  const form = page.getByRole('dialog', { name: '新建地图服务' })
+  const nameField = form.locator('.el-form-item').filter({ has: page.getByRole('textbox', { name: /服务名称/ }) })
+  const name = nameField.getByRole('textbox')
   await expect(nameField).toContainText('最多 63 个字符')
   await name.fill('iserver服务测试')
   await expect(nameField.locator('.el-form-item__error')).toContainText('服务名称格式有误')
@@ -589,17 +647,17 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await name.fill('china')
   await expect(nameField.locator('.el-form-item__error')).toHaveCount(0)
   await save.click()
-  await expect(page.getByText('草稿', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '发布', exact: true }).click()
   const service = page.getByRole('row', { name: /China 地图/ })
+  await expect(service.getByText('草稿', { exact: true })).toBeVisible()
+  await service.getByRole('button', { name: '发布', exact: true }).click()
   await expect(service.getByRole('textbox')).toHaveValue(wmsURL)
-  const actions = service.getByRole('button', { name: /^(停用|自测)$/ })
-  await expect(actions).toHaveCount(2)
-  expect(await actions.evaluateAll(([offline, preview]) => {
-    const first = offline.getBoundingClientRect()
-    const second = preview.getBoundingClientRect()
-    const column = offline.closest('td').getBoundingClientRect()
-    return Math.abs(first.top - second.top) <= 1 && first.right <= second.left && second.right <= column.right
+  const actions = service.getByRole('button', { name: /^(详情|停用|自测)$/ })
+  await expect(actions).toHaveCount(3)
+  expect(await actions.evaluateAll(buttons => {
+    const boxes = buttons.map(button => button.getBoundingClientRect())
+    const column = buttons[0].closest('td').getBoundingClientRect()
+    return boxes.every((box, index) => Math.abs(box.top - boxes[0].top) <= 1 &&
+      box.right <= (boxes[index + 1]?.left ?? column.right))
   })).toBe(true)
   await service.getByRole('button', { name: '自测' }).click()
   await expectRenderedMap()
