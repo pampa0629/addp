@@ -74,6 +74,10 @@
               <el-icon><Connection /></el-icon>
               <span>{{ t('system.layout.engineMgmt') }}</span>
             </el-menu-item>
+            <el-menu-item v-if="canEnter('/format-plugins')" index="/format-plugins">
+              <el-icon><Connection /></el-icon>
+              <span>{{ t('system.formatPlugins.title') }}</span>
+            </el-menu-item>
             <el-menu-item v-if="canEnter('/engine-deployments')" index="/engine-deployments">
               <el-icon><Connection /></el-icon>
               <span>{{ t('system.engineDeployments.title') }}</span>
@@ -160,7 +164,7 @@ const visibleIAMPages = computed(() => availableIAMPages(
   authStore.contextType,
   permission => authStore.hasPermission(permission)
 ))
-const hasSystemPages = computed(() => visibleIAMPages.value.length > 0 || ['/modules', '/host-nodes', '/engine-deployments', '/engines', '/configuration', '/cleanup'].some(canEnter))
+const hasSystemPages = computed(() => visibleIAMPages.value.length > 0 || ['/modules', '/host-nodes', '/engine-deployments', '/format-plugins', '/engines', '/configuration', '/cleanup'].some(canEnter))
 const iamPageIcons = {
   identity: User,
   organization: OfficeBuilding,

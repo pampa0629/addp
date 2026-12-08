@@ -1,5 +1,39 @@
 {
   "system": {
+    "formatPlugins": {
+      "title": "Format plugins",
+      "format": "Format ID",
+      "plugin": "Plugin ID",
+      "version": "Release version",
+      "digest": "OCI image digest",
+      "host": "Host engine",
+      "state": "Status",
+      "actions": "Actions",
+      "empty": "No format plugins",
+      "approve": "Approve release",
+      "withdraw": "Withdraw",
+      "enable": "Enable",
+      "disable": "Disable",
+      "engineID": "Host engine ID",
+      "manifest": "Plugin manifest (JSON)",
+      "verified": "I verified that the running image on the host matches this digest",
+      "invalidManifest": "Enter a valid JSON object.",
+      "requestFailed": "The format plugin operation failed. Refresh to check the current state.",
+      "saved": "Operation completed",
+      "states": {
+        "approved": "Approved",
+        "withdrawn": "Withdrawn",
+        "enabled": "Enabled",
+        "selectedUnavailable": "Selected, unavailable",
+        "available": "Available to enable",
+        "unavailable": "Unavailable"
+      },
+      "confirm": {
+        "withdraw": "Withdrawing {plugin} version {version} stops reads for tenants using this release.",
+        "disable": "Disable the plugin for {format} in this tenant?",
+        "enable": "Use {plugin} on {host} for {format} in this tenant? This replaces any existing selection for the format."
+      }
+    },
     "login": {
       "title": "System Admin Login"
     },
