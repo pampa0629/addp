@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	commonjson "github.com/addp/common/jsonmap"
 	"github.com/addp/common/resourcetree"
@@ -88,8 +89,10 @@ func metadataItemTarget(lookup metadataNodeLookup, item models.MetaItem) (plugin
 			return plugin.EngineCatalogPath{}, invalid
 		}
 	}
-	whole := commonjson.String(item.Attributes, "item", "layout") == "whole"
-	if whole && (ancestors[0].Name != item.Name || ancestors[0].FullName != item.FullName || !authorizationfacts.ValidMetadataScopeRoot(p)) {
+	nativeDataset := item.ItemType == plugin.EngineCatalogTermTable &&
+		commonjson.String(item.Attributes, "type_info.table.native", "scope_format") == datatype.NativeDatasetScope
+	nodeRoot := commonjson.String(item.Attributes, "item", "layout") == "whole" && !nativeDataset
+	if nodeRoot && (ancestors[0].Name != item.Name || ancestors[0].FullName != item.FullName || !authorizationfacts.ValidMetadataScopeRoot(p)) {
 		return plugin.EngineCatalogPath{}, invalid
 	}
 	leafKind := item.ItemType
@@ -98,7 +101,7 @@ func metadataItemTarget(lookup metadataNodeLookup, item models.MetaItem) (plugin
 			leafKind = declared
 		}
 	}
-	if !whole {
+	if !nodeRoot {
 		p.Segments = append(p.Segments, plugin.EngineCatalogSegment{Term: item.ItemType, Kind: leafKind, Name: item.Name})
 	}
 	kind, fullName, err := authorizationfacts.MetadataTargetIdentity(p)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,11 @@ func exerciseAuthorizationFacts(t *testing.T, db *gorm.DB) {
 		}
 		if _, err := facts.ProveNativeTarget(root); err == nil {
 			t.Fatal("dataset became a raw table")
+		}
+		tree := &ResourceTreeService{metadataQueryService: svc}
+		targets, err := tree.metadataItemVisibilityTargets(t.Context(), item.TenantID, item.EngineID, []uint{item.ID})
+		if err != nil || !reflect.DeepEqual(targets[item.ID], root) {
+			t.Fatalf("metadata navigation target: got %+v, want %+v, error %v", targets[item.ID], root, err)
 		}
 		metaattr.SetItem(item.Attributes, "layout", "single")
 		if got := read(); got.Boundary != nil || got.BasisState != authorizationfacts.AuthorizationBasisNeedsRefresh {
