@@ -81,7 +81,7 @@ func TestDevelopSparkReadRequiresExactSourceVersions(t *testing.T) {
 }
 
 func TestDevelopQueryReadTransportIsUncachedAndDoesNotRetry(t *testing.T) {
-	for _, status := range []int{200, 401, 403, 503, 307} {
+	for _, status := range []int{200, 401, 403, 409, 503, 307} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			calls := 0
 			request := developQueryReadFixture(t)
@@ -109,6 +109,9 @@ func TestDevelopQueryReadTransportIsUncachedAndDoesNotRetry(t *testing.T) {
 				} else {
 					if result != nil || err == nil || strings.Contains(err.Error(), "private source") {
 						t.Fatal("leaked/accepted failed observation", result, err)
+					}
+					if status == 409 && !errors.Is(err, ErrDevelopQueryReadUnavailable) {
+						t.Fatalf("an unrelated conflict was treated as a stale binding: %v", err)
 					}
 					if (status == 401 || status == 403) && !errors.Is(err, ErrDevelopQueryReadDenied) {
 						t.Fatal(err)

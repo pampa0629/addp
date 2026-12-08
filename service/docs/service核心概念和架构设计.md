@@ -23,10 +23,14 @@ Service 负责将受管数据或确定计算来源发布为可消费服务，并
 | --- | --- | --- |
 | 受管存储中的 PMTiles 矢量瓦片集 | 瓦片；XYZ、OGC Tiles | 原生服务引擎与 Service 同进程，读取沿用源引擎 Range Read 和数据保护。保留协议开关、原地址及 WMTS 能力文档的既有语义。 |
 | SuperMap 工作空间中的指定地图 | 地图；首例 WMS 1.1.1 | iServer 打开受管工作空间及其配套数据并渲染选中地图。服务只暴露经验证的地图与操作；数据集另行发布和授权。 |
-| GeoServer 存储中的要素类型或覆盖及其样式 | 地图；WMS | 适配器配置发布资源，分别记录已有存储、样式和本次拥有的远端对象。撤销只清理本次拥有的对象。 |
+| GeoServer 已预置的 PostGIS 要素图层 | 地图；WMS 1.1.1 | 登记的服务引擎绑定受管 PostgreSQL 引擎及预置存储。Service 通过 GeoServer REST 核对物理表绑定，发布同一图层的 ADDP WMS 地址，使用已有样式。 |
 | Mapfile 及依赖 | 地图；WMS | 适配器需具备项目允许的配置交付手段并确认地图别名归属；仅提供 WMS URL 的项目走已有服务登记。 |
 
 SuperMap 地图发布绑定工作空间数据项和选定地图。普通编辑者可保存定义，向 iServer 发布或重新发布须另有租户发布人角色的 `service.definition.publish` 权限。发布人须有工作空间内容读取权限，以及该地图实际引用的每个来源数据项的读取权限。连接信息用于定位来源，来源身份与成员范围由平台核验。若地图实际出图范围超出发布人可读范围，拒绝发布。首期 WMS 仅向发布人提供所选整图的 GetCapabilities 和 GetMap，能力描述和请求参数均限定到该地图；同工作空间其他地图、单独图层与 GetFeatureInfo 不在此次授权范围内。
+
+GeoServer 首期使用项目管理员预置的私有 PostGIS 存储及独立要素图层。管理员在 System 登记端点、专用账号、受管 PostgreSQL 引擎 ID，以及 GeoServer 工作区与存储名称。存储使用业务数据库的只读账号。登记时明确 GeoServer 侧访问该数据库的主机和端口，以支持容器与宿主机访问同一数据库的不同地址。Service 通过 REST 核对工作区、存储、数据库、schema 和要素类型的原生表名，拒绝 SQL 虚拟表。首期限定图层名称与原生表名一致。发布、恢复和每次出图都使用同一个受管表的当前读权和数据保护判定。发布仅建立 ADDP 入口，保留项目方预置的存储、图层和样式。部署方应在 GeoServer 侧拒绝匿名访问，Service 在发布和恢复时验证该图层的匿名 GetMap 无法出图。
+
+本机启动使用 `docker-compose.runtimes.yml` 与 `scripts/dev/docker-compose.geoserver.yml`。设置 `GEOSERVER_ADMIN_PASSWORD_FILE` 为部署管理的密码文件绝对路径，再用两份 Compose 文件执行 `up -d --no-deps geoserver`。配置保存到 `geoserver-data` 卷。System 中登记 `http://127.0.0.1:18092/geoserver`，使用专用账号。GeoServer 对存储 REST 查询要求工作区目录管理资格。部署方在专用工作区为该角色开放目录资格、目标存储与要素类型的 REST GET 和私有 WMS，REST 写权限归管理员。独立部署使用其实际 URL。[GeoServer 容器说明](https://docs.geoserver.org/stable/en/user/installation/docker/) · [GeoServer 图层安全](https://docs.geoserver.org/stable/en/user/security/layer/)
 
 首期 iServer 通过预先配置的只读共享目录，直接打开 ADDP 受管的原 SMWU。工作空间中引用 UDB 的连接也须设为只读。发布记录保存工作空间数据项、选定地图，以及本次发布时核准的来源数据项和成员范围。数据源别名只用于匹配地图内的引用，实际存储身份由 ADDP 核对。发布无需另存 SMWU 或复制 UDB/UDD。
 

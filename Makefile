@@ -1213,6 +1213,10 @@ test-raster-sample-lines-online-runner: test-gate-selection-unit test-raster-lin
 	@bash -n scripts/test/online-hosted-raster-sample-lines-gate.sh
 	@python3 -m unittest scripts/test/raster-sample-lines-persistence-online_test.py scripts/test/online-raster-sample-lines-fixture_test.py scripts/test/online-hosted-raster-sample-lines-gate_test.py
 
+.PHONY: test-raster-elevation-profile-online-runner
+test-raster-elevation-profile-online-runner: test-raster-sample-lines-online-runner ## 验证16条DEM剖面GeoPackage保存、52次双语拒绝、968次全检和600秒清理
+	@bash -n scripts/test/online-hosted-raster-elevation-profile-gate.sh
+
 .PHONY: test-raster-interpolate-idw-online-runner
 test-raster-interpolate-idw-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证独立16条COG成功链、双语拒绝、原字节归档与600秒生命周期
 	@bash -n scripts/test/online-hosted-raster-interpolate-idw-gate.sh
@@ -1276,6 +1280,7 @@ test-raster-focal-square-seven-online-runner: test-gate-selection-unit test-rast
 .PHONY: test-raster-sample-points-bilinear-online-runner
 test-raster-sample-points-bilinear-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证双线性点位栅格采样16成功52失败968次GeoPackage全检及600秒隔离生命周期
 	@bash -n scripts/test/online-hosted-raster-sample-points-bilinear-gate.sh
+	@python3 -m unittest scripts.test.raster-sample-lines-persistence-online_test.ElevationProfileHostedWorkflowTest
 	@python3 -m unittest scripts/test/raster-sample-points-bilinear-persistence-online_test.py scripts/test/online-raster-sample-points-bilinear-fixture_test.py scripts/test/online-hosted-raster-sample-points-bilinear-gate_test.py
 
 .PHONY: test-vector-zonal-weighted-online-runner
@@ -1607,6 +1612,7 @@ test-platform-preflight:
 
 # Run lifecycle and Online checks in one Make invocation so shared prerequisites run once.
 test-platform-checks:
+	@$(MAKE) test-common-frontend
 	@$(MAKE) test-format-documentation
 	@$(MAKE) test-infra-minio-cache
 	@$(MAKE) test-platform-review
@@ -1614,7 +1620,6 @@ test-platform-checks:
 	@$(MAKE) test-infra-backup
 	@$(MAKE) test-platform-oceanbase-cluster-runner
 	@$(MAKE) test-business-config
-	@$(MAKE) test-common-frontend
 	@$(MAKE) test-book
 	@$(MAKE) test-local-ci-runner
 	@$(MAKE) test-node-runtime
@@ -2096,7 +2101,7 @@ test-graph-online-runner: test-execution-online-ci-runner ## 验证图保护和�
 test-execution-online-ci-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/cleanup-execution.spec.js
 
-test-execution-online-ci-runner: test-execution-online-ci-syntax test-dameng-source-grants-runner test-raster-lineage-observer-unit test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-online-registration-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation test-raster-flow-accumulation-weighted-d8-preparation test-raster-flow-accumulation-area-d8-preparation test-raster-distance-to-stream-d8-preparation test-raster-hand-d8-preparation test-raster-sieve-protected-preparation test-raster-sieve-area-preparation test-raster-boundary-clean-two-rounds-preparation test-raster-region-group-preparation test-raster-proximity-rectangular-preparation test-raster-proximity-orthogonal-preparation test-raster-watershed-d8-preparation test-raster-subcatchments-d8-preparation test-raster-stream-link-d8-preparation test-raster-snap-pour-points-preparation test-raster-stream-to-vector-d8-preparation test-raster-zonal-percentile-preparation test-raster-zonal-percentiles-preparation test-raster-zonal-class-frequency-preparation test-raster-zonal-weighted-preparation test-raster-zonal-weighted-stddev-preparation test-raster-focal-variety-preparation test-raster-focal-weighted-mean-preparation test-raster-focal-weighted-stddev-preparation test-raster-focal-weighted-sum-preparation test-raster-focal-percentile-preparation test-raster-sample-points-preparation test-raster-sieve-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
+test-execution-online-ci-runner: test-execution-online-ci-syntax test-dameng-source-grants-runner test-raster-lineage-observer-unit test-oceanbase-online-runner test-tidb-online-runner test-infra-object-online-runner test-monitor-traces-local-runner test-cleanup-native-online-runner test-online-dispatcher-unit test-manager-tiff-metadata-grant-runner test-raster-focal-neighborhood-preparation test-raster-disk-pressure-preparation test-raster-line-of-sight-preparation test-raster-statistics-percentile-preparation test-raster-statistics-percentiles-preparation test-raster-viewshed-preparation test-raster-stream-shreve-d8-preparation test-raster-spi-preparation test-raster-surface-area-preparation test-raster-flow-accumulation-weighted-d8-preparation test-raster-flow-accumulation-area-d8-preparation test-raster-distance-to-stream-d8-preparation test-raster-hand-d8-preparation test-raster-sieve-protected-preparation test-raster-sieve-area-preparation test-raster-boundary-clean-two-rounds-preparation test-raster-region-group-preparation test-raster-proximity-rectangular-preparation test-raster-proximity-orthogonal-preparation test-raster-watershed-d8-preparation test-raster-subcatchments-d8-preparation test-raster-stream-link-d8-preparation test-raster-snap-pour-points-preparation test-raster-stream-to-vector-d8-preparation test-raster-zonal-percentile-preparation test-raster-zonal-percentiles-preparation test-raster-zonal-class-frequency-preparation test-raster-zonal-weighted-preparation test-raster-zonal-weighted-stddev-preparation test-raster-focal-variety-preparation test-raster-focal-weighted-mean-preparation test-raster-focal-weighted-stddev-preparation test-raster-focal-weighted-sum-preparation test-raster-focal-percentile-preparation test-raster-sample-points-preparation test-raster-sieve-preparation ## 验证 Graph/Cleanup 编排、前置、报告、恢复和登记，不启动 Hosted
 	@bash -n scripts/test/online-hosted-security-gate.sh
 	@python3 -m unittest scripts/test/online-hosted-security-gate_test.py scripts/test/online-preflight_test.py \
 		scripts.test.online-hosted-opengauss-gate_test.OnlineHostedOpenGaussGateTest.test_native_targets_follow_the_product_registry_and_isolate_installer_credentials \
@@ -2125,7 +2130,7 @@ test-platform-administrator-online-runner: test-platform-administrator-online-sy
 test-monitor-traces-local: ## 人工运行正式身份的本机隔离执行 Trace 与日志闭环（不运行 Hosted）
 	@python3 scripts/test/monitor-traces-local-gate.py
 
-test-monitor-traces-local-runner: test-online-registration-unit ## 验证本地 Trace 准入、资源守卫、身份及清理，不启动服务
+test-monitor-traces-local-runner: ## 验证本地 Trace 准入、资源守卫、身份及清理，不启动服务
 	@node --test scripts/test/execution-navigation-local_test.mjs
 	@python3 -m unittest -v scripts/test/monitor-traces-local-gate_test.py scripts/test/monitor-traces-local-online_test.py scripts/ci/check-execution-trace-local-registration_test.py
 	@node --check --input-type=module < console/frontend/e2e/online/execution-trace-local.spec.js

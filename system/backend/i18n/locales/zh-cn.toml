@@ -655,3 +655,6 @@ other = "启用与停用本租户格式插件"
 
 ["permissions.system.format_activation.update.description"]
 other = "启用与停用本租户格式插件"
+
+[system.engine_access.trino_source_binding_stale]
+other = "Trino 来源登记已更新"

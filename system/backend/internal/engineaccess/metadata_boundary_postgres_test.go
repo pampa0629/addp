@@ -218,6 +218,15 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 				t.Fatal(err)
 			}
 			facts.BoundaryHash = &hash
+			datasetRead := client.ManagerPGReadCheckRequest{UserCredential: credential, Sources: []authorizationfacts.Binding{{ItemFingerprint: fp, BoundaryHash: hash, Scope: facts.Boundary.Scope}}}
+			checkPage := func(allow bool) {
+				t.Helper()
+				got, err := svc.CheckManagerPGRead(ctx, tenantID, datasetRead, true)
+				if allow && (err != nil || got == nil) || !allow && !errors.Is(err, commonapi.ErrForbidden) {
+					t.Fatalf("network preview: want %v got %+v err=%v", allow, got, err)
+				}
+			}
+			checkPage(false)
 			check(false, false)
 			cmd.RequestID = uuid.New()
 			if _, err := svc.CreateIndependentGrant(ctx, cmd); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
@@ -227,10 +236,16 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 			cmd.ExpectedBoundaryHash = hash
 			cmd.Action = shared.SourceAccessMetadataRead
 			metaGrant := issue()
+			checkPage(false)
 			check(true, false)
 			revoke(metaGrant)
 			cmd.Action = shared.SourceAccessRead
 			whole := issue()
+			checkPage(true)
+			if _, err := svc.CheckManagerPGRead(ctx, tenantID, datasetRead, false); !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("dataset used in profile: %v", err)
+			}
+
 			if len(whole.ScopeBoundary) == 0 || whole.BoundaryHash != hash {
 				t.Fatal("missing dataset scope")
 			}
@@ -239,6 +254,7 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 				t.Fatalf("dataset used in raw native read: %v", err)
 			}
 			revoke(whole)
+			checkPage(false)
 			check(false, false)
 			// Exercise the database guard independently of the Go wire validator.
 			var row sourceGrant
@@ -259,7 +275,9 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 			cmd.ExpiryMode, cmd.ExpiresAt = shared.SharingExpiryAtTime, &expiry
 			issue()
 			check(true, true)
+			checkPage(true)
 			waitForSourceGrantExpiry(t, ctx, db, expiry)
+			checkPage(false)
 			check(false, false)
 		})
 		t.Run("exact MinIO Parquet dataset read and revocation", func(t *testing.T) {

@@ -461,8 +461,12 @@ def validate_registration(repository: Path) -> list[str]:
             platform_workflow,
         )
         consistency_job = consistency_match.group("job") if consistency_match else ""
+        if re.search(r"(?m)^    (?:if|needs|continue-on-error):", consistency_job):
+            errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
         full_scope = "        if: steps.changed-whitespace.outputs.scope == 'full'"
+        full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
+        external_format_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'"
         documentation_scope = "        if: steps.changed-whitespace.outputs.scope == 'documentation'"
         if (
             len(consistency_steps) < 2
@@ -499,14 +503,23 @@ def validate_registration(repository: Path) -> list[str]:
         if (
             len(checks_steps) != 1
             or consistency_steps.index(checks_steps[0]) <= 3
-            or re.findall(r"(?m)^        if:.*$", checks_steps[0]) != [full_scope]
+            or re.findall(r"(?m)^        if:.*$", checks_steps[0]) != [full_platform_scope]
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
         ):
             errors.append("Platform CI must run the remaining checks once after a successful preflight")
-        elif any(full_scope not in step.splitlines() for step in consistency_steps[3:consistency_steps.index(checks_steps[0])]):
+        elif any(full_platform_scope not in step.splitlines() for step in consistency_steps[4:consistency_steps.index(checks_steps[0])]):
             errors.append("Platform CI must restrict toolchain preparation to the full scope")
         install = re.search(r"(?m)^\s*sudo apt-get install[^\n]*\bripgrep\b[^\n]*$", consistency_job)
+        format_steps = [step for step in consistency_steps if external_format_scope in step.splitlines()]
+        if (len(format_steps) != 2
+            or "uses: actions/setup-go@" not in format_steps[0]
+            or "        id: external-format-gate" not in format_steps[1].splitlines()
+            or "        run: make test-format-documentation" not in format_steps[1].splitlines()
+            or any(re.search(r"(?m)^        continue-on-error:", step) for step in format_steps)
+            or consistency_steps.index(format_steps[0]) <= 3):
+            errors.append("Platform CI must prepare Go and run the external format documentation check in its own scope")
+
         check = re.search(r"(?m)^\s*(?:-\s*)?run:\s*make test-platform-checks\s*$", consistency_job)
         if not install or not check or install.end() > check.start():
             errors.append("Platform CI must install ripgrep before make test-platform-checks")
@@ -642,8 +655,14 @@ def validate_registration(repository: Path) -> list[str]:
     ]:
         errors.append("Makefile platform preflight must run the publication, build and change-selection checks")
     platform_recipe = make_recipe(makefile, "test-platform-checks") or ""
-    if "$(MAKE) test-dev-lifecycle" not in platform_recipe:
-        errors.append("Makefile test-platform must run test-dev-lifecycle")
+    if "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1" not in platform_recipe.splitlines():
+        errors.append("Makefile test-platform must run dev lifecycle and Online checks together")
+    online_target = re.search(r"(?m)^test-online-runner:([^#\n]*)", makefile)
+    online_dependencies = online_target[1].split() if online_target else []
+    for owner in ("test-redis-core-online-runner", "test-notebook-storage-online-runner",
+                  "test-online-registration-unit"):
+        if owner not in online_dependencies:
+            errors.append(f"Makefile test-online-runner must include {owner}")
 
     format_docs_recipe = make_recipe(makefile, "test-format-documentation") or ""
     if "cd common && GOWORK=off go test ./format/builtin -run '^TestFormatDocumentation$$' -count=1" not in format_docs_recipe:

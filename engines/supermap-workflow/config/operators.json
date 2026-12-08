@@ -1495,6 +1495,7 @@
         {"name": "connection_info", "type": "object", "param_type": "param", "required": true, "description": "运行时派生连接信息。"},
         {"name": "schema", "type": "string", "param_type": "param", "required": true, "description": "源 schema。"},
         {"name": "table", "type": "string", "param_type": "param", "required": true, "description": "源表名。"},
+        {"name": "network", "type": "object", "param_type": "param", "required": false, "description": "实例插件核定的网络主项、当前专属结点和预览分部。"},
         {"name": "query", "type": "string", "param_type": "param", "required": false, "description": "可选属性过滤条件。"}
       ],
       "output_ports": [

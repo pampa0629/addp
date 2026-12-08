@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_HOSTED_ONLY=nfs
 # ADDP_T2_NATIVE_LIFECYCLE=scripts/utils/online_nfs_fixture.py
-# ADDP_T2_INPUT_FILES=common/engine/plugins/nfs/ common/engine/plugin/ scripts/utils/online_nfs_fixture.py
+# ADDP_T2_INPUT_FILES=common/datatype/ common/engine/plugin/ common/engine/plugins/nfs/ common/go.mod common/go.sum common/inference/ common/jsonmap/ common/middleware/i18n/ common/mimetype/ common/query/ common/resume/ scripts/test/common-nfs-publication-gate_test.py scripts/utils/online_nfs_fixture.py
 # This disposable native NFS export is owned by an exclusive Hosted Linux job.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(uname -sm) == 'Linux x86_64' ]] || {

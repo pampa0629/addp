@@ -17,6 +17,7 @@ import (
 	"github.com/addp/service/internal/iserver"
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/service"
+	"github.com/addp/service/internal/wms"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -220,8 +221,8 @@ func parseMapQuery(raw string) (map[string]string, error) {
 	return query, nil
 }
 
-func parseMapView(query map[string]string) (iserver.MapView, error) {
-	var view iserver.MapView
+func parseMapView(query map[string]string) (wms.MapView, error) {
+	var view wms.MapView
 	format, _, _ := mime.ParseMediaType(query["FORMAT"])
 	bounds := strings.Split(query["BBOX"], ",")
 	if query["LAYERS"] != "map" || query["STYLES"] != "" || format != "image/png" || len(bounds) != 4 {
@@ -240,10 +241,13 @@ func parseMapView(query map[string]string) (iserver.MapView, error) {
 		return view, service.ErrMapDefinition
 	}
 	view.SRS, view.Width, view.Height = query["SRS"], width, height
+	if !view.Valid() {
+		return view, service.ErrMapDefinition
+	}
 	return view, nil
 }
 
-func mapCapabilities(title, address string, capabilities iserver.Capabilities) []byte {
+func mapCapabilities(title, address string, capabilities wms.Capabilities) []byte {
 	escape := func(value string) string {
 		var buffer bytes.Buffer
 		_ = xml.EscapeText(&buffer, []byte(value))
@@ -278,7 +282,7 @@ func mapError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrMapServiceName):
 		status, key = http.StatusBadRequest, "service.map.invalid_name"
-	case errors.Is(err, service.ErrMapDefinition), errors.Is(err, iserver.ErrConfiguration):
+	case errors.Is(err, service.ErrMapDefinition), errors.Is(err, iserver.ErrConfiguration), errors.Is(err, wms.ErrView):
 		status, key = http.StatusBadRequest, "service.map.invalid_definition"
 	case errors.Is(err, service.ErrMapOffline):
 		status, key = http.StatusServiceUnavailable, "service.map.offline"

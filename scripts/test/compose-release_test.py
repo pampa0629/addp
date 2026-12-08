@@ -1938,6 +1938,34 @@ class SuperMapServingComposeTest(unittest.TestCase):
                 self.assertFalse(v["bind"].get("create_host_path", False))
 
 
+class GeoServerServingComposeTest(unittest.TestCase):
+    def test_local_geoserver_is_opt_in_with_persistent_data_and_loopback_port(self):
+        command = ["docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.runtimes.yml"]
+        env = {**os.environ, "GEOSERVER_ADMIN_PASSWORD_FILE": "/secrets/geoserver-admin", "GEOSERVER_PORT": "18092"}
+
+        def resolve(*args):
+            result = subprocess.run([*command, *args, "config", "--format", "json"],
+                                    cwd=ROOT, env=env, check=True, text=True, capture_output=True)
+            return json.loads(result.stdout)
+
+        self.assertNotIn("geoserver", resolve("--profile", "supermap-iserver")["services"])
+        base = resolve("--profile", "geoserver")
+        self.assertNotIn("ports", base["services"]["geoserver"])
+        local = resolve("-f", "scripts/dev/docker-compose.geoserver.yml", "--profile", "geoserver")
+        self.assertEqual(local["name"], "addp-runtimes")
+        engine = local["services"]["geoserver"]
+        self.assertRegex(engine["image"], r"^docker\.osgeo\.org/geoserver:.+@sha256:[0-9a-f]{64}$")
+        self.assertFalse(engine.get("privileged"))
+        self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in engine["ports"]],
+                         [("127.0.0.1", "18092", 8080)])
+        mounts = {v["target"]: v for v in engine["volumes"]}
+        self.assertEqual(mounts["/opt/geoserver_data"]["source"], "geoserver-data")
+        secret = mounts["/run/secrets/geoserver-admin-password"]
+        self.assertEqual(secret["source"], "/secrets/geoserver-admin")
+        self.assertTrue(secret["read_only"])
+        self.assertFalse(secret["bind"].get("create_host_path", False))
+
+
 class ProductionServiceAddressTest(unittest.TestCase):
     def test_protection_consumers_use_the_internal_security_address(self):
         result = subprocess.run([

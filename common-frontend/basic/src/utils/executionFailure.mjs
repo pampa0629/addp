@@ -3,7 +3,7 @@ export const failureReasons = Object.freeze([
   'delimited_header_empty', 'delimited_header_duplicate',
   'configuration_missing', 'configuration_invalid', 'timeout_invalid', 'result_limit_invalid',
   'source_reference_unavailable', 'query_preparation_timeout',
-  'query_template_invalid', 'relation_binding_invalid', 'authorization_invalid',
+  'query_template_invalid', 'relation_binding_invalid', 'authorization_invalid', 'trino_source_binding_stale',
   'engine_unavailable', 'engine_mismatch', 'query_syntax_invalid', 'column_not_found',
   'table_not_found', 'ambiguous_column', 'function_or_operator_not_found', 'division_by_zero',
   'type_mismatch', 'permission_denied', 'connection_failed', 'connection_acquisition_timeout', 'sql_execution_timeout', 'execution_budget_invalid',

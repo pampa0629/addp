@@ -872,6 +872,8 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("doris_provider", "--module common --t2-gate common-doris-decimal --t2-inputs-only --runtime-engine-messages doris", "common-doris-decimal"),
             ("gaussdb_provider", "--module common --t2-gate common-gaussdb --t2-inputs-only --runtime-engine-messages gaussdb postgresql", "common-gaussdb"),
             ("oceanbase_provider", "--module common --t2-gate common-oceanbase --t2-inputs-only --runtime-engine-messages oceanbase", "common-oceanbase"),
+            ("nfs_publication", "--module common --t2-gate common-nfs-publication --t2-inputs-only --runtime-engine-messages nfs", "common-nfs-publication"),
+            ("starrocks_provider", "--module common --t2-gate common-starrocks --t2-inputs-only --runtime-engine-messages starrocks", "common-starrocks"),
             ("opengauss_provider", "--module common --t2-gate common-opengauss --t2-inputs-only --runtime-engine-messages opengauss", "common-opengauss"),
         ):
             with self.subTest(output=output):
@@ -880,6 +882,9 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 condition = "!= 'false'" if output == "system" else "== 'true'"
                 self.assertIn(f"needs.selection.outputs.{output} {condition}", jobs[consumer])
+        for gate in ("common-nfs-publication", "common-starrocks"):
+            self.assertNotIn("needs.selection.outputs.common", jobs[gate])
+            self.assertNotIn("needs.selection.outputs.business", jobs[gate])
         self.assertNotIn("needs.selection.outputs.common", jobs["common-apache-kafka"])
         self.assertNotIn("needs.selection.outputs.transfer", jobs["common-apache-kafka"])
         self.assertIn("\n    if: needs.selection.outputs.gaussdb_provider == 'true'\n", jobs["common-gaussdb"])
@@ -1668,8 +1673,7 @@ class NightlyWorkflowRegistrationTest(unittest.TestCase):
         expected = {
             "platform-ci.yml": ["17 17 * * *"],
             "release-and-t2-gates.yml": ["17 17 * * *"],
-            "quality-frontend-smoke.yml": ["17 17 * * *"],
-            "online-t4-gates.yml": ["30 20 * * *"],
+            "online-t4-gates.yml": ["7 16 * * *"],
             "online-mysql-platform.yml": [],
             "vector-topology-capacity.yml": [],
             "infra-minio-cache.yml": [],

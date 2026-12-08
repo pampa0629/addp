@@ -20,6 +20,52 @@ class RegistrationError(RuntimeError):
     pass
 
 
+@lru_cache(maxsize=512)
+def execution_reference_candidates(text: str) -> tuple[tuple[str, bool], ...]:
+    """Reuse parsing for identical text and resolve file paths in the caller."""
+    nodes = tuple(ast.walk(ast.parse(text)))
+    bindings = {}
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    bindings.setdefault(target.id, []).append(node.value)
+    def strings(node):
+        values = set()
+        pending_nodes = [node]
+        seen_names = set()
+        while pending_nodes:
+            for item in ast.walk(pending_nodes.pop()):
+                if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                    values.add(item.value)
+                elif isinstance(item, ast.Name) and item.id not in seen_names:
+                    seen_names.add(item.id)
+                    pending_nodes.extend(bindings.get(item.id, []))
+        return values
+    candidates = [(value, False) for value in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", text)]
+    for node in nodes:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            candidates.append((node.value, False))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or "", *((node.module + "." if node.module else "") + alias.name for alias in node.names)]
+            for module in modules:
+                candidates.extend(((module.replace(".", "/") + ".py", True), (module.replace(".", "/") + "/__init__.py", True)))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"import_module", "spec_from_file_location"}:
+            arguments = node.args[:1] if node.func.attr == "import_module" else node.args[1:2]
+            for argument in arguments:
+                for value in strings(argument):
+                    candidates.append((value.replace(".", "/") + ".py" if node.func.attr == "import_module" and re.fullmatch(r"[\w-]+(?:\.[\w-]+)+", value) else value, True))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            parts, current = [], node
+            while isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div) and isinstance(current.right, ast.Constant) and isinstance(current.right.value, str):
+                parts.insert(0, current.right.value)
+                current = current.left
+            if parts:
+                candidates.append(("/".join(parts), False))
+    return tuple((candidate, imported) for candidate, imported in dict.fromkeys(candidates)
+                 if re.fullmatch(r"[.\w-]+(?:/[.\w*-]+)*", candidate) and ".." not in Path(candidate).parts)
+
+
 def execution_runner_ci_inputs(repository: Path) -> set[str]:
     """Follow executed Python imports; static source reads are inputs, not programs."""
     # Use the same source inventory as changed-gate: tracked files (including
@@ -51,55 +97,15 @@ def execution_runner_ci_inputs(repository: Path) -> set[str]:
             initializer = str(parent / "__init__.py")
             if (repository / initializer).is_file() and initializer not in parsed:
                 pending.append((initializer, True))
-        text = path.read_text()
-        tree = ast.parse(text)
-        bindings = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        bindings.setdefault(target.id, []).append(node.value)
-        def strings(node):
-            values = set()
-            pending_nodes = [node]
-            seen_names = set()
-            while pending_nodes:
-                for item in ast.walk(pending_nodes.pop()):
-                    if isinstance(item, ast.Constant) and isinstance(item.value, str):
-                        values.add(item.value)
-                    elif isinstance(item, ast.Name) and item.id not in seen_names:
-                        seen_names.add(item.id)
-                        pending_nodes.extend(bindings.get(item.id, []))
-            return values
-        candidates = [(value, False) for value in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", text)]
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                candidates.append((node.value, False))
-            elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or "", *((node.module + "." if node.module else "") + alias.name for alias in node.names)]
-                for module in modules:
-                    candidates.extend(((module.replace(".", "/") + ".py", True), (module.replace(".", "/") + "/__init__.py", True)))
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"import_module", "spec_from_file_location"}:
-                arguments = node.args[:1] if node.func.attr == "import_module" else node.args[1:2]
-                for argument in arguments:
-                    for value in strings(argument):
-                        candidates.append((value.replace(".", "/") + ".py" if node.func.attr == "import_module" and re.fullmatch(r"[\w-]+(?:\.[\w-]+)+", value) else value, True))
-            elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-                parts, current = [], node
-                while isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div) and isinstance(current.right, ast.Constant) and isinstance(current.right.value, str):
-                    parts.insert(0, current.right.value)
-                    current = current.left
-                if parts:
-                    candidates.append(("/".join(parts), False))
-        for candidate, imported in candidates:
-            if not re.fullmatch(r"[.\w-]+(?:/[.\w*-]+)*", candidate) or ".." in Path(candidate).parts:
-                continue
+        directory = path.parent.relative_to(repository)
+        for candidate, imported in execution_reference_candidates(path.read_text()):
             # A bare name is only a sibling source file, never a development .env.
-            values = [str(path.parent.relative_to(repository) / candidate)]
+            values = [str(directory / candidate)]
             if "/" in candidate:
                 values.append(candidate)
             for value in values:
-                if value in source_files and (repository / value).is_file() and (value not in inputs or imported and value not in parsed):
+                if (value in source_files and (value not in inputs or imported and value not in parsed)
+                    and (repository / value).is_file()):
                     pending.append((value, imported))
     return inputs
 
@@ -8891,6 +8897,7 @@ def check_registration(repository: Path) -> None:
     validate_sample_points(repository, registered)
     validate_sample_points_bilinear(repository, registered)
     validate_raster_sample_lines(repository, registered)
+    validate_raster_elevation_profile(repository, registered)
     validate_interpolate_idw(repository, registered)
     validate_interpolate_idw_min_points(repository, registered)
     validate_interpolate_idw_max_points(repository, registered)
@@ -9084,6 +9091,55 @@ def validate_raster_sample_lines(repository: Path, registered: set[str]) -> None
     fixed={'CASES': {'cell.gpkg': ('values.tif', 'lines.gpkg', 'direct', 'cell', 1.0), 'bilinear.gpkg': ('values.tif', 'lines.gpkg', 'direct', 'bilinear', 1.0), 'feet.gpkg': ('feet.tif', 'feet.gpkg', 'direct', 'cell', 0.5), 'survey-feet.gpkg': ('survey-feet.tif', 'survey-feet.gpkg', 'direct', 'bilinear', 0.5), 'corners.gpkg': ('values.tif', 'corners.gpkg', 'direct', 'cell', 2.0), 'short.gpkg': ('values.tif', 'short.gpkg', 'direct', 'bilinear', 10.0), 'closed.gpkg': ('values.tif', 'closed.gpkg', 'direct', 'cell', 1.0), 'endpoint.gpkg': ('values.tif', 'endpoint.gpkg', 'direct', 'bilinear', 2.0), 'rotated.gpkg': ('rotated.tif', 'rotated.gpkg', 'direct', 'bilinear', 1.0), 'rectangular.gpkg': ('values.tif', 'lines.gpkg', 'direct', 'cell', 0.5), 'outside.gpkg': ('values.tif', 'outside.gpkg', 'direct', 'bilinear', 2.0), 'nodata.gpkg': ('invalid.tif', 'lines.gpkg', 'direct', 'cell', 1.0), 'coverage.gpkg': ('coverage.tif', 'lines.gpkg', 'direct', 'bilinear', 1.0), 'business-fid.gpkg': ('values.tif', 'fid.gpkg', 'direct', 'cell', 1.0), 'business-uppercase-fid.gpkg': ('values.tif', 'upper-fid.gpkg', 'direct', 'bilinear', 1.0), 'business-mixed-fid.gpkg': ('values.tif', 'mixed-fid.gpkg', 'direct', 'bilinear', 1.0)}, 'FAILURES': ('band_zero', 'band_high', 'band_boolean', 'band_string', 'band_null', 'alpha', 'method_null', 'method_unknown', 'spacing_zero', 'spacing_negative', 'spacing_boolean', 'spacing_string', 'spacing_null', 'spacing_list', 'id_geometry', 'id_null', 'id_unknown', 'id_duplicate', 'different_crs', 'geographic', 'point', 'polygon', 'multiline', 'zero_line', 'z_line', 'collision_distance', 'collision_value', 'collision_status')}
     if any(len(nodes)!=1 or repr(ast.literal_eval(nodes[0]))!=repr(fixed[key])for key,nodes in actual.items()):raise RegistrationError('fixed success/failure matrix changed')
     if any(word in source for word in('operators.raster_compute','gdal.InvGeoTransform','raster_sample_lines(', 'raster_vector_zonal_statistics(')):raise RegistrationError('expected oracle must be independent')
+
+def validate_raster_elevation_profile(repository: Path, registered: set[str]) -> None:
+    suite = 'raster-elevation-profile-persistence'
+    if suite not in registered:
+        return
+    prefix = suite.removesuffix('-persistence')
+    workflow = (repository/'.github/workflows/online-t4-gates.yml').read_text()
+    job = re.search(rf'(?ms)^  {prefix}-hosted-t4:\n(?P<body>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)',workflow)
+    shell = f'scripts/test/online-hosted-{prefix}-gate.sh'
+    if not job or any(marker not in job.group('body') for marker in (
+        f"if: github.event_name == 'workflow_dispatch' && inputs.suite == '{suite}'",
+        'runs-on: ubuntu-24.04', 'cancel-in-progress: false', 'nfs-kernel-server nfs-common',
+        f'run: bash {shell} --check-only', f'run: bash {shell}', 'if: always()', 'logs/',
+    )) or f"&& inputs.suite != '{suite}'" not in workflow or load_suite_registry(repository)[suite].nightly:
+        raise RegistrationError('independent manual DEM profile Hosted NFS job required')
+    required = {
+        shell: ('online-hosted-raster-sample-lines-gate.sh" --elevation-profile "$@"',),
+        'business/scripts/online-raster-sample-lines-fixture.py': (
+            'PROFILE_CASES', 'PROFILE_FAILURES', 'PROFILE_FACTORS', 'verify_profile_segments',
+            'PRAGMA integrity_check', 'profile_segments(actual)', 'run_private_publication_oracle',
+        ),
+        'scripts/test/raster-sample-lines-persistence-online.py': (
+            'raster_elevation_profile', 'PROFILE_ENTRY_PARAMETERS', 'required_parameter_missing',
+            '(16,52,968,69,104)', 'default cell physical profile segments differ',
+        ),
+        'engines/geopython-workflow/test_online_raster_sample_lines_fixture.py': (
+            'test_elevation_profile_complete_gpkg_archive_and_gap_segments',
+            'test_elevation_profile_exact_bilingual_node_rejections',
+            'test_elevation_profile_actual_gpkg_gap_corruption_is_rejected',
+        ),
+        'scripts/utils/online_raster_lineage.py': (
+            "'raster-elevation-profile-persistence': 'raster-elevation-profile-lineage'",
+            "'raster-elevation-profile-persistence': 52",
+        ),
+        'Makefile': ('test-raster-elevation-profile-online-runner:', 'ElevationProfileHostedWorkflowTest'),
+    }
+    for filename, markers in required.items():
+        path = repository/filename
+        if not path.is_file() or any(not source_contract_contains(path.read_text(), marker, repository) for marker in markers):
+            raise RegistrationError(f'DEM profile strict Hosted contract missing: {filename}')
+    fixture = ast.parse((repository/'business/scripts/online-raster-sample-lines-fixture.py').read_text())
+    matrix = {node.targets[0].id: ast.literal_eval(node.value) for node in fixture.body
+              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id in ('PROFILE_CASES','PROFILE_FAILURES')}
+    cases = matrix['PROFILE_CASES']
+    failures = matrix['PROFILE_FAILURES']
+    if len(cases) != 16 or len(failures) != 26 or len(set(failures)) != 26:
+        raise RegistrationError('DEM profile requires 16 saves and 26 distinct bilingual rejection cases')
+
 
 COG_PUBLICATION_REQUIRED = ('base.reject_workflow_parameter',
  'inventory_reader(env, tenant, known_executions)',

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,40 @@ class SelectModuleGateTest(unittest.TestCase):
             (False, "shared matrix did not select other from 1 changed files"),
             MODULE.select_module(self.repository, "other", environment),
         )
+
+    def test_independent_release_job_selects_its_wiring_and_real_inputs(self) -> None:
+        path = MODULE.RELEASE_WORKFLOW
+        # Keep this fixture in sync with the real selection/consumer contract.
+        source = (SCRIPT.parents[2] / path).read_text()
+        gate = "monitor-traces"
+        self.commit("scripts/test/monitor-traces-gate.sh", "# ADDP_T2_INPUT_FILES=monitor/backend/trace.go\n")
+        self.commit("monitor/backend/go.mod", "module example.com/monitor\n")
+        baseline = self.commit(path, source)
+        self.base = baseline["ADDP_CI_HEAD"]
+        event = self.commit("scripts/ci/check-t2-ci-registration_test.py")
+        self.assertFalse(MODULE.select_module(self.repository, "monitor", event, t2_gate=gate)[0])
+        for marker, replacement, expected in (
+            ("- name: Select doris-decimal Provider inputs", "- name: Select sibling database inputs", False),
+            ("- name: Select Monitor HTTP trace integration inputs", "- name: Select Trace inputs", True),
+            ("run: make test-monitor-traces\n", "run: make test-monitor-traces TRACE_DEBUG=1\n", True),
+            ("  contents: read", "  contents: write", True),
+            ("- name: Check out repository", "- name: Prepare repository", True),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+                event = self.commit(path, source.replace(marker, replacement, 1))
+                self.assertEqual(expected, MODULE.select_module(self.repository, "monitor", event, t2_gate=gate)[0])
+        self.commit(path, source)
+        mixed = self.commit("monitor/backend/trace.go")
+        self.assertTrue(MODULE.select_module(self.repository, "monitor", mixed, t2_gate=gate)[0])
+
+    def test_release_wiring_only_selects_actual_frontend_changes(self) -> None:
+        self.commit(MODULE.RELEASE_WORKFLOW)
+        event = self.commit("scripts/ci/check-t2-ci-registration_test.py")
+        self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
 
     def test_gate_control_change_selects_every_module(self) -> None:
         environment = self.commit(".github/workflows/platform-ci.yml")
@@ -176,6 +211,50 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "common", backend, t2_gate="common-spark-table")[0])
         with self.assertRaisesRegex(MODULE.SelectionError, "registered inputs are required"):
             MODULE.select_module(self.repository, "common", frontend, t2_gate="common-missing")
+
+    def test_service_postgres_selects_only_its_inputs(self) -> None:
+        workflow = SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml"
+        step = workflow.read_text(encoding="utf-8").split("      - name: Select Service PostgreSQL gate\n", 1)[1]
+        run = step.split("\n      - name:", 1)[0].split("        run: |\n", 1)[1]
+        command = shlex.split(run.replace("\\\n", ""))
+        self.assertEqual(command[:2], ["bash", "scripts/ci/select-gate-by-paths.sh"])
+        command[1] = str(SCRIPT.with_name("select-gate-by-paths.sh"))
+        output = self.repository / "selection-output"
+        cases = (
+            ("service/frontend/src/views/MapServices.vue", False),
+            ("console/frontend/e2e/service-navigation.spec.js", False),
+            ("common-frontend/components/Map.vue", False),
+            ("docs/acceptance.md", False),
+            ("service/backend/internal/service/map_service.go", True),
+            ("system/backend/internal/migration/sql/map_publish.up.sql", True),
+            ("common/infra/bootstrap/startup.go", True),
+            ("scripts/test/module-platform-deployment.sh", True),
+            ("scripts/test/docker-compose.local-macos-ci.yml", True),
+            ("scripts/infra/ports.sh", True),
+            ("scripts/test/changed-gate.py", True),
+            (".github/workflows/release-and-t2-gates.yml", True),
+        )
+        events = []
+        for path, selected in cases:
+            event = self.push(path)
+            events.append((path, event, selected))
+            events.append((path, {
+                **event, "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
+                "GITHUB_REF": "refs/pull/1/head",
+            }, selected))
+        for event in ("schedule", "workflow_dispatch"):
+            events.append((event, {**events[0][1], "ADDP_CI_EVENT": event}, True))
+
+        for path, event, selected in events:
+            with self.subTest(path=path, event=event["ADDP_CI_EVENT"]):
+                output.write_text("", encoding="utf-8")
+                result = subprocess.run(
+                    command, cwd=self.repository,
+                    env={**os.environ, **event, "GITHUB_OUTPUT": str(output)},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(f"run={str(selected).lower()}\n", output.read_text(encoding="utf-8"))
 
     def test_path_selector_rejects_a_failed_diff_without_recording_skip(self) -> None:
         environment = self.commit("docs/说明.md") | {"ADDP_CI_PR_BASE": "missing-base"}
