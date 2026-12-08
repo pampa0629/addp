@@ -89,7 +89,8 @@ class ModuleGateTest(unittest.TestCase):
         selector = workflow.split('      - name: Select affected jobs\n', 1)[1].split('\n  go-tests:', 1)[0]
         self.assertIn("github.event_name != 'pull_request'", selector)
         connect = selector.split('ADDP_CI_OUTPUT_KEY=connect', 1)[1]
-        for path in ('transfer/connect/*', 'system/backend/*', 'transfer/backend/*', 'common/*',
+        self.assertIn('"$connect_common_inputs"', connect)
+        for path in ('transfer/connect/*', 'system/backend/*', 'transfer/backend/*',
                      'scripts/prod/connect-access.py', 'scripts/test/transfer-connect-management-gate.sh',
                      'Makefile', 'go.work*', '.github/workflows/platform-ci.yml'):
             self.assertIn(f"'{path}'", connect)
