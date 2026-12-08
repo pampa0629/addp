@@ -224,13 +224,23 @@ def validate_frontend_matrix_routing(jobs: list[str]) -> list[str]:
     selection = [step for step in steps if "        id: frontends" in step.splitlines()]
     gate_steps = [step for step in re.split(r"(?m)^      - ", matrix)
                   if "        run: make ${{ matrix.target }}" in step.splitlines()]
+    selector_environment = (
+        ("BEFORE", "github.event.before", "github.sha"),
+        ("EVENT", "github.event_name", "'push'"),
+        ("HEAD", "github.sha", None),
+        ("PR_BASE", "github.event.pull_request.base.sha", None),
+    )
+    routing_scope = "steps.image_control.outputs.only == 'true'"
     if (any(line not in matrix.splitlines() for line in routing)
         or any(line not in registrar.splitlines() for line in exports)
         or len(selection) != 1
         or f"        run: {MATRIX_SELECTOR}" not in selection[0].splitlines()
-        or not all(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}" in selection[0].splitlines()
-                   for key, expression in (("BEFORE", "github.event.before"), ("EVENT", "github.event_name"),
-                                           ("HEAD", "github.sha"), ("PR_BASE", "github.event.pull_request.base.sha")))
+        or not all(
+            f"          ADDP_CI_{key}: ${{{{ {expression} }}}}" in selection[0].splitlines()
+            or (scoped and f"          ADDP_CI_{key}: ${{{{ {routing_scope} && {scoped} || {expression} }}}}"
+                in selection[0].splitlines())
+            for key, expression, scoped in selector_environment
+        )
         or re.search(r"(?m)^        (?:if|continue-on-error):", selection[0])
         or len(gate_steps) != 1 or re.search(r"(?m)^        if:", gate_steps[0])
         or "continue-on-error:" in matrix):

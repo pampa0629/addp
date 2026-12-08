@@ -271,13 +271,40 @@ class SelectImageServicesTest(unittest.TestCase):
         }
         with (patch.dict(os.environ, environment, clear=True),
               patch.object(MODULE, "parse_args", return_value=MODULE.argparse.Namespace(
-                  repository=self.repository, changed_path=[])),
+                  repository=self.repository, changed_path=[], image_control_pr=False)),
               patch.object(MODULE, "registered_services", return_value=self.registrations),
               patch.object(MODULE, "main_image_activity", return_value=(base, [(active_sha, job)])),
               patch("builtins.print", wraps=print) as printed):
             self.assertEqual(0, MODULE.main())
         printed.assert_any_call("agent-backend")
         self.assertEqual("plan=" + MODULE.image_plan(["agent-backend"], False) + "\n", output.read_text())
+
+    def test_image_control_scope_preserves_unrelated_workflow_and_product_inputs(self) -> None:
+        self.init_history()
+        workflow = textwrap.dedent("""\
+            on: pull_request
+            jobs:
+              platform-build-scope:
+                steps:
+                  - id: images
+                    run: make select-image-services
+              product-build:
+                steps:
+                  - run: make build-images
+              other:
+                steps:
+                  - run: make test-other
+            """)
+        baseline = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)
+        image = self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace("make build-images", "make verify-images"))
+        unrelated = self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace("make test-other", "make test-new"))
+        mixed = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        for head, only in [(image, True), (unrelated, False), (mixed, False)]:
+            with self.subTest(head=head), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": head,
+                "ADDP_CI_PR_BASE": baseline, "GITHUB_REF": "refs/pull/1/head",
+            }, clear=True):
+                self.assertEqual(only, MODULE.image_control_only(self.repository, head))
 
     def test_push_event_reads_exact_changed_paths_for_local_replay(self) -> None:
         before = self.init_history()

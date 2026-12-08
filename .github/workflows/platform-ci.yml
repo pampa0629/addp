@@ -211,14 +211,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Select image-only PR scope
+        id: image_control
+        env:
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-image-services.py --image-control-pr
+
       - name: Run Frontend CI registration
         run: make test-frontend-ci-registration
 
       - name: Select affected frontend matrix
         id: frontends
         env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/check-frontend-ci-registration.py --select-matrix
@@ -263,27 +271,35 @@ jobs:
         if: steps.changed-whitespace.outputs.scope == 'full'
         run: make test-platform-preflight
 
+      - name: Select image-only PR scope
+        id: image_control
+        env:
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-image-services.py --image-control-pr
+
       - name: Set up Go
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: common/go.mod
           cache: false
 
       - name: Set up Node.js
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Validate Node runtime and rejection boundaries
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         run: |
           make check-node-runtime test-node-runtime test-dev-environment
           make dev-doctor
 
       - name: Install platform check dependencies
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ripgrep
@@ -292,7 +308,7 @@ jobs:
           command -v openssl
 
       - name: Prepare Agent Swagger environment
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: agent/backend/venv
@@ -303,7 +319,7 @@ jobs:
           requirements-file: agent/backend/requirements.txt
 
       - name: Prepare Copilot Swagger environment
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: copilot/backend/venv
@@ -314,20 +330,20 @@ jobs:
           editable-install: ./common-python[dev,inference-langchain]
 
       - name: Prepare Console topology discovery dependencies
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: console/frontend
 
       - name: Prepare Manager geometry discovery dependencies
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: manager/frontend
 
       - name: Run platform consistency gate
         id: platform-gate
-        if: steps.changed-whitespace.outputs.platform_checks == 'full'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
         run: make test-platform-checks
 
@@ -348,7 +364,7 @@ jobs:
           CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
           DOCUMENTATION: ${{ steps.documentation-gate.outcome }}
           FORMAT: ${{ steps.external-format-gate.outcome }}
-          FULL: ${{ steps.platform-gate.outcome }}
+          FULL: ${{ steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
         run: |
           case "$CHECKS" in
             documentation) result=$DOCUMENTATION ;;
@@ -367,7 +383,7 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'
@@ -387,6 +403,7 @@ jobs:
       scope: ${{ steps.scope.outputs.scope }}
       images: ${{ steps.images.outputs.services }}
       image_plan: ${{ steps.images.outputs.plan }}
+      image_control: ${{ steps.image_control.outputs.only }}
       system: ${{ steps.selection.outputs.system }}
       develop: ${{ steps.selection.outputs.develop }}
       transfer: ${{ steps.selection.outputs.transfer }}
@@ -411,6 +428,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Select image-only PR scope
+        id: image_control
+        env:
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-image-services.py --image-control-pr
 
       - name: Select platform scope
         id: scope
@@ -445,8 +470,8 @@ jobs:
       - name: Select affected jobs
         id: selection
         env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -469,8 +494,8 @@ jobs:
       - name: Select execution online CI runner
         id: execution_online
         env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -496,8 +521,8 @@ jobs:
       - name: Select production owner registration gate
         id: production_owner
         env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -514,8 +539,8 @@ jobs:
       - name: Select dependent Python runtime jobs
         id: runtimes
         env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/test/changed-gate.py --python-runtime-jobs
@@ -523,8 +548,8 @@ jobs:
       - name: Select Common Python gate
         id: common_python
         env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common-python
@@ -532,8 +557,8 @@ jobs:
       - name: Select Spark and SuperMap Workflow gates
         id: spark_workflow
         env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module engines
@@ -541,8 +566,8 @@ jobs:
       - name: Select Raster Mosaic GDAL gate
         id: raster_mosaic_runtime
         env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module manager
@@ -551,8 +576,8 @@ jobs:
         id: agent
         env:
           ADDP_CI_BACKEND_SELECTION: "true"
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module agent
@@ -561,8 +586,8 @@ jobs:
         id: copilot
         env:
           ADDP_CI_BACKEND_SELECTION: "true"
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module copilot
@@ -596,7 +621,7 @@ jobs:
   go-tests:
     name: Go workspace tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.scope == 'full'
+    if: needs.platform-build-scope.outputs.scope == 'full' && needs.platform-build-scope.outputs.image_control != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

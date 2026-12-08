@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -16,6 +17,23 @@ from pathlib import Path
 
 
 PLATFORM_WORKFLOW = ".github/workflows/platform-ci.yml"
+RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
+IMAGE_CONTROL_OUTPUT = "steps.image_control.outputs.only"
+IMAGE_CONTROL_STEP = {
+    "name": "Select image-only PR scope",
+    "id": "image_control",
+    "env": {
+        "ADDP_CI_EVENT": "${{ github.event_name }}",
+        "ADDP_CI_HEAD": "${{ github.sha }}",
+        "ADDP_CI_PR_BASE": "${{ github.event.pull_request.base.sha }}",
+    },
+    "run": "python3 scripts/ci/select-image-services.py --image-control-pr",
+}
+IMAGE_CONTROL_FILES = {
+    PLATFORM_WORKFLOW, RELEASE_WORKFLOW, "docs/spec/testing/CI与交付规范.md",
+    "scripts/ci/select-image-services.py", "scripts/ci/select-image-services_test.py",
+    "scripts/ci/check-frontend-ci-registration.py", "scripts/ci/check-build-registration.py",
+}
 FULL_BUILD_INPUTS = {
     ".dockerignore",
     PLATFORM_WORKFLOW,
@@ -221,6 +239,80 @@ def changed_paths_from_git(repository: Path, image_base: str | None = None) -> s
     return changed_image_paths(repository, base, head)
 
 
+def image_control_workflow(workflow: dict | None, path: str) -> dict | None:
+    if not workflow:
+        return None
+    normalized = copy.deepcopy(workflow)
+    jobs = normalized["jobs"]
+    routing_jobs = ("selection",) if path == RELEASE_WORKFLOW else (
+        "frontend-ci-registration", "platform-build-scope", "platform-consistency",
+    )
+    for job_name in routing_jobs:
+        for step in jobs.get(job_name, {}).get("steps", [])[:]:
+            if step == IMAGE_CONTROL_STEP:
+                jobs[job_name]["steps"].remove(step)
+                continue
+            env = step.get("env", {})
+            for key, actual, scoped in (
+                ("ADDP_CI_EVENT", "github.event_name", "'push'"),
+                ("ADDP_CI_BEFORE", "github.event.before", "github.sha"),
+            ):
+                if env.get(key) == "${{ " + f"{IMAGE_CONTROL_OUTPUT} == 'true' && {scoped} || {actual}" + " }}":
+                    env[key] = "${{ " + actual + " }}"
+            if job_name == "platform-consistency":
+                full = "steps.changed-whitespace.outputs.platform_checks == 'full'"
+                if step.get("if") == f"{full} && {IMAGE_CONTROL_OUTPUT} != 'true'":
+                    step["if"] = full
+                original = "steps.platform-gate.outcome"
+                scoped = f"{IMAGE_CONTROL_OUTPUT} == 'true' && steps.platform-preflight.outcome || {original}"
+                if env.get("FULL") == "${{ " + scoped + " }}":
+                    env["FULL"] = "${{ " + original + " }}"
+                summary = step.get("with", {})
+                result = summary.get("gate-outcome", "")
+                if result.endswith(" || " + scoped + " }}"):
+                    summary["gate-outcome"] = result.removesuffix(" || " + scoped + " }}") + " || " + original + " }}"
+    if path == PLATFORM_WORKFLOW:
+        jobs.pop("product-build", None)
+        scope = jobs.get("platform-build-scope", {})
+        scope["steps"] = [step for step in scope.get("steps", []) if step.get("id") != "images"]
+        for key in ("images", "image_plan"):
+            scope.get("outputs", {}).pop(key, None)
+        if scope.get("outputs", {}).get("image_control") == "${{ steps.image_control.outputs.only }}":
+            scope["outputs"].pop("image_control")
+        go = jobs.get("go-tests", {})
+        full = "needs.platform-build-scope.outputs.scope == 'full'"
+        if go.get("if") == full + " && needs.platform-build-scope.outputs.image_control != 'true'":
+            go["if"] = full
+    if re.search(r"\b(?:product-build|steps\.images\.|platform-build-scope\.outputs\.(?:images|image_plan)\b)",
+                 json.dumps(jobs)):
+        return None
+    return normalized
+
+
+def image_control_only(repository: Path, head: str) -> bool:
+    from_selector = Path(__file__).parents[1] / "test/changed-gate.py"
+    base = subprocess.check_output(
+        [sys.executable, str(from_selector), "--repository", str(repository), "--ci-pr-base"],
+        text=True,
+    ).strip()
+    result = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
+        cwd=repository, text=True,
+    )
+    paths = set(result.split("\0")) - {""}
+    if (not paths <= IMAGE_CONTROL_FILES
+            or not paths.intersection({PLATFORM_WORKFLOW, "scripts/ci/select-image-services.py",
+                                       "scripts/ci/select-image-services_test.py"})):
+        return False
+    scope_selector = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
+    for path in paths & {PLATFORM_WORKFLOW, RELEASE_WORKFLOW}:
+        snapshots = scope_selector["workflow_snapshots"](repository, base, head, path)
+        before, after = (image_control_workflow(workflow, path) for workflow in snapshots)
+        if before is None or before != after:
+            return False
+    return True
+
+
 def changed_image_paths(repository: Path, base: str, head: str) -> set[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
@@ -271,6 +363,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--changed-path", action="append", default=[])
+    parser.add_argument("--image-control-pr", action="store_true")
     return parser.parse_args()
 
 
@@ -278,6 +371,12 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     event = os.environ.get("ADDP_CI_EVENT")
+    if args.image_control_pr:
+        only = event == "pull_request" and image_control_only(repository, os.environ["ADDP_CI_HEAD"])
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print(f"only={str(only).lower()}", file=output)
+        print(f"Image-only PR scope: {str(only).lower()}")
+        return 0
     repository_name = os.environ.get("GITHUB_REPOSITORY")
     registrations = registered_services(repository)
     if not args.changed_path and event in MAIN_EVENTS and repository_name:
