@@ -539,8 +539,6 @@ def validate_registration(repository: Path) -> list[str]:
             errors.append("Platform CI product build must check out full Git history")
         if 'make registry-start' not in product_job:
             errors.append("Platform CI product build must start the standard local registry")
-        if "make --no-print-directory select-image-services" not in product_job:
-            errors.append("Platform CI must select baseline and affected product images")
         if not re.search(
             r'(?m)^\s*(?:-\s*)?run:\s*make\s+build-images\s+'
             r'IMAGE_BUILD_ARGS="--verify\s+--services\s+\$IMAGE_SERVICES"\s*$',
@@ -570,6 +568,10 @@ def validate_registration(repository: Path) -> list[str]:
         scope_job = scope_match.group("job") if scope_match else ""
         scope_expected = (
             "      scope: ${{ steps.scope.outputs.scope }}",
+            "      images: ${{ steps.images.outputs.services }}",
+            "        id: images",
+            "          services=$(make --no-print-directory select-image-services)",
+            '          echo "services=$services" >> "$GITHUB_OUTPUT"',
             "          fetch-depth: 0",
             "        id: scope",
             "          ADDP_CI_BEFORE: ${{ github.event.before }}",
@@ -586,15 +588,22 @@ def validate_registration(repository: Path) -> list[str]:
             r"(?m)^ +(?:if|needs|continue-on-error):", scope_job
         ):
             errors.append("Platform CI must run and validate the shared scope before build runners are allocated")
-        for label, job in (("Go workspace", go_job), ("product build", product_job)):
+        for label, job, condition in (
+            ("Go workspace", go_job, "needs.platform-build-scope.outputs.scope == 'full'"),
+            ("product build", product_job, "needs.platform-build-scope.outputs.images != ''"),
+        ):
             header = job.partition("    steps:\n")[0]
             if (
                 "    needs: platform-build-scope" not in header.splitlines()
-                or re.findall(r"(?m)^    if:.*$", header)
-                != ["    if: needs.platform-build-scope.outputs.scope == 'full'"]
+                or re.findall(r"(?m)^    if:.*$", header) != [f"    if: {condition}"]
                 or re.search(r"(?m)^ +continue-on-error:", job)
             ):
-                errors.append(f"Platform CI {label} must depend on a successful full scope before running")
+                errors.append(f"Platform CI {label} must depend on successful input selection before running")
+        if (
+            "      - name: Verify selected product images" not in product_job.splitlines()
+            or "          IMAGE_SERVICES: ${{ needs.platform-build-scope.outputs.images }}" not in product_job.splitlines()
+        ):
+            errors.append("Platform CI must verify the exact image selection and report it as a completed step")
 
     if not release_workflow_path.is_file():
         errors.append(".github/workflows/release-and-t2-gates.yml is missing")
