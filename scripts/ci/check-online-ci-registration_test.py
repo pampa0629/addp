@@ -4767,8 +4767,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             ("    steps:", "    continue-on-error: true\n    steps:"),
             ("    steps:", "    concurrency: execution-runner\n    steps:"),
             ("    steps:", "    strategy: {}\n    steps:"),
-            ("        id: selection", "        if: false\n        id: selection"),
-            ("          ADDP_CI_BEFORE:", "          ADDP_CI_FORCE: true\n          ADDP_CI_BEFORE:"),
+            ("    needs: platform-build-scope", "    needs: platform-consistency"),
+            ("    if: needs.platform-build-scope.outputs.execution_online == 'true'", "    if: always()"),
             ("actions/setup-node@", "unregistered/action@"),
             ("actions/setup-go@", "unregistered/action@"),
             ("go-version-file: system/backend/go.mod", "go-version: 1.26"),
@@ -4776,12 +4776,11 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             ("make test-execution-online-ci-runner", "make test-cleanup-native-online-runner"),
             ("make test-execution-online-ci-runner", "make test-execution-online-ci-runner || true"),
             ("make check-node-runtime", "true"),
-            ("if: steps.selection.outputs.run == 'true'", "if: false"),
+            ("        run: |\n          make check-node-runtime", "        if: false\n        run: |\n          make check-node-runtime"),
             ("if: always()", "if: success()"),
-            ("selected: ${{ steps.selection.outputs.run }}", 'selected: "true"'),
+            ('selected: "true"', 'selected: "false"'),
             ("status: ${{ job.status }}", 'status: "success"'),
             ("node-version-file: .node-version", "node-version: 24"),
-            ("ADDP_CI_BEFORE: ${{ github.event.before }}", 'ADDP_CI_BEFORE: "HEAD^"'),
         )
         for old, new in mutations:
             with self.subTest(old=old, new=new):
@@ -4790,12 +4789,27 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                     CHECK.validate_execution_runner_ci(self.repository)
         self.workflow.write_text(self.original)
 
+    def test_execution_runner_rejects_missing_or_forced_upstream_selection(self):
+        changes = (
+            ("steps.execution_online.outputs.run", "steps.production_owner.outputs.run"),
+            ("        id: execution_online", "        if: false\n        id: execution_online"),
+            ("        id: execution_online\n        env:", "        id: execution_online\n        env:\n          ADDP_CI_FORCE: true"),
+            ("        id: execution_online\n        env:\n          ADDP_CI_BEFORE: ${{ github.event.before }}",
+             '        id: execution_online\n        env:\n          ADDP_CI_BEFORE: "HEAD^"'),
+        )
+        for old, new in changes:
+            with self.subTest(old=old):
+                self.assertIn(old, self.original)
+                self.workflow.write_text(self.original.replace(old, new))
+                with self.assertRaises(CHECK.RegistrationError):
+                    CHECK.validate_execution_runner_ci(self.repository)
+
     def test_execution_runner_rejects_each_missing_selection_input(self):
         import fnmatch
         import shlex
         from unittest.mock import patch
-        job = re.search(r"(?ms)^  execution-online-ci-runner:\n.*?(?=^  [a-zA-Z0-9_-]+:\n|\Z)", self.original).group()
-        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", job).group(1)
+        step = re.search(r"(?ms)^      - name: Select execution online CI runner\n.*?(?=^      - name:|\Z)", self.original)[0]
+        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", step)[1]
         patterns = shlex.split(selector.replace("\\\n", ""))[3:]
         actual_inputs = CHECK.execution_runner_ci_inputs(self.source)
         for pattern in patterns:
@@ -4855,9 +4869,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         import os
         import shlex
         import subprocess
-        job = re.search(r"(?ms)^  execution-online-ci-runner:\n.*?(?=^  [a-zA-Z0-9_-]+:\n|\Z)", self.original)
-        self.assertIsNotNone(job)
-        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", job.group()).group(1)
+        step = re.search(r"(?ms)^      - name: Select execution online CI runner\n.*?(?=^      - name:|\Z)", self.original)
+        self.assertIsNotNone(step)
+        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", step[0])[1]
         arguments = shlex.split(selector.replace("\\\n", ""))
         script = self.source / arguments[1]
         def git(*args):

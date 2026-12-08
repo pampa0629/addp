@@ -154,15 +154,15 @@ class PythonCIRegistrationTest(unittest.TestCase):
     def test_runtime_job_requires_its_own_output_from_the_selector_step(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         source = (
-            "  common-python-tests:\n    outputs:\n      sample: ${{ steps.runtimes.outputs.sample }}\n"
+            "  platform-build-scope:\n    outputs:\n      sample: ${{ steps.runtimes.outputs.sample }}\n"
             "    steps:\n      - name: Select dependent Python runtime jobs\n        id: runtimes\n"
             "        run: python3 scripts/test/changed-gate.py --python-runtime-jobs\n"
         )
         actual = workflow.read_text().replace("  sample-tests:\n", source + "  sample-tests:\n"
-            "    needs: common-python-tests\n    if: needs.common-python-tests.outputs.sample == 'true'\n")
+            "    needs: platform-build-scope\n    if: needs.platform-build-scope.outputs.sample == 'true'\n")
         workflow.write_text(actual)
         self.assertEqual([], MODULE.validate_registration(self.repository))
-        for broken in ("steps.runtimes.outputs.sample", "id: runtimes", "needs.common-python-tests.outputs.sample"):
+        for broken in ("steps.runtimes.outputs.sample", "id: runtimes", "needs.platform-build-scope.outputs.sample"):
             with self.subTest(broken=broken):
                 workflow.write_text(actual.replace(broken, broken + "_wrong"))
                 self.assertTrue(any("wire its own output" in error for error in MODULE.validate_registration(self.repository)))

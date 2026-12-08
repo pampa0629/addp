@@ -22,7 +22,7 @@ Go workspace tests 与 Product binary build 在申请测试 Runner 前复用同�
 
 Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common Go 依赖、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具的实际输入申请 Runner。Service、Console 的纯前端改动沿现有前端门禁验证。定时与原常规手工入口继续运行 Service 实库作业。
 
-Document、Jupyter、Math、Model3D、PointCloud 和 GeoPython 的确定性和配套原生测试，在现有 Common Python 作业中按各 Runtime 的源代码、共享 Python 包、测试夹具和实际准备脚本选择；选中后使用原 Make 入口和预算。定时、手工与无增量基线的 push 覆盖全部六项。GeoPython 的共享夹具与本地影响选择共用登记，并覆盖 NetCDF 原生文件、GDAL 开发脚本及 `engines/docs` 契约。选路出错导致上游失败。界面可显示跳过的作业，这些作业不分配 Runner。引擎启动隔离校验脚本及其单测由 Platform consistency 和 Execution online 验证；同时修改业务代码时，业务门禁按其余输入选择。
+Document、Jupyter、Math、Model3D、PointCloud 和 GeoPython 的确定性和配套原生测试，在现有 Platform 选路作业中按各 Runtime 的源代码、共享 Python 包、测试夹具和实际准备脚本选择；选中后使用原 Make 入口和预算。定时、手工与无增量基线的 push 覆盖全部六项。GeoPython 的共享夹具与本地影响选择共用登记，并覆盖 NetCDF 原生文件、GDAL 开发脚本及 `engines/docs` 契约。选路出错导致上游失败。界面可显示跳过的作业，这些作业不分配 Runner。引擎启动隔离校验脚本及其单测由 Platform consistency 和 Execution online 验证；同时修改业务代码时，业务门禁按其余输入选择。
 
 MinIO 缓存工作流和其登记测试由专用的构建、复用作业及平台契约测试验证。引擎启动隔离检查器及其测试由平台的 `test-engine-startup-isolation` 验证。这些文件单独变更时，模块选路只考虑显式登记的消费方；同一 PR 的其他文件仍按各自影响范围选路。生产者登记按自身工作流、选路脚本与业务输入触发。
 
@@ -81,6 +81,7 @@ GeoPython使用现有公开 `ubuntu-24.04` 四CPU Runner（[规格](https://docs
 ### 按作业输入选路
 
 - Platform 复用 Go 全仓与产品构建的选路作业，同时选择 System、Develop、Transfer 的 Go T1 和 Connect CDC 鉴权作业，随后并行运行选中的门禁。三个 Go 作业沿用各自的 Owner 和共享输入。Connect 实库门禁在 PR 中检查 Connect 构建上下文、凭据准备、System 与 Transfer 后台、Common 和门禁自身输入。工作流输入诊断与执行失败诊断的四个专用源码及测试文件仍由 Go 工作区和模块门禁验证。混合改动继续按其余输入选择 Connect。主线 push、定时和手工事件执行完整 Connect 验证。
+- Execution online、生产者登记、Common Python、Spark、SuperMap、Raster Mosaic、Agent 和 Copilot 在同一 Platform 选路作业内运行原有路径选择。只有明确命中时才申请各自的 Runner，Copilot 的 PostgreSQL service 也随其作业选择。六个 Python Runtime 直接依赖各自的选择结果。选择器失败或缺少合法布尔值时，上游作业失败。纯说明文档仍走文档 T0，定时和全量手工入口保留原覆盖。
 
 - Release/T2 的后台选择排除前端专属路径。实际跨界消费沿 gate 的 `ADDP_T2_INPUT_FILES` 回接：System IAM 编译并验证 Workbench／Portal 浏览器登录和授权，RustFS 使用共享引擎审批初始化，Monitor Trace 使用 Console 取证夹具。其他同一 owner 的后台作业使用后台选择。混合变更对各路径分别判断，保留实际影响。
 - 通用及专用前端作业仍选中共享前端源码的真实消费模块。前端作业不根据实库夹具登记扩散。Common Go 引擎插件与后端翻译也不向整个浏览器矩阵扩散。Develop 浏览器实际读取 Common TOML 翻译，用于核对受保护规则的拒绝提示。现有 Go workspace、产品构建和插件登记验证编译、装配与插件元数据。
