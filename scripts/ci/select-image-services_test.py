@@ -189,7 +189,122 @@ class SelectImageServicesTest(unittest.TestCase):
             }]}
 
         with patch.object(MODULE, "workflow_data", side_effect=response):
-            self.assertEqual(anchor, MODULE.validated_main_image_base(self.repository, head, "addp/test", "6"))
+            self.assertEqual((anchor, []), MODULE.main_image_activity(self.repository, head, "addp/test", "6"))
+
+    def test_partial_success_cannot_replace_a_complete_coverage_base(self) -> None:
+        anchor = self.init_history()
+        partial = self.commit(MODULE.PLATFORM_WORKFLOW, (
+            "      - name: Verify selected product images\n"
+            "      - name: Product image plan ${{ needs.platform-build-scope.outputs.image_plan }}\n"
+        ))
+        head = self.commit("docs/README.md", "updated\n")
+        full_plan = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(["meta-backend"], complete=True)
+        partial_plan = full_plan.replace("complete ", "partial ")
+        verify_step = {"name": MODULE.PRODUCT_IMAGE_STEP, "conclusion": "success"}
+        busy_job = {
+            "id": 101, "name": "Product binary build", "status": "in_progress", "conclusion": None,
+            "steps": [{"name": full_plan, "conclusion": "success"}],
+        }
+        partial_job = {
+            "name": "Product binary build", "status": "completed", "conclusion": "success",
+            "steps": [{"name": partial_plan, "conclusion": "success"}, verify_step],
+        }
+        workflow = {"workflow_runs": [
+            {"id": run_id, "event": "push", "head_sha": sha, "run_attempt": 1}
+            for run_id, sha in [(1, anchor), (2, partial), (3, head)]
+        ]}
+
+        def response(endpoint: str) -> dict:
+            if "/workflows/" in endpoint:
+                return workflow
+            run_id = int(endpoint.split("/runs/", 1)[1].split("/")[0])
+            jobs = {
+                1: [{"name": "Product binary build", "conclusion": "success", "steps": [verify_step]}],
+                2: [partial_job],
+                3: [busy_job],
+            }
+            return {"jobs": jobs[run_id]}
+
+        with patch.object(MODULE, "workflow_data", side_effect=response):
+            self.assertEqual((anchor, [(head, busy_job)]),
+                             MODULE.main_image_activity(self.repository, head, "addp/test", "0"))
+            busy_job["steps"].append({"name": MODULE.PRODUCT_IMAGE_STEP, "conclusion": "failure"})
+            self.assertEqual((anchor, []), MODULE.main_image_activity(self.repository, head, "addp/test", "0"))
+            partial_job["steps"][0]["name"] = full_plan
+            self.assertEqual((partial, []), MODULE.main_image_activity(self.repository, head, "addp/test", "0"))
+
+    def test_running_complete_plan_only_covers_unchanged_inputs(self) -> None:
+        base = self.init_history()
+        active_sha = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        from_meta = ["meta-backend", "meta-worker"]
+        marker = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(from_meta, complete=True)
+        job = {"id": 42, "steps": [{"name": marker, "conclusion": "success"}]}
+        agent = self.commit("agent/backend/Dockerfile", "FROM busybox\n")
+        active = [(active_sha, job)]
+        cases = [
+            (active_sha, from_meta, []),
+            (agent, ["agent-backend", *from_meta], ["agent-backend"]),
+            (self.commit("meta/backend/Dockerfile", "FROM busybox\n"),
+             ["agent-backend", *from_meta], ["agent-backend", *from_meta]),
+        ]
+        for head, selected, remaining in cases:
+            with self.subTest(head=head):
+                self.assertEqual(remaining, MODULE.defer_active_images(
+                    self.repository, self.registrations, base, head, selected, active,
+                ))
+        job["steps"][0]["name"] = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(["meta-worker"], complete=True)
+        self.assertEqual(from_meta, MODULE.defer_active_images(
+            self.repository, self.registrations, base, active_sha, from_meta, active,
+        ))
+
+    def test_workflow_records_partial_plan_without_claiming_complete_coverage(self) -> None:
+        base = self.init_history()
+        active_sha = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        head = self.commit("agent/backend/Dockerfile", "FROM busybox\n")
+        marker = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(["meta-backend", "meta-worker"], True)
+        job = {"id": 42, "steps": [{"name": marker, "conclusion": "success"}]}
+        output = self.repository / "output"
+        environment = {
+            "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": "addp/test", "GITHUB_RUN_ID": "10",
+            "GITHUB_OUTPUT": str(output), "ADDP_CI_HEAD": head, "ADDP_CI_EVENT": "schedule",
+            "ADDP_CI_REPORT_IMAGE_PLAN": "true",
+        }
+        with (patch.dict(os.environ, environment, clear=True),
+              patch.object(MODULE, "parse_args", return_value=MODULE.argparse.Namespace(
+                  repository=self.repository, changed_path=[], image_control_pr=False)),
+              patch.object(MODULE, "registered_services", return_value=self.registrations),
+              patch.object(MODULE, "main_image_activity", return_value=(base, [(active_sha, job)])),
+              patch("builtins.print", wraps=print) as printed):
+            self.assertEqual(0, MODULE.main())
+        printed.assert_any_call("agent-backend")
+        self.assertEqual("plan=" + MODULE.image_plan(["agent-backend"], False) + "\n", output.read_text())
+
+    def test_image_control_scope_preserves_unrelated_workflow_and_product_inputs(self) -> None:
+        self.init_history()
+        workflow = textwrap.dedent("""\
+            on: pull_request
+            jobs:
+              platform-build-scope:
+                steps:
+                  - id: images
+                    run: make select-image-services
+              product-build:
+                steps:
+                  - run: make build-images
+              other:
+                steps:
+                  - run: make test-other
+            """)
+        baseline = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)
+        image = self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace("make build-images", "make verify-images"))
+        unrelated = self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace("make test-other", "make test-new"))
+        mixed = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        for head, only in [(image, True), (unrelated, False), (mixed, False)]:
+            with self.subTest(head=head), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": head,
+                "ADDP_CI_PR_BASE": baseline, "GITHUB_REF": "refs/pull/1/head",
+            }, clear=True):
+                self.assertEqual(only, MODULE.image_control_only(self.repository, head))
 
     def test_push_event_reads_exact_changed_paths_for_local_replay(self) -> None:
         before = self.init_history()

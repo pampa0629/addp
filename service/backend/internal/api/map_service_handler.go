@@ -14,6 +14,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	auth "github.com/addp/common/middleware/auth"
 	i18n "github.com/addp/common/middleware/i18n"
+	"github.com/addp/service/internal/geoserver"
 	"github.com/addp/service/internal/iserver"
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/service"
@@ -53,7 +54,8 @@ func (h mapServiceHandler) List(c *gin.Context) {
 // @Tags MapService
 // @Param request body models.MapDefinition true "地图定义 | Map definition"
 // @Success 201 {object} mapServiceDTO
-// @Failure 400,409 {object} map[string]string
+// @Failure 400 {object} map[string]string
+// @Failure 409 {object} map[string]string "服务名称已被使用 | Service name is already in use"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["service.definition.create"]
 // @Router /maps [post]
@@ -75,7 +77,8 @@ func (h mapServiceHandler) Create(c *gin.Context) {
 // @Tags MapService
 // @Param id path string true "定义 ID | Definition ID"
 // @Success 200 {object} mapServiceDTO
-// @Failure 400,403,404,409,503 {object} map[string]string
+// @Failure 400,403,404,409 {object} map[string]string
+// @Failure 503 {object} map[string]string "地图服务不可用，或无法读取已配置的 GeoServer 图层元数据 | Map service unavailable or configured GeoServer layer metadata could not be read"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["service.definition.publish"]
 // @Router /maps/{id}/publish [post]
@@ -292,8 +295,12 @@ func mapError(c *gin.Context, err error) {
 		status, key = http.StatusForbidden, i18n.MsgForbidden
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		status, key = http.StatusNotFound, "service.map.not_found"
-	case errors.Is(err, service.ErrMapInProgress), errors.Is(err, gorm.ErrDuplicatedKey), strings.Contains(err.Error(), "idx_map_services_name"):
+	case errors.Is(err, service.ErrMapNameConflict):
+		status, key = http.StatusConflict, "service.map.name_conflict"
+	case errors.Is(err, service.ErrMapInProgress):
 		status, key = http.StatusConflict, "service.map.conflict"
+	case errors.Is(err, geoserver.ErrLayerRead):
+		key = "service.map.geoserver_layer_read"
 	}
 	commonapi.RespondError(c, status, i18n.T(c, key))
 }
