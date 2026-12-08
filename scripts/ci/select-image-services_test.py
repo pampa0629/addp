@@ -6,6 +6,7 @@ import importlib.util
 import os
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -116,6 +117,14 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertIn("gateway", selected)
         self.assertNotIn("meta-frontend", selected)
 
+    def test_production_owner_registration_command_has_no_product_image(self) -> None:
+        command = "common/authorization/cmd/manifest/production_owners.go"
+        self.assertEqual([], self._select(command))
+        self.assertEqual(
+            ["meta-backend", "meta-worker"],
+            self._select(command, "meta/backend/Dockerfile"),
+        )
+
     def test_dockerignore_change_selects_all_hosted_images(self) -> None:
         selected = self._select(".dockerignore")
         self.assertEqual(
@@ -189,6 +198,58 @@ class SelectImageServicesTest(unittest.TestCase):
             "ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": before, "ADDP_CI_HEAD": head,
         }, clear=True):
             self.assertEqual({"meta/backend/Dockerfile"}, MODULE.changed_paths_from_git(self.repository))
+
+    def test_platform_workflow_uses_image_job_inputs_for_every_main_event(self) -> None:
+        self.init_history()
+        path = ".github/workflows/platform-ci.yml"
+        workflow = textwrap.dedent("""\
+            on: push
+            jobs:
+              platform-build-scope:
+                runs-on: ubuntu-24.04
+                outputs:
+                  images: ${{ steps.images.outputs.services }}
+                  other: ${{ steps.other.outputs.result }}
+                steps:
+                  - uses: actions/checkout@v7
+                  - id: images
+                    run: make select-image-services
+                  - id: other
+                    run: make test-other
+              product-build:
+                needs: platform-build-scope
+                if: needs.platform-build-scope.outputs.images != ''
+                runs-on: ubuntu-24.04
+                steps:
+                  - run: make build-images
+              other:
+                runs-on: ubuntu-24.04
+                steps:
+                  - run: make test-other
+            """)
+        before = self.commit(path, workflow)
+        unrelated = self.commit(path, workflow.replace("make test-other", "make test-new"))
+        mixed = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            for head, expected in [(unrelated, set()), (mixed, {"meta/backend/Dockerfile"})]:
+                with self.subTest(event=event, head=head), patch.dict(os.environ, {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": before,
+                }, clear=True):
+                    self.assertEqual(expected, MODULE.changed_paths_from_git(self.repository, before))
+
+        image_changes = [
+            ("actions/checkout@v7", "actions/checkout@v8"),
+            ("make select-image-services", "make select-images"),
+            ("make build-images", "make verify-images"),
+            ("on: push", "on: [push, schedule]"),
+            ("steps.images.outputs.services", "steps.other.outputs.result"),
+        ]
+        for old, new in image_changes:
+            head = self.commit(path, workflow.replace(old, new))
+            with self.subTest(old=old), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": "push", "ADDP_CI_HEAD": head,
+            }, clear=True):
+                self.assertIn(path, MODULE.changed_paths_from_git(self.repository, before))
 
 
 if __name__ == "__main__":
