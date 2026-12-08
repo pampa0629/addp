@@ -288,7 +288,20 @@ services:
     restart: unless-stopped
     environment:
       SKIP_DEMO_DATA: "true"
-      GEOSERVER_ADMIN_PASSWORD_FILE: /run/secrets/geoserver-admin-password
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        # The image replaces the entire default user and role stores when given a password.
+        if [ ! -d "$$GEOSERVER_DATA_DIR/security" ]; then
+          password_file=/run/secrets/geoserver-admin-password
+          if [ ! -r "$$password_file" ] || [ -z "$$(cat "$$password_file")" ]; then
+            echo "GeoServer security initialization requires a non-empty admin password file." >&2
+            exit 1
+          fi
+          export GEOSERVER_ADMIN_PASSWORD_FILE="$$password_file"
+        fi
+        exec bash /opt/startup.sh
     volumes:
       - geoserver-data:/opt/geoserver_data
       - type: bind

@@ -1939,19 +1939,18 @@ class SuperMapServingComposeTest(unittest.TestCase):
 
 
 class GeoServerServingComposeTest(unittest.TestCase):
-    def test_local_geoserver_is_opt_in_with_persistent_data_and_loopback_port(self):
+    def resolve(self, *args):
         command = ["docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.runtimes.yml"]
         env = {**os.environ, "GEOSERVER_ADMIN_PASSWORD_FILE": "/secrets/geoserver-admin", "GEOSERVER_PORT": "18092"}
+        result = subprocess.run([*command, *args, "config", "--format", "json"],
+                                cwd=ROOT, env=env, check=True, text=True, capture_output=True)
+        return json.loads(result.stdout)
 
-        def resolve(*args):
-            result = subprocess.run([*command, *args, "config", "--format", "json"],
-                                    cwd=ROOT, env=env, check=True, text=True, capture_output=True)
-            return json.loads(result.stdout)
-
-        self.assertNotIn("geoserver", resolve("--profile", "supermap-iserver")["services"])
-        base = resolve("--profile", "geoserver")
+    def test_local_geoserver_is_opt_in_with_persistent_data_and_loopback_port(self):
+        self.assertNotIn("geoserver", self.resolve("--profile", "supermap-iserver")["services"])
+        base = self.resolve("--profile", "geoserver")
         self.assertNotIn("ports", base["services"]["geoserver"])
-        local = resolve("-f", "scripts/dev/docker-compose.geoserver.yml", "--profile", "geoserver")
+        local = self.resolve("-f", "scripts/dev/docker-compose.geoserver.yml", "--profile", "geoserver")
         self.assertEqual(local["name"], "addp-runtimes")
         engine = local["services"]["geoserver"]
         self.assertRegex(engine["image"], r"^docker\.osgeo\.org/geoserver:.+@sha256:[0-9a-f]{64}$")
@@ -1964,6 +1963,36 @@ class GeoServerServingComposeTest(unittest.TestCase):
         self.assertEqual(secret["source"], "/secrets/geoserver-admin")
         self.assertTrue(secret["read_only"])
         self.assertFalse(secret["bind"].get("create_host_path", False))
+
+    def test_geoserver_passes_admin_secret_only_to_bootstrap(self):
+        engine = self.resolve("--profile", "geoserver")["services"]["geoserver"]
+        self.assertNotIn("GEOSERVER_ADMIN_PASSWORD_FILE", engine["environment"])
+        shell, flags, entrypoint = engine["entrypoint"]
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            password_file = data_dir / "admin-password"
+            startup = data_dir / "startup.sh"
+            startup.write_text('printf "%s\\n" "${GEOSERVER_ADMIN_PASSWORD_FILE:-preserved}"\n')
+            # Compose can escape dollars in config output so it can be parsed again.
+            command = [shell, flags, entrypoint.replace("$$", "$")
+                       .replace("/opt/startup.sh", shlex.quote(str(startup)))
+                       .replace("/run/secrets/geoserver-admin-password", shlex.quote(str(password_file)))]
+            env = {**os.environ, "GEOSERVER_DATA_DIR": str(data_dir)}
+            env.pop("GEOSERVER_ADMIN_PASSWORD_FILE", None)
+
+            password_file.write_text("\n")
+            no_password = subprocess.run(command, env=env, text=True, capture_output=True)
+            self.assertEqual(no_password.returncode, 1)
+            self.assertIn("requires a non-empty admin password file", no_password.stderr)
+            self.assertEqual(no_password.stdout, "")
+
+            password_file.write_text("bootstrap-fixture\n")
+            bootstrap = subprocess.run(command, env=env, text=True, capture_output=True, check=True)
+            self.assertEqual(bootstrap.stdout.strip(), str(password_file))
+
+            (data_dir / "security").mkdir()
+            restart = subprocess.run(command, env=env, text=True, capture_output=True, check=True)
+            self.assertEqual(restart.stdout.strip(), "preserved")
 
 
 class ProductionServiceAddressTest(unittest.TestCase):
