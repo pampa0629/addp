@@ -128,6 +128,8 @@ jobs:
 
   execution-online-ci-runner:
     name: Execution online CI runner
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.execution_online == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -137,41 +139,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select execution online CI runner
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "Execution online CI runner" \
-            'Makefile' \
-            '.node-version' \
-            '.github/*' \
-            'scripts/*' \
-            'business/*' \
-            'console/*' \
-            'engines/*' \
-            'graph/*' \
-            'manager/*' \
-            'system/*' \
-            'transfer/*' \
-            'common/*' \
-            'common-frontend/*' \
-            'develop/*' \
-            'nginx/*' \
-            'monitor/*' \
-            'orchestrator/*'
-
       - name: Set up Node.js
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
 
       - name: Set up Go for execution fixture regressions
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: system/backend/go.mod
@@ -181,7 +154,6 @@ jobs:
             develop/backend/go.sum
 
       - name: Run execution online CI runner
-        if: steps.selection.outputs.run == 'true'
         run: |
           make check-node-runtime
           make test-execution-online-ci-runner
@@ -191,11 +163,13 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Execution online CI runner
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
 
   production-owner-registration:
     name: Production owner registration
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.production_owner == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -205,26 +179,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select production owner registration gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "Production owner registration" \
-            'Makefile' \
-            '.github/workflows/platform-ci.yml' \
-            'scripts/ci/select-gate-by-paths.sh' \
-            'scripts/test/changed-gate.py' \
-            'scripts/test/module-gate.py' \
-            'common/*' \
-            '*/authorization/*' \
-            '*/backend/*'
-
       - name: Set up Go
-        if: steps.selection.outputs.run == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: common/go.mod
@@ -232,7 +187,6 @@ jobs:
             **/go.sum
 
       - name: Run production owner registration gate
-        if: steps.selection.outputs.run == 'true'
         run: make test-production-owner-registration
 
       - name: Summarize production owner registration gate
@@ -240,7 +194,7 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Production owner registration
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
 
   frontend-ci-registration:
@@ -436,6 +390,20 @@ jobs:
       develop: ${{ steps.selection.outputs.develop }}
       transfer: ${{ steps.selection.outputs.transfer }}
       connect: ${{ steps.selection.outputs.connect }}
+      execution_online: ${{ steps.execution_online.outputs.run }}
+      production_owner: ${{ steps.production_owner.outputs.run }}
+      document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
+      jupyter: ${{ steps.runtimes.outputs.jupyter }}
+      geopython_workflow: ${{ steps.runtimes.outputs.geopython_workflow }}
+      math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
+      model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
+      pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
+      common_python: ${{ steps.common_python.outputs.run }}
+      supermap_workflow: ${{ steps.spark_workflow.outputs.run }}
+      spark_workflow: ${{ steps.spark_workflow.outputs.run }}
+      raster_mosaic_runtime: ${{ steps.raster_mosaic_runtime.outputs.run }}
+      agent: ${{ steps.agent.outputs.run }}
+      copilot: ${{ steps.copilot.outputs.run }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -495,6 +463,133 @@ jobs:
               'scripts/prod/connect-access.py' 'scripts/test/transfer-connect-management-gate.sh' \
               'Makefile' 'go.work*' '.github/workflows/platform-ci.yml' \
               'scripts/ci/select-gate-by-paths.sh' 'scripts/test/changed-gate.py'
+
+      - name: Select execution online CI runner
+        id: execution_online
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bash scripts/ci/select-gate-by-paths.sh "Execution online CI runner" \
+            'Makefile' \
+            '.node-version' \
+            '.github/*' \
+            'scripts/*' \
+            'business/*' \
+            'console/*' \
+            'engines/*' \
+            'graph/*' \
+            'manager/*' \
+            'system/*' \
+            'transfer/*' \
+            'common/*' \
+            'common-frontend/*' \
+            'develop/*' \
+            'nginx/*' \
+            'monitor/*' \
+            'orchestrator/*'
+
+      - name: Select production owner registration gate
+        id: production_owner
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bash scripts/ci/select-gate-by-paths.sh "Production owner registration" \
+            'Makefile' \
+            '.github/workflows/platform-ci.yml' \
+            'scripts/ci/select-gate-by-paths.sh' \
+            'scripts/test/changed-gate.py' \
+            'scripts/test/module-gate.py' \
+            'common/*' \
+            '*/authorization/*' \
+            '*/backend/*'
+
+      - name: Select dependent Python runtime jobs
+        id: runtimes
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --python-runtime-jobs
+
+      - name: Select Common Python gate
+        id: common_python
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common-python
+
+      - name: Select Spark and SuperMap Workflow gates
+        id: spark_workflow
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module engines
+
+      - name: Select Raster Mosaic GDAL gate
+        id: raster_mosaic_runtime
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module manager
+
+      - name: Select Agent offline evaluation gate
+        id: agent
+        env:
+          ADDP_CI_BACKEND_SELECTION: "true"
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module agent
+
+      - name: Select Copilot backend gate
+        id: copilot
+        env:
+          ADDP_CI_BACKEND_SELECTION: "true"
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module copilot
+
+      - name: Require complete test selections
+        env:
+          SELECTION_STEPS: ${{ toJSON(steps) }}
+        shell: python
+        run: |
+          import json
+          import os
+
+          steps = json.loads(os.environ["SELECTION_STEPS"])
+          outputs = {
+              "selection": ("system", "develop", "transfer", "connect"),
+              "execution_online": ("run",),
+              "production_owner": ("run",),
+              "common_python": ("run",),
+              "spark_workflow": ("run",),
+              "raster_mosaic_runtime": ("run",),
+              "agent": ("run",),
+              "copilot": ("run",),
+              "runtimes": ("document_workflow", "jupyter", "geopython_workflow",
+                           "math_workflow", "model3d_workflow", "pointcloud_workflow"),
+          }
+          for step, keys in outputs.items():
+              for key in keys:
+                  if steps.get(step, {}).get("outputs", {}).get(key) not in ("true", "false"):
+                      raise SystemExit(f"::error::Missing or invalid selection {step}.{key}")
 
   go-tests:
     name: Go workspace tests
@@ -636,15 +731,10 @@ jobs:
 
   common-python-tests:
     name: Common Python tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.common_python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    outputs:
-      document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
-      jupyter: ${{ steps.runtimes.outputs.jupyter }}
-      geopython_workflow: ${{ steps.runtimes.outputs.geopython_workflow }}
-      math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
-      model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
-      pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -652,26 +742,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select dependent Python runtime jobs
-        id: runtimes
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/test/changed-gate.py --python-runtime-jobs
-
-      - name: Select Common Python gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common-python
-
       - name: Prepare Common Python test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: common-python/.venv
@@ -679,25 +750,20 @@ jobs:
           editable-install: ./common-python[dev,inference-langchain]
 
       - name: Run Common Python tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-common-python
-
-      - name: Report skipped Common Python gate
-        if: steps.selection.outputs.run != 'true'
-        run: echo "Common Python gate did not run because no registered path changed."
 
       - name: Summarize Common Python gate
         if: always()
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Common Python tests
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
 
   document-workflow-tests:
     name: Document Workflow tests
-    needs: common-python-tests
-    if: needs.common-python-tests.outputs.document_workflow == 'true'
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.document_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -747,8 +813,8 @@ jobs:
 
   jupyter-runtime-tests:
     name: Jupyter Runtime deterministic tests
-    needs: common-python-tests
-    if: needs.common-python-tests.outputs.jupyter == 'true'
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.jupyter == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -772,6 +838,8 @@ jobs:
 
   supermap-workflow-core-tests:
     name: SuperMap Workflow protocol tests (without vendor SDK)
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.supermap_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -781,23 +849,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare C++ protocol dependencies
-        if: steps.selection.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake nlohmann-json3-dev
 
       - name: Run SuperMap Workflow protocol tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-supermap-workflow
 
       - name: Summarize SuperMap Workflow protocol gate
@@ -805,13 +862,13 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: SuperMap Workflow protocol tests (without vendor SDK)
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
 
   math-workflow-tests:
     name: Math Workflow deterministic tests
-    needs: common-python-tests
-    if: needs.common-python-tests.outputs.math_workflow == 'true'
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.math_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -845,8 +902,8 @@ jobs:
 
   model3d-workflow-tests:
     name: Model3D Workflow tests
-    needs: common-python-tests
-    if: needs.common-python-tests.outputs.model3d_workflow == 'true'
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.model3d_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -882,6 +939,8 @@ jobs:
 
   spark-workflow-tests:
     name: Spark Workflow tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.spark_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -891,17 +950,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
-
       - name: Prepare Spark Workflow test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: engines/spark-workflow/venv
@@ -912,7 +961,6 @@ jobs:
           editable-install: ./common-python
 
       - name: Run Spark Workflow tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-spark-workflow
 
       - name: Summarize Spark Workflow gate
@@ -920,11 +968,13 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Spark Workflow tests
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
 
   raster-mosaic-runtime-tests:
     name: Raster Mosaic GDAL tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.raster_mosaic_runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -934,23 +984,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select shared module gate
-        id: selection
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module manager
-
       - name: Install GDAL system libraries
-        if: steps.selection.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y gdal-bin libgdal-dev pkg-config
 
       - name: Prepare Raster Mosaic test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           python-version: "3.12"
@@ -960,7 +999,6 @@ jobs:
           requirements-file: manager/raster-mosaic-runtime/requirements.txt
 
       - name: Install matching GDAL bindings
-        if: steps.selection.outputs.run == 'true'
         run: |
           export ROOT_DIR="$PWD"
           source scripts/dev/lifecycle-lock.sh
@@ -969,7 +1007,6 @@ jobs:
           addp_prepare_gdal_binding "$ROOT_DIR/manager/raster-mosaic-runtime/venv/bin/python" "Raster Mosaic CI"
 
       - name: Run Raster Mosaic GDAL tests
-        if: steps.selection.outputs.run == 'true'
         run: make test-raster-mosaic-runtime
 
       - name: Summarize Raster Mosaic GDAL gate
@@ -977,13 +1014,13 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Raster Mosaic GDAL tests
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
 
   pointcloud-workflow-tests:
     name: PointCloud native PDAL tests
-    needs: common-python-tests
-    if: needs.common-python-tests.outputs.pointcloud_workflow == 'true'
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.pointcloud_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1036,8 +1073,8 @@ jobs:
 
   geopython-workflow-tests:
     name: GeoPython GDAL tests
-    needs: common-python-tests
-    if: needs.common-python-tests.outputs.geopython_workflow == 'true'
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.geopython_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1083,11 +1120,13 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: GeoPython GDAL tests
-          selected: ${{ needs.common-python-tests.outputs.geopython_workflow }}
+          selected: ${{ needs.platform-build-scope.outputs.geopython_workflow }}
           status: ${{ job.status }}
 
   agent-offline-evaluation:
     name: Agent offline evaluation
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.agent == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -1097,18 +1136,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select Agent offline evaluation gate
-        id: selection
-        env:
-          ADDP_CI_BACKEND_SELECTION: "true"
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module agent
-
       - name: Prepare Agent evaluation environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: agent/backend/venv
@@ -1119,23 +1147,20 @@ jobs:
           requirements-file: agent/backend/requirements.txt
 
       - name: Run Agent offline evaluation
-        if: steps.selection.outputs.run == 'true'
         run: make test-agent-eval
-
-      - name: Report skipped Agent offline evaluation gate
-        if: steps.selection.outputs.run != 'true'
-        run: echo "Agent offline evaluation gate did not run because no registered path changed."
 
       - name: Summarize Agent offline evaluation gate
         if: always()
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Agent offline evaluation
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
 
   copilot-tests:
     name: Copilot backend tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.copilot == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
@@ -1159,18 +1184,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select Copilot backend gate
-        id: selection
-        env:
-          ADDP_CI_BACKEND_SELECTION: "true"
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module copilot
-
       - name: Prepare Copilot test environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: copilot/backend/venv
@@ -1181,21 +1195,16 @@ jobs:
           editable-install: ./common-python[dev,inference-langchain]
 
       - name: Run Copilot backend tests
-        if: steps.selection.outputs.run == 'true'
         env:
           COPILOT_POSTGRES_TEST_DSN: postgres://addp_ci:addp_ci_password@127.0.0.1:5432/addp_copilot_disposable?sslmode=disable
         run: make test-copilot
-
-      - name: Report skipped Copilot backend gate
-        if: steps.selection.outputs.run != 'true'
-        run: echo "Copilot backend gate did not run because no registered path changed."
 
       - name: Summarize Copilot backend gate
         if: always()
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Copilot backend tests
-          selected: ${{ steps.selection.outputs.run }}
+          selected: "true"
           status: ${{ job.status }}
 
   frontend-deterministic:

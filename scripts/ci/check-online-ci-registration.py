@@ -117,42 +117,51 @@ def validate_execution_runner_ci(repository: Path) -> None:
     if len(matches) != 1:
         raise RegistrationError("Execution runner requires exactly one independent Linux job")
     job = matches[0]
-    if re.findall(r"(?m)^    ([a-z-]+):", job) != ["name", "runs-on", "timeout-minutes", "steps"]:
-        raise RegistrationError("Execution runner must have no dependencies, matrix or failure-masking job controls")
+    if re.findall(r"(?m)^    ([a-z-]+):", job) != ["name", "needs", "if", "runs-on", "timeout-minutes", "steps"]:
+        raise RegistrationError("Execution runner must depend only on its selector and must not mask failures")
     steps = re.findall(r"(?ms)^      - name: [^\n]+\n.*?(?=^      - name:|\Z)", job)
-    if len(steps) != 6:
-        raise RegistrationError("Execution runner requires only checkout, selection, Node, Go, canonical Make and summary")
+    if len(steps) != 5:
+        raise RegistrationError("Execution runner requires only checkout, Node, Go, canonical Make and summary")
     uses = [re.findall(r"(?m)^        uses: (\S+)", step) for step in steps]
     if not (len(uses[0]) == 1 and re.fullmatch(r"actions/checkout@[0-9a-f]{40}", uses[0][0])
-            and uses[1] == [] and len(uses[2]) == 1 and re.fullmatch(r"actions/setup-node@[0-9a-f]{40}", uses[2][0])
-            and len(uses[3]) == 1 and re.fullmatch(r"actions/setup-go@[0-9a-f]{40}", uses[3][0])
-            and uses[4] == [] and uses[5] == ["./.github/actions/ci-gate-summary"]):
+            and len(uses[1]) == 1 and re.fullmatch(r"actions/setup-node@[0-9a-f]{40}", uses[1][0])
+            and len(uses[2]) == 1 and re.fullmatch(r"actions/setup-go@[0-9a-f]{40}", uses[2][0])
+            and uses[3] == [] and uses[4] == ["./.github/actions/ci-gate-summary"]):
         raise RegistrationError("Execution runner must use only the existing pinned checkout, Node, Go and summary actions")
     conditions = [re.findall(r"(?m)^        if: (.+)$", step) for step in steps]
-    if conditions != [[], [], ["steps.selection.outputs.run == 'true'"], ["steps.selection.outputs.run == 'true'"], ["steps.selection.outputs.run == 'true'"], ["always()"]]:
-        raise RegistrationError("Execution runner selection must execute before guarded setup/Make and truthful summary")
-    if re.findall(r"(?m)^          (ADDP_CI_[A-Z_]+):", steps[1]) != ["ADDP_CI_BEFORE", "ADDP_CI_EVENT", "ADDP_CI_HEAD", "ADDP_CI_PR_BASE"]:
-        raise RegistrationError("Execution runner must preserve the event commit range without forcing selection")
-    if re.findall(r"(?m)^          ([a-z-]+):", steps[2]) != ["node-version-file"]:
+    if conditions != [[], [], [], [], ["always()"]]:
+        raise RegistrationError("Selected Execution runner must execute setup/Make and truthful summary")
+    if re.findall(r"(?m)^          ([a-z-]+):", steps[1]) != ["node-version-file"]:
         raise RegistrationError("Execution runner Node version must come only from .node-version")
-    if re.findall(r"(?m)^          ([a-z-]+):", steps[3]) != ["go-version-file", "cache-dependency-path"]:
+    if re.findall(r"(?m)^          ([a-z-]+):", steps[2]) != ["go-version-file", "cache-dependency-path"]:
         raise RegistrationError("Execution runner Go must use the existing version file and module cache inputs")
-    if re.search(r"(?m)^    (?:needs|if|concurrency|continue-on-error|services|container|environment):", job) or "continue-on-error:" in job:
-        raise RegistrationError("Execution runner must run independently without masking failures or services")
+    if "continue-on-error:" in job:
+        raise RegistrationError("Execution runner must report failures")
     required = ("    name: Execution online CI runner\n", "    runs-on: ubuntu-24.04\n", "    timeout-minutes: 10\n",
+                "    needs: platform-build-scope\n", "    if: needs.platform-build-scope.outputs.execution_online == 'true'\n",
                 "          fetch-depth: 0\n", "          persist-credentials: false\n", "          node-version-file: .node-version\n",
-                "          ADDP_CI_BEFORE: ${{ github.event.before }}\n", "          ADDP_CI_EVENT: ${{ github.event_name }}\n",
-                "          ADDP_CI_HEAD: ${{ github.sha }}\n", "          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}\n",
                 "        uses: ./.github/actions/ci-gate-summary\n", "          gate: Execution online CI runner\n",
                 "          go-version-file: system/backend/go.mod\n",
                 "          cache-dependency-path: |\n            system/backend/go.sum\n            common/go.sum\n            develop/backend/go.sum\n",
-                "          selected: ${{ steps.selection.outputs.run }}\n", "          status: ${{ job.status }}\n")
+                '          selected: "true"\n', "          status: ${{ job.status }}\n")
     if any(not source_contract_contains(job, fragment, repository) for fragment in required):
-        raise RegistrationError("Execution runner runtime, selection environment or truthful summary is incomplete")
-    runs = re.findall(r"(?m)^        run: \|\n((?:          .*\n)+)", job)
-    if len(runs) != 2 or len(re.findall(r"(?m)^        run:", job)) != 2:
-        raise RegistrationError("Execution runner must only select paths and invoke its canonical Make target")
-    selection = shlex.split(runs[0].replace("\\\n", ""))
+        raise RegistrationError("Execution runner routing, runtime or truthful summary is incomplete")
+
+    scope = re.search(r"(?ms)^  platform-build-scope:\n.*?(?=^  [a-zA-Z0-9_-]+:\n|\Z)", workflow)
+    step = re.search(r"(?ms)^      - name: Select execution online CI runner\n(.*?)(?=^      - name:|\Z)", scope[0] if scope else "")
+    if not (step and "      execution_online: ${{ steps.execution_online.outputs.run }}\n" in scope[0]
+            and "        id: execution_online\n" in step[0]
+            and not re.search(r"(?m)^        (?:if|continue-on-error):", step[0])
+            and not re.search(r"(?m)^    (?:if|continue-on-error):", scope[0])):
+        raise RegistrationError("Execution runner must wire its own selector before allocating a runner")
+    event_inputs = {"BEFORE": "github.event.before", "EVENT": "github.event_name",
+                    "HEAD": "github.sha", "PR_BASE": "github.event.pull_request.base.sha"}
+    if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", step[0]) != list(event_inputs)
+        or any(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}\n" not in step[0]
+               for key, expression in event_inputs.items())):
+        raise RegistrationError("Execution runner must preserve the event commit range without forcing selection")
+    selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", step[0])
+    selection = shlex.split(selector[1].replace("\\\n", "")) if selector else []
     if selection[:3] != ["bash", "scripts/ci/select-gate-by-paths.sh", "Execution online CI runner"]:
         raise RegistrationError("Execution runner must reuse the shared path selector")
     patterns = selection[3:]
@@ -161,7 +170,9 @@ def validate_execution_runner_ci(repository: Path) -> None:
     missing = [path for path in execution_runner_ci_inputs(repository) if not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)]
     if missing:
         raise RegistrationError("Execution runner selection misses source inputs: " + ", ".join(sorted(missing)))
-    if [line.strip() for line in runs[1].splitlines()] != ["make check-node-runtime", "make test-execution-online-ci-runner"]:
+    runs = re.findall(r"(?m)^        run: \|\n((?:          .*\n)+)", job)
+    if (len(runs) != 1 or len(re.findall(r"(?m)^        run:", job)) != 1
+        or [line.strip() for line in runs[0].splitlines()] != ["make check-node-runtime", "make test-execution-online-ci-runner"]):
         raise RegistrationError("Execution runner must invoke the canonical Make target without masking its exit")
 
 
