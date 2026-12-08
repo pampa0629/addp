@@ -187,14 +187,23 @@ bash scripts/local/stop.sh
 
 #### GeoServer 私有 PostGIS 图层的 REST 规则
 
-同一 GeoServer 可以承载多张 ADDP 地图。为每张图层核对 ADDP 受管表和发布人的读取授权。GeoServer 使用的数据库账号只获取所需原表的 `SELECT`，ADDP 的 GeoServer 专用角色只获得目标存储和目标要素类型的 REST `GET` 及私有 WMS 访问。完整的引擎登记与发布条件见 [Service 架构说明](../../service/docs/service核心概念和架构设计.md)。
+同一 GeoServer 可以承载多张 ADDP 地图。为每张图层核对 ADDP 受管表和发布人的读取授权。GeoServer 存储账号按发布动作取得所选表的只读权限。数据源管理员为该存储创建一个独立的 PostgreSQL LOGIN（普通角色，无表读写与角色管理权限），以源数据所有者身份连接业务数据库，用 psql 安装下列委托函数。将该 LOGIN 和密码填入 System 登记实例的 PostgreSQL 专用授权账号和密码字段。已有表读权的发布可直接复用。专用角色的密码按部署的凭据管理方式设置。完整的引擎登记与发布条件见 [Service 架构说明](../../service/docs/service核心概念和架构设计.md)。
 
-在 GeoServer 数据目录的 `security/rest.properties` 中，把精确路径规则放在会匹配这些路径的通配规则之前。下面以一个存储、两张图层为例，工作区、存储、表名和专用角色应替换成部署中的实际值。[GeoServer REST 安全配置](https://docs.geoserver.org/stable/en/user/security/rest/)
+```sh
+psql -X -v ON_ERROR_STOP=1 -d "$SOURCE_DATABASE" \
+  -v caller="$DELEGATION_USER" -v reader="$STORE_READER" -v source_schema="$SOURCE_SCHEMA" \
+  -f service/backend/internal/geoserver/delegate.sql
+```
+
+安装账号需要能为该 schema 中的业务表授予读取权。函数绑定 schema 和存储只读账号，调用方不能改变授权目标。不同存储的委托使用不同 LOGIN。工作区预设私有读取规则，覆盖以后创建的图层。工作区内为 ADDP 保留 `addp-wms-` 名称前缀。专用账号仅可更新该存储此前缀下的要素类型。
+
+在 GeoServer 数据目录的 `security/rest.properties` 中，把精确路径规则放在会匹配这些路径的通配规则之前。下面以一个存储为例，按部署替换工作区、存储和专用角色。[GeoServer REST 安全配置](https://docs.geoserver.org/stable/en/user/security/rest/)
 
 ```properties
 /rest/workspaces/example_workspace/datastores/example_store.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
-/rest/workspaces/example_workspace/datastores/example_store/featuretypes/example_table_a.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
-/rest/workspaces/example_workspace/datastores/example_store/featuretypes/example_table_b.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
+/rest/workspaces/example_workspace/datastores/example_store/featuretypes/*.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
+/rest/workspaces/example_workspace/datastores/example_store/featuretypes;POST=ADDP_WMS_READER,ROLE_ADMINISTRATOR
+/rest/workspaces/example_workspace/datastores/example_store/featuretypes/addp-wms-*.json;PUT=ADDP_WMS_READER,ROLE_ADMINISTRATOR
 /**;GET,HEAD,OPTIONS=ROLE_ADMINISTRATOR
 /**;POST,DELETE,PUT=ROLE_ADMINISTRATOR
 ```

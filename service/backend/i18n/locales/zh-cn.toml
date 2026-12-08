@@ -161,6 +161,12 @@ other = "服务名称已被使用，请使用其他名称。"
 [service.map.geoserver_layer_read]
 other = "无法读取 GeoServer 的目标图层。请确认同名 PostGIS 图层已在该引擎配置的工作区和存储中发布，并为专用账号配置该数据表的只读访问和图层元数据读取权限。"
 
+[service.map.postgis_delegation]
+other = "无法为 GeoServer 存储账号授予所选空间表的读取权，请核对 PostgreSQL 专用授权账号及数据库委托配置。"
+
+[service.map.geoserver_provision]
+other = "GeoServer 未能创建或读回目标图层，请核对所选存储及专用账号的要素类型创建和读取权限。"
+
 [service.map.unavailable]
 other = "地图服务暂时不可用。"
 

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,11 +48,12 @@ type MapService struct {
 	system     *client.SystemServiceClient
 	meta       *client.MetaClient
 	protection *protection.Gate
+	tableRead  geoserver.TableRead
 	origin     string
 }
 
-func NewMapService(db *gorm.DB, system *client.SystemServiceClient, meta *client.MetaClient, gate *protection.Gate, origin string) *MapService {
-	return &MapService{db: db, system: system, meta: meta, protection: gate, origin: origin}
+func NewMapService(db *gorm.DB, system *client.SystemServiceClient, meta *client.MetaClient, gate *protection.Gate, origin string, tableRead geoserver.TableRead) *MapService {
+	return &MapService{db: db, system: system, meta: meta, protection: gate, origin: origin, tableRead: tableRead}
 }
 
 func (s *MapService) URL(name string) string { return s.origin + "/wms/" + name }
@@ -210,7 +212,10 @@ func (s *MapService) publication(ctx context.Context, row *models.MapService, en
 		return nil, ErrMapUnavailable
 	}
 	return geoserver.Publication{StoreURL: row.UpstreamStore, Database: plugin.GetString(plugin.ConnectionInfo(source.ConnectionInfo), "database"),
-		Schema: target.Segments[1].Name, Table: target.Segments[2].Name}, nil
+		Schema: target.Segments[1].Name, Table: target.Segments[2].Name, RemoteName: row.RemoteName,
+		EnsureRead: func(ctx context.Context, c geo.Connection, reader string) error {
+			return s.tableRead(ctx, source, c, target.Segments[1].Name, target.Segments[2].Name, reader)
+		}}, nil
 }
 
 func (s *MapService) allowSources(ctx context.Context, row *models.MapService, credential string, publish bool) (func(), error) {
@@ -284,6 +289,30 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 		}
 		if result.RowsAffected != 1 {
 			return nil, ErrMapInProgress
+		}
+	}
+	// A project feature remains read-only. Persist an owned alias before the
+	// first REST write so retries and WMS reads keep the same remote object.
+	if engine.EngineType == geo.Type && !row.Published && !strings.HasPrefix(row.RemoteName, geo.ManagedPrefix) {
+		c, err := geo.NewConnection(connection)
+		if err != nil {
+			return nil, ErrMapDefinition
+		}
+		var existing json.RawMessage
+		err = c.ReadJSON(ctx, c.StorePath()+"/featuretypes/"+row.MapName+".json", &existing)
+		if errors.Is(err, geo.ErrNotFound) {
+			id := uuid.New()
+			layer := geo.ManagedPrefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(id[:]))
+			result := db.Model(&row).Where("remote_name = ? AND published = ?", row.RemoteName, false).Update("remote_name", layer)
+			if result.Error != nil {
+				return nil, result.Error
+			}
+			if result.RowsAffected != 1 {
+				return nil, ErrMapInProgress
+			}
+			row.RemoteName = layer
+		} else if err != nil {
+			return nil, errors.Join(ErrMapUnavailable, geoserver.ErrLayerRead, err)
 		}
 	}
 	publication, err := s.publication(ctx, &row, engine)

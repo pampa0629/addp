@@ -283,6 +283,10 @@ func mapCapabilities(title, address string, capabilities wms.Capabilities) []byt
 func mapError(c *gin.Context, err error) {
 	status, key := http.StatusServiceUnavailable, "service.map.unavailable"
 	switch {
+	case errors.Is(err, geoserver.ErrDelegation):
+		key = "service.map.postgis_delegation"
+	case errors.Is(err, geoserver.ErrProvisionLayer):
+		key = "service.map.geoserver_provision"
 	case errors.Is(err, service.ErrMapServiceName):
 		status, key = http.StatusBadRequest, "service.map.invalid_name"
 	case errors.Is(err, service.ErrMapDefinition), errors.Is(err, iserver.ErrConfiguration), errors.Is(err, wms.ErrView):

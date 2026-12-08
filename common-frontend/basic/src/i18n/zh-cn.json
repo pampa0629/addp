@@ -1393,6 +1393,8 @@
     "geoServerStore": "GeoServer PostGIS 存储",
     "geoServerSourceEngine": "对应的 ADDP PostgreSQL 引擎 ID",
     "geoServerStoreHost": "GeoServer 存储的数据库主机",
+    "geoServerProvisionUser": "PostgreSQL 专用授权账号",
+    "geoServerProvisionPassword": "PostgreSQL 专用授权密码",
     "geoServerStorePort": "GeoServer 存储的数据库端口",
     "iServerNFSEngine": "共享目录对应的 NFS 引擎 ID",
     "iServerWorkspaceRoot": "iServer 只读挂载根目录",
