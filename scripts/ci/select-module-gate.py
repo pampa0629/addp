@@ -155,13 +155,13 @@ def independent_job_inputs(workflow: dict, gate: str) -> dict | None:
     }}}
 
 
-def release_job_unchanged(repository: Path, base: str, head: str, gate: str) -> bool:
+def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> list[dict | None]:
     ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
     sources = []
     for revision in (ancestor, head):
-        snapshot = subprocess.run(["git", "show", f"{revision}:{RELEASE_WORKFLOW}"], cwd=repository, capture_output=True)
+        snapshot = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=repository, capture_output=True)
         if snapshot.returncode:
-            return False
+            return [None, None]
         sources.append(snapshot.stdout.decode())
     # Preserve scalar spelling and quoting. A YAML 1.1 loader alone folds
     # e.g. a changed env value from "yes" to "on" into the same boolean.
@@ -180,7 +180,12 @@ def release_job_unchanged(repository: Path, base: str, head: str, gate: str) -> 
         ["ruby", "-rjson", "-ryaml", "-e", parse_workflows],
         input=json.dumps(sources), text=True,
     )
-    before, after = (independent_job_inputs(workflow, gate) if workflow else None for workflow in json.loads(decoded))
+    return json.loads(decoded)
+
+
+def release_job_unchanged(repository: Path, base: str, head: str, gate: str) -> bool:
+    snapshots = workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
+    before, after = (independent_job_inputs(workflow, gate) if workflow else None for workflow in snapshots)
     return before is not None and before == after
 
 

@@ -7,15 +7,17 @@ import argparse
 import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 
+PLATFORM_WORKFLOW = ".github/workflows/platform-ci.yml"
 FULL_BUILD_INPUTS = {
     ".dockerignore",
-    ".github/workflows/platform-ci.yml",
+    PLATFORM_WORKFLOW,
     "Makefile",
     "scripts/build/build-images.sh",
     "scripts/build/compile.sh",
@@ -70,7 +72,9 @@ def select_services(
                 selected.add(name)
 
     if {"go.work", "go.work.sum"}.intersection(changed_paths) or any(
-        path == "common" or path.startswith("common/") for path in changed_paths
+        (path == "common" or path.startswith("common/"))
+        and not path.startswith("common/authorization/cmd/manifest/")
+        for path in changed_paths
     ):
         selected.update(
             name
@@ -108,6 +112,32 @@ def select_services(
 
 def workflow_data(endpoint: str) -> dict:
     return json.loads(subprocess.check_output(["gh", "api", endpoint], text=True, timeout=20))
+
+
+def image_workflow_inputs(workflow: dict | None) -> tuple | None:
+    if not workflow:
+        return None
+    jobs = workflow["jobs"]
+    product = jobs.get("product-build", {})
+    scope = jobs.get("platform-build-scope", {})
+    outputs = scope.get("outputs", {})
+    if (product.get("needs") != "platform-build-scope" or "needs" in scope
+            or outputs.get("images") != "${{ steps.images.outputs.services }}"):
+        return None
+    # A new dependency on another scope output needs a fresh full verification.
+    product_without_image_refs = json.dumps(product).replace("needs.platform-build-scope.outputs.images", "")
+    if re.search(r"\bneeds(?:\.|\[)", product_without_image_refs):
+        return None
+    steps = scope.get("steps", [])
+    for index, step in enumerate(steps, start=1):
+        if step.get("id") == "images":
+            return (
+                {key: value for key, value in workflow.items() if key != "jobs"},
+                product,
+                {key: value for key, value in scope.items() if key not in ("steps", "outputs")},
+                steps[:index],
+            )
+    return None
 
 
 def validated_main_image_base(repository: Path, head: str, repository_name: str, current_run: str) -> str | None:
@@ -176,7 +206,14 @@ def changed_paths_from_git(repository: Path, image_base: str | None = None) -> s
         capture_output=True,
         text=True,
     )
-    return set(result.stdout.split("\0")) - {""}
+    paths = set(result.stdout.split("\0")) - {""}
+    if PLATFORM_WORKFLOW in paths:
+        scope_selector = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
+        snapshots = scope_selector["workflow_snapshots"](repository, base, head, PLATFORM_WORKFLOW)
+        before, after = map(image_workflow_inputs, snapshots)
+        if before is not None and before == after:
+            paths.remove(PLATFORM_WORKFLOW)
+    return paths
 
 
 def parse_args() -> argparse.Namespace:
