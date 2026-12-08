@@ -91,7 +91,7 @@ System Client 用结构化 SystemAPIError 保留语义，权限／范围拒绝�
 
 - **精确目标。** 仅覆盖指定 DataItem 及其合法组成，详见[选择器边界](#scanselector-与-scanscope)。
 - **完整范围。** 在获准的 Engine、schema 或目录内发现当前及新增项，普通 node 不转 whole，也不授人员读取。首期集中计划限 PG 整引擎，basic／deep 权限一致，实际 deep 准入及结果隔离按实施记录。
-- **MinIO 显式路径手动扫描。** Meta 操作人提交 `catalog_paths` 时，沿用引擎管理范围与 `meta.scan_task.execute`。System 核对对象目录模型和当前资格，Meta 冻结本次路径并在枚举及读取前复核。Meta 按租户启用的格式声明筛选候选，只把当前候选前缀交给识别器。深扫匹配后可解析当前单文件，插件仅收到该文件的字节。此入口适用于尚无 DataItem 的对象，也可用于重扫。
+- **MinIO 显式路径手动扫描。** Meta 操作人提交 `catalog_paths` 或资源选择器的类型化 `targets` 时，沿用引擎管理范围与 `meta.scan_task.execute`。System 核对对象目录模型和当前资格，Meta 冻结原选择器并在枚举及读取前复核。类型化目标保留 bucket、prefix 或 object 的身份和原范围。Meta 按租户启用的格式声明筛选候选，只把当前候选前缀交给识别器。深扫匹配后可解析当前单文件，插件仅收到该文件的字节。此入口适用于尚无 DataItem 的对象，也可用于重扫。
 - Worker 在实际读取及重试／接管前，沿上述 System Runtime 核验入口核对固定 Runtime、Tenant、真实任务、当前引擎、冻结计划、Common execution／attempt 与有效 lease，以及取消／删除状态；计划变化不得让旧执行扩大读取，不缓存 Allow。当前 PG 一次 `EngineCatalogProvider.ListChildren` 是读取单元，已放行枚举可结束，下一次枚举须重核；不承诺逐 SQL 中断。
 - 已提交新成果的 basic、初始 Grant 和后续 deep 各自办理。[新项证明](#已提交成果的冻结与新项证明)。
 - 先闭合结果出口再开放 PG deep 准入。受保护内容继续按 Security 判权，缺权不降级为 basic 成功。样本、正文和业务值不得进入目录、执行详情或通用日志。

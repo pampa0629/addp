@@ -185,6 +185,26 @@ bash scripts/local/status.sh
 bash scripts/local/stop.sh
 ```
 
+#### GeoServer 私有 PostGIS 图层的 REST 规则
+
+同一 GeoServer 可以承载多张 ADDP 地图。为每张图层核对 ADDP 受管表和发布人的读取授权。GeoServer 使用的数据库账号只获取所需原表的 `SELECT`，ADDP 的 GeoServer 专用角色只获得目标存储和目标要素类型的 REST `GET` 及私有 WMS 访问。完整的引擎登记与发布条件见 [Service 架构说明](../../service/docs/service核心概念和架构设计.md)。
+
+在 GeoServer 数据目录的 `security/rest.properties` 中，把精确路径规则放在会匹配这些路径的通配规则之前。下面以一个存储、两张图层为例，工作区、存储、表名和专用角色应替换成部署中的实际值。[GeoServer REST 安全配置](https://docs.geoserver.org/stable/en/user/security/rest/)
+
+```properties
+/rest/workspaces/example_workspace/datastores/example_store.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
+/rest/workspaces/example_workspace/datastores/example_store/featuretypes/example_table_a.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
+/rest/workspaces/example_workspace/datastores/example_store/featuretypes/example_table_b.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
+/**;GET,HEAD,OPTIONS=ROLE_ADMINISTRATOR
+/**;POST,DELETE,PUT=ROLE_ADMINISTRATOR
+```
+
+本地 GeoServer 2.28.2 用 REST ACL API 新增规则后，实测通配规则被排到了精确规则前面，原来可读的图层元数据也返回了 `403`。保存后检查持久卷中的实际顺序，并复验原图层和新增图层。需要从磁盘重新加载时，可使用 GeoServer 的 [配置重载接口](https://docs.geoserver.org/stable/en/user/rest/api/reload/)。
+
+1. 用专用账号读取存储和两个要素类型的精确 REST 地址，确认均返回 `200`。验证要素类型列表仍按管理员规则限制访问。
+2. 为每张图层选定一组 `GetMap` 参数，确认专用账号返回 `200 image/png`。匿名请求应被拒绝，GeoServer 也可能以 HTTP `200` 返回 `LayerNotDefined` 异常 XML。
+3. 在 ADDP 发布两条 WMS，轮流停用和恢复。每次验证使用各自固定的地址和 `GetMap` 参数，确认停用时返回 `503`、另一条继续返回 `200 image/png`，恢复后原地址再次出图。
+
 ### 第五步: 生产模式
 
 独立的 System、Meta、Gateway 部署初次发布时指定平台数据库产品。后续启动和发布可从同一 Compose 项目、同一网络的已有 System 容器读回选型，已停止的容器也可识别。配置与现有实例冲突时，入口会在准备数据库前报错；清空应用容器后，使用站点配置中的选型。仅制作镜像包时仍由发布配置决定目标。

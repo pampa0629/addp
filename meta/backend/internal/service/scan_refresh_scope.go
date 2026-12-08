@@ -35,12 +35,12 @@ func (s *ScanExecutionService) SetMetadataRefreshScopeClient(client metadataRefr
 }
 
 func (s *ScanExecutionService) prepareManualRefreshScope(ctx context.Context, origin *execution.TaskExecution, resource *commonmodels.Engine, req *models.ScanRequest, scope scanflow.Scope) (*authorization.MetadataRefreshScope, error) {
-	// Object plugin discovery uses the existing managed manual scan contract.
-	// Keep interactive item/node refresh on its existing engine profiles.
-	objectPaths := resource.EngineType == "minio" && scope.Source == "meta" &&
-		len(scope.CatalogPaths) > 0 && req.ItemID == 0 && req.NodeID == 0 &&
-		len(scope.Targets) == 0 && len(scope.RefGroups) == 0
-	if origin == nil || (resource.EngineType != "postgresql" && resource.EngineType != "nfs" && !objectPaths) {
+	// The managed MinIO scan proves engine management eligibility. Its frozen
+	// selector, including a typed target from the picker, limits actual reads.
+	managedObjectScan := resource.EngineType == "minio" && scope.Source == "meta" &&
+		req.ItemID == 0 && req.NodeID == 0 && len(scope.RefGroups) == 0 &&
+		(len(scope.CatalogPaths) > 0 || len(scope.Targets) > 0)
+	if origin == nil || (resource.EngineType != "postgresql" && resource.EngineType != "nfs" && !managedObjectScan) {
 		return nil, nil
 	}
 	if s.refreshScopes == nil {
@@ -67,6 +67,9 @@ func (s *ScanExecutionService) prepareManualRefreshScope(ctx context.Context, or
 }
 
 func (s *ScanExecutionService) manualRefreshQuery(ctx context.Context, tenant uint, resource *commonmodels.Engine, req *models.ScanRequest, scope scanflow.Scope) (authorization.MetadataRefreshQuery, error) {
+	if resource.EngineType == "minio" {
+		return authorization.MetadataRefreshQuery{Kind: "engine", Target: plugin.ObjectRootPath(resource.ID)}, nil
+	}
 	invalid := authorization.MetadataRefreshQuery{}
 	itemID, nodeID := req.ItemID, req.NodeID
 	if len(req.Targets) == 1 {
@@ -120,8 +123,6 @@ func (s *ScanExecutionService) manualRefreshQuery(ctx context.Context, tenant ui
 		switch resource.EngineType {
 		case "postgresql":
 			root = plugin.EngineCatalogRootPath(plugin.TabularCatalogModel("schema"), resource.ID)
-		case "minio":
-			root = plugin.ObjectRootPath(resource.ID)
 		}
 		return authorization.MetadataRefreshQuery{Kind: "engine", Target: root}, nil
 	}
