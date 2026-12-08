@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,7 @@ FULL_BUILD_INPUTS = {
 }
 MAIN_EVENTS = {"push", "schedule", "workflow_dispatch"}
 PRODUCT_IMAGE_STEP = "Verify selected product images"
+PRODUCT_IMAGE_PLAN_STEP = "Product image plan "
 HOSTED_RUNNER_EXCLUSIONS = {
     "supermap-workflow-engine",
 }
@@ -125,7 +127,9 @@ def image_workflow_inputs(workflow: dict | None) -> tuple | None:
             or outputs.get("images") != "${{ steps.images.outputs.services }}"):
         return None
     # A new dependency on another scope output needs a fresh full verification.
-    product_without_image_refs = json.dumps(product).replace("needs.platform-build-scope.outputs.images", "")
+    product_without_image_refs = re.sub(
+        r"\bneeds\.platform-build-scope\.outputs\.(images|image_plan)\b", "", json.dumps(product),
+    )
     if re.search(r"\bneeds(?:\.|\[)", product_without_image_refs):
         return None
     steps = scope.get("steps", [])
@@ -136,11 +140,14 @@ def image_workflow_inputs(workflow: dict | None) -> tuple | None:
                 product,
                 {key: value for key, value in scope.items() if key not in ("steps", "outputs")},
                 steps[:index],
+                outputs.get("image_plan"),
             )
     return None
 
 
-def validated_main_image_base(repository: Path, head: str, repository_name: str, current_run: str) -> str | None:
+def main_image_activity(
+    repository: Path, head: str, repository_name: str, current_run: str,
+) -> tuple[str | None, list[tuple[str, dict]]]:
     root = f"repos/{repository_name}/actions"
     runs = workflow_data(f"{root}/workflows/platform-ci.yml/runs?branch=main&per_page=100")["workflow_runs"]
     # Prefer the newest validated commit in main history, independent of queue and finish order.
@@ -151,6 +158,7 @@ def validated_main_image_base(repository: Path, head: str, repository_name: str,
     history = subprocess.check_output(
         ["git", "rev-list", "--first-parent", head], cwd=repository, text=True,
     ).splitlines()
+    active = []
     for sha in history:
         if sha not in by_sha:
             continue
@@ -161,14 +169,25 @@ def validated_main_image_base(repository: Path, head: str, repository_name: str,
             continue
         for run in by_sha[sha]:
             jobs = workflow_data(f"{root}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")["jobs"]
-            if any(
-                job["name"] == "Product binary build" and job["conclusion"] == "success"
-                and any(step["name"] == PRODUCT_IMAGE_STEP and step["conclusion"] == "success"
-                        for step in (job.get("steps") or []))
-                for job in jobs
-            ):
-                return sha
-    return None
+            for job in jobs:
+                if job["name"] != "Product binary build":
+                    continue
+                steps = job.get("steps") or []
+                complete_plan = any(
+                    re.fullmatch(re.escape(PRODUCT_IMAGE_PLAN_STEP) + r"complete [0-9a-f]{64}", step["name"])
+                    and step["conclusion"] == "success"
+                    for step in steps
+                )
+                if (job["conclusion"] == "success"
+                        and (PRODUCT_IMAGE_PLAN_STEP not in workflow or complete_plan)
+                        and any(step["name"] == PRODUCT_IMAGE_STEP and step["conclusion"] == "success"
+                                for step in steps)):
+                    return sha, active
+                if complete_plan and job.get("status") == "in_progress" and not any(
+                    step["conclusion"] in {"failure", "cancelled"} for step in steps
+                ):
+                    active.append((sha, job))
+    return None, active
 
 
 def changed_paths_from_git(repository: Path, image_base: str | None = None) -> set[str]:
@@ -199,6 +218,10 @@ def changed_paths_from_git(repository: Path, image_base: str | None = None) -> s
         base = parent.stdout.strip()
     if not base:
         raise RuntimeError(f"base revision is required for {event or 'this'} event")
+    return changed_image_paths(repository, base, head)
+
+
+def changed_image_paths(repository: Path, base: str, head: str) -> set[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
         cwd=repository,
@@ -216,6 +239,34 @@ def changed_paths_from_git(repository: Path, image_base: str | None = None) -> s
     return paths
 
 
+def image_plan(services: list[str], complete: bool) -> str:
+    fingerprint = hashlib.sha256(",".join(services).encode()).hexdigest()
+    return f"{'complete' if complete else 'partial'} {fingerprint}"
+
+
+def defer_active_images(
+    repository: Path, registrations: list[tuple[str, str]], base: str | None, head: str,
+    services: list[str], active: list[tuple[str, dict]],
+) -> list[str]:
+    remaining = set(services)
+    for active_sha, job in active:
+        planned = (
+            select_services(repository, registrations, changed_image_paths(repository, base, active_sha))
+            if base else [name for name, _ in registrations if name not in HOSTED_RUNNER_EXCLUSIONS]
+        )
+        marker = PRODUCT_IMAGE_PLAN_STEP + image_plan(planned, complete=True)
+        if not any(step["name"] == marker and step["conclusion"] == "success" for step in job["steps"]):
+            continue
+        changed = select_services(repository, registrations, changed_image_paths(repository, active_sha, head))
+        deferred = remaining.intersection(planned).difference(changed)
+        if deferred:
+            print(f"Product images deferred to running job {job['id']}: {','.join(sorted(deferred))}", file=sys.stderr)
+            remaining.difference_update(deferred)
+        if not remaining:
+            break
+    return [name for name in services if name in remaining]
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
@@ -229,17 +280,25 @@ def main() -> int:
     event = os.environ.get("ADDP_CI_EVENT")
     repository_name = os.environ.get("GITHUB_REPOSITORY")
     registrations = registered_services(repository)
-    image_base = None
     if not args.changed_path and event in MAIN_EVENTS and repository_name:
         head = os.environ["ADDP_CI_HEAD"]
-        image_base = validated_main_image_base(repository, head, repository_name, os.environ["GITHUB_RUN_ID"])
+        image_base, active = main_image_activity(repository, head, repository_name, os.environ["GITHUB_RUN_ID"])
         print(f"Product image coverage base: {image_base or 'initial validation'}", file=sys.stderr)
-        if image_base is None:
-            print(",".join(name for name, _ in registrations if name not in HOSTED_RUNNER_EXCLUSIONS))
-            return 0
-    changed_paths = set(args.changed_path) or changed_paths_from_git(repository, image_base)
-    services = select_services(repository, registrations, changed_paths)
-    print(",".join(services))
+        services = (
+            select_services(repository, registrations, changed_image_paths(repository, image_base, head))
+            if image_base else [name for name, _ in registrations if name not in HOSTED_RUNNER_EXCLUSIONS]
+        )
+        if services and active and os.environ.get("GITHUB_REF") == "refs/heads/main":
+            remaining = defer_active_images(repository, registrations, image_base, head, services, active)
+        else:
+            remaining = services
+    else:
+        services = select_services(repository, registrations, set(args.changed_path) or changed_paths_from_git(repository))
+        remaining = services
+    if os.environ.get("ADDP_CI_REPORT_IMAGE_PLAN") == "true":
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print(f"plan={image_plan(remaining, complete=remaining == services)}", file=output)
+    print(",".join(remaining))
     return 0
 
 

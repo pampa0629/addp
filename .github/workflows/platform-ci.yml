@@ -386,6 +386,7 @@ jobs:
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
       images: ${{ steps.images.outputs.services }}
+      image_plan: ${{ steps.images.outputs.plan }}
       system: ${{ steps.selection.outputs.system }}
       develop: ${{ steps.selection.outputs.develop }}
       transfer: ${{ steps.selection.outputs.transfer }}
@@ -433,6 +434,7 @@ jobs:
         id: images
         env:
           GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          ADDP_CI_REPORT_IMAGE_PLAN: "true"
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -664,6 +666,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
+      - name: Product image plan ${{ needs.platform-build-scope.outputs.image_plan }}
+        run: "true"
+
       - name: Reserve runner disk space for product images
         run: |
           df -h /
