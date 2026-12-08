@@ -30,6 +30,30 @@ const menus = {
 }
 
 describe('Console navigation access filtering', () => {
+  it('shows format plugins in both management contexts with the matching permission', async () => {
+    vi.stubGlobal('window', { location: { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost' } })
+    try {
+      const path = '/system/format-plugins'
+      const { SIDEBAR_MENUS } = await import('../src/config/portalConfig.js')
+      const { SEARCH_INDEX } = await import('../src/config/searchIndex.js')
+      const search = SEARCH_INDEX.find(entry => entry.route === path)
+      const cases = [
+        ['tenant', 'system.format_activation.update', true],
+        ['platform', 'system.format_release.update', true],
+        ['tenant', 'system.format_release.update', false],
+        ['platform', 'system.format_activation.update', false],
+        ['tenant', 'system.engine.read', false]
+      ]
+      for (const [context, permission, visible] of cases) {
+        const result = filterSidebarMenus({ system: SIDEBAR_MENUS.system }, context, [permission])
+        expect(result.system.items.some(item => item.index === path)).toBe(visible)
+        expect(matchesNavigationAccess(search, context, [permission])).toBe(visible)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('provides both languages for every sidebar and recent-visit menu label', async () => {
     vi.stubGlobal('window', { location: { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost' } })
     try {

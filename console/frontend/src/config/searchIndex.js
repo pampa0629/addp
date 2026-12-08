@@ -135,6 +135,7 @@ export const SEARCH_INDEX = [
   },
   { labelKey: 'console.menus.system.modules',      module: 'system', route: '/system/modules',      permissions: ['platform.module.read'], keywords: ['模块管理', '服务注册', '运行实例', 'worker', 'module', 'runtime', 'registry'] },
   { labelKey: 'console.menus.system.engines',      module: 'system', route: '/system/engines',      keywords: ['引擎管理', '数据引擎', '引擎配置', 'engine', 'database'] },
+  { labelKey: 'console.menus.system.formatPlugins', module: 'system', route: '/system/format-plugins', keywords: ['格式插件', '插件发布', 'format plugin'] },
 ]
 
 /**

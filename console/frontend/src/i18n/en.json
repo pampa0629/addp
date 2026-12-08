@@ -633,7 +633,8 @@
         "recentCleanup": "System Resource Reclaim",
         "recentConfiguration": "Platform Configuration",
         "hostNodes": "Host management",
-        "engineDeployments": "Engine administration"
+        "engineDeployments": "Engine administration",
+        "formatPlugins": "Format plugins"
       }
     },
     "personalCenter": "Personal Center",

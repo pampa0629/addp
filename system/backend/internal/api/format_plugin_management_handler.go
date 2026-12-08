@@ -1,0 +1,123 @@
+package api
+
+import (
+	"net/url"
+	"strconv"
+
+	commonapi "github.com/addp/common/api"
+	_ "github.com/addp/system/internal/models" // Swagger response definitions
+	"github.com/addp/system/internal/repository"
+	"github.com/gin-gonic/gin"
+)
+
+type FormatManagementPage struct {
+	Total      int64 `json:"total"`
+	Page       int   `json:"page"`
+	PageSize   int   `json:"page_size"`
+	TotalPages int   `json:"total_pages"`
+}
+
+type FormatReleasePage struct {
+	FormatManagementPage
+	Data []repository.FormatReleaseSummary `json:"data"`
+}
+
+type TenantFormatChoicePage struct {
+	FormatManagementPage
+	Data []repository.TenantFormatChoice `json:"data"`
+}
+
+func formatManagementPagination(query string) (page, size int, err error) {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return 0, 0, commonapi.ErrBadRequest
+	}
+	page, size = 1, 20
+	for key, items := range values {
+		if len(items) != 1 {
+			return 0, 0, commonapi.ErrBadRequest
+		}
+		value, err := strconv.Atoi(items[0])
+		if err != nil || value < 1 {
+			return 0, 0, commonapi.ErrBadRequest
+		}
+		switch {
+		case key == "page" && value <= 1_000_000:
+			page = value
+		case key == "page_size" && value <= 100:
+			size = value
+		default:
+			return 0, 0, commonapi.ErrBadRequest
+		}
+	}
+	return page, size, nil
+}
+
+// ListReleases godoc
+// @Summary 查询已登记的格式发布 | List registered format releases
+// @Description 返回平台核准或撤回的格式发布 | Returns approved or withdrawn platform format releases
+// @Tags 格式插件 | Format plugins
+// @Security BearerAuth
+// @Produce json
+// @Param page query int false "页码 | Page" default(1)
+// @Param page_size query int false "每页数量 | Page size" default(20)
+// @Success 200 {object} FormatReleasePage
+// @Failure 400 {object} models.ErrorResponse
+// @Failure 401 {object} models.ErrorResponse
+// @Failure 403 {object} models.ErrorResponse
+// @Failure 500 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.format_release.update"]
+// @Router /platform/format-releases [get]
+func (h *FormatPluginHandler) ListReleases(c *gin.Context) {
+	if _, err := iamPlatformUserActor(c); err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	page, size, err := formatManagementPagination(c.Request.URL.RawQuery)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	rows, total, err := repository.ListFormatReleases(c.Request.Context(), h.db, page, size)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	commonapi.RespondPaginated(c, rows, total, page, size)
+}
+
+// ListTenantChoices godoc
+// @Summary 查询本租户的格式插件选项 | List format plugin choices for the tenant
+// @Description 返回平台核准的候选和本租户保存的选项 | Returns platform-approved candidates and this tenant's saved choices
+// @Tags 格式插件 | Format plugins
+// @Security BearerAuth
+// @Produce json
+// @Param page query int false "页码 | Page" default(1)
+// @Param page_size query int false "每页数量 | Page size" default(20)
+// @Success 200 {object} TenantFormatChoicePage
+// @Failure 400 {object} models.ErrorResponse
+// @Failure 401 {object} models.ErrorResponse
+// @Failure 403 {object} models.ErrorResponse
+// @Failure 500 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.format_activation.update"]
+// @Router /tenant/format-activations [get]
+func (h *FormatPluginHandler) ListTenantChoices(c *gin.Context) {
+	_, tenant, err := iamTenantUserActor(c)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	page, size, err := formatManagementPagination(c.Request.URL.RawQuery)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	rows, total, err := repository.ListTenantFormatChoices(c.Request.Context(), h.db, tenant, page, size)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	commonapi.RespondPaginated(c, rows, total, page, size)
+}
