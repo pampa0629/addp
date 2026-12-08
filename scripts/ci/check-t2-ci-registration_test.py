@@ -843,6 +843,21 @@ class T2CIRegistrationTest(unittest.TestCase):
 
 
 class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
+    def test_schedule_baseline_and_scanner_selection_reuse_release_selector(self) -> None:
+        path = SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml"
+        jobs = {
+            block.splitlines()[0].strip().removesuffix(":"): block
+            for block in MODULE.yaml_blocks(path.read_text(encoding="utf-8"), r"(?m)^  [a-zA-Z0-9_-]+:\s*$")
+        }
+        selection = jobs["selection"]
+        self.assertIn("if: github.event_name == 'schedule'", selection)
+        self.assertIn('echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"', selection)
+        self.assertLess(selection.index("--release-schedule-base"), selection.index("id: duckdb_scanner"))
+        self.assertIn("duckdb_scanner: ${{ steps.duckdb_scanner.outputs.run }}", selection)
+        scanner = jobs["duckdb-postgres-scanner"]
+        self.assertIn("needs.selection.outputs.duckdb_scanner == 'true'", scanner)
+        self.assertNotIn("select-gate-by-paths.sh", scanner)
+
     def test_spark_job_checks_its_own_inputs_before_requesting_a_runner(self) -> None:
         path = SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml"
         jobs = {

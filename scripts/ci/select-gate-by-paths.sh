@@ -26,12 +26,15 @@ if [[ "${ADDP_CI_FORCE:-false}" == "true" ]]; then
   select_gate "forced by caller"
 fi
 
-if [[ "$event_name" == "schedule" || "$event_name" == "workflow_dispatch" ]]; then
+if [[ "$event_name" == "workflow_dispatch" ||
+      ( "$event_name" == "schedule" && -z "${ADDP_CI_SCHEDULE_BASE:-}" ) ]]; then
   select_gate "$event_name event"
 fi
 
 if [[ "$event_name" == "pull_request" ]]; then
   diff_base=$(python3 "$(dirname "${BASH_SOURCE[0]}")/../test/changed-gate.py" --ci-pr-base)
+elif [[ "$event_name" == "schedule" ]]; then
+  diff_base=$ADDP_CI_SCHEDULE_BASE
 elif [[ "$event_name" == "push" && -n "${ADDP_CI_BEFORE:-}" && "$ADDP_CI_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
   diff_base=$ADDP_CI_BEFORE
 elif git rev-parse --verify "$head_revision^" >/dev/null 2>&1; then
