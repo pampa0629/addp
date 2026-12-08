@@ -4,12 +4,22 @@
       <h2>{{ t('service.map.title') }}</h2>
       <el-button v-if="mayCreate" type="primary" @click="openCreate">{{ t('service.map.create') }}</el-button>
     </div>
-    <el-alert v-if="error" type="error" :closable="false" :title="error" />
-    <el-table :data="services" row-key="id">
+    <div class="map-filters">
+      <el-input v-model="search" clearable :aria-label="t('service.map.search')" :placeholder="t('service.map.search')" />
+      <el-select v-model="filterStatus" :aria-label="t('service.map.status')">
+        <el-option :label="t('service.map.allStatuses')" value="all" />
+        <el-option v-for="status in ['draft', 'published', 'offlineStatus']" :key="status" :label="t('service.map.' + status)" :value="status" />
+      </el-select>
+      <el-button :loading="loading" @click="load">{{ t('service.common.refresh') }}</el-button>
+    </div>
+    <el-alert v-if="error" class="map-feedback" type="error" :closable="false" :title="error" />
+    <el-alert v-if="publicationError" class="map-feedback" type="error" show-icon
+      :title="publicationError.title" :description="publicationError.message" @close="publicationError = null" />
+    <el-table :data="filteredServices" :empty-text="t('service.common.noData')" row-key="id">
       <el-table-column prop="title" :label="t('service.map.serviceTitle')" />
-      <el-table-column prop="map_name" :label="t('service.map.object')" />
+      <el-table-column prop="map_name" :label="t('service.map.object')" show-overflow-tooltip />
       <el-table-column :label="t('service.map.status')">
-        <template #default="{ row }">{{ t(row.offline ? 'service.map.offlineStatus' : row.published ? 'service.map.published' : 'service.map.draft') }}</template>
+        <template #default="{ row }">{{ t('service.map.' + mapStatus(row)) }}</template>
       </el-table-column>
       <el-table-column :label="t('service.map.address')" min-width="260">
         <template #default="{ row }"><el-input v-if="row.wms_url" :model-value="row.wms_url" readonly /></template>
@@ -17,6 +27,7 @@
       <el-table-column :label="t('service.map.actions')" width="208">
         <template #default="{ row }">
           <div class="map-actions">
+            <el-button text type="primary" @click="navigateServiceRoute(router, `/maps/${row.id}`)">{{ t('service.common.detail') }}</el-button>
             <el-button v-if="mayPublish && (!row.published || (row.offline && row.publisher_self))" text type="primary" :loading="active === row.id" @click="changePublication(row, 'publish')">
               {{ t(row.offline ? 'service.map.resume' : 'service.map.publish') }}
             </el-button>
@@ -70,6 +81,24 @@
       </el-form>
     </el-dialog>
 
+    <el-dialog :model-value="Boolean(route.params.id)" :title="t('service.map.detailTitle')" width="min(680px, 94vw)"
+      @update:model-value="closeDetail">
+      <el-descriptions v-if="detail" :column="1" border>
+        <el-descriptions-item :label="t('service.map.serviceTitle')">{{ detail.title }}</el-descriptions-item>
+        <el-descriptions-item :label="t('service.map.name')">{{ detail.name }}</el-descriptions-item>
+        <el-descriptions-item :label="t('service.map.status')">{{ t('service.map.' + mapStatus(detail)) }}</el-descriptions-item>
+        <el-descriptions-item :label="t('service.tile.servingEngine')">{{ detailEngine?.name || detail.serving_engine_id }}</el-descriptions-item>
+        <el-descriptions-item v-if="detailSource" :label="t('service.map.source')">{{ detailSource }}</el-descriptions-item>
+        <el-descriptions-item :label="t('service.map.sourceItemId')">{{ detail.source_item_id }}</el-descriptions-item>
+        <el-descriptions-item :label="t('service.map.object')">{{ detail.map_name }}</el-descriptions-item>
+        <el-descriptions-item :label="t('service.map.address')">
+          <el-input v-if="detail.wms_url" :model-value="detail.wms_url" :aria-label="t('service.map.address')" readonly />
+          <span v-else>{{ t('service.map.draft') }}</span>
+        </el-descriptions-item>
+      </el-descriptions>
+      <el-alert v-else-if="!loading" type="warning" :closable="false" :title="error || t('service.map.notFound')" />
+    </el-dialog>
+
     <el-dialog v-model="previewOpen" :title="previewTitle" width="min(1000px, 96vw)">
       <el-input :model-value="previewURL" :aria-label="t('service.map.address')" readonly />
       <WmsPreview v-if="previewOpen" :url="previewURL" :extent="previewExtent" :srs="previewSRS" :title="previewTitle" @failed="previewFailed" />
@@ -78,9 +107,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ResourceTreePicker } from '@common-ui'
+import { navigateServiceRoute } from '../utils/moduleNavigation'
 import { isNativeTableNode, isNativeTableVisibleNode } from '../utils/resourceSelection'
 import WmsPreview from '../components/WmsPreview.vue'
 import client from '../api/client'
@@ -88,16 +119,32 @@ import { listServingEngines } from '../api/servingEngines'
 import { useAuthStore } from '../store/auth'
 
 const { t } = useI18n()
+const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 const mayCreate = computed(() => auth.hasPermission('service.definition.create'))
 const mayPublish = computed(() => auth.hasPermission('service.definition.publish'))
 const mayOffline = computed(() => auth.hasPermission('service.definition.offline'))
 const mayPreview = computed(() => auth.hasPermission('service.data_read.execute'))
 const services = ref([])
+const search = ref('')
+const filterStatus = ref('all')
+const mapStatus = row => row.offline ? 'offlineStatus' : row.published ? 'published' : 'draft'
+const filteredServices = computed(() => {
+  const keyword = search.value.trim().toLowerCase()
+  return services.value.filter(row =>
+    (filterStatus.value === 'all' || mapStatus(row) === filterStatus.value) &&
+    (!keyword || [row.name, row.title, row.map_name].some(value => value?.toLowerCase().includes(keyword)))
+  )
+})
+const detail = computed(() => services.value.find(row => String(row.id) === route.params.id))
+const detailSource = ref('')
+const publicationError = ref(null)
 const engines = ref([])
+const detailEngine = computed(() => engines.value.find(engine => engine.id === detail.value?.serving_engine_id))
 const mapNames = ref([])
 const form = reactive({ name: '', title: '', serving_engine_id: null, source_item_id: null, map_name: '' })
-const loading = ref(false)
+const loading = ref(true)
 const creating = ref(false)
 const saving = ref(false)
 const reading = ref(false)
@@ -110,9 +157,16 @@ const previewURL = ref('')
 const previewExtent = ref([])
 const previewSRS = ref('')
 const nameTouched = ref(false)
+const rejectedName = ref('')
 const validName = computed(() => /^[a-z][a-z0-9-]{0,62}$/.test(form.name))
-const nameError = computed(() => nameTouched.value && !validName.value ? t('service.map.nameError') : '')
-const canSave = computed(() => validName.value && !reading.value && Object.values(form).every(Boolean))
+const duplicateName = computed(() => validName.value && (
+  form.name === rejectedName.value || services.value.some(row => row.name === form.name)
+))
+const nameError = computed(() => {
+  if (nameTouched.value && !validName.value) return t('service.map.nameError')
+  return duplicateName.value ? t('service.map.nameConflict') : ''
+})
+const canSave = computed(() => validName.value && !duplicateName.value && !reading.value && Object.values(form).every(Boolean))
 
 const currentEngine = computed(() => engines.value.find(engine => engine.id === form.serving_engine_id))
 const isGeoServer = computed(() => currentEngine.value?.engine_type === 'geoserver')
@@ -134,6 +188,26 @@ async function load() {
   }
 }
 
+function closeDetail(open) {
+  if (!open && route.params.id) navigateServiceRoute(router, '/maps', { history: 'replace' })
+}
+
+watch(detail, async (row, _, onCleanup) => {
+  detailSource.value = ''
+  if (!row) return
+  let activeDetail = true
+  onCleanup(() => { activeDetail = false })
+  if (mayCreate.value && !detailEngine.value) {
+    listServingEngines('map').then(result => { engines.value = result.data }).catch(() => {})
+  }
+  try {
+    const item = await client.get('/meta/items/' + row.source_item_id)
+    if (activeDetail) detailSource.value = item.full_name || item.name || ''
+  } catch {
+    // The existing data-item ID remains visible when Meta withholds its path.
+  }
+})
+
 async function openCreate() {
   creating.value = true
   try {
@@ -148,6 +222,7 @@ let selection = 0
 function reset() {
   selection += 1
   nameTouched.value = false
+  rejectedName.value = ''
   Object.assign(form, { name: '', title: '', serving_engine_id: null, source_item_id: null, map_name: '' })
   mapNames.value = []
   formError.value = ''
@@ -183,12 +258,17 @@ async function save() {
   if (!canSave.value || saving.value) return
   saving.value = true
   formError.value = ''
+  const requestedName = form.name
   try {
     await client.post('/service/maps', { ...form, serving_engine_id: Number(form.serving_engine_id), source_item_id: Number(form.source_item_id) })
     creating.value = false
     await load()
   } catch (failure) {
-    formError.value = failure.response?.data?.error || t('service.map.failed')
+    if (failure.response?.status === 409) {
+      rejectedName.value = requestedName
+    } else {
+      formError.value = failure.response?.data?.error || t('service.map.failed')
+    }
   } finally {
     saving.value = false
   }
@@ -198,11 +278,16 @@ async function changePublication(row, action) {
   if (active.value !== null) return
   active.value = row.id
   error.value = ''
+  publicationError.value = null
+  const verb = action === 'offline' ? 'offline' : row.offline ? 'resume' : 'publish'
   try {
     await client.post('/service/maps/' + row.id + '/' + action, {}, { timeout: 90_000 })
     await load()
   } catch (failure) {
-    error.value = failure.response?.data?.error || t('service.map.failed')
+    publicationError.value = {
+      title: t('service.map.actionFailed', { title: row.title, action: t('service.map.' + verb) }),
+      message: failure.response?.data?.error || t('service.map.failed')
+    }
   } finally {
     active.value = null
   }
@@ -212,6 +297,7 @@ async function preview(row) {
   if (active.value !== null) return
   active.value = row.id
   error.value = ''
+  publicationError.value = null
   const base = { SERVICE: 'WMS', VERSION: '1.1.1' }
   try {
     const caps = await client.get(row.wms_url, { params: { ...base, REQUEST: 'GetCapabilities' }, responseType: 'text' })
@@ -241,6 +327,10 @@ onMounted(load)
 .name-hint { margin-inline-start: 0.5em; color: var(--el-text-color-secondary); }
 .map-services { padding: 20px; }
 .map-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.map-filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.map-filters :deep(.el-input) { width: min(280px, 100%); }
+.map-filters :deep(.el-select) { width: 132px; }
+.map-feedback { margin-bottom: 12px; }
 .map-actions { display: flex; align-items: center; gap: 8px; }
 .map-actions :deep(.el-button) { margin: 0; padding-inline: 4px; }
 </style>

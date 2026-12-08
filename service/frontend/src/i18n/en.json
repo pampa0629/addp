@@ -1,6 +1,14 @@
 {
   "service": {
     "map": {
+      "search": "Search by service name, title or layer",
+      "allStatuses": "All statuses",
+      "detailTitle": "Map service details",
+      "notFound": "Map service was not found.",
+      "source": "Source path or table name",
+      "sourceItemId": "Data item ID",
+      "nameConflict": "This service name is already in use. Choose a different name.",
+      "actionFailed": "{title} · {action} failed",
       "title": "Map services",
       "create": "New map service",
       "serviceTitle": "Service title",

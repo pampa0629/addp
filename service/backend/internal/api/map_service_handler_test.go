@@ -53,14 +53,16 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}
 	var upstream *httptest.Server
 	var publicGeoServer atomic.Bool
+	var blockedGeoServerLayer atomic.Bool
 	var reboundGeoServer atomic.Bool
 	if useGeoServer {
-		upstream = newMapGeoServerFixture(t, raster.Bytes(), bounds, geographic, &publicGeoServer, &reboundGeoServer)
+		upstream = newMapGeoServerFixture(t, raster.Bytes(), bounds, geographic, &publicGeoServer, &reboundGeoServer, &blockedGeoServerLayer)
 	} else {
 		upstream = newMapIServerFixture(t, raster.Bytes(), srs, bbox, bounds, geographic)
 	}
 	defer upstream.Close()
 	db := tileProtocolTestDB(t)
+	db.Config.TranslateError = true
 	if err := db.Exec(`CREATE TABLE service.map_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
 		serving_engine_id INTEGER, source_item_id INTEGER, map_name TEXT, publisher_id INTEGER, remote_name TEXT DEFAULT '',
 		workspace_path TEXT DEFAULT '', targets JSON, published BOOLEAN DEFAULT FALSE, offline BOOLEAN NOT NULL DEFAULT FALSE, upstream_store TEXT NOT NULL DEFAULT '')`).Error; err != nil {
@@ -120,11 +122,20 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		}
 	}
 	call("POST", "/api/v1/service/maps", publisherToken, draft, 201)
+	if duplicate := call("POST", "/api/v1/service/maps", publisherToken, draft, 409); !strings.Contains(duplicate.Body.String(), "服务名称已被使用") {
+		t.Fatalf("duplicate service name response: %s", duplicate.Body.String())
+	}
 	call("POST", offlineEndpoint, publisherToken, "", 409)
 	call("POST", "/api/v1/service/maps/1/publish", "addp_at_viewer", "", 403)
 	query := "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=map&STYLES=&SRS=" + srs + "&BBOX=" + bbox + "&WIDTH=2&HEIGHT=3&FORMAT=image/png"
 	call("GET", endpoint+query, publisherToken, "", 404)
 	if useGeoServer {
+		blockedGeoServerLayer.Store(true)
+		if failed := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503); !strings.Contains(failed.Body.String(), "无法读取 GeoServer 的目标图层") {
+			t.Fatalf("GeoServer layer read response: %s", failed.Body.String())
+		}
+		call("GET", endpoint+query, publisherToken, "", 404)
+		blockedGeoServerLayer.Store(false)
 		publicGeoServer.Store(true)
 		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503)
 		call("GET", endpoint+query, publisherToken, "", 404)
@@ -357,7 +368,7 @@ func newMapIServerFixture(t *testing.T, raster []byte, srs, bbox, bounds, geogra
 	}))
 }
 
-func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic string, public, rebound *atomic.Bool) *httptest.Server {
+func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic string, public, rebound, blockedLayer *atomic.Bool) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -379,6 +390,10 @@ func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic stri
 		case "/geoserver/rest/workspaces/managed/datastores/store.json":
 			w.Write([]byte(`{"dataStore":{"name":"store","type":"PostGIS","enabled":true,"connectionParameters":{"entry":[{"@key":"dbtype","$":"postgis"},{"@key":"host","$":"source"},{"@key":"port","$":"5432"},{"@key":"database","$":"business"},{"@key":"schema","$":"public"}]}}}`))
 		case "/geoserver/rest/workspaces/managed/datastores/store/featuretypes/test_points.json":
+			if blockedLayer.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			native := "test_points"
 			if rebound.Load() {
 				native = "other_table"
