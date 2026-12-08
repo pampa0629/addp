@@ -206,10 +206,12 @@ func checkProductionOwnerCI(root string) error {
 		if step.ID != "production_owner" || step.If != "" || step.ContinueOnError != "" {
 			continue
 		}
+		// Only a verified image-only PR uses an empty push range.
+		const imageOnlyPR = "steps.image_control.outputs.only == 'true'"
 		selected = strings.Contains(step.Run, "bash scripts/ci/select-gate-by-paths.sh") &&
 			len(step.Env) == 4 &&
-			step.Env["ADDP_CI_BEFORE"] == "${{ github.event.before }}" &&
-			step.Env["ADDP_CI_EVENT"] == "${{ github.event_name }}" &&
+			step.Env["ADDP_CI_BEFORE"] == "${{ "+imageOnlyPR+" && github.sha || github.event.before }}" &&
+			step.Env["ADDP_CI_EVENT"] == "${{ "+imageOnlyPR+" && 'push' || github.event_name }}" &&
 			step.Env["ADDP_CI_HEAD"] == "${{ github.sha }}" &&
 			step.Env["ADDP_CI_PR_BASE"] == "${{ github.event.pull_request.base.sha }}"
 		for _, pattern := range []string{"Makefile", ".github/workflows/platform-ci.yml", "scripts/ci/select-gate-by-paths.sh", "scripts/test/changed-gate.py", "scripts/test/module-gate.py", "common/*", "*/authorization/*", "*/backend/*"} {

@@ -144,13 +144,19 @@ func TestProductionOwnerCIRejectsMissingOrBlockedRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const ownerEnv = "id: production_owner\n        env:\n"
+	const ownerBefore = "          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}\n"
+	const ownerEvent = "          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}\n"
 	tests := []struct{ name, file, before, after string }{
 		{"missing job", "workflow", "  production-owner-registration:", "  removed-production-owner-registration:"},
 		{"upstream dependency", "workflow", "name: Production owner registration\n    needs: platform-build-scope", "name: Production owner registration\n    needs: platform-tests"},
 		{"disabled job", "workflow", "if: needs.platform-build-scope.outputs.production_owner == 'true'", "if: 'false'"},
 		{"wrong selector output", "workflow", "production_owner: ${{ steps.production_owner.outputs.run }}", "production_owner: ${{ steps.execution_online.outputs.run }}"},
 		{"skipped selector step", "workflow", "id: production_owner\n", "id: production_owner\n        if: 'false'\n"},
-		{"forced selection", "workflow", "id: production_owner\n        env:\n", "id: production_owner\n        env:\n          ADDP_CI_FORCE: true\n"},
+		{"forced selection", "workflow", ownerEnv, ownerEnv + "          ADDP_CI_FORCE: true\n"},
+		{"unconditional empty range", "workflow", ownerEnv + ownerBefore, ownerEnv + "          ADDP_CI_BEFORE: ${{ github.sha }}\n"},
+		{"image-only range missing", "workflow", ownerEnv + ownerBefore, ownerEnv + "          ADDP_CI_BEFORE: ${{ github.event.before }}\n"},
+		{"non-image event lost", "workflow", ownerEnv + ownerBefore + ownerEvent, ownerEnv + ownerBefore + "          ADDP_CI_EVENT: push\n"},
 		{"skipped gate step", "workflow", "run: make test-production-owner-registration", "if: 'false'\n        run: make test-production-owner-registration"},
 		{"removed execution", "workflow", "run: make test-production-owner-registration", "run: echo skipped"},
 		{"narrowed manifest selection", "workflow", "'*/authorization/*'", "'develop/authorization/*'"},
