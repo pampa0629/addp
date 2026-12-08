@@ -464,8 +464,10 @@ def validate_registration(repository: Path) -> list[str]:
         if re.search(r"(?m)^    (?:if|needs|continue-on-error):", consistency_job):
             errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
+        consistency_steps = [step for step in consistency_steps if "        id: image_control" not in step.splitlines()]
         full_scope = "        if: steps.changed-whitespace.outputs.scope == 'full'"
         full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
+        full_platform_scopes = {full_platform_scope, full_platform_scope + " && steps.image_control.outputs.only != 'true'"}
         external_format_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'"
         documentation_scope = "        if: steps.changed-whitespace.outputs.scope == 'documentation'"
         if (
@@ -503,12 +505,13 @@ def validate_registration(repository: Path) -> list[str]:
         if (
             len(checks_steps) != 1
             or consistency_steps.index(checks_steps[0]) <= 3
-            or re.findall(r"(?m)^        if:.*$", checks_steps[0]) != [full_platform_scope]
+            or not any(re.findall(r"(?m)^        if:.*$", checks_steps[0]) == [scope] for scope in full_platform_scopes)
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
         ):
             errors.append("Platform CI must run the remaining checks once after a successful preflight")
-        elif any(full_platform_scope not in step.splitlines() for step in consistency_steps[4:consistency_steps.index(checks_steps[0])]):
+        elif any(full_platform_scopes.isdisjoint(step.splitlines())
+                 for step in consistency_steps[4:consistency_steps.index(checks_steps[0])]):
             errors.append("Platform CI must restrict toolchain preparation to the full scope")
         install = re.search(r"(?m)^\s*sudo apt-get install[^\n]*\bripgrep\b[^\n]*$", consistency_job)
         format_steps = [step for step in consistency_steps if external_format_scope in step.splitlines()]
@@ -593,9 +596,12 @@ def validate_registration(repository: Path) -> list[str]:
             ("product build", product_job, "needs.platform-build-scope.outputs.images != ''"),
         ):
             header = job.partition("    steps:\n")[0]
+            allowed_conditions = [f"    if: {condition}"]
+            if label == "Go workspace":
+                allowed_conditions.append(allowed_conditions[0] + " && needs.platform-build-scope.outputs.image_control != 'true'")
             if (
                 "    needs: platform-build-scope" not in header.splitlines()
-                or re.findall(r"(?m)^    if:.*$", header) != [f"    if: {condition}"]
+                or re.findall(r"(?m)^    if:.*$", header) not in [[line] for line in allowed_conditions]
                 or re.search(r"(?m)^ +continue-on-error:", job)
             ):
                 errors.append(f"Platform CI {label} must depend on successful input selection before running")
