@@ -1918,6 +1918,14 @@
     }
   },
   "gridPreview": {
+    "rowAxis": "Row axis",
+    "columnAxis": "Column axis",
+    "palette": "Palette",
+    "sequential": "Sequential",
+    "diverging": "Centered on zero",
+    "opacity": "Color opacity",
+    "loadStateFailed": "Saved settings could not be loaded. Changes in this view will not be saved.",
+    "saveFailed": "Failed to save preview settings",
     "coordinateRoles": "Coordinate axes",
     "roles": {
       "longitude": "Longitude",

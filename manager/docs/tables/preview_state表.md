@@ -41,7 +41,7 @@
 | `item_fingerprint` | varchar(64) | 标准数据项指纹，与租户、用户组成唯一偏好身份 |
 | `locator` | text | 资源树或数据项回跳定位，不作为去重主键 |
 | `preferred_mode` | varchar | `basic_preview` / `map_quick_view` |
-| `view_state` | jsonb | 快显 / 预览交互状态。顶层按 `basic_preview` / `quick_view` 区分显示模式，模式内按 `map` / `scene_3d` / `table` 区分渲染域 |
+| `view_state` | jsonb | 快显 / 预览交互状态。顶层按 `basic_preview` / `quick_view` 区分显示模式，模式内按 `map` / `scene_3d` / `table` 等渲染域保存；基础预览的 `grid` 保存 NetCDF 变量、行列轴、层索引、窗口和配色。状态绑定源版本；每次恢复仍经普通内容读取授权，偏好中不存读数 |
 | `created_at` / `updated_at` | timestamp | 生命周期字段 |
 
 `can_use_quick_view`、`can_generate_vector_tile_cache`、`status`、`render_source`、`default_vector_tile_cache_id`、`unavailable_reason` 是快显能力 API 的动态响应字段，不是 `manager.preview_state` 表字段。

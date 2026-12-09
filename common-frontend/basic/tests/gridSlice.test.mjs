@@ -37,3 +37,13 @@ test('grid mode distinguishes native decoded measurements from raw storage', () 
   assert.equal(gridValueModeKey('unknown'), '')
   assert.equal(gridValueModeKey(undefined), '')
 })
+
+test('named slice validates the actual row, column and remaining dimension in source order', () => {
+  const dimensions = [{ name: '/depth', size: '2' }, { name: '/lat', size: '3' }, { name: '/lon', size: '4' }]
+  const variable = { name: '/v', dimensions, slice_supported: true }
+  const selection = { variable: '/v', axes: ['/depth', '/lon'], indices: [2], x: 1, y: 0, width: 3, height: 2 }
+  assert.ok(validateGridSelection(variable, selection))
+  for (const change of [{ indices: [3] }, { height: 3 }, { width: 4 }, { axes: ['/lon', '/lon'] }, { axes: ['/lat', '/missing'] }, { axes: [] }]) {
+    assert.equal(validateGridSelection(variable, { ...selection, ...change }), false)
+  }
+})
