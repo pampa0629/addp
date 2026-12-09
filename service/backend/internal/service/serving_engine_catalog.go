@@ -24,6 +24,7 @@ func NewServingEngineCatalog(system *commonClient.SystemServiceClient) *ServingE
 
 type ServingEngineOption struct {
 	ID               uint                        `json:"id"`
+	DelegationReady  *bool                       `json:"delegation_ready,omitempty"`
 	SourceEngineID   uint                        `json:"source_engine_id,omitempty"`
 	EngineType       string                      `json:"engine_type"`
 	Name             string                      `json:"name"`
@@ -86,11 +87,15 @@ func (s *ServingEngineCatalog) List(ctx context.Context, tenantID uint, serviceT
 				if engine == nil || engine.ID != option.ID || engine.TenantID == nil || *engine.TenantID != tenantID {
 					continue
 				}
-				sourceID, err := strconv.ParseUint(plugin.GetString(plugin.ConnectionInfo(engine.ConnectionInfo), "source_engine_id"), 10, 64)
+				info := plugin.ConnectionInfo(engine.ConnectionInfo)
+				sourceID, err := strconv.ParseUint(plugin.GetString(info, "source_engine_id"), 10, 64)
 				if err != nil || sourceID == 0 {
 					continue
 				}
 				option.SourceEngineID = uint(sourceID)
+				ready := option.ConnectionStatus == commonmodels.EngineConnectionOnline &&
+					plugin.GetString(info, "provision_user") != "" && plugin.GetString(info, "provision_password") != ""
+				option.DelegationReady = &ready
 			}
 			options = append(options, *option)
 		}

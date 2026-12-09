@@ -1,6 +1,9 @@
 {
   "service": {
     "map": {
+      "delegation": "Automatic read-only access",
+      "delegationReady": "Ready",
+      "delegationPending": "Administrator setup required",
       "search": "Search by service name, title or layer",
       "allStatuses": "All statuses",
       "detailTitle": "Map service details",
