@@ -64,6 +64,7 @@ jobs:
       gaussdb_provider: ${{ steps.gaussdb_provider.outputs.run }}
       oceanbase_provider: ${{ steps.oceanbase_provider.outputs.run }}
       common: ${{ steps.common.outputs.run }}
+      elasticsearch: ${{ steps.elasticsearch.outputs.run }}
       spark_table: ${{ steps.spark_table.outputs.run }}
       spark_federation: ${{ steps.spark_federation.outputs.run }}
       gateway: ${{ steps.gateway.outputs.run }}
@@ -295,6 +296,16 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-oceanbase --t2-inputs-only --runtime-engine-messages oceanbase
+
+      - name: Select Elasticsearch and distributed Spark inputs
+        id: elasticsearch
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-elasticsearch --t2-execution-inputs
 
       - name: Select Spark staged publication
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -2208,7 +2219,7 @@ jobs:
   common-elasticsearch:
     name: Elasticsearch 9.5.4 and distributed Spark contracts
     needs: selection
-    if: needs.selection.outputs.business == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.common == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.catalog == 'true' || needs.selection.outputs.asset == 'true'
+    if: needs.selection.outputs.elasticsearch == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
