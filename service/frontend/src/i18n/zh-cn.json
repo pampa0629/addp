@@ -9,6 +9,8 @@
       "detailTitle": "地图服务详情",
       "notFound": "未找到地图服务。",
       "source": "来源路径或表名",
+      "sourceEngineName": "数据引擎名称",
+      "sourceEngineId": "数据引擎 ID",
       "sourceItemId": "数据项 ID",
       "nameConflict": "服务名称已被使用，请使用其他名称。",
       "actionFailed": "{title} · {action}失败",

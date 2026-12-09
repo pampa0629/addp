@@ -9,6 +9,8 @@
       "detailTitle": "Map service details",
       "notFound": "Map service was not found.",
       "source": "Source path or table name",
+      "sourceEngineName": "Data engine name",
+      "sourceEngineId": "Data engine ID",
       "sourceItemId": "Data item ID",
       "nameConflict": "This service name is already in use. Choose a different name.",
       "actionFailed": "{title} · {action} failed",

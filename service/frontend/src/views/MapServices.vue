@@ -93,7 +93,9 @@
         <el-descriptions-item :label="t('service.map.name')">{{ detail.name }}</el-descriptions-item>
         <el-descriptions-item :label="t('service.map.status')">{{ t('service.map.' + mapStatus(detail)) }}</el-descriptions-item>
         <el-descriptions-item :label="t('service.tile.servingEngine')">{{ detailEngine?.name || detail.serving_engine_id }}</el-descriptions-item>
-        <el-descriptions-item v-if="detailSource" :label="t('service.map.source')">{{ detailSource }}</el-descriptions-item>
+        <el-descriptions-item v-if="detailSource?.engineId" :label="t('service.map.sourceEngineName')">{{ detailSource.engineName || '—' }}</el-descriptions-item>
+        <el-descriptions-item v-if="detailSource?.engineId" :label="t('service.map.sourceEngineId')">{{ detailSource.engineId }}</el-descriptions-item>
+        <el-descriptions-item v-if="detailSource?.path" :label="t('service.map.source')">{{ detailSource.path }}</el-descriptions-item>
         <el-descriptions-item :label="t('service.map.sourceItemId')">{{ detail.source_item_id }}</el-descriptions-item>
         <el-descriptions-item :label="t('service.map.object')">{{ detail.map_name }}</el-descriptions-item>
         <el-descriptions-item :label="t('service.map.address')">
@@ -115,7 +117,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ResourceTreePicker } from '@common-ui'
+import { listResourceTreeEngines, ResourceTreePicker } from '@common-ui'
 import { navigateServiceRoute } from '../utils/moduleNavigation'
 import { isNativeTableNode, isNativeTableVisibleNode } from '../utils/resourceSelection'
 import WmsPreview from '../components/WmsPreview.vue'
@@ -143,7 +145,7 @@ const filteredServices = computed(() => {
   )
 })
 const detail = computed(() => services.value.find(row => String(row.id) === route.params.id))
-const detailSource = ref('')
+const detailSource = ref(null)
 const publicationError = ref(null)
 const engines = ref([])
 const detailEngine = computed(() => engines.value.find(engine => engine.id === detail.value?.serving_engine_id))
@@ -198,7 +200,7 @@ function closeDetail(open) {
 }
 
 watch(detail, async (row, _, onCleanup) => {
-  detailSource.value = ''
+  detailSource.value = null
   if (!row) return
   let activeDetail = true
   onCleanup(() => { activeDetail = false })
@@ -207,10 +209,16 @@ watch(detail, async (row, _, onCleanup) => {
   }
   try {
     const item = await client.get('/meta/items/' + row.source_item_id)
-    if (activeDetail) detailSource.value = item.full_name || item.name || ''
+    if (!activeDetail) return
+    detailSource.value = { path: item.full_name || item.name, engineId: item.engine_id, engineName: '' }
   } catch {
     // The existing data-item ID remains visible when Meta withholds its path.
+    return
   }
+  const engineId = detailSource.value.engineId
+  if (!engineId) return
+  const sourceEngines = await listResourceTreeEngines('/api/v1/meta').catch(() => [])
+  if (activeDetail) detailSource.value.engineName = sourceEngines.find(engine => engine.id === engineId)?.name
 })
 
 async function openCreate() {
