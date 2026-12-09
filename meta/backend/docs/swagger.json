@@ -747,7 +747,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "按数据项 ID 获取元数据项详情 | Get metadata item detail by ID\nPG 用户查询按当前 metadata_read/read 权限过滤，仅返回身份与结构，不含样本、源数据统计或原始 attributes；不可见单项与不存在均返回 404；受控机器事实查询保留既有契约 | PG user queries enforce current metadata_read/read visibility and return identity and structure only, without samples, source statistics or raw attributes; hidden and absent single targets both return 404; guarded machine facts retain their contract\n可见 SMWU 的结构投影通过 attributes.format_info.smwu.map_names 返回地图名称，来源绑定仅供受控机器查询 | The visible SMWU structure exposes map names at attributes.format_info.smwu.map_names; source bindings are available only to guarded machine queries",
+                "description": "按数据项 ID 获取元数据项详情 | Get metadata item detail by ID\nPG 用户查询按当前 metadata_read/read 权限过滤，仅返回身份与结构，不含样本、源数据统计或原始 attributes；不可见单项与不存在均返回 404；受控机器事实查询保留既有契约 | PG user queries enforce current metadata_read/read visibility and return identity and structure only, without samples, source statistics or raw attributes; hidden and absent single targets both return 404; guarded machine facts retain their contract\n可见 SMWU 的结构投影通过 attributes.format_info.smwu.map_names 返回地图名称，来源绑定仅供受控机器查询 | The visible SMWU structure exposes map names at attributes.format_info.smwu.map_names; source bindings are available only to guarded machine queries\n用户读取可见数据项时附带同租户登记的引擎名称，名称不可用时省略 | User reads of visible items include the registered engine name in the current tenant when available",
                 "produces": [
                     "application/json"
                 ],
@@ -768,7 +768,7 @@
                     "200": {
                         "description": "数据项详情 | Item detail",
                         "schema": {
-                            "$ref": "#/definitions/github_com_addp_meta_internal_models.MetaItemLite"
+                            "$ref": "#/definitions/github_com_addp_meta_internal_models.MetaItemDetail"
                         }
                     },
                     "400": {
@@ -6076,6 +6076,58 @@
                 },
                 "item": {
                     "$ref": "#/definitions/github_com_addp_meta_internal_models.MetaItemLite"
+                }
+            }
+        },
+        "github_com_addp_meta_internal_models.MetaItemDetail": {
+            "type": "object",
+            "properties": {
+                "attributes": {
+                    "type": "object",
+                    "additionalProperties": true
+                },
+                "data_updated_at": {
+                    "type": "string"
+                },
+                "engine_id": {
+                    "type": "integer"
+                },
+                "engine_name": {
+                    "description": "当前租户登记的引擎名称 | Registered engine name in the current tenant",
+                    "type": "string"
+                },
+                "fingerprint": {
+                    "type": "string"
+                },
+                "full_name": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "item_type": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "integer"
+                },
+                "row_count": {
+                    "type": "integer"
+                },
+                "scanned_at": {
+                    "type": "string"
+                },
+                "scanned_depth": {
+                    "type": "string"
+                },
+                "size_bytes": {
+                    "type": "integer"
+                },
+                "tenant_id": {
+                    "type": "integer"
                 }
             }
         },

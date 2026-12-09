@@ -117,7 +117,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { listResourceTreeEngines, ResourceTreePicker } from '@common-ui'
+import { ResourceTreePicker } from '@common-ui'
 import { navigateServiceRoute } from '../utils/moduleNavigation'
 import { isNativeTableNode, isNativeTableVisibleNode } from '../utils/resourceSelection'
 import WmsPreview from '../components/WmsPreview.vue'
@@ -209,16 +209,12 @@ watch(detail, async (row, _, onCleanup) => {
   }
   try {
     const item = await client.get('/meta/items/' + row.source_item_id)
-    if (!activeDetail) return
-    detailSource.value = { path: item.full_name || item.name, engineId: item.engine_id, engineName: '' }
+    if (activeDetail) {
+      detailSource.value = { path: item.full_name || item.name, engineId: item.engine_id, engineName: item.engine_name }
+    }
   } catch {
     // The existing data-item ID remains visible when Meta withholds its path.
-    return
   }
-  const engineId = detailSource.value.engineId
-  if (!engineId) return
-  const sourceEngines = await listResourceTreeEngines('/api/v1/meta').catch(() => [])
-  if (activeDetail) detailSource.value.engineName = sourceEngines.find(engine => engine.id === engineId)?.name
 })
 
 async function openCreate() {
