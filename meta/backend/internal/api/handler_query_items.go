@@ -120,10 +120,11 @@ func (h *Handler) QueryItemByCatalogPath(c *gin.Context) {
 // @Description 按数据项 ID 获取元数据项详情 | Get metadata item detail by ID
 // @Description PG 用户查询按当前 metadata_read/read 权限过滤，仅返回身份与结构，不含样本、源数据统计或原始 attributes；不可见单项与不存在均返回 404；受控机器事实查询保留既有契约 | PG user queries enforce current metadata_read/read visibility and return identity and structure only, without samples, source statistics or raw attributes; hidden and absent single targets both return 404; guarded machine facts retain their contract
 // @Description 可见 SMWU 的结构投影通过 attributes.format_info.smwu.map_names 返回地图名称，来源绑定仅供受控机器查询 | The visible SMWU structure exposes map names at attributes.format_info.smwu.map_names; source bindings are available only to guarded machine queries
+// @Description 用户读取可见数据项时附带同租户登记的引擎名称，名称不可用时省略 | User reads of visible items include the registered engine name in the current tenant when available
 // @Tags Meta Query
 // @Produce json
 // @Param item_id path int true "数据项ID | Item ID"
-// @Success 200 {object} models.MetaItemLite "数据项详情 | Item detail"
+// @Success 200 {object} models.MetaItemDetail "数据项详情 | Item detail"
 // @Failure 400 {object} map[string]interface{} "请求参数错误 | Bad request"
 // @Failure 404 {object} map[string]interface{} "数据项不存在 | Item not found"
 // @Failure 500 {object} map[string]interface{} "结构事实查询失败 | Structure facts query failed"
@@ -155,7 +156,14 @@ func (h *Handler) GetItemByID(c *gin.Context) {
 		h.respondMetadataQueryError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, item)
+	detail := models.MetaItemDetail{MetaItemLite: *item}
+	if auth, ok := commonAuth.AuthContextFromGin(c); ok && auth.Principal.Type == "user" {
+		// Reuse the tenant engine lookup already used by the visibility check.
+		if engine, err := h.engineService.GetResourceByIDWithContext(c.Request.Context(), item.EngineID, tenantID); err == nil {
+			detail.EngineName = engine.Name
+		}
+	}
+	c.JSON(http.StatusOK, detail)
 }
 
 // GetItemAncestors 获取数据项祖先链

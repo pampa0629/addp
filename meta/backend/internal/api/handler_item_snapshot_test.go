@@ -79,6 +79,9 @@ func TestItemSnapshotReadSeparatesMissingAndDatabaseFailure(t *testing.T) {
 					t.Fatalf("queries=%d; failure must not continue candidates", queries)
 				}
 				if kind == "found" {
+					if strings.Contains(response.Body.String(), `"engine_name"`) {
+						t.Fatalf("machine snapshot contains a user display field: %s", response.Body)
+					}
 					var decoded commonmodels.MetaItem
 					if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
 						t.Fatal(err)
