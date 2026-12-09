@@ -17,6 +17,8 @@ services:
     # 如需使用本地镜像，设置环境变量: POSTGRES_IMAGE=addp-postgres-pgvector:latest
     image: ${POSTGRES_IMAGE:-pampa0629/addp-postgres:15-arm64}
     container_name: addp-postgres
+    # 由容器 init 回收脱离父进程的探针，避免 postmaster 将其退出判为服务进程崩溃。
+    init: true
     # 优化 PostgreSQL 内存配置，支持 MVT 瓦片生成
     command:
       - postgres
@@ -39,7 +41,7 @@ services:
       - addp-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}"]
       interval: 10s
       timeout: 5s
       retries: 5
