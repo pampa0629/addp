@@ -85,7 +85,7 @@ describe('independent read-grant command capture', () => {
     expect(JSON.parse(captured.payload)).not.toHaveProperty('scope')
     expect(() => captureIndependentGrant('2',{...whole,binding:{...whole.binding,scope:undefined}},form,candidates)).toThrow()
     expect(() => captureIndependentGrant('2',{...whole,binding:{...whole.binding,scope:{...scope,rule_version:2}}},form,candidates)).toThrow()
-    expect(zh.system.engine.sourceGrants.confirmWhole).toContain('以后新增')
+    expect(zh.system.engine.sourceGrants.confirmWhole).toContain('以后新增的专属组成成员')
     expect(en.system.engine.sourceGrants.confirmWhole).toContain('future')
   })
   it('labels production as its own authorization source in both locales', () => {

@@ -1266,7 +1266,7 @@
         "retry": "Retry original command",
         "partialFailure": "Some Grants were not issued; review each outcome. Existing Grants are not duplicated. Only unconfirmed original commands can be retried. To change validity, explicitly withdraw the current relation and obtain approval again.",
         "confirmBody": "Grant {recipient} {action} access to {target}. Validity: {expiry}. This is not a management delegation and does not grant export or write access.",
-        "confirmWhole": "{target}: covers all current and future tables and feature classes inside this FileGDB, excluding other directories and external references.",
+        "confirmWhole": "{target}: access covers the DataItem and its current and future constituent members. Independent DataItems and external references require their own authorization.",
         "confirmComposition": "Complete file composition of {target}: {files}. Authorization covers the whole DataItem, not separate texture or directory permissions.",
         "created": "Authorization issued. Access still requires the relevant function permission and current access conditions.",
         "historyRecovered": "Original issuance history recovered, without renewal or reissuance. Check its record status.",

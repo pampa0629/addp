@@ -638,6 +638,39 @@ async function grantDraft(page, action = '读取数据（含元数据）') {
   await page.getByRole('option', { name: '长期有效，直到撤销', exact: true }).click()
   await page.getByTestId('source-grant-reason').fill('Explicit read permission')
 }
+test('native dataset can issue one exact Grant for the complete DataItem', async ({ page }) => {
+  const name = 'railway_network_demo', fullName = `outdoor.${name}`
+  const target = { ...tablePath, segments: [...schemaPath.segments, { term: 'table', kind: 'table', name }] }
+  const fingerprint = createHash('sha256').update(`2:${fullName}`).digest('hex')
+  const { writes } = await fixture(page, { allowed: grantPermissions, identityRows: [
+    { engine_id: '2', name, full_name: fullName, item_type: 'table', item_fingerprint: fingerprint }
+  ] })
+  await page.route('**/authorization-facts', async route => {
+    expect(new URL(route.request().url()).pathname.split('/').at(-2)).toBe(fingerprint)
+    await route.fulfill({ json: {
+      schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 2, item_type: 'table',
+      full_name: fullName, item_fingerprint: fingerprint, basis_state: 'complete', boundary_hash: 'c'.repeat(64),
+      boundary: { layout: 'whole', scope: { format: 'native_dataset', rule_version: 1, root: target } }
+    } })
+  })
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  const tree = page.getByTestId('approval-resource-tree')
+  await expandSchema(tree)
+  await resourceOption(tree, name).click()
+  await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
+  await grantDraft(page)
+  await page.getByTestId('source-grant-confirm').click()
+  const confirmation = page.locator('.el-message-box')
+  await expect(confirmation).toContainText('当前和以后新增的专属组成成员')
+  await confirmation.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(page.getByTestId('engine-source-grants')).toContainText('访问授权已签发')
+  expect(writes).toHaveLength(1)
+  expect(writes[0].body).toMatchObject({ catalog_path: target, item_fingerprint: fingerprint,
+    expected_boundary_hash: 'c'.repeat(64), action: 'read' })
+  expect(writes[0].body).not.toHaveProperty('node_recursive')
+  expect(writes[0].body).not.toHaveProperty('scope')
+})
 test('Iceberg table grant binds the current UUID and preserves native namespace segments', async ({ page }) => {
   const parts = [['server',''], ['namespace','a.b'], ['namespace','team/data'], ['table','表']]
   const target = {...rootPath, segments:parts.map(([term,name]) => ({term,kind:term,name}))}
@@ -760,7 +793,7 @@ for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'],
   await grantDraft(page)
   await page.getByTestId('source-grant-confirm').click()
   const confirmation = page.locator('.el-message-box')
-  await expect(confirmation).toContainText(format === 'gdb' ? '当前及以后新增的子表／要素类' : '完整文件组成')
+  await expect(confirmation).toContainText(format === 'gdb' ? '当前和以后新增的专属组成成员' : '完整文件组成')
   await expect(confirmation).toContainText(`Models / model.${format}`)
   if (['stl', 'glb', 'fbx', 'kml', 'kmz'].includes(format)) {
     await expect(confirmation).not.toContainText('TEST.PNG')

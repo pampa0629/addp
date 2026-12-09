@@ -310,6 +310,53 @@ test('whole FileGDB keeps its root binding without freezing child membership', a
  await assert.rejects(readNativeApprovalFacts(root,async(...args)=>({...await read(...args),boundary:{layout:'whole',scope,native_target:root}})))
 })
 
+test('native dataset approval binds the whole DataItem at its exact table root', async () => {
+  const root = { engine_id: 21, version: 'catalog.path/v1', segments: [
+    { term: 'server', kind: 'server', name: '' },
+    { term: 'schema', kind: 'namespace', name: 'sdx' },
+    { term: 'table', kind: 'table', name: 'railway_network_demo' }
+  ] }
+  const facts = (_, fingerprint) => ({
+    schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 21, item_type: 'table',
+    full_name: 'sdx.railway_network_demo', item_fingerprint: fingerprint, basis_state: 'complete',
+    boundary_hash: 'c'.repeat(64), boundary: {
+      layout: 'whole', scope: { format: 'native_dataset', rule_version: 1, root: structuredClone(root) }
+    }
+  })
+  const binding = await observeNativeApprovalBinding(root, facts)
+  assert.deepEqual(binding.scope, facts().boundary.scope)
+  assert.equal(binding.native_target, undefined)
+  assert.deepEqual(approvedBoundaryFields(root, binding), {
+    item_fingerprint: binding.item_fingerprint, expected_boundary_hash: 'c'.repeat(64)
+  })
+  for (const change of [
+    f => { f.boundary.layout = 'single' },
+    f => { f.boundary.native_target = root },
+    f => { f.boundary.scope.rule_version = 2 },
+    f => { f.boundary.scope.root.engine_id = 22 },
+    f => { f.boundary.scope.root.segments[2].name += '_node' },
+    f => { f.boundary.scope.children = ['railway_network_demo_node'] },
+    f => { f.full_name += '_node' },
+    f => { f.item_type = 'file' }
+  ]) {
+    await assert.rejects(observeNativeApprovalBinding(root, (...args) => {
+      const changed = facts(...args)
+      change(changed)
+      return changed
+    }), /invalidDataItemBoundary/)
+  }
+  for (const change of [
+    path => { path.segments[1].term = 'database' },
+    path => { path.segments[2].kind = 'view' }
+  ]) {
+    const invalid = structuredClone(root)
+    change(invalid)
+    assert.throws(() => approvedBoundaryFields(invalid, {
+      ...binding, scope: { ...binding.scope, root: invalid }
+    }), /invalidDataItemBoundary/)
+  }
+})
+
 test('ENVI approval requires a complete same-directory raster/header pair', async () => {
  for (const target of [filePath(' 原名 %.img'),objectPath(' 原名 %.dat')]) {
   const fullName=target.segments.slice(1).map(v=>v.name).join('/')
