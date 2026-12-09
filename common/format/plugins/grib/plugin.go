@@ -95,7 +95,7 @@ func (b *bound) ReadGridSlice(ctx context.Context, version string, selection for
 	if ordinalErr != nil || ordinal < 1 || ordinal > 128 || selection.Variable != "message-"+strconv.Itoa(ordinal) {
 		return nil, format.ErrGridSliceSelection
 	}
-	if !format.ValidContainerSourceVersion(version) || selection.Validate() != nil || len(selection.Indices) != 0 {
+	if !format.ValidContainerSourceVersion(version) || selection.Validate() != nil || len(selection.Indices) != 0 || selection.Axes != nil {
 		return nil, format.ErrGridSliceSelection
 	}
 	payload, err := b.source.Invoke(ctx, "read_slice", map[string]interface{}{"source_version": version, "selection": selection})

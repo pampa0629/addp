@@ -1918,6 +1918,14 @@
     }
   },
   "gridPreview": {
+    "rowAxis": "行坐标轴",
+    "columnAxis": "列坐标轴",
+    "palette": "配色",
+    "sequential": "单色渐变",
+    "diverging": "以零为中心",
+    "opacity": "着色不透明度",
+    "loadStateFailed": "上次的设置读取失败，本次调整仅在当前页面生效。",
+    "saveFailed": "预览设置保存失败",
     "coordinateRoles": "坐标轴",
     "roles": {
       "longitude": "经度",

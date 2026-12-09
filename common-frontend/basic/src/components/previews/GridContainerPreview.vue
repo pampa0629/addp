@@ -15,14 +15,31 @@
     </template>
     <template #child-preview="{ child }">
       <template v-if="child.native?.slice_supported">
-        <el-form class="grid-controls" inline @submit.prevent="read">
-          <el-form-item v-for="(dimension, index) in child.native.dimensions.slice(0, -2)" :key="dimension.name" :label="dimension.name">
-            <el-input-number v-model="indices[index]" :min="0" :max="indexLimit(dimension.size)" :precision="0" :aria-label="dimension.name" />
+        <el-form class="grid-controls" inline @submit.prevent="read()">
+          <template v-if="sourceVersion && canNameAxes">
+            <el-form-item v-for="(axis, side) in axes" :key="side" :label="t(side ? 'gridPreview.columnAxis' : 'gridPreview.rowAxis')">
+              <select :aria-label="t(side ? 'gridPreview.columnAxis' : 'gridPreview.rowAxis')" :value="axis" @change="changeAxis(side, $event.target.value)">
+                <option v-for="dim in child.native.dimensions" :key="dim.name" :value="dim.name">{{ dim.name }}</option>
+              </select>
+            </el-form-item>
+          </template>
+          <el-form-item v-for="(dimension, index) in plane.fixed" :key="dimension.name" :label="dimension.name">
+            <el-input-number v-model="indices[index]" :min="0" :max="indexLimit(dimension.size)" :precision="0" @change="save()" :aria-label="dimension.name" />
           </el-form-item>
           <el-form-item v-for="key in ['x', 'y', 'width', 'height']" :key="key" :label="t(`gridPreview.${key}`)">
-            <el-input-number v-model="window[key]" :min="key === 'x' || key === 'y' ? 0 : 1" :precision="0" :aria-label="t(`gridPreview.${key}`)" />
+            <el-input-number v-model="window[key]" :min="key === 'x' || key === 'y' ? 0 : 1" :precision="0" @change="save()" :aria-label="t(`gridPreview.${key}`)" />
           </el-form-item>
-          <el-button type="primary" :disabled="!selectionValid" :loading="loading" data-testid="read-grid-slice" @click="read">{{ t('gridPreview.read') }}</el-button>
+          <template v-if="sourceVersion">
+            <el-form-item :label="t('gridPreview.palette')">
+              <select v-model="palette" :aria-label="t('gridPreview.palette')" @change="save()">
+                <option value="sequential">{{ t('gridPreview.sequential') }}</option><option value="diverging">{{ t('gridPreview.diverging') }}</option>
+              </select>
+            </el-form-item>
+            <el-form-item :label="t('gridPreview.opacity')">
+              <input v-model.number="opacity" type="range" min="0" max="100" :aria-label="t('gridPreview.opacity')" @change="save()" /> {{ opacity }}%
+            </el-form-item>
+          </template>
+          <el-button type="primary" :disabled="!selectionValid" :loading="loading" data-testid="read-grid-slice" @click="read()">{{ t('gridPreview.read') }}</el-button>
         </el-form>
         <el-alert :title="t(`gridPreview.${valueModeKey}`)" type="info" :closable="false" show-icon />
         <el-alert v-if="error" :title="error" type="error" :closable="false" role="alert" />
@@ -48,8 +65,12 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ContainerPreview from './ContainerPreview.vue'
-import { gridColorValues, gridWindowLimit, gridValueModeKey, validateGridSelection } from '../../utils/gridSlice.js'
-const props = defineProps({ variables: { type: Array, required: true }, loadSlice: { type: Function, required: true } })
+import { gridColorValues, gridWindowLimit, gridValueModeKey, sliceDimensions, validateGridSelection } from '../../utils/gridSlice.js'
+const props = defineProps({ variables: { type: Array, required: true }, loadSlice: { type: Function, required: true }, sourceVersion: String, viewState: Object })
+const emit = defineEmits(['view-state-change'])
+const axes = ref([])
+const palette = ref('sequential')
+const opacity = ref(100)
 const { t } = useI18n()
 const selectedName = ref('')
 const indices = ref([])
@@ -61,22 +82,62 @@ let request = null
 let sequence = 0
 const children = computed(() => props.variables.map(variable => ({ key: variable.name, name: variable.name, native: variable })))
 const variable = computed(() => props.variables.find(item => item.name === selectedName.value))
-const selection = computed(() => ({ variable: selectedName.value, indices: [...indices.value], ...window }))
+const dimensions = computed(() => variable.value?.dimensions || [])
+const canNameAxes = computed(() => dimensions.value.length >= 2 && new Set(dimensions.value.map(d => d.name)).size === dimensions.value.length)
+const namedAxes = computed(() => props.sourceVersion && canNameAxes.value && axes.value.length === 2 ? axes.value : undefined)
+const plane = computed(() => sliceDimensions(dimensions.value, namedAxes.value) || sliceDimensions(dimensions.value))
+const selection = computed(() => ({ variable: selectedName.value, indices: [...indices.value], ...(namedAxes.value && { axes: [...namedAxes.value] }), ...window }))
 const valueModeKey = computed(() => gridValueModeKey(variable.value?.value_mode))
 const selectionValid = computed(() => Boolean(valueModeKey.value) && validateGridSelection(variable.value, selection.value))
 const indexLimit = size => Number(BigInt(size) - 1n > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : BigInt(size) - 1n)
 function clear() { sequence++; request?.abort(); slice.value = null; error.value = ''; loading.value = false }
-function reset() {
+function resetWindow() {
   clear()
-  const dims = variable.value?.dimensions || []
-  indices.value = dims.slice(0, -2).map(() => 0)
-  Object.assign(window, { x: 0, y: 0, width: Math.min(64, gridWindowLimit(dims.at(-1)?.size)), height: Math.min(64, gridWindowLimit(dims.at(-2)?.size)) })
+  indices.value = plane.value.fixed.map(() => 0)
+  Object.assign(window, { x: 0, y: 0, width: Math.min(64, gridWindowLimit(plane.value.column?.size)), height: Math.min(64, gridWindowLimit(plane.value.row?.size)) })
 }
-function selectVariable(child) { selectedName.value = child.name; reset() }
-watch(() => props.variables, () => { selectedName.value = (props.variables.find(v => v.preview) || props.variables.find(v => v.slice_supported) || props.variables[0])?.name || ''; reset() }, { immediate: true })
+function selectVariable(child, persist = true) {
+  selectedName.value = child.name
+  const profile = variable.value?.preview
+  const horizontal = ['geographic_map', 'mantle_sections'].includes(profile?.view)
+  axes.value = horizontal
+    ? ['latitude', 'longitude'].map(role => dimensions.value[profile.axis_roles.indexOf(role)].name)
+    : dimensions.value.slice(-2).map(d => d.name)
+  resetWindow()
+  if (persist) save()
+}
+function changeAxis(side, name) {
+  const next = [...axes.value]
+  if (next[1 - side] === name) next[1 - side] = next[side]
+  next[side] = name
+  axes.value = next
+  resetWindow()
+  save()
+}
+function save() {
+  if (props.sourceVersion && selectionValid.value) emit('view-state-change', {
+    source_version: props.sourceVersion, selection: selection.value, palette: palette.value, opacity: opacity.value, show_slice: Boolean(slice.value)
+  })
+}
+watch(() => props.variables, () => {
+  const state = props.viewState
+  const candidate = props.variables.find(v => v.name === state?.selection?.variable)
+  const restore = props.sourceVersion && props.sourceVersion === state?.source_version && validateGridSelection(candidate, state?.selection)
+  const initial = (restore && candidate) || props.variables.find(v => v.preview) || props.variables.find(v => v.slice_supported) || props.variables[0]
+  selectVariable({ name: initial?.name || '' }, false)
+  palette.value = restore && state.palette === 'diverging' ? 'diverging' : 'sequential'
+  opacity.value = restore && Number.isInteger(state.opacity) && state.opacity >= 0 && state.opacity <= 100 ? state.opacity : 100
+  if (restore) {
+    const { axes: savedAxes, indices: fixed, x, y, width, height } = state.selection
+    if (savedAxes) axes.value = [...savedAxes]
+    indices.value = [...fixed]
+    Object.assign(window, { x, y, width, height })
+    if (state.show_slice === true) read(true)
+  }
+}, { immediate: true })
 // Any changed selection invalidates the visible old slice, including during I/O.
 watch(selection, clear, { flush: 'sync' })
-async function read() {
+async function read(restoring = false) {
   if (!selectionValid.value) return
   clear(); const current = sequence; request = new AbortController(); loading.value = true
   try {
@@ -84,6 +145,7 @@ async function read() {
     if (current === sequence) {
       if (result.value_mode !== variable.value?.value_mode) throw new Error(t('gridPreview.failed'))
       slice.value = result
+      if (!restoring) save()
     }
   } catch (failure) {
     if (current === sequence && !request.signal.aborted) error.value = failure?.response?.data?.error || failure?.message || t('gridPreview.failed')
@@ -95,7 +157,11 @@ function cellStyle(text, valid) {
   if (!valid || !gridColorValues([[text]], [[true]]).length || !colorValues.value.length) return {}
   const [low, high] = colorRange.value
   const percent = high === low || !Number.isFinite(high - low) ? 20 : 10 + Math.round((Number(text) - low) / (high - low) * 60)
-  return { background: `color-mix(in srgb, var(--el-color-primary) ${percent}%, var(--el-bg-color))` }
+  const value = Number(text)
+  const diverging = palette.value === 'diverging'
+  const color = diverging && value > 0 ? 'var(--el-color-danger)' : 'var(--el-color-primary)'
+  const strength = diverging ? Math.abs(value) / (Math.max(Math.abs(low), Math.abs(high)) || 1) * 70 : percent
+  return { background: `color-mix(in srgb, ${color} ${strength * opacity.value / 100}%, var(--el-bg-color))` }
 }
 onBeforeUnmount(clear)
 </script>

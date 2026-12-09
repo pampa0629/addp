@@ -1,7 +1,16 @@
 import request from './client'
+import { useAuthStore } from '../store/auth'
+
+// Preserve edit order when the panel changes or reopens during a write.
+const pendingViews = new Map()
+function viewKey(locator) {
+  const auth = useAuthStore()
+  return JSON.stringify([auth.authContext?.context?.tenant_id, auth.user?.id, locator])
+}
 
 export const quickViewAPI = {
-  getPreviewStateByLocator(locator) {
+  async getPreviewStateByLocator(locator) {
+    await pendingViews.get(viewKey(locator))
     return request.get('/manager/preview-state', { params: { locator } })
   },
 
@@ -24,10 +33,15 @@ export const quickViewAPI = {
   },
 
   updateViewStateByLocator(locator, viewState) {
-    return request.patch(
-      '/manager/preview-state/view-state',
-      { locator, view_state: viewState || {} }
-    )
+    const key = viewKey(locator)
+    const write = () => key === viewKey(locator) && request.patch('/manager/preview-state/view-state', { locator, view_state: viewState || {} })
+    const prior = pendingViews.get(key)
+    const result = prior ? prior.then(write) : write()
+    const done = result.then(() => {}, () => {}).finally(() => {
+      if (pendingViews.get(key) === done) pendingViews.delete(key)
+    })
+    pendingViews.set(key, done)
+    return result
   },
 
   listOptimizationTasks(params = {}) {

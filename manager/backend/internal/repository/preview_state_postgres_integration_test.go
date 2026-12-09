@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -150,6 +151,26 @@ func TestIntegrationPostgresManagerPreviewStateIndependentWrites(t *testing.T) {
 	state, err = repo.GetByIdentity(t.Context(), 7, 31, "default-quick")
 	if err != nil || state.PreferredMode != models.PreviewModeBasicPreview || len(state.ViewState) != 1 || !state.CreatedAt.Equal(createdAt) || state.Locator != "addp://updated-locator" {
 		t.Fatalf("independent fields changed: %#v %v", state, err)
+	}
+
+	// Reopening the same NetCDF item must restore each principal's exact plane.
+	type principal struct{ tenant, user uint }
+	preferences := map[principal]commonModels.JSONMap{}
+	for i, who := range []principal{{7, 31}, {7, 32}, {8, 31}} {
+		prefs := commonModels.JSONMap{"basic_preview": map[string]any{"grid": map[string]any{
+			"source_version": "version-1", "selection": map[string]any{"axes": []any{"/depth", "/lon"}, "indices": []any{float64(i)}},
+		}}}
+		preferences[who] = prefs
+		token := CleanupTargetToken{Key: CleanupTargetKey{TenantID: who.tenant, Kind: CleanupTargetPreviewState, Identity: "netcdf"}}
+		if err := repo.UpdateViewState(t.Context(), token, who.tenant, who.user, "netcdf", "addp://netcdf", models.PreviewModeBasicPreview, prefs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for who, expected := range preferences {
+		state, err := repo.GetByIdentity(t.Context(), who.tenant, who.user, "netcdf")
+		if err != nil || !reflect.DeepEqual(state.ViewState, expected) {
+			t.Fatalf("NetCDF preference for %v: %#v, %v", who, state, err)
+		}
 	}
 
 	// Either request may insert first; the explicit mode and view must both survive.
