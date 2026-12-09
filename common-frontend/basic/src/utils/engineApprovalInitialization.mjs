@@ -20,7 +20,7 @@ export function approvedBoundaryFields(target, binding) {
     return { item_fingerprint: binding.item_fingerprint, expected_boundary_hash: binding.boundary_hash }
   }
   const file = ['file', 'object'].includes(target?.segments?.at(-1)?.term)
-  const whole = ['directory', 'bucket', 'prefix'].includes(target?.segments?.at(-1)?.term)
+  const whole = binding?.scope?.format === 'native_dataset' || ['directory', 'bucket', 'prefix'].includes(target?.segments?.at(-1)?.term)
   const nativeObject = target?.segments?.at(-1)?.term === 'object' && binding?.native_target !== undefined
   const composedFile = file && !nativeObject
   const path = whole ? wholeScopeRoot(binding?.scope) : composedFile ? fileCompositionPrimary(binding?.file_composition) : binding?.native_target
@@ -80,6 +80,11 @@ function modelPath(path) {
 function wholeScopeRoot(scope) {
   if (!scope || Object.keys(scope).sort().join(',') !== 'format,root,rule_version' || scope.rule_version !== 1) return boundaryError()
   const root = scope.root, last = root?.segments?.at(-1)
+  if (scope.format === 'native_dataset') {
+    if (!metadataPath(root) || root.segments.length !== 3 || root.segments[0].term !== 'server' ||
+        root.segments[1].term !== 'schema' || last.term !== 'table' || last.kind !== 'table') return boundaryError()
+    return root
+  }
   if (scope.format === 'parquet') {
     if (!last || last.kind !== last.term || !['bucket', 'prefix'].includes(last.term)) return boundaryError()
     const segments = last.term === 'bucket'
@@ -177,6 +182,9 @@ export async function readNativeApprovalFacts(target, readFacts) {
     return Object.freeze({state:'complete',binding:freeze(binding)})
   }
   const composition = facts.boundary?.file_composition
+  const nativeDataset = facts.boundary?.scope?.format === 'native_dataset'
+  if (nativeDataset && (Object.keys(facts.boundary).sort().join(',') !== 'layout,scope' || facts.boundary.layout !== 'whole' ||
+      String(facts.engine_id) !== target.engine_id || facts.item_type !== 'table' || facts.full_name !== name)) return boundaryError()
   const nativeObject = target.segments.at(-1)?.term === 'object' && facts.boundary?.native_target !== undefined
   if (nativeObject && (Object.keys(facts.boundary).sort().join(',') !== 'layout,native_target' || facts.full_name !== name || facts.boundary.layout !== 'single')) throw new Error('invalidDataItemBoundary')
   const fileLayout = composition?.format === 'tiff' ? composition.source_layout : ['gltf', 'envi', 'udb'].includes(composition?.format) ? 'multi' : 'single'
@@ -185,7 +193,7 @@ export async function readNativeApprovalFacts(target, readFacts) {
   if (whole && (String(facts.engine_id) !== target.engine_id || facts.item_type !== 'file' || facts.full_name !== name || facts.boundary?.layout !== 'whole' || facts.boundary?.native_target !== undefined || facts.boundary?.file_composition !== undefined)) throw new Error('invalidDataItemBoundary')
   const binding = { item_fingerprint: facts.item_fingerprint, boundary_hash: facts.boundary_hash,
     ...(iceberg ? {table_uuid: facts.table_uuid} : {}),
-    ...(whole ? {scope: structuredClone(facts.boundary?.scope)} : file && !nativeObject ? { file_composition: structuredClone(facts.boundary?.file_composition) } : { native_target: structuredClone(facts.boundary?.native_target) }) }
+    ...(whole || nativeDataset ? {scope: structuredClone(facts.boundary?.scope)} : file && !nativeObject ? { file_composition: structuredClone(facts.boundary?.file_composition) } : { native_target: structuredClone(facts.boundary?.native_target) }) }
   approvedBoundaryFields(target, binding)
   return Object.freeze({ state: 'complete', binding: freeze(binding) })
 }
