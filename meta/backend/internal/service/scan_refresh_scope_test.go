@@ -122,11 +122,33 @@ func TestManualMinIOExplicitSelectorsRequestManagedScope(t *testing.T) {
 			}
 		})
 	}
+	t.Run("directory node", func(t *testing.T) {
+		request := models.ScanRequest{EngineID: 9, NodeID: 12}
+		resolved := scanflow.Scope{Source: "meta", Mode: scanflow.ModeNode, CatalogPaths: []string{"business/las/"}}
+		before := calls
+		if observed, err := service.prepareManualRefreshScope(ctx, run, resource, &request, resolved); err != nil || observed == nil || calls != before+1 {
+			t.Fatalf("directory scope=%+v error=%v calls=%d", observed, err, calls-before)
+		}
+		root := resolved
+		root.CatalogPaths = nil
+		if observed, err := service.prepareManualRefreshScope(ctx, run, resource, &request, root); !errors.Is(err, commonapi.ErrBadRequest) || observed != nil || calls != before+1 {
+			t.Fatalf("root scope=%+v error=%v calls=%d", observed, err, calls-before)
+		}
+		// An explicit path cannot turn the node refresh into a sibling scan.
+		request.CatalogPaths = []string{"business/las-sibling/"}
+		resolved.CatalogPaths = append(resolved.CatalogPaths, request.CatalogPaths...)
+		if observed, err := service.prepareManualRefreshScope(ctx, run, resource, &request, resolved); !errors.Is(err, commonapi.ErrBadRequest) || observed != nil || calls != before+1 {
+			t.Fatalf("mixed scope=%+v error=%v calls=%d", observed, err, calls-before)
+		}
+	})
 	targets := []string{"addp://engine/9/path/business/las/well.las?type=object"}
 	service.SetMetadataRefreshScopeClient(refreshScopeClientFunc(func(context.Context, string, authorization.MetadataRefreshQuery) (*authorization.MetadataRefreshScope, error) {
 		return nil, commonapi.ErrForbidden
 	}))
 	if observed, err := service.prepareManualRefreshScope(ctx, run, resource, &models.ScanRequest{EngineID: 9, Targets: targets}, scanflow.Scope{Source: "meta", Targets: targets}); !errors.Is(err, commonapi.ErrForbidden) || observed != nil {
 		t.Fatalf("denied picker scope=%+v error=%v", observed, err)
+	}
+	if observed, err := service.prepareManualRefreshScope(ctx, run, resource, &models.ScanRequest{EngineID: 9, NodeID: 12}, scanflow.Scope{Source: "meta", Mode: scanflow.ModeNode, CatalogPaths: []string{"business/las/"}}); !errors.Is(err, commonapi.ErrForbidden) || observed != nil {
+		t.Fatalf("denied directory scope=%+v error=%v", observed, err)
 	}
 }
