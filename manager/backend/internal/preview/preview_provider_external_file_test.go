@@ -1,0 +1,148 @@
+package preview
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"sync/atomic"
+	"testing"
+
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/format"
+	"github.com/addp/common/format/external"
+	commonModels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
+	"github.com/addp/manager/internal/models"
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/ipc"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+)
+
+func TestExternalObjectTableUsesFilePreview(t *testing.T) {
+	attrs := externalPreviewTestAttributes("LAS")
+	req := &PreviewResolverRequest{
+		Engine: &commonModels.Engine{EngineType: "minio"}, ItemType: "object",
+		Locator:  &resourcetree.ResourceLocator{Type: resourcetree.TypeObject},
+		Metadata: &commonModels.MetaNode{Attributes: attrs},
+	}
+	providerReq := &PreviewRequest{Table: "well.las", Attributes: attrs}
+	if got := providerNamesForMeta(req, providerReq); !reflect.DeepEqual(got, []string{"builtin:file-table"}) {
+		t.Fatalf("external table preview routes = %v", got)
+	}
+	req.Engine.EngineType = "s3"
+	if got := providerNamesForMeta(req, providerReq); len(got) != 0 {
+		t.Fatalf("unsupported external table routed to %v", got)
+	}
+}
+
+func TestExternalObjectTablePreview(t *testing.T) {
+	const source = "verified LAS file contents"
+	schema := arrow.NewSchema([]arrow.Field{{Name: "DEPT", Type: arrow.PrimitiveTypes.Float64, Nullable: true}}, nil)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != source {
+			t.Errorf("host received %q, %v", body, err)
+		}
+		switch r.URL.Path {
+		case "/inspect":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"table":{"row_count":3,"fields":[{"name":"DEPT","type":"double","nullable":true}]},"format_info":{}}`)
+		case "/read":
+			if r.URL.Query().Get("offset") != "2" || r.URL.Query().Get("limit") != "2" {
+				t.Errorf("wrong page request: %s", r.URL.RawQuery)
+			}
+			w.Header().Set("Content-Type", "application/vnd.apache.arrow.stream")
+			builder := array.NewRecordBuilder(memory.DefaultAllocator, schema)
+			defer builder.Release()
+			builder.Field(0).(*array.Float64Builder).AppendNull()
+			record := builder.NewRecordBatch()
+			defer record.Release()
+			writer := ipc.NewWriter(w, ipc.WithSchema(schema))
+			if err := writer.Write(record); err != nil {
+				t.Error(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Errorf("unexpected host call %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client, err := external.NewTableClient(server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []struct {
+		name      string
+		body      string
+		denyAt    int
+		wantErr   error
+		wantCalls int32
+	}{
+		{"tail page preserves null and exact total", source, 0, nil, 2},
+		{"no grant never opens the source", source, 1, ErrSourceAuthorizationRequired, 0},
+		{"changed bytes never reach host", source + "!", 0, ErrPreviewSourceRefreshRequired, 0},
+		{"revoked before send", source, 2, ErrSourceAuthorizationRequired, 0},
+		{"revoked before batch delivery", source, 4, ErrSourceAuthorizationRequired, 2},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			calls.Store(0)
+			tenant := uint(7)
+			target := plugin.ObjectItemPath(12, "samples", "well.las")
+			store := &recordingContentPlugin{engineType: "minio", content: []byte(scenario.body)}
+			checks := 0
+			req := &PreviewRequest{Engine: &models.Engine{ID: 12, EngineType: "minio"}, EnginePlugin: store,
+				TenantID: &tenant, ProviderPath: target, PhysicalPath: "samples/well.las", Locator: "sample", ScannedDepth: "deep",
+				Page: 2, PageSize: 2, Attributes: externalPreviewTestAttributes(source),
+			}
+			req.externalTable = func(context.Context) (*external.TableClient, format.ExternalTableRelease, error) {
+				return client, format.ExternalTableRelease{Descriptor: format.FormatDescriptor{ID: "test.external-table", Version: "2"}}, nil
+			}
+			req.CheckNativeTableRead = func(_ context.Context, got plugin.EngineCatalogPath) error {
+				if !reflect.DeepEqual(target, got) {
+					t.Fatalf("authorization checked a different target: %v", got)
+				}
+				checks++
+				if checks == scenario.denyAt {
+					return ErrSourceAuthorizationRequired
+				}
+				return nil
+			}
+			page, err := NewFileTablePreviewProvider().Preview(t.Context(), req)
+			if !errors.Is(err, scenario.wantErr) || calls.Load() != scenario.wantCalls {
+				t.Fatalf("preview err=%v, host calls=%d", err, calls.Load())
+			}
+			if scenario.wantErr != nil {
+				if page != nil || (scenario.denyAt == 1 && store.openedPath.EngineID != 0) {
+					t.Fatalf("denied preview opened the source or returned a page: %+v", page)
+				}
+				return
+			}
+			if page == nil || !reflect.DeepEqual(page.Total, models.ExactPreviewTotal(3)) || page.HasMore ||
+				!reflect.DeepEqual(page.Rows, []map[string]interface{}{{"DEPT": nil}}) {
+				t.Fatalf("unexpected last page: %+v", page)
+			}
+		})
+	}
+}
+
+func externalPreviewTestAttributes(source string) map[string]interface{} {
+	return map[string]interface{}{
+		"item": map[string]interface{}{
+			"format": "test_external_table", "data_type": "table", "layout": "single",
+			"format_plugin": map[string]interface{}{"id": "test.external-table", "version": "1"},
+		},
+		"storage": map[string]interface{}{"content_hash": fmt.Sprintf("%x", sha256.Sum256([]byte(source))),
+			"content_hash_algorithm": "sha256", "total_size": len(source)},
+	}
+}
