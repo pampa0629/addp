@@ -425,8 +425,11 @@ func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic stri
 		}
 		name := layer.Load().(string)
 		if r.Method == http.MethodPut && created.Load() && r.URL.Path == collection+"/"+name+".json" {
-			var body map[string]map[string]string
-			if json.NewDecoder(r.Body).Decode(&body) != nil || len(body["featureType"]) != 1 || body["featureType"]["cqlFilter"] != "INCLUDE" || public.Load() || activated.Swap(true) {
+			var body map[string]map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["featureType"]["cqlFilter"] != "INCLUDE" ||
+				r.URL.Query().Get("recalculate") != "nativebbox,latlonbbox" ||
+				body["featureType"]["nativeName"] != "test_points" || body["featureType"]["srs"] != "EPSG:4326" ||
+				public.Load() || activated.Swap(true) {
 				t.Error("unexpected activation")
 			}
 			return
@@ -467,18 +470,26 @@ func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic stri
 			if activated.Load() {
 				filter = "INCLUDE"
 			}
-			fmt.Fprintf(w, `{"featureType":{"enabled":true,"name":%q,"nativeName":%q,"abstract":%q,"cqlFilter":%q,"store":{"name":"managed:store"},"namespace":{"name":"managed"}}}`, name, native, "ADDP "+name, filter)
+			fmt.Fprintf(w, `{"featureType":{"enabled":true,"name":%q,"nativeName":%q,"abstract":%q,"srs":"EPSG:4326","projectionPolicy":"FORCE_DECLARED","cqlFilter":%q,"store":{"name":"managed:store"},"namespace":{"name":"managed"}}}`, name, native, "ADDP "+name, filter)
 		case "/geoserver/wms":
 			values := r.URL.Query()
 			switch values.Get("REQUEST") {
 			case "GetCapabilities":
-				fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><SRS>EPSG:4326</SRS><Layer><Name>managed:other</Name></Layer><Layer><Name>managed:%s</Name>%s<BoundingBox SRS="EPSG:4326" %s/></Layer></Layer></Capability></WMT_MS_Capabilities>`, name, geographic, bounds)
+				layerBounds, layerGeographic := bounds, geographic
+				if !nativeLayer && !activated.Load() {
+					layerBounds = `minx="0" miny="0" maxx="1" maxy="1"`
+					layerGeographic = ""
+				}
+				fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><SRS>EPSG:4326</SRS><Layer><Name>managed:other</Name></Layer><Layer><Name>managed:%s</Name>%s<BoundingBox SRS="EPSG:4326" %s/></Layer></Layer></Capability></WMT_MS_Capabilities>`, name, layerGeographic, layerBounds)
 			case "GetMap":
 				if values.Get("LAYERS") != "managed:"+name {
 					t.Error("GetMap requested a layer outside its managed binding")
 				}
 				w.Header().Set("Content-Type", "image/png")
 				if values.Get("WIDTH") == "64" && values.Get("HEIGHT") == "64" {
+					if values.Get("BBOX") != "114,38,119,42" {
+						t.Error("authenticated publication probe did not use the active layer's extent")
+					}
 					_ = png.Encode(w, image.NewRGBA(image.Rect(0, 0, 64, 64)))
 				} else {
 					w.Write(raster)
