@@ -3549,3 +3549,12 @@ func assertNoActions(t *testing.T, actions []string, unexpected ...string) {
 		}
 	}
 }
+
+func TestNetCDFPreferenceBelongsToBasicPreview(t *testing.T) {
+	grid := commonModels.JSONMap{"source_version": "v1", "opacity": 80}
+	mode := commonModels.JSONMap{"grid": grid, "map": commonModels.JSONMap{"zoom": 9}}
+	result := normalizePreviewViewStatePayload(commonModels.JSONMap{"basic_preview": mode, "quick_view": mode})
+	if !reflect.DeepEqual(jsonObjectMap(result["basic_preview"])["grid"], grid) || jsonObjectMap(result["quick_view"])["grid"] != nil || jsonObjectMap(result["quick_view"])["map"] == nil {
+		t.Fatalf("unexpected render domains: %#v", result)
+	}
+}

@@ -895,6 +895,10 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("opengauss_provider", "--module common --t2-gate common-opengauss --t2-inputs-only --runtime-engine-messages opengauss", "common-opengauss"),
             ("elasticsearch", "--module common --t2-gate common-elasticsearch --t2-execution-inputs", "common-elasticsearch"),
             ("hdfs", "--module common --t2-gate common-hdfs --t2-execution-inputs", "common-hdfs"),
+            ("ftp", "--module common --t2-gate common-ftp --t2-execution-inputs", "common-ftp"),
+            ("iceberg_rest", "--module common --t2-gate common-iceberg-rest --t2-execution-inputs", "common-iceberg-rest"),
+            ("neo4j", "--module common --t2-gate common-neo4j --t2-execution-inputs", "common-neo4j"),
+            ("falkordb", "--module common --t2-gate common-falkordb --t2-execution-inputs", "common-falkordb"),
         ):
             with self.subTest(output=output):
                 step = next(step for step in steps if f"\n        id: {output}\n" in step)
@@ -902,6 +906,14 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 condition = "!= 'false'" if output == "system" else "== 'true'"
                 self.assertIn(f"needs.selection.outputs.{output} {condition}", jobs[consumer])
+        for gate in ("common-ftp", "common-iceberg-rest", "common-neo4j", "common-falkordb"):
+            self.assertNotIn("needs.selection.outputs.common ==", jobs[gate])
+            self.assertNotIn("needs.selection.outputs.meta ==", jobs[gate])
+        ftp = jobs["common-ftp"]
+        self.assertIn("inputs.release_suite == 'ftp-admission'", ftp)
+        self.assertIn("arch: amd64", ftp)
+        self.assertIn("arch: arm64", ftp)
+        self.assertIn("ftp-admission-t2-${{ matrix.arch }}", ftp)
         for gate in ("common-nfs-publication", "common-starrocks"):
             self.assertNotIn("needs.selection.outputs.common", jobs[gate])
             self.assertNotIn("needs.selection.outputs.business", jobs[gate])

@@ -2975,7 +2975,7 @@
                     },
                     {
                         "type": "string",
-                        "description": "数值容器网格切片JSON：variable/indices/x/y/width/height，最多4096格；另需manager.content.read | Numeric container grid selection JSON, at most 4096 cells; additionally requires manager.content.read",
+                        "description": "数值容器网格切片JSON：variable/indices/x/y/width/height，NetCDF 可选 axes=[行维名,列维名]，最多4096格；另需manager.content.read | Numeric container grid selection JSON, optional NetCDF axes=[row dimension,column dimension], at most 4096 cells; additionally requires manager.content.read",
                         "name": "grid_slice",
                         "in": "query"
                     },
@@ -3281,7 +3281,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "按 Resource Locator 更新当前租户内当前用户的预览交互状态。首次保存沿用快显能力计算的默认模式；已有模式偏好不被交互状态覆盖。view_state 顶层按 basic_preview / quick_view 区分显示模式，模式内按 map / scene_3d / table 区分渲染域。 | Update the current tenant user’s interaction state by Resource Locator. The initial mode follows Quick View Capability; existing mode preferences are preserved. view_state is grouped by display mode basic_preview / quick_view, then by render domain map / scene_3d / table.",
+                "description": "按 Resource Locator 更新当前租户内当前用户的预览交互状态。首次保存沿用快显能力计算的默认模式；已有模式偏好不被交互状态覆盖。view_state 顶层按 basic_preview / quick_view 区分显示模式，模式内按 map / scene_3d / table 等区分渲染域，basic_preview.grid 为 NetCDF 切片设置。 | Update the current tenant user’s interaction state by Resource Locator. The initial mode follows Quick View Capability; existing mode preferences are preserved. view_state is grouped by display mode basic_preview / quick_view, then by render domain including map, scene_3d and table; basic_preview.grid holds NetCDF slice settings.",
                 "consumes": [
                     "application/json"
                 ],

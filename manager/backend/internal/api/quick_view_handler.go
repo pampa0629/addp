@@ -658,7 +658,7 @@ func (h *QuickViewHandler) UpdatePreferredModeByLocator(c *gin.Context) {
 
 // UpdateViewStateByLocator 更新 locator 预览交互状态
 // @Summary 更新 locator 预览交互状态 | Update locator preview state
-// @Description 按 Resource Locator 更新当前租户内当前用户的预览交互状态。首次保存沿用快显能力计算的默认模式；已有模式偏好不被交互状态覆盖。view_state 顶层按 basic_preview / quick_view 区分显示模式，模式内按 map / scene_3d / table 区分渲染域。 | Update the current tenant user’s interaction state by Resource Locator. The initial mode follows Quick View Capability; existing mode preferences are preserved. view_state is grouped by display mode basic_preview / quick_view, then by render domain map / scene_3d / table.
+// @Description 按 Resource Locator 更新当前租户内当前用户的预览交互状态。首次保存沿用快显能力计算的默认模式；已有模式偏好不被交互状态覆盖。view_state 顶层按 basic_preview / quick_view 区分显示模式，模式内按 map / scene_3d / table 等区分渲染域，basic_preview.grid 为 NetCDF 切片设置。 | Update the current tenant user’s interaction state by Resource Locator. The initial mode follows Quick View Capability; existing mode preferences are preserved. view_state is grouped by display mode basic_preview / quick_view, then by render domain including map, scene_3d and table; basic_preview.grid holds NetCDF slice settings.
 // @Tags Manager
 // @Accept json
 // @Produce json

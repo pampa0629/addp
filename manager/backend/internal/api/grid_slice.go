@@ -33,10 +33,20 @@ func gridSliceFromQuery(c *gin.Context) (*format.GridSliceSelection, error) {
 		return nil, format.ErrGridSliceSelection
 	}
 	fields, strictErr := commonJSON.DecodeObjectStrict([]byte(values[0]), 4096, 4)
-	if strictErr != nil || len(fields) != 6 {
+	if strictErr != nil {
 		return nil, format.ErrGridSliceSelection
 	}
 
+	expected := 6
+	if axes, present := fields["axes"]; present {
+		if axes == nil {
+			return nil, format.ErrGridSliceSelection
+		}
+		expected++
+	}
+	if _, ok := fields["variable"].(string); !ok || fields["indices"] == nil || len(fields) != expected {
+		return nil, format.ErrGridSliceSelection
+	}
 	for _, key := range []string{"x", "y", "width", "height"} {
 		if _, ok := fields[key].(json.Number); !ok {
 			return nil, format.ErrGridSliceSelection

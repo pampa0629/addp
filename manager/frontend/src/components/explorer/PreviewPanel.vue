@@ -601,6 +601,7 @@ import {
 } from '@/utils/vectorization'
 
 const { t, locale } = useI18n()
+const auth = useAuthStore()
 const authenticatedFetch = createAuthenticatedFetch(() => useAuthStore(), { moduleName: 'Manager' })
 let sourceDownloadController = null
 const router = useRouter()
@@ -653,6 +654,9 @@ const graphOverviewPage = ref(1)
 const graphOverviewPageSize = ref(20)
 const quickViewStatus = ref(null)
 const previewState = ref(null)
+const loadedStateLocator = ref('')
+const writableStateLocator = ref('')
+let stateLoadSequence = 0
 const temporaryPreviewCrs = ref('')
 watch(() => JSON.stringify([
   props.selectedNode?.locator || props.selectedNode?.id || '',
@@ -715,7 +719,10 @@ const previewComponentProps = computed(() => {
   if (isMarkdownContent.value) {
     return { rawMode: markdownRawMode.value }
   }
-  if (previewPluginName.value === 'grid-file-preview') return { locator: props.selectedNode?.locator || '' }
+  if (previewPluginName.value === 'grid-file-preview') {
+    const locator = props.selectedNode?.locator || ''
+    return { locator, stateReady: loadedStateLocator.value === locator, canSaveState: writableStateLocator.value === locator }
+  }
   if (previewPluginName.value === 'container-preview') {
     return {
       ...temporaryCrsProps,
@@ -1837,6 +1844,7 @@ const quickViewArtifactVersion = computed(() => {
 })
 
 const basicPreviewRendererStateKey = computed(() => {
+  if (previewPluginName.value === 'grid-file-preview' && props.previewData?.object?.attributes?.format_info?.netcdf) return 'grid'
   if (previewPluginName.value === 'point-cloud') return 'scene_3d'
   if (previewPluginName.value === 'model-3d') return 'scene_3d'
   if (previewPluginName.value === 'gaussian-splat') return 'scene_3d'
@@ -1866,6 +1874,7 @@ const activeQuickViewState = computed(() => {
 })
 
 const activeBasicPreviewState = computed(() => {
+  if (basicPreviewRendererStateKey.value === 'grid') return objectState(previewState.value?.view_state?.basic_preview?.grid)
   return rendererState('basic_preview', basicPreviewRendererStateKey.value)
 })
 
@@ -1882,7 +1891,7 @@ function mergeRendererState(mode, renderer, state) {
   }
 }
 
-function scheduleQuickViewStateSave(nextState) {
+function scheduleQuickViewStateSave(nextState, immediate = false) {
   const locator = String(props.selectedNode?.locator || '').trim()
   if (!locator) return
   if (quickViewStateSaveTimer) {
@@ -1898,14 +1907,17 @@ function scheduleQuickViewStateSave(nextState) {
     ...(previewState.value || {}),
     view_state: nextState
   }
-  quickViewStateSaveTimer = window.setTimeout(async () => {
+  const save = async () => {
     quickViewStateSaveTimer = 0
     try {
       await quickViewAPI.updateViewStateByLocator(locator, nextState)
     } catch (error) {
       console.error('保存预览视角状态失败:', error)
+      if (immediate) ElMessage.error(t('gridPreview.saveFailed'))
     }
-  }, 800)
+  }
+  if (immediate) save()
+  else quickViewStateSaveTimer = window.setTimeout(save, 800)
 }
 
 function handleBasicTableStateChange(state) {
@@ -2126,12 +2138,21 @@ const loadQuickViewStatus = async () => {
 }
 
 const loadPreviewState = async (locator) => {
+  const sequence = ++stateLoadSequence
   previewState.value = null
+  loadedStateLocator.value = ''
+  writableStateLocator.value = ''
   if (!locator) return
   try {
-    previewState.value = await quickViewAPI.getPreviewStateByLocator(locator)
+    const result = await quickViewAPI.getPreviewStateByLocator(locator)
+    if (sequence === stateLoadSequence) {
+      previewState.value = result
+      writableStateLocator.value = locator
+    }
   } catch (error) {
     console.error('加载预览设置失败:', error)
+  } finally {
+    if (sequence === stateLoadSequence) loadedStateLocator.value = locator
   }
 }
 
@@ -2178,6 +2199,14 @@ const handleQuickViewStateChange = (state) => {
 }
 
 const handleBasicPreviewStateChange = (state) => {
+  if (basicPreviewRendererStateKey.value === 'grid') {
+    const locator = props.selectedNode?.locator
+    if (!locator || writableStateLocator.value !== locator) return
+    const current = previewState.value?.view_state || {}
+    const next = { ...current, basic_preview: { ...current.basic_preview, grid: state } }
+    scheduleQuickViewStateSave(next, true)
+    return
+  }
   handleRendererStateChange('basic_preview', basicPreviewRendererStateKey.value, state)
 }
 
@@ -2442,8 +2471,8 @@ watch(
 )
 
 watch(
-  () => String(props.selectedNode?.locator || '').trim(),
-  loadPreviewState,
+  [() => String(props.selectedNode?.locator || '').trim(), () => auth.user?.id, () => auth.authContext?.context?.tenant_id],
+  ([locator]) => loadPreviewState(locator),
   { immediate: true }
 )
 

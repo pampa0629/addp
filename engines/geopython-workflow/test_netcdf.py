@@ -216,7 +216,7 @@ def test_classic_metadata_and_exact_slice(tmp_path,version):
 
 @pytest.mark.parametrize('change',[
  {'variable':'NETCDF:/etc/passwd:secret'}, {'indices':[]}, {'indices':[2]}, {'indices':[False]},
- {'x':-1}, {'x':4}, {'y':3}, {'width':0}, {'width':129}, {'height':3}, {'extra':1},
+ {'x':-1}, {'x':4}, {'y':3}, {'width':0}, {'width':129}, {'height':3}, {'extra':1}, {'axes':['/x','/x']}, {'axes':['/missing','/x']}, {'axes':None},
 ])
 def test_classic_rejects_invalid_selection(tmp_path,change):
     path=tmp_path/'input.nc';classic_fixture(path);plan=source_plan(path,'netcdf');version=netcdf.inspect(plan)['format_info']['source_version']
@@ -507,3 +507,19 @@ def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
     assert views()['/anomaly']['view'] == 'geographic_map'
     variables[2]['attrs'].append(('axis', 2, 'X'))
     assert views()['/anomaly']['view'] == 'index_heatmap'
+
+@pytest.mark.parametrize('row,col', [(0, 1), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1)])
+def test_netcdf_named_slice_exact_order_and_mask(tmp_path, row, col):
+    path = tmp_path / 'axes.nc'
+    data = classic_fixture(path)
+    plan = source_plan(path, 'netcdf')
+    version = netcdf.inspect(plan)['format_info']['source_version']
+    names = ['/time', '/y', '/x']
+    fixed = next(i for i in range(3) if i not in (row, col))
+    expected = np.take(np.transpose(data, (row, col, fixed)), 1, axis=2)
+    selection = dict(variable='/temperature', axes=[names[row], names[col]], indices=[1],
+                     x=1, y=0, width=expected.shape[1] - 1, height=expected.shape[0])
+    result = netcdf.read_slice(plan, version, selection)
+    np.testing.assert_array_equal(np.array(result['values'], dtype=int), expected[:, 1:])
+    np.testing.assert_array_equal(result['valid'], expected[:, 1:] != -9999)
+    assert result['selection'] == selection and result['spatial'] is None
