@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
 	"errors"
@@ -14,14 +15,18 @@ import (
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	geo "github.com/addp/common/engine/plugins/geoserver"
+	mapRuntime "github.com/addp/common/engine/plugins/mapserver"
 	"github.com/addp/common/engine/plugins/supermap_iserver"
 	commonjson "github.com/addp/common/jsonmap"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/service/internal/geoserver"
 	"github.com/addp/service/internal/iserver"
+	"github.com/addp/service/internal/mapserver"
 	"github.com/addp/service/internal/models"
+	"github.com/addp/service/internal/postgis"
 	"github.com/addp/service/internal/protection"
 	"github.com/addp/service/internal/wms"
 	"github.com/go-sql-driver/mysql"
@@ -43,17 +48,22 @@ var (
 
 var mapServiceName = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")
 
+type MapServerConfig struct {
+	Directory, LoopbackHost string
+}
+
 type MapService struct {
 	db         *gorm.DB
 	system     *client.SystemServiceClient
 	meta       *client.MetaClient
 	protection *protection.Gate
-	tableRead  geoserver.TableRead
+	tableRead  postgis.TableRead
 	origin     string
+	mapServer  MapServerConfig
 }
 
-func NewMapService(db *gorm.DB, system *client.SystemServiceClient, meta *client.MetaClient, gate *protection.Gate, origin string, tableRead geoserver.TableRead) *MapService {
-	return &MapService{db: db, system: system, meta: meta, protection: gate, origin: origin, tableRead: tableRead}
+func NewMapService(db *gorm.DB, system *client.SystemServiceClient, meta *client.MetaClient, gate *protection.Gate, origin string, tableRead postgis.TableRead, mapServer MapServerConfig) *MapService {
+	return &MapService{db: db, system: system, meta: meta, protection: gate, origin: origin, tableRead: tableRead, mapServer: mapServer}
 }
 
 func (s *MapService) URL(name string) string { return s.origin + "/wms/" + name }
@@ -167,20 +177,16 @@ func (s *MapService) engine(ctx context.Context, row *models.MapService) (*commo
 }
 
 func mapEngineType(kind string) bool {
-	return kind == supermap_iserver.Type || kind == geo.Type
+	return kind == supermap_iserver.Type || kind == geo.Type || kind == mapRuntime.Type
 }
 
-func (s *MapService) bindGeoServer(ctx context.Context, row *models.MapService, info plugin.ConnectionInfo) error {
-	connection, err := geo.NewConnection(info)
-	if err != nil {
-		return ErrMapDefinition
-	}
+func (s *MapService) bindSpatialTable(ctx context.Context, row *models.MapService, sourceEngineID uint) error {
 	item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.SourceItemID)
 	if err != nil {
 		return fmt.Errorf("%w: PostGIS table metadata", ErrMapUnavailable)
 	}
 	if item == nil || item.ID != row.SourceItemID || item.TenantID != row.TenantID ||
-		item.EngineID != connection.SourceEngineID || item.ItemType != "table" ||
+		item.EngineID != sourceEngineID || item.ItemType != "table" ||
 		item.Name != row.MapName || !geo.ValidName(item.Name) ||
 		commonjson.String(item.Attributes, "type_info.table.native", "relkind") != "r" {
 		return ErrMapDefinition
@@ -189,9 +195,88 @@ func (s *MapService) bindGeoServer(ctx context.Context, row *models.MapService, 
 	if !ok || namespace == "" || name != item.Name {
 		return ErrMapDefinition
 	}
-	row.UpstreamStore = connection.Base + connection.StorePath()
 	row.Targets = []plugin.EngineCatalogPath{plugin.TabularItemPath(item.EngineID, plugin.EngineCatalogTermSchema, namespace, name)}
 	return nil
+}
+
+func (s *MapService) spatialTableSource(ctx context.Context, tenant, sourceEngineID uint) (*commonmodels.Engine, error) {
+	source, err := s.system.WithTenantID(tenant).GetEngine(ctx, sourceEngineID)
+	if err != nil || source == nil || source.ID != sourceEngineID || source.TenantID == nil ||
+		*source.TenantID != tenant || source.EngineType != "postgresql" || source.LifecycleState != commonmodels.EngineLifecycleActive {
+		return nil, ErrMapUnavailable
+	}
+	return source, nil
+}
+
+func (s *MapService) bindPublication(ctx context.Context, row *models.MapService, kind string, info plugin.ConnectionInfo) error {
+	switch kind {
+	case supermap_iserver.Type:
+		return s.bind(ctx, row, info)
+	case geo.Type:
+		c, err := geo.NewConnection(info)
+		if err != nil {
+			return ErrMapDefinition
+		}
+		row.UpstreamStore = c.Base + c.StorePath()
+		return s.bindSpatialTable(ctx, row, c.SourceEngineID)
+	case mapRuntime.Type:
+		c, err := mapRuntime.NewConnection(info)
+		if err != nil {
+			return ErrMapDefinition
+		}
+		if err := s.bindSpatialTable(ctx, row, c.SourceEngineID); err != nil {
+			return err
+		}
+		_, err = s.mapServerPublication(ctx, row, c, true)
+		return err
+	default:
+		return ErrMapDefinition
+	}
+}
+
+func (s *MapService) mapServerPublication(ctx context.Context, row *models.MapService, c mapRuntime.Connection, initial bool) (mapPublication, error) {
+	if !path.IsAbs(s.mapServer.Directory) {
+		return nil, ErrMapUnavailable
+	}
+	if len(row.Targets) != 1 || len(row.Targets[0].Segments) != 3 || row.Targets[0].EngineID != c.SourceEngineID {
+		return nil, ErrMapDefinition
+	}
+	target := row.Targets[0]
+	schema, table := target.Segments[1].Name, target.Segments[2].Name
+	source, err := s.spatialTableSource(ctx, row.TenantID, target.EngineID)
+	if err != nil {
+		return nil, err
+	}
+	database, err := mapserver.ConnectionURL(source, c.Reader, s.mapServer.LoopbackHost)
+	if err != nil {
+		return nil, err
+	}
+	binding := fmt.Sprintf("mapserver:%x", sha256.Sum256([]byte(c.Base+"\x00"+database.String())))
+	if initial {
+		row.UpstreamStore = binding
+	} else if row.UpstreamStore != binding {
+		return nil, ErrMapDefinition
+	}
+	return mapserver.Publication{
+		Directory: s.mapServer.Directory, Alias: row.RemoteName, DatabaseURL: database,
+		BindSource: func(ctx context.Context) (mapserver.Source, error) {
+			item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.SourceItemID)
+			if err != nil {
+				return mapserver.Source{}, ErrMapUnavailable
+			}
+			if item == nil || item.TenantID != row.TenantID || item.ID != row.SourceItemID || item.EngineID != source.ID ||
+				item.ItemType != "table" || item.FullName != schema+"."+table {
+				return mapserver.Source{}, ErrMapDefinition
+			}
+			spatial := datatype.SpatialInfoFromPayload(commonjson.Section(item.Attributes, "capabilities.spatial"))
+			facts := datatype.TableInfoFromPayload(commonjson.Section(item.Attributes, "type_info.table"), table)
+			return mapserver.SpatialSource(schema, table, spatial, facts)
+		},
+		EnsureRead: func(ctx context.Context, connection mapRuntime.Connection) error {
+			return s.tableRead(ctx, source, postgis.Delegation{ProvisionUser: connection.ProvisionUser, ProvisionPassword: connection.ProvisionPassword},
+				schema, table, connection.Reader)
+		},
+	}, nil
 }
 
 func (s *MapService) publication(ctx context.Context, row *models.MapService, engine *commonmodels.Engine) (mapPublication, error) {
@@ -201,20 +286,26 @@ func (s *MapService) publication(ctx context.Context, row *models.MapService, en
 		}
 		return iserver.Publication{Name: row.RemoteName, Workspace: row.WorkspacePath, Map: row.MapName}, nil
 	}
+	if engine.EngineType == mapRuntime.Type {
+		c, err := mapRuntime.NewConnection(plugin.ConnectionInfo(engine.ConnectionInfo))
+		if err != nil {
+			return nil, ErrMapDefinition
+		}
+		return s.mapServerPublication(ctx, row, c, false)
+	}
 	connection, err := geo.NewConnection(plugin.ConnectionInfo(engine.ConnectionInfo))
 	if err != nil || len(row.Targets) != 1 || len(row.Targets[0].Segments) != 3 || row.Targets[0].EngineID != connection.SourceEngineID {
 		return nil, ErrMapDefinition
 	}
 	target := row.Targets[0]
-	source, err := s.system.WithTenantID(row.TenantID).GetEngine(ctx, target.EngineID)
-	if err != nil || source == nil || source.ID != target.EngineID || source.TenantID == nil ||
-		*source.TenantID != row.TenantID || source.EngineType != "postgresql" || source.LifecycleState != commonmodels.EngineLifecycleActive {
-		return nil, ErrMapUnavailable
+	source, err := s.spatialTableSource(ctx, row.TenantID, target.EngineID)
+	if err != nil {
+		return nil, err
 	}
 	return geoserver.Publication{StoreURL: row.UpstreamStore, Database: plugin.GetString(plugin.ConnectionInfo(source.ConnectionInfo), "database"),
 		Schema: target.Segments[1].Name, Table: target.Segments[2].Name, RemoteName: row.RemoteName,
 		EnsureRead: func(ctx context.Context, c geo.Connection, reader string) error {
-			return s.tableRead(ctx, source, c, target.Segments[1].Name, target.Segments[2].Name, reader)
+			return s.tableRead(ctx, source, postgis.Delegation{ProvisionUser: c.ProvisionUser, ProvisionPassword: c.ProvisionPassword}, target.Segments[1].Name, target.Segments[2].Name, reader)
 		}}, nil
 }
 
@@ -267,11 +358,7 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	connection := plugin.ConnectionInfo(engine.ConnectionInfo)
 	initial := row.RemoteName == ""
 	if initial {
-		bind := s.bind
-		if engine.EngineType == geo.Type {
-			bind = s.bindGeoServer
-		}
-		if err := bind(ctx, &row, connection); err != nil {
+		if err := s.bindPublication(ctx, &row, engine.EngineType, connection); err != nil {
 			return nil, err
 		}
 	}
@@ -320,7 +407,7 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 		return nil, err
 	}
 	if row.Published {
-		if engine.EngineType == geo.Type {
+		if engine.EngineType != supermap_iserver.Type {
 			err = publication.Publish(ctx, connection)
 		} else {
 			_, err = publication.MapCapabilities(ctx, connection)

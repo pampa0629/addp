@@ -1836,24 +1836,34 @@ func TestProjectIServerRegistration(t *testing.T) {
 	}
 }
 
-func TestProjectGeoServerRegistration(t *testing.T) {
-	repo := newEngineServiceTestRepository(t)
-	registry := NewEngineService(repo, []byte("0123456789abcdef0123456789abcdef"), nil)
-	request := &models.EngineCreateRequest{Name: "Project GeoServer", EngineType: "geoserver", EngineOrigin: "general",
-		ConnectionInfo: models.ConnectionInfo{"base_url": "https://gis.example/geoserver", "user": "publisher", "password": "geo-secret",
-			"workspace": "managed", "datastore": "postgis", "source_engine_id": "2", "datastore_host": "postgis.internal", "datastore_port": "5432"}}
-	engine, created, err := registry.Create(request, 1, 7)
-	if err != nil || !created || engine.ConnectionInfo["password"] == "geo-secret" {
-		t.Fatalf("GeoServer registry did not create a masked tenant engine: %v", err)
-	}
-	for _, caller := range []string{"addp-service", "addp-meta", "addp-develop"} {
-		detail, err := registry.GetForServiceDetail(t.Context(), engine.ID, 7, caller)
-		if err != nil || (detail.ConnectionInfo["password"] == "geo-secret") != (caller == "addp-service") {
-			t.Fatalf("GeoServer credential visibility for %q: %v", caller, err)
-		}
-	}
-	if _, err := registry.GetForExecution(engine.ID, 7); !errors.Is(err, ErrResourceForbidden) {
-		t.Fatalf("GeoServer entered a source execution path: %v", err)
+func TestProjectPostGISServingEngineRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		kind, credentialKey, credential string
+		connection                      models.ConnectionInfo
+	}{
+		{"geoserver", "password", "geo-secret", models.ConnectionInfo{"base_url": "https://gis.example/geoserver",
+			"user": "publisher", "password": "geo-secret", "workspace": "managed", "datastore": "postgis",
+			"source_engine_id": "2", "datastore_host": "postgis.internal", "datastore_port": "5432"}},
+		{"mapserver", "token", "mapserver-fixture-token-0123456789", models.ConnectionInfo{"base_url": "https://maps.example",
+			"token": "mapserver-fixture-token-0123456789", "source_engine_id": "2", "reader": "map_reader"}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			registry := NewEngineService(newEngineServiceTestRepository(t), []byte("0123456789abcdef0123456789abcdef"), nil)
+			request := &models.EngineCreateRequest{Name: tc.kind, EngineType: tc.kind, EngineOrigin: "general", ConnectionInfo: tc.connection}
+			engine, created, err := registry.Create(request, 1, 7)
+			if err != nil || !created || engine.ConnectionInfo[tc.credentialKey] == tc.credential {
+				t.Fatalf("registry did not create a masked tenant engine: %v", err)
+			}
+			for _, caller := range []string{"addp-service", "addp-meta", "addp-develop"} {
+				detail, err := registry.GetForServiceDetail(t.Context(), engine.ID, 7, caller)
+				if err != nil || (detail.ConnectionInfo[tc.credentialKey] == tc.credential) != (caller == "addp-service") {
+					t.Fatalf("engine credential visibility for %q: %v", caller, err)
+				}
+			}
+			if _, err := registry.GetForExecution(engine.ID, 7); !errors.Is(err, ErrResourceForbidden) {
+				t.Fatalf("serving engine entered a source execution path: %v", err)
+			}
+		})
 	}
 }
 

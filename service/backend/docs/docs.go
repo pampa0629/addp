@@ -1790,7 +1790,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "地图服务不可用，或无法读取已配置的 GeoServer 图层元数据 | Map service unavailable or configured GeoServer layer metadata could not be read",
+                        "description": "发布引擎或数据源暂不可用 | The serving engine or data source is temporarily unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {

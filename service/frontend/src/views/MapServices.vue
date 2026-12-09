@@ -58,26 +58,26 @@
             <el-option v-for="engine in engines" :key="engine.id" :label="engine.name" :value="engine.id" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="isGeoServer" :label="t('service.map.delegation')">
+        <el-form-item v-if="isPostgisPublication" :label="t('service.map.delegation')">
           <el-tag :type="currentEngine.delegation_ready ? 'success' : 'info'">
             {{ t(currentEngine.delegation_ready ? 'service.map.delegationReady' : 'service.map.delegationPending') }}
           </el-tag>
         </el-form-item>
-        <el-form-item v-if="currentEngine" :label="t(isGeoServer ? 'service.map.postgisTable' : 'service.map.workspace')" required>
+        <el-form-item v-if="currentEngine" :label="t(isPostgisPublication ? 'service.map.postgisTable' : 'service.map.workspace')" required>
           <ResourceTreePicker
             v-if="creating"
             :key="form.serving_engine_id"
             api-base-url="/api/v1/meta"
             mode="item"
-            :engine-filter="isGeoServer ? isBoundPostgres : isNFS"
-            :node-filter="isGeoServer ? isNativeTableVisibleNode : isWorkspaceVisible"
-            :selectable-filter="isGeoServer ? isNativeTableNode : isWorkspace"
+            :engine-filter="isPostgisPublication ? isBoundPostgres : isNFS"
+            :node-filter="isPostgisPublication ? isNativeTableVisibleNode : isWorkspaceVisible"
+            :selectable-filter="isPostgisPublication ? isNativeTableNode : isWorkspace"
             search-selectable-only
             :show-selection-summary="true"
             @update:model-value="selectSource"
           />
         </el-form-item>
-        <el-form-item v-if="currentEngine && !isGeoServer" :label="t('service.map.mapName')" required>
+        <el-form-item v-if="currentEngine && !isPostgisPublication" :label="t('service.map.mapName')" required>
           <el-select v-model="form.map_name" :loading="reading" :no-data-text="t('service.map.noMaps')">
             <el-option v-for="name in mapNames" :key="name" :label="name" :value="name" />
           </el-select>
@@ -176,7 +176,9 @@ const nameError = computed(() => {
 const canSave = computed(() => validName.value && !duplicateName.value && !reading.value && Object.values(form).every(Boolean))
 
 const currentEngine = computed(() => engines.value.find(engine => engine.id === form.serving_engine_id))
-const isGeoServer = computed(() => currentEngine.value?.engine_type === 'geoserver')
+const isPostgisPublication = computed(() => currentEngine.value?.publications?.some(publication =>
+  publication.source_type === 'postgresql' && publication.object_type === 'table' && publication.protocol === 'wms'
+))
 const isBoundPostgres = engine => engine.engine_type === 'postgresql' && Number(engine.id) === currentEngine.value?.source_engine_id
 const isWorkspaceVisible = node => ['root', 'directory', 'dir'].includes(node.type) || isWorkspace(node)
 const isNFS = engine => engine.engine_type === 'nfs' && !engine.is_builtin
@@ -250,7 +252,7 @@ async function selectSource(resource) {
   try {
     const item = await client.get('/meta/items/' + id)
     if (current !== selection) return
-    if (isGeoServer.value) {
+    if (isPostgisPublication.value) {
       form.map_name = item.name || ''
       return
     }

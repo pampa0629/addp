@@ -16,6 +16,8 @@ type Config struct {
 
 	// 独立服务调用入口
 	PublishedServiceOrigin string
+	MapServerDirectory     string
+	MapServerLoopbackHost  string
 
 	// 模块集成配置
 	ManagerServiceURL   string
@@ -49,6 +51,8 @@ func Load() *Config {
 	cfg := &Config{
 		Port:                   commonConfig.GetEnv("SERVICE_BACKEND_PORT", "8086"),
 		PublishedServiceOrigin: commonConfig.GetEnv("ADDP_PUBLISHED_SERVICE_ORIGIN", "http://localhost:8046"),
+		MapServerDirectory:     commonConfig.GetEnv("ADDP_MAPSERVER_MAPS_DIR", ""),
+		MapServerLoopbackHost:  commonConfig.GetEnv("ADDP_MAPSERVER_LOOPBACK_HOST", ""),
 		ManagerServiceURL:      managerURL,
 		MetaServiceURL:         metaURL,
 		ModelServiceURL:        commonConfig.GetEnv("MODEL_URL", "http://localhost:8181"),

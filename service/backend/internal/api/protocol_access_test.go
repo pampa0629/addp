@@ -358,7 +358,7 @@ func nativeTileTestService(t *testing.T, db *gorm.DB) (*serviceInternal.TileServ
 		_ = json.NewEncoder(w).Encode(commonmodels.EngineRuntimeDescriptor{ID: 72, EngineType: native.Type, Name: "Native serving", IsBuiltin: true, LifecycleState: "active", ConnectionStatus: status, Capabilities: &value})
 	}))
 	t.Cleanup(server.Close)
-	svc := serviceInternal.NewTileServiceService(repository.NewTileServiceRepository(db), nil, "", serviceInternal.NewServingEngineCatalog(client.NewSystemServiceClient(server.URL, apiRoleTestTokens{}, server.Client())))
+	svc := serviceInternal.NewTileServiceService(repository.NewTileServiceRepository(db), nil, "", serviceInternal.NewServingEngineCatalog(client.NewSystemServiceClient(server.URL, apiRoleTestTokens{}, server.Client()), serviceInternal.MapServerConfig{}))
 	if err := svc.AttachNativeServingEngine(context.Background(), 72); err != nil {
 		t.Fatal(err)
 	}

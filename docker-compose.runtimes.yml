@@ -313,6 +313,39 @@ services:
     networks:
       - addp-network
 
+  mapserver:
+    profiles: [mapserver]
+    image: ${REGISTRY:-localhost:5001}/addp-mapserver:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /run/addp-mapserver
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - type: bind
+        source: ${ADDP_MAPSERVER_MAPS_DIR:-/opt/addp/mapserver/maps}
+        target: /var/lib/addp/mapserver
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ADDP_MAPSERVER_TOKEN_FILE:-/opt/addp/mapserver/token}
+        target: /run/secrets/mapserver-token
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ADDP_MAPSERVER_PGPASS_FILE:-/opt/addp/mapserver/pgpass}
+        target: /run/secrets/mapserver-pgpass
+        read_only: true
+        bind: {create_host_path: false}
+    networks:
+      - addp-network
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
   supermap-iserver:
     profiles: [supermap-iserver]
     image: registry.cn-beijing.aliyuncs.com/supermap/iserver:12.1.1.0-arm64@sha256:03b674e979ec6d0ba2eb9ad9fcd47b8757ed7f45a80d75ea7225141f6aac2cfc

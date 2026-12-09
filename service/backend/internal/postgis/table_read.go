@@ -1,22 +1,26 @@
-package geoserver
+package postgis
 
 import (
 	"context"
 	"errors"
 
 	"github.com/addp/common/dbbridge"
-	geo "github.com/addp/common/engine/plugins/geoserver"
 	"github.com/addp/common/models"
 	"github.com/jackc/pgx/v5"
 )
 
 var ErrDelegation = errors.New("PostGIS table read delegation failed")
+var ErrBinding = errors.New("PostGIS source requires a read-only login")
 
-type TableRead func(context.Context, *models.Engine, geo.Connection, string, string, string) error
+type Delegation struct {
+	ProvisionUser, ProvisionPassword string
+}
+
+type TableRead func(context.Context, *models.Engine, Delegation, string, string, string) error
 
 // EnsureTableRead checks the actual store login against the bound source. Only
 // a dedicated delegation login may invoke the source owner's scoped function.
-func EnsureTableRead(ctx context.Context, source *models.Engine, store geo.Connection, schema, table, reader string) error {
+func EnsureTableRead(ctx context.Context, source *models.Engine, store Delegation, schema, table, reader string) error {
 	db, err := dbbridge.GetOrCreatePool(source, dbbridge.DefaultPoolConfig())
 	if err != nil {
 		return err

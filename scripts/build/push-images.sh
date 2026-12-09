@@ -113,7 +113,7 @@ ALL_SERVICES=(
     "transfer-backend" "orchestrator-backend" "develop-backend" "service-backend"
     "monitor-backend" "standard-backend" "copilot-backend" "agent-backend" "model-backend" "quality-backend" "security-backend" "asset-backend" "catalog-backend" "workbench-backend" "portal-backend" "graph-backend" "inference-backend" "ontology-backend"
     "geopython-workflow-engine" "raster-mosaic-runtime" "model3d-workflow-engine" "pointcloud-workflow-engine" "supermap-workflow-engine" "spark-workflow-engine" "jupyter-engine" "duckdb-engine"
-    "gateway"
+    "gateway" "mapserver"
     "meta-worker" "quality-worker" "security-worker" "transfer-bounded-worker" "transfer-continuous-worker"
     "system-frontend" "manager-frontend" "meta-frontend"
     "transfer-frontend" "orchestrator-frontend" "develop-frontend"

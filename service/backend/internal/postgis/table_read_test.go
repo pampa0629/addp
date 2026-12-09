@@ -1,4 +1,4 @@
-package geoserver
+package postgis
 
 import (
 	"context"
@@ -15,12 +15,11 @@ import (
 	"time"
 
 	"github.com/addp/common/dbbridge"
-	geo "github.com/addp/common/engine/plugins/geoserver"
 	"github.com/addp/common/models"
 	"github.com/jackc/pgx/v5"
 )
 
-func TestGeoServerTableReadAgainstPostgres(t *testing.T) {
+func TestPostGISTableReadAgainstPostgres(t *testing.T) {
 	dsn := os.Getenv("SERVICE_POSTGRES_TEST_DSN")
 	if dsn == "" {
 		t.Skip("requires Service PostgreSQL gate")
@@ -99,14 +98,14 @@ func TestGeoServerTableReadAgainstPostgres(t *testing.T) {
 	if canRead("railway") {
 		t.Fatal("unexpected initial table access")
 	}
-	delegate := geo.Connection{ProvisionUser: caller, ProvisionPassword: pass}
+	delegate := Delegation{ProvisionUser: caller, ProvisionPassword: pass}
 	if err := EnsureTableRead(ctx, &source, delegate, schema, "railway", reader); err != nil {
 		t.Fatal(err)
 	}
 	if !canRead("railway") || canRead("station") {
 		t.Fatal("incorrect table grant scope")
 	}
-	if err := EnsureTableRead(ctx, &source, geo.Connection{}, schema, "railway", reader); err != nil {
+	if err := EnsureTableRead(ctx, &source, Delegation{}, schema, "railway", reader); err != nil {
 		t.Fatalf("reuse existing read: %v", err)
 	}
 	if err := EnsureTableRead(ctx, &source, delegate, schema, "notes", reader); err == nil || canRead("notes") {

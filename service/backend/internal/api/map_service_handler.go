@@ -16,7 +16,9 @@ import (
 	i18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/service/internal/geoserver"
 	"github.com/addp/service/internal/iserver"
+	"github.com/addp/service/internal/mapserver"
 	"github.com/addp/service/internal/models"
+	"github.com/addp/service/internal/postgis"
 	"github.com/addp/service/internal/service"
 	"github.com/addp/service/internal/wms"
 	"github.com/gin-gonic/gin"
@@ -78,7 +80,7 @@ func (h mapServiceHandler) Create(c *gin.Context) {
 // @Param id path string true "定义 ID | Definition ID"
 // @Success 200 {object} mapServiceDTO
 // @Failure 400,403,404,409 {object} map[string]string
-// @Failure 503 {object} map[string]string "地图服务不可用，或无法读取已配置的 GeoServer 图层元数据 | Map service unavailable or configured GeoServer layer metadata could not be read"
+// @Failure 503 {object} map[string]string "发布引擎或数据源暂不可用 | The serving engine or data source is temporarily unavailable"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["service.definition.publish"]
 // @Router /maps/{id}/publish [post]
@@ -283,13 +285,13 @@ func mapCapabilities(title, address string, capabilities wms.Capabilities) []byt
 func mapError(c *gin.Context, err error) {
 	status, key := http.StatusServiceUnavailable, "service.map.unavailable"
 	switch {
-	case errors.Is(err, geoserver.ErrDelegation):
+	case errors.Is(err, postgis.ErrDelegation):
 		key = "service.map.postgis_delegation"
 	case errors.Is(err, geoserver.ErrProvisionLayer):
 		key = "service.map.geoserver_provision"
 	case errors.Is(err, service.ErrMapServiceName):
 		status, key = http.StatusBadRequest, "service.map.invalid_name"
-	case errors.Is(err, service.ErrMapDefinition), errors.Is(err, iserver.ErrConfiguration), errors.Is(err, wms.ErrView):
+	case errors.Is(err, service.ErrMapDefinition), errors.Is(err, iserver.ErrConfiguration), errors.Is(err, mapserver.ErrSource), errors.Is(err, wms.ErrView):
 		status, key = http.StatusBadRequest, "service.map.invalid_definition"
 	case errors.Is(err, service.ErrMapOffline):
 		status, key = http.StatusServiceUnavailable, "service.map.offline"

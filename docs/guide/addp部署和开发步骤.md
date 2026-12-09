@@ -190,7 +190,7 @@ bash scripts/local/stop.sh
 同一 GeoServer 可以承载多张 ADDP 地图。部署时先在 System 登记 GeoServer 和所绑定的 PostgreSQL 引擎。数据源管理员使用自己的 PostgreSQL 连接配置，在源数据库执行一次接入命令。命令生成该存储专用的随机账号、密码和授权配置文件。
 
 ```sh
-PGSERVICE=business-owner python3 service/backend/internal/geoserver/setup_delegation.py \
+PGSERVICE=business-owner python3 service/backend/internal/postgis/setup_delegation.py \
   --engine-id "$GEOSERVER_ENGINE_ID" --source-engine-id "$SOURCE_ENGINE_ID" \
   --reader "$STORE_READER" --schema "$SOURCE_SCHEMA" --output "$PRIVATE_CONFIG_FILE"
 ```
@@ -209,6 +209,22 @@ ADDP 引擎管理员在该 GeoServer 的编辑窗口导入授权配置并保存�
 /**;GET,HEAD,OPTIONS=ROLE_ADMINISTRATOR
 /**;POST,DELETE,PUT=ROLE_ADMINISTRATOR
 ```
+
+#### 受管 MapServer
+
+部署管理员一次接入后，发布人从 ADDP 地图服务页选表并发布。Service 自动落实目标表读权、生成 Mapfile 并验证出图。发布、停用、恢复和自测均在 ADDP 完成。
+
+1. 准备专用目录 `ADDP_MAPSERVER_MAPS_DIR`。给 Service 写入权限，给 MapServer 容器内 `www-data` 读取和遍历权限。目录仅用于 ADDP 生成的地图配置，并随部署保留。
+2. 配置专用 PostgreSQL 渲染账号，先仅给目标数据库连接权，不预先授予业务表权限。通过 `ADDP_MAPSERVER_PGPASS_FILE` 注入 libpq 密码文件，使用精确主机、端口、数据库和渲染账号。通过 `ADDP_MAPSERVER_TOKEN_FILE` 注入独立随机令牌，例如使用 `openssl rand -hex 32` 后由部署密钥管理保存。两个输入文件均由部署管理员管理，容器以只读方式挂载。
+3. 在生产 Compose 发布环境导出 `ADDP_MAPSERVER_ENABLED=true`、上述三个路径和相应镜像配置，沿用标准发布准备及 `scripts/prod/start.sh`。生产使用 Runtime 内网地址 `http://mapserver:8080`。本机源码开发先以标准 `make build-images IMAGE_BUILD_ARGS='--services mapserver'` 准备镜像，再执行下方命令。原生 Service 从环境读取同一个 `ADDP_MAPSERVER_MAPS_DIR`。数据库在同机宿主回环监听时，原生开发配置 `ADDP_MAPSERVER_LOOPBACK_HOST=host.docker.internal`，libpq 密码文件使用容器实际访问的主机名。
+4. 在 System 的引擎管理中添加 `MapServer` 服务引擎，填写私有端点、令牌、已登记的 PostgreSQL 数据引擎 ID 和渲染账号。本机端点默认 `http://127.0.0.1:18093`。用本页 GeoServer 同一条 PostGIS 委托安装命令，将 `--engine-id` 换成此 MapServer 的引擎 ID，`--reader` 使用专用渲染账号。管理员在引擎编辑页导入并保存生成的授权文件。此时发布页可显示自动只读授权就绪。
+
+```bash
+docker compose -f docker-compose.runtimes.yml -f scripts/dev/docker-compose.mapserver.yml \
+  up -d --no-deps --wait mapserver
+```
+
+首期发布普通 PostGIS 点、线或面空间表，依赖已扫描的几何字段、EPSG、范围及单列整数主键。发布后的调用入口仍为 ADDP 的 `/wms/{serviceName}`。内部 Runtime 端口仅用于平台后台，Mapfile 和密码文件独立维护。[MapServer PostGIS 说明](https://mapserver.github.io/input/vector/postgis.html)
 
 本地 GeoServer 2.28.2 用 REST ACL API 新增规则后，实测通配规则被排到了精确规则前面，原来可读的图层元数据也返回了 `403`。保存后检查持久卷中的实际顺序，并复验原图层和新增图层。需要从磁盘重新加载时，可使用 GeoServer 的 [配置重载接口](https://docs.geoserver.org/stable/en/user/rest/api/reload/)。
 

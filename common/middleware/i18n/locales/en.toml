@@ -88,6 +88,12 @@ other = "Cannot reach the Trino coordinator. Check the network and system TLS tr
 ["engine.trino.state"]
 other = "The endpoint did not report a started Trino 484 coordinator."
 
+["engine.mapserver.configuration"]
+other = "Invalid managed MapServer or PostGIS connection configuration"
+
+["engine.mapserver.unavailable"]
+other = "Managed MapServer is unavailable"
+
 ["engine.geoserver.configuration"]
 other = "Invalid GeoServer or PostGIS store configuration"
 
