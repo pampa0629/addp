@@ -34,6 +34,7 @@ export default defineConfig(withModuleFrontend('manager', withFrontendTestIsolat
       '@': resolve(__dirname, './src'),
       '@common-ui': resolve(__dirname, '../../common-frontend/basic/src'),
       '@common-ui-map': resolve(__dirname, '../../common-frontend/map/src'),
+      '@common-ui-chart': resolve(__dirname, '../../common-frontend/chart/src'),
       '@addp/common-frontend/graph': resolve(__dirname, '../../common-frontend/graph/src'),
       '@antv/g6': resolve(__dirname, 'node_modules/@antv/g6'),
       'vue-i18n': resolve(__dirname, 'node_modules/vue-i18n'),
@@ -43,7 +44,7 @@ export default defineConfig(withModuleFrontend('manager', withFrontendTestIsolat
       'mermaid': resolve(__dirname, 'node_modules/mermaid'),
       'proj4': resolve(__dirname, 'node_modules/proj4')
     },
-    dedupe: ['ol', 'vue', 'vue-router', 'vue-i18n', 'element-plus', '@element-plus/icons-vue', 'marked', 'mammoth', 'dompurify', 'jszip', 'mermaid', 'geotiff', 'proj4', 'axios', '@amap/amap-jsapi-loader', '@antv/g6']
+    dedupe: ['echarts', 'ol', 'vue', 'vue-router', 'vue-i18n', 'element-plus', '@element-plus/icons-vue', 'marked', 'mammoth', 'dompurify', 'jszip', 'mermaid', 'geotiff', 'proj4', 'axios', '@amap/amap-jsapi-loader', '@antv/g6']
   },
   optimizeDeps: {
     include: [

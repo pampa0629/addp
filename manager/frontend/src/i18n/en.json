@@ -1135,6 +1135,9 @@
       "initialStatusUnavailable": "Files uploaded; processing status is temporarily unavailable. Check status without uploading again."
     },
     "explorer": {
+      "profileLineField": "Select the line ID field",
+      "profileUnreadable": "The profile samples or the line ID field for this layer are unavailable.",
+      "profileIncomplete": "A complete profile could not be loaded. Select a layer with up to 1,000 samples.",
       "nodeScan": {
         "currentStatusLabel": "Current execution status",
         "statusLabel": "Latest scope scan status",
