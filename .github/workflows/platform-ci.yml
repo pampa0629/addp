@@ -416,10 +416,10 @@ jobs:
       math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
       model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
       pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
+      raster_mosaic_runtime: ${{ steps.runtimes.outputs.raster_mosaic_runtime }}
       common_python: ${{ steps.common_python.outputs.run }}
       supermap_workflow: ${{ steps.spark_workflow.outputs.run }}
       spark_workflow: ${{ steps.spark_workflow.outputs.run }}
-      raster_mosaic_runtime: ${{ steps.raster_mosaic_runtime.outputs.run }}
       agent: ${{ steps.agent.outputs.run }}
       copilot: ${{ steps.copilot.outputs.run }}
     steps:
@@ -563,23 +563,6 @@ jobs:
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module engines
 
-      - name: Select Raster Mosaic GDAL gate
-        id: raster_mosaic_runtime
-        env:
-          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
-          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "Raster Mosaic GDAL" \
-            'manager/raster-mosaic-runtime/*' 'manager/backend/internal/service/raster_mosaic_*' \
-            'manager/backend/internal/api/raster_mosaic_*' 'manager/backend/internal/models/raster_mosaic.go' \
-            'manager/backend/internal/config/config.go' 'manager/backend/internal/api/router.go' \
-            'manager/backend/cmd/server/main.go' 'scripts/dev/raster-mosaic-runtime.sh' \
-            'scripts/dev/gdal-env.sh' 'scripts/dev/gdal-arrow.py' 'scripts/dev/lifecycle-lock.sh' \
-            '.github/actions/prepare-python-gate/*' '.github/actions/ci-gate-summary/*' \
-            '.github/workflows/platform-ci.yml' 'scripts/ci/select-gate-by-paths.sh' 'Makefile'
-
       - name: Select Agent offline evaluation gate
         id: agent
         env:
@@ -615,11 +598,10 @@ jobs:
               "production_owner": ("run",),
               "common_python": ("run",),
               "spark_workflow": ("run",),
-              "raster_mosaic_runtime": ("run",),
               "agent": ("run",),
               "copilot": ("run",),
               "runtimes": ("document_workflow", "jupyter", "geopython_workflow",
-                           "math_workflow", "model3d_workflow", "pointcloud_workflow"),
+                           "math_workflow", "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime"),
           }
           for step, keys in outputs.items():
               for key in keys:

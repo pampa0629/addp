@@ -108,7 +108,7 @@ class ModuleGateTest(unittest.TestCase):
             ("common-python-tests", "common_python", "common_python", "--module common-python"),
             ("spark-workflow-tests", "spark_workflow", "spark_workflow", "--module engines"),
             ("supermap-workflow-core-tests", "supermap_workflow", "spark_workflow", "--module engines"),
-            ("raster-mosaic-runtime-tests", "raster_mosaic_runtime", "raster_mosaic_runtime", '"Raster Mosaic GDAL"'),
+            ("raster-mosaic-runtime-tests", "raster_mosaic_runtime", "runtimes", "--python-runtime-jobs"),
             ("agent-offline-evaluation", "agent", "agent", "--module agent"),
             ("copilot-tests", "copilot", "copilot", "--module copilot"),
         ):
@@ -116,15 +116,11 @@ class ModuleGateTest(unittest.TestCase):
                 job = jobs[job_id]
                 self.assertIn("    needs: platform-build-scope\n", job)
                 self.assertIn(f"    if: needs.platform-build-scope.outputs.{output} == 'true'\n", job)
-                self.assertIn(f"      {output}: ${{{{ steps.{producer}.outputs.run }}}}\n", selection)
+                field = output if producer == "runtimes" else "run"
+                self.assertIn(f"      {output}: ${{{{ steps.{producer}.outputs.{field} }}}}\n", selection)
                 step = re.search(rf"(?ms)^        id: {producer}\n.*?(?=^      - name:|\Z)", selection)
                 self.assertIsNotNone(step)
                 self.assertIn(command, step[0])
-                if output == "raster_mosaic_runtime":
-                    for path in ("manager/raster-mosaic-runtime/*", "manager/backend/internal/service/raster_mosaic_*",
-                                 "scripts/dev/gdal-env.sh", ".github/actions/prepare-python-gate/*", "Makefile"):
-                        self.assertIn(f"'{path}'", step[0])
-                    self.assertNotIn("'manager/*'", step[0])
                 if output in ("agent", "copilot"):
                     self.assertIn('ADDP_CI_BACKEND_SELECTION: "true"', step[0])
                 if output == "copilot":
