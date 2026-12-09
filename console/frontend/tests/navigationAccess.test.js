@@ -45,8 +45,10 @@ describe('Console navigation access filtering', () => {
         ['tenant', 'system.engine.read', false]
       ]
       for (const [context, permission, visible] of cases) {
-        const result = filterSidebarMenus({ system: SIDEBAR_MENUS.system }, context, [permission])
-        expect(result.system.items.some(item => item.index === path)).toBe(visible)
+        const { system } = filterSidebarMenus({ system: SIDEBAR_MENUS.system }, context, [permission])
+        const deployment = system.items.find(item => item.index === 'system-deployment-management')
+        expect(deployment?.children.some(item => item.index === path) ?? false).toBe(visible && context === 'platform')
+        expect(system.items.some(item => item.index === path)).toBe(visible && context === 'tenant')
         expect(matchesNavigationAccess(search, context, [permission])).toBe(visible)
       }
     } finally {
@@ -131,6 +133,7 @@ describe('Console navigation access filtering', () => {
         ['/system/host-nodes', 'platform.host_node.read'],
         ['/system/modules', 'platform.module.read'],
         ['/system/engine-deployments', 'platform.engine_deployment.read'],
+        ['/system/format-plugins', 'system.format_release.update'],
       ]
       const group = (context, permissions) => filterSidebarMenus({ system: SIDEBAR_MENUS.system }, context, permissions)
         .system.items.find(item => item.index === 'system-deployment-management')
@@ -208,9 +211,11 @@ describe('Console navigation access filtering', () => {
       for (const [module, menu] of Object.entries(SIDEBAR_MENUS)) {
         const items = menu.items?.flatMap(item => item.children || [item]) || [menu]
         const indexes = items.map(item => item.index)
-        const labels = items.map(item => item.label)
-        expect(new Set(indexes).size, `${module} has duplicate destinations`).toBe(indexes.length)
-        expect(new Set(labels).size, `${module} has duplicate labels`).toBe(labels.length)
+        for (const context of ['platform', 'tenant']) {
+          const placed = items.filter(item => !item.contexts?.length || item.contexts.includes(context))
+          expect(new Set(placed.map(item => item.index)).size, `${module}/${context} has duplicate destinations`).toBe(placed.length)
+          expect(new Set(placed.map(item => item.label)).size, `${module}/${context} has duplicate labels`).toBe(placed.length)
+        }
 
         for (const item of items) {
           expect(consoleRouteAccess(item.index), item.index).toBeTruthy()

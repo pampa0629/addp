@@ -191,6 +191,8 @@ export const DEFAULT_ROUTES = {
 // flat: true 表示直接渲染一个 el-menu-item，而不是 el-sub-menu
 
 // ─── 侧边栏菜单配置（label 值为 i18n key，渲染时通过 t(label) 翻译）─────────
+const formatPluginsMenu = { index: '/system/format-plugins', icon: Collection, label: 'console.menus.system.formatPlugins' }
+
 export const SIDEBAR_MENUS = {
   ontology: {
     label: 'console.menus.ontology.label', icon: Connection,
@@ -399,10 +401,11 @@ export const SIDEBAR_MENUS = {
           { index: '/system/host-nodes', icon: Connection, label: 'console.menus.system.hostNodes', access: [{ context: 'platform', permissions: ['platform.host_node.read'] }] },
           { index: '/system/modules', icon: Operation, label: 'console.menus.system.modules', recentLabel: 'console.menus.system.recentModules', permissions: ['platform.module.read'] },
           { index: '/system/engine-deployments', icon: Connection, label: 'console.menus.system.engineDeployments', access: [{ context: 'platform', permissions: ['platform.engine_deployment.read'] }] },
+          { ...formatPluginsMenu, contexts: ['platform'] },
         ],
       },
       { index: '/system/engines',      icon: Connection, label: 'console.menus.system.engines', recentLabel: 'console.menus.system.recentEngines', permissions: ['system.engine.read'] },
-      { index: '/system/format-plugins', icon: Collection, label: 'console.menus.system.formatPlugins' },
+      { ...formatPluginsMenu, contexts: ['tenant'] },
       { index: '/configuration',       icon: SetUp,      label: 'console.configuration.title', recentLabel: 'console.menus.system.recentConfiguration' },
       { index: '/system/cleanup',      icon: Refresh,    label: 'console.menus.system.cleanup', recentLabel: 'console.menus.system.recentCleanup', permissions: ['system.cleanup.read'] },
     ],
