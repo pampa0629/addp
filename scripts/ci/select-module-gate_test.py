@@ -417,6 +417,26 @@ class SelectModuleGateTest(unittest.TestCase):
             with self.subTest(config=old):
                 self.assertTrue(selected(self.commit(file, source.replace(old, new, 1))))
 
+    def test_hdfs_execution_selects_its_declared_publication_and_format_inputs(self) -> None:
+        gate = "common-hdfs"
+        runner = f"scripts/test/{gate}-gate.sh"
+        self.base = self.commit(runner, (SCRIPT.parents[2] / runner).read_text(encoding="utf-8"))["ADDP_CI_HEAD"]
+
+        def selected(event):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate, t2_execution_inputs=True)[0]
+
+        self.commit("common/engine/plugins/geoserver/plugin.go")
+        self.commit("service/backend/internal/geoserver/publication.go")
+        self.assertFalse(selected(self.commit("common/format/plugins/fbx/plugin.go")))
+        for path in ("common/engine/plugins/hdfs/client.go", "business/hdfs/init.py",
+                     "common/format/provider_registry.go", "common/format/plugins/csv/reader.go",
+                     "common/format/plugins/json/reader.go", "common/format/plugins/parquet/reader.go",
+                     "engines/spark-workflow/storage_adapters.py", "scripts/infra/minio-observation/policy.json",
+                     "scripts/test/docker-compose.hdfs-t2.yml", "scripts/test/hdfs-spark-contract.py"):
+            with self.subTest(path=path):
+                self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+                self.assertTrue(selected(self.commit(path)))
+
     def test_path_selector_rejects_a_failed_diff_without_recording_skip(self) -> None:
         environment = self.commit("docs/说明.md") | {"ADDP_CI_PR_BASE": "missing-base"}
         output = self.repository / "selection-output"

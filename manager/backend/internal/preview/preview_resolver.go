@@ -18,6 +18,8 @@ import (
 	"github.com/addp/common/engine/workflowaccess"
 	"github.com/addp/common/federatedquery"
 	"github.com/addp/common/format"
+	"github.com/addp/common/format/external"
+	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/common/logger"
 	commonModels "github.com/addp/common/models"
 	commonquery "github.com/addp/common/query"
@@ -55,6 +57,7 @@ type PreviewResolver struct {
 	metaClient               *commonClient.MetaClient
 	runtimeListClient        workflowRuntimeDescriptorListClient
 	runtimeListClientFactory func(uint) workflowRuntimeDescriptorListClient
+	formatSystem             *commonClient.SystemServiceClient
 }
 
 type workflowRuntimeDescriptorListClient interface {
@@ -83,6 +86,7 @@ func NewPreviewResolver(
 		runtimeListClient: runtimeClient,
 	}
 	if systemRuntime, ok := runtimeClient.(*commonClient.SystemServiceClient); ok {
+		resolver.formatSystem = systemRuntime
 		resolver.runtimeListClientFactory = func(tenantID uint) workflowRuntimeDescriptorListClient {
 			return systemRuntime.WithTenantID(tenantID)
 		}
@@ -249,10 +253,18 @@ func (r *PreviewResolver) PreviewWithQueryExecutor(ctx context.Context, req *Pre
 			Metadata:    r.buildMetadata(req),
 		}, nil
 	}
-	if refProvider := r.resolveRefPreviewProvider(req, providerReq); refProvider != nil {
+	externalTable := externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes())
+	if externalTable {
+		if req.ChildName != "" || req.RefPath != "" || req.NestedChildPath != "" || req.TrajectorySelection != nil {
+			return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, errors.New("external table has no child or alternate selection"))
+		}
+		providerReq.externalTable = func(ctx context.Context) (*external.TableClient, format.ExternalTableRelease, error) {
+			return external.OpenTenantTable(ctx, r.formatSystem, *req.TenantID, format.FormatType(formatNameFromMetaAttributes(providerReq.Attributes)))
+		}
+	} else if refProvider := r.resolveRefPreviewProvider(req, providerReq); refProvider != nil {
 		provider = refProvider
 	}
-	if provider.Name() == "builtin:scope-table" || provider.Name() == "builtin:file-table" {
+	if !externalTable && (provider.Name() == "builtin:scope-table" || provider.Name() == "builtin:file-table") {
 		if err := r.bindRuntimeScopeTableReader(ctx, req, providerReq); err != nil {
 			return nil, err
 		}
@@ -881,6 +893,12 @@ func providerNamesForMeta(req *PreviewResolverRequest, providerReq *PreviewReque
 
 	switch dataType {
 	case "table":
+		if commonJSON.String(attrs, "item.format_plugin", "id") != "" {
+			if req.Engine != nil && externalObjectTable(req.Engine.EngineType, itemType, attrs) {
+				return []string{"builtin:file-table"}
+			}
+			return nil
+		}
 		if layout == "whole" && hasScopeTablePreviewProvider(formatType) {
 			return []string{"builtin:scope-table"}
 		}
@@ -1297,7 +1315,8 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 			return true
 		}
 	}
-	return (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet()
+	return (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
+		externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes())
 }
 
 func (req *PreviewResolverRequest) IsMinIOSingleParquet() bool {

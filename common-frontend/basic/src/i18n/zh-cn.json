@@ -118,6 +118,13 @@
     }
   },
   "common": {
+    "elevationProfile": {
+      "title": "高程剖面",
+      "distance": "沿线距离（m）",
+      "elevation": "高程（m）",
+      "empty": "当前剖面没有有效高程。",
+      "invalid": "所选编号列或剖面样点无效。"
+    },
     "markdown": {
       "copyCode": "复制代码",
       "copied": "已复制",
