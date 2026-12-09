@@ -14,6 +14,33 @@ for (const [path, title] of [['host-nodes', '平台主机管理'], ['engine-depl
   })
 }
 
+for (const context of [{ type: 'platform' }, { type: 'tenant', tenant_id: '7', tenant_membership_id: '9' }]) {
+  test(`format plugin navigation uses the correct ${context.type} menu location`, async ({ page }) => {
+    const platform = context.type === 'platform'
+    const keys = platform
+      ? ['platform.host_node.read', 'platform.module.read', 'platform.engine_deployment.read', 'system.format_release.update']
+      : ['system.format_activation.update']
+    const endpoint = platform ? 'platform/format-releases' : 'tenant/format-activations'
+    await backend(page, { identity: identity(keys, context) })
+    await page.route(`**/api/v1/system/${endpoint}?*`, route => route.fulfill({ json: { data: [], total: 0 } }))
+    await page.goto('/system/format-plugins')
+
+    const sidebar = page.locator('.sidebar')
+    const plugin = sidebar.locator('.el-menu-item').filter({ hasText: /^格式插件$/ })
+    const deployment = sidebar.locator('.el-sub-menu__title').filter({ hasText: /^部署与纳管$/ }).locator('..')
+    await expect(plugin).toHaveCount(1)
+    await expect(plugin).toBeVisible()
+    if (platform) {
+      await expect(deployment.locator('.el-menu-item')).toHaveText(['主机管理', '模块管理', '引擎纳管', '格式插件'])
+    } else {
+      await expect(deployment).toHaveCount(0)
+    }
+    const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
+    await expect(frame.getByRole('heading', { name: '格式插件', exact: true })).toBeVisible()
+    await expect(frame.getByRole('button', { name: '核准发布', exact: true })).toHaveCount(platform ? 1 : 0)
+  })
+}
+
 test('host management admits the exact existing host in System and hands a source to Monitor only in memory', async ({ page }) => {
   const state = await backend(page, {
     empty: true,
