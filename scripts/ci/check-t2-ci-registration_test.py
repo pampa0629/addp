@@ -891,6 +891,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("starrocks_provider", "--module common --t2-gate common-starrocks --t2-inputs-only --runtime-engine-messages starrocks", "common-starrocks"),
             ("opengauss_provider", "--module common --t2-gate common-opengauss --t2-inputs-only --runtime-engine-messages opengauss", "common-opengauss"),
             ("elasticsearch", "--module common --t2-gate common-elasticsearch --t2-execution-inputs", "common-elasticsearch"),
+            ("hdfs", "--module common --t2-gate common-hdfs --t2-execution-inputs", "common-hdfs"),
         ):
             with self.subTest(output=output):
                 step = next(step for step in steps if f"\n        id: {output}\n" in step)
@@ -904,9 +905,10 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         self.assertNotIn("needs.selection.outputs.common", jobs["common-apache-kafka"])
         self.assertNotIn("needs.selection.outputs.transfer", jobs["common-apache-kafka"])
         self.assertIn("\n    if: needs.selection.outputs.gaussdb_provider == 'true'\n", jobs["common-gaussdb"])
-        self.assertIn("\n    if: needs.selection.outputs.elasticsearch == 'true'\n", jobs["common-elasticsearch"])
-        elasticsearch = next(step for step in steps if "\n        id: elasticsearch\n" in step)
-        self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", elasticsearch)
+        for output in ("elasticsearch", "hdfs"):
+            self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[f"common-{output}"])
+            step = next(step for step in steps if f"\n        id: {output}\n" in step)
+            self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
 
 
 class CommonPostgresExecutionSelectionTest(unittest.TestCase):
