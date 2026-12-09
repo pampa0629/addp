@@ -1135,6 +1135,9 @@
       "initialStatusUnavailable": "文件已上传，暂未取得后续处理状态。请查询状态，无需重新上传。"
     },
     "explorer": {
+      "profileLineField": "选择线编号字段",
+      "profileUnreadable": "无法读取该图层的剖面样点或编号字段。",
+      "profileIncomplete": "当前无法取得完整剖面样点，请选择不超过 1,000 个样点的图层。",
       "nodeScan": {
         "currentStatusLabel": "本次执行状态",
         "statusLabel": "最近范围扫描状态",

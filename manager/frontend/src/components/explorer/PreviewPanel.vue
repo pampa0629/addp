@@ -61,6 +61,9 @@
         </div>
         <div v-if="!isMetadataOnly && ((previewData && !store.previewError) || showDelimitedReadSettings)" class="panel-actions">
           <StaticTrajectoryPreview v-if="showStaticTrajectory" :key="selectedNode.locator" :load-table="loadStaticTrajectoryTable" />
+          <ElevationProfilePreview v-if="showElevationProfile"
+            :key="JSON.stringify([selectedNode.locator, store.selectedChildName])"
+            :locator="selectedNode.locator" :child-name="store.selectedChildName" />
           <template v-if="showDelimitedReadSettings">
             <el-select v-model="csvEncoding" size="small" class="csv-encoding-select"
               :aria-label="t('manager.explorer.fileEncoding')" :disabled="refreshingPreviewItem">
@@ -535,6 +538,8 @@ import client from '@/api/client'
 import { useAuthStore } from '@/store/auth'
 import { downloadStorageSource } from '@/utils/storageSource'
 import { StaticTrajectoryPreview } from '@common-ui-map'
+import ElevationProfilePreview from './ElevationProfilePreview.vue'
+import { ELEVATION_PROFILE_FIELDS } from '@common-ui-chart/elevationProfile.mjs'
 import { canPreviewStaticTrajectory, readStaticTrajectoryTable } from '@/utils/staticTrajectoryPreview'
 import { dataExplorerAPI } from '@/api/dataExplorer'
 import { quickViewAPI } from '@/api/quickView'
@@ -2622,6 +2627,13 @@ const canSegmentSelectedImage = computed(() => {
   if (objectCanonicalFormat.value === 'jpeg') return previewPluginName.value === 'image'
   const profile = objectData.value?.attributes?.format_info?.tiff?.profile || attrs.format_info?.tiff?.profile
   return objectCanonicalFormat.value === 'tiff' && ['geotiff', 'cog'].includes(profile)
+})
+const showElevationProfile = computed(() => {
+  const child = store.activeChildPreviewData
+  return !isQuickViewActive.value && objectData.value?.content?.json?.format === 'geopackage' &&
+    Boolean(props.selectedNode?.locator && store.selectedChildName) &&
+    !store.selectedRefPath && !store.selectedNestedChildPath && child?.mode === 'table' &&
+    ELEVATION_PROFILE_FIELDS.every(field => child.columns?.includes(field))
 })
 const showStaticTrajectory = computed(() => canPreviewStaticTrajectory({
   format: objectCanonicalFormat.value,
