@@ -35,10 +35,14 @@ func (s *ScanExecutionService) SetMetadataRefreshScopeClient(client metadataRefr
 }
 
 func (s *ScanExecutionService) prepareManualRefreshScope(ctx context.Context, origin *execution.TaskExecution, resource *commonmodels.Engine, req *models.ScanRequest, scope scanflow.Scope) (*authorization.MetadataRefreshScope, error) {
-	// The managed MinIO scan proves engine management eligibility. Its frozen
-	// selector, including a typed target from the picker, limits actual reads.
-	managedObjectScan := resource.EngineType == "minio" && scope.Source == "meta" &&
-		req.ItemID == 0 && req.NodeID == 0 && len(scope.RefGroups) == 0 &&
+	// System checks MinIO management eligibility. The frozen selector limits
+	// reads to the resolved directory or the explicit selectors.
+	manualMinIO := resource.EngineType == "minio" && scope.Source == "meta"
+	if manualMinIO && req.NodeID != 0 &&
+		(scope.Mode != scanflow.ModeNode || len(req.CatalogPaths) != 0 || len(scope.CatalogPaths) != 1) {
+		return nil, commonapi.ErrBadRequest
+	}
+	managedObjectScan := manualMinIO && req.ItemID == 0 && len(scope.RefGroups) == 0 &&
 		(len(scope.CatalogPaths) > 0 || len(scope.Targets) > 0)
 	if origin == nil || (resource.EngineType != "postgresql" && resource.EngineType != "nfs" && !managedObjectScan) {
 		return nil, nil
