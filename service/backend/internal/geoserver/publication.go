@@ -33,35 +33,34 @@ func (p Publication) layer() string {
 	return p.Table
 }
 
-type featureDescription struct {
-	Type struct {
-		Name, NativeName, CQLFilter, Abstract string
-		Enabled                               bool
-		Metadata                              json.RawMessage
-		Store, Namespace                      struct{ Name string }
-	} `json:"featureType"`
+type featureType struct {
+	Name, NativeName, CQLFilter, Abstract string
+	SRS, ProjectionPolicy                 string
+	Enabled                               bool
+	Metadata                              json.RawMessage
+	Store, Namespace                      struct{ Name string }
 }
 
-func (p Publication) feature(ctx context.Context, c geo.Connection) (bool, error) {
-	var feature featureDescription
-	if err := c.ReadJSON(ctx, c.StorePath()+"/featuretypes/"+p.layer()+".json", &feature); err != nil {
-		return false, errors.Join(ErrLayerRead, err)
+func (p Publication) feature(ctx context.Context, c geo.Connection) (featureType, error) {
+	var response struct {
+		Type featureType `json:"featureType"`
 	}
-	ft := feature.Type
+	if err := c.ReadJSON(ctx, c.StorePath()+"/featuretypes/"+p.layer()+".json", &response); err != nil {
+		return featureType{}, errors.Join(ErrLayerRead, err)
+	}
+	ft := response.Type
 	if !ft.Enabled || ft.Name != p.layer() || ft.NativeName != p.Table || ft.Store.Name != c.Workspace+":"+c.Store || ft.Namespace.Name != c.Workspace ||
 		bytes.Contains(ft.Metadata, []byte(`"JDBC_VIRTUAL_TABLE"`)) {
-		return false, ErrBinding
+		return featureType{}, ErrBinding
 	}
 	if strings.HasPrefix(p.RemoteName, geo.ManagedPrefix) {
 		if ft.Abstract != "ADDP "+p.RemoteName || (ft.CQLFilter != "EXCLUDE" && ft.CQLFilter != "INCLUDE") {
-			return false, ErrBinding
+			return featureType{}, ErrBinding
 		}
-		return ft.CQLFilter == "EXCLUDE", nil
+	} else if strings.TrimSpace(ft.CQLFilter) != "" {
+		return featureType{}, ErrBinding
 	}
-	if strings.TrimSpace(ft.CQLFilter) != "" {
-		return false, ErrBinding
-	}
-	return false, nil
+	return ft, nil
 }
 
 func (p Publication) store(ctx context.Context, connection plugin.ConnectionInfo) (geo.Connection, string, error) {
@@ -87,8 +86,8 @@ func (p Publication) binding(ctx context.Context, connection plugin.ConnectionIn
 	if err != nil {
 		return c, err
 	}
-	staged, err := p.feature(ctx, c)
-	if staged {
+	feature, err := p.feature(ctx, c)
+	if feature.CQLFilter == "EXCLUDE" {
 		return c, ErrBinding
 	}
 	return c, err
@@ -99,7 +98,7 @@ func (p Publication) Publish(ctx context.Context, connection plugin.ConnectionIn
 	if err != nil {
 		return err
 	}
-	staged, err := p.feature(ctx, c)
+	feature, err := p.feature(ctx, c)
 	missing := errors.Is(err, geo.ErrNotFound) && strings.HasPrefix(p.RemoteName, geo.ManagedPrefix)
 	if err != nil && !missing {
 		return err
@@ -110,21 +109,18 @@ func (p Publication) Publish(ctx context.Context, connection plugin.ConnectionIn
 			return err
 		}
 		createErr := c.CreateStagedFeature(ctx, p.layer(), p.Table)
-		staged, err = p.feature(ctx, c)
+		feature, err = p.feature(ctx, c)
 		if err != nil {
 			return errors.Join(ErrProvisionLayer, createErr, err)
 		}
-		if createErr == nil && !staged {
+		if createErr == nil && feature.CQLFilter != "EXCLUDE" {
 			return ErrBinding
 		}
 	}
-	caps, err := p.capabilities(ctx, c)
+	view, address, err := p.probeView(ctx, c)
 	if err != nil {
 		return err
 	}
-	bounds := caps.Bounds[0]
-	view := wms.MapView{SRS: bounds.SRS, Bounds: [4]float64{bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY}, Width: 64, Height: 64}
-	address := "/wms?" + view.Parameters(c.Workspace+":"+p.layer()).Encode()
 	if err := checkAnonymous(ctx, c, address); err != nil {
 		return err
 	}
@@ -135,11 +131,15 @@ func (p Publication) Publish(ctx context.Context, connection plugin.ConnectionIn
 			return err
 		}
 	}
-	if staged {
-		if err := c.ActivateFeature(ctx, p.layer()); err != nil {
+	if feature.CQLFilter == "EXCLUDE" {
+		if err := c.ActivateFeature(ctx, feature.Name, feature.NativeName, feature.SRS, feature.ProjectionPolicy); err != nil {
 			return errors.Join(ErrProvisionLayer, err)
 		}
 		if _, err := p.binding(ctx, connection); err != nil {
+			return err
+		}
+		view, address, err = p.probeView(ctx, c)
+		if err != nil {
 			return err
 		}
 	}
@@ -150,6 +150,16 @@ func (p Publication) Publish(ctx context.Context, connection plugin.ConnectionIn
 	defer response.Body.Close()
 	_, err = wms.ReadPNG(response, view)
 	return err
+}
+
+func (p Publication) probeView(ctx context.Context, c geo.Connection) (wms.MapView, string, error) {
+	caps, err := p.capabilities(ctx, c)
+	if err != nil {
+		return wms.MapView{}, "", err
+	}
+	bounds := caps.Bounds[0]
+	view := wms.MapView{SRS: bounds.SRS, Bounds: [4]float64{bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY}, Width: 64, Height: 64}
+	return view, "/wms?" + view.Parameters(c.Workspace+":"+p.layer()).Encode(), nil
 }
 
 func checkAnonymous(ctx context.Context, c geo.Connection, address string) error {
