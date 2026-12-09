@@ -1,7 +1,5 @@
--- Run once as the data owner in the source database, using psql -v ON_ERROR_STOP=1
--- -v caller=<dedicated login> -v reader=<GeoServer store login> -v source_schema=<schema>.
+-- Run inside the setup_delegation.py transaction as the source owner.
 -- The caller has LOGIN only. Its namesake schema and function belong to the installer.
-BEGIN;
 CREATE SCHEMA :"caller";
 REVOKE ALL ON SCHEMA :"caller" FROM PUBLIC;
 GRANT USAGE ON SCHEMA :"caller" TO :"caller";
@@ -45,4 +43,3 @@ ALTER FUNCTION :"caller".ensure_table_read(text,text,text) SET addp.store_reader
 REVOKE ALL ON FUNCTION :"caller".ensure_table_read(text,text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION :"caller".ensure_table_read(text,text,text) TO :"caller";
 GRANT CONNECT ON DATABASE :"DBNAME" TO :"reader", :"caller";
-COMMIT;

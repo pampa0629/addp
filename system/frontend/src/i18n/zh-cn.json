@@ -1168,6 +1168,14 @@
       "versionConflict": "策略已被其他管理员更新，已重新加载"
     },
     "engine": {
+      "geoServerOnboarding": {
+        "title": "PostGIS 发布接入",
+        "configured": "已接入",
+        "missing": "待接入",
+        "pendingSave": "已导入，待保存",
+        "import": "导入授权配置",
+        "invalid": "授权配置无效，或与当前 GeoServer 和数据源不匹配。"
+      },
       "tableStructure": {
         "title": "表结构",
         "selectTable": "选择表以查看字段结构",

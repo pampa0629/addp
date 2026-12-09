@@ -187,15 +187,17 @@ bash scripts/local/stop.sh
 
 #### GeoServer 私有 PostGIS 图层的 REST 规则
 
-同一 GeoServer 可以承载多张 ADDP 地图。为每张图层核对 ADDP 受管表和发布人的读取授权。GeoServer 存储账号按发布动作取得所选表的只读权限。数据源管理员为该存储创建一个独立的 PostgreSQL LOGIN（普通角色，无表读写与角色管理权限），以源数据所有者身份连接业务数据库，用 psql 安装下列委托函数。将该 LOGIN 和密码填入 System 登记实例的 PostgreSQL 专用授权账号和密码字段。已有表读权的发布可直接复用。专用角色的密码按部署的凭据管理方式设置。完整的引擎登记与发布条件见 [Service 架构说明](../../service/docs/service核心概念和架构设计.md)。
+同一 GeoServer 可以承载多张 ADDP 地图。部署时先在 System 登记 GeoServer 和所绑定的 PostgreSQL 引擎。数据源管理员使用自己的 PostgreSQL 连接配置，在源数据库执行一次接入命令。命令生成该存储专用的随机账号、密码和授权配置文件。
 
 ```sh
-psql -X -v ON_ERROR_STOP=1 -d "$SOURCE_DATABASE" \
-  -v caller="$DELEGATION_USER" -v reader="$STORE_READER" -v source_schema="$SOURCE_SCHEMA" \
-  -f service/backend/internal/geoserver/delegate.sql
+PGSERVICE=business-owner python3 service/backend/internal/geoserver/setup_delegation.py \
+  --engine-id "$GEOSERVER_ENGINE_ID" --source-engine-id "$SOURCE_ENGINE_ID" \
+  --reader "$STORE_READER" --schema "$SOURCE_SCHEMA" --output "$PRIVATE_CONFIG_FILE"
 ```
 
-安装账号需要能为该 schema 中的业务表授予读取权。函数绑定 schema 和存储只读账号，调用方不能改变授权目标。不同存储的委托使用不同 LOGIN。工作区预设私有读取规则，覆盖以后创建的图层。工作区内为 ADDP 保留 `addp-wms-` 名称前缀。专用账号仅可更新该存储此前缀下的要素类型。
+ADDP 引擎管理员在该 GeoServer 的编辑窗口导入授权配置并保存。文件由安装程序以仅当前操作系统用户可读写的权限生成，保存后应通过部署方的凭据管理方式处理。发布页只显示自动只读授权状态。已有读权的发布可直接复用。完整的引擎登记与发布条件见 [Service 架构说明](../../service/docs/service核心概念和架构设计.md)。
+
+安装账号需要能创建受限数据库登录角色，以及为该 schema 中的业务表授予读取权。函数绑定 schema 和存储只读账号，调用方不能改变授权目标。不同存储的委托使用不同 LOGIN。工作区预设私有读取规则，覆盖以后创建的图层。工作区内为 ADDP 保留 `addp-wms-` 名称前缀。专用账号仅可更新该存储此前缀下的要素类型。
 
 在 GeoServer 数据目录的 `security/rest.properties` 中，把精确路径规则放在会匹配这些路径的通配规则之前。下面以一个存储为例，按部署替换工作区、存储和专用角色。[GeoServer REST 安全配置](https://docs.geoserver.org/stable/en/user/security/rest/)
 

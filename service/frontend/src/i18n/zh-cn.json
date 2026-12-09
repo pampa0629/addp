@@ -1,6 +1,9 @@
 {
   "service": {
     "map": {
+      "delegation": "自动只读授权",
+      "delegationReady": "已就绪",
+      "delegationPending": "待管理员接入",
       "search": "搜索服务名称、标题或图层",
       "allStatuses": "全部状态",
       "detailTitle": "地图服务详情",
