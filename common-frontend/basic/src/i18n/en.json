@@ -118,6 +118,13 @@
     }
   },
   "common": {
+    "elevationProfile": {
+      "title": "Elevation profile",
+      "distance": "Distance along line (m)",
+      "elevation": "Elevation (m)",
+      "empty": "This profile has no valid elevations.",
+      "invalid": "The selected line ID field or profile samples are invalid."
+    },
     "markdown": {
       "copyCode": "Copy code",
       "copied": "Copied",

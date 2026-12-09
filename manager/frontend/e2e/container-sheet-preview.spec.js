@@ -226,3 +226,70 @@ test('FileGDB child rows render after the independent child response arrives', a
     releaseChild()
   }
 })
+
+test('opens the complete GeoPackage elevation profile with metric axes and separate lines', async ({ page }) => {
+  const locator = 'addp://engine/2/path/outputs/profile.gpkg?type=file&item_id=8'
+  const rootLocator = 'addp://engine/2/path/?type=server&node_id=1'
+  const child = 'Elevation samples'
+  const item = { id: locator, locator, label: 'profile.gpkg', type: 'file', hasChildren: false }
+  const root = { id: rootLocator, locator: rootLocator, label: 'Profile engine', type: 'server', hasChildren: true, children: [item] }
+  const columns = ['route_id', 'distance_m', 'elevation_m', 'sample_status']
+  const fullReads = []
+  const saved = [
+    ['north',0,-3.048,'ok'], ['north',2,0,'ok'], ['north',5,null,'nodata'], ['north',10,9,'ok'], ['north',12.5,14,'ok'],
+    ['south',0,3,'ok'], ['south',3,5,'ok'], ['south',7,null,'outside'], ['south',8,0,'ok'], ['south',11,4,'ok'],
+  ].map(([route_id,distance_m,elevation_m,sample_status]) => ({ route_id,distance_m,elevation_m,sample_status }))
+  let incomplete = false
+  await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
+  await page.route('**/plugins/manifest.json', route => json(route, { scripts: ['/plugins/container-preview.js', '/plugins/table-preview.js'] }))
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url()), path = url.pathname
+    if (path.endsWith('/system/refresh')) return json(route, { access_token: 'profile-e2e', expires_in: 3600 })
+    if (path.endsWith('/system/users/me')) return json(route, { id: '1', display_name: 'Profile viewer' })
+    if (path.endsWith('/system/auth/context')) return json(route, managerAuthContext)
+    if (path.endsWith('/manager/engines')) return json(route, { data: [{ id: 2, name: root.label, engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
+    if (path.endsWith('/ancestors')) return json(route, { target_locator: locator, ancestors: [{ ...root, children: [] }, item] })
+    if (path.endsWith('/meta/resource-tree/2') || path.endsWith('/meta/resource-tree/2/node')) return json(route, root)
+    if (path.endsWith('/manager/preview')) {
+      const selected = url.searchParams.get('child_name')
+      if (!selected) return json(route, { preview_type: 'object', data: { mode: 'object', object: {
+        content: { kind: 'container', format: 'geopackage', json: {
+          format: 'geopackage', default_child: child, active_child: child,
+          children: [{ name: child, key: child, child_kind: 'layer', data_type: 'table', row_count: saved.length }],
+          summary: { child_count: 1, sampled_children: 1 }
+        } }
+      } } })
+      const pageSize = Number(url.searchParams.get('page_size'))
+      if (pageSize === 1000) fullReads.push([route.request().method(), ...['locator','child_name','page','page_size'].map(key => url.searchParams.get(key))])
+      return json(route, { preview_type: 'table', data: { mode: 'table', page: 1, page_size: pageSize,
+        columns, rows: saved, total: saved.length, has_more: pageSize === 1000 && incomplete } })
+    }
+    return json(route, {})
+  })
+
+  await page.goto(`/data-explorer?locator=${encodeURIComponent(locator)}`)
+  await page.getByRole('button',{name:'高程剖面',exact:true}).click()
+  const dialog = page.getByRole('dialog',{name:'高程剖面'})
+  await dialog.getByRole('combobox',{name:'选择线编号字段'}).press('Enter')
+  await page.getByRole('option',{name:'route_id',exact:true}).click()
+  const plot = dialog.getByRole('img',{name:'高程剖面'}).locator('svg')
+  for (const text of ['沿线距离（m）','高程（m）','north','south']) {
+    await expect(plot.getByText(text,{exact:true})).toBeVisible()
+  }
+  const svgBounds = await plot.boundingBox()
+  const elevationLabel = await plot.getByText('高程（m）',{exact:true}).boundingBox()
+  expect(elevationLabel.x).toBeGreaterThanOrEqual(svgBounds.x)
+  // Each series should draw two independent line segments separated by its invalid sample.
+  const lines = plot.locator('path[stroke-linejoin="bevel"]')
+  await expect(lines).toHaveCount(2)
+  for (const line of await lines.all()) {
+    await expect(line).toHaveAttribute('d', /^M[^ML]+L[^ML]+M[^ML]+L[^ML]+$/)
+  }
+  await dialog.getByRole('button', { name: '关闭此对话框' }).click()
+  await expect(dialog).not.toBeVisible()
+  incomplete = true
+  await page.getByRole('button',{name:'高程剖面',exact:true}).click()
+  await expect(dialog.getByRole('alert')).toContainText('无法取得完整剖面样点')
+  await expect(plot).toHaveCount(0)
+  expect(fullReads).toEqual(Array.from({length:2},() => ['GET',locator,child,'1','1000']))
+})
