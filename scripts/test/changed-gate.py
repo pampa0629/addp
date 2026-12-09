@@ -314,9 +314,10 @@ def geopython_fixture_input(path: str) -> bool:
 
 
 def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
-    base = ci_change_base(repository, environment)
+    base = (environment.get("ADDP_CI_SCHEDULE_BASE") if environment["ADDP_CI_EVENT"] == "schedule"
+            else ci_change_base(repository, environment))
     files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
-    shared = ("common-python/*", "engines/docs/workflow_operator_contract.py", "Makefile", ".github/workflows/platform-ci.yml",
+    shared = ("Makefile", ".github/workflows/platform-ci.yml",
               ".github/actions/prepare-python-gate/*", ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py",
               "scripts/ci/check-python-ci-registration.py")
@@ -334,9 +335,20 @@ def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) ->
                              "scripts/utils/*.py"),
         "pointcloud-workflow": ("scripts/dev/pointcloud-workflow.sh", "scripts/dev/ports.sh", "scripts/dev/lifecycle-lock.sh"),
     }
+    runtime_inputs = {
+        runtime: ("common-python/*", "engines/docs/workflow_operator_contract.py", f"engines/{runtime}/*", *extra)
+        for runtime, extra in extra_inputs.items()
+    }
+    runtime_inputs["raster-mosaic-runtime"] = (
+        "manager/raster-mosaic-runtime/*", "manager/backend/internal/service/raster_mosaic_*",
+        "manager/backend/internal/api/raster_mosaic_*", "manager/backend/internal/models/raster_mosaic.go",
+        "manager/backend/internal/config/config.go", "manager/backend/internal/api/router.go",
+        "manager/backend/cmd/server/main.go", "scripts/dev/raster-mosaic-runtime.sh",
+        "scripts/dev/gdal-env.sh", "scripts/dev/gdal-arrow.py", "scripts/dev/lifecycle-lock.sh",
+    )
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        for runtime, extra in extra_inputs.items():
-            patterns = (*shared, f"engines/{runtime}/*", *extra)
+        for runtime, inputs in runtime_inputs.items():
+            patterns = (*shared, *inputs)
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
             selected = bool(matches) or not base

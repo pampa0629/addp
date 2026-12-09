@@ -1605,6 +1605,7 @@ test-platform: check-node-runtime ## 运行无外部服务依赖的平台一致�
 
 .PHONY: test-platform-preflight test-platform-checks
 test-platform-preflight:
+	@$(MAKE) test-python-ci-registration
 	@$(MAKE) test-main-publication
 	@$(MAKE) test-build-registration
 	@python3 scripts/ci/select-module-gate_test.py
@@ -1634,7 +1635,7 @@ test-platform-checks:
 	@$(MAKE) test-k3s-pilot
 	@$(MAKE) test-k3s-release
 	@$(MAKE) test-frontend-ci-registration
-	@$(MAKE) test-python-ci-registration
+	@$(MAKE) test-vector-topology-capacity-runner
 	@$(MAKE) test-t2-ci-registration
 	@python3 scripts/ci/check-release-eligibility_test.py
 	@$(MAKE) test-release-runner
@@ -1657,9 +1658,8 @@ test-format-documentation: ## 核验 datatype / format / layout 文档与内置�
 
 .PHONY: test-python-ci-registration
 test-python-ci-registration: ## 校验 Python 模块与已登记 owner Runtime 的 Make / CI 一致性
-	@$(MAKE) test-vector-topology-capacity-runner
-	@python3 scripts/ci/check-python-ci-registration_test.py
 	@python3 scripts/ci/check-python-ci-registration.py --repository "$(CURDIR)"
+	@python3 scripts/ci/check-python-ci-registration_test.py
 
 test-frontend-ci-registration: ## 校验前端 CI 登记和浏览器夹具隔离
 	@python3 scripts/ci/check-frontend-ci-registration_test.py

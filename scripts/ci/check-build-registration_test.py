@@ -200,7 +200,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "prepare-cli-release:\n\t@python3 scripts/ci/update-cli-version.py\n\n"
             "check-cli-release:\n\t@python3 scripts/ci/check-release-eligibility.py --pre-tag\n\n"
             "test-platform: check-node-runtime\n\t@$(MAKE) test-platform-preflight\n\t@$(MAKE) test-platform-checks\n\n"
-            "test-platform-preflight:\n\t@$(MAKE) test-main-publication\n\t@$(MAKE) test-build-registration\n"
+            "test-platform-preflight:\n\t@$(MAKE) test-python-ci-registration\n\t@$(MAKE) test-main-publication\n\t@$(MAKE) test-build-registration\n"
             "\t@python3 scripts/ci/select-module-gate_test.py\n\t@python3 scripts/test/changed-gate_test.py\n\n"
             "test-platform-checks:\n\t@python3 scripts/ci/update-cli-version_test.py\n"
             "\t@$(MAKE) test-format-documentation\n"
