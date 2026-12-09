@@ -417,6 +417,39 @@ class SelectModuleGateTest(unittest.TestCase):
             with self.subTest(config=old):
                 self.assertTrue(selected(self.commit(file, source.replace(old, new, 1))))
 
+    def test_release_suites_use_own_contracts_and_preserve_explicit_full_runs(self) -> None:
+        gate_paths = {
+            "common-ftp": "business/ftp/admission.py",
+            "common-iceberg-rest": "engines/duckdb/internal/duckdb/iceberg.go",
+            "common-neo4j": "scripts/test/docker-compose.neo4j-t2.yml",
+            "common-falkordb": "common/query/cypherread/query.go",
+        }
+        source = (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text(encoding="utf-8")
+        for gate in gate_paths:
+            runner = f"scripts/test/{gate}-gate.sh"
+            self.commit(runner, (SCRIPT.parents[2] / runner).read_text(encoding="utf-8"))
+        self.base = self.commit(MODULE.RELEASE_WORKFLOW, source)["ADDP_CI_HEAD"]
+        head = self.commit("meta/backend/internal/service/scan_refresh_scope.go")
+        sibling_change = source.replace("      - name: Select HDFS", "      - name: Select related HDFS")
+        self.assertNotEqual(source, sibling_change)
+        event = self.commit(MODULE.RELEASE_WORKFLOW, sibling_change)
+        for gate, direct_input in gate_paths.items():
+            with self.subTest(gate=gate):
+                def select(environment):
+                    return MODULE.select_module(self.repository, "common", environment,
+                                                t2_gate=gate, t2_execution_inputs=True)[0]
+
+                self.assertFalse(select(head))
+                self.assertFalse(select(event))
+                self.assertFalse(select({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": event["ADDP_CI_HEAD"],
+                                         "ADDP_CI_SCHEDULE_BASE": self.base}))
+                self.assertTrue(select({"ADDP_CI_EVENT": "schedule"}))
+                self.assertTrue(select({"ADDP_CI_EVENT": "workflow_dispatch"}))
+                self.assertTrue(select({"ADDP_CI_FORCE": "true"}))
+                positive = self.commit(direct_input) | {"ADDP_CI_PR_BASE": event["ADDP_CI_HEAD"]}
+                self.assertTrue(select(positive))
+                event = positive
+
     def test_hdfs_execution_selects_its_declared_publication_and_format_inputs(self) -> None:
         gate = "common-hdfs"
         runner = f"scripts/test/{gate}-gate.sh"

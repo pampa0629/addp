@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=falkordb
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.falkordb-engine-t2.yml
-# ADDP_T2_INPUT_FILES=common/engine/propertygraph/ common/engine/plugin/property_graph.go graph/backend/ common/engine/plugins/falkordb/ common/query/cypherread/ common/dataprotection/projectionstore/ develop/backend/internal/protection/ develop/backend/internal/service/ meta/backend/internal/scanruntime/ scripts/infra/falkordb.yml
+# ADDP_T2_INPUT_FILES=common/engine/propertygraph/ common/engine/plugin/ common/go.mod common/go.sum common/datatype/ common/resourcetree/ common/dataprotection/ develop/backend/go.mod develop/backend/go.sum meta/backend/go.mod meta/backend/go.sum graph/backend/ common/engine/plugins/falkordb/ common/query/cypherread/ develop/backend/internal/protection/ develop/backend/internal/service/ meta/backend/internal/scanruntime/ scripts/infra/falkordb.yml
 # Own a disposable graph service; never connect to Ontology Infra or business graphs.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

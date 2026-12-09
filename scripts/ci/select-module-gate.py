@@ -135,7 +135,14 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
     jobs = workflow.get("jobs", {})
     job = jobs.get(gate, {})
     selection = jobs.get("selection", {})
-    condition = re.fullmatch(r"(?:always\(\) && )?needs\.selection\.outputs\.(\w+) == 'true'", str(job.get("if", "")))
+    expression = str(job.get("if", ""))
+    output_condition = r"needs\.selection\.outputs\.(\w+) == 'true'"
+    condition = re.fullmatch(r"(?:always\(\) && )?" + output_condition, expression)
+    if gate == "common-ftp":
+        condition = re.fullmatch(
+            r"always\(\) && \(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
+            + output_condition + r"\)", expression,
+        )
     if job.get("needs") != "selection" or selection.get("needs") or not condition:
         return None
     output = condition[1]
