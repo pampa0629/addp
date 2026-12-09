@@ -330,7 +330,7 @@ def inspect(access_plan):
 def read_slice(access_plan, source_version, selection):
     if not isinstance(source_version, str) or len(source_version) != 71 or not source_version.startswith("sha256:"):
         raise ValueError("NetCDF preview requires the scanned source version")
-    if not isinstance(selection, dict) or set(selection) != {"variable", "indices", "x", "y", "width", "height"}:
+    if not isinstance(selection, dict) or set(selection).difference({"axes"}) != {"variable", "indices", "x", "y", "width", "height"}:
         raise SliceSelectionError("NetCDF slice requires exact variable, indices and window")
     with _source(access_plan, source_version) as (dataset, version, _):
         group, variables, _ = _catalog(dataset)
@@ -342,25 +342,38 @@ def read_slice(access_plan, source_version, selection):
         description = _description(array)
         dimensions = array.GetDimensions()
         sizes = [d.GetSize() for d in dimensions]
+        row, col = len(sizes) - 2, len(sizes) - 1
+        if "axes" in selection:
+            names = [dimension.GetFullName() for dimension in dimensions]
+            axes = selection["axes"]
+            if (not isinstance(axes, list) or len(axes) != 2 or axes[0] == axes[1] or
+                    any(not isinstance(name, str) or names.count(name) != 1 for name in axes)):
+                raise SliceSelectionError("NetCDF requires two distinct bound dimensions")
+            row, col = (names.index(name) for name in axes)
+        fixed = [i for i in range(len(sizes)) if i not in (row, col)]
         indices = selection["indices"]
         if not isinstance(indices, list) or len(indices) != len(sizes) - 2:
-            raise SliceSelectionError("every leading dimension requires one explicit index")
-        indices = [_integer(i, "dimension index", 0, size - 1) for i, size in zip(indices, sizes)]
-        x = _integer(selection["x"], "x", 0, sizes[-1] - 1)
-        y = _integer(selection["y"], "y", 0, sizes[-2] - 1)
-        width = _integer(selection["width"], "width", 1, min(MAX_SIDE, sizes[-1] - x))
-        height = _integer(selection["height"], "height", 1, min(MAX_SIDE, sizes[-2] - y))
+            raise SliceSelectionError("every fixed dimension requires one explicit index")
+        starts, counts = [0] * len(sizes), [1] * len(sizes)
+        for position, index in zip(fixed, indices):
+            starts[position] = _integer(index, "dimension index", 0, sizes[position] - 1)
+        x = _integer(selection["x"], "x", 0, sizes[col] - 1)
+        y = _integer(selection["y"], "y", 0, sizes[row] - 1)
+        width = _integer(selection["width"], "width", 1, min(MAX_SIDE, sizes[col] - x))
+        height = _integer(selection["height"], "height", 1, min(MAX_SIDE, sizes[row] - y))
         if width * height > MAX_CELLS:
             raise SliceSelectionError("NetCDF window exceeds cell budget")
-        starts, counts = indices + [y, x], [1] * len(indices) + [height, width]
+        starts[row], starts[col] = y, x
+        counts[row], counts[col] = height, width
         values = array.ReadAsArray(array_start_idx=starts, count=counts)
         if values is None or values.size != width * height:
             raise ValueError("NetCDF returned an incomplete slice")
-        values = values.reshape(height, width)
+        values = np.moveaxis(values.reshape(counts), (row, col), (0, 1)).reshape(height, width)
         mask = _valid_mask(values, description["attributes"])
         return {"schema_version": SLICE_SCHEMA, "format": "netcdf", "source_version": version, "selection": selection,
                 "variable": description, "values": [[_numeric_text(v) for v in row] for row in values], "valid": mask.tolist(),
-                "value_mode": "raw_storage", "spatial": _spatial(group, array, dimensions, x, y, width, height)}
+                "value_mode": "raw_storage", "spatial": _spatial(group, array, dimensions, x, y, width, height)
+                if (row, col) == (len(sizes) - 2, len(sizes) - 1) else None}
 
 
 def _spatial(group, array, dimensions, x, y, width, height):

@@ -11,6 +11,9 @@ for (const lang of ['zh-cn', 'en']) test(`NetCDF slices preserve exact values, i
   // from native. The Runtime's slice response still has a variable name.
   const { name: _name, ...nativeVariable } = variable
   const spatial = lang === 'en' ? { footprint: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[[117, 27], [117.001, 27], [117.001, 27.001], [117, 27.001], [117, 27]]] } } } : null
+  let version = 'sha256:' + '1'.repeat(64)
+  let viewState = { basic_preview: { table: { page_size: 40 } } }
+  let failNext = false
   const slices = []
   const parentReads = []
   const errors = []
@@ -26,18 +29,32 @@ for (const lang of ['zh-cn', 'en']) test(`NetCDF slices preserve exact values, i
     if (path.endsWith('/manager/engines')) return json(route, { data: [{ id: 14, name: root.label, engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
     if (path.endsWith('/ancestors')) return json(route, { target_locator: locator, ancestors: [{ ...root, children: [] }, item] })
     if (path.endsWith('/meta/resource-tree/14') || path.endsWith('/meta/resource-tree/14/node')) return json(route, root)
+    if (path.endsWith('/manager/preview-state/view-state')) {
+      const patch = route.request().postDataJSON()
+      expect(patch.locator).toBe(locator)
+      expect(patch.view_state.basic_preview.table).toEqual({ page_size: 40 })
+      viewState = patch.view_state
+      return json(route, {})
+    }
+    if (path.endsWith('/manager/preview-state')) return json(route, { view_state: viewState })
     if (path.endsWith('/manager/preview')) {
       if (url.searchParams.has('grid_slice')) {
         expect([...url.searchParams.keys()].sort()).toEqual(['grid_slice', 'locator'])
         const selection = JSON.parse(url.searchParams.get('grid_slice')); slices.push(selection)
-        if (slices.length === 3) return json(route, { error: lang === 'en' ? 'Source changed; refresh metadata' : '源文件已变化，请刷新元数据', error_code: 'preview_source_refresh_required' }, 409)
-        const values = Array.from({ length: 3 }, (_, y) => Array.from({ length: 4 }, (_, x) => String(9007199254740993n + BigInt(selection.indices[0] * 12 + y * 4 + x))))
-        const valid = [[true, true, true, true], [true, true, false, true], [true, true, true, true]]
-        return json(route, { preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json: { selection, values, valid, variable, spatial, value_mode: 'raw_storage' } } } } })
+        if (failNext) return json(route, { error: lang === 'en' ? 'Source changed; refresh metadata' : '源文件已变化，请刷新元数据', error_code: 'preview_source_refresh_required' }, 409)
+        const [row, column] = selection.axes
+        const fixed = variable.dimensions.find(d => d.name !== row && d.name !== column).name
+        const offsets = Array.from({ length: selection.height }, (_, y) => Array.from({ length: selection.width }, (_, x) => {
+          const index = { [row]: selection.y + y, [column]: selection.x + x, [fixed]: selection.indices[0] }
+          return index['/time'] * 12 + index['/y'] * 4 + index['/x']
+        }))
+        const values = offsets.map(row => row.map(i => String(9007199254740993n + BigInt(i))))
+        const valid = offsets.map(row => row.map(i => i !== 6))
+        return json(route, { preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json: { selection, values, valid, variable, spatial: row === '/y' && column === '/x' ? spatial : null, value_mode: 'raw_storage' } } } } })
       }
       parentReads.push(url.searchParams.get('child_name') || '')
       if (url.searchParams.has('child_name')) return json(route, { error: 'Array reads require an explicit grid_slice', error_code: 'grid_slice_selection_invalid' }, 400)
-      return json(route, { preview_type: 'object', data: { mode: 'object', object: { attributes: { item: { format: 'netcdf', data_type: 'container', layout: 'single' }, type_info: { container: { child_count: 1, children: [{ name: '/temperature', child_kind: 'array', data_type: 'media', native: nativeVariable }] } } }, content: { kind: 'container', json: { format: 'netcdf', default_child: lang === 'en' ? '/temperature' : '', children: [{ name: '/temperature', key: '/temperature', child_kind: 'array', data_type: 'media', native: nativeVariable }] } } } } })
+      return json(route, { preview_type: 'object', data: { mode: 'object', object: { attributes: { format_info: { netcdf: { source_version: version } }, item: { format: 'netcdf', data_type: 'container', layout: 'single' }, type_info: { container: { child_count: 1, children: [{ name: '/temperature', child_kind: 'array', data_type: 'media', native: nativeVariable }] } } }, content: { kind: 'container', json: { format: 'netcdf', default_child: lang === 'en' ? '/temperature' : '', children: [{ name: '/temperature', key: '/temperature', child_kind: 'array', data_type: 'media', native: nativeVariable }] } } } } })
     }
     if (path.endsWith('/quick-view')) return json(route, { is_scanned: true, data_type: 'container', format: 'netcdf', actions: [] })
     return json(route, {})
@@ -59,9 +76,35 @@ for (const lang of ['zh-cn', 'en']) test(`NetCDF slices preserve exact values, i
   await page.getByTestId('read-grid-slice').click()
   await expect(page.locator('td[data-raw="9007199254741005"]')).toHaveText('9007199254741005')
   expect(slices[1].indices).toEqual([1])
+  await page.locator('.grid-controls select').first().selectOption('/time')
+  await page.locator('.grid-controls select').last().selectOption('diverging')
+  const opacity = page.locator('.grid-controls input[type=range]')
+  await opacity.focus()
+  await opacity.press('ArrowLeft')
+  await page.getByTestId('read-grid-slice').click()
+  await expect.poll(() => viewState.basic_preview.grid?.show_slice).toBe(true)
+  const saved = structuredClone(viewState.basic_preview.grid)
+  expect(saved.selection.axes).toEqual(['/time', '/x'])
+  expect(saved.palette).toBe('diverging')
+  expect(saved.opacity).toBe(99)
+  expect(saved.source_version).toBe(version)
+  const beforeReload = slices.length
+  await page.reload()
+  await expect(page.getByTestId('grid-slice-result')).toBeVisible()
+  expect(slices.slice(beforeReload)).toEqual([saved.selection])
+  await expect(page.locator('.grid-controls select').last()).toHaveValue('diverging')
+  await expect(opacity).toHaveValue('99')
+  failNext = true
   await page.getByTestId('read-grid-slice').click()
   await expect(page.getByTestId('grid-slice-result')).toHaveCount(0)
   await expect(page.locator('.grid-controls').locator('..')).toContainText(lang === 'en' ? 'Source changed' : '源文件已变化')
-  expect(parentReads).toEqual([''])
+  version = 'sha256:' + '2'.repeat(64)
+  const beforeReplacement = slices.length
+  await page.reload()
+  await expect(page.locator('.grid-controls select').first()).toHaveValue('/y')
+  await expect(page.locator('.grid-controls select').last()).toHaveValue('sequential')
+  await expect(page.getByTestId('grid-slice-result')).toHaveCount(0)
+  expect(slices).toHaveLength(beforeReplacement)
+  expect(parentReads).toEqual(['', '', ''])
   expect(errors).toEqual([])
 })

@@ -1,5 +1,7 @@
 <template>
-  <GridContainerPreview :key="locator" :variables="variables" :load-slice="readSlice">
+  <el-alert v-if="netcdfVersion && stateReady && !canSaveState" type="warning" :closable="false" :title="$t('gridPreview.loadStateFailed')" />
+  <GridContainerPreview v-if="!netcdfVersion || stateReady" :key="locator + netcdfVersion"
+    :source-version="netcdfVersion" :view-state="viewState" @view-state-change="$emit('view-state-change', $event)" :variables="variables" :load-slice="readSlice">
     <template #message-preview="{ child }">
       <GRIBFieldMap
         v-if="gribSourceVersion && isGRIBMapProfile(child.native?.map_profile)"
@@ -19,10 +21,12 @@ import { GeoJsonPreview } from '@common-ui-map'
 import GRIBFieldMap from './GRIBFieldMap.vue'
 import { isGRIBMapProfile } from '@/utils/gribMapProfile'
 import dataExplorerAPI from '../../api/dataExplorer'
-const props = defineProps({ data: { type: Object, required: true }, locator: { type: String, required: true } })
+defineEmits(['view-state-change'])
+const props = defineProps({ data: { type: Object, required: true }, locator: { type: String, required: true }, viewState: Object, stateReady: { type: Boolean, default: true }, canSaveState: { type: Boolean, default: true } })
 const variables = computed(() => (props.data.object?.attributes?.type_info?.container?.children || [])
   .filter(child => child?.native)
   .map(child => ({ ...child.native, name: child.name })))
+const netcdfVersion = computed(() => props.data.object?.attributes?.format_info?.netcdf?.source_version || '')
 const gribSourceVersion = computed(() => props.data.object?.attributes?.format_info?.grib?.source_version || '')
 async function readSlice(selection, signal) {
   const response = await dataExplorerAPI.getGridSlice(props.locator, selection, signal)
