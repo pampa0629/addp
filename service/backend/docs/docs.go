@@ -8037,6 +8037,9 @@ const docTemplate = `{
                 "connection_status": {
                     "type": "string"
                 },
+                "delegation_ready": {
+                    "type": "boolean"
+                },
                 "engine_type": {
                     "type": "string"
                 },

@@ -383,6 +383,40 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "common", mixed)[0])
         self.assertTrue(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-sample")[0])
 
+    def test_elasticsearch_execution_inputs_exclude_sibling_and_selector_changes(self) -> None:
+        gate = "common-elasticsearch"
+        file = MODULE.RELEASE_WORKFLOW
+        source = (SCRIPT.parents[2] / file).read_text(encoding="utf-8")
+        runner = f"scripts/test/{gate}-gate.sh"
+        self.commit(runner, (SCRIPT.parents[2] / runner).read_text(encoding="utf-8"))
+        service_binding = "          ADDP_CI_RELEASE_WORKFLOW_JOB: service-postgres\n"
+        self.base = self.commit(file, source.replace(service_binding, ""))["ADDP_CI_HEAD"]
+
+        def selected(event):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate, t2_execution_inputs=True)[0]
+
+        event = self.commit(file, source)
+        event = self.commit("scripts/test/changed-gate.py", (self.repository / "scripts/test/changed-gate.py").read_text() + "\n")
+        self.assertFalse(selected(event))
+        self.assertFalse(selected({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": event["ADDP_CI_HEAD"],
+                                   "ADDP_CI_SCHEDULE_BASE": self.base}))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "workflow_dispatch"}))
+        self.assertTrue(selected({"ADDP_CI_FORCE": "true"}))
+        for path in ("common/engine/plugins/elasticsearch/plugin.go", "manager/backend/internal/preview/document.go",
+                     "manager/backend/internal/service/elastic_delivery.go", "meta/backend/internal/scanruntime/reader.go",
+                     "catalog/backend/internal/service/search.go", "asset/backend/internal/search/index.go",
+                     "engines/spark-workflow/spark_dependencies.py", "scripts/test/docker-compose.elasticsearch-t2.yml"):
+            with self.subTest(path=path):
+                self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+                self.assertTrue(selected(self.commit(path)))
+
+        self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        for old, new in (("name: Elasticsearch 9.5.4 and distributed Spark contracts", "name: Elasticsearch changed"),
+                         ("fetch-depth: 0", "fetch-depth: 1")):
+            with self.subTest(config=old):
+                self.assertTrue(selected(self.commit(file, source.replace(old, new, 1))))
+
     def test_path_selector_rejects_a_failed_diff_without_recording_skip(self) -> None:
         environment = self.commit("docs/说明.md") | {"ADDP_CI_PR_BASE": "missing-base"}
         output = self.repository / "selection-output"

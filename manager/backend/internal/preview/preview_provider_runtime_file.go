@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/format"
 	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/manager/internal/models"
-	"math"
 )
 
 func previewRuntimeFileTable(ctx context.Context, req *PreviewRequest) (*models.TablePreview, error) {
@@ -43,13 +45,17 @@ func previewRuntimeFileTable(ctx context.Context, req *PreviewRequest) (*models.
 		}
 		return nil, err
 	}
-	fields := described.Table.Fields
+	return runtimeFileTablePage(described.Table, rows, page, size), nil
+}
+
+func runtimeFileTablePage(table *datatype.TableInfo, rows []map[string]interface{}, page, size int) *models.TablePreview {
+	fields := table.Fields
 	columns := make([]string, len(fields))
 	meta := make([]models.ColumnMetadata, len(fields))
 	for i, f := range fields {
 		columns[i] = f.Name
 		meta[i] = models.ColumnMetadata{ColumnName: f.Name, Type: string(f.Type), IsNullable: f.Nullable}
 	}
-	total := int(*described.Table.RowCount)
-	return &models.TablePreview{Mode: PreviewModeTable, Fields: fields, Columns: columns, ColumnMetadata: meta, Rows: rows, Total: models.ExactPreviewTotal(total), HasMore: page*size < total, Page: page, PageSize: size}, nil
+	total := int(*table.RowCount)
+	return &models.TablePreview{Mode: PreviewModeTable, Fields: fields, Columns: columns, ColumnMetadata: meta, Rows: rows, Total: models.ExactPreviewTotal(total), HasMore: page*size < total, Page: page, PageSize: size}
 }

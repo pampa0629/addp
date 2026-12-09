@@ -1168,6 +1168,14 @@
       "versionConflict": "Another administrator updated the policy; the latest version has been loaded"
     },
     "engine": {
+      "geoServerOnboarding": {
+        "title": "PostGIS publication setup",
+        "configured": "Configured",
+        "missing": "Setup required",
+        "pendingSave": "Imported, save to apply",
+        "import": "Import setup file",
+        "invalid": "The setup file is invalid or belongs to a different GeoServer or data source."
+      },
       "tableStructure": {
         "title": "Table structure",
         "selectTable": "Select a table to view its fields",
