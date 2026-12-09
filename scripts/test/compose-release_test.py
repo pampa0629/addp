@@ -2013,14 +2013,27 @@ class MapServerServingComposeTest(unittest.TestCase):
         self.assertEqual(service["environment"]["ADDP_MAPSERVER_MAPS_DIR"], "/var/lib/addp/mapserver")
         runtime_mounts = {mount["target"]: mount for mount in runtime["volumes"]}
         service_mounts = {mount["target"]: mount for mount in service["volumes"]}
-        self.assertTrue(runtime_mounts["/var/lib/addp/mapserver"]["read_only"])
-        self.assertFalse(service_mounts["/var/lib/addp/mapserver"].get("read_only", False))
-        self.assertEqual(service_mounts["/var/lib/addp/mapserver"]["source"], "/maps")
-        for target, source in {"/var/lib/addp/mapserver": "/maps", "/run/secrets/mapserver-token": "/secrets/token",
-                               "/run/secrets/mapserver-pgpass": "/secrets/pgpass"}.items():
-            self.assertEqual(runtime_mounts[target]["source"], source)
-            self.assertTrue(runtime_mounts[target]["read_only"])
-            self.assertFalse(runtime_mounts[target]["bind"]["create_host_path"])
+        map_directory = "/var/lib/addp/mapserver"
+        runtime_sources = {map_directory: "/maps", "/run/secrets/mapserver-token": "/secrets/token",
+                           "/run/secrets/mapserver-pgpass": "/secrets/pgpass"}
+        for filename, service_name, mounts, sources, read_only in (
+            ("docker-compose.runtimes.yml", "mapserver", runtime_mounts, runtime_sources, True),
+            ("scripts/prod/mapserver-platform.yml", "service-backend", service_mounts, {map_directory: "/maps"}, False),
+        ):
+            # Compose 2.38 omits false in the rendered bind model. Verify the
+            # explicit opt-out in each corresponding source mount as well.
+            service_block = re.search(rf"(?m)^  {service_name}:\n(?:^    [^\n]*\n|^\n)*", (ROOT / filename).read_text())
+            self.assertIsNotNone(service_block, f"{filename}: missing {service_name}")
+            declarations = re.split(r"(?m)^      - ", service_block.group())
+            for target, source in sources.items():
+                with self.subTest(service=service_name, target=target):
+                    mount = mounts[target]
+                    self.assertEqual(mount["type"], "bind")
+                    self.assertEqual(mount["source"], source)
+                    self.assertIs(mount.get("read_only", False), read_only)
+                    self.assertIs(mount["bind"].get("create_host_path", False), False)
+                    declaration = next((block for block in declarations if f"\n        target: {target}\n" in block), "")
+                    self.assertRegex(declaration, r"(?m)^        bind:(?: \{create_host_path: false\}|\n          create_host_path: false)$")
         local = json.loads(subprocess.check_output([
             "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.runtimes.yml",
             "-f", "scripts/dev/docker-compose.mapserver.yml", "--profile", "mapserver", "config", "--format", "json",
