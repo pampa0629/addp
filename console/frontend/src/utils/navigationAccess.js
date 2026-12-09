@@ -10,6 +10,7 @@ function matchesPermissions(required, granted, mode) {
 }
 
 export function matchesNavigationAccess(entry, contextType, grantedPermissions = []) {
+  if (entry.contexts?.length && !entry.contexts.includes(contextType)) return false
   const granted = grantedPermissions instanceof Set ? grantedPermissions : new Set(grantedPermissions)
   const routeRules = consoleRouteAccess(entry.index || entry.route)
   const access = routeRules || entry.access
@@ -18,7 +19,6 @@ export function matchesNavigationAccess(entry, contextType, grantedPermissions =
       matchesContext(rule.context, contextType) && matchesPermissions(rule.permissions, granted, rule.permissionMode)
     )
   }
-  if (entry.contexts?.length && !entry.contexts.includes(contextType)) return false
   return matchesPermissions(entry.permissions, granted, entry.permissionMode)
 }
 
