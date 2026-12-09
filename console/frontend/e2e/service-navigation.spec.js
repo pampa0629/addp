@@ -468,7 +468,7 @@ test('GeoServer chooses the bound PostgreSQL table for a map draft', async ({ pa
     ]
   } }))
   await page.route('**/api/v1/meta/items/53', route => route.fulfill({
-    json: { id: 53, name: 'test_points', full_name: 'public.test_points' }
+    json: { id: 53, engine_id: 2, name: 'test_points', full_name: 'public.test_points' }
   }))
   let draft
   let layerReadable = false
@@ -531,6 +531,8 @@ test('GeoServer chooses the bound PostgreSQL table for a map draft', async ({ pa
   for (const value of ['geoserver-points-r2', 'GeoServer', 'public.test_points', '53', '已发布']) {
     await expect(detail.getByText(value, { exact: true })).toBeVisible()
   }
+  await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('Business PostgreSQL')
+  await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('2', { exact: true })).toBeVisible()
   await expect(detail.getByRole('textbox', { name: 'WMS 地址' })).toHaveValue(wmsURL)
   await page.keyboard.press('Escape')
   await expect(detail).toHaveCount(0)
@@ -565,6 +567,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
     id: root, locator: root, label: 'China share', type: 'root', hasChildren: true, children: [dataFile, file]
   } }))
   await page.route('**/api/v1/meta/items/71', route => route.fulfill({ json: {
+    id: 71, engine_id: 9, name: 'China.smwu', full_name: 'China.smwu',
     attributes: { format_info: { smwu: { map_names: ['China'] } } }
   } }))
   await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [
@@ -653,6 +656,12 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await expect(service.getByText('草稿', { exact: true })).toBeVisible()
   await service.getByRole('button', { name: '发布', exact: true }).click()
   await expect(service.getByRole('textbox')).toHaveValue(wmsURL)
+  await service.getByRole('button', { name: '详情' }).click()
+  const detail = page.getByRole('dialog', { name: '地图服务详情' })
+  await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('China share')
+  await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('9', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(detail).toHaveCount(0)
   const actions = service.getByRole('button', { name: /^(详情|停用|自测)$/ })
   await expect(actions).toHaveCount(3)
   expect(await actions.evaluateAll(buttons => {
