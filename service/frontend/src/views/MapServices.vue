@@ -58,6 +58,11 @@
             <el-option v-for="engine in engines" :key="engine.id" :label="engine.name" :value="engine.id" />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="isGeoServer" :label="t('service.map.delegation')">
+          <el-tag :type="currentEngine.delegation_ready ? 'success' : 'info'">
+            {{ t(currentEngine.delegation_ready ? 'service.map.delegationReady' : 'service.map.delegationPending') }}
+          </el-tag>
+        </el-form-item>
         <el-form-item v-if="currentEngine" :label="t(isGeoServer ? 'service.map.postgisTable' : 'service.map.workspace')" required>
           <ResourceTreePicker
             v-if="creating"

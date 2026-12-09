@@ -262,10 +262,24 @@
             ref="storageFormRef"
             v-model="form"
             :is-edit="isEdit"
-            :engine-type-descriptors="engineTypeDescriptors"
+            :engine-type-descriptors="editableEngineTypeDescriptors"
             :storage-engines="warehouseStorageEngines"
             :show-type-selector="false"
           />
+
+          <el-form-item v-if="isEdit && !isRestore && form.engine_type === 'geoserver'"
+            :label="t('system.engine.geoServerOnboarding.title')">
+            <div>
+              <el-tag :type="geoServerDelegationConfigured ? 'success' : 'info'">
+                {{ t('system.engine.geoServerOnboarding.' + (pendingGeoServerDelegation ? 'pendingSave' : geoServerDelegationConfigured ? 'configured' : 'missing')) }}
+              </el-tag>
+              <el-button text type="primary" @click="geoServerDelegationInput?.click()">
+                {{ t('system.engine.geoServerOnboarding.import') }}
+              </el-button>
+              <input ref="geoServerDelegationInput" type="file" accept=".json,application/json" hidden
+                @change="importGeoServerDelegation" />
+            </div>
+          </el-form-item>
 
           <el-collapse
             v-if="showSpatialWorkspacePanel"
@@ -1014,6 +1028,47 @@ const dialogTitle = computed(() => {
 })
 
 const engineTypeDescriptors = ref([])
+const geoServerDelegationInput = ref(null)
+const pendingGeoServerDelegation = ref(null)
+const geoServerDelegationConfigured = computed(() => Boolean(
+  editingEngine.value?.connection_info?.provision_user && editingEngine.value?.connection_info?.provision_password
+))
+const editableEngineTypeDescriptors = computed(() => engineTypeDescriptors.value.map(descriptor => {
+  if (descriptor.type !== 'geoserver') return descriptor
+  return {
+    ...descriptor,
+    connection_spec: {
+      ...descriptor.connection_spec,
+      fields: descriptor.connection_spec.fields.filter(field => !['provision_user', 'provision_password'].includes(field.key))
+    }
+  }
+}))
+watch(dialogVisible, () => { pendingGeoServerDelegation.value = null })
+
+const matchesGeoServerDelegation = config =>
+  config?.engine_id === Number(editId.value) &&
+  config?.source_engine_id === Number(form.value.connection_info.source_engine_id)
+
+async function importGeoServerDelegation(event) {
+  const input = event.target
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  pendingGeoServerDelegation.value = null
+  try {
+    if (file.size > 4096) throw new Error()
+    const config = JSON.parse(await file.text())
+    if (!matchesGeoServerDelegation(config) ||
+        typeof config.provision_user !== 'string' || !/^addp_gs_delegate_[a-f0-9]{24}$/.test(config.provision_user) ||
+        typeof config.provision_password !== 'string' || !/^[A-Za-z0-9_-]{56}$/.test(config.provision_password)) {
+      throw new Error()
+    }
+    pendingGeoServerDelegation.value = config
+  } catch {
+    ElMessage.error(t('system.engine.geoServerOnboarding.invalid'))
+  }
+}
+
 
 const storageEngineTypeOptions = computed(() => engineTypeDescriptors.value.filter(descriptor =>
   descriptor.type !== 'iceberg_rest' || authStore.hasPermission('system.engine_access_delegation.create')
@@ -1847,6 +1902,19 @@ const submitForm = async () => {
 
   const { enginePayload, scanConfig } = splitEngineAndScanPayload(form.value)
   const submitData = { ...enginePayload }
+  if (pendingGeoServerDelegation.value) {
+    const config = pendingGeoServerDelegation.value
+    if (!matchesGeoServerDelegation(config)) {
+      ElMessage.error(t('system.engine.geoServerOnboarding.invalid'))
+      return
+    }
+    submitData.connection_info = {
+      ...enginePayload.connection_info,
+      provision_user: config.provision_user,
+      provision_password: config.provision_password
+    }
+  }
+
   if (isEdit.value) {
     submitData.version = editingEngine.value.version
   }

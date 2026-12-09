@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/addp/common/client"
@@ -36,7 +37,7 @@ func TestServingEngineChoicesMatchTheRequestedServiceType(t *testing.T) {
 	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/system/engines/76" {
 			tenant := uint(7)
-			_ = json.NewEncoder(w).Encode(commonmodels.Engine{ID: 76, TenantID: &tenant, ConnectionInfo: commonmodels.ConnectionInfo{"source_engine_id": "2"}})
+			_ = json.NewEncoder(w).Encode(commonmodels.Engine{ID: 76, TenantID: &tenant, ConnectionInfo: commonmodels.ConnectionInfo{"source_engine_id": "2", "provision_user": "fixture-account", "provision_password": "fixture-credential"}})
 			return
 		}
 		if r.URL.Path != "/api/v1/system/runtime/engine-descriptors" || r.Header.Get("Authorization") != "Bearer addp_at_owner" {
@@ -76,7 +77,10 @@ func TestServingEngineChoicesMatchTheRequestedServiceType(t *testing.T) {
 			t.Fatalf("%s: %s", tc.kind, resp.Body.String())
 		}
 		if tc.kind == "map" {
-			if len(body.Data) != 2 || body.Data[1].ID != 76 || body.Data[1].EngineType != "geoserver" || body.Data[1].SourceEngineID != 2 {
+			if body.Data[0].DelegationReady != nil || len(body.Data) != 2 || body.Data[1].ID != 76 ||
+				body.Data[1].EngineType != "geoserver" || body.Data[1].SourceEngineID != 2 ||
+				body.Data[1].DelegationReady == nil || !*body.Data[1].DelegationReady ||
+				strings.Contains(resp.Body.String(), "fixture-") {
 				t.Fatalf("expected GeoServer and its source engine: %+v", body.Data)
 			}
 		} else if len(body.Data) != 1 {

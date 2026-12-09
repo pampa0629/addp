@@ -130,7 +130,7 @@ RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
 RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner", "service-postgres"}
 
 
-def independent_job_inputs(workflow: dict, gate: str) -> dict | None:
+def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool = False) -> dict | None:
     """Compare a direct selection consumer with its own output and shared setup."""
     jobs = workflow.get("jobs", {})
     job = jobs.get(gate, {})
@@ -162,12 +162,20 @@ def independent_job_inputs(workflow: dict, gate: str) -> dict | None:
     retained_outputs = dict(outputs)
     for step in steps:
         step_id = step.get("id")
-        # Only ordinary invocations of the read-only selector have isolated
-        # outputs. Common checkout, shell programs and referenced steps stay.
+        command = step.get("run", "")
+        ordinary_selector = re.fullmatch(r"python3 scripts/ci/select-module-gate\.py [a-zA-Z0-9_ -]+", command)
+        if execution_inputs and command.startswith("[4,") and step.get("env", {}).get("ADDP_CI_OUTPUT_KEY", "run") == "run":
+            # Psych stores a literal block as [4, content]. A plain invocation
+            # of the shared path selector writes only its own run output.
+            _, literal = json.loads(command)
+            ordinary_selector = ordinary_selector or re.fullmatch(
+                r'''bash scripts/ci/select-gate-by-paths\.sh "[\w ./()-]+"(?:[ \t]+'[\w./?*-]+')+''',
+                literal.replace("\\\n", "").strip(),
+            )
         if (step_id and step_id != output
                 and set(step) <= {"name", "id", "if", "env", "run"}
                 and all(key.startswith("ADDP_CI_") for key in step.get("env", {}))
-                and re.fullmatch(r"python3 scripts/ci/select-module-gate\.py [a-zA-Z0-9_ -]+", step.get("run", ""))
+                and ordinary_selector
                 and f"steps.{step_id}." not in expressions
                 and outputs.get(step_id) == "${{ steps." + step_id + ".outputs.run }}"):
             retained_outputs.pop(step_id)
@@ -206,7 +214,7 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
     return json.loads(decoded)
 
 
-def release_job_unchanged(repository: Path, base: str, head: str, gate: str) -> bool:
+def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, execution_inputs: bool = False) -> bool:
     snapshots = workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
     if gate in RELEASE_PATH_JOBS:
         # Shell selectors share the full selection job. Compare it and the
@@ -218,7 +226,8 @@ def release_job_unchanged(repository: Path, base: str, head: str, gate: str) -> 
                 return False
             scoped.append({**workflow, "jobs": {gate: jobs[gate], "selection": jobs["selection"]}})
         return scoped[0] == scoped[1]
-    before, after = (independent_job_inputs(workflow, gate) if workflow else None for workflow in snapshots)
+    before, after = (independent_job_inputs(workflow, gate, execution_inputs=execution_inputs) if workflow else None
+                     for workflow in snapshots)
     return before is not None and before == after
 
 
@@ -365,6 +374,7 @@ def select_module(
     frontend: bool = False,
     isolated_plugin_inputs: bool = False,
     t2_inputs_only: bool = False,
+    t2_execution_inputs: bool = False,
     t2_case: str | None = None,
     runtime_engine_messages: tuple[str, ...] | None = None,
 ) -> tuple[bool, str]:
@@ -373,7 +383,7 @@ def select_module(
     if module_name not in registered:
         raise SelectionError(f"unknown module {module_name!r}")
     inputs = registered_t2_inputs(repository, module_name, t2_gate, t2_case) if t2_gate else ()
-    if (isolated_plugin_inputs or t2_inputs_only or t2_case or runtime_engine_messages is not None) and not inputs:
+    if (isolated_plugin_inputs or t2_inputs_only or t2_execution_inputs or t2_case or runtime_engine_messages is not None) and not inputs:
         raise SelectionError("scoped T2 selection requires a registered T2 gate")
 
     if environment.get("ADDP_CI_FORCE", "false").lower() == "true":
@@ -424,8 +434,14 @@ def select_module(
         # Registration tests are exercised by the platform preflight. Explicitly
         # declared runtime inputs have already been selected above.
         files = [path for path in files if path != "scripts/ci/check-t2-ci-registration_test.py"]
-        if RELEASE_WORKFLOW in files and release_job_unchanged(repository, base, head, t2_gate):
+        if RELEASE_WORKFLOW in files and release_job_unchanged(
+            repository, base, head, t2_gate, execution_inputs=t2_execution_inputs,
+        ):
             files.remove(RELEASE_WORKFLOW)
+    if t2_execution_inputs:
+        selected = ("Makefile" in files or RELEASE_WORKFLOW in files
+                    or any(path.startswith(".github/actions/ci-gate-summary/") for path in files))
+        return selected, f"{t2_gate}: gate execution configuration {'changed' if selected else 'unchanged'}"
     if t2_inputs_only or t2_case:
         controls = {"Makefile", "scripts/ci/select-module-gate.py", "scripts/test/changed-gate.py",
                     "scripts/test/module-gate.py", ".github/workflows/release-and-t2-gates.yml"}
@@ -460,6 +476,8 @@ def parse_args() -> argparse.Namespace:
     scope.add_argument("--isolated-plugin-inputs", action="store_true",
                        help="select engine plugin paths only through the gate's declared inputs")
     scope.add_argument("--t2-inputs-only", action="store_true", help="select only declared T2 inputs and CI controls")
+    scope.add_argument("--t2-execution-inputs", action="store_true",
+                       help="select declared T2 inputs and the execution workflow configuration")
     parser.add_argument("--t2-case", help="select the declared inputs for one T2 case")
     parser.add_argument("--runtime-engine-messages", nargs="*", default=None, metavar="ENGINE",
                         help="defer additive messages for other engines to workspace and nightly validation")
@@ -481,7 +499,8 @@ def main() -> int:
             return 0
         selected, reason = select_module(repository, args.module, dict(os.environ), t2_gate=args.t2_gate,
                                          frontend=args.frontend, isolated_plugin_inputs=args.isolated_plugin_inputs,
-                                         t2_inputs_only=args.t2_inputs_only, t2_case=args.t2_case,
+                                         t2_inputs_only=args.t2_inputs_only, t2_execution_inputs=args.t2_execution_inputs,
+                                         t2_case=args.t2_case,
                                          runtime_engine_messages=None if args.runtime_engine_messages is None else
                                          tuple(args.runtime_engine_messages))
         output = required_environment(dict(os.environ), "GITHUB_OUTPUT")

@@ -456,7 +456,7 @@ test('GeoServer chooses the bound PostgreSQL table for a map draft', async ({ pa
   const root = 'addp://engine/2/path/?type=root&node_id=1'
   const locator = 'addp://engine/2/path/public/test_points?type=table&item_id=53'
   await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [
-    { id: 19, name: 'GeoServer', engine_type: 'geoserver', source_engine_id: 2, connection_status: 'online' }
+    { id: 19, name: 'GeoServer', engine_type: 'geoserver', source_engine_id: 2, connection_status: 'online', delegation_ready: true }
   ] } }))
   await page.route('**/api/v1/meta/engines', route => route.fulfill({ json: [
     { id: 2, name: 'Business PostgreSQL', engine_type: 'postgresql', lifecycle_state: 'active', connection_status: 'online' },
@@ -499,6 +499,8 @@ test('GeoServer chooses the bound PostgreSQL table for a map draft', async ({ pa
   const nameInput = form.getByRole('textbox', { name: /服务名称/ })
   await nameInput.fill('geoserver-points')
   await page.getByRole('textbox', { name: '服务标题（可用中文）' }).fill('测试点')
+  await expect(form.getByText('自动只读授权', { exact: true })).toBeVisible()
+  await expect(form.getByText('已就绪', { exact: true })).toBeVisible()
   await expect(page.getByText('PostGIS 源数据表', { exact: true })).toBeVisible()
   await expect(page.getByText('SMWU 工作空间', { exact: true })).toHaveCount(0)
   await page.getByText('请选择存储引擎', { exact: true }).click()
