@@ -123,19 +123,26 @@ func (c Connection) Get(ctx context.Context, endpoint string, authenticated bool
 const ManagedPrefix = "addp-wms-"
 
 func (c Connection) CreateStagedFeature(ctx context.Context, layer, table string) error {
-	return c.writeFeature(ctx, http.MethodPost, c.StorePath()+"/featuretypes", map[string]string{
+	return c.writeFeature(ctx, http.MethodPost, c.StorePath()+"/featuretypes", map[string]any{
 		"name": layer, "nativeName": table, "abstract": "ADDP " + layer, "cqlFilter": "EXCLUDE",
 	}, http.StatusCreated)
 }
 
-func (c Connection) ActivateFeature(ctx context.Context, layer string) error {
+func (c Connection) ActivateFeature(ctx context.Context, layer, table, srs, projectionPolicy string) error {
 	if !strings.HasPrefix(layer, ManagedPrefix) || !ValidName(layer) {
 		return i18n.NewMessageError("engine.geoserver.configuration")
 	}
-	return c.writeFeature(ctx, http.MethodPut, c.StorePath()+"/featuretypes/"+layer+".json", map[string]string{"cqlFilter": "INCLUDE"}, http.StatusOK)
+	// GeoServer computes extents from the incoming feature before merging its
+	// fields into the catalog, so supply the already verified source binding.
+	endpoint := c.StorePath() + "/featuretypes/" + layer + ".json?recalculate=nativebbox,latlonbbox"
+	return c.writeFeature(ctx, http.MethodPut, endpoint, map[string]any{
+		"name": layer, "nativeName": table, "srs": srs, "projectionPolicy": projectionPolicy, "cqlFilter": "INCLUDE",
+		"namespace": map[string]string{"name": c.Workspace},
+		"store":     map[string]string{"@class": "dataStore", "name": c.Workspace + ":" + c.Store},
+	}, http.StatusOK)
 }
 
-func (c Connection) writeFeature(ctx context.Context, method, endpoint string, fields map[string]string, want int) error {
+func (c Connection) writeFeature(ctx context.Context, method, endpoint string, fields map[string]any, want int) error {
 	body, err := json.Marshal(map[string]any{"featureType": fields})
 	if err != nil {
 		return err
