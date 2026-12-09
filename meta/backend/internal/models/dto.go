@@ -243,6 +243,12 @@ type MetaItemLite struct {
 	Attributes    map[string]interface{} `json:"attributes,omitempty"`
 }
 
+// MetaItemDetail adds display information for a visible item queried by ID.
+type MetaItemDetail struct {
+	MetaItemLite
+	EngineName string `json:"engine_name,omitempty"` // 当前租户登记的引擎名称 | Registered engine name in the current tenant
+}
+
 // SpatialMetadataResponse 空间元数据响应（用于 Manager MVT 瓦片生成）
 type SpatialMetadataResponse struct {
 	GeometryColumn string                  `json:"geometry_column"`

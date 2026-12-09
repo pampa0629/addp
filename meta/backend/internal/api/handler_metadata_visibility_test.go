@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
 				credential = "addp_dat_viewer"
 			}
 			allow, unavailable, checks := true, false, 0
+			var engineLists atomic.Int32
 			caps := commonModels.JSONString(`{"schema_version":"engine.capabilities/v1","engine_type":"postgresql","engine_family":"tabular","storage":{"store":{}}}`)
 			engine := commonModels.Engine{ID: 9, TenantID: &tenant, Name: "PG", EngineType: "postgresql", LifecycleState: "active", Capabilities: &caps}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +44,7 @@ func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
 				case "/api/v1/system/oauth/token":
 					json.NewEncoder(w).Encode(map[string]any{"access_token": "addp_at_meta_runtime", "token_type": "bearer", "expires_in": 300, "scope": "addp.api"})
 				case "/api/v1/system/engines":
+					engineLists.Add(1)
 					json.NewEncoder(w).Encode([]commonModels.Engine{engine})
 				case "/api/v1/system/engines/9":
 					if r.Header.Get("Authorization") != "Bearer addp_at_meta_runtime" {
@@ -185,11 +188,19 @@ func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
 			if scope == "ordinary" {
 				unavailable = false
 				allow = true
+				itemPath := fmt.Sprintf("/items/%d", visible.ID)
+				itemResponse := get("/api/v1/meta" + itemPath)
+				var detail models.MetaItemDetail
+				if err := json.Unmarshal(itemResponse.Body.Bytes(), &detail); err != nil || itemResponse.Code != 200 ||
+					detail.ID != visible.ID || detail.EngineID != engine.ID || detail.EngineName != engine.Name ||
+					checks != 4 || engineLists.Load() != 0 {
+					t.Fatalf("item detail = %d %s, authorization checks = %d, engine lists = %d", itemResponse.Code, itemResponse.Body, checks, engineLists.Load())
+				}
 				routes := []string{
 					"/stats", "/engines",
 					"/engines/9/items", "/engines/9/items?branch=public", "/engines/9/tree",
 					"/items/by-catalog-path?engine_id=9&catalog_path=public.visible",
-					fmt.Sprintf("/items/%d", visible.ID), fmt.Sprintf("/items/%d/fields", visible.ID), fmt.Sprintf("/items/%d/spatial", visible.ID), fmt.Sprintf("/items/%d/ancestors", visible.ID),
+					itemPath, fmt.Sprintf("/items/%d/fields", visible.ID), fmt.Sprintf("/items/%d/spatial", visible.ID), fmt.Sprintf("/items/%d/ancestors", visible.ID),
 					fmt.Sprintf("/nodes/%d", branch.ID), fmt.Sprintf("/nodes/%d/items", branch.ID), fmt.Sprintf("/nodes/%d/children", root.ID), fmt.Sprintf("/nodes/%d/ancestors", branch.ID),
 					"/nodes/by-catalog-path?engine_id=9&catalog_path=public",
 				}
@@ -244,7 +255,7 @@ func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
 					if list {
 						want = 200
 					}
-					if response.Code != want || strings.Contains(response.Body.String(), "struct_field") || strings.Contains(response.Body.String(), "private") || strings.Contains(response.Body.String(), "public.visible") {
+					if response.Code != want || strings.Contains(response.Body.String(), "struct_field") || strings.Contains(response.Body.String(), "private") || strings.Contains(response.Body.String(), "public.visible") || strings.Contains(response.Body.String(), `"engine_name"`) {
 						t.Fatalf("%s revocation=%d want=%d %s", route, response.Code, want, response.Body)
 					}
 				}
