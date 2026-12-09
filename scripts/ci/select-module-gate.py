@@ -236,6 +236,8 @@ SHARED_FRONTEND_CATALOGS = frozenset(
 )
 ENGINE_FIELD_LABEL = r"storageEngine\.[a-zA-Z][a-zA-Z0-9_]*"
 SHARED_ROUTE_ACCESS = "common-frontend/basic/src/authorization/consoleRouteAccess.js"
+ENGINE_APPROVAL_SOURCE = "common-frontend/basic/src/utils/engineApprovalInitialization.mjs"
+ENGINE_APPROVAL_PATHS = frozenset({ENGINE_APPROVAL_SOURCE, "common-frontend/basic/tests/engineApprovalInitialization.test.mjs"})
 ROUTE_RULE = r"(?:platform|tenant)\('[a-z0-9_.-]+'(?:, '[a-z0-9_.-]+')*\)"
 
 
@@ -305,12 +307,10 @@ def frontend_label_consumers(repository: Path, head: str, labels: frozenset[str]
 
 
 def frontend_literal_consumers(
-    repository: Path, head: str, literals: list[str], *, exclude: str | None = None,
+    repository: Path, head: str, literals: list[str], *, exclude: tuple[str, ...] = (),
 ) -> set[str] | None:
     patterns = [argument for literal in literals for argument in ("-e", literal)]
-    paths = ["*/frontend/**", "common-frontend/"]
-    if exclude:
-        paths.append(f":(exclude){exclude}")
+    paths = ["*/frontend/**", "common-frontend/", *(f":(exclude){path}" for path in exclude)]
     references = subprocess.run(
         ["git", "grep", "-l", "-z", "-F", *patterns, head, "--", *paths],
         cwd=repository, capture_output=True, text=True,
@@ -361,8 +361,37 @@ def added_authorization_route_consumers(repository: Path, base: str, head: str) 
     )
     if declaration.returncode != 0:
         return frozenset()
-    consumers = frontend_literal_consumers(repository, head, [route], exclude=SHARED_ROUTE_ACCESS)
+    consumers = frontend_literal_consumers(repository, head, [route], exclude=(SHARED_ROUTE_ACCESS,))
     return frozenset() if consumers is None else frozenset({"console", owner} | consumers)
+
+
+@lru_cache(maxsize=32)
+def engine_approval_consumers(repository: Path, base: str, head: str) -> frozenset[str]:
+    names = set()
+    for revision in (base, head):
+        snapshot = subprocess.run(
+            ["git", "show", f"{revision}:{ENGINE_APPROVAL_SOURCE}"], cwd=repository,
+            capture_output=True, text=True,
+        )
+        if snapshot.returncode:
+            return frozenset()
+        declarations = re.findall(r"(?m)^[ \t]*export\b[^\n]*", snapshot.stdout)
+        for declaration in declarations:
+            function = re.match(r"export (?:async )?function ([\w$]+)\(", declaration.lstrip())
+            if function is None:
+                return frozenset()
+            names.add(function[1])
+    if not names:
+        return frozenset()
+    consumers = set()
+    for revision in (base, head):
+        references = frontend_literal_consumers(repository, revision, sorted(names), exclude=(
+            ENGINE_APPROVAL_SOURCE, "common-frontend/basic/tests/", "common-frontend/docs/",
+        ))
+        if references is None:
+            return frozenset()
+        consumers.update(references)
+    return frozenset(consumers)
 
 
 def select_module(
@@ -408,11 +437,12 @@ def select_module(
         files = [path for path in files if path not in changed_gate.REGISTRATION_ONLY_FILES]
     frontend_owners = frozenset()
     route_owners = frozenset()
+    has_engine_approval = frontend and bool(ENGINE_APPROVAL_PATHS.intersection(files))
     has_shared_frontend_catalogs = frontend and SHARED_FRONTEND_CATALOGS.issubset(files)
     has_shared_route = frontend and SHARED_ROUTE_ACCESS in files
     filters_backend_catalog = frontend or runtime_engine_messages is not None
     has_backend_catalog = filters_backend_catalog and any(path.startswith("common/middleware/i18n/locales/") for path in files)
-    if has_shared_frontend_catalogs or has_shared_route or has_backend_catalog:
+    if has_shared_frontend_catalogs or has_shared_route or has_engine_approval or has_backend_catalog:
         diff_base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
     if has_shared_frontend_catalogs:
         labels = added_connection_labels(repository, diff_base, head)
@@ -424,6 +454,11 @@ def select_module(
         route_owners = added_authorization_route_consumers(repository, diff_base, head)
         if route_owners:
             files.remove(SHARED_ROUTE_ACCESS)
+    if has_engine_approval:
+        approval_owners = engine_approval_consumers(repository, diff_base, head)
+        if approval_owners:
+            files = [path for path in files if path not in ENGINE_APPROVAL_PATHS]
+            files.extend(f"{owner}/frontend/" for owner in sorted(approval_owners))
     if has_backend_catalog:
         files = [path for path in files if not only_adds_unrelated_engine_messages(
             repository, diff_base, head, path, runtime_engine_messages or (),

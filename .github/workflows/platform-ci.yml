@@ -570,7 +570,15 @@ jobs:
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module manager
+        run: |
+          bash scripts/ci/select-gate-by-paths.sh "Raster Mosaic GDAL" \
+            'manager/raster-mosaic-runtime/*' 'manager/backend/internal/service/raster_mosaic_*' \
+            'manager/backend/internal/api/raster_mosaic_*' 'manager/backend/internal/models/raster_mosaic.go' \
+            'manager/backend/internal/config/config.go' 'manager/backend/internal/api/router.go' \
+            'manager/backend/cmd/server/main.go' 'scripts/dev/raster-mosaic-runtime.sh' \
+            'scripts/dev/gdal-env.sh' 'scripts/dev/gdal-arrow.py' 'scripts/dev/lifecycle-lock.sh' \
+            '.github/actions/prepare-python-gate/*' '.github/actions/ci-gate-summary/*' \
+            '.github/workflows/platform-ci.yml' 'scripts/ci/select-gate-by-paths.sh' 'Makefile'
 
       - name: Select Agent offline evaluation gate
         id: agent

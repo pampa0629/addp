@@ -877,6 +877,9 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
         self.assertIn("needs.selection.outputs.common == 'true'", jobs["common-rustfs"])
+        rustfs_gate = path.parents[2] / "scripts/test/common-rustfs-gate.sh"
+        inputs = next(line for line in rustfs_gate.read_text().splitlines() if line.startswith("# ADDP_T2_INPUT_FILES="))
+        self.assertNotIn("common-frontend/", inputs)
         self.assertIn('ADDP_CI_BACKEND_SELECTION: "true"', selection)
         for output, arguments, consumer in (
             ("system", "--module system --t2-gate system-iam-postgres", "system-iam-postgres-verification"),

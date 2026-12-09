@@ -762,6 +762,30 @@ class SelectModuleGateTest(unittest.TestCase):
             self.repository, base, shared["ADDP_CI_HEAD"],
         ))
 
+    def test_engine_approval_helper_selects_current_and_former_frontend_consumers(self) -> None:
+        source = MODULE.ENGINE_APPROVAL_SOURCE
+        helper = "export function readApproval() { return true }\n"
+        self.commit(source, helper)
+        self.commit("other/frontend/src/approval.js", "import { readApproval } from '@common-ui'\n")
+        self.commit("sample/frontend/package.json", '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}')
+        self.commit("common-frontend/basic/tests/approval.test.mjs", "readApproval()\n")
+        base = self.commit("common-frontend/docs/approval.md", "`readApproval()`\n")["ADDP_CI_HEAD"]
+        event = self.commit(source, helper.replace("true", "false")) | {"ADDP_CI_PR_BASE": base}
+
+        def selected(owner, event):
+            return MODULE.select_module(self.repository, owner, event, frontend=True)[0]
+
+        self.assertTrue(selected("other", event))
+        self.assertFalse(selected("sample", event))
+        event = self.commit("other/frontend/src/approval.js", "export const approval = false\n") | {"ADDP_CI_PR_BASE": base}
+        self.assertTrue(selected("other", event))
+        self.assertFalse(selected("sample", event))
+        event = self.commit("sample/frontend/src/page.js") | {"ADDP_CI_PR_BASE": base}
+        self.assertTrue(selected("sample", event))
+        event = self.commit("common-frontend/basic/src/shared.js", "export const current = readApproval()\n") | {"ADDP_CI_PR_BASE": base}
+        self.assertEqual(frozenset(), MODULE.engine_approval_consumers(self.repository, base, event["ADDP_CI_HEAD"]))
+        self.assertTrue(selected("sample", event))
+
     def test_bilingual_additive_engine_labels_use_their_frontend_consumers(self) -> None:
         en = "common-frontend/basic/src/i18n/en.json"
         zh = "common-frontend/basic/src/i18n/zh-cn.json"
