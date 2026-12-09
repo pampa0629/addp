@@ -1401,6 +1401,17 @@ docker() {
 
 
 class RuntimeSelectionTest(unittest.TestCase):
+    def test_infra_postgres_healthcheck_runs_directly_under_container_init(self):
+        env = release.release_environment(
+            dict(os.environ, ADDP_INFRA_DATABASE_PROVIDER="postgres", ADDP_DEPLOYMENT_SCOPE="full",
+                 POSTGRES_USER="postgres-fixture", COMPOSE_DISABLE_ENV_FILE="1",
+                 REDIS_PASSWORD="redis-fixture", INFRA_FALKORDB_PASSWORD="graph-fixture"),
+            "fixture", "fixture.example", "linux/amd64",
+        )
+        postgres = release.compose_model("infra", env)["postgres"]
+        self.assertIs(postgres.get("init"), True)
+        self.assertEqual(postgres["healthcheck"]["test"], ["CMD", "pg_isready", "-U", "postgres-fixture"])
+
     def test_full_connect_release_scopes_private_material(self):
         env = release.release_environment(
             dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full", ADDP_INFRA_DATABASE_PROVIDER="postgres",
