@@ -222,6 +222,8 @@ FalkorDB 图属性结构来自每个节点形态或关系类型的最多 100 条
 
 `GET /items/:item_id` 与 `GET /items/by-catalog-path` 是已落库结构快照读取：只有 `gorm.ErrRecordNotFound` 返回 404，数据库查询故障返回 500，不能让 Transfer 等消费方把故障当作“缺少快照”。按路径查询遇到非 NotFound 错误立即停止，不继续路径候选掩盖错误；响应不透出原始数据库错误。T1 的 `TestItemSnapshotReadSeparatesMissingAndDatabaseFailure` 验证身份绑定、完整字段与错误分类；不触发扫描或业务数据读取。
 
+用户按 ID 读取可见数据项时，Meta 随 `engine_id` 返回同租户登记的 `engine_name`，名称不可用时省略。引擎名称用于详情展示，来源身份仍由 `engine_id` 表达。该读取不计算引擎目录统计，受控机器的结构快照与按路径接口沿既有契约。
+
 ## 服务身份与 System 调用
 
 - Meta Backend 与 Worker 统一使用 `addp-meta` Confidential OAuth Client，不读取 `INTERNAL_API_KEY`，Worker 不接收或代传 User Access Token。Backend 仅在同步人员管理请求中，以该请求的当前 User Token 调用 System 管理范围核验；不保存到任务或交给 Worker。

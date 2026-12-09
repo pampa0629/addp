@@ -1918,6 +1918,23 @@
     }
   },
   "gridPreview": {
+    "coordinateRoles": "Coordinate axes",
+    "roles": {
+      "longitude": "Longitude",
+      "latitude": "Latitude",
+      "depth": "Depth",
+      "time": "Time",
+      "x": "X coordinate",
+      "y": "Y coordinate",
+      "index": "Index"
+    },
+    "recommendedView": "Recommended view",
+    "views": {
+      "mantle_sections": "Globe sections",
+      "geographic_map": "Geographic map",
+      "projected_map": "Projected map",
+      "index_heatmap": "Index heatmap"
+    },
     "grid": "Native grid (affine parameters)",
     "noMapPreview": "This field retains its independent grid; map preview is not available.",
     "variable": "Variable",

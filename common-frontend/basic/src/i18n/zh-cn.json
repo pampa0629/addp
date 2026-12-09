@@ -1918,6 +1918,23 @@
     }
   },
   "gridPreview": {
+    "coordinateRoles": "坐标轴",
+    "roles": {
+      "longitude": "经度",
+      "latitude": "纬度",
+      "depth": "深度",
+      "time": "时间",
+      "x": "列坐标",
+      "y": "行坐标",
+      "index": "索引"
+    },
+    "recommendedView": "推荐视图",
+    "views": {
+      "mantle_sections": "地球剖面",
+      "geographic_map": "经纬度地图",
+      "projected_map": "投影地图",
+      "index_heatmap": "索引热图"
+    },
     "grid": "原生网格（仿射参数）",
     "noMapPreview": "本变量保留独立网格，暂不提供地图预览。",
     "variable": "变量",
