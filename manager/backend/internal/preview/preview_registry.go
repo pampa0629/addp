@@ -10,6 +10,7 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
+	"github.com/addp/common/format/external"
 	"github.com/addp/manager/internal/dataprofile"
 	"github.com/addp/manager/internal/models"
 )
@@ -70,6 +71,7 @@ type PreviewRequest struct {
 	// format requires native dependencies from a workflow runtime.
 	ScopeTableReaderProvider format.ScopeTableReaderProvider
 	RuntimeTableProvider     format.BoundTableProvider
+	externalTable            func(context.Context) (*external.TableClient, format.ExternalTableRelease, error)
 	TablePage                *TablePageRequest
 	KeyValueOptions          plugin.KeyValueReadOptions
 	executePrepared          PreparedPreviewExecutor

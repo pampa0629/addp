@@ -14,7 +14,7 @@ import (
 
 func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	for i, format := range []string{"csv", "json", "parquet", "text", "png"} {
+	for i, format := range []string{"csv", "json", "parquet", "text", "png", "well_log_las"} {
 		t.Run("native object "+format, func(t *testing.T) {
 			engine := uint(982039 + i)
 			root := models.MetaNode{TenantID: 7, EngineID: engine, NodeType: "service", FullName: ""}
@@ -32,6 +32,10 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 			name := "订单." + format
 			full := prefix.FullName + "/" + name
 			item := models.MetaItem{TenantID: 7, EngineID: engine, NodeID: prefix.ID, ItemType: "object", Name: name, FullName: full, Fingerprint: commonmodels.GenerateItemFingerprint(engine, full), ScannedDepth: "basic", Attributes: models.JSONMap{"item": map[string]any{"format": format, "layout": "single", "data_type": "document"}, "storage": map[string]any{"physical_path": full}}}
+			itemAttrs := item.Attributes["item"].(map[string]any)
+			if format == "well_log_las" {
+				itemAttrs["data_type"] = "table"
+			}
 			if err := db.Create(&item).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -53,6 +57,16 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 					t.Fatal("unproven object gained read boundary")
 				}
 				return f
+			}
+			if format == "well_log_las" {
+				unproven := read(false)
+				itemAttrs["format_plugin"] = map[string]any{"id": "geology.well-log-las", "version": "1.0.0"}
+				if err := db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
+					t.Fatal(err)
+				}
+				if proven := read(true); proven.ItemFingerprint != unproven.ItemFingerprint || *proven.BoundaryHash == *unproven.BoundaryHash {
+					t.Fatal("external reader changed item identity or inherited its metadata-only boundary")
+				}
 			}
 			initial := read(true)
 			item.Attributes["item"].(map[string]any)["refs"] = []map[string]any{{"path": full, "role": "main", "required": true, "primary": true, "extension": "." + format}}
