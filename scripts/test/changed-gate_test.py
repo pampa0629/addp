@@ -65,7 +65,7 @@ class ChangedGateTest(unittest.TestCase):
         self.temporary_directory.cleanup()
 
     def test_python_runtime_inputs_and_full_events(self):
-        def selected(paths, event="push"):
+        def selected(paths, event="push", *, based_schedule=False):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
             for name in paths:
                 path = self.repository / name
@@ -79,6 +79,7 @@ class ChangedGateTest(unittest.TestCase):
                 MODULE.select_python_runtime_jobs(self.repository, {
                     "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
                     "GITHUB_OUTPUT": str(output),
+                    "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "",
                 })
                 return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
 
@@ -88,7 +89,15 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"model3d_workflow", "document_workflow", "jupyter"}, selected([
             "common/format/plugins/fbx/testdata/composition-cases.json", "scripts/dev/jupyter-env.sh",
             "business/fixtures/manager/addp_online_preview_fixture.pptx"]))
-        self.assertEqual({"pointcloud_workflow", "geopython_workflow"}, selected(["scripts/dev/lifecycle-lock.sh"]))
+        self.assertEqual({"pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
+                         selected(["scripts/dev/lifecycle-lock.sh"]))
+        for path in ("manager/raster-mosaic-runtime/runtime/auth.py", "manager/backend/internal/service/raster_mosaic_tile_service.go",
+                     "manager/backend/internal/api/raster_mosaic_tile_handler.go"):
+            with self.subTest(raster_input=path):
+                self.assertEqual({"raster_mosaic_runtime"}, selected([path]))
+        self.assertEqual(set(), selected(["manager/frontend/package.json"], "schedule", based_schedule=True))
+        self.assertEqual({"raster_mosaic_runtime"}, selected(["manager/raster-mosaic-runtime/requirements.txt"],
+                                                               "schedule", based_schedule=True))
         self.assertEqual({"math_workflow"}, selected(["engines/math-workflow/api_server.py"]))
         for path in ("business/testdata/netcdf4/fixture.nc", "scripts/test/raster-nibble-persistence-online.py",
                      "common/format/plugins/kml/testdata/simple-features.kml", "business/scripts/online-orc-fixture.py",
@@ -97,8 +106,8 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertEqual({"geopython_workflow"}, selected([path]))
         all_jobs = {"geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow", "document_workflow", "jupyter"}
         self.assertEqual(all_jobs, selected(["common-python/pyproject.toml"]))
-        self.assertEqual(all_jobs, selected([], "schedule"))
-        self.assertEqual(all_jobs, selected([], "workflow_dispatch"))
+        self.assertEqual(all_jobs | {"raster_mosaic_runtime"}, selected([], "schedule"))
+        self.assertEqual(all_jobs | {"raster_mosaic_runtime"}, selected([], "workflow_dispatch"))
         with self.assertRaises(MODULE.MODULE_GATE.ModuleGateError):
             selected([], "pull_request")
 

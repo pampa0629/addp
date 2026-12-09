@@ -663,12 +663,13 @@ def validate_registration(repository: Path) -> list[str]:
     ]:
         errors.append("Makefile test-platform must run both platform stages once in order")
     if (make_recipe(makefile, "test-platform-preflight") or "").splitlines() != [
+        "\t@$(MAKE) test-python-ci-registration",
         "\t@$(MAKE) test-main-publication",
         "\t@$(MAKE) test-build-registration",
         "\t@python3 scripts/ci/select-module-gate_test.py",
         "\t@python3 scripts/test/changed-gate_test.py",
     ]:
-        errors.append("Makefile platform preflight must run the publication, build and change-selection checks")
+        errors.append("Makefile platform preflight must run the Python registration, publication, build and change-selection checks")
     platform_recipe = make_recipe(makefile, "test-platform-checks") or ""
     if "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1" not in platform_recipe.splitlines():
         errors.append("Makefile test-platform must run dev lifecycle and Online checks together")
