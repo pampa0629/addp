@@ -18,6 +18,33 @@ MODULE = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(MODULE)
 
+MAKEFILE = textwrap.dedent('''\
+    BUILD_ARGS ?=
+    build:
+    \t@bash scripts/build/compile.sh $(BUILD_ARGS)
+
+    build-images: ## Build product images
+    \t@bash scripts/build/build-images.sh $(IMAGE_BUILD_ARGS)
+
+    select-image-services:
+    \t@python3 scripts/ci/select-image-services.py --repository "$(CURDIR)"
+
+    check-node-runtime:
+    \t@bash scripts/utils/node-runtime.sh
+
+    test-platform-preflight:
+    \t@$(MAKE) test-build-registration
+
+    test-platform-checks:
+    \t@$(MAKE) test-python-ci-registration
+    \t@$(MAKE) test-dev-lifecycle test-online-runner -j1
+
+    test-python-ci-registration: ## Check Python registration
+    \t@$(MAKE) test-vector-topology-capacity-runner
+    \t@python3 scripts/ci/check-python-ci-registration.py --repository "$(CURDIR)"
+    \t@python3 scripts/ci/check-python-ci-registration_test.py
+''')
+
 
 class SelectImageServicesTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -146,6 +173,54 @@ class SelectImageServicesTest(unittest.TestCase):
         subprocess.run(["git", "config", "user.email", "ci@example.invalid"], cwd=self.repository, check=True)
         subprocess.run(["git", "config", "user.name", "CI"], cwd=self.repository, check=True)
         return self.commit(".github/workflows/platform-ci.yml", "      - name: Verify selected product images\n")
+
+    def test_platform_test_recipes_do_not_expand_pr_push_or_scheduled_images(self):
+        self.init_history()
+        before = self.commit("Makefile", MAKEFILE)
+        updated = MAKEFILE.replace(
+            "\t@$(MAKE) test-vector-topology-capacity-runner\n", "",
+        ).replace(
+            "\t@$(MAKE) test-python-ci-registration\n", "\t@$(MAKE) test-vector-topology-capacity-runner\n",
+        ).replace(
+            "\t@$(MAKE) test-build-registration\n",
+            "\t@$(MAKE) test-python-ci-registration\n\t@$(MAKE) test-build-registration\n",
+        )
+        tests_only = self.commit("Makefile", updated)
+        mixed = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            for head, expected in ((tests_only, []), (mixed, ["meta-backend", "meta-worker"])):
+                with self.subTest(event=event, head=head), patch.dict(os.environ, {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": before,
+                    "GITHUB_REF": "refs/pull/120/head" if event == "pull_request" else "refs/heads/main",
+                }, clear=True):
+                    changed = MODULE.changed_paths_from_git(self.repository, before)
+                    self.assertEqual(expected, self._select(*changed))
+
+    def test_other_makefile_changes_retain_full_image_selection(self):
+        self.init_history()
+        before = self.commit("Makefile", MAKEFILE)
+        for old, new in (
+            ("BUILD_ARGS ?=", "BUILD_ARGS ?= --debug"),
+            ("$(IMAGE_BUILD_ARGS)", "$(IMAGE_BUILD_ARGS) --verify"),
+            ("test-platform-preflight:", "test-platform-preflight: test-python-ci-registration"),
+            ("\t@$(MAKE) test-build-registration", "\t@$(eval IMAGE_BUILD_ARGS := --verify)"),
+            ("\t@$(MAKE) test-build-registration", "\t@$(MAKE) test-build-registration \\\n\t   --debug"),
+        ):
+            with self.subTest(new=new):
+                head = self.commit("Makefile", MAKEFILE.replace(old, new))
+                changed = MODULE.changed_image_paths(self.repository, before, head)
+                self.assertEqual({"Makefile"}, changed)
+                self.assertEqual([name for name, _ in self.registrations], self._select(*changed))
+
+    def test_platform_test_recipes_remain_image_inputs_if_build_depends_on_them(self):
+        self.init_history()
+        for makefile in (
+            MAKEFILE.replace("build-images:", "build-images: test-platform-preflight"),
+            MAKEFILE + "\nbuild-images: test-platform-preflight\n",
+        ):
+            before = self.commit("Makefile", makefile)
+            head = self.commit("Makefile", makefile.replace("test-build-registration", "test-main-publication"))
+            self.assertEqual({"Makefile"}, MODULE.changed_image_paths(self.repository, before, head))
 
     def test_main_events_use_the_same_cumulative_inputs(self) -> None:
         before = self.init_history()
