@@ -42,6 +42,21 @@ FULL_BUILD_INPUTS = {
     "scripts/build/compile.sh",
     "scripts/ci/select-image-services.py",
 }
+PLATFORM_TEST_RECIPES = re.compile(
+    rb"(?m)(?<!\\\n)^(test-(?:platform-preflight|platform-checks|python-ci-registration):"
+    rb"[ \t]*(?:#[^\n]*)?(?<!\\)\n)((?:\t[^\n]*\n)+)"
+)
+PLATFORM_TEST_COMMAND = re.compile(
+    rb"\t@(?:\$\(MAKE\)(?: test-[a-z0-9-]+)+(?: -j1)?"
+    rb"|python3 scripts/(?:ci|test)/[a-z0-9-]+_test\.py"
+    rb'|python3 scripts/ci/check-python-ci-registration\.py --repository "\$\(CURDIR\)")'
+)
+IMAGE_MAKE_ENTRY_POINTS = {
+    b"build": b"@bash scripts/build/compile.sh $(BUILD_ARGS)",
+    b"build-images": b"@bash scripts/build/build-images.sh $(IMAGE_BUILD_ARGS)",
+    b"select-image-services": b'@python3 scripts/ci/select-image-services.py --repository "$(CURDIR)"',
+    b"check-node-runtime": b"@bash scripts/utils/node-runtime.sh",
+}
 MAIN_EVENTS = {"push", "schedule", "workflow_dispatch"}
 PRODUCT_IMAGE_STEP = "Verify selected product images"
 PRODUCT_IMAGE_PLAN_STEP = "Product image plan "
@@ -313,6 +328,41 @@ def image_control_only(repository: Path, head: str) -> bool:
     return True
 
 
+def makefile_changes_only_platform_tests(repository: Path, base: str, head: str) -> bool:
+    # Retain mode changes, additions and deletions as full image inputs.
+    if subprocess.check_output(
+        ["git", "diff", "--summary", "--no-renames", f"{base}...{head}", "--", "Makefile"],
+        cwd=repository,
+    ):
+        return False
+    ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository).strip().decode()
+    before, after = (
+        subprocess.check_output(["git", "show", f"{revision}:Makefile"], cwd=repository)
+        for revision in (ancestor, head)
+    )
+    for target, command in IMAGE_MAKE_ENTRY_POINTS.items():
+        # GNU Make can attach prerequisites in a second declaration of the same target.
+        declarations = re.findall(
+            rb"(?m)^ *(?:[^ \t#:\n]+[ \t]+)*" + target
+            + rb"(?:[ \t]+[^ \t#:\n]+)*[ \t]*:[^\n]*\n(?:\t[^\n]*\n)*",
+            before,
+        )
+        if len(declarations) != 1 or not re.fullmatch(
+            target + rb":[ \t]*(?:#[^\n]*)?(?<!\\)\n\t" + re.escape(command) + rb"\n",
+            declarations[0],
+        ):
+            return False
+
+    def keep_non_test_inputs(match: re.Match[bytes]) -> bytes:
+        if all(PLATFORM_TEST_COMMAND.fullmatch(line) for line in match[2].split(b"\n")[:-1]):
+            return match[1]
+        return match[0]
+
+    return PLATFORM_TEST_RECIPES.sub(keep_non_test_inputs, before) == PLATFORM_TEST_RECIPES.sub(
+        keep_non_test_inputs, after,
+    )
+
+
 def changed_image_paths(repository: Path, base: str, head: str) -> set[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
@@ -328,6 +378,8 @@ def changed_image_paths(repository: Path, base: str, head: str) -> set[str]:
         before, after = map(image_workflow_inputs, snapshots)
         if before is not None and before == after:
             paths.remove(PLATFORM_WORKFLOW)
+    if "Makefile" in paths and makefile_changes_only_platform_tests(repository, base, head):
+        paths.remove("Makefile")
     return paths
 
 
