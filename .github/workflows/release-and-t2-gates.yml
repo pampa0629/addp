@@ -66,6 +66,10 @@ jobs:
       common: ${{ steps.common.outputs.run }}
       elasticsearch: ${{ steps.elasticsearch.outputs.run }}
       hdfs: ${{ steps.hdfs.outputs.run }}
+      ftp: ${{ steps.ftp.outputs.run }}
+      iceberg_rest: ${{ steps.iceberg_rest.outputs.run }}
+      neo4j: ${{ steps.neo4j.outputs.run }}
+      falkordb: ${{ steps.falkordb.outputs.run }}
       spark_table: ${{ steps.spark_table.outputs.run }}
       spark_federation: ${{ steps.spark_federation.outputs.run }}
       gateway: ${{ steps.gateway.outputs.run }}
@@ -237,6 +241,46 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common
+
+      - name: Select FTP protocol admission
+        id: ftp
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-ftp --t2-execution-inputs
+
+      - name: Select Iceberg REST publication inputs
+        id: iceberg_rest
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-iceberg-rest --t2-execution-inputs
+
+      - name: Select Neo4j graph contracts
+        id: neo4j
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-neo4j --t2-execution-inputs
+
+      - name: Select FalkorDB graph contracts
+        id: falkordb
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-falkordb --t2-execution-inputs
 
       - name: Select NFS publication inputs
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -1488,7 +1532,7 @@ jobs:
   common-iceberg-rest:
     name: Iceberg v2 reads (Polaris, MinIO, Spark and DuckDB)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.engines == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.system_backend == 'true'
+    if: needs.selection.outputs.iceberg_rest == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1505,7 +1549,7 @@ jobs:
   common-ftp:
     name: FTP protocol admission (${{ matrix.arch }})
     needs: selection
-    if: always() && ((github.event_name == 'workflow_dispatch' && inputs.release_suite == 'ftp-admission') || needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true')
+    if: always() && ((github.event_name == 'workflow_dispatch' && inputs.release_suite == 'ftp-admission') || needs.selection.outputs.ftp == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -2152,7 +2196,7 @@ jobs:
   common-neo4j:
     name: Neo4j local read scope and graph contracts
     needs: selection
-    if: needs.selection.outputs.business == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.common == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.transfer == 'true'
+    if: needs.selection.outputs.neo4j == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -2180,7 +2224,7 @@ jobs:
   common-falkordb:
     name: FalkorDB business graph and prepared query contracts
     needs: selection
-    if: needs.selection.outputs.business == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.common == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.transfer == 'true'
+    if: needs.selection.outputs.falkordb == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

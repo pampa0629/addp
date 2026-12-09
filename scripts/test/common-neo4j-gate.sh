@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=neo4j
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.neo4j-t2.yml
-# ADDP_T2_INPUT_FILES=common/engine/propertygraph/ common/engine/plugin/property_graph.go graph/backend/ common/engine/plugins/neo4j/ common/dataprotection/projectionstore/ develop/backend/internal/protection/ develop/backend/internal/service/dev_executor.go scripts/ci/check-t2-ci-registration_test.py scripts/ci/check-t2-ci-registration.py scripts/test/module-gate.py
+# ADDP_T2_INPUT_FILES=common/engine/propertygraph/ common/engine/plugin/ common/go.mod common/go.sum common/datatype/ common/resourcetree/ common/dataprotection/ common/query/ graph/backend/ common/engine/plugins/neo4j/ develop/backend/internal/protection/ develop/backend/internal/service/dev_executor.go scripts/ci/check-t2-ci-registration_test.py scripts/ci/check-t2-ci-registration.py scripts/test/module-gate.py
 # Own a disposable deployment; never reuse a business engine.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
