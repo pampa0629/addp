@@ -41,6 +41,8 @@ def test_netcdf4_composition_and_raw_windows(nc4_tools,tmp_path,monkeypatch,kind
     original=path.read_bytes();plan=source_plan(path,'netcdf');report=netcdf.inspect(plan)
     assert report['format_info']['encoding']=='NetCDF-4'
     assert report['format_info']['composition']=={'profile':'root_numeric_v1','complete':True}
+    variable = next(c['native'] for c in report['container']['children'] if c['name'] == '/temperature')
+    assert variable['preview']['view'] == ('projected_map' if kind == 'projected' else 'index_heatmap')
     for layer in (0,1):
         result=netcdf.read_slice(plan,report['format_info']['source_version'],dict(variable='/temperature',indices=[layer],x=0,y=0,width=4,height=3))
         base=9007199254740993 if kind=='int64' else 18446744073709551580 if kind=='uint64' else 0
@@ -478,3 +480,30 @@ def test_native_mask_coordinate_axes_share_the_same_implementation(tmp_path, mon
         raise AssertionError('coordinate axes cannot use a second mask implementation')
     monkeypatch.setattr(gdal.MDArray, 'GetMask', forbidden)
     test_explicit_crs_regular_axes_and_nonlinear_unknown(tmp_path)
+
+
+def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
+    path = tmp_path / 'unnamed.nc'
+    dimensions = [('lon', 4), ('depth', 2), ('lat', 3)]
+    variables = [
+        dict(name='lon', type=5, dims=[0], values=[90, 0, -90, -180], attrs=[('units', 2, 'degrees_east')]),
+        dict(name='depth', type=5, dims=[1], values=[400, 400.01], attrs=[('units', 2, 'km_downward')]),
+        dict(name='lat', type=5, dims=[2], values=[-90, 0, 90], attrs=[('units', 2, 'degrees_north')]),
+        dict(name='anomaly', type=5, dims=[0, 1, 2], values=list(range(24)), attrs=[('units', 2, 'dvs, (%), relative to PREM')]),
+        dict(name='temperature', type=5, dims=[0, 1, 2], values=list(range(24)), attrs=[('units', 2, 'degrees_celsius')]),
+    ]
+
+    def views():
+        classic_dataset(path, dimensions, variables)
+        children = netcdf.inspect(source_plan(path, 'netcdf'))['container']['children']
+        return {c['name']: c['native']['preview'] for c in children if 'preview' in c['native']}
+
+    profiles = views()
+    assert profiles == {
+        '/anomaly': {'view': 'mantle_sections', 'axis_roles': ['longitude', 'depth', 'latitude']},
+        '/temperature': {'view': 'geographic_map', 'axis_roles': ['longitude', 'depth', 'latitude']},
+    }
+    variables[0]['values'] = [0, 1, 2, 3]
+    assert views()['/anomaly']['view'] == 'geographic_map'
+    variables[2]['attrs'].append(('axis', 2, 'X'))
+    assert views()['/anomaly']['view'] == 'index_heatmap'

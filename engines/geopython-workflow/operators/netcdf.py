@@ -184,7 +184,7 @@ def _description(array, light=False):
         raise ValueError("NetCDF dimension count exceeds budget")
     kind = array.GetDataType()
     numeric = kind.GetClass() == gdal.GEDTC_NUMERIC and not gdal.DataTypeIsComplex(kind.GetNumericDataType())
-    attributes = _attributes(array, {"units", "calendar", "standard_name", "long_name", "axis", "grid_mapping", "scale_factor", "add_offset", "_FillValue", "missing_value", "valid_min", "valid_max", "valid_range", "_Unsigned"} if light else None)
+    attributes = _attributes(array, {"flag_values", "flag_masks", "mesh", "coordinates", "positive", "bounds", "climatology", "ancillary_variables", "grid_mapping_name", "units", "calendar", "standard_name", "long_name", "axis", "grid_mapping", "scale_factor", "add_offset", "_FillValue", "missing_value", "valid_min", "valid_max", "valid_range", "_Unsigned"} if light else None)
     unsigned = attributes.get("_Unsigned", {}).get("values", [])
     numeric = numeric and not (len(unsigned) == 1 and str(unsigned[0]).strip().lower() == "true")
     return {
@@ -198,7 +198,7 @@ def _description(array, light=False):
     }
 
 
-def _catalog(dataset):
+def _catalog(dataset, *, preview_profiles=False):
     group = dataset.GetRootGroup()
     if group.GetGroupNames():
         raise ValueError("nested NetCDF groups are outside the supported profile")
@@ -214,14 +214,114 @@ def _catalog(dataset):
     dimensions = [{"name": d.GetFullName(), "size": str(d.GetSize()), "axis_type": d.GetType(), "direction": d.GetDirection()} for d in group.GetDimensions()]
     if len(dimensions) > 256:
         raise ValueError("NetCDF dimensions exceed inspection budget")
+    if preview_profiles:
+        _preview_profiles(group, variables)
     if len(json.dumps(variables, ensure_ascii=False).encode()) > 256 * 1024:
         raise ValueError("NetCDF variable index exceeds byte budget")
     return group, variables, dimensions
 
 
+def _attribute_text(description, name):
+    values = description["attributes"].get(name, {}).get("values", [])
+    return values[0].strip() if len(values) == 1 and isinstance(values[0], str) else ""
+
+
+def _coordinate_role(group, variable):
+    """Classify a bound 1-D coordinate; only retain summary facts from its values."""
+    units = _attribute_text(variable, "units").lower()
+    standard = _attribute_text(variable, "standard_name")
+    axis = _attribute_text(variable, "axis")
+    positive = _attribute_text(variable, "positive").lower()
+    interval, _, epoch = units.partition(" since ")
+    if epoch and interval in ("seconds", "minutes", "hours", "days", "months", "years", "second", "minute", "hour", "day", "month", "year") and axis in ("", "T") and standard in ("", "time"):
+        return "time", False
+    if units in ("degrees_east", "degree_east", "degrees_e", "degree_e") and axis in ("", "X") and standard in ("", "longitude"):
+        role = "longitude"
+    elif units in ("degrees_north", "degree_north", "degrees_n", "degree_n") and axis in ("", "Y") and standard in ("", "latitude"):
+        role = "latitude"
+    elif (standard in ("", "depth") and axis in ("", "Z") and positive in ("", "down") and
+          ((units == "km_downward" and variable["name"].lower() == "/depth") or
+           (units in ("m", "meter", "metre", "meters", "metres", "km", "kilometer", "kilometre", "kilometers", "kilometres") and
+            (standard == "depth" or positive == "down")))):
+        role = "depth"
+    else:
+        return "index", False
+    attrs = variable["attributes"]
+    if not 2 <= int(variable["dimensions"][0]["size"]) <= MAX_CELLS or any(k in attrs for k in ("scale_factor", "add_offset", "_Unsigned")):
+        return "index", False
+    coord = group.OpenMDArrayFromFullname(variable["name"])
+    raw = coord.ReadAsArray()
+    if raw is None or raw.dtype.kind not in "iuf" or not np.all(np.isfinite(raw)):
+        return "index", False
+    try:
+        if not np.all(_valid_mask(raw, attrs)):
+            return "index", False
+    except ValueError:
+        return "index", False
+    values = raw.astype(np.float64)
+    steps = np.diff(values)
+    if not (np.all(steps > 0) or np.all(steps < 0)):
+        return "index", False
+    low, high = float(values.min()), float(values.max())
+    step = abs(float(steps[0]))
+    regular = bool(np.allclose(steps, steps[0], atol=1e-7, rtol=0))
+    if role == "latitude":
+        if low < -90 or high > 90:
+            return "index", False
+        return role, (low == -90 and high == 90) or (regular and math.isclose(low - step / 2, -90) and math.isclose(high + step / 2, 90))
+    if role == "longitude":
+        if high - low > 360:
+            return "index", False
+        return role, bool(regular and
+                          (math.isclose(high - low + step, 360) or math.isclose(high - low, 360)))
+    return role, low >= 0 and high * (1 if units.startswith("k") else 0.001) < 6371
+
+
+def _recommended_view(group, variable, dims, roles, coordinates, by_name):
+    declared = {"/" + name.lstrip("/") for name in _attribute_text(variable, "coordinates").split()}
+    if not declared.issubset(dims) or "mesh" in variable["attributes"] or len(set(dims)) != len(dims):
+        return "index_heatmap"
+    mapping = _attribute_text(variable, "grid_mapping")
+    if roles.count("longitude") == roles.count("latitude") == 1:
+        declaration = by_name.get("/" + mapping.lstrip("/"))
+        if mapping and (not declaration or _attribute_text(declaration, "grid_mapping_name") != "latitude_longitude"):
+            return "index_heatmap"
+        mantle_quantity = _attribute_text(variable, "units").casefold() == "dvs, (%), relative to prem"
+        if mantle_quantity and roles.count("depth") == 1 and not {"flag_values", "flag_masks"}.intersection(variable["attributes"]):
+            if all(coordinates[dims[roles.index(role)]][1] for role in ("depth", "latitude", "longitude")):
+                return "mantle_sections"
+        return "geographic_map"
+    if mapping:
+        array = group.OpenMDArrayFromFullname(variable["name"])
+        spatial = _spatial(group, array, array.GetDimensions(), 0, 0, 1, 1)
+        if spatial:
+            crs = osr.SpatialReference(wkt=spatial["crs_wkt"])
+            if crs.IsProjected():
+                roles[-2:] = ["y", "x"]
+                return "projected_map"
+    return "index_heatmap"
+
+
+def _preview_profiles(group, variables):
+    by_name = {v["name"]: v for v in variables}
+    coordinates = {v["name"]: _coordinate_role(group, v) for v in variables
+                   if len(v["dimensions"]) == 1 and v["dimensions"][0]["name"] == v["name"]}
+    auxiliary = set(coordinates)
+    for variable in variables:
+        for key in ("bounds", "climatology", "coordinates", "grid_mapping", "ancillary_variables"):
+            auxiliary.update("/" + name.lstrip("/") for name in _attribute_text(variable, key).split())
+    for variable in variables:
+        if variable["name"] in auxiliary or not variable["slice_supported"]:
+            continue
+        dims = [dim["name"] for dim in variable["dimensions"]]
+        roles = [coordinates.get(name, ("index", False))[0] for name in dims]
+        view = _recommended_view(group, variable, dims, roles, coordinates, by_name)
+        variable["preview"] = {"view": view, "axis_roles": roles}
+
+
 def inspect(access_plan):
     with _source(access_plan) as (dataset, version, facts):
-        group, variables, dimensions = _catalog(dataset)
+        group, variables, dimensions = _catalog(dataset, preview_profiles=True)
         children = [{"name": v["name"], "child_kind": "array", "data_type": "media" if v["slice_supported"] else "unknown", "format": "netcdf", "native": v} for v in variables]
         return {"schema_version": SCHEMA, "format": "netcdf", "container": {"child_count": len(children), "resource_count": 1, "children": children},
                 "format_info": {"driver": "netCDF", **facts, "scan_complete": True, "source_version": version, "dimensions": dimensions, "attributes": _attributes(group), "value_mode": "raw_storage"}}

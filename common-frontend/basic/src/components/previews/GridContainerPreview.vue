@@ -6,6 +6,8 @@
         <el-descriptions border size="small" :column="2">
           <el-descriptions-item :label="t('gridPreview.type')">{{ child.native?.type }}</el-descriptions-item>
           <el-descriptions-item :label="t('gridPreview.dimensions')">{{ child.native?.dimensions?.map(d => `${d.name} [${d.size}]`).join(' × ') }}</el-descriptions-item>
+          <el-descriptions-item v-if="child.native?.preview" :label="t('gridPreview.recommendedView')">{{ t(`gridPreview.views.${child.native.preview.view}`) }}</el-descriptions-item>
+          <el-descriptions-item v-if="child.native?.preview" :label="t('gridPreview.coordinateRoles')">{{ child.native.preview.axis_roles.map(role => t('gridPreview.roles.' + role)).join(' × ') }}</el-descriptions-item>
           <el-descriptions-item v-if="child.native?.grid" :label="t('gridPreview.grid')"><span data-testid="grid-native-transform">{{ child.native.grid.transform?.join(', ') }}</span></el-descriptions-item>
           <el-descriptions-item v-for="(attribute, key) in child.native?.attributes" :key="key" :label="key">{{ attribute.values?.join(', ') }}</el-descriptions-item>
         </el-descriptions>
@@ -71,7 +73,7 @@ function reset() {
   Object.assign(window, { x: 0, y: 0, width: Math.min(64, gridWindowLimit(dims.at(-1)?.size)), height: Math.min(64, gridWindowLimit(dims.at(-2)?.size)) })
 }
 function selectVariable(child) { selectedName.value = child.name; reset() }
-watch(() => props.variables, () => { selectedName.value = (props.variables.find(v => v.slice_supported) || props.variables[0])?.name || ''; reset() }, { immediate: true })
+watch(() => props.variables, () => { selectedName.value = (props.variables.find(v => v.preview) || props.variables.find(v => v.slice_supported) || props.variables[0])?.name || ''; reset() }, { immediate: true })
 // Any changed selection invalidates the visible old slice, including during I/O.
 watch(selection, clear, { flush: 'sync' })
 async function read() {
