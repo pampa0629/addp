@@ -22,6 +22,7 @@ COMPOSE_FILES = {
 }
 CAPABILITIES = {
     "ADDP_SUPERMAP_WORKFLOW_ENABLED": "true",
+    "ADDP_MAPSERVER_ENABLED": "false",
     "ADDP_OBSERVABILITY_LOGS_ENABLED": "true",
     "ADDP_OBSERVABILITY_TRACES_ENABLED": "false",
     "ADDP_OBSERVABILITY_METRICS_ENABLED": "false",
@@ -43,6 +44,7 @@ INFRA_PROVIDERS = {
 }
 PROFILES = {
     "ADDP_SUPERMAP_WORKFLOW_ENABLED": "supermap-workflow",
+    "ADDP_MAPSERVER_ENABLED": "mapserver",
     "ADDP_OBSERVABILITY_LOGS_ENABLED": "observability-logs",
     "ADDP_OBSERVABILITY_TRACES_ENABLED": "observability-traces",
     "ADDP_OBSERVABILITY_METRICS_ENABLED": "observability-metrics",
@@ -82,6 +84,8 @@ def selection(env):
     scope = env.get("ADDP_DEPLOYMENT_SCOPE", "full")
     if scope not in ("full", "system-meta-gateway"):
         raise ValueError(f"unsupported deployment scope {scope!r}")
+    if scope != "full" and values["ADDP_MAPSERVER_ENABLED"] == "true":
+        raise ValueError("MapServer requires the full Compose deployment")
     values["ADDP_DEPLOYMENT_SCOPE"] = scope
     extra = env.get("ADDP_DEPLOYMENT_MODULES", "").strip()
     if extra:
@@ -155,6 +159,8 @@ def compose_model(project, env, override=None):
         command += ["-f", f"scripts/prod/connect-{project}.yml"]
     if project == "platform" and selection(env)["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
         command += ["-f", "scripts/prod/platform-elasticsearch.yml"]
+    if project == "platform" and selection(env)["ADDP_MAPSERVER_ENABLED"] == "true":
+        command += ["-f", "scripts/prod/mapserver-platform.yml"]
     if project == "infra" and selection(env)["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
         command += ["-f", "scripts/infra/external-elasticsearch.yml"]
     if project == "infra" and selection(env)["ADDP_INFRA_CACHE_PROVIDER"] == "valkey":
@@ -205,6 +211,9 @@ def native_platform(env):
 def input_fingerprints(env):
     fingerprints = compose_inputs()
     capabilities = selection(env)
+    if capabilities["ADDP_MAPSERVER_ENABLED"] == "true":
+        name = "scripts/prod/mapserver-platform.yml"
+        fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     if capabilities["ADDP_INFRA_SEARCH_PROVIDER"] == "elasticsearch":
         name = "scripts/prod/platform-elasticsearch.yml"
         fingerprints[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()

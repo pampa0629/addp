@@ -452,105 +452,113 @@ test('tile detail adds, edits and deletes a layer under its original parent', as
   expect(methods).toEqual(['POST', 'PUT', 'DELETE'])
 })
 
-test('GeoServer chooses the bound PostgreSQL table for a map draft', async ({ page }) => {
-  const root = 'addp://engine/2/path/?type=root&node_id=1'
-  const locator = 'addp://engine/2/path/public/test_points?type=table&item_id=53'
-  await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [
-    { id: 19, name: 'GeoServer', engine_type: 'geoserver', source_engine_id: 2, connection_status: 'online', delegation_ready: true }
-  ] } }))
-  await page.route('**/api/v1/meta/engines', route => route.fulfill({ json: [
-    { id: 2, name: 'Business PostgreSQL', engine_type: 'postgresql', lifecycle_state: 'active', connection_status: 'online' },
-    { id: 3, name: 'Other PostgreSQL', engine_type: 'postgresql', lifecycle_state: 'active', connection_status: 'online' }
-  ] }))
-  await page.route('**/api/v1/meta/resource-tree/2**', route => route.fulfill({ json: {
-    id: root, locator: root, label: 'Business PostgreSQL', type: 'root', hasChildren: true, children: [
-      { id: locator, locator, label: 'test_points', type: 'table', metadata: { item_id: 53, data_type: 'table' } }
-    ]
-  } }))
-  await page.route('**/api/v1/meta/items/53', route => route.fulfill({
-    json: { id: 53, engine_id: 2, engine_name: 'Business PostgreSQL', name: 'test_points', full_name: 'public.test_points' }
-  }))
-  let draft
-  let layerReadable = false
-  const duplicateMessage = '服务名称已被使用，请使用其他名称。'
-  const layerError = 'GeoServer 无法读取所选图层。'
-  const wmsURL = 'https://publish.example.test/wms/geoserver-points-r2'
-  await page.route('**/api/v1/service/maps', async route => {
-    if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
-    const definition = route.request().postDataJSON()
-    if (definition.name === 'geoserver-points') {
-      return route.fulfill({ status: 409, json: { error: duplicateMessage } })
-    }
-    expect(definition).toEqual({
-      name: 'geoserver-points-r2', title: '测试点', serving_engine_id: 19, source_item_id: 53, map_name: 'test_points'
+for (const [name, type] of [['GeoServer', 'geoserver'], ['MapServer', 'mapserver']]) {
+  test(`${name} chooses the bound PostgreSQL table for a map draft`, async ({ page }) => {
+    const root = 'addp://engine/2/path/?type=root&node_id=1'
+    const locator = 'addp://engine/2/path/public/test_points?type=table&item_id=53'
+    await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [
+      {
+        id: 19, name, engine_type: type, source_engine_id: 2, connection_status: 'online', delegation_ready: true,
+        publications: [{ source_type: 'postgresql', object_type: 'table', protocol: 'wms' }]
+      }
+    ] } }))
+    await page.route('**/api/v1/meta/engines', route => route.fulfill({ json: [
+      { id: 2, name: 'Business PostgreSQL', engine_type: 'postgresql', lifecycle_state: 'active', connection_status: 'online' },
+      { id: 3, name: 'Other PostgreSQL', engine_type: 'postgresql', lifecycle_state: 'active', connection_status: 'online' }
+    ] }))
+    await page.route('**/api/v1/meta/resource-tree/2**', route => route.fulfill({ json: {
+      id: root, locator: root, label: 'Business PostgreSQL', type: 'root', hasChildren: true, children: [
+        { id: locator, locator, label: 'test_points', type: 'table', metadata: { item_id: 53, data_type: 'table' } }
+      ]
+    } }))
+    await page.route('**/api/v1/meta/items/53', route => route.fulfill({
+      json: { id: 53, engine_id: 2, engine_name: 'Business PostgreSQL', name: 'test_points', full_name: 'public.test_points' }
+    }))
+    let draft
+    let layerReadable = false
+    const duplicateMessage = '服务名称已被使用，请使用其他名称。'
+    const layerError = name === 'GeoServer' ? 'GeoServer 无法读取所选图层。' : '地图服务暂时不可用。'
+    const firstName = `${type}-points`
+    const serviceName = `${firstName}-r2`
+    const wmsURL = `https://publish.example.test/wms/${serviceName}`
+    await page.route('**/api/v1/service/maps', async route => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
+      const definition = route.request().postDataJSON()
+      if (definition.name === firstName) {
+        return route.fulfill({ status: 409, json: { error: duplicateMessage } })
+      }
+      expect(definition).toEqual({
+        name: serviceName, title: '测试点', serving_engine_id: 19, source_item_id: 53, map_name: 'test_points'
+      })
+      draft = { ...definition, id: 1, published: false }
+      return route.fulfill({ status: 201, json: draft })
     })
-    draft = { ...definition, id: 1, published: false }
-    return route.fulfill({ status: 201, json: draft })
+    await page.route('**/api/v1/service/maps/1/publish', route => {
+      if (!layerReadable) return route.fulfill({ status: 503, json: { error: layerError } })
+      draft = { ...draft, published: true, publisher_self: true, wms_url: wmsURL }
+      return route.fulfill({ json: draft })
+    })
+
+    await page.goto(`${standaloneURL}#/maps`)
+    await page.getByRole('button', { name: '新建地图服务' }).click()
+    const form = page.getByRole('dialog', { name: '新建地图服务' })
+    const nameInput = form.getByRole('textbox', { name: /服务名称/ })
+    await nameInput.fill(firstName)
+    await page.getByRole('textbox', { name: '服务标题（可用中文）' }).fill('测试点')
+    await expect(form.getByText('自动只读授权', { exact: true })).toBeVisible()
+    await expect(form.getByText('已就绪', { exact: true })).toBeVisible()
+    await expect(form.getByText(/令牌|密码|Mapfile/)).toHaveCount(0)
+    await expect(page.getByText('PostGIS 源数据表', { exact: true })).toBeVisible()
+    await expect(page.getByText('SMWU 工作空间', { exact: true })).toHaveCount(0)
+    await page.getByText('请选择存储引擎', { exact: true }).click()
+    await expect(page.getByRole('option', { name: /Other PostgreSQL/ })).toHaveCount(0)
+    await page.getByRole('option', { name: /Business PostgreSQL/ }).click()
+    await page.getByText('test_points', { exact: true }).click()
+    const save = page.getByRole('button', { name: '保存定义' })
+    await save.click()
+    await expect(nameInput).toHaveAttribute('aria-invalid', 'true')
+    await expect(form.getByText(duplicateMessage)).toBeVisible()
+    await expect(save).toBeDisabled()
+    await nameInput.fill(serviceName)
+    await save.click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    const row = page.getByRole('row').filter({ hasText: '测试点' })
+    await row.getByRole('button', { name: '发布' }).click()
+    await expect(page.getByText('测试点 · 发布失败')).toBeVisible()
+    await expect(page.getByText(layerError)).toBeVisible()
+
+    layerReadable = true
+    await row.getByRole('button', { name: '发布' }).click()
+    await expect(row.getByText('已发布', { exact: true })).toBeVisible()
+    await page.unroute('**/api/v1/meta/engines')
+    await row.getByRole('button', { name: '详情' }).click()
+    await expect(page).toHaveURL(`${standaloneURL}#/maps/1`)
+    await page.reload()
+    const detail = page.getByRole('dialog', { name: '地图服务详情' })
+    for (const value of [serviceName, name, 'public.test_points', '53', '已发布']) {
+      await expect(detail.getByText(value, { exact: true })).toBeVisible()
+    }
+    await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('Business PostgreSQL')
+    await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('2', { exact: true })).toBeVisible()
+    await expect(detail.getByRole('textbox', { name: 'WMS 地址' })).toHaveValue(wmsURL)
+    await page.keyboard.press('Escape')
+    await expect(detail).toHaveCount(0)
+
+    const search = page.getByRole('textbox', { name: /搜索/ })
+    await search.fill('不存在')
+    await expect(row).toHaveCount(0)
+    await search.fill(serviceName)
+    await expect(row).toBeVisible()
+    const status = page.getByRole('combobox', { name: '状态' })
+    await status.press('Enter')
+    await page.getByRole('option', { name: '草稿' }).click()
+    await expect(row).toHaveCount(0)
+    await status.press('Enter')
+    await page.getByRole('option', { name: '已发布' }).click()
+    await expect(row).toBeVisible()
   })
-  await page.route('**/api/v1/service/maps/1/publish', route => {
-    if (!layerReadable) return route.fulfill({ status: 503, json: { error: layerError } })
-    draft = { ...draft, published: true, publisher_self: true, wms_url: wmsURL }
-    return route.fulfill({ json: draft })
-  })
-
-  await page.goto(`${standaloneURL}#/maps`)
-  await page.getByRole('button', { name: '新建地图服务' }).click()
-  const form = page.getByRole('dialog', { name: '新建地图服务' })
-  const nameInput = form.getByRole('textbox', { name: /服务名称/ })
-  await nameInput.fill('geoserver-points')
-  await page.getByRole('textbox', { name: '服务标题（可用中文）' }).fill('测试点')
-  await expect(form.getByText('自动只读授权', { exact: true })).toBeVisible()
-  await expect(form.getByText('已就绪', { exact: true })).toBeVisible()
-  await expect(page.getByText('PostGIS 源数据表', { exact: true })).toBeVisible()
-  await expect(page.getByText('SMWU 工作空间', { exact: true })).toHaveCount(0)
-  await page.getByText('请选择存储引擎', { exact: true }).click()
-  await expect(page.getByRole('option', { name: /Other PostgreSQL/ })).toHaveCount(0)
-  await page.getByRole('option', { name: /Business PostgreSQL/ }).click()
-  await page.getByText('test_points', { exact: true }).click()
-  const save = page.getByRole('button', { name: '保存定义' })
-  await save.click()
-  await expect(nameInput).toHaveAttribute('aria-invalid', 'true')
-  await expect(form.getByText(duplicateMessage)).toBeVisible()
-  await expect(save).toBeDisabled()
-  await nameInput.fill('geoserver-points-r2')
-  await save.click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
-
-  const row = page.getByRole('row').filter({ hasText: '测试点' })
-  await row.getByRole('button', { name: '发布' }).click()
-  await expect(page.getByText('测试点 · 发布失败')).toBeVisible()
-  await expect(page.getByText(layerError)).toBeVisible()
-
-  layerReadable = true
-  await row.getByRole('button', { name: '发布' }).click()
-  await expect(row.getByText('已发布', { exact: true })).toBeVisible()
-  await page.unroute('**/api/v1/meta/engines')
-  await row.getByRole('button', { name: '详情' }).click()
-  await expect(page).toHaveURL(`${standaloneURL}#/maps/1`)
-  await page.reload()
-  const detail = page.getByRole('dialog', { name: '地图服务详情' })
-  for (const value of ['geoserver-points-r2', 'GeoServer', 'public.test_points', '53', '已发布']) {
-    await expect(detail.getByText(value, { exact: true })).toBeVisible()
-  }
-  await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('Business PostgreSQL')
-  await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('2', { exact: true })).toBeVisible()
-  await expect(detail.getByRole('textbox', { name: 'WMS 地址' })).toHaveValue(wmsURL)
-  await page.keyboard.press('Escape')
-  await expect(detail).toHaveCount(0)
-
-  const search = page.getByRole('textbox', { name: /搜索/ })
-  await search.fill('不存在')
-  await expect(row).toHaveCount(0)
-  await search.fill('geoserver-points-r2')
-  await expect(row).toBeVisible()
-  const status = page.getByRole('combobox', { name: '状态' })
-  await status.press('Enter')
-  await page.getByRole('option', { name: '草稿' }).click()
-  await expect(row).toHaveCount(0)
-  await status.press('Enter')
-  await page.getByRole('option', { name: '已发布' }).click()
-  await expect(row).toBeVisible()
-})
+}
 
 test('map workspace draft publishes and previews through its fixed WMS URL', async ({ page }) => {
   const root = 'addp://engine/9/path/?type=root&node_id=2'

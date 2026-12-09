@@ -1,0 +1,4 @@
+services:
+  mapserver:
+    ports:
+      - "127.0.0.1:${ADDP_MAPSERVER_PORT:-18093}:8080"

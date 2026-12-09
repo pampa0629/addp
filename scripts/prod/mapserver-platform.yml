@@ -1,0 +1,10 @@
+services:
+  service-backend:
+    environment:
+      ADDP_MAPSERVER_MAPS_DIR: /var/lib/addp/mapserver
+      ADDP_MAPSERVER_LOOPBACK_HOST: ${ADDP_MAPSERVER_LOOPBACK_HOST:-}
+    volumes:
+      - type: bind
+        source: ${ADDP_MAPSERVER_MAPS_DIR:-/opt/addp/mapserver/maps}
+        target: /var/lib/addp/mapserver
+        bind: {create_host_path: false}

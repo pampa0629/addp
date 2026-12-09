@@ -1995,6 +1995,40 @@ class GeoServerServingComposeTest(unittest.TestCase):
             self.assertEqual(restart.stdout.strip(), "preserved")
 
 
+class MapServerServingComposeTest(unittest.TestCase):
+    def test_opt_in_runtime_and_service_share_directory_with_distinct_access(self):
+        env = dict(os.environ, ADDP_SUPERMAP_WORKFLOW_ENABLED="false",
+                   ADDP_MAPSERVER_MAPS_DIR="/maps", ADDP_MAPSERVER_TOKEN_FILE="/secrets/token",
+                   ADDP_MAPSERVER_PGPASS_FILE="/secrets/pgpass", ADDP_MAPSERVER_PORT="18093")
+        default = release.release_environment(dict(env, ADDP_MAPSERVER_ENABLED="false"), "test", "registry.test", "linux/amd64")
+        self.assertNotIn("mapserver", release.compose_model("runtimes", default))
+        self.assertNotIn("scripts/prod/mapserver-platform.yml", release.input_fingerprints(default))
+        enabled = release.release_environment(dict(env, ADDP_MAPSERVER_ENABLED="true"), "test", "registry.test", "linux/amd64")
+        self.assertIn("scripts/prod/mapserver-platform.yml", release.input_fingerprints(enabled))
+        runtime = release.compose_model("runtimes", enabled)["mapserver"]
+        service = release.compose_model("platform", enabled)["service-backend"]
+        self.assertNotIn("ports", runtime)
+        self.assertNotIn("depends_on", runtime)
+        self.assertIn("/run/addp-mapserver", runtime["tmpfs"])
+        self.assertEqual(service["environment"]["ADDP_MAPSERVER_MAPS_DIR"], "/var/lib/addp/mapserver")
+        runtime_mounts = {mount["target"]: mount for mount in runtime["volumes"]}
+        service_mounts = {mount["target"]: mount for mount in service["volumes"]}
+        self.assertTrue(runtime_mounts["/var/lib/addp/mapserver"]["read_only"])
+        self.assertFalse(service_mounts["/var/lib/addp/mapserver"].get("read_only", False))
+        self.assertEqual(service_mounts["/var/lib/addp/mapserver"]["source"], "/maps")
+        for target, source in {"/var/lib/addp/mapserver": "/maps", "/run/secrets/mapserver-token": "/secrets/token",
+                               "/run/secrets/mapserver-pgpass": "/secrets/pgpass"}.items():
+            self.assertEqual(runtime_mounts[target]["source"], source)
+            self.assertTrue(runtime_mounts[target]["read_only"])
+            self.assertFalse(runtime_mounts[target]["bind"]["create_host_path"])
+        local = json.loads(subprocess.check_output([
+            "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.runtimes.yml",
+            "-f", "scripts/dev/docker-compose.mapserver.yml", "--profile", "mapserver", "config", "--format", "json",
+        ], cwd=ROOT, env=enabled, text=True))
+        ports = local["services"]["mapserver"]["ports"]
+        self.assertEqual([(port["host_ip"], port["published"], port["target"]) for port in ports], [("127.0.0.1", "18093", 8080)])
+
+
 class ProductionServiceAddressTest(unittest.TestCase):
     def test_protection_consumers_use_the_internal_security_address(self):
         result = subprocess.run([

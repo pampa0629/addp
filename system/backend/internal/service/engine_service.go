@@ -15,6 +15,7 @@ import (
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/geoserver"
 	"github.com/addp/common/engine/plugins/icebergrest"
+	"github.com/addp/common/engine/plugins/mapserver"
 	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	iserver "github.com/addp/common/engine/plugins/supermap_iserver"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
@@ -109,7 +110,7 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 		return nil, false, ErrResourceForbidden
 	}
 	switch kind := strings.ToLower(strings.TrimSpace(req.EngineType)); kind {
-	case icebergrest.Type, iserver.Type, geoserver.Type, trinoplugin.Type:
+	case icebergrest.Type, iserver.Type, geoserver.Type, mapserver.Type, trinoplugin.Type:
 		req.EngineType = kind
 		if err := engineplugin.ValidateConnectionInfo(kind, engineplugin.ConnectionInfo(req.ConnectionInfo)); err != nil {
 			return nil, false, err
@@ -1100,7 +1101,7 @@ func (s *EngineService) GetForConnection(id, tenantID uint) (*models.Engine, err
 
 func projectMapPublisher(kind string) bool {
 	kind = strings.ToLower(strings.TrimSpace(kind))
-	return kind == iserver.Type || kind == geoserver.Type
+	return kind == iserver.Type || kind == geoserver.Type || kind == mapserver.Type
 }
 
 // GetForServiceDetail limits publishing and catalog credentials to their consuming module.

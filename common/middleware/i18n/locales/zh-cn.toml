@@ -88,6 +88,12 @@ other = "无法连接 Trino 协调器，请检查网络和系统信任的 TLS �
 ["engine.trino.state"]
 other = "端点未返回已完成启动的 Trino 484 协调器状态。"
 
+["engine.mapserver.configuration"]
+other = "受管 MapServer 或 PostGIS 连接配置无效"
+
+["engine.mapserver.unavailable"]
+other = "无法连接受管 MapServer"
+
 ["engine.geoserver.configuration"]
 other = "GeoServer 或 PostGIS 存储配置无效"
 

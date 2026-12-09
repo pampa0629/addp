@@ -157,42 +157,44 @@ test('editing displays only the locked current engine type', async ({ page }) =>
   expect(writes).toEqual([])
 })
 
-test('GeoServer edit imports only the delegation file for the current engine and source', async ({ page }) => {
-  const geoServer = descriptor('geoserver', 'GeoServer', 'serving')
-  geoServer.connection_spec.fields.push(
-    { key: 'source_engine_id', label_key: 'storageEngine.geoServerSourceEngine', input: 'text', required: true },
-    { key: 'provision_user', label_key: 'storageEngine.geoServerProvisionUser', input: 'text' },
-    { key: 'provision_password', label_key: 'storageEngine.geoServerProvisionPassword', input: 'password', sensitive: true }
-  )
-  const writes = await fixture(page, 'zh-cn', [geoServer], {
-    name: 'GeoServer', engine_type: 'geoserver', version: 7,
-    capabilities: { ...geoServer.capabilities, serving: {} },
-    connection_info: { host: 'existing-host', port: 5432, source_engine_id: '14' }
+for (const [name, type] of [['GeoServer', 'geoserver'], ['MapServer', 'mapserver']]) {
+  test(`${name} edit imports only the delegation file for the current engine and source`, async ({ page }) => {
+    const servingEngine = descriptor(type, name, 'serving')
+    servingEngine.connection_spec.fields.push(
+      { key: 'source_engine_id', label_key: type === 'mapserver' ? 'system.engine.mapServerFields.sourceEngine' : 'storageEngine.geoServerSourceEngine', input: 'text', required: true },
+      { key: 'provision_user', label_key: 'storageEngine.geoServerProvisionUser', input: 'text' },
+      { key: 'provision_password', label_key: 'storageEngine.geoServerProvisionPassword', input: 'password', sensitive: true }
+    )
+    const writes = await fixture(page, 'zh-cn', [servingEngine], {
+      name, engine_type: type, version: 7,
+      capabilities: { ...servingEngine.capabilities, serving: {} },
+      connection_info: { host: 'existing-host', port: 5432, source_engine_id: '14' }
+    })
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '编辑引擎', exact: true })
+    await expect(dialog.getByText('待接入', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('PostgreSQL 专用授权账号')).toHaveCount(0)
+    await expect(dialog.getByText('PostgreSQL 专用授权密码')).toHaveCount(0)
+    const secret = { provision_user: 'addp_gs_delegate_' + 'b'.repeat(24), provision_password: 'q'.repeat(56) }
+    const setFile = sourceID => dialog.locator('input[type=file]').setInputFiles({
+      name: 'setup.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ engine_id: 2, source_engine_id: sourceID, ...secret }))
+    })
+    await setFile(15)
+    await expect(page.getByText('授权配置无效，或与当前服务引擎和数据源不匹配。')).toBeVisible()
+    expect(writes).toEqual([])
+    await setFile(14)
+    await expect(dialog.getByText('已导入，待保存')).toBeVisible()
+    expect(writes).toEqual([])
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(dialog).not.toBeVisible()
+    expect(writes).toHaveLength(1)
+    expect(writes[0]).toMatchObject({
+      path: '/api/v1/system/engines/2',
+      body: { version: 7, connection_info: { source_engine_id: '14', ...secret } }
+    })
   })
-  await page.getByRole('button', { name: '编辑', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '编辑引擎', exact: true })
-  await expect(dialog.getByText('待接入', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('PostgreSQL 专用授权账号')).toHaveCount(0)
-  await expect(dialog.getByText('PostgreSQL 专用授权密码')).toHaveCount(0)
-  const secret = { provision_user: 'addp_gs_delegate_' + 'b'.repeat(24), provision_password: 'q'.repeat(56) }
-  const setFile = sourceID => dialog.locator('input[type=file]').setInputFiles({
-    name: 'setup.json', mimeType: 'application/json',
-    buffer: Buffer.from(JSON.stringify({ engine_id: 2, source_engine_id: sourceID, ...secret }))
-  })
-  await setFile(15)
-  await expect(page.getByText('授权配置无效，或与当前 GeoServer 和数据源不匹配。')).toBeVisible()
-  expect(writes).toEqual([])
-  await setFile(14)
-  await expect(dialog.getByText('已导入，待保存')).toBeVisible()
-  expect(writes).toEqual([])
-  await dialog.getByRole('button', { name: '保存', exact: true }).click()
-  await expect(dialog).not.toBeVisible()
-  expect(writes).toHaveLength(1)
-  expect(writes[0]).toMatchObject({
-    path: '/api/v1/system/engines/2',
-    body: { version: 7, connection_info: { source_engine_id: '14', ...secret } }
-  })
-})
+}
 
 test('compute registration uses the plugin group and retains the declared connection form', async ({ page }) => {
   const writes = await fixture(page)

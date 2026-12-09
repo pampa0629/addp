@@ -14,6 +14,7 @@ import (
 	_ "github.com/addp/common/engine/plugins/icebergrest"
 	_ "github.com/addp/common/engine/plugins/kafka"
 	_ "github.com/addp/common/engine/plugins/kingbase"
+	_ "github.com/addp/common/engine/plugins/mapserver"
 	_ "github.com/addp/common/engine/plugins/minio"
 	_ "github.com/addp/common/engine/plugins/mongodb"
 	_ "github.com/addp/common/engine/plugins/mysql"

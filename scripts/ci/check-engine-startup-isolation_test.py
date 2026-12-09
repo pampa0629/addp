@@ -60,6 +60,9 @@ document-workflow.sh
   geoserver:
     profiles: [geoserver]
     image: geoserver
+  mapserver:
+    profiles: [mapserver]
+    image: mapserver
   spark-workflow-engine:
     image: spark
 """,

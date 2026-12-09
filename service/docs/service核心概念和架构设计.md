@@ -24,13 +24,17 @@ Service 负责将受管数据或确定计算来源发布为可消费服务，并
 | 受管存储中的 PMTiles 矢量瓦片集 | 瓦片；XYZ、OGC Tiles | 原生服务引擎与 Service 同进程，读取沿用源引擎 Range Read 和数据保护。保留协议开关、原地址及 WMTS 能力文档的既有语义。 |
 | SuperMap 工作空间中的指定地图 | 地图；首例 WMS 1.1.1 | iServer 打开受管工作空间及其配套数据并渲染选中地图。服务只暴露经验证的地图与操作；数据集另行发布和授权。 |
 | GeoServer 绑定存储中的受管 PostGIS 空间表 | 地图；WMS 1.1.1 | 登记的服务引擎绑定受管 PostgreSQL 引擎及预置存储。发布时为选中的表落实只读访问，自动建立缺失的原生图层；已有图层须匹配同一物理表。 |
-| Mapfile 及依赖 | 地图；WMS | 适配器需具备项目允许的配置交付手段并确认地图别名归属；仅提供 WMS URL 的项目走已有服务登记。 |
+| 受管 MapServer 绑定的 PostGIS 空间表 | 地图；WMS 1.1.1 | Service 为选中的表生成 Mapfile，受管 MapServer 通过只读挂载渲染。仅提供 WMS URL 的项目走已有服务登记。 |
+
+受管 MapServer 在 `addp-runtimes` 中可选启用。部署管理员将同一专用目录挂载给 Service 写入和 MapServer 只读访问，在 System 登记 Runtime 和来源引擎，并为该来源一次配置渲染账号及按表授权委托。WMS 连接凭据和 PostgreSQL 密码独立于 Mapfile 注入。发布人从地图服务页选择有整表读权的 PostGIS 空间表，不操作 MapServer、数据库账户或配置文件。
+
+Service 复核发布权限、来源当前读权和保护策略后，对渲染账号落实所选表的读取权，依据扫描所得几何字段、EPSG 坐标系和范围生成 Mapfile。首期接受有单列整数主键的普通点、线或面空间表。内部别名由 Service 分配，独立于公开服务名。MapServer 仅允许认证后的 `GetCapabilities`、`GetMap` 调用受管别名。Service 验证单层范围和 PNG 再标记已发布，启停与访问鉴权复用现有地图服务和固定 WMS 地址。
 
 SuperMap 地图发布绑定工作空间数据项和选定地图。普通编辑者可保存定义，向 iServer 发布或重新发布须另有租户发布人角色的 `service.definition.publish` 权限。发布人须有工作空间内容读取权限，以及该地图实际引用的每个来源数据项的读取权限。连接信息用于定位来源，来源身份与成员范围由平台核验。若地图实际出图范围超出发布人可读范围，拒绝发布。首期 WMS 仅向发布人提供所选整图的 GetCapabilities 和 GetMap，能力描述和请求参数均限定到该地图；同工作空间其他地图、单独图层与 GetFeatureInfo 不在此次授权范围内。
 
 GeoServer 实例在 System 登记私有工作区、PostGIS 存储和受管 PostgreSQL 引擎，存储绑定数据库、schema、数据库侧地址和只读账号。用户在 ADDP 选择空间表。点击发布时，Service 先核对租户、发布权限、数据项当前整表读权和保护策略，再检查绑定的物理表。若存储账号缺少读取权限，使用数据源管理员在一次性接入中生成、由 ADDP 引擎管理员导入的专用委托账号执行受限数据库函数。委托按存储账号和 schema 配置，函数只为选定的普通空间表补齐读取所需权限。已有读权直接复用。业务表清单由用户的实际发布决定。发布页仅显示自动只读授权是否已接入。管理员步骤见[部署指南](../../docs/guide/addp部署和开发步骤.md#geoserver-私有-postgis-图层的-rest-规则)。
 
-Service 在已绑定存储中为缺失的图层分配专属 `addp-wms-` 名称并持久化。首次创建使用 `EXCLUDE` 过滤所有要素，核对归属标记、原生表和匿名 GetMap 拒绝后，才将该图层更新为 `INCLUDE`，同时让 GeoServer 重算原生坐标及经纬度范围。出图验证和页面自测使用更新后的 WMS 范围。匿名可出图时保留空图层供修复后重试。已有图层需核对名称、原生表名、工作区及存储，拒绝 SQL 虚拟表和过滤图层。私有工作区应对新图层默认禁止匿名访问；发布及恢复须确认匿名请求被拒绝、专用账号可取得 PNG。每次自测复核发布人当前数据读权，停用和恢复沿用同一 ADDP 地址。数据源一次委托的安装入口见 [PostGIS 读权委托](../backend/internal/geoserver/delegate.sql)。
+Service 在已绑定存储中为缺失的图层分配专属 `addp-wms-` 名称并持久化。首次创建使用 `EXCLUDE` 过滤所有要素，核对归属标记、原生表和匿名 GetMap 拒绝后，才将该图层更新为 `INCLUDE`，同时让 GeoServer 重算原生坐标及经纬度范围。出图验证和页面自测使用更新后的 WMS 范围。匿名可出图时保留空图层供修复后重试。已有图层需核对名称、原生表名、工作区及存储，拒绝 SQL 虚拟表和过滤图层。私有工作区应对新图层默认禁止匿名访问；发布及恢复须确认匿名请求被拒绝、专用账号可取得 PNG。每次自测复核发布人当前数据读权，停用和恢复沿用同一 ADDP 地址。数据源一次委托的安装入口见 [PostGIS 读权委托](../backend/internal/postgis/delegate.sql)。
 
 本机启动使用 `docker-compose.runtimes.yml` 与 `scripts/dev/docker-compose.geoserver.yml`。设置 `GEOSERVER_ADMIN_PASSWORD_FILE` 为部署管理的密码文件绝对路径，再用两份 Compose 文件执行 `up -d --no-deps geoserver`。密码文件用于首次初始化 `geoserver-data` 卷的安全目录。已有安全目录的实例从卷读取账号、角色和权限，管理员密码轮换在 GeoServer 中完成。System 中登记 `http://127.0.0.1:18092/geoserver`，使用专用账号。GeoServer 对存储 REST 查询要求工作区目录管理资格。部署方在专用工作区为该角色开放目录资格、目标存储与其要素类型的 REST GET、该存储 featuretypes 集合的 POST、仅限 `addp-wms-*` 要素类型的 PUT，以及私有 WMS。工作区、数据库存储、安全规则及其他 REST 写操作归管理员。独立部署使用其实际 URL。[GeoServer 容器说明](https://docs.geoserver.org/stable/en/user/installation/docker/) · [GeoServer 图层安全](https://docs.geoserver.org/stable/en/user/security/layer/)
 

@@ -2,24 +2,27 @@ package service
 
 import (
 	"context"
+	"path"
 	"strconv"
 	"sync/atomic"
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	geo "github.com/addp/common/engine/plugins/geoserver"
+	mapRuntime "github.com/addp/common/engine/plugins/mapserver"
 	native "github.com/addp/common/engine/plugins/native_serving"
 	"github.com/addp/common/engine/selection"
 	commonmodels "github.com/addp/common/models"
 )
 
 type ServingEngineCatalog struct {
-	system   *commonClient.SystemServiceClient
-	nativeID atomic.Uint64
+	system    *commonClient.SystemServiceClient
+	nativeID  atomic.Uint64
+	mapServer MapServerConfig
 }
 
-func NewServingEngineCatalog(system *commonClient.SystemServiceClient) *ServingEngineCatalog {
-	return &ServingEngineCatalog{system: system}
+func NewServingEngineCatalog(system *commonClient.SystemServiceClient, mapServer MapServerConfig) *ServingEngineCatalog {
+	return &ServingEngineCatalog{system: system, mapServer: mapServer}
 }
 
 type ServingEngineOption struct {
@@ -43,6 +46,9 @@ func (s *ServingEngineCatalog) option(d *commonmodels.EngineRuntimeDescriptor, s
 		}
 	case "map":
 		if !mapEngineType(d.EngineType) || d.EngineOrigin != "general" || d.IsBuiltin {
+			return nil, nil
+		}
+		if d.EngineType == mapRuntime.Type && !path.IsAbs(s.mapServer.Directory) {
 			return nil, nil
 		}
 	default:
@@ -79,7 +85,7 @@ func (s *ServingEngineCatalog) List(ctx context.Context, tenantID uint, serviceT
 			return nil, err
 		}
 		if option != nil {
-			if option.EngineType == geo.Type {
+			if option.EngineType == geo.Type || option.EngineType == mapRuntime.Type {
 				engine, err := s.system.WithTenantID(tenantID).GetEngine(ctx, option.ID)
 				if err != nil {
 					return nil, err

@@ -1168,13 +1168,18 @@
       "versionConflict": "Another administrator updated the policy; the latest version has been loaded"
     },
     "engine": {
-      "geoServerOnboarding": {
+      "mapServerFields": {
+        "sourceEngine": "Bound ADDP PostgreSQL engine ID",
+        "reader": "PostgreSQL read-only rendering account",
+        "token": "MapServer access token"
+      },
+      "postgisOnboarding": {
         "title": "PostGIS publication setup",
         "configured": "Configured",
         "missing": "Setup required",
         "pendingSave": "Imported, save to apply",
         "import": "Import setup file",
-        "invalid": "The setup file is invalid or belongs to a different GeoServer or data source."
+        "invalid": "The setup file is invalid or belongs to a different service engine or data source."
       },
       "tableStructure": {
         "title": "Table structure",

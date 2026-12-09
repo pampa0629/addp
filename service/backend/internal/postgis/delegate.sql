@@ -10,7 +10,7 @@ DECLARE
 BEGIN
     IF source_namespace IS DISTINCT FROM current_setting('addp.source_schema') OR
        store_reader IS DISTINCT FROM current_setting('addp.store_reader') THEN
-        RAISE EXCEPTION 'GeoServer store outside delegated scope';
+        RAISE EXCEPTION 'PostGIS reader outside delegated scope';
     END IF;
     SELECT c.oid INTO STRICT target FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
      WHERE n.nspname=source_namespace AND c.relname=source_table AND c.relkind='r' AND NOT c.relrowsecurity
@@ -28,7 +28,7 @@ BEGIN
        has_any_column_privilege(store_reader,target,'INSERT,UPDATE,REFERENCES') OR
        EXISTS (SELECT FROM pg_roles r JOIN pg_class c ON c.oid=target WHERE r.rolname=store_reader
                AND (r.rolsuper OR r.rolcreaterole OR pg_has_role(r.oid,c.relowner,'MEMBER'))) THEN
-        RAISE EXCEPTION 'GeoServer store requires a read-only login';
+        RAISE EXCEPTION 'PostGIS reader requires a read-only login';
     END IF;
     IF NOT has_schema_privilege(store_reader,source_namespace,'USAGE') THEN
         EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I',source_namespace,store_reader);

@@ -47,7 +47,7 @@ func TestServingEngineChoicesMatchTheRequestedServiceType(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(gin.H{"data": rows, "total": len(rows), "page": 1, "page_size": 100})
 	}))
 	defer system.Close()
-	catalog := service.NewServingEngineCatalog(client.NewSystemServiceClient(system.URL, apiRoleTestTokens{}, system.Client()))
+	catalog := service.NewServingEngineCatalog(client.NewSystemServiceClient(system.URL, apiRoleTestTokens{}, system.Client()), service.MapServerConfig{})
 	tiles := service.NewTileServiceService(repository.NewTileServiceRepository(tileProtocolTestDB(t)), nil, "", catalog)
 	if err := tiles.AttachNativeServingEngine(t.Context(), 72); err != nil {
 		t.Fatal(err)

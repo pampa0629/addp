@@ -27,7 +27,7 @@ import (
 	"github.com/addp/common/schema"
 	"github.com/addp/service/internal/api"
 	"github.com/addp/service/internal/config"
-	"github.com/addp/service/internal/geoserver"
+	"github.com/addp/service/internal/postgis"
 	serviceprotection "github.com/addp/service/internal/protection"
 	"github.com/addp/service/internal/repository"
 	serviceInternal "github.com/addp/service/internal/service"
@@ -168,8 +168,9 @@ func main() {
 	registeredServiceService := serviceInternal.NewRegisteredServiceService(registeredServiceRepo, publishedOrigin)
 
 	// 瓦片服务
-	mapServices := serviceInternal.NewMapService(db, systemServiceClient, metaClient, protectionGate, publishedOrigin, geoserver.EnsureTableRead)
-	servingEngines := serviceInternal.NewServingEngineCatalog(systemServiceClient)
+	mapServerConfig := serviceInternal.MapServerConfig{Directory: cfg.MapServerDirectory, LoopbackHost: cfg.MapServerLoopbackHost}
+	mapServices := serviceInternal.NewMapService(db, systemServiceClient, metaClient, protectionGate, publishedOrigin, postgis.EnsureTableRead, mapServerConfig)
+	servingEngines := serviceInternal.NewServingEngineCatalog(systemServiceClient, mapServerConfig)
 	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin, servingEngines)
 
 	// 初始化 MinIO 客户端（用于瓦片存储）

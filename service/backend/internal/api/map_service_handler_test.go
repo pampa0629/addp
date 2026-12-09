@@ -9,7 +9,10 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,6 +29,7 @@ import (
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/common/modulelifecycle"
 	"github.com/addp/service/internal/config"
+	"github.com/addp/service/internal/postgis"
 	"github.com/addp/service/internal/protection"
 	"github.com/addp/service/internal/service"
 )
@@ -39,7 +43,7 @@ func TestMapPublicationAndCurrentAuthorization(t *testing.T) {
 		{"local planar", "EPSG:0", "48,-7668,8959,-56", `minx="48" miny="-7668" maxx="8959" maxy="-56"`, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			testMapPublicationAndCurrentAuthorization(t, test.srs, test.bbox, test.bounds, test.geographic, false, false)
+			testMapPublicationAndCurrentAuthorization(t, test.srs, test.bbox, test.bounds, test.geographic, "supermap_iserver", false)
 		})
 	}
 }
@@ -50,21 +54,34 @@ func TestGeoServerMapPublicationAndCurrentAuthorization(t *testing.T) {
 		native bool
 	}{{"existing project layer", true}, {"new private layer", false}} {
 		t.Run(fixture.name, func(t *testing.T) {
-			testMapPublicationAndCurrentAuthorization(t, "EPSG:4326", "114,38,119,42", `minx="114" miny="38" maxx="119" maxy="42"`, `<LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/>`, true, fixture.native)
+			testMapPublicationAndCurrentAuthorization(t, "EPSG:4326", "114,38,119,42", `minx="114" miny="38" maxx="119" maxy="42"`, `<LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/>`, geo.Type, fixture.native)
 		})
 	}
 }
 
-func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, geographic string, useGeoServer, nativeLayer bool) {
+func TestMapServerPublicationAndCurrentAuthorization(t *testing.T) {
+	testMapPublicationAndCurrentAuthorization(t, "EPSG:4326", "114,38,119,42", `minx="114" miny="38" maxx="119" maxy="42"`,
+		`<LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/>`, "mapserver", false)
+}
+
+const mapServerToken = "mapserver-fixture-token-0123456789"
+
+func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, geographic, engineType string, nativeLayer bool) {
+	useGeoServer, useMapServer := engineType == geo.Type, engineType == "mapserver"
 	var raster bytes.Buffer
 	if err := png.Encode(&raster, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
 		t.Fatal(err)
 	}
 	var upstream *httptest.Server
-	var publicGeoServer atomic.Bool
+	var publicGeoServer, publicMapServer atomic.Bool
+	var tableRead atomic.Int32
+	var mapServerConfig service.MapServerConfig
 	var reboundGeoServer, layerCreated, blockedGeoServerLayer, activated atomic.Bool
 	if useGeoServer {
 		upstream = newMapGeoServerFixture(t, raster.Bytes(), bounds, geographic, &publicGeoServer, &reboundGeoServer, &layerCreated, &blockedGeoServerLayer, &activated, nativeLayer)
+	} else if useMapServer {
+		mapServerConfig.Directory = t.TempDir()
+		upstream = newMapServerFixture(t, mapServerConfig.Directory, bounds, geographic, &publicMapServer)
 	} else {
 		upstream = newMapIServerFixture(t, raster.Bytes(), srs, bbox, bounds, geographic)
 	}
@@ -93,16 +110,24 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		connection = plugin.ConnectionInfo{"base_url": upstream.URL + "/geoserver", "user": "publisher", "password": "fixture",
 			"workspace": "managed", "datastore": "store", "source_engine_id": "12", "datastore_host": "source", "datastore_port": "5432"}
 	}
-	system := mapAuthorityFixture(t, connection, &grant, &checked)
+	if useMapServer {
+		connection = plugin.ConnectionInfo{"base_url": upstream.URL, "token": mapServerToken,
+			"source_engine_id": "12", "reader": "reader", "provision_user": "delegate", "provision_password": "private-delegation-fixture"}
+	}
+	system := mapAuthorityFixture(t, engineType, connection, &grant, &checked)
 	defer system.Close()
 	tenantClient := client.NewSystemServiceClient(system.URL, apiRoleTestTokens{}, system.Client())
 	meta := client.NewMetaClient(system.URL, apiRoleTestTokens{})
-	maps := service.NewMapService(db, tenantClient, meta, protection.NewGate(store), "https://publish.example.test", func(ctx context.Context, source *commonmodels.Engine, c geo.Connection, schema, table, reader string) error {
+	maps := service.NewMapService(db, tenantClient, meta, protection.NewGate(store), "https://publish.example.test", func(ctx context.Context, source *commonmodels.Engine, c postgis.Delegation, schema, table, reader string) error {
 		if (nativeLayer && publicGeoServer.Load()) || !grant.Load() || checked.Load() == 0 || source.ID != 12 || schema != "public" || table != "test_points" || reader != "reader" {
 			t.Fatal("table read delegation outside authorized binding")
 		}
+		if useMapServer && (publicMapServer.Load() || c.ProvisionUser != "delegate" || c.ProvisionPassword != "private-delegation-fixture") {
+			t.Fatal("MapServer attempted table grant without private upstream and expected delegation")
+		}
+		tableRead.Add(1)
 		return nil
-	})
+	}, mapServerConfig)
 	cfg := &config.Config{}
 	cfg.SystemServiceURL = system.URL
 	router := SetupRouter(cfg, db, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, maps, modulelifecycle.NewStandalone("service"))
@@ -121,7 +146,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		return resp
 	}
 	draft := `{"name":"china","title":"China","serving_engine_id":8,"source_item_id":9,"map_name":"China"}`
-	if useGeoServer {
+	if useGeoServer || useMapServer {
 		draft = strings.Replace(draft, `"map_name":"China"`, `"map_name":"test_points"`, 1)
 	}
 	const publisherToken = "addp_at_publisher"
@@ -164,6 +189,19 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		publicGeoServer.Store(false)
 		checked.Store(0)
 	}
+	if useMapServer {
+		grant.Store(false)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+		grant.Store(true)
+		publicMapServer.Store(true)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503)
+		publicMapServer.Store(false)
+		files, err := os.ReadDir(mapServerConfig.Directory)
+		if err != nil || len(files) != 0 || tableRead.Load() != 0 {
+			t.Fatalf("MapServer denial wrote artifacts or granted table read: files=%v grants=%d error=%v", files, tableRead.Load(), err)
+		}
+		checked.Store(0)
+	}
 	resp := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 200)
 	var public mapServiceDTO
 	if err := json.Unmarshal(resp.Body.Bytes(), &public); err != nil || public.URL != "https://publish.example.test"+endpoint {
@@ -186,7 +224,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("GET", endpoint+query, publisherToken, "", 403)
 	grant.Store(true)
 	after := call("GET", endpoint+query, publisherToken, "", 200).Body.Bytes()
-	if !bytes.Equal(before, raster.Bytes()) || !bytes.Equal(after, before) || checked.Load() != 5 {
+	if (!useMapServer && !bytes.Equal(before, raster.Bytes())) || !bytes.Equal(after, before) || checked.Load() != 5 {
 		t.Fatal("stable WMS address did not recheck current grants")
 	}
 	call("GET", endpoint+strings.Replace(query, "LAYERS=map", "LAYERS=0.1", 1), publisherToken, "", 400)
@@ -225,14 +263,17 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		call("GET", endpoint+query, publisherToken, "", 503)
 		reboundGeoServer.Store(false)
 	}
+	if useMapServer && tableRead.Load() != 2 {
+		t.Fatalf("expected initial and resumed read checks, got %d", tableRead.Load())
+	}
 	if !bytes.Equal(before, restored) {
 		t.Fatal("resumed WMS returned a different PNG")
 	}
 }
 
-func mapAuthorityFixture(t *testing.T, connection plugin.ConnectionInfo, grant *atomic.Bool, checked *atomic.Int32) *httptest.Server {
+func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.ConnectionInfo, grant *atomic.Bool, checked *atomic.Int32) *httptest.Server {
 	t.Helper()
-	geoServer := connection["datastore"] != nil
+	spatialTable := engineType != "supermap_iserver"
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
@@ -260,18 +301,23 @@ func mapAuthorityFixture(t *testing.T, connection plugin.ConnectionInfo, grant *
 			write(facts)
 		case "/api/v1/system/engines/8":
 			tenant := uint(7)
-			kind := "supermap_iserver"
-			if geoServer {
-				kind = "geoserver"
-			}
-			write(commonmodels.Engine{ID: 8, TenantID: &tenant, EngineType: kind, EngineOrigin: "general", LifecycleState: "active", ConnectionStatus: "online", ConnectionInfo: commonmodels.ConnectionInfo(connection)})
+			write(commonmodels.Engine{ID: 8, TenantID: &tenant, EngineType: engineType, EngineOrigin: "general", LifecycleState: "active", ConnectionStatus: "online", ConnectionInfo: commonmodels.ConnectionInfo(connection)})
 		case "/api/v1/system/engines/12":
 			tenant := uint(7)
 			write(commonmodels.Engine{ID: 12, TenantID: &tenant, EngineType: "postgresql", LifecycleState: "active",
-				ConnectionInfo: commonmodels.ConnectionInfo{"database": "business"}})
+				ConnectionInfo: commonmodels.ConnectionInfo{"host": "source", "database": "business", "password": "source-writer-secret"}})
 		case "/api/v1/meta/items/9":
-			if geoServer {
-				write(commonmodels.MetaItem{ID: 9, TenantID: 7, EngineID: 12, ItemType: "table", Name: "test_points", FullName: "public.test_points", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"relkind": "r"}}}}})
+			if spatialTable {
+				write(commonmodels.MetaItem{ID: 9, TenantID: 7, EngineID: 12, ItemType: "table", Name: "test_points", FullName: "public.test_points", Attributes: map[string]any{
+					"type_info": map[string]any{"table": map[string]any{
+						"native": map[string]any{"relkind": "r"}, "primary_key": []string{"gid"},
+						"fields": []map[string]any{{"name": "gid", "type": "int"}, {"name": "shape", "type": "geometry"}},
+					}},
+					"capabilities": map[string]any{"spatial": map[string]any{
+						"primary_geometry_column": "shape", "extent": []float64{114, 38, 119, 42},
+						"geometry_columns": []map[string]any{{"name": "shape", "geometry_type": "Point", "srid": 4326, "crs_ref": "EPSG:4326"}},
+					}},
+				}})
 				return
 			}
 			write(commonmodels.MetaItem{ID: 9, TenantID: 7, EngineID: 12, ItemType: "file", FullName: "data/China.smwu", Attributes: map[string]any{
@@ -287,7 +333,7 @@ func mapAuthorityFixture(t *testing.T, connection plugin.ConnectionInfo, grant *
 			}
 			decodeErr := json.NewDecoder(r.Body).Decode(&input)
 			var validTargets bool
-			if geoServer {
+			if spatialTable {
 				validTargets = len(input.Targets) == 1 && input.Targets[0].EngineID == 12 && input.Targets[0].StringPath() == "public/test_points"
 			} else {
 				validTargets = len(input.Targets) == 2 && input.Targets[0].StringPath() == "data/China.smwu" && input.Targets[1].StringPath() == "data/source.udb"
@@ -306,6 +352,62 @@ func mapAuthorityFixture(t *testing.T, connection plugin.ConnectionInfo, grant *
 		default:
 			t.Errorf("unexpected authority request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
+		}
+	}))
+}
+
+func newMapServerFixture(t *testing.T, directory, bounds, geographic string, public *atomic.Bool) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+mapServerToken {
+			if public.Load() {
+				w.WriteHeader(200)
+			} else {
+				w.WriteHeader(401)
+			}
+			return
+		}
+		if r.URL.Path == "/health" {
+			fmt.Fprint(w, "addp-mapserver/1")
+			return
+		}
+		alias, ok := strings.CutPrefix(r.URL.Path, "/wms/")
+		if !ok || alias != filepath.Base(alias) || !strings.HasPrefix(alias, "addp-") {
+			t.Errorf("unexpected MapServer alias: %q", alias)
+			w.WriteHeader(400)
+			return
+		}
+		data, err := os.ReadFile(filepath.Join(directory, alias+".map"))
+		if err != nil || !bytes.Contains(data, []byte("postgresql://reader@source:5432/business")) ||
+			!bytes.Contains(data, []byte(`DATA "shape FROM \"public\".\"test_points\" USING UNIQUE gid USING SRID=4326"`)) {
+			t.Errorf("missing generated Mapfile source: %v", err)
+			w.WriteHeader(503)
+			return
+		}
+		for _, secret := range []string{mapServerToken, "private-delegation-fixture", "source-writer-secret"} {
+			if bytes.Contains(data, []byte(secret)) {
+				t.Error("Mapfile contains a credential")
+				w.WriteHeader(503)
+				return
+			}
+		}
+		switch r.URL.Query().Get("REQUEST") {
+		case "GetCapabilities":
+			fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><Layer><Name>%s</Name><SRS>EPSG:4326</SRS><BoundingBox SRS="EPSG:4326" %s/>%s</Layer></Layer></Capability></WMT_MS_Capabilities>`, alias, bounds, geographic)
+		case "GetMap":
+			width, _ := strconv.Atoi(r.URL.Query().Get("WIDTH"))
+			height, _ := strconv.Atoi(r.URL.Query().Get("HEIGHT"))
+			if r.URL.Query().Get("LAYERS") != alias || width <= 0 || height <= 0 {
+				t.Error("invalid MapServer GetMap request")
+				w.WriteHeader(400)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			if err := png.Encode(w, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
+				t.Error(err)
+			}
+		default:
+			w.WriteHeader(400)
 		}
 	}))
 }

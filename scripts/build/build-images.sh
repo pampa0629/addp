@@ -553,6 +553,10 @@ check_service_changed() {
             fi
             ;;
 
+        mapserver)
+            comparison_time=$(python3 -c 'import pathlib, sys; print(int(max(p.stat().st_mtime for p in pathlib.Path(sys.argv[1]).iterdir() if p.is_file())))' "$service_dir")
+            ;;
+
         nginx)
             # Nginx: compare config and Dockerfile
             comparison_time=$(find "$service_dir" -type f \( -name "*.conf" -o -name "Dockerfile" \) 2>/dev/null | \
@@ -772,6 +776,11 @@ build_service() {
                 echo -e "${RED}Error: Dockerfile not found in ${service_dir}${NC}"
                 return 1
             fi
+            ;;
+
+        mapserver)
+            build_context="${service_dir}"
+            dockerfile_path="${service_dir}/Dockerfile"
             ;;
 
         infra-connect)
@@ -1196,6 +1205,7 @@ main() {
         "spark-workflow-engine:engines/spark-workflow"
         "jupyter-engine:engines/jupyter"
         "duckdb-engine:engines/duckdb"
+        "mapserver:engines/mapserver"
         "transfer-bounded-worker:transfer/backend"
         "transfer-continuous-worker:transfer/backend"
         "meta-worker:meta/backend"
