@@ -150,6 +150,56 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertFalse(MODULE.documentation_only(["AGENTS.md", path]))
         self.assertFalse(MODULE.documentation_only([]))
 
+    def test_book_changes_run_only_the_book_gate_until_product_inputs_are_present(self):
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                cwd=self.repository, text=True,
+            ).strip()
+
+        with (self.repository / "Makefile").open("a", encoding="utf-8") as makefile:
+            makefile.write("test-book:\n\t@echo book-check-ran\n")
+        git("add", "Makefile")
+        git("commit", "-qm", "register book command")
+        base = git("rev-parse", "HEAD")
+        output = self.repository / ".git" / "scope-output"
+        article = self.repository / MODULE.BOOK_SOURCE_ROOT / "补1-流水线.md"
+        tool = article.parent / "tools" / "validate.py"
+        tool.parent.mkdir(parents=True)
+        article.write_text("# 书稿\n", encoding="utf-8")
+        tool.write_text("pass\n", encoding="utf-8")
+        git("add", MODULE.BOOK_SOURCE_ROOT)
+        git("commit", "-qm", "book and tools")
+        env = {"ADDP_CI_HEAD": "HEAD", "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
+               "GITHUB_OUTPUT": str(output)}
+        for event in ("pull_request", "push"):
+            with self.subTest(event=event):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                self.assertEqual(f"scope=documentation\nbase={base}\nplatform_checks=book\n", output.read_text())
+        for paths in ([str(article.relative_to(self.repository))], [str(tool.relative_to(self.repository))]):
+            self.assertTrue(MODULE.book_only(paths))
+            for other in ("sample/backend/main.go", "scripts/build/compile.sh", ".github/workflows/platform-ci.yml",
+                          "docs/spec/builtin-formats/GeoPackage.md", "docs/books/other/tools/validate.py"):
+                self.assertFalse(MODULE.book_only(paths + [other]))
+
+        command = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base]
+        result = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn("book T0: make test-book", result.stdout)
+        self.assertEqual(1, result.stdout.count("book-check-ran"))
+        stray = article.parent / "新稿.md"
+        stray.write_text("# 末尾空白  \n", encoding="utf-8")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertNotIn("book-check-ran", result.stdout)
+        stray.unlink()
+
+        git("mv", "sample/backend/go.mod", str(article.parent / "旧模块文件.md"))
+        git("commit", "-qm", "rename a product input into book")
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "push"})
+        self.assertEqual(f"scope=full\nbase={base}\nplatform_checks=full\n", output.read_text())
+
     def test_external_format_pr_uses_only_format_platform_checks(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         paths = ["common/format/external/table.go", "docs/spec/addp外部格式插件协议.md"]

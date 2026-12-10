@@ -369,7 +369,7 @@ jobs:
           FULL: ${{ steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
         run: |
           case "$CHECKS" in
-            documentation) result=$DOCUMENTATION ;;
+            documentation|book) result=$DOCUMENTATION ;;
             external-format) result=$FORMAT ;;
             full) result=$FULL ;;
             *) echo "::error::Invalid platform checks selection '$CHECKS'"; exit 1 ;;
@@ -487,7 +487,7 @@ jobs:
           connect_common_inputs='common/!('
           connect_common_inputs+='engine/plugin/workflow_input_diagnostic.go|engine/plugin/workflow_input_diagnostic_test.go|'
           connect_common_inputs+='execution/failure_diagnostic.go|execution/failure_diagnostic_test.go)'
-          ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' }}" \
+          ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' && steps.scope.outputs.platform_checks != 'book' }}" \
             bash scripts/ci/select-gate-by-paths.sh "Connect CDC authorization" \
               'transfer/connect/*' 'system/backend/*' 'transfer/backend/*' "$connect_common_inputs" \
               'scripts/prod/connect-access.py' 'scripts/test/transfer-connect-management-gate.sh' \

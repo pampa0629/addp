@@ -51,6 +51,7 @@ REGISTRATION_ONLY_FILES = {
     "common/authorization/cmd/manifest/production_owners_test.go",
 }
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
+BOOK_SOURCE_ROOT = "docs/books/数据治理100问/"
 MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s()]+))(?:[ \t]+\"[^\"\n]*\")?\)")
 MARKDOWN_REFERENCE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))")
 MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
@@ -110,6 +111,10 @@ def documentation_only(files: list[str]) -> bool:
     )
 
 
+def book_only(files: list[str]) -> bool:
+    return bool(files) and all(path.startswith(BOOK_SOURCE_ROOT) for path in files)
+
+
 def markdown_lines(document: str):
     fence = ""
     for line in document.splitlines():
@@ -163,9 +168,23 @@ def external_table_format_only(files: list[str]) -> bool:
     )
 
 
-def validate_documentation(repository: Path, reference: str, files: list[str]) -> None:
+def validate_whitespace(repository: Path, reference: str, files: list[str]) -> None:
     subprocess.run(["git", "diff", "--check", reference, "--"], cwd=repository, check=True)
     untracked = set(git_paths(repository, ["ls-files", "--others", "--exclude-standard", "-z"]))
+    for relative_path in sorted(untracked.intersection(files)):
+        source = repository / relative_path
+        if source.is_symlink() or not source.is_file():
+            continue
+        # --no-index also sets bit 1 when the contents differ.
+        check = subprocess.run(
+            ["git", "diff", "--no-index", "--check", "--", "/dev/null", relative_path], cwd=repository,
+        )
+        if check.returncode not in (0, 1):
+            check.check_returncode()
+
+
+def validate_documentation(repository: Path, reference: str, files: list[str]) -> None:
+    validate_whitespace(repository, reference, files)
     errors = []
     for relative_path in files:
         source = repository / relative_path
@@ -174,13 +193,6 @@ def validate_documentation(repository: Path, reference: str, files: list[str]) -
             continue
         if not source.is_file():
             continue
-        if relative_path in untracked:
-            # --no-index also sets bit 1 when the contents differ.
-            check = subprocess.run(
-                ["git", "diff", "--no-index", "--check", "--", "/dev/null", relative_path], cwd=repository,
-            )
-            if check.returncode not in (0, 1):
-                check.check_returncode()
         for link in sorted(markdown_links(source.read_text(encoding="utf-8"))):
             url = urlsplit(link)
             if url.scheme or url.netloc:
@@ -367,6 +379,9 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if documentation_only(files):
             scope = "documentation"
             platform_checks = "documentation"
+        elif book_only(files):
+            scope = "documentation"
+            platform_checks = "book"
         else:
             subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
             if environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
@@ -631,6 +646,11 @@ def main() -> int:
             return 0
         files = changed_files(repository, args.base_ref)
         print("Changed files: " + (str(len(files)) if files else "none"), flush=True)
+        if book_only(files):
+            if not args.dry_run:
+                validate_whitespace(repository, args.base_ref or "HEAD", files)
+            MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
+            return 0
         if documentation_only(files):
             print("==> documentation T0", flush=True)
             if not args.dry_run:
