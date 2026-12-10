@@ -201,6 +201,9 @@ jobs:
     name: Frontend CI registration
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       frontend_matrix: ${{ steps.frontends.outputs.matrix }}
       frontend_selected: ${{ steps.frontends.outputs.selected }}
@@ -222,6 +225,15 @@ jobs:
 
       - name: Run Frontend CI registration
         run: make test-frontend-ci-registration
+
+      - name: Find the last successful Platform schedule
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: |
+          base=$(python3 scripts/ci/select-module-gate.py --platform-schedule-base)
+          echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Select affected frontend matrix
         id: frontends
@@ -410,6 +422,8 @@ jobs:
       develop: ${{ steps.selection.outputs.develop }}
       transfer: ${{ steps.selection.outputs.transfer }}
       connect: ${{ steps.selection.outputs.connect }}
+      go_workspace: ${{ steps.go_workspace.outputs.go }}
+      cdc_jvm: ${{ steps.go_workspace.outputs.cdc }}
       execution_online: ${{ steps.execution_online.outputs.run }}
       production_owner: ${{ steps.production_owner.outputs.run }}
       document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
@@ -494,6 +508,24 @@ jobs:
               'Makefile' 'go.work*' '.github/workflows/platform-ci.yml' \
               'scripts/ci/select-gate-by-paths.sh' 'scripts/test/changed-gate.py'
 
+      - name: Find the last successful Platform schedule
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: |
+          base=$(python3 scripts/ci/select-module-gate.py --platform-schedule-base)
+          echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"
+
+      - name: Select Go workspace and CDC JVM verification
+        id: go_workspace
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --go-workspace
+
       - name: Select execution online CI runner
         id: execution_online
         env:
@@ -501,25 +533,7 @@ jobs:
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          bash scripts/ci/select-gate-by-paths.sh "Execution online CI runner" \
-            'Makefile' \
-            '.node-version' \
-            '.github/*' \
-            'scripts/*' \
-            'business/*' \
-            'console/*' \
-            'engines/*' \
-            'graph/*' \
-            'manager/*' \
-            'system/*' \
-            'transfer/*' \
-            'common/*' \
-            'common-frontend/*' \
-            'develop/*' \
-            'nginx/*' \
-            'monitor/*' \
-            'orchestrator/*'
+        run: python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner
 
       - name: Select production owner registration gate
         id: production_owner
@@ -597,6 +611,7 @@ jobs:
           steps = json.loads(os.environ["SELECTION_STEPS"])
           outputs = {
               "selection": ("system", "develop", "transfer", "connect"),
+              "go_workspace": ("go", "cdc"),
               "execution_online": ("run",),
               "production_owner": ("run",),
               "common_python": ("run",),
@@ -614,7 +629,7 @@ jobs:
   go-tests:
     name: Go workspace tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.scope == 'full' && needs.platform-build-scope.outputs.image_control != 'true'
+    if: needs.platform-build-scope.outputs.scope == 'full' && (needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -632,11 +647,13 @@ jobs:
             **/go.sum
 
       - name: Run all tracked Go module tests
+        if: needs.platform-build-scope.outputs.go_workspace == 'true'
         env:
           ADDP_CI_SUMMARY_FILE: ${{ runner.temp }}/go-workspace-summary.md
         run: make test-go
 
       - name: Verify the CDC source lease with the JVM receiver
+        if: needs.platform-build-scope.outputs.cdc_jvm == 'true'
         run: make test-transfer-cdc-source-guard
 
       - name: Summarize Go workspace gate

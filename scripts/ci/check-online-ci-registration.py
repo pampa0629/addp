@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import argparse
 import ast
-import fnmatch
 from functools import lru_cache
 import json
 import importlib.util
+import os
 import re
-import shlex
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -66,7 +66,7 @@ def execution_reference_candidates(text: str) -> tuple[tuple[str, bool], ...]:
                  if re.fullmatch(r"[.\w-]+(?:/[.\w*-]+)*", candidate) and ".." not in Path(candidate).parts)
 
 
-def execution_runner_ci_inputs(repository: Path) -> set[str]:
+def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] = ()) -> set[str]:
     """Follow executed Python imports; static source reads are inputs, not programs."""
     # Use the same source inventory as changed-gate: tracked files (including
     # fixtures) plus new, non-ignored files. A running developer's PID/binary
@@ -75,39 +75,85 @@ def execution_runner_ci_inputs(repository: Path) -> set[str]:
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         cwd=repository, capture_output=True, check=True,
     )
-    source_files = set(result.stdout.decode().split("\0"))
+    source_files = {*result.stdout.decode().split("\0"), *changed_files}
     commands = make_target_commands((repository / "Makefile").read_text(), "test-execution-online-ci-runner")
     if not commands:
         raise RegistrationError("Execution runner canonical Make target is missing")
     inputs = {"Makefile", ".node-version", ".github/workflows/platform-ci.yml",
-              ".github/actions/ci-gate-summary/action.yml", "scripts/ci/select-gate-by-paths.sh"}
-    pending = [(path, path.endswith(".py")) for path in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", commands)]
+              ".github/actions/ci-gate-summary/action.yml", "scripts/ci/check-online-ci-registration.py"}
+    pending = [(path, path.endswith((".py", ".sh"))) for path in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", commands)]
     pending += [(value.replace(".", "/") + ".py", True) for value in re.findall(r"scripts(?:\.[\w-]+)+", commands)]
     parsed = set()
     while pending:
         relative, execute = pending.pop()
         path = repository / relative
-        if not path.is_file():
+        if not path.is_file() and relative not in source_files:
             continue
         inputs.add(relative)
-        if not execute or relative in parsed or path.suffix != ".py":
+        if not execute or relative in parsed or not path.is_file():
             continue
         parsed.add(relative)
-        for parent in path.relative_to(repository).parents:
-            initializer = str(parent / "__init__.py")
-            if (repository / initializer).is_file() and initializer not in parsed:
-                pending.append((initializer, True))
+        source = path.read_text()
+        if relative == "scripts/ci/check-online-ci-registration.py":
+            # The trace tests import this file for their focused validator.
+            # The public-origin validator runs from the platform registration entry.
+            source = re.sub(
+                r"(?ms)^def (?:select_execution_runner|validate_public_origin_browser_profile)\(.*?(?=^def |\Z)",
+                "", source,
+            )
+        if path.suffix == ".py":
+            for parent in path.relative_to(repository).parents:
+                initializer = str(parent / "__init__.py")
+                if (repository / initializer).is_file() and initializer not in parsed:
+                    pending.append((initializer, True))
+            references = execution_reference_candidates(source)
+        else:
+            references = [(value, value.endswith(".sh"))
+                          for value in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", source)]
         directory = path.parent.relative_to(repository)
-        for candidate, imported in execution_reference_candidates(path.read_text()):
+        for candidate, imported in references:
             # A bare name is only a sibling source file, never a development .env.
             values = [str(directory / candidate)]
             if "/" in candidate:
                 values.append(candidate)
             for value in values:
-                if (value in source_files and (value not in inputs or imported and value not in parsed)
-                    and (repository / value).is_file()):
+                if value in source_files and (value not in inputs or imported and value not in parsed):
                     pending.append((value, imported))
     return inputs
+
+
+def select_execution_runner(repository: Path, environment: dict[str, str]) -> None:
+    selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+    event = environment["ADDP_CI_EVENT"]
+    head = environment["ADDP_CI_HEAD"]
+    base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else selection["ci_change_base"](repository, environment)
+    files = selection["changed_files_between"](repository, base, head) if base else []
+    make_changes = selection["scoped_make_changes"](repository, base, head) if "Makefile" in files else frozenset()
+    if make_changes and not selection["make_targets_read_changes"](
+        repository, ("check-node-runtime", "test-execution-online-ci-runner"), make_changes,
+    ):
+        files.remove("Makefile")
+    # Go package dependencies and dynamically provisioned services stay covered at their owners.
+    shared = (
+        ".github/", "scripts/", "business/", "console/", "engines/", "graph/",
+        "manager/", "system/", "transfer/", "common/", "common-frontend/", "develop/",
+        "nginx/", "monitor/", "orchestrator/",
+    )
+    focused = (
+        "scripts/test/", "console/frontend/e2e/online/", "business/trino/",
+        "business/scripts/trino.sh", "business/README.md",
+    )
+    matches = [path for path in files if path in {"Makefile", ".node-version"} or
+               (path.startswith(shared) and not path.startswith(focused))]
+    matches.extend(path for path in files if path.startswith(("scripts/test/fixtures/", "scripts/test/docker-compose.")))
+    if files and not matches and not selection["documentation_only"](files):
+        inputs = execution_runner_ci_inputs(repository, tuple(files))
+        matches = sorted(inputs.intersection(files))
+    selected = not base or bool(matches)
+    print(f"Execution online CI runner {'selected' if selected else 'skipped'}: "
+          + (", ".join(matches) if matches else ("full run" if selected else "no consumed inputs changed")))
+    with Path(environment["GITHUB_OUTPUT"]).open("a") as output:
+        print(f"run={str(selected).lower()}", file=output)
 
 
 def validate_execution_runner_ci(repository: Path) -> None:
@@ -167,16 +213,10 @@ def validate_execution_runner_ci(repository: Path) -> None:
         or any(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}\n" not in step[0]
                for key, expression in event_inputs.items())):
         raise RegistrationError("Execution runner must preserve the event commit range without forcing selection")
-    selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", step[0])
-    selection = shlex.split(selector[1].replace("\\\n", "")) if selector else []
-    if selection[:3] != ["bash", "scripts/ci/select-gate-by-paths.sh", "Execution online CI runner"]:
-        raise RegistrationError("Execution runner must reuse the shared path selector")
-    patterns = selection[3:]
-    if not patterns or len(patterns) != len(set(patterns)) or "*" in patterns:
-        raise RegistrationError("Execution runner selection must declare distinct bounded input patterns")
-    missing = [path for path in execution_runner_ci_inputs(repository) if not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)]
-    if missing:
-        raise RegistrationError("Execution runner selection misses source inputs: " + ", ".join(sorted(missing)))
+    if re.findall(r"(?m)^        run: (.+)$", step[0]) != [
+        'python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner',
+    ]:
+        raise RegistrationError("Execution runner selection must use the canonical input inventory")
     runs = re.findall(r"(?m)^        run: \|\n((?:          .*\n)+)", job)
     if (len(runs) != 1 or len(re.findall(r"(?m)^        run:", job)) != 1
         or [line.strip() for line in runs[0].splitlines()] != ["make check-node-runtime", "make test-execution-online-ci-runner"]):
@@ -10356,8 +10396,12 @@ def validate_focal_square_seven(repository: Path, registered: set[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, required=True)
+    parser.add_argument("--select-execution-runner", action="store_true")
     args = parser.parse_args()
     try:
+        if args.select_execution_runner:
+            select_execution_runner(args.repository.resolve(), dict(os.environ))
+            return 0
         check_registration(args.repository.resolve())
     except (OSError, RegistrationError) as error:
         print(f"Online CI registration check failed: {error}", file=sys.stderr)

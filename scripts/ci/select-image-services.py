@@ -370,8 +370,15 @@ def makefile_changes_only_platform_tests(repository: Path, base: str, head: str)
             return match[1]
         return match[0]
 
-    return PLATFORM_TEST_RECIPES.sub(keep_non_test_inputs, before) == PLATFORM_TEST_RECIPES.sub(
+    if PLATFORM_TEST_RECIPES.sub(keep_non_test_inputs, before) == PLATFORM_TEST_RECIPES.sub(
         keep_non_test_inputs, after,
+    ):
+        return True
+    selector = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+    changes = selector["scoped_make_changes"](repository, base, head)
+    return bool(changes) and not selector["make_targets_read_changes"](
+        repository, (*[target.decode() for target in IMAGE_MAKE_ENTRY_POINTS],
+                     "registry-start", "test-jupyter-container"), changes,
     )
 
 

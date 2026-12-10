@@ -47,6 +47,8 @@ jobs:
     outputs:
       trace_inputs: ${{ steps.trace_inputs.outputs.run }}
       kafka: ${{ steps.kafka.outputs.run }}
+      oracle_decimal: ${{ steps.oracle_decimal.outputs.run }}
+      clickhouse_decimal: ${{ steps.clickhouse_decimal.outputs.run }}
       rustfs_inputs: ${{ steps.rustfs_inputs.outputs.run }}
       system_backend: ${{ steps.system_backend.outputs.run }}
       agent: ${{ steps.agent.outputs.run }}
@@ -603,7 +605,25 @@ jobs:
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-apache-kafka --isolated-plugin-inputs --runtime-engine-messages kafka
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-apache-kafka --t2-execution-inputs --runtime-engine-messages kafka
+
+      - name: Select Oracle typed write inputs
+        id: oracle_decimal
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-oracle-decimal --t2-execution-inputs --runtime-engine-messages oracle
+
+      - name: Select ClickHouse typed write inputs
+        id: clickhouse_decimal
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-clickhouse-decimal --t2-execution-inputs --runtime-engine-messages clickhouse
 
       - name: Select RustFS declared integration inputs
         id: rustfs_inputs
@@ -1760,7 +1780,7 @@ jobs:
   common-oracle-decimal:
     name: Common typed-write Provider integration (Oracle Free 23)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.transfer == 'true'
+    if: needs.selection.outputs.oracle_decimal == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1839,7 +1859,7 @@ jobs:
   common-clickhouse-decimal:
     name: Common typed-write Provider integration (ClickHouse 25.12.1.649)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.manager == 'true'
+    if: needs.selection.outputs.clickhouse_decimal == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
