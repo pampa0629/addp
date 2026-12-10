@@ -109,3 +109,65 @@ func TestNetCDFSliceVersionShapeAndOriginalNumericText(t *testing.T) {
 		t.Fatal("unbounded request reached runtime")
 	}
 }
+
+func TestNetCDFStridedSectionsUseBoundDimensionSizes(t *testing.T) {
+	version := "sha256:" + strings.Repeat("a", 64)
+	dimensions := []map[string]interface{}{
+		{"name": "/north", "size": "181"},
+		{"name": "/z", "size": "303"},
+		{"name": "/east", "size": "360"},
+	}
+	globe := &format.GlobeSliceCoordinates{
+		Depth: make([]float64, 303), Latitude: make([]float64, 181), Longitude: make([]float64, 360),
+	}
+	tests := []struct {
+		name          string
+		axes          []string
+		strides       []int
+		fixed         int64
+		height, width int
+		valid         bool
+	}{
+		{"depth layer", []string{"/north", "/east"}, []int{3, 6}, 44, 61, 60, true},
+		{"fixed latitude", []string{"/z", "/east"}, []int{5, 6}, 120, 61, 60, true},
+		{"fixed longitude", []string{"/z", "/north"}, []int{5, 3}, 225, 61, 61, true},
+		{"fixed latitude beyond its axis", []string{"/z", "/east"}, []int{5, 6}, 181, 61, 60, false},
+		{"latitude window outside its sampling span", []string{"/z", "/north"}, []int{5, 3}, 225, 61, 62, false},
+		{"unknown dimension", []string{"/z", "/other"}, []int{5, 3}, 30, 61, 61, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			selection := format.GridSliceSelection{
+				Variable: "/v", Axes: tc.axes, Strides: tc.strides, Indices: []int64{tc.fixed},
+				Height: tc.height, Width: tc.width,
+			}
+			values, valid := make([][]string, tc.height), make([][]bool, tc.height)
+			for row := range values {
+				values[row], valid[row] = make([]string, tc.width), make([]bool, tc.width)
+				for column := range values[row] {
+					values[row][column], valid[row][column] = "0.042215000838041306", true
+				}
+			}
+			r := &runtimeStub{response: map[string]interface{}{
+				"schema_version": "gdal.netcdf.slice/v1", "format": "netcdf", "source_version": version,
+				"selection": selection, "variable": map[string]interface{}{"name": "/v", "dimensions": dimensions},
+				"values": values, "valid": valid, "value_mode": "raw_storage", "globe": globe,
+			}}
+			b := boundFixture(t, r)
+			slice, err := b.ReadGridSlice(context.Background(), version, selection)
+			if tc.valid {
+				if err != nil || slice.Values[0][0] != values[0][0] {
+					t.Fatalf("verified section was rejected or altered: %v", err)
+				}
+				r.response["globe"] = &format.GlobeSliceCoordinates{
+					Depth: globe.Depth[:300], Latitude: globe.Latitude, Longitude: globe.Longitude,
+				}
+				if _, err := b.ReadGridSlice(context.Background(), version, selection); err == nil {
+					t.Fatal("truncated verified coordinate axis accepted")
+				}
+			} else if err == nil {
+				t.Fatal("invalid section binding accepted")
+			}
+		})
+	}
+}
