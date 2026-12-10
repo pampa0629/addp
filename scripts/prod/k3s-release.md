@@ -111,7 +111,7 @@ System 与 Monitor 的所有副本使用相同的 `ADDP_LOG_OBSERVER_NODES`，�
 
 发布包根据冻结的 platform 镜像清单，为 `meta-worker`、`transfer-bounded-worker`、`quality-worker`、`security-worker` 中实际交付的服务生成各自的伸缩清单。每个服务分别选择启用。continuous Worker 的在途同步会话需要另行验证 checkpoint、退避和恢复；此有界任务配置只用于上述四种 Worker。
 
-两台可调度节点须已加载本次发布的原生镜像，集群须提供资源指标 API。Deployment 名、容器名和 Pod 标签 `app.kubernetes.io/name` 均使用该 Worker 的服务名。先用 `kubectl top nodes` 和 `kubectl top pods` 核对指标与可调度容量。空库先完成 System 引导、模块声明发布和对应 Backend 初始化，再启动 Worker；Backend Ready 后确认 Worker 已登记并持续上报。各进程使用独立身份，按 System 登记资格和本模块执行租约领取任务。
+参与调度的节点须已加载本次发布的原生镜像，集群须提供资源指标 API。Deployment 名、容器名和 Pod 标签 `app.kubernetes.io/name` 均使用该 Worker 的服务名。先用 `kubectl top nodes` 和 `kubectl top pods` 核对指标与可调度容量。空库先完成 System 引导、模块声明发布和对应 Backend 初始化，再启动 Worker；Backend Ready 后确认 Worker 已登记并持续上报。各进程使用独立身份，按 System 登记资格和本模块执行租约领取任务。
 
 在发布包目录执行，以下示例为 Transfer 的有界 Worker：
 
@@ -124,7 +124,7 @@ kubectl -n "$SITE_NAMESPACE" get "hpa/$WORKER" "pdb/$WORKER"
 kubectl -n "$SITE_NAMESPACE" get pods -l "app.kubernetes.io/name=$WORKER" -o wide
 ```
 
-示例配置保留 2 至 6 个副本，按 Worker 容器 CPU、内存相对资源请求的利用率伸缩，初始目标分别为 70% 和 80%。每个副本请求 250m CPU、256Mi 内存。现场应按任务规模和容量调整。后续发布将相同资源请求、滚动升级与跨主机分布写入站点 Deployment 清单，并交由 HPA 管理副本数，避免重新应用固定 replicas。滚动升级按 Deployment 的 `pod-template-hash` 只统计同版本副本，防止旧副本退出后两个新 Worker 都留在同一主机。现场集群须支持拓扑分布的 `matchLabelKeys`。缩容后复查存活副本所在节点，调度器仅在放置新 Pod 时计算分布。PDB 要求自愿驱逐时至少一个 Pod 可用。业务验收还须确认两个进程均可领取任务、同一执行只有一个有效持有者，并验证单副本退出后的在途租约恢复。
+示例配置在低负载时保留 1 个副本，可扩至 6 个。按 Worker 容器 CPU、内存相对资源请求的利用率伸缩，初始目标分别为 70% 和 80%。每个副本请求 250m CPU、256Mi 内存。现场按任务规模及容量调整副本上限。后续发布把相同资源请求、滚动升级和调度策略写入站点 Deployment 清单，副本数由 HPA 管理。可调度节点容量允许时优先分散到不同主机，单节点符合条件时仍可在该主机上扩容。滚动升级按 `pod-template-hash` 统计同版本副本，集群须支持拓扑分布的 `matchLabelKeys`。PDB 要求自愿驱逐时至少有一个 Pod 可用，只有一个副本时，计划驱逐前先增加可用副本。业务验收观察空闲时只有一个副本、负载触发扩容和回落，并核实多个进程均可领取任务、同一执行只有一个有效持有者，以及单 Pod 退出后的在途租约恢复。
 
 Compose 可用 `docker compose up -d --scale meta-worker=2 meta-worker` 配置常驻副本；独立部署可由现场进程管理器运行多个 Worker 进程。两者的 CPU／内存自动伸缩需要现场编排器。单主机上的多个进程共享同一故障域。
 

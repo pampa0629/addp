@@ -174,7 +174,7 @@ class K3sReleaseTest(unittest.TestCase):
                 self.assertEqual(container["name"], worker)
                 self.assertEqual(hpa["metadata"]["name"], budget["metadata"]["name"])
                 self.assertEqual(budget["metadata"]["name"], worker)
-                self.assertEqual((hpa["spec"]["minReplicas"], hpa["spec"]["maxReplicas"]), (2, 6))
+                self.assertEqual((hpa["spec"]["minReplicas"], hpa["spec"]["maxReplicas"]), (1, 6))
                 self.assertEqual(hpa["spec"]["behavior"]["scaleDown"]["stabilizationWindowSeconds"], 300)
                 metrics = [metric["containerResource"] for metric in hpa["spec"]["metrics"]]
                 self.assertEqual({m["name"]: m["target"]["averageUtilization"] for m in metrics},
@@ -183,9 +183,10 @@ class K3sReleaseTest(unittest.TestCase):
                     self.assertEqual(metric["container"], worker)
                     self.assertIn(metric["name"], container["resources"]["requests"])
                 self.assertEqual(spread["topologyKey"], "kubernetes.io/hostname")
-                self.assertEqual((spread["maxSkew"], spread["minDomains"]), (1, 2))
+                self.assertEqual(spread["maxSkew"], 1)
+                self.assertIsNone(spread["minDomains"])
                 self.assertEqual(spread["matchLabelKeys"], ["pod-template-hash"])
-                self.assertEqual(spread["whenUnsatisfiable"], "DoNotSchedule")
+                self.assertEqual(spread["whenUnsatisfiable"], "ScheduleAnyway")
                 self.assertEqual(spread["labelSelector"], {"matchLabels": {"app.kubernetes.io/name": worker}})
                 self.assertEqual(spread["labelSelector"], budget["spec"]["selector"])
                 self.assertEqual(budget["spec"]["minAvailable"], 1)

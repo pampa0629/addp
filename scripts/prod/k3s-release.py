@@ -176,8 +176,9 @@ def write_worker_profiles(release, directory):
             continue
         labels = {"app.kubernetes.io/name": worker}
         container = {"name": worker, "resources": {"requests": {"cpu": "250m", "memory": "256Mi"}}}
-        spread = {"topologyKey": "kubernetes.io/hostname", "maxSkew": 1, "minDomains": 2,
-                  "whenUnsatisfiable": "DoNotSchedule", "matchLabelKeys": ["pod-template-hash"],
+        # Clear an earlier hard spread's minDomains when applying the strategic patch.
+        spread = {"topologyKey": "kubernetes.io/hostname", "maxSkew": 1, "minDomains": None,
+                  "whenUnsatisfiable": "ScheduleAnyway", "matchLabelKeys": ["pod-template-hash"],
                   "labelSelector": {"matchLabels": labels}}
         patch = {"spec": {
             "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
@@ -190,7 +191,7 @@ def write_worker_profiles(release, directory):
         hpa = {"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
                "metadata": {"name": worker}, "spec": {
                    "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": worker},
-                   "minReplicas": 2, "maxReplicas": 6, "metrics": metrics,
+                   "minReplicas": 1, "maxReplicas": 6, "metrics": metrics,
                    "behavior": {"scaleDown": {"stabilizationWindowSeconds": 300}},
                }}
         pdb = {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": {"name": worker},
