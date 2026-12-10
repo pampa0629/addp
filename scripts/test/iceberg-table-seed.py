@@ -23,19 +23,18 @@ try:
         spark.sql("CREATE TABLE lake.science.replacement (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
         spark.sql("INSERT INTO lake.science.replacement VALUES ('new-table-only')")
     else:
+        print("Fixture stage: write Iceberg samples", flush=True)
         spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(1, 42, 1, 1)")
         assert spark.table("lake.science.observations").count() == 41
-        if sys.argv[1:] == ["table-only"]:
-            sys.exit(0)
-
-        files = {
-            "sales": "warehouse-neighbor/sales.parquet",
-            "customers": "parquet-dataset-neighbor.parquet",
-            "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
-            "second": "parquet-dataset/day=2026-12-02/part-001.parquet",
-        }
-        rows = [(name, f"sample-{name}") for name in ("customers", "sales")]
-        rows.extend((name, f"sample-{name}-{index:02d}") for name in ("first", "second") for index in range(1, 13))
+        print("Fixture stage: write independent Parquet samples", flush=True)
+        files = {"sales": "warehouse-neighbor/sales.parquet"}
+        rows = [("sales", "sample-sales")]
+        if sys.argv[1:] != ["warehouse-conflict"]:
+            files.update({"customers": "parquet-dataset-neighbor.parquet",
+                          "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
+                          "second": "parquet-dataset/day=2026-12-02/part-001.parquet"})
+            rows.append(("customers", "sample-customers"))
+            rows.extend((name, f"sample-{name}-{index:02d}") for name in ("first", "second") for index in range(1, 13))
         sample = spark.createDataFrame(rows, ["source", "station"])
         with TemporaryDirectory() as work:
             partitions = Path(work, "partitions")
