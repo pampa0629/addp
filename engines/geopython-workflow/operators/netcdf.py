@@ -184,7 +184,7 @@ def _description(array, light=False):
         raise ValueError("NetCDF dimension count exceeds budget")
     kind = array.GetDataType()
     numeric = kind.GetClass() == gdal.GEDTC_NUMERIC and not gdal.DataTypeIsComplex(kind.GetNumericDataType())
-    attributes = _attributes(array, {"flag_values", "flag_masks", "mesh", "coordinates", "positive", "bounds", "climatology", "ancillary_variables", "grid_mapping_name", "units", "calendar", "standard_name", "long_name", "axis", "grid_mapping", "scale_factor", "add_offset", "_FillValue", "missing_value", "valid_min", "valid_max", "valid_range", "_Unsigned"} if light else None)
+    attributes = _attributes(array, {"flag_values", "flag_masks", "flag_meanings", "formula_terms", "mesh", "coordinates", "positive", "bounds", "climatology", "ancillary_variables", "grid_mapping_name", "units", "calendar", "standard_name", "long_name", "axis", "grid_mapping", "scale_factor", "add_offset", "_FillValue", "missing_value", "valid_min", "valid_max", "valid_range", "_Unsigned"} if light else None)
     unsigned = attributes.get("_Unsigned", {}).get("values", [])
     numeric = numeric and not (len(unsigned) == 1 and str(unsigned[0]).strip().lower() == "true")
     return {
@@ -227,17 +227,17 @@ def _attribute_text(description, name):
 
 
 def _coordinate_role(group, variable):
-    """Classify a bound 1-D coordinate; only retain summary facts from its values."""
+    """Classify a bound 1-D coordinate; keep coordinates in the current Runtime request."""
     units = _attribute_text(variable, "units").lower()
     standard = _attribute_text(variable, "standard_name")
     axis = _attribute_text(variable, "axis")
     positive = _attribute_text(variable, "positive").lower()
     interval, _, epoch = units.partition(" since ")
     if epoch and interval in ("seconds", "minutes", "hours", "days", "months", "years", "second", "minute", "hour", "day", "month", "year") and axis in ("", "T") and standard in ("", "time"):
-        return "time", False
-    if units in ("degrees_east", "degree_east", "degrees_e", "degree_e") and axis in ("", "X") and standard in ("", "longitude"):
+        return "time", False, None
+    if units in ("degrees_east", "degree_east", "degrees_e", "degree_e", "degreese", "degreee") and axis in ("", "X") and standard in ("", "longitude"):
         role = "longitude"
-    elif units in ("degrees_north", "degree_north", "degrees_n", "degree_n") and axis in ("", "Y") and standard in ("", "latitude"):
+    elif units in ("degrees_north", "degree_north", "degrees_n", "degree_n", "degreesn", "degreen") and axis in ("", "Y") and standard in ("", "latitude"):
         role = "latitude"
     elif (standard in ("", "depth") and axis in ("", "Z") and positive in ("", "down") and
           ((units == "km_downward" and variable["name"].lower() == "/depth") or
@@ -245,36 +245,41 @@ def _coordinate_role(group, variable):
             (standard == "depth" or positive == "down")))):
         role = "depth"
     else:
-        return "index", False
+        return "index", False, None
     attrs = variable["attributes"]
-    if not 2 <= int(variable["dimensions"][0]["size"]) <= MAX_CELLS or any(k in attrs for k in ("scale_factor", "add_offset", "_Unsigned")):
-        return "index", False
+    if not 2 <= int(variable["dimensions"][0]["size"]) <= MAX_CELLS or any(k in attrs for k in ("scale_factor", "add_offset", "_Unsigned", "formula_terms")):
+        return "index", False, None
     coord = group.OpenMDArrayFromFullname(variable["name"])
     raw = coord.ReadAsArray()
     if raw is None or raw.dtype.kind not in "iuf" or not np.all(np.isfinite(raw)):
-        return "index", False
+        return "index", False, None
     try:
         if not np.all(_valid_mask(raw, attrs)):
-            return "index", False
+            return "index", False, None
     except ValueError:
-        return "index", False
+        return "index", False, None
     values = raw.astype(np.float64)
     steps = np.diff(values)
     if not (np.all(steps > 0) or np.all(steps < 0)):
-        return "index", False
+        return "index", False, None
     low, high = float(values.min()), float(values.max())
     step = abs(float(steps[0]))
     regular = bool(np.allclose(steps, steps[0], atol=1e-7, rtol=0))
     if role == "latitude":
         if low < -90 or high > 90:
-            return "index", False
-        return role, (low == -90 and high == 90) or (regular and math.isclose(low - step / 2, -90) and math.isclose(high + step / 2, 90))
-    if role == "longitude":
+            return "index", False, None
+        global_axis = regular and ((low == -90 and high == 90) or
+                                   (math.isclose(low - step / 2, -90) and math.isclose(high + step / 2, 90)))
+    elif role == "longitude":
         if high - low > 360:
-            return "index", False
-        return role, bool(regular and
-                          (math.isclose(high - low + step, 360) or math.isclose(high - low, 360)))
-    return role, low >= 0 and high * (1 if units.startswith("k") else 0.001) < 6371
+            return "index", False, None
+        global_axis = regular and math.isclose(high - low + step, 360)
+    else:
+        if not units.startswith("k"):
+            values = values * 0.001
+        global_axis = float(values.min()) >= 0 and float(values.max()) < 6371
+    return role, global_axis, values
+
 
 
 def _recommended_view(group, variable, dims, roles, coordinates, by_name):
@@ -287,7 +292,10 @@ def _recommended_view(group, variable, dims, roles, coordinates, by_name):
         if mapping and (not declaration or _attribute_text(declaration, "grid_mapping_name") != "latitude_longitude"):
             return "index_heatmap"
         mantle_quantity = _attribute_text(variable, "units").casefold() == "dvs, (%), relative to prem"
-        if mantle_quantity and roles.count("depth") == 1 and not {"flag_values", "flag_masks"}.intersection(variable["attributes"]):
+        if (mantle_quantity and len(roles) == 3 and roles.count("depth") == 1
+                and variable["type"] in {"Float32", "Float64"}
+                and not {"flag_values", "flag_masks", "flag_meanings", "scale_factor", "add_offset", "_Unsigned",
+                         "formula_terms"}.intersection(variable["attributes"])):
             if all(coordinates[dims[roles.index(role)]][1] for role in ("depth", "latitude", "longitude")):
                 return "mantle_sections"
         return "geographic_map"
@@ -314,9 +322,10 @@ def _preview_profiles(group, variables):
         if variable["name"] in auxiliary or not variable["slice_supported"]:
             continue
         dims = [dim["name"] for dim in variable["dimensions"]]
-        roles = [coordinates.get(name, ("index", False))[0] for name in dims]
+        roles = [coordinates.get(name, ("index", False, None))[0] for name in dims]
         view = _recommended_view(group, variable, dims, roles, coordinates, by_name)
         variable["preview"] = {"view": view, "axis_roles": roles}
+    return coordinates
 
 
 def inspect(access_plan):
@@ -330,7 +339,7 @@ def inspect(access_plan):
 def read_slice(access_plan, source_version, selection):
     if not isinstance(source_version, str) or len(source_version) != 71 or not source_version.startswith("sha256:"):
         raise ValueError("NetCDF preview requires the scanned source version")
-    if not isinstance(selection, dict) or set(selection).difference({"axes"}) != {"variable", "indices", "x", "y", "width", "height"}:
+    if not isinstance(selection, dict) or set(selection).difference({"axes", "strides"}) != {"variable", "indices", "x", "y", "width", "height"}:
         raise SliceSelectionError("NetCDF slice requires exact variable, indices and window")
     with _source(access_plan, source_version) as (dataset, version, _):
         group, variables, _ = _catalog(dataset)
@@ -350,6 +359,21 @@ def read_slice(access_plan, source_version, selection):
                     any(not isinstance(name, str) or names.count(name) != 1 for name in axes)):
                 raise SliceSelectionError("NetCDF requires two distinct bound dimensions")
             row, col = (names.index(name) for name in axes)
+        strides = [1] * len(sizes)
+        globe = None
+        if "strides" in selection:
+            coordinates = _preview_profiles(group, variables)
+            profile = matches[0].get("preview", {})
+            roles = profile.get("axis_roles", [])
+            if profile.get("view") != "mantle_sections" or [roles[row], roles[col]] != ["latitude", "longitude"]:
+                raise SliceSelectionError("NetCDF globe sampling requires a verified mantle latitude/longitude slice")
+            requested = selection["strides"]
+            if not isinstance(requested, list) or len(requested) != 2:
+                raise SliceSelectionError("NetCDF sampling requires two integer strides")
+            strides[row] = _integer(requested[0], "row stride", 1, sizes[row] - 1)
+            strides[col] = _integer(requested[1], "column stride", 1, sizes[col] - 1)
+            globe = {role: coordinates[dimensions[roles.index(role)].GetFullName()][2].tolist()
+                     for role in ("depth", "latitude", "longitude")}
         fixed = [i for i in range(len(sizes)) if i not in (row, col)]
         indices = selection["indices"]
         if not isinstance(indices, list) or len(indices) != len(sizes) - 2:
@@ -359,13 +383,13 @@ def read_slice(access_plan, source_version, selection):
             starts[position] = _integer(index, "dimension index", 0, sizes[position] - 1)
         x = _integer(selection["x"], "x", 0, sizes[col] - 1)
         y = _integer(selection["y"], "y", 0, sizes[row] - 1)
-        width = _integer(selection["width"], "width", 1, min(MAX_SIDE, sizes[col] - x))
-        height = _integer(selection["height"], "height", 1, min(MAX_SIDE, sizes[row] - y))
+        width = _integer(selection["width"], "width", 1, min(MAX_SIDE, (sizes[col] - 1 - x) // strides[col] + 1))
+        height = _integer(selection["height"], "height", 1, min(MAX_SIDE, (sizes[row] - 1 - y) // strides[row] + 1))
         if width * height > MAX_CELLS:
             raise SliceSelectionError("NetCDF window exceeds cell budget")
         starts[row], starts[col] = y, x
         counts[row], counts[col] = height, width
-        values = array.ReadAsArray(array_start_idx=starts, count=counts)
+        values = array.ReadAsArray(array_start_idx=starts, count=counts, array_step=strides)
         if values is None or values.size != width * height:
             raise ValueError("NetCDF returned an incomplete slice")
         values = np.moveaxis(values.reshape(counts), (row, col), (0, 1)).reshape(height, width)
@@ -373,7 +397,8 @@ def read_slice(access_plan, source_version, selection):
         return {"schema_version": SLICE_SCHEMA, "format": "netcdf", "source_version": version, "selection": selection,
                 "variable": description, "values": [[_numeric_text(v) for v in row] for row in values], "valid": mask.tolist(),
                 "value_mode": "raw_storage", "spatial": _spatial(group, array, dimensions, x, y, width, height)
-                if (row, col) == (len(sizes) - 2, len(sizes) - 1) else None}
+                if globe is None and (row, col) == (len(sizes) - 2, len(sizes) - 1) else None,
+                **({"globe": globe} if globe is not None else {})}
 
 
 def _spatial(group, array, dimensions, x, y, width, height):

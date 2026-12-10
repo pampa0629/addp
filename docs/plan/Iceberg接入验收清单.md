@@ -5,7 +5,7 @@
 | 现场情况 | 处理方式 | 验收证据 |
 | --- | --- | --- |
 | 现场还没有 Catalog | 可以部署仓库内的 Business 参考实例，再到 System 登记 REST 地址和 warehouse。已有兼容实例可直接登记 | 隔离 Apache Polaris、PostgreSQL 和 MinIO 已验证创建表、重启后再次读取 |
-| 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | MinIO 和 RustFS 均通过逻辑表读取与撤权的完整部署联验。S3 尚待实机联验，NFS 直接作为 Iceberg warehouse 未接入 |
+| 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | MinIO 和 RustFS 均通过逻辑表读取与撤权的完整部署联验。RustFS 另有[单表临时凭据隔离验证](#rustfs-单表临时凭据)。S3 尚待实机联验，NFS 直接作为 Iceberg warehouse 未接入 |
 | 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描。Hosted 实测两个独立文件和一个分区表共登记三个 DataItem |
 | warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
 | 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
@@ -32,6 +32,14 @@
 
 已确认产品内容读取的服务间委托。由 System 在每次 Manager 分页或 Develop 执行时核实当前 Grant、表 UUID 和版本，将 Polaris 的临时凭据仅交给此次受信任的计算运行时。验收覆盖撤权后的下一页、同名新表、快照过期，以及浏览器和用户代码无法取得凭据。
 
+
+### RustFS 单表临时凭据
+
+2026-12-10 使用仓库固定的 Apache Polaris 1.9.1 和 RustFS 1.0.5 在本机独占容器中通过 `make test-common-iceberg-rest COMMON_ICEBERG_REST_TEST_ARGS=--rustfs-read-lease`。Polaris 指向 RustFS 的内部 S3 端点，夹具客户端使用临时映射的回环端口。Catalog 重启后，`science.observations` 的 UUID 和元数据路径保持一致。
+
+只读 Catalog 身份只能发现获准的表。ADDP 客户端取得与该表位置一致的会话凭据，有效期大于零且最长一小时，用它从 RustFS 读回该表的 Iceberg 元数据并核对 UUID。用同一凭据读取相邻表的元数据返回 HTTP 403，向本表路径写入也返回 HTTP 403。独占容器、卷和网络清理后均无残留。该用例使用空表，验证范围为 Catalog 与对象存储之间的权限边界。实际数据的 Meta 扫描、System 精确 Grant、Manager 预览和 Develop 双引擎查询见[完整部署回执](#rustfs-完整部署读取与撤权)。
+
+端点配置见 [Apache Polaris RustFS 示例](https://polaris.apache.org/guides/rustfs/)。
 
 ### 完整部署浏览器联验
 

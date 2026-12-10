@@ -1918,6 +1918,13 @@
     }
   },
   "gridPreview": {
+    "globe": "三维地球",
+    "openTable": "数值切片",
+    "globeDepth": "深度",
+    "globeLatitude": "纬度",
+    "globeLongitude": "经度",
+    "globeReadPoint": "读取点值",
+    "globeWebGL": "三维地球需要 WebGL",
     "rowAxis": "行坐标轴",
     "columnAxis": "列坐标轴",
     "palette": "配色",

@@ -14,7 +14,8 @@
       </div>
     </template>
     <template #child-preview="{ child }">
-      <template v-if="child.native?.slice_supported">
+      <slot v-if="alternateChild === child.name" name="alternate-preview" :child="child" />
+      <template v-else-if="child.native?.slice_supported">
         <el-form class="grid-controls" inline @submit.prevent="read()">
           <template v-if="sourceVersion && canNameAxes">
             <el-form-item v-for="(axis, side) in axes" :key="side" :label="t(side ? 'gridPreview.columnAxis' : 'gridPreview.rowAxis')">
@@ -66,7 +67,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ContainerPreview from './ContainerPreview.vue'
 import { gridColorValues, gridWindowLimit, gridValueModeKey, sliceDimensions, validateGridSelection } from '../../utils/gridSlice.js'
-const props = defineProps({ variables: { type: Array, required: true }, loadSlice: { type: Function, required: true }, sourceVersion: String, viewState: Object })
+const props = defineProps({ variables: { type: Array, required: true }, loadSlice: { type: Function, required: true }, sourceVersion: String, viewState: Object, alternateChild: String })
 const emit = defineEmits(['view-state-change'])
 const axes = ref([])
 const palette = ref('sequential')
@@ -123,16 +124,17 @@ watch(() => props.variables, () => {
   const state = props.viewState
   const candidate = props.variables.find(v => v.name === state?.selection?.variable)
   const restore = props.sourceVersion && props.sourceVersion === state?.source_version && validateGridSelection(candidate, state?.selection)
-  const initial = (restore && candidate) || props.variables.find(v => v.preview) || props.variables.find(v => v.slice_supported) || props.variables[0]
+  const globe = props.variables.find(v => v.name === props.alternateChild)
+  const initial = globe || (restore && candidate) || props.variables.find(v => v.preview) || props.variables.find(v => v.slice_supported) || props.variables[0]
   selectVariable({ name: initial?.name || '' }, false)
   palette.value = restore && state.palette === 'diverging' ? 'diverging' : 'sequential'
   opacity.value = restore && Number.isInteger(state.opacity) && state.opacity >= 0 && state.opacity <= 100 ? state.opacity : 100
-  if (restore) {
+  if (restore && initial === candidate) {
     const { axes: savedAxes, indices: fixed, x, y, width, height } = state.selection
     if (savedAxes) axes.value = [...savedAxes]
     indices.value = [...fixed]
     Object.assign(window, { x, y, width, height })
-    if (state.show_slice === true) read(true)
+    if (!globe && state.show_slice === true) read(true)
   }
 }, { immediate: true })
 // Any changed selection invalidates the visible old slice, including during I/O.
