@@ -122,8 +122,9 @@ def catalog_proxy():
 
 
 def compose():
+    storage = os.environ.get("ADDP_ONLINE_ICEBERG_STORAGE", "minio")
     source = json.load(sys.stdin)["services"]
-    services = {k: source[k] for k in ("polaris", "polaris-bootstrap", "polaris-db", "minio")}
+    services = {k: source[k] for k in ("polaris", "polaris-bootstrap", "polaris-db", storage)}
     for service in services.values():
         for key in ("profiles", "container_name", "ports"):
             service.pop(key, None)
@@ -137,7 +138,7 @@ def compose():
         services["spark-" + name] = {"image": image, "network_mode": "host", "environment": {"SPARK_LOCAL_IP": "127.0.0.1", "AWS_REGION": "us-east-1"},
                                      "entrypoint": ["/opt/spark/bin/spark-class"], "command": args}
     write("compose.json", {"services": services, "networks": {"business-network": {}},
-                           "volumes": {"polaris_data": {}, "minio_data": {}}})
+                           "volumes": {"polaris_data": {}, f"{storage}_data": {}}})
 
 
 def client(key):
@@ -265,9 +266,23 @@ def prepare():
             "engine_origin": "general", "description": "Disposable Iceberg browser acceptance", "connection_info": info})
 
     storage = read("storage.json")
-    store = register("IcebergMinIO", "minio", storage["connection"])
+    provider = storage["provider"]
+    store_name = {"minio": "IcebergMinIO", "rustfs": "IcebergRustFS"}[provider]
+    store = register(store_name, provider, storage["connection"])
     cluster = register("IcebergSpark", "spark", {"host": "127.0.0.1", "port": 7077, "web_ui_url": "http://127.0.0.1:18080"})
     reader = read("reader.json")
+    catalog_uri = (read("catalog-proxy.json")["uri"] if provider == "minio"
+                   else read("catalog-control.json")["uri"] + "/api/catalog")
+    draft = {
+        "store": store, "store_name": store_name, "storage_provider": provider,
+        "cluster": cluster, "recipient": recipient, "tenant": str(tenant), "issuer": issuer,
+        "catalog": {"catalog_uri": catalog_uri, "client_id": reader["client_id"],
+                    "client_secret": reader["client_secret"], "oauth_scope": "PRINCIPAL_ROLE:table_reader",
+                    "warehouse": BUCKET, "bucket": BUCKET, "prefix": "warehouse"},
+    }
+    if provider == "rustfs":
+        write("cutover.json", draft)
+        return
     # Scan only the actual data shard before binding, independent of Iceberg manifests.
     inventory = read("parquet-inventory.json")
     shard, = inventory["iceberg_data_files"]
@@ -298,15 +313,13 @@ def prepare():
                                 neighbor_facts, file=NEIGHBOR_GRANT)
     neighbor_locator = f"addp://engine/{store}/path/{NEIGHBOR}?type=object"
     preview_shard(user, neighbor_locator, ["sample-sales"])
-    write("cutover.json", {
-        "store": store, "cluster": cluster, "recipient": recipient, "tenant": str(tenant), "issuer": issuer,
-        "catalog": {"catalog_uri": read("catalog-proxy.json")["uri"], "client_id": reader["client_id"],
-                    "client_secret": reader["client_secret"], "oauth_scope": "PRINCIPAL_ROLE:table_reader",
-                    "warehouse": BUCKET, "bucket": BUCKET, "prefix": "warehouse"},
-        "source": {"name": name, "locator": locator, "scan": scan, "fingerprint": fingerprint, "grant": grant,
-                   "rows": rows, "preview_before_grant_http": before_grant, "neighbors": neighbor_ids,
-                   "neighbor_locator": neighbor_locator, "neighbor_grant": neighbor_grant},
-    })
+    draft["source"] = {
+        "name": name, "locator": locator, "scan": scan, "fingerprint": fingerprint, "grant": grant,
+        "rows": rows, "preview_before_grant_http": before_grant, "neighbors": neighbor_ids,
+        "neighbor_locator": neighbor_locator, "neighbor_grant": neighbor_grant,
+        "neighbor_name": NEIGHBOR, "neighbor_prefix": NEIGHBOR.removeprefix(f"{BUCKET}/").rsplit("/", 1)[0],
+    }
+    write("cutover.json", draft)
 
 
 def preview_shard(user, locator, expected=EXPECTED_STATIONS):
@@ -448,8 +461,13 @@ def complete_binding(engine):
     store = draft["store"]
     selected = admin.request("GET", f"/api/v1/system/engines/{engine}", (200,)).payload
     selected = selected.get("data", selected)
+    bound_storage = admin.request("GET", f"/api/v1/system/engines/{store}", (200,)).payload
+    bound_storage = bound_storage.get("data", bound_storage)
     check(selected["name"] == "IcebergLake" and selected["engine_type"] == "iceberg_rest" and
-          selected["connection_info"]["storage_engine_id"] == store, "Engine did not bind the selected MinIO instance")
+          selected["connection_info"]["storage_engine_id"] == store and
+          selected["connection_info"]["bucket"] == BUCKET and selected["connection_info"]["prefix"] == "warehouse" and
+          bound_storage["engine_type"] == draft["storage_provider"] and bound_storage["name"] == draft["store_name"],
+          "Catalog did not bind the selected warehouse storage engine")
     reader = read("reader.json")
     scan = API.wait_for_scan(admin, engine, time.monotonic() + 180)
     fingerprint = hashlib.sha256(f"{engine}:{FULL_NAME}".encode()).hexdigest()
@@ -461,21 +479,25 @@ def complete_binding(engine):
                 "item_type": "table", "basis_state": "complete", "item_fingerprint": fingerprint,
                 "boundary": {"layout": "single", "native_target": target}}
     check(all(facts.get(k) == v for k, v in expected.items()), "scanned table differs from the warehouse fixture")
-    scan_parquet(admin, store, engine, scan)
-    source = draft["source"]
-    hidden = expect_hidden_preview(user, source["locator"])
-    neighbor_rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
-    restored = {item["full_name"]: item["fingerprint"] for item in read("parquet-scan.json")["minio_data_items"]}
-    check(all(restored.get(name) == fp for name, fp in source["neighbors"].items()),
-          "warehouse transition changed the neighboring Parquet identities")
+    transition = {"catalog_engine": engine, "storage_engine": store, "storage_provider": draft["storage_provider"],
+                  "bucket": BUCKET, "prefix": "warehouse"}
+    if draft["storage_provider"] == "minio":
+        scan_parquet(admin, store, engine, scan)
+        source = draft["source"]
+        hidden = expect_hidden_preview(user, source["locator"])
+        neighbor_rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
+        restored = {item["full_name"]: item["fingerprint"] for item in read("parquet-scan.json")["minio_data_items"]}
+        check(all(restored.get(name) == fp for name, fp in source["neighbors"].items()),
+              "warehouse transition changed the neighboring Parquet identities")
+        transition.update({
+            "old_scan": source["scan"], "physical_source": source["name"], "physical_fingerprint": source["fingerprint"],
+            "rows_before_conflict": source["rows"], "neighbor_fingerprints": source["neighbors"],
+            "preview_before_grant_http": source["preview_before_grant_http"], "neighbor_grant": source["neighbor_grant"],
+            "physical_preview_after_rescan_http": hidden, "neighbor_after_rescan_rows": neighbor_rows,
+            **read("resolved-conflict.json"),
+        })
     command = grant_read(admin, user, engine, draft["recipient"], target, facts)
-    write("binding-transition.json", {
-        "old_scan": source["scan"], "physical_source": source["name"], "physical_fingerprint": source["fingerprint"],
-        "rows_before_conflict": source["rows"], "neighbor_fingerprints": source["neighbors"],
-        "preview_before_grant_http": source["preview_before_grant_http"], "neighbor_grant": source["neighbor_grant"],
-        "catalog_engine": engine, "physical_preview_after_rescan_http": hidden, "neighbor_after_rescan_rows": neighbor_rows,
-        **read("resolved-conflict.json"),
-    })
+    write("binding-transition.json", transition)
     item = API.find_item(user, engine, FULL_NAME, "table")
     check(item["fingerprint"] == fingerprint, "visible item identity mismatch")
     engines = user.request("GET", "/api/v1/develop/engines", (200,)).payload
@@ -483,7 +505,28 @@ def complete_binding(engine):
     check(len(ducks) == 1, "expected one built-in DuckDB target")
     write("case.json", {"engine": engine, "cluster": draft["cluster"], "duck": ducks[0]["id"], "duck_name": ducks[0]["name"],
                         "principal": draft["recipient"], "tenant": draft["tenant"], "scan": scan, "uuid": reader["table_uuid"], "grant": command,
+                        "item_id": item["id"], "item_fingerprint": fingerprint, "boundary_hash": facts["boundary_hash"],
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
+
+
+def verify_edit_conflict():
+    draft = read("cutover.json")
+    source = draft["source"]
+    grant = read(NEIGHBOR_GRANT)
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    query = urlencode({"recipient_type": "user", "recipient_id": draft["recipient"],
+                       "catalog_path": json.dumps(grant["target"])})
+    history = admin.request("GET", f"/api/v1/system/engines/{grant['engine']}/access_grants/history?{query}", (200,)).payload
+    check(history["total"] == len(history["data"]) == 1, "expected the original target-prefix Grant")
+    current, = history["data"]
+    check(current["request_id"] == grant["request"] == source["neighbor_grant"] and current["action"] == "read" and
+          current["item_fingerprint"] == source["neighbors"][NEIGHBOR] and current["revocation"] is None,
+          "target-prefix Grant changed after the rejected edit")
+    decision = user.request("POST", CHECK_PATH, (200,), {"targets": [grant["target"]]})
+    rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
+    write("edit-conflict-target.json", {"target_grant": current["request_id"], "target_grant_revoked": False,
+                                        "target_system_read_http": decision.status, "target_preview_rows": rows})
 
 
 def stage_lifecycle():
@@ -662,21 +705,25 @@ def main():
                                       "project": sys.argv[2]})
         write("storage.json", {"connection": {
             "endpoint": os.environ["POLARIS_TEST_STORAGE_ENDPOINT"].removeprefix("http://"),
-            "access_key": os.environ["MINIO_ROOT_USER"], "secret_key": os.environ["MINIO_ROOT_PASSWORD"],
-            "bucket": "lake-fixture", "use_ssl": False}})
+            "access_key": os.environ["POLARIS_STORAGE_ACCESS_KEY"], "secret_key": os.environ["POLARIS_STORAGE_SECRET_KEY"],
+            "bucket": "lake-fixture", "use_ssl": False},
+            "provider": os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]})
     elif mode == "prepare":
         prepare()
     elif mode == "resolve-conflict":
         resolve_conflict()
     elif mode == "complete-binding":
         complete_binding(int(sys.argv[2]))
+    elif mode == "verify-edit-conflict":
+        verify_edit_conflict()
     elif mode == "cleanup":
         for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT, DATASET_NEIGHBOR_GRANT,
                      LIFECYCLE_GRANT, REPLACEMENT_GRANT):
             if private(file).is_file():
                 revoke(cleanup=True, file=file)
     elif mode == "revoke":
-        revoke()
+        status = revoke()
+        write("table-revocation.json", {"system_after_revoke_http": status})
     elif mode == "prepare-geoparquet":
         prepare_geoparquet()
     elif mode == "revoke-geoparquet":
@@ -710,9 +757,17 @@ def main():
         evidence = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]) / "iceberg-browser.json"
         receipt = json.loads(evidence.read_text())
         receipt["spark"]["application_id"] = app["id"]
+        if os.environ["ADDP_ONLINE_ICEBERG_STORAGE"] == "rustfs":
+            check(receipt["warehouse_binding"]["storage_provider"] == "rustfs" and receipt["result"] == "passed",
+                  "expected successful reads and revocation with the RustFS warehouse")
+            evidence.write_text(json.dumps(receipt, indent=2))
+            print(json.dumps(receipt))
+            return
         receipt["parquet_scan"] = read("parquet-scan.json")
         evidence.write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))
+        check(receipt["warehouse_binding"]["edit_conflict"]["result"] == "passed",
+              "Iceberg warehouse edit conflict assertion failed")
         check(receipt["geoparquet_ticket"]["result"] == "passed",
               "GeoParquet resource ticket withdrawal assertion failed; see sanitized browser receipt")
         check(receipt["geoparquet_ticket"]["storage_stream"]["result"] == "passed",

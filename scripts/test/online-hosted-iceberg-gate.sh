@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # ADDP_ONLINE_SUITES=iceberg-table-read
+# ADDP_ONLINE_SUITES=iceberg-rustfs-table-read
 # ADDP_ONLINE_RUNNER=github-hosted-linux-x86_64
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-ONLINE_SUITE=iceberg-table-read
+ONLINE_SUITE=${ONLINE_SUITE_INPUT:-iceberg-table-read}
+case "$ONLINE_SUITE" in
+  iceberg-table-read) storage=minio; seed_args=() ;;
+  iceberg-rustfs-table-read) storage=rustfs; seed_args=(table-only) ;;
+  *) echo "Unsupported Iceberg Hosted suite: $ONLINE_SUITE" >&2; exit 2 ;;
+esac
+export ADDP_ONLINE_ICEBERG_STORAGE="$storage"
 project=addp-iceberg-online
 RUNTIME_CONTAINER=addp-iceberg-online-runtime
 HOSTED_SPARK_REGISTRY=addp-iceberg-online-registry
@@ -50,13 +57,19 @@ export POLARIS_BOOTSTRAP_SECRET=$(openssl rand -hex 24)
 export POLARIS_DB_PASSWORD=$(openssl rand -hex 24)
 export MINIO_ROOT_USER=iceberg_fixture MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
 export POLARIS_STORAGE_ACCESS_KEY=$MINIO_ROOT_USER POLARIS_STORAGE_SECRET_KEY=$MINIO_ROOT_PASSWORD
-docker compose --env-file /dev/null -f business/docker-compose.yml --profile polaris config --format json |
+export RUSTFS_ACCESS_KEY=$POLARIS_STORAGE_ACCESS_KEY RUSTFS_SECRET_KEY=$POLARIS_STORAGE_SECRET_KEY
+docker compose --env-file /dev/null -f business/docker-compose.yml --profile polaris --profile "$storage" config --format json |
   python3 -m scripts.test.iceberg-table-read-online compose
-compose up -d --wait --wait-timeout 240 minio polaris spark-master spark-worker
-compose exec -T minio sh -ec 'mc alias set fixture http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null; mc mb fixture/lake-fixture'
+compose up -d --wait --wait-timeout 240 "$storage" polaris spark-master spark-worker
 export POLARIS_TEST_URI="http://$(compose port polaris 8181)"
-minio_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(compose ps -q minio)")
-export POLARIS_TEST_STORAGE_ENDPOINT="http://$minio_ip:9000"
+storage_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(compose ps -q "$storage")")
+export POLARIS_TEST_STORAGE_ENDPOINT="http://$storage_ip:9000"
+if [[ "$storage" == minio ]]; then
+  compose exec -T minio sh -ec 'mc alias set fixture http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null; mc mb fixture/lake-fixture'
+else
+  curl --fail --silent --show-error --max-time 15 --aws-sigv4 'aws:amz:us-east-1:s3' \
+    --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" -X PUT "$POLARIS_TEST_STORAGE_ENDPOINT/lake-fixture" >/dev/null
+fi
 python3 scripts/test/polaris-catalog.py create "$ADDP_ONLINE_SECRET_DIR/table.json"
 python3 scripts/test/polaris-catalog.py reader "$ADDP_ONLINE_SECRET_DIR/reader.json"
 # The writer is fixture-only. The browser and both product runtimes receive no writer credentials.
@@ -65,11 +78,12 @@ PYTHONPATH=engines/spark-workflow python3 -c 'from spark_dependencies import ens
 chmod 644 "$RUNNER_TEMP"/iceberg-jars/*.jar
 compose cp "$RUNNER_TEMP/iceberg-jars" spark-master:/tmp/iceberg-jars
 compose cp scripts/test/iceberg-table-seed.py spark-master:/tmp/iceberg-table-seed.py
-if ! AWS_ACCESS_KEY_ID="$MINIO_ROOT_USER" AWS_SECRET_ACCESS_KEY="$MINIO_ROOT_PASSWORD" \
+if ! AWS_ACCESS_KEY_ID="$POLARIS_STORAGE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$POLARIS_STORAGE_SECRET_KEY" \
   compose exec -T -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
   -e POLARIS_TEST_URI -e POLARIS_TEST_STORAGE_ENDPOINT -e POLARIS_BOOTSTRAP_SECRET spark-master sh -ec '
   jars=$(find /tmp/iceberg-jars -name "*.jar" | paste -sd, -)
-  exec /opt/spark/bin/spark-submit --jars "$jars" /tmp/iceberg-table-seed.py' > "$ADDP_ONLINE_SECRET_DIR/seed.log" 2>&1; then
+  exec /opt/spark/bin/spark-submit --jars "$jars" /tmp/iceberg-table-seed.py "$@"' \
+  sh "${seed_args[@]}" > "$ADDP_ONLINE_SECRET_DIR/seed.log" 2>&1; then
   # Report exception types only. Driver messages can contain storage configuration.
   python3 -c 'import re,sys; from pathlib import Path
 log = Path(sys.argv[1]).read_text(errors="replace")
@@ -77,29 +91,33 @@ print("Fixture writer failed:", sorted(set(re.findall(r"\b[\w.]+(?:Exception|Err
   exit 1
 fi
 echo 'Iceberg fixture contains 41 rows'
-compose cp spark-master:/tmp/addp-parquet-scan "$ADDP_ONLINE_SECRET_DIR/parquet"
-# Use the repository-locked Arrow version in the disposable fixture only.
-python3 -m venv "$ADDP_ONLINE_SECRET_DIR/arrow"
-"$ADDP_ONLINE_SECRET_DIR/arrow/bin/pip" --disable-pip-version-check install --no-deps --only-binary=:all: pyarrow==25.0.0
-"$ADDP_ONLINE_SECRET_DIR/arrow/bin/python" -m scripts.test.iceberg-table-read-online seed-geoparquet "$ADDP_ONLINE_SECRET_DIR/parquet"
-"$ADDP_ONLINE_SECRET_DIR/arrow/bin/python" -m scripts.test.iceberg-table-read-online seed-parquet-append
-compose cp "$ADDP_ONLINE_SECRET_DIR/parquet" minio:/tmp/addp-parquet-scan
-compose exec -T minio mc cp --recursive /tmp/addp-parquet-scan/ fixture/lake-fixture/ >/dev/null
-compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |
-  python3 -m scripts.test.iceberg-table-read-online inventory
+if [[ "$storage" == minio ]]; then
+  compose cp spark-master:/tmp/addp-parquet-scan "$ADDP_ONLINE_SECRET_DIR/parquet"
+  # Use the repository-locked Arrow version in the disposable fixture only.
+  python3 -m venv "$ADDP_ONLINE_SECRET_DIR/arrow"
+  "$ADDP_ONLINE_SECRET_DIR/arrow/bin/pip" --disable-pip-version-check install --no-deps --only-binary=:all: pyarrow==25.0.0
+  "$ADDP_ONLINE_SECRET_DIR/arrow/bin/python" -m scripts.test.iceberg-table-read-online seed-geoparquet "$ADDP_ONLINE_SECRET_DIR/parquet"
+  "$ADDP_ONLINE_SECRET_DIR/arrow/bin/python" -m scripts.test.iceberg-table-read-online seed-parquet-append
+  compose cp "$ADDP_ONLINE_SECRET_DIR/parquet" minio:/tmp/addp-parquet-scan
+  compose exec -T minio mc cp --recursive /tmp/addp-parquet-scan/ fixture/lake-fixture/ >/dev/null
+  compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |
+    python3 -m scripts.test.iceberg-table-read-online inventory
+fi
 # Save fixture-only controls in the run's private directory before discarding
 # the bootstrap identity from the platform startup environment.
 python3 -m scripts.test.iceberg-table-read-online storage "$project"
 unset POLARIS_BOOTSTRAP_SECRET POLARIS_DB_PASSWORD POLARIS_STORAGE_ACCESS_KEY POLARIS_STORAGE_SECRET_KEY
 )
-python3 -m scripts.test.iceberg-table-read-online catalog-proxy > "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.log" 2>&1 &
-catalog_proxy_pid=$!
-for attempt in {1..50}; do
-  [[ ! -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json" ]] || break
-  kill -0 "$catalog_proxy_pid"
-  sleep 0.1
-done
-test -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json"
+if [[ "$storage" == minio ]]; then
+  python3 -m scripts.test.iceberg-table-read-online catalog-proxy > "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.log" 2>&1 &
+  catalog_proxy_pid=$!
+  for attempt in {1..50}; do
+    [[ ! -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json" ]] || break
+    kill -0 "$catalog_proxy_pid"
+    sleep 0.1
+  done
+  test -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json"
+fi
 application_owned=1
 hosted_start_native_modules -system -security -meta -manager -develop -duckdb
 start_online_spark_image_registry
@@ -107,7 +125,9 @@ start_online_spark_runtime online-iceberg iceberg
 run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
 run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite iceberg-table-read --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online prepare)
-(source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online configure-lifecycle-policy)
+if [[ "$storage" == minio ]]; then
+  (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online configure-lifecycle-policy)
+fi
 source "$IDENTITY_ENV"
 unset ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN ADDP_ONLINE_ICEBERG_POLICY_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"

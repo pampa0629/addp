@@ -100,6 +100,18 @@ func (b *bound) ReadGridSlice(ctx context.Context, version string, selection for
 	if result.SchemaVersion != "gdal.netcdf.slice/v1" || result.SourceVersion != version || result.ValueMode != "raw_storage" || !reflect.DeepEqual(result.Selection, selection) || result.Variable["name"] != selection.Variable || len(result.Values) != selection.Height || len(result.Valid) != selection.Height {
 		return nil, fmt.Errorf("NetCDF slice binding or shape mismatch")
 	}
+	if selection.Strides != nil {
+		globe := result.Globe
+		if globe == nil || len(globe.Depth) > 4096 || len(globe.Latitude) > 4096 || len(globe.Longitude) > 4096 ||
+			selection.Indices[0] >= int64(len(globe.Depth)) || selection.X >= int64(len(globe.Longitude)) ||
+			selection.Y >= int64(len(globe.Latitude)) ||
+			selection.Width-1 > (len(globe.Longitude)-1-int(selection.X))/selection.Strides[1] ||
+			selection.Height-1 > (len(globe.Latitude)-1-int(selection.Y))/selection.Strides[0] {
+			return nil, fmt.Errorf("NetCDF globe coordinate binding or shape mismatch")
+		}
+	} else if result.Globe != nil {
+		return nil, fmt.Errorf("unexpected NetCDF globe coordinates")
+	}
 	for i, row := range result.Values {
 		if len(row) != selection.Width || len(result.Valid[i]) != selection.Width {
 			return nil, fmt.Errorf("NetCDF slice incomplete")

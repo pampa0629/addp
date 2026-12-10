@@ -503,6 +503,28 @@ def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
         '/anomaly': {'view': 'mantle_sections', 'axis_roles': ['longitude', 'depth', 'latitude']},
         '/temperature': {'view': 'geographic_map', 'axis_roles': ['longitude', 'depth', 'latitude']},
     }
+    plan = source_plan(path, 'netcdf')
+    version = netcdf.inspect(plan)['format_info']['source_version']
+    selection = dict(variable='/anomaly', axes=['/lat', '/lon'], strides=[2, 2],
+                     indices=[1], x=0, y=0, width=2, height=2)
+    result = netcdf.read_slice(plan, version, selection)
+    assert result['values'] == [['3.0', '15.0'], ['5.0', '17.0']]
+    assert result['globe']['latitude'] == [-90, 0, 90]
+    assert result['globe']['longitude'] == [90, 0, -90, -180]
+    assert result['globe']['depth'][1] == float(np.float32(400.01))
+    for change in [{'variable': '/temperature'}, {'axes': ['/lon', '/lat']},
+                   {'width': 3}, {'strides': [0, 1]}, {'strides': None}]:
+        with pytest.raises(netcdf.SliceSelectionError):
+            netcdf.read_slice(plan, version, {**selection, **change})
+    dimensions.append(('t', 1))
+    variables.append(dict(name='series', type=5, dims=[3, 0, 1, 2], values=list(range(24)),
+                          attrs=[('units', 2, 'dvs, (%), relative to PREM')]))
+    assert views()['/series']['view'] == 'geographic_map'
+    variables[3]['attrs'].append(('scale_factor', 5, [0.1]))
+    assert views()['/anomaly']['view'] == 'geographic_map'
+    variables[3]['attrs'].pop()
+    variables[0]['values'] = [-180, -60, 60, 180]
+    assert views()['/anomaly']['view'] == 'geographic_map'
     variables[0]['values'] = [0, 1, 2, 3]
     assert views()['/anomaly']['view'] == 'geographic_map'
     variables[2]['attrs'].append(('axis', 2, 'X'))

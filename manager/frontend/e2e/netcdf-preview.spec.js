@@ -108,3 +108,91 @@ for (const lang of ['zh-cn', 'en']) test(`NetCDF slices preserve exact values, i
   expect(parentReads).toEqual(['', '', ''])
   expect(errors).toEqual([])
 })
+
+test('globe switches on the verified variable, restores a close depth layer and reads an exact point', async ({ page }) => {
+  const locator = 'addp://engine/14/path/mantle.nc?type=file&item_id=31'
+  const rootLocator = 'addp://engine/14/path/?type=server&node_id=1'
+  const item = { id: locator, locator, label: 'mantle.nc', type: 'file', hasChildren: false }
+  const root = { id: rootLocator, locator: rootLocator, label: 'Mantle fixture', type: 'server', hasChildren: true, children: [item] }
+  const globe = { latitude: [-90, -30, 30, 90], longitude: [0, 90, 180, 270], depth: [400, 400.010009765625] }
+  const mantle = {
+    preview: { view: 'mantle_sections', axis_roles: ['latitude', 'depth', 'longitude'] },
+    type: 'Float32', value_mode: 'raw_storage', slice_supported: true,
+    dimensions: [{ name: '/lat', size: '4' }, { name: '/z', size: '2' }, { name: '/lon', size: '4' }]
+  }
+  const children = [
+    { name: '/vs', child_kind: 'array', data_type: 'media', native: mantle },
+    { name: '/temperature', child_kind: 'array', data_type: 'media', native: { ...mantle, preview: { ...mantle.preview, view: 'geographic_map' } } }
+  ]
+  let state = {}
+  let lastPoint
+  const selections = []
+  await page.addInitScript(() => localStorage.setItem('addp-lang', 'en'))
+  await page.route('**/plugins/manifest.json', route => route.fulfill({ json: { scripts: ['/plugins/grid-file-preview.js'] } }))
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const url = new URL(request.url()), path = url.pathname
+    const send = json => route.fulfill({ json })
+    if (path.endsWith('/system/refresh')) return send({ access_token: 'fixture', expires_in: 3600 })
+    if (path.endsWith('/system/users/me')) return send({ id: '1', display_name: 'test', local_account: { username: 'test' } })
+    if (path.endsWith('/system/auth/context')) return send(managerAuthContext)
+    if (path.endsWith('/manager/engines')) return send({ data: [{ id: 14, name: root.label, engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
+    if (path.endsWith('/ancestors')) return send({ target_locator: locator, ancestors: [{ ...root, children: [] }, item] })
+    if (path.endsWith('/meta/resource-tree/14') || path.endsWith('/meta/resource-tree/14/node')) return send(root)
+    if (path.endsWith('/manager/preview-state/view-state')) {
+      state = request.postDataJSON().view_state
+      return send({})
+    }
+    if (path.endsWith('/manager/preview-state')) return send({ view_state: state })
+    if (path.endsWith('/manager/preview')) {
+      const args = url.searchParams.get('grid_slice')
+      if (args) {
+        const selection = JSON.parse(args)
+        selections.push(selection)
+        const { width, height, strides } = selection
+        const value = selection.indices[0] ? '0.042215000838041306' : '0.04221000149846077'
+        if (!strides) lastPoint = selection
+        const values = Array.from({ length: height }, () => Array(width).fill(value))
+        const valid = Array.from({ length: height }, () => Array(width).fill(true))
+        return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json: {
+          selection, values, valid, value_mode: 'raw_storage', ...(strides ? { globe } : {})
+        } } } } })
+      }
+      return send({ preview_type: 'object', data: { mode: 'object', object: {
+        attributes: { item: { format: 'netcdf', data_type: 'container', layout: 'single' }, format_info: { netcdf: { source_version: 'sha256:' + '1'.repeat(64) } }, type_info: { container: { children } } },
+        content: { kind: 'container', json: { format: 'netcdf', children } }
+      } } })
+    }
+    return send({})
+  })
+  await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const depth = page.getByRole('combobox', { name: 'Depth', exact: true })
+  await expect(depth.locator('option')).toHaveText(['400.00 km', '400.01 km'])
+  await expect(page.locator('.netcdf-globe canvas')).toBeVisible()
+  await depth.selectOption('1')
+  await expect.poll(() => state.basic_preview?.grid?.globe?.layer).toBe(1)
+  await expect.poll(() => selections.at(-1)?.indices).toEqual([1])
+  expect(selections.at(-1).strides).toEqual([1, 1])
+  await page.locator('.netcdf-globe canvas').click()
+  await expect(page.getByTestId('netcdf-globe-point')).toHaveText('0.042215000838041306 %')
+  expect(lastPoint).toMatchObject({ indices: [1], width: 1, height: 1 })
+  const lat = page.getByRole('spinbutton', { name: 'Latitude', exact: true })
+  await lat.fill('30')
+  await lat.press('Tab')
+  const lon = page.getByRole('spinbutton', { name: 'Longitude', exact: true })
+  await lon.fill('180')
+  await lon.press('Tab')
+  await page.getByRole('button', { name: 'Read point' }).click()
+  await expect(page.getByTestId('netcdf-globe-point')).toHaveText('0.042215000838041306 %')
+  await expect.poll(() => lastPoint).toMatchObject({ axes: ['/lat', '/lon'], indices: [1], x: 2, y: 2, width: 1, height: 1 })
+  expect(lastPoint).not.toHaveProperty('strides')
+  await page.reload()
+  await expect(depth).toHaveValue('1')
+  await expect(page.locator('.netcdf-globe canvas')).toBeVisible()
+  await page.getByRole('button', { name: 'Slice table' }).click()
+  await expect(page.getByTestId('read-grid-slice')).toBeVisible()
+  await page.locator('.grid-container-preview .el-select').first().click()
+  await page.getByRole('option', { name: '/temperature' }).click()
+  await expect(page.getByRole('button', { name: '3D globe' })).toHaveCount(0)
+})

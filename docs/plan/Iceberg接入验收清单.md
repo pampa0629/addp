@@ -5,12 +5,13 @@
 | 现场情况 | 处理方式 | 验收证据 |
 | --- | --- | --- |
 | 现场还没有 Catalog | 可以部署仓库内的 Business 参考实例，再到 System 登记 REST 地址和 warehouse。已有兼容实例可直接登记 | 隔离 Apache Polaris、PostgreSQL 和 MinIO 已验证创建表、重启后再次读取 |
-| 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | 已验证的底层服务是 MinIO。NFS 直接作为 Iceberg warehouse 未接入，S3 和 RustFS 尚待实机联验 |
+| 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | MinIO 和 RustFS 均通过逻辑表读取与撤权的完整部署联验。RustFS 另有[单表临时凭据隔离验证](#rustfs-单表临时凭据)。S3 尚待实机联验，NFS 直接作为 Iceberg warehouse 未接入 |
 | 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描。Hosted 实测两个独立文件和一个分区表共登记三个 DataItem |
 | warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
 | 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
 | 两个 Catalog 争用一个范围 | 在同租户、同存储引擎和同桶上拒绝相同或祖先、后代前缀。兄弟前缀可分别绑定 | Common 已覆盖边界；System PostgreSQL 已验证重叠并发注册仅一方成功，兄弟前缀独立注册 |
 | 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 Hosted 已验证冲突保留原 Grant，显式撤销后可重新绑定。Hosted 复验已确认普通 MinIO 单文件 Parquet 预览在绑定前随原 Grant 撤销立即拒绝，相邻独立 Grant 可用 |
+| 编辑已注册 Catalog，目标前缀已有授权 | 拒绝保存，保留原 warehouse 绑定和目标前缀已有的 Grant | Hosted 已验证 System 页面显示冲突对象路径，原 Iceberg 表和目标 Parquet 都可按各自的原授权读取，见[改绑实测](#编辑已注册-catalog-时的-grant-冲突) |
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
 | 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | PostgreSQL、MySQL 与模块回归已覆盖绑定。完整 Hosted 已验证经 Console 和 Gateway 的 Manager 原游标拒绝、Develop 固定快照拒绝，以及旧 Grant 拒读同名新表，见[实测回执](#同名表重建与旧快照过期联验) |
@@ -32,6 +33,14 @@
 已确认产品内容读取的服务间委托。由 System 在每次 Manager 分页或 Develop 执行时核实当前 Grant、表 UUID 和版本，将 Polaris 的临时凭据仅交给此次受信任的计算运行时。验收覆盖撤权后的下一页、同名新表、快照过期，以及浏览器和用户代码无法取得凭据。
 
 
+### RustFS 单表临时凭据
+
+2026-12-10 使用仓库固定的 Apache Polaris 1.9.1 和 RustFS 1.0.5 在本机独占容器中通过 `make test-common-iceberg-rest COMMON_ICEBERG_REST_TEST_ARGS=--rustfs-read-lease`。Polaris 指向 RustFS 的内部 S3 端点，夹具客户端使用临时映射的回环端口。Catalog 重启后，`science.observations` 的 UUID 和元数据路径保持一致。
+
+只读 Catalog 身份只能发现获准的表。ADDP 客户端取得与该表位置一致的会话凭据，有效期大于零且最长一小时，用它从 RustFS 读回该表的 Iceberg 元数据并核对 UUID。用同一凭据读取相邻表的元数据返回 HTTP 403，向本表路径写入也返回 HTTP 403。独占容器、卷和网络清理后均无残留。该用例使用空表，验证范围为 Catalog 与对象存储之间的权限边界。实际数据的 Meta 扫描、System 精确 Grant、Manager 预览和 Develop 双引擎查询见[完整部署回执](#rustfs-完整部署读取与撤权)。
+
+端点配置见 [Apache Polaris RustFS 示例](https://polaris.apache.org/guides/rustfs/)。
+
 ### 完整部署浏览器联验
 
 手工 Hosted 场景 `iceberg-table-read` 使用本轮独占的 Polaris、MinIO warehouse 和租户。授权管理员准备一张 41 行的 Iceberg v2 表，Meta 扫描后按表 UUID 对普通用户授权。该用户通过 Console 和 Gateway 在 Manager 取得第一页和下一页游标，在 Develop 分别选择 DuckDB 和 Spark 查询同一张表。管理员撤销这条 Grant 后，保留原浏览器会话，点击下一页并分别重新执行两条查询。验收记录须区分权限拒绝、游标失效、会话过期和运行时错误，并核实本轮资源清理。浏览器实测及门禁结果如下。
@@ -45,6 +54,20 @@
 | Develop 选择 Spark | 返回相同的 41 个站点值，执行 `b984036c-7b1d-45ba-9e9f-17208a454898`，独占集群应用 `app-20261203041424-0000` 已完成 | 新执行 `42aa8741-3314-4594-8d0c-9036a228ca69` 因 `permission_denied` 失败，无结果行 |
 
 Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状态为 `failed`，诊断阶段为 `authorization`。浏览器末次核对仍为原用户和原租户。Hosted 汇总为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。同一夹具版本的[独占协议与双引擎门禁](https://github.com/pampa0629/addp/actions/runs/47020141089/job/143967198787)也已通过。
+
+#### RustFS 完整部署读取与撤权
+
+**验收通过。** 手工场景 `iceberg-rustfs-table-read` 复用现有 Iceberg 浏览器用例的预览、双引擎查询和撤权断言。[Hosted 48514210938](https://github.com/pampa0629/addp/actions/runs/48514210938/job/149039948547) 固定在 `c4b78a56a7cb1178a12b1ada7bc420c255074df7`，使用独占 Polaris 1.9.1 和 RustFS 1.0.5。管理员在 Console 的 System 页面选择 `IcebergRustFS`，登记 Catalog 并绑定 `lake-fixture/warehouse`，Gateway 返回 HTTP 201。
+
+Meta 扫描 `99a9e8b7-9e05-424c-aae8-5cdd453dda1c` 登记 `science.observations`，DataItem ID 为 `1`，表 UUID 为 `f7a1500c-0639-4ebc-8b0a-9a868ebe4b12`。System 对该 DataItem 签发精确 `read` Grant `d0bbfa24-294d-4217-ab00-33cd8bcfcd4a`。同一普通用户通过 Console 和 Gateway 完成以下操作。
+
+| 页面与操作 | 有 Grant 时 | 撤销同一 Grant 后 |
+| --- | --- | --- |
+| Manager 预览 | HTTP 200，首屏 20 行，取得下一页游标 | 原游标下一页返回 HTTP 403，无数据 |
+| Develop 选择 DuckDB | 读回全部 41 个预期站点值 | 新执行 `7e6e28bc-0874-428d-80a3-91b0a79525ce` 因 `permission_denied` 失败，无结果行 |
+| Develop 选择 Spark | 读回相同的 41 行，实际应用 `app-20261210095656-0000` 完成 | 新执行 `92017381-4c11-40f3-b4b5-ce738a83209c` 因 `permission_denied` 失败，无结果行 |
+
+System 撤权后的当前源授权裁决返回 HTTP 403。Develop 的两个 HTTP 200 响应回报执行失败，拒绝发生在授权阶段。作业清理通过，Infra 零残留。RustFS 场景覆盖专用 warehouse 的逻辑表读取与撤权，已有物理 Grant 的接入冲突和修改已登记绑定仍待 RustFS 联验。[原始回执](https://github.com/pampa0629/addp/actions/runs/48514210938/artifacts/16392480260)
 
 #### 同名表重建与旧快照过期联验
 
@@ -128,6 +151,15 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 [第二轮 Hosted 47129035861](https://github.com/pampa0629/addp/actions/runs/47129035861/job/144333373293) 确认管理员已经登录并通过身份核验。作业只启动了 System 后端，未启动 System 前端，浏览器在引擎管理入口等待注册按钮超时。后续 Hosted 启动范围已补入 System 前端。
 
 [第三轮 Hosted 47143885500](https://github.com/pampa0629/addp/actions/runs/47143885500/job/144386513292) 已打开 System 注册表单并填写连接字段。浏览器定位存储引擎下拉框超时，注册请求尚未发出。
+
+#### 编辑已注册 Catalog 时的 Grant 冲突
+
+**验收通过。** [Hosted 48504461908](https://github.com/pampa0629/addp/actions/runs/48504461908/job/149006692043) 固定在 `69a38b8938d42f97abf72b5f9cd39e5d045be258`。管理员从 Console 的 System 页面编辑已注册的 `IcebergLake`，保持同一 MinIO 引擎和 `lake-fixture` 桶，将前缀由 `warehouse` 改为 `warehouse-neighbor`。Gateway 上的保存请求返回 HTTP 409，页面提示冲突对象 `lake-fixture/warehouse-neighbor/sales.parquet`，编辑对话框保持打开。随后读取登记详情，确认 Catalog ID、版本、存储引擎、桶和原前缀均未变。
+
+- **原 Iceberg 表。** 普通用户继续按此前签发的逻辑表 Grant 读取 `science.observations`。Manager 首屏返回 HTTP 200 和 20 行，Develop 的 DuckDB 和 Spark 各读回 41 行。
+- **目标前缀。** 原 Parquet 精确 `read` Grant `eb570eab-1106-436f-ba50-62b9a6f54e8f` 保持有效，System 当前源授权检查返回 HTTP 200。普通用户在 Manager 读回相同的 1 行 `sample-sales`。
+
+作业回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/48504461908/artifacts/16383419398)
 
 #### GeoParquet 快显及下载的资源票据撤权联验
 
