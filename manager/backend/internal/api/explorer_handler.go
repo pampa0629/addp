@@ -137,7 +137,7 @@ func bearerToken(c *gin.Context) string {
 // @Description MinIO 单文件 Parquet 按 Meta DataItem 核验当前读取授权；无可见授权返回 404，仅允许看元数据时返回 metadata_only，不返回数据行 | MinIO single-file Parquet checks current read access for the scanned DataItem; invisible items return 404 and metadata-only grants return metadata_only without rows
 // @Description MinIO 整表 Parquet 每页读取和交付前均核验同一 Meta DataItem 的精确 read Grant；撤权返回 403，不交付数据行 | A whole MinIO Parquet dataset checks the scanned DataItem's exact read Grant before each page is read and delivered; revoked reads return 403 without rows
 // @Description MinIO 整表 Parquet 的 total 为 null，has_more 按当前分片内容判断。 | For whole MinIO Parquet datasets, total is null and has_more reflects the current shards.
-// @Param grid_slice query string false "数值容器网格切片JSON：variable/indices/x/y/width/height，NetCDF 可选 axes=[行维名,列维名]，最多4096格；另需manager.content.read | Numeric container grid selection JSON, optional NetCDF axes=[row dimension,column dimension], at most 4096 cells; additionally requires manager.content.read"
+// @Param grid_slice query string false "数值容器网格切片JSON：variable/indices/x/y/width/height，NetCDF 可选 axes=[行维名,列维名]，三维地球概览可选 strides=[行步长,列步长]，最多4096格；另需manager.content.read | Numeric container grid selection JSON, optional NetCDF axes=[row dimension,column dimension] and globe overview strides=[row step,column step], at most 4096 cells; additionally requires manager.content.read"
 // @Param child_name query string false "容器内部 child 名称，例如 Excel 工作表 | Container child name, e.g. Excel sheet"
 // @Param ref_path query string false "multi child 内的 ref 路径 | Ref path inside a multi child"
 // @Param nested_child_path query string false "嵌套容器内部 child 相对路径 | Relative child path inside a nested container"
