@@ -10,7 +10,7 @@
 | warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
 | 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
 | 两个 Catalog 争用一个范围 | 在同租户、同存储引擎和同桶上拒绝相同或祖先、后代前缀。兄弟前缀可分别绑定 | Common 已覆盖边界；System PostgreSQL 已验证重叠并发注册仅一方成功，兄弟前缀独立注册 |
-| 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 Hosted 已验证冲突保留原 Grant，显式撤销后可重新绑定。Hosted 复验已确认普通 MinIO 单文件 Parquet 预览在绑定前随原 Grant 撤销立即拒绝，相邻独立 Grant 可用 |
+| 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 MinIO、RustFS 的 Hosted 均已验证冲突保留原 Grant，显式撤销后可重新绑定。相邻 Parquet 的独立 Grant 继续有效 |
 | 编辑已注册 Catalog，目标前缀已有授权 | 拒绝保存，保留原 warehouse 绑定和目标前缀已有的 Grant | Hosted 已验证 System 页面显示冲突对象路径，原 Iceberg 表和目标 Parquet 都可按各自的原授权读取，见[改绑实测](#编辑已注册-catalog-时的-grant-冲突) |
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
@@ -67,7 +67,7 @@ Meta 扫描 `99a9e8b7-9e05-424c-aae8-5cdd453dda1c` 登记 `science.observations`
 | Develop 选择 DuckDB | 读回全部 41 个预期站点值 | 新执行 `7e6e28bc-0874-428d-80a3-91b0a79525ce` 因 `permission_denied` 失败，无结果行 |
 | Develop 选择 Spark | 读回相同的 41 行，实际应用 `app-20261210095656-0000` 完成 | 新执行 `92017381-4c11-40f3-b4b5-ce738a83209c` 因 `permission_denied` 失败，无结果行 |
 
-System 撤权后的当前源授权裁决返回 HTTP 403。Develop 的两个 HTTP 200 响应回报执行失败，拒绝发生在授权阶段。作业清理通过，Infra 零残留。RustFS 场景覆盖专用 warehouse 的逻辑表读取与撤权，已有物理 Grant 的接入冲突和修改已登记绑定仍待 RustFS 联验。[原始回执](https://github.com/pampa0629/addp/actions/runs/48514210938/artifacts/16392480260)
+System 撤权后的当前源授权裁决返回 HTTP 403。Develop 的两个 HTTP 200 响应回报执行失败，拒绝发生在授权阶段。作业清理通过，Infra 零残留。已有物理 Grant 的接入和修改已登记绑定见 [RustFS 冲突联验](#rustfs-已有-grant-的接入与改绑冲突)。[原始回执](https://github.com/pampa0629/addp/actions/runs/48514210938/artifacts/16392480260)
 
 #### 同名表重建与旧快照过期联验
 
@@ -160,6 +160,18 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 - **目标前缀。** 原 Parquet 精确 `read` Grant `eb570eab-1106-436f-ba50-62b9a6f54e8f` 保持有效，System 当前源授权检查返回 HTTP 200。普通用户在 Manager 读回相同的 1 行 `sample-sales`。
 
 作业回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/48504461908/artifacts/16383419398)
+
+#### RustFS 已有 Grant 的接入与改绑冲突
+
+[首轮 Hosted 48560004193](https://github.com/pampa0629/addp/actions/runs/48560004193/job/149199484630) 固定在 `5e93e8564`，Polaris 登记和只读身份准备完成。Spark 样本准备报 `ForbiddenException`，浏览器未提交注册或改绑请求。清理通过，Infra 零残留。[首轮回执](https://github.com/pampa0629/addp/actions/runs/48560004193/artifacts/16412953468)
+
+**复验通过。** [Hosted 48562320963](https://github.com/pampa0629/addp/actions/runs/48562320963/job/149207752034) 固定在 `51a30a37cc48bfbddd119c782d7f156060584aad`，从真实 RustFS 对象清单定位 Iceberg 数据分片和独立的 `warehouse-neighbor/sales.parquet`。管理员在 Console 的 System 页面选择 `IcebergRustFS`，使用同一租户和存储引擎验证以下流程。
+
+- **接入冲突。** Meta 扫描 `aacf83e7-5621-4736-8ba6-c0f544637dfe` 登记底层分片。该项的原 `read` Grant 为 `b57b5b5d-3de1-4103-9b0c-f54dd1ec58f8`。首次注册返回 HTTP 409，页面提示准确分片路径，Catalog 未登记。System 对同一原 Grant 裁决返回 HTTP 200，普通用户的 Manager 预览仍读回 41 行。
+- **管理员处理后接入。** 管理员显式撤销分片 Grant，System 当前读权返回 HTTP 403，Manager 原地址返回 HTTP 404。重提原注册返回 HTTP 201。RustFS 重扫 `852f0faa-e988-44e9-8602-b87b20583aa7` 后旧分片退出普通 DataItem 清单，相邻独立 Parquet 的指纹保持不变，仍可读 1 行。
+- **改绑冲突。** 已登记的 Catalog 从 `warehouse` 尝试改绑到 `warehouse-neighbor`，System 返回 HTTP 409，页面提示 `lake-fixture/warehouse-neighbor/sales.parquet`。Catalog ID、版本、存储引擎、桶和原前缀读回一致。目标文件的原 Grant `ad3118f0-4e87-4a63-89f8-c722006e58e2` 未撤销，System 当前读权返回 HTTP 200，Manager 仍读回 1 行。原绑定的 Iceberg 表在 Manager 首屏读回 20 行，Develop 的 DuckDB 和 Spark 各读回 41 行。
+
+同轮撤销逻辑表 Grant 后，Manager 原游标返回 HTTP 403，Develop 两条新查询均以 `permission_denied` 失败。作业汇总为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[复验原件](https://github.com/pampa0629/addp/actions/runs/48562320963/artifacts/16416032730)
 
 #### GeoParquet 快显及下载的资源票据撤权联验
 
