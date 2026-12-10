@@ -78,6 +78,14 @@ Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Tr
 
 工作台提示“Trino 来源登记已更新”时，部署方可按查询执行 ID 在 System 日志中查找 `Trino source binding is stale`。日志记录 `source_engine_id`、`catalog`、`approved_version` 和 `current_version`。核对来源登记和实际 JDBC 连接后再更新 Business 和 Develop 使用的同一份来源清单。使用标准入口重启使用该清单的 Trino 节点，再提交查询。当前表授权仍按原数据项生效。
 
+部署前可用同一检查入口主动核对来源绑定。使用装有 ADDP CLI 的 Python 环境，按正常方式登录具有 `system.engine.read` 的当前租户账号，并使用本机已构建的 Business Trino 镜像。
+
+```bash
+bash business/scripts/trino.sh check --engine-id 42 --approval-root /path/to/develop-trino-approval
+```
+
+`--approval-root` 对应 Develop 的 `DEVELOP_TRINO_CALLBACK_TLS_DIR`，`ADDP_BASE_URL` 沿用 ADDP CLI 的 Gateway 地址设置。预检核对当前 Trino 登记、两侧的协调器批准及逐字节相同的来源清单，再以同一 JDBC 配置校验器在无网络的临时容器中核对 catalog 配置。System 显示的来源登记身份和版本须同时匹配。版本过期报告 catalog、来源引擎 ID、批准版本和当前版本，登记地址、数据库或账号变化另行报告。预检不连业务数据库、不更新清单或批准、不启动 Trino 服务。实际 JDBC 登录和源端身份仍由标准启动检查。省略参数时只检查 Business 本地文件、协调器地址和 CA。
+
 页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的源码提交，由所选分支包含该提交。隔离环境经标准脚本启动及重启协调器，核对 System 登记版本和 Develop 批准保持一致。普通用户在 Console 生成模板并执行 PostgreSQL、MySQL 双源联查。隔离场景轮换同一 CA 签发的协调器叶证书，核对旧批准拒绝、新批准恢复。另将隔离 PostgreSQL 登记版本推进一版，核对旧来源绑定时页面提示和源端零读取，以及批准新版本后的两表联查恢复。最后撤销其中一个测试来源，复验目录与查询拒绝，并清理临时授权和容器。
 
 Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker，协调器关闭本地任务调度。Worker 只在夹具内部网络发现协调器，使用同一只读来源清单，回调证书私钥只挂载在协调器。验收按两库原生 SQL 日志的连接地址核对实际读取位置。停止 Worker 后，从工作台提交同一联查，核对提交失败且两库内容读取均为零。夹具将协调器的原生 Worker 等待预算设为 8 秒，页面需在 25 秒内显示失败。Worker 重新加入后，沿用同一登记、批准和表授权验证恢复。Business `-trino` 标准入口管理协调器；Hosted 夹具负责这个额外 Worker 的起停与清理。

@@ -1,11 +1,16 @@
 """Local Business Trino configuration and pinned HTTPS readiness."""
+import argparse
+import asyncio
+import csv
 import hashlib
 from http.client import HTTPSConnection, HTTPException
+import io
 import json
 import os
 from pathlib import Path
 import re
 import ssl
+import subprocess
 import sys
 from urllib.parse import urlsplit
 
@@ -56,13 +61,140 @@ def probe(deployment):
         conn.close()
 
 
-def main():
+class PreflightError(Exception):
+    """A diagnostic safe to display without connection configuration or credentials."""
+
+
+def check_catalogs(directory, image="addp/business-trino:484"):
+    # Use the same Java parser and validation as the launcher. Source-file mode
+    # also allows checking a checkout against the already built local image.
+    command = ["docker", "run", "--rm", "--pull", "never", "--network", "none",
+               "--read-only", "--entrypoint", "java"]
+    for path, destination in (
+        (directory / "catalog", "/etc/trino/catalog"),
+        (directory / "sources.json", "/etc/addp-trino/sources.json"),
+        (Path(__file__).resolve().with_name("StaticCatalogDeployment.java"), "/preflight/StaticCatalogDeployment.java"),
+    ):
+        mount = io.StringIO()
+        csv.writer(mount, lineterminator="\n").writerow(
+            ["type=bind", f"source={path}", f"target={destination}", "readonly"]
+        )
+        command.extend(["--mount", mount.getvalue().removesuffix("\n")])
+    command.extend([image, "--class-path", "/usr/lib/trino/lib/*",
+                    "/preflight/StaticCatalogDeployment.java", "--check-sources"])
     try:
-        deployment = read_deployment(Path(os.environ.get("TRINO_CONFIG_DIR", "")))
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise PreflightError("Trino JDBC 配置检查无法运行，请核对本机 Docker 和镜像") from None
+    if result.returncode == 0:
+        return
+    match = re.fullmatch(r"([a-z][a-z0-9_]*): (catalog endpoint differs from registered source|unverified connector configuration)",
+                         result.stderr.strip())
+    if match:
+        reason = "JDBC 目标与批准来源不一致" if match[2].startswith("catalog endpoint") else "JDBC 连接器或专用账号与批准来源不一致"
+        raise PreflightError(f"{match[1]}：{reason}")
+    raise PreflightError("Trino JDBC 配置无法核对，请检查私有配置目录及本机 Business Trino 镜像")
+
+
+async def compare_registration(directory, approval_root, host, port, tenant_id, engine_id, client):
+    target = await client.get_engine(engine_id)
+    connection = target.get("connection_info", {})
+    if (target.get("id") != engine_id or target.get("engine_type") != "trino"
+            or target.get("lifecycle_state") != "active"
+            or (str(connection.get("host", "")).casefold(), connection.get("port"), connection.get("protocol"))
+            != (host.casefold(), port, "https")):
+        raise PreflightError("Trino 当前登记的类型、状态或 HTTPS 地址与部署批准不一致")
+    version = target.get("version")
+    if type(version) is not int or version <= 0:
+        raise PreflightError("Trino 当前登记缺少有效版本")
+    approval = approval_root / "coordinators" / str(tenant_id) / str(engine_id) / str(version)
+    manifest = (directory / "sources.json").read_bytes()
+    if (approval / "sources.json").read_bytes() != manifest:
+        raise PreflightError("Business 和 Develop 的 Trino 来源清单字节不一致")
+    if json.loads((approval / "coordinator.json").read_bytes()) != json.loads((directory / "coordinator.json").read_bytes()):
+        raise PreflightError("Business 和 Develop 的 Trino 协调器批准不一致")
+
+    check_catalogs(directory)
+    sources = json.loads(manifest)
+    problems = []
+    for source in sources:
+        source_id = source["engine_id"]
+        label = f"{source['catalog']}（来源引擎 {source_id}）"
+        registered = await client.get_engine(source_id)
+        identity = registered.get("connection_info") or {}
+        kind = registered.get("engine_type")
+        registered_port = int(identity.get("port") or {"postgresql": 5432, "mysql": 3306}.get(kind, 0))
+        if (registered.get("id") != source_id or registered.get("lifecycle_state") != "active"
+                or kind != source["engine_type"]
+                or str(identity.get("host", "")).casefold() != source["host"].casefold()
+                or registered_port != source["port"]
+                or any(identity.get(key) != source[key] for key in ("database", "user"))):
+            problems.append(f"{label}：当前登记的连接身份与批准来源不一致")
+        else:
+            current = registered.get("version")
+            if type(current) is not int or current <= 0:
+                problems.append(f"{label}：当前登记缺少有效版本")
+            elif current != source["version"]:
+                problems.append(f"{label}：来源绑定过期，批准版本 {source['version']}，当前登记版本 {current}")
+    if problems:
+        raise PreflightError("\n".join(problems))
+    return len(sources)
+
+
+async def preflight(directory, deployment, arguments):
+    try:
+        from addp_common.auth import resolve_authorization_context
+        from addp_common.client.system import SystemClient
+        from addp_common.oauth import OAuthLoginError, refresh_access_token
+        import httpx
+    except ImportError:
+        raise PreflightError("请使用装有 ADDP CLI 的 Python 环境") from None
+
+    base_url = os.environ.get("ADDP_BASE_URL", "http://localhost:8000")
+    try:
+        token = await refresh_access_token(base_url)
+        actor = await resolve_authorization_context(base_url, token)
+        if actor.principal_type != "user" or actor.context_type != "tenant" or not actor.tenant_id:
+            raise PreflightError("请使用当前租户的 ADDP CLI 用户会话")
+        async with SystemClient(base_url=base_url, user_token=token, timeout=10) as client:
+            host, port, _, _ = deployment
+            return await compare_registration(directory, arguments.approval_root, host, port,
+                                              actor.tenant_id, arguments.engine_id, client)
+    except OAuthLoginError:
+        raise PreflightError("ADDP CLI 登录不可用，请登录后重试") from None
+    except httpx.HTTPStatusError as error:
+        raise PreflightError(f"无法核对 System 登记（HTTP {error.response.status_code}）") from None
+    except httpx.HTTPError:
+        raise PreflightError("无法连接 System 登记接口") from None
+    except OSError:
+        raise PreflightError("无法读取对应当前 Trino 登记版本的 Develop 批准文件") from None
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise PreflightError("Trino 来源清单或 System 登记格式无效") from None
+
+
+def main():
+    action = sys.argv[1]
+    directory = Path(os.environ.get("TRINO_CONFIG_DIR", ""))
+    if action == "preflight":
+        parser = argparse.ArgumentParser(prog="trino.sh check", description="只读核对 Trino 来源绑定")
+        parser.add_argument("--engine-id", type=int, required=True)
+        parser.add_argument("--approval-root", type=Path, required=True)
+        arguments = parser.parse_args(sys.argv[2:])
+        if arguments.engine_id <= 0 or not arguments.approval_root.is_absolute():
+            parser.error("引擎 ID 须为正整数，批准目录须为绝对路径")
+    try:
+        deployment = read_deployment(directory)
     except (ValueError, OSError, TypeError) as error:
         print(f"Trino 配置校验失败（{error}）", file=sys.stderr)
         return 2
-    action = sys.argv[1]
+    if action == "preflight":
+        try:
+            count = asyncio.run(preflight(directory, deployment, arguments))
+        except PreflightError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        print(f"Trino 来源绑定预检通过，共核对 {count} 个 catalog。")
+        return 0
     if action == "check":
         print(deployment[1])
         return 0
