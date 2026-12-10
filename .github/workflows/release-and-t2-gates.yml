@@ -97,13 +97,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select image-only PR scope
+      - name: Select image-only CI scope
         id: image_control
         env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-image-services.py --image-control-pr
+        run: python3 scripts/ci/select-image-services.py --image-control-scope
 
       - name: Resolve successful Release and T2 schedule base
         if: github.event_name == 'schedule'

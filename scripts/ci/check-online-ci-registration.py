@@ -154,7 +154,7 @@ def validate_execution_runner_ci(repository: Path) -> None:
             and not re.search(r"(?m)^        (?:if|continue-on-error):", step[0])
             and not re.search(r"(?m)^    (?:if|continue-on-error):", scope[0])):
         raise RegistrationError("Execution runner must wire its own selector before allocating a runner")
-    # Image-only PRs deliberately present an empty push range. Every other
+    # Image-only rounds deliberately present an empty push range. Every other
     # event must keep its original type and comparison range.
     image_only = "steps.image_control.outputs.only == 'true'"
     event_inputs = {

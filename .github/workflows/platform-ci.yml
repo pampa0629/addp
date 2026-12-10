@@ -211,13 +211,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select image-only PR scope
+      - name: Select image-only CI scope
         id: image_control
         env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-image-services.py --image-control-pr
+        run: python3 scripts/ci/select-image-services.py --image-control-scope
 
       - name: Run Frontend CI registration
         run: make test-frontend-ci-registration
@@ -271,13 +272,14 @@ jobs:
         if: steps.changed-whitespace.outputs.scope == 'full'
         run: make test-platform-preflight
 
-      - name: Select image-only PR scope
+      - name: Select image-only CI scope
         id: image_control
         env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-image-services.py --image-control-pr
+        run: python3 scripts/ci/select-image-services.py --image-control-scope
 
       - name: Set up Go
         if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
@@ -429,13 +431,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select image-only PR scope
+      - name: Select image-only CI scope
         id: image_control
         env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-image-services.py --image-control-pr
+        run: python3 scripts/ci/select-image-services.py --image-control-scope
 
       - name: Select platform scope
         id: scope
@@ -484,7 +487,7 @@ jobs:
           connect_common_inputs='common/!('
           connect_common_inputs+='engine/plugin/workflow_input_diagnostic.go|engine/plugin/workflow_input_diagnostic_test.go|'
           connect_common_inputs+='execution/failure_diagnostic.go|execution/failure_diagnostic_test.go)'
-          ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="${{ github.event_name != 'pull_request' }}" \
+          ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' }}" \
             bash scripts/ci/select-gate-by-paths.sh "Connect CDC authorization" \
               'transfer/connect/*' 'system/backend/*' 'transfer/backend/*' "$connect_common_inputs" \
               'scripts/prod/connect-access.py' 'scripts/test/transfer-connect-management-gate.sh' \

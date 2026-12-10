@@ -346,7 +346,7 @@ class SelectImageServicesTest(unittest.TestCase):
         }
         with (patch.dict(os.environ, environment, clear=True),
               patch.object(MODULE, "parse_args", return_value=MODULE.argparse.Namespace(
-                  repository=self.repository, changed_path=[], image_control_pr=False)),
+                  repository=self.repository, changed_path=[], image_control_scope=False)),
               patch.object(MODULE, "registered_services", return_value=self.registrations),
               patch.object(MODULE, "main_image_activity", return_value=(base, [(active_sha, job)])),
               patch("builtins.print", wraps=print) as printed):
@@ -374,12 +374,31 @@ class SelectImageServicesTest(unittest.TestCase):
         image = self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace("make build-images", "make verify-images"))
         unrelated = self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace("make test-other", "make test-new"))
         mixed = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
-        for head, only in [(image, True), (unrelated, False), (mixed, False)]:
-            with self.subTest(head=head), patch.dict(os.environ, {
-                "ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": head,
-                "ADDP_CI_PR_BASE": baseline, "GITHUB_REF": "refs/pull/1/head",
+        for event, ref in (("pull_request", "refs/pull/1/head"), ("push", "refs/heads/main")):
+            for head, only in [(image, True), (unrelated, False), (mixed, False)]:
+                with self.subTest(event=event, head=head), patch.dict(os.environ, {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head,
+                    "ADDP_CI_BEFORE": baseline, "ADDP_CI_PR_BASE": baseline, "GITHUB_REF": ref,
+                }, clear=True):
+                    self.assertEqual(only, MODULE.image_control_only(self.repository, head))
+
+    def test_image_control_scope_requires_a_main_push_with_an_ancestor(self):
+        baseline = self.init_history()
+        image = self.commit("scripts/ci/select-image-services.py", "# image selector\n")
+        later = self.commit("docs/README.md", "other work\n")
+        for event, ref, before in (
+            ("push", "refs/heads/main", ""),
+            ("push", "refs/heads/main", "0" * 40),
+            ("push", "refs/heads/main", later),
+            ("push", "refs/heads/topic", baseline),
+            ("push", "refs/tags/v1.0.0", baseline),
+            ("schedule", "refs/heads/main", baseline),
+            ("workflow_dispatch", "refs/heads/main", baseline),
+        ):
+            with self.subTest(event=event, ref=ref, before=before), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_BEFORE": before, "GITHUB_REF": ref,
             }, clear=True):
-                self.assertEqual(only, MODULE.image_control_only(self.repository, head))
+                self.assertFalse(MODULE.image_control_only(self.repository, image))
 
     def test_push_event_reads_exact_changed_paths_for_local_replay(self) -> None:
         before = self.init_history()

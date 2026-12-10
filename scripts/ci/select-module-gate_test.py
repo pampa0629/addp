@@ -527,10 +527,15 @@ class SelectModuleGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / "github-output"
 
-            def select(environment):
+            def select(environment, *, image_only=False):
                 output.unlink(missing_ok=True)
-                force = str(environment["ADDP_CI_EVENT"] != "pull_request").lower()
-                command = shell.replace("${{ github.event_name != 'pull_request' }}", force)
+                force = str(environment["ADDP_CI_EVENT"] != "pull_request" and not image_only).lower()
+                command = shell.replace(
+                    "${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' }}",
+                    force,
+                )
+                if image_only:
+                    environment = environment | {"ADDP_CI_BEFORE": environment["ADDP_CI_HEAD"], "ADDP_CI_EVENT": "push"}
                 return subprocess.run(
                     ["bash", "-e", "-c", command], cwd=self.repository,
                     env=os.environ | {"ADDP_CI_FORCE": "false", "GITHUB_OUTPUT": str(output)} | environment,
@@ -557,6 +562,12 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
+
+            image_change = self.push("scripts/ci/select-image-services.py")
+            result = select(image_change, image_only=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             self.commit("common/execution/failure_diagnostic.go", "diagnostic update\n")
             mixed = self.commit("scripts/prod/connect-access.py", "credential update\n")
