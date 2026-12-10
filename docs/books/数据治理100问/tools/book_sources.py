@@ -15,7 +15,9 @@ DOCX_DIR_NAME = "分篇DOCX"
 CONTENTS_SOURCE = BOOK_ROOT / "目录.md"
 PREFACE_SOURCE = BOOK_ROOT / "000-为什么要写这本书.md"
 LOCAL_MARKDOWN_LINK = re.compile(r"\]\(([^)]+?\.md)(#[^)]+)?\)")
+READING_ENTRY = re.compile(r"^(?:\d+\.|-) \[[^\]]+\]\(([^)]+\.md)\)$", re.M)
 ARTICLE_NAME = re.compile(r"(\d{3})-(.+)\.md$")
+SUPPLEMENT_NAME = re.compile(r"补(\d+)-(.+)\.md$")
 
 
 def article_sources() -> list[Path]:
@@ -26,8 +28,16 @@ def article_sources() -> list[Path]:
     )
 
 
+def supplement_sources() -> list[Path]:
+    return sorted(
+        BOOK_ROOT.glob("[0-9][0-9]-*篇/补[0-9]*-*.md"),
+        key=lambda path: int(SUPPLEMENT_NAME.fullmatch(path.name).group(1)),
+    )
+
+
 def reading_sources() -> list[Path]:
-    return [PREFACE_SOURCE, *article_sources()]
+    contents = CONTENTS_SOURCE.read_text(encoding="utf-8")
+    return [BOOK_ROOT / target for target in READING_ENTRY.findall(contents)]
 
 
 def all_sources() -> list[Path]:
@@ -44,7 +54,10 @@ def source_anchor(source: Path) -> str:
         return "contents"
     number = question_number(source)
     if number is None:
-        raise ValueError(f"无法为源稿生成锚点：{source}")
+        supplement = SUPPLEMENT_NAME.fullmatch(source.name)
+        if supplement is None:
+            raise ValueError(f"无法为源稿生成锚点：{source}")
+        return f"supp{supplement.group(1)}"
     return f"q{number}"
 
 

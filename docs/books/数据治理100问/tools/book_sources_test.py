@@ -18,17 +18,19 @@ from book_sources import (
 class BookSourcesTest(unittest.TestCase):
     def test_source_order_is_stable(self) -> None:
         sources = all_sources()
-        self.assertEqual(106, len(sources))
+        self.assertEqual(107, len(sources))
         self.assertEqual("目录.md", sources[0].name)
         self.assertEqual("000-为什么要写这本书.md", sources[1].name)
         self.assertTrue(sources[2].name.startswith("001-"))
         self.assertTrue(sources[-1].name.startswith("104-"))
+        self.assertTrue(sources[69].name.startswith("补1-"))
 
     def test_combined_markdown_has_stable_anchors_and_no_local_md_links(self) -> None:
         content = combined_markdown()
         for number in range(105):
             self.assertEqual(1, content.count(f"{{#q{number:03d}}}"))
         self.assertEqual(1, content.count("{#contents .unnumbered}"))
+        self.assertEqual(1, content.count("{#supp1}"))
         self.assertNotIn("{#book-title", content)
         self.assertIsNone(re.search(r"\]\([^)]+\.md(?:#[^)]+)?\)", content))
 
