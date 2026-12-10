@@ -202,8 +202,6 @@ test.describe('production public login', () => {
         const referer = request.headers().referer
         return !documentPath || Boolean(referer && new URL(referer).pathname === documentPath)
       }, { timeout: 20000 })
-      // Workbench replaces the document after login. Start reading the
-      // response body as soon as headers arrive, before waiting for landing.
       const captureJSON = async response => {
         try {
           return { response, payload: await response.json() }
@@ -360,9 +358,18 @@ test.describe('production public login', () => {
         const tenant = choices.find(option => option.tenant_membership_id === membershipID)
         await page.getByText(tenant.tenant_name, { exact: true }).click()
         await expect(page.getByRole('radio', { name: tenant.tenant_name, exact: true })).toBeChecked()
+        // Workbench replaces the login document. Keep the actual selection
+        // response available to Playwright even if navigation wins the race.
+        const selectionNetwork = entry === 'workbench' ? await context.newCDPSession(page) : undefined
+        await check('preserve selection response across navigation', () =>
+          selectionNetwork?.send('Network.configureDurableMessages', {
+            maxTotalBufferSize: 2 * 1024 * 1024,
+            maxResourceBufferSize: 512 * 1024,
+          }))
         // The Workbench login document also requests AuthContext before
         // leaving. Verify the runtime document's session after the return.
         const identityDocument = entry === 'workbench' ? new URL(target.url, origin).pathname : undefined
+        stage = 'tenant selection and return'
         const [{ response: selection, payload: session }, identity, landing, query] = await Promise.all([
           responseFor(page, system('auth/context-selections'), 'POST').then(captureJSON),
           responseFor(page, system('auth/context'), 'GET', identityDocument).then(captureJSON),
@@ -370,6 +377,7 @@ test.describe('production public login', () => {
           queryFor(page, target),
           primary.click(),
         ])
+        await selectionNetwork?.detach()
         check('selection status', () => expect(selection.status()).toBe(200))
         stage = 'submitted tenant choice'
         const choice = selection.request().postDataJSON()
