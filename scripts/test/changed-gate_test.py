@@ -93,6 +93,30 @@ class ChangedGateTest(unittest.TestCase):
                        after + "test-common-iceberg-rest: test-other-frontend\n"):
             self.assertFalse(MODULE.scoped_make_changes(repository, base, commit(source)))
 
+    def test_extracted_readme_check_changes_only_its_make_targets(self):
+        makefile = self.repository / "Makefile"
+        assertion = "\t@grep -Fq 'bash scripts/start.sh -kingbase' business/README.md\n"
+        owner = "test-business-config:"
+        before = makefile.read_text() + owner + "\n\t@true\n" + assertion
+        after = before.replace(assertion, "").replace(
+            owner, ".PHONY: test-business-readme\n"
+            "test-business-readme:\n" + assertion + "\n" + owner + " test-business-readme",
+        )
+
+        def commit(source):
+            makefile.write_text(source)
+            subprocess.run(["git", "add", "Makefile"], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "document assertion"], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        base = commit(before)
+        changed = MODULE.scoped_make_changes(self.repository, base, commit(after))
+        self.assertEqual({"test-business-config", "test-business-readme"}, changed)
+        self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("test-common-spark-federation",), changed))
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, commit(after + "SHELL := /bin/bash\n")))
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, commit(after.replace("-kingbase", "-oracle"))))
+
     def test_go_and_cdc_jobs_use_independent_inputs(self):
         def outputs(path, *, remove=False):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()

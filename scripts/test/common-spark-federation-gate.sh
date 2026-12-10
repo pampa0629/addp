@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=postgres,mysql,spark-master,spark-worker,spark-master-b,spark-worker-b,driver
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.spark-federation-t2.yml
-# ADDP_T2_INPUT_FILES=engines/spark-workflow/ common-python/ common/engine/plugins/spark/ common/engine/plugins/objectstore/ common/engine/plugin/http_prepared_query.go common/engine/plugin/federated_prepared_query.go scripts/test/spark-federation-contract.py
+# ADDP_T2_INPUT_FILES=engines/spark-workflow/ common-python/ common/engine/plugins/spark/ common/engine/plugins/objectstore/ common/engine/plugin/ common/federatedquery/ common/engine/selection/ common/query/ common/datatype/ common/models/ common/middleware/i18n/locales/ common/go.mod common/go.sum go.work go.work.sum scripts/test/spark-federation-contract.py
 # Native admission only: disposable services, no personal Business or Infra access.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

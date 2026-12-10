@@ -872,7 +872,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 self.assertIn("if: ${{ !startsWith(github.ref, 'refs/tags/v') }}", step)
                 self.assertIn(
                     f"\n        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate {gate} "
-                    "--isolated-plugin-inputs --runtime-engine-messages spark mysql doris\n", step,
+                    "--t2-execution-inputs --runtime-engine-messages spark mysql doris\n", step,
                 )
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])

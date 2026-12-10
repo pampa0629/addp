@@ -423,6 +423,8 @@ class SelectModuleGateTest(unittest.TestCase):
             "common-iceberg-rest": "engines/duckdb/internal/duckdb/iceberg.go",
             "common-neo4j": "scripts/test/docker-compose.neo4j-t2.yml",
             "common-falkordb": "common/query/cypherread/query.go",
+            "common-spark-federation": "scripts/test/docker-compose.spark-federation-t2.yml",
+            "common-spark-table": "scripts/test/spark-table-publication-contract.py",
         }
         source = (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text(encoding="utf-8")
         for gate in gate_paths:
@@ -433,6 +435,7 @@ class SelectModuleGateTest(unittest.TestCase):
         sibling_change = source.replace("      - name: Select HDFS", "      - name: Select related HDFS")
         self.assertNotEqual(source, sibling_change)
         event = self.commit(MODULE.RELEASE_WORKFLOW, sibling_change)
+        positive_base = event["ADDP_CI_HEAD"]
         for gate, direct_input in gate_paths.items():
             with self.subTest(gate=gate):
                 def select(environment):
@@ -446,9 +449,9 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertTrue(select({"ADDP_CI_EVENT": "schedule"}))
                 self.assertTrue(select({"ADDP_CI_EVENT": "workflow_dispatch"}))
                 self.assertTrue(select({"ADDP_CI_FORCE": "true"}))
-                positive = self.commit(direct_input) | {"ADDP_CI_PR_BASE": event["ADDP_CI_HEAD"]}
+                positive = self.commit(direct_input) | {"ADDP_CI_PR_BASE": positive_base}
                 self.assertTrue(select(positive))
-                event = positive
+                positive_base = positive["ADDP_CI_HEAD"]
 
     def test_hdfs_execution_selects_its_declared_publication_and_format_inputs(self) -> None:
         gate = "common-hdfs"

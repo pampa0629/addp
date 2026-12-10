@@ -115,7 +115,7 @@ TEST_RECIPE = re.compile(
 
 @lru_cache(maxsize=32)
 def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str]:
-    """Identify edits confined to existing, standalone test shell entry points."""
+    """Identify edits confined to standalone test entry points."""
     ancestor = subprocess.check_output(
         ["git", "merge-base", base, head], cwd=repository, text=True,
     ).strip()
@@ -128,6 +128,29 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository, text=True)
         for rev in (ancestor, head)
     )
+    readme_targets = set()
+    for path, target in MODULE_README_GATES.items():
+        # Moving the same literal README assertion to its own prerequisite
+        # changes the two test targets, without changing shared Make settings.
+        escaped = re.escape(target)
+        extracted = re.search(
+            rf"(?m)(?<!\\\n)^\.PHONY: {escaped}\n{escaped}:[ \t]*(?:#[^\n]*)?\n"
+            rf"(?P<command>\t@grep -Fq '[^'\n$]*' {re.escape(path)}\n)\n",
+            after,
+        )
+        if not extracted or target in before or after.count(target) != 3:
+            continue
+        consumer = re.search(rf"(?m)(?<!\\\n)^(test-[a-z0-9-]+): {escaped}(?=[ \t]*(?:#|$))", after)
+        if consumer is None:
+            continue
+        owner = consumer[1]
+        original = re.search(rf"(?m)^{re.escape(owner)}:[^\n]*\n(?:\t[^\n]*\n)+", before)
+        command = extracted["command"]
+        if not original or command not in original[0] or before.count(command) != 1:
+            continue
+        before = before.replace(command, "", 1)
+        after = after.replace(extracted[0], "", 1).replace(consumer[0], f"{owner}:", 1)
+        readme_targets.update((target, owner))
 
     def normalize(source: str) -> tuple[str, dict[str, tuple[str, str]]]:
         recipes = {}
@@ -155,7 +178,9 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     after_text, after_recipes = normalize(after)
     if before_text != after_text or before_recipes.keys() != after_recipes.keys():
         return frozenset()
-    return frozenset(target for target, recipe in before_recipes.items() if after_recipes[target] != recipe)
+    return frozenset(readme_targets | {
+        target for target, recipe in before_recipes.items() if after_recipes[target] != recipe
+    })
 
 
 def make_targets_read_changes(repository: Path, targets: tuple[str, ...], changes: frozenset[str]) -> bool:
