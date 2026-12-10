@@ -305,7 +305,8 @@ def prepare():
                     "warehouse": BUCKET, "bucket": BUCKET, "prefix": "warehouse"},
         "source": {"name": name, "locator": locator, "scan": scan, "fingerprint": fingerprint, "grant": grant,
                    "rows": rows, "preview_before_grant_http": before_grant, "neighbors": neighbor_ids,
-                   "neighbor_locator": neighbor_locator, "neighbor_grant": neighbor_grant},
+                   "neighbor_locator": neighbor_locator, "neighbor_grant": neighbor_grant,
+                   "neighbor_name": NEIGHBOR, "neighbor_prefix": NEIGHBOR.removeprefix(f"{BUCKET}/").rsplit("/", 1)[0]},
     })
 
 
@@ -484,6 +485,26 @@ def complete_binding(engine):
     write("case.json", {"engine": engine, "cluster": draft["cluster"], "duck": ducks[0]["id"], "duck_name": ducks[0]["name"],
                         "principal": draft["recipient"], "tenant": draft["tenant"], "scan": scan, "uuid": reader["table_uuid"], "grant": command,
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
+
+
+def verify_edit_conflict():
+    draft = read("cutover.json")
+    source = draft["source"]
+    grant = read(NEIGHBOR_GRANT)
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    query = urlencode({"recipient_type": "user", "recipient_id": draft["recipient"],
+                       "catalog_path": json.dumps(grant["target"])})
+    history = admin.request("GET", f"/api/v1/system/engines/{grant['engine']}/access_grants/history?{query}", (200,)).payload
+    check(history["total"] == len(history["data"]) == 1, "expected the original target-prefix Grant")
+    current, = history["data"]
+    check(current["request_id"] == grant["request"] == source["neighbor_grant"] and current["action"] == "read" and
+          current["item_fingerprint"] == source["neighbors"][NEIGHBOR] and current["revocation"] is None,
+          "target-prefix Grant changed after the rejected edit")
+    decision = user.request("POST", CHECK_PATH, (200,), {"targets": [grant["target"]]})
+    rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
+    write("edit-conflict-target.json", {"target_grant": current["request_id"], "target_grant_revoked": False,
+                                        "target_system_read_http": decision.status, "target_preview_rows": rows})
 
 
 def stage_lifecycle():
@@ -670,6 +691,8 @@ def main():
         resolve_conflict()
     elif mode == "complete-binding":
         complete_binding(int(sys.argv[2]))
+    elif mode == "verify-edit-conflict":
+        verify_edit_conflict()
     elif mode == "cleanup":
         for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT, DATASET_NEIGHBOR_GRANT,
                      LIFECYCLE_GRANT, REPLACEMENT_GRANT):
@@ -713,6 +736,8 @@ def main():
         receipt["parquet_scan"] = read("parquet-scan.json")
         evidence.write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))
+        check(receipt["warehouse_binding"]["edit_conflict"]["result"] == "passed",
+              "Iceberg warehouse edit conflict assertion failed")
         check(receipt["geoparquet_ticket"]["result"] == "passed",
               "GeoParquet resource ticket withdrawal assertion failed; see sanitized browser receipt")
         check(receipt["geoparquet_ticket"]["storage_stream"]["result"] == "passed",
