@@ -572,6 +572,11 @@ def validate_registration(repository: Path) -> list[str]:
         scope_expected = (
             "      scope: ${{ steps.scope.outputs.scope }}",
             "      images: ${{ steps.images.outputs.services }}",
+            "      go_workspace: ${{ steps.go_workspace.outputs.go }}",
+            "      cdc_jvm: ${{ steps.go_workspace.outputs.cdc }}",
+            "        id: go_workspace",
+            "        run: python3 scripts/test/changed-gate.py --go-workspace",
+            '              "go_workspace": ("go", "cdc"),',
             "        id: images",
             "          services=$(make --no-print-directory select-image-services)",
             '          echo "services=$services" >> "$GITHUB_OUTPUT"',
@@ -587,21 +592,24 @@ def validate_registration(repository: Path) -> list[str]:
             "            full|documentation) ;;",
             "            *) echo \"::error::Platform scope selection did not return full or documentation.\"; exit 1 ;;",
         )
-        if any(line not in scope_job.splitlines() for line in scope_expected) or re.search(
-            r"(?m)^ +(?:if|needs|continue-on-error):", scope_job
-        ):
+        scope_conditions = re.findall(r"(?m)^ +(?:if|needs|continue-on-error):.*$", scope_job)
+        if (any(line not in scope_job.splitlines() for line in scope_expected)
+            or scope_conditions not in ([], ["        if: github.event_name == 'schedule'"])):
             errors.append("Platform CI must run and validate the shared scope before build runners are allocated")
+        for output, command in (("go_workspace", "test-go"), ("cdc_jvm", "test-transfer-cdc-source-guard")):
+            steps = re.split(r"(?m)^      - ", go_job)
+            matched = [step for step in steps if f"        run: make {command}" in step.splitlines()]
+            if len(matched) != 1 or f"        if: needs.platform-build-scope.outputs.{output} == 'true'" not in matched[0].splitlines():
+                errors.append(f"Platform CI {command} must run according to its own selection")
         for label, job, condition in (
-            ("Go workspace", go_job, "needs.platform-build-scope.outputs.scope == 'full'"),
+            ("Go workspace", go_job, "needs.platform-build-scope.outputs.scope == 'full' && "
+             "(needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true')"),
             ("product build", product_job, "needs.platform-build-scope.outputs.images != ''"),
         ):
             header = job.partition("    steps:\n")[0]
-            allowed_conditions = [f"    if: {condition}"]
-            if label == "Go workspace":
-                allowed_conditions.append(allowed_conditions[0] + " && needs.platform-build-scope.outputs.image_control != 'true'")
             if (
                 "    needs: platform-build-scope" not in header.splitlines()
-                or re.findall(r"(?m)^    if:.*$", header) not in [[line] for line in allowed_conditions]
+                or re.findall(r"(?m)^    if:.*$", header) != [f"    if: {condition}"]
                 or re.search(r"(?m)^ +continue-on-error:", job)
             ):
                 errors.append(f"Platform CI {label} must depend on successful input selection before running")

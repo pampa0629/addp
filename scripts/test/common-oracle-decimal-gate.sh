@@ -2,6 +2,7 @@
 # Verify Oracle catalog/typed writes in a disposable database, or an explicit
 # existing instance's catalog with --read-only (no fixture or business writes).
 # ADDP_T2_HOSTED_ONLY=oracle
+# ADDP_T2_INPUT_FILES=business/oracle/ common/engine/plugins/oracle/ common/engine/plugin/ common/engine/registry/ common/datatype/ common/dataitem/ common/middleware/i18n/ common/go.mod common/go.sum go.work go.work.sum transfer/backend/internal/executor/ transfer/backend/internal/models/ transfer/backend/go.mod transfer/backend/go.sum
 
 set -euo pipefail
 

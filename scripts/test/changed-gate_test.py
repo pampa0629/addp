@@ -64,6 +64,61 @@ class ChangedGateTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 
+    def test_standalone_make_arguments_belong_to_one_test_target(self):
+        repository = self.repository
+        makefile = repository / "Makefile"
+        before = makefile.read_text() + (
+            "test-common-iceberg-rest:\n\t@bash scripts/test/common-iceberg-rest-gate.sh\n"
+            "test-integration: test-common-iceberg-rest\n\t@true\n"
+        )
+
+        def commit(source):
+            makefile.write_text(source)
+            subprocess.run(["git", "add", "Makefile"], cwd=repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "make inputs"], cwd=repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+
+        base = commit(before)
+        after = before.replace("test-common-iceberg-rest:", "ICEBERG_TEST_ARGS ?=\n"
+                              "test-common-iceberg-rest:").replace("common-iceberg-rest-gate.sh\n",
+                                                                 "common-iceberg-rest-gate.sh $(ICEBERG_TEST_ARGS)\n")
+        head = commit(after)
+        changed = MODULE.scoped_make_changes(repository, base, head)
+        self.assertEqual(frozenset({"test-common-iceberg-rest"}), changed)
+        self.assertTrue(MODULE.make_targets_read_changes(repository, ("test-integration",), changed))
+        self.assertFalse(MODULE.make_targets_read_changes(repository, ("test-sample-frontend",), changed))
+        for source in (after + "build: test-common-iceberg-rest\n",
+                       after.replace("ICEBERG_TEST_ARGS ?=", "ICEBERG_TEST_ARGS ?= --unsafe-default"),
+                       after + "test-common-iceberg-rest: test-other-frontend\n"):
+            self.assertFalse(MODULE.scoped_make_changes(repository, base, commit(source)))
+
+    def test_go_and_cdc_jobs_use_independent_inputs(self):
+        def outputs(path, *, remove=False):
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+            candidate = self.repository / path
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            if remove:
+                candidate.unlink()
+            else:
+                candidate.write_text("fixture")
+            subprocess.run(["git", "add", "-A"], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "job inputs"], cwd=self.repository, check=True)
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "output"
+                MODULE.select_go_workspace(self.repository, {
+                    "ADDP_CI_EVENT": "push", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
+                    "GITHUB_OUTPUT": str(output),
+                })
+                return output.read_text().splitlines()
+
+        self.assertEqual(["go=false", "cdc=false"],
+                         outputs("console/frontend/e2e/online/compose-public-origin.spec.js"))
+        self.assertEqual(["go=false", "cdc=true"], outputs("transfer/connect/test/SourceLeaseProbe.java"))
+        self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/testdata/config.json"))
+        self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/go.mod", remove=True))
+
     def test_python_runtime_inputs_and_full_events(self):
         def selected(paths, event="push", *, based_schedule=False):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
