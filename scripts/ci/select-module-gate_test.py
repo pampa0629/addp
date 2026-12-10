@@ -527,11 +527,12 @@ class SelectModuleGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / "github-output"
 
-            def select(environment, *, image_only=False):
+            def select(environment, *, image_only=False, book_only=False):
                 output.unlink(missing_ok=True)
-                force = str(environment["ADDP_CI_EVENT"] != "pull_request" and not image_only).lower()
+                force = str(environment["ADDP_CI_EVENT"] != "pull_request" and not image_only and not book_only).lower()
                 command = shell.replace(
-                    "${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' }}",
+                    "${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' "
+                    "&& steps.scope.outputs.platform_checks != 'book' }}",
                     force,
                 )
                 if image_only:
@@ -565,6 +566,12 @@ class SelectModuleGateTest(unittest.TestCase):
 
             image_change = self.push("scripts/ci/select-image-services.py")
             result = select(image_change, image_only=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(outputs, dict.fromkeys(keys, "false"))
+
+            book_change = self.push("docs/books/数据治理100问/tools/validate.py")
+            result = select(book_change, book_only=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs, dict.fromkeys(keys, "false"))
