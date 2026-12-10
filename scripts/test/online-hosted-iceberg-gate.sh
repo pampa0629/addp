@@ -87,6 +87,9 @@ if ! AWS_ACCESS_KEY_ID="$POLARIS_STORAGE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$POL
   # Report exception types only. Driver messages can contain storage configuration.
   python3 -c 'import re,sys; from pathlib import Path
 log = Path(sys.argv[1]).read_text(errors="replace")
+for line in log.splitlines():
+    if line in ("Fixture stage: write Iceberg samples", "Fixture stage: write independent Parquet samples"):
+        print(line)
 print("Fixture writer failed:", sorted(set(re.findall(r"\b[\w.]+(?:Exception|Error)\b", log)))[:20])' "$ADDP_ONLINE_SECRET_DIR/seed.log"
   exit 1
 fi
@@ -103,11 +106,13 @@ if [[ "$storage" == minio ]]; then
   compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |
     python3 -m scripts.test.iceberg-table-read-online inventory
 else
-  compose cp spark-master:/tmp/addp-parquet-inventory.json "$ADDP_ONLINE_SECRET_DIR/parquet-inventory.json"
   compose cp spark-master:/tmp/addp-parquet-scan/warehouse-neighbor/sales.parquet "$ADDP_ONLINE_SECRET_DIR/sales.parquet"
   curl --fail --silent --show-error --max-time 15 --aws-sigv4 'aws:amz:us-east-1:s3' \
     --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" --upload-file "$ADDP_ONLINE_SECRET_DIR/sales.parquet" \
     "$POLARIS_TEST_STORAGE_ENDPOINT/lake-fixture/warehouse-neighbor/sales.parquet" >/dev/null
+  curl --fail --silent --show-error --max-time 15 --aws-sigv4 'aws:amz:us-east-1:s3' \
+    --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" "$POLARIS_TEST_STORAGE_ENDPOINT/lake-fixture?list-type=2" |
+    python3 -m scripts.test.iceberg-table-read-online inventory
 fi
 # Save fixture-only controls in the run's private directory before discarding
 # the bootstrap identity from the platform startup environment.

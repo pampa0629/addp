@@ -213,6 +213,27 @@ class IcebergHostedTest(unittest.TestCase):
                             self.assertEqual(len(evidence["minio_data_items"]), 4)
                             self.assertEqual(evidence["objects"]["iceberg_data_files"], [warehouse_member])
 
+    def test_rustfs_inventory_uses_the_physical_data_shard_and_neighbor(self):
+        shard = "warehouse/science/observations/data/sample.parquet"
+        neighbor = runner.NEIGHBOR.removeprefix(f"{runner.BUCKET}/")
+        listing = f"""<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+          <IsTruncated>false</IsTruncated>
+          <Contents><Key>{shard}</Key><Size>1200</Size></Contents>
+          <Contents><Key>{neighbor}</Key><Size>440</Size></Contents>
+          <Contents><Key>warehouse/science/observations/metadata/v1.json</Key><Size>800</Size></Contents>
+        </ListBucketResult>"""
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "ADDP_ONLINE_SECRET_DIR": directory, "ADDP_ONLINE_ICEBERG_STORAGE": "rustfs"}):
+            runner.write("table.json", {"metadata": f"s3://{runner.BUCKET}/warehouse/science/observations/metadata/v1.json"})
+            with patch.object(sys, "stdin", io.StringIO(listing.replace("<IsTruncated>false", "<IsTruncated>true"))):
+                with self.assertRaisesRegex(RuntimeError, "RustFS fixture inventory was truncated"):
+                    runner.parquet_inventory()
+            with patch.object(sys, "stdin", io.StringIO(listing)):
+                runner.parquet_inventory()
+            self.assertEqual(runner.read("parquet-inventory.json"), {
+                "independent": [neighbor], "iceberg_data_files": [shard],
+            })
+
     def test_resolve_conflict_observes_original_read_before_explicit_revoke(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
             source = {"locator": "addp://engine/3/path/lake-fixture/warehouse/data/shard.parquet?type=object",

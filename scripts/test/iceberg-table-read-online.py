@@ -12,6 +12,7 @@ import sys
 import time
 import uuid
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+from xml.etree import ElementTree
 
 REG = import_module("scripts.test.online-engine-registration")
 API = import_module("scripts.test.security-transfer-protection-online")
@@ -193,16 +194,28 @@ def seed_parquet_append():
 
 
 def parquet_inventory():
-    objects = [json.loads(line) for line in sys.stdin]
-    check(all(entry["status"] == "success" for entry in objects), "MinIO object inventory failed")
+    if os.environ.get("ADDP_ONLINE_ICEBERG_STORAGE", "minio") == "rustfs":
+        listing = ElementTree.parse(sys.stdin).getroot()
+        check(listing.findtext("{*}IsTruncated") == "false", "RustFS fixture inventory was truncated")
+        objects = [{"key": entry.findtext("{*}Key"), "size": int(entry.findtext("{*}Size"))}
+                   for entry in listing.findall("{*}Contents")]
+        independent = {NEIGHBOR.removeprefix(f"{BUCKET}/")}
+        details = {}
+        expected = independent
+    else:
+        objects = [json.loads(line) for line in sys.stdin]
+        check(all(entry["status"] == "success" for entry in objects), "MinIO object inventory failed")
+        independent = SINGLE_FILES
+        details = {"dataset_parts": sorted(PARTS), "geoparquet": GEOPARQUET}
+        expected = independent | PARTS | {GEOPARQUET}
     parquet = {entry["key"] for entry in objects if entry["key"].endswith(".parquet") and entry["size"] > 0}
     table = read("table.json")
     data_prefix = table["metadata"].removeprefix(f"s3://{BUCKET}/").split("/metadata/")[0] + "/data/"
     ice_files = {key for key in parquet if key.startswith(data_prefix)}
-    check(bool(ice_files) and parquet == SINGLE_FILES | PARTS | ice_files | {GEOPARQUET},
+    check(len(ice_files) == 1 and parquet == expected | ice_files,
           f"unexpected physical Parquet inventory: {sorted(parquet)}")
-    write("parquet-inventory.json", {"independent": sorted(SINGLE_FILES), "dataset_parts": sorted(PARTS),
-                                      "iceberg_data_files": sorted(ice_files), "geoparquet": GEOPARQUET})
+    write("parquet-inventory.json", {"independent": sorted(independent), "iceberg_data_files": sorted(ice_files),
+                                      **details})
 
 
 def scan_parquet(admin, store, catalog, catalog_scan):
