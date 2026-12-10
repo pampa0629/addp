@@ -103,7 +103,8 @@ class ModuleGateTest(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", workflow))
         selection = jobs["platform-build-scope"]
         for job_id, output, producer, command in (
-            ("execution-online-ci-runner", "execution_online", "execution_online", '"Execution online CI runner"'),
+            ("execution-online-ci-runner", "execution_online", "execution_online",
+             '        run: python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner\n'),
             ("production-owner-registration", "production_owner", "production_owner", '"Production owner registration"'),
             ("common-python-tests", "common_python", "common_python", "--module common-python"),
             ("spark-workflow-tests", "spark_workflow", "spark_workflow", "--module engines"),
