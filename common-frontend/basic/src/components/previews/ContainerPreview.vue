@@ -54,6 +54,9 @@
             />
           </el-select>
         </template>
+        <div v-if="activeChild && $slots['child-actions']" class="child-actions">
+          <slot name="child-actions" :child="activeChild" />
+        </div>
       </div>
 
       <template v-if="activeChild">
@@ -430,6 +433,11 @@ const handlePageChange = (page) => {
   margin-bottom: 8px;
 }
 
+.child-actions {
+  display: flex;
+  margin-inline-start: auto;
+}
+
 .child-toolbar-label {
   color: var(--addp-text-secondary);
   font-size: 13px;
@@ -437,7 +445,8 @@ const handlePageChange = (page) => {
 }
 
 .child-select {
-  width: min(360px, 100%);
+  flex: 0 1 360px;
+  min-width: 8rem;
 }
 
 .ref-select {

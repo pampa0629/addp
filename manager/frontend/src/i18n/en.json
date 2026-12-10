@@ -1,5 +1,15 @@
 {
   "manager": {
+    "netcdfGlobe": {
+      "blueRed": "Blue–white–red",
+      "violetOrange": "Violet–white–orange",
+      "range": "Colour scale",
+      "depthScale": "Radial depth scale",
+      "sections": "Meridian and parallel sections",
+      "resetCamera": "Reset camera",
+      "latitudeSection": "Fixed-latitude section",
+      "longitudeSection": "Fixed-longitude section"
+    },
     "executionResult": {
       "title": "Derived task result",
       "total": "Total",
