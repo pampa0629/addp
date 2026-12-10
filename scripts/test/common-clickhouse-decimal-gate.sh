@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # common-clickhouse-decimal-gate.sh - Verify ClickHouse typed writes, guarded reads and Manager preview on a disposable database.
 # ADDP_T2_HOSTED_ONLY=clickhouse
+# ADDP_T2_INPUT_FILES=common/engine/plugins/clickhouse/ common/engine/plugin/ common/engine/registry/ common/datatype/ common/dataitem/ common/dataprotection/ common/client/ common/models/ common/format/plugins/nativebinary/ common/middleware/i18n/ common/go.mod common/go.sum go.work go.work.sum manager/backend/internal/api/explorer_handler.go manager/backend/internal/api/grid_slice.go manager/backend/internal/api/preview_clickhouse_binary_integration_test.go manager/backend/internal/preview/ manager/backend/internal/protection/ manager/backend/go.mod manager/backend/go.sum
 
 set -euo pipefail
 

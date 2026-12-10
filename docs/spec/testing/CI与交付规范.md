@@ -24,9 +24,13 @@ main 镜像选路核对已在 Runner 上执行的同 workflow 主线祖先作业
 
 纯产品镜像 CI 变更先核对工作流非镜像部分是否等价。仅修改镜像选路、产品镜像作业或约定的选路接入和配套登记时，PR 与前序提交确为祖先的 main 推送共用镜像专项范围，只执行直接镜像验证、平台预检和工作流选择与登记。PR 比较合成提交与其基线，main 推送比较事件给出的前序提交与本次提交。镜像构建仍按各事件的实际输入和累计验证基线选路。混合输入、非镜像工作流变更、定时、手工和发布标签沿原范围选择。GitHub 必需状态通过原工作流按实际适用性报告。
 
-Platform 工作流变更按镜像实际消费的配置选路。产品构建作业、工作流公共配置、选路作业的共享准备、镜像输出或其生成步骤发生变化时，验证全部受支持镜像。其余变更按同一差异中的镜像输入选路。根 Makefile 仅修改 `test-platform-preflight`、`test-platform-checks`、`test-python-ci-registration` 的普通测试命令，且现有镜像入口仍使用独立命令时，由平台测试验证。目标声明、依赖、共享设置、其他 Makefile 差异或无法确认的语法仍触发镜像验证。同一差异中的其他镜像输入继续独立选路。生产归属登记命令 `common/authorization/cmd/manifest/` 使用原命令门禁和 Go 覆盖。
+Platform 工作流变更按镜像实际消费的配置选路。产品构建作业、工作流公共配置、选路作业的共享准备、镜像输出或其生成步骤发生变化时，验证全部受支持镜像。其余变更按同一差异中的镜像输入选路。根 Makefile 的平台普通测试命令，以及可归属到单一测试目标的命令和专用参数，按实际调用路径选择。目标声明、依赖、共享设置及无法确认归属的语法仍触发镜像验证。同一差异中的其他镜像输入继续独立选路。生产归属登记命令 `common/authorization/cmd/manifest/` 使用原命令门禁和 Go 覆盖。
 
 普通 PR 按三层选择。触发条件和覆盖周期独立、输入范围明确的工作流可用 `on.pull_request.paths` 限定入口。承载必需状态的入口保留触发，在现有选择作业中按合成树差异、测试实际编译或读取的输入生成布尔值或矩阵。可选作业用 `jobs.<id>.if` 接收结果，矩阵只展开命中的模块或用例。步骤级 `if` 用于已选作业内部。调整选路时，用完整混合改动回放，并用真实依赖命中的正例验证覆盖。实际收益按 Runner 分配、排队和合并关键路径核对。
+
+根 Makefile 中已登记的独立测试命令及其专用参数按实际调用目标选路。平台预检继续校验 Makefile 与门禁登记。共享变量、依赖声明及无法确定归属的语法沿原有覆盖。同一差异中其他文件逐项判断。该规则同时适用于 PR、主线推送和具备成功基线的定时选路。
+
+Go workspace 按跟踪的 Go 模块及其测试输入选择。CDC JVM 验证按实际 Java 与 Go 输入独立决定，在同一作业内按适用范围执行。Execution online 按其确定性 Make 入口、源码与夹具选择。仅归属某个 Online 浏览器验收的 spec 由其实际入口和平台 Online 登记验证。Kafka、ClickHouse 与 Oracle 的 Release/T2 作业按各自登记的运行输入、Make 入口和工作流配置选择。
 
 Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common 运行时 Go 输入、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具申请 Runner。Release/T2 YAML 差异只计入 Service 作业、自身与共享选择配置及工作流公共配置的变化。Service、Console 的纯前端改动沿现有前端门禁验证。全量手工和首次无定时基线时保留 Service 实库。
 
@@ -76,7 +80,7 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workfl
 
 ### 作业预算与聚合复用
 
-常规夜间 CI 由 Platform CI 和 Release and T2 gates 各自于北京时间 01:17 从默认分支 `main` 自然触发。各作业使用本次事件的 `github.sha`，巡检以每个 Run 的 `head_sha` 和实际步骤为准。GitHub 可能延迟触发，各工作流之间如遇主线前进，分别记录各自的提交。Platform 定时运行平台一致性、Go 与前端，产品构建按已通过的累计镜像基线计算影响，只验证选中的镜像。Release/T2 定时从最近一次成功的同工作流自然定时主线祖先累计差异，按与 push 相同的门禁输入选择实库与 CLI。失败或取消的定时轮次不推进基线，无成功基线时运行全量以建立基线。Online T4 在北京时间 00:07 独立调度。签名发布、官方介质认证、手工容量和 MySQL Hosted 验收按各自原入口，MinIO 固定源构建缓存按 Infra 输入触发。
+常规夜间 CI 由 Platform CI 和 Release and T2 gates 各自于北京时间 01:17 从默认分支 `main` 自然触发。各作业使用本次事件的 `github.sha`，巡检以每个 Run 的 `head_sha` 和实际步骤为准。GitHub 可能延迟触发，各工作流之间如遇主线前进，分别记录各自的提交。Platform 定时运行平台一致性。前端、Go workspace、Execution online 和 Python Runtime 从最近一次成功的 Platform 自然定时主线祖先累计差异，按与 push 相同的输入选路。产品构建沿独立的累计镜像验证基线选路。Release/T2 定时从最近一次成功的同工作流自然定时主线祖先累计差异，按与 push 相同的门禁输入选择实库与 CLI。失败或取消的定时轮次不推进基线，无成功基线时运行全量以建立基线。Online T4 在北京时间 00:07 独立调度。签名发布、官方介质认证、手工容量和 MySQL Hosted 验收按各自原入口，MinIO 固定源构建缓存按 Infra 输入触发。
 
 <a id="frontend-deterministic-job-budget"></a>
 

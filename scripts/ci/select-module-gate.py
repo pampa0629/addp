@@ -75,12 +75,14 @@ def push_or_parent_base(
     return f"{head}^" if parent.returncode == 0 else None
 
 
-def release_schedule_base(repository: Path, environment: dict[str, str]) -> str:
+def release_schedule_base(
+    repository: Path, environment: dict[str, str], workflow: str = "release-and-t2-gates.yml",
+) -> str:
     head = required_environment(environment, "ADDP_CI_HEAD")
     repository_name = required_environment(environment, "GITHUB_REPOSITORY")
     current_run = required_environment(environment, "GITHUB_RUN_ID")
     endpoint = (
-        f"repos/{repository_name}/actions/workflows/release-and-t2-gates.yml/runs"
+        f"repos/{repository_name}/actions/workflows/{workflow}/runs"
         "?branch=main&event=schedule&status=success&per_page=100"
     )
     runs = json.loads(subprocess.check_output(["gh", "api", endpoint], text=True, timeout=20))["workflow_runs"]
@@ -439,6 +441,11 @@ def select_module(
     if base is None:
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
+    if "Makefile" in files and (frontend or t2_gate):
+        make_changes = changed_gate.scoped_make_changes(repository, base, head)
+        target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
+        if make_changes and not changed_gate.make_targets_read_changes(repository, (target,), make_changes):
+            files.remove("Makefile")
     backend_selection = environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
     if backend_selection:
         files = [path for path in files if path not in changed_gate.REGISTRATION_ONLY_FILES]
@@ -511,6 +518,7 @@ def parse_args() -> argparse.Namespace:
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--module")
     operation.add_argument("--release-schedule-base", action="store_true")
+    operation.add_argument("--platform-schedule-base", action="store_true")
     operation.add_argument("--release-workflow-job", nargs=3, metavar=("JOB", "BASE", "HEAD"))
     parser.add_argument("--t2-gate", help="include the inputs declared by this T2 gate")
     parser.add_argument("--frontend", action="store_true", help="select inputs consumed by the frontend gate")
@@ -530,8 +538,9 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
-        if args.release_schedule_base:
-            print(release_schedule_base(repository, dict(os.environ)))
+        if args.release_schedule_base or args.platform_schedule_base:
+            workflow = "platform-ci.yml" if args.platform_schedule_base else "release-and-t2-gates.yml"
+            print(release_schedule_base(repository, dict(os.environ), workflow))
             return 0
         if args.release_workflow_job:
             job, base, head = args.release_workflow_job

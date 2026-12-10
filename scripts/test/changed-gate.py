@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -103,6 +104,76 @@ def pull_request_base(repository: Path, head: str, environment: dict[str, str]) 
     if not base:
         raise MODULE_GATE.ModuleGateError("ADDP_CI_PR_BASE is required for pull requests")
     return base
+
+
+TEST_RECIPE = re.compile(
+    r"(?m)(?<!\\\n)^(test-[a-z0-9-]+):[ \t]*(?:#[^\n]*)?\n"
+    r"\t@bash scripts/test/[a-z0-9-]+-gate\.sh(?: \$\(([A-Z][A-Z0-9_]*_TEST_ARGS)\))?\n"
+)
+
+
+@lru_cache(maxsize=32)
+def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str]:
+    """Identify edits confined to existing, standalone test shell entry points."""
+    ancestor = subprocess.check_output(
+        ["git", "merge-base", base, head], cwd=repository, text=True,
+    ).strip()
+    mode_changes = subprocess.check_output(
+        ["git", "diff", "--summary", ancestor, head, "--", "Makefile"], cwd=repository,
+    )
+    if mode_changes:
+        return frozenset()
+    before, after = (
+        subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository, text=True)
+        for rev in (ancestor, head)
+    )
+
+    def normalize(source: str) -> tuple[str, dict[str, tuple[str, str]]]:
+        recipes = {}
+        spans = []
+        for recipe in TEST_RECIPE.finditer(source):
+            target, variable = recipe.groups()
+            if source[recipe.end():].startswith("\t") or len(re.findall(
+                rf"(?m)^(?!\t)[^:\n]*\b{re.escape(target)}\s*:", source,
+            )) != 1:
+                continue
+            setting = None
+            if variable:
+                settings = list(re.finditer(rf"(?m)^{variable} \?=[ \t]*\n", source))
+                if len(settings) != 1 or source.count(variable) != 2:
+                    continue
+                setting = settings[0]
+                spans.append((*setting.span(), ""))
+            recipes[target] = (recipe[0], setting[0] if setting else "")
+            spans.append((*recipe.span(), recipe[0].splitlines(keepends=True)[0]))
+        for start, stop, replacement in sorted(spans, reverse=True):
+            source = source[:start] + replacement + source[stop:]
+        return source, recipes
+
+    before_text, before_recipes = normalize(before)
+    after_text, after_recipes = normalize(after)
+    if before_text != after_text or before_recipes.keys() != after_recipes.keys():
+        return frozenset()
+    return frozenset(target for target, recipe in before_recipes.items() if after_recipes[target] != recipe)
+
+
+def make_targets_read_changes(repository: Path, targets: tuple[str, ...], changes: frozenset[str]) -> bool:
+    source = (repository / "Makefile").read_text()
+    pending = list(targets)
+    seen = set()
+    while pending:
+        target = pending.pop()
+        if target in changes:
+            return True
+        if target in seen:
+            continue
+        seen.add(target)
+        for definition in re.finditer(
+            rf"(?m)^{re.escape(target)}:([^\n]*)\n((?:\t[^\n]*\n)*)", source,
+        ):
+            references = definition[1].split("#", 1)[0] + "\n" + definition[2]
+            pending.extend(re.findall(r"\btest-[a-z0-9-]+\b", references))
+    return False
 
 
 def documentation_only(files: list[str]) -> bool:
@@ -359,14 +430,74 @@ def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) ->
         "manager/backend/cmd/server/main.go", "scripts/dev/raster-mosaic-runtime.sh",
         "scripts/dev/gdal-env.sh", "scripts/dev/gdal-arrow.py", "scripts/dev/lifecycle-lock.sh",
     )
+    make_changes = scoped_make_changes(repository, base, environment["ADDP_CI_HEAD"]) if "Makefile" in files else frozenset()
+    native_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native"}
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for runtime, inputs in runtime_inputs.items():
+            targets = (f"test-{runtime}",)
+            if runtime in native_targets:
+                targets += (native_targets[runtime],)
             patterns = (*shared, *inputs)
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
+            if make_changes and not make_targets_read_changes(repository, targets, make_changes):
+                matches = [path for path in matches if path != "Makefile"]
             selected = bool(matches) or not base
             print(f"{runtime}: {', '.join(matches) if matches else ('full run' if not base else 'skipped')}")
             print(f"{runtime.replace('-', '_')}={str(selected).lower()}", file=output)
+
+
+def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
+    event = environment["ADDP_CI_EVENT"]
+    head = environment["ADDP_CI_HEAD"]
+    base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
+    files = changed_files_between(repository, base, head) if base else []
+    modules = set()
+    if files:
+        for revision in (base, head):
+            paths = git_paths(repository, ["ls-tree", "-r", "-z", "--name-only", revision])
+            modules.update(path.removesuffix("go.mod") for path in paths if Path(path).name == "go.mod")
+    make_changes = scoped_make_changes(repository, base, head) if "Makefile" in files else frozenset()
+    controls = (
+        ".github/workflows/platform-ci.yml", ".github/actions/ci-gate-summary/",
+        "scripts/test/changed-gate.py", "go.work", "go.work.sum",
+    )
+    go_inputs = (
+        # Go tests also read shared fixtures and configuration outside their module.
+        "scripts/test/fixtures/", "business/fixtures/", "scripts/dev/", "scripts/infra/", "nginx/", "docs/spec/",
+    )
+    cdc_inputs = (
+        "transfer/connect/src/io/addp/cdc/", "transfer/connect/test/SourceLeaseProbe.java",
+        "system/backend/internal/api/cdc_source_", "common/client/system_cdc_source.go",
+        "system/backend/go.mod", "system/backend/go.sum", "common/go.mod", "common/go.sum",
+    )
+    choices = {
+        "go": ("test-go", (*sorted(modules), *go_inputs)),
+        "cdc": ("test-transfer-cdc-source-guard", cdc_inputs),
+    }
+    with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        for key, (target, inputs) in choices.items():
+            matches = [path for path in files if path.startswith((*controls, *inputs))]
+            if key == "go" and not matches:
+                # Standard Go fixtures also reference repo scripts by name.
+                scripts = [path for path in files if path.startswith("scripts/test/")]
+                if scripts:
+                    args = [argument for path in scripts for argument in ("-e", Path(path).name)]
+                    reads = subprocess.run(
+                        ["git", "grep", "-lF", *args, base, head, "--", "*_test.go"],
+                        cwd=repository, capture_output=True, text=True,
+                    )
+                    if reads.returncode not in {0, 1}:
+                        raise subprocess.CalledProcessError(reads.returncode, reads.args, stderr=reads.stderr)
+                    if reads.stdout:
+                        matches.extend(scripts)
+            if "Makefile" in files and (
+                not make_changes or make_targets_read_changes(repository, (target,), make_changes)
+            ):
+                matches.append("Makefile")
+            selected = not base or bool(matches)
+            print(f"Go workspace {key}: {', '.join(matches) if matches else ('full run' if selected else 'skipped')}")
+            print(f"{key}={str(selected).lower()}", file=output)
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
@@ -615,6 +746,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true")
     ci = parser.add_mutually_exclusive_group()
     ci.add_argument("--python-runtime-jobs", action="store_true")
+    ci.add_argument("--go-workspace", action="store_true")
     ci.add_argument("--platform-ci", action="store_true")
     ci.add_argument("--ci-pr-base", action="store_true")
     ci.add_argument("--ci-release-paths", nargs=2, metavar=("BASE", "HEAD"))
@@ -627,6 +759,9 @@ def main() -> int:
     try:
         if args.python_runtime_jobs:
             select_python_runtime_jobs(repository, dict(os.environ))
+            return 0
+        if args.go_workspace:
+            select_go_workspace(repository, dict(os.environ))
             return 0
         if args.ci_pr_base:
             head = os.environ.get("ADDP_CI_HEAD", "")

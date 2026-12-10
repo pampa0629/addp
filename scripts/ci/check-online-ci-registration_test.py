@@ -4806,24 +4806,12 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 with self.assertRaises(CHECK.RegistrationError):
                     CHECK.validate_execution_runner_ci(self.repository)
 
-    def test_execution_runner_rejects_each_missing_selection_input(self):
-        import fnmatch
-        import shlex
-        from unittest.mock import patch
-        step = re.search(r"(?ms)^      - name: Select execution online CI runner\n.*?(?=^      - name:|\Z)", self.original)[0]
-        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", step)[1]
-        patterns = shlex.split(selector.replace("\\\n", ""))[3:]
-        actual_inputs = CHECK.execution_runner_ci_inputs(self.source)
-        for pattern in patterns:
-            with self.subTest(pattern=pattern):
-                self.assertTrue(any(fnmatch.fnmatchcase(path, pattern) for path in actual_inputs))
-                self.workflow.write_text(self.original.replace("'" + pattern + "'", "'unrelated/*'"))
-                with patch.object(CHECK, "execution_runner_ci_inputs", return_value=actual_inputs):
-                    with self.assertRaises(CHECK.RegistrationError):
-                        CHECK.validate_execution_runner_ci(self.repository)
-        self.workflow.write_text(self.original)
+    def test_execution_runner_retains_the_focused_selector(self):
+        self.workflow.write_text(self.original.replace("--select-execution-runner", ""))
+        with self.assertRaisesRegex(CHECK.RegistrationError, "canonical input inventory"):
+            CHECK.validate_execution_runner_ci(self.repository)
 
-    def test_execution_runner_rejects_new_source_dependency_outside_selection(self):
+    def test_execution_inventory_discovers_new_source_dependencies(self):
         dependency = self.repository / "new-owner/runner-source.py"
         dependency.parent.mkdir()
         dependency.write_text("# newly consumed source\n")
@@ -4839,8 +4827,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                               ("import importlib\nimportlib.import_module('future_owner.source')\n", "future_owner/source.py")):
             with self.subTest(code=code):
                 test.write_text(code)
-                with self.assertRaisesRegex(CHECK.RegistrationError, missing):
-                    CHECK.validate_execution_runner_ci(self.repository)
+                self.assertIn(missing, CHECK.execution_runner_ci_inputs(self.repository))
 
     def test_execution_input_parsing_reuses_identical_source_and_resolves_each_location(self):
         from unittest.mock import patch
@@ -4873,12 +4860,16 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         import subprocess
         step = re.search(r"(?ms)^      - name: Select execution online CI runner\n.*?(?=^      - name:|\Z)", self.original)
         self.assertIsNotNone(step)
-        selector = re.search(r"(?m)^        run: \|\n((?:          .*\n)+)", step[0])[1]
-        arguments = shlex.split(selector.replace("\\\n", ""))
+        selector = re.search(r"(?m)^        run: (.+)$", step[0])[1]
+        arguments = shlex.split(selector)
         script = self.source / arguments[1]
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=CI test", "-c", "user.email=ci@example.invalid", *args], cwd=self.repository, text=True).strip()
         git("init", "-q", "-b", "main")
+        (self.repository / "Makefile").write_text(
+            "test-execution-online-ci-runner:\n"
+            "\t@python3 scripts/test/cleanup-native-effects-online.py\n"
+            "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
         for relative in ("Makefile", ".node-version", ".github/actions/ci-gate-summary/action.yml",
@@ -4899,7 +4890,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         code_sha = git("rev-parse", "HEAD")
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
-        for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md"):
+        for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md",
+                         "console/frontend/e2e/online/compose-public-origin.spec.js",
+                         "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
             doc = self.repository / relative
             doc.parent.mkdir(parents=True, exist_ok=True); doc.write_text("unrelated documentation\n")
@@ -4915,7 +4908,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 env.pop("GITHUB_REF", None)  # These fixtures compare direct commits, not the enclosing CI merge ref.
                 env.update(ADDP_CI_EVENT=event, ADDP_CI_BEFORE=before, ADDP_CI_HEAD=head,
                            ADDP_CI_PR_BASE=before, GITHUB_OUTPUT=str(output))
-                result = subprocess.run(["bash", str(script), *arguments[2:]], cwd=self.repository,
+                result = subprocess.run([arguments[0], str(script), *arguments[2:]], cwd=self.repository,
                                         env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(output.read_text().strip(), "run=" + str(selected).lower())
