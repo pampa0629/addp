@@ -5,7 +5,7 @@
 | 现场情况 | 处理方式 | 验收证据 |
 | --- | --- | --- |
 | 现场还没有 Catalog | 可以部署仓库内的 Business 参考实例，再到 System 登记 REST 地址和 warehouse。已有兼容实例可直接登记 | 隔离 Apache Polaris、PostgreSQL 和 MinIO 已验证创建表、重启后再次读取 |
-| 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | NFS 直接作为 Iceberg warehouse 未接入。MinIO 完整部署已验收，RustFS 单表临时凭据通过隔离验证，S3 尚待实机联验 |
+| 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | MinIO 和 RustFS 均通过逻辑表读取与撤权的完整部署联验。RustFS 另有[单表临时凭据隔离验证](#rustfs-单表临时凭据)。S3 尚待实机联验，NFS 直接作为 Iceberg warehouse 未接入 |
 | 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描。Hosted 实测两个独立文件和一个分区表共登记三个 DataItem |
 | warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
 | 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
@@ -37,7 +37,7 @@
 
 2026-12-10 使用仓库固定的 Apache Polaris 1.9.1 和 RustFS 1.0.5 在本机独占容器中通过 `make test-common-iceberg-rest COMMON_ICEBERG_REST_TEST_ARGS=--rustfs-read-lease`。Polaris 指向 RustFS 的内部 S3 端点，夹具客户端使用临时映射的回环端口。Catalog 重启后，`science.observations` 的 UUID 和元数据路径保持一致。
 
-只读 Catalog 身份只能发现获准的表。ADDP 客户端取得与该表位置一致的会话凭据，有效期大于零且最长一小时，用它从 RustFS 读回该表的 Iceberg 元数据并核对 UUID。用同一凭据读取相邻表的元数据返回 HTTP 403，向本表路径写入也返回 HTTP 403。独占容器、卷和网络清理后均无残留。该用例使用空表，验证范围为 Catalog 与对象存储之间的权限边界。RustFS 下的 Meta 扫描、System 精确 Grant、Manager 预览和 Develop 双引擎内容读取仍待完整部署联验。
+只读 Catalog 身份只能发现获准的表。ADDP 客户端取得与该表位置一致的会话凭据，有效期大于零且最长一小时，用它从 RustFS 读回该表的 Iceberg 元数据并核对 UUID。用同一凭据读取相邻表的元数据返回 HTTP 403，向本表路径写入也返回 HTTP 403。独占容器、卷和网络清理后均无残留。该用例使用空表，验证范围为 Catalog 与对象存储之间的权限边界。实际数据的 Meta 扫描、System 精确 Grant、Manager 预览和 Develop 双引擎查询见[完整部署回执](#rustfs-完整部署读取与撤权)。
 
 端点配置见 [Apache Polaris RustFS 示例](https://polaris.apache.org/guides/rustfs/)。
 
@@ -54,6 +54,20 @@
 | Develop 选择 Spark | 返回相同的 41 个站点值，执行 `b984036c-7b1d-45ba-9e9f-17208a454898`，独占集群应用 `app-20261203041424-0000` 已完成 | 新执行 `42aa8741-3314-4594-8d0c-9036a228ca69` 因 `permission_denied` 失败，无结果行 |
 
 Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状态为 `failed`，诊断阶段为 `authorization`。浏览器末次核对仍为原用户和原租户。Hosted 汇总为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。同一夹具版本的[独占协议与双引擎门禁](https://github.com/pampa0629/addp/actions/runs/47020141089/job/143967198787)也已通过。
+
+#### RustFS 完整部署读取与撤权
+
+**验收通过。** 手工场景 `iceberg-rustfs-table-read` 复用现有 Iceberg 浏览器用例的预览、双引擎查询和撤权断言。[Hosted 48514210938](https://github.com/pampa0629/addp/actions/runs/48514210938/job/149039948547) 固定在 `c4b78a56a7cb1178a12b1ada7bc420c255074df7`，使用独占 Polaris 1.9.1 和 RustFS 1.0.5。管理员在 Console 的 System 页面选择 `IcebergRustFS`，登记 Catalog 并绑定 `lake-fixture/warehouse`，Gateway 返回 HTTP 201。
+
+Meta 扫描 `99a9e8b7-9e05-424c-aae8-5cdd453dda1c` 登记 `science.observations`，DataItem ID 为 `1`，表 UUID 为 `f7a1500c-0639-4ebc-8b0a-9a868ebe4b12`。System 对该 DataItem 签发精确 `read` Grant `d0bbfa24-294d-4217-ab00-33cd8bcfcd4a`。同一普通用户通过 Console 和 Gateway 完成以下操作。
+
+| 页面与操作 | 有 Grant 时 | 撤销同一 Grant 后 |
+| --- | --- | --- |
+| Manager 预览 | HTTP 200，首屏 20 行，取得下一页游标 | 原游标下一页返回 HTTP 403，无数据 |
+| Develop 选择 DuckDB | 读回全部 41 个预期站点值 | 新执行 `7e6e28bc-0874-428d-80a3-91b0a79525ce` 因 `permission_denied` 失败，无结果行 |
+| Develop 选择 Spark | 读回相同的 41 行，实际应用 `app-20261210095656-0000` 完成 | 新执行 `92017381-4c11-40f3-b4b5-ce738a83209c` 因 `permission_denied` 失败，无结果行 |
+
+System 撤权后的当前源授权裁决返回 HTTP 403。Develop 的两个 HTTP 200 响应回报执行失败，拒绝发生在授权阶段。作业清理通过，Infra 零残留。RustFS 场景覆盖专用 warehouse 的逻辑表读取与撤权，已有物理 Grant 的接入冲突和修改已登记绑定仍待 RustFS 联验。[原始回执](https://github.com/pampa0629/addp/actions/runs/48514210938/artifacts/16392480260)
 
 #### 同名表重建与旧快照过期联验
 

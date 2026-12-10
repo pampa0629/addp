@@ -69,8 +69,8 @@ async function bindWarehouse(browser, dir) {
       hasText: /^(底层存储引擎|Storage engine)$/
     }).locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " el-form-item ")][1]')
     await storage.locator('.el-select').click()
-    await body.getByRole('option', { name: 'IcebergMinIO', exact: true }).click()
-    console.log('Warehouse administrator selected IcebergMinIO')
+    await body.getByRole('option', { name: draft.store_name, exact: true }).click()
+    console.log('Warehouse administrator selected ' + draft.store_name)
 
     async function save() {
       const posted = page.waitForResponse(r => path(r) === '/api/v1/system/engines' && r.request().method() === 'POST')
@@ -80,22 +80,29 @@ async function bindWarehouse(browser, dir) {
       expect(reply.request().postDataJSON().connection_info.storage_engine_id).toBe(draft.store)
       return reply
     }
-    const conflict = await save()
-    expect(conflict.status()).toBe(409)
-    const { error } = await conflict.json()
-    expect(error).toContain(draft.source.name)
-    await expect(body.locator('.el-message--error')).toContainText(draft.source.name)
-    console.log('System rejected the initial binding with the exact physical path')
-    fixtureCommand(dir, 'resolve-conflict')
+    let conflictHTTP
+    if (draft.storage_provider === 'minio') {
+      const conflict = await save()
+      expect(conflict.status()).toBe(409)
+      const { error } = await conflict.json()
+      expect(error).toContain(draft.source.name)
+      await expect(body.locator('.el-message--error')).toContainText(draft.source.name)
+      console.log('System rejected the initial binding with the exact physical path')
+      fixtureCommand(dir, 'resolve-conflict')
+      conflictHTTP = conflict.status()
+    }
     const created = await save()
     expect(created.status()).toBe(201)
-    console.log('System created the Catalog after explicit revocation')
+    console.log('System registered the Iceberg Catalog on ' + draft.storage_provider)
     const engine = await created.json()
     expect(engine.id).toBeGreaterThan(0)
     await expect(dialog).toBeHidden()
     fixtureCommand(dir, 'complete-binding', String(engine.id))
     const transition = JSON.parse(readFileSync(resolve(dir, 'binding-transition.json')))
     expect(transition.catalog_engine).toBe(engine.id)
+    const registration = { ...transition, registration_http: created.status() }
+    if (draft.storage_provider === 'rustfs') return registration
+
     const enginePath = '/api/v1/system/engines/' + engine.id
     const binding = async () => {
       const reply = await context.request.get(process.env.GATEWAY_URL + enginePath, {
@@ -135,7 +142,7 @@ async function bindWarehouse(browser, dir) {
     const target = JSON.parse(readFileSync(resolve(dir, 'edit-conflict-target.json')))
     console.log('System rejected the Warehouse edit, retained the original binding and kept the target Grant effective')
     return {
-      ...transition, conflict_http: conflict.status(), registration_http: created.status(),
+      ...registration, conflict_http: conflictHTTP,
       edit_conflict: {
         update_http: rejected.status(), conflict_path: draft.source.neighbor_name, original_binding: original,
         saved_binding_unchanged: true, ...target
@@ -597,7 +604,7 @@ async function observeGeoParquetTicket(page, api, dir) {
   }
 }
 
-test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权', async ({ browser, page, context }) => {
+test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读取', async ({ browser, page, context }) => {
   test.setTimeout(900000)
   const dir = process.env.ADDP_ONLINE_SECRET_DIR
   const warehouseBinding = await bindWarehouse(browser, dir)
@@ -618,10 +625,12 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     expect(new Set(rows.rows.map(r => r.station)).size).toBe(20)
     for (const row of rows.rows) expect(expectedRows).toContain(row.station)
     await expect(frame(page).getByRole('cell', { name: rows.rows[0].station, exact: true })).toBeVisible()
-    Object.assign(warehouseBinding.edit_conflict, {
-      original_preview_http: first.status(), original_preview_rows: rows.rows.length, result: 'passed'
-    })
-    writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding }, null, 2))
+    if (warehouseBinding.storage_provider === 'minio') {
+      Object.assign(warehouseBinding.edit_conflict, {
+        original_preview_http: first.status(), original_preview_rows: rows.rows.length, result: 'passed'
+      })
+      writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding }, null, 2))
+    }
     const cursor = rows.next_page_cursor
     expect(typeof cursor === 'string' && cursor.length > 0).toBe(true)
     const duck = await context.newPage()
@@ -633,6 +642,8 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     await openQuery(spark, 'IcebergSpark', sparkSQL)
     const sparkRead = await query(spark, sample.cluster, sparkSQL, true)
     fixtureCommand(dir, 'revoke')
+    const revocation = JSON.parse(readFileSync(resolve(dir, 'table-revocation.json')))
+    expect(revocation).toEqual({ system_after_revoke_http: 403 })
     const next = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' && new URL(r.url()).searchParams.get('page') === '2')
     await frame(page).getByRole('button', { name: /下一页|Next page/i }).click()
     const denied = await next
@@ -644,15 +655,19 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     const current = await json(await api.get('/api/v1/system/auth/context'), 'ordinary user still signed in')
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)
-    const geoParquetTicket = await observeGeoParquetTicket(page, api, dir)
-    const dataset = await observeParquetDataset(page, api, dir)
     const receipt = {
-      geoparquet_ticket: geoParquetTicket, parquet_dataset: dataset, warehouse_binding: warehouseBinding,
-      commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
-      duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant, grant_revoked: true, next_page_http: 403,
-      duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied
+      result: 'passed', warehouse_binding: warehouseBinding,
+      commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_http: first.status(),
+      first_page_rows: rows.rows.length, item_id: sample.item_id, item_fingerprint: sample.item_fingerprint,
+      grant_boundary_hash: sample.boundary_hash, duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant,
+      grant_revoked: true, next_page_http: denied.status(), same_cursor: true,
+      duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied, ...revocation
     }
     writeFileSync(evidence, JSON.stringify(receipt, null, 2))
+    if (warehouseBinding.storage_provider === 'rustfs') return
+
+    receipt.geoparquet_ticket = await observeGeoParquetTicket(page, api, dir)
+    receipt.parquet_dataset = await observeParquetDataset(page, api, dir)
     const checkpoint = lifecycle => writeFileSync(evidence, JSON.stringify({ ...receipt, snapshot_lifecycle: lifecycle }, null, 2))
     checkpoint(await observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint))
   } finally { await api.dispose() }
