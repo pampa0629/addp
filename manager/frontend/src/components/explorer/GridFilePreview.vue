@@ -3,11 +3,13 @@
   <GridContainerPreview v-if="!netcdfVersion || stateReady" :key="locator + netcdfVersion"
     :source-version="netcdfVersion" :view-state="viewState" :alternate-child="globeChild"
     :variables="variables" :load-slice="readSlice" @view-state-change="saveGrid">
-    <template #message-preview="{ child }">
-      <el-button v-if="netcdfVersion && child.native?.preview?.view === 'mantle_sections'"
+    <template v-if="netcdfVersion" #variable-actions="{ child }">
+      <el-button v-if="child.native?.preview?.view === 'mantle_sections'" size="small"
         @click="toggleGlobe(child.name)">
         {{ $t(globeChild === child.name ? 'gridPreview.openTable' : 'gridPreview.globe') }}
       </el-button>
+    </template>
+    <template #message-preview="{ child }">
       <GRIBFieldMap
         v-if="gribSourceVersion && isGRIBMapProfile(child.native?.map_profile)"
         :key="`${locator}:${gribSourceVersion}:${child.name}`"
@@ -16,8 +18,8 @@
     </template>
     <template #alternate-preview="{ child }">
       <NetCDFGlobePreview :key="child.name" :variable="child.native" :load-slice="readSlice"
-        :initial-layer="savedGlobe?.variable === child.name ? savedGlobe.layer : 0"
-        @layer-change="saveGlobe(child.name, $event, true)" />
+        :initial-view="savedGlobe?.variable === child.name ? savedGlobe : undefined"
+        @change-view="saveGlobe(child.name, $event, true)" />
     </template>
     <template #spatial="{ spatial }">
       <GeoJsonPreview :data="footprintPreview(spatial)" />
@@ -50,12 +52,12 @@ watch([() => props.locator, netcdfVersion, () => props.stateReady], () => {
 function toggleGlobe(variable) {
   const open = globeChild.value !== variable
   globeChild.value = open ? variable : ''
-  saveGlobe(variable, savedGlobe.value?.variable === variable ? savedGlobe.value.layer : 0, open)
+  saveGlobe(variable, savedGlobe.value?.variable === variable ? savedGlobe.value : { layer: 0 }, open)
 }
-function saveGlobe(variable, layer, open) {
+function saveGlobe(variable, settings, open) {
   emit('view-state-change', {
     ...props.viewState,
-    globe: { source_version: netcdfVersion.value, variable, layer, open }
+    globe: { ...settings, source_version: netcdfVersion.value, variable, open }
   })
 }
 function saveGrid(grid) {

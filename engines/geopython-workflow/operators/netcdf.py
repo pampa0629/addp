@@ -365,8 +365,9 @@ def read_slice(access_plan, source_version, selection):
             coordinates = _preview_profiles(group, variables)
             profile = matches[0].get("preview", {})
             roles = profile.get("axis_roles", [])
-            if profile.get("view") != "mantle_sections" or [roles[row], roles[col]] != ["latitude", "longitude"]:
-                raise SliceSelectionError("NetCDF globe sampling requires a verified mantle latitude/longitude slice")
+            section_axes = (("latitude", "longitude"), ("depth", "longitude"), ("depth", "latitude"))
+            if profile.get("view") != "mantle_sections" or (roles[row], roles[col]) not in section_axes:
+                raise SliceSelectionError("NetCDF globe sampling requires a verified mantle section")
             requested = selection["strides"]
             if not isinstance(requested, list) or len(requested) != 2:
                 raise SliceSelectionError("NetCDF sampling requires two integer strides")

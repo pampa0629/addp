@@ -1,10 +1,10 @@
-export function globeSliceSelection(variable, layer) {
-  const coordinates = ['latitude', 'longitude'].map(role => variable.dimensions[variable.preview.axis_roles.indexOf(role)])
+export function globeSliceSelection(variable, index, roles = ['latitude', 'longitude']) {
+  const coordinates = roles.map(role => variable.dimensions[variable.preview.axis_roles.indexOf(role)])
   const strides = coordinates.map(axis => Math.ceil(Number(axis.size) / 64))
   return {
     variable: variable.name,
     axes: coordinates.map(axis => axis.name),
-    indices: [layer],
+    indices: [index],
     x: 0, y: 0,
     width: Math.ceil(Number(coordinates[1].size) / strides[1]),
     height: Math.ceil(Number(coordinates[0].size) / strides[0]),
@@ -26,32 +26,74 @@ export function nearestCoordinate(axis, value, circular = false) {
   return closest
 }
 
-export function globeTexture({ globe, selection, values, valid }) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 360
-  canvas.height = 180
+// Scientific colour scales. These map data to pixels and are independent of UI theme colours.
+export const globePalettes = {
+  blueRed: [[33, 102, 172], [247, 247, 247], [178, 24, 43]],
+  violetOrange: [[94, 60, 153], [247, 247, 247], [230, 97, 1]]
+}
+
+export function globeGradient(palette) {
+  return `linear-gradient(90deg, ${globePalettes[palette].map(colour => `rgb(${colour.join(', ')})`).join(', ')})`
+}
+
+// Remember each source index when sorting coordinates. Wrap the longitude interval at the
+// sampled end points so the antimeridian is interpolated like any other grid interval.
+function coordinateLookup(coordinates, circular) {
+  const ordered = coordinates.map((coord, index) => ({ coord: circular ? ((coord % 360) + 360) % 360 : coord, index }))
+    .sort((a, b) => a.coord - b.coord)
+  if (circular) {
+    ordered.unshift({ ...ordered.at(-1), coord: ordered.at(-1).coord - 360 })
+    ordered.push({ ...ordered[1], coord: ordered[1].coord + 360 })
+  }
+  return value => {
+    if (circular) value = ((value % 360) + 360) % 360
+    const first = ordered[0], last = ordered.at(-1)
+    if (value <= first.coord) return [[first.index, 1]]
+    if (value >= last.coord) return [[last.index, 1]]
+    const right = ordered.findIndex(entry => entry.coord > value)
+    const a = ordered[right - 1], b = ordered[right]
+    const fraction = (value - a.coord) / (b.coord - a.coord)
+    return fraction === 0 ? [[a.index, 1]] : [[a.index, 1 - fraction], [b.index, fraction]]
+  }
+}
+
+export function renderGlobeSlice({ globe, selection, values, valid }, roles, palette, limit, canvas, size) {
+  const [rowRole, columnRole] = roles
+  const [rowStride, colStride] = selection.strides
+  const rows = values.map((_, i) => globe[rowRole][selection.y + i * rowStride])
+  const columns = values[0].map((_, i) => globe[columnRole][selection.x + i * colStride])
+  const geographic = columnRole === 'longitude'
+  const columnRange = geographic ? [-180, 180] : [-90, 90]
+  const rowRange = rowRole === 'latitude' ? [90, -90] : [Math.min(...rows), Math.max(...rows)]
+  const lookupRows = coordinateLookup(rows, false)
+  const lookupColumns = coordinateLookup(columns, geographic)
+  const [width, height] = size
+  const sample = (range, i, count) => range[0] + (range[1] - range[0]) * (i + 0.5) / count
+  const rasterRows = Array.from({ length: height }, (_, y) => lookupRows(sample(rowRange, y, height)))
+  const rasterColumns = Array.from({ length: width }, (_, x) => lookupColumns(sample(columnRange, x, width)))
+  canvas.width = width
+  canvas.height = height
   const context = canvas.getContext('2d')
-  const pixels = context.createImageData(canvas.width, canvas.height)
-  const depths = values.flatMap((row, y) => row.filter((_, x) => valid[y][x]).map(value => Math.abs(Number(value))))
-  const limit = Math.max(1, Math.ceil(Math.max(...depths)))
-  const lat = values.map((_, i) => globe.latitude[selection.y + i * selection.strides[0]])
-  const lon = values[0].map((_, i) => globe.longitude[selection.x + i * selection.strides[1]])
-  const rows = Array.from({ length: canvas.height }, (_, y) => nearestCoordinate(lat, 89.5 - y))
-  const columns = Array.from({ length: canvas.width }, (_, x) => nearestCoordinate(lon, x - 179.5, true))
-  for (let y = 0; y < canvas.height; y++) {
-    for (let x = 0; x < canvas.width; x++) {
-      const row = rows[y], column = columns[x]
-      if (!valid[row][column]) continue
-      const value = Number(values[row][column])
-      const t = Math.min(1, Math.abs(value) / limit)
-      const endpoint = value < 0 ? [33, 102, 172] : [178, 24, 43]
-      const offset = 4 * (canvas.width * y + x)
+  const pixels = context.createImageData(width, height)
+  const [negative, centre, positive] = globePalettes[palette]
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let value = 0
+      for (const [row, rowWeight] of rasterRows[y]) {
+        for (const [column, columnWeight] of rasterColumns[x]) {
+          value += valid[row][column] ? Number(values[row][column]) * rowWeight * columnWeight : NaN
+        }
+      }
+      if (!Number.isFinite(value)) continue
+      const mix = Math.min(1, Math.abs(value) / limit)
+      const endpoint = value < 0 ? negative : positive
+      const offset = 4 * (width * y + x)
       for (let channel = 0; channel < 3; channel++) {
-        pixels.data[offset + channel] = 247 + t * (endpoint[channel] - 247)
+        pixels.data[offset + channel] = centre[channel] + mix * (endpoint[channel] - centre[channel])
       }
       pixels.data[offset + 3] = 255
     }
   }
   context.putImageData(pixels, 0, 0)
-  return { canvas, limit }
+  return { rowRange, columnRange }
 }

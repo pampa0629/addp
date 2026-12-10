@@ -1,5 +1,15 @@
 {
   "manager": {
+    "netcdfGlobe": {
+      "blueRed": "蓝—白—红",
+      "violetOrange": "紫—白—橙",
+      "range": "色标范围",
+      "depthScale": "径向深度倍率",
+      "sections": "经纬剖面",
+      "resetCamera": "复位视角",
+      "latitudeSection": "固定纬度剖面",
+      "longitudeSection": "固定经度剖面"
+    },
     "executionResult": {
       "title": "派生任务执行结果",
       "total": "总数",

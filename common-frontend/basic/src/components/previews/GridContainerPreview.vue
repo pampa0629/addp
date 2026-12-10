@@ -1,5 +1,8 @@
 <template>
   <ContainerPreview class="grid-container-preview" :children="children" :selected-child-key="selectedName" :selector-label="t('gridPreview.variable')" @child-change="selectVariable">
+    <template v-if="$slots['variable-actions']" #child-actions="{ child }">
+      <slot name="variable-actions" :child="child" />
+    </template>
     <template #child-details="{ child }">
       <slot name="message-preview" :child="child" />
       <div class="grid-details" data-testid="grid-variable-details">
