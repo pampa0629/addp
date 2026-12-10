@@ -38,11 +38,13 @@ func gridSliceFromQuery(c *gin.Context) (*format.GridSliceSelection, error) {
 	}
 
 	expected := 6
-	if axes, present := fields["axes"]; present {
-		if axes == nil {
-			return nil, format.ErrGridSliceSelection
+	for _, key := range []string{"axes", "strides"} {
+		if value, present := fields[key]; present {
+			if value == nil {
+				return nil, format.ErrGridSliceSelection
+			}
+			expected++
 		}
-		expected++
 	}
 	if _, ok := fields["variable"].(string); !ok || fields["indices"] == nil || len(fields) != expected {
 		return nil, format.ErrGridSliceSelection
