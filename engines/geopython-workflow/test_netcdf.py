@@ -512,6 +512,13 @@ def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
     assert result['globe']['latitude'] == [-90, 0, 90]
     assert result['globe']['longitude'] == [90, 0, -90, -180]
     assert result['globe']['depth'][1] == float(np.float32(400.01))
+    zonal = netcdf.read_slice(plan, version, {**selection, 'axes': ['/depth', '/lon'],
+                                             'strides': [1, 2], 'indices': [1]})
+    meridional = netcdf.read_slice(plan, version, {**selection, 'axes': ['/depth', '/lat'],
+                                                  'strides': [1, 2], 'indices': [2]})
+    assert zonal['values'] == [['1.0', '13.0'], ['4.0', '16.0']]
+    assert meridional['values'] == [['12.0', '14.0'], ['15.0', '17.0']]
+    assert zonal['globe'] == meridional['globe'] == result['globe']
     for change in [{'variable': '/temperature'}, {'axes': ['/lon', '/lat']},
                    {'width': 3}, {'strides': [0, 1]}, {'strides': None}]:
         with pytest.raises(netcdf.SliceSelectionError):

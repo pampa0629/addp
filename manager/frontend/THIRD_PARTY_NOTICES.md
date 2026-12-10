@@ -96,3 +96,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Natural Earth land outlines
+
+NetCDF globe previews bundle dissolved Natural Earth 1:110m land outlines
+for the geographic reference sphere. Natural Earth releases its map data
+into the public domain. See its [terms of use](https://www.naturalearthdata.com/about/terms-of-use/).

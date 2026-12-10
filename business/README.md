@@ -78,13 +78,38 @@ Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Tr
 
 工作台提示“Trino 来源登记已更新”时，部署方可按查询执行 ID 在 System 日志中查找 `Trino source binding is stale`。日志记录 `source_engine_id`、`catalog`、`approved_version` 和 `current_version`。核对来源登记和实际 JDBC 连接后再更新 Business 和 Develop 使用的同一份来源清单。使用标准入口重启使用该清单的 Trino 节点，再提交查询。当前表授权仍按原数据项生效。
 
-部署前可用同一检查入口主动核对来源绑定。使用装有 ADDP CLI 的 Python 环境，按正常方式登录具有 `system.engine.read` 的当前租户账号，并使用本机已构建的 Business Trino 镜像。
+### 已登记 Trino 的部署验收
 
-```bash
-bash business/scripts/trino.sh check --engine-id 42 --approval-root /path/to/develop-trino-approval
-```
+1. **确认来源预检通过。** 在仓库根目录使用装有 ADDP CLI 的 Python 环境，登录具有 `system.engine.read` 的当前租户账号，并使用本机已构建的 Business Trino 镜像。将示例里的引擎 ID 改为实际登记 ID，`--approval-root` 填 Develop 的 `DEVELOP_TRINO_CALLBACK_TLS_DIR` 所指的目录，`ADDP_BASE_URL` 沿用 CLI 的 Gateway 设置。
 
-`--approval-root` 对应 Develop 的 `DEVELOP_TRINO_CALLBACK_TLS_DIR`，`ADDP_BASE_URL` 沿用 ADDP CLI 的 Gateway 地址设置。预检核对当前 Trino 登记、两侧的协调器批准及逐字节相同的来源清单，再以同一 JDBC 配置校验器在无网络的临时容器中核对 catalog 配置。System 显示的来源登记身份和版本须同时匹配。版本过期报告 catalog、来源引擎 ID、批准版本和当前版本，登记地址、数据库或账号变化另行报告。预检不连业务数据库、不更新清单或批准、不启动 Trino 服务。实际 JDBC 登录和源端身份仍由标准启动检查。省略参数时只检查 Business 本地文件、协调器地址和 CA。
+   ```bash
+   bash business/scripts/trino.sh check --engine-id 42 --approval-root /path/to/develop-trino-approval
+   ```
+
+   预检通过 System 接口读取登记，核对两侧的协调器批准及来源清单是否逐字节一致，再在无网络的临时容器中检查 JDBC 配置。版本过期会报告 catalog、来源引擎 ID、批准版本和当前版本。若登记地址、数据库或账号变化，先核实实际来源，再由部署方确认批准。省略参数时只检查 Business 本地文件、协调器地址和 CA。
+
+2. **确认 Trino 服务就绪。** 用上文的标准 `start.sh -trino` 或 `restart.sh -trino`，等脚本输出 `Business Trino 484 已就绪`。启动时会实际核验 JDBC 登录和源端身份，并检查协调器的 HTTPS `/v1/info`。
+3. **确认 System 显示在线。** 打开「系统管理 → 引擎管理」，在同一条 Trino 登记上确认重启后的探测结果为「正常」（`online`）。可以等待下一轮周期探测。有引擎测试权限时，也可以使用该登记行的「测试」触发连接探测。
+4. **在 Develop 做两表联查。** 在查询工作台选择这条 Trino 登记，确认来源目录中能看到已批准的 PostgreSQL 和 MySQL catalog。使用原有读取权限，各选一张已授权的普通表，按目录显示的 catalog 名执行只读联查，核对实际行数和结果。
+
+   已准备本机两张样例表时，可用下列查询核对 3 行结果和 `301.25` 的金额合计。
+
+   ```sql
+   SELECT o.id AS order_id, c.customer_name, o.amount
+   FROM pg_source.public.addp_trino_sample_orders AS o
+   JOIN mysql_source.business.addp_trino_sample_customers AS c ON c.id = o.customer_id
+   ORDER BY o.id;
+   ```
+
+### 刚重启时 Develop 来源目录返回 503
+
+Trino 脚本报就绪后，到 System 确认引擎在线之前，Develop 打开来源目录时可能短暂返回 HTTP `503`（`authorization_unavailable`）。先查同一条 Trino 登记的连接检测时间和结果。
+
+- **最近一次检测早于本次启动。** 等下一轮周期探测，或在 System 点击「测试」。确认最新结果为「正常」后，再重新加载 Develop 来源目录并做联查。
+- **本次启动后的探测仍失败。** 查看 System 的连接检测详情，核对登记的 HTTPS 地址、CA 和协调器证书。
+- **本次启动后的探测已成功，来源目录仍返回 `503`。** 保留失败请求 ID，结合 Develop 和 System 日志检查当前 Trino 登记版本对应的批准文件与来源可见性核验。
+
+若来源目录已打开、执行查询时才失败，使用查询执行 ID 排查该次联查的授权和回调。工作台明确提示“Trino 来源登记已更新”时，按上文的来源版本过期流程处理。
 
 页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的源码提交，由所选分支包含该提交。隔离环境经标准脚本启动及重启协调器，核对 System 登记版本和 Develop 批准保持一致。普通用户在 Console 生成模板并执行 PostgreSQL、MySQL 双源联查。隔离场景轮换同一 CA 签发的协调器叶证书，核对旧批准拒绝、新批准恢复。另将隔离 PostgreSQL 登记版本推进一版，核对旧来源绑定时页面提示和源端零读取，以及批准新版本后的两表联查恢复。最后撤销其中一个测试来源，复验目录与查询拒绝，并清理临时授权和容器。
 

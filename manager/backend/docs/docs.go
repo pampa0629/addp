@@ -2982,7 +2982,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "数值容器网格切片JSON：variable/indices/x/y/width/height，NetCDF 可选 axes=[行维名,列维名]，三维地球概览可选 strides=[行步长,列步长]，最多4096格；另需manager.content.read | Numeric container grid selection JSON, optional NetCDF axes=[row dimension,column dimension] and globe overview strides=[row step,column step], at most 4096 cells; additionally requires manager.content.read",
+                        "description": "数值容器网格切片JSON：variable/indices/x/y/width/height，NetCDF 可选 axes=[行维名,列维名]，地幔球面与经纬剖面可选 strides=[行步长,列步长]，最多4096格；另需manager.content.read | Numeric container grid selection JSON, optional NetCDF axes=[row dimension,column dimension] and mantle surface/section strides=[row step,column step], at most 4096 cells; additionally requires manager.content.read",
                         "name": "grid_slice",
                         "in": "query"
                     },

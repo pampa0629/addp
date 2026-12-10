@@ -80,17 +80,13 @@ async function bindWarehouse(browser, dir) {
       expect(reply.request().postDataJSON().connection_info.storage_engine_id).toBe(draft.store)
       return reply
     }
-    let conflictHTTP
-    if (draft.storage_provider === 'minio') {
-      const conflict = await save()
-      expect(conflict.status()).toBe(409)
-      const { error } = await conflict.json()
-      expect(error).toContain(draft.source.name)
-      await expect(body.locator('.el-message--error')).toContainText(draft.source.name)
-      console.log('System rejected the initial binding with the exact physical path')
-      fixtureCommand(dir, 'resolve-conflict')
-      conflictHTTP = conflict.status()
-    }
+    const conflict = await save()
+    expect(conflict.status()).toBe(409)
+    const { error } = await conflict.json()
+    expect(error).toContain(draft.source.name)
+    await expect(body.locator('.el-message--error')).toContainText(draft.source.name)
+    console.log('System rejected the initial binding with the exact physical path')
+    fixtureCommand(dir, 'resolve-conflict')
     const created = await save()
     expect(created.status()).toBe(201)
     console.log('System registered the Iceberg Catalog on ' + draft.storage_provider)
@@ -101,7 +97,6 @@ async function bindWarehouse(browser, dir) {
     const transition = JSON.parse(readFileSync(resolve(dir, 'binding-transition.json')))
     expect(transition.catalog_engine).toBe(engine.id)
     const registration = { ...transition, registration_http: created.status() }
-    if (draft.storage_provider === 'rustfs') return registration
 
     const enginePath = '/api/v1/system/engines/' + engine.id
     const binding = async () => {
@@ -142,7 +137,7 @@ async function bindWarehouse(browser, dir) {
     const target = JSON.parse(readFileSync(resolve(dir, 'edit-conflict-target.json')))
     console.log('System rejected the Warehouse edit, retained the original binding and kept the target Grant effective')
     return {
-      ...registration, conflict_http: conflictHTTP,
+      ...registration, conflict_http: conflict.status(),
       edit_conflict: {
         update_http: rejected.status(), conflict_path: draft.source.neighbor_name, original_binding: original,
         saved_binding_unchanged: true, ...target
@@ -625,12 +620,10 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     expect(new Set(rows.rows.map(r => r.station)).size).toBe(20)
     for (const row of rows.rows) expect(expectedRows).toContain(row.station)
     await expect(frame(page).getByRole('cell', { name: rows.rows[0].station, exact: true })).toBeVisible()
-    if (warehouseBinding.storage_provider === 'minio') {
-      Object.assign(warehouseBinding.edit_conflict, {
-        original_preview_http: first.status(), original_preview_rows: rows.rows.length, result: 'passed'
-      })
-      writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding }, null, 2))
-    }
+    Object.assign(warehouseBinding.edit_conflict, {
+      original_preview_http: first.status(), original_preview_rows: rows.rows.length, result: 'passed'
+    })
+    writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding }, null, 2))
     const cursor = rows.next_page_cursor
     expect(typeof cursor === 'string' && cursor.length > 0).toBe(true)
     const duck = await context.newPage()
