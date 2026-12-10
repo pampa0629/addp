@@ -101,12 +101,7 @@ func (b *bound) ReadGridSlice(ctx context.Context, version string, selection for
 		return nil, fmt.Errorf("NetCDF slice binding or shape mismatch")
 	}
 	if selection.Strides != nil {
-		globe := result.Globe
-		if globe == nil || len(globe.Depth) > 4096 || len(globe.Latitude) > 4096 || len(globe.Longitude) > 4096 ||
-			selection.Indices[0] >= int64(len(globe.Depth)) || selection.X >= int64(len(globe.Longitude)) ||
-			selection.Y >= int64(len(globe.Latitude)) ||
-			selection.Width-1 > (len(globe.Longitude)-1-int(selection.X))/selection.Strides[1] ||
-			selection.Height-1 > (len(globe.Latitude)-1-int(selection.Y))/selection.Strides[0] {
+		if !validGlobeWindow(selection, result.Variable, result.Globe) {
 			return nil, fmt.Errorf("NetCDF globe coordinate binding or shape mismatch")
 		}
 	} else if result.Globe != nil {
@@ -127,6 +122,53 @@ func (b *bound) ReadGridSlice(ctx context.Context, version string, selection for
 	}
 	return &result, nil
 }
+
+// GeoPython verifies the coordinate roles before returning a strided result.
+// The selected row, column and fixed axis follow the variable's actual dimension names.
+func validGlobeWindow(selection format.GridSliceSelection, variable map[string]interface{}, globe *format.GlobeSliceCoordinates) bool {
+	dimensions, ok := variable["dimensions"].([]interface{})
+	if !ok || len(dimensions) != 3 || globe == nil {
+		return false
+	}
+
+	coordinateSizes := map[int]int{}
+	for _, axis := range [][]float64{globe.Depth, globe.Latitude, globe.Longitude} {
+		if len(axis) < 2 || len(axis) > 4096 {
+			return false
+		}
+		coordinateSizes[len(axis)]++
+	}
+
+	sizesByName := make(map[string]int, len(dimensions))
+	for _, dimension := range dimensions {
+		facts, _ := dimension.(map[string]interface{})
+		name, _ := facts["name"].(string)
+		length, _ := facts["size"].(string)
+		size, err := strconv.Atoi(length)
+		if name == "" || sizesByName[name] != 0 || err != nil || coordinateSizes[size] == 0 {
+			return false
+		}
+		sizesByName[name] = size
+		coordinateSizes[size]--
+	}
+
+	row, column := selection.Axes[0], selection.Axes[1]
+	if !fitsSampledAxis(selection.Y, selection.Height, selection.Strides[0], sizesByName[row]) ||
+		!fitsSampledAxis(selection.X, selection.Width, selection.Strides[1], sizesByName[column]) {
+		return false
+	}
+	for name, size := range sizesByName {
+		if name != row && name != column {
+			return selection.Indices[0] < int64(size)
+		}
+	}
+	return false
+}
+
+func fitsSampledAxis(start int64, count, stride, size int) bool {
+	return start < int64(size) && count-1 <= (size-1-int(start))/stride
+}
+
 func init() {
 	if err := format.RegisterFormatPlugin(&Plugin{}); err != nil {
 		panic(err)
