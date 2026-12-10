@@ -1,4 +1,4 @@
-"""Exercise authenticated, persisted Polaris catalog state on the disposable MinIO warehouse."""
+"""Exercise authenticated, persisted Polaris catalog state on a disposable warehouse."""
 import json
 import os
 import sys
@@ -29,12 +29,16 @@ def request(method, path, body=None, *, bearer=token):
 
 management = "/api/management/v1/catalogs"
 if sys.argv[1] == "create":
+    storage = {"storageType": "S3", "allowedLocations": ["s3://lake-fixture/warehouse"],
+               "endpoint": os.environ.get("POLARIS_TEST_STORAGE_ENDPOINT", "http://minio:9000"),
+               "pathStyleAccess": True, "region": "us-east-1"}
+    if internal_endpoint := os.environ.get("POLARIS_TEST_STORAGE_INTERNAL_ENDPOINT"):
+        storage["endpointInternal"] = internal_endpoint
     request("POST", management, {"catalog": {
         "name": "lake-fixture", "type": "INTERNAL", "readOnly": False,
         "properties": {"default-base-location": "s3://lake-fixture/warehouse",
                        "polaris.config.enable-entity-level-list-filtering": "true"},
-        "storageConfigInfo": {"storageType": "S3", "allowedLocations": ["s3://lake-fixture/warehouse"],
-                              "endpoint": os.environ.get("POLARIS_TEST_STORAGE_ENDPOINT", "http://minio:9000"), "pathStyleAccess": True, "region": "us-east-1"}}})
+        "storageConfigInfo": storage}})
 config = request("GET", "/api/catalog/v1/config?warehouse=lake-fixture")
 prefix = config["overrides"]["prefix"]
 namespaces = "/api/catalog/v1/" + prefix + "/namespaces"
