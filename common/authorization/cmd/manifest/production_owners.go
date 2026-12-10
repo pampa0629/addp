@@ -206,7 +206,7 @@ func checkProductionOwnerCI(root string) error {
 		if step.ID != "production_owner" || step.If != "" || step.ContinueOnError != "" {
 			continue
 		}
-		// Only a verified image-only PR uses an empty push range.
+		// Only a verified image-only round uses an empty push range.
 		const imageOnlyPR = "steps.image_control.outputs.only == 'true'"
 		selected = strings.Contains(step.Run, "bash scripts/ci/select-gate-by-paths.sh") &&
 			len(step.Env) == 4 &&

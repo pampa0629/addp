@@ -4897,7 +4897,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             head = git("rev-parse", "HEAD")
             cases.extend((("push", before, head, True), ("pull_request", before, head, True)))
         code_sha = git("rev-parse", "HEAD")
-        # The workflow projects a verified image-only PR onto an empty range.
+        # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
         for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md"):
             before = git("rev-parse", "HEAD")

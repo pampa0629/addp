@@ -20,14 +20,15 @@ PLATFORM_WORKFLOW = ".github/workflows/platform-ci.yml"
 RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
 IMAGE_CONTROL_OUTPUT = "steps.image_control.outputs.only"
 IMAGE_CONTROL_STEP = {
-    "name": "Select image-only PR scope",
+    "name": "Select image-only CI scope",
     "id": "image_control",
     "env": {
+        "ADDP_CI_BEFORE": "${{ github.event.before }}",
         "ADDP_CI_EVENT": "${{ github.event_name }}",
         "ADDP_CI_HEAD": "${{ github.sha }}",
         "ADDP_CI_PR_BASE": "${{ github.event.pull_request.base.sha }}",
     },
-    "run": "python3 scripts/ci/select-image-services.py --image-control-pr",
+    "run": "python3 scripts/ci/select-image-services.py --image-control-scope",
 }
 IMAGE_CONTROL_FILES = {
     PLATFORM_WORKFLOW, RELEASE_WORKFLOW, "docs/spec/testing/CI与交付规范.md",
@@ -305,11 +306,22 @@ def image_control_workflow(workflow: dict | None, path: str) -> dict | None:
 
 
 def image_control_only(repository: Path, head: str) -> bool:
-    from_selector = Path(__file__).parents[1] / "test/changed-gate.py"
-    base = subprocess.check_output(
-        [sys.executable, str(from_selector), "--repository", str(repository), "--ci-pr-base"],
-        text=True,
-    ).strip()
+    event = os.environ.get("ADDP_CI_EVENT")
+    if event == "pull_request":
+        from_selector = Path(__file__).parents[1] / "test/changed-gate.py"
+        base = subprocess.check_output(
+            [sys.executable, str(from_selector), "--repository", str(repository), "--ci-pr-base"],
+            env=os.environ | {"ADDP_CI_HEAD": head},
+            text=True,
+        ).strip()
+    elif event == "push" and os.environ.get("GITHUB_REF") == "refs/heads/main":
+        base = os.environ.get("ADDP_CI_BEFORE", "")
+        if not base or base == "0" * 40 or subprocess.run(
+            ["git", "merge-base", "--is-ancestor", base, head], cwd=repository, capture_output=True,
+        ).returncode:
+            return False
+    else:
+        return False
     result = subprocess.check_output(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
         cwd=repository, text=True,
@@ -415,7 +427,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--changed-path", action="append", default=[])
-    parser.add_argument("--image-control-pr", action="store_true")
+    parser.add_argument("--image-control-scope", action="store_true")
     return parser.parse_args()
 
 
@@ -423,11 +435,11 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     event = os.environ.get("ADDP_CI_EVENT")
-    if args.image_control_pr:
-        only = event == "pull_request" and image_control_only(repository, os.environ["ADDP_CI_HEAD"])
+    if args.image_control_scope:
+        only = image_control_only(repository, os.environ["ADDP_CI_HEAD"])
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             print(f"only={str(only).lower()}", file=output)
-        print(f"Image-only PR scope: {str(only).lower()}")
+        print(f"Image-only CI scope: {str(only).lower()}")
         return 0
     repository_name = os.environ.get("GITHUB_REPOSITORY")
     registrations = registered_services(repository)
