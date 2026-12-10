@@ -163,13 +163,14 @@ class ChangedGateTest(unittest.TestCase):
         git("commit", "-qm", "register book command")
         base = git("rev-parse", "HEAD")
         output = self.repository / ".git" / "scope-output"
-        article = self.repository / MODULE.BOOK_SOURCE_ROOT / "补1-流水线.md"
+        article = self.repository / MODULE.DATA_GOVERNANCE_BOOK_ROOT / "补1-流水线.md"
         tool = article.parent / "tools" / "validate.py"
         tool.parent.mkdir(parents=True)
         article.write_text("# 书稿\n", encoding="utf-8")
         tool.write_text("pass\n", encoding="utf-8")
-        git("add", MODULE.BOOK_SOURCE_ROOT)
+        git("add", MODULE.DATA_GOVERNANCE_BOOK_ROOT)
         git("commit", "-qm", "book and tools")
+        governance_head = git("rev-parse", "HEAD")
         env = {"ADDP_CI_HEAD": "HEAD", "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
                "GITHUB_OUTPUT": str(output)}
         for event in ("pull_request", "push"):
@@ -180,7 +181,7 @@ class ChangedGateTest(unittest.TestCase):
         for paths in ([str(article.relative_to(self.repository))], [str(tool.relative_to(self.repository))]):
             self.assertTrue(MODULE.book_only(paths))
             for other in ("sample/backend/main.go", "scripts/build/compile.sh", ".github/workflows/platform-ci.yml",
-                          "docs/spec/builtin-formats/GeoPackage.md", "docs/books/other/tools/validate.py"):
+                          "docs/spec/builtin-formats/GeoPackage.md", "docs/books-other/tools/validate.py"):
                 self.assertFalse(MODULE.book_only(paths + [other]))
 
         command = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base]
@@ -193,6 +194,27 @@ class ChangedGateTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertNotIn("book-check-ran", result.stdout)
         stray.unlink()
+
+        for relative in ("人工智能（AI）100问/正文.md", "数据管理与应用100问/正文.md", "新书/tools/export.py"):
+            path = self.repository / MODULE.BOOKS_ROOT / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("书稿内容\n", encoding="utf-8")
+        git("add", MODULE.BOOKS_ROOT)
+        git("commit", "-qm", "other books")
+        for event in ("pull_request", "push"):
+            with self.subTest(event=event, scope="other books"):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, env | {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": governance_head, "ADDP_CI_BEFORE": governance_head,
+                })
+                self.assertEqual(
+                    f"scope=documentation\nbase={governance_head}\nplatform_checks=book\n", output.read_text(),
+                )
+        other_books = subprocess.run([*command[:-1], governance_head], capture_output=True, text=True, check=True)
+        self.assertIn("book T0: Git whitespace checks", other_books.stdout)
+        self.assertNotIn("make test-book", other_books.stdout)
+        all_books = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertEqual(1, all_books.stdout.count("book-check-ran"))
 
         git("mv", "sample/backend/go.mod", str(article.parent / "旧模块文件.md"))
         git("commit", "-qm", "rename a product input into book")
