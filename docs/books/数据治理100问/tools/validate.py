@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path
 
-from book_sources import BOOK_ROOT, CONTENTS_SOURCE, LOCAL_MARKDOWN_LINK, article_sources
+from book_sources import BOOK_ROOT, CONTENTS_SOURCE, LOCAL_MARKDOWN_LINK, article_sources, supplement_sources
 
 
 DIRECTORY_ENTRY = re.compile(r"^([1-9]\d*)\. \[([^\]]+)\]\(([^)]+\.md)\)$", re.M)
@@ -43,14 +43,26 @@ def validate() -> tuple[int, int]:
         if (BOOK_ROOT / link).resolve() != expected_path.resolve() or title != expected_title:
             fail(f"目录第 {number} 问的题名或路径与正文不一致")
 
+    supplements = supplement_sources()
+    for index, source in enumerate(supplements, start=1):
+        heading = source.read_text(encoding="utf-8").splitlines()[0]
+        prefix = f"# 补{index} "
+        if not heading.startswith(prefix):
+            fail(f"补充问一级标题与编号不一致：{source}")
+        directory_entry = f"- [补{index} {heading[len(prefix):]}]({source.relative_to(BOOK_ROOT).as_posix()})"
+        if contents.count(directory_entry) != 1:
+            fail(f"补充问目录条目缺失或重复：{source}")
+
+    reading = [*articles, *supplements]
     extended_total = 0
-    for source in [CONTENTS_SOURCE, BOOK_ROOT / "000-为什么要写这本书.md", *articles]:
+    core_extended_total = 0
+    for source in [CONTENTS_SOURCE, BOOK_ROOT / "000-为什么要写这本书.md", *reading]:
         text = source.read_text(encoding="utf-8")
         for target_text, _ in LOCAL_MARKDOWN_LINK.findall(text):
             target = (source.parent / target_text).resolve()
             if not target.is_file():
                 fail(f"本地链接失效：{source} -> {target_text}")
-        if source not in articles:
+        if source not in reading:
             continue
         if text.count("\n## 延伸阅读\n") != 1:
             fail(f"正文必须有且只有一个“延伸阅读”：{source}")
@@ -74,8 +86,10 @@ def validate() -> tuple[int, int]:
             if (source.parent / link).resolve() != target.resolve():
                 fail(f"延伸阅读第 {number} 问的路径不正确：{source}")
         extended_total += len(references)
-    if extended_total != 641:
-        fail(f"延伸阅读跨问链接应为 641 条，实际为 {extended_total} 条")
+        if source in articles:
+            core_extended_total += len(references)
+    if core_extended_total != 641:
+        fail(f"原有正文延伸阅读跨问链接应为 641 条，实际为 {core_extended_total} 条")
     return len(entries), extended_total
 
 
