@@ -51,7 +51,8 @@ REGISTRATION_ONLY_FILES = {
     "common/authorization/cmd/manifest/production_owners_test.go",
 }
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
-BOOK_SOURCE_ROOT = "docs/books/数据治理100问/"
+BOOKS_ROOT = "docs/books/"
+DATA_GOVERNANCE_BOOK_ROOT = BOOKS_ROOT + "数据治理100问/"
 MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s()]+))(?:[ \t]+\"[^\"\n]*\")?\)")
 MARKDOWN_REFERENCE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))")
 MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
@@ -112,7 +113,7 @@ def documentation_only(files: list[str]) -> bool:
 
 
 def book_only(files: list[str]) -> bool:
-    return bool(files) and all(path.startswith(BOOK_SOURCE_ROOT) for path in files)
+    return bool(files) and all(path.startswith(BOOKS_ROOT) for path in files)
 
 
 def markdown_lines(document: str):
@@ -647,9 +648,11 @@ def main() -> int:
         files = changed_files(repository, args.base_ref)
         print("Changed files: " + (str(len(files)) if files else "none"), flush=True)
         if book_only(files):
+            print("==> book T0: Git whitespace checks", flush=True)
             if not args.dry_run:
                 validate_whitespace(repository, args.base_ref or "HEAD", files)
-            MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
+            if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
+                MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
             return 0
         if documentation_only(files):
             print("==> documentation T0", flush=True)

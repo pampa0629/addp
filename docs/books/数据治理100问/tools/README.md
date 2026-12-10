@@ -31,7 +31,7 @@ bash tools/publish.sh verify
 
 可通过 `--output-dir` 指定其他输出目录。完整发行目录包括：
 
-- `分篇DOCX/`：包含 `目录.docx`、`000-为什么要写这本书.docx`、第 001—104 问及补1的独立 DOCX；
+- `分篇DOCX/`：包含 `目录.docx`、`000-为什么要写这本书.docx`、第 001—104 问及补1、补2的独立 DOCX；
 - `数据治理100问-合订本.docx`；
 - `数据治理100问.pdf`；
 - `数据治理100问.epub`；
@@ -42,11 +42,11 @@ bash tools/publish.sh verify
 
 - 源稿中的目录和“延伸阅读”使用相对 Markdown 链接；
 - 分篇 DOCX 统一存放在 `分篇DOCX/`，链接转换为该目录中的兄弟 DOCX，并在页尾增加上一篇、目录、下一篇导航；
-- 合订本 DOCX、PDF、EPUB、MOBI 和 HTML 将链接转换为稳定锚点 `contents`、`q000`—`q104`、`supp1`；
+- 合订本 DOCX、PDF、EPUB、MOBI 和 HTML 将链接转换为稳定锚点 `contents`、`q000`—`q104`、`supp1`、`supp2`；
 - PDF 从合订本 DOCX 转换，保留目录、书签和内部跳转；
 - EPUB、MOBI 和 HTML 适合连续阅读，其中 MOBI 由合订本 EPUB 转换，HTML 包可直接作为静态网站发布。
 
-合订本 DOCX、PDF、EPUB、HTML 以及分篇的第000问使用作者笔名“攀爬”。为避免每问重复署名，`目录.docx`、第001—104问和补1不显示作者，也不写入作者元数据。
+合订本 DOCX、PDF、EPUB、HTML 以及分篇的第000问使用作者笔名“攀爬”。为避免每问重复署名，`目录.docx`、第001—104问和补1、补2不显示作者，也不写入作者元数据。
 
 ## 环境依赖
 

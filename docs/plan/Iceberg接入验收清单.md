@@ -11,6 +11,7 @@
 | 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
 | 两个 Catalog 争用一个范围 | 在同租户、同存储引擎和同桶上拒绝相同或祖先、后代前缀。兄弟前缀可分别绑定 | Common 已覆盖边界；System PostgreSQL 已验证重叠并发注册仅一方成功，兄弟前缀独立注册 |
 | 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 Hosted 已验证冲突保留原 Grant，显式撤销后可重新绑定。Hosted 复验已确认普通 MinIO 单文件 Parquet 预览在绑定前随原 Grant 撤销立即拒绝，相邻独立 Grant 可用 |
+| 编辑已注册 Catalog，目标前缀已有授权 | 拒绝保存，保留原 warehouse 绑定和目标前缀已有的 Grant | Hosted 已验证 System 页面显示冲突对象路径，原 Iceberg 表和目标 Parquet 都可按各自的原授权读取，见[改绑实测](#编辑已注册-catalog-时的-grant-冲突) |
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
 | 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | PostgreSQL、MySQL 与模块回归已覆盖绑定。完整 Hosted 已验证经 Console 和 Gateway 的 Manager 原游标拒绝、Develop 固定快照拒绝，以及旧 Grant 拒读同名新表，见[实测回执](#同名表重建与旧快照过期联验) |
@@ -128,6 +129,15 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 [第二轮 Hosted 47129035861](https://github.com/pampa0629/addp/actions/runs/47129035861/job/144333373293) 确认管理员已经登录并通过身份核验。作业只启动了 System 后端，未启动 System 前端，浏览器在引擎管理入口等待注册按钮超时。后续 Hosted 启动范围已补入 System 前端。
 
 [第三轮 Hosted 47143885500](https://github.com/pampa0629/addp/actions/runs/47143885500/job/144386513292) 已打开 System 注册表单并填写连接字段。浏览器定位存储引擎下拉框超时，注册请求尚未发出。
+
+#### 编辑已注册 Catalog 时的 Grant 冲突
+
+**验收通过。** [Hosted 48504461908](https://github.com/pampa0629/addp/actions/runs/48504461908/job/149006692043) 固定在 `69a38b8938d42f97abf72b5f9cd39e5d045be258`。管理员从 Console 的 System 页面编辑已注册的 `IcebergLake`，保持同一 MinIO 引擎和 `lake-fixture` 桶，将前缀由 `warehouse` 改为 `warehouse-neighbor`。Gateway 上的保存请求返回 HTTP 409，页面提示冲突对象 `lake-fixture/warehouse-neighbor/sales.parquet`，编辑对话框保持打开。随后读取登记详情，确认 Catalog ID、版本、存储引擎、桶和原前缀均未变。
+
+- **原 Iceberg 表。** 普通用户继续按此前签发的逻辑表 Grant 读取 `science.observations`。Manager 首屏返回 HTTP 200 和 20 行，Develop 的 DuckDB 和 Spark 各读回 41 行。
+- **目标前缀。** 原 Parquet 精确 `read` Grant `eb570eab-1106-436f-ba50-62b9a6f54e8f` 保持有效，System 当前源授权检查返回 HTTP 200。普通用户在 Manager 读回相同的 1 行 `sample-sales`。
+
+作业回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/48504461908/artifacts/16383419398)
 
 #### GeoParquet 快显及下载的资源票据撤权联验
 
