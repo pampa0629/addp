@@ -397,6 +397,22 @@ class Probe:
         swapped = self.directory / "pg-twin.properties"
         approved_settings = (self.directory / "catalog/pg_source.properties").read_text()
         swapped.write_text(approved_settings.replace("postgres:5432", "pg-twin:5432"))
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        spec = spec_from_file_location("trino_config", context / "config.py")
+        preflight = module_from_spec(spec)
+        spec.loader.exec_module(preflight)
+        preflight.check_catalogs(self.directory, image)
+        catalog = self.directory / "catalog/pg_source.properties"
+        catalog.write_text(swapped.read_text())
+        try:
+            preflight.check_catalogs(self.directory, image)
+        except preflight.PreflightError as error:
+            assert str(error) == "pg_source：JDBC 目标与批准来源不一致", str(error)
+        else:
+            raise AssertionError("offline preflight accepted a repointed JDBC catalog")
+        finally:
+            catalog.write_text(approved_settings)
         command = ["docker", "compose", "-p", self.project, "-f", str(config), "run", "--rm", "--no-deps",
                    "-v", f"{swapped}:/etc/trino/catalog/pg_source.properties:ro", "--entrypoint", "java",
                    "trino", "-cp", "/opt/addp-trino:/usr/lib/trino/lib/*:/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/plugin/mysql/*", "StaticCatalogDeployment"]
@@ -415,6 +431,7 @@ class Probe:
         assert bad_login.returncode != 0 and "source database login could not be verified" in bad_login.stderr
         assert "unusable-fixture" not in bad_login.stderr
         save_json(self.output / "deployment.json", {"second_pg_marker": 73, "repointed_catalog_rejected": True,
+                                                   "offline_preflight_repointed_catalog_rejected": True,
                                                    "same_server_database_change_rejected": True,
                                                    "unapproved_jdbc_account_rejected": True,
                                                    "unverified_login_rejected": True})

@@ -16,7 +16,7 @@ Platform 在前端登记作业中按 PR 差异生成矩阵，所有模块前端�
 
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含根 `AGENTS.md` 或 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。根 `AGENTS.md` 记录人工及开发代理的协作约定，现有产品、构建和测试入口不读取其正文；如新增实际消费者，须同步调整影响选择。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。技术栈、内置格式等由产品或测试消费的文档及手工／无比较基线的定时运行走原平台门禁。路径判定考虑重命名前后两端。
 
-PR 或有比较基线的主线推送，其非空差异全部位于 `docs/books/数据治理100问/` 时，Platform consistency 通过 `make test-changed` 执行 Git 空白和该书的 `make test-book`，含书稿、目录与专用工具测试。书稿范围跳过 Go workspace、全量平台检查和独立 Connect 作业。与目录外输入混合变更沿既有平台和 Owner 选路，原全量平台检查包含书稿校验。产品镜像的累计覆盖继续按实际构建输入选路，两个必需状态按真实适用性报告。
+PR 或有比较基线的主线推送，其非空差异全部位于 `docs/books/` 时，Platform consistency 通过 `make test-changed` 执行书稿范围的 Git 空白检查。该目录只用于书稿和附属材料，新书、图表和专用工具纳入同一范围。差异涉及 `docs/books/数据治理100问/` 时，另执行该书现有的 `make test-book`，校验书稿、目录与专用工具。书稿范围跳过 Go workspace、全量平台检查和独立 Connect 作业。与目录外输入混合变更沿既有平台和 Owner 选路，原全量平台检查包含书稿校验。产品镜像的累计覆盖继续按实际构建输入选路，两个必需状态按真实适用性报告。
 
 Go workspace tests 在申请 Runner 前使用平台范围选择。产品构建在申请 Runner 前选镜像，PR 基于合成提交差异，main push、定时及手工运行基于最近一次已验证镜像的 main 祖先提交。各触发方式共用镜像输入规则。未选中镜像时跳过产品构建。首次无有效基线时验证全部支持的登记镜像，随后只补累计变更。失败、取消、跳过的构建不能推进基线，原发布资格仍检查实际 Platform CI 结果。
 
