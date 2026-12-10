@@ -177,13 +177,21 @@ func TestPolarisReadOnlyLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, secret, token := lease.S3Credentials()
-	store, err := minio.New(os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), &minio.Options{Creds: credentials.NewStaticV4(key, secret, token), Region: "us-east-1"})
+	store, err := minio.New(os.Getenv("ADDP_ICEBERG_S3_ENDPOINT"), &minio.Options{Creds: credentials.NewStaticV4(key, secret, token), Region: "us-east-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	object := strings.TrimPrefix(lease.Table.MetadataLocation, "s3://lake-fixture/")
-	if _, err = store.StatObject(ctx, "lake-fixture", object, minio.StatObjectOptions{}); err != nil {
+	metadata, err := store.GetObject(ctx, "lake-fixture", object, minio.GetObjectOptions{})
+	if err != nil {
 		t.Fatalf("read of own table failed: %v", err)
+	}
+	defer metadata.Close()
+	var body struct {
+		UUID uuid.UUID `json:"table-uuid"`
+	}
+	if err := json.NewDecoder(metadata).Decode(&body); err != nil || body.UUID != approved {
+		t.Fatalf("read of own table metadata did not yield the approved UUID: %v", err)
 	}
 	_, err = store.StatObject(ctx, "lake-fixture", strings.TrimPrefix(reader["sibling"], "s3://lake-fixture/"), minio.StatObjectOptions{})
 	if minio.ToErrorResponse(err).StatusCode != 403 {
@@ -193,6 +201,7 @@ func TestPolarisReadOnlyLease(t *testing.T) {
 	if minio.ToErrorResponse(err).StatusCode != 403 {
 		t.Fatalf("write to own table: want 403, got %v", err)
 	}
+	t.Log("read the approved table metadata with an expiring lease, sibling read and table write both returned 403")
 }
 
 func TestInvalidPhysicalBindingCannotWidenTheWarehouse(t *testing.T) {

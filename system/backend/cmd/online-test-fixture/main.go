@@ -1275,6 +1275,8 @@ func run(args []string, environment []string) error {
 		if *suite == "iceberg-table-read" {
 			values["ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME"] = "external-online-source-initializer"
 			values["ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD"] = sourcePassword
+		}
+		if *suite == "iceberg-table-read" && os.Getenv("ADDP_ONLINE_ICEBERG_STORAGE") != "rustfs" {
 			policy, err := fixturePolicyPlatformSession(ctx, repository, identity, selectionService, "iceberg")
 			if err != nil {
 				return err

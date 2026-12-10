@@ -1918,6 +1918,13 @@
     }
   },
   "gridPreview": {
+    "globe": "3D globe",
+    "openTable": "Slice table",
+    "globeDepth": "Depth",
+    "globeLatitude": "Latitude",
+    "globeLongitude": "Longitude",
+    "globeReadPoint": "Read point",
+    "globeWebGL": "3D globe requires WebGL",
     "rowAxis": "Row axis",
     "columnAxis": "Column axis",
     "palette": "Palette",

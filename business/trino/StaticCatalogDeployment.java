@@ -8,6 +8,8 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
@@ -21,6 +23,14 @@ public final class StaticCatalogDeployment {
 
     public static void main(String[] args) {
         try {
+            if (args.length == 1 && args[0].equals("--check-sources")) {
+                for (Source source : readSources(Files.readAllBytes(Path.of("/etc/addp-trino/sources.json")))) {
+                    var path = Path.of("/etc/trino/catalog", source.catalog() + ".properties");
+                    validateCatalog(source, loadPropertiesFrom(path.toString()));
+                }
+                return;
+            }
+            require(args.length == 0, "invalid deployment action");
             prepare();
         }
         catch (Exception error) {
@@ -33,35 +43,14 @@ public final class StaticCatalogDeployment {
     private static void prepare() throws Exception {
         Path etc = Path.of("/etc/trino");
         byte[] manifest = Files.readAllBytes(Path.of("/etc/addp-trino/sources.json"));
-        var sources = JsonCodec.listJsonCodec(Source.class).fromJson(manifest);
-        require(!sources.isEmpty(), "empty deployment");
+        var sources = readSources(manifest);
         Path snapshot = Files.createTempDirectory(Path.of("/dev/shm"), "addp-trino-");
         Path catalogs = Files.createDirectory(snapshot.resolve("catalog"));
-        var ids = new HashSet<Long>();
-        var aliases = new HashSet<String>();
         for (Source source : sources) {
-            require(source.engine_id() > 0 && source.version() > 0 && ids.add(source.engine_id()) &&
-                    source.catalog().matches("[a-z][a-z0-9_]*") && aliases.add(source.catalog()), "invalid source registration");
             String file = source.catalog() + ".properties";
             Path copy = Files.copy(etc.resolve("catalog").resolve(file), catalogs.resolve(file));
             var settings = loadPropertiesFrom(copy.toString());
-            String kind = source.engine_type();
-            require(("postgresql".equals(kind) || "mysql".equals(kind)) && kind.equals(settings.get("connector.name")) &&
-                    source.port() > 0 && source.port() <= 65535 && !source.database().isEmpty() &&
-                    source.user() != null && !source.user().isEmpty() &&
-                    source.jdbc_user() != null && !source.jdbc_user().isEmpty() && !source.jdbc_user().contains("${") &&
-                    source.jdbc_user().equals(settings.get("connection-user")) &&
-                    Set.of("connector.name", "connection-user", "connection-password", "connection-url").containsAll(settings.keySet()),
-                    "unverified connector configuration");
-            URI uri = new URI(settings.get("connection-url").substring("jdbc:".length()));
-            String url = settings.get("connection-url");
-            String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
-            require(url.startsWith("jdbc:" + kind + "://") && uri.getHost() != null &&
-                    uri.getHost().equalsIgnoreCase(source.jdbc_host()) && validJdbcHost(source.host(), source.jdbc_host()) &&
-                    uri.getPort() == source.port() && uri.getUserInfo() == null && uri.getFragment() == null &&
-                    expectedPath.equals(uri.getRawPath()) && !source.database().matches(".*[/;%?#].*") &&
-                    (uri.getRawQuery() == null || (kind.equals("postgresql") ? "sslmode=verify-full" : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
-                    "catalog endpoint differs from registered source");
+            String url = validateCatalog(source, settings);
             verifyLogin(source, url, settings.get("connection-password"));
             var connector = new Properties();
             connector.putAll(settings);
@@ -99,6 +88,41 @@ public final class StaticCatalogDeployment {
         try (var out = Files.newOutputStream(opa)) { policy.store(out, null); }
         try (var out = Files.newOutputStream(snapshot.resolve("config.properties"))) { config.store(out, null); }
         System.out.println(snapshot);
+    }
+
+    private static List<Source> readSources(byte[] manifest) throws BindingMismatch {
+        var sources = JsonCodec.listJsonCodec(Source.class).fromJson(manifest);
+        require(!sources.isEmpty(), "empty deployment");
+        var ids = new HashSet<Long>();
+        var aliases = new HashSet<String>();
+        for (Source source : sources) {
+            require(source.engine_id() > 0 && source.version() > 0 && ids.add(source.engine_id()) &&
+                    source.catalog().matches("[a-z][a-z0-9_]*") && aliases.add(source.catalog()), "invalid source registration");
+        }
+        return sources;
+    }
+
+    private static String validateCatalog(Source source, Map<String, String> settings) throws Exception {
+        String kind = source.engine_type();
+        String label = source.catalog() + ": ";
+        require(("postgresql".equals(kind) || "mysql".equals(kind)) && kind.equals(settings.get("connector.name")) &&
+                source.port() > 0 && source.port() <= 65535 && !source.database().isEmpty() &&
+                source.user() != null && !source.user().isEmpty() &&
+                source.jdbc_user() != null && !source.jdbc_user().isEmpty() && !source.jdbc_user().contains("${") &&
+                source.jdbc_user().equals(settings.get("connection-user")) &&
+                Set.of("connector.name", "connection-user", "connection-password", "connection-url").containsAll(settings.keySet()),
+                label + "unverified connector configuration");
+        String url = settings.get("connection-url");
+        require(url != null && url.startsWith("jdbc:" + kind + "://"), label + "catalog endpoint differs from registered source");
+        URI uri = new URI(url.substring("jdbc:".length()));
+        String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
+        require(uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.jdbc_host()) &&
+                validJdbcHost(source.host(), source.jdbc_host()) && uri.getPort() == source.port() &&
+                uri.getUserInfo() == null && uri.getFragment() == null && expectedPath.equals(uri.getRawPath()) &&
+                !source.database().matches(".*[/;%?#].*") &&
+                (uri.getRawQuery() == null || (kind.equals("postgresql") ? "sslmode=verify-full" : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
+                label + "catalog endpoint differs from registered source");
+        return url;
     }
 
     private static boolean validJdbcHost(String registered, String jdbc) {

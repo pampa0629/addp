@@ -300,9 +300,10 @@ test-deployment-discovery: ## 校验 Infra/Business 只读部署发现与原子�
 	@python3 scripts/test/container-proofs_test.py
 	@bash -n scripts/infra/up.sh scripts/infra/down.sh scripts/dev/start.sh business/scripts/start.sh business/scripts/stop.sh
 
+COMMON_ICEBERG_REST_TEST_ARGS ?=
 .PHONY: test-common-iceberg-rest
 test-common-iceberg-rest: ## 独占 Polaris REST Catalog 与 MinIO 的持久化协议验证
-	@bash scripts/test/common-iceberg-rest-gate.sh
+	@bash scripts/test/common-iceberg-rest-gate.sh $(COMMON_ICEBERG_REST_TEST_ARGS)
 
 .PHONY: test-common-rustfs test-common-rustfs-unit
 test-common-rustfs-unit: ## RustFS 连接、部署与独立插件契约

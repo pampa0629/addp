@@ -5,12 +5,16 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 PROJECT_ROOT=$(cd "$SCRIPT_DIR/.." && pwd -P)
 source "$SCRIPT_DIR/ports.sh"
 action=${1:-}
-[[ "$#" = 1 && "$action" =~ ^(start|stop|restart|status|check)$ ]] ||
-    { echo '用法：trino.sh start|stop|restart|status|check' >&2; exit 1; }
+[[ "$action" =~ ^(start|stop|restart|status|check)$ && ( "$#" = 1 || "$action" = check ) ]] ||
+    { echo '用法：trino.sh start|stop|restart|status 或 check [--engine-id ID --approval-root PATH]' >&2; exit 1; }
 
 cd "$PROJECT_ROOT"
 if [ -f .env ]; then set -a; source .env; set +a; fi
 export TRINO_CONFIG_DIR=${TRINO_CONFIG_DIR:-}
+if [ "$action" = check ] && [ "$#" -gt 1 ]; then
+    shift
+    exec python3 "$PROJECT_ROOT/trino/config.py" preflight "$@"
+fi
 if [[ "$action" =~ ^(check|start|restart)$ ]]; then
     ADDP_TRINO_HTTPS_PORT=$(python3 "$PROJECT_ROOT/trino/config.py" check)
     export ADDP_TRINO_HTTPS_PORT
