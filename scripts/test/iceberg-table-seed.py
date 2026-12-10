@@ -25,6 +25,8 @@ try:
     else:
         spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(1, 42, 1, 1)")
         assert spark.table("lake.science.observations").count() == 41
+        if sys.argv[1:] == ["table-only"]:
+            sys.exit(0)
 
         files = {
             "sales": "warehouse-neighbor/sales.parquet",

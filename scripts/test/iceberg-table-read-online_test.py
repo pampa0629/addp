@@ -20,10 +20,12 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 "ADDP_ONLINE_SECRET_DIR": directory, "POLARIS_TEST_URI": "http://127.0.0.1:8111",
                 "POLARIS_BOOTSTRAP_SECRET": "private", "POLARIS_TEST_STORAGE_ENDPOINT": "http://127.0.0.1:9000",
-                "MINIO_ROOT_USER": "writer", "MINIO_ROOT_PASSWORD": "private"}, clear=True):
+                "POLARIS_STORAGE_ACCESS_KEY": "writer", "POLARIS_STORAGE_SECRET_KEY": "private",
+                "ADDP_ONLINE_ICEBERG_STORAGE": "rustfs"}, clear=True):
             with patch.object(sys, "argv", ["runner", "storage", "isolated-iceberg"]), patch.object(os, "umask"):
                 runner.main()
             self.assertEqual(runner.read("catalog-control.json")["project"], "isolated-iceberg")
+            self.assertEqual(runner.read("storage.json")["provider"], "rustfs")
 
     def test_lifecycle_seed_uses_owned_project_from_fixture_record(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"ADDP_ONLINE_SECRET_DIR": directory}, clear=True):
@@ -38,23 +40,27 @@ class IcebergHostedTest(unittest.TestCase):
 
     def test_disposable_business_services(self):
         services = {k: {"image": k, "container_name": "shared", "profiles": ["polaris"], "ports": ["8181:8181"]}
-                    for k in ("minio", "polaris-db", "polaris-bootstrap", "polaris", "spark-master", "unrelated")}
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
-            with patch.object(sys, "stdin", io.StringIO(json.dumps({"services": services}))):
-                runner.compose()
-            compose = runner.read("compose.json")
-            self.assertEqual(set(compose["services"]), {"minio", "polaris-db", "polaris-bootstrap", "polaris", "spark-master", "spark-worker"})
-            self.assertEqual(compose["services"]["polaris"]["ports"], ["127.0.0.1::8181"])
-            self.assertNotIn("ports", compose["services"]["minio"])
-            self.assertIn("org.apache.spark.deploy.worker.Worker", compose["services"]["spark-worker"]["command"])
-            for service in compose["services"].values():
-                self.assertNotIn("container_name", service)
+                    for k in ("minio", "rustfs", "polaris-db", "polaris-bootstrap", "polaris", "spark-master", "unrelated")}
+        for provider in ("minio", "rustfs"):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                    "ADDP_ONLINE_SECRET_DIR": directory, "ADDP_ONLINE_ICEBERG_STORAGE": provider}):
+                with patch.object(sys, "stdin", io.StringIO(json.dumps({"services": services}))):
+                    runner.compose()
+                compose = runner.read("compose.json")
+                self.assertEqual(set(compose["services"]), {provider, "polaris-db", "polaris-bootstrap", "polaris", "spark-master", "spark-worker"})
+                self.assertEqual(set(compose["volumes"]), {"polaris_data", f"{provider}_data"})
+                self.assertEqual(compose["services"]["polaris"]["ports"], ["127.0.0.1::8181"])
+                self.assertNotIn("ports", compose["services"][provider])
+                self.assertIn("org.apache.spark.deploy.worker.Worker", compose["services"]["spark-worker"]["command"])
+                for service in compose["services"].values():
+                    self.assertNotIn("container_name", service)
 
     def test_browser_receipt_is_the_final_dispatcher_report(self):
         dispatcher = importlib.import_module("scripts.test.online-gate")
         spark = importlib.import_module("scripts.test.spark-online-evidence")
         app = {"id": "app-20261203031149-0000", "name": "ADDP Iceberg table read", "state": "FINISHED"}
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory, ADDP_ONLINE_SECRET_DIR=directory):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
+                                                                   ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="minio"):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
@@ -76,6 +82,23 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(report, json.loads(evidence.read_text()))
             self.assertEqual(report["spark"], {"rows": 41, "application_id": app["id"]})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
+
+    def test_rustfs_reports_the_same_browser_reads_with_the_observed_spark_application(self):
+        spark = importlib.import_module("scripts.test.spark-online-evidence")
+        app = {"id": "app-20261203031149-0000", "name": "ADDP Iceberg table read", "state": "FINISHED"}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
+                                                                   ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="rustfs"):
+            evidence = Path(directory, "iceberg-browser.json")
+            evidence.write_text(json.dumps({"result": "passed", "spark": {"rows": 41}, "next_page_http": 403,
+                                            "warehouse_binding": {"storage_provider": "rustfs"}}))
+            with patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
+                    patch.object(runner.subprocess, "run"), patch.object(sys, "stdout", new_callable=io.StringIO), \
+                    patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]):
+                runner.main()
+            receipt = json.loads(evidence.read_text())
+            self.assertEqual(receipt["spark"], {"rows": 41, "application_id": app["id"]})
+            self.assertEqual(receipt["next_page_http"], 403)
+            self.assertNotIn("parquet_scan", receipt)
 
     def test_dataset_grant_uses_whole_read_boundary_and_records_refusal(self):
         fingerprint = "whole-dataset"
@@ -232,8 +255,10 @@ class IcebergHostedTest(unittest.TestCase):
         self.assertFalse(suite.nightly)
         self.assertEqual(set(dict(suite.services)), {"gateway", "system", "meta", "security", "manager", "develop"})
         self.assertEqual(suite.command[-2:], ("scripts.test.iceberg-table-read-online", "browser"))
+        self.assertIs(registry.SUITES["iceberg-rustfs-table-read"], suite)
         yaml = (ROOT / ".github/workflows/online-t4-gates.yml").read_text()
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.suite == 'iceberg-table-read'", yaml)
+        self.assertIn("github.event_name == 'workflow_dispatch' && (inputs.suite == 'iceberg-table-read' || inputs.suite == 'iceberg-rustfs-table-read')", yaml)
+        self.assertIn("inputs.suite != 'iceberg-rustfs-table-read'", yaml)
 
 
 if __name__ == "__main__":
