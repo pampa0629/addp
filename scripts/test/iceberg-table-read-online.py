@@ -280,9 +280,6 @@ def prepare():
                     "client_secret": reader["client_secret"], "oauth_scope": "PRINCIPAL_ROLE:table_reader",
                     "warehouse": BUCKET, "bucket": BUCKET, "prefix": "warehouse"},
     }
-    if provider == "rustfs":
-        write("cutover.json", draft)
-        return
     # Scan only the actual data shard before binding, independent of Iceberg manifests.
     inventory = read("parquet-inventory.json")
     shard, = inventory["iceberg_data_files"]
@@ -446,11 +443,13 @@ def resolve_conflict():
     source = draft["source"]
     user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
     rows = preview_shard(user, source["locator"])
-    check(read("grant.json")["request"] == source["grant"], "expected original physical Grant")
+    preserved = observe_preserved_grant(admin, user, draft["recipient"], read("grant.json"),
+                                        source["grant"], source["fingerprint"])
     revoke()
     hidden = expect_hidden_preview(user, source["locator"])
     neighbor_rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
-    write("resolved-conflict.json", {"rows_after_conflict": rows, "revoked_physical_grant": source["grant"],
+    write("resolved-conflict.json", {"rows_after_conflict": rows, "no_catalog_after_registration_conflict": True,
+                                    "physical_grant_after_conflict_http": preserved, "revoked_physical_grant": source["grant"],
                                     "physical_grant_check_http": 403, "physical_preview_after_revoke_http": hidden,
                                     "neighbor_after_revoke_rows": neighbor_rows})
 
@@ -481,21 +480,30 @@ def complete_binding(engine):
     check(all(facts.get(k) == v for k, v in expected.items()), "scanned table differs from the warehouse fixture")
     transition = {"catalog_engine": engine, "storage_engine": store, "storage_provider": draft["storage_provider"],
                   "bucket": BUCKET, "prefix": "warehouse"}
+    source = draft["source"]
     if draft["storage_provider"] == "minio":
         scan_parquet(admin, store, engine, scan)
-        source = draft["source"]
-        hidden = expect_hidden_preview(user, source["locator"])
-        neighbor_rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
-        restored = {item["full_name"]: item["fingerprint"] for item in read("parquet-scan.json")["minio_data_items"]}
-        check(all(restored.get(name) == fp for name, fp in source["neighbors"].items()),
-              "warehouse transition changed the neighboring Parquet identities")
-        transition.update({
-            "old_scan": source["scan"], "physical_source": source["name"], "physical_fingerprint": source["fingerprint"],
-            "rows_before_conflict": source["rows"], "neighbor_fingerprints": source["neighbors"],
-            "preview_before_grant_http": source["preview_before_grant_http"], "neighbor_grant": source["neighbor_grant"],
-            "physical_preview_after_rescan_http": hidden, "neighbor_after_rescan_rows": neighbor_rows,
-            **read("resolved-conflict.json"),
-        })
+        parquet_scan = read("parquet-scan.json")
+        rescan = parquet_scan["minio_scan"]
+        restored = {item["full_name"]: item["fingerprint"] for item in parquet_scan["minio_data_items"]}
+    else:
+        rescan = API.wait_for_scan(admin, store, time.monotonic() + 180)
+        listed = admin.request("GET", f"/api/v1/system/engines/{store}/data-items", (200,)).payload
+        check(listed["total"] == 1 and [(item["full_name"], item["item_type"]) for item in listed["data"]] ==
+              [(NEIGHBOR, "object")], "RustFS must retain only the independent Parquet DataItem")
+        restored = {item["full_name"]: item["item_fingerprint"] for item in listed["data"]}
+    hidden = expect_hidden_preview(user, source["locator"])
+    neighbor_rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
+    check(all(restored.get(name) == fp for name, fp in source["neighbors"].items()),
+          "warehouse transition changed the neighboring Parquet identities")
+    transition.update({
+        "old_scan": source["scan"], "physical_scan_after_binding": rescan,
+        "physical_source": source["name"], "physical_fingerprint": source["fingerprint"],
+        "rows_before_conflict": source["rows"], "neighbor_fingerprints": source["neighbors"],
+        "preview_before_grant_http": source["preview_before_grant_http"], "neighbor_grant": source["neighbor_grant"],
+        "physical_preview_after_rescan_http": hidden, "neighbor_after_rescan_rows": neighbor_rows,
+        **read("resolved-conflict.json"),
+    })
     command = grant_read(admin, user, engine, draft["recipient"], target, facts)
     write("binding-transition.json", transition)
     item = API.find_item(user, engine, FULL_NAME, "table")
@@ -509,24 +517,28 @@ def complete_binding(engine):
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
 
 
+def observe_preserved_grant(admin, user, recipient, grant, request_id, fingerprint):
+    query = urlencode({"recipient_type": "user", "recipient_id": recipient,
+                       "catalog_path": json.dumps(grant["target"])})
+    history = admin.request("GET", f"/api/v1/system/engines/{grant['engine']}/access_grants/history?{query}", (200,)).payload
+    check(history["total"] == len(history["data"]) == 1, "expected exactly one original physical Grant")
+    current, = history["data"]
+    check(current["request_id"] == grant["request"] == request_id and current["action"] == "read" and
+          current["item_fingerprint"] == fingerprint and current["revocation"] is None,
+          "physical Grant changed after the rejected warehouse operation")
+    return user.request("POST", CHECK_PATH, (200,), {"targets": [grant["target"]]}).status
+
+
 def verify_edit_conflict():
     draft = read("cutover.json")
     source = draft["source"]
-    grant = read(NEIGHBOR_GRANT)
     admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
     user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
-    query = urlencode({"recipient_type": "user", "recipient_id": draft["recipient"],
-                       "catalog_path": json.dumps(grant["target"])})
-    history = admin.request("GET", f"/api/v1/system/engines/{grant['engine']}/access_grants/history?{query}", (200,)).payload
-    check(history["total"] == len(history["data"]) == 1, "expected the original target-prefix Grant")
-    current, = history["data"]
-    check(current["request_id"] == grant["request"] == source["neighbor_grant"] and current["action"] == "read" and
-          current["item_fingerprint"] == source["neighbors"][NEIGHBOR] and current["revocation"] is None,
-          "target-prefix Grant changed after the rejected edit")
-    decision = user.request("POST", CHECK_PATH, (200,), {"targets": [grant["target"]]})
+    decision = observe_preserved_grant(admin, user, draft["recipient"], read(NEIGHBOR_GRANT),
+                                       source["neighbor_grant"], source["neighbors"][NEIGHBOR])
     rows = preview_shard(user, source["neighbor_locator"], ["sample-sales"])
-    write("edit-conflict-target.json", {"target_grant": current["request_id"], "target_grant_revoked": False,
-                                        "target_system_read_http": decision.status, "target_preview_rows": rows})
+    write("edit-conflict-target.json", {"target_grant": source["neighbor_grant"], "target_grant_revoked": False,
+                                        "target_system_read_http": decision, "target_preview_rows": rows})
 
 
 def stage_lifecycle():
@@ -757,6 +769,9 @@ def main():
         evidence = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]) / "iceberg-browser.json"
         receipt = json.loads(evidence.read_text())
         receipt["spark"]["application_id"] = app["id"]
+        check(receipt["warehouse_binding"]["conflict_http"] == 409 and
+              receipt["warehouse_binding"]["edit_conflict"]["result"] == "passed",
+              "Iceberg warehouse registration and edit conflict assertions failed")
         if os.environ["ADDP_ONLINE_ICEBERG_STORAGE"] == "rustfs":
             check(receipt["warehouse_binding"]["storage_provider"] == "rustfs" and receipt["result"] == "passed",
                   "expected successful reads and revocation with the RustFS warehouse")
@@ -766,8 +781,6 @@ def main():
         receipt["parquet_scan"] = read("parquet-scan.json")
         evidence.write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))
-        check(receipt["warehouse_binding"]["edit_conflict"]["result"] == "passed",
-              "Iceberg warehouse edit conflict assertion failed")
         check(receipt["geoparquet_ticket"]["result"] == "passed",
               "GeoParquet resource ticket withdrawal assertion failed; see sanitized browser receipt")
         check(receipt["geoparquet_ticket"]["storage_stream"]["result"] == "passed",

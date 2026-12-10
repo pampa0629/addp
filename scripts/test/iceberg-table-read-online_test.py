@@ -64,7 +64,7 @@ class IcebergHostedTest(unittest.TestCase):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
-                                            "warehouse_binding": {"edit_conflict": {"result": "passed"}},
+                                            "warehouse_binding": {"conflict_http": 409, "edit_conflict": {"result": "passed"}},
                                             "parquet_dataset": {"result": "passed"},
                                             "snapshot_lifecycle": {"result": "passed"},
                                             "geoparquet_ticket": {"result": "passed", "storage_stream": {"result": "passed"},
@@ -91,7 +91,8 @@ class IcebergHostedTest(unittest.TestCase):
                                                                    ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="rustfs"):
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"result": "passed", "spark": {"rows": 41}, "next_page_http": 403,
-                                            "warehouse_binding": {"storage_provider": "rustfs"}}))
+                                            "warehouse_binding": {"storage_provider": "rustfs", "conflict_http": 409,
+                                                                  "edit_conflict": {"result": "passed"}}}))
             with patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
                     patch.object(runner.subprocess, "run"), patch.object(sys, "stdout", new_callable=io.StringIO), \
                     patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]):
@@ -99,6 +100,7 @@ class IcebergHostedTest(unittest.TestCase):
             receipt = json.loads(evidence.read_text())
             self.assertEqual(receipt["spark"], {"rows": 41, "application_id": app["id"]})
             self.assertEqual(receipt["next_page_http"], 403)
+            self.assertEqual(receipt["warehouse_binding"]["edit_conflict"]["result"], "passed")
             self.assertNotIn("parquet_scan", receipt)
 
     def test_dataset_grant_uses_whole_read_boundary_and_records_refusal(self):
@@ -214,15 +216,26 @@ class IcebergHostedTest(unittest.TestCase):
     def test_resolve_conflict_observes_original_read_before_explicit_revoke(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
             source = {"locator": "addp://engine/3/path/lake-fixture/warehouse/data/shard.parquet?type=object",
-                      "grant": "physical-grant", "neighbor_locator": "neighbor-locator"}
-            runner.write("cutover.json", {"source": source})
-            runner.write("grant.json", {"request": source["grant"]})
+                      "grant": "physical-grant", "fingerprint": "physical-fingerprint", "neighbor_locator": "neighbor-locator"}
+            runner.write("cutover.json", {"source": source, "recipient": "17"})
+            runner.write("grant.json", {"request": source["grant"], "engine": 3, "target": {"engine_id": 3}})
             events = []
 
-            def request(_method, path, expected):
+            def request(method, path, expected, body=None):
                 if path.endswith("engine_type=iceberg_rest"):
                     events.append("no catalog")
                     return SimpleNamespace(payload=[])
+                if path.startswith("/api/v1/system/engines/3/access_grants/history?"):
+                    self.assertEqual((method, expected), ("GET", (200,)))
+                    events.append("original Grant retained")
+                    return SimpleNamespace(payload={"total": 1, "data": [{
+                        "request_id": source["grant"], "action": "read",
+                        "item_fingerprint": source["fingerprint"], "revocation": None,
+                    }]})
+                if path == runner.CHECK_PATH:
+                    self.assertEqual((method, expected, body), ("POST", (200,), {"targets": [{"engine_id": 3}]}))
+                    events.append("System original read allowed")
+                    return SimpleNamespace(status=200)
                 events.append("observe original preview")
                 self.assertEqual(expected, (404,))
                 return SimpleNamespace(status=404, payload={})
@@ -240,10 +253,12 @@ class IcebergHostedTest(unittest.TestCase):
                     patch.object(runner, "preview_shard", side_effect=preview), \
                     patch.object(runner, "revoke", side_effect=lambda: events.append("revoke")):
                 runner.resolve_conflict()
-            self.assertEqual(events, ["no catalog", "original preview allowed", "revoke", "observe original preview",
+            self.assertEqual(events, ["no catalog", "original preview allowed", "original Grant retained",
+                                      "System original read allowed", "revoke", "observe original preview",
                                       "independent neighbor allowed"])
             self.assertEqual(runner.read("resolved-conflict.json"), {
-                "rows_after_conflict": 41,
+                "rows_after_conflict": 41, "no_catalog_after_registration_conflict": True,
+                "physical_grant_after_conflict_http": 200,
                 "revoked_physical_grant": source["grant"],
                 "physical_grant_check_http": 403,
                 "physical_preview_after_revoke_http": 404,

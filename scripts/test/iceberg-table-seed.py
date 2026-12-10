@@ -1,4 +1,5 @@
 """Seed the disposable Iceberg table and real Parquet scan inputs."""
+import json
 import os
 import sys
 from pathlib import Path
@@ -25,17 +26,21 @@ try:
     else:
         spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(1, 42, 1, 1)")
         assert spark.table("lake.science.observations").count() == 41
-        if sys.argv[1:] == ["table-only"]:
-            sys.exit(0)
-
-        files = {
-            "sales": "warehouse-neighbor/sales.parquet",
-            "customers": "parquet-dataset-neighbor.parquet",
-            "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
-            "second": "parquet-dataset/day=2026-12-02/part-001.parquet",
-        }
-        rows = [(name, f"sample-{name}") for name in ("customers", "sales")]
-        rows.extend((name, f"sample-{name}-{index:02d}") for name in ("first", "second") for index in range(1, 13))
+        files = {"sales": "warehouse-neighbor/sales.parquet"}
+        rows = [("sales", "sample-sales")]
+        if sys.argv[1:] == ["warehouse-conflict"]:
+            shard, = spark.sql("SELECT file_path FROM lake.science.observations.files WHERE content = 0").collect()
+            bucket = "s3://lake-fixture/"
+            assert shard.file_path.startswith(bucket + "warehouse/") and shard.file_path.endswith(".parquet")
+            Path("/tmp/addp-parquet-inventory.json").write_text(json.dumps({
+                "independent": list(files.values()), "iceberg_data_files": [shard.file_path.removeprefix(bucket)],
+            }))
+        else:
+            files.update({"customers": "parquet-dataset-neighbor.parquet",
+                          "first": "parquet-dataset/day=2026-12-01/part-000.parquet",
+                          "second": "parquet-dataset/day=2026-12-02/part-001.parquet"})
+            rows.append(("customers", "sample-customers"))
+            rows.extend((name, f"sample-{name}-{index:02d}") for name in ("first", "second") for index in range(1, 13))
         sample = spark.createDataFrame(rows, ["source", "station"])
         with TemporaryDirectory() as work:
             partitions = Path(work, "partitions")

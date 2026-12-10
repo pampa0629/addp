@@ -7,7 +7,7 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 ONLINE_SUITE=${ONLINE_SUITE_INPUT:-iceberg-table-read}
 case "$ONLINE_SUITE" in
   iceberg-table-read) storage=minio; seed_args=() ;;
-  iceberg-rustfs-table-read) storage=rustfs; seed_args=(table-only) ;;
+  iceberg-rustfs-table-read) storage=rustfs; seed_args=(warehouse-conflict) ;;
   *) echo "Unsupported Iceberg Hosted suite: $ONLINE_SUITE" >&2; exit 2 ;;
 esac
 export ADDP_ONLINE_ICEBERG_STORAGE="$storage"
@@ -102,6 +102,12 @@ if [[ "$storage" == minio ]]; then
   compose exec -T minio mc cp --recursive /tmp/addp-parquet-scan/ fixture/lake-fixture/ >/dev/null
   compose exec -T minio mc ls --recursive --json fixture/lake-fixture/ |
     python3 -m scripts.test.iceberg-table-read-online inventory
+else
+  compose cp spark-master:/tmp/addp-parquet-inventory.json "$ADDP_ONLINE_SECRET_DIR/parquet-inventory.json"
+  compose cp spark-master:/tmp/addp-parquet-scan/warehouse-neighbor/sales.parquet "$ADDP_ONLINE_SECRET_DIR/sales.parquet"
+  curl --fail --silent --show-error --max-time 15 --aws-sigv4 'aws:amz:us-east-1:s3' \
+    --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" --upload-file "$ADDP_ONLINE_SECRET_DIR/sales.parquet" \
+    "$POLARIS_TEST_STORAGE_ENDPOINT/lake-fixture/warehouse-neighbor/sales.parquet" >/dev/null
 fi
 # Save fixture-only controls in the run's private directory before discarding
 # the bootstrap identity from the platform startup environment.
