@@ -527,12 +527,12 @@ class SelectModuleGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / "github-output"
 
-            def select(environment, *, image_only=False, book_only=False):
+            def select(environment, *, image_only=False, documentation=False):
                 output.unlink(missing_ok=True)
-                force = str(environment["ADDP_CI_EVENT"] != "pull_request" and not image_only and not book_only).lower()
+                force = str(environment["ADDP_CI_EVENT"] != "pull_request" and not image_only and not documentation).lower()
                 command = shell.replace(
                     "${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' "
-                    "&& steps.scope.outputs.platform_checks != 'book' }}",
+                    "&& steps.scope.outputs.scope != 'documentation' }}",
                     force,
                 )
                 if image_only:
@@ -570,11 +570,12 @@ class SelectModuleGateTest(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
-            book_change = self.push("docs/books/数据治理100问/tools/validate.py")
-            result = select(book_change, book_only=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            self.assertEqual(outputs, dict.fromkeys(keys, "false"))
+            for path in ("docs/books/数据治理100问/tools/validate.py", "business/README.md"):
+                with self.subTest(documentation_path=path):
+                    result = select(self.push(path), documentation=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             self.commit("common/execution/failure_diagnostic.go", "diagnostic update\n")
             mixed = self.commit("scripts/prod/connect-access.py", "credential update\n")
