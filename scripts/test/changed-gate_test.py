@@ -205,6 +205,65 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertFalse(MODULE.documentation_only(["AGENTS.md", path]))
         self.assertFalse(MODULE.documentation_only([]))
 
+    def test_registered_business_readme_runs_only_the_documentation_gate(self):
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                cwd=self.repository, text=True,
+            ).strip()
+
+        readme = self.repository / "business/README.md"
+        readme.parent.mkdir()
+        with (self.repository / "Makefile").open("a", encoding="utf-8") as makefile:
+            makefile.write("test-business-readme:\n"
+                           "\t@grep -Fq 'bash scripts/start.sh -kingbase' business/README.md\n")
+        git("add", "Makefile")
+        git("commit", "-qm", "register README check")
+        base = git("rev-parse", "HEAD")
+        readme.write_text("# 部署验收\n\n[检查入口](../Makefile)\n\n"
+                          "bash scripts/start.sh -kingbase\n", encoding="utf-8")
+        git("add", "business/README.md")
+        git("commit", "-qm", "edit module README")
+        scope = self.repository / ".git/scope-output"
+        for event in ("pull_request", "push"):
+            with self.subTest(event=event):
+                scope.unlink(missing_ok=True)
+                MODULE.select_platform_scope(self.repository, {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
+                    "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(scope),
+                })
+                self.assertEqual(f"scope=documentation\nbase={base}\nplatform_checks=documentation\n", scope.read_text())
+        command = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base]
+        passed = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn("Documentation checks passed", passed.stdout)
+        self.assertIn("business/README.md T0: make test-business-readme", passed.stdout)
+        self.assertNotIn("Affected registered modules", passed.stdout)
+        readme.write_text("# 部署验收\n", encoding="utf-8")
+        failed = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(1, failed.returncode)
+        self.assertIn("test-business-readme", failed.stderr)
+
+        source = "sample/backend/example.go"
+        self.assertFalse(MODULE.documentation_only(["business/README.md", source]))
+        self.assertFalse(MODULE.documentation_only(["sample/README.md"]))
+        self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", "business/README.md"]))
+        self.assertEqual(MODULE.affected_modules(self.repository, [source]),
+                         MODULE.affected_modules(self.repository, ["business/README.md", source]))
+
+    def test_release_paths_keep_business_source_in_mixed_changes(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        business = self.repository / "business"
+        (business / "scripts").mkdir(parents=True)
+        (business / "README.md").write_text("# 验收\n", encoding="utf-8")
+        (business / "scripts/trino.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+        subprocess.run(["git", "add", "business"], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "mixed change"], cwd=self.repository, check=True)
+        output = subprocess.check_output(
+            [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--ci-release-paths", base, "HEAD"],
+        )
+        self.assertEqual(b"business/scripts/trino.sh\0", output)
+
     def test_book_changes_run_only_the_book_gate_until_product_inputs_are_present(self):
         def git(*args):
             return subprocess.check_output(

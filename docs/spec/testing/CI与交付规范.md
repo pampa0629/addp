@@ -32,6 +32,8 @@ Platform 工作流变更按镜像实际消费的配置选路。产品构建作�
 
 Go workspace 按跟踪的 Go 模块及其测试输入选择。CDC JVM 验证按实际 Java 与 Go 输入独立决定，在同一作业内按适用范围执行。Execution online 按其确定性 Make 入口、源码与夹具选择。仅归属某个 Online 浏览器验收的 spec 由其实际入口和平台 Online 登记验证。Kafka、ClickHouse 与 Oracle 的 Release/T2 作业按各自登记的运行输入、Make 入口和工作流配置选择。
 
+已核实只由文本检查消费的模块说明文件在 `changed-gate.py` 按具体路径登记。当前 `business/README.md` 在纯说明变更时执行空白、链接、锚点和 `make test-business-readme`，该 Make 目标也是 `test-business-config` 的前置条件。PR 与 main push 共用文档范围及运行时路径排除规则。混合改动继续按其他输入选择相应作业。未登记的 Markdown 沿原属主路径选路，累计镜像验证仍按自己的基线补齐。
+
 Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common 运行时 Go 输入、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具申请 Runner。Release/T2 YAML 差异只计入 Service 作业、自身与共享选择配置及工作流公共配置的变化。Service、Console 的纯前端改动沿现有前端门禁验证。全量手工和首次无定时基线时保留 Service 实库。
 
 Online 登记脚本及配套单测由 Platform 的 Online 登记验证。生产归属登记的 `production_owners.go` 和配套单测由独立 Production Owner 作业及 Go workspace 验证。这四个固定输入在按差异选择的前端矩阵和 Release/T2 运行时门禁中排除。同一差异中其他文件逐路径选择，Common 运行时授权代码、权限登记、服务和夹具仍按实际消费者验证。

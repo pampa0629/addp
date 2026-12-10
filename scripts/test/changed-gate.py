@@ -52,6 +52,7 @@ REGISTRATION_ONLY_FILES = {
     "common/authorization/cmd/manifest/production_owners_test.go",
 }
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
+MODULE_README_GATES = {"business/README.md": "test-business-readme"}
 BOOKS_ROOT = "docs/books/"
 DATA_GOVERNANCE_BOOK_ROOT = BOOKS_ROOT + "数据治理100问/"
 MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s()]+))(?:[ \t]+\"[^\"\n]*\")?\)")
@@ -178,7 +179,8 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
 
 def documentation_only(files: list[str]) -> bool:
     return bool(files) and all(
-        path == "AGENTS.md" or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
+        path == "AGENTS.md" or path in MODULE_README_GATES
+        or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
     )
 
@@ -236,7 +238,8 @@ def external_table_format_only(files: list[str]) -> bool:
         "docs/spec/addp数据类型与格式能力规范.md",
     }
     return bool(code_inputs.intersection(files)) and all(
-        path in code_inputs or path in documentation or documentation_only([path]) for path in files
+        path in code_inputs or path in documentation
+        or (path not in MODULE_README_GATES and documentation_only([path])) for path in files
     )
 
 
@@ -541,6 +544,7 @@ def file_consumers(repository: Path, pattern: str, marker: str) -> set[str]:
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
 ) -> list[str]:
+    files = [path for path in files if path not in MODULE_README_GATES]
     registered = MODULE_GATE.discover_modules(repository)
     frontend_reads_backend_catalog = frontend and any(
         path.startswith("common/middleware/i18n/locales/") for path in files
@@ -771,7 +775,8 @@ def main() -> int:
             return 0
         if args.ci_release_paths:
             base, head = args.ci_release_paths
-            exclusions = [f":(exclude,literal){path}" for path in sorted(REGISTRATION_ONLY_FILES)]
+            excluded = set(MODULE_README_GATES) | REGISTRATION_ONLY_FILES
+            exclusions = [f":(exclude,literal){path}" for path in sorted(excluded)]
             subprocess.run(
                 ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--", *exclusions],
                 cwd=repository, check=True,
@@ -793,6 +798,11 @@ def main() -> int:
             print("==> documentation T0", flush=True)
             if not args.dry_run:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
+            MODULE_GATE.run_steps(
+                [MODULE_GATE.Step(f"{path} T0", ("make", MODULE_README_GATES[path]), repository)
+                 for path in files if path in MODULE_README_GATES],
+                args.dry_run,
+            )
             return 0
         if not args.dry_run:
             subprocess.run(["make", "check-node-runtime"], cwd=repository, check=True)
