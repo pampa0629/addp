@@ -6,6 +6,12 @@
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$ROOT_DIR"
+storage=minio
+case "${1:-}:$#" in
+    :0) ;;
+    --rustfs-read-lease:1) storage=rustfs ;;
+    *) echo "usage: $0 [--rustfs-read-lease]" >&2; exit 2 ;;
+esac
 umask 077
 work=$(mktemp -d)
 project=addp-iceberg-$(openssl rand -hex 8)
@@ -17,6 +23,14 @@ cleanup() {
             compose logs --no-color polaris-bootstrap polaris | sed -e "s/$POLARIS_BOOTSTRAP_SECRET/[redacted]/g" -e "s/$POLARIS_DB_PASSWORD/[redacted]/g" -e "s/$POLARIS_STORAGE_SECRET_KEY/[redacted]/g" >&2
         fi
         compose down --volumes --remove-orphans || result=1
+        for kind in container volume network; do
+            flags=(-q)
+            if [[ "$kind" == container ]]; then flags=(-aq); fi
+            if ! remaining=$(docker "$kind" ls "${flags[@]}" --filter "label=com.docker.compose.project=$project") || [[ -n "$remaining" ]]; then
+                echo "Iceberg gate cleanup could not confirm zero $kind resources" >&2
+                result=1
+            fi
+        done
     fi
     rm -rf "$work"
     exit "$result"
@@ -29,38 +43,55 @@ export POLARIS_DB_PASSWORD=$(openssl rand -hex 20)
 export MINIO_ROOT_USER=fixture
 export MINIO_ROOT_PASSWORD=$(openssl rand -hex 20)
 export POLARIS_STORAGE_ACCESS_KEY=$MINIO_ROOT_USER POLARIS_STORAGE_SECRET_KEY=$MINIO_ROOT_PASSWORD
-docker compose --env-file /dev/null -f business/docker-compose.yml --profile polaris config --format json |
+export RUSTFS_ACCESS_KEY=$POLARIS_STORAGE_ACCESS_KEY RUSTFS_SECRET_KEY=$POLARIS_STORAGE_SECRET_KEY
+docker compose --env-file /dev/null -f business/docker-compose.yml --profile polaris --profile "$storage" config --format json |
     python3 -c 'import sys,json
+storage=sys.argv[1]
 all_services=json.load(sys.stdin)["services"]
-services={name:all_services[name] for name in ("polaris-db","polaris-bootstrap","polaris","minio")}
+services={name:all_services[name] for name in ("polaris-db","polaris-bootstrap","polaris",storage)}
 for name,svc in services.items():
     svc.pop("container_name",None)
     svc.pop("profiles",None)
     svc.pop("ports",None)
-services["minio"]["ports"]=["127.0.0.1::9000"]
+services[storage]["ports"]=["127.0.0.1::9000"]
 services["polaris"]["ports"]=["127.0.0.1::8181"]
-json.dump({"services":services,"networks":{"business-network":{}},"volumes":{"polaris_data":{},"minio_data":{}}},sys.stdout)' >"$work/compose.json"
-if ! docker image inspect addp-minio:RELEASE.2025-10-15T17-29-55Z >/dev/null 2>&1; then
+json.dump({"services":services,"networks":{"business-network":{}},"volumes":{"polaris_data":{},storage+"_data":{}}},sys.stdout)' "$storage" >"$work/compose.json"
+if [[ "$storage" == minio ]] && ! docker image inspect addp-minio:RELEASE.2025-10-15T17-29-55Z >/dev/null 2>&1; then
     compose build minio
 fi
-compose up -d --wait --wait-timeout 180 minio polaris
-compose exec -T minio sh -ec 'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null; mc mb local/lake-fixture'
+compose up -d --wait --wait-timeout 180 "$storage" polaris
+export ADDP_ICEBERG_S3_ENDPOINT=$(compose port "$storage" 9000)
+if [[ "$storage" == rustfs ]]; then
+    export POLARIS_TEST_STORAGE_ENDPOINT="http://$ADDP_ICEBERG_S3_ENDPOINT"
+    export POLARIS_TEST_STORAGE_INTERNAL_ENDPOINT=http://rustfs:9000
+    curl --fail --silent --show-error --max-time 15 --aws-sigv4 'aws:amz:us-east-1:s3' \
+        --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" -X PUT "$POLARIS_TEST_STORAGE_ENDPOINT/lake-fixture" >/dev/null
+else
+    compose exec -T minio sh -ec 'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null; mc mb local/lake-fixture'
+fi
 export POLARIS_TEST_URI="http://$(compose port polaris 8181)"
 python3 scripts/test/polaris-catalog.py create "$work/table.json"
-metadata_key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["metadata"].removeprefix("s3://"))' "$work/table.json")
-compose exec -T minio mc stat "local/$metadata_key" >/dev/null
+if [[ "$storage" == minio ]]; then
+    metadata_key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["metadata"].removeprefix("s3://"))' "$work/table.json")
+    compose exec -T minio mc stat "local/$metadata_key" >/dev/null
+fi
 compose stop polaris polaris-bootstrap polaris-db
 compose up -d --wait --wait-timeout 150 polaris
 export POLARIS_TEST_URI="http://$(compose port polaris 8181)"
 python3 scripts/test/polaris-catalog.py verify "$work/table.json"
 (cd common && go test -count=1 -v ./engine/plugins/icebergrest)
 
-(cd meta/backend && go test -count=1 -run '^TestPolarisMetaScan$' -v ./internal/scanruntime)
+if [[ "$storage" == minio ]]; then
+    (cd meta/backend && go test -count=1 -run '^TestPolarisMetaScan$' -v ./internal/scanruntime)
+fi
 
 export ADDP_ICEBERG_READER="$work/reader.json"
-export ADDP_ICEBERG_MINIO_ENDPOINT=$(compose port minio 9000)
 python3 scripts/test/polaris-catalog.py reader "$ADDP_ICEBERG_READER"
 (cd common && go test -count=1 -v -run '^TestPolarisReadOnlyLease$' ./engine/plugins/icebergrest)
+if [[ "$storage" == rustfs ]]; then
+    exit 0
+fi
+export ADDP_ICEBERG_MINIO_ENDPOINT=$ADDP_ICEBERG_S3_ENDPOINT
 
 # Load the same Java 11 / Scala 2.12 artifacts that are resolved by the runtime.
 jar_cache=${ADDP_ICEBERG_TEST_JARS:-$work/jars}
