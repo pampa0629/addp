@@ -1,4 +1,5 @@
 """Shared Infra/Business discovery and admission tests; no real Docker daemon."""
+import asyncio
 import copy
 import http.server
 import signal
@@ -16,7 +17,7 @@ import sys
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('deployments', ROOT / 'scripts/utils/deployment-inventory.py')
@@ -26,6 +27,68 @@ CID = 'a' * 64
 
 
 class BusinessTrinoDeploymentTest(unittest.TestCase):
+    def test_source_preflight_compares_current_registrations_and_approvals(self):
+        spec = importlib.util.spec_from_file_location("trino_config", ROOT / "business/trino/config.py")
+        config = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(config)
+        sources = [
+            {"catalog": "pg_source", "engine_id": 2, "engine_type": "postgresql", "version": 779,
+             "host": "localhost", "port": 5432, "database": "business", "user": "registered",
+             "jdbc_host": "host.docker.internal", "jdbc_user": "reader"},
+            {"catalog": "mysql_source", "engine_id": 3, "engine_type": "mysql", "version": 248,
+             "host": "127.0.0.1", "port": 3306, "database": "business", "user": "registered",
+             "jdbc_host": "host.docker.internal", "jdbc_user": "reader"},
+        ]
+        coordinator = {"endpoint": "https://localhost:8443", "certificate_sha256": CID}
+        for failure, expected in (
+            ("", ""),
+            ("version", "pg_source（来源引擎 2）：来源绑定过期，批准版本 779，当前登记版本 787"),
+            ("database", "pg_source（来源引擎 2）：当前登记的连接身份与批准来源不一致"),
+            ("bytes", "Business 和 Develop 的 Trino 来源清单字节不一致"),
+            ("certificate", "Business 和 Develop 的 Trino 协调器批准不一致"),
+        ):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                business = root / "business"
+                business.mkdir()
+                approval_root = root / "develop"
+                approval = approval_root / "coordinators/1/42/1"
+                approval.mkdir(parents=True)
+                files = [business / "sources.json", approval / "sources.json",
+                         business / "coordinator.json", approval / "coordinator.json"]
+                for path, contents in zip(files, (sources, sources, coordinator, coordinator)):
+                    path.write_text(json.dumps(contents))
+                if failure == "bytes":
+                    files[1].write_text(json.dumps(sources, indent=2))
+                if failure == "certificate":
+                    files[3].write_text(json.dumps({**coordinator, "certificate_sha256": "b" * 64}))
+                before = [path.read_bytes() for path in files]
+                rows = {42: {"id": 42, "engine_type": "trino", "version": 1, "lifecycle_state": "active",
+                             "connection_info": {"host": "localhost", "port": 8443, "protocol": "https"}}}
+                for source in sources:
+                    rows[source["engine_id"]] = {
+                        "id": source["engine_id"], "engine_type": source["engine_type"],
+                        "version": source["version"], "lifecycle_state": "active",
+                        "connection_info": {key: source[key] for key in ("host", "database", "user")},
+                    }
+                if failure in ("version", "database"):
+                    rows[2]["version"] = 787
+                if failure == "database":
+                    rows[2]["connection_info"]["database"] = "private_database_name"
+                client = SimpleNamespace(get_engine=AsyncMock(side_effect=rows.__getitem__))
+                with patch.object(config, "check_catalogs") as jdbc_check:
+                    check = config.compare_registration(business, approval_root, "localhost", 8443, 1, 42, client)
+                    if expected:
+                        with self.assertRaisesRegex(config.PreflightError, expected) as error:
+                            asyncio.run(check)
+                        self.assertNotIn("private_database_name", str(error.exception))
+                    else:
+                        self.assertEqual(asyncio.run(check), 2)
+                    self.assertEqual(jdbc_check.call_count, 0 if failure in ("bytes", "certificate") else 1)
+                    self.assertEqual([call.args[0] for call in client.get_engine.await_args_list],
+                                     [42] if failure in ("bytes", "certificate") else [42, 2, 3])
+                self.assertEqual([path.read_bytes() for path in files], before)
+
     def test_profile_publishes_only_approval_port_and_mounts_private_configuration_read_only(self):
         args = ['docker', 'compose', '--env-file', 'business/.env.example', '-f', 'business/docker-compose.yml']
         env = {**os.environ, 'COMPOSE_PROFILES': '', 'ADDP_TRINO_HTTPS_PORT': '18443'}

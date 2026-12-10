@@ -96,7 +96,51 @@ async function bindWarehouse(browser, dir) {
     fixtureCommand(dir, 'complete-binding', String(engine.id))
     const transition = JSON.parse(readFileSync(resolve(dir, 'binding-transition.json')))
     expect(transition.catalog_engine).toBe(engine.id)
-    return { ...transition, conflict_http: conflict.status(), registration_http: created.status() }
+    const enginePath = '/api/v1/system/engines/' + engine.id
+    const binding = async () => {
+      const reply = await context.request.get(process.env.GATEWAY_URL + enginePath, {
+        headers: { Authorization: 'Bearer ' + token }, timeout: 10000
+      })
+      expect(reply.status()).toBe(200)
+      const payload = await reply.json()
+      const current = payload.data ?? payload
+      const { storage_engine_id, bucket, prefix } = current.connection_info
+      return { id: current.id, version: current.version, storage_engine_id, bucket, prefix }
+    }
+    const original = await binding()
+    expect(original).toEqual({
+      id: engine.id, version: expect.any(Number), storage_engine_id: draft.store,
+      bucket: draft.catalog.bucket, prefix: draft.catalog.prefix
+    })
+    const row = body.getByRole('row', { name: /\bIcebergLake\b/ })
+    await row.getByRole('button', { name: /^(编辑|Edit)$/ }).click()
+    const editDialog = body.getByRole('dialog', { name: /^(编辑引擎|Edit Engine)$/ })
+    const prefix = editDialog.locator('.el-form-item').filter({ hasText: /^(Warehouse 前缀|Warehouse prefix)$/ }).locator('input')
+    await expect(prefix).toHaveValue(original.prefix)
+    await prefix.fill(draft.source.neighbor_prefix)
+    const updated = page.waitForResponse(r => path(r) === enginePath && r.request().method() === 'PUT')
+    updated.catch(() => {})
+    await editDialog.getByRole('button', { name: /^(保存|Save)$/ }).click()
+    const rejected = await updated
+    const { version, connection_info: submitted } = rejected.request().postDataJSON()
+    expect({ version, storage_engine_id: submitted.storage_engine_id, bucket: submitted.bucket, prefix: submitted.prefix })
+      .toEqual({ version: original.version, storage_engine_id: original.storage_engine_id,
+        bucket: original.bucket, prefix: draft.source.neighbor_prefix })
+    expect(rejected.status()).toBe(409)
+    expect((await rejected.json()).error.includes(draft.source.neighbor_name)).toBe(true)
+    await expect(body.locator('.el-message--error')).toContainText(draft.source.neighbor_name)
+    await expect(editDialog).toBeVisible()
+    expect(await binding()).toEqual(original)
+    fixtureCommand(dir, 'verify-edit-conflict')
+    const target = JSON.parse(readFileSync(resolve(dir, 'edit-conflict-target.json')))
+    console.log('System rejected the Warehouse edit, retained the original binding and kept the target Grant effective')
+    return {
+      ...transition, conflict_http: conflict.status(), registration_http: created.status(),
+      edit_conflict: {
+        update_http: rejected.status(), conflict_path: draft.source.neighbor_name, original_binding: original,
+        saved_binding_unchanged: true, ...target
+      }
+    }
   } finally {
     await context.close()
   }
@@ -557,6 +601,8 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
   test.setTimeout(900000)
   const dir = process.env.ADDP_ONLINE_SECRET_DIR
   const warehouseBinding = await bindWarehouse(browser, dir)
+  const evidence = resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json')
+  writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding }, null, 2))
   const sample = JSON.parse(readFileSync(resolve(dir, 'case.json')))
   const identity = { principalID: sample.principal, tenantID: sample.tenant, permissions: new Set(sample.permissions) }
   const preview = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' && new URL(r.url()).searchParams.get('locator') === sample.locator, responseTimeout)
@@ -572,6 +618,10 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     expect(new Set(rows.rows.map(r => r.station)).size).toBe(20)
     for (const row of rows.rows) expect(expectedRows).toContain(row.station)
     await expect(frame(page).getByRole('cell', { name: rows.rows[0].station, exact: true })).toBeVisible()
+    Object.assign(warehouseBinding.edit_conflict, {
+      original_preview_http: first.status(), original_preview_rows: rows.rows.length, result: 'passed'
+    })
+    writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding }, null, 2))
     const cursor = rows.next_page_cursor
     expect(typeof cursor === 'string' && cursor.length > 0).toBe(true)
     const duck = await context.newPage()
@@ -596,7 +646,6 @@ test('已有 Parquet 授权阻止接入，处理后 Iceberg 可读并能撤权',
     expect(current.context.tenant_id).toBe(sample.tenant)
     const geoParquetTicket = await observeGeoParquetTicket(page, api, dir)
     const dataset = await observeParquetDataset(page, api, dir)
-    const evidence = resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json')
     const receipt = {
       geoparquet_ticket: geoParquetTicket, parquet_dataset: dataset, warehouse_binding: warehouseBinding,
       commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_rows: 20,
