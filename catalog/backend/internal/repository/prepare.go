@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"strings"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/schema"
 	"gorm.io/gorm"
 )
@@ -27,7 +28,11 @@ func PrepareDatabase(db *gorm.DB) error {
 					return err
 				}
 			}
-			return schema.CheckMySQLTriggers(conn, strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlGuards), "$$"), "$$\n\n"))
+			ddl, err := database.RenderMySQLDDL(conn, mysqlGuards)
+			if err != nil {
+				return err
+			}
+			return schema.CheckMySQLTriggers(conn, strings.Split(strings.TrimSuffix(strings.TrimSpace(ddl), "$$"), "$$\n\n"))
 		})
 	}
 	return schema.Migrate(db, "catalog", SchemaVersion, Migrate)
