@@ -122,6 +122,48 @@ class SelectModuleGateTest(unittest.TestCase):
             runs.clear()
             self.assertEqual("", MODULE.release_schedule_base(self.repository, environment))
 
+    def test_main_spark_reuse_requires_the_same_tested_tree_and_successful_job(self) -> None:
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                                           cwd=self.repository, text=True).strip()
+
+        branch = self.commit("common/engine/plugins/spark/plugin.go")["ADDP_CI_HEAD"]
+        tree = git("rev-parse", f"{branch}^{{tree}}")
+        merge = git("commit-tree", tree, "-p", self.base, "-p", branch, "-m", "merged PR")
+        tested_sha = "a" * 40
+        env = {"ADDP_CI_EVENT": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": "addp/test",
+               "ADDP_CI_BEFORE": self.base, "ADDP_CI_HEAD": merge}
+
+        def run_evidence(gate, *, tested_tree=tree, conclusion="success", checkout=tested_sha,
+                         summary_attempt="1", repository="addp/test"):
+            title, step = MODULE.SPARK_PR_STEPS[gate]
+            run = {"id": 100, "run_attempt": 1, "head_sha": branch, "event": "pull_request",
+                   "head_repository": {"full_name": repository}}
+            job = {"id": 900, "name": title, "status": "completed", "conclusion": "success", "runner_id": 123,
+                   "steps": [{"name": step, "conclusion": conclusion}]}
+            record = {"schema_version": 1, "event": "pull_request", "run_id": "100", "run_attempt": summary_attempt,
+                      "job": gate, "gate": title, "selected": True, "job_status": "success", "workflow_sha": tested_sha}
+            stamp = "2026-12-11T01:00:00.0000000Z"
+            logs = (f"{stamp} [command]/usr/bin/git log -1 --format=%H\r\n{stamp} {checkout}\r\n"
+                    f"{stamp} ADDP_CI_GATE_RESULT {json.dumps(record)}\r\n")
+            tested = {"tree": {"sha": tested_tree}, "parents": [{"sha": self.base}, {"sha": branch}]}
+            api = [json.dumps({"workflow_runs": [run]}), json.dumps({"jobs": [job]}), logs, json.dumps(tested)]
+            with patch.object(MODULE, "release_api", side_effect=api):
+                return MODULE.spark_pr_job(self.repository, env, gate)
+
+        for gate in MODULE.SPARK_PR_STEPS:
+            self.assertEqual("https://github.com/addp/test/actions/runs/100/job/900", run_evidence(gate))
+        gate = "common-spark-federation"
+        for options in ({"tested_tree": "0" * 40}, {"conclusion": "skipped"}, {"checkout": "b" * 40},
+                        {"summary_attempt": "2"}, {"repository": "fork/test"}):
+            with self.subTest(options=options):
+                self.assertIsNone(run_evidence(gate, **options))
+        with patch.object(MODULE, "release_api", side_effect=subprocess.TimeoutExpired("gh", 8)) as api:
+            self.assertIsNone(MODULE.spark_pr_job(self.repository, env | {"ADDP_CI_EVENT": "schedule"}, gate))
+            self.assertIsNone(MODULE.spark_pr_job(self.repository, env | {"ADDP_CI_BEFORE": branch}, gate))
+            api.assert_not_called()
+            self.assertIsNone(MODULE.spark_pr_job(self.repository, env, gate))
+
     def test_schedule_selectors_reuse_push_paths_over_cumulative_inputs(self) -> None:
         self.commit("sample/backend/new.go")
         head = self.commit("docs/followup.md")["ADDP_CI_HEAD"]
