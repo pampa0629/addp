@@ -1,6 +1,7 @@
 """Deterministic ownership and failure-cleanup checks for the OceanBase gate."""
 
 from contextlib import redirect_stdout
+from importlib import import_module
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -413,9 +415,80 @@ docker() {
                     for schema in ("common", "system"):
                         self.assertIn(f"GRANT ALL ON {schema}.* TO 'addp_system_{mode}_deploy'@'192.0.2.10' WITH GRANT OPTION;", sql)
 
+    def test_meta_installation_uses_scoped_credentials_and_requires_an_empty_database(self):
+        stage = ENTRY.read_text().split("    stage=meta-installation\n", 1)[1]
+        stage = stage.split('\n  fi\n  sql 0 root@addp_platform', 1)[0]
+        stubs = """
+work=$1
+credentials=$work
+addresses=(192.0.2.10)
+installer_user=installer
+installer_password=installation-secret
+http_user_suffix=@addp_platform#addp_disposable
+system_http=system
+printf '%s\\n' META_SERVICE_CLIENT_SECRET=meta-secret SYSTEM_SERVICE_CLIENT_SECRET=other-secret >"$work/runtime.env"
+sql() {
+    case "${5:-}" in
+        *information_schema.tables*) echo "$existing" ;;
+        *meta.startup_schema_revision*) printf '%s\\t1\\t0\\n' meta meta_scan_catalog meta_scan_changes meta_scan_tasks ;;
+        *) cat >"$work/sql.txt" ;;
+    esac
+}
+docker() {
+    test "$*" = 'exec -e ADDP_DATABASE_DEPLOY_USER=installer@addp_platform#addp_disposable -e ADDP_DATABASE_DEPLOY_PASSWORD system /release/meta prepare-database'
+    test "$ADDP_DATABASE_DEPLOY_PASSWORD" = "$installer_password"
+    touch "$work/prepared"
+}
+"""
+        for existing in ("0", "1"):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "meta", work],
+                                     env=dict(os.environ, existing=existing), text=True, capture_output=True, timeout=8)
+                self.assertEqual(run.returncode == 0, existing == "0", run.stderr)
+                self.assertEqual((work / "prepared").exists(), existing == "0")
+                sql = (work / "sql.txt").read_text()
+                self.assertIn("GRANT REFERENCES ON system.engines TO 'installer'@'192.0.2.10';", sql)
+                self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON meta.* TO 'addp_meta_runtime'@'192.0.2.10';", sql)
+                if existing == "0":
+                    runtime = (work / "meta.env").read_text()
+                    self.assertIn("META_SERVICE_CLIENT_SECRET=meta-secret", runtime)
+                    self.assertNotIn("other-secret", runtime)
+                    self.assertNotIn("installation-secret", runtime)
+
+    def test_meta_observer_requires_the_same_release_before_querying_worker(self):
+        observer = import_module("scripts.test.platform-oceanbase-meta-scan")
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "meta.env").touch()
+            for module, name in (("system", "http-ready"), ("gateway", "http-gateway-ready"),
+                                 ("meta", "meta-ready")):
+                ready = dict(status="ready", module=module, git_commit=sha if module != "meta" else "b" * 40,
+                             build_id="build", source_fingerprint="fingerprint", built_at="time", started_at="time")
+                (work / f"{name}.json").write_text(json.dumps(ready))
+            with patch.object(observer.claim, "wait_for") as wait:
+                with self.assertRaisesRegex(observer.preflight.PreflightError, "meta health git_commit="):
+                    observer.observe(work, work, "gateway", "observer", "source", "192.0.2.1", sha, {})
+                wait.assert_not_called()
+
+    def test_browser_mfa_keeps_the_same_refresh_cookie_without_sending_it_to_other_routes(self):
+        iam = import_module("scripts.test.platform-oceanbase-system-http")
+        api = iam.SystemAPI("gateway", browser_session=True)
+        response = subprocess.CompletedProcess([], 0, 'HTTP/1.1 200 OK\n'
+            'Set-Cookie: addp_refresh_token=fixture-refresh; Path=/api/v1/system; Secure; HttpOnly\n'
+            'Set-Cookie: resource=fixture-resource; Path=/api/v1/meta\n\n{}\n200', "")
+        with patch.object(iam.subprocess, "run", return_value=response) as run:
+            self.assertEqual(api.request("POST", "/login"), (200, "{}"))
+            api.request("POST", "/auth/mfa/totp-enrollments", token="fixture-bearer")
+            self.assertIn('cookie = "addp_refresh_token=fixture-refresh"', run.call_args.kwargs["input"])
+            self.assertNotIn("fixture-resource", run.call_args.kwargs["input"])
+            api.request("GET", "/auth/context", token="fixture-bearer")
+            self.assertNotIn("fixture-refresh", run.call_args.kwargs["input"])
+
     def test_http_switchover_requires_actual_iam_leader_and_unchanged_processes(self):
         stage = ENTRY.read_text().split("\n  verify_http before-switch\n", 1)[1]
-        stage = "verify_http before-switch\n" + stage.split('\n  docker stop --time 10 "$gateway_http"', 1)[0]
+        stage = "verify_http before-switch\n" + stage.split('\n  fi\n  docker stop --time 10 "$gateway_http"', 1)[0]
         stubs = r"""
 work=$1
 result=$2
@@ -457,7 +530,7 @@ sleep() { SECONDS=$((SECONDS + 61)); }
 
     def test_http_fault_stops_the_iam_leader_after_gateway_warms(self):
         stage = ENTRY.read_text().split("\n  verify_http before-switch\n", 1)[1]
-        stage = "verify_http before-switch\n" + stage.split('\n  docker stop --time 10 "$gateway_http"', 1)[0]
+        stage = "verify_http before-switch\n" + stage.split('\n  fi\n  docker stop --time 10 "$gateway_http"', 1)[0]
         stubs = r"""
 work=$1
 root=$work

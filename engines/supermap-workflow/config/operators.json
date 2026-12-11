@@ -1480,6 +1480,29 @@
       ]
     },
     {
+      "id": "table.preview_open",
+      "name": "table.preview_open",
+      "display_name": "准备 SuperMap 数据集预览",
+      "engine_type": "supermap_workflow",
+      "category": "内部表传输",
+      "category_path": ["内部表传输"],
+      "description": "核验已登记的 SDX 数据集并返回当前字段和空间信息，首个分页批次才打开业务游标。",
+      "brief_description": "准备数据集预览",
+      "execution_modes": ["direct"],
+      "effects": ["read"],
+      "parameters": [
+        {"name": "protocol", "type": "string", "param_type": "param", "required": true, "description": "表批次协议。"},
+        {"name": "connection_info", "type": "object", "param_type": "param", "required": true, "description": "运行时派生连接信息。"},
+        {"name": "schema", "type": "string", "param_type": "param", "required": true, "description": "源 schema。"},
+        {"name": "table", "type": "string", "param_type": "param", "required": true, "description": "源表名。"},
+        {"name": "network", "type": "object", "param_type": "param", "required": false, "description": "实例插件核定的网络主项、当前专属结点和预览分部。"},
+        {"name": "vector", "type": "object", "param_type": "param", "required": false, "description": "实例插件核定的独立点、线或面数据集登记及分页位置。"}
+      ],
+      "output_ports": [
+        {"name": "session", "type": "object", "description": "读取会话及表结构。", "is_default": true}
+      ]
+    },
+    {
       "id": "table.read_open",
       "name": "table.read_open",
       "display_name": "打开 SuperMap 表读取会话",
@@ -1495,7 +1518,6 @@
         {"name": "connection_info", "type": "object", "param_type": "param", "required": true, "description": "运行时派生连接信息。"},
         {"name": "schema", "type": "string", "param_type": "param", "required": true, "description": "源 schema。"},
         {"name": "table", "type": "string", "param_type": "param", "required": true, "description": "源表名。"},
-        {"name": "network", "type": "object", "param_type": "param", "required": false, "description": "实例插件核定的网络主项、当前专属结点和预览分部。"},
         {"name": "query", "type": "string", "param_type": "param", "required": false, "description": "可选属性过滤条件。"}
       ],
       "output_ports": [
@@ -1681,5 +1703,5 @@
       ]
     }
   ],
-  "count": 35
+  "count": 36
 }

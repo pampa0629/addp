@@ -40,7 +40,11 @@ func PrepareDatabase(db *gorm.DB) error {
 			return err
 		}
 		return schema.MigrateMySQL(db, "transfer", SchemaVersion, func(tx *gorm.DB) error {
-			for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlTables), ";"), ";") {
+			ddl, err := database.RenderMySQLDDL(tx, mysqlTables)
+			if err != nil {
+				return err
+			}
+			for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(ddl), ";"), ";") {
 				if err := tx.Exec(stmt).Error; err != nil {
 					header, _, _ := strings.Cut(strings.TrimSpace(stmt), " (")
 					return fmt.Errorf("%s: %w", header, err)

@@ -331,6 +331,7 @@ OperatorRuntime::OperatorRuntime(addp::workflow::OperatorCatalog catalog)
   });
   for (const std::string operator_id : {
            "table.delete",
+           "table.preview_open",
            "table.read_open",
            "table.read_batch",
            "table.read_close",

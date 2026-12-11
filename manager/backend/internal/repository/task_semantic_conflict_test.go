@@ -31,6 +31,10 @@ func TestTaskSemanticConflict(t *testing.T) {
 			if !IsTaskSemanticConflict(fmt.Errorf("create: %w", &mysql.MySQLError{Number: 1062, Message: mysqlMessage}), taskType) {
 				t.Fatal("MySQL task semantic constraint was not recognized")
 			}
+			oceanBaseMessage := "Duplicate entry 'x' for key 'uq_manager_task_definition_semantic'\n[10.0.0.1:2882] [timestamp] [query]"
+			if !IsTaskSemanticConflict(&mysql.MySQLError{Number: 1062, Message: oceanBaseMessage}, taskType) {
+				t.Fatal("OceanBase task semantic constraint was not recognized")
+			}
 			for _, err := range []error{
 				&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'task_definitions.uq_manager_task_definition_semantic' for key 'task_definitions.PRIMARY'"},
 				&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'x' for key 'other.uq_manager_task_definition_semantic'"},

@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"strings"
 
+	"github.com/addp/common/infra/database"
+
 	"gorm.io/gorm"
 )
 
@@ -26,7 +28,11 @@ var mysqlPreviewPolicyTables string
 var mysqlPreviewArtifactTables string
 
 func prepareManagerMySQLTables(db *gorm.DB, ddl string) error {
-	for _, statement := range strings.Split(strings.TrimSuffix(strings.TrimSpace(ddl), ";"), ";") {
+	rendered, err := database.RenderMySQLDDL(db, ddl)
+	if err != nil {
+		return err
+	}
+	for _, statement := range strings.Split(strings.TrimSuffix(strings.TrimSpace(rendered), ";"), ";") {
 		if err := db.Exec(statement).Error; err != nil {
 			return err
 		}

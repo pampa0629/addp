@@ -287,23 +287,26 @@ func validateRuleSignalTx(tx *gorm.DB, signal activeAlertSignal) (activeAlertSig
 }
 
 func (s *AlertService) upsertActiveAlert(tx *gorm.DB, signal activeAlertSignal, now time.Time) error {
-	result := tx.Exec(`INSERT INTO monitor.alert_incidents
+	insert := `INSERT INTO monitor.alert_incidents
 		(tenant_id, module, task_type, source_task_id, execution_id, alert_rule_id, rule_id, rule_name, signal_code, fingerprint, severity, status, details, opened_at, last_observed_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)
-		ON CONFLICT (fingerprint) WHERE status IN ('open', 'acknowledged')
-		DO NOTHING`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`
+	mysql := tx.Dialector.Name() == "mysql"
+	if !mysql {
+		insert += ` ON CONFLICT (fingerprint) WHERE status IN ('open', 'acknowledged') DO NOTHING`
+	}
+	result := tx.Exec(insert,
 		signal.TenantID, signal.Module, signal.TaskType, signal.SourceTaskID, signal.ExecutionID,
 		signal.AlertRuleID, signal.RuleID, signal.RuleName, signal.Code, signal.Fingerprint, signal.Severity,
 		signal.Details, now, now, now, now,
 	)
-	if result.Error != nil {
+	if result.Error != nil && !(mysql && duplicateAlertKey(tx, result.Error)) {
 		return result.Error
 	}
 	var incident monitorModels.AlertIncident
 	if err := tx.Where("fingerprint = ? AND status IN ?", signal.Fingerprint, []string{monitorModels.AlertStatusOpen, monitorModels.AlertStatusAcknowledged}).First(&incident).Error; err != nil {
 		return err
 	}
-	if result.RowsAffected == 1 {
+	if result.Error == nil && result.RowsAffected == 1 {
 		if s.notificationService != nil {
 			return s.notificationService.RecordAlertEventTx(tx, incident, monitorModels.AlertEventOpened, "", now)
 		}

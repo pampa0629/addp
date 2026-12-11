@@ -98,6 +98,10 @@ func (r *CaptureRepository) BeginGeneration(ctx context.Context, identity Captur
 		}
 		globalID := strings.ReplaceAll(applyID.String(), "-", "")
 		generation := uint64(1)
+		spatialInfo := identity.SourceSpatialInfo
+		if spatialInfo == nil {
+			spatialInfo = models.JSONMap{}
+		}
 		resource = models.CaptureResource{
 			TaskID: identity.TaskID, TenantID: identity.TenantID, Generation: generation,
 			ConnectorName: captureConnectorName(globalID, generation),
@@ -106,8 +110,14 @@ func (r *CaptureRepository) BeginGeneration(ctx context.Context, identity Captur
 			SourceType:    identity.SourceType, SourceIdentity: identity.SourceIdentity, SourceConnectionFingerprint: identity.SourceConnectionFingerprint,
 			SourceEngineID: identity.SourceEngineID,
 			SourceDatabase: identity.SourceDatabase, SourceSchema: identity.SourceSchema, SourceTable: identity.SourceTable,
-			SourceSpatialInfo: identity.SourceSpatialInfo,
-			Status:            models.CaptureStatusProvisioning, ResourceVersion: 1,
+			SourceSpatialInfo:     spatialInfo,
+			SourceRecovery:        models.JSONMap{},
+			SourceTransactions:    models.JSONMap{},
+			PostgreSQLObservation: models.JSONMap{},
+			DelayObservation:      models.JSONMap{},
+			BufferObservation:     models.JSONMap{},
+			HealthObservation:     models.JSONMap{},
+			Status:                models.CaptureStatusProvisioning, ResourceVersion: 1,
 		}
 		if authorized {
 			subject := source.Connection.Subject

@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
 
 // ContentIndexOutlet is a durable fence, not evidence of external deletion.
 type ContentIndexOutlet struct {
@@ -35,6 +39,16 @@ type ContentIndexDelivery struct {
 	TaskEnqueuedAt     string   `gorm:"not null;size:40"`
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+}
+
+func (d *ContentIndexDelivery) BeforeCreate(_ *gorm.DB) error {
+	if d.EngineIDs == nil {
+		d.EngineIDs = []uint{}
+	}
+	if d.DocumentIDs == nil {
+		d.DocumentIDs = []string{}
+	}
+	return nil
 }
 
 func (ContentIndexDelivery) TableName() string { return "manager.content_index_deliveries" }
