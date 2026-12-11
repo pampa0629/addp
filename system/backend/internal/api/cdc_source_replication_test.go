@@ -61,7 +61,8 @@ func TestCDCSourceLeaseStopsPostgresReplication(t *testing.T) {
 	const connectorName = "addp-cdc-83741fe2d0e34317a5e39d1e190a283f-g1"
 	const timestamp = "2006-01-02T15:04:05.999999999Z07:00"
 	const slot = "lease_signed_slot"
-	const slotActivity = "SELECT active_pid::text || '|' || backend_start::text FROM pg_replication_slots JOIN pg_stat_activity ON pid=active_pid WHERE slot_name='" + slot + "'"
+	const streamingSession = "SELECT active_pid::text || '|' || backend_start::text FROM pg_replication_slots " +
+		"JOIN pg_stat_replication ON pid=active_pid WHERE slot_name='" + slot + "' AND state='streaming'"
 	subject := client.CDCCaptureSubject{PrincipalID: 63, MembershipID: 42, DefinitionHash: strings.Repeat("a", 64)}
 	binding := client.CDCSourceBinding{TenantID: 3, TaskID: 17, ApplyIdentity: applyIdentity, DefinitionHash: subject.DefinitionHash,
 		Source: client.CDCCaptureSource{Locator: "addp://engine/4/path/public/orders?type=table", CaptureID: 32, Generation: 1,
@@ -113,35 +114,46 @@ func TestCDCSourceLeaseStopsPostgresReplication(t *testing.T) {
 		"table.include.list": "public.orders", "tasks.max": "1", "slot.drop.on.stop": "false",
 		"driver.socketFactory": "io.addp.cdc.PostgresSourceSocketFactory", "driver.socketFactoryArg": digest,
 	}, "201")
+	// Slot creation can briefly claim active_pid before Debezium starts streaming WAL.
 	var session string
 	for time.Now().Before(facts.deadline) {
-		session = postgres(slotActivity)
+		session = postgres(streamingSession)
 		if session != "" {
 			break
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
 	if session == "" {
-		t.Fatal("Debezium did not establish the guarded PostgreSQL replication session")
+		t.Fatalf("PostgreSQL slot %s did not enter streaming before signed cutoff %s", slot, facts.deadline)
 	}
 	pid, _, _ := strings.Cut(session, "|")
-	for time.Now().Before(facts.deadline.Add(3*time.Second)) && postgres(slotActivity) == session {
-		time.Sleep(150 * time.Millisecond)
-	}
-	logs := run("logs", postgresContainer)
+	t.Logf("PostgreSQL slot %s streaming with original session %s; signed cutoff %s", slot, session, facts.deadline)
+
+	// Observe the full signed window. Allow three seconds to collect the
+	// PostgreSQL log, but judge the disconnect using the timestamp in it.
+	time.Sleep(time.Until(facts.deadline))
 	var disconnected time.Time
-	for _, line := range strings.Split(logs, "\n") {
-		if strings.Contains(line, " ["+pid+"] ") && strings.Contains(line, "disconnection:") && len(line) > 27 {
-			disconnected, err = time.Parse("2006-01-02 15:04:05.000 MST", line[:27])
-			if err != nil {
-				t.Fatal(err)
+	for {
+		for _, line := range strings.Split(run("logs", postgresContainer), "\n") {
+			if strings.Contains(line, " ["+pid+"] ") && strings.Contains(line, "disconnection:") && len(line) > 27 {
+				disconnected, err = time.Parse("2006-01-02 15:04:05.000 MST", line[:27])
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
+		if !disconnected.IsZero() || !time.Now().Before(facts.deadline.Add(3*time.Second)) {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
-	if disconnected.IsZero() || disconnected.After(facts.deadline) || postgres(slotActivity) != "" {
+	if disconnected.IsZero() || disconnected.After(facts.deadline) {
 		t.Fatalf("PostgreSQL did not log the original replication session ending by the signed cutoff: session=%s ended=%s cutoff=%s", session, disconnected, facts.deadline)
 	}
 	connect("POST", endpoint+"/challenge", nil, "409")
-	t.Logf("original PostgreSQL session %s disconnected at %s before System cutoff %s", session, disconnected.Format(time.RFC3339Nano), facts.deadline.Format(time.RFC3339Nano))
+	if active := postgres("SELECT active FROM pg_replication_slots WHERE slot_name='" + slot + "'"); active != "f" {
+		t.Fatalf("PostgreSQL slot %s should still exist and be inactive after cutoff; active=%q", slot, active)
+	}
+	t.Logf("original PostgreSQL session %s disconnected at %s before System cutoff %s; slot %s retained and inactive", session, disconnected.Format(time.RFC3339Nano), facts.deadline.Format(time.RFC3339Nano), slot)
 	connect("DELETE", "/connectors/"+connectorName, nil, "204")
 }
