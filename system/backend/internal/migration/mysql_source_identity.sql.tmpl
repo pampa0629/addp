@@ -1,4 +1,4 @@
-CREATE TRIGGER IF NOT EXISTS {{if .OceanBase}}{{if .Grant}}source_grant_exact_item_target{{else}}source_receipt_exact_item_target{{end}}{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
+CREATE TRIGGER IF NOT EXISTS {{if .NetCDF}}source_grant_netcdf_item_target{{else if .OceanBase}}{{if .Grant}}source_grant_exact_item_target{{else}}source_receipt_exact_item_target{{end}}{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
 BEFORE INSERT ON {{if .Grant}}engine_access_grants{{else}}engine_access_fulfillment_outcomes{{end}} FOR EACH ROW
 item_guard: BEGIN
     DECLARE v_path, v_parts, v_part, v_leaf, v_refs, v_ref, v_meta, v_comp, v_scope JSON;
@@ -187,11 +187,12 @@ item_guard: BEGIN
                         IF (NEW.approval_mode IN ('independent','upload_creation','task_production')
                             AND JSON_TYPE(v_comp)='OBJECT' AND JSON_LENGTH(v_comp)=IF(v_format='tiff',3,2)
                             AND JSON_TYPE(v_refs)='ARRAY' AND v_ref_count BETWEEN 1 AND 200
-                            AND v_format IN ('ifc','3ds','dae','obj','stl','glb','gltf','fbx','envi','geopackage','tiff','geojson')
-                            AND (v_format NOT IN ('ifc','stl','glb','fbx','geopackage','geojson') OR v_ref_count=1)
+                            AND v_format IN ('ifc','3ds','dae','obj','stl','glb','gltf','fbx','envi','geopackage','tiff','geojson'{{if .NetCDF}},'netcdf'{{end}})
+                            AND (v_format NOT IN ('ifc','stl','glb','fbx','geopackage','geojson'{{if .NetCDF}},'netcdf'{{end}}) OR v_ref_count=1)
                             AND (v_format<>'geopackage' OR v_leaf_term='file')
                             AND (v_format<>'geojson' OR LOWER(v_name) LIKE '%.geojson')
-                            AND (v_format<>'envi' OR v_ref_count=2)
+{{if .NetCDF}}                            AND (v_format<>'netcdf' OR (v_leaf_term='file' AND REGEXP_LIKE(LOWER(v_name),'[.](nc|cdf|nc4)$')))
+{{end}}                            AND (v_format<>'envi' OR v_ref_count=2)
                             AND (v_format<>'tiff' OR (REGEXP_LIKE(LOWER(v_name),'[.]tiff?$')
                                 AND JSON_UNQUOTE(JSON_EXTRACT(v_comp,'$.source_layout'))=IF(v_ref_count=1,'single','multi')))) IS NOT TRUE THEN
                             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_grant_file_composition';
@@ -210,7 +211,7 @@ item_guard: BEGIN
             IF JSON_EXTRACT(v_ref,'$.primary')=CAST('true' AS JSON) THEN
                 SET v_primary_count=v_primary_count+1;
                 IF (v_path=NEW.catalog_path AND JSON_EXTRACT(v_ref,'$.required')=CAST('true' AS JSON)
-                    AND v_role=CASE v_format WHEN 'geojson' THEN 'data' WHEN 'geopackage' THEN 'container' WHEN 'tiff' THEN 'image'
+                    AND v_role=CASE v_format WHEN 'geojson' THEN 'data' WHEN 'geopackage' THEN 'container' {{if .NetCDF}}WHEN 'netcdf' THEN 'container' {{end}}WHEN 'tiff' THEN 'image'
                         WHEN 'glb' THEN 'model' WHEN 'fbx' THEN 'model' WHEN 'gltf' THEN 'manifest' WHEN 'envi' THEN 'raster' ELSE v_role END
                     AND (v_format<>'envi' OR LOWER(v_name) NOT LIKE '%.hdr')) IS NOT TRUE THEN
                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_grant_file_primary';

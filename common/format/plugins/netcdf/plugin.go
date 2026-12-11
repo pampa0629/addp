@@ -55,7 +55,7 @@ func (b *bound) DescribeContainer(ctx context.Context, _ *format.ParseOptions) (
 	if err = json.Unmarshal(raw, &description); err != nil {
 		return nil, err
 	}
-	if description.Container == nil || description.Container.ChildCount != len(description.Container.Children) || len(description.Container.Children) > 256 || description.FormatInfo["scan_complete"] != true || description.FormatInfo["driver"] != "netCDF" || !format.ValidContainerSourceVersion(description.FormatInfo["source_version"]) || !validEncoding(description.FormatInfo) {
+	if description.Container == nil || description.Container.ChildCount != len(description.Container.Children) || len(description.Container.Children) > 256 || !ValidInspectionFacts(description.FormatInfo) {
 		return nil, fmt.Errorf("NetCDF inspection facts incomplete")
 	}
 	seen := map[string]bool{}
@@ -67,7 +67,13 @@ func (b *bound) DescribeContainer(ctx context.Context, _ *format.ParseOptions) (
 	}
 	return &format.ContainerDescribeResult{Container: description.Container, FormatInfo: description.FormatInfo}, nil
 }
-func validEncoding(info map[string]interface{}) bool {
+
+// ValidInspectionFacts reports whether the committed Runtime facts establish
+// a complete single-file NetCDF container eligible for the built-in reader.
+func ValidInspectionFacts(info map[string]interface{}) bool {
+	if info["scan_complete"] != true || info["driver"] != "netCDF" || !format.ValidContainerSourceVersion(info["source_version"]) {
+		return false
+	}
 	switch info["encoding"] {
 	case "CDF-1", "CDF-2", "CDF-5":
 		return info["composition"] == nil

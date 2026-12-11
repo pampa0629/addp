@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 10
+const mysqlSourceGrantCatalogVersion = 11
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -278,7 +278,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase bool }
+			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF bool }
 			receiptMode := sourceIdentityMode{}
 			wholeItemMode := sourceIdentityMode{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true}
 			render := func(mode sourceIdentityMode) (string, error) {
@@ -303,11 +303,16 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					oldDatasetItem = trigger
 				}
 			}
+			oldWholeItem, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
 			type retiredGuard struct{ name, ddl string }
 			retired := []retiredGuard{
 				{"source_grant_item_target", oldItem},
 				{"source_grant_native_item_target", oldNativeItem},
 				{"source_grant_dataset_item_target", oldDatasetItem},
+				{"source_grant_whole_item_target", oldWholeItem},
 				{"source_grant_node_target", mysqlSourceGrantNodeV4},
 				{"source_grant_catalog_node", mysqlSourceGrantNodeV5},
 			}
@@ -319,19 +324,20 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				if err != nil {
 					return err
 				}
-				oldWholeItem, err := render(wholeItemMode)
+				receiptMode.OceanBase = true
+				wholeItemMode.OceanBase = true
+				oldExactItem, err := render(wholeItemMode)
 				if err != nil {
 					return err
 				}
 				retired = append(retired, retiredGuard{"source_receipt_item_target", oldReceipt},
-					retiredGuard{"source_grant_whole_item_target", oldWholeItem})
-				receiptMode.OceanBase = true
-				wholeItemMode.OceanBase = true
+					retiredGuard{"source_grant_exact_item_target", oldExactItem})
 			}
 			receipt, err := render(receiptMode)
 			if err != nil {
 				return err
 			}
+			wholeItemMode.NetCDF = true
 			wholeItem, err := render(wholeItemMode)
 			if err != nil {
 				return err
@@ -352,7 +358,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 						position = oldPosition
 					}
 					switch old.name {
-					case "source_grant_native_item_target", "source_grant_dataset_item_target", "source_grant_whole_item_target":
+					case "source_grant_native_item_target", "source_grant_dataset_item_target", "source_grant_whole_item_target", "source_grant_exact_item_target":
 						position = len(withOld) - 1
 					case "source_receipt_item_target":
 						position = len(withOld) - 3
