@@ -200,6 +200,12 @@ FRONTEND_OTHER_CI_FILES = frozenset({
     "scripts/ci/check-python-ci-registration_test.py",
     "scripts/test/changed-gate_test.py",
     "scripts/test/module-gate_test.py",
+    "scripts/ci/select-module-gate_test.py",
+})
+MODULE_SELECTOR = "scripts/ci/select-module-gate.py"
+RELEASE_OTHER_CI_FILES = frozenset({
+    PLATFORM_WORKFLOW, "scripts/ci/select-module-gate_test.py",
+    "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
 })
 RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner", "service-postgres"}
 
@@ -329,6 +335,83 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
     return scopes[0] == scopes[1]
 
 
+def scoped_selector_tree(source: str, path: str, frontend: bool) -> ast.Module | None:
+    tree = ast.parse(source)
+    if frontend:
+        # The frontend command never passes a Release gate into this comparator.
+        releases = {"independent_job_inputs", "release_job_unchanged"}
+        other_nodes = [node for node in tree.body
+                       if not isinstance(node, ast.FunctionDef) or node.name not in releases]
+        if any(isinstance(node, ast.Name) and node.id == "independent_job_inputs"
+               for root in other_nodes for node in ast.walk(root)):
+            return None
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "independent_job_inputs":
+                node.body = [ast.Pass()]
+        return tree
+
+    if path == CHANGE_SELECTOR:
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name == "affected_modules"]
+        if len(functions) != 1:
+            return None
+        function = functions[0]
+        blocks = [statement for statement in function.body if isinstance(statement, ast.If)
+                  and isinstance(statement.test, ast.Name) and statement.test.id == "frontend"]
+        if len(blocks) != 1 or blocks[0].orelse:
+            return None
+        function.body.remove(blocks[0])
+        excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS"}
+    else:
+        excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed",
+                    "select_owner_go_runners"}
+        entry = ast.dump(ast.parse(
+            "if args.owner_go_runners:\n    select_owner_go_runners(repository, dict(os.environ))\n    return 0"
+        ).body[0])
+        argument = ast.dump(ast.parse('operation.add_argument("--owner-go-runners", action="store_true")').body[0])
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "main":
+                for body in ast.walk(node):
+                    if isinstance(body, ast.Try):
+                        body.body = [statement for statement in body.body if ast.dump(statement) != entry]
+            if isinstance(node, ast.FunctionDef) and node.name == "parse_args":
+                node.body = [statement for statement in node.body if ast.dump(statement) != argument]
+    tree.body = [node for node in tree.body
+                 if not (isinstance(node, ast.FunctionDef) and node.name in excluded)
+                 and not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                          and isinstance(node.targets[0], ast.Name) and node.targets[0].id in excluded)]
+    if any((isinstance(node, ast.Name) and node.id in excluded)
+           or (isinstance(node, ast.Attribute) and node.attr == "owner_go_runners") for node in ast.walk(tree)):
+        return None
+    return tree
+
+
+@lru_cache(maxsize=16)
+def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str, *, frontend: bool = False) -> bool:
+    ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+    scopes = []
+    for revision in (ancestor, head):
+        try:
+            source = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository,
+                                             text=True, stderr=subprocess.PIPE)
+            signature = scoped_selector_tree(source, path, frontend)
+        except (SyntaxError, subprocess.CalledProcessError):
+            return False
+        if signature is None:
+            return False
+        scopes.append(ast.dump(signature))
+    return scopes[0] == scopes[1]
+
+
+def release_changed_paths(changed_gate, repository: Path, base: str, head: str) -> list[str]:
+    files = changed_gate.changed_files_between(repository, base, head)
+    ignored = set(RELEASE_OTHER_CI_FILES) | changed_gate.REGISTRATION_ONLY_FILES | set(changed_gate.MODULE_README_GATES)
+    for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
+        if path in files and scoped_selector_unchanged(repository, base, head, path):
+            ignored.add(path)
+    return [path for path in files if path not in ignored]
+
+
 @lru_cache(maxsize=16)
 def frontend_change_selector_unchanged(repository: Path, base: str, head: str) -> bool:
     ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
@@ -380,6 +463,67 @@ def unique_json_object(pairs):
             raise ValueError(f"duplicate JSON key: {key}")
         result[key] = value
     return result
+
+
+OWNER_GO_FIXTURES = {
+    "system": {
+        "scripts/test/execution-online-contract.json",
+        "scripts/test/execution-events-pagination-online.py",
+        "scripts/test/cleanup-native-effects-online.py",
+    },
+    "develop": {"console/frontend/e2e/online/execution-navigation-local-support.mjs"},
+    "transfer": {"scripts/test/transfer-relational-sql-etl-online.py"},
+}
+SYSTEM_IAM_CATALOGS = frozenset(
+    f"system/frontend/src/i18n/{locale}.json" for locale in ("en", "zh-cn")
+)
+
+
+def system_iam_vocabulary_changed(repository: Path, base: str, head: str, path: str) -> bool:
+    scopes = []
+    for revision in (base, head):
+        try:
+            messages = json.loads(
+                subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository,
+                                        stderr=subprocess.PIPE),
+                object_pairs_hook=unique_json_object,
+            )
+            roles = messages["system"]["iam"]["roles"]
+            scopes.append((roles["actions"], roles["resources"]))
+        except (ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            return True
+    return scopes[0] != scopes[1]
+
+
+def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> None:
+    changed_gate = load_changed_gate(repository)
+    event = required_environment(environment, "ADDP_CI_EVENT")
+    head = required_environment(environment, "ADDP_CI_HEAD")
+    base = (environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule"
+            else changed_gate.ci_change_base(repository, environment))
+    files = changed_gate.changed_files_between(repository, base, head) if base else []
+    go_roots = set()
+    if files:
+        base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+        for revision in (base, head):
+            go_roots.update(path.removesuffix("go.mod") for path in changed_gate.git_paths(
+                repository, ["ls-tree", "-r", "-z", "--name-only", revision],
+            ) if re.fullmatch(r"[^/]+/(?:[^/]+/)?go\.mod", path))
+    shared = {path for path in files if path in {"Makefile", ".node-version", "go.work", "go.work.sum"}
+              or path.startswith(("common/", ".github/", "scripts/ci/", "scripts/test/module-gate",
+                                  "scripts/test/changed-gate.py"))}
+    iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
+                  if system_iam_vocabulary_changed(repository, base, head, path)}
+    with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
+        for owner, fixtures in OWNER_GO_FIXTURES.items():
+            roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
+            matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}
+            if owner == "system":
+                matches.update(iam_inputs)
+            selected = not base or bool(matches)
+            reason = ", ".join(sorted(matches)) if matches else ("full run" if selected else "no consumed input changed")
+            print(f"{owner} Go CI runner {'selected' if selected else 'skipped'}: {reason}.")
+            print(f"{owner}={str(selected).lower()}", file=output)
 
 
 @lru_cache(maxsize=32)
@@ -563,9 +707,16 @@ def select_module(
         base = push_or_parent_base(repository, event, head, environment)
     if base is None:
         return True, "no parent revision is available"
-    files = changed_gate.changed_files_between(repository, base, head)
+    release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
+    backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
+    files = (release_changed_paths(changed_gate, repository, base, head) if release_selection
+             else changed_gate.changed_files_between(repository, base, head))
+    if backend_selection and not release_selection:
+        files = [path for path in files if path not in changed_gate.REGISTRATION_ONLY_FILES]
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES]
+        if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, frontend=True):
+            files.remove(MODULE_SELECTOR)
         if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)
         if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head):
@@ -575,9 +726,6 @@ def select_module(
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
         if make_changes and not changed_gate.make_targets_read_changes(repository, (target,), make_changes):
             files.remove("Makefile")
-    backend_selection = environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
-    if backend_selection:
-        files = [path for path in files if path not in changed_gate.REGISTRATION_ONLY_FILES]
     frontend_owners = frozenset()
     route_owners = frozenset()
     has_engine_approval = frontend and bool(ENGINE_APPROVAL_PATHS.intersection(files))
@@ -648,7 +796,9 @@ def parse_args() -> argparse.Namespace:
     operation.add_argument("--module")
     operation.add_argument("--release-schedule-base", action="store_true")
     operation.add_argument("--platform-schedule-base", action="store_true")
+    operation.add_argument("--owner-go-runners", action="store_true")
     operation.add_argument("--release-workflow-job", nargs=3, metavar=("JOB", "BASE", "HEAD"))
+    operation.add_argument("--release-paths", nargs=2, metavar=("BASE", "HEAD"))
     parser.add_argument("--t2-gate", help="include the inputs declared by this T2 gate")
     parser.add_argument("--frontend", action="store_true", help="select inputs consumed by the frontend gate")
     scope = parser.add_mutually_exclusive_group()
@@ -668,6 +818,9 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.owner_go_runners:
+            select_owner_go_runners(repository, dict(os.environ))
+            return 0
         if args.release_schedule_base or args.platform_schedule_base:
             workflow = "platform-ci.yml" if args.platform_schedule_base else "release-and-t2-gates.yml"
             print(release_schedule_base(repository, dict(os.environ), workflow))
@@ -677,6 +830,10 @@ def main() -> int:
             if job not in RELEASE_PATH_JOBS:
                 raise SelectionError(f"unknown Release path selector job {job!r}")
             print(str(release_job_unchanged(repository, base, head, job)).lower())
+            return 0
+        if args.release_paths:
+            paths = release_changed_paths(load_changed_gate(repository), repository, *args.release_paths)
+            sys.stdout.buffer.write(b"".join(os.fsencode(path) + b"\0" for path in paths))
             return 0
         if args.reuse_spark_pr and args.t2_gate not in SPARK_PR_STEPS:
             raise SelectionError("PR evidence reuse requires a registered Spark gate")

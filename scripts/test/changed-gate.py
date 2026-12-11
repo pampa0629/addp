@@ -572,6 +572,16 @@ def file_consumers(repository: Path, pattern: str, marker: str) -> set[str]:
     return consumers
 
 
+FRONTEND_PRIVATE_STORAGE_INPUTS = (
+    "asset/backend/internal/repository/",
+    "graph/backend/internal/repository/",
+    "meta/backend/internal/repository/",
+    "service/backend/internal/repository/",
+    "model/backend/internal/migration/",
+    "quality/backend/internal/migration/",
+)
+
+
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
 ) -> list[str]:
@@ -588,10 +598,11 @@ def affected_modules(
                 ".github/workflows/online-t4-gates.yml",
                 ".github/workflows/release-and-t2-gates.yml",
                 "scripts/ci/check-t2-ci-registration_test.py",
+                "model/backend/internal/service/platform_deployment_test.go",
             }
             and not path.startswith((
                 "common/engine/plugins/", "common/middleware/i18n/locales/",
-                "transfer/backend/internal/capture/",
+                "transfer/backend/internal/capture/", *FRONTEND_PRIVATE_STORAGE_INPUTS,
             ))
         ]
     if any(
@@ -784,7 +795,6 @@ def parse_args() -> argparse.Namespace:
     ci.add_argument("--go-workspace", action="store_true")
     ci.add_argument("--platform-ci", action="store_true")
     ci.add_argument("--ci-pr-base", action="store_true")
-    ci.add_argument("--ci-release-paths", nargs=2, metavar=("BASE", "HEAD"))
     return parser.parse_args()
 
 
@@ -803,15 +813,6 @@ def main() -> int:
             if not head:
                 raise MODULE_GATE.ModuleGateError("ADDP_CI_HEAD is required")
             print(pull_request_base(repository, head, dict(os.environ)))
-            return 0
-        if args.ci_release_paths:
-            base, head = args.ci_release_paths
-            excluded = set(MODULE_README_GATES) | REGISTRATION_ONLY_FILES
-            exclusions = [f":(exclude,literal){path}" for path in sorted(excluded)]
-            subprocess.run(
-                ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--", *exclusions],
-                cwd=repository, check=True,
-            )
             return 0
         if args.platform_ci:
             select_platform_scope(repository, dict(os.environ))

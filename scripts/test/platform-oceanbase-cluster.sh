@@ -21,17 +21,24 @@ gateway_http=
 meta_http=
 meta_worker=
 meta_source=
+manager_http=
+security_http=
+manager_redis=
+meili_http=
+manager_objectstore=
 redis_http=
 odp_http=
 http_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
+meta_mode=false
+if [[ "$http_mode" == meta-scan || "$http_mode" == manager-search ]]; then meta_mode=true; fi
 stage=image
 root_password=$(openssl rand -hex 20)
 runtime_password=$(openssl rand -hex 20)
 
 cleanup() {
-  local result=$? node index cleanup_status=passed
+  local result=$? node index container cleanup_status=passed
   trap - EXIT
   if [[ -n "$http_probe_pid" ]]; then
     kill "$http_probe_pid" 2>/dev/null || true
@@ -51,6 +58,9 @@ for entry in directory.iterdir():
 directory.rmdir()
 PY_CLEAN
   fi
+  for container in "$manager_http" "$security_http" "$manager_redis" "$meili_http" "$manager_objectstore"; do
+    if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null || cleanup_status=failed; fi
+  done
   if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$meta_worker" ]]; then docker rm -fv "$meta_worker" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$meta_http" ]]; then docker rm -fv "$meta_http" >/dev/null || cleanup_status=failed; fi
@@ -408,16 +418,18 @@ SQL
 done
 
 stage=system-http
-if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover || "$http_mode" == meta-scan ]]; then
+if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
   build_args='--services system-backend,gateway'
-  if [[ "$http_mode" == meta-scan ]]; then build_args+=',meta-backend,meta-worker --force'; fi
+  if [[ "$meta_mode" == true ]]; then build_args+=',meta-backend,meta-worker'; fi
+  if [[ "$http_mode" == manager-search ]]; then build_args+=',manager-backend,security-backend'; fi
+  if [[ "$meta_mode" == true ]]; then build_args+=' --force'; fi
   make -C "$root" build "BUILD_ARGS=$build_args" >"$work/http-build.log" 2>&1
   make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
   product="$root/dist/release-linux-$arch"
 
   http_sql_port=2881
   http_user_suffix=@addp_platform
-  if [[ "$http_mode" == odp-failover || "$http_mode" == meta-scan ]]; then
+  if [[ "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
     stage=system-http-odp
     odp_image=ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c
     if ! docker image inspect "$odp_image" >/dev/null 2>&1; then docker pull "$odp_image"; fi
@@ -520,7 +532,7 @@ SQL
   ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" docker exec \
     -e "ADDP_DATABASE_DEPLOY_USER=$installer_user$http_user_suffix" -e ADDP_DATABASE_DEPLOY_PASSWORD \
     "$system_http" /release/gateway prepare-database >"$work/http-gateway-install.log" 2>&1
-  if [[ "$http_mode" == meta-scan ]]; then
+  if [[ "$meta_mode" == true ]]; then
     stage=meta-installation
     meta_user=addp_meta_runtime
     meta_password=$(openssl rand -hex 24)
@@ -546,12 +558,97 @@ SQL
     } >"$credentials/meta.env"
     unset meta_password
   fi
+  if [[ "$http_mode" == manager-search ]]; then
+    stage=manager-search-infra
+    manager_redis_image=$(docker compose --env-file /dev/null -f "$root/scripts/infra/manager-search-redis.yml" config --images manager-search-redis)
+    meili_image=$(awk '/image: getmeili\/meilisearch:/ {print $2}' "$root/docker-compose.infra.yml")
+    objectstore_image=$(awk '/image: rustfs\/rustfs:/ {print $2}' "$root/scripts/infra/rustfs-platform.yml")
+    for dependency in "$manager_redis_image" "$meili_image" "$objectstore_image"; do
+      if ! docker image inspect "$dependency" >/dev/null 2>&1; then docker pull "$dependency"; fi
+    done
+    manager_redis_password=$(openssl rand -hex 24)
+    MANAGER_SEARCH_REDIS_PASSWORD="$manager_redis_password" docker run -d --pull never --label "$label" --network "$network" \
+      -e MANAGER_SEARCH_REDIS_PASSWORD --tmpfs /run/addp-redis:mode=0700 --tmpfs /data \
+      -v "$root/scripts/infra/manager-search-redis.sh:/addp/manager-search-redis.sh:ro" \
+      "$manager_redis_image" sh /addp/manager-search-redis.sh >"$work/manager-redis-id.txt"
+    manager_redis=$(cat "$work/manager-redis-id.txt")
+    manager_redis_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$manager_redis")
+    meili_password=$(openssl rand -hex 24)
+    MEILI_MASTER_KEY="$meili_password" docker run -d --pull never --label "$label" --network "$network" \
+      -e MEILI_MASTER_KEY -e MEILI_ENV=production "$meili_image" >"$work/manager-meili-id.txt"
+    meili_http=$(cat "$work/manager-meili-id.txt")
+    meili_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$meili_http")
+    deadline=$((SECONDS + 60))
+    until docker exec "$system_http" curl -fsS "http://$meili_address:7700/health" >"$work/manager-meili-ready.json" 2>/dev/null; do
+      if (( SECONDS >= deadline )); then exit 1; fi
+      sleep 1
+    done
+    objectstore_key=$(openssl rand -hex 12)
+    objectstore_secret=$(openssl rand -hex 24)
+    RUSTFS_ACCESS_KEY="$objectstore_key" RUSTFS_SECRET_KEY="$objectstore_secret" \
+      docker run -d --pull never --label "$label" --network "$network" \
+      -e RUSTFS_ACCESS_KEY -e RUSTFS_SECRET_KEY -e RUSTFS_VOLUMES=/data --tmpfs /data:mode=1777 \
+      "$objectstore_image" >"$work/manager-objectstore-id.txt"
+    manager_objectstore=$(cat "$work/manager-objectstore-id.txt")
+    objectstore_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$manager_objectstore")
+    deadline=$((SECONDS + 60))
+    until docker exec "$system_http" curl -fsS "http://$objectstore_address:9000/health" >"$work/manager-objectstore-ready.json" 2>/dev/null; do
+      if (( SECONDS >= deadline )); then
+        docker logs "$manager_objectstore" >"$work/manager-objectstore.log" 2>&1
+        exit 1
+      fi
+      sleep 1
+    done
+    printf 'user = "%s:%s"\n' "$objectstore_key" "$objectstore_secret" | docker exec -i "$system_http" \
+      curl -fsS -K - --aws-sigv4 'aws:amz:us-east-1:s3' -X PUT --data-binary '' \
+      -H 'Content-Type: application/xml' -H 'x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' \
+      -w 'http=%{http_code}\n' "http://$objectstore_address:9000/manager" >"$work/manager-objectstore-bucket.log" 2>&1
+    {
+      printf 'ADDP_INFRA_SEARCH_PROVIDER=meilisearch\nMEILISEARCH_URL=http://%s:7700\nMEILISEARCH_MASTER_KEY=%s\n' "$meili_address" "$meili_password"
+      printf 'MANAGER_SEARCH_CONTENT_INDEX=oceanbase_manager_content_documents\n'
+      printf 'ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs\nMINIO_ENDPOINT=%s:9000\nMINIO_USE_SSL=false\n' "$objectstore_address"
+      printf 'MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$objectstore_key" "$objectstore_secret"
+      printf 'MANAGER_SEARCH_REDIS_HOST=%s\nMANAGER_SEARCH_REDIS_PORT=6379\nMANAGER_SEARCH_REDIS_PASSWORD=%s\n' \
+        "$manager_redis_address" "$manager_redis_password"
+    } >"$credentials/manager-search.env"
+    unset manager_redis_password meili_password objectstore_key objectstore_secret
+    for module in manager security; do
+      stage="$module-installation"
+      module_user="addp_${module}_runtime"
+      module_password=$(openssl rand -hex 24)
+      sql 0 root@addp_platform '' >"$work/$module-accounts.log" 2>&1 <<SQL
+CREATE DATABASE $module;
+GRANT ALL ON $module.* TO '$installer_user'@'${addresses[0]}';
+CREATE USER '$module_user'@'${addresses[0]}' IDENTIFIED BY '$module_password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON $module.* TO '$module_user'@'${addresses[0]}';
+SQL
+      common_grant='GRANT SELECT ON common.startup_schema_revision'
+      if [[ "$module" == manager ]]; then common_grant='GRANT SELECT, INSERT, UPDATE, DELETE ON common.*'; fi
+      sql 0 root@addp_platform '' -e "$common_grant TO '$module_user'@'${addresses[0]}';" >>"$work/$module-accounts.log" 2>&1
+      sql 0 root@addp_platform '' -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$module'" >"$work/$module-tables-before.txt"
+      [[ $(cat "$work/$module-tables-before.txt") == 0 ]]
+      {
+        awk -v module="$module" -F= '$1 ~ /^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|REDIS_HOST|REDIS_PASSWORD|ENCRYPTION_KEY)$/ || $1==toupper(module) "_SERVICE_CLIENT_SECRET"' "$credentials/runtime.env"
+        printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$module_user" "$http_user_suffix" "$module_password"
+        printf 'SYSTEM_URL=http://127.0.0.1:8180\nSERVICE_HOST=127.0.0.1\n'
+        if [[ "$module" == manager ]]; then cat "$credentials/manager-search.env"; fi
+      } >"$credentials/$module.env"
+      ADDP_DATABASE_DEPLOY_USER="$installer_user$http_user_suffix" ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" \
+        docker run --rm --pull never --label "$label" --network "container:${nodes[0]}" \
+        --env-file "$credentials/$module.env" -e ADDP_DATABASE_DEPLOY_USER -e ADDP_DATABASE_DEPLOY_PASSWORD \
+        -v "$product:/release:ro" "$iam_build_image" "/release/$module" prepare-database >"$work/$module-installation.log" 2>&1
+      sql 0 root@addp_platform '' -e "SELECT owner,version,pending_version FROM $module.startup_schema_revision ORDER BY owner" >"$work/$module-revisions.tsv"
+      awk 'NF!=3 || $2<=0 || $3!=0 { invalid=1 } END { exit !NR || invalid }' "$work/$module-revisions.tsv"
+    done
+    unset module_password
+  fi
   sql 0 root@addp_platform '' >>"$work/http-gateway-accounts.log" 2>&1 <<SQL
 GRANT INSERT ON gateway.api_access_logs TO '$gateway_user'@'${addresses[0]}';
 SQL
   stage=system-http
   declarations=(gateway)
-  if [[ "$http_mode" == meta-scan ]]; then declarations+=(system meta); fi
+  if [[ "$meta_mode" == true ]]; then declarations+=(system meta); fi
+  if [[ "$http_mode" == manager-search ]]; then declarations+=(manager security); fi
   for module in "${declarations[@]}"; do
     publisher_secret=$(openssl rand -hex 24)
     printf '{"secret":"%s"}\n' "$publisher_secret" | docker exec -i "$system_http" \
@@ -566,7 +663,7 @@ with open(sys.argv[1]) as artifact:
 ' "$root/$module/module-declaration.json" | docker exec -i -e SYSTEM_URL=http://127.0.0.1:8180 "$system_http" \
       /release/system publish-module-declaration "$module" >>"$work/http-$module-declaration.log" 2>&1
   done
-  unset publisher_secret installer_password system_runtime_password
+  unset publisher_secret system_runtime_password
   {
     awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|REDIS_HOST|REDIS_PASSWORD|GATEWAY_SERVICE_CLIENT_SECRET)=/' "$credentials/runtime.env"
     printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$gateway_user" "$http_user_suffix" "$gateway_password"
@@ -609,7 +706,39 @@ WRAPPER
   grep -Fq 'requires dedicated ADDP_DATABASE_BOOTSTRAP credentials' "$work/http-bootstrap-runtime-denied.log"
   python3 "$root/scripts/test/platform-oceanbase-system-http.py" bootstrap "$credentials" | tee "$work/http-bootstrap.json"
   sql 0 root@addp_platform '' -e "DROP USER '$bootstrap_user'@'${addresses[0]}';"
-  if [[ "$http_mode" == meta-scan ]]; then
+  if [[ "$meta_mode" == true ]]; then
+    if [[ "$http_mode" == manager-search ]]; then
+      stage=manager-search-identity
+      ADDP_TEST_MYSQL_TENANT_HOST="${addresses[0]}" ADDP_TEST_MYSQL_USER="$installer_user$http_user_suffix" \
+      ADDP_TEST_MYSQL_PASSWORD="$installer_password" \
+      ADDP_TEST_MYSQL_MEMBER_PASSWORD="$(openssl rand -hex 24)" ADDP_TEST_MYSQL_SEARCH_OPERATOR_PASSWORD="$(openssl rand -hex 24)" \
+        bash -ec '
+          docker exec -e ADDP_TEST_MYSQL_TENANT_HOST -e ADDP_TEST_MYSQL_USER -e ADDP_TEST_MYSQL_PASSWORD \
+            -e ADDP_TEST_MYSQL_MEMBER_PASSWORD \
+            -e ADDP_TEST_MYSQL_SEARCH_OPERATOR_PASSWORD -e "ADDP_TEST_MYSQL_PORT=$1" -e "ADDP_TEST_MYSQL_TENANT_FACTS=$2/manager-facts.json" \
+            "$3" "$2/oceanbase-iam-migration.test" -test.run "^TestPrepareMySQLGatewayTenant$/^$" -test.v -test.timeout 90s
+          docker cp "$3:$2/manager-facts.json" "$4/manager-facts.json"
+          printf "%s\n" "$ADDP_TEST_MYSQL_MEMBER_PASSWORD" >"$4/manager-reader-password"
+          printf "%s\n" "$ADDP_TEST_MYSQL_SEARCH_OPERATOR_PASSWORD" >"$4/manager-operator-password"
+        ' _ "$http_sql_port" "$observer_home" "${nodes[0]}" "$credentials" >"$work/manager-identity.log" 2>&1
+      grep -Fq -- '--- PASS: TestPrepareMySQLGatewayTenant ' "$work/manager-identity.log"
+      unset installer_password
+      stage=manager-search-startup
+      security_http=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+        --env-file "$credentials/security.env" -v "$product:/release:ro" "$iam_build_image" /release/security)
+      manager_http=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+        --env-file "$credentials/manager.env" -v "$product:/release:ro" "$iam_build_image" /release/manager)
+      deadline=$((SECONDS + 60))
+      until docker exec "$security_http" curl -fsS http://127.0.0.1:8194/health/ready >"$work/security-ready.json" 2>/dev/null &&
+            docker exec "$manager_http" curl -fsS http://127.0.0.1:8081/health/ready >"$work/manager-ready.json" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+          docker logs "$security_http" >"$work/security-backend.log" 2>&1
+          docker logs "$manager_http" >"$work/manager-backend.log" 2>&1
+          exit 1
+        fi
+        sleep 1
+      done
+    fi
     stage=meta-startup
     meta_http=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
       --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta)
@@ -640,17 +769,30 @@ WRAPPER
       fi
       sleep 1
     done
-    docker exec -i "$meta_source" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d metric_fixture >"$work/meta-source-seed.log" 2>&1 <<SQL
-CREATE TABLE public.metric_people (id bigint PRIMARY KEY, label text NOT NULL);
-INSERT INTO public.metric_people VALUES (1,'source row');
-CREATE ROLE meta_scan_reader LOGIN PASSWORD '$source_password';
-GRANT SELECT ON public.metric_people TO meta_scan_reader;
-SQL
+    source_tables=(metric_people)
+    if [[ "$http_mode" == manager-search ]]; then source_tables=(hostedcursor_orders hostedcursor_shipments); fi
+    {
+      printf "CREATE ROLE meta_scan_reader LOGIN PASSWORD '%s';\n" "$source_password"
+      for table in "${source_tables[@]}"; do
+        printf "CREATE TABLE public.%s (id bigint PRIMARY KEY, label text NOT NULL);\n" "$table"
+        printf "INSERT INTO public.%s VALUES (1,'source row');\nGRANT SELECT ON public.%s TO meta_scan_reader;\n" "$table" "$table"
+      done
+    } | docker exec -i "$meta_source" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d metric_fixture >"$work/meta-source-seed.log" 2>&1
     printf '%s\n' "$source_password" >"$credentials/meta-source-password"
     unset source_password
     stage=meta-gateway-scan
-    if ! python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" "$credentials" "$work" \
-      "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$(git -C "$root" rev-parse HEAD)"; then
+    if [[ "$http_mode" == manager-search ]]; then
+      stage=manager-gateway-search
+      driver=(python3 "$root/scripts/test/mysql-manager-search-online.py" --oceanbase "$credentials" "$work" "$gateway_http" "$source_address" "$(git -C "$root" rev-parse HEAD)")
+    else
+      driver=(python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" "$credentials" "$work" \
+      "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$(git -C "$root" rev-parse HEAD)")
+    fi
+    if ! "${driver[@]}" | tee "$work/$stage.log"; then
+      if [[ "$http_mode" == manager-search ]]; then
+        docker logs "$manager_http" >"$work/manager-backend.log" 2>&1
+        docker logs "$security_http" >"$work/security-backend.log" 2>&1
+      fi
       docker logs "$meta_http" >"$work/meta-backend.log" 2>&1
       docker logs "$meta_worker" >"$work/meta-worker.log" 2>&1
       docker logs "$system_http" >"$work/http-system.log" 2>&1

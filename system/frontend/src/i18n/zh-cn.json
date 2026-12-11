@@ -1375,6 +1375,7 @@
         "serving": "服务发布"
       },
       "filters": {
+        "name": "按引擎名称筛选",
         "capabilities": "能力",
         "origin": "来源",
         "registration": "注册方式",
