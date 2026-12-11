@@ -214,6 +214,9 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
     if (staleBinding) {
       await expect(tree.getByRole('treeitem', { name: expected.items[0].name, exact: true })).toHaveCount(0)
     }
+    if (denied) {
+      await expect(tree.getByRole('treeitem', { name: expected.items[1].name, exact: true })).toHaveCount(0)
+    }
     if (!denied && !staleBinding && !submissionFailure) {
       const templateSources = phase === 'run' ? items : items.slice(0, 1)
       for (const source of templateSources) {
@@ -234,17 +237,6 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
         templateChecks.push({ source: source.catalog, elapsed_ms: Math.round(performance.now() - startedAt), query: generated.query })
         template ??= generated.query
       }
-    } else if (denied) {
-      const revoked = expected.items[1]
-      await expect(tree.getByRole('treeitem', { name: revoked.name, exact: true })).toHaveCount(0)
-      const startedAt = performance.now()
-      const response = await gateway.get(`/api/v1/develop/engines/${expected.id}/sample-query`, { params: { locator: revoked.locator } })
-      expect(response.status()).toBe(403)
-      const rejected = await response.json()
-      expect(rejected.query).toBeUndefined()
-      expect(rejected.error).toBeTruthy()
-      templateChecks.push({ source: revoked.catalog, elapsed_ms: Math.round(performance.now() - startedAt),
-        http_status: response.status(), error_code: rejected.error_code })
     }
 
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -309,6 +301,20 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
         { id: '9007199254740993', amount: '100.123456789012345678', label: '中文  ' }
       ])
       await expect(frame.getByRole('cell', { name: '9007199254740993', exact: true })).toBeVisible()
+    }
+    if (denied) {
+      const revoked = expected.items[1]
+      const workbenchAPI = await browserAPIFromResponse(terminal, required('GATEWAY_URL'), user)
+      try {
+        const startedAt = performance.now()
+        const response = await workbenchAPI.get(`/api/v1/develop/engines/${expected.id}/sample-query`, { params: { locator: revoked.locator } })
+        expect(response.status()).toBe(403)
+        const rejected = await response.json()
+        expect(rejected.query).toBeUndefined()
+        expect(rejected.error).toBeTruthy()
+        templateChecks.push({ source: revoked.catalog, elapsed_ms: Math.round(performance.now() - startedAt),
+          http_status: response.status(), error_code: rejected.error_code })
+      } finally { await workbenchAPI.dispose() }
     }
     const screenshot = phase === 'run' ? 'trino-workbench.png' : `trino-${phase}.png`
     await page.screenshot({ path: resolve(required('ADDP_ONLINE_ARTIFACT_DIR'), screenshot) })
