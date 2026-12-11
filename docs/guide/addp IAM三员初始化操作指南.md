@@ -4,7 +4,11 @@
 
 ## 一、适用范围
 
-本指南用于在已经完成当前 migration、但尚未建立任何 User Principal 的 ADDP IAM 数据库中，通过离线 CLI 一次性创建：
+在部署配置和离线初始化终端使用同一个 `ADDP_PLATFORM_ADMIN_MODE`。默认 `standard`。只有全新站点可选 `simple`，准备初始化时会在平台库中记下模式，后续启动核对配置。
+
+简化模式使用相同的 `prepare` 和 `apply --manifest` 入口。Manifest 的 `administrators` 只填写一项，`role_key` 为 `platform.simple_administrator`，终端仅收集一次性 Bootstrap Secret 和确认后的密码。初始化完成后使用密码登录，进入平台管理页创建租户和用户。
+
+正规模式用于已经完成当前 migration、但尚未建立任何 User Principal 的 ADDP IAM 数据库，通过离线 CLI 一次性创建：
 
 - 平台系统管理员；
 - 平台安全管理员；
@@ -230,6 +234,12 @@ where assignment.status = 'active'
 生产环境不得自行执行 `DROP SCHEMA`。应停止上线并按受控的 IAM 初始化恢复流程重新建立空 IAM 数据库。
 
 ### 8.2 已完成 Bootstrap
+
+简化管理员遗失密码时，使用现有 `addp-iam-recovery prepare` 和 `addp-iam-recovery apply <Attempt ID>`。保留 `ADDP_PLATFORM_ADMIN_MODE=simple`。工具按唯一管理员收集新密码，撤销旧会话并保存审计回执，无需录入 TOTP。
+
+MySQL 方言部署使用短期离线身份 `ADDP_DATABASE_RECOVERY_USER` / `ADDP_DATABASE_RECOVERY_PASSWORD`，完成后收回。该身份只访问 System 的恢复尝试、引导状态、管理员角色和凭据事实、会话及审计表。部署时按 [IAM 数据模型](../../system/docs/IAM数据模型与迁移规范.md#75-三员离线凭据恢复) 授权。
+
+以下三员凭据恢复指南适用于正规部署的 PostgreSQL。
 
 已完成后忘记密码、丢失 TOTP 或发现 TOTP Secret 泄露，不得重新运行 Bootstrap，也不要修改 `system.iam_bootstrap_state` 或数据库中的 Password Hash。能由符合目标岗位矩阵的另外两类管理员申请、复核时，先在“账号管理 → 管理员变更治理”发起凭据恢复。复核者通过可信渠道将仅显示一次、15 分钟有效的恢复凭据交给目标用户；目标从 Console `/administrator-recovery` 自行登记新密码和 TOTP。该页面不读取 URL 中的 Secret，不签发登录会话，也不解除暂停。无法形成合格治理组合时，使用离线凭据恢复：
 

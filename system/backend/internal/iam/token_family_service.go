@@ -566,10 +566,14 @@ func (s *TokenFamilyService) createBrowserSessionTx(
 		if input.Context.TenantID != nil || input.Context.TenantMembershipID != nil {
 			return nil, fmt.Errorf("%w: platform context cannot include a tenant", commonapi.ErrBadRequest)
 		}
-		if input.Principal.PrincipalType == PrincipalTypeUser &&
-			input.Authentication.AssuranceLevel != AssuranceLevelAAL2 &&
-			input.Authentication.AssuranceLevel != AssuranceLevelAAL3 {
-			return nil, ErrStepUpRequired
+		if input.Principal.PrincipalType == PrincipalTypeUser {
+			allowed, err := tx.platformUserAssuranceAllowed(ctx, input.Principal.ID, input.Authentication.AssuranceLevel, now)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				return nil, ErrStepUpRequired
+			}
 		}
 	} else if input.Context.Type == ContextTypeTenant {
 		if input.Context.TenantID == nil || input.Context.TenantMembershipID == nil {

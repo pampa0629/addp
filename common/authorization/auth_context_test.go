@@ -362,3 +362,26 @@ func TestDecodeAuthContextRejectsRetiredRoleScopesAndCoordinates(t *testing.T) {
 		t.Fatal("functional role changes erased department membership")
 	}
 }
+
+func TestValidateAuthContextRequiresBootstrapRoleForPlatformPasswordSession(t *testing.T) {
+	context := validTenantAuthContext()
+	context.Context = AuthSessionContext{Type: "platform"}
+	context.Authentication.AssuranceLevel = "aal1"
+	context.Authentication.Methods = []string{"password"}
+	context.Organization = OrganizationContext{Departments: []DepartmentMembership{}, ProjectGroups: []ProjectGroupMembership{}}
+	context.Authorization.RoleAssignments[0].Scope = AssignmentScope{Type: "platform"}
+	context.Authorization.RoleAssignments[0].RoleKey = PlatformSimpleAdministratorRole
+	context.Authorization.RoleAssignments[0].SourceType = "bootstrap"
+	if err := ValidateAuthContext(context); err != nil {
+		t.Fatalf("simple administrator password session rejected: %v", err)
+	}
+	for _, role := range []string{"platform.system_administrator", "platform.security_administrator", "platform.audit_administrator"} {
+		t.Run(role, func(t *testing.T) {
+			regular := CloneAuthContext(context)
+			regular.Authorization.RoleAssignments[0].RoleKey = role
+			if err := ValidateAuthContext(regular); err == nil {
+				t.Fatal("standard administrator received a password-only platform context")
+			}
+		})
+	}
+}

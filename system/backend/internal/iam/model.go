@@ -279,12 +279,13 @@ type MFAEnrollment struct {
 func (MFAEnrollment) TableName() string { return "system.mfa_enrollments" }
 
 type IAMBootstrapState struct {
-	Singleton   bool               `gorm:"column:singleton;primaryKey"`
-	Status      IAMBootstrapStatus `gorm:"column:status;not null"`
-	SecretHash  *string            `gorm:"column:secret_hash"`
-	PreparedAt  time.Time          `gorm:"column:prepared_at;not null"`
-	ExpiresAt   time.Time          `gorm:"column:expires_at;not null"`
-	CompletedAt *time.Time         `gorm:"column:completed_at"`
+	AdministratorMode PlatformAdministratorMode `gorm:"column:administrator_mode;not null;default:standard"`
+	Singleton         bool                      `gorm:"column:singleton;primaryKey"`
+	Status            IAMBootstrapStatus        `gorm:"column:status;not null"`
+	SecretHash        *string                   `gorm:"column:secret_hash"`
+	PreparedAt        time.Time                 `gorm:"column:prepared_at;not null"`
+	ExpiresAt         time.Time                 `gorm:"column:expires_at;not null"`
+	CompletedAt       *time.Time                `gorm:"column:completed_at"`
 }
 
 func (IAMBootstrapState) TableName() string { return "system.iam_bootstrap_state" }

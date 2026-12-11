@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -81,6 +82,27 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	}
 
 	roles := report.Roles
+	const simpleAdministrator = "platform.simple_administrator"
+	assertRepositoryRolePrincipalTypes(t, roles, simpleAdministrator, []string{"user"})
+	assertRepositoryRoleScopes(t, roles, simpleAdministrator, []string{"platform"})
+	expectedSimplePermissions := map[string]bool{"audit.event.read": true}
+	for _, role := range roles {
+		if role.Key != "platform.system_administrator" && role.Key != "platform.security_administrator" {
+			continue
+		}
+		for _, permission := range role.Permissions {
+			if !strings.HasPrefix(permission, "iam.emergency_session_revocation.") &&
+				!strings.HasPrefix(permission, "iam.platform_administrator_change.") {
+				expectedSimplePermissions[permission] = true
+			}
+		}
+	}
+	expectedSimple := make([]string, 0, len(expectedSimplePermissions))
+	for permission := range expectedSimplePermissions {
+		expectedSimple = append(expectedSimple, permission)
+	}
+	slices.Sort(expectedSimple)
+	assertRepositoryRolePermissions(t, roles, simpleAdministrator, expectedSimple)
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.catalog_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.catalog_runtime", []string{"tenant"})
 	assertRepositoryRolePrincipalTypes(t, roles, "platform.prometheus_runtime", []string{"service_principal"})
@@ -88,7 +110,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePermissions(t, roles, "platform.prometheus_runtime", []string{"monitor.metrics_discovery.read"})
 	for _, role := range roles {
 		for _, key := range role.Permissions {
-			if strings.HasPrefix(key, "system.infra_configuration.") && role.Key != "platform.system_administrator" {
+			if strings.HasPrefix(key, "system.infra_configuration.") && role.Key != "platform.system_administrator" && role.Key != simpleAdministrator {
 				t.Fatalf("built-in role %q unexpectedly grants Infra configuration permission %q", role.Key, key)
 			}
 			if strings.HasPrefix(key, "system.meta_collection_qualification.") {
@@ -133,7 +155,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			if key == "meta.authorization_facts.read" && role.Key != "tenant.system_runtime" && role.Key != "tenant.catalog_runtime" && role.Key != "tenant.manager_runtime" {
 				t.Fatalf("unexpected authorization facts role %q", role.Key)
 			}
-			if key == "ontology.platform_definition.read" && role.Key != "platform.system_administrator" {
+			if key == "ontology.platform_definition.read" && role.Key != "platform.system_administrator" && role.Key != simpleAdministrator {
 				t.Fatalf("built-in role %q unexpectedly grants platform inspection", role.Key)
 			}
 			if key == PlatformDefinitionPublishPermission && role.Key != "platform.ontology_runtime" {
@@ -142,11 +164,11 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			if (key == "system.engine_access_grant.create" || key == "system.engine_access_grant.read") && role.Key != "tenant.source_data_authorizer" && role.Key != "tenant.engine_access_delegation_administrator" {
 				t.Fatalf("built-in role %q unexpectedly grants independent source Grant permission %q", role.Key, key)
 			}
-			if strings.HasPrefix(key, "platform.engine_deployment.") && role.Key != "platform.system_administrator" {
+			if strings.HasPrefix(key, "platform.engine_deployment.") && role.Key != "platform.system_administrator" && role.Key != simpleAdministrator {
 				t.Fatalf("unexpected engine deployment role %q", role.Key)
 			}
 			if strings.HasPrefix(key, "monitor.platform_alert.") || strings.HasPrefix(key, "monitor.platform_alert_notification.") || strings.HasPrefix(key, "monitor.platform_resource_rule.") || strings.HasPrefix(key, "monitor.platform_http_rule.") || strings.HasPrefix(key, "monitor.platform_service_availability_rule.") {
-				if role.Key != "platform.system_administrator" {
+				if role.Key != "platform.system_administrator" && role.Key != simpleAdministrator {
 					t.Fatalf("built-in role %q unexpectedly grants platform alert permission %q", role.Key, key)
 				}
 			}
@@ -156,7 +178,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			if key == "monitor.metrics_discovery.read" && role.Key != "platform.prometheus_runtime" {
 				t.Fatalf("unexpected metrics discovery role %q", role.Key)
 			}
-			if (key == "monitor.resource_observation.read" || key == "monitor.http_observation.read" || key == "monitor.trace.read" || strings.HasPrefix(key, "monitor.monitoring_target.")) && role.Key != "platform.system_administrator" {
+			if (key == "monitor.resource_observation.read" || key == "monitor.http_observation.read" || key == "monitor.trace.read" || strings.HasPrefix(key, "monitor.monitoring_target.")) && role.Key != "platform.system_administrator" && role.Key != simpleAdministrator {
 				t.Fatalf("unexpected target management role %q", role.Key)
 			}
 			if key == "system.observability_identity.read" && role.Key != "platform.monitor_runtime" {
@@ -182,8 +204,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			}
 		}
 	}
-	if len(roles) != 80 {
-		t.Fatalf("role count = %d, want 80", len(roles))
+	if len(roles) != 81 {
+		t.Fatalf("role count = %d, want 81", len(roles))
 	}
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.engine_management_reader", []string{"user"})
 	assertRepositoryRoleScopes(t, roles, "tenant.engine_management_reader", []string{"tenant"})

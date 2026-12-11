@@ -68,7 +68,7 @@ kubectl --context SITE_CONTEXT -n addp-registry-pilot port-forward --address 127
 kubectl --context SITE_CONTEXT -n addp-registry-pilot port-forward --address 127.0.0.1 svc/gateway 18082:8000
 ```
 
-在与操作端 CPU 匹配的 Linux 系统上使用本包的 CLI。根据随附 `iam-bootstrap.md` 准备三员资料并使用真实 TOTP，按以下顺序在直接终端交互执行。保留同一次准备生成的 Bootstrap Secret 供本次 apply 输入。
+在与操作端 CPU 匹配的 Linux 系统上使用本包的 CLI。按随附 `iam-bootstrap.md` 准备管理员清单。执行安装和初始化时使用相同的 `ADDP_PLATFORM_ADMIN_MODE`。正规模式需要三人及真实 TOTP，按以下顺序在直接终端交互执行。保留同一次准备生成的 Bootstrap Secret 供本次 apply 输入。
 
 ```bash
 python3 arm64/k3s-pilot.py bootstrap prepare --bundle arm64 \

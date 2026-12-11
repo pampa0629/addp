@@ -17,6 +17,7 @@ import (
 	"github.com/addp/system/internal/testsupport"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 	redisv9 "github.com/redis/go-redis/v9"
 	"gorm.io/driver/postgres"
@@ -324,5 +325,175 @@ func apiBootstrapAdministrator(
 			{Code: firstCode, VerifiedAt: firstAt},
 			{Code: secondCode, VerifiedAt: bootstrapTime},
 		},
+	}
+}
+
+func TestSimplePlatformAdministratorLoginAgainstPostgres(t *testing.T) {
+	dsn := os.Getenv("ADDP_SYSTEM_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set ADDP_SYSTEM_POSTGRES_TEST_DSN to a disposable PostgreSQL 15+ database")
+	}
+	testsupport.RequireDisposablePostgresDSN(t, dsn)
+	t.Setenv("ADDP_PLATFORM_ADMIN_MODE", "simple")
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("DROP SCHEMA IF EXISTS system CASCADE").Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := migration.NewRunner(dsn).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testIAMRuntimeConfig()
+	runtime, err := NewIAMRuntime(db, cfg, testIAMSecurityPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.ExecutionAuthorizationHandler = &IAMExecutionAuthorizationHandler{}
+	runtime.NotebookSessionAuthorizationHandler = &IAMNotebookSessionAuthorizationHandler{}
+	runtime.TaskAuthorizationSubjectHandler = &IAMTaskAuthorizationSubjectHandler{}
+	cipher, err := iam.NewMFACredentialCipher(cfg.IAMMFAEncryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap, err := iam.NewBootstrapService(runtime.Repository, runtime.IdentityService, cipher, time.Hour, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap.SetPlatformAdministratorMode(iam.PlatformAdministratorModeSimple)
+	secret, _, err := bootstrap.Prepare(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Repository.VerifyPlatformAdministratorMode(ctx, iam.PlatformAdministratorModeStandard); err == nil {
+		t.Fatal("standard mode accepted a database prepared in simple mode")
+	}
+	const password = "Disposable-admin-password!"
+	result, err := bootstrap.Apply(ctx, iam.BootstrapApplyInput{
+		BootstrapSecret: secret,
+		Administrators: []iam.BootstrapAdministratorInput{{
+			RoleKey:  iam.PlatformSimpleAdministratorRole,
+			Username: "simple-admin", Password: password, DisplayName: "Simple Administrator",
+		}},
+	})
+	if err != nil || len(result.PrincipalIDs) != 1 {
+		t.Fatalf("simple bootstrap failed: %v", err)
+	}
+	if _, _, err := bootstrap.Prepare(ctx); err == nil {
+		t.Fatal("completed bootstrap admitted a second administrator")
+	}
+	var methods int64
+	if err := db.Table("system.mfa_credentials").Count(&methods).Error; err != nil || methods != 0 {
+		t.Fatalf("simple bootstrap created a second factor: count=%d error=%v", methods, err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	redisServer := miniredis.RunT(t)
+	cache := redisv9.NewClient(&redisv9.Options{Addr: redisServer.Addr()})
+	t.Cleanup(func() { _ = cache.Close() })
+	router := gin.New()
+	router.Use(i18nmiddleware.I18nMiddleware())
+	group := router.Group("/api/v1/system")
+	if err := RegisterIAMRoutes(group, runtime, cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterIAMManagementRoutes(group, runtime, NewModuleRegistryHandler(nil, []byte("test-key"))); err != nil {
+		t.Fatal(err)
+	}
+	login := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/login", map[string]any{
+		"username": "simple-admin", "password": password,
+	}, nil)
+	var response IAMBrowserLoginResponse
+	decodeIAMResponse(t, login, &response)
+	if login.Code != http.StatusOK || response.NextAction != "session_issued" ||
+		response.MFA != nil || response.Session == nil || response.Session.AccessToken == "" {
+		t.Fatalf("password-only login did not issue a session: HTTP %d, action %s", login.Code, response.NextAction)
+	}
+	raw := performIAMJSONRequest(t, router, http.MethodGet, "/api/v1/system/auth/context", nil,
+		map[string]string{"Authorization": "Bearer " + response.Session.AccessToken})
+	if raw.Code != http.StatusOK || !strings.Contains(raw.Body.String(), `"assurance_level":"aal1"`) {
+		t.Fatalf("simple admin session has incorrect context or assurance: HTTP %d", raw.Code)
+	}
+	var refreshCookie *http.Cookie
+	for _, cookie := range login.Result().Cookies() {
+		if cookie.Name == iamRefreshCookieName {
+			refreshCookie = cookie
+		}
+	}
+	if refreshCookie == nil || !refreshCookie.HttpOnly {
+		t.Fatal("missing first-party refresh cookie")
+	}
+	refreshed := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/refresh", nil,
+		map[string]string{"Cookie": refreshCookie.Name + "=" + refreshCookie.Value})
+	if refreshed.Code != http.StatusOK {
+		t.Fatalf("simple admin refresh failed: HTTP %d", refreshed.Code)
+	}
+	var rotated IAMAccessTokenResponse
+	decodeIAMResponse(t, refreshed, &rotated)
+	adminHeader := map[string]string{"Authorization": "Bearer " + rotated.AccessToken}
+	created := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/platform/users", map[string]any{
+		"display_name":  "Tenant administrator",
+		"local_account": map[string]any{"username": "simple-test-tenant-admin", "password": "Disposable-tenant-password!"},
+	}, adminHeader)
+	var user struct {
+		ID string `json:"id"`
+	}
+	decodeIAMResponse(t, created, &user)
+	if created.Code != http.StatusCreated || user.ID == "" {
+		t.Fatalf("simple admin could not create a user: HTTP %d", created.Code)
+	}
+	created = performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/platform/tenants", map[string]any{
+		"code": "simple-admin-tenant", "name": "Simple admin tenant", "initial_administrator_principal_id": user.ID,
+	}, adminHeader)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("simple admin could not create a tenant: HTTP %d", created.Code)
+	}
+
+	recovery, err := iam.NewRecoveryService(runtime.Repository, cipher, time.Hour, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery.SetPlatformAdministratorMode(iam.PlatformAdministratorModeSimple)
+	attempt, err := recovery.Prepare(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, err := recovery.Validate(ctx, attempt.AttemptID, attempt.Secret)
+	if err != nil || len(targets.Targets) != 1 {
+		t.Fatalf("simple recovery requires the sole administrator: %v", err)
+	}
+	submissionID := uuid.New()
+	const replacementPassword = "Disposable-recovered-password!"
+	if _, err := recovery.Apply(ctx, iam.RecoveryApplyInput{
+		AttemptID: attempt.AttemptID, SubmissionID: submissionID, Targets: targets.Targets, RecoverySecret: attempt.Secret,
+		Administrators: []iam.RecoveryAdministratorInput{{
+			PrincipalID: targets.Targets[0].PrincipalID, RoleKey: iam.PlatformSimpleAdministratorRole, Password: replacementPassword,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := recovery.Resolve(ctx, attempt.AttemptID, submissionID)
+	if err != nil || receipt.State != iam.RecoveryResolutionCompletedThis {
+		t.Fatalf("simple recovery receipt missing: %v", err)
+	}
+	stale := performIAMJSONRequest(t, router, http.MethodGet, "/api/v1/system/auth/context", nil,
+		map[string]string{"Authorization": "Bearer " + rotated.AccessToken})
+	if stale.Code != http.StatusUnauthorized {
+		t.Fatalf("previous session survived administrator password recovery: HTTP %d", stale.Code)
+	}
+	recovered := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/login", map[string]any{
+		"username": "simple-admin", "password": replacementPassword,
+	}, nil)
+	decodeIAMResponse(t, recovered, &response)
+	if recovered.Code != http.StatusOK || response.NextAction != "session_issued" {
+		t.Fatalf("simple administrator could not log in after recovery: HTTP %d", recovered.Code)
+	}
+	t.Setenv("ADDP_PLATFORM_ADMIN_MODE", "standard")
+	if err := runtime.Repository.VerifyPlatformAdministratorMode(ctx, iam.PlatformAdministratorModeStandard); err == nil {
+		t.Fatal("standard mode accepted the completed simple deployment")
 	}
 }

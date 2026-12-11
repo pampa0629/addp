@@ -193,7 +193,7 @@ Role Assignment 列表支持按 Membership 与 `principal_type=user|service_prin
 
 Tenant 审计的成员筛选以所选 Tenant Membership 的 `principal_id` 查询既有审计协议，并支持按 `principal_type=user|service_principal` 过滤操作者类型；成员列必须显式展示操作者类型。模块筛选使用 `module_name` 的稳定协议值。界面必须以本地化模块名称作为主标签、稳定 `module_name` 作为辅助标识，不得把中文名称写入审计事实或新增兼容字段。审计导出必须覆盖当前筛选条件下的全部事件，不得复用普通列表的单页上限静默截断；后端使用稳定排序的分批读取和有界内存文件生成，响应通过 `X-ADDP-Export-Count` 明确返回实际导出条数。
 
-平台系统管理员、安全管理员和审计管理员是三个互斥 User Role，不存在全权合并角色。平台高权限身份变化使用 `privileged_change_requests` 和 `privileged_change_approvals`，申请人与审批人必须满足权限发布规范的目标角色矩阵；批准与状态／角色变更在同一事务内提交，不再通过普通账号接口二次执行。请求保存不可变的目标与申请人授权版本、目标角色、原分配、接任人、到期时间及独立 version，复核对版本和当前事实进行比较。
+正规模式下，平台系统管理员、安全管理员和审计管理员是三个互斥 User Role。简化模式将日常职责编入专用平台内置角色，权限以 `system/authorization/builtin_roles.yaml` 为准，涵盖普通用户、租户及平台运维管理。原本需要独立双人审批的应急与三员治理操作只适用于正规模式；平台和租户授权分别判定，审计继续记录真实操作者。平台高权限身份变化使用 `privileged_change_requests` 和 `privileged_change_approvals`，申请人与审批人必须满足权限发布规范的目标角色矩阵；批准与状态／角色变更在同一事务内提交，不再通过普通账号接口二次执行。请求保存不可变的目标与申请人授权版本、目标角色、原分配、接任人、到期时间及独立 version，复核对版本和当前事实进行比较。
 
 Role、Assignment、Membership、组织关系或 Principal 状态变化时，数据库和 Service 必须在同一事务中：
 
@@ -312,7 +312,11 @@ System 唯一拥有首期 Break-glass 申请、两个独立批准及单次执行
 
 最小验证由现有 System Go T1、IAM／API／Migration `AgainstPostgres$` 自动发现及 System 前端门禁覆盖；真实双人批准、单次消费和会话拒绝使用既有平台三员 Hosted T4 的独占部署补验。不得连接本地数据库或接管开发服务，独立审计职责与独立存储保护分别记录结果。
 
-### 7.1 首批三员 Bootstrap
+### 7.1 首批平台管理员 Bootstrap
+
+通过部署参数 `ADDP_PLATFORM_ADMIN_MODE` 选择 `standard`（默认）或 `simple`。首次准备 Bootstrap 时在平台库锁定模式。后续 CLI 和 System 每次启动以同一设置校验；已初始化的库不能通过修改环境变量切换模式。既有三员安装归入 `standard`。
+
+两种模式复用同一个离线 Bootstrap 入口、一次性 Secret、终端密码输入、身份创建事务及永久完成状态。简化模式只生成一个 User 和该模式的内置 Role Assignment，不生成 TOTP。失去简化管理员密码时，经离线流程重置密码、撤销旧会话并追加审计。以下三员准备与治理规则适用于正规模式。
 
 系统不创建默认管理员。空 User 系统只允许使用与 System 同版本发布的离线 `iam-bootstrap prepare/apply`：
 
@@ -338,6 +342,8 @@ OceanBase 的 `iam-bootstrap` 使用只注入离线命令的 `ADDP_DATABASE_BOOT
 线上凭据恢复复用三员特权治理请求：另外两类管理员分别申请、复核，目标和任何接任人均不得参与。批准只签发一次性短期登记凭据，明文仅返回一次，不进入查询响应、日志和审计。登记凭据以 Hash 保存，绑定请求、目标和授权版本；目标自行设置新密码、验证新 TOTP，在同一事务替换凭据、撤销旧会话和待消费认证事实、消费恢复凭据并写审计。拒绝过期、复用和事实变化；登记前不开放任何平台权限。
 
 ### 7.5 三员离线凭据恢复
+
+简化模式复用此离线恢复入口、事务和审计。MySQL 方言的 DBA 临时恢复账号在引导状态及角色、用户表只需 SELECT。恢复尝试需 SELECT／INSERT／UPDATE。主体、Local Account、MFA Credential 和未消费挑战、上下文选择票据及 Token Family 需 SELECT／UPDATE，审计表需 SELECT／INSERT。按实际数据库版本授予行锁所需权限。各表的允许更新列由现有 IAM 状态转换约束限制。临时身份只供离线恢复使用，不注入 System Backend，也不授予 DDL、DELETE 或其他 Schema 的权限。
 
 无法形成符合目标角色矩阵的线上申请／复核组合时，使用离线 `iam-recovery prepare/apply`。恢复不删除或重建 Bootstrap 状态，不通过 SQL 直接替换 Hash，不开放 HTTP API。
 

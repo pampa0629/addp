@@ -297,7 +297,11 @@ func (s *ContextSelectionService) resolveSelectedContext(
 		if _, err := tx.GetContextSelectionOption(ctx, ticket.ID, ContextTypePlatform, nil); err != nil {
 			return ResolvedSessionContext{}, fmt.Errorf("%w: platform context was not offered", commonapi.ErrBadRequest)
 		}
-		if ticket.AssuranceLevel != AssuranceLevelAAL2 && ticket.AssuranceLevel != AssuranceLevelAAL3 {
+		allowed, err := tx.platformUserAssuranceAllowed(ctx, principal.ID, ticket.AssuranceLevel, now)
+		if err != nil {
+			return ResolvedSessionContext{}, err
+		}
+		if !allowed {
 			return ResolvedSessionContext{}, ErrStepUpRequired
 		}
 		hasPlatformRole, err := tx.HasEffectivePlatformRole(ctx, principal.ID, now)
@@ -339,8 +343,14 @@ func availableContexts(
 		return nil, false, err
 	}
 	contexts := make([]AvailableContext, 0, len(memberships)+1)
-	if hasPlatformRole && (assuranceLevel == AssuranceLevelAAL2 || assuranceLevel == AssuranceLevelAAL3) {
-		contexts = append(contexts, AvailableContext{Type: ContextTypePlatform})
+	if hasPlatformRole {
+		allowed, err := tx.platformUserAssuranceAllowed(ctx, principalID, assuranceLevel, at)
+		if err != nil {
+			return nil, false, err
+		}
+		if allowed {
+			contexts = append(contexts, AvailableContext{Type: ContextTypePlatform})
+		}
 	}
 	for _, membership := range memberships {
 		tenantID := membership.TenantID
