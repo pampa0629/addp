@@ -872,8 +872,9 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 self.assertIn("if: ${{ !startsWith(github.ref, 'refs/tags/v') }}", step)
                 self.assertIn(
                     f"\n        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate {gate} "
-                    "--t2-execution-inputs --runtime-engine-messages spark mysql doris\n", step,
+                    "--t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr\n", step,
                 )
+                self.assertIn("ADDP_CI_GH_TOKEN: ${{ github.token }}", step)
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
         self.assertIn("needs.selection.outputs.common == 'true'", jobs["common-rustfs"])
@@ -886,6 +887,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("system_backend", "--module system", "system-cleanup-postgres"),
             ("rustfs_inputs", "--module common --t2-gate common-rustfs", "common-rustfs"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
+            ("monitor_redis_source", "--module monitor --t2-gate monitor-redis-source --t2-execution-inputs", "monitor-redis-source"),
             ("kafka", "--module common --t2-gate common-apache-kafka --t2-execution-inputs --runtime-engine-messages kafka", "common-apache-kafka"),
             ("oracle_decimal", "--module common --t2-gate common-oracle-decimal --t2-execution-inputs --runtime-engine-messages oracle", "common-oracle-decimal"),
             ("clickhouse_decimal", "--module common --t2-gate common-clickhouse-decimal --t2-execution-inputs --runtime-engine-messages clickhouse", "common-clickhouse-decimal"),
@@ -922,8 +924,9 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         self.assertNotIn("needs.selection.outputs.common", jobs["common-apache-kafka"])
         self.assertNotIn("needs.selection.outputs.transfer", jobs["common-apache-kafka"])
         self.assertIn("\n    if: needs.selection.outputs.gaussdb_provider == 'true'\n", jobs["common-gaussdb"])
-        for output in ("elasticsearch", "hdfs"):
-            self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[f"common-{output}"])
+        for output, job in (("elasticsearch", "common-elasticsearch"), ("hdfs", "common-hdfs"),
+                            ("monitor_redis_source", "monitor-redis-source")):
+            self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[job])
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
 
