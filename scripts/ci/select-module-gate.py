@@ -217,25 +217,29 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
             r"always\(\) && \(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
             + output_condition + r"\)", expression,
         )
+    if not condition and gate == "common-elasticsearch":
+        condition = re.fullmatch(output_condition + r" \|\| " + output_condition, expression)
     if job.get("needs") != "selection" or selection.get("needs") or not condition:
         return None
-    output = condition[1]
+    consumer_outputs = condition.groups()
+    consumer_refs = r"needs\.selection\.outputs\.(?:" + "|".join(map(re.escape, consumer_outputs)) + r")\b"
     # A consumer reading another result or output needs the complete workflow.
     body = json.dumps({k: v for k, v in job.items() if k != "needs"})
-    if "needs" in re.sub(rf"needs\.selection\.outputs\.{re.escape(output)}\b", "", body):
+    if "needs" in re.sub(consumer_refs, "", body):
         return None
     outputs = selection.get("outputs", {})
-    if outputs.get(output) != "${{ steps." + output + ".outputs.run }}":
-        return None
     other_jobs = json.dumps({key: value for key, value in jobs.items() if key not in (gate, "selection")})
-    if f"needs.selection.outputs.{output}" in other_jobs or re.search(
+    if re.search(consumer_refs, other_jobs) or re.search(
         r"needs(?:\[|\.selection\[|\.selection\.outputs(?!\.))", other_jobs
     ):
         return None
     steps = selection["steps"]
-    source = next((step for step in steps if step.get("id") == output), {})
-    if not re.search(rf"(?:^| )--t2-gate {re.escape(gate)}(?: |$)", source.get("run", "")):
-        return None
+    for output in consumer_outputs:
+        if outputs.get(output) != "${{ steps." + output + ".outputs.run }}":
+            return None
+        source = next((step for step in steps if step.get("id") == output), {})
+        if not re.search(rf"(?:^| )--t2-gate {re.escape(gate)}(?: |$)", source.get("run", "")):
+            return None
     expressions = json.dumps(steps)
     if re.search(r"\bsteps\b(?!\.[\w-]+\.)", expressions):
         return None
@@ -253,7 +257,7 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
                 r'''bash scripts/ci/select-gate-by-paths\.sh "[\w ./()-]+"(?:[ \t]+'[\w./?*-]+')+''',
                 literal.replace("\\\n", "").strip(),
             )
-        if (step_id and step_id != output
+        if (step_id and step_id not in consumer_outputs
                 and set(step) <= {"name", "id", "if", "env", "run"}
                 and all(key.startswith("ADDP_CI_") for key in step.get("env", {}))
                 and ordinary_selector
