@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/addp/common/infra/database"
 	"github.com/addp/ontology/internal/models"
 	"github.com/addp/ontology/internal/repository"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -49,12 +51,15 @@ func TestInstalledOntologyRevision(t *testing.T) {
 	// Distinguish the ID guard from the event's natural unique constraint.
 	event.ID += 1000
 	err = db.Create(&event).Error
-	want := "GENERATED ALWAYS"
 	if db.Dialector.Name() == "mysql" {
-		want = "event id is assigned by the database"
-	}
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("caller-supplied ID should fail with %q, got %v", want, err)
+		if err == nil || !strings.Contains(err.Error(), "event id is assigned by the database") {
+			t.Fatalf("expected the event ID guard, got %v", err)
+		}
+	} else {
+		var identityErr *pgconn.PgError
+		if !errors.As(err, &identityErr) || identityErr.Code != "428C9" {
+			t.Fatalf("expected a generated-column violation, got %v", err)
+		}
 	}
 	t.Logf("capability %s revision %d retained its exact payload and digest %s", row.Capability, row.Revision, read.Digest)
 }
