@@ -119,16 +119,14 @@ fi
 python3 -m scripts.test.iceberg-table-read-online storage "$project"
 unset POLARIS_BOOTSTRAP_SECRET POLARIS_DB_PASSWORD POLARIS_STORAGE_ACCESS_KEY POLARIS_STORAGE_SECRET_KEY
 )
-if [[ "$storage" == minio ]]; then
-  python3 -m scripts.test.iceberg-table-read-online catalog-proxy > "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.log" 2>&1 &
-  catalog_proxy_pid=$!
-  for attempt in {1..50}; do
-    [[ ! -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json" ]] || break
-    kill -0 "$catalog_proxy_pid"
-    sleep 0.1
-  done
-  test -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json"
-fi
+python3 -m scripts.test.iceberg-table-read-online catalog-proxy > "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.log" 2>&1 &
+catalog_proxy_pid=$!
+for attempt in {1..50}; do
+  [[ ! -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json" ]] || break
+  kill -0 "$catalog_proxy_pid"
+  sleep 0.1
+done
+test -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json"
 application_owned=1
 hosted_start_native_modules -system -security -meta -manager -develop -duckdb
 start_online_spark_image_registry
@@ -136,9 +134,7 @@ start_online_spark_runtime online-iceberg iceberg
 run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
 run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite iceberg-table-read --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online prepare)
-if [[ "$storage" == minio ]]; then
-  (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online configure-lifecycle-policy)
-fi
+(source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online configure-lifecycle-policy)
 source "$IDENTITY_ENV"
 unset ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN ADDP_ONLINE_ICEBERG_POLICY_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"

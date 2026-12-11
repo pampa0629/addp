@@ -178,6 +178,8 @@ Spark 准备查询时，来源引用须使用资源树提供的三段式名称�
 
 所选资源的查询模板必须经过一次有界的真实执行才能返回。该验证读取与普通查询共用同一个 `PreparedQuery -> BeginPreparedQuery -> Execute -> protectResult` 路径；受保护资源不得因模板生成而走 `BeginCatalogPath` 的“仅允许未纳管资源”门禁，验证执行也不得绕过字段级保护。
 
+Trino 对所选表生成模板时，若协调器在准备阶段返回原生 `TABLE_NOT_FOUND`，模板接口返回 HTTP 400 与 `table_not_found`，提示当前查询连接看不到该表。目录可见性由平台用户权限决定，模板准备还要核验 Trino 来源连接能否定位同一张表。只根据原生错误码归类，响应不带协调器正文。
+
 #### 角色选择与独立导出
 
 候选 `GET /query-protection-options` 只观察用户显式选中来源，并使用本人当前角色自查；`content.protection_choices` 保存精确源字段与方式身份／修订。保存（含仅改名称）及执行均复核当前资格；后台角色事实绑定当前 Execution Authorization、attempt、lease，不借用任务作者、Worker 或发布人角色。默认、修订失效和来源消费规则沿[角色方式契约](../docs/spec/addp数据安全与隐私保护实现规范.md#711-默认方式与角色可选方式)，未选择继续默认，失效不静默更换算法。特殊方式首期仅覆盖 SQL／MQL 已证明的直接字段及别名，联邦、关系结果写入、Notebook 与 Transfer 全量导出不消费查询选项。
