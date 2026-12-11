@@ -90,12 +90,6 @@ func (c *SystemServiceClient) CheckTransferFieldRecommendationRead(ctx context.C
 	return c.checkSourceRead(ctx, credential, []plugin.EngineCatalogPath{target}, "/api/v1/system/engine-access/read-checks/transfer-field-recommendation", false)
 }
 
-// CheckServiceMapPreviewRead forwards the current first-party User credential
-// and the publication's bound workspace and datasource targets.
-func (c *SystemServiceClient) CheckServiceMapPreviewRead(ctx context.Context, credential string, targets []plugin.EngineCatalogPath) error {
-	return c.checkSourceRead(ctx, credential, targets, "/api/v1/system/engine-access/read-checks/service-map-preview", false)
-}
-
 // CheckServiceMapPublishRead checks the publisher's current source reads.
 func (c *SystemServiceClient) CheckServiceMapPublishRead(ctx context.Context, credential string, targets []plugin.EngineCatalogPath) error {
 	return c.checkSourceRead(ctx, credential, targets, "/api/v1/system/engine-access/read-checks/service-map-publish", false)

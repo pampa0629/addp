@@ -305,9 +305,9 @@ GET  /api/v1/system/auth/context-options
 POST /api/v1/system/auth/context-switches
 ```
 
-两个端点都要求当前第一方 Web Access Token；切换还要求同一 Family 的 Refresh Token Cookie。进入 Platform Context 时 User 认证强度至少为 AAL2，否则先返回 `step_up_required`。
+两个端点都要求当前第一方 Web Access Token；切换还要求同一 Family 的 Refresh Token Cookie。在 `standard` 部署中，进入 Platform Context 时 User 认证强度至少为 AAL2，否则先返回 `step_up_required`。在 `simple` 部署中，首次初始化指定的唯一简化管理员持有有效的内置平台角色时，可以使用密码建立第一方浏览器 Platform Context。Token Family 如实记录 AAL1 和所用认证方式，刷新与访问校验复核部署模式和角色。Tenant Context 与服务身份沿用各自的认证及权限规则。
 
-`context-options` 返回 Principal 当前全部有效 Platform / Tenant Context，并显式标记当前 Context。具备有效平台角色但当前认证强度不足时，Platform 选项仍返回并标记 `requires_step_up=true`；该标记只用于前端发起增强认证，不能绕过切换 Service 的 AAL2/AAL3 校验。Tenant 选项按 Tenant Code、Tenant ID 稳定排序，Platform 固定在最前。
+`context-options` 返回 Principal 当前全部有效 Platform / Tenant Context，并显式标记当前 Context。具备有效平台角色但当前认证强度不足时，Platform 选项仍返回并标记 `requires_step_up=true`；该标记用于前端发起增强认证，切换 Service 按当前部署模式、身份和认证强度复核。Tenant 选项按 Tenant Code、Tenant ID 稳定排序，Platform 固定在最前。
 
 ### 6.6 普通 User 的 TOTP 登记与会话内 step-up
 

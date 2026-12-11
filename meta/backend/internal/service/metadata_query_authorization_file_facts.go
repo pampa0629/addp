@@ -14,6 +14,7 @@ import (
 	commonformat "github.com/addp/common/format"
 	"github.com/addp/common/format/plugins/envi"
 	"github.com/addp/common/format/plugins/fbx"
+	"github.com/addp/common/format/plugins/netcdf"
 	commonjson "github.com/addp/common/jsonmap"
 	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/models"
@@ -47,7 +48,7 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	// This first projection describes one file DataItem, never its internal
 	// tables. Object storage is not admitted by the GeoPackage file contract.
 	identity := authorizationfacts.FileCompositionBoundary{Format: format}
-	if (format == "geopackage" || identity.KMLContainer()) && item.ItemType != plugin.EngineCatalogTermFile {
+	if (format == "geopackage" || identity.RequiresExactNFSRead()) && item.ItemType != plugin.EngineCatalogTermFile {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
 	if format == "tiff" {
@@ -79,6 +80,12 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 		}
 		native := commonjson.Section(item.Attributes, "format_info.grib")
 		if native["scan_complete"] != true || !commonformat.ValidContainerSourceVersion(native["source_version"]) {
+			return finish(authorizationfacts.AuthorizationBasisIncomplete)
+		}
+	}
+	if format == "netcdf" {
+		extensionMatches = authorizationfacts.IsNetCDFFileExtension(ext)
+		if !netcdf.ValidInspectionFacts(commonjson.Section(item.Attributes, "format_info.netcdf")) {
 			return finish(authorizationfacts.AuthorizationBasisIncomplete)
 		}
 	}
@@ -114,11 +121,11 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 			return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 		}
 	}
-	if !hasRefs && layout == "single" && (format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.KMLContainer() || identity.ImageFormat()) {
+	if !hasRefs && layout == "single" && (format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.RequiresExactNFSRead() || identity.ImageFormat()) {
 		required := true
 		refs = []fileAuthorizationRef{{Path: item.FullName, Role: identity.PrimaryRole(), Required: &required, Primary: true}}
 	}
-	if (identity.ImageFormat() || format == "geojson" || format == "grib" || identity.KMLContainer()) && hasRefs {
+	if (identity.ImageFormat() || format == "geojson" || format == "grib" || identity.RequiresExactNFSRead()) && hasRefs {
 		for i := range refs {
 			if refs[i].Primary && refs[i].Role == "main" {
 				refs[i].Role = identity.PrimaryRole()

@@ -1650,6 +1650,234 @@
                 ]
             }
         },
+        "/maps/{id}/access-grants": {
+            "get": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "列出已授权的地图服务调用者 | List granted map service callers",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "地图服务 ID | Map service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.mapAccessGrantList"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.map_access.update"
+                ]
+            }
+        },
+        "/maps/{id}/access-grants/{membership_id}": {
+            "put": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "授予同租户用户 WMS 调用权 | Grant WMS invocation to a tenant user",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "地图服务 ID | Map service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "接收方租户成员 ID | Recipient tenant membership ID",
+                        "name": "membership_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.map_access.update"
+                ]
+            },
+            "delete": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "撤销同租户用户 WMS 调用权 | Revoke WMS invocation for a tenant user",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "地图服务 ID | Map service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "接收方租户成员 ID | Recipient tenant membership ID",
+                        "name": "membership_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.map_access.update"
+                ]
+            }
+        },
         "/maps/{id}/offline": {
             "post": {
                 "tags": [
@@ -6876,6 +7104,21 @@
                 }
             }
         },
+        "github_com_addp_service_internal_models.MapAccessRule": {
+            "type": "object",
+            "properties": {
+                "granted_at": {
+                    "type": "string"
+                },
+                "membership_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "revoked_at": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_service_internal_models.MapDefinition": {
             "type": "object",
             "required": [
@@ -8357,6 +8600,17 @@
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/datatype.FieldInfo"
+                    }
+                }
+            }
+        },
+        "internal_api.mapAccessGrantList": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.MapAccessRule"
                     }
                 }
             }

@@ -36,6 +36,7 @@ if(SUPERMAP_SDK_ROOT)
     src/main/cpp/runtime_access.cpp
     src/main/cpp/s3m_runtime.cpp
     src/main/cpp/sgm_runtime.cpp
+    src/main/cpp/sdx_preview_worker.cpp
     src/main/cpp/supermap_runtime.cpp
     src/main/cpp/table_session_runtime.cpp
     src/main/cpp/workspace_inspect.cpp

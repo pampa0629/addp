@@ -854,6 +854,8 @@
           "execution_authorization": "执行授权",
           "external_identity": "外部身份",
           "external_registration": "外部服务注册",
+          "map_access": "WMS 调用权",
+          "service_map_access": "WMS 调用授权核验",
           "finding": "安全发现",
           "glossary": "业务术语",
           "grade": "数据等级",

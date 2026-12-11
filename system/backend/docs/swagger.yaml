@@ -1327,6 +1327,16 @@ definitions:
       user_credential:
         type: string
     type: object
+  client.ServiceMapRenderReadRequest:
+    properties:
+      publisher_id:
+        example: "0"
+        type: string
+      targets:
+        items:
+          $ref: '#/definitions/plugin.EngineCatalogPath'
+        type: array
+    type: object
   client.TransferFieldConnection:
     properties:
       connection_info:
@@ -9431,59 +9441,6 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - system.manager_pg_read_check.execute
-  /engine-access/read-checks/service-map-preview:
-    post:
-      consumes:
-      - application/json
-      description: 复核第一方租户用户当前的功能权限和所有绑定来源的读权。 | Check the first-party tenant user's
-        current function permission and read access to all bound sources.
-      parameters:
-      - description: SMWU 及其 UDB 目标，或一个 PostGIS 普通表 | An SMWU with its UDB targets,
-          or one ordinary PostGIS table
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheckRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/internal_api.IAMErrorResponse'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/internal_api.IAMErrorResponse'
-        "403":
-          description: Forbidden
-          schema:
-            $ref: '#/definitions/internal_api.IAMErrorResponse'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/internal_api.IAMErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/internal_api.IAMErrorResponse'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/internal_api.IAMErrorResponse'
-      security:
-      - BearerAuth: []
-      summary: 核验地图服务自测的来源读取权 | Check sources for map service preview
-      tags:
-      - 源数据读取检查 | Source Data Read Checks
-      x-addp-auth-mode: permission
-      x-addp-required-permissions:
-      - service.data_read.execute
   /engine-access/read-checks/service-map-publish:
     post:
       consumes:
@@ -9537,6 +9494,96 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - service.definition.publish
+  /engine-access/read-checks/service-map-recipient/{membership_id}:
+    get:
+      description: 仅接受 addp-service 的租户服务身份，核对指定成员是本租户有效用户。 | Only the addp-service
+        tenant identity may check whether the membership represents an active user
+        in its tenant.
+      parameters:
+      - description: 租户成员 ID | Tenant membership ID
+        in: path
+        name: membership_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核验地图调用授权接收方 | Check a map access grant recipient
+      tags:
+      - 源数据读取检查 | Source Data Read Checks
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.service_map_access.execute
+  /engine-access/read-checks/service-map-render:
+    post:
+      consumes:
+      - application/json
+      description: 仅接受 addp-service 的租户服务身份。按发布记录复核原发布人对全部来源的当前权限。 | Only the addp-service
+        tenant identity may check current source read grants using the stored publication.
+      parameters:
+      - description: 已发布定义的原发布人和来源 | Publisher and sources from the published definition
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.ServiceMapRenderReadRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核验已发布地图的来源读取权 | Check source reads for a published map
+      tags:
+      - 源数据读取检查 | Source Data Read Checks
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.service_map_access.execute
   /engine-access/read-checks/transfer-field-recommendation:
     post:
       consumes:
@@ -12601,6 +12648,8 @@ paths:
     post:
       consumes:
       - application/json
+      description: 简化模式的唯一平台管理员可用密码建立 AAL1 浏览器会话。 | A simple-mode platform administrator
+        can establish a first-party AAL1 browser session using a password.
       parameters:
       - description: 登录凭据 | Login credentials
         in: body

@@ -128,6 +128,16 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	adminMode, err := iam.LoadPlatformAdministratorMode()
+	if err == nil {
+		modeContext, cancelModeCheck := context.WithTimeout(context.Background(), 10*time.Second)
+		err = iam.NewRepository(db).VerifyPlatformAdministratorMode(modeContext, adminMode)
+		cancelModeCheck()
+	}
+	if err != nil {
+		logger.L().Error("平台管理员模式校验失败", "error", err)
+		os.Exit(1)
+	}
 	serviceCredentialProvisioner, err := iam.NewServiceCredentialProvisioner(iam.NewRepository(db), nil)
 	if err != nil {
 		logger.L().Error("初始化 Service Principal Credential Provisioner 失败", "error", err)

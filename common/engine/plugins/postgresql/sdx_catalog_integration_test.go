@@ -143,7 +143,7 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 			fmt.Fprint(w, `{"status":"success"}`)
 			return
 		}
-		if r.URL.Path != "/api/operators/table.preview_open/invoke" {
+		if r.URL.Path != "/api/operators/table.preview_open_read_only/invoke" {
 			t.Errorf("SDK preview used unexpected operation %s", r.URL.Path)
 		}
 		var req struct {
@@ -192,7 +192,8 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 	}
 	refuse := func(target plugin.EngineCatalogPath, part string) {
 		t.Helper()
-		if _, _, err := reader.OpenPreview(ctx, info, target, part, 0); err == nil || opens.Load() != 1 {
+		before := opens.Load()
+		if _, _, err := reader.OpenPreview(ctx, info, target, part, 0); err == nil || opens.Load() != before {
 			t.Fatalf("unexpected SDK open for %s %s", target.StringPath(), part)
 		}
 	}
@@ -201,11 +202,15 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 	refuse(main, "")
 	refuse(child, "")
 	refuse(plugin.TabularItemPath(id, "schema", "sdx", "Vertices"), "")
-	change(`GRANT CREATE ON SCHEMA sdx TO "` + role + `"`)
-	refuse(main, "edges")
-	change(`REVOKE CREATE ON SCHEMA sdx FROM "` + role + `"; GRANT UPDATE ON sdx.vertices TO "` + role + `"`)
-	refuse(main, "nodes")
-	change(`REVOKE UPDATE ON sdx.vertices FROM "` + role + `"`)
+	change(`GRANT CREATE ON SCHEMA sdx TO "` + role + `"; GRANT UPDATE ON sdx.vertices TO "` + role + `"`)
+	session, _, err = reader.OpenPreview(ctx, info, main, "nodes", 20)
+	if err != nil || opens.Load() != 2 {
+		t.Fatalf("write-capable source must use the isolated preview operator: %v", err)
+	}
+	if err := session.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	change(`REVOKE CREATE ON SCHEMA sdx FROM "` + role + `"; REVOKE UPDATE ON sdx.vertices FROM "` + role + `"`)
 	change(`ALTER TABLE sdx.vertices RENAME TO vertices_detached;
         CREATE VIEW sdx.vertices AS SELECT 1 AS id;
         GRANT SELECT ON sdx.vertices TO "` + role + `"`)
@@ -250,7 +255,7 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 	for i, v := range vectors {
 		path := plugin.TabularItemPath(id, "schema", "sdx", v.name)
 		session, facts, err := reader.OpenPreview(ctx, info, path, "", 10)
-		if err != nil || len(facts.Fields) != 1 || opens.Load() != int32(i+2) {
+		if err != nil || len(facts.Fields) != 1 || opens.Load() != int32(i+3) {
 			t.Fatalf("open registered independent SDX vector %s: %v", v.name, err)
 		}
 		if err := session.Close(ctx); err != nil {
