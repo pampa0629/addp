@@ -8,18 +8,17 @@ export function prepareManualScan({ engine, scope = null, selection = null, scan
     throw new Error('invalid_manual_scan')
   }
   const payload = { engine_id: engine.id, scan_depth: scanDepth, force, trigger_type: 'manual', source: 'meta' }
-  if (scope?.kind === 'catalog') {
-    if (!Array.isArray(scope.paths) || !scope.paths.length ||
-        scope.paths.some(path => typeof path !== 'string' || !path.trim())) throw new Error('invalid_manual_scan')
-    payload.catalog_paths = Object.freeze([...scope.paths])
-  } else if (scope?.kind === 'engine') {
-    // Whole-engine scope must be an explicit choice.
+  if (scope?.kind === 'engine') return Object.freeze(payload)
+
+  let targets = []
+  if (scope?.kind === 'catalog' && Array.isArray(scope.entries)) {
+    targets = scope.entries.map(entry => entry.locator)
   } else if (!scope && selection?.identity?.locator) {
-    const locator = selection.identity.locator
-    if (parseLocator(locator).engineId !== engine.id) throw new Error('invalid_manual_scan')
-    payload.targets = Object.freeze([locator])
-  } else {
+    targets = [selection.identity.locator]
+  }
+  if (!targets.length || targets.some(locator => parseLocator(locator).engineId !== engine.id)) {
     throw new Error('invalid_manual_scan')
   }
+  payload.targets = Object.freeze(targets)
   return Object.freeze(payload)
 }
