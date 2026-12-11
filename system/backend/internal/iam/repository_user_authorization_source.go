@@ -44,8 +44,12 @@ func (r *Repository) LockTenantRecipientMembership(ctx context.Context, tenantID
 		return nil, commonapi.ErrBadRequest
 	}
 	var member TenantMembership
-	err := r.db.WithContext(ctx).Clauses(clause.Locking{Strength: "SHARE"}).
-		Where("tenant_id = ? AND principal_id = ?", tenantID, principalID).Take(&member).Error
+	query := r.db.WithContext(ctx)
+	if !database.IsOceanBase(query) {
+		query = query.Clauses(clause.Locking{Strength: "SHARE"})
+	}
+	// On OceanBase the caller's Principal slot fences membership mutations.
+	err := query.Where("tenant_id = ? AND principal_id = ?", tenantID, principalID).Take(&member).Error
 	return &member, wrapRepositoryError(err)
 }
 

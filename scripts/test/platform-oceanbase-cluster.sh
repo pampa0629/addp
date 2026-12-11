@@ -18,6 +18,9 @@ bootstrap_container=
 iam_builder=
 system_http=
 gateway_http=
+meta_http=
+meta_worker=
+meta_source=
 redis_http=
 odp_http=
 http_probe_pid=
@@ -49,6 +52,9 @@ directory.rmdir()
 PY_CLEAN
   fi
   if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
+  if [[ -n "$meta_worker" ]]; then docker rm -fv "$meta_worker" >/dev/null || cleanup_status=failed; fi
+  if [[ -n "$meta_http" ]]; then docker rm -fv "$meta_http" >/dev/null || cleanup_status=failed; fi
+  if [[ -n "$meta_source" ]]; then docker rm -fv "$meta_source" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$system_http" ]]; then docker rm -fv "$system_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$odp_http" ]]; then docker rm -fv "$odp_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$redis_http" ]]; then docker rm -fv "$redis_http" >/dev/null || cleanup_status=failed; fi
@@ -402,14 +408,16 @@ SQL
 done
 
 stage=system-http
-if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover ]]; then
-  make -C "$root" build BUILD_ARGS='--services system-backend,gateway' >"$work/http-build.log" 2>&1
+if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover || "$http_mode" == meta-scan ]]; then
+  build_args='--services system-backend,gateway'
+  if [[ "$http_mode" == meta-scan ]]; then build_args+=',meta-backend,meta-worker --force'; fi
+  make -C "$root" build "BUILD_ARGS=$build_args" >"$work/http-build.log" 2>&1
   make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
   product="$root/dist/release-linux-$arch"
 
   http_sql_port=2881
   http_user_suffix=@addp_platform
-  if [[ "$http_mode" == odp-failover ]]; then
+  if [[ "$http_mode" == odp-failover || "$http_mode" == meta-scan ]]; then
     stage=system-http-odp
     odp_image=ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c
     if ! docker image inspect "$odp_image" >/dev/null 2>&1; then docker pull "$odp_image"; fi
@@ -512,22 +520,52 @@ SQL
   ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" docker exec \
     -e "ADDP_DATABASE_DEPLOY_USER=$installer_user$http_user_suffix" -e ADDP_DATABASE_DEPLOY_PASSWORD \
     "$system_http" /release/gateway prepare-database >"$work/http-gateway-install.log" 2>&1
+  if [[ "$http_mode" == meta-scan ]]; then
+    stage=meta-installation
+    meta_user=addp_meta_runtime
+    meta_password=$(openssl rand -hex 24)
+    sql 0 root@addp_platform '' >"$work/meta-accounts.log" 2>&1 <<SQL
+CREATE DATABASE meta;
+GRANT ALL ON meta.* TO '$installer_user'@'${addresses[0]}';
+GRANT REFERENCES ON system.engines TO '$installer_user'@'${addresses[0]}';
+CREATE USER '$meta_user'@'${addresses[0]}' IDENTIFIED BY '$meta_password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON meta.* TO '$meta_user'@'${addresses[0]}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO '$meta_user'@'${addresses[0]}';
+SQL
+    sql 0 root@addp_platform '' -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='meta'" >"$work/meta-tables-before.txt"
+    [[ $(cat "$work/meta-tables-before.txt") == 0 ]] || exit 1
+    ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" docker exec \
+      -e "ADDP_DATABASE_DEPLOY_USER=$installer_user$http_user_suffix" -e ADDP_DATABASE_DEPLOY_PASSWORD \
+      "$system_http" /release/meta prepare-database >"$work/meta-installation.log" 2>&1
+    sql 0 root@addp_platform '' -e "SELECT owner,version,pending_version FROM meta.startup_schema_revision ORDER BY owner" >"$work/meta-revisions.tsv"
+    awk '$1 ~ /^meta($|_scan_)/ && $2>0 && $3==0 { count++ } END { exit count!=4 || NR!=4 }' "$work/meta-revisions.tsv"
+    {
+      awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|REDIS_HOST|REDIS_PASSWORD|META_SERVICE_CLIENT_SECRET)=/' "$credentials/runtime.env"
+      printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$meta_user" "$http_user_suffix" "$meta_password"
+      printf 'SYSTEM_URL=http://127.0.0.1:8180\nSERVICE_HOST=127.0.0.1\nMETA_WORKER_CONCURRENCY=1\n'
+    } >"$credentials/meta.env"
+    unset meta_password
+  fi
   sql 0 root@addp_platform '' >>"$work/http-gateway-accounts.log" 2>&1 <<SQL
 GRANT INSERT ON gateway.api_access_logs TO '$gateway_user'@'${addresses[0]}';
 SQL
   stage=system-http
-  publisher_secret=$(openssl rand -hex 24)
-  printf '{"secret":"%s"}\n' "$publisher_secret" | docker exec -i "$system_http" \
-    /release/system provision-module-publisher gateway >"$work/http-gateway-declaration.log" 2>&1
-  ADDP_TEST_PUBLISHER_SECRET="$publisher_secret" python3 -c '
+  declarations=(gateway)
+  if [[ "$http_mode" == meta-scan ]]; then declarations+=(system meta); fi
+  for module in "${declarations[@]}"; do
+    publisher_secret=$(openssl rand -hex 24)
+    printf '{"secret":"%s"}\n' "$publisher_secret" | docker exec -i "$system_http" \
+      /release/system provision-module-publisher "$module" >"$work/http-$module-declaration.log" 2>&1
+    ADDP_TEST_PUBLISHER_SECRET="$publisher_secret" python3 -c '
 import json
 import os
 import sys
 
 with open(sys.argv[1]) as artifact:
     json.dump({"secret": os.environ["ADDP_TEST_PUBLISHER_SECRET"], "declaration": json.load(artifact)}, sys.stdout)
-' "$root/gateway/module-declaration.json" | docker exec -i -e SYSTEM_URL=http://127.0.0.1:8180 "$system_http" \
-    /release/system publish-module-declaration gateway >>"$work/http-gateway-declaration.log" 2>&1
+' "$root/$module/module-declaration.json" | docker exec -i -e SYSTEM_URL=http://127.0.0.1:8180 "$system_http" \
+      /release/system publish-module-declaration "$module" >>"$work/http-$module-declaration.log" 2>&1
+  done
   unset publisher_secret installer_password system_runtime_password
   {
     awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|REDIS_HOST|REDIS_PASSWORD|GATEWAY_SERVICE_CLIENT_SECRET)=/' "$credentials/runtime.env"
@@ -571,6 +609,55 @@ WRAPPER
   grep -Fq 'requires dedicated ADDP_DATABASE_BOOTSTRAP credentials' "$work/http-bootstrap-runtime-denied.log"
   python3 "$root/scripts/test/platform-oceanbase-system-http.py" bootstrap "$credentials" | tee "$work/http-bootstrap.json"
   sql 0 root@addp_platform '' -e "DROP USER '$bootstrap_user'@'${addresses[0]}';"
+  if [[ "$http_mode" == meta-scan ]]; then
+    stage=meta-startup
+    meta_http=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+      --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta)
+    deadline=$((SECONDS + 60))
+    until docker exec "$meta_http" curl -fsS http://127.0.0.1:8082/health/ready >"$work/meta-ready.json" 2>/dev/null; do
+      if (( SECONDS >= deadline )) || [[ $(docker inspect --format '{{.State.Running}}' "$meta_http") != true ]]; then
+        docker logs "$meta_http" >"$work/meta-backend.log" 2>&1
+        exit 1
+      fi
+      sleep 1
+    done
+    meta_worker=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+      --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta-worker)
+
+    stage=meta-source
+    source_image=public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c
+    if ! docker image inspect "$source_image" >/dev/null 2>&1; then docker pull "$source_image"; fi
+    source_password=$(openssl rand -hex 24)
+    POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run -d --pull never --label "$label" --network "$network" \
+      -e POSTGRES_PASSWORD -e POSTGRES_DB=metric_fixture "$source_image" >"$work/meta-source-id.txt"
+    meta_source=$(cat "$work/meta-source-id.txt")
+    source_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$meta_source")
+    deadline=$((SECONDS + 60))
+    until docker exec "$meta_source" pg_isready -h 127.0.0.1 -U postgres -d metric_fixture >"$work/meta-source-ready.log" 2>&1; do
+      if (( SECONDS >= deadline )) || [[ $(docker inspect --format '{{.State.Running}}' "$meta_source") != true ]]; then
+        docker logs "$meta_source" >"$work/meta-source.log" 2>&1
+        exit 1
+      fi
+      sleep 1
+    done
+    docker exec -i "$meta_source" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d metric_fixture >"$work/meta-source-seed.log" 2>&1 <<SQL
+CREATE TABLE public.metric_people (id bigint PRIMARY KEY, label text NOT NULL);
+INSERT INTO public.metric_people VALUES (1,'source row');
+CREATE ROLE meta_scan_reader LOGIN PASSWORD '$source_password';
+GRANT SELECT ON public.metric_people TO meta_scan_reader;
+SQL
+    printf '%s\n' "$source_password" >"$credentials/meta-source-password"
+    unset source_password
+    stage=meta-gateway-scan
+    if ! python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" "$credentials" "$work" \
+      "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$(git -C "$root" rev-parse HEAD)"; then
+      docker logs "$meta_http" >"$work/meta-backend.log" 2>&1
+      docker logs "$meta_worker" >"$work/meta-worker.log" 2>&1
+      docker logs "$system_http" >"$work/http-system.log" 2>&1
+      exit 1
+    fi
+    docker stop --time 10 "$meta_worker" "$meta_http" >/dev/null
+  else
   verify_http() {
     if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" "$1" "$credentials" "$gateway_http" | tee -a "$work/http-oauth.jsonl"; then
       docker logs "$gateway_http" >"$work/http-gateway.log" 2>&1
@@ -710,6 +797,7 @@ WRAPPER
   cmp "$work/http-process-before.txt" "$work/http-process-after.txt"
   sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-after-oauth.tsv"
   cmp "$work/http-iam-leader-expected.tsv" "$work/http-iam-leader-after-oauth.tsv"
+  fi
   docker stop --time 10 "$gateway_http" >/dev/null
   docker rm -fv "$gateway_http" >/dev/null
   gateway_http=
