@@ -38,7 +38,7 @@
 
 **Polaris 签发条件。** Polaris 1.9.1 支持使用服务身份调用 AWS STS，承担 Catalog 对应的 IAM 角色，再按表路径和 Catalog 权限签发短时会话。现场需准备隔离的 AWS S3 通用桶及专用前缀，配置所在区域及角色信任。使用 External ID 时，IAM 信任条件须与 Catalog 配置一致。ADDP 使用只具备目标表读取权的 Catalog 身份，核验签发回执声明的前缀等于目标表位置，有效期最长一小时。准入时用同一份签发凭据读取已知存在的目标对象和相邻表对象，并探测目标表内的写入。预期本表可读，相邻表读取和本表写入均返回 HTTP 403。证据只记范围、有效期和响应状态。[Polaris AWS S3 配置](https://polaris.apache.org/releases/1.9.1/configuration/configuring-polaris-for-production/configuring-aws-s3-cloud-storage-specific/) · [凭据签发参考](https://polaris.apache.org/releases/1.9.1/vended-credentials/)
 
-**S3 Engine 连接边界。** 先前即使指定桶也调用 `ListBuckets`，依赖账号级 `s3:ListAllMyBuckets`。ADDP 已支持按指定桶执行 `HeadBucket`，S3 目录根也按该桶发现。System 通过现有引擎登记表单接收区域和 STS 会话令牌，令牌随凭据加密保存并在管理响应中脱敏。受控 HTTP 测试验证了指定区域签名、会话令牌随探测、桶内列举及对象读取发送，目标桶返回 403 或 404 时探测失败。System 测试验证了凭据轮换与登记表单。真实 AWS 的登记、签发和读取仍待实测。[AWS HeadBucket 权限](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html)
+**S3 Engine 连接边界。** ADDP 按指定桶执行 `HeadBucket`，S3 目录根也按该桶发现。AWS 最小权限联验须同时填写 `bucket` 和该桶的实际 `region`，连接测试使用目标桶的 `s3:ListBucket` 权限。省略 `region` 时，锁定版 SDK 可能先向同一桶发送 `GetBucketLocation`。System 通过现有引擎登记表单接收区域和 STS 会话令牌，令牌随凭据加密保存并在管理响应中脱敏。受控 HTTP 测试显式配置了 `region`，验证探测使用 `HeadBucket`，区域与会话令牌随探测、桶内列举和对象读取发送，目标桶返回 403 或 404 时探测失败。System 测试验证了凭据轮换与登记表单。真实 AWS 的登记、签发和读取仍待实测。[AWS S3 操作权限](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
 
 **业务取证。** 准入后，先由 Meta 扫描登记表，记录同一 DataItem ID、指纹和 Iceberg 表 UUID。System 对该项为普通用户签发精确 `read` Grant。该用户经 Console 和 Gateway 在 Manager 取得首屏及下一页游标。管理员撤销同一 Grant 后，普通用户在原会话中沿用原游标请求下一页，确认 HTTP 403 且无数据。保留扫描、Grant、预览、撤销及清理回执。
 
