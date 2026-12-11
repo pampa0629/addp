@@ -158,6 +158,7 @@ func (p *PostgreSQLPlugin) openTableReadSession(ctx context.Context, connInfo pl
 	}
 	opened = true
 	return &postgresTableReadSession{
+		provider:         p,
 		readSet:          readSet,
 		readConn:         readConn,
 		db:               db,
@@ -774,6 +775,7 @@ func hintString(values map[string]interface{}, key string) string {
 }
 
 type postgresTableReadSession struct {
+	provider         *PostgreSQLPlugin
 	readSet          *plugin.QueryReadSet
 	db               postgresTableSessionConnection
 	readConn         *plugin.SQLReadConnection
@@ -804,7 +806,13 @@ func (s *postgresTableReadSession) ReadBatch(ctx context.Context, limit int) (_ 
 		limit = 1000
 	}
 	query := fmt.Sprintf("FETCH FORWARD %d FROM %s", limit, s.cursorName)
-	rows, err := s.tx.QueryContext(ctx, query)
+	var rows *sql.Rows
+	if s.readConn != nil {
+		rows, err = s.provider.queryCursor(ctx, s.tx, query)
+	} else {
+		// This dedicated connection owns one cursor and cannot retain a description from another table.
+		rows, err = s.tx.QueryContext(ctx, query)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("fetch postgresql read cursor: %w", err)
 	}

@@ -115,8 +115,35 @@ func TestIntegrationGaussDBGuardedTablePage(t *testing.T) {
 	if err := session.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gaussDBFixtureSQL(t, alter+` ALTER TABLE addp_acceptance.source DROP COLUMN guarded_probe;`); err != nil {
+	if _, err := gaussDBFixtureSQL(t, alter); err != nil {
 		t.Fatalf("owned DDL control did not recover after close: %v", err)
+	}
+	const dropProbe = "ALTER TABLE addp_acceptance.source DROP COLUMN IF EXISTS guarded_probe;"
+	defer func() {
+		if _, err := gaussDBFixtureSQL(t, dropProbe); err != nil {
+			t.Errorf("drop cursor fixture column: %v", err)
+		}
+	}()
+	widened, err := guarded.OpenGuardedTableReadSession(ctx, info, path, opts, func(_ context.Context, set *plugin.QueryReadSet, fields []datatype.FieldInfo) error {
+		if set == nil || len(set.Paths) != 1 || !reflect.DeepEqual(set.Paths[0], path) || len(fields) != 5 {
+			return fmt.Errorf("expected five fields from the same guarded source: %#v %#v", set, fields)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reuse the same FETCH on the single pooled connection after the schema changed.
+	wideBatch, readErr := widened.ReadBatch(ctx, 10)
+	closeErr := widened.Close(ctx)
+	if readErr != nil || closeErr != nil || len(wideBatch.Rows) != 1 || len(wideBatch.Fields) != 5 {
+		t.Fatalf("changed cursor shape: %#v read=%v close=%v", wideBatch, readErr, closeErr)
+	}
+	if value, ok := wideBatch.Rows[0]["guarded_probe"]; !ok || value != nil {
+		t.Fatalf("changed cursor lost the new nullable column: %#v", wideBatch.Rows[0])
+	}
+	if _, err := gaussDBFixtureSQL(t, dropProbe); err != nil {
+		t.Fatal(err)
 	}
 	pool, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{ID: engineID, EngineType: p.Type(), Version: 1, ConnectionInfo: info}, nil)
 	if err != nil {
@@ -146,7 +173,7 @@ func TestIntegrationGaussDBGuardedTablePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close(context.Background())
-	batch, err = session.ReadBatch(ctx, 1)
+	batch, err = session.ReadBatch(ctx, 10)
 	if err != nil || len(batch.Rows) != 1 || batch.Rows[0]["name"] != "保留尾空格  " || batch.Rows[0]["optional_text"] != nil {
 		t.Fatalf("same-pool recovery lost native values: %#v %v", batch, err)
 	}

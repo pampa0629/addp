@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +86,61 @@ func TestIntegrationPostgresSharedSQLPool(t *testing.T) {
 		}
 		if err := native.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&after); err != nil || after != during {
 			t.Fatalf("returned PID=%d, want %d: %v", after, during, err)
+		}
+	})
+	t.Run("pooled query cursors describe their own columns", func(t *testing.T) {
+		const id = 8413
+		t.Cleanup(func() { _ = plugin.ClosePool(id) })
+		settings := maps.Clone(info)
+		settings["pool_max_open_conns"] = 1
+		settings["pool_max_idle_conns"] = 1
+		ctx := plugin.WithPoolEngineVersion(t.Context(), id, 1)
+		pool, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{ID: id, Version: 1, EngineType: provider.Type(), ConnectionInfo: settings}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		native, err := pool.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var poolPID int
+		if err := native.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&poolPID); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, width := range []int{15, 7, 15} {
+			columns := make([]string, width)
+			for i := range columns {
+				columns[i] = fmt.Sprintf("%d AS c%d", i+1, i+1)
+			}
+			prepared, err := provider.PrepareQuery(ctx, settings, plugin.QueryRequest{
+				EngineID: id, Language: "sql", Query: "SELECT " + strings.Join(columns, ", "),
+				Options: plugin.QueryOptions{ReadOnly: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			session, err := provider.OpenGuardedQueryReadSession(ctx, prepared, func(context.Context, *plugin.QueryReadSet) error { return nil })
+			if err != nil {
+				t.Fatalf("describe %d columns: %v", width, err)
+			}
+			t.Cleanup(func() { _ = session.Close(context.Background()) })
+			var cursorPID int
+			if err := session.(*postgresQueryReadSession).tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&cursorPID); err != nil || cursorPID != poolPID {
+				t.Fatalf("cursor PID = %d, want pooled PID %d: %v", cursorPID, poolPID, err)
+			}
+			batch, err := session.ReadBatch(ctx, 10)
+			if err != nil {
+				t.Fatalf("fetch %d columns: %v", width, err)
+			}
+			lastColumn := fmt.Sprintf("c%d", width)
+			if len(batch.Fields) != width || len(batch.Rows) != 1 ||
+				batch.Fields[width-1].Name != lastColumn || batch.Rows[0][lastColumn] != int64(width) {
+				t.Fatalf("cursor with %d columns returned %+v", width, batch)
+			}
+			if err := session.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 	const engineID = 8410
