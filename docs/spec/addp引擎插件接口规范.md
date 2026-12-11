@@ -34,6 +34,10 @@ System 登记 Engine Instance。插件提供连接、能力与原生接口；扫
 
 `ConnectionProbeProvider.ProbeConnection(ctx, connInfo)` 为统一首选入口，已实现插件的 `TestConnection` 也复用。一次核连通性和原生 `ServerVersion`；瀚高取 `SELECT version()` 的厂商版本。
 
+Amazon S3 已配置 `bucket` 时，连接探测使用该桶的 `HeadBucket`，目录根也只发现该桶。未指定桶时使用 `ListBuckets`。采用最小权限配置时，同时填写 `bucket` 和该桶的实际 `region`，连接测试使用目标桶的 `s3:ListBucket` 权限。省略 `region` 时，SDK 可能在 `HeadBucket` 前对同一桶请求 `GetBucketLocation`，该操作使用 `s3:GetBucketLocation` 权限。[AWS S3 操作权限](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
+
+使用 AWS STS 临时凭据时，在 `access_key` 和 `secret_key` 之外提交 `session_token`，由插件在原生请求中使用。System 通过既有敏感字段机制加密和脱敏三个凭据字段。管理员通过引擎编辑入口轮换整套凭据，AWS 校验会话是否有效。Iceberg 内容读取仍按所选表向 Catalog 取得运行时会话。
+
 System 仅在成功且版本非空时，按同一地址键原子更新 `server_version` 与 `server_version_checked_at`，保留 `version` 和 `updated_at`。失败、缺版本和临时配置保留旧值；能力声明及业务写入不接观测字段。
 
 普通手动或周期探测共用只读路径与 10 秒预算，取消或超期释放连接，真实失败更新离线。Workflow Runtime 用专用探测。

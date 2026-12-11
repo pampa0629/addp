@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS orchestrator.orchestrations (
     name VARCHAR(128) NOT NULL,
     description VARCHAR(512),
     steps JSON NOT NULL,
-    editor_layout JSON NOT NULL DEFAULT (JSON_OBJECT()),
+    editor_layout JSON NOT NULL{{if .NativeMySQL}} DEFAULT (JSON_OBJECT()){{end}},
     enabled BOOLEAN DEFAULT FALSE,
     schedule VARCHAR(128),
     last_run_at DATETIME(6),
