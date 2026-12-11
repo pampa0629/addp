@@ -19,6 +19,7 @@ const (
 	SuperMapTableBatchProtocol = "supermap.table-batch/v1"
 
 	operatorTableDelete       = "table.delete"
+	operatorTableDescribe     = "table.describe"
 	operatorTablePreviewOpen  = "table.preview_open"
 	operatorTableReadOpen     = "table.read_open"
 	operatorTableReadBatch    = "table.read_batch"
@@ -282,38 +283,28 @@ func (p *SDXPostgreSQLTableProvider) DescribeEngineCatalogFacts(ctx context.Cont
 		return nil, err
 	}
 	params["protocol"] = SuperMapTableBatchProtocol
-	params["query"] = ""
-	params["hints"] = map[string]interface{}{}
-	result, err := p.invoke(ctx, operatorTableReadOpen, params)
+	params["include_statistics"] = opts.IncludeStatistics
+	result, err := p.invoke(ctx, operatorTableDescribe, params)
 	if err != nil {
 		return nil, err
 	}
-	sessionID, err := requiredResultString(result, "session_id")
-	if err != nil {
-		return nil, fmt.Errorf("describe SuperMap table facts: %w", err)
-	}
-	closeSession := func() error {
-		_, closeErr := p.invoke(ctx, operatorTableReadClose, map[string]interface{}{"session_id": sessionID})
-		return closeErr
-	}
-
 	var fields []datatype.FieldInfo
 	if err := decodeResultValue(result.Result["fields"], &fields); err != nil {
-		_ = closeSession()
 		return nil, fmt.Errorf("decode SuperMap table fields: %w", err)
 	}
 	var spatialInfo datatype.SpatialInfo
 	if err := decodeResultValue(result.Result["spatial"], &spatialInfo); err != nil {
-		_ = closeSession()
 		return nil, fmt.Errorf("decode SuperMap table spatial facts: %w", err)
 	}
-	var rowCount int64
-	if err := decodeResultValue(result.Result["row_count"], &rowCount); err != nil {
-		_ = closeSession()
-		return nil, fmt.Errorf("decode SuperMap table row count: %w", err)
+	var rowCount *int64
+	if count := result.Result["row_count"]; count != nil {
+		if err := decodeResultValue(count, &rowCount); err != nil {
+			return nil, fmt.Errorf("decode SuperMap table row count: %w", err)
+		}
 	}
-	if err := closeSession(); err != nil {
-		return nil, fmt.Errorf("close SuperMap table facts session: %w", err)
+	var native map[string]any
+	if network, _ := result.Result["network"].(bool); network {
+		native = map[string]any{"scope_format": datatype.NativeDatasetScope}
 	}
 
 	_, table, err := superMapTablePath(path)
@@ -326,8 +317,9 @@ func (p *SDXPostgreSQLTableProvider) DescribeEngineCatalogFacts(ctx context.Cont
 		Table: &datatype.TableInfo{
 			Name:     table,
 			Kind:     plugin.EngineCatalogKindTable,
-			RowCount: &rowCount,
+			RowCount: rowCount,
 			Fields:   fields,
+			Native:   native,
 		},
 		Spatial: spatialInfo.Clone(),
 	}, nil
