@@ -723,6 +723,76 @@ test('uses tenant source-engine catalogs for the DuckDB federated runtime', asyn
   expect(resourceTreeRequests).not.toContain(`/api/v1/meta/resource-tree/${DUCKDB_RUNTIME.id}`)
 })
 
+test('loads only current Trino source trees while switching targets and refreshing source access', async ({ page }) => {
+  const trino = { ...DUCKDB_RUNTIME, id: 19, name: 'Trino Federation', engine_type: 'trino' }
+  const mysql = { ...ENGINE, id: 20, name: 'MySQL Demo', engine_type: 'mysql', catalog_name: 'mysql_source' }
+  const pg = { ...ENGINE, catalog_name: 'pg_source' }
+  let trinoSources = [pg, mysql]
+  let delayedTrino
+  const paths = []
+  page.on('request', request => paths.push(new URL(request.url()).pathname))
+  await installMockBackend(page, { resultKind: 'table', engines: [trino, DUCKDB_RUNTIME], metaEngines: [pg, mysql] })
+  await page.route(url => url.pathname === '/api/v1/develop/source-engines', async route => {
+    const target = new URL(route.request().url()).searchParams.get('target_engine_id')
+    if (target !== String(trino.id)) return fulfillJSON(route, [pg])
+    const sources = trinoSources
+    if (delayedTrino) await delayedTrino
+    return fulfillJSON(route, sources)
+  })
+  const mysqlRootPath = `/api/v1/meta/resource-tree/${mysql.id}`
+  await page.route(url => url.pathname === mysqlRootPath, route => fulfillJSON(route, {
+    id: `addp://engine/${mysql.id}/path?type=database`,
+    locator: `addp://engine/${mysql.id}/path?type=database`,
+    label: mysql.name,
+    type: 'database',
+    children: []
+  }))
+  await page.goto('/sql')
+  const tree = page.locator('.catalog-panel')
+  const pgRoot = tree.getByRole('treeitem', { name: pg.name, exact: true })
+  const mysqlRoot = tree.getByRole('treeitem', { name: mysql.name, exact: true })
+  await expect(pgRoot).toBeVisible()
+  await expect(mysqlRoot).toBeVisible()
+  expect(paths).not.toContain('/api/v1/meta/engines')
+  const switchTo = async name => {
+    await page.locator('.engine-select').click()
+    await page.getByRole('option', { name: new RegExp(name) }).click()
+    await expect(page.locator('.engine-select')).toContainText(name)
+  }
+  await switchTo(DUCKDB_RUNTIME.name)
+  await expect(pgRoot).toBeVisible()
+  await expect(mysqlRoot).toHaveCount(0)
+
+  let releaseTrino
+  delayedTrino = new Promise(resolve => { releaseTrino = resolve })
+  const isTrinoSources = url => url.pathname === '/api/v1/develop/source-engines'
+    && url.searchParams.get('target_engine_id') === String(trino.id)
+  const waiting = page.waitForRequest(request => isTrinoSources(new URL(request.url())))
+  await switchTo(trino.name)
+  await waiting
+  await switchTo(DUCKDB_RUNTIME.name)
+  await expect(pgRoot).toBeVisible()
+  const late = page.waitForResponse(response => isTrinoSources(new URL(response.url())))
+  delayedTrino = null
+  releaseTrino()
+  await (await late).finished()
+  await expect(mysqlRoot).toHaveCount(0)
+
+  trinoSources = [pg]
+  const mysqlReads = paths.filter(path => path === mysqlRootPath).length
+  await switchTo(trino.name)
+  await expect(pgRoot).toBeVisible()
+  await expect(mysqlRoot).toHaveCount(0)
+  expect(paths.filter(path => path === mysqlRootPath)).toHaveLength(mysqlReads)
+
+  await page.setViewportSize({ width: 680, height: 800 })
+  await page.getByRole('button', { name: '数据资源', exact: true }).click()
+  const drawer = page.locator('.el-drawer')
+  await expect(drawer.getByRole('treeitem', { name: pg.name, exact: true })).toBeVisible()
+  await expect(drawer.getByRole('treeitem', { name: mysql.name, exact: true })).toHaveCount(0)
+  expect(paths).not.toContain('/api/v1/meta/engines')
+})
+
 for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"'], ['trino', '"']]) {
   test(`generates the selected PG source template for ${engineType} and keeps the compute target`, async ({ page }) => {
     const runtime = structuredClone(DUCKDB_RUNTIME)

@@ -125,6 +125,7 @@
           v-else-if="catalogTreeEngineIds.length"
           v-model="catalogSelection"
           class="catalog-tree"
+          :load-engine-options="federatedQuery ? loadCatalogSourceOptions : null"
           :engine-id="catalogTreeEngineValue"
           :engine-multiple="catalogTreeEngineMultiple"
           :initial-locator="initialCatalogLocator"
@@ -439,6 +440,7 @@
           :key="catalogVersion"
         v-else-if="catalogTreeEngineIds.length"
         v-model="catalogSelection"
+        :load-engine-options="federatedQuery ? loadCatalogSourceOptions : null"
         :engine-id="catalogTreeEngineValue"
         :engine-multiple="catalogTreeEngineMultiple"
         :initial-locator="initialCatalogLocator"
@@ -944,6 +946,7 @@ watch([catalogSelection, targetLocator, canRequestPlaintext],async ([selection, 
   catch { if(sequence===plaintextTargetSequence)plaintextTargetIdentity.value='' }
 })
 const catalogSourceEngines = ref([])
+const loadCatalogSourceOptions = () => catalogSourceEngines.value
 const catalogEngineIds = ref([])
 const catalogEnginesLoading = ref(false)
 const initialCatalogLocator = ref('')
