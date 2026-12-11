@@ -23,7 +23,8 @@ for (const locale of ['en', 'zh-cn']) {
       await expect(page.getByTestId('manual-scan-submissions')).toHaveText('[]')
       await dialog.getByRole('button', { name: /^(确认并开始扫描|Confirm and start scan)$/i }).click()
       await expect.poll(async () => JSON.parse(await page.getByTestId('manual-scan-submissions').textContent())).toEqual([{
-        engine_id: 33, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta', catalog_paths: ['samples']
+        engine_id: 33, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta',
+        targets: ['addp://engine/33/path/samples?type=directory']
       }])
       expect(apiCalls).toEqual([])
     })

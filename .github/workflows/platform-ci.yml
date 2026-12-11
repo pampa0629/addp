@@ -484,6 +484,15 @@ jobs:
           services=$(make --no-print-directory select-image-services)
           echo "services=$services" >> "$GITHUB_OUTPUT"
 
+      - name: Find the last successful Platform schedule
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: |
+          base=$(python3 scripts/ci/select-module-gate.py --platform-schedule-base)
+          echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"
+
       - name: Select affected jobs
         id: selection
         env:
@@ -492,11 +501,7 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          for owner in system develop transfer; do
-            ADDP_CI_OUTPUT_KEY="$owner" bash scripts/ci/select-gate-by-paths.sh "$owner Go CI runner" \
-              "$owner/*" 'common/*' 'Makefile' '.node-version' 'go.work*' \
-              '.github/*' 'scripts/ci/*' 'scripts/test/module-gate*'
-          done
+          python3 scripts/ci/select-module-gate.py --owner-go-runners
           # Workflow and failure diagnostic files still use the original Go gates.
           connect_common_inputs='common/!('
           connect_common_inputs+='engine/plugin/workflow_input_diagnostic.go|engine/plugin/workflow_input_diagnostic_test.go|'
@@ -507,15 +512,6 @@ jobs:
               'scripts/prod/connect-access.py' 'scripts/test/transfer-connect-management-gate.sh' \
               'Makefile' 'go.work*' '.github/workflows/platform-ci.yml' \
               'scripts/ci/select-gate-by-paths.sh' 'scripts/test/changed-gate.py'
-
-      - name: Find the last successful Platform schedule
-        if: github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-        run: |
-          base=$(python3 scripts/ci/select-module-gate.py --platform-schedule-base)
-          echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Select Go workspace and CDC JVM verification
         id: go_workspace

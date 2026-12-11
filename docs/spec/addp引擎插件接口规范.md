@@ -178,7 +178,7 @@ PG／HighGo V4.5 按显式 `ProtocolIdentity.CatalogFacts` 共用回调。索引
 #### 原生目录与空间工作区核验
 **HighGo V4.5。** 独立 `highgo` 以 `ProtocolIdentity.DriverName` 将探测、池和会话绑定 SM3 驱动，认证失败不换驱动。只报普通字段、索引、命名约束及字段分区。非空间 prepare／batch／COPY 和事务替换复用 PG，提交标记 `highgo.table_write_session`；空间及任意写 SQL 连接前拒绝。只删除精确可见 Facts 下 kind=table／relkind=r 的非空间表，无 CASCADE 或删 schema；隐藏或缺失不执行，其他错误上报。见《数据引擎扩展指南》。
 
-**SuperMap。** 目录由 PG 枚举。`supermap/sdx_postgresql` 在 `bound_runtime_engine_id` 绑定实例先验 direct 算子，SDK Table Session 返回虚拟 SmGeometry、EWKB、精确行数和空间事实。私有 geometry 只在该 Runtime 解码，Meta 不存 bytea，Manager／Transfer／common/spatial 不解码。普通 PG／PostGIS 沿原 Provider；`supermap/sdx_postgis` 可复用 PG／PostGIS，注册、索引、bounds 和刷新归 Workspace Controller。
+**SuperMap。** 目录由 PG 枚举。`supermap/sdx_postgresql` 在 `bound_runtime_engine_id` 绑定实例先验 direct 算子。目录事实由 SDK 描述独立表或网络主项的字段、空间信息及按需行数，业务读取在 SDK 表会话输出虚拟 SmGeometry 和 EWKB。私有 geometry 只在该 Runtime 解码，Meta 不存 bytea，Manager／Transfer／common/spatial 不解码。普通 PG／PostGIS 沿原 Provider；`supermap/sdx_postgis` 可复用 PG／PostGIS，注册、索引、bounds 和刷新归 Workspace Controller。
 
 仅原生 PostgreSQL 插件识别 SDX 工作区。复用 PostgreSQL 协议的其他引擎按自身声明过滤系统表。插件在每个有 USAGE 的 schema 内独立统计已知 SDX 系统表名，同一 schema 至少命中三种才识别为工作区。实例探测、schema 计数、列表与精确查询使用同一判断。工作区外的同名表以及仅有 `sm` 前缀的业务表按原生目录权限呈现。引擎内部读取登记、索引和字段描述由 Provider 负责，业务 Grant 只覆盖目标数据集，直接查询系统表不能借用该 Grant。
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,16 +121,31 @@ func TestSDXPostgreSQLTableProviderDescribesSDKCatalogFacts(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		switch operator {
-		case operatorTableReadOpen:
+		case operatorTableDescribe:
+			var request struct {
+				Params struct {
+					Table             string `json:"table"`
+					IncludeStatistics bool   `json:"include_statistics"`
+				} `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Params.Table != "railway_network_demo" {
+				t.Errorf("unexpected describe request, table = %q, error = %v", request.Params.Table, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var rowCount any
+			if request.Params.IncludeStatistics {
+				rowCount = 7
+			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"status":     "success",
-				"session_id": "facts-1",
+				"status":  "success",
+				"network": true,
 				"fields": []datatype.FieldInfo{
 					{Name: "id", Type: datatype.FieldTypeInt},
 					{Name: "SmGeometry", Type: datatype.FieldTypeGeometry, Nullable: true},
 				},
-				"spatial":   datatype.SpatialInfoPayload(datatype.NewSingleGeometrySpatialInfo("SmGeometry", "geometry", 4326, 2)),
-				"row_count": 7,
+				"spatial":   datatype.SpatialInfoPayload(datatype.NewSingleGeometrySpatialInfo("SmGeometry", "line", 4326, 2)),
+				"row_count": rowCount,
 			})
 		default:
 			_, _ = w.Write([]byte(`{"status":"success"}`))
@@ -141,15 +157,18 @@ func TestSDXPostgreSQLTableProviderDescribesSDKCatalogFacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSDXPostgreSQLTableProvider() error = %v", err)
 	}
-	path := plugin.EngineCatalogPath{Segments: []plugin.EngineCatalogSegment{{Name: "sdx"}, {Name: "regions"}}}
+	path := plugin.EngineCatalogPath{Segments: []plugin.EngineCatalogSegment{{Name: "sdx"}, {Name: "railway_network_demo"}}}
 	facts, err := provider.DescribeEngineCatalogFacts(context.Background(), plugin.ConnectionInfo{
 		"host": "postgres", "port": 5432, "database": "business", "user": "business",
-	}, path, plugin.EngineCatalogFactsOptions{IncludeSpatialFacts: true})
+	}, path, plugin.EngineCatalogFactsOptions{IncludeSpatialFacts: true, IncludeStatistics: true})
 	if err != nil {
 		t.Fatalf("DescribeEngineCatalogFacts() error = %v", err)
 	}
 	if facts.Table == nil || facts.Table.RowCount == nil || *facts.Table.RowCount != 7 {
 		t.Fatalf("table facts = %#v, want row_count=7", facts.Table)
+	}
+	if facts.Table.Native["scope_format"] != datatype.NativeDatasetScope {
+		t.Fatalf("network facts = %#v, want native dataset scope", facts.Table.Native)
 	}
 	if len(facts.Table.Fields) != 2 || facts.Table.Fields[1].Name != "SmGeometry" || facts.Table.Fields[1].Type != datatype.FieldTypeGeometry {
 		t.Fatalf("table fields = %#v, want virtual SmGeometry", facts.Table.Fields)
@@ -157,11 +176,17 @@ func TestSDXPostgreSQLTableProviderDescribesSDKCatalogFacts(t *testing.T) {
 	if facts.Spatial == nil || facts.Spatial.PrimaryGeometryColumn != "SmGeometry" {
 		t.Fatalf("spatial facts = %#v, want primary SmGeometry", facts.Spatial)
 	}
+	facts, err = provider.DescribeEngineCatalogFacts(t.Context(), plugin.ConnectionInfo{
+		"host": "postgres", "port": 5432, "database": "business", "user": "business",
+	}, path, plugin.EngineCatalogFactsOptions{})
+	if err != nil || facts == nil || facts.Table == nil || facts.Table.RowCount != nil {
+		t.Fatalf("facts without statistics = %#v, error = %v", facts, err)
+	}
 
 	mutex.Lock()
 	defer mutex.Unlock()
-	want := []string{operatorTableReadOpen, operatorTableReadClose}
-	if len(operators) != len(want) || operators[0] != want[0] || operators[1] != want[1] {
+	want := []string{operatorTableDescribe, operatorTableDescribe}
+	if !slices.Equal(operators, want) {
 		t.Fatalf("operators = %#v, want %#v", operators, want)
 	}
 }
