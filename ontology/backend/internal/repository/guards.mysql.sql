@@ -200,32 +200,44 @@ END$$
 
 CREATE TRIGGER IF NOT EXISTS revision_events_event_identity
 BEFORE INSERT ON revision_events FOR EACH ROW
-BEGIN
+BEGIN{{if not .NativeMySQL}}
+    DECLARE assigned_id BIGINT;{{end}}
     IF NEW.id <> 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'event id is assigned by the database';
-    END IF;
+    END IF;{{if not .NativeMySQL}}
+    CALL assign_event_id('revision_events', assigned_id);
+    SET NEW.id = assigned_id;{{end}}
 END$$
 
 CREATE TRIGGER IF NOT EXISTS projection_events_event_identity
 BEFORE INSERT ON projection_events FOR EACH ROW
-BEGIN
+BEGIN{{if not .NativeMySQL}}
+    DECLARE assigned_id BIGINT;{{end}}
     IF NEW.id <> 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'event id is assigned by the database';
-    END IF;
+    END IF;{{if not .NativeMySQL}}
+    CALL assign_event_id('projection_events', assigned_id);
+    SET NEW.id = assigned_id;{{end}}
 END$$
 
 CREATE TRIGGER IF NOT EXISTS platform_revision_events_event_identity
 BEFORE INSERT ON platform_revision_events FOR EACH ROW
-BEGIN
+BEGIN{{if not .NativeMySQL}}
+    DECLARE assigned_id BIGINT;{{end}}
     IF NEW.id <> 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'event id is assigned by the database';
-    END IF;
+    END IF;{{if not .NativeMySQL}}
+    CALL assign_event_id('platform_revision_events', assigned_id);
+    SET NEW.id = assigned_id;{{end}}
 END$$
 
 CREATE TRIGGER IF NOT EXISTS platform_projection_events_event_identity
 BEFORE INSERT ON platform_projection_events FOR EACH ROW
-BEGIN
+BEGIN{{if not .NativeMySQL}}
+    DECLARE assigned_id BIGINT;{{end}}
     IF NEW.id <> 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'event id is assigned by the database';
-    END IF;
+    END IF;{{if not .NativeMySQL}}
+    CALL assign_event_id('platform_projection_events', assigned_id);
+    SET NEW.id = assigned_id;{{end}}
 END$$
