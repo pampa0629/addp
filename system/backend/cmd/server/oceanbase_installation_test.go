@@ -1,17 +1,22 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
+	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/migration"
+	"github.com/addp/system/internal/models"
 	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -99,4 +104,106 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 		t.Fatalf("expected runtime DDL denial: %v", err)
 	}
 	t.Logf("%s system installation and repeat validation succeeded with restricted runtime", mode)
+	if mode == "clean" {
+		t.Run("simple_platform_administrator", func(t *testing.T) { verifyOceanBaseSimpleAdmin(t, deploy, runtime) })
+	}
+}
+
+func verifyOceanBaseSimpleAdmin(t *testing.T, deploy, runtime *gorm.DB) {
+	t.Helper()
+	t.Setenv("ADDP_PLATFORM_ADMIN_MODE", "simple")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cipher, err := iam.NewMFACredentialCipher(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer := iam.NewRepository(deploy)
+	bootstrap, err := iam.NewBootstrapService(installer, iam.NewIdentityService(installer, nil), cipher, time.Hour, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap.SetPlatformAdministratorMode(iam.PlatformAdministratorModeSimple)
+	secret, _, err := bootstrap.Prepare(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const password = "Disposable-platform-password!"
+	if _, err := bootstrap.Apply(ctx, iam.BootstrapApplyInput{
+		BootstrapSecret: secret,
+		Administrators: []iam.BootstrapAdministratorInput{{
+			RoleKey: iam.PlatformSimpleAdministratorRole, Username: "simple-admin",
+			Password: password, DisplayName: "Simple administrator",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := iam.NewRepository(runtime)
+	token, err := iam.NewTokenFamilyService(service, iam.BrowserSessionConfig{ResourceTicketOwners: models.BrowserResourceAccessOwners}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection, err := iam.NewContextSelectionService(service, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mfa, err := iam.NewMFAService(service, cipher, iam.MFAServiceConfig{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := iam.NewBrowserLoginService(iam.NewIdentityService(service, nil), mfa, selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(password string) string {
+		t.Helper()
+		session, err := login.LoginLocalBrowser(ctx, iam.LoginLocalBrowserInput{Username: "simple-admin", Password: password})
+		if err != nil || session.Session == nil || session.MFA != nil {
+			t.Fatalf("simple login against restricted runtime failed: %v", err)
+		}
+		return session.Session.AccessToken
+	}
+	access := signIn(password)
+	resolve, err := iam.NewAuthContextService(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := resolve.ResolveFirstPartyAccessToken(ctx, access)
+	if err != nil || current.Context.Type != "platform" || current.Authentication.AssuranceLevel != "aal1" {
+		t.Fatalf("simple login assurance projection failed: %v", err)
+	}
+
+	// In this installation gate the dedicated offline installer owns the schema.
+	// The production recovery CLI uses its separately configured recovery account.
+	recovery, err := iam.NewRecoveryService(installer, cipher, time.Hour, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery.SetPlatformAdministratorMode(iam.PlatformAdministratorModeSimple)
+	attempt, err := recovery.Prepare(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, err := recovery.Validate(ctx, attempt.AttemptID, attempt.Secret)
+	if err != nil || len(targets.Targets) != 1 {
+		t.Fatalf("validate recovery: %v", err)
+	}
+	submissionID := uuid.New()
+	const newPassword = "Recovered-platform-password!"
+	if _, err := recovery.Apply(ctx, iam.RecoveryApplyInput{
+		AttemptID: attempt.AttemptID, SubmissionID: submissionID, Targets: targets.Targets, RecoverySecret: attempt.Secret,
+		Administrators: []iam.RecoveryAdministratorInput{{
+			PrincipalID: targets.Targets[0].PrincipalID, RoleKey: iam.PlatformSimpleAdministratorRole, Password: newPassword,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := recovery.Resolve(ctx, attempt.AttemptID, submissionID)
+	if err != nil || receipt.State != iam.RecoveryResolutionCompletedThis {
+		t.Fatalf("resolve recovery: %v", err)
+	}
+	if _, err := resolve.ResolveFirstPartyAccessToken(ctx, access); err == nil {
+		t.Fatal("old platform access survived password recovery")
+	}
+	signIn(newPassword)
 }

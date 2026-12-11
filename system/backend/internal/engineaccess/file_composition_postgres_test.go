@@ -264,7 +264,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				reader, _ := newUser(t, time.Hour)
 				readerPermissions := []string{ManagerPreviewReadPermission, "manager.derived_artifact.create"}
 				if dataSource != nil {
-					readerPermissions = append(readerPermissions, ServiceMapPreviewReadPermission, ServiceMapPublishPermission)
+					readerPermissions = append(readerPermissions, ServiceMapPublishPermission)
 				}
 				if format == "geojson" || kind == "iceberg_rest" {
 					readerPermissions = append(readerPermissions, "develop.task.execute", "develop.data_read.execute")
@@ -478,7 +478,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					request := SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{primary, dataSourceTarget}}
 					preview := func(allowed bool) {
 						t.Helper()
-						result, err := service.CheckServiceMapPreviewRead(authenticatedManagerReadRequest(ctx, service, session.AccessToken), session.AccessToken, request)
+						result, err := service.CheckServiceMapRenderRead(ctx, tenantID, client.ServiceMapRenderReadRequest{PublisherID: reader.PrincipalID, Targets: request.Targets})
 						if allowed && (err != nil || result == nil) || !allowed && (result != nil || !errors.Is(err, commonapi.ErrForbidden)) {
 							t.Fatalf("map preview allowed=%t: result=%v err=%v", allowed, result, err)
 						}

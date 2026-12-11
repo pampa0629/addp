@@ -6,7 +6,7 @@
       </el-form-item>
       <el-form-item :label="t('meta.scan.manual.target')">
         <template v-if="scope">
-          <el-alert :closable="false" type="info" :title="scope.kind === 'engine' ? t('meta.scan.manual.wholeEngine') : scope.paths.join('；')" />
+          <el-alert :closable="false" type="info" :title="targetLabel" />
           <el-button text @click="scope = null">{{ t('meta.scan.manual.reselect') }}</el-button>
         </template>
         <ResourceTreePicker v-else v-model="selection" :engine-id="context.engine.id" :adapter="catalogAdapter" mode="any"
@@ -62,7 +62,7 @@ const prepared = computed(() => {
 })
 const targetLabel = computed(() => scope.value?.kind === 'engine'
   ? t('meta.scan.manual.wholeEngine')
-  : scope.value?.paths?.join('；') || selection.value?.display?.path || selection.value?.display?.label)
+  : scope.value?.entries?.map(entry => entry.path).join('；') || selection.value?.display?.path || selection.value?.display?.label)
 const confirm = () => {
   if (!props.busy && !pickerError.value && prepared.value) emit('submit', prepared.value)
 }

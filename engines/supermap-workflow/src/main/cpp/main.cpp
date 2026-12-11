@@ -1,4 +1,5 @@
 #include "http_server.hpp"
+#include "runtime_bridge.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -31,7 +32,10 @@ int positive_integer(const char* name, int fallback, int maximum) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string(argv[1]) == "--sdx-preview-worker") {
+    return addp_supermap_run_sdx_preview_worker();
+  }
   try {
     const std::string sdk_root = environment("SUPERMAP_CPP_SDK_ROOT", "/opt/supermap");
     const std::string operators =

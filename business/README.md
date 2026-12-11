@@ -770,4 +770,6 @@ Graph 中的“工作关系示例（Neo4j）”和“工作关系示例（Falkor
 
 独立 profile 使用 Apache Polaris 1.9.1，数据库容器仅在 Business 网络中提供 Polaris 元数据持久化。仓库数据使用 Business MinIO 的专用 bucket/prefix，Catalog 和计算端必须能够到达同一个对象存储。先准备该范围的专用存储账号，在 Business 环境文件中配置 `POLARIS_STORAGE_ACCESS_KEY` 与 `POLARIS_STORAGE_SECRET_KEY`，另设 `POLARIS_DB_PASSWORD`、`POLARIS_BOOTSTRAP_SECRET`。通过 `bash business/scripts/start.sh -polaris` 启动目录服务，默认回环端口 18181。使用 `bash business/scripts/stop.sh -polaris` 停止服务并保留卷。首次引导的 root 仅用于 Catalog 管理，System 登记时使用有读取权限的独立 principal。
 
+Polaris 数据库固定使用 PostgreSQL 15.20 的多架构镜像索引，Compose 按宿主机选择 ARM64 或 AMD64。已在异架构镜像下初始化的数据库，先将逻辑备份恢复到目标架构的新卷，确认原 Catalog、表 UUID 和数据可读，再在 `business/.env` 设置 `POLARIS_DATA_VOLUME` 为该卷名并切换。留空使用 Compose 项目的默认卷 `business_polaris_data`。在确认回退需求解除前保留原卷。[PostgreSQL 跨架构备份恢复](https://www.postgresql.org/docs/15/backup-dump.html)
+
 服务启动后，管理员使用 Polaris Management API 创建 INTERNAL Catalog，配置 S3 endpoint、path-style 和 warehouse 的默认及允许位置，并授予只读 principal 对应的 catalog role。管理 API 在 `/api/management/v1`；System 使用 REST 地址 `/api/catalog` 和该 Catalog 名称作为 warehouse。创建 Catalog 的[官方示例](https://polaris.apache.org/guides/rest-api/)。

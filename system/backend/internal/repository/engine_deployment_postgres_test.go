@@ -25,6 +25,32 @@ import (
 	"gorm.io/gorm"
 )
 
+func assertPlatformConfigurationGrants(t *testing.T, db *gorm.DB, permissionPrefix string, perRole int64) {
+	t.Helper()
+	type roleGrant struct {
+		RoleKey      string
+		TenantScoped bool
+		Total        int64
+	}
+	var grants []roleGrant
+	if err := db.Raw(`
+		SELECT r.role_key, r.tenant_id IS NOT NULL AS tenant_scoped, count(*) AS total
+		FROM role_permissions rp
+		JOIN roles r ON r.id = rp.role_id
+		JOIN permissions p ON p.id = rp.permission_id
+		WHERE starts_with(p.permission_key, ?)
+		GROUP BY r.role_key, r.tenant_id
+		ORDER BY r.role_key
+	`, permissionPrefix).Scan(&grants).Error; err != nil {
+		t.Fatal(err)
+	}
+	wantSimple := roleGrant{RoleKey: "platform.simple_administrator", Total: perRole}
+	wantStandard := roleGrant{RoleKey: "platform.system_administrator", Total: perRole}
+	if len(grants) != 2 || grants[0] != wantSimple || grants[1] != wantStandard {
+		t.Fatalf("%s grants = %+v, want %+v and %+v", permissionPrefix, grants, wantSimple, wantStandard)
+	}
+}
+
 func TestEngineDeploymentDeclarationsAgainstPostgres(t *testing.T) {
 	dsn := os.Getenv("ADDP_SYSTEM_POSTGRES_TEST_DSN")
 	if dsn == "" {
@@ -62,13 +88,7 @@ func TestEngineDeploymentDeclarationsAgainstPostgres(t *testing.T) {
 	if err := migration.NewRunner(dsn).Run(ctx); err != nil {
 		t.Fatal("migration idempotence", err)
 	}
-	var grants, excess int64
-	if err := db.Raw(`SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key LIKE 'platform.engine_deployment.%'`).Scan(&grants).Error; err != nil || grants != 3 {
-		t.Fatalf("grants=%d err=%v", grants, err)
-	}
-	if err := db.Raw(`SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key LIKE 'platform.engine_deployment.%' AND (r.role_key <> 'platform.system_administrator' OR r.tenant_id IS NOT NULL)`).Scan(&excess).Error; err != nil || excess != 0 {
-		t.Fatalf("excess=%d err=%v", excess, err)
-	}
+	assertPlatformConfigurationGrants(t, db, "platform.engine_deployment.", 3)
 	nodes := service.NewHostNodeService(repository.NewHostNodeRepository(db))
 	enabled := true
 	nodeInput := models.HostNodeInput{DisplayName: "VM", NodeKind: "virtual", Enabled: &enabled, Addresses: []string{}, AllowedModuleBindings: []models.HostNodeModuleBinding{}}

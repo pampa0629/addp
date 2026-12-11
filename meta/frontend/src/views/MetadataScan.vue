@@ -231,7 +231,7 @@
               @selection-change="handleCatalogEntrySelectionChange"
               style="min-width: 720px"
             >
-              <el-table-column v-if="!selectedCatalogIsDirectLeaf" type="selection" width="55" />
+              <el-table-column v-if="!selectedCatalogIsDirectLeaf" type="selection" width="55" :selectable="row => Boolean(row.locator)" />
               <el-table-column :label="catalogEntryColumnLabel" width="250">
                 <template #default="{ row }">
                   <div class="catalogEntry-info">
@@ -289,7 +289,7 @@
                       type="primary"
                       size="default"
                       @click.stop="handleScanCatalogEntry(row)"
-                      :disabled="scanning || unscannedScanning"
+                      :disabled="!row.locator || scanning || unscannedScanning"
                     >
                       <el-icon><Search /></el-icon>
                       {{ row.scan_status === 'completed' ? t('meta.scan.rescan') : t('meta.scan.scan') }}
@@ -1333,7 +1333,7 @@ const handleCreateUnscannedScanRuns = async () => {
 // 批量扫描顶层资源
 const handleBatchScan = () => {
   if (!selectedCatalogEntries.value.length) return
-  openManualScan({ kind: 'catalog', paths: selectedCatalogEntries.value.map(item => catalogEntryTargetOf(item)) })
+  openManualScan({ kind: 'catalog', entries: selectedCatalogEntries.value })
 }
 
 const submitScheduleForm = async () => {
@@ -1382,7 +1382,7 @@ const submitScheduleForm = async () => {
 
 // 扫描单个顶层资源
 const handleScanCatalogEntry = (entry) => openManualScan(
-  { kind: 'catalog', paths: [catalogEntryTargetOf(entry)] }, entry.scan_status === 'completed'
+  { kind: 'catalog', entries: [entry] }, entry.scan_status === 'completed'
 )
 
 // 顶层资源调度相关方法

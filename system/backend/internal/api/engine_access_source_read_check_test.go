@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -300,10 +301,10 @@ func (f *sourceReadCheckFixture) AuthorizeTransferFieldConnection(ctx context.Co
 	return &models.Engine{ConnectionInfo: models.ConnectionInfo{"host": "fixture"}}, nil
 }
 
-func (f *sourceReadCheckFixture) CheckServiceMapPreviewRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
+func (f *sourceReadCheckFixture) CheckServiceMapRenderRead(_ context.Context, tenant int64, request client.ServiceMapRenderReadRequest) (*engineaccess.SourceReadCheck, error) {
 	f.calls++
-	if _, ok := iam.AuthenticatedRequestIdentity(ctx, credential); !ok || credential != "addp_at_test" || len(request.Targets) != 2 {
-		return nil, errors.New("unexpected map preview input")
+	if tenant <= 0 || request.PublisherID != 41 || len(request.Targets) != 2 {
+		return nil, errors.New("unexpected map render input")
 	}
 	if f.err != nil {
 		return nil, f.err
@@ -311,45 +312,72 @@ func (f *sourceReadCheckFixture) CheckServiceMapPreviewRead(ctx context.Context,
 	return &engineaccess.SourceReadCheck{ObservedAt: time.Now()}, nil
 }
 
-func TestServiceMapPreviewReadRequiresCurrentFirstPartyPermission(t *testing.T) {
-	path := "/api/v1/system/engine-access/read-checks/service-map-preview"
-	for _, tc := range []struct {
-		name          string
-		tokenType     string
-		hasPermission bool
-		sourceError   error
-		want, calls   int
-	}{
-		{"publisher with both permissions", middleware.IAMTokenTypeFirstPartyAccess, true, nil, 200, 1},
-		{"function permission revoked", middleware.IAMTokenTypeFirstPartyAccess, false, nil, 403, 0},
-		{"source grant revoked", middleware.IAMTokenTypeFirstPartyAccess, true, commonapi.ErrForbidden, 403, 1},
-		{"external OAuth", middleware.IAMTokenTypeOAuthAccess, true, nil, 403, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			current := sourceReadCheckAuth()
-			current.Token.Type = tc.tokenType
-			if tc.tokenType == middleware.IAMTokenTypeOAuthAccess {
-				current.Client.ScopeMode, current.Client.Scopes = "restricted", []string{"addp.api"}
-			}
-			if tc.hasPermission {
-				current.Authorization.RoleAssignments[0].Permissions = []string{engineaccess.ServiceMapPreviewReadPermission}
-			}
-			f := &sourceReadCheckFixture{err: tc.sourceError}
-			router := sourceReadCheckRouter(t, f, current)
-			body, _ := json.Marshal(engineaccess.SourceReadCheckRequest{Targets: []engineplugin.EngineCatalogPath{
-				engineplugin.FileItemPath(12, "maps/China.smwu"), engineplugin.FileItemPath(12, "maps/China400.udb"),
-			}})
-			req := httptest.NewRequest("POST", path, strings.NewReader(string(body)))
-			req.Header.Set("Authorization", "Bearer addp_at_test")
-			resp := httptest.NewRecorder()
-			router.ServeHTTP(resp, req)
-			if resp.Code != tc.want || f.calls != tc.calls {
-				t.Fatalf("status=%d calls=%d body=%s", resp.Code, f.calls, resp.Body.String())
-			}
-		})
+func (f *sourceReadCheckFixture) CheckServiceMapRecipient(_ context.Context, tenant, membership int64) error {
+	f.calls++
+	if tenant <= 0 || membership != 42 {
+		return commonapi.ErrForbidden
+	}
+	return f.err
+}
+
+func TestServiceMapReadRequiresQualifiedTenantService(t *testing.T) {
+	const routes = "/api/v1/system/engine-access/read-checks/"
+	for _, method := range []string{"POST", "GET"} {
+		for _, scenario := range []string{"allowed", "human", "other-client", "no-permission", "source-denied"} {
+			t.Run(method+"/"+scenario, func(t *testing.T) {
+				current := sourceReadCheckAuth()
+				current.Principal.Type = "service_principal"
+				current.Token.Type = middleware.IAMTokenTypeServiceAccess
+				clientID := "addp-service"
+				current.Client.ClientID = &clientID
+				current.Authorization.RoleAssignments[0].Permissions = []string{"system.service_map_access.execute"}
+				f := &sourceReadCheckFixture{}
+				switch scenario {
+				case "human":
+					current.Principal.Type, current.Token.Type = "user", middleware.IAMTokenTypeFirstPartyAccess
+				case "other-client":
+					clientID = "addp-meta"
+				case "no-permission":
+					current.Authorization.RoleAssignments[0].Permissions = nil
+				case "source-denied":
+					f.err = commonapi.ErrForbidden
+				}
+				route, body, expected := routes+"service-map-recipient/42", "", http.StatusNoContent
+				if method == "POST" {
+					var err error
+					raw, err := json.Marshal(client.ServiceMapRenderReadRequest{
+						PublisherID: 41, Targets: []engineplugin.EngineCatalogPath{
+							engineplugin.FileItemPath(12, "maps/China.smwu"), engineplugin.FileItemPath(12, "maps/China400.udb"),
+						},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					route, body, expected = routes+"service-map-render", string(raw), http.StatusOK
+				}
+				req := httptest.NewRequest(method, route, strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer addp_at_test")
+				resp := httptest.NewRecorder()
+				sourceReadCheckRouter(t, f, current).ServeHTTP(resp, req)
+				switch scenario {
+				case "allowed":
+					if resp.Code != expected || f.calls != 1 || resp.Header().Get("Cache-Control") != "no-store" {
+						t.Fatalf("status=%d calls=%d body=%s", resp.Code, f.calls, resp.Body.String())
+					}
+				case "source-denied":
+					if resp.Code != 403 || f.calls != 1 {
+						t.Fatalf("status=%d calls=%d body=%s", resp.Code, f.calls, resp.Body.String())
+					}
+				default:
+					if resp.Code < 400 || f.calls != 0 {
+						t.Fatalf("status=%d calls=%d body=%s", resp.Code, f.calls, resp.Body.String())
+					}
+				}
+			})
+		}
 	}
 }
 
 func (f *sourceReadCheckFixture) CheckServiceMapPublishRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
-	return f.CheckServiceMapPreviewRead(ctx, credential, request)
+	return f.ObserveCurrentSourceRead(ctx, credential, request)
 }

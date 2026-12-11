@@ -88,7 +88,7 @@ func resolveRecoveryReceipt(attempt *IAMRecoveryAttempt, events []AuditLog, subm
 				Version int64  `json:"authorization_version"`
 			}
 			if json.Unmarshal(event.Details, &detail) != nil || event.PrincipalID == nil || *event.PrincipalID <= 0 ||
-				!isBootstrapRole(detail.RoleKey) || detail.Version <= 0 || result.Principals[*event.PrincipalID] != "" {
+				(!isBootstrapRole(detail.RoleKey) && detail.RoleKey != PlatformSimpleAdministratorRole) || detail.Version <= 0 || result.Principals[*event.PrincipalID] != "" {
 				return nil, commonapi.ErrConflict
 			}
 			result.Principals[*event.PrincipalID], result.AuthorizationVersions[*event.PrincipalID] = detail.RoleKey, detail.Version
@@ -99,7 +99,9 @@ func resolveRecoveryReceipt(attempt *IAMRecoveryAttempt, events []AuditLog, subm
 		return nil, commonapi.ErrConflict
 	}
 	if attempt.Status == IAMRecoveryStatusCompleted {
-		if completed != 1 || count != len(result.Principals) || len(roles) != len(bootstrapRoleOrder) || attempt.SecretHash != nil || attempt.CompletedAt == nil {
+		validRoles := len(roles) == len(bootstrapRoleOrder) && !roles[PlatformSimpleAdministratorRole] ||
+			len(roles) == 1 && len(result.Principals) == 1 && roles[PlatformSimpleAdministratorRole]
+		if completed != 1 || count != len(result.Principals) || !validRoles || attempt.SecretHash != nil || attempt.CompletedAt == nil {
 			return nil, commonapi.ErrConflict
 		}
 		result.CompletedAt = attempt.CompletedAt
@@ -133,7 +135,7 @@ func resolveRecoveryReceipt(attempt *IAMRecoveryAttempt, events []AuditLog, subm
 }
 
 func sameRecoveryTargets(expected, current []RecoveryAdministratorTarget) bool {
-	if len(expected) != len(current) || len(expected) < len(bootstrapRoleOrder) {
+	if len(expected) != len(current) || len(expected) == 0 {
 		return false
 	}
 	byID := map[int64]RecoveryAdministratorTarget{}

@@ -1,8 +1,6 @@
 import client from './client'
-import {
-  listSystemCatalogChildren,
-  normalizeCatalogPath
-} from './metaCatalog'
+import { createEngineCatalogTreeAdapter } from '@common-ui'
+import { listSystemCatalogChildren } from './metaCatalog'
 import {
   selectLiveCatalogTopEntries,
   selectScannedCatalogTopEntries
@@ -42,13 +40,11 @@ export default {
 
   // 获取扫描配置使用的实时 catalog 顶层业务项。
   async listCatalogTopEntries(engineId, resource) {
-    const roots = await listSystemCatalogChildren(client, engineId)
-    const root = roots.find(isCatalogRootEntry)
-    if (!root) {
-      return []
-    }
-    const children = await listSystemCatalogChildren(client, engineId, normalizeCatalogPath(root.path))
-    return selectLiveCatalogTopEntries(children, resource).map(toCatalogBrowserNode)
+    const adapter = createEngineCatalogTreeAdapter(
+      { ...resource, id: engineId }, (id, path) => listSystemCatalogChildren(client, id, path)
+    )
+    const root = await adapter.getTreeRoot()
+    return selectLiveCatalogTopEntries(root.children.map(toCatalogBrowserNode), resource)
   },
 
   // 为所有未扫描的引擎提交手动后台扫描运行
@@ -113,13 +109,14 @@ export default {
   }
 }
 
-function toCatalogBrowserNode(node) {
+function toCatalogBrowserNode({ locator, metadata: { catalog_entry: node } }) {
   const nodePath = catalogPathToString(node.path) || node.name
   const type = catalogNodeBrowserType(node)
   return {
     name: node.name,
     schema_name: node.name,
     path: nodePath,
+    locator,
     catalog_path: node.path,
     term: node.term,
     kind: node.kind,
@@ -158,11 +155,4 @@ function catalogNodeBrowserType(node) {
 function fileExtension(name = '') {
   const index = name.lastIndexOf('.')
   return index >= 0 ? name.slice(index) : ''
-}
-
-
-function isCatalogRootEntry(node) {
-  if (!node) return false
-  const segments = Array.isArray(node.path?.segments) ? node.path.segments : []
-  return segments.length === 1 && ['server', 'service', 'root'].includes(String(node.term || '').toLowerCase())
 }

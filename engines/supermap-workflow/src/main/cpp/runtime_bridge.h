@@ -19,6 +19,8 @@ AddpSuperMapRuntime* addp_supermap_runtime_create(
     const char* sdk_root,
     char** error_message);
 
+int addp_supermap_run_sdx_preview_worker(void);
+
 void addp_supermap_runtime_destroy(AddpSuperMapRuntime* runtime);
 void addp_supermap_runtime_free_string(char* value);
 void addp_supermap_runtime_free_response(AddpRuntimeResponse response);

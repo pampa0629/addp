@@ -55,7 +55,6 @@ func TestPreviewSourceErrorsPauseWithoutPublishingPrivateFacts(t *testing.T) {
 			{preview.ErrPreviewSourceRefreshRequired, 409, "preview_source_refresh_required"},
 			{preview.ErrPreviewSourceUnavailable, 503, "preview_source_unavailable"},
 			{preview.ErrPreviewSDXDatasetUnsupported, 422, "preview_sdx_dataset_unsupported"},
-			{preview.ErrPreviewSDXReadOnlyRequired, 422, "preview_sdx_read_only_required"},
 		} {
 			router := gin.New()
 			router.Use(commoni18n.I18nMiddleware())

@@ -1,4 +1,5 @@
 #include "runtime_bridge.h"
+#include "sdx_preview_worker.hpp"
 
 #include "operator_runtime.hpp"
 #include "workflow.hpp"
@@ -442,5 +443,13 @@ extern "C" AddpRuntimeResponse addp_supermap_runtime_execution(
     return runtime->service.execution(execution_id);
   } catch (const std::exception& error) {
     return bridge_failure(error);
+  }
+}
+
+extern "C" int addp_supermap_run_sdx_preview_worker(void) {
+  try {
+    return addp::supermap::run_sdx_preview_worker();
+  } catch (const std::exception&) {
+    return 1;
   }
 }

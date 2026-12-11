@@ -854,6 +854,8 @@
           "execution_authorization": "Execution Authorization",
           "external_identity": "External Identity",
           "external_registration": "External Service Registration",
+          "map_access": "WMS Access",
+          "service_map_access": "WMS Access Verification",
           "finding": "Security Finding",
           "glossary": "Business Glossary",
           "grade": "Data Grade",

@@ -12,8 +12,10 @@ import (
 	"strings"
 
 	commonapi "github.com/addp/common/api"
+	commonauth "github.com/addp/common/authorization"
 	auth "github.com/addp/common/middleware/auth"
 	i18n "github.com/addp/common/middleware/i18n"
+	serviceauthorization "github.com/addp/service/internal/authorization"
 	"github.com/addp/service/internal/geoserver"
 	"github.com/addp/service/internal/iserver"
 	"github.com/addp/service/internal/mapserver"
@@ -154,13 +156,24 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 		mapError(c, service.ErrMapDenied)
 		return
 	}
+	current, _ := auth.AuthContextFromGin(c)
+	if current.Context.TenantMembershipID == nil {
+		mapError(c, service.ErrMapDenied)
+		return
+	}
+	membership, err := strconv.ParseInt(*current.Context.TenantMembershipID, 10, 64)
+	if err != nil || membership <= 0 {
+		mapError(c, service.ErrMapDenied)
+		return
+	}
 	query, err := parseMapQuery(c.Request.URL.RawQuery)
 	if err != nil {
 		mapError(c, err)
 		return
 	}
 	ctx := c.Request.Context()
-	row, publication, conn, release, err := h.maps.Access(ctx, tenant, user, c.Param("serviceName"), auth.CanonicalBearerToken(c.GetHeader("Authorization")))
+	canSelfCheck := commonauth.HasContextPermissions(current, serviceauthorization.PermissionServiceDataReadExecute)
+	row, publication, conn, release, err := h.maps.Access(ctx, tenant, user, uint(membership), c.Param("serviceName"), canSelfCheck)
 	if err != nil {
 		mapError(c, err)
 		return

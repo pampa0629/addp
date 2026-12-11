@@ -201,3 +201,15 @@ CREATE TABLE IF NOT EXISTS map_services (
     UNIQUE KEY idx_map_services_name (name),
     INDEX idx_map_services_tenant_id (tenant_id)
 );
+
+CREATE TABLE IF NOT EXISTS map_access_rules (
+    tenant_id       bigint unsigned NOT NULL,
+    map_service_id  bigint unsigned NOT NULL,
+    membership_id   bigint unsigned NOT NULL,
+    publisher_id    bigint unsigned NOT NULL,
+    permission      varchar(64) NOT NULL,
+    effect          varchar(16) NOT NULL,
+    granted_at      datetime(6) NOT NULL,
+    revoked_at      datetime(6) NULL,
+    PRIMARY KEY (tenant_id, map_service_id, membership_id)
+);

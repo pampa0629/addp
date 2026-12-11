@@ -61,14 +61,7 @@ func TestHostNodeIdentityVersionAndBindingAgainstPostgres(t *testing.T) {
 		t.Fatal("migration idempotence", err)
 	}
 
-	var grants int64
-	if err := db.Raw(`SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key LIKE 'platform.host_node.%'`).Scan(&grants).Error; err != nil || grants != 3 {
-		t.Fatalf("node grants=%d err=%v", grants, err)
-	}
-	var unauthorized int64
-	if err := db.Raw(`SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key LIKE 'platform.host_node.%' AND r.role_key <> 'platform.system_administrator'`).Scan(&unauthorized).Error; err != nil || unauthorized != 0 {
-		t.Fatalf("excess grants=%d err=%v", unauthorized, err)
-	}
+	assertPlatformConfigurationGrants(t, db, "platform.host_node.", 3)
 	nodes := service.NewHostNodeService(repository.NewHostNodeRepository(db))
 	enabled := true
 	input := models.HostNodeInput{DisplayName: "node", NodeKind: "virtual", Enabled: &enabled, Addresses: []string{}, AllowedModuleBindings: []models.HostNodeModuleBinding{{ClientID: "addp-manager", ModuleName: "manager"}}}

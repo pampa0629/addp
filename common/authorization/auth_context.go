@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	AuthContextSchemaVersion   = "addp.auth_context/v1"
-	BrowserResourceAccessScope = "resource:read"
+	AuthContextSchemaVersion        = "addp.auth_context/v1"
+	BrowserResourceAccessScope      = "resource:read"
+	PlatformSimpleAdministratorRole = "platform.simple_administrator"
 )
 
 //go:embed schemas/auth-context-v1.schema.json
@@ -581,7 +582,14 @@ func validateAuthContextCrossConstraints(authContext AuthContext) error {
 			return fmt.Errorf("platform context organization must be empty")
 		}
 		if authContext.Principal.Type == "user" && authContext.Authentication.AssuranceLevel != "aal2" && authContext.Authentication.AssuranceLevel != "aal3" {
-			return fmt.Errorf("platform user requires aal2 or aal3")
+			assignments := authContext.Authorization.RoleAssignments
+			if authContext.Authentication.AssuranceLevel != "aal1" ||
+				authContext.Token.Type != "first_party_access_token" ||
+				len(authContext.Authentication.Methods) != 1 || authContext.Authentication.Methods[0] != "password" ||
+				len(assignments) != 1 || assignments[0].RoleKey != PlatformSimpleAdministratorRole ||
+				assignments[0].SourceType != "bootstrap" || assignments[0].ValidUntil != nil {
+				return fmt.Errorf("platform user requires aal2 or aal3 outside a simple administrator browser session")
+			}
 		}
 	}
 	if authContext.Principal.Type == "service_principal" && len(authContext.Organization.Departments) != 0 {
