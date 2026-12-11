@@ -19,6 +19,18 @@ const sparkDescriptor = {
     { key: 'web_ui_url', label_key: 'storageEngine.sparkMasterWebUI', input: 'text', required: true }
   ] }
 }
+const s3Descriptor = {
+  ...descriptor('s3', 'Amazon S3', 'object', 443),
+  connection_spec: { schema_version: 'engine.connection/v1', default_port: 443, fields: [
+    { key: 'endpoint', label_key: 'storageEngine.endpoint', input: 'text', default: 's3.amazonaws.com', required: true, identity: true },
+    { key: 'access_key', label_key: 'storageEngine.accessKey', input: 'password', required: true, sensitive: true },
+    { key: 'secret_key', label_key: 'storageEngine.secretKey', input: 'password', required: true, sensitive: true },
+    { key: 'session_token', label_key: 'storageEngine.s3SessionToken', input: 'password', sensitive: true },
+    { key: 'region', label_key: 'storageEngine.s3Region', input: 'text' },
+    { key: 'bucket', label_key: 'storageEngine.bucket', input: 'text' },
+    { key: 'use_ssl', label_key: 'storageEngine.useSsl', input: 'boolean', default: true }
+  ] }
+}
 const descriptors = [
   descriptor('clickhouse', 'ClickHouse', 'tabular', 9000),
   descriptor('postgresql', 'PostgreSQL', 'tabular'),
@@ -31,7 +43,7 @@ const descriptors = [
   descriptor('redis', 'Redis', 'key_value', 6379),
   descriptor('neo4j', 'Neo4j', 'graph', 7687),
   descriptor('minio', 'MinIO', 'object', 9000),
-  descriptor('s3', 'Amazon S3', 'object', 443),
+  s3Descriptor,
   descriptor('hdfs', 'HDFS', 'file', 8020),
   descriptor('nfs', 'NFS', 'file', 2049),
   descriptor('kafka', 'Apache Kafka', 'event_stream', 9092)
@@ -140,10 +152,33 @@ test('English groups and search fit a narrow dark dialog', async ({ page }, test
   ])
   await dialog.getByRole('textbox', { name: 'Search engine name or type' }).fill('Amazon')
   await sidebar(dialog).getByRole('button', { name: 'Amazon S3', exact: true }).click()
-  await expect(dialog.getByRole('spinbutton')).toHaveValue('443')
+  await expect(dialog.locator('.el-form-item').filter({ hasText: /^Endpoint/ }).locator('input')).toHaveValue('s3.amazonaws.com')
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('engine-type-groups-narrow-dark.png') })
+})
+
+test('Amazon S3 registration submits a masked STS field with the configured bucket and region', async ({ page }) => {
+  const writes = await fixture(page, 'zh-cn', [s3Descriptor])
+  await page.getByRole('button', { name: '注册通用引擎', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '新建通用引擎', exact: true })
+  await sidebar(dialog).getByRole('button', { name: 'Amazon S3', exact: true }).click()
+  const input = label => dialog.locator('.el-form-item').filter({ hasText: label }).locator('input')
+  await input(/^名称/).fill('Scoped warehouse')
+  await input(/^Access Key/).fill('fixture-access')
+  await input(/^Secret Key/).fill('fixture-secret')
+  const token = input(/^STS 会话令牌/)
+  await expect(token).toHaveAttribute('type', 'password')
+  await token.fill('fixture-session')
+  await input(/^AWS 区域/).fill('eu-west-1')
+  await input(/^Bucket/).fill('warehouse')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({
+    path: '/api/v1/system/engines',
+    body: { engine_type: 's3', connection_info: { bucket: 'warehouse', region: 'eu-west-1', session_token: 'fixture-session' } }
+  })
 })
 
 test('editing displays only the locked current engine type', async ({ page }) => {

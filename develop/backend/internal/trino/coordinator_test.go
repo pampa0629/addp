@@ -54,7 +54,7 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second*4)
 			defer cancel()
-			plan, err := c.Prepare(ctx, "SELECT id FROM pg.public.t", []string{"pg"}, 1)
+			plan, err := c.Prepare(ctx, "SELECT id FROM pg.public.t;\n", []string{"pg"}, 1)
 			if err == nil || strings.Contains(err.Error(), "private database detail") || plan != nil {
 				t.Fatalf("unexpected preparation: %v %v", plan, err)
 			}

@@ -115,48 +115,7 @@ func (s *SQLEngineService) generateGuardedExecutableSampleQuery(ctx context.Cont
 	if !ok {
 		return "", "", plugin.ErrQueryReadSetUnresolved
 	}
-	if selectedPath == nil {
-		catalog, hasCatalog := enginePlugin.(plugin.EngineCatalogProvider)
-		model, hasModel := enginePlugin.(plugin.EngineCatalogModelProvider)
-		if !hasCatalog || !hasModel {
-			return "", "", ErrSampleQueryUnavailable
-		}
-		namespaces, err := catalog.ListChildren(ctx, plugin.ConnectionInfo(engine.ConnectionInfo), plugin.EngineCatalogRootPath(model.EngineCatalogModel(), engine.ID), plugin.ListOptions{})
-		if err != nil {
-			return "", "", fmt.Errorf("%w: %v", ErrSampleQueryUnavailable, err)
-		}
-		for _, namespace := range namespaces {
-			if namespace.Role != plugin.EngineCatalogRoleBranch {
-				continue
-			}
-			items, err := catalog.ListChildren(ctx, plugin.ConnectionInfo(engine.ConnectionInfo), namespace.Path, plugin.ListOptions{})
-			if err != nil {
-				return "", "", fmt.Errorf("%w: %v", ErrSampleQueryUnavailable, err)
-			}
-			for _, item := range items {
-				if item.Role != plugin.EngineCatalogRoleLeaf {
-					continue
-				}
-				// Catalog names are candidates only. Never Count rows before the
-				// same source-authorized bounded trial used for an explicit leaf.
-				query, language, err := s.generateGuardedExecutableSampleQuery(ctx, tenantID, userCredential, executionID, engine, enginePlugin, authorization, &item.Path)
-				if err == nil {
-					return query, language, nil
-				}
-				if !errors.Is(err, client.ErrDevelopQueryReadDenied) && !errors.Is(err, plugin.ErrQueryReadSetUnresolved) && !errors.Is(err, ErrSampleQueryResourceEmpty) {
-					return "", "", err
-				}
-				if err := ctx.Err(); err != nil {
-					return "", "", err
-				}
-			}
-		}
-		return "", "", ErrSampleQueryUnavailable
-	}
-	opts := plugin.SampleQueryOptions{}
-	if selectedPath != nil {
-		opts.Path = *selectedPath
-	}
+	opts := plugin.SampleQueryOptions{Path: *selectedPath}
 	query, language := provider.GenerateSampleQuery(ctx, plugin.ConnectionInfo(engine.ConnectionInfo), opts)
 	query, language = strings.TrimSpace(query), strings.ToLower(strings.TrimSpace(language))
 	if query == "" || language != "sql" {

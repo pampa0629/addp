@@ -74,6 +74,12 @@ if [ "$PROBE_RESULT" = missing-pg ]; then echo PASS; else echo '    --- PASS: Te
             (scripts / "redis-owned-fixture.sh").write_text("""#!/usr/bin/env bash
 set -eu
 test "$ADDP_REDIS_CORE_T2" = 1
+if [[ "$1" == --prepare-core-images ]]; then
+    if [[ "${PROBE_PULL_FAIL:-}" == 1 ]]; then exit 43; fi
+    echo "prepare:${2:-all}"
+    exit 0
+fi
+test "$ADDP_REDIS_CORE_IMAGES_READY" = 1
 if [[ "$1" == --cutover ]]; then
     test "${ADDP_REDIS_CORE_SOURCE_T2:-0}" = 0
     test "$4" = --cutover
@@ -94,16 +100,50 @@ fi
             env.pop("ADDP_REDIS_CORE_SOURCE_T2", None)
             run = subprocess.run(["bash", str(gate)], env=env, capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertEqual(run.stdout.splitlines(), ["cutover", "valkey", "redis"])
+            self.assertEqual(run.stdout.splitlines(), ["prepare:all", "cutover", "valkey", "redis"])
             cutover = subprocess.run(["bash", str(gate), "--cutover-only"],
                                      env={k: v for k, v in env.items() if k != "ADDP_SYSTEM_POSTGRES_TEST_DSN"},
                                      capture_output=True, text=True)
             self.assertEqual(cutover.returncode, 0, cutover.stdout + cutover.stderr)
-            self.assertEqual(cutover.stdout.splitlines(), ["cutover"])
+            self.assertEqual(cutover.stdout.splitlines(), ["prepare:--cutover-only", "cutover"])
             failed = subprocess.run(["bash", str(gate)], env={**env, "PROBE_CUTOVER_FAIL": "1"},
                                     capture_output=True, text=True)
             self.assertEqual(failed.returncode, 42, failed.stdout + failed.stderr)
-            self.assertEqual(failed.stdout, "")
+            self.assertEqual(failed.stdout.splitlines(), ["prepare:all"])
+            unavailable = subprocess.run(["bash", str(gate)], env={**env, "PROBE_PULL_FAIL": "1"},
+                                         capture_output=True, text=True)
+            self.assertEqual(unavailable.returncode, 43, unavailable.stdout + unavailable.stderr)
+            self.assertEqual(unavailable.stdout, "")
+
+    def test_fixture_prepares_declared_images_without_creating_services(self):
+        fixture = ROOT / "scripts/test/redis-owned-fixture.sh"
+        with tempfile.TemporaryDirectory(prefix="redis-core-image-preparation-") as directory:
+            docker = Path(directory) / "docker"
+            docker.write_text("""#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        pull|up) printf '%s\\n' "$*"; exit 0 ;;
+        down|ps|port|volume|network) exit 0 ;;
+    esac
+    shift
+done
+exit 1
+""")
+            docker.chmod(0o755)
+            env = {**os.environ, "PATH": directory + os.pathsep + os.environ["PATH"]}
+            for mode, images in [([], "redis-cutover valkey redis-infra redis-core-source"),
+                                 (["--cutover-only"], "redis-cutover valkey")]:
+                with self.subTest(mode=mode):
+                    run = subprocess.run(["bash", str(fixture), "--prepare-core-images", *mode],
+                                         env=env, capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    self.assertEqual(run.stdout.splitlines(), [f"pull --policy missing {images}"])
+            prepared = subprocess.run(["bash", str(fixture), "--cutover", "true"],
+                                      env={**env, "ADDP_REDIS_CORE_IMAGES_READY": "1"},
+                                      capture_output=True, text=True)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            self.assertIn("up --pull never -d --wait --wait-timeout 120 redis-cutover valkey",
+                          prepared.stdout.splitlines())
 
     def test_missing_pg_configuration_fails_before_docker(self):
         env=dict(os.environ);env.pop("ADDP_SYSTEM_POSTGRES_TEST_DSN",None)

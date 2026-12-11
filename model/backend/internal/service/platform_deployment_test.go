@@ -69,7 +69,7 @@ func TestInstalledModelEntity(t *testing.T) {
 
 func verifyInstalledModelConstraints(t *testing.T, db *gorm.DB, entityID int64) {
 	t.Helper()
-	if err := db.Exec("INSERT INTO model.entity_attributes(entity_id,element_id,name,column_name,data_type) VALUES (?,1,'ID','customer_id','bigint')", entityID).Error; err != nil {
+	if err := db.Exec("INSERT INTO model.entity_attributes(entity_id,element_id,name,column_name,data_type,description) VALUES (?,1,'ID','customer_id','bigint','')", entityID).Error; err != nil {
 		t.Fatal(err)
 	}
 	approve := func() error { return db.Exec("UPDATE model.entities SET status='approved' WHERE id=?", entityID).Error }
@@ -83,7 +83,7 @@ func verifyInstalledModelConstraints(t *testing.T, db *gorm.DB, entityID int64) 
 		t.Fatal(err)
 	}
 	insert := func(tenant int, code, target string) error {
-		return db.Exec("INSERT INTO model.logical_tables(tenant_id,code,name,table_type,created_by,materialization) VALUES (?,?,'Customer','entity',9,?)", tenant, code, target).Error
+		return db.Exec("INSERT INTO model.logical_tables(tenant_id,code,name,table_type,created_by,materialization,description,grain_description) VALUES (?,?,'Customer','entity',9,?,'','')", tenant, code, target).Error
 	}
 	const parent = "addp://engine/1/path/public?type=schema"
 	const physical = `{"target_parent_locator":"` + parent + `","target_name":"customer"}`

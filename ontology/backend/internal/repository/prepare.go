@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"strings"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/schema"
 	"gorm.io/gorm"
 )
@@ -22,7 +23,11 @@ func PrepareDatabase(db *gorm.DB) error {
 		return err
 	}
 	return schema.MigrateMySQL(db, "ontology", SchemaVersion, func(conn *gorm.DB) error {
-		for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlTables), ";"), ";") {
+		ddl, err := database.RenderMySQLDDL(conn, mysqlTables)
+		if err != nil {
+			return err
+		}
+		for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(ddl), ";"), ";") {
 			if err := conn.Exec(stmt).Error; err != nil {
 				return err
 			}
@@ -43,6 +48,32 @@ func PrepareDatabase(db *gorm.DB) error {
 				}
 			}
 		}
-		return schema.CheckMySQLTriggers(conn, strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlGuards), "$$"), "$$\n\n"))
+		if database.IsOceanBase(conn) {
+			if err := prepareOceanBaseEventSequences(conn); err != nil {
+				return err
+			}
+		}
+		guards, err := database.RenderMySQLDDL(conn, mysqlGuards)
+		if err != nil {
+			return err
+		}
+		return schema.CheckMySQLTriggers(conn, strings.Split(strings.TrimSuffix(strings.TrimSpace(guards), "$$"), "$$\n\n"))
 	})
+}
+
+func prepareOceanBaseEventSequences(db *gorm.DB) error {
+	// OceanBase fills AUTO_INCREMENT before the insert guard. Explicit
+	// sequences let the same guard reject caller-supplied IDs before allocation.
+	procedure := `CREATE PROCEDURE IF NOT EXISTS assign_event_id(IN stream_name VARCHAR(32), OUT assigned_id BIGINT)
+BEGIN
+    CASE stream_name
+`
+	for _, stream := range []string{"revision_events", "projection_events", "platform_revision_events", "platform_projection_events"} {
+		sequence := stream + "_seq"
+		if err := db.Exec("CREATE SEQUENCE IF NOT EXISTS " + sequence + " START WITH 1 INCREMENT BY 1 NOCACHE ORDER").Error; err != nil {
+			return err
+		}
+		procedure += "        WHEN '" + stream + "' THEN SELECT " + sequence + ".NEXTVAL INTO assigned_id FROM DUAL;\n"
+	}
+	return db.Exec(procedure + "    END CASE;\nEND").Error
 }
