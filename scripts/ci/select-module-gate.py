@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import json
 import os
@@ -17,6 +18,69 @@ from pathlib import Path
 
 class SelectionError(RuntimeError):
     pass
+
+
+SPARK_PR_STEPS = {
+    "common-spark-table": ("Spark staged publication (MySQL and Doris)", "Run Spark table publication gate"),
+    "common-spark-federation": ("Spark native federation admission", "Run Spark federation native admission"),
+}
+
+
+def release_api(endpoint: str, environment: dict[str, str]) -> str:
+    env = {**os.environ}
+    if token := environment.get("ADDP_CI_GH_TOKEN"):
+        env["GH_TOKEN"] = token
+    return subprocess.check_output(["gh", "api", endpoint], env=env, text=True, errors="replace",
+                                   stderr=subprocess.DEVNULL, timeout=8)
+
+
+def spark_pr_job(repository: Path, environment: dict[str, str], gate: str) -> str | None:
+    if environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
+        return None
+    repository_name = environment.get("GITHUB_REPOSITORY", "")
+    head = environment.get("ADDP_CI_HEAD", "")
+    before = environment.get("ADDP_CI_BEFORE", "")
+    if not repository_name or not head or not before:
+        return None
+    parents = subprocess.check_output(["git", "show", "-s", "--format=%P", head], cwd=repository, text=True).split()
+    if len(parents) != 2 or parents[0] != before:
+        return None
+    tree = subprocess.check_output(["git", "rev-parse", f"{head}^{{tree}}"], cwd=repository, text=True).strip()
+    gate_name, step_name = SPARK_PR_STEPS[gate]
+    root = f"repos/{repository_name}"
+    runs_url = f"{root}/actions/workflows/release-and-t2-gates.yml/runs?event=pull_request&head_sha={parents[1]}&per_page=3"
+    try:
+        for run in json.loads(release_api(runs_url, environment))["workflow_runs"]:
+            if (run["head_sha"] != parents[1] or run["event"] != "pull_request"
+                    or (run.get("head_repository") or {}).get("full_name") != repository_name):
+                continue
+            run_id, attempt = run["id"], run["run_attempt"]
+            jobs_url = f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+            for job in json.loads(release_api(jobs_url, environment))["jobs"]:
+                if (job["name"] != gate_name or job["status"] != "completed" or job["conclusion"] != "success"
+                        or (job.get("runner_id") or 0) <= 0
+                        or not any(step["name"] == step_name and step["conclusion"] == "success" for step in job.get("steps") or [])):
+                    continue
+                logs = release_api(f"{root}/actions/jobs/{job['id']}/logs", environment)
+                records = re.findall(r"(?m)^\S+Z ADDP_CI_GATE_RESULT (\{[^\r\n]+\})\r?$", logs)
+                if len(records) != 1:
+                    continue
+                record = json.loads(records[0])
+                expected = {"schema_version": 1, "event": "pull_request", "run_id": str(run_id),
+                            "run_attempt": str(attempt), "job": gate, "gate": gate_name,
+                            "job_status": "success"}
+                if record.get("selected") is not True or any(record.get(key) != value for key, value in expected.items()):
+                    continue
+                tested_sha = record.get("workflow_sha", "")
+                checked_out = re.findall(r"(?m)^\S+Z \[command\][^\r\n]*\bgit log -1 --format=%H\r?\n\S+Z ([a-f0-9]{40})\r?$", logs)
+                if checked_out != [tested_sha]:
+                    continue
+                tested = json.loads(release_api(f"{root}/git/commits/{tested_sha}", environment))
+                if tested["tree"]["sha"] == tree and [parent["sha"] for parent in tested["parents"]] == parents:
+                    return f"https://github.com/{repository_name}/actions/runs/{run_id}/job/{job['id']}"
+    except (AttributeError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        print(f"{gate}: previous PR evidence unavailable, running the gate.", file=sys.stderr)
+    return None
 
 
 def registered_t2_inputs(
@@ -129,6 +193,14 @@ def only_adds_unrelated_engine_messages(
 
 
 RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
+PLATFORM_WORKFLOW = ".github/workflows/platform-ci.yml"
+CHANGE_SELECTOR = "scripts/test/changed-gate.py"
+FRONTEND_OTHER_CI_FILES = frozenset({
+    "scripts/ci/check-python-ci-registration.py",
+    "scripts/ci/check-python-ci-registration_test.py",
+    "scripts/test/changed-gate_test.py",
+    "scripts/test/module-gate_test.py",
+})
 RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner", "service-postgres"}
 
 
@@ -238,6 +310,53 @@ def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, 
     before, after = (independent_job_inputs(workflow, gate, execution_inputs=execution_inputs) if workflow else None
                      for workflow in snapshots)
     return before is not None and before == after
+
+
+@lru_cache(maxsize=16)
+def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
+    scopes = []
+    for workflow in workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW):
+        jobs = workflow.get("jobs", {}) if workflow else {}
+        registration = jobs.get("frontend-ci-registration")
+        matrix = jobs.get("frontend-deterministic", {})
+        if not registration or registration.get("needs") or matrix.get("needs") != "frontend-ci-registration":
+            return False
+        scopes.append({**workflow, "jobs": {"frontend-ci-registration": registration, "frontend-deterministic": matrix}})
+    return scopes[0] == scopes[1]
+
+
+@lru_cache(maxsize=16)
+def frontend_change_selector_unchanged(repository: Path, base: str, head: str) -> bool:
+    ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+    signatures = []
+    for revision in (ancestor, head):
+        snapshot = subprocess.run(["git", "show", f"{revision}:{CHANGE_SELECTOR}"], cwd=repository, capture_output=True, text=True)
+        if snapshot.returncode:
+            return False
+        # The Runtime command and dispatch do not run when the frontend selector
+        # imports this module or calls the separate --ci-pr-base command.
+        source = snapshot.stdout.replace('ci.add_argument("--python-runtime-jobs", action="store_true")',
+                                         'ci.add_argument("--runtime-jobs", action="store_true")')
+        source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
+                                "if args.runtime_jobs:\n            select_runtime_jobs(")
+        try:
+            source_tree = ast.parse(source)
+        except SyntaxError:
+            return False
+        runtime_names = {"select_python_runtime_jobs", "select_runtime_jobs"}
+        # Additional references could make the Runtime code part of frontend selection.
+        references = [node for node in ast.walk(source_tree) if isinstance(node, ast.Name) and node.id in runtime_names]
+        main = next((node for node in source_tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
+        dispatch = next((node for node in ast.walk(main) if isinstance(node, ast.If)
+                         and ast.unparse(node.test) == "args.runtime_jobs"), None) if main else None
+        if len(references) != 1 or not dispatch or references[0] not in ast.walk(dispatch):
+            return False
+        for definition in source_tree.body:
+            if isinstance(definition, ast.FunctionDef) and definition.name in runtime_names:
+                definition.name = "select_runtime_jobs"
+                definition.body = []
+        signatures.append(ast.dump(source_tree, include_attributes=False))
+    return signatures[0] == signatures[1]
 
 
 SHARED_FRONTEND_CATALOGS = frozenset(
@@ -441,6 +560,12 @@ def select_module(
     if base is None:
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
+    if frontend:
+        files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES]
+        if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
+            files.remove(PLATFORM_WORKFLOW)
+        if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head):
+            files.remove(CHANGE_SELECTOR)
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
@@ -531,6 +656,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--t2-case", help="select the declared inputs for one T2 case")
     parser.add_argument("--runtime-engine-messages", nargs="*", default=None, metavar="ENGINE",
                         help="defer additive messages for other engines to workspace and nightly validation")
+    parser.add_argument("--reuse-spark-pr", action="store_true", help="reuse a successful same-tree Spark PR job on main")
     return parser.parse_args()
 
 
@@ -548,13 +674,18 @@ def main() -> int:
                 raise SelectionError(f"unknown Release path selector job {job!r}")
             print(str(release_job_unchanged(repository, base, head, job)).lower())
             return 0
-        selected, reason = select_module(repository, args.module, dict(os.environ), t2_gate=args.t2_gate,
+        if args.reuse_spark_pr and args.t2_gate not in SPARK_PR_STEPS:
+            raise SelectionError("PR evidence reuse requires a registered Spark gate")
+        environment = dict(os.environ)
+        selected, reason = select_module(repository, args.module, environment, t2_gate=args.t2_gate,
                                          frontend=args.frontend, isolated_plugin_inputs=args.isolated_plugin_inputs,
                                          t2_inputs_only=args.t2_inputs_only, t2_execution_inputs=args.t2_execution_inputs,
                                          t2_case=args.t2_case,
                                          runtime_engine_messages=None if args.runtime_engine_messages is None else
                                          tuple(args.runtime_engine_messages))
-        output = required_environment(dict(os.environ), "GITHUB_OUTPUT")
+        if selected and args.reuse_spark_pr and (source := spark_pr_job(repository, environment, args.t2_gate)):
+            selected, reason = False, f"reused successful same-tree PR job {source}"
+        output = required_environment(environment, "GITHUB_OUTPUT")
         with Path(output).open("a", encoding="utf-8") as handle:
             handle.write(f"run={'true' if selected else 'false'}\n")
         print(f"{args.module} gate {'selected' if selected else 'skipped'}: {reason}.")

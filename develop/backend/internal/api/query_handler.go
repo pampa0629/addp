@@ -18,6 +18,7 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/service"
+	"github.com/addp/develop/backend/internal/trino"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -149,7 +150,7 @@ type TestConnectionRequest struct {
 // @Param id path int true "引擎ID | Engine ID"
 // @Param locator query string false "所选数据项定位符；原生查询须属于当前引擎，联邦查询须属于受支持的来源引擎 | Selected data item locator; native queries require the selected engine, federated queries require a supported source engine"
 // @Success 200 {object} map[string]interface{}
-// @Failure 400 {object} map[string]interface{}
+// @Failure 400 {object} map[string]interface{} "数据项无效或所选表在查询连接中不可见（table_not_found） | Invalid data item or selected table not visible to the query connection (table_not_found)"
 // @Failure 401 {object} map[string]interface{} "需要登录 | Authentication required"
 // @Failure 403 {object} map[string]interface{} "无执行或数据读取权限，或数据保护校验未通过 | Execution/data-read permission denied or data protection required"
 // @Failure 409 {object} map[string]interface{} "授权状态冲突或 trino_source_binding_stale | Authorization conflict or trino_source_binding_stale"
@@ -379,6 +380,10 @@ func (h *QueryHandler) writeConnectionTestError(c *gin.Context, err error) {
 func (h *QueryHandler) writeSQLExecutionError(c *gin.Context, err error) {
 	if errors.Is(err, commonClient.ErrTrinoSourceBindingStale) {
 		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, developi18n.MsgTrinoSourceBindingStale), "error_code": commonClient.TrinoSourceBindingStaleCode})
+		return
+	}
+	if errors.Is(err, trino.ErrSourceTableUnavailable) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgSampleQueryTableUnavailable), "error_code": plugin.QueryErrorCodeTableNotFound})
 		return
 	}
 	switch plugin.QueryErrorCodeOf(err) {
