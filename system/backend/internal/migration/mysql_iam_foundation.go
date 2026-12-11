@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 9
+const mysqlSourceGrantCatalogVersion = 10
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -267,10 +267,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			var oldItem, oldNativeItem, oldDatasetItem string
-			for _, mode := range []struct{ Grant, Iceberg, Parquet, NativeDataset bool }{
+			var oldItem, oldNativeItem, oldDatasetItem, oldWholeItem string
+			for _, mode := range []struct{ Grant, Iceberg, Parquet, NativeDataset, NetCDF bool }{
 				{}, {Grant: true}, {Grant: true, Iceberg: true}, {Grant: true, Iceberg: true, Parquet: true},
 				{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true},
+				{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true, NetCDF: true},
 			} {
 				var trigger strings.Builder
 				if err := identity.Execute(&trigger, mode); err != nil {
@@ -288,7 +289,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					oldDatasetItem = trigger.String()
 					continue
 				}
-				if mode.NativeDataset {
+				if mode.NativeDataset && !mode.NetCDF {
+					oldWholeItem = trigger.String()
+					continue
+				}
+				if mode.NetCDF {
 					triggers = append(triggers, mysqlSourceGrantNode)
 				}
 				triggers = append(triggers, trigger.String())
@@ -300,6 +305,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				{"source_grant_item_target", oldItem},
 				{"source_grant_native_item_target", oldNativeItem},
 				{"source_grant_dataset_item_target", oldDatasetItem},
+				{"source_grant_whole_item_target", oldWholeItem},
 				{"source_grant_node_target", mysqlSourceGrantNodeV4},
 				{"source_grant_catalog_node", mysqlSourceGrantNodeV5},
 			} {
@@ -312,7 +318,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					if old.name == "source_grant_node_target" {
 						position = oldPosition
 					}
-					if old.name == "source_grant_native_item_target" || old.name == "source_grant_dataset_item_target" {
+					if old.name == "source_grant_native_item_target" || old.name == "source_grant_dataset_item_target" || old.name == "source_grant_whole_item_target" {
 						position = len(withOld) - 1
 					}
 					withOld = slices.Insert(withOld, position, old.ddl)

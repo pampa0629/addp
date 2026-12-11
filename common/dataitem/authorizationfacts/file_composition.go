@@ -56,6 +56,21 @@ func (b *FileCompositionBoundary) KMLContainer() bool {
 	return b != nil && (b.Format == "kml" || b.Format == "kmz")
 }
 
+// RequiresExactNFSRead limits these container formats to an exact NFS file grant.
+func (b *FileCompositionBoundary) RequiresExactNFSRead() bool {
+	return b.KMLContainer() || (b != nil && b.Format == "netcdf")
+}
+
+// IsNetCDFFileExtension matches a canonical NetCDF filename suffix.
+func IsNetCDFFileExtension(extension string) bool {
+	switch strings.ToLower(extension) {
+	case ".nc", ".cdf", ".nc4":
+		return true
+	default:
+		return false
+	}
+}
+
 // PrimaryRole accompanies the same fixed model identity in owner projections.
 func (b *FileCompositionBoundary) PrimaryRole() string {
 	if b != nil && (b.Format == "smwu" || b.Format == "udb") {
@@ -64,7 +79,7 @@ func (b *FileCompositionBoundary) PrimaryRole() string {
 	if b != nil && b.Format == "geojson" {
 		return "data"
 	}
-	if b.KMLContainer() || (b != nil && (b.Format == "geopackage" || b.Format == "grib")) {
+	if b.RequiresExactNFSRead() || (b != nil && (b.Format == "geopackage" || b.Format == "grib")) {
 		return "container"
 	}
 	if b.ImageFormat() {
@@ -90,7 +105,7 @@ func (b *FileCompositionBoundary) DataType() string {
 		return "table"
 	case "smwu":
 		return "document"
-	case "geopackage", "grib", "udb", "kml", "kmz":
+	case "geopackage", "grib", "udb", "kml", "kmz", "netcdf":
 		return "container"
 	case "envi", "jpeg", "tiff":
 		return "media"
@@ -151,7 +166,7 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 	if b.Format == "tiff" && (b.SourceLayout == "single") != (len(b.Refs) == 1) {
 		return errFileComposition
 	}
-	if (b.Format == "jpeg" || b.Format == "geojson" || b.Format == "geopackage" || b.Format == "grib" || b.KMLContainer()) && (len(b.Refs) != 1 || !b.Refs[0].Primary || !b.Refs[0].Required || b.Refs[0].Role != b.PrimaryRole()) {
+	if (b.Format == "jpeg" || b.Format == "geojson" || b.Format == "geopackage" || b.Format == "grib" || b.RequiresExactNFSRead()) && (len(b.Refs) != 1 || !b.Refs[0].Primary || !b.Refs[0].Required || b.Refs[0].Role != b.PrimaryRole()) {
 		return errFileComposition
 	}
 	primaryIndex := -1
@@ -189,6 +204,9 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 	parent := primary.Segments[:len(primary.Segments)-1]
 	leaf := primary.Segments[len(primary.Segments)-1]
 	if b.KMLContainer() && (leaf.Term != plugin.EngineCatalogTermFile || !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format)) {
+		return errFileComposition
+	}
+	if b.Format == "netcdf" && (leaf.Term != plugin.EngineCatalogTermFile || !IsNetCDFFileExtension(path.Ext(leaf.Name))) {
 		return errFileComposition
 	}
 	for _, ref := range b.Refs {
