@@ -176,9 +176,9 @@ Spark 工作台在同一准备会话内另用实际 ReadSet 观察原用户对�
 Spark 准备查询时，来源引用须使用资源树提供的三段式名称及原始大小写。若运行时返回来源未匹配，工作台提示从当前可见资源树插入正式引用。只有实际授权裁决拒绝才报告权限不足。准备阶段超时单独显示。执行诊断仅采信约定状态码和固定错误码，不回显运行时正文或候选来源。
 
 
-所选资源的查询模板必须经过一次有界的真实执行才能返回。该验证读取与普通查询共用同一个 `PreparedQuery -> BeginPreparedQuery -> Execute -> protectResult` 路径；受保护资源不得因模板生成而走 `BeginCatalogPath` 的“仅允许未纳管资源”门禁，验证执行也不得绕过字段级保护。
+查询模板只接受用户显式选中的数据项定位符。未选数据项时提示先选，不枚举候选源或其他数据项。模板必须经过一次有界的真实执行才能返回。该验证读取与普通查询共用同一个 `PreparedQuery -> BeginPreparedQuery -> Execute -> protectResult` 路径；受保护资源不得因模板生成而走 `BeginCatalogPath` 的“仅允许未纳管资源”门禁，验证执行也不得绕过字段级保护。
 
-Trino 对所选表生成模板时，若协调器在准备阶段返回原生 `TABLE_NOT_FOUND`，模板接口返回 HTTP 400 与 `table_not_found`，提示当前查询连接看不到该表。目录可见性由平台用户权限决定，模板准备还要核验 Trino 来源连接能否定位同一张表。只根据原生错误码归类，响应不带协调器正文。
+Trino 对所选表生成模板时，若协调器在准备阶段返回原生 `TABLE_NOT_FOUND`，模板接口返回 HTTP 400 与 `table_not_found`，提示当前查询连接看不到该表。目录可见性由平台用户权限决定，模板准备还要核验 Trino 来源连接能否定位同一张表。只根据原生错误码归类，响应不带协调器正文。Trino 在准备前移除一个语句末尾分隔符，准备和执行使用同一份规范化 SQL。
 
 #### 角色选择与独立导出
 
@@ -400,7 +400,7 @@ Develop 执行记录归 `common.task_executions`，不维护私有执行表。�
 
 | 步骤 | 入口与要求 |
 | --- | --- |
-| 发现目标和模板 | `GET /api/v1/develop/engines` 返回真实实例；`GET /api/v1/develop/engines/{id}/sample-query` 可用 `locator` 指定数据项。查询语言、原生／联邦来源上下文及模板保护见[工作台与预检](#查询工作台与预检)。 |
+| 发现目标和模板 | `GET /api/v1/develop/engines` 返回真实实例；`GET /api/v1/develop/engines/{id}/sample-query` 必须用 `locator` 指定所选数据项。查询语言、原生／联邦来源上下文及模板保护见[工作台与预检](#查询工作台与预检)。 |
 | 提交本次查询 | `POST /api/v1/develop/executions` 使用 `dev_type=query`、`content.query_type`／`content.query` 与真实 `execution_config.engine_id`；字段、冻结输入及 `source_task_id=null` 沿[Develop 任务契约](../docs/spec/tasks/模块任务契约.md#develop-开发任务)。 |
 | 选择执行目标 | 原生查询绑定该查询 Engine；DuckDB 等联邦查询绑定真实 Runtime Engine，来源由后端解析和授权，不另复制请求形态或使用虚拟 ID。 |
 

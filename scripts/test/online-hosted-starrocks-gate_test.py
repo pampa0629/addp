@@ -248,11 +248,11 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
                 if failure == 'baseline':
                     self.assertNotIn('trino:rotate', trace)
                 self.assertNotIn('trino:approve-rotation', trace)
-            if failure in ('', 'stale'):
+            if failure in ('', 'worker', 'stale'):
                 order.extend(('trino:rejoin-worker','trino:worker-recovered','trino:advance-source-version','trino:source-binding-stale'))
             else:
                 self.assertNotIn('trino:rejoin-worker', trace)
-            if not failure:
+            if failure in ('', 'worker'):
                 order.extend(('trino:approve-source-version','trino:source-binding-recovered','trino:revoke','trino:denied'))
             else:
                 self.assertNotIn('trino:approve-source-version', trace)
@@ -262,5 +262,6 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
             self.assertEqual(positions, sorted(positions))
             self.assertFalse(self.host.secrets.exists())
             summary = dict(line.split('=', 1) for line in (self.host.artifacts/'summary.txt').read_text().splitlines())
+            self.assertEqual(summary['result'], 'failed' if failure else 'passed')
             self.assertEqual(summary['cleanup'], 'passed')
             self.assertEqual(summary['infra_cleanup'], 'zero_residuals')

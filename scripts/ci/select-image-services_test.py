@@ -102,6 +102,28 @@ class SelectImageServicesTest(unittest.TestCase):
     def test_unrelated_paths_select_no_images(self) -> None:
         self.assertEqual([], self._select("docs/README.md"))
 
+    def test_infra_images_follow_their_build_inputs(self) -> None:
+        self.registrations.extend((name, "scripts/infra") for name in
+                                  ("infra-minio", "infra-postgres", "runtime-log"))
+        cases = {
+            ("scripts/infra/init-minio.sh", "scripts/infra/docs/storage.md",
+             "scripts/test/manager-sgm-local-gate_test.py"): [],
+            ("scripts/infra/Dockerfile.minio",): ["infra-minio"],
+            ("scripts/infra/Dockerfile.minio.dockerignore",): ["infra-minio"],
+            ("scripts/infra/minio-observation/status.go",): ["infra-minio"],
+            ("scripts/infra/Dockerfile.postgres",): ["infra-postgres"],
+            ("scripts/infra/Dockerfile.postgres.dockerignore",): ["infra-postgres"],
+            ("scripts/infra/.dockerignore",): ["infra-postgres"],
+            ("scripts/infra/Dockerfile.runtime-log",): ["runtime-log"],
+            ("scripts/infra/Dockerfile.runtime-log.dockerignore",): ["runtime-log"],
+            ("common/cmd/runtime-log/main.go",): ["runtime-log"],
+            ("scripts/infra/init-minio.sh", "scripts/infra/Dockerfile.postgres"): ["infra-postgres"],
+        }
+        infra_names = {"infra-minio", "infra-postgres", "runtime-log"}
+        for paths, expected in cases.items():
+            with self.subTest(paths=paths):
+                self.assertEqual(expected, [name for name in self._select(*paths) if name in infra_names])
+
     def test_module_change_selects_all_registered_images_in_directory(self) -> None:
         selected = self._select("meta/backend/internal/service/example.go")
         self.assertIn("meta-backend", selected)
