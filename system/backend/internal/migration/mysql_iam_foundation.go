@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 9
+const mysqlSourceGrantCatalogVersion = 10
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -267,42 +267,70 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			var oldItem, oldNativeItem, oldDatasetItem string
-			for _, mode := range []struct{ Grant, Iceberg, Parquet, NativeDataset bool }{
-				{}, {Grant: true}, {Grant: true, Iceberg: true}, {Grant: true, Iceberg: true, Parquet: true},
-				{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true},
-			} {
+			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase bool }
+			receiptMode := sourceIdentityMode{}
+			wholeItemMode := sourceIdentityMode{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true}
+			render := func(mode sourceIdentityMode) (string, error) {
 				var trigger strings.Builder
-				if err := identity.Execute(&trigger, mode); err != nil {
+				err := identity.Execute(&trigger, mode)
+				return trigger.String(), err
+			}
+			var oldItem, oldNativeItem, oldDatasetItem string
+			for _, mode := range []sourceIdentityMode{
+				{Grant: true}, {Grant: true, Iceberg: true}, {Grant: true, Iceberg: true, Parquet: true},
+			} {
+				trigger, err := render(mode)
+				if err != nil {
 					return err
 				}
-				if mode.Grant && !mode.Iceberg {
-					oldItem = trigger.String()
-					continue
+				switch {
+				case !mode.Iceberg:
+					oldItem = trigger
+				case !mode.Parquet:
+					oldNativeItem = trigger
+				default:
+					oldDatasetItem = trigger
 				}
-				if mode.Iceberg && !mode.Parquet {
-					oldNativeItem = trigger.String()
-					continue
-				}
-				if mode.Parquet && !mode.NativeDataset {
-					oldDatasetItem = trigger.String()
-					continue
-				}
-				if mode.NativeDataset {
-					triggers = append(triggers, mysqlSourceGrantNode)
-				}
-				triggers = append(triggers, trigger.String())
 			}
-			// Install the replacement guards before retiring the old guards.
-			withOld := append([]string{}, triggers...)
-			var retireNames []string
-			for _, old := range []struct{ name, ddl string }{
+			type retiredGuard struct{ name, ddl string }
+			retired := []retiredGuard{
 				{"source_grant_item_target", oldItem},
 				{"source_grant_native_item_target", oldNativeItem},
 				{"source_grant_dataset_item_target", oldDatasetItem},
 				{"source_grant_node_target", mysqlSourceGrantNodeV4},
 				{"source_grant_catalog_node", mysqlSourceGrantNodeV5},
-			} {
+			}
+			if database.IsOceanBase(conn) {
+				// JSON_UNQUOTE returns utf8mb4_bin, which OceanBase cannot compare
+				// implicitly to utf8mb4_0900_bin locals. Use byte comparisons and
+				// ordinal array reads instead of cached paths in PL assignments.
+				oldReceipt, err := render(receiptMode)
+				if err != nil {
+					return err
+				}
+				oldWholeItem, err := render(wholeItemMode)
+				if err != nil {
+					return err
+				}
+				retired = append(retired, retiredGuard{"source_receipt_item_target", oldReceipt},
+					retiredGuard{"source_grant_whole_item_target", oldWholeItem})
+				receiptMode.OceanBase = true
+				wholeItemMode.OceanBase = true
+			}
+			receipt, err := render(receiptMode)
+			if err != nil {
+				return err
+			}
+			wholeItem, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			triggers = append(triggers, receipt, mysqlSourceGrantNode, wholeItem)
+
+			// Install the replacement guards before retiring the old guards.
+			withOld := append([]string{}, triggers...)
+			var retireNames []string
+			for _, old := range retired {
 				var present bool
 				if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?)", old.name).Row().Scan(&present); err != nil {
 					return err
@@ -312,8 +340,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					if old.name == "source_grant_node_target" {
 						position = oldPosition
 					}
-					if old.name == "source_grant_native_item_target" || old.name == "source_grant_dataset_item_target" {
+					switch old.name {
+					case "source_grant_native_item_target", "source_grant_dataset_item_target", "source_grant_whole_item_target":
 						position = len(withOld) - 1
+					case "source_receipt_item_target":
+						position = len(withOld) - 3
 					}
 					withOld = slices.Insert(withOld, position, old.ddl)
 					retireNames = append(retireNames, old.name)

@@ -417,7 +417,7 @@ docker() {
 
     def test_meta_installation_uses_scoped_credentials_and_requires_an_empty_database(self):
         stage = ENTRY.read_text().split("    stage=meta-installation\n", 1)[1]
-        stage = stage.split('\n  fi\n  sql 0 root@addp_platform', 1)[0]
+        stage = stage.split('\n  fi\n  if [[ "$http_mode" == manager-search ]]', 1)[0]
         stubs = """
 work=$1
 credentials=$work
