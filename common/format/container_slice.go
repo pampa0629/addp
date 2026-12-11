@@ -2,6 +2,7 @@ package format
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -13,17 +14,45 @@ var ErrContainerSourceChanged = errors.New("container source version changed")
 // GridSliceSelection selects one bounded XY grid with an explicit value mode. It is a temporary view
 // of a container variable, not a new data type, DataItem, task or artifact.
 type GridSliceSelection struct {
-	Variable string   `json:"variable"`
-	Axes     []string `json:"axes,omitempty"`    // Optional NetCDF row and column dimension names.
-	Strides  []int    `json:"strides,omitempty"` // Optional NetCDF globe row and column sampling strides.
-	Indices  []int64  `json:"indices"`
-	X        int64    `json:"x"`
-	Y        int64    `json:"y"`
-	Width    int      `json:"width"`
-	Height   int      `json:"height"`
+	Variable string            `json:"variable"`
+	Axes     []string          `json:"axes,omitempty"`    // Optional NetCDF row and column dimension names.
+	Strides  []int             `json:"strides,omitempty"` // Optional NetCDF globe row and column sampling strides.
+	Indices  []int64           `json:"indices"`
+	X        int64             `json:"x"`
+	Y        int64             `json:"y"`
+	Width    int               `json:"width"`
+	Height   int               `json:"height"`
+	Curtain  *GridSliceCurtain `json:"curtain,omitempty"`
+}
+
+// GridSliceCurtain selects a NetCDF mantle wall by original depth, latitude and longitude indices.
+type GridSliceCurtain struct {
+	DepthIndices []int64   `json:"depth_indices"`
+	Columns      [][]int64 `json:"columns"` // Source latitude/longitude index pairs in path order.
+}
+
+func (s GridSliceSelection) MarshalJSON() ([]byte, error) {
+	if s.Curtain != nil {
+		return json.Marshal(struct {
+			Variable string            `json:"variable"`
+			Curtain  *GridSliceCurtain `json:"curtain"`
+		}{s.Variable, s.Curtain})
+	}
+	type rectangle GridSliceSelection
+	return json.Marshal(rectangle(s))
+}
+
+func (s GridSliceSelection) Shape() (width, height int) {
+	if s.Curtain != nil {
+		return len(s.Curtain.Columns), len(s.Curtain.DepthIndices)
+	}
+	return s.Width, s.Height
 }
 
 func (s GridSliceSelection) Validate() error {
+	if s.Curtain != nil {
+		return s.validateCurtain()
+	}
 	if s.Variable == "" || len(s.Variable) > 1024 || len(s.Indices) > 6 || s.X < 0 || s.Y < 0 || s.Width < 1 || s.Height < 1 || s.Width > 128 || s.Height > 128 || s.Width*s.Height > 4096 {
 		return fmt.Errorf("invalid bounded grid slice selection")
 	}
@@ -36,6 +65,28 @@ func (s GridSliceSelection) Validate() error {
 	for _, i := range s.Indices {
 		if i < 0 {
 			return fmt.Errorf("negative grid slice index")
+		}
+	}
+	return nil
+}
+
+func (s GridSliceSelection) validateCurtain() error {
+	width, height := s.Shape()
+	if s.Variable == "" || len(s.Variable) > 1024 || width < 3 || width > 96 ||
+		height < 2 || height > 128 || width*height > 4096 || s.Axes != nil || s.Strides != nil ||
+		s.Indices != nil || s.X != 0 || s.Y != 0 || s.Width != 0 || s.Height != 0 {
+		return ErrGridSliceSelection
+	}
+	depths := make(map[int64]bool, height)
+	for _, index := range s.Curtain.DepthIndices {
+		if index < 0 || index >= 4096 || depths[index] {
+			return ErrGridSliceSelection
+		}
+		depths[index] = true
+	}
+	for _, column := range s.Curtain.Columns {
+		if len(column) != 2 || column[0] < 0 || column[0] >= 4096 || column[1] < 0 || column[1] >= 4096 {
+			return ErrGridSliceSelection
 		}
 	}
 	return nil

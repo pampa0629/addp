@@ -339,8 +339,12 @@ def inspect(access_plan):
 def read_slice(access_plan, source_version, selection):
     if not isinstance(source_version, str) or len(source_version) != 71 or not source_version.startswith("sha256:"):
         raise ValueError("NetCDF preview requires the scanned source version")
-    if not isinstance(selection, dict) or set(selection).difference({"axes", "strides"}) != {"variable", "indices", "x", "y", "width", "height"}:
-        raise SliceSelectionError("NetCDF slice requires exact variable, indices and window")
+    if not isinstance(selection, dict):
+        raise SliceSelectionError("NetCDF requires a slice selection")
+    curtain = "curtain" in selection
+    if (curtain and set(selection) != {"variable", "curtain"} or
+            not curtain and set(selection).difference({"axes", "strides"}) != {"variable", "indices", "x", "y", "width", "height"}):
+        raise SliceSelectionError("NetCDF slice requires an exact window or mantle curtain")
     with _source(access_plan, source_version) as (dataset, version, _):
         group, variables, _ = _catalog(dataset)
         matches = [v for v in variables if v["name"] == selection["variable"]]
@@ -351,6 +355,10 @@ def read_slice(access_plan, source_version, selection):
         description = _description(array)
         dimensions = array.GetDimensions()
         sizes = [d.GetSize() for d in dimensions]
+        if curtain:
+            _preview_profiles(group, variables)
+            values = _read_curtain(array, sizes, matches[0].get("preview", {}), selection["curtain"])
+            return _slice_result(selection, version, description, values)
         row, col = len(sizes) - 2, len(sizes) - 1
         if "axes" in selection:
             names = [dimension.GetFullName() for dimension in dimensions]
@@ -394,12 +402,49 @@ def read_slice(access_plan, source_version, selection):
         if values is None or values.size != width * height:
             raise ValueError("NetCDF returned an incomplete slice")
         values = np.moveaxis(values.reshape(counts), (row, col), (0, 1)).reshape(height, width)
-        mask = _valid_mask(values, description["attributes"])
-        return {"schema_version": SLICE_SCHEMA, "format": "netcdf", "source_version": version, "selection": selection,
-                "variable": description, "values": [[_numeric_text(v) for v in row] for row in values], "valid": mask.tolist(),
-                "value_mode": "raw_storage", "spatial": _spatial(group, array, dimensions, x, y, width, height)
-                if globe is None and (row, col) == (len(sizes) - 2, len(sizes) - 1) else None,
-                **({"globe": globe} if globe is not None else {})}
+        spatial = _spatial(group, array, dimensions, x, y, width, height) if globe is None and (row, col) == (len(sizes) - 2, len(sizes) - 1) else None
+        return _slice_result(selection, version, description, values, spatial, globe)
+
+
+def _read_curtain(array, sizes, profile, curtain):
+    if profile.get("view") != "mantle_sections" or not isinstance(curtain, dict) or set(curtain) != {"depth_indices", "columns"}:
+        raise SliceSelectionError("NetCDF curtain requires a verified mantle variable and exact coordinates")
+    layers, columns = curtain["depth_indices"], curtain["columns"]
+    if (not isinstance(layers, list) or not isinstance(columns, list) or not 2 <= len(layers) <= MAX_SIDE or
+            not 3 <= len(columns) <= 96 or len(layers) * len(columns) > MAX_CELLS):
+        raise SliceSelectionError("NetCDF curtain exceeds cell budget")
+    roles = profile["axis_roles"]
+    z, y, x = (roles.index(role) for role in ("depth", "latitude", "longitude"))
+    layers = [_integer(index, "curtain depth index", 0, sizes[z] - 1) for index in layers]
+    if len(set(layers)) != len(layers):
+        raise SliceSelectionError("NetCDF curtain depth indices must be distinct")
+    points = []
+    for pair in columns:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise SliceSelectionError("NetCDF curtain columns require latitude and longitude indices")
+        points.append((_integer(pair[0], "curtain latitude index", 0, sizes[y] - 1),
+                       _integer(pair[1], "curtain longitude index", 0, sizes[x] - 1)))
+
+    first_layer = min(layers)
+    offsets = np.asarray(layers) - first_layer
+    starts, counts = [0, 0, 0], [1, 1, 1]
+    starts[z], counts[z] = first_layer, max(layers) - first_layer + 1
+    profiles = {}
+    for latitude, longitude in dict.fromkeys(points):
+        starts[y], starts[x] = latitude, longitude
+        values = array.ReadAsArray(array_start_idx=starts, count=counts)
+        if values is None or values.size != counts[z]:
+            raise ValueError("NetCDF returned an incomplete curtain column")
+        profiles[(latitude, longitude)] = values.reshape(-1)[offsets]
+    return np.column_stack([profiles[point] for point in points])
+
+
+def _slice_result(selection, version, description, values, spatial=None, globe=None):
+    mask = _valid_mask(values, description["attributes"])
+    return {"schema_version": SLICE_SCHEMA, "format": "netcdf", "source_version": version, "selection": selection,
+            "variable": description, "values": [[_numeric_text(v) for v in row] for row in values], "valid": mask.tolist(),
+            "value_mode": "raw_storage", "spatial": spatial,
+            **({"globe": globe} if globe is not None else {})}
 
 
 def _spatial(group, array, dimensions, x, y, width, height):
