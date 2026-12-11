@@ -403,9 +403,10 @@ def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str,
     return scopes[0] == scopes[1]
 
 
-def release_changed_paths(changed_gate, repository: Path, base: str, head: str) -> list[str]:
+def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
+                          declared_inputs: tuple[str, ...] = ()) -> list[str]:
     files = changed_gate.changed_files_between(repository, base, head)
-    ignored = set(RELEASE_OTHER_CI_FILES) | changed_gate.REGISTRATION_ONLY_FILES | set(changed_gate.MODULE_README_GATES)
+    ignored = set(RELEASE_OTHER_CI_FILES) | changed_gate.backend_gate_exclusions(declared_inputs)
     for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
         if path in files and scoped_selector_unchanged(repository, base, head, path):
             ignored.add(path)
@@ -453,6 +454,7 @@ ENGINE_FIELD_LABEL = r"storageEngine\.[a-zA-Z][a-zA-Z0-9_]*"
 SHARED_ROUTE_ACCESS = "common-frontend/basic/src/authorization/consoleRouteAccess.js"
 ENGINE_APPROVAL_SOURCE = "common-frontend/basic/src/utils/engineApprovalInitialization.mjs"
 ENGINE_APPROVAL_PATHS = frozenset({ENGINE_APPROVAL_SOURCE, "common-frontend/basic/tests/engineApprovalInitialization.test.mjs"})
+RESOURCE_TREE_SOURCE = "common-frontend/basic/src/components/ResourceTreePicker.vue"
 ROUTE_RULE = r"(?:platform|tenant)\('[a-z0-9_.-]+'(?:, '[a-z0-9_.-]+')*\)"
 
 
@@ -605,6 +607,32 @@ def frontend_literal_consumers(
 
 
 @lru_cache(maxsize=32)
+def resource_tree_consumers(repository: Path, base: str, head: str) -> frozenset[str]:
+    markers = [
+        "ResourceTreePicker", "resource-tree-picker", "ResourceTreeSelect", "resource-tree-select",
+        "ExecutionParameterForm", "execution-parameter-form",
+    ]
+    known_shared_references = (
+        RESOURCE_TREE_SOURCE,
+        "common-frontend/basic/src/components/ResourceTreeSelect.vue",
+        "common-frontend/basic/src/components/ExecutionParameterForm.vue",
+        "common-frontend/basic/src/index.js",
+        "common-frontend/basic/src/types/resourceLocator.js",
+        "common-frontend/basic/src/utils/engineCatalogTree.mjs",
+        "common-frontend/basic/tests/",
+        "common-frontend/docs/",
+    )
+    consumers = set()
+    for revision in (base, head):
+        references = frontend_literal_consumers(repository, revision, markers, exclude=known_shared_references)
+        if references is None:
+            return frozenset()
+        consumers.update(references)
+    # Console's iframe tests mount module pages using the shared picker.
+    return frozenset(consumers | {"console"}) if consumers else frozenset()
+
+
+@lru_cache(maxsize=32)
 def added_authorization_route_consumers(repository: Path, base: str, head: str) -> frozenset[str]:
     snapshots = []
     for revision in (base, head):
@@ -709,10 +737,11 @@ def select_module(
         return True, "no parent revision is available"
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
-    files = (release_changed_paths(changed_gate, repository, base, head) if release_selection
+    files = (release_changed_paths(changed_gate, repository, base, head, inputs) if release_selection
              else changed_gate.changed_files_between(repository, base, head))
     if backend_selection and not release_selection:
-        files = [path for path in files if path not in changed_gate.REGISTRATION_ONLY_FILES]
+        excluded = changed_gate.backend_gate_exclusions(inputs)
+        files = [path for path in files if path not in excluded]
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES]
         if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, frontend=True):
@@ -729,11 +758,12 @@ def select_module(
     frontend_owners = frozenset()
     route_owners = frozenset()
     has_engine_approval = frontend and bool(ENGINE_APPROVAL_PATHS.intersection(files))
+    has_resource_tree = frontend and RESOURCE_TREE_SOURCE in files
     has_shared_frontend_catalogs = frontend and SHARED_FRONTEND_CATALOGS.issubset(files)
     has_shared_route = frontend and SHARED_ROUTE_ACCESS in files
     filters_backend_catalog = frontend or runtime_engine_messages is not None
     has_backend_catalog = filters_backend_catalog and any(path.startswith("common/middleware/i18n/locales/") for path in files)
-    if has_shared_frontend_catalogs or has_shared_route or has_engine_approval or has_backend_catalog:
+    if has_shared_frontend_catalogs or has_shared_route or has_engine_approval or has_resource_tree or has_backend_catalog:
         diff_base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
     if has_shared_frontend_catalogs:
         labels = added_connection_labels(repository, diff_base, head)
@@ -750,6 +780,11 @@ def select_module(
         if approval_owners:
             files = [path for path in files if path not in ENGINE_APPROVAL_PATHS]
             files.extend(f"{owner}/frontend/" for owner in sorted(approval_owners))
+    if has_resource_tree:
+        tree_owners = resource_tree_consumers(repository, diff_base, head)
+        if tree_owners:
+            files.remove(RESOURCE_TREE_SOURCE)
+            files.extend(f"{owner}/frontend/" for owner in sorted(tree_owners))
     if has_backend_catalog:
         files = [path for path in files if not only_adds_unrelated_engine_messages(
             repository, diff_base, head, path, runtime_engine_messages or (),

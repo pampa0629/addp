@@ -224,6 +224,8 @@ class ChangedGateTest(unittest.TestCase):
         for files in samples:
             self.assertTrue(MODULE.documentation_only(files))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
+        self.assertTrue(MODULE.documentation_only(["system/CLAUDE.md"]))
+        self.assertTrue(MODULE.documentation_only(["common-frontend/docs/components/资源定位与树组件.md"]))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md", *samples[0]]))
         for path in (
             "sample/backend/example.go", ".github/workflows/platform-ci.yml", "scripts/test/changed-gate_test.py",
@@ -280,6 +282,8 @@ class ChangedGateTest(unittest.TestCase):
         self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", "business/README.md"]))
         self.assertEqual(MODULE.affected_modules(self.repository, [source]),
                          MODULE.affected_modules(self.repository, ["business/README.md", source]))
+        self.assertEqual(MODULE.affected_modules(self.repository, [source]),
+                         MODULE.affected_modules(self.repository, ["system/CLAUDE.md", source]))
 
     def test_book_changes_run_only_the_book_gate_until_product_inputs_are_present(self):
         def git(*args):
