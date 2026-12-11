@@ -3673,6 +3673,26 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, stage := range []struct {
+		name    string
+		version int
+	}{
+		{"000338_netcdf_file_composition.up.sql", 338},
+		{"000339_platform_administrator_mode.up.sql", 339},
+	} {
+		_, through := migrationFilesBeforeAndThrough(t, stage.name)
+		if err := (&Runner{DSN: dsn, FS: through, Root: DefaultMigrationsRoot, RequireCompleteHistory: true}).Run(ctx); err != nil {
+			t.Fatalf("install migration %d: %v", stage.version, err)
+		}
+		var version, wmsPermissions int
+		var dirty bool
+		if err := db.QueryRow(`SELECT version, dirty, (
+			SELECT count(*) FROM system.permissions
+			WHERE permission_key IN ('service.map_access.update', 'system.service_map_access.execute')
+		) FROM system.schema_migrations`).Scan(&version, &dirty, &wmsPermissions); err != nil || version != stage.version || dirty || wmsPermissions != 0 {
+			t.Fatalf("migration %d: version=%d dirty=%v WMS permissions=%d err=%v", stage.version, version, dirty, wmsPermissions, err)
+		}
+	}
 	previous, _ := migrationFilesBeforeAndThrough(t, catalog.Names[len(catalog.Names)-1])
 	if err := (&Runner{DSN: dsn, FS: previous, Root: DefaultMigrationsRoot}).Run(ctx); err != nil {
 		t.Fatalf("install previous release: %v", err)

@@ -144,6 +144,13 @@ def platform_database_options():
     }
 
 
+def platform_admin_mode():
+    value = os.environ.get("ADDP_PLATFORM_ADMIN_MODE") or "standard"
+    if value not in ("standard", "simple"):
+        raise ValueError("ADDP_PLATFORM_ADMIN_MODE must be standard or simple")
+    return value
+
+
 def product_objects(module, images, node, arch):
     name = NAMES[module]
     env = {**platform_database_options(), "ENV": "production", "GIN_MODE": "release", "SYSTEM_URL": "http://system-backend:8180",
@@ -154,7 +161,7 @@ def product_objects(module, images, node, arch):
         env.update(REDIS_HOST="redis", REDIS_PORT=6379)
         credentials.append("redis")
     if module == "system":
-        env.update(PUBLIC_API_URL=ORIGIN, CONSOLE_URL=ORIGIN, ALLOWED_ORIGINS=ORIGIN,
+        env.update(ADDP_PLATFORM_ADMIN_MODE=platform_admin_mode(), PUBLIC_API_URL=ORIGIN, CONSOLE_URL=ORIGIN, ALLOWED_ORIGINS=ORIGIN,
                    CATALOG_URL="http://catalog-backend:8192", MINIO_ENDPOINT="minio:9000",
                    MINIO_ROOT_USER="minioadmin", ADDP_OBSERVABILITY_LOGS_ENABLED="false",
                    ADDP_OBSERVABILITY_METRICS_ENABLED="false")
@@ -242,6 +249,7 @@ class Cluster:
 
 
 def install(args):
+    platform_admin_mode()
     arm = read_bundle(args.arm64, "arm64")
     amd = read_bundle(args.amd64, "amd64")
     if arm["commit"] != amd["commit"]:
@@ -297,7 +305,7 @@ def bootstrap(args):
     values = read_private(args.credentials)["runtime"]
     binary = args.bundle / "addp-iam-bootstrap"
     env = {**os.environ, **platform_database_options(), **{k: values[k] for k in (*KEYS, "POSTGRES_PASSWORD")},
-           "ENV": "production", "POSTGRES_HOST": "127.0.0.1", "POSTGRES_PORT": str(args.postgres_port),
+           "ENV": "production", "ADDP_PLATFORM_ADMIN_MODE": platform_admin_mode(), "POSTGRES_HOST": "127.0.0.1", "POSTGRES_PORT": str(args.postgres_port),
            "POSTGRES_DB": "addp", "POSTGRES_USER": "addp"}
     command = [str(binary.resolve()), args.phase]
     if args.phase == "apply":

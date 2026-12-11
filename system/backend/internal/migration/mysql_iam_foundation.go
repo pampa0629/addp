@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 40
+const mysqlIAMFoundationVersion int64 = 41
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -194,6 +194,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			return err
 		}
 		var triggers []string
+		var retiredAdministratorModeTriggers []string
 		for _, migration := range migrations {
 			ddl, err := mysqlIAMFoundationSQL.ReadFile(directory + "/" + migration.Name())
 			if err != nil {
@@ -211,6 +212,10 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				statement = strings.ReplaceAll(statement, "FOR SHARE", "LOCK IN SHARE MODE")
 			}
 			if strings.HasPrefix(statement, "CREATE TRIGGER ") {
+				if owner == mysqlIAMFoundationOwner && isRetiredAdministratorModeTrigger(migration.Name()) {
+					retiredAdministratorModeTriggers = append(retiredAdministratorModeTriggers, statement)
+					continue
+				}
 				triggers = append(triggers, statement)
 				continue
 			}
@@ -224,6 +229,12 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					return err
 				}
 			}
+		}
+		if owner == mysqlIAMFoundationOwner {
+			if err := installMySQLAdministratorMode(conn, triggers, retiredAdministratorModeTriggers); err != nil {
+				return err
+			}
+			return nil
 		}
 		if owner == mysqlEngineCatalogOwner && !conn.Migrator().HasColumn("engines", "runtime_registrar") {
 			if err := conn.Exec("ALTER TABLE engines ADD COLUMN runtime_registrar VARCHAR(96)").Error; err != nil {

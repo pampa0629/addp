@@ -487,6 +487,9 @@ func resolveDelegationSourceAccessTokenSnapshot(
 		}
 		return nil, err
 	}
+	if snapshot.simplePlatformAdministrator {
+		return nil, withCredentialRecord(invalidCredential(CredentialInvalidUnsupportedTokenType), snapshot, "access_token")
+	}
 	if err := validateDelegationSourceAccessTokenSnapshot(snapshot); err != nil {
 		return nil, withCredentialRecord(err, snapshot, "access_token")
 	}
@@ -723,7 +726,7 @@ func validateSessionCredentialSnapshot(snapshot *SessionCredentialAuthSnapshot) 
 	switch snapshot.FamilyContextType {
 	case ContextTypePlatform:
 		if snapshot.FamilyTenantMembershipID != nil || snapshot.TenantMembershipID != nil ||
-			!validPlatformContextAssurance(snapshot.PrincipalType, snapshot.FamilyAssuranceLevel) {
+			(!snapshot.simplePlatformAdministrator && !validPlatformContextAssurance(snapshot.PrincipalType, snapshot.FamilyAssuranceLevel)) {
 			return invalidCredentialContext(snapshot, "platform_context_invalid")
 		}
 	case ContextTypeTenant:

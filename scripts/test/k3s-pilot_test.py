@@ -66,6 +66,15 @@ class PilotTest(unittest.TestCase):
             self.assertEqual(fields["SERVICE_HOST"]["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
             self.assertEqual(fields["ADDP_RUNTIME_LOG_ROOT"]["value"], container["volumeMounts"][0]["mountPath"])
 
+    def test_system_workload_validates_platform_administrator_mode(self):
+        with patch.dict("os.environ", {"ADDP_PLATFORM_ADMIN_MODE": "simple"}):
+            _, system = pilot.product_objects("system", bundle("arm64")["images"], "arm", "arm64")
+        env = system["spec"]["template"]["spec"]["containers"][0]["env"]
+        self.assertIn({"name": "ADDP_PLATFORM_ADMIN_MODE", "value": "simple"}, env)
+        with patch.dict("os.environ", {"ADDP_PLATFORM_ADMIN_MODE": "invalid"}):
+            with self.assertRaisesRegex(ValueError, "ADDP_PLATFORM_ADMIN_MODE"):
+                pilot.product_objects("system", bundle("arm64")["images"], "arm", "arm64")
+
     def test_catalog_discovery_port_and_process_recovery(self):
         endpoint, deployment = pilot.product_objects("catalog", bundle("amd64")["images"], "intel", "amd64")
         port, = endpoint["spec"]["ports"]

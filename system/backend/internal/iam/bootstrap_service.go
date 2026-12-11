@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +62,7 @@ type BootstrapService struct {
 	repository      *Repository
 	identityService *IdentityService
 	cipher          *MFACredentialCipher
+	adminMode       PlatformAdministratorMode
 	secretTTL       time.Duration
 	generate        OpaqueTokenGenerator
 	now             func() time.Time
@@ -95,6 +97,10 @@ func NewBootstrapService(
 	}, nil
 }
 
+func (s *BootstrapService) SetPlatformAdministratorMode(mode PlatformAdministratorMode) {
+	s.adminMode = mode
+}
+
 func (s *BootstrapService) Prepare(ctx context.Context) (string, time.Time, error) {
 	if s == nil || s.repository == nil {
 		return "", time.Time{}, fmt.Errorf("%w: bootstrap service is required", commonapi.ErrBadRequest)
@@ -124,7 +130,8 @@ func (s *BootstrapService) Prepare(ctx context.Context) (string, time.Time, erro
 		}
 		if err := tx.CreateIAMBootstrapState(ctx, &IAMBootstrapState{
 			Singleton: true, Status: IAMBootstrapStatusPrepared, SecretHash: &secretHash,
-			PreparedAt: now, ExpiresAt: expiresAt,
+			AdministratorMode: s.adminMode.effective(),
+			PreparedAt:        now, ExpiresAt: expiresAt,
 		}); err != nil {
 			return err
 		}
@@ -132,7 +139,7 @@ func (s *BootstrapService) Prepare(ctx context.Context) (string, time.Time, erro
 			EventName: "iam.bootstrap.prepared", Result: AuditResultSucceeded,
 			RiskLevel: AuditRiskCritical, ModuleName: "system",
 			EntityType: "iam_bootstrap", EntityID: "singleton",
-			Details: map[string]any{"expires_at": expiresAt},
+			Details: map[string]any{"expires_at": expiresAt, "administrator_mode": s.adminMode.effective()},
 		})
 	})
 	if err != nil {
@@ -157,7 +164,7 @@ func (s *BootstrapService) Apply(ctx context.Context, input BootstrapApplyInput)
 		if err != nil {
 			return hideBootstrapStateError(err)
 		}
-		if state.Status != IAMBootstrapStatusPrepared || state.SecretHash == nil || !state.ExpiresAt.After(now) ||
+		if state.AdministratorMode != s.adminMode.effective() || state.Status != IAMBootstrapStatusPrepared || state.SecretHash == nil || !state.ExpiresAt.After(now) ||
 			subtle.ConstantTimeCompare([]byte(*state.SecretHash), []byte(providedHash)) != 1 {
 			return commonapi.ErrUnauthorized
 		}
@@ -186,16 +193,20 @@ func (s *BootstrapService) Apply(ctx context.Context, input BootstrapApplyInput)
 			if err != nil {
 				return err
 			}
-			ciphertext, nonce, keyVersion, err := s.cipher.EncryptTOTPSecret(created.PrincipalID, administrator.TOTPSecret)
-			if err != nil {
-				return err
-			}
-			if err := tx.CreateMFACredential(ctx, &MFACredential{
-				UserID: created.PrincipalID, Method: "totp", Status: MFACredentialStatusActive,
-				SecretCiphertext: ciphertext, SecretNonce: nonce, KeyVersion: keyVersion,
-				LastAcceptedCounter: &administrator.lastAcceptedCounter,
-			}); err != nil {
-				return err
+			method := "password"
+			if s.adminMode.effective() == PlatformAdministratorModeStandard {
+				method = "totp"
+				ciphertext, nonce, keyVersion, err := s.cipher.EncryptTOTPSecret(created.PrincipalID, administrator.TOTPSecret)
+				if err != nil {
+					return err
+				}
+				if err := tx.CreateMFACredential(ctx, &MFACredential{
+					UserID: created.PrincipalID, Method: "totp", Status: MFACredentialStatusActive,
+					SecretCiphertext: ciphertext, SecretNonce: nonce, KeyVersion: keyVersion,
+					LastAcceptedCounter: &administrator.lastAcceptedCounter,
+				}); err != nil {
+					return err
+				}
 			}
 			assignmentID, err := tx.CreateBootstrapRoleAssignment(
 				ctx, created.PrincipalID, administrator.RoleKey,
@@ -211,7 +222,7 @@ func (s *BootstrapService) Apply(ctx context.Context, input BootstrapApplyInput)
 				EntityType: "principal", EntityID: strconv.FormatInt(created.PrincipalID, 10),
 				Details: map[string]any{
 					"role_key": administrator.RoleKey, "role_assignment_id": assignmentID,
-					"authentication_method": "totp",
+					"authentication_method": method,
 				},
 			}); err != nil {
 				return err
@@ -242,8 +253,9 @@ type preparedBootstrapAdministrator struct {
 func (s *BootstrapService) prepareAdministratorInputs(
 	administrators []BootstrapAdministratorInput,
 ) ([]preparedBootstrapAdministrator, error) {
-	if len(administrators) != len(bootstrapRoleOrder) {
-		return nil, fmt.Errorf("%w: bootstrap requires exactly three administrators", commonapi.ErrBadRequest)
+	roles := s.adminMode.BootstrapRoles()
+	if len(administrators) != len(roles) {
+		return nil, fmt.Errorf("%w: bootstrap requires exactly %d administrators", commonapi.ErrBadRequest, len(roles))
 	}
 	now := s.now().UTC()
 	byRole := make(map[string]BootstrapAdministratorInput, len(administrators))
@@ -251,7 +263,7 @@ func (s *BootstrapService) prepareAdministratorInputs(
 	usernames := make(map[string]struct{}, len(administrators))
 	passwords := make(map[string]struct{}, len(administrators))
 	for _, administrator := range administrators {
-		if _, exists := byRole[administrator.RoleKey]; exists || !isBootstrapRole(administrator.RoleKey) {
+		if _, exists := byRole[administrator.RoleKey]; exists || !slices.Contains(roles, administrator.RoleKey) {
 			return nil, fmt.Errorf("%w: invalid or duplicate bootstrap role", commonapi.ErrBadRequest)
 		}
 		normalizedUsername, err := NormalizeUsername(administrator.Username)
@@ -270,9 +282,14 @@ func (s *BootstrapService) prepareAdministratorInputs(
 		if _, exists := passwords[administrator.Password]; exists {
 			return nil, fmt.Errorf("%w: bootstrap passwords must be distinct", commonapi.ErrBadRequest)
 		}
-		lastAcceptedCounter, err := validateBootstrapTOTPProofs(administrator.TOTPSecret, administrator.TOTPProofs, now)
-		if err != nil {
-			return nil, err
+		var lastAcceptedCounter int64
+		if s.adminMode.effective() == PlatformAdministratorModeStandard {
+			lastAcceptedCounter, err = validateBootstrapTOTPProofs(administrator.TOTPSecret, administrator.TOTPProofs, now)
+			if err != nil {
+				return nil, err
+			}
+		} else if administrator.TOTPSecret != "" || len(administrator.TOTPProofs) != 0 {
+			return nil, fmt.Errorf("%w: simple bootstrap accepts only a password", commonapi.ErrBadRequest)
 		}
 		administrator.Username = strings.TrimSpace(administrator.Username)
 		administrator.DisplayName = strings.TrimSpace(administrator.DisplayName)
@@ -283,8 +300,8 @@ func (s *BootstrapService) prepareAdministratorInputs(
 		usernames[normalizedUsername] = struct{}{}
 		passwords[administrator.Password] = struct{}{}
 	}
-	result := make([]preparedBootstrapAdministrator, 0, len(bootstrapRoleOrder))
-	for _, roleKey := range bootstrapRoleOrder {
+	result := make([]preparedBootstrapAdministrator, 0, len(roles))
+	for _, roleKey := range roles {
 		administrator, exists := byRole[roleKey]
 		if !exists {
 			return nil, fmt.Errorf("%w: missing bootstrap role %s", commonapi.ErrBadRequest, roleKey)

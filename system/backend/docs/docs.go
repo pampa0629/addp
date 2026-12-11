@@ -7543,6 +7543,7 @@ const docTemplate = `{
         },
         "/login": {
             "post": {
+                "description": "简化模式的唯一平台管理员可用密码建立 AAL1 浏览器会话。 | A simple-mode platform administrator can establish a first-party AAL1 browser session using a password.",
                 "consumes": [
                     "application/json"
                 ],

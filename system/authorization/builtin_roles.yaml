@@ -1,5 +1,5 @@
 schema_version: addp.builtin_roles/v1
-manifest_version: 164
+manifest_version: 165
 roles:
   - key: platform.agent_runtime
     role_type: platform_builtin
@@ -274,6 +274,101 @@ roles:
       - iam.api_consumer_runtime.read
       - platform.tenant.read
       - system.runtime_registry.update
+  - key: platform.simple_administrator
+    role_type: platform_builtin
+    name_i18n_key: roles.platform.simple_administrator.name
+    description_i18n_key: roles.platform.simple_administrator.description
+    allowed_scope_types: [platform]
+    allowed_principal_types: [user]
+    permissions:
+      - agent.configuration.read
+      - agent.configuration.update
+      - audit.event.read
+      - copilot.configuration.read
+      - copilot.configuration.update
+      - develop.configuration.read
+      - develop.configuration.update
+      - iam.local_account.reset
+      - iam.mfa_credential.reset
+      - iam.security_policy.read
+      - iam.security_policy.update
+      - iam.user.create
+      - iam.user.reactivate
+      - iam.user.read
+      - iam.user.suspend
+      - iam.user.update
+      - inference.deployment.create
+      - inference.deployment.delete
+      - inference.deployment.execute
+      - inference.deployment.read
+      - inference.deployment.update
+      - inference.profile.create
+      - inference.profile.read
+      - inference.profile.update
+      - inference.provider.create
+      - inference.provider.delete
+      - inference.provider.read
+      - inference.provider.update
+      - inference.provider_credential.update
+      - manager.configuration.read
+      - manager.configuration.update
+      - monitor.configuration.read
+      - monitor.configuration.update
+      - monitor.http_observation.read
+      - monitor.log_pipeline.read
+      - monitor.log_pipeline.update
+      - monitor.monitoring_target.create
+      - monitor.monitoring_target.delete
+      - monitor.monitoring_target.read
+      - monitor.monitoring_target.update
+      - monitor.platform_alert.read
+      - monitor.platform_alert.update
+      - monitor.platform_alert_notification.read
+      - monitor.platform_alert_notification.update
+      - monitor.platform_http_rule.create
+      - monitor.platform_http_rule.delete
+      - monitor.platform_http_rule.read
+      - monitor.platform_http_rule.update
+      - monitor.platform_resource_rule.create
+      - monitor.platform_resource_rule.delete
+      - monitor.platform_resource_rule.read
+      - monitor.platform_resource_rule.update
+      - monitor.platform_service_availability_rule.create
+      - monitor.platform_service_availability_rule.delete
+      - monitor.platform_service_availability_rule.read
+      - monitor.platform_service_availability_rule.update
+      - monitor.resource_observation.read
+      - monitor.trace.read
+      - ontology.platform_definition.read
+      - platform.engine_deployment.create
+      - platform.engine_deployment.read
+      - platform.engine_deployment.update
+      - platform.host_node.create
+      - platform.host_node.read
+      - platform.host_node.update
+      - platform.module.read
+      - platform.module.update
+      - platform.module_log.read
+      - platform.tenant.close
+      - platform.tenant.create
+      - platform.tenant.initialize
+      - platform.tenant.read
+      - platform.tenant.restore
+      - platform.tenant.suspend
+      - platform.tenant.update
+      - service.configuration.read
+      - service.configuration.update
+      - standard.unit.create
+      - standard.unit.delete
+      - standard.unit.read
+      - standard.unit.update
+      - system.engine_raster_policy.read
+      - system.engine_raster_policy.update
+      - system.format_release.update
+      - system.infra_configuration.read
+      - system.infra_configuration.update
+      - transfer.configuration.read
+      - transfer.configuration.update
   - key: platform.spark_runtime
     role_type: platform_builtin
     name_i18n_key: roles.platform.spark_runtime.name

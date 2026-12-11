@@ -797,15 +797,42 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('system.format_release.update','system.format_activation.update')").Row().Scan(&pluginPermissions); err != nil || pluginPermissions != 0 {
 		t.Fatalf("revision 38 contains %d format plugin permissions: %v", pluginPermissions, err)
 	}
-	t.Run("revision 38 to 39 installs format plugin permissions", func(t *testing.T) {
-		if err := MigrateMySQLIAMFoundation(db); err != nil {
+	t.Run("revision 38 to 40 preserves the format and administrator releases", func(t *testing.T) {
+		if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 40, "mysql_iam", installMySQLIAMCatalogThrough40); err != nil {
 			t.Fatal(err)
+		}
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 40); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('system.format_release.update','system.format_activation.update')").Row().Scan(&pluginPermissions); err != nil || pluginPermissions != 2 {
+			t.Fatalf("revision 40 contains %d format plugin permissions: %v", pluginPermissions, err)
+		}
+		var count int
+		if err := db.Raw("SELECT count(*) FROM roles WHERE tenant_id IS NULL AND role_key = 'platform.simple_administrator'").Row().Scan(&count); err != nil || count != 1 {
+			t.Fatalf("revision 40 administrator roles=%d err=%v", count, err)
+		}
+		if err := db.Raw("SELECT count(*) FROM permissions WHERE permission_key IN ('service.map_access.update', 'system.service_map_access.execute')").Row().Scan(&count); err != nil || count != 0 {
+			t.Fatalf("revision 40 unexpectedly has WMS access permissions=%d err=%v", count, err)
+		}
+	})
+	t.Run("revision 40 to 41 installs exactly the new WMS bindings", func(t *testing.T) {
+		// Retry is expected to preserve the installed bindings.
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := RequireMySQLIAMFoundation(db); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('system.format_release.update','system.format_activation.update')").Row().Scan(&pluginPermissions); err != nil || pluginPermissions != 2 {
-			t.Fatalf("revision 39 contains %d format plugin permissions: %v", pluginPermissions, err)
+		var count int
+		if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp
+			JOIN roles r ON r.id = rp.role_id AND r.tenant_id IS NULL
+			JOIN permissions p ON p.id = rp.permission_id
+			WHERE p.status='active' AND NOT p.delegable AND p.allowed_scope_types=JSON_ARRAY('tenant')
+			  AND ((r.role_key='tenant.service_publisher' AND p.permission_key='service.map_access.update')
+			       OR (r.role_key='tenant.service_runtime' AND p.permission_key='system.service_map_access.execute'))`).Row().Scan(&count); err != nil || count != 2 {
+			t.Fatalf("revision 41 WMS access bindings=%d err=%v", count, err)
 		}
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {
