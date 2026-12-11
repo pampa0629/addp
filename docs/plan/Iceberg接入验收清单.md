@@ -5,7 +5,7 @@
 | 现场情况 | 处理方式 | 验收证据 |
 | --- | --- | --- |
 | 现场还没有 Catalog | 可以部署仓库内的 Business 参考实例，再到 System 登记 REST 地址和 warehouse。已有兼容实例可直接登记 | 隔离 Apache Polaris、PostgreSQL 和 MinIO 已验证创建表、重启后再次读取 |
-| 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | MinIO 和 RustFS 均通过逻辑表读取与撤权的完整部署联验。RustFS 另有[单表临时凭据隔离验证](#rustfs-单表临时凭据)。S3 尚待实机联验，NFS 直接作为 Iceberg warehouse 未接入 |
+| 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | MinIO 和 RustFS 均通过逻辑表读取与撤权的完整部署联验。RustFS 另有[单表临时凭据隔离验证](#rustfs-单表临时凭据)。AWS S3 尚待[隔离环境准入](#aws-s3-准入核查)，NFS 直接作为 Iceberg warehouse 未接入 |
 | 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描。Hosted 实测两个独立文件和一个分区表共登记三个 DataItem |
 | warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
 | 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
@@ -32,6 +32,15 @@
 
 已确认产品内容读取的服务间委托。由 System 在每次 Manager 分页或 Develop 执行时核实当前 Grant、表 UUID 和版本，将 Polaris 的临时凭据仅交给此次受信任的计算运行时。验收覆盖撤权后的下一页、同名新表、快照过期，以及浏览器和用户代码无法取得凭据。
 
+### AWS S3 准入核查
+
+2026-12-11 核对仓库主线 `2ade36ea4` 和当前可用环境。本机未发现 AWS 凭据配置，可见的 GitHub 仓库及 Environment 配置未发现这次 AWS S3 联验的角色或 warehouse 登记。现有 Iceberg Hosted 入口只提供 MinIO 和 RustFS 两套夹具。AWS S3 的凭据签发、Meta 扫描、System 授权和 Manager 预览撤权均待实测。
+
+**Polaris 签发条件。** Polaris 1.9.1 支持使用服务身份调用 AWS STS，承担 Catalog 对应的 IAM 角色，再按表路径和 Catalog 权限签发短时会话。现场需准备隔离的 AWS S3 通用桶及专用前缀，配置所在区域及角色信任。使用 External ID 时，IAM 信任条件须与 Catalog 配置一致。ADDP 使用只具备目标表读取权的 Catalog 身份，核验签发回执声明的前缀等于目标表位置，有效期最长一小时。准入时用同一份签发凭据读取已知存在的目标对象和相邻表对象，并探测目标表内的写入。预期本表可读，相邻表读取和本表写入均返回 HTTP 403。证据只记范围、有效期和响应状态。[Polaris AWS S3 配置](https://polaris.apache.org/releases/1.9.1/configuration/configuring-polaris-for-production/configuring-aws-s3-cloud-storage-specific/) · [凭据签发参考](https://polaris.apache.org/releases/1.9.1/vended-credentials/)
+
+**S3 Engine 连接边界。** 现有连接测试即使已指定桶也会调用 `ListBuckets`，在 AWS 上需要账号级 `s3:ListAllMyBuckets`。通用 S3 Engine 客户端当前只接收 Access Key 和 Secret Key，未传入 STS session token。Iceberg 内容读取由 System 向 Catalog 换取临时凭据，实际读取使用带 session token 的运行时链路。准备仅限指定桶的 AWS 测试身份时，应核对 Engine 的正式登记与连接测试能否在该权限内完成。[AWS ListBuckets 权限](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBuckets.html)
+
+**业务取证。** 准入后，先由 Meta 扫描登记表，记录同一 DataItem ID、指纹和 Iceberg 表 UUID。System 对该项为普通用户签发精确 `read` Grant。该用户经 Console 和 Gateway 在 Manager 取得首屏及下一页游标。管理员撤销同一 Grant 后，普通用户在原会话中沿用原游标请求下一页，确认 HTTP 403 且无数据。保留扫描、Grant、预览、撤销及清理回执。
 
 ### RustFS 单表临时凭据
 
