@@ -81,6 +81,7 @@ jobs:
       meta: ${{ steps.meta.outputs.run }}
       model: ${{ steps.model.outputs.run }}
       monitor: ${{ steps.monitor.outputs.run }}
+      monitor_redis_source: ${{ steps.monitor_redis_source.outputs.run }}
       monitor_metrics: ${{ steps.monitor_metrics_matrix.outputs.run }}
       monitor_metrics_cases: ${{ steps.monitor_metrics_matrix.outputs.cases }}
       orchestrator: ${{ steps.orchestrator.outputs.run }}
@@ -596,6 +597,16 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-traces
+
+      - name: Select Monitor Redis observation inputs
+        id: monitor_redis_source
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-redis-source --t2-execution-inputs
 
       - name: Select Apache Kafka CDC and dead letters
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -2137,7 +2148,7 @@ jobs:
   monitor-redis-source:
     name: Monitor Redis fixed observation contracts (Redis 7.2.13)
     needs: selection
-    if: needs.selection.outputs.monitor == 'true' || needs.selection.outputs.business == 'true'
+    if: needs.selection.outputs.monitor_redis_source == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
