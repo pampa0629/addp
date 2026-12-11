@@ -54,7 +54,7 @@ CSV 使用原结果有序列名构造同名字段投影，`unknown` 表示“不
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| `GET /engines`、`GET /engines/{id}/sample-query` | 发现真实查询 Engine，为可选 `locator` 生成真实模板 |
+| `GET /engines`、`GET /engines/{id}/sample-query` | 发现真实查询 Engine，为必填 `locator` 指定的数据项生成真实模板 |
 | `POST /executions` | 提交即时查询，请求使用 `dev_type=query`；统一 execution 使用 `task_type=query`、`source_task_id=null` |
 | `GET /executions/{execution_id}/result` | 工作台轮询当次结果，并按当前身份、保护与有效期复核 |
 | `GET /executions/{execution_id}` | 本人历史专业详情，持久预览采用默认保护 |

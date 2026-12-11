@@ -607,12 +607,10 @@ func (s *SQLEngineService) GenerateAuthorizedSampleQuery(
 	engineID uint,
 	locator *resourcetree.ResourceLocator,
 ) (string, string, error) {
-	var selectedPath *plugin.EngineCatalogPath
-	if locator != nil {
-		if locator.EngineID != engineID {
-			return "", "", fmt.Errorf("%w: 引擎 ID 不匹配", ErrSampleQueryResourceInvalid)
-		}
+	if locator.EngineID != engineID {
+		return "", "", fmt.Errorf("%w: 引擎 ID 不匹配", ErrSampleQueryResourceInvalid)
 	}
+
 	authorization, err := s.IssueReadExecutionAuthorization(
 		ctx, tenantID, userAccessToken, executionID, []uint{engineID}, 10,
 	)
@@ -623,20 +621,15 @@ func (s *SQLEngineService) GenerateAuthorizedSampleQuery(
 	if err != nil {
 		return "", "", err
 	}
-	if locator != nil {
-		model, modelErr := dbbridge.EngineCatalogModel(engine.EngineType)
-		if modelErr != nil {
-			return "", "", fmt.Errorf("%w: %v", ErrSampleQueryResourceInvalid, modelErr)
-		}
-		path, pathErr := resourcetree.EngineCatalogPathFromLocator(model, locator)
-		if pathErr != nil || len(path.Segments) < 2 {
-			if pathErr == nil {
-				pathErr = fmt.Errorf("资源不是可查询数据项")
-			}
-			return "", "", fmt.Errorf("%w: %v", ErrSampleQueryResourceInvalid, pathErr)
-		}
-		selectedPath = &path
+	model, err := dbbridge.EngineCatalogModel(engine.EngineType)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrSampleQueryResourceInvalid, err)
 	}
+	selectedPath, err := resourcetree.EngineCatalogPathFromLocator(model, locator)
+	if err != nil || len(selectedPath.Segments) < 2 {
+		return "", "", fmt.Errorf("%w: 资源不是可查询数据项", ErrSampleQueryResourceInvalid)
+	}
+
 	if s.protectionGate == nil {
 		return "", "", protection.ErrRequired
 	}
@@ -645,20 +638,9 @@ func (s *SQLEngineService) GenerateAuthorizedSampleQuery(
 		return "", "", err
 	}
 	if _, guarded := enginePlugin.(plugin.GuardedQueryReadSessionProvider); guarded {
-		return s.generateGuardedExecutableSampleQuery(ctx, tenantID, userAccessToken, executionID, engine, enginePlugin, authorization, selectedPath)
+		return s.generateGuardedExecutableSampleQuery(ctx, tenantID, userAccessToken, executionID, engine, enginePlugin, authorization, &selectedPath)
 	}
-	if selectedPath != nil {
-		return s.generateProtectedExecutableSampleQuery(ctx, tenantID, engine, enginePlugin, selectedPath)
-	}
-	endProtection, err := s.protectionGate.BeginUnresolvedRead(ctx, tenantID)
-	if err != nil {
-		return "", "", err
-	}
-	defer endProtection()
-	return dbbridge.GenerateExecutableSampleQuery(ctx, engine, "", dbbridge.ExecutableSampleQueryOptions{
-		QueryLimit:      10,
-		ValidationLimit: 10,
-	})
+	return s.generateProtectedExecutableSampleQuery(ctx, tenantID, engine, enginePlugin, &selectedPath)
 }
 
 func (s *SQLEngineService) generateProtectedExecutableSampleQuery(

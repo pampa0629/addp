@@ -8,12 +8,12 @@ import { toQueryDevTaskPayload } from '@/utils/queryTaskPayload.mjs'
 /**
  * 为所选数据资源获取查询模板
  * @param {number} engineId - 引擎ID
- * @param {string} locator - 可选标准资源定位符
+ * @param {string} locator - 所选数据项的标准资源定位符
  * @returns {{ query: string, language: string }}
  */
-export const getSampleQuery = (engineId, locator = '') => {
+export const getSampleQuery = (engineId, locator) => {
   return client.get(`/develop/engines/${engineId}/sample-query`, {
-    params: locator ? { locator } : undefined
+    params: { locator }
   })
 }
 
