@@ -12,7 +12,7 @@ import (
 )
 
 const oceanBaseTenantAdministrationOwner = "system_tenant_administration"
-const oceanBaseTenantAdministrationVersion = 3
+const oceanBaseTenantAdministrationVersion = 4
 
 var oceanBaseTenantAdministrationProtectedTables = map[string]string{
 	"iam_tenant_administration_guard": "tenant_id",
