@@ -1480,8 +1480,8 @@
       ]
     },
     {
-      "id": "table.preview_open",
-      "name": "table.preview_open",
+      "id": "table.preview_open_read_only",
+      "name": "table.preview_open_read_only",
       "display_name": "准备 SuperMap 数据集预览",
       "engine_type": "supermap_workflow",
       "category": "内部表传输",

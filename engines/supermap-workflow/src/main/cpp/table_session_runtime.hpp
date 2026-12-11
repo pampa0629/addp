@@ -9,7 +9,7 @@ namespace addp::supermap {
 
 class TableSessionRuntime final {
  public:
-  TableSessionRuntime();
+  explicit TableSessionRuntime(bool preview_worker = false);
   ~TableSessionRuntime();
 
   TableSessionRuntime(const TableSessionRuntime&) = delete;

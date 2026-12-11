@@ -1,4 +1,5 @@
 #include "table_session_runtime.hpp"
+#include "sdx_preview_worker.hpp"
 
 #include "resource_host.hpp"
 #include "supermap_runtime.hpp"
@@ -14,6 +15,7 @@
 #include "Toolkit/UGErrorObj.h"
 #include "Projection/UGPrjToolkits.h"
 
+#include <random>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -585,7 +587,7 @@ OpenedTable open_table(const TableConnection& connection, bool read_only) {
   return {std::move(context), std::move(datasource), std::move(dataset)};
 }
 
-std::string next_session_id(const char* prefix) {
+std::string next_session_id(const std::string& prefix) {
   static std::atomic<unsigned long long> counter {0};
   return std::string(prefix) + "-" + std::to_string(++counter);
 }
@@ -626,12 +628,22 @@ Json dataset_bounds(const UGC::UGDatasetVectorPtr& dataset) {
 
 class TableSessionRuntime::Impl final {
  public:
+  explicit Impl(bool preview_worker) : preview_worker_(preview_worker) {
+    if (preview_worker_) {
+      std::random_device random;
+      preview_session_prefix_ = "preview-" + std::to_string(random()) + "-" + std::to_string(random());
+    }
+  }
+
   Json invoke(const std::string& operator_id, const Json& params) {
+    if (preview_worker_ != is_sdx_preview_call(operator_id, params)) {
+      throw std::invalid_argument("operator does not match the SDX preview process");
+    }
     if (operator_id == "table.delete") {
       return delete_table(params);
     }
-    if (operator_id == "table.read_open" || operator_id == "table.preview_open") {
-      return read_open(params, operator_id == "table.preview_open");
+    if (operator_id == "table.read_open" || operator_id == sdx_preview_open) {
+      return read_open(params, operator_id == sdx_preview_open);
     }
     if (operator_id == "table.read_batch") {
       return read_batch(params);
@@ -810,7 +822,7 @@ class TableSessionRuntime::Impl final {
       open_cursor(session, filter);
     }
 
-    const std::string session_id = next_session_id("read");
+    const std::string session_id = next_session_id(preview ? preview_session_prefix_ : "read");
     const Json fields = session.exported_fields;
     const Json spatial = session.spatial;
     const Json row_count = session.deferred_query ? Json(nullptr) : Json(session.recordset == nullptr ? 0 : session.recordset->GetRecordCount());
@@ -1169,11 +1181,14 @@ class TableSessionRuntime::Impl final {
     return found->second;
   }
 
+  const bool preview_worker_;
+  std::string preview_session_prefix_;
   std::unordered_map<std::string, ReadSession> read_sessions_;
   std::unordered_map<std::string, WriteSession> write_sessions_;
 };
 
-TableSessionRuntime::TableSessionRuntime() : impl_(std::make_unique<Impl>()) {}
+TableSessionRuntime::TableSessionRuntime(bool preview_worker)
+    : impl_(std::make_unique<Impl>(preview_worker)) {}
 
 TableSessionRuntime::~TableSessionRuntime() = default;
 

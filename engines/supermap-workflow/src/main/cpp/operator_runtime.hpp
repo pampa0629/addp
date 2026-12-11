@@ -3,6 +3,7 @@
 #include "operator_catalog.hpp"
 #include "supermap_runtime.hpp"
 #include "table_session_runtime.hpp"
+#include "sdx_preview_worker.hpp"
 
 #include <functional>
 #include <string>
@@ -30,6 +31,7 @@ class OperatorRuntime final {
   std::unordered_map<std::string, OperatorHandler> handlers_;
   std::unordered_map<std::string, DirectOperatorHandler> direct_handlers_;
   mutable TableSessionRuntime table_sessions_;
+  mutable SdxPreviewWorker preview_worker_;
 };
 
 }  // namespace addp::supermap
