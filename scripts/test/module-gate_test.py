@@ -107,9 +107,9 @@ class ModuleGateTest(unittest.TestCase):
              '        run: python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner\n'),
             ("production-owner-registration", "production_owner", "production_owner", '"Production owner registration"'),
             ("common-python-tests", "common_python", "common_python", "--module common-python"),
-            ("spark-workflow-tests", "spark_workflow", "spark_workflow", "--module engines"),
-            ("supermap-workflow-core-tests", "supermap_workflow", "spark_workflow", "--module engines"),
-            ("raster-mosaic-runtime-tests", "raster_mosaic_runtime", "runtimes", "--python-runtime-jobs"),
+            ("spark-workflow-tests", "spark_workflow", "runtimes", "--runtime-jobs"),
+            ("supermap-workflow-core-tests", "supermap_workflow", "runtimes", "--runtime-jobs"),
+            ("raster-mosaic-runtime-tests", "raster_mosaic_runtime", "runtimes", "--runtime-jobs"),
             ("agent-offline-evaluation", "agent", "agent", "--module agent"),
             ("copilot-tests", "copilot", "copilot", "--module copilot"),
         ):

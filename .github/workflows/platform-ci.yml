@@ -434,8 +434,8 @@ jobs:
       pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
       raster_mosaic_runtime: ${{ steps.runtimes.outputs.raster_mosaic_runtime }}
       common_python: ${{ steps.common_python.outputs.run }}
-      supermap_workflow: ${{ steps.spark_workflow.outputs.run }}
-      spark_workflow: ${{ steps.spark_workflow.outputs.run }}
+      supermap_workflow: ${{ steps.runtimes.outputs.supermap_workflow }}
+      spark_workflow: ${{ steps.runtimes.outputs.spark_workflow }}
       agent: ${{ steps.agent.outputs.run }}
       copilot: ${{ steps.copilot.outputs.run }}
     steps:
@@ -553,14 +553,14 @@ jobs:
             '*/authorization/*' \
             '*/backend/*'
 
-      - name: Select dependent Python runtime jobs
+      - name: Select affected runtime jobs
         id: runtimes
         env:
           ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/test/changed-gate.py --python-runtime-jobs
+        run: python3 scripts/test/changed-gate.py --runtime-jobs
 
       - name: Select Common Python gate
         id: common_python
@@ -570,15 +570,6 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common-python
-
-      - name: Select Spark and SuperMap Workflow gates
-        id: spark_workflow
-        env:
-          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
-          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module engines
 
       - name: Select Agent offline evaluation gate
         id: agent
@@ -615,11 +606,11 @@ jobs:
               "execution_online": ("run",),
               "production_owner": ("run",),
               "common_python": ("run",),
-              "spark_workflow": ("run",),
               "agent": ("run",),
               "copilot": ("run",),
               "runtimes": ("document_workflow", "jupyter", "geopython_workflow",
-                           "math_workflow", "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime"),
+                           "math_workflow", "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime",
+                           "spark_workflow", "supermap_workflow"),
           }
           for step, keys in outputs.items():
               for key in keys:
