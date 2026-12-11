@@ -19,6 +19,7 @@ iam_builder=
 system_http=
 gateway_http=
 redis_http=
+odp_http=
 http_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
@@ -49,13 +50,14 @@ PY_CLEAN
   fi
   if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$system_http" ]]; then docker rm -fv "$system_http" >/dev/null || cleanup_status=failed; fi
+  if [[ -n "$odp_http" ]]; then docker rm -fv "$odp_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$redis_http" ]]; then docker rm -fv "$redis_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$iam_builder" ]]; then docker rm -fv "$iam_builder" >/dev/null || cleanup_status=failed; fi
   for index in "${!nodes[@]}"; do
     node=${nodes[index]}
     if [[ $(docker inspect --format '{{.State.Running}}' "$node") == true ]]; then
       docker exec "$node" bash -c 'for f in "$1"/log/{observer,election}.log "$1"/log_obshell/obshell.log; do
-        if [[ -f "$f" ]]; then printf "\n%s\n" "$f"; tail -60 "$f"; fi
+        if [[ -f "$f" ]]; then printf "\n%s\n" "$f"; tail -n 60 "$f"; fi
       done' _ "$observer_home" >"$work/node-$index.log" 2>&1 || true
     fi
     docker rm -fv "$node" >/dev/null || cleanup_status=failed
@@ -400,11 +402,47 @@ SQL
 done
 
 stage=system-http
-if [[ "$http_mode" == 1 || "$http_mode" == failover ]]; then
+if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover ]]; then
   make -C "$root" build BUILD_ARGS='--services system-backend,gateway' >"$work/http-build.log" 2>&1
   make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
   product="$root/dist/release-linux-$arch"
 
+  http_sql_port=2881
+  http_user_suffix=@addp_platform
+  if [[ "$http_mode" == odp-failover ]]; then
+    stage=system-http-odp
+    odp_image=ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c
+    if ! docker image inspect "$odp_image" >/dev/null 2>&1; then docker pull "$odp_image"; fi
+    proxyro_password=$(openssl rand -hex 24)
+    {
+      printf "CREATE USER 'proxyro'@'%s' IDENTIFIED BY '%s';\n" "${addresses[0]}" "$proxyro_password"
+      printf "GRANT SELECT ON *.* TO 'proxyro'@'%s';\n" "${addresses[0]}"
+    } | sys_sql 0 >"$work/http-odp-account.log" 2>&1
+    RS_LIST=$(printf '%s:2881;' "${addresses[@]}")
+    PROXYRO_PASSWORD="$proxyro_password" PROXYSYS_PASSWORD="$(openssl rand -hex 24)" RS_LIST="${RS_LIST%;}" \
+      docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+      -e APP_NAME=addp_disposable -e OB_CLUSTER=addp_disposable \
+      -e ODP_PROXY_ID=1 -e ODP_CLIENT_SESSION_ID_VERSION=2 \
+      -e ODP_ENABLE_SINGLE_LEADER_NODE_ROUTING=false \
+      -e PROXYRO_PASSWORD -e PROXYSYS_PASSWORD -e RS_LIST "$odp_image" >"$work/http-odp-id.txt"
+    odp_http=$(cat "$work/http-odp-id.txt")
+    unset proxyro_password RS_LIST
+    http_sql_port=2883
+    http_user_suffix=@addp_platform#addp_disposable
+    deadline=$((SECONDS + 60))
+    while ! MYSQL_PWD="$system_runtime_password" docker exec -e MYSQL_PWD "${nodes[0]}" \
+        obclient --connect-timeout=3 -h "${addresses[0]}" -P "$http_sql_port" -u "$runtime_user$http_user_suffix" \
+        -NB -e 'SELECT VERSION()' >"$work/http-odp-version.txt" 2>"$work/http-odp-connection.log"; do
+      if (( SECONDS >= deadline )) || [[ $(docker inspect --format '{{.State.Running}}' "$odp_http") != true ]]; then
+        exit 1
+      fi
+      sleep 1
+    done
+    cmp "$work/version.txt" "$work/http-odp-version.txt"
+    printf 'image=%s\nport=%s\n' "$odp_image" "$http_sql_port" >"$work/http-odp-release.txt"
+  fi
+
+  stage=system-http
   redis_image=$(docker compose --env-file /dev/null -f "$root/scripts/test/docker-compose.system-infra-configuration-t2.yml" config --no-interpolate --images redis)
   if ! docker image inspect "$redis_image" >/dev/null 2>&1; then docker pull "$redis_image"; fi
   redis_password=$(openssl rand -hex 24)
@@ -436,8 +474,8 @@ SQL
   bootstrap_container="$name-iam-bootstrap"
   {
     printf 'ENV=production\nTZ=Asia/Shanghai\nSYSTEM_BACKEND_PORT=8180\nPUBLIC_API_URL=http://127.0.0.1:8000\nCONSOLE_URL=http://127.0.0.1:8180\n'
-    printf 'ADDP_INFRA_DATABASE_PROVIDER=mysql\nADDP_MYSQL_HOST=%s\nADDP_MYSQL_PORT=2881\nADDP_MYSQL_SSLMODE=disable\n' "${addresses[0]}"
-    printf 'ADDP_DATABASE_RUNTIME_USER=%s@addp_platform\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$runtime_user" "$system_runtime_password"
+    printf 'ADDP_INFRA_DATABASE_PROVIDER=mysql\nADDP_MYSQL_HOST=%s\nADDP_MYSQL_PORT=%s\nADDP_MYSQL_SSLMODE=disable\n' "${addresses[0]}" "$http_sql_port"
+    printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$runtime_user" "$http_user_suffix" "$system_runtime_password"
     printf 'REDIS_HOST=%s\nREDIS_PASSWORD=%s\n' "$redis_address" "$redis_password"
     for key in ENCRYPTION_KEY IAM_MFA_ENCRYPTION_KEY OAUTH_USER_CODE_PEPPER; do
       printf '%s=%s\n' "$key" "$(openssl rand -base64 32)"
@@ -448,7 +486,7 @@ SQL
   } >"$credentials/runtime.env"
   {
     awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|IAM_MFA_ENCRYPTION_KEY)=/' "$credentials/runtime.env"
-    printf 'ADDP_DATABASE_BOOTSTRAP_USER=%s@addp_platform\nADDP_DATABASE_BOOTSTRAP_PASSWORD=%s\n' "$bootstrap_user" "$bootstrap_password"
+    printf 'ADDP_DATABASE_BOOTSTRAP_USER=%s%s\nADDP_DATABASE_BOOTSTRAP_PASSWORD=%s\n' "$bootstrap_user" "$http_user_suffix" "$bootstrap_password"
   } >"$credentials/bootstrap.env"
   unset bootstrap_password redis_password
   system_http=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
@@ -462,6 +500,7 @@ SQL
     sleep 1
   done
 
+  stage=system-http-gateway-install
   gateway_user=addp_gateway_runtime
   gateway_password=$(openssl rand -hex 24)
   sql 0 root@addp_platform '' >"$work/http-gateway-accounts.log" 2>&1 <<SQL
@@ -471,11 +510,12 @@ CREATE USER '$gateway_user'@'${addresses[0]}' IDENTIFIED BY '$gateway_password';
 GRANT SELECT ON gateway.* TO '$gateway_user'@'${addresses[0]}';
 SQL
   ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" docker exec \
-    -e "ADDP_DATABASE_DEPLOY_USER=$installer_user@addp_platform" -e ADDP_DATABASE_DEPLOY_PASSWORD \
+    -e "ADDP_DATABASE_DEPLOY_USER=$installer_user$http_user_suffix" -e ADDP_DATABASE_DEPLOY_PASSWORD \
     "$system_http" /release/gateway prepare-database >"$work/http-gateway-install.log" 2>&1
   sql 0 root@addp_platform '' >>"$work/http-gateway-accounts.log" 2>&1 <<SQL
 GRANT INSERT ON gateway.api_access_logs TO '$gateway_user'@'${addresses[0]}';
 SQL
+  stage=system-http
   publisher_secret=$(openssl rand -hex 24)
   printf '{"secret":"%s"}\n' "$publisher_secret" | docker exec -i "$system_http" \
     /release/system provision-module-publisher gateway >"$work/http-gateway-declaration.log" 2>&1
@@ -491,7 +531,7 @@ with open(sys.argv[1]) as artifact:
   unset publisher_secret installer_password system_runtime_password
   {
     awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|REDIS_HOST|REDIS_PASSWORD|GATEWAY_SERVICE_CLIENT_SECRET)=/' "$credentials/runtime.env"
-    printf 'ADDP_DATABASE_RUNTIME_USER=%s@addp_platform\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$gateway_user" "$gateway_password"
+    printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$gateway_user" "$http_user_suffix" "$gateway_password"
     printf 'SYSTEM_URL=http://127.0.0.1:8180\nSERVICE_HOST=127.0.0.1\nGATEWAY_PORT=8000\nGATEWAY_PUBLISHED_PORT=8046\n'
   } >"$credentials/gateway.env"
   unset gateway_password
@@ -558,7 +598,7 @@ WRAPPER
   read -r iam_stream iam_old < <(iam_leader "$work/http-iam-leader-before.tsv")
   [[ "$iam_stream" =~ ^[0-9]+$ ]]
   plan_iam_switch() {
-    iam_target=${addresses[1]}
+    iam_target=${1:-${addresses[1]}}
     if [[ "$iam_old" == "$iam_target" ]]; then iam_target=${addresses[2]}; fi
     sys_sql 0 -e "ALTER SYSTEM SWITCH REPLICA LEADER LS = $iam_stream SERVER = '$iam_target:2882' TENANT = addp_platform;" \
       >"$work/http-switchover.log" 2>&1
@@ -571,10 +611,28 @@ WRAPPER
       sleep 2
     done
   }
-  if [[ "$http_mode" == failover ]]; then
+  if [[ "$http_mode" == failover || "$http_mode" == odp-failover ]]; then
     stage=system-http-failover
-    if [[ "$iam_old" == "${addresses[0]}" ]]; then
-      plan_iam_switch
+    fault_target=$iam_old
+    if [[ "$http_mode" == odp-failover ]]; then
+      docker inspect --format "$process_format" "$odp_http" >"$work/http-odp-before.txt"
+      odp_sessions() {
+        sql 0 root@addp_platform '' -e "SET SESSION ob_query_timeout=5000000;
+          SELECT SVR_IP, PROXY_SESSID FROM oceanbase.GV\$OB_PROCESSLIST
+          WHERE USER='$runtime_user' AND PROXY_SESSID > 0 ORDER BY SVR_IP, PROXY_SESSID"
+      }
+      odp_sessions >"$work/http-odp-sessions-before.tsv"
+      # The stopped observer has to hold a live System session through ODP.
+      fault_target=$(awk -v keep="${addresses[0]}" -v leader="$iam_old" '
+        $1!=keep && !candidate { candidate=$1 }
+        $1!=keep && $1==leader { candidate=leader }
+        END { if (candidate) print candidate; else exit 1 }
+      ' "$work/http-odp-sessions-before.tsv")
+    elif [[ "$iam_old" == "${addresses[0]}" ]]; then
+      fault_target=${addresses[1]}
+    fi
+    if [[ "$fault_target" != "$iam_old" ]]; then
+      plan_iam_switch "$fault_target"
       mv "$work/http-iam-leader-before.tsv" "$work/http-iam-leader-initial.tsv"
       mv "$work/http-iam-leader-after.tsv" "$work/http-iam-leader-before.tsv"
       iam_old=$iam_target
@@ -606,6 +664,10 @@ WRAPPER
     # Recheck placement after the sampler has established both baselines.
     sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-at-injection.tsv"
     cmp "$work/http-iam-leader-before.tsv" "$work/http-iam-leader-at-injection.tsv"
+    if [[ "$http_mode" == odp-failover ]]; then
+      odp_sessions >"$work/http-odp-sessions-at-injection.tsv"
+      awk -v stopped="$iam_old" '$1==stopped { found=1 } END { exit !found }' "$work/http-odp-sessions-at-injection.tsv"
+    fi
     record_time "$work/http-fault-started-ns"
     docker stop --time 0 "${nodes[iam_fault_node]}" >"$work/http-fault-stopped-node.txt"
     [[ $(docker inspect --format '{{.State.Running}}' "${nodes[iam_fault_node]}") == false ]]
@@ -626,13 +688,19 @@ WRAPPER
     record_time "$work/http-fault-new-leader-ns"
     await_probe "$work/http-fault-revoked-recovered-ns" "$work/http-fault-valid-recovered-ns" recovered
     verify_http after-switch
+    if [[ "$http_mode" == odp-failover ]]; then
+      odp_sessions >"$work/http-odp-sessions-after.tsv"
+      awk -v stopped="$iam_old" '$1!=stopped { found=1 } END { exit !found }' "$work/http-odp-sessions-after.tsv"
+      docker inspect --format "$process_format" "$odp_http" >"$work/http-odp-after.txt"
+      cmp "$work/http-odp-before.txt" "$work/http-odp-after.txt"
+    fi
     touch "$work/http-fault-finished"
     if ! wait "$http_probe_pid"; then
       cat "$work/http-fault-sampler.log" >&2
       exit 1
     fi
     http_probe_pid=
-    tail -1 "$work/http-fault-sampler.log" | tee "$work/http-fault-recovery.json"
+    tail -n 1 "$work/http-fault-sampler.log" | tee "$work/http-fault-recovery.json"
     cp "$work/http-iam-leader-after.tsv" "$work/http-iam-leader-expected.tsv"
   else
     plan_iam_switch
