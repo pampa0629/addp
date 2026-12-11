@@ -390,6 +390,46 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             "playwright": True,
         }]}, json.loads(matrix.removeprefix("matrix=")))
 
+    def test_matrix_uses_frontend_controls_and_preserves_mixed_changes(self) -> None:
+        def commit(message):
+            subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", message],
+                           cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        scripts = self.repository / "scripts/test"
+        scripts.mkdir(parents=True)
+        selector = scripts / "changed-gate.py"
+        original = (SCRIPT.parents[1] / "test/changed-gate.py").read_text()
+        selector.write_text(original)
+        (scripts / "module-gate.py").write_bytes((SCRIPT.parents[1] / "test/module-gate.py").read_bytes())
+        workflow = self.workflow.read_text()
+        base = commit("frontend and shared selector")
+        self.workflow.write_text(workflow + "  unrelated-runtime:\n    runs-on: ubuntu-24.04\n")
+        selector.write_text(original.replace('"math-workflow": (),', '"math-workflow": ("example.txt",),'))
+        sibling_head = commit("adjust unrelated Runtime selection")
+        output = self.repository / "output"
+
+        def selected(head, event):
+            output.write_text("")
+            MODULE.select_frontend_matrix(self.repository, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
+                "ADDP_CI_BEFORE": base, "ADDP_CI_SCHEDULE_BASE": base, "GITHUB_OUTPUT": str(output),
+            })
+            return [entry["module"] for entry in json.loads(output.read_text().splitlines()[0].removeprefix("matrix="))["include"]]
+
+        for event in ("pull_request", "push", "schedule"):
+            self.assertEqual([], selected(sibling_head, event))
+        (self.repository / "sample/frontend/main.js").write_text("export const changed = true;\n")
+        self.assertEqual(["sample"], selected(commit("mixed frontend input"), "pull_request"))
+        (self.repository / "sample/frontend/main.js").unlink()
+        self.workflow.write_text(workflow.replace("timeout_minutes || 20", "timeout_minutes || 30"))
+        self.assertEqual(["sample"], selected(commit("frontend job timeout"), "pull_request"))
+        self.workflow.write_text(workflow)
+        selector.write_text(original.replace('frontend_reads_backend_catalog = frontend and any(',
+                                            'frontend_reads_backend_catalog = any('))
+        self.assertEqual(["sample"], selected(commit("change frontend selection"), "pull_request"))
+
     def test_rejects_missing_workflow_target(self) -> None:
         self.workflow.write_text("jobs: {}\n", encoding="utf-8")
         errors = MODULE.validate_registration(self.repository)

@@ -515,6 +515,28 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
                 self.assertTrue(selected(self.commit(path)))
 
+    def test_monitor_redis_gate_uses_its_own_fixture_and_compilation_inputs(self) -> None:
+        gate = "monitor-redis-source"
+        self.commit("monitor/backend/go.mod", "module github.com/addp/monitor\n")
+        runner = f"scripts/test/{gate}-gate.sh"
+        self.base = self.commit(runner, (SCRIPT.parents[2] / runner).read_text(encoding="utf-8"))["ADDP_CI_HEAD"]
+
+        def selected(event):
+            return MODULE.select_module(self.repository, "monitor", event, t2_gate=gate, t2_execution_inputs=True)[0]
+
+        self.commit("common/format/plugins/netcdf/plugin.go")
+        unrelated = self.commit("business/trino/README.md")
+        self.assertFalse(selected(unrelated))
+        self.assertFalse(selected({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": unrelated["ADDP_CI_HEAD"],
+                                   "ADDP_CI_SCHEDULE_BASE": self.base}))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}))
+        self.assertTrue(selected({"ADDP_CI_FORCE": "true"}))
+        for path in ("monitor/backend/internal/metricsdiscovery/source.go", "common/query/plan/plan.go",
+                     "scripts/test/docker-compose.redis-t2.yml", "scripts/test/redis-metrics-lifecycle-probe.py"):
+            with self.subTest(path=path):
+                self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+                self.assertTrue(selected(self.commit(path)))
+
     def test_path_selector_rejects_a_failed_diff_without_recording_skip(self) -> None:
         environment = self.commit("docs/说明.md") | {"ADDP_CI_PR_BASE": "missing-base"}
         output = self.repository / "selection-output"
