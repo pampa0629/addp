@@ -53,6 +53,15 @@ REGISTRATION_ONLY_FILES = {
 }
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
 MODULE_README_GATES = {"business/README.md": "test-business-readme"}
+MODULE_DOCUMENTATION = frozenset({
+    *MODULE_README_GATES,
+    "system/CLAUDE.md",
+    "common-frontend/docs/components/资源定位与树组件.md",
+})
+SUPERMAP_TABLE_SESSION = "common/engine/plugins/supermap_workflow/"
+SUPERMAP_TABLE_INPUTS = frozenset(SUPERMAP_TABLE_SESSION + filename for filename in (
+    "table_session.go", "table_session_test.go",
+))
 BOOKS_ROOT = "docs/books/"
 DATA_GOVERNANCE_BOOK_ROOT = BOOKS_ROOT + "数据治理100问/"
 MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s()]+))(?:[ \t]+\"[^\"\n]*\")?\)")
@@ -89,6 +98,14 @@ def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> lis
             )
         )
     )
+
+
+def backend_gate_exclusions(declared_inputs: tuple[str, ...] = ()) -> frozenset[str]:
+    direct_supermap_inputs = tuple(path for path in declared_inputs if path.startswith(SUPERMAP_TABLE_SESSION))
+    return MODULE_DOCUMENTATION | REGISTRATION_ONLY_FILES | {
+        path for path in SUPERMAP_TABLE_INPUTS
+        if not MODULE_GATE.gate_input_covers(direct_supermap_inputs, path)
+    }
 
 
 def pull_request_base(repository: Path, head: str, environment: dict[str, str]) -> str:
@@ -204,7 +221,7 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
 
 def documentation_only(files: list[str]) -> bool:
     return bool(files) and all(
-        path == "AGENTS.md" or path in MODULE_README_GATES
+        path == "AGENTS.md" or path in MODULE_DOCUMENTATION
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
     )
@@ -461,6 +478,7 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     runtime_inputs = {runtime: (*inputs, *python_setup) for runtime, inputs in runtime_inputs.items()}
     runtime_inputs["supermap-workflow"] = (
         "engines/supermap-workflow/*", "scripts/test/engines-supermap-sgm-gate.sh",
+        *sorted(SUPERMAP_TABLE_INPUTS),
         "scripts/test/supermap-sgm-*.py", "scripts/ci/check-t2-ci-registration.py", ".github/workflows/*.yml",
     )
     make_changes = scoped_make_changes(repository, base, environment["ADDP_CI_HEAD"]) if "Makefile" in files else frozenset()
@@ -585,7 +603,7 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
 ) -> list[str]:
-    files = [path for path in files if path not in MODULE_README_GATES]
+    files = [path for path in files if path not in MODULE_DOCUMENTATION]
     registered = MODULE_GATE.discover_modules(repository)
     frontend_reads_backend_catalog = frontend and any(
         path.startswith("common/middleware/i18n/locales/") for path in files

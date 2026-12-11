@@ -509,6 +509,60 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "common", mixed)[0])
         self.assertTrue(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-sample")[0])
 
+    def test_resource_tree_matrix_tracks_wrappers_and_both_revisions(self) -> None:
+        picker = "common-frontend/basic/src/components/ResourceTreePicker.vue"
+        owner = "sample/frontend/src/Selector.vue"
+        self.commit("other/frontend/package.json", '{"dependencies":{"common-frontend":"file:../../common-frontend"}}\n')
+        self.commit("console/frontend/package.json", '{"scripts":{"build":"vite build"}}\n')
+        self.commit(owner, "<ResourceTreeSelect />\n")
+        self.base = self.commit(picker, "<template><div /></template>\n")["ADDP_CI_HEAD"]
+        self.commit(owner, "<UnrelatedComponent />\n")
+        event = self.commit(picker, "<template><section /></template>\n")
+        for module, selected in (("sample", True), ("console", True), ("other", False)):
+            self.assertEqual(selected, MODULE.select_module(self.repository, module, event, frontend=True)[0])
+        mixed = self.commit("common-frontend/basic/src/components/Other.vue")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+
+    def test_resource_tree_unregistered_shared_wrapper_keeps_shared_matrix(self) -> None:
+        picker = "common-frontend/basic/src/components/ResourceTreePicker.vue"
+        self.commit("other/frontend/package.json", '{"dependencies":{"common-frontend":"file:../../common-frontend"}}\n')
+        self.commit("sample/frontend/src/Editor.vue", "<ExecutionParameterForm />\n")
+        self.commit("common-frontend/basic/src/components/ExternalWrapper.vue", "<resource-tree-picker />\n")
+        self.base = self.commit(picker, "<template><div /></template>\n")["ADDP_CI_HEAD"]
+        event = self.commit(picker, "<template><section /></template>\n")
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+
+    def test_release_limits_sdx_table_files_to_explicit_consumers(self) -> None:
+        self.commit("system/backend/go.mod", "module example.com/system\n")
+        self.commit("scripts/test/common-broad-gate.sh", "# ADDP_T2_INPUT_FILES=common/\n")
+        self.base = self.commit(
+            "scripts/test/common-direct-gate.sh",
+            "# ADDP_T2_INPUT_FILES=common/engine/plugins/supermap_workflow/\n",
+        )["ADDP_CI_HEAD"]
+        self.commit("system/CLAUDE.md")
+        event = self.commit("common/engine/plugins/supermap_workflow/table_session.go")
+        output = self.repository / ".git" / "runtime-output"
+        for invocation in (
+            event,
+            event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+            event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base},
+        ):
+            with self.subTest(event=invocation["ADDP_CI_EVENT"]):
+                release = invocation | {"ADDP_CI_RELEASE_SELECTION": "true"}
+                self.assertFalse(MODULE.select_module(self.repository, "system", release)[0])
+                self.assertFalse(MODULE.select_module(self.repository, "common", release)[0])
+                self.assertFalse(MODULE.select_module(self.repository, "common", release, t2_gate="common-broad")[0])
+                self.assertTrue(MODULE.select_module(self.repository, "common", release, t2_gate="common-direct")[0])
+                output.write_text("", encoding="utf-8")
+                MODULE.load_changed_gate(self.repository).select_runtime_jobs(
+                    self.repository, invocation | {"GITHUB_OUTPUT": str(output)},
+                )
+                self.assertIn("supermap_workflow=true\n", output.read_text(encoding="utf-8"))
+        self.commit("common/engine/plugin/table_session.go")
+        mixed = self.commit("system/backend/internal/iam/catalog.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "system", mixed)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-broad")[0])
+
     def test_elasticsearch_execution_inputs_exclude_sibling_and_selector_changes(self) -> None:
         gate = "common-elasticsearch"
         file = MODULE.RELEASE_WORKFLOW

@@ -66,6 +66,7 @@ jobs:
       gaussdb_provider: ${{ steps.gaussdb_provider.outputs.run }}
       oceanbase_provider: ${{ steps.oceanbase_provider.outputs.run }}
       common: ${{ steps.common.outputs.run }}
+      sdx_catalog: ${{ steps.sdx_catalog.outputs.run }}
       redis_native_keys: ${{ steps.redis_native_keys.outputs.run }}
       redis_core_cache: ${{ steps.redis_core_cache.outputs.run }}
       mysql_system_install: ${{ steps.mysql_system_install.outputs.run }}
@@ -250,6 +251,16 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common
+
+      - name: Select SuperMap SDX catalog PostgreSQL inputs
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: sdx_catalog
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-postgres --t2-case sdx-catalog --t2-execution-inputs
 
       - name: Select Redis native key inputs
         id: redis_native_keys
@@ -1348,7 +1359,7 @@ jobs:
   common-postgres:
     name: Common Engine Provider integration (PostgreSQL 15)
     needs: selection
-    if: needs.selection.outputs.common == 'true'
+    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.sdx_catalog == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -1378,14 +1389,17 @@ jobs:
           cache: false
 
       - name: Prepare PostgreSQL snapshot client
+        if: needs.selection.outputs.common == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends postgresql-client
 
       - name: Verify Graph installation, runtime restarts and ontology storage on MySQL
+        if: needs.selection.outputs.common == 'true'
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-graph-install'
 
       - name: Verify Graph installation, runtime restarts and ontology storage on PostgreSQL
+        if: needs.selection.outputs.common == 'true'
         env:
           ADDP_INFRA_DATABASE_PROVIDER: postgres
           PLATFORM_CI_PG_ID: ${{ job.services.postgres.id }}
@@ -1393,6 +1407,7 @@ jobs:
 
       - name: Run Common PostgreSQL gate
         env:
+          COMMON_POSTGRES_TEST_ARGS: ${{ needs.selection.outputs.common != 'true' && '--test sdx-catalog' || '' }}
           ADDP_TEST_POSTGRES_HOST: 127.0.0.1
           ADDP_TEST_POSTGRES_PORT: 5432
           ADDP_TEST_POSTGRES_USER: addp_ci

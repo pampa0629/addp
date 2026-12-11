@@ -1041,6 +1041,7 @@ class CommonPostgresExecutionSelectionTest(unittest.TestCase):
                 "    'TestIntegrationPostgresQueryReadSessionGuardedSources',\n"
                 "    'TestIntegrationPostgresSharedSQLPool',\n"
                 "    'TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic',\n"
+                "    'TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets',\n"
                 "    'TestIntegrationHighGoSharedSQLPoolTimeout',\n"
                 "    'TestIntegrationHighGoTableWrite', 'TestIntegrationPostgresKMLWriter',\n"
                 "    'TestExecutionAuthorizationFactsMigrationAgainstPostgres',\n"
@@ -1106,6 +1107,16 @@ class CommonPostgresExecutionSelectionTest(unittest.TestCase):
             )
             self.assertTrue(trace.is_file(), result.stdout + result.stderr)
             return result, [json.loads(line) for line in trace.read_text().splitlines()]
+
+    def test_sdx_catalog_group_runs_and_requires_the_existing_postgres_case(self):
+        name = "TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets"
+        result, calls = self.run_gate_fixture("pass", "sdx-catalog", name)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, [["test", "./engine/plugins/postgresql", "-run", f"^{name}$", "-count=1", "-v"]])
+        for outcome in ("missing", "child", "skip", "fail"):
+            with self.subTest(outcome=outcome):
+                result, _ = self.run_gate_fixture(outcome, "sdx-catalog", name)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_shared_sql_pool_group_runs_both_protocol_pool_tests(self):
         name = "TestIntegrationPostgresSharedSQLPool"

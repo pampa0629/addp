@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_SERVICES=postgres
 # ADDP_T2_INPUT_FILES=graph/backend/ scripts/test/raster-workflow-capacity-online.py scripts/test/raster-workflow-capacity-online_test.py scripts/test/module-platform-deployment.sh scripts/test/module-platform-startup.py scripts/infra/platform-database.sh scripts/prod/start.sh scripts/prod/prepare-module-databases.sh scripts/prod/system-meta-gateway.yml scripts/prod/release-images.py scripts/test/common-mysql-data-protection-gate.sh
+# ADDP_T2_CASE_INPUT_FILES[sdx-catalog]=common/engine/plugins/supermap_workflow/table_session.go common/engine/plugins/supermap_workflow/table_session_test.go common/engine/plugins/postgresql/sdx_catalog_integration_test.go
 # ADDP_T2_REQUIRED_ENV=ADDP_TEST_POSTGRES_PORT,ADDP_TEST_POSTGRES_PASSWORD
 # common-postgres-gate.sh - Run Common PostgreSQL Engine Provider integration tests.
 
@@ -13,15 +14,15 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --test)
             case "${2:-}" in
-                all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots) test_group="$2"; shift 2 ;;
-                *) echo "usage: $0 [--test all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots] [--highgo-native] [--source-root checkout]" >&2; exit 2 ;;
+                all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots|sdx-catalog) test_group="$2"; shift 2 ;;
+                *) echo "usage: $0 [--test all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots|sdx-catalog] [--highgo-native] [--source-root checkout]" >&2; exit 2 ;;
             esac
             ;;
         --highgo-native) highgo_native=true; shift ;;
         --source-root)
             [ -n "${2:-}" ] || { echo '--source-root requires a checkout path' >&2; exit 2; }
             source_root="$2"; shift 2 ;;
-        *) echo "usage: $0 [--test all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots] [--highgo-native] [--source-root checkout]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--test all|shared-sql-pool|query-read-set|query-untrusted-ddl|instance-overview|typed-write|highgo-write|graph|projection-store|execution-retention|execution-lifecycle|execution-events|kml-export|online-capacity-snapshots|sdx-catalog] [--highgo-native] [--source-root checkout]" >&2; exit 2 ;;
     esac
 done
 
@@ -265,6 +266,9 @@ fi
 if [ "$test_group" = typed-write ]; then
     test_pattern='^TestIntegrationPostgresTyped(JSON|Array)Writes$'
 fi
+if [ "$test_group" = sdx-catalog ]; then
+    test_pattern='^TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets$'
+fi
 if [ "$test_group" = all ]; then
     test_pattern="$test_pattern|^TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic$"
 fi
@@ -304,6 +308,11 @@ fi
 
 if grep -q -- '--- SKIP:' "$WORK_DIR/common-postgres.log"; then
     echo "Common PostgreSQL gate refuses skipped tests" >&2
+    exit 1
+fi
+
+if [ "$test_group" = sdx-catalog ] && ! grep -q '^--- PASS: TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets ' "$WORK_DIR/common-postgres.log"; then
+    echo 'Common PostgreSQL SDX catalog gate requires the SDX dataset integration test' >&2
     exit 1
 fi
 
