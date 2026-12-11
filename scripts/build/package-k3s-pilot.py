@@ -97,8 +97,9 @@ def package(commit: str, destination: Path, infra_release: Path | None, builder_
     bootstrap_env = {**os.environ, "GOTOOLCHAIN": "local",
                      "GOMODCACHE": os.environ.get("ADDP_BUILD_GOMODCACHE", str(root / ".gomodcache")),
                      "GOCACHE": os.environ.get("ADDP_BUILD_GOCACHE", str(root / ".cache/go-build"))}
-    subprocess.run(["make", "build-iam-bootstrap", "GOOS=linux", f"GOARCH={arch}"], env=bootstrap_env, check=True)
-    shutil.copy2(Path(f"dist/release-linux-{arch}/addp-iam-bootstrap"), destination)
+    subprocess.run(["make", "build-iam-bootstrap", "build-iam-recovery", "GOOS=linux", f"GOARCH={arch}"], env=bootstrap_env, check=True)
+    for tool in ("addp-iam-bootstrap", "addp-iam-recovery"):
+        shutil.copy2(Path(f"dist/release-linux-{arch}/{tool}"), destination)
     for module, service in PRODUCTS.items():
         reference = f"addp-pilot.local/addp-{service}:{tag}"
         subprocess.run(["docker", "tag", f"{builder_registry}/addp-{service}:{tag}", reference], check=True)

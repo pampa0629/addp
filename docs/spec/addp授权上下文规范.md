@@ -31,7 +31,7 @@
 | `schema_version` | 固定为 `addp.auth_context/v1`，不按客户端协商双 Schema |
 | `principal` | `user` 或 `service_principal` 及稳定 ID，不返回账号资料 |
 | `context` | `platform`／`tenant` 判别联合；Tenant 模式绑定唯一 Tenant Membership |
-| `authentication` | 认证方法、AAL、认证时间与 step-up 有效期；User 进入 Platform 至少 AAL2 |
+| `authentication` | 认证方法、AAL、认证时间与 step-up 有效期；正规部署的 Platform User 至少 AAL2。简化部署的第一方浏览器管理员以 AAL1 和实际 Role Assignment 投影 |
 | `client` | Client、audience、Scope 模式与范围，不提高 Principal 权限 |
 | `organization` | 当前 Tenant 的直接部门／项目组成员关系；Platform 为空 |
 | `authorization` | 当前授权版本与有效 Role Assignment，包含 Permission、Scope、来源及有效期 |

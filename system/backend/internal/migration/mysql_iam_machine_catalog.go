@@ -26,6 +26,9 @@ var mysqlIAMFunctionalRolesV17 []byte
 //go:embed mysql_iam_v38.json
 var mysqlIAMTransferCDCWorkerV38 []byte
 
+//go:embed mysql_iam_v40.json
+var mysqlIAMAdministratorModeV40 []byte
+
 type platformMachine struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name"`
@@ -65,6 +68,9 @@ SELECT r.id, p.id, 'product' FROM roles r JOIN permissions p ON p.permission_key
 WHERE r.role_key = 'tenant.administrator' AND r.tenant_id IS NULL`).Error; err != nil {
 			return err
 		}
+	}
+	if from < 40 {
+		return installMySQLCatalogRevision(tx, mysqlIAMAdministratorModeV40)
 	}
 	return nil
 }

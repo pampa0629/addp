@@ -43,11 +43,14 @@ func (s *ContextOptionsService) ListBrowserContextOptions(
 			return err
 		}
 		if hasPlatformRole {
+			allowed, err := tx.platformUserAssuranceAllowed(ctx, snapshot.FamilyPrincipalID, snapshot.FamilyAssuranceLevel, snapshot.DatabaseTime)
+			if err != nil {
+				return err
+			}
 			options = append(options, BrowserContextOption{
 				AvailableContext: AvailableContext{Type: ContextTypePlatform},
 				Current:          snapshot.FamilyContextType == ContextTypePlatform,
-				RequiresStepUp: snapshot.FamilyAssuranceLevel != AssuranceLevelAAL2 &&
-					snapshot.FamilyAssuranceLevel != AssuranceLevelAAL3,
+				RequiresStepUp:   !allowed,
 			})
 		}
 

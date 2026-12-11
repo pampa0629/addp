@@ -137,11 +137,12 @@ build_iam_bootstrap() (
     build_dir=$(mktemp -d)
     trap 'rm -rf -- "$build_dir"' EXIT
     git archive --format=tar "$SOURCE_COMMIT" -- Makefile common system/backend | tar -xf - -C "$build_dir"
-    GOWORK=off make -C "$build_dir" build-iam-bootstrap GOOS=linux GOARCH="$TARGET_ARCH" \
+    GOWORK=off make -C "$build_dir" build-iam-bootstrap build-iam-recovery GOOS=linux GOARCH="$TARGET_ARCH" \
         LOCAL_GOMODCACHE="$PROJECT_ROOT/.gomodcache" LOCAL_GOPATH="$PROJECT_ROOT/.gopath" \
         LOCAL_GOCACHE="$PROJECT_ROOT/.cache/go-build"
     mkdir "$OUTPUT_DIR/tools"
-    install -m 0755 "$build_dir/dist/release-linux-$TARGET_ARCH/addp-iam-bootstrap" "$OUTPUT_DIR/tools/"
+    install -m 0755 "$build_dir/dist/release-linux-$TARGET_ARCH/addp-iam-bootstrap" \
+        "$build_dir/dist/release-linux-$TARGET_ARCH/addp-iam-recovery" "$OUTPUT_DIR/tools/"
 )
 
 # Function: Export Docker images to tar files
@@ -261,7 +262,7 @@ generate_readme() {
 2. 镜像归档模式执行 `bash load-images.sh`。仓库模式准备清单中仓库的访问权限和 CA，启动预检将按 digest 拉取。
 3. 安装站点独立提供的根 `.env`（权限 0600），或在空库首次安装时执行 `bash scripts/prod/setup-env.sh` 生成配置和随机密钥，再填写站点参数。核对 `ADDP_PUBLIC_ORIGIN`、监听地址及与发布清单一致的能力选择。启用集中日志时须显式设置本节点的 `ADDP_HOST_NODE_NAME`，并配置独立的 `LOG_OBSERVER_SERVICE_CLIENT_SECRET`；首次配置入口在模板启用日志时生成该凭据。保管此文件和启动后生成的模块声明发布凭据。
 4. 首次安装时注入数据库部署凭据，执行 `bash scripts/prod/start.sh --prepare-databases`，随后执行 `bash scripts/prod/health-check.sh`。普通重启使用 `bash scripts/prod/start.sh`，沿用站点选型和运行凭据。选中集中日志时，另用 `docker inspect --format '{{.State.Status}}' addp-runtime-log-observer` 确认观测器为 `running`。
-5. 全新站点首次登录前，使用包内 `tools/addp-iam-bootstrap prepare` 和 `tools/addp-iam-bootstrap apply --manifest /站点私有目录/三员清单.json` 完成一次性三员初始化。从部署根目录在直接终端交互执行，所选数据库的初始化身份、端点和验证码按 [IAM 指南](docs/guide/addp%20IAM三员初始化操作指南.md) 准备。包内已提供 CLI，跳过指南中的源码构建步骤。
+5. 全新站点首次登录前，使用包内 `tools/addp-iam-bootstrap prepare` 和 `tools/addp-iam-bootstrap apply --manifest /站点私有目录/管理员清单.json` 按部署模式完成一次性平台管理员初始化。从部署根目录在直接终端交互执行，所选数据库的初始化身份、端点和验证码按 [IAM 指南](docs/guide/addp%20IAM三员初始化操作指南.md) 准备。包内已提供 CLI，跳过指南中的源码构建步骤。
 6. 从实际入口登录并核对项目业务。
 
 带数据升级：

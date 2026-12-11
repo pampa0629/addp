@@ -47,6 +47,7 @@ type SessionCredentialAuthSnapshot struct {
 	TenantMembershipExpiresAt     *time.Time
 	TenantStatus                  *TenantStatus
 	DatabaseTime                  time.Time
+	simplePlatformAdministrator   bool
 	queryTiming                   sessionSnapshotQueryTiming
 }
 
@@ -175,7 +176,16 @@ func (r *Repository) getAccessTokenAuthSnapshot(
 	if result.RowsAffected != 1 {
 		return nil, commonapi.ErrNotFound
 	}
-	return &row.SessionCredentialAuthSnapshot, nil
+	snapshot := &row.SessionCredentialAuthSnapshot
+	if snapshot.FamilyContextType == ContextTypePlatform && snapshot.FamilyAuthType == "first_party" &&
+		snapshot.PrincipalType == PrincipalTypeUser && snapshot.FamilyAssuranceLevel == AssuranceLevelAAL1 {
+		allowed, err := r.platformUserAssuranceAllowed(ctx, snapshot.FamilyPrincipalID, snapshot.FamilyAssuranceLevel, snapshot.DatabaseTime)
+		if err != nil {
+			return nil, err
+		}
+		snapshot.simplePlatformAdministrator = allowed
+	}
+	return snapshot, nil
 }
 
 func (r *Repository) GetResourceAccessTicketAuthSnapshot(

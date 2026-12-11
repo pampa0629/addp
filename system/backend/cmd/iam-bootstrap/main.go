@@ -26,12 +26,6 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-var requiredRoles = []string{
-	"platform.system_administrator",
-	"platform.security_administrator",
-	"platform.audit_administrator",
-}
-
 type administratorManifest struct {
 	RoleKey      string  `json:"role_key"`
 	Username     string  `json:"username"`
@@ -56,6 +50,10 @@ func run(args []string, stdin *os.File, stdout *os.File) error {
 		return errors.New("用法: iam-bootstrap prepare | iam-bootstrap apply --manifest <path>")
 	}
 	commonconfig.LoadEnv()
+	adminMode, err := iam.LoadPlatformAdministratorMode()
+	if err != nil {
+		return err
+	}
 	db, err := openBootstrapDatabase()
 	if err != nil {
 		return err
@@ -85,6 +83,10 @@ func run(args []string, stdin *os.File, stdout *os.File) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
+	if err := repository.VerifyPlatformAdministratorMode(ctx, adminMode); err != nil {
+		return err
+	}
+	service.SetPlatformAdministratorMode(adminMode)
 
 	switch args[0] {
 	case "prepare":
@@ -110,11 +112,11 @@ func run(args []string, stdin *os.File, stdout *os.File) error {
 		if !term.IsTerminal(int(stdin.Fd())) || !term.IsTerminal(int(stdout.Fd())) {
 			return errors.New("apply 必须直接运行在交互终端")
 		}
-		manifest, err := readManifest(*manifestPath)
+		manifest, err := readManifest(*manifestPath, adminMode)
 		if err != nil {
 			return err
 		}
-		return applyBootstrap(ctx, service, manifest, stdin, stdout)
+		return applyBootstrap(ctx, service, manifest, adminMode, stdin, stdout)
 	default:
 		return fmt.Errorf("未知子命令 %q", args[0])
 	}
@@ -153,7 +155,7 @@ func closeBootstrapDatabase(db *gorm.DB) {
 	}
 }
 
-func readManifest(path string) (*bootstrapManifest, error) {
+func readManifest(path string, adminMode iam.PlatformAdministratorMode) (*bootstrapManifest, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("打开 Manifest: %w", err)
@@ -169,8 +171,8 @@ func readManifest(path string) (*bootstrapManifest, error) {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, errors.New("Manifest 只能包含一个 JSON object")
 	}
-	if len(manifest.Administrators) != len(requiredRoles) {
-		return nil, errors.New("Manifest 必须包含三个管理员")
+	if len(manifest.Administrators) != len(adminMode.BootstrapRoles()) {
+		return nil, fmt.Errorf("Manifest 必须包含 %d 个管理员", len(adminMode.BootstrapRoles()))
 	}
 	return &manifest, nil
 }
@@ -179,6 +181,7 @@ func applyBootstrap(
 	ctx context.Context,
 	service *iam.BootstrapService,
 	manifest *bootstrapManifest,
+	adminMode iam.PlatformAdministratorMode,
 	stdin *os.File,
 	stdout *os.File,
 ) error {
@@ -194,6 +197,7 @@ func applyBootstrap(
 		}
 		manifestByRole[administrator.RoleKey] = administrator
 	}
+	requiredRoles := adminMode.BootstrapRoles()
 	inputs := make([]iam.BootstrapAdministratorInput, 0, len(requiredRoles))
 	for _, roleKey := range requiredRoles {
 		administrator, exists := manifestByRole[roleKey]
@@ -206,6 +210,13 @@ func applyBootstrap(
 		)
 		if err != nil {
 			return fmt.Errorf("%s: %w", roleKey, err)
+		}
+		if adminMode == iam.PlatformAdministratorModeSimple {
+			inputs = append(inputs, iam.BootstrapAdministratorInput{
+				RoleKey: roleKey, Username: administrator.Username, Password: password,
+				DisplayName: administrator.DisplayName, PrimaryEmail: administrator.PrimaryEmail, Locale: administrator.Locale,
+			})
+			continue
 		}
 		key, err := totp.Generate(totp.GenerateOpts{Issuer: "ADDP", AccountName: administrator.Username})
 		if err != nil {

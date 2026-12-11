@@ -196,7 +196,11 @@ func (s *ContextSwitchService) resolveTargetContext(
 ) (ResolvedSessionContext, error) {
 	switch choice.Type {
 	case ContextTypePlatform:
-		if family.AssuranceLevel != AssuranceLevelAAL2 && family.AssuranceLevel != AssuranceLevelAAL3 {
+		allowed, err := tx.platformUserAssuranceAllowed(ctx, principal.ID, family.AssuranceLevel, now)
+		if err != nil {
+			return ResolvedSessionContext{}, err
+		}
+		if !allowed {
 			return ResolvedSessionContext{}, ErrStepUpRequired
 		}
 		hasPlatformRole, err := tx.HasEffectivePlatformRole(ctx, principal.ID, now)

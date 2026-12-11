@@ -18,6 +18,7 @@ import (
 	"github.com/addp/system/internal/config"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/iamcli"
+	"github.com/addp/system/internal/migration"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/term"
@@ -41,12 +42,29 @@ func run(args []string, stdin *os.File, stdout *os.File) error {
 	}
 
 	commonconfig.LoadEnv()
-	cfg := config.Load()
-	db, err := bootstrap.OpenDatabase(cfg.PlatformDatabase(), &gorm.Config{})
+	adminMode, err := iam.LoadPlatformAdministratorMode()
 	if err != nil {
-		return fmt.Errorf("连接 PostgreSQL: %w", err)
+		return err
 	}
-	if err := iamcli.RequireCurrentMigration(db); err != nil {
+	cfg := config.Load()
+	db, err := bootstrap.OpenRuntimeDatabase(cfg.PlatformDatabase(), "system", "ADDP_DATABASE_RECOVERY", &gorm.Config{})
+	if err != nil {
+		return fmt.Errorf("连接平台库: %w", err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if db.Dialector.Name() == "mysql" {
+		if adminMode != iam.PlatformAdministratorModeSimple {
+			return errors.New("MySQL 模式的离线恢复仅支持简化管理员")
+		}
+		err = migration.RequireMySQLIAMFoundation(db)
+	} else {
+		err = iamcli.RequireCurrentMigration(db)
+	}
+	if err != nil {
 		return err
 	}
 	cipher, err := iam.NewMFACredentialCipher(cfg.IAMMFAEncryptionKey)
@@ -59,6 +77,10 @@ func run(args []string, stdin *os.File, stdout *os.File) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
+	if err := iam.NewRepository(db).VerifyPlatformAdministratorMode(ctx, adminMode); err != nil {
+		return err
+	}
+	service.SetPlatformAdministratorMode(adminMode)
 
 	if action == "prepare" {
 		prepared, err := service.Prepare(ctx)
@@ -110,6 +132,12 @@ func applyRecovery(
 		if err != nil {
 			return fmt.Errorf("%s: %w", roleKey, err)
 		}
+		if roleKey == iam.PlatformSimpleAdministratorRole {
+			inputs = append(inputs, iam.RecoveryAdministratorInput{
+				PrincipalID: target.PrincipalID, RoleKey: roleKey, Password: password,
+			})
+			continue
+		}
 		key, err := totp.Generate(totp.GenerateOpts{Issuer: "ADDP", AccountName: target.Username})
 		if err != nil {
 			return fmt.Errorf("生成 %s 的 TOTP: %w", roleKey, err)
@@ -150,7 +178,11 @@ func applyRecovery(
 	for _, id := range ids {
 		fmt.Fprintf(stdout, "%s -> Principal %d\n", result.Principals[id], id)
 	}
-	fmt.Fprintln(stdout, "旧密码、旧 TOTP 和旧会话均已失效。请使用认证器新生成的验证码重新登录验证；原有暂停状态保持不变。")
+	if len(targets) == 1 && targets[0].RoleKey == iam.PlatformSimpleAdministratorRole {
+		fmt.Fprintln(stdout, "旧密码和旧会话均已失效。请使用新密码重新登录验证。")
+	} else {
+		fmt.Fprintln(stdout, "旧密码、旧 TOTP 和旧会话均已失效。请使用认证器新生成的验证码重新登录验证；原有暂停状态保持不变。")
+	}
 	return nil
 }
 

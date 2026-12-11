@@ -15,7 +15,11 @@ import (
 
 func (r *Repository) recoveryDatabaseTime(ctx context.Context) (time.Time, error) {
 	var now time.Time
-	err := r.db.WithContext(ctx).Raw("SELECT clock_timestamp()").Scan(&now).Error
+	expression := "clock_timestamp()"
+	if r.db.Dialector.Name() == "mysql" {
+		expression = r.statementTimeSQL()
+	}
+	err := r.db.WithContext(ctx).Raw("SELECT " + expression).Scan(&now).Error
 	return now.UTC(), wrapRepositoryError(err)
 }
 
@@ -32,6 +36,11 @@ type RecoveryAdministratorTarget struct {
 }
 
 func (r *Repository) LockIAMRecoveryTable(ctx context.Context) error {
+	if r.db.Dialector.Name() == "mysql" {
+		// The immutable bootstrap row already exists whenever recovery is valid.
+		_, err := r.LockIAMBootstrapState(ctx)
+		return err
+	}
 	return wrapRepositoryError(r.db.WithContext(ctx).
 		Exec("LOCK TABLE system.iam_recovery_attempts IN EXCLUSIVE MODE").Error)
 }
@@ -113,7 +122,7 @@ func (r *Repository) CompleteIAMRecoveryAttempt(
 	return nil
 }
 
-func (r *Repository) LockRecoveryAdministratorTargets(ctx context.Context, now time.Time) ([]RecoveryAdministratorTarget, error) {
+func (r *Repository) LockRecoveryAdministratorTargets(ctx context.Context, now time.Time, roleKeys []string) ([]RecoveryAdministratorTarget, error) {
 	var targets []RecoveryAdministratorTarget
 	err := r.db.WithContext(ctx).Raw(`
 		SELECT role.role_key,
@@ -139,7 +148,7 @@ func (r *Repository) LockRecoveryAdministratorTargets(ctx context.Context, now t
 		  AND (assignment.valid_until IS NULL OR assignment.valid_until > ?)
 		ORDER BY role.role_key, assignment.id
 
-	`, bootstrapRoleOrder, now, now).Scan(&targets).Error
+	`, roleKeys, now, now).Scan(&targets).Error
 	if err != nil {
 		return nil, wrapRepositoryError(err)
 	}
@@ -151,7 +160,7 @@ func (r *Repository) LockRecoveryAdministratorTargets(ctx context.Context, now t
 		return nil, err
 	}
 	var roles []Role
-	if err := r.db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("role_key IN ?", bootstrapRoleOrder).Order("id").Find(&roles).Error; err != nil {
+	if err := r.db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("role_key IN ?", roleKeys).Order("id").Find(&roles).Error; err != nil {
 		return nil, wrapRepositoryError(err)
 	}
 	var current []RecoveryAdministratorTarget
@@ -179,7 +188,7 @@ func (r *Repository) LockRecoveryAdministratorTargets(ctx context.Context, now t
 		  AND (assignment.valid_until IS NULL OR assignment.valid_until > ?)
 		ORDER BY role.role_key, assignment.id
 
-	`, bootstrapRoleOrder, now, now).Scan(&current).Error
+	`, roleKeys, now, now).Scan(&current).Error
 	if err != nil {
 		return nil, wrapRepositoryError(err)
 	}
@@ -272,7 +281,11 @@ func (r *Repository) ConsumeActiveContextSelectionTickets(
 func (r *Repository) resolveRecoveryTransaction(ctx context.Context, operation func(*Repository) error) error {
 	return wrapRepositoryError(r.db.WithContext(ctx).Transaction(func(db *gorm.DB) error {
 		var writable bool
-		if err := db.Raw("SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off'").Scan(&writable).Error; err != nil {
+		writableQuery := "SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off'"
+		if db.Dialector.Name() == "mysql" {
+			writableQuery = "SELECT NOT @@global.read_only"
+		}
+		if err := db.Raw(writableQuery).Scan(&writable).Error; err != nil {
 			return err
 		}
 		if !writable {

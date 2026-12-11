@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -50,6 +51,7 @@ type RecoveryResult struct {
 }
 
 type RecoveryService struct {
+	adminMode  PlatformAdministratorMode
 	repository *Repository
 	cipher     *MFACredentialCipher
 	secretTTL  time.Duration
@@ -84,6 +86,10 @@ func NewRecoveryService(
 	}, nil
 }
 
+func (s *RecoveryService) SetPlatformAdministratorMode(mode PlatformAdministratorMode) {
+	s.adminMode = mode
+}
+
 func (s *RecoveryService) Prepare(ctx context.Context) (*RecoveryPreparation, error) {
 	if s == nil || s.repository == nil {
 		return nil, fmt.Errorf("%w: recovery service is required", commonapi.ErrBadRequest)
@@ -106,7 +112,7 @@ func (s *RecoveryService) Prepare(ctx context.Context) (*RecoveryPreparation, er
 			return err
 		}
 		expiresAt = now.Add(s.secretTTL)
-		if err := requireCompletedBootstrap(ctx, tx); err != nil {
+		if err := requireCompletedBootstrap(ctx, tx, s.adminMode); err != nil {
 			return err
 		}
 		expired, err := tx.ExpirePreparedIAMRecoveryAttempts(ctx, now)
@@ -127,11 +133,11 @@ func (s *RecoveryService) Prepare(ctx context.Context) (*RecoveryPreparation, er
 		if prepared {
 			return fmt.Errorf("%w: an IAM recovery attempt is already prepared", commonapi.ErrConflict)
 		}
-		targets, err := tx.LockRecoveryAdministratorTargets(ctx, now)
+		targets, err := tx.LockRecoveryAdministratorTargets(ctx, now, s.adminMode.BootstrapRoles())
 		if err != nil {
 			return err
 		}
-		if err := validateRecoveryTargets(targets); err != nil {
+		if err := validateRecoveryTargets(targets, s.adminMode); err != nil {
 			return err
 		}
 		attempt := &IAMRecoveryAttempt{
@@ -180,14 +186,14 @@ func (s *RecoveryService) Validate(
 		if attempt.ID != attemptID {
 			return commonapi.ErrUnauthorized
 		}
-		if err := requireCompletedBootstrap(ctx, tx); err != nil {
+		if err := requireCompletedBootstrap(ctx, tx, s.adminMode); err != nil {
 			return err
 		}
-		targets, err = tx.LockRecoveryAdministratorTargets(ctx, now)
+		targets, err = tx.LockRecoveryAdministratorTargets(ctx, now, s.adminMode.BootstrapRoles())
 		if err != nil {
 			return err
 		}
-		return validateRecoveryTargets(targets)
+		return validateRecoveryTargets(targets, s.adminMode)
 	})
 	if err != nil {
 		return nil, err
@@ -228,14 +234,14 @@ func (s *RecoveryService) Apply(ctx context.Context, input RecoveryApplyInput) (
 			return commonapi.ErrUnauthorized
 		}
 		result.CompletedAt = now
-		if err := requireCompletedBootstrap(ctx, tx); err != nil {
+		if err := requireCompletedBootstrap(ctx, tx, s.adminMode); err != nil {
 			return err
 		}
-		targets, err := tx.LockRecoveryAdministratorTargets(ctx, now)
+		targets, err := tx.LockRecoveryAdministratorTargets(ctx, now, s.adminMode.BootstrapRoles())
 		if err != nil {
 			return err
 		}
-		if err := validateRecoveryTargets(targets); err != nil {
+		if err := validateRecoveryTargets(targets, s.adminMode); err != nil {
 			return err
 		}
 		if !sameRecoveryTargets(input.Targets, targets) || len(prepared) != len(targets) {
@@ -257,25 +263,35 @@ func (s *RecoveryService) Apply(ctx context.Context, input RecoveryApplyInput) (
 			if passwordutils.CheckPassword(administrator.Password, account.PasswordHash) {
 				return fmt.Errorf("%w: recovery password must differ from the current password", commonapi.ErrBadRequest)
 			}
-			credential, err := tx.LockActiveMFACredential(ctx, target.PrincipalID)
-			if err != nil {
-				return fmt.Errorf("%w: active TOTP credential is required for %s", commonapi.ErrConflict, target.RoleKey)
-			}
-			ciphertext, nonce, keyVersion, err := s.cipher.EncryptTOTPSecret(
-				target.PrincipalID, administrator.TOTPSecret,
-			)
-			if err != nil {
-				return err
-			}
-			if err := tx.DisableMFACredential(ctx, credential.ID); err != nil {
-				return err
-			}
-			if err := tx.CreateMFACredential(ctx, &MFACredential{
-				UserID: target.PrincipalID, Method: "totp", Status: MFACredentialStatusActive,
-				SecretCiphertext: ciphertext, SecretNonce: nonce, KeyVersion: keyVersion,
-				LastAcceptedCounter: &administrator.lastAcceptedCounter,
-			}); err != nil {
-				return err
+			if s.adminMode.effective() == PlatformAdministratorModeStandard {
+				credential, err := tx.LockActiveMFACredential(ctx, target.PrincipalID)
+				if err != nil {
+					return fmt.Errorf("%w: active TOTP credential is required for %s", commonapi.ErrConflict, target.RoleKey)
+				}
+				ciphertext, nonce, keyVersion, err := s.cipher.EncryptTOTPSecret(
+					target.PrincipalID, administrator.TOTPSecret,
+				)
+				if err != nil {
+					return err
+				}
+				if err := tx.DisableMFACredential(ctx, credential.ID); err != nil {
+					return err
+				}
+				if err := tx.CreateMFACredential(ctx, &MFACredential{
+					UserID: target.PrincipalID, Method: "totp", Status: MFACredentialStatusActive,
+					SecretCiphertext: ciphertext, SecretNonce: nonce, KeyVersion: keyVersion,
+					LastAcceptedCounter: &administrator.lastAcceptedCounter,
+				}); err != nil {
+					return err
+				}
+			} else {
+				credential, err := tx.LockActiveMFACredential(ctx, target.PrincipalID)
+				if err == nil {
+					err = tx.DisableMFACredential(ctx, credential.ID)
+				}
+				if err != nil && !errors.Is(err, commonapi.ErrNotFound) {
+					return err
+				}
 			}
 			if err := tx.ResetLocalAccountPassword(ctx, target.AccountID, administrator.passwordHash, now); err != nil {
 				return err
@@ -318,12 +334,14 @@ func (s *RecoveryService) Apply(ctx context.Context, input RecoveryApplyInput) (
 		if !attempt.ExpiresAt.After(finishedAt) {
 			return commonapi.ErrUnauthorized
 		}
-		for _, administrator := range input.Administrators {
-			if _, err := validateBootstrapTOTPProofs(administrator.TOTPSecret, administrator.TOTPProofs, finishedAt); err != nil {
-				return err
+		if s.adminMode.effective() == PlatformAdministratorModeStandard {
+			for _, administrator := range input.Administrators {
+				if _, err := validateBootstrapTOTPProofs(administrator.TOTPSecret, administrator.TOTPProofs, finishedAt); err != nil {
+					return err
+				}
 			}
 		}
-		current, err := tx.LockRecoveryAdministratorTargets(ctx, finishedAt)
+		current, err := tx.LockRecoveryAdministratorTargets(ctx, finishedAt, s.adminMode.BootstrapRoles())
 		if err != nil {
 			return err
 		}
@@ -356,7 +374,8 @@ type preparedRecoveryAdministrator struct {
 }
 
 func (s *RecoveryService) prepareAdministratorInputs(administrators []RecoveryAdministratorInput) ([]preparedRecoveryAdministrator, error) {
-	if len(administrators) < len(bootstrapRoleOrder) {
+	if len(administrators) < len(s.adminMode.BootstrapRoles()) ||
+		(s.adminMode == PlatformAdministratorModeSimple && len(administrators) != 1) {
 		return nil, fmt.Errorf("%w: all current administrator identities are required", commonapi.ErrBadRequest)
 	}
 	now := s.now().UTC()
@@ -365,12 +384,18 @@ func (s *RecoveryService) prepareAdministratorInputs(administrators []RecoveryAd
 	roles := map[string]bool{}
 	prepared := make([]preparedRecoveryAdministrator, 0, len(administrators))
 	for _, a := range administrators {
-		if a.PrincipalID <= 0 || seen[a.PrincipalID] || !isBootstrapRole(a.RoleKey) || len([]rune(a.Password)) < minimumBootstrapPasswordLength || passwords[a.Password] {
+		if a.PrincipalID <= 0 || seen[a.PrincipalID] || !slices.Contains(s.adminMode.BootstrapRoles(), a.RoleKey) || len([]rune(a.Password)) < minimumBootstrapPasswordLength || passwords[a.Password] {
 			return nil, commonapi.ErrBadRequest
 		}
-		counter, err := validateBootstrapTOTPProofs(a.TOTPSecret, a.TOTPProofs, now)
-		if err != nil {
-			return nil, err
+		var counter int64
+		if s.adminMode.effective() == PlatformAdministratorModeStandard {
+			var err error
+			counter, err = validateBootstrapTOTPProofs(a.TOTPSecret, a.TOTPProofs, now)
+			if err != nil {
+				return nil, err
+			}
+		} else if a.TOTPSecret != "" || len(a.TOTPProofs) != 0 {
+			return nil, commonapi.ErrBadRequest
 		}
 		hash, err := passwordutils.HashPassword(a.Password)
 		if err != nil {
@@ -381,24 +406,27 @@ func (s *RecoveryService) prepareAdministratorInputs(administrators []RecoveryAd
 		roles[a.RoleKey] = true
 		prepared = append(prepared, preparedRecoveryAdministrator{RecoveryAdministratorInput: a, passwordHash: hash, lastAcceptedCounter: counter})
 	}
-	for _, role := range bootstrapRoleOrder {
+	for _, role := range s.adminMode.BootstrapRoles() {
 		if !roles[role] {
 			return nil, commonapi.ErrBadRequest
 		}
 	}
 	return prepared, nil
 }
-func validateRecoveryTargets(targets []RecoveryAdministratorTarget) error {
+func validateRecoveryTargets(targets []RecoveryAdministratorTarget, mode PlatformAdministratorMode) error {
+	if mode == PlatformAdministratorModeSimple && len(targets) != 1 {
+		return commonapi.ErrConflict
+	}
 	roles := map[string]bool{}
 	principals := map[int64]bool{}
 	for _, target := range targets {
-		if !isBootstrapRole(target.RoleKey) || principals[target.PrincipalID] || (target.PrincipalStatus != PrincipalStatusActive && target.PrincipalStatus != PrincipalStatusSuspended) || (target.AccountStatus != LocalAccountStatusActive && target.AccountStatus != LocalAccountStatusLocked) {
+		if !slices.Contains(mode.BootstrapRoles(), target.RoleKey) || principals[target.PrincipalID] || (target.PrincipalStatus != PrincipalStatusActive && target.PrincipalStatus != PrincipalStatusSuspended) || (target.AccountStatus != LocalAccountStatusActive && target.AccountStatus != LocalAccountStatusLocked) {
 			return fmt.Errorf("%w: administrator identity is not recoverable", commonapi.ErrConflict)
 		}
 		roles[target.RoleKey] = true
 		principals[target.PrincipalID] = true
 	}
-	for _, role := range bootstrapRoleOrder {
+	for _, role := range mode.BootstrapRoles() {
 		if !roles[role] {
 			return fmt.Errorf("%w: administrator role holder is missing", commonapi.ErrConflict)
 		}
@@ -406,12 +434,12 @@ func validateRecoveryTargets(targets []RecoveryAdministratorTarget) error {
 	return nil
 }
 
-func requireCompletedBootstrap(ctx context.Context, repository *Repository) error {
+func requireCompletedBootstrap(ctx context.Context, repository *Repository, mode PlatformAdministratorMode) error {
 	state, err := repository.LockIAMBootstrapState(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: completed IAM bootstrap is required", commonapi.ErrConflict)
 	}
-	if state.Status != IAMBootstrapStatusCompleted || state.SecretHash != nil || state.CompletedAt == nil {
+	if state.AdministratorMode != mode.effective() || state.Status != IAMBootstrapStatusCompleted || state.SecretHash != nil || state.CompletedAt == nil {
 		return fmt.Errorf("%w: completed IAM bootstrap is required", commonapi.ErrConflict)
 	}
 	return nil
