@@ -134,14 +134,11 @@ func (s *AlertRuleService) Create(ctx context.Context, input CreateAlertRuleInpu
 	}
 	var created monitorModels.AlertRule
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "tenant_id"}, {Name: "name"}}, DoNothing: true,
-		}).Create(&normalized)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrAlertRuleConflict
+		if err := tx.Create(&normalized).Error; err != nil {
+			if duplicateAlertKey(tx, err) {
+				return ErrAlertRuleConflict
+			}
+			return err
 		}
 		if err := s.replaceRoutesTx(tx, normalized.TenantID, normalized.ID, routes); err != nil {
 			return err
@@ -510,10 +507,14 @@ func (activeTaskTypeSet) Key(module, taskType string) string {
 }
 
 func nonContinuousExecutionCondition(db *gorm.DB) string {
-	if db.Dialector.Name() == "postgres" {
+	switch db.Dialector.Name() {
+	case "postgres":
 		return "NOT (COALESCE(metadata, '{}'::jsonb) ? 'continuous')"
+	case "mysql":
+		return "JSON_TYPE(JSON_EXTRACT(metadata, '$.continuous')) IS NULL"
+	default:
+		return "json_type(metadata, '$.continuous') IS NULL"
 	}
-	return "json_type(metadata, '$.continuous') IS NULL"
 }
 
 func isContinuousExecution(execution commonExecution.TaskExecution) bool {

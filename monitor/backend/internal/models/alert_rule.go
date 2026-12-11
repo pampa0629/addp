@@ -25,7 +25,7 @@ type AlertRule struct {
 	SourceTaskID     string               `gorm:"size:255;not null;index:idx_monitor_alert_rule_target,priority:3" json:"source_task_id"`
 	SourceTaskName   string               `gorm:"size:255" json:"source_task_name,omitempty"`
 	BacklogThreshold string               `gorm:"size:20;not null;default:''" json:"backlog_threshold"`
-	CDCWindow        CDCPerformanceWindow `gorm:"serializer:json;type:jsonb;not null;default:'{}'" json:"cdc_evaluation"`
+	CDCWindow        CDCPerformanceWindow `gorm:"serializer:json;type:jsonb;not null" json:"cdc_evaluation"`
 	RuleType         string               `gorm:"size:50;not null;index" json:"rule_type"`
 	FailureThreshold int                  `gorm:"not null;default:1" json:"failure_threshold"`
 	Severity         string               `gorm:"size:20;not null" json:"severity"`

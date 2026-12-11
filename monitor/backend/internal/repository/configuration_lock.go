@@ -4,6 +4,7 @@ package repository
 import (
 	"errors"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/monitor/internal/models"
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
@@ -37,8 +38,12 @@ func tryLockMonitoringTargets(tx *gorm.DB) error {
 		err := tx.Raw(`SELECT configuration_key FROM monitor.configuration_locks
 			WHERE configuration_key = 'monitor.monitoring-targets' FOR UPDATE NOWAIT`).Row().Scan(&key)
 		var driverErr *mysqlDriver.MySQLError
-		const lockNotAvailable = 3572
-		if errors.As(err, &driverErr) && driverErr.Number == lockNotAvailable {
+		const (
+			lockNotAvailable          = 3572
+			oceanBaseLockNotAvailable = 1205
+		)
+		if errors.As(err, &driverErr) && (driverErr.Number == lockNotAvailable ||
+			database.IsOceanBase(tx) && driverErr.Number == oceanBaseLockNotAvailable) {
 			return ErrTargetBusy
 		}
 		return err
