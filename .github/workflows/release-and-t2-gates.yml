@@ -43,7 +43,7 @@ jobs:
       contents: read
       actions: read
     env:
-      ADDP_CI_BACKEND_SELECTION: "true"
+      ADDP_CI_RELEASE_SELECTION: "true"
     outputs:
       trace_inputs: ${{ steps.trace_inputs.outputs.run }}
       kafka: ${{ steps.kafka.outputs.run }}

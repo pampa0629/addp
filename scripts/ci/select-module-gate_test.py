@@ -29,6 +29,7 @@ class SelectModuleGateTest(unittest.TestCase):
         self.repository = Path(self.temporary_directory.name)
         subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
         files = {
+            ".gitignore": "__pycache__/\n",
             "common/go.mod": "module github.com/addp/common\n",
             "sample/backend/go.mod": "module example.com/sample\nrequire github.com/addp/common v0.0.0\n",
             "agent/backend/requirements.txt": "PyYAML\n",
@@ -224,6 +225,47 @@ class SelectModuleGateTest(unittest.TestCase):
                 )
                 self.assertEqual(f"run={str(expected).lower()}\n", output.read_text(encoding="utf-8"))
 
+    def test_release_only_selector_maintenance_does_not_expand_frontend(self) -> None:
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        release_source = source.replace('    jobs = workflow.get("jobs", {})',
+                                        '    jobs = workflow.get("jobs", {}).copy()', 1)
+        self.assertNotEqual(source, release_source)
+        self.commit(MODULE.MODULE_SELECTOR, release_source)
+        event = self.commit("scripts/ci/select-module-gate_test.py")
+        self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        event = self.commit("other/frontend/src/App.vue")
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+
+    def test_release_paths_keep_consumed_inputs_with_frontend_selector_maintenance(self) -> None:
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text(encoding="utf-8")
+        frontend_source = source.replace("    if frontend:\n", "    if frontend:\n        files = list(files)\n", 1)
+        self.assertNotEqual(source, frontend_source)
+        self.commit(path, frontend_source)
+        self.commit(MODULE.PLATFORM_WORKFLOW)
+        self.commit("scripts/ci/select-module-gate_test.py")
+        event = self.commit("business/README.md")
+        self.assertTrue(MODULE.select_module(
+            self.repository, "sample", event | {"ADDP_CI_BACKEND_SELECTION": "true"},
+        )[0])
+        self.assertFalse(MODULE.select_module(
+            self.repository, "sample", event | {"ADDP_CI_RELEASE_SELECTION": "true"},
+        )[0])
+        self.commit("business/scripts/trino.sh")
+        event = self.commit("sample/backend/输入\nfixture.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "sample", event)[0])
+        output = subprocess.check_output([
+            sys.executable, str(SCRIPT), "--repository", str(self.repository), "--release-paths", self.base, "HEAD",
+        ])
+        self.assertEqual("business/scripts/trino.sh\0sample/backend/输入\nfixture.go\0".encode(), output)
+        shared_source = frontend_source.replace("include_t2_inputs: bool = True", "include_t2_inputs: bool = False")
+        self.assertNotEqual(frontend_source, shared_source)
+        event = self.commit(path, shared_source)
+        changed = MODULE.release_changed_paths(MODULE.load_changed_gate(self.repository), self.repository,
+                                               self.base, event["ADDP_CI_HEAD"])
+        self.assertIn(path, changed)
+
     def test_release_path_selectors_ignore_only_unrelated_workflow_jobs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW
         workflow = textwrap.dedent("""\
@@ -318,13 +360,13 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "agent", environment)[0])
         self.assertFalse(MODULE.select_module(self.repository, "other", environment)[0])
 
-    def push(self, relative_path: str) -> dict[str, str]:
+    def push(self, relative_path: str, content: str = "change\n") -> dict[str, str]:
         before = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=self.repository,
             check=True, capture_output=True, text=True,
         ).stdout.strip()
         return {
-            **self.commit(relative_path),
+            **self.commit(relative_path, content),
             "ADDP_CI_EVENT": "push",
             "ADDP_CI_BEFORE": before,
         }
@@ -424,7 +466,11 @@ class SelectModuleGateTest(unittest.TestCase):
         )
         events = []
         for path, selected in cases:
-            event = self.push(path)
+            content = "change\n"
+            if path == MODULE.CHANGE_SELECTOR:
+                selector = self.repository / path
+                content = selector.read_text(encoding="utf-8") + "\nrelease_fixture_change = True\n"
+            event = self.push(path, content)
             events.append((path, event, selected))
             events.append((path, {
                 **event, "ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
@@ -441,7 +487,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 output.write_text("", encoding="utf-8")
                 result = subprocess.run(
                     command, cwd=self.repository,
-                    env={**os.environ, **event, "GITHUB_OUTPUT": str(output), "ADDP_CI_BACKEND_SELECTION": "true",
+                    env={**os.environ, **event, "GITHUB_OUTPUT": str(output), "ADDP_CI_RELEASE_SELECTION": "true",
                          "ADDP_CI_RELEASE_WORKFLOW_JOB": "service-postgres"},
                     capture_output=True, text=True,
                 )
@@ -451,7 +497,7 @@ class SelectModuleGateTest(unittest.TestCase):
     def test_release_runtime_selectors_ignore_registration_only_changes(self) -> None:
         self.commit("scripts/test/common-sample-gate.sh", "# ADDP_T2_INPUT_FILES=common/authorization/\n")
         self.base = self.commit("docs/start.md")["ADDP_CI_HEAD"]
-        release = {"ADDP_CI_BACKEND_SELECTION": "true"}
+        release = {"ADDP_CI_RELEASE_SELECTION": "true"}
         for path in ("common/authorization/cmd/manifest/production_owners.go",
                      "common/authorization/cmd/manifest/production_owners_test.go",
                      "scripts/ci/check-online-ci-registration.py",

@@ -795,7 +795,6 @@ def parse_args() -> argparse.Namespace:
     ci.add_argument("--go-workspace", action="store_true")
     ci.add_argument("--platform-ci", action="store_true")
     ci.add_argument("--ci-pr-base", action="store_true")
-    ci.add_argument("--ci-release-paths", nargs=2, metavar=("BASE", "HEAD"))
     return parser.parse_args()
 
 
@@ -814,15 +813,6 @@ def main() -> int:
             if not head:
                 raise MODULE_GATE.ModuleGateError("ADDP_CI_HEAD is required")
             print(pull_request_base(repository, head, dict(os.environ)))
-            return 0
-        if args.ci_release_paths:
-            base, head = args.ci_release_paths
-            excluded = set(MODULE_README_GATES) | REGISTRATION_ONLY_FILES
-            exclusions = [f":(exclude,literal){path}" for path in sorted(excluded)]
-            subprocess.run(
-                ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--", *exclusions],
-                cwd=repository, check=True,
-            )
             return 0
         if args.platform_ci:
             select_platform_scope(repository, dict(os.environ))
