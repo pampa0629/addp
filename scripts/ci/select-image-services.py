@@ -64,6 +64,22 @@ PRODUCT_IMAGE_PLAN_STEP = "Product image plan "
 HOSTED_RUNNER_EXCLUSIONS = {
     "supermap-workflow-engine",
 }
+INFRA_IMAGE_INPUTS = {
+    "infra-minio": (
+        "scripts/infra/Dockerfile.minio",
+        "scripts/infra/Dockerfile.minio.dockerignore",
+        "scripts/infra/minio-observation/",
+    ),
+    "infra-postgres": (
+        "scripts/infra/Dockerfile.postgres",
+        "scripts/infra/Dockerfile.postgres.dockerignore",
+        "scripts/infra/.dockerignore",
+    ),
+    "runtime-log": (
+        "scripts/infra/Dockerfile.runtime-log",
+        "scripts/infra/Dockerfile.runtime-log.dockerignore",
+    ),
+}
 
 
 def registered_services(repository: Path) -> list[tuple[str, str]]:
@@ -104,7 +120,11 @@ def select_services(
         for name, directory in registrations:
             if name in HOSTED_RUNNER_EXCLUSIONS:
                 continue
-            if changed_path == directory or changed_path.startswith(directory + "/"):
+            if name in INFRA_IMAGE_INPUTS:
+                if any(changed_path == path or (path.endswith("/") and changed_path.startswith(path))
+                       for path in INFRA_IMAGE_INPUTS[name]):
+                    selected.add(name)
+            elif changed_path == directory or changed_path.startswith(directory + "/"):
                 selected.add(name)
 
     if {"go.work", "go.work.sum"}.intersection(changed_paths) or any(

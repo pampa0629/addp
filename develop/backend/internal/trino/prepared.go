@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -31,6 +32,8 @@ func (c *Coordinator) Prepare(ctx context.Context, sql string, catalogs []string
 	if limit < 0 {
 		return nil, errors.New("invalid Trino result limit")
 	}
+	// The statement protocol expects the SQL without the editor terminator.
+	sql = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql), ";"))
 	catalogs = slices.Clone(catalogs)
 	reads, _, err := c.run(ctx, sql, catalogs, nil, 0)
 	if err != nil {

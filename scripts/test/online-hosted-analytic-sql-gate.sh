@@ -82,7 +82,10 @@ if [ "$engine_type" = trino ]; then
   run_logged bash -c 'source "$1"; python3 -m scripts.test.trino-admission --online approve-rotation' _ "$IDENTITY_ENV"
   run_logged python3 -m scripts.test.trino-admission --online rotation-recovered
   run_logged python3 -m scripts.test.trino-admission --online stop-worker
-  run_logged python3 -m scripts.test.trino-admission --online worker-unavailable
+  # Recover the owned Worker even if its unavailable assertion fails, so the
+  # independent stale-binding and revocation checks still produce evidence.
+  trino_worker_status=0
+  run_logged python3 -m scripts.test.trino-admission --online worker-unavailable || trino_worker_status=$?
   run_logged python3 -m scripts.test.trino-admission --online rejoin-worker
   run_logged python3 -m scripts.test.trino-admission --online worker-recovered
   run_logged bash -c 'source "$1"; python3 -m scripts.test.trino-admission --online advance-source-version' _ "$IDENTITY_ENV"
@@ -91,7 +94,7 @@ if [ "$engine_type" = trino ]; then
   run_logged python3 -m scripts.test.trino-admission --online source-binding-recovered
   run_logged bash -c 'source "$1"; python3 -m scripts.test.trino-admission --online revoke' _ "$IDENTITY_ENV"
   run_logged python3 -m scripts.test.trino-admission --online denied
-  exit 0
+  exit "$trino_worker_status"
 fi
 if [ "$engine_type" = opengauss ]; then
   export ADDP_OPENGAUSS_MEDIA_CACHE="${RUNNER_TEMP}/addp-opengauss-media-cache"

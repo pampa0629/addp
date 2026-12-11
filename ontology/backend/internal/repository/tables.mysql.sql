@@ -82,8 +82,8 @@ CREATE TABLE IF NOT EXISTS platform_revisions (
         JSON_UNQUOTE(JSON_EXTRACT(payload,'$.compiler'))='addp.platform-compiler/v2' AND
         JSON_UNQUOTE(JSON_EXTRACT(payload,'$.definition.schema_version'))='addp.platform-capability-context/v1' AND
         JSON_UNQUOTE(JSON_EXTRACT(payload,'$.definition.knowledge_kind'))='platform_definition' AND
-        JSON_UNQUOTE(JSON_EXTRACT(payload,'$.definition.capability'))=capability AND
-        JSON_UNQUOTE(JSON_EXTRACT(payload,'$.definition.revision'))=CAST(revision AS CHAR) AND
+        JSON_UNQUOTE(JSON_EXTRACT(payload,'$.definition.capability')) COLLATE utf8mb4_0900_bin=capability AND
+        JSON_UNQUOTE(JSON_EXTRACT(payload,'$.definition.revision')) COLLATE utf8mb4_0900_bin=CAST(revision AS CHAR CHARACTER SET utf8mb4) AND
         JSON_UNQUOTE(JSON_EXTRACT(payload,'$.definition.digest'))='' AND
         JSON_UNQUOTE(JSON_EXTRACT(payload,'$.definition.availability'))='not_observed' AND
         JSON_UNQUOTE(JSON_EXTRACT(payload,'$.review.method'))='curated' AND
@@ -109,7 +109,14 @@ CREATE TABLE IF NOT EXISTS projections (
     UNIQUE KEY one_pending_projection (tenant_id, ontology_id, revision, pending),
     UNIQUE KEY one_projection_successor (predecessor_generation),
     KEY projection_revision (tenant_id, ontology_id, revision),
+{{if .NativeMySQL}}
     CONSTRAINT projection_predecessor FOREIGN KEY (tenant_id, ontology_id, revision, predecessor_generation) REFERENCES projections(tenant_id, ontology_id, revision, generation),
+{{else}}
+    predecessor_tenant_id BIGINT GENERATED ALWAYS AS (tenant_id) STORED,
+    predecessor_ontology_id VARCHAR(64) GENERATED ALWAYS AS (ontology_id) STORED,
+    predecessor_revision BIGINT GENERATED ALWAYS AS (revision) STORED,
+    CONSTRAINT projection_predecessor FOREIGN KEY (predecessor_tenant_id, predecessor_ontology_id, predecessor_revision, predecessor_generation) REFERENCES projections(tenant_id, ontology_id, revision, generation),
+{{end}}
     CONSTRAINT projections_tenant_id_ontology_id_revision_fkey FOREIGN KEY (tenant_id, ontology_id, revision) REFERENCES revisions(tenant_id, ontology_id, revision),
     CHECK (generation IS NULL OR (IS_UUID(generation) AND LENGTH(generation)=36)),
     CHECK (execution_id IS NULL OR (IS_UUID(execution_id) AND LENGTH(execution_id)=36)),
@@ -120,7 +127,7 @@ CREATE TABLE IF NOT EXISTS projections (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS revision_events (
-    `id` bigint NOT NULL AUTO_INCREMENT,
+    `id` bigint NOT NULL {{if .NativeMySQL}}AUTO_INCREMENT{{else}}DEFAULT 0{{end}},
     `tenant_id` bigint NOT NULL,
     `ontology_id` VARCHAR(64) NOT NULL,
     `revision` bigint NOT NULL,
@@ -163,7 +170,7 @@ CREATE TABLE IF NOT EXISTS platform_projections (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS platform_revision_events (
-    `id` bigint NOT NULL AUTO_INCREMENT,
+    `id` bigint NOT NULL {{if .NativeMySQL}}AUTO_INCREMENT{{else}}DEFAULT 0{{end}},
     `capability` VARCHAR(128) NOT NULL,
     `revision` bigint NOT NULL,
     `action` VARCHAR(16) NOT NULL,
@@ -182,7 +189,7 @@ CREATE TABLE IF NOT EXISTS platform_revision_events (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS projection_events (
-    `id` bigint NOT NULL AUTO_INCREMENT,
+    `id` bigint NOT NULL {{if .NativeMySQL}}AUTO_INCREMENT{{else}}DEFAULT 0{{end}},
     `generation` CHAR(36) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL,
     `action` VARCHAR(32) NOT NULL,
     `attempt` integer NOT NULL,
@@ -202,7 +209,7 @@ CREATE TABLE IF NOT EXISTS projection_events (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS platform_projection_events (
-    `id` bigint NOT NULL AUTO_INCREMENT,
+    `id` bigint NOT NULL {{if .NativeMySQL}}AUTO_INCREMENT{{else}}DEFAULT 0{{end}},
     `generation` CHAR(36) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL,
     `action` VARCHAR(16) NOT NULL,
     `actor_principal_id` bigint NOT NULL,

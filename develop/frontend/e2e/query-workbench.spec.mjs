@@ -723,7 +723,7 @@ test('uses tenant source-engine catalogs for the DuckDB federated runtime', asyn
   expect(resourceTreeRequests).not.toContain(`/api/v1/meta/resource-tree/${DUCKDB_RUNTIME.id}`)
 })
 
-for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"']]) {
+for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"'], ['trino', '"']]) {
   test(`generates the selected PG source template for ${engineType} and keeps the compute target`, async ({ page }) => {
     const runtime = structuredClone(DUCKDB_RUNTIME)
     Object.assign(runtime, { id: 19, engine_type: engineType, name: `${engineType} query cluster` })
@@ -734,7 +734,11 @@ for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"']]) {
     page.on('request', request => { if (request.url().includes('/sample-query')) samples.push(new URL(request.url())) })
     await page.goto('/sql')
     const tree = page.locator('.catalog-panel')
+    const templateButton = tree.getByRole('button', { name: '生成查询模板', exact: true })
     await tree.getByRole('treeitem', { name: ENGINE.name, exact: true }).click()
+    await templateButton.click()
+    await expect(page.getByText('请先选择一个可查询的数据项', { exact: true })).toBeVisible()
+    expect(samples).toHaveLength(0)
     await tree.getByRole('treeitem', { name: 'public', exact: true }).locator('.el-tree-node__expand-icon').click()
     await tree.getByRole('treeitem', { name: 'customers', exact: true }).click()
     await tree.getByRole('button', { name: '生成查询模板', exact: true }).click()
@@ -751,6 +755,11 @@ for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"']]) {
     expect(executionRequests[0].content.query).toBe(expected)
     expect(executionRequests[0].content.target_locator).toBeUndefined()
     await expect(page.getByText('Ada', { exact: true })).toBeVisible()
+    await expect(page.getByText('请先选择一个可查询的数据项', { exact: true })).toHaveCount(0)
+    await tree.getByRole('treeitem', { name: ENGINE.name, exact: true }).click()
+    await templateButton.click()
+    await expect(page.getByText('请先选择一个可查询的数据项', { exact: true })).toBeVisible()
+    expect(samples).toHaveLength(1)
   })
 }
 
