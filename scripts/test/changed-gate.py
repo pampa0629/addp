@@ -425,14 +425,13 @@ def geopython_fixture_input(path: str) -> bool:
     }
 
 
-def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
+def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if environment["ADDP_CI_EVENT"] == "schedule"
             else ci_change_base(repository, environment))
     files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
-    shared = ("Makefile", ".github/workflows/platform-ci.yml",
-              ".github/actions/prepare-python-gate/*", ".github/actions/ci-gate-summary/*",
-              "scripts/test/changed-gate.py", "scripts/test/module-gate.py",
-              "scripts/ci/check-python-ci-registration.py")
+    shared = ("Makefile", ".github/workflows/platform-ci.yml", ".github/actions/ci-gate-summary/*",
+              "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
+    python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
     extra_inputs = {
         "document-workflow": ("scripts/dev/document-workflow.sh", "business/fixtures/manager/addp_online_preview_fixture.pptx"),
         "jupyter": ("scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh", "scripts/utils/node-runtime.sh", ".node-version"),
@@ -458,13 +457,20 @@ def select_python_runtime_jobs(repository: Path, environment: dict[str, str]) ->
         "manager/backend/cmd/server/main.go", "scripts/dev/raster-mosaic-runtime.sh",
         "scripts/dev/gdal-env.sh", "scripts/dev/gdal-arrow.py", "scripts/dev/lifecycle-lock.sh",
     )
+    runtime_inputs["spark-workflow"] = ("engines/spark-workflow/*", "common-python/*")
+    runtime_inputs = {runtime: (*inputs, *python_setup) for runtime, inputs in runtime_inputs.items()}
+    runtime_inputs["supermap-workflow"] = (
+        "engines/supermap-workflow/*", "scripts/test/engines-supermap-sgm-gate.sh",
+        "scripts/test/supermap-sgm-*.py", "scripts/ci/check-t2-ci-registration.py", ".github/workflows/*.yml",
+    )
     make_changes = scoped_make_changes(repository, base, environment["ADDP_CI_HEAD"]) if "Makefile" in files else frozenset()
-    native_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native"}
+    related_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native",
+                       "supermap-workflow": "test-engines-supermap-sgm"}
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for runtime, inputs in runtime_inputs.items():
             targets = (f"test-{runtime}",)
-            if runtime in native_targets:
-                targets += (native_targets[runtime],)
+            if runtime in related_targets:
+                targets += (related_targets[runtime],)
             patterns = (*shared, *inputs)
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
@@ -774,7 +780,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-ref")
     parser.add_argument("--dry-run", action="store_true")
     ci = parser.add_mutually_exclusive_group()
-    ci.add_argument("--python-runtime-jobs", action="store_true")
+    ci.add_argument("--runtime-jobs", action="store_true")
     ci.add_argument("--go-workspace", action="store_true")
     ci.add_argument("--platform-ci", action="store_true")
     ci.add_argument("--ci-pr-base", action="store_true")
@@ -786,8 +792,8 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
-        if args.python_runtime_jobs:
-            select_python_runtime_jobs(repository, dict(os.environ))
+        if args.runtime_jobs:
+            select_runtime_jobs(repository, dict(os.environ))
             return 0
         if args.go_workspace:
             select_go_workspace(repository, dict(os.environ))

@@ -155,8 +155,8 @@ class PythonCIRegistrationTest(unittest.TestCase):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         source = (
             "  platform-build-scope:\n    outputs:\n      sample: ${{ steps.runtimes.outputs.sample }}\n"
-            "    steps:\n      - name: Select dependent Python runtime jobs\n        id: runtimes\n"
-            "        run: python3 scripts/test/changed-gate.py --python-runtime-jobs\n"
+            "    steps:\n      - name: Select affected runtime jobs\n        id: runtimes\n"
+            "        run: python3 scripts/test/changed-gate.py --runtime-jobs\n"
         )
         actual = workflow.read_text().replace("  sample-tests:\n", source + "  sample-tests:\n"
             "    needs: platform-build-scope\n    if: needs.platform-build-scope.outputs.sample == 'true'\n")

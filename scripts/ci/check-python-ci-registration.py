@@ -188,7 +188,7 @@ def validate_registration(repository: Path) -> list[str]:
             source = next((job for job in jobs if job.startswith("  platform-build-scope:\n")), "")
             selectors = (
                 (output, "run", f"python3 scripts/ci/select-module-gate.py --module {selector_owner}"),
-                ("runtimes", output, "python3 scripts/test/changed-gate.py --python-runtime-jobs"),
+                ("runtimes", output, "python3 scripts/test/changed-gate.py --runtime-jobs"),
             )
             steps = {step_setting(step, "id"): step for _, step in workflow_steps(source)}
             if binding not in target_job or not any(
