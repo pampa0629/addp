@@ -31,8 +31,12 @@ func IsTaskSemanticConflict(err error, taskType string) bool {
 		return pgErr.Code == "23505" && pgErr.SchemaName == "manager" && pgErr.TableName == "task_definitions" &&
 			(pgErr.ConstraintName == semanticIndex || pgErr.ConstraintName == index)
 	}
-	// MySQL 8 reports the qualified key only in the final quoted field of error 1062.
 	var mysqlErr *mysql.MySQLError
-	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 &&
-		strings.HasSuffix(mysqlErr.Message, " 'task_definitions."+semanticIndex+"'")
+	if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1062 {
+		return false
+	}
+	// OceanBase reports an unqualified key before its observer diagnostics.
+	message, _, observerDiagnostics := strings.Cut(mysqlErr.Message, "\n[")
+	return strings.HasSuffix(message, " for key 'task_definitions."+semanticIndex+"'") ||
+		observerDiagnostics && strings.HasSuffix(message, " for key '"+semanticIndex+"'")
 }

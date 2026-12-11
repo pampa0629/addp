@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS meta.lineage_observations (
     capture_method VARCHAR(32) NOT NULL CHECK (capture_method IN ('declared', 'runtime', 'parsed')),
     source_snapshot JSON NOT NULL,
     target_snapshot JSON,
-    evidence JSON NOT NULL DEFAULT (JSON_OBJECT()),
+    evidence JSON NOT NULL{{if .NativeMySQL}} DEFAULT (JSON_OBJECT()){{end}},
     observed_at DATETIME(6) NOT NULL,
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     CONSTRAINT lineage_observations_endpoint_shape CHECK (
@@ -21,10 +21,10 @@ CREATE TABLE IF NOT EXISTS meta.lineage_observations (
     ),
     FOREIGN KEY (source_item_id) REFERENCES meta.meta_item(id) ON DELETE RESTRICT,
     FOREIGN KEY (target_item_id) REFERENCES meta.meta_item(id) ON DELETE RESTRICT,
-    source_field_name LONGTEXT NOT NULL DEFAULT (''),
-    target_field_name LONGTEXT NOT NULL DEFAULT (''),
-    source_schema_hash LONGTEXT NOT NULL DEFAULT (''),
-    target_schema_hash LONGTEXT NOT NULL DEFAULT (''),
+    source_field_name LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
+    target_field_name LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
+    source_schema_hash LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
+    target_schema_hash LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
     field_execution BINARY(32) GENERATED ALWAYS AS (
         IF(granularity='field' AND execution_id IS NOT NULL AND source_item_id IS NOT NULL AND target_item_id IS NOT NULL,UNHEX(SHA2(CAST(JSON_ARRAY(tenant_id,execution_id,source_item_id,source_field_name,source_schema_hash,target_item_id,target_field_name,target_schema_hash,relation_kind) AS CHAR CHARACTER SET utf8mb4),256)),NULL)
     ) STORED,

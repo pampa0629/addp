@@ -53,7 +53,9 @@ func (r *Repository) readCommitted(ctx context.Context, read func(*Repository) e
 		return errFulfillmentBinding
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return read(NewRepository(tx))
+		// IAM's nested credential reads share this snapshot. A savepoint has
+		// no rollback work here and OceanBase rejects it in a read-only transaction.
+		return read(NewRepository(tx.Session(&gorm.Session{DisableNestedTransaction: true})))
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 }
 
