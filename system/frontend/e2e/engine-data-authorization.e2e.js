@@ -505,8 +505,17 @@ async function selectData(page, schema = false, incomplete = false) {
   const panel = page.getByTestId('engine-data-authorization')
   await openNewAuthorization(page)
   const tree = page.getByTestId('approval-resource-tree')
-  if (schema) { await expandSchema(tree); await resourceOption(tree, 'activities').click(); await resourceOption(tree, 'persons').click() }
-  else {
+  if (schema) {
+    await expandSchema(tree)
+    await expect(tree.getByRole('checkbox', { name: 'activities', exact: true })).toBeEnabled()
+    // The child checkbox can be enabled while the expanding parent still clips it.
+    await expect(tree.locator('.el-collapse-transition-enter-active')).toHaveCount(0)
+    for (const name of ['activities', 'persons']) {
+      await resourceOption(tree, name).click()
+      await expect(tree.getByRole('checkbox', { name, exact: true })).toBeChecked()
+    }
+    await expect(tree.getByRole('checkbox', { name: 'outdoor', exact: true })).not.toBeChecked()
+  } else {
     await tree.getByRole('textbox').fill('activities')
     await resourceOption(tree, 'activities').click()
   }
@@ -1104,6 +1113,8 @@ test('unchanged engine and authorization refresh preserve the draft; losing perm
     await page.clock.install()
     const { writes } = await fixture(page, { allowed: grantPermissions })
     await page.goto('/engines/2?tab=data-authorization'); await selectData(page); await grantDraft(page)
+    // Hold the existing store before triggering the permission change synchronously.
+    const authStore = await page.evaluateHandle(async () => (await import('/src/store/auth.js')).useAuthStore())
     const document = await page.evaluateHandle(() => window.document)
     const originalURL = page.url()
     phase = 'engine-status-refresh'
@@ -1115,8 +1126,7 @@ test('unchanged engine and authorization refresh preserve the draft; losing perm
     await expect(page.getByTestId('source-grant-reason')).toHaveValue('Explicit read permission')
     expect(await page.evaluate(original => window.document === original, document)).toBe(true)
     phase = 'permission-loss'
-    await page.evaluate(async () => {
-      const store = (await import('/src/store/auth.js')).useAuthStore()
+    await authStore.evaluate(store => {
       const context = JSON.parse(JSON.stringify(store.authContext))
       context.authorization.role_assignments[0].permissions = context.authorization.role_assignments[0].permissions.filter(permission => permission !== 'system.engine_access_grant.create')
       store.authContext = context
@@ -1126,6 +1136,7 @@ test('unchanged engine and authorization refresh preserve the draft; losing perm
     expect(writes).toEqual([])
     expect(await page.evaluate(original => window.document === original, document)).toBe(true)
     await expect(page).toHaveURL(originalURL)
+    await authStore.dispose()
   } finally {
     await testInfo.attach('authorization-draft-navigation', {
       body: Buffer.from(JSON.stringify(navigation, null, 2)),
