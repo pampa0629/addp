@@ -657,10 +657,10 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
       duckdb_after_revoke: duckDenied, spark_after_revoke: sparkDenied, ...revocation
     }
     writeFileSync(evidence, JSON.stringify(receipt, null, 2))
-    if (warehouseBinding.storage_provider === 'rustfs') return
-
-    receipt.geoparquet_ticket = await observeGeoParquetTicket(page, api, dir)
-    receipt.parquet_dataset = await observeParquetDataset(page, api, dir)
+    if (warehouseBinding.storage_provider === 'minio') {
+      receipt.geoparquet_ticket = await observeGeoParquetTicket(page, api, dir)
+      receipt.parquet_dataset = await observeParquetDataset(page, api, dir)
+    }
     const checkpoint = lifecycle => writeFileSync(evidence, JSON.stringify({ ...receipt, snapshot_lifecycle: lifecycle }, null, 2))
     checkpoint(await observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint))
   } finally { await api.dispose() }
