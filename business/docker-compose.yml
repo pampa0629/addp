@@ -291,7 +291,7 @@ services:
 
   polaris-db:
     profiles: [polaris]
-    image: postgres:15@sha256:8cf673eb99f8b9042c9078ee4ca0e775428c77097e9d999bfc9ba4b4347f5733
+    image: postgres:15.20-trixie@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd
     environment:
       POSTGRES_USER: polaris
       POSTGRES_DB: polaris
@@ -958,6 +958,7 @@ services:
 
 volumes:
   polaris_data:
+    name: ${POLARIS_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_polaris_data}
   ftp_state:
   falkordb_data:
   hdfs_name:
