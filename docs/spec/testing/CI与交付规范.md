@@ -135,6 +135,8 @@ Workflow 管触发、选择、Runner／工具链／独占 Service、标准调用
 - `main` 单次合并推送选中 Spark 暂存发布或原生联邦时，可沿用同仓 PR 的成功实库结果。分别核对实际测试步骤、同轮摘要和检出提交，再比较两棵 Git 树与合并双亲。命中时记录来源作业，差异或证据不全时执行原门禁。PR、定时、手工和发布标签继续独立验证。
 - Monitor 指标矩阵在分配 Runner 前生成。节点恢复和目录发布在 Go 编译前转入各自的 Python、Compose 与真实容器验证，按 `ADDP_T2_CASE_INPUT_FILES` 选择。其余九个用例保留 Monitor 与已有门禁输入选择，其中 CDC 动态准入查询和 Gateway 指标控制面实际编译共享 Go 翻译。全量手工及首次无定时基线时选择全部 11 个用例。只有选择成功、明确未选中且矩阵已跳过时省去对应汇总 Runner，缺输出及选中矩阵异常仍阻断。
 - Monitor 的 Redis 专用采集 T2 只按自身 Go 编译输入、Redis 和 Valkey 夹具、采集生命周期及工作流编排选路。通用 Monitor 和 Business 选路继续服务各自门禁。发布标签、手工全量及首次无定时基线保留真实采集检查。
+- Redis 原生键和核心缓存 T2 按各自的产品包、模块依赖、隔离服务及执行夹具选路。核心缓存使用固定提交的身份夹具及本仓配套补丁，当前分支的在线场景命令由其直接测试和 Hosted 验收覆盖。
+- MySQL 聚合作业中的 System 启动与 Source Grant 子项分别按编译输入、隔离服务、迁移和实际验收脚本选路。命中任一子项时聚合作业可启动。Release/T2 手工全量、发布标签及首次无定时基线保留两项。
 - OceanBase、Doris、openGauss 的原生 Provider 门禁按各自 Go 测试包的依赖、依赖锁和外部夹具选择，沿原入口验证真实数据库契约。OceanBase 的受保护读取测试通过 `dbbridge` 编译共享插件组。Doris 和 openGauss 沿各自包依赖验证，三者保留实际编译的共享 Go 翻译及全量手工覆盖。
 - GaussDB 双架构只读 Provider 在创建 Runner 前检查 `test-common-gaussdb` 的 Go 测试依赖、官方介质和一次性夹具。业务模块或无关插件变更由各自门禁验证。选中后执行两种架构。
 - 仅新增其他引擎的简单提示时，声明实际验证引擎的原生门禁及 Monitor 指标门禁可复用 Go workspace 的编译覆盖，跨组件实源组合由 Release/T2 全量入口执行。仅限 Common 两份现有 TOML 中新增 `engine.<引擎>.<消息>` 的普通字符串。修改或删除已有消息、添加认证或其他域的提示、无法读取或解析、以及涉及当前受测引擎的提示，仍沿当前轮门禁选择。混合改动的其他输入逐项判断。
@@ -167,6 +169,8 @@ HTTP 验收在撤权提交后，将 System 主体和 OAuth 设备授权表所在
 故障切主执行 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=failover make test-platform-oceanbase-cluster`。应用持续连接同一存活 SQL 入口。如果 IAM Leader 初始位于该入口，先调整 Leader 并读回，待两个 Gateway 授权探针都就绪后，再停止承载 IAM Leader 的独占 OBServer，让剩余节点自动选主。两路探针目标间隔 500 ms，分别读取已撤权令牌和同一主体有效对照令牌的授权上下文。旧令牌获得成功或重定向响应时失败，超时与服务不可用另计。故障注入后，停止确认前发出的请求保留原记录。业务恢复取停止确认后第一组连续三次有效授权读取的首个响应，并同时要求旧令牌连续取得 401。使用宿主单调时钟报告发出停止命令、确认已停止、观察到新 Leader 与恢复读的相对时间。采样覆盖恢复后的重新发证和权限复核，应用身份与重启计数必须前后一致。此场景只停一个节点，并使用剩余节点执行原索引写入、读回及唯一约束检查。
 
 同一集群在停止节点前先调用正式 Common 空库安装逻辑。在事件表 DDL 前触发可控中断，验证运行账号拒绝待安装版本，续办后核对完成版本、运行账号不能建表、事件接口省略计数时持久化空对象及显式 SQL NULL 拒绝。随后使用仅限任务表的独立账号执行 `TestOceanBaseClaimSkipsLockedHead`。测试客户端从首节点网络命名空间直连两台 OBServer，分别持有队首锁和领取下一条待执行任务。`common-*.log` 和 `claim.log` 保存各阶段结果。
+
+`ADDP_TEST_OCEANBASE_SYSTEM_HTTP=odp-failover make test-platform-oceanbase-cluster` 在隔离网络内启动固定镜像的 OceanBase Database Proxy。System、Gateway 和离线引导沿现有 MySQL 配置连接 ODP。独占代理分配 `proxy_id=1`，启用 `client_session_id_version=2` 并关闭 `enable_single_leader_node_routing`，以支持正式 Gateway 安装使用的会话命名锁。注入前从 OceanBase 会话视图核实待停止的 IAM Leader 确实承载 System 通过 ODP 建立的会话。停机后复核存活节点的代理会话、OAuth 授权结果、重新发证和三个进程的启动时间。此场景验证 ODP 所用的后端节点故障，ODP 进程停机和宿主故障另有验收范围。确定性编排测试沿平台一致性门禁执行，三节点故障注入由独占环境手工运行。
 
 System 主体授权锁阶段只安装 `principals` 和主体锁相关 DDL。固定 Go Linux 构建镜像编译启用 CGO 的测试程序，程序从首节点直连三台 OBServer，仅使用本轮 `system` 库的读写账号。`system-iam-principal-locks.log` 保存 `TestOceanBasePrincipalAuthorizationLocks` 中通过正式仓储或数据库触发器执行的撤权验证，核对并行授权读、撤权等待、无关主体写入和提交后的版本。
 

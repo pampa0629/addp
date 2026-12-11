@@ -356,6 +356,37 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		if err := deploy.Exec("INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,source_type) VALUES (10,1,'tenant',8,'bootstrap')").Error; err != nil {
 			t.Fatal(err)
 		}
+		for _, statement := range []string{
+			"INSERT INTO principals (id,principal_type) VALUES (71,'service_principal')",
+			`INSERT INTO service_principals (id,name,description,owner_scope,created_by_principal_id)
+			 VALUES (71,'addp-transfer-continuous-worker','','platform',10)`,
+			`INSERT INTO roles (id,role_key,name_i18n_key,description_i18n_key,role_type,allowed_scope_types,allowed_principal_types,immutable)
+			 VALUES (2,'tenant.transfer_continuous_worker_runtime','test.name','test.description','tenant_builtin',JSON_ARRAY('tenant'),JSON_ARRAY('service_principal'),1),
+			        (3,'tenant.transfer_runtime','test.name','test.description','tenant_builtin',JSON_ARRAY('tenant'),JSON_ARRAY('service_principal'),1)`,
+		} {
+			if err := deploy.Exec(statement).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := runtime[1].Transaction(func(tx *gorm.DB) error {
+			var membershipID int64
+			return tx.Raw("CALL system.create_iam_initial_membership(8,71,'bootstrap',CURRENT_TIMESTAMP(6),10)").Row().Scan(&membershipID)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assignRuntimeRole := func(roleID int64) error {
+			return runtime[1].Transaction(func(tx *gorm.DB) error {
+				var assignmentID int64
+				return tx.Raw(`CALL system.create_iam_tenant_role_assignment(
+					8,71,?,'bootstrap',CURRENT_TIMESTAMP(6),NULL,NULL,'built-in service runtime')`, roleID).Row().Scan(&assignmentID)
+			})
+		}
+		if err := assignRuntimeRole(3); !errors.As(err, &mysqlErr) || mysqlErr.Number != 30002 {
+			t.Fatalf("initialization accepted an unrelated runtime role: %v", err)
+		}
+		if err := assignRuntimeRole(2); err != nil {
+			t.Fatalf("initialization rejected the continuous Transfer worker runtime role: %v", err)
+		}
 		if err := initialize(); err != nil {
 			t.Fatal(err)
 		}
