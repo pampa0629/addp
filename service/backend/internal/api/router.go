@@ -123,6 +123,9 @@ func SetupRouter(
 		api.POST("/maps", permission(serviceauthorization.PermissionServiceDefinitionCreate), maps.Create)
 		api.POST("/maps/:id/publish", permission(serviceauthorization.PermissionServiceDefinitionPublish), maps.Publish)
 		api.POST("/maps/:id/offline", permission(serviceauthorization.PermissionServiceDefinitionOffline), maps.Offline)
+		api.GET("/maps/:id/access-grants", permission(serviceauthorization.PermissionServiceMapAccessUpdate), maps.ListAccessGrants)
+		api.PUT("/maps/:id/access-grants/:membership_id", permission(serviceauthorization.PermissionServiceMapAccessUpdate), maps.GrantAccess)
+		api.DELETE("/maps/:id/access-grants/:membership_id", permission(serviceauthorization.PermissionServiceMapAccessUpdate), maps.RevokeAccess)
 	}
 
 	if systemServiceClient != nil {

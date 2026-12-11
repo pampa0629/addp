@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/engine/plugin"
@@ -205,5 +206,22 @@ func checkMapPublicationBinding(t *testing.T, db *gorm.DB) {
 	}
 	if !actual.Published || !actual.Offline || actual.RemoteName != row.RemoteName {
 		t.Fatalf("offline state lost the map binding: %+v", actual)
+	}
+	rule := models.MapAccessRule{
+		TenantID: actual.TenantID, MapServiceID: actual.ID, MembershipID: 42, PublisherID: actual.PublisherID,
+		Permission: "service.data_read.execute", Effect: "allow", GrantedAt: time.Now().UTC(),
+	}
+	if err := db.Create(&rule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&rule).Update("revoked_at", time.Now().UTC()).Error; err != nil {
+		t.Fatal(err)
+	}
+	var stored models.MapAccessRule
+	if err := db.Where("tenant_id = ? AND map_service_id = ? AND membership_id = ?", rule.TenantID, rule.MapServiceID, rule.MembershipID).Take(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.PublisherID != actual.PublisherID || stored.RevokedAt == nil || stored.Effect != "allow" {
+		t.Fatalf("map access grant did not round trip: %+v", stored)
 	}
 }

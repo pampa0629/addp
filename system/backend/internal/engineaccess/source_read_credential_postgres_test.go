@@ -89,18 +89,22 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 				t.Helper()
 				credential := session.AccessToken
 				current := authenticatedManagerReadRequest(ctx, service, credential)
-				for _, action := range []func(context.Context, string, SourceReadCheckRequest) (*SourceReadCheck, error){
-					service.CheckServiceMapPublishRead, service.CheckServiceMapPreviewRead,
-				} {
-					result, err := action(current, credential, request)
-					if !errors.Is(err, want) || (result == nil) != (want != nil) {
-						t.Fatalf("GeoServer table read check: got %+v %v, want %v", result, err, want)
-					}
+				result, err := service.CheckServiceMapPublishRead(current, credential, request)
+				if !errors.Is(err, want) || (result == nil) != (want != nil) {
+					t.Fatalf("publish table read check: got %+v %v, want %v", result, err, want)
 				}
 			}
 			check(commonapi.ErrForbidden)
+			render := func(want error) {
+				t.Helper()
+				result, err := service.CheckServiceMapRenderRead(ctx, tenantID, client.ServiceMapRenderReadRequest{PublisherID: user.PrincipalID, Targets: request.Targets})
+				if !errors.Is(err, want) || (result == nil) != (want != nil) {
+					t.Fatalf("render table read check: got %+v %v, want %v", result, err, want)
+				}
+			}
+			render(nil)
 			role, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: tenantID, RoleKey: "custom.wms_postgis",
-				Name: "WMS PostGIS fixture", PermissionKeys: []string{ServiceMapPublishPermission, ServiceMapPreviewReadPermission}, ActorPrincipalID: adminID})
+				Name: "WMS PostGIS fixture", PermissionKeys: []string{ServiceMapPublishPermission}, ActorPrincipalID: adminID})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,6 +116,7 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 			check(nil)
 			revoke(t, sourceGrant)
 			check(commonapi.ErrForbidden)
+			render(commonapi.ErrForbidden)
 		})
 
 		run("CDC capture rechecks original source Grant", func(t *testing.T, ctx context.Context) {

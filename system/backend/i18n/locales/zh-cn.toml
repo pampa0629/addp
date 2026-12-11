@@ -658,3 +658,13 @@ other = "启用与停用本租户格式插件"
 
 [system.engine_access.trino_source_binding_stale]
 other = "Trino 来源登记已更新"
+
+[permissions.service.map_access.update.name]
+other = "管理 WMS 调用权"
+[permissions.service.map_access.update.description]
+other = "授予或撤销本人发布的地图服务调用权。"
+
+[permissions.system.service_map_access.execute.name]
+other = "核验 WMS 来源权限"
+[permissions.system.service_map_access.execute.description]
+other = "为服务运行时核验地图来源当前读权和同租户授权接收方。"

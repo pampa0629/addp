@@ -658,3 +658,13 @@ other = "Enable and disable tenant format plugins"
 
 [system.engine_access.trino_source_binding_stale]
 other = "A registered Trino source has changed"
+
+[permissions.service.map_access.update.name]
+other = "Manage WMS access"
+[permissions.service.map_access.update.description]
+other = "Grant or revoke access to map services you published."
+
+[permissions.system.service_map_access.execute.name]
+other = "Verify WMS source access"
+[permissions.system.service_map_access.execute.description]
+other = "Verify publication source reads and local tenant recipients for the Service runtime."

@@ -1,6 +1,10 @@
 package models
 
-import "github.com/addp/common/engine/plugin"
+import (
+	"time"
+
+	"github.com/addp/common/engine/plugin"
+)
 
 type MapDefinition struct {
 	Name            string `gorm:"size:63;not null;uniqueIndex" json:"name" validate:"required"`
@@ -26,3 +30,18 @@ type MapService struct {
 }
 
 func (MapService) TableName() string { return "service.map_services" }
+
+// MapAccessRule represents a direct, until-revoked WMS invocation grant to
+// one tenant user membership. MapServiceID identifies the published resource.
+type MapAccessRule struct {
+	TenantID     uint       `gorm:"primaryKey;autoIncrement:false" json:"-"`
+	MapServiceID uint       `gorm:"primaryKey;autoIncrement:false" json:"-"`
+	MembershipID uint       `gorm:"primaryKey;autoIncrement:false" json:"membership_id,string"`
+	PublisherID  uint       `gorm:"not null" json:"-"`
+	Permission   string     `gorm:"size:64;not null" json:"-"`
+	Effect       string     `gorm:"size:16;not null" json:"-"`
+	GrantedAt    time.Time  `gorm:"not null" json:"granted_at"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+}
+
+func (MapAccessRule) TableName() string { return "service.map_access_rules" }

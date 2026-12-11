@@ -172,42 +172,41 @@ func (s *Service) checkSourceRead(ctx context.Context, credential string, reques
 	return &SourceReadCheck{ObservedAt: result.ObservedAt}, nil
 }
 
-const ServiceMapPreviewReadPermission = "service.data_read.execute"
-
-// CheckServiceMapPreviewRead observes the current User's read grants on the
-// bound map sources before the publication can serve a map.
-func (s *Service) CheckServiceMapPreviewRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
-	return s.checkServiceMapRead(ctx, credential, request, ServiceMapPreviewReadPermission)
-}
-
 const ServiceMapPublishPermission = "service.definition.publish"
 
 func (s *Service) CheckServiceMapPublishRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
-	return s.checkServiceMapRead(ctx, credential, request, ServiceMapPublishPermission)
+	if request.ExpectedSource != nil {
+		return nil, commonapi.ErrBadRequest
+	}
+	checkBindings, err := s.serviceMapSourceBindings(request.Targets)
+	if err != nil {
+		return nil, err
+	}
+	return s.checkSourceRead(ctx, credential, request, false, func(current commonauth.AuthContext) error {
+		if current.Token.Type != "first_party_access_token" {
+			return commonapi.ErrForbidden
+		}
+		return qualifyOrdinarySourceUser(current, ServiceMapPublishPermission)
+	}, checkBindings)
 }
 
-func (s *Service) checkServiceMapRead(ctx context.Context, credential string, request SourceReadCheckRequest, permission string) (*SourceReadCheck, error) {
-	if request.ExpectedSource != nil || len(request.Targets) == 0 {
+func (s *Service) serviceMapSourceBindings(targets []engineplugin.EngineCatalogPath) (func(context.Context, int64, []authorizationfacts.Binding) error, error) {
+	if len(targets) == 0 || len(targets) > 200 {
 		return nil, commonapi.ErrBadRequest
 	}
 	checkBindings := s.checkServiceMapBindings
-	if len(request.Targets) == 1 {
-		target := request.Targets[0]
+	if len(targets) == 1 {
+		target := targets[0]
 		parts := target.Segments
 		if len(parts) != 3 || !reflect.DeepEqual(target, engineplugin.TabularItemPath(target.EngineID,
 			engineplugin.EngineCatalogTermSchema, parts[1].Name, parts[2].Name)) {
 			return nil, commonapi.ErrBadRequest
 		}
 		checkBindings = s.checkServiceMapPostGISTable
-	} else if !validServiceMapWorkspace(request.Targets) {
+	} else if !validServiceMapWorkspace(targets) {
 		return nil, commonapi.ErrBadRequest
 	}
-	return s.checkSourceRead(ctx, credential, request, false, func(current commonauth.AuthContext) error {
-		if current.Token.Type != "first_party_access_token" {
-			return commonapi.ErrForbidden
-		}
-		return qualifyOrdinarySourceUser(current, permission)
-	}, checkBindings)
+	return checkBindings, nil
 }
 
 func validServiceMapWorkspace(targets []engineplugin.EngineCatalogPath) bool {
