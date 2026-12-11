@@ -37,8 +37,11 @@ func (r *TileServiceRepository) CreateService(service *models.TileService) error
 		return commonapi.ErrConflict
 	}
 	var myErr *mysql.MySQLError
-	if errors.As(err, &myErr) && myErr.Number == 1062 && (strings.HasSuffix(myErr.Message, ".unique_tile_service_name'") || strings.HasSuffix(myErr.Message, "'unique_tile_service_name'")) {
-		return commonapi.ErrConflict
+	if errors.As(err, &myErr) && myErr.Number == 1062 {
+		message, _, _ := strings.Cut(myErr.Message, "\n")
+		if strings.HasSuffix(message, ".unique_tile_service_name'") || strings.HasSuffix(message, "'unique_tile_service_name'") {
+			return commonapi.ErrConflict
+		}
 	}
 	return err
 }

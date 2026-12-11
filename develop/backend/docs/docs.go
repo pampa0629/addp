@@ -373,9 +373,10 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "所选数据项定位符；原生查询须属于当前引擎，联邦查询须属于受支持的来源引擎 | Selected data item locator; native queries require the selected engine, federated queries require a supported source engine",
+                        "description": "显式选中的数据项定位符；原生查询须属于当前引擎，联邦查询须属于受支持的来源引擎 | Selected data item locator; native queries require the selected engine, federated queries require a supported source engine",
                         "name": "locator",
-                        "in": "query"
+                        "in": "query",
+                        "required": true
                     }
                 ],
                 "responses": {
@@ -415,7 +416,7 @@ const docTemplate = `{
                         }
                     },
                     "422": {
-                        "description": "所选数据项为空或当前业务库没有可用真实样例 | The selected data item is empty or no real sample data is available",
+                        "description": "所选数据项为空或无法生成可执行模板 | The selected data item is empty or has no executable template",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true

@@ -11,9 +11,9 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT 1 FROM source_bindings WHERE tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id
         AND id=NEW.source_binding_id AND is_current AND source_status='active' AND source_module='meta'
-        AND source_type='data_item' AND source_identity=NEW.item_fingerprint AND source_version=NEW.source_version FOR SHARE)
+        AND source_type='data_item' AND source_identity=NEW.item_fingerprint AND source_version=NEW.source_version {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}})
        OR NOT EXISTS (SELECT 1 FROM responsibilities WHERE tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id
-        AND id=NEW.responsibility_id AND role='business_owner' AND subject_type='user' AND subject_id=NEW.confirmed_by AND status='active' FOR SHARE) THEN
+        AND id=NEW.responsibility_id AND role='business_owner' AND subject_type='user' AND subject_id=NEW.confirmed_by AND status='active' {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='sharing decision requires current source and business ownership';
     END IF;
 END$$
@@ -34,7 +34,7 @@ BEGIN
       AND entry_type='data_item' AND entry_status='active' AND governance_status<>'deprecated' FOR UPDATE;
     IF eligible IS NULL OR NEW.resolved_at IS NOT NULL OR NEW.grant_reconciled_at IS NOT NULL
        OR NOT EXISTS (SELECT 1 FROM source_bindings WHERE tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id
-                      AND is_current AND source_status='active' AND source_module='meta' FOR SHARE) THEN
+                      AND is_current AND source_status='active' AND source_module='meta' {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fulfillment check requires a current non-deprecated data item';
     END IF;
 END$$
@@ -67,7 +67,7 @@ guard: BEGIN
        (OLD.governance_status <=> NEW.governance_status) AND
        (OLD.merged_into_entry_id <=> NEW.merged_into_entry_id) THEN LEAVE guard; END IF;
     IF EXISTS (SELECT 1 FROM fulfillment_checks WHERE resolved_at IS NULL
-        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.id)) FOR SHARE) THEN
+        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.id)) {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='catalog_fulfillment_unresolved';
     END IF;
 END$$
@@ -76,7 +76,7 @@ CREATE TRIGGER IF NOT EXISTS guard_entries_delete
 BEFORE DELETE ON entries FOR EACH ROW
 guard: BEGIN
     IF EXISTS (SELECT 1 FROM fulfillment_checks WHERE resolved_at IS NULL
-        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.id)) FOR SHARE) THEN
+        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.id)) {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='catalog_fulfillment_unresolved';
     END IF;
 END$$
@@ -87,7 +87,7 @@ guard: BEGIN
     DECLARE locked_entry CHAR(36);
     SELECT id INTO locked_entry FROM entries WHERE id=NEW.catalog_entry_id AND tenant_id=NEW.tenant_id FOR UPDATE;
     IF EXISTS (SELECT 1 FROM fulfillment_checks WHERE resolved_at IS NULL
-        AND ((tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id)) FOR SHARE) THEN
+        AND ((tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id)) {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='catalog_fulfillment_unresolved';
     END IF;
 END$$
@@ -115,7 +115,7 @@ guard: BEGIN
         END IF;
     END IF;
     IF EXISTS (SELECT 1 FROM fulfillment_checks WHERE resolved_at IS NULL
-        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.catalog_entry_id) OR (tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id)) FOR SHARE) THEN
+        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.catalog_entry_id) OR (tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id)) {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='catalog_fulfillment_unresolved';
     END IF;
 END$$
@@ -126,7 +126,7 @@ guard: BEGIN
     DECLARE locked_entry CHAR(36);
     SELECT id INTO locked_entry FROM entries WHERE id=OLD.catalog_entry_id AND tenant_id=OLD.tenant_id FOR UPDATE;
     IF EXISTS (SELECT 1 FROM fulfillment_checks WHERE resolved_at IS NULL
-        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.catalog_entry_id)) FOR SHARE) THEN
+        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.catalog_entry_id)) {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='catalog_fulfillment_unresolved';
     END IF;
 END$$
@@ -137,7 +137,7 @@ guard: BEGIN
     DECLARE locked_entry CHAR(36);
     SELECT id INTO locked_entry FROM entries WHERE id=NEW.catalog_entry_id AND tenant_id=NEW.tenant_id FOR UPDATE;
     IF EXISTS (SELECT 1 FROM fulfillment_checks WHERE resolved_at IS NULL
-        AND ((tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id)) FOR SHARE) THEN
+        AND ((tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id)) {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='catalog_fulfillment_unresolved';
     END IF;
 END$$
@@ -162,7 +162,7 @@ guard: BEGIN
         END IF;
     END IF;
     IF EXISTS (SELECT 1 FROM fulfillment_checks WHERE resolved_at IS NULL
-        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.catalog_entry_id) OR (tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id)) FOR SHARE) THEN
+        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.catalog_entry_id) OR (tenant_id=NEW.tenant_id AND catalog_entry_id=NEW.catalog_entry_id)) {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='catalog_fulfillment_unresolved';
     END IF;
 END$$
@@ -173,7 +173,7 @@ guard: BEGIN
     DECLARE locked_entry CHAR(36);
     SELECT id INTO locked_entry FROM entries WHERE id=OLD.catalog_entry_id AND tenant_id=OLD.tenant_id FOR UPDATE;
     IF EXISTS (SELECT 1 FROM fulfillment_checks WHERE resolved_at IS NULL
-        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.catalog_entry_id)) FOR SHARE) THEN
+        AND ((tenant_id=OLD.tenant_id AND catalog_entry_id=OLD.catalog_entry_id)) {{if .NativeMySQL}}FOR SHARE{{else}}FOR UPDATE{{end}}) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='catalog_fulfillment_unresolved';
     END IF;
 END$$
