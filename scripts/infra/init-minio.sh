@@ -102,8 +102,25 @@ echo ""
 # 在所选服务内配置部署客户端的连接
 # 注意：容器内部使用 9000 端口
 echo -e "${YELLOW}▶ 配置 ${objectstore_service} 连接...${NC}"
-if ! store_client alias set local "http://localhost:9000" "${MINIO_ACCESS_KEY}" "${MINIO_SECRET_KEY}" >/dev/null 2>&1; then
+if alias_output=$(store_client alias set local "http://localhost:9000" "${MINIO_ACCESS_KEY}" "${MINIO_SECRET_KEY}" 2>&1); then
+  unset alias_output
+else
+  alias_status=$?
+  # Both the client and Compose can include credentials in their error text.
+  case "$(printf '%s' "$alias_output" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in
+    *'service '*' is not running'*|*'container '*' is not running'*|*'no such service'*|*'no container found'*|*'executable file not found'*)
+      alias_reason=compose_exec_unavailable ;;
+    *'connection refused'*) alias_reason=connection_refused ;;
+    *'no such host'*|*'name resolution'*) alias_reason=dns_resolution_failed ;;
+    *'timeout'*|*'timed out'*|*'deadline exceeded'*) alias_reason=timeout ;;
+    *'connection reset'*|*'unexpected eof'*|*'broken pipe'*) alias_reason=transport_interrupted ;;
+    *'access denied'*|*accessdenied*|*invalidaccesskeyid*|*signaturedoesnotmatch*|*'signature mismatch'*)
+      alias_reason=access_denied ;;
+    *) alias_reason=unclassified ;;
+  esac
   echo -e "${RED}✗ ${objectstore_service} 连接配置失败${NC}"
+  printf 'Object store alias setup failed provider=%s client=%s exit=%s reason=%s\n' \
+    "$objectstore_service" "$objectstore_client" "$alias_status" "$alias_reason" >&2
   exit 1
 fi
 echo -e "  ${GREEN}✓ ${objectstore_service} 连接成功${NC}"
