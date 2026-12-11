@@ -43,7 +43,7 @@
 | Manager 预览 | 普通用户经 Console 和 Gateway 预览同一 DataItem。首屏于 22:15:03 返回 HTTP 200，显示 `station-001` 至 `station-020` 共 20 行，响应包含 `next_page_cursor`。请求 `6000326e-cb00-4da0-98e7-b97124959705` 在 System 的单表读取授权签发和运行时兑换也均返回 HTTP 200。 |
 | 撤权和原游标 | 管理员显式撤销上述授权，System 当前授权为零条，历史状态为「已撤销」。普通用户回到 Manager 时预览已清空，原「下一页」按钮已收起。使用同一浏览器会话中的 Manager API 客户端，将首屏原游标和原 DataItem 作为第二页请求经 Gateway 发送。22:18:27 返回 HTTP 403，正文仅为 `{"error":"无权访问该存储引擎"}`，没有数据行。请求 `446876e7-8dc3-4d11-b6cc-dc8a383a3e1a` 对应的 System 单表读取授权签发、Manager 和 Gateway 日志均记录 HTTP 403。 |
 
-**另一个扫描入口仍待修复。** 命名空间 `science` 行上的「扫描」快捷操作仅提交名称。首次执行 `a9874993-923f-4553-bc53-fbbbfa98fc86` 因 `a native table catalog requires typed locator targets` 失败。上表的成功证据来自「选择资源扫描」中选取原生表的入口。
+**快捷扫描入口的原始失败。** 初次联验时，命名空间 `science` 行上的「扫描」只提交名称。执行 `a9874993-923f-4553-bc53-fbbbfa98fc86` 因 `a native table catalog requires typed locator targets` 失败。上表的成功证据来自「选择资源扫描」中选取原生表的入口。修复后，已从行快捷入口复验单层命名空间和包含多层命名空间的父分支。见 [Meta 命名空间快捷扫描复验](#meta-命名空间快捷扫描复验)。
 
 时间均为北京时间。此次使用本机在运行的开发服务，System、Meta、Manager 和 DuckDB 二进制记录的构建基线为 `e2763d6c2`，Gateway 为 `d75ab8400`，均标记 `vcs.modified=true`。证据范围为本机 Business MinIO，Hosted 与 AWS S3 沿用各自验收记录。保留 Polaris、专用 warehouse、样表和 System 登记供本机复查，普通用户的测试授权已撤销。
 
