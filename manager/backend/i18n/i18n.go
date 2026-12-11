@@ -59,7 +59,6 @@ const (
 	MsgPreviewSourceRefreshRequired          = "manager.error.preview_source_refresh_required"
 	MsgPreviewSourceUnavailable              = "manager.error.preview_source_unavailable"
 	MsgPreviewSDXDatasetUnsupported          = "manager.error.preview_sdx_dataset_unsupported"
-	MsgPreviewSDXReadOnlyRequired            = "manager.error.preview_sdx_read_only_required"
 	MsgPreviewEmptyHeader                    = "manager.error.preview_empty_header"
 	MsgPreviewDuplicateHeader                = "manager.error.preview_duplicate_header"
 	MsgPreviewTextEncodingInvalid            = "manager.error.preview_text_encoding_invalid"

@@ -3108,7 +3108,7 @@
                         }
                     },
                     "422": {
-                        "description": "轨迹预算超限、源数据无效、ClickHouse 可见文本编码无效（preview_text_encoding_invalid）、SDX 数据集暂不支持（preview_sdx_dataset_unsupported）或 SDX 预览需要只读源连接（preview_sdx_read_only_required） | Trajectory budget exceeded, invalid source data, invalid visible ClickHouse text encoding (preview_text_encoding_invalid), unsupported SDX dataset (preview_sdx_dataset_unsupported), or SDX preview requires a read-only source connection (preview_sdx_read_only_required)",
+                        "description": "轨迹预算超限、源数据无效、ClickHouse 可见文本编码无效（preview_text_encoding_invalid）、SDX 数据集暂不支持（preview_sdx_dataset_unsupported） | Trajectory budget exceeded, invalid source data, invalid visible ClickHouse text encoding (preview_text_encoding_invalid), or unsupported SDX dataset (preview_sdx_dataset_unsupported)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true

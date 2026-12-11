@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -153,16 +154,22 @@ func verifyPermissionMigration(t *testing.T, ctx context.Context, dsn string) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	var count int
+	var readRoles, updateRoles []string
 	var platformOnly bool
-	err = conn.QueryRow(ctx, `SELECT count(*), coalesce(bool_and(
-		r.role_key IS NOT DISTINCT FROM 'platform.system_administrator' AND r.tenant_id IS NULL AND
-		p.allowed_scope_types = ARRAY['platform']::text[] AND NOT p.delegable), false)
+	err = conn.QueryRow(ctx, `SELECT
+		array_agg(r.role_key ORDER BY r.role_key) FILTER (WHERE p.permission_key = 'system.infra_configuration.read'),
+		array_agg(r.role_key ORDER BY r.role_key) FILTER (WHERE p.permission_key = 'system.infra_configuration.update'),
+		coalesce(bool_and(r.tenant_id IS NULL AND r.allowed_scope_types = ARRAY['platform']::text[] AND
+			p.allowed_scope_types = ARRAY['platform']::text[] AND NOT p.delegable), false)
 		FROM system.permissions p
-		LEFT JOIN system.role_permissions rp ON rp.permission_id = p.id
-		LEFT JOIN system.roles r ON r.id = rp.role_id
-		WHERE p.permission_key IN ('system.infra_configuration.read','system.infra_configuration.update')`).Scan(&count, &platformOnly)
-	if err != nil || count != 2 || !platformOnly {
-		t.Fatalf("Infra permission assignments: count=%d platformOnly=%v err=%v", count, platformOnly, err)
+		JOIN system.role_permissions rp ON rp.permission_id = p.id
+		JOIN system.roles r ON r.id = rp.role_id
+		WHERE p.permission_key IN ('system.infra_configuration.read','system.infra_configuration.update')`).Scan(&readRoles, &updateRoles, &platformOnly)
+	if err != nil {
+		t.Fatalf("query Infra permission assignments: %v", err)
+	}
+	wantRoles := []string{"platform.simple_administrator", "platform.system_administrator"}
+	if !slices.Equal(readRoles, wantRoles) || !slices.Equal(updateRoles, wantRoles) || !platformOnly {
+		t.Fatalf("Infra permission assignments: read=%v update=%v platformOnly=%v, want %v for each permission and platform-only nondelegable access", readRoles, updateRoles, platformOnly, wantRoles)
 	}
 }

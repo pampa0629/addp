@@ -216,10 +216,10 @@ elif args[:2] != ["volume", "ls"]:
                                TEST_NOTEBOOK_FIXTURE_FAIL='1')
         self.assertNotEqual(result.returncode, 0)
 
-    def test_browser_login_filter_selects_real_mfa_and_tenant_selection_tests(self):
+    def test_browser_login_filter_selects_both_administrator_modes_and_tenant_selection_tests(self):
         for package, pattern in [
             ('iam', '^Test(BrowserLoginAndContextOptions|ContextSelectionServices|MFAService|MFASessionClosure|ContextSwitchService)AgainstPostgres$'),
-            ('api', '^TestBootstrapBrowserLoginAgainstPostgres$'),
+            ('api', '^Test(BootstrapBrowserLogin|SimplePlatformAdministratorLogin)AgainstPostgres$'),
         ]:
             result = self.run_gate(arguments=('--package', package, '--test', 'browser-login'))
             self.assertEqual(result.returncode, 0, result.stderr)

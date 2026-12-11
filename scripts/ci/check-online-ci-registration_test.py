@@ -2935,7 +2935,7 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             (paths[3], 'TABLES.cleanup'), (paths[10], 'physical_after'), (paths[11], 'INNODB_TABLES'),
             (paths[3], 'SPARK.worker_evidence'), (paths[7], 'Finished task'), (paths[4], 'login('),
             (paths[4], "getByRole('dialog'"), (paths[4], 'Confirm and start scan'),
-            (paths[4], 'postDataJSON()'), (paths[4], "catalog_paths: ['samples']"),
+            (paths[4], 'postDataJSON()'), (paths[4], "scan_depth: 'basic'"), (paths[4], "trigger_type: 'manual'"),
             (paths[4], 'The selected scope has been scanned'),
             (paths[5], 'test-hdfs-online-runner'),
             (paths[6], "java-version: '11'"), (paths[6], '      - name: Verify HDFS owner runner contract'),
@@ -2947,6 +2947,23 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             with self.subTest(relative=relative, fragment=fragment), self.assertRaises(CHECK.RegistrationError):
                 CHECK.validate_hdfs_spark_profile(self.repository, registered)
             path.write_text(original)
+
+        browser = self.repository / paths[4]
+        original = browser.read_text()
+        target = '`addp://engine/${expected.engine_id}/path/samples?type=directory`'
+        selector = f'targets: [{target}]'
+        for replacement in (
+            "catalog_paths: ['samples']",
+            selector.replace('/path/samples', '/path/other'),
+            selector.replace('type=directory', 'type=file'),
+            selector.replace('${expected.engine_id}', '1'),
+            f'targets: [{target}, {target}]',
+            f"{selector}, catalog_paths: ['samples']",
+        ):
+            browser.write_text(original.replace(selector, replacement))
+            with self.subTest(selector=replacement), self.assertRaisesRegex(CHECK.RegistrationError, 'HDFS owner contract'):
+                CHECK.validate_hdfs_spark_profile(self.repository, registered)
+        browser.write_text(original)
 
         registry = self.repository / paths[1]
         original = registry.read_text()

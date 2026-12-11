@@ -8142,7 +8142,12 @@ def validate_hdfs_spark_profile(repository: Path, registered: set[str]) -> None:
         ),
         "console/frontend/e2e/online/hdfs-spark-consumer-flow.spec.js": (
             'login(', 'auth.principalID', 'meta/scan/run/manual', '.workflow-final-result-json',
-            "getByRole('dialog'", 'Confirm and start scan', 'postDataJSON()', "catalog_paths: ['samples']",
+            "getByRole('dialog'", 'Confirm and start scan',
+            'expect(scanResponse.request().postDataJSON()).toEqual({\n'
+            "      engine_id: expected.engine_id, scan_depth: 'basic', force: true,\n"
+            "      trigger_type: 'manual', source: 'meta', "
+            'targets: [`addp://engine/${expected.engine_id}/path/samples?type=directory`]\n'
+            '    })',
             'The selected scope has been scanned',
             'facts.physical_after.rows', "['created', 'overwrite', 'reuse']", "getAttribute('class')",
         ),

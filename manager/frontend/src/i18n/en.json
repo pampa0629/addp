@@ -1645,12 +1645,8 @@
           "title": "Preview is unavailable for this SDX dataset",
           "description": "Open Attributes to view the registered structure."
         },
-        "sdxReadOnlyRequired": {
-          "title": "SDX preview requires a read-only source connection",
-          "description": "Ask the engine administrator to check the source account’s read-only permissions."
-        },
         "sourceUnavailable": {
-          "title": "Source version temporarily unverifiable",
+          "title": "Source data temporarily unavailable",
           "description": "Preview is paused. Please retry later. No data from this page has been returned."
         },
         "delimitedHeader": {
