@@ -1480,6 +1480,28 @@
       ]
     },
     {
+      "id": "table.describe",
+      "name": "table.describe",
+      "display_name": "读取 SuperMap 数据集元数据",
+      "engine_type": "supermap_workflow",
+      "category": "内部表传输",
+      "category_path": ["内部表传输"],
+      "description": "读取独立空间表或网络主项的字段与空间信息，按需读取统计。",
+      "brief_description": "读取数据集元数据",
+      "execution_modes": ["direct"],
+      "effects": ["read"],
+      "parameters": [
+        {"name": "protocol", "type": "string", "param_type": "param", "required": true, "description": "表批次协议。"},
+        {"name": "connection_info", "type": "object", "param_type": "param", "required": true, "description": "运行时派生连接信息。"},
+        {"name": "schema", "type": "string", "param_type": "param", "required": true, "description": "源 schema。"},
+        {"name": "table", "type": "string", "param_type": "param", "required": true, "description": "源数据集物理表名。"},
+        {"name": "include_statistics", "type": "boolean", "param_type": "param", "required": false, "description": "是否读取记录数。"}
+      ],
+      "output_ports": [
+        {"name": "result", "type": "object", "description": "字段、空间信息、数据集类型和可用统计。", "is_default": true}
+      ]
+    },
+    {
       "id": "table.preview_open_read_only",
       "name": "table.preview_open_read_only",
       "display_name": "准备 SuperMap 数据集预览",
@@ -1703,5 +1725,5 @@
       ]
     }
   ],
-  "count": 36
+  "count": 37
 }
