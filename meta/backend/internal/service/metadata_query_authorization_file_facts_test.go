@@ -113,6 +113,58 @@ func exerciseFileAuthorizationFacts(t *testing.T, db *gorm.DB) {
 			}
 		}
 	})
+	t.Run("NetCDF requires a complete exact segment", func(t *testing.T) {
+		item := seedFileAuthorizationFacts(t, db, 8140, "netcdf")
+		item.Name, item.FullName = "grid.NC4", "models/grid.NC4"
+		item.Fingerprint = commonModels.GenerateItemFingerprint(item.EngineID, item.FullName)
+		identity := map[string]any{"format": "netcdf", "data_type": "container", "layout": "single"}
+		item.Attributes["item"] = identity
+		item.Attributes["storage"] = map[string]any{"physical_path": item.FullName}
+		proof := map[string]any{"driver": "netCDF", "encoding": "CDF-1", "scan_complete": true, "source_version": "sha256:" + strings.Repeat("a", 64)}
+		item.Attributes["format_info"] = map[string]any{"netcdf": proof}
+		target := plugin.FileItemPath(item.EngineID, item.FullName)
+		meta := NewMetadataQueryService(db)
+		readFacts := func() *authorizationfacts.AuthorizationFacts {
+			t.Helper()
+			if err := db.Save(&item).Error; err != nil {
+				t.Fatal(err)
+			}
+			facts, err := meta.GetDataItemAuthorizationFacts(t.Context(), item.TenantID, item.Fingerprint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return facts
+		}
+		check := func(wantContent bool) {
+			t.Helper()
+			facts := readFacts()
+			if !wantContent {
+				if facts.Boundary == nil || facts.Boundary.MetadataTarget == nil || facts.Boundary.FileComposition != nil {
+					t.Fatalf("want metadata-only NetCDF facts: %+v", facts)
+				}
+				return
+			}
+			binding, err := facts.ProvePrimaryTarget(target)
+			if err != nil || binding.FileComposition == nil || len(binding.FileComposition.Refs) != 1 ||
+				binding.FileComposition.Refs[0].Role != "container" || !binding.FileComposition.Refs[0].Required {
+				t.Fatalf("want exact NetCDF composition: %+v, %v", facts, err)
+			}
+		}
+		check(true)
+		proof["encoding"] = "NetCDF-4"
+		check(false)
+		proof["composition"] = map[string]any{"profile": "root_numeric_v1", "complete": true}
+		check(true)
+		version := proof["source_version"]
+		proof["source_version"] = "missing-digest"
+		check(false)
+		proof["source_version"] = version
+		identity["refs"] = []map[string]any{
+			{"path": item.FullName, "role": "main", "required": true, "primary": true},
+			{"path": "models/other.nc", "role": "texture", "required": true},
+		}
+		check(false)
+	})
 	t.Run("JPEG and scanned TIFF composition", func(t *testing.T) {
 		for i, kind := range []string{"jpeg", "tiff"} {
 			item := seedFileAuthorizationFacts(t, db, uint(790+i), kind)

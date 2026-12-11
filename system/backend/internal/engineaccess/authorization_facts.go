@@ -117,7 +117,7 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if !allowDatasetScope {
 				return nil, commonapi.ErrForbidden
 			}
-		} else if binding.Scope != nil || binding.FileComposition.KMLContainer() {
+		} else if binding.Scope != nil || binding.FileComposition.RequiresExactNFSRead() {
 			engine, engineErr := s.repository.engine(ctx, tenantID, int64(path.EngineID), false)
 			if engineErr != nil {
 				return nil, engineErr
