@@ -781,7 +781,8 @@ Agent Harness 是 Agent 进程内的执行内核，负责模型与工具调度�
 | Resource Policy | 资源策略 | owner 模块基于资源生命周期、归属、可见级别、密级和业务条件执行的版本化授权规则。 | 第一阶段使用 owner 代码和结构化字段，不引入任意表达式 DSL 或中央策略引擎。 |
 | Resource Access Rule | 资源访问规则 | owner 本地保存的结构化 Allow 或 Explicit Deny 记录，绑定资源、主体选择器、Permission、有效期和来源。 | `effect=allow` 时构成 Resource Grant，`effect=deny` 时构成 Explicit Deny；不进入 System IAM 中央表。 |
 | Explicit Deny | 显式拒绝 | 对特定主体、动作、资源或条件明确拒绝的授权规则。 | 优先于 Allow，用于密级数据和例外隔离。源数据规则由 System 引擎访问控制领域维护；建立和解除分别要求独立功能 Permission 与当前有效引擎管理委派，不由 Catalog 责任或管理员角色名推导。显式选择未来到期时间或直至解除，遗漏期限模式不等于长期有效。个人 Deny 可阻止同目标、同动作的项目组 Allow；解除只移除该份禁止依据，不授予或恢复 Grant。自然到期后首次解除不追加解除事实；到期前已成功解除的原参重试在当前资格有效时返回原历史。建立及解除事实不等于执行侧已实施访问裁决。 |
-| Platform Three Administrators | 平台三员 | Platform System Administrator、Platform Security Administrator、Platform Audit Administrator 三个内置、互斥的平台管理角色。 | 替代永久 `super_admin`；不存在可合并三种职责的全权角色。 |
+| Platform Three Administrators | 平台三员 | Platform System Administrator、Platform Security Administrator、Platform Audit Administrator 三个内置、互斥的平台管理角色。 | 正规模式的职责分立替代永久 `super_admin`。 |
+| Platform Administrator Mode | 平台管理员模式 | 平台部署首次初始化时锁定的 User 管理方式。 | `standard` 为默认的三员分立；`simple` 为单一平台管理员，日常权限以独立内置 Role 发布。模式属于整个部署。 |
 | Platform Administrator Change | 平台管理员变更 | 按目标三员角色，由不同岗位申请和复核的平台特权治理请求，涵盖角色任免／交接、身份暂停／恢复和凭据恢复。 | 申请人、复核人、目标及接任人须相互独立；复用既有特权请求与审批事实，不授予普通账号管理权。 |
 | Administrator Credential Recovery | 管理员凭据恢复 | 经三员治理批准后，由目标用户使用一次性短期凭据重新登记密码和 MFA 的流程。 | 不签发登录会话，不解除身份暂停，不变更角色；无法形成合格治理组合时使用离线凭据恢复。 |
 | Break-glass Grant | 紧急访问授权 | 平台治理、精确资源作用域的短期应急授权。首期由平台系统管理员和安全管理员分别批准，允许指定租户普通 User 在限定窗口内撤销另一普通 User 的一个第一方 Web Token Family。 | 审计管理员独立监督、不参与批准；申请不算批准。审批期限10分钟，两次批准后15分钟内最多执行一次。不是三员角色分配或访问凭据，不授予跨租户、数据读取、改密、解锁或运维权限；到期不恢复已经撤销的会话。 |

@@ -112,10 +112,12 @@ func TestMySQLNodeGrantMustCoverEveryFile(t *testing.T) {
 	}
 }
 
-func TestMySQLKMLContainerRequiresExactNFSRead(t *testing.T) {
-	for _, format := range []string{"kml", "kmz"} {
+func TestMySQLContainerRequiresExactNFSRead(t *testing.T) {
+	formats := []struct{ format, suffix string }{{"kml", ".kml"}, {"kmz", ".kmz"}, {"netcdf", ".nc"}}
+	for _, fixture := range formats {
+		format := fixture.format
 		t.Run(format, func(t *testing.T) {
-			primary := engineplugin.FileItemPath(9, "maps/sites."+format)
+			primary := engineplugin.FileItemPath(9, "maps/sites"+fixture.suffix)
 			composition, err := authorizationfacts.NewFileCompositionBoundary(format, []authorizationfacts.FileCompositionRef{
 				{Target: primary, Role: "container", Primary: true, Required: true},
 			})
@@ -131,14 +133,14 @@ func TestMySQLKMLContainerRequiresExactNFSRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			var targets []struct {
-				NFSKML bool `json:"nfs_kml"`
-				Nodes  []json.RawMessage
+				ExactNFSRead bool `json:"exact_nfs_read"`
+				Nodes        []json.RawMessage
 			}
 			if err := json.Unmarshal(encoded, &targets); err != nil {
 				t.Fatal(err)
 			}
-			if len(targets) != 2 || !targets[0].NFSKML || len(targets[0].Nodes) != 0 || len(targets[1].Nodes) != 2 {
-				t.Fatalf("KML read must require a leaf while navigation can use ancestors: %s", encoded)
+			if len(targets) != 2 || !targets[0].ExactNFSRead || len(targets[0].Nodes) != 0 || len(targets[1].Nodes) != 2 {
+				t.Fatalf("Content read must require a leaf while navigation can use ancestors: %s", encoded)
 			}
 		})
 	}

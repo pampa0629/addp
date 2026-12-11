@@ -109,7 +109,7 @@ PG 任务产出初始授权沿同一源 Grant 表与读取／撤销链管理，�
 - User 是全局自然人身份，Local Account 和 External Identity 是登录凭据或身份绑定；
 - 一个 User 可拥有多个 Tenant Membership，但一个 Tenant Context 只绑定一个 Membership；
 - Platform Context 与 Tenant Context 互斥，平台角色不自动获得租户业务数据权限；
-- 平台最高管理职责拆分为系统管理员、安全管理员和审计管理员；三员 Role Assignment 两两互斥，职责与日常写权限分离；管理员治理按目标岗位矩阵申请／复核，审计员只有限复核系统／安全管理员请求，不获得普通账号写权限；
+- 正规模式将平台最高管理职责拆分为系统管理员、安全管理员和审计管理员；三员 Role Assignment 两两互斥，职责与日常写权限分离；管理员治理按目标岗位矩阵申请／复核，审计员只有限复核系统／安全管理员请求，不获得普通账号写权限；
 - 所有管理和业务操作使用 AuthContext 中的 Role Assignment 与 Permission，不根据账号名或身份类别放行。解析耗时、内部诊断字段与安全边界见 [AuthContext 解析诊断](docs/IAM数据模型与迁移规范.md#authcontext-解析诊断)，Hosted 观察与性能测量方法见该节的场景导航。
 - 平台安全管理员创建普通 User 和凭据；平台系统管理员创建/初始化 Tenant 时必须指定该 User 为首位 `tenant.administrator`。Tenant、首个 Membership、首个 Assignment 和审计同事务，平台三员不得成为首位 Tenant Administrator。
 

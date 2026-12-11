@@ -24,23 +24,27 @@ test('a precise table scan defaults to basic and preserves the entire locator', 
   selection.identity.locator = locator
 })
 
-test('engine, catalog batch and precise selection use mutually exclusive selectors', () => {
+test('an engine scope and a typed batch scope use mutually exclusive selectors', () => {
   assert.deepEqual(prepareManualScan({ engine, scope: { kind: 'engine' } }), {
     engine_id: 2, scan_depth: 'basic', force: false, trigger_type: 'manual', source: 'meta'
   })
-  const scope = { kind: 'catalog', paths: [' schema.with.dots ', 'other'] }
+  const targets = ['addp://engine/2/path/schema.with.dots?type=schema', 'addp://engine/2/path/other?type=schema']
+  const scope = { kind: 'catalog', entries: targets.map(locator => ({ locator })) }
   const payload = prepareManualScan({ engine, scope, scanDepth: 'deep', force: true })
-  assert.deepEqual(payload.catalog_paths, scope.paths)
+  assert.deepEqual(payload.targets, targets)
+  assert.equal('catalog_paths' in payload, false)
   assert.equal(payload.scan_depth, 'deep')
   assert.equal(payload.force, true)
-  scope.paths.push('outside')
-  assert.equal(payload.catalog_paths.length, 2)
+  scope.entries[0].locator = 'outside'
+  assert.deepEqual(payload.targets, targets)
 })
 
 test('empty selection never silently becomes an engine scan', () => {
   for (const input of [
-    {}, { scope: { kind: 'catalog', paths: [] } },
-    { scope: { kind: 'catalog', paths: [' '] } },
+    {}, { scope: { kind: 'catalog', entries: [] } },
+    { scope: { kind: 'catalog', entries: [{ path: 'history-only' }] } },
+    { scope: { kind: 'catalog', entries: [{ locator: 'addp://engine/2/path/no-type' }] } },
+    { scope: { kind: 'catalog', entries: [{ locator: locator.replace('/2/', '/3/') }] } },
     { scope: { kind: 'unknown' } },
     { selection: { identity: { locator: 'bad' } } },
     { selection: { identity: { locator: locator.replace('/2/', '/3/') } } },
@@ -49,6 +53,29 @@ test('empty selection never silently becomes an engine scan', () => {
     { selection, force: 'true' }
   ]) assert.throws(() => prepareManualScan({ engine, ...input }))
   assert.throws(() => prepareManualScan({ engine: { id: 0 }, selection }))
+})
+
+test('Iceberg namespace rows and the resource picker submit identical typed targets', async () => {
+  const engine = { id: 45, name: 'Polaris', engine_type: 'iceberg_rest' }
+  const branch = (names, term = 'namespace') => ({
+    name: names.at(-1), term, role: 'branch',
+    path: { version: 'catalog.path/v1', engine_id: 45, segments: names.map((name, index) => ({
+      name, term: index ? 'namespace' : 'server', kind: index ? 'namespace' : 'server'
+    })) }
+  })
+  const catalog = [branch([''], 'server'), branch(['', 'survey.v2']), branch(['', 'survey.v2', 'daily'])]
+  const adapter = createEngineCatalogTreeAdapter(engine, async (_, path) => [catalog[path.segments.length]])
+  const root = await adapter.getTreeRoot()
+  const [top] = root.children
+  const [nested] = await adapter.getNodeChildren(top)
+  for (const [node, target] of [[top, 'survey.v2'], [nested, 'survey.v2/daily']]) {
+    const selection = selectionFromResourceTreeNode(node, engine)
+    const scope = { kind: 'catalog', entries: [{ locator: node.locator, path: target }] }
+    const payload = prepareManualScan({ engine, scope })
+    assert.deepEqual(payload, prepareManualScan({ engine, selection }))
+    assert.deepEqual(payload.targets, [`addp://engine/45/path/${target}?type=namespace`])
+    assert.equal('catalog_paths' in payload, false)
+  }
 })
 
 test('a newly discovered native prefix and its leaf each submit only their exact locator', async () => {
@@ -86,6 +113,8 @@ test('all interactive manual entry points open one dialog before the only submit
   assert.match(view, /<ManualScanDialog/)
   assert.match(view, /lifecycle_state: selectedResource.value.lifecycle_state/)
   assert.match(view, /connection_status: selectedResource.value.connection_status/)
+  assert.match(view, /kind: 'catalog', entries: \[entry\]/)
+  assert.match(view, /kind: 'catalog', entries: selectedCatalogEntries.value/)
   assert.match(dialog, /ResourceTreePicker/)
   assert.match(dialog, /ref\('basic'\)/)
   assert.match(dialog, /prepareManualScan/)

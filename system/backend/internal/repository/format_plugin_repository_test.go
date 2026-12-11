@@ -3,6 +3,7 @@ package repository_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,9 +55,24 @@ func TestTenantFormatActivationAgainstPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var roles []string
-	if err := db.Raw(`SELECT r.role_key FROM role_permissions rp JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key IN ('system.format_release.update','system.format_activation.update') ORDER BY r.role_key`).Scan(&roles).Error; err != nil || strings.Join(roles, ",") != "platform.system_administrator,tenant.administrator" {
-		t.Fatalf("format roles %v: %v", roles, err)
+	var grants []string
+	if err := db.Raw(`
+		SELECT p.permission_key || ':' || r.role_key
+		FROM role_permissions rp
+		JOIN roles r ON r.id = rp.role_id
+		JOIN permissions p ON p.id = rp.permission_id
+		WHERE p.permission_key IN ('system.format_release.update', 'system.format_activation.update')
+		ORDER BY p.permission_key, r.role_key
+	`).Scan(&grants).Error; err != nil {
+		t.Fatal(err)
+	}
+	wantGrants := []string{
+		"system.format_activation.update:tenant.administrator",
+		"system.format_release.update:platform.simple_administrator",
+		"system.format_release.update:platform.system_administrator",
+	}
+	if !slices.Equal(grants, wantGrants) {
+		t.Fatalf("format grants = %v, want %v", grants, wantGrants)
 	}
 	checkFormatActivation(t, db, uint(a.ID), uint(b.ID))
 }

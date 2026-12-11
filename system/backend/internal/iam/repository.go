@@ -944,8 +944,13 @@ func (r *Repository) RefreshTokenFamilyContextIsActive(
 	}
 	switch family.ContextType {
 	case ContextTypePlatform:
-		if family.TenantMembershipID != nil ||
-			!validPlatformContextAssurance(principal.PrincipalType, family.AssuranceLevel) {
+		if family.TenantMembershipID != nil {
+			return false, nil
+		}
+		if principal.PrincipalType == PrincipalTypeUser && family.AuthType == "first_party" && family.AssuranceLevel == AssuranceLevelAAL1 {
+			return r.platformUserAssuranceAllowed(ctx, principal.ID, family.AssuranceLevel, at)
+		}
+		if !validPlatformContextAssurance(principal.PrincipalType, family.AssuranceLevel) {
 			return false, nil
 		}
 		return r.HasEffectivePlatformRole(ctx, principal.ID, at)

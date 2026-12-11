@@ -249,7 +249,7 @@ vi .env  # 核对 Registry、镜像版本、公共 URL、反向代理及 Busines
 
 检测到已有 `addp-infra_postgres_data` 卷而根 `.env` 缺失时，初始化会拒绝重建，须从原部署恢复配置。配置校验失败时先修正对应问题；不要通过重新生成密码连接旧数据卷。
 
-全新站点用包内 `tools/addp-iam-bootstrap` 按随附指南完成三员初始化，再从启动输出中的 `ADDP_PUBLIC_ORIGIN` 访问 Console 并验证业务。本机探测与公开入口的分工见[健康检查与验收范围](#health-checksh)。
+全新站点用包内 `tools/addp-iam-bootstrap` 按随附指南按部署选定的管理员模式完成初始化，再从启动输出中的 `ADDP_PUBLIC_ORIGIN` 访问 Console 并验证业务。本机探测与公开入口的分工见[健康检查与验收范围](#health-checksh)。
 
 #### 主机采集
 

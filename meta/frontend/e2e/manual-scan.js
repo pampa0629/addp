@@ -16,7 +16,7 @@ i18n.global.locale.value = locale
 const submissions = ref([])
 const context = {
   engine: { id: 33, name: 'Fixture HDFS', engine_type: 'hdfs', lifecycle_state: 'active', connection_status: 'online' },
-  scope: { kind: 'catalog', paths: ['samples'] },
+  scope: { kind: 'catalog', entries: [{ path: 'samples', locator: 'addp://engine/33/path/samples?type=directory' }] },
   force: options.get('checked') === 'true'
 }
 
