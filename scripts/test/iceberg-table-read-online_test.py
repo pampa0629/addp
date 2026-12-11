@@ -84,23 +84,30 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(report["spark"], {"rows": 41, "application_id": app["id"]})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
 
-    def test_rustfs_reports_the_same_browser_reads_with_the_observed_spark_application(self):
+    def test_rustfs_requires_the_shared_snapshot_lifecycle_receipt(self):
         spark = importlib.import_module("scripts.test.spark-online-evidence")
         app = {"id": "app-20261203031149-0000", "name": "ADDP Iceberg table read", "state": "FINISHED"}
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
                                                                    ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="rustfs"):
             evidence = Path(directory, "iceberg-browser.json")
-            evidence.write_text(json.dumps({"result": "passed", "spark": {"rows": 41}, "next_page_http": 403,
-                                            "warehouse_binding": {"storage_provider": "rustfs", "conflict_http": 409,
-                                                                  "edit_conflict": {"result": "passed"}}}))
-            with patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
-                    patch.object(runner.subprocess, "run"), patch.object(sys, "stdout", new_callable=io.StringIO), \
-                    patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]):
-                runner.main()
+            base = {"result": "passed", "spark": {"rows": 41}, "next_page_http": 403,
+                    "warehouse_binding": {"storage_provider": "rustfs", "conflict_http": 409,
+                                          "edit_conflict": {"result": "passed"}}}
+            for outcome in ({}, {"snapshot_lifecycle": {"result": "incomplete"}}, {"snapshot_lifecycle": {"result": "passed"}}):
+                with self.subTest(outcome=outcome), patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
+                        patch.object(runner.subprocess, "run"), patch.object(sys, "stdout", new_callable=io.StringIO), \
+                        patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]):
+                    evidence.write_text(json.dumps({**base, **outcome}))
+                    if outcome == {"snapshot_lifecycle": {"result": "passed"}}:
+                        runner.main()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "Iceberg pinned read and table generation assertion failed"):
+                            runner.main()
             receipt = json.loads(evidence.read_text())
             self.assertEqual(receipt["spark"], {"rows": 41, "application_id": app["id"]})
             self.assertEqual(receipt["next_page_http"], 403)
             self.assertEqual(receipt["warehouse_binding"]["edit_conflict"]["result"], "passed")
+            self.assertEqual(receipt["snapshot_lifecycle"]["result"], "passed")
             self.assertNotIn("parquet_scan", receipt)
 
     def test_dataset_grant_uses_whole_read_boundary_and_records_refusal(self):

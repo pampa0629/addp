@@ -14,7 +14,7 @@
 | 编辑已注册 Catalog，目标前缀已有授权 | 拒绝保存，保留原 warehouse 绑定和目标前缀已有的 Grant | Hosted 已验证 System 页面显示冲突对象路径，原 Iceberg 表和目标 Parquet 都可按各自的原授权读取，见[改绑实测](#编辑已注册-catalog-时的-grant-冲突) |
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
-| 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | PostgreSQL、MySQL 与模块回归已覆盖绑定。完整 Hosted 已验证经 Console 和 Gateway 的 Manager 原游标拒绝、Develop 固定快照拒绝，以及旧 Grant 拒读同名新表，见[实测回执](#同名表重建与旧快照过期联验) |
+| 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | PostgreSQL、MySQL 与模块回归已覆盖绑定。MinIO 和 RustFS 的完整 Hosted 均验证了经 Console 和 Gateway 的 Manager 原游标拒绝、Develop DuckDB 固定快照拒绝，以及旧 Grant 拒读同名新表。见 [MinIO 实测](#同名表重建与旧快照过期联验)和 [RustFS 实测](#rustfs-同名表重建与旧快照过期) |
 | Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署已验证普通用户在两个页面的实际读取，见下方回执 |
 | System 平台数据库使用 MySQL | 通过标准部署入口升级授权触发器，保留原有授权记录 | 独占 MySQL 已覆盖第 4、5、6 版触发器升级、重放、含中文和斜线的路径写入及同名重建后的读判定 |
 | 选择其他计算引擎 | 按运行时、原生连接器和凭据能力逐一验收 | 当前原生读取覆盖 Spark 3.5.0、DuckDB 1.4.5 和 Iceberg v2，其他计算引擎尚无本轮读取证据 |
@@ -91,6 +91,15 @@ Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 
 - **同名表更换 UUID。** Meta 重扫 `ce43b593-b425-407d-9df3-6ccadeea625e` 在原表名下识别 UUID `61512350-16d9-4608-97ad-a9884aec5afc`，旧 UUID 为 `cece401b-c1f8-4a76-9c15-b413c3036625`。旧 Grant `cfe1d142-4751-4e28-a59d-6bc891676a74` 保留时，System 当前读权和 Manager 预览均返回 HTTP 403，Develop 新执行因 `permission_denied` 失败。管理员显式撤销旧 Grant 后仍拒读。签发新 Grant `f6c25c4b-fa25-46c0-9883-72b3271bbd8a` 后，Manager 与 Develop 各读到新表唯一的 `new-table-only` 对照行。
 
 同轮 GeoParquet、MinIO Parquet 追加分片与原 Iceberg 双引擎撤权回归通过。退出回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47596700856/artifacts/15966663106)
+
+#### RustFS 同名表重建与旧快照过期
+
+**完整联验通过。** [Hosted 48702865084](https://github.com/pampa0629/addp/actions/runs/48702865084/job/149706566817) 固定在 `57a798c0e1f03975b3e1e6f9122e12609748ffab`，使用独占 Polaris 和 RustFS warehouse。Meta 扫描登记 `science.observations`，System 按该 DataItem 签发精确 `read` Grant。普通用户经 Console 和 Gateway 操作 Manager 与 Develop。
+
+- **旧快照过期。** Meta 扫描 `6dcc2ffb-7722-4a65-a55e-f6f54de5e8ec` 后，Develop 的 DuckDB 执行首次取得表级凭据并固定快照 `2875927713401569446`。第二次请求到达时，Catalog 提交旧快照过期，当前快照为 `7422923477236737124`。Manager 使用原游标请求下一页返回 HTTP 409、`preview_source_refresh_required`，无数据。同一用户刷新当前快照首屏返回 HTTP 200。Develop 同一次执行 `08e9c974-c905-4317-99d1-620348a1cb53` 返回 `failed`、`execution/query_failed`，零结果行。
+- **同名表更换 UUID。** Meta 重扫 `3ba672f3-4440-4254-9153-ac7bc105598d`，将原表名下的 UUID 从 `80470c91-8a40-4c9a-a75a-6f22dede7196` 更新为 `c5138a5a-46c1-4acc-b665-aeab795c2b82`。旧 Grant `2a3e9f0f-8b7f-4c39-885f-71ce204d8a54` 仍有效时，System 当前读权和 Manager 预览均返回 HTTP 403，Develop 的新执行 `fc2dccfe-2945-4146-aff9-f341617501ed` 因 `permission_denied` 失败，无结果行。管理员显式撤销旧 Grant 后，System 继续返回 HTTP 403。新 Grant `def02c2e-7dd5-48c9-b477-68b928756a15` 签发后，Manager 和 Develop 各读到新表唯一的 `new-table-only` 对照行。
+
+同轮 RustFS 注册与改绑冲突断言通过。DuckDB 和 Spark 在撤权前各读回 41 行，撤权后两者的新查询以及 Manager 原游标请求均被拒绝。快照过期与同名表重建使用 DuckDB。浏览器用例 1 项通过，退出回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。官方 ZIP 的 SHA-256 和 CRC 已核对。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/48702865084/artifacts/16485392255)
 
 #### Parquet 扫描联验
 
