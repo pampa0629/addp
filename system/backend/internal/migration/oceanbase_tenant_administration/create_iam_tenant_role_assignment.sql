@@ -32,7 +32,8 @@ BEGIN
                 AND ((assignment_source='manual' AND role.role_key='tenant.administrator') OR
                      (assignment_source='bootstrap' AND EXISTS (SELECT 1 FROM service_principals service
                        WHERE service.id=target_principal AND service.owner_scope='platform'
-                         AND role.role_key=CONCAT('tenant.',REPLACE(service.name,'addp-',''),'_runtime')))))
+                         AND service.name LIKE 'addp-%'
+                         AND role.role_key=CONCAT('tenant.',REPLACE(SUBSTRING(service.name,6),'-','_'),'_runtime')))))
                OR (initialized IS NOT NULL AND assignment_source='manual'
                    AND NOT EXISTS (SELECT 1 FROM service_principals service WHERE service.id=target_principal
                      AND (service.owner_scope<>'tenant' OR service.owner_tenant_id<>target_tenant))))

@@ -18,6 +18,40 @@ ENTRY = ROOT / "scripts/test/platform-oceanbase-cluster.sh"
 
 
 class PlatformOceanBaseClusterTest(unittest.TestCase):
+    def test_odp_fixture_enables_session_configuration_required_by_migration_locks(self):
+        stage = ENTRY.read_text().split("  http_sql_port=2881\n", 1)[1].split("\n  stage=system-http\n", 1)[0]
+        script = """
+work=$1
+http_mode=odp-failover
+label=owned
+nodes=(first second third)
+addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
+runtime_user=system_runtime
+system_runtime_password=fixture
+printf 'oceanbase\\n' >"$work/version.txt"
+sys_sql() { cat >/dev/null; }
+docker() {
+    case "$1" in
+        image) test "$2" = inspect ;;
+        run)
+            printf '%s\\n' "$@" >"$work/odp-run.txt"
+            echo proxy
+            ;;
+        exec) echo oceanbase ;;
+        *) return 11 ;;
+    esac
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "odp", directory],
+                                 text=True, capture_output=True, timeout=8)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            arguments = (Path(directory) / "odp-run.txt").read_text().splitlines()
+            options = {value for previous, value in zip(arguments, arguments[1:]) if previous == "-e"}
+            self.assertIn("ODP_PROXY_ID=1", options)
+            self.assertIn("ODP_CLIENT_SESSION_ID_VERSION=2", options)
+            self.assertIn("ODP_ENABLE_SINGLE_LEADER_NODE_ROUTING=false", options)
+
     def test_second_observer_failure_removes_only_owned_resources(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory).resolve()
@@ -428,10 +462,13 @@ sleep() { SECONDS=$((SECONDS + 61)); }
 work=$1
 root=$work
 credentials=$work
-http_mode=failover
+http_mode=$2
+result=$3
 tenant=1002
 system_http=system
 gateway_http=gateway
+odp_http=odp
+runtime_user=system_runtime
 nodes=(sql-endpoint iam-leader third-observer)
 addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
 verify_http() {
@@ -449,6 +486,8 @@ docker() {
     fi
     if [[ "$1" == inspect && "$4" == iam-leader ]]; then
         printf 'false\n'
+    elif [[ "$1" == inspect && "$4" == odp ]]; then
+        printf 'odp true 300 started 0\n'
     else
         test "$1" = inspect && test "$4 $5" = 'system gateway'
         printf 'system true 100 started 0\ngateway true 200 started 0\n'
@@ -459,6 +498,17 @@ sys_sql() {
     local address=192.0.2.11
     if grep -qx stopped "$work/order.txt"; then address=192.0.2.12; fi
     printf 'oauth_device_authorizations\t1002\t%s\nprincipals\t1002\t%s\n' "$address" "$address"
+}
+sql() {
+    [[ "$1 $2 $4" == '0 root@addp_platform -e' && "$5" == *'GV$OB_PROCESSLIST'* &&
+       "$5" == *"USER='system_runtime'"* && "$5" == *'PROXY_SESSID > 0'* ]]
+    if grep -qx stopped "$work/order.txt"; then
+        printf '192.0.2.12\t12345\n'
+    elif [[ "$result" == passed ]]; then
+        printf '192.0.2.11\t12344\n'
+    else
+        printf '192.0.2.10\t12344\n'
+    fi
 }
 python3() {
     if [[ "$1" == -c ]]; then command python3 "$@"; return; fi
@@ -471,16 +521,26 @@ python3() {
     printf '{"result":"passed"}\n'
 }
 """
-        with tempfile.TemporaryDirectory() as directory:
-            run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "fault", directory],
-                                 text=True, capture_output=True, timeout=8)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            work = Path(directory)
-            self.assertEqual((work / "order.txt").read_text().splitlines(),
-                             ["before-switch", "seeded", "stopped", "after-switch"])
-            self.assertIn("192.0.2.12", (work / "http-iam-leader-after-oauth.tsv").read_text())
-            self.assertLess(int((work / "http-fault-started-ns").read_text()),
-                            int((work / "http-fault-new-leader-ns").read_text()))
+        for mode, result in (("failover", "passed"), ("odp-failover", "passed"),
+                             ("odp-failover", "no-live-session")):
+            with self.subTest(mode=mode, result=result), tempfile.TemporaryDirectory() as directory:
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage,
+                                      "fault", directory, mode, result],
+                                     text=True, capture_output=True, timeout=8)
+                self.assertEqual(run.returncode == 0, result == "passed", run.stderr)
+                work = Path(directory)
+                order = (work / "order.txt").read_text().splitlines()
+                if result != "passed":
+                    self.assertEqual(order, ["before-switch"])
+                    self.assertFalse((work / "http-fault-started-ns").exists())
+                    continue
+                self.assertEqual(order, ["before-switch", "seeded", "stopped", "after-switch"])
+                self.assertIn("192.0.2.12", (work / "http-iam-leader-after-oauth.tsv").read_text())
+                self.assertLess(int((work / "http-fault-started-ns").read_text()),
+                                int((work / "http-fault-new-leader-ns").read_text()))
+                if mode == "odp-failover":
+                    self.assertEqual((work / "http-odp-sessions-at-injection.tsv").read_text(), "192.0.2.11\t12344\n")
+                    self.assertEqual((work / "http-odp-sessions-after.tsv").read_text(), "192.0.2.12\t12345\n")
 
     def test_post_switch_uses_original_token_and_reads_administrator_assignment(self):
         verify = runpy.run_path(str(ENTRY.with_name("platform-oceanbase-system-http.py")))["verify_after_switch"]
