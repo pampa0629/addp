@@ -720,6 +720,25 @@ class ChangedGateTest(unittest.TestCase):
         self.assertIn("service", MODULE.affected_modules(
             SCRIPT.parents[2], ["scripts/test/module-platform-deployment.sh"]))
 
+    def test_backend_storage_changes_keep_owner_checks_without_frontend_fanout(self) -> None:
+        repository = SCRIPT.parents[2]
+        inputs = [
+            "asset/backend/internal/repository/tables.mysql.sql",
+            "graph/backend/internal/repository/prepare.go",
+            "meta/backend/internal/repository/mysql_runtime.go",
+            "service/backend/internal/repository/tile_service_repository.go",
+            "model/backend/internal/migration/prepare.go",
+            "model/backend/internal/service/platform_deployment_test.go",
+            "quality/backend/internal/migration/tables.mysql.sql",
+        ]
+        self.assertEqual([], MODULE.affected_modules(repository, inputs, frontend=True))
+        self.assertTrue({"asset", "graph", "meta", "service", "model", "quality"}.issubset(
+            MODULE.affected_modules(repository, inputs)))
+        self.assertIn("service", MODULE.affected_modules(
+            repository, [*inputs, "service/backend/internal/api/tile_handler.go"], frontend=True))
+        self.assertEqual(["console", "service"], MODULE.affected_modules(
+            repository, [*inputs, "service/frontend/src/views/TileServiceDetail.vue"], frontend=True))
+
     def test_service_frontend_changes_include_console_query_editor_gate(self) -> None:
         for name in ("console", "service"):
             path = self.repository / name / "frontend" / "package.json"

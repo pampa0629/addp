@@ -465,6 +465,67 @@ def unique_json_object(pairs):
     return result
 
 
+OWNER_GO_FIXTURES = {
+    "system": {
+        "scripts/test/execution-online-contract.json",
+        "scripts/test/execution-events-pagination-online.py",
+        "scripts/test/cleanup-native-effects-online.py",
+    },
+    "develop": {"console/frontend/e2e/online/execution-navigation-local-support.mjs"},
+    "transfer": {"scripts/test/transfer-relational-sql-etl-online.py"},
+}
+SYSTEM_IAM_CATALOGS = frozenset(
+    f"system/frontend/src/i18n/{locale}.json" for locale in ("en", "zh-cn")
+)
+
+
+def system_iam_vocabulary_changed(repository: Path, base: str, head: str, path: str) -> bool:
+    scopes = []
+    for revision in (base, head):
+        try:
+            messages = json.loads(
+                subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository,
+                                        stderr=subprocess.PIPE),
+                object_pairs_hook=unique_json_object,
+            )
+            roles = messages["system"]["iam"]["roles"]
+            scopes.append((roles["actions"], roles["resources"]))
+        except (ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            return True
+    return scopes[0] != scopes[1]
+
+
+def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> None:
+    changed_gate = load_changed_gate(repository)
+    event = required_environment(environment, "ADDP_CI_EVENT")
+    head = required_environment(environment, "ADDP_CI_HEAD")
+    base = (environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule"
+            else changed_gate.ci_change_base(repository, environment))
+    files = changed_gate.changed_files_between(repository, base, head) if base else []
+    go_roots = set()
+    if files:
+        base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+        for revision in (base, head):
+            go_roots.update(path.removesuffix("go.mod") for path in changed_gate.git_paths(
+                repository, ["ls-tree", "-r", "-z", "--name-only", revision],
+            ) if re.fullmatch(r"[^/]+/(?:[^/]+/)?go\.mod", path))
+    shared = {path for path in files if path in {"Makefile", ".node-version", "go.work", "go.work.sum"}
+              or path.startswith(("common/", ".github/", "scripts/ci/", "scripts/test/module-gate",
+                                  "scripts/test/changed-gate.py"))}
+    iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
+                  if system_iam_vocabulary_changed(repository, base, head, path)}
+    with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
+        for owner, fixtures in OWNER_GO_FIXTURES.items():
+            roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
+            matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}
+            if owner == "system":
+                matches.update(iam_inputs)
+            selected = not base or bool(matches)
+            reason = ", ".join(sorted(matches)) if matches else ("full run" if selected else "no consumed input changed")
+            print(f"{owner} Go CI runner {'selected' if selected else 'skipped'}: {reason}.")
+            print(f"{owner}={str(selected).lower()}", file=output)
+
+
 @lru_cache(maxsize=32)
 def added_connection_labels(repository: Path, base: str, head: str) -> frozenset[str]:
     label_sets = []
@@ -735,6 +796,7 @@ def parse_args() -> argparse.Namespace:
     operation.add_argument("--module")
     operation.add_argument("--release-schedule-base", action="store_true")
     operation.add_argument("--platform-schedule-base", action="store_true")
+    operation.add_argument("--owner-go-runners", action="store_true")
     operation.add_argument("--release-workflow-job", nargs=3, metavar=("JOB", "BASE", "HEAD"))
     operation.add_argument("--release-paths", nargs=2, metavar=("BASE", "HEAD"))
     parser.add_argument("--t2-gate", help="include the inputs declared by this T2 gate")
@@ -756,6 +818,9 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.owner_go_runners:
+            select_owner_go_runners(repository, dict(os.environ))
+            return 0
         if args.release_schedule_base or args.platform_schedule_base:
             workflow = "platform-ci.yml" if args.platform_schedule_base else "release-and-t2-gates.yml"
             print(release_schedule_base(repository, dict(os.environ), workflow))

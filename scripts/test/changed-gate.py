@@ -572,6 +572,16 @@ def file_consumers(repository: Path, pattern: str, marker: str) -> set[str]:
     return consumers
 
 
+FRONTEND_PRIVATE_STORAGE_INPUTS = (
+    "asset/backend/internal/repository/",
+    "graph/backend/internal/repository/",
+    "meta/backend/internal/repository/",
+    "service/backend/internal/repository/",
+    "model/backend/internal/migration/",
+    "quality/backend/internal/migration/",
+)
+
+
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
 ) -> list[str]:
@@ -588,10 +598,11 @@ def affected_modules(
                 ".github/workflows/online-t4-gates.yml",
                 ".github/workflows/release-and-t2-gates.yml",
                 "scripts/ci/check-t2-ci-registration_test.py",
+                "model/backend/internal/service/platform_deployment_test.go",
             }
             and not path.startswith((
                 "common/engine/plugins/", "common/middleware/i18n/locales/",
-                "transfer/backend/internal/capture/",
+                "transfer/backend/internal/capture/", *FRONTEND_PRIVATE_STORAGE_INPUTS,
             ))
         ]
     if any(

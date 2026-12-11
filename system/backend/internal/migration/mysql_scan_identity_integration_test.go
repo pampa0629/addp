@@ -124,8 +124,12 @@ func TestPrepareMySQLGatewayTenant(t *testing.T) {
 	if path == "" {
 		t.Skip("requires the disposable System installation gate")
 	}
+	host := os.Getenv("ADDP_TEST_MYSQL_TENANT_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
 	driver, err := platformmysql.Dialector(database.Config{
-		Host: "127.0.0.1", Port: os.Getenv("ADDP_TEST_MYSQL_PORT"), DBName: "system",
+		Host: host, Port: os.Getenv("ADDP_TEST_MYSQL_PORT"), DBName: "system",
 		User: os.Getenv("ADDP_TEST_MYSQL_USER"), Password: os.Getenv("ADDP_TEST_MYSQL_PASSWORD"), ConnectTimeout: 5 * time.Second,
 	})
 	if err != nil {
