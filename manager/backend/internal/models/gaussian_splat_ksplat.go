@@ -37,7 +37,7 @@ type GaussianSplatKSplat struct {
 	ContentURL string `gorm:"type:text" json:"content_url,omitempty"`
 
 	Status       string               `gorm:"size:32;not null;index:idx_gaussian_splat_ksplat_status" json:"status"`
-	Metadata     commonModels.JSONMap `gorm:"type:jsonb;not null;default:'{}'" json:"metadata"`
+	Metadata     commonModels.JSONMap `gorm:"type:jsonb;not null" json:"metadata"`
 	ErrorMessage string               `gorm:"type:text" json:"error_message,omitempty"`
 	CreatedBy    *uint                `json:"created_by,omitempty"`
 

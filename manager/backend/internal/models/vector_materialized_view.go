@@ -52,8 +52,8 @@ type VectorMaterializedView struct {
 	RenderExtentSRID *int           `gorm:"column:render_extent_srid" json:"render_extent_srid,omitempty"`
 	RowCountEstimate *int64         `json:"row_count_estimate,omitempty"`
 
-	SourceFingerprintSnapshot commonModels.JSONMap `gorm:"type:jsonb;not null;default:'{}'" json:"source_fingerprint_snapshot"`
-	Metadata                  commonModels.JSONMap `gorm:"type:jsonb;not null;default:'{}'" json:"metadata"`
+	SourceFingerprintSnapshot commonModels.JSONMap `gorm:"type:jsonb;not null" json:"source_fingerprint_snapshot"`
+	Metadata                  commonModels.JSONMap `gorm:"type:jsonb;not null" json:"metadata"`
 	ErrorMessage              string               `gorm:"type:text" json:"error_message,omitempty"`
 	CreatedBy                 *uint                `json:"created_by,omitempty"`
 

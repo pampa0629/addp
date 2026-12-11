@@ -42,7 +42,7 @@ type Model3DTiles struct {
 	SizeBytes   int64  `json:"size_bytes,omitempty"`
 
 	Status       string               `gorm:"size:32;not null;index:idx_model3d_tiles_status" json:"status"`
-	Metadata     commonModels.JSONMap `gorm:"type:jsonb;not null;default:'{}'" json:"metadata"`
+	Metadata     commonModels.JSONMap `gorm:"type:jsonb;not null" json:"metadata"`
 	ErrorMessage string               `gorm:"type:text" json:"error_message,omitempty"`
 	CreatedBy    *uint                `json:"created_by,omitempty"`
 

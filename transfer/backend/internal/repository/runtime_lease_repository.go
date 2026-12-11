@@ -9,6 +9,7 @@ import (
 	"time"
 
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/infra/database"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/transfer/internal/models"
@@ -212,9 +213,7 @@ func continuousExpressions(tx *gorm.DB) continuousSQL {
 
 func selectPendingContinuousExecution(tx *gorm.DB, execution *commonExecution.TaskExecution) error {
 	expr := continuousExpressions(tx)
-	return tx.Table("common.task_executions AS e").
-		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED", Table: clause.Table{Name: "e, t", Raw: true}}).
-		Select("e.*").
+	query := tx.Table("common.task_executions AS e").
 		Joins("JOIN transfer.transfer_tasks AS t ON "+expr.taskID+" = e.source_task_id AND t.tenant_id = e.tenant_id").
 		Joins("LEFT JOIN transfer.runtime_leases AS l ON l.task_id = t.id").
 		Where("NOT EXISTS (SELECT 1 FROM transfer.cleanup_operations cleanup WHERE cleanup.task_id=t.id AND cleanup.tenant_id=t.tenant_id)").
@@ -226,17 +225,51 @@ func selectPendingContinuousExecution(tx *gorm.DB, execution *commonExecution.Ta
 				WHERE scr.task_id = t.id AND scr.tenant_id = t.tenant_id AND scr.status = ?
 			)`, models.SchemaChangeRequestPending).
 		Where("l.id IS NULL OR l.lease_until <= " + expr.now).
-		Where(expr.recoveryReady).
-		Order("e.created_at ASC, e.id ASC").Limit(1).
-		Scan(execution).Error
+		Where(expr.recoveryReady)
+	return lockContinuousCandidate(query, "e", "e", clause.Table{Name: "e, t", Raw: true}, execution)
+}
+
+// Both queues order by execution time and ID. OceanBase does not accept
+// FOR UPDATE OF, and applies LIMIT before skipping locked rows.
+func lockContinuousCandidate(query *gorm.DB, target, orderBy string, nativeLockTable clause.Table, result any) error {
+	lock := clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}
+	order := orderBy + ".created_at ASC, " + orderBy + ".id ASC"
+	if !database.IsOceanBase(query) {
+		lock.Table = nativeLockTable
+		return query.Select(target + ".*").Order(order).Limit(1).Clauses(lock).Scan(result).Error
+	}
+
+	type queueKey struct {
+		TargetID    int64
+		Position    time.Time
+		ExecutionID int64
+	}
+	var after queueKey
+	for {
+		page := query.Session(&gorm.Session{}).Select(target + ".id AS target_id, " + orderBy + ".created_at AS position, " + orderBy + ".id AS execution_id")
+		if after.ExecutionID != 0 {
+			page = page.Where("("+orderBy+".created_at, "+orderBy+".id) > (?, ?)", after.Position, after.ExecutionID)
+		}
+		var keys []queueKey
+		if err := page.Order(order).Limit(32).Scan(&keys).Error; err != nil || len(keys) == 0 {
+			return err
+		}
+		for _, candidate := range keys {
+			selected := query.Session(&gorm.Session{}).Select(target+".*").
+				Where(target+".id = ? AND "+orderBy+".id = ?", candidate.TargetID, candidate.ExecutionID).
+				Clauses(lock).Scan(result)
+			if selected.Error != nil || selected.RowsAffected != 0 {
+				return selected.Error
+			}
+		}
+		after = keys[len(keys)-1]
+	}
 }
 
 func reconcileNextContinuousExecution(tx *gorm.DB, policy ContinuousRecoveryPolicy) (bool, error) {
 	expr := continuousExpressions(tx)
 	var task models.TransferTask
-	err := tx.Table("transfer.transfer_tasks AS t").
-		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED", Table: clause.Table{Name: "t"}}).
-		Select("t.*").
+	query := tx.Table("transfer.transfer_tasks AS t").
 		Joins(`JOIN LATERAL (
 			SELECT e.execution_id, e.status, e.metadata, e.created_at, e.id
 			FROM common.task_executions AS e
@@ -258,11 +291,8 @@ func reconcileNextContinuousExecution(tx *gorm.DB, policy ContinuousRecoveryPoli
 			(last_execution.status = ? AND (l.id IS NULL OR l.lease_until <= `+expr.now+`))
 			OR
 			(last_execution.status = ? AND `+expr.stopReason+` = ? AND t.desired_state = ?)
-		)`, commonExecution.ExecutionStatusRunning, commonExecution.ExecutionStatusCancelled, "worker_shutdown", models.TaskDesiredStateRunning).
-		Order("last_execution.created_at ASC, last_execution.id ASC").
-		Limit(1).
-		Scan(&task).Error
-	if err != nil {
+		)`, commonExecution.ExecutionStatusRunning, commonExecution.ExecutionStatusCancelled, "worker_shutdown", models.TaskDesiredStateRunning)
+	if err := lockContinuousCandidate(query, "t", "last_execution", clause.Table{Name: "t"}, &task); err != nil {
 		return false, err
 	}
 	if task.ID == 0 {
