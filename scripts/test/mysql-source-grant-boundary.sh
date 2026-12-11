@@ -26,8 +26,18 @@ test "$result" = 3
 admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
-# Reconstruct each previously deployed guard in the gate-owned database.
-# Recover v8, v7 and v6 from the emitted item guard.
+# Reconstruct the revision 9 guard before removing its predecessor branches.
+awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_netcdf_item_target$/{emit=1}
+    emit && /AND \(v_format<>.netcdf./ {next}
+    emit {
+        sub("source_grant_netcdf_item_target","source_grant_whole_item_target")
+        gsub(/,.netcdf./,"")
+        sub(/WHEN .netcdf. THEN .container. /,"")
+        print
+    }
+    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/whole-item-v9.sql"
+test -s "$work/whole-item-v9.sql"
+# Recover v8, v7 and v6 from the v9 item guard.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_whole_item_target$/{emit=1}
     emit && /ELSEIF v_leaf_term=.table. AND v_scope IS NOT NULL THEN/{skip=1}
     emit && /ELSEIF v_scope IS NOT NULL THEN/{skip=0}
@@ -36,7 +46,7 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_whole_item_target$/{
         sub(/^                AND v_comp IS NULL\) IS NOT TRUE THEN$/, "                AND v_scope IS NULL AND v_comp IS NULL) IS NOT TRUE THEN")
         print
     }
-    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/dataset-item-v8.sql"
+    emit && /^END\$\$/{exit}' "$work/whole-item-v9.sql" > "$work/dataset-item-v8.sql"
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_dataset_item_target$/{emit=1}
     emit && /OR \(v_root=.service. AND \(\(v_count=2 AND v_leaf_term=.bucket./{skip_scope=1; next}
     emit && skip_scope{skip_scope=0; next}
@@ -50,10 +60,13 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/
     emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
-for revision in 4 5 6 7 8; do
-    admin <<<"DROP TRIGGER source_grant_whole_item_target"
+for revision in 4 5 6 7 8 9; do
+    admin <<<"DROP TRIGGER source_grant_netcdf_item_target"
     old_guard=source_grant_item_target
-    if [ "$revision" = 8 ]; then
+    if [ "$revision" = 9 ]; then
+        old_guard=source_grant_whole_item_target
+        { echo 'DELIMITER $$'; cat "$work/whole-item-v9.sql"; } | admin
+    elif [ "$revision" = 8 ]; then
         old_guard=source_grant_dataset_item_target
         { echo 'DELIMITER $$'; cat "$work/dataset-item-v8.sql"; } | admin
     elif [ "$revision" = 7 ]; then
@@ -95,7 +108,7 @@ for revision in 4 5 6 7 8; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 9
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 10
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -258,6 +271,8 @@ raster="JSON_SET($file_path,'$.segments[1].name','scene.tif')"
 sidecar="JSON_SET($file_path,'$.segments[1].name','scene.tif.msk')"
 refs="JSON_ARRAY(JSON_OBJECT('target',$raster,'primary',true,'required',true,'role','image'),JSON_OBJECT('target',$sidecar,'primary',false,'required',false,'role','mask'))"
 tiff="JSON_OBJECT('format','tiff','source_layout','multi','refs',$refs)"
+grid="JSON_SET($file_path,'$.segments[1].name','grid.NC4')"
+netcdf="JSON_OBJECT('format','netcdf','refs',JSON_ARRAY(JSON_OBJECT('target',$grid,'primary',true,'required',true,'role','container')))"
 for target_call in \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL "$dataset" NULL read)" \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL "$dataset" NULL metadata_read)" \
@@ -266,7 +281,8 @@ for target_call in \
     "$(precise_call 98 "$prefix" "SHA2('98:reports/quarter',256)" NULL "$parquet" NULL read)" \
     "$(precise_call 98 "$object" "SHA2('98:reports/data.bin',256)" NULL NULL NULL read)" \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL NULL "$metadata" metadata_read)" \
-    "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "$tiff" NULL NULL read)"; do
+    "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "$tiff" NULL NULL read)" \
+    "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "$netcdf" NULL NULL read)"; do
     test "$(caller system_gate <<<"START TRANSACTION; $target_call; SELECT COUNT(*) FROM system.engine_access_grants WHERE request_id=$(uuid 125); ROLLBACK;")" = 1
 done
 for target_call in \
@@ -279,7 +295,10 @@ for target_call in \
     "$(precise_call 98 "$prefix" "SHA2('98:reports/quarter',256)" NULL "$parquet" NULL metadata_read)" \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL NULL "$metadata" read)" \
     "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($tiff,'$.refs[1].target',$raster)" NULL NULL read)" \
-    "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($tiff,'$.refs[1].target',$object)" NULL NULL read)"; do
+    "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($tiff,'$.refs[1].target',$object)" NULL NULL read)" \
+    "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "JSON_SET($netcdf,'$.refs[0].role','data')" NULL NULL read)" \
+    "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "JSON_ARRAY_APPEND($netcdf,'$.refs',JSON_OBJECT('target',$sidecar,'primary',false,'required',true,'role','mask'))" NULL NULL read)" \
+    "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($netcdf,'$.refs[0].target',$raster)" NULL NULL read)"; do
     expect_error system_gate 1644 "START TRANSACTION; $target_call; COMMIT;"
     grep -Eq 'source_(item|grant)_' "$work/boundary.err"
 done

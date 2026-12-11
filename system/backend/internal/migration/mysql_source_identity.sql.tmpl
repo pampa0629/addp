@@ -1,4 +1,4 @@
-CREATE TRIGGER IF NOT EXISTS {{if .NetCDF}}source_grant_exact_item_target{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
+CREATE TRIGGER IF NOT EXISTS {{if .NetCDF}}source_grant_netcdf_item_target{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
 BEFORE INSERT ON {{if .Grant}}engine_access_grants{{else}}engine_access_fulfillment_outcomes{{end}} FOR EACH ROW
 item_guard: BEGIN
     DECLARE v_path, v_parts, v_part, v_leaf, v_refs, v_ref, v_meta, v_comp, v_scope JSON;
