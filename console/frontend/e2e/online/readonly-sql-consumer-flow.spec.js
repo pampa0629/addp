@@ -207,6 +207,7 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
       .toEqual(items.map(item => ({ id: item.id, catalog: item.catalog })))
     const tree = frame.locator('.catalog-panel')
     let template
+    const templateChecks = []
     if (!denied) {
       for (const item of items) await expect(tree.getByRole('treeitem', { name: item.name, exact: true })).toBeVisible()
     }
@@ -214,18 +215,36 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
       await expect(tree.getByRole('treeitem', { name: expected.items[0].name, exact: true })).toHaveCount(0)
     }
     if (!denied && !staleBinding && !submissionFailure) {
-      const source = items[0]
-      await selectSearchResult(tree.locator('.resource-tree-picker'), source.table, source.table)
-      const response = page.waitForResponse(response => {
-        const url = new URL(response.url())
-        return url.pathname === `/api/v1/develop/engines/${expected.id}/sample-query` && url.searchParams.get('locator') === source.locator
-      })
-      await tree.getByRole('button', { name: '生成查询模板', exact: true }).click()
-      const generated = await json(await response, 'Trino sample template')
-      template = generated.query
-      expect(template).toContain(`"${source.catalog}"."${source.namespace}"."${source.table}"`)
+      const templateSources = phase === 'run' ? items : items.slice(0, 1)
+      for (const source of templateSources) {
+        if (templateChecks.length > 0) {
+          await frame.locator('.monaco-editor').click({ position: { x: 70, y: 20 } })
+          await page.keyboard.press('ControlOrMeta+A')
+          await page.keyboard.press('Backspace')
+        }
+        await selectSearchResult(tree.locator('.resource-tree-picker'), source.table, source.table)
+        const response = page.waitForResponse(response => {
+          const url = new URL(response.url())
+          return url.pathname === `/api/v1/develop/engines/${expected.id}/sample-query` && url.searchParams.get('locator') === source.locator
+        })
+        const startedAt = performance.now()
+        await tree.getByRole('button', { name: '生成查询模板', exact: true }).click()
+        const generated = await json(await response, 'Trino sample template')
+        expect(generated.query).toContain(`"${source.catalog}"."${source.namespace}"."${source.table}"`)
+        templateChecks.push({ source: source.catalog, elapsed_ms: Math.round(performance.now() - startedAt), query: generated.query })
+        template ??= generated.query
+      }
     } else if (denied) {
-      await expect(tree.getByRole('treeitem', { name: expected.items[1].name, exact: true })).toHaveCount(0)
+      const revoked = expected.items[1]
+      await expect(tree.getByRole('treeitem', { name: revoked.name, exact: true })).toHaveCount(0)
+      const startedAt = performance.now()
+      const response = await gateway.get(`/api/v1/develop/engines/${expected.id}/sample-query`, { params: { locator: revoked.locator } })
+      expect(response.status()).toBe(403)
+      const rejected = await response.json()
+      expect(rejected.query).toBeUndefined()
+      expect(rejected.error).toBeTruthy()
+      templateChecks.push({ source: revoked.catalog, elapsed_ms: Math.round(performance.now() - startedAt),
+        http_status: response.status(), error_code: rejected.error_code })
     }
 
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -294,7 +313,7 @@ test('Business Trino uses the deployed catalogs and enforces current source gran
     const screenshot = phase === 'run' ? 'trino-workbench.png' : `trino-${phase}.png`
     await page.screenshot({ path: resolve(required('ADDP_ONLINE_ARTIFACT_DIR'), screenshot) })
     writeFileSync(reportPath, JSON.stringify({
-      execution_id: started.execution_id, status: result.status, sources, template, visible_in_manager: false,
+      execution_id: started.execution_id, status: result.status, sources, template, template_checks: templateChecks, visible_in_manager: false,
       engine_id: expected.id, principal_id: user.principalID, rows: result.metadata?.result?.summary?.preview_rows,
       error_code: result.error_details?.code, visible_error: visibleError
     }, null, 2))

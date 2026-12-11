@@ -135,7 +135,7 @@
           mode="any"
           :selectable-filter="isQueryCatalogSelectionAllowed"
           tree-height="100%"
-          @node-click="rememberCatalogNode"
+          @node-click="handleCatalogNodeClick"
           @node-expand="rememberCatalogNode"
           @select="rememberCatalogSelection"
           @node-dblclick="insertCatalogItemAtCursor"
@@ -449,7 +449,7 @@
         mode="any"
         :selectable-filter="isQueryCatalogSelectionAllowed"
         tree-height="calc(100vh - 150px)"
-        @node-click="rememberCatalogNode"
+        @node-click="handleCatalogNodeClick"
         @node-expand="rememberCatalogNode"
         @select="rememberCatalogSelection"
         @node-dblclick="insertCatalogItemAtCursor"
@@ -796,6 +796,7 @@ import {
   createLatestRequestScope,
   downloadAuthenticatedExport,
   parseLocator,
+  parseLocatorSafe,
   readBrowserPreference,
   tenantUserBrowserPreferenceKey,
   useResizable,
@@ -2017,6 +2018,11 @@ const queryTextForCatalogSegment = (selection) => {
   return nativeCatalogSegmentText(segment, selectedCapability.value, currentQueryLanguage.value)
 }
 
+const handleCatalogNodeClick = node => {
+  if (!parseLocatorSafe(node?.locator)?.itemId) catalogSelection.value = null
+  return rememberCatalogNode(node)
+}
+
 const rememberCatalogNode = async node => {
   const locator = node?.locator || ''
   if (!locator) return
@@ -2098,7 +2104,7 @@ const insertCatalogItemAtCursor = async (selection) => {
 
 const generateQueryTemplate = async () => {
   const locator = catalogSelection.value?.identity?.locator || ''
-  if (!locator && !federatedQuery.value) {
+  if (!locator || !parseLocatorSafe(locator)?.itemId) {
     ElMessage.warning(t('develop.query.selectResourceForQueryTemplate'))
     return
   }
@@ -2581,6 +2587,11 @@ watch(currentQueryLanguage, () => {
     ...item,
     insertText: fieldInsertionText(item.label)
   }))
+})
+
+watch(() => catalogSelection.value?.identity?.locator, () => {
+  sampleRequests.invalidate()
+  loadingSampleQuery.value = false
 })
 
 watch([selectedEngineId, federatedQuery, catalogVersion], () => {
