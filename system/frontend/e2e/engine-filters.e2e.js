@@ -122,6 +122,21 @@ test('filters deleted engines explicitly and retains changes made while a full r
   expect(state.requests).toEqual(Array(2).fill({ lifecycle_states: 'active,disabled,deleting,deleted' }))
 })
 
+test('filters by partial engine name before pagination and keeps the other filters active', async ({ page }) => {
+  const state = await fixture(page)
+  const name = page.getByRole('textbox', { name: '按引擎名称筛选' })
+  await page.locator('.el-pager').getByText('2', { exact: true }).click()
+  await name.fill('  GINE 14 ')
+  await expect(rows(page)).toHaveCount(1)
+  await expect(rows(page).first()).toContainText('Engine 14')
+  await expect(page.locator('.el-pager .is-active')).toHaveText('1')
+  await group(page, '能力').getByText('计算', { exact: true }).click()
+  await expect(rows(page)).toHaveCount(0)
+  await name.clear()
+  await expect(total(page)).toHaveText('共 15 条')
+  expect(state.requests).toEqual([{ lifecycle_states: 'active,disabled,deleting,deleted' }])
+})
+
 test('clamps the current page when a refresh shrinks the filtered result', async ({ page }) => {
   const state = await fixture(page)
   await page.locator('.el-pager').getByText('2', { exact: true }).click()
@@ -141,6 +156,7 @@ test('English filter groups wrap within a narrow dark viewport', async ({ page }
   await expect(group(page, 'Origin')).toBeVisible()
   await expect(group(page, 'Registration')).toBeVisible()
   await expect(group(page, 'Lifecycle')).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Filter by engine name' })).toBeVisible()
   const filters = page.getByTestId('engine-filters')
   expect(await filters.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('engine-filters-narrow-dark.png') })

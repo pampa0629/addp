@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/infra/bootstrap"
+	commonModels "github.com/addp/common/models"
 	"github.com/addp/monitor/internal/config"
 	"github.com/addp/monitor/internal/metricsdiscovery"
 	"github.com/addp/monitor/internal/models"
@@ -26,6 +28,53 @@ func TestInstalledActiveAlertUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("tenant evaluation reuses the incident", func(t *testing.T) {
+		now := time.Now().UTC()
+		svc := &AlertService{notificationService: &NotificationService{}}
+		signal := activeAlertSignal{TenantID: 1, Fingerprint: uuid.NewString(), Severity: models.AlertSeverityWarning}
+		for _, severity := range []string{models.AlertSeverityWarning, models.AlertSeverityWarning, models.AlertSeverityCritical, models.AlertSeverityCritical} {
+			signal.Severity = severity
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				return svc.upsertActiveAlert(tx, signal, now)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Second)
+		}
+		var incidents []models.AlertIncident
+		if err := db.Where("fingerprint = ?", signal.Fingerprint).Find(&incidents).Error; err != nil || len(incidents) != 1 || incidents[0].Severity != models.AlertSeverityCritical {
+			t.Fatalf("expected one critical incident, got %+v, err=%v", incidents, err)
+		}
+		var eventTypes []string
+		if err := db.Model(&models.AlertEvent{}).Where("incident_id = ?", incidents[0].ID).Order("id").Pluck("event_type", &eventTypes).Error; err != nil ||
+			len(eventTypes) != 2 || eventTypes[0] != models.AlertEventOpened || eventTypes[1] != models.AlertEventEscalated {
+			t.Fatalf("expected one open and one escalation, got %v, err=%v", eventTypes, err)
+		}
+	})
+	t.Run("ordinary rule stores an empty CDC window", func(t *testing.T) {
+		taskID := uuid.NewString()
+		tenantID := int(time.Now().UnixNano()%100000000) + 600000000
+		createPostgresAlertExecution(t, db, tenantID, taskID, commonExecution.ExecutionStatusFailed, commonModels.JSONMap{}, time.Now().UTC())
+		capabilities := commonModels.JSONString(monitorTaskCapabilitiesForTest(
+			monitorTaskCapabilityForTest(commonExecution.TaskTypeWorkflow, false),
+		))
+		rules := NewAlertRuleService(db, nil, fakeTaskProviderLister{providers: []*commonModels.TaskProvider{{
+			ModuleName: commonExecution.ModuleDevelop, Enabled: true,
+			TaskProviderDeclaration: commonModels.TaskProviderDeclaration{Capabilities: &capabilities},
+		}}})
+		input := CreateAlertRuleInput{
+			TenantID: tenantID, Name: "latest failure", Module: commonExecution.ModuleDevelop,
+			TaskType: commonExecution.TaskTypeWorkflow, SourceTaskID: taskID,
+			RuleType: models.AlertRuleLastTerminalFailed, Severity: models.AlertSeverityCritical, Enabled: true,
+		}
+		created, err := rules.Create(t.Context(), input)
+		if err != nil || created.ID == 0 || created.CDCWindow.ResetAt != nil {
+			t.Fatalf("create ordinary rule: %+v, err=%v", created, err)
+		}
+		if _, err := rules.Create(t.Context(), input); !errors.Is(err, ErrAlertRuleConflict) {
+			t.Fatalf("duplicate ordinary rule: %v", err)
+		}
+	})
 	t.Run("monitoring target writes and budget", func(t *testing.T) { checkMonitoringTargetWrites(t, db) })
 	t.Run("duplicate notification destination", func(t *testing.T) {
 		notifications := &PlatformAlertService{db: db}
@@ -131,7 +180,7 @@ func TestInstalledActiveAlertUniqueness(t *testing.T) {
 		record func(string, string) interface{}
 	}{
 		{"tenant", &models.AlertIncident{}, "fingerprint = ?", func(id, status string) interface{} {
-			return &models.AlertIncident{TenantID: 1, Fingerprint: id, Status: status, Severity: "warning", OpenedAt: now, LastObservedAt: now}
+			return &models.AlertIncident{TenantID: 1, Fingerprint: id, Status: status, Severity: "warning", Details: commonModels.JSONMap{}, OpenedAt: now, LastObservedAt: now}
 		}},
 		{"platform", &models.PlatformAlertIncident{}, "subject_id = ?", func(id, status string) interface{} {
 			return &models.PlatformAlertIncident{Category: "resource", SubjectKind: "host_node", SubjectID: id, Signal: "test", Severity: "warning", Status: status, OpenedAt: now, LastObservedAt: now}

@@ -48,7 +48,7 @@ Release/T2 的独立作业按实际消费的工作流配置选路。共享工作
 
 CLI 产品和 DuckDB 扫描器只在本作业、共享选择作业或工作流公共配置发生变化时，把 Release/T2 工作流变更计入各自的输入。单独修改 Service 的 PostgreSQL 或 PostGIS 测试配置仍验证 Service 实库。
 
-Elasticsearch／Spark 实库由独立选路输出申请 Runner。入口按脚本登记的搜索服务、Elasticsearch 插件、Catalog／Asset／Manager 交付、Meta 扫描、Manager 预览、Spark 分布式读取及夹具输入选择。门禁自身编排和共享工作流配置仍参与选择。独立兄弟作业配置和仅供选路使用的通用代码变更由平台选路测试验证。PR、有比较基线的推送和定时运行使用同一组实库输入，全量手工和首次无定时基线保留整个门禁。
+Elasticsearch／Spark 与 Catalog 搜索实库分别按脚本登记的实际输入选路，共用一个作业。仅 Catalog 后端输入命中时，执行现有的 Catalog Elasticsearch／Meilisearch 验证。命中搜索服务、Elasticsearch 插件、Asset／Manager 交付、Meta 扫描、Manager 预览、Spark 分布式读取或全量夹具输入时，执行完整门禁，其中包含 Catalog 搜索实库。门禁自身编排和共享工作流配置仍参与选择。独立兄弟作业配置和仅供选路使用的通用代码变更由平台选路测试验证。PR、有比较基线的推送和定时运行使用同一组实库输入，全量手工和首次无定时基线保留整个门禁。
 
 HDFS／Spark 实库同样使用独立选路输出。按 HDFS 插件和 WebHDFS 初始化、CSV／JSON／Parquet 读取、Spark 分布式执行、PostgreSQL／MinIO 发布、相关生产入口与独占夹具选择。PR、有比较基线的主线推送和定时运行共享这组输入。发布标签、手工全量和首次无定时基线运行原完整门禁。
 

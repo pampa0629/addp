@@ -1375,6 +1375,7 @@
         "serving": "Serving"
       },
       "filters": {
+        "name": "Filter by engine name",
         "capabilities": "Capabilities",
         "origin": "Origin",
         "registration": "Registration",

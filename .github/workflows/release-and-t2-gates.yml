@@ -71,6 +71,7 @@ jobs:
       mysql_system_install: ${{ steps.mysql_system_install.outputs.run }}
       mysql_source_grant: ${{ steps.mysql_source_grant.outputs.run }}
       elasticsearch: ${{ steps.elasticsearch.outputs.run }}
+      catalog_search: ${{ steps.catalog_search.outputs.run }}
       hdfs: ${{ steps.hdfs.outputs.run }}
       ftp: ${{ steps.ftp.outputs.run }}
       iceberg_rest: ${{ steps.iceberg_rest.outputs.run }}
@@ -399,6 +400,16 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-elasticsearch --t2-execution-inputs
+
+      - name: Select Catalog search provider inputs
+        id: catalog_search
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-elasticsearch --t2-case platform-catalog --t2-execution-inputs
 
       - name: Select HDFS and Spark publication inputs
         id: hdfs
@@ -2350,9 +2361,9 @@ jobs:
         run: make test-engines-duckdb-postgres-scanner
 
   common-elasticsearch:
-    name: Elasticsearch 9.5.4 and distributed Spark contracts
+    name: ${{ needs.selection.outputs.elasticsearch == 'true' && 'Elasticsearch 9.5.4 and distributed Spark contracts' || 'Catalog Elasticsearch and Meilisearch contracts' }}
     needs: selection
-    if: needs.selection.outputs.elasticsearch == 'true'
+    if: needs.selection.outputs.elasticsearch == 'true' || needs.selection.outputs.catalog_search == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -2367,14 +2378,19 @@ jobs:
           go-version-file: common/go.mod
           cache: false
 
-      - name: Run Elasticsearch gate
+      - name: Run Elasticsearch and distributed Spark contracts
+        if: needs.selection.outputs.elasticsearch == 'true'
         run: make test-common-elasticsearch
+
+      - name: Run Catalog search providers
+        if: needs.selection.outputs.elasticsearch != 'true'
+        run: make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-catalog'
 
       - name: Summarize Elasticsearch gate
         if: always()
         uses: ./.github/actions/ci-gate-summary
         with:
-          gate: Elasticsearch 9.5.4 and distributed Spark contracts
+          gate: ${{ needs.selection.outputs.elasticsearch == 'true' && 'Elasticsearch 9.5.4 and distributed Spark contracts' || 'Catalog Elasticsearch and Meilisearch contracts' }}
           status: ${{ job.status }}
 
   common-mysql-data-protection:
