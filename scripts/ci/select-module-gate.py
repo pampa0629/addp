@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import json
 import os
@@ -129,6 +130,14 @@ def only_adds_unrelated_engine_messages(
 
 
 RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
+PLATFORM_WORKFLOW = ".github/workflows/platform-ci.yml"
+CHANGE_SELECTOR = "scripts/test/changed-gate.py"
+FRONTEND_OTHER_CI_FILES = frozenset({
+    "scripts/ci/check-python-ci-registration.py",
+    "scripts/ci/check-python-ci-registration_test.py",
+    "scripts/test/changed-gate_test.py",
+    "scripts/test/module-gate_test.py",
+})
 RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner", "service-postgres"}
 
 
@@ -238,6 +247,53 @@ def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, 
     before, after = (independent_job_inputs(workflow, gate, execution_inputs=execution_inputs) if workflow else None
                      for workflow in snapshots)
     return before is not None and before == after
+
+
+@lru_cache(maxsize=16)
+def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
+    scopes = []
+    for workflow in workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW):
+        jobs = workflow.get("jobs", {}) if workflow else {}
+        registration = jobs.get("frontend-ci-registration")
+        matrix = jobs.get("frontend-deterministic", {})
+        if not registration or registration.get("needs") or matrix.get("needs") != "frontend-ci-registration":
+            return False
+        scopes.append({**workflow, "jobs": {"frontend-ci-registration": registration, "frontend-deterministic": matrix}})
+    return scopes[0] == scopes[1]
+
+
+@lru_cache(maxsize=16)
+def frontend_change_selector_unchanged(repository: Path, base: str, head: str) -> bool:
+    ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+    signatures = []
+    for revision in (ancestor, head):
+        snapshot = subprocess.run(["git", "show", f"{revision}:{CHANGE_SELECTOR}"], cwd=repository, capture_output=True, text=True)
+        if snapshot.returncode:
+            return False
+        # The Runtime command and dispatch do not run when the frontend selector
+        # imports this module or calls the separate --ci-pr-base command.
+        source = snapshot.stdout.replace('ci.add_argument("--python-runtime-jobs", action="store_true")',
+                                         'ci.add_argument("--runtime-jobs", action="store_true")')
+        source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
+                                "if args.runtime_jobs:\n            select_runtime_jobs(")
+        try:
+            source_tree = ast.parse(source)
+        except SyntaxError:
+            return False
+        runtime_names = {"select_python_runtime_jobs", "select_runtime_jobs"}
+        # Additional references could make the Runtime code part of frontend selection.
+        references = [node for node in ast.walk(source_tree) if isinstance(node, ast.Name) and node.id in runtime_names]
+        main = next((node for node in source_tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
+        dispatch = next((node for node in ast.walk(main) if isinstance(node, ast.If)
+                         and ast.unparse(node.test) == "args.runtime_jobs"), None) if main else None
+        if len(references) != 1 or not dispatch or references[0] not in ast.walk(dispatch):
+            return False
+        for definition in source_tree.body:
+            if isinstance(definition, ast.FunctionDef) and definition.name in runtime_names:
+                definition.name = "select_runtime_jobs"
+                definition.body = []
+        signatures.append(ast.dump(source_tree, include_attributes=False))
+    return signatures[0] == signatures[1]
 
 
 SHARED_FRONTEND_CATALOGS = frozenset(
@@ -441,6 +497,12 @@ def select_module(
     if base is None:
         return True, "no parent revision is available"
     files = changed_gate.changed_files_between(repository, base, head)
+    if frontend:
+        files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES]
+        if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
+            files.remove(PLATFORM_WORKFLOW)
+        if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head):
+            files.remove(CHANGE_SELECTOR)
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
