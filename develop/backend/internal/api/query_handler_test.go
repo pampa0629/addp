@@ -274,66 +274,6 @@ func TestConnectionMapsReadEffectPermissionDenialWithoutConsumingEngineAccess(t 
 	}
 }
 
-func TestGetSampleQueryUsesAuthorizedEngineAndRejectsUnavailableCatalog(t *testing.T) {
-	var issuedExecutionID string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/api/v1/system/auth/execution-authorizations":
-			var payload commonClient.IssueExecutionAuthorizationRequest
-			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-				t.Fatal(err)
-			}
-			if request.Header.Get("Authorization") != "Bearer addp_at_user" ||
-				len(payload.Accesses) != 1 || payload.Accesses[0].EngineID != "12" ||
-				len(payload.Accesses[0].Effects) != 1 || payload.Accesses[0].Effects[0] != "read" {
-				t.Fatalf("sample issue request = %#v, headers=%#v", payload, request.Header)
-			}
-			issuedExecutionID = payload.ExecutionID
-			_ = json.NewEncoder(w).Encode(commonClient.IssuedExecutionAuthorization{
-				ID: "77", ExecutionID: payload.ExecutionID, Audience: "develop",
-				Accesses: []commonClient.ExecutionEngineAccessScope{{EngineID: "12", Effects: []string{"read"}}}, ExpiresAt: time.Now().Add(time.Minute),
-				ActorPrincipalID: "1", TenantID: "7", TenantMembershipID: "9", IssuedAuthorizationVersion: "3",
-			})
-		case "/api/v1/system/execution-authorizations/77/engine-accesses":
-			if request.Header.Get("Authorization") != "Bearer addp_at_service" {
-				t.Fatalf("sample consume Authorization = %q", request.Header.Get("Authorization"))
-			}
-			_ = json.NewEncoder(w).Encode(commonClient.ExecutionEngineAccess{
-				AuthorizationID: "77", ExecutionID: issuedExecutionID, Audience: "develop", EngineID: "12",
-				Effects: []string{"read"}, ExpiresAt: time.Now().Add(time.Minute),
-				Engine: &models.Engine{
-					ID: 12, EngineType: "postgresql",
-					ConnectionInfo: models.ConnectionInfo{"host": "127.0.0.1", "port": 1, "database": "business"},
-				},
-			})
-		default:
-			t.Fatalf("unexpected System path: %s", request.URL.Path)
-		}
-	}))
-	defer server.Close()
-
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	router.GET("/engines/:id/sample-query", func(c *gin.Context) {
-		setTenantAuthContextForTest(c, 7, 1)
-		newAuthorizedQueryHandlerForTest(server.URL).GetSampleQuery(c)
-	})
-	request := httptest.NewRequest(http.MethodGet, "/engines/12/sample-query", nil)
-	request.Header.Set("Authorization", "Bearer addp_at_user")
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
-	if response.Code != http.StatusUnprocessableEntity || issuedExecutionID == "" {
-		t.Fatalf("status = %d, execution = %q, body = %s", response.Code, issuedExecutionID, response.Body.String())
-	}
-	var body map[string]string
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["error_code"] != "sample_query_unavailable" || body["query"] != "" {
-		t.Fatalf("sample response = %#v", body)
-	}
-}
-
 func TestGetSampleQueryReportsSelectedResourceEmptyInRequestedLanguage(t *testing.T) {
 	provider := &emptyQueryTemplatePlugin{}
 	plugin.Register(provider)
@@ -404,13 +344,18 @@ func TestGetSampleQueryRejectsInvalidResourceLocatorBeforeAuthorization(t *testi
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
 	defer server.Close()
 
-	response := sampleQueryRequestForTest(
-		newAuthorizedQueryHandlerForTest(server.URL),
-		"/engines/12/sample-query?locator="+url.QueryEscape("not-a-resource-locator"),
-	)
-	if response.Code != http.StatusBadRequest || calls != 0 ||
-		!bytes.Contains(response.Body.Bytes(), []byte(`"error_code":"query_template_resource_invalid"`)) {
-		t.Fatalf("status = %d, calls = %d, body = %s", response.Code, calls, response.Body.String())
+	for _, query := range []string{
+		"",
+		"?locator=" + url.QueryEscape("not-a-resource-locator"),
+		"?locator=" + url.QueryEscape("addp://engine/12/path/public?type=schema&node_id=7"),
+	} {
+		response := sampleQueryRequestForTest(
+			newAuthorizedQueryHandlerForTest(server.URL), "/engines/12/sample-query"+query,
+		)
+		if response.Code != http.StatusBadRequest || calls != 0 || response.Header().Get("Cache-Control") != "no-store" ||
+			!bytes.Contains(response.Body.Bytes(), []byte(`"error_code":"query_template_resource_invalid"`)) {
+			t.Fatalf("status = %d, calls = %d, body = %s", response.Code, calls, response.Body.String())
+		}
 	}
 }
 

@@ -386,6 +386,49 @@ class LocalSGMContract(unittest.TestCase):
             self.assertTrue(all(str(compose) in line for line in lines if line.startswith("compose -f")))
             self.assertTrue(any('ilm rule add --prefix temp/ --expire-days 7' in line for line in lines))
 
+    def test_objectstore_initializer_reports_alias_failure_without_client_output(self):
+        cases = (
+            ("rustfs", "rc", "dial tcp [::1]:9000: connect: connection refused", "connection_refused"),
+            ("rustfs", "rc", "service rustfs is not running", "compose_exec_unavailable"),
+            ("minio", "mc", "The Access Key Id you provided does not exist: InvalidAccessKeyId", "access_denied"),
+            ("rustfs", "rc", "lookup localhost: no such host", "dns_resolution_failed"),
+            ("rustfs", "rc", "context deadline exceeded", "timeout"),
+            ("rustfs", "rc", "read: connection reset by peer", "transport_interrupted"),
+            ("rustfs", "rc", "server is not running", "unclassified"),
+            ("rustfs", "rc", "unexpected vendor reply", "unclassified"),
+        )
+        for provider, client, detail, reason in cases:
+            with self.subTest(provider=provider, reason=reason), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                compose = root / "owned.json"
+                compose.write_text("{}")
+                docker = root / "docker"
+                docker.write_text(
+                    "#!/bin/bash\n"
+                    "if [[ \"$*\" == *\" $FIXTURE_CLIENT alias set \"* ]]; then\n"
+                    "  printf 'stdout-raw %s\\n' \"$MINIO_ROOT_USER\"\n"
+                    "  printf '%s stderr-raw %s\\n' \"$FIXTURE_ERROR\" \"$MINIO_ROOT_PASSWORD\" >&2\n"
+                    "  exit 23\n"
+                    "fi\n"
+                    "if [[ \"$*\" == *\" exec \"* ]]; then touch \"$UNEXPECTED_EXEC\"; fi\n"
+                )
+                docker.chmod(0o700)
+                unexpected = root / "unexpected-exec"
+                env = {**os.environ, "PATH": str(root) + ":" + os.environ["PATH"],
+                       "ADDP_INFRA_RESOLVED": "1", "COMPOSE_DISABLE_ENV_FILE": "1",
+                       "ADDP_INFRA_OBJECTSTORE_PROVIDER": provider, "ADDP_INFRA_OBJECTSTORE_BINDINGS": "",
+                       "MINIO_ROOT_USER": "fixture-access-key", "MINIO_ROOT_PASSWORD": "fixture-secret-key",
+                       "FIXTURE_CLIENT": client, "FIXTURE_ERROR": detail, "UNEXPECTED_EXEC": str(unexpected)}
+                result = subprocess.run(
+                    ["bash", str(GATE.ROOT / "scripts/infra/init-minio.sh"), "--compose-file", str(compose)],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"provider={provider} client={client} exit=23 reason={reason}", result.stderr)
+                for sensitive in ("fixture-access-key", "fixture-secret-key", "stdout-raw", "stderr-raw", detail):
+                    self.assertNotIn(sensitive, result.stdout + result.stderr)
+                self.assertFalse(unexpected.exists())
+
     def test_platform_registration_rejects_missing_manual_entry_or_public_invocation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

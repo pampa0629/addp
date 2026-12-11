@@ -1646,7 +1646,7 @@
           "description": "可以打开“属性”查看已登记的结构。"
         },
         "sdxReadOnlyRequired": {
-          "title": "SDX 网络预览需要只读源连接",
+          "title": "SDX 预览需要只读源连接",
           "description": "请联系引擎管理员核对源库账号的只读权限。"
         },
         "sourceUnavailable": {

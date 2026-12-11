@@ -13,7 +13,10 @@ import (
 
 // Protocol implements the shared S3 catalog and content contracts.
 // Each engine owns its identity, connection defaults and capability declaration.
-type Protocol struct{ DefaultSSL bool }
+type Protocol struct {
+	DefaultSSL                   bool
+	DiscoverConfiguredBucketOnly bool
+}
 
 func (p Protocol) EngineCatalogModel() plugin.EngineCatalogModelSpec {
 	return plugin.ObjectCatalogModel()
@@ -205,6 +208,13 @@ func (p Protocol) listBuckets(ctx context.Context, connInfo plugin.ConnectionInf
 	client, err := p.createClient(connInfo)
 	if err != nil {
 		return nil, err
+	}
+
+	if bucket := plugin.GetString(connInfo, "bucket"); p.DiscoverConfiguredBucketOnly && bucket != "" {
+		if err := probeBucket(ctx, client, bucket); err != nil {
+			return nil, err
+		}
+		return []plugin.EngineCatalogEntry{plugin.ObjectBucketCatalogEntry(root, bucket)}, nil
 	}
 
 	buckets, err := client.ListBuckets(ctx)

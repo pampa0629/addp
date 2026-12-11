@@ -19,13 +19,21 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+func duplicateAlertKey(db *gorm.DB, err error) bool {
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	translator, ok := db.Dialector.(gorm.ErrorTranslator)
+	return ok && errors.Is(translator.Translate(err), gorm.ErrDuplicatedKey)
+}
+
 // Rules and notification destinations report a conflict when their unique key already exists.
 func createPlatformAlertConfiguration(db *gorm.DB, record any) error {
 	err := db.Create(record).Error
 	if err == nil {
 		return nil
 	}
-	if translator, ok := db.Dialector.(gorm.ErrorTranslator); ok && errors.Is(translator.Translate(err), gorm.ErrDuplicatedKey) {
+	if duplicateAlertKey(db, err) {
 		return ErrLogConflict
 	}
 	return err
