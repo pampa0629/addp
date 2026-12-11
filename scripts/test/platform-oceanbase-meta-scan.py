@@ -1,0 +1,165 @@
+"""Verify one Gateway scan against the isolated OceanBase deployment."""
+import hashlib
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from uuid import UUID
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+claim = import_module("scripts.test.meta-scan-claim-online")
+iam = import_module("scripts.test.platform-oceanbase-system-http")
+preflight = import_module("scripts.test.online-preflight")
+
+
+def observe(private, evidence, gateway, observer, source, source_address, sha, report):
+    settings = dict(line.split("=", 1) for line in (private / "meta.env").read_text().splitlines())
+
+    def read_sql(query):
+        result = subprocess.run(
+            ["docker", "exec", "-e", "MYSQL_PWD", "-i", observer, "obclient", "--connect-timeout=5",
+             "-h", settings["ADDP_MYSQL_HOST"], "-P", settings["ADDP_MYSQL_PORT"],
+             "-u", settings["ADDP_DATABASE_RUNTIME_USER"], "-NB", "-D", "meta"],
+            input=f"START TRANSACTION READ ONLY;\n{query};\nCOMMIT;\n",
+            env=dict(os.environ, MYSQL_PWD=settings["ADDP_DATABASE_RUNTIME_PASSWORD"]),
+            text=True, capture_output=True, check=True, timeout=8,
+        )
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    report["phase"] = "runtime"
+    for module, name, port in (("system", "http-ready", 8180), ("gateway", "http-gateway-ready", 8000),
+                               ("meta", "meta-ready", 8082)):
+        ready = json.loads((evidence / f"{name}.json").read_text())
+        service = preflight.parse_service(f"{module}=http://127.0.0.1:{port}")
+        preflight.validate_health(service, ready, sha, "ready")
+    worker, = claim.wait_for(lambda: read_sql("""
+        SELECT JSON_OBJECT('instance',instance_id,'capacity',capacity,'started_at',started_at)
+        FROM common.background_runtime_heartbeats WHERE module='meta' AND role='execution_worker'
+          AND runtime_name='scan' AND stopped_at IS NULL AND expires_at>CURRENT_TIMESTAMP(6)
+    """), 30, "Meta Worker heartbeat missing")
+    claim.require(worker["capacity"] == 1, "expected one declared Worker slot")
+    report["worker"] = worker
+
+    report["phase"] = "identity"
+    system = iam.SystemAPI(gateway, browser_session=True)
+    meta = iam.SystemAPI(gateway, "meta")
+    username = "oceanbase-meta-operator"
+    # The offline bootstrap already verified codes in earlier TOTP windows.
+    next_window = int((private / "bootstrap-totp-next-window").read_text())
+    time.sleep(max(0, next_window - time.time() + 3))
+    context, token, password = iam.create_tenant(private, system, "oceanbase-meta", username)
+    principal, tenant = int(context["principal"]["id"]), int(context["context"]["tenant_id"])
+    membership = context["context"]["tenant_membership_id"]
+    role_keys = {"tenant.data_steward", "tenant.engine_lifecycle_operator",
+                 "tenant.engine_access_delegation_administrator"}
+    roles = system.call("tenant-roles", "GET", "/tenant/roles", 200, token=token)
+    role_ids = [row["id"] for row in roles if row["role_key"] in role_keys]
+    claim.require(len(role_ids) == len(role_keys), "scan or source-management role is absent")
+    token, totp_secret, next_code = system.enroll_totp(token, password)
+    system.call("grant-meta-roles", "POST", "/tenant/role_assignments", 201, token=token,
+                data={"membership_id": membership, "role_ids": role_ids, "reason": "Disposable Meta acceptance"})
+    # The enrollment consumed this user's current TOTP code.
+    time.sleep(max(0, next_code - time.time() + 3))
+    token = system.login(username, password, totp_secret)
+    report.update(tenant_id=tenant, principal_id=principal, phase="source")
+    engine = system.call("register-pg-source", "POST", "/engines", 201, token=token, data={
+        "name": "OceanBase Meta fixture", "engine_type": "postgresql", "engine_origin": "general",
+        "connection_info": {"host": source_address, "port": 5432, "database": "metric_fixture",
+                            "user": "meta_scan_reader", "password": (private / "meta-source-password").read_text().strip(),
+                            "sslmode": "disable"},
+    })
+    engine_id = int(engine["id"])
+    claim.require(engine_id > 0 and engine["engine_type"] == "postgresql", "unexpected source binding")
+    report.update(engine_id=engine_id, phase="submit")
+    claim.require(read_sql("SELECT JSON_OBJECT('existing',COUNT(*)) FROM meta.meta_item") == [{"existing": 0}],
+                  "Meta produced items before the single scan")
+    claim.require(read_sql(f"""SELECT JSON_OBJECT('existing',COUNT(*)) FROM common.task_executions
+                               WHERE tenant_id={tenant} AND module='meta' AND task_type='scan'""") == [{"existing": 0}],
+                  "Meta queued a scan before the single Gateway submission")
+
+    with claim.hold_source(source):
+        submitted = meta.call("submit-scan", "POST", "/scan/run/manual", 201, token=token, data={
+            "engine_id": engine_id, "catalog_paths": ["public"], "scan_depth": "basic", "trigger_type": "manual",
+        })
+        execution = str(UUID(submitted["execution_id"]))
+        claim.require(execution == submitted["execution_id"], "unexpected execution UUID")
+        report.update(execution_id=execution, phase="claim")
+        row, = claim.wait_for(lambda: read_sql(f"""
+            SELECT JSON_OBJECT('execution_id',e.execution_id,'tenant_id',e.tenant_id,
+                'status',e.status,'attempt',e.attempt,'lease_owner',e.lease_owner,
+                'lease_valid',e.lease_token IS NOT NULL AND e.lease_expires_at>CURRENT_TIMESTAMP(6),
+                'started_at',e.started_at,'event_id',v.id,'event_attempt',v.attempt,'event_at',v.occurred_at)
+            FROM common.task_executions e JOIN common.execution_events v
+              ON v.execution_id=e.execution_id AND v.tenant_id=e.tenant_id AND v.kind='started'
+            WHERE e.execution_id='{execution}' AND e.module='meta' AND e.task_type='scan'
+              AND e.execution_boundary='bounded' AND e.status='running'
+        """), 20, "live claimed execution and started event did not appear")
+        claim.require(row["tenant_id"] == tenant and row["attempt"] == row["event_attempt"] == 1
+                      and row["lease_owner"] == worker["instance"] + "-1" and row["lease_valid"] == 1
+                      and row["event_id"] > 0 and row["started_at"] <= row["event_at"],
+                      "claim was not made by the registered slot under a valid lease")
+        report["claim"] = row
+
+    report["phase"] = "terminal"
+    def terminal():
+        status, body = meta.request("GET", f"/executions/{execution}", token=token)
+        claim.require(status == 200, f"execution read returned HTTP {status}")
+        run = json.loads(body)
+        return run if run["status"] not in {"pending", "running"} else None
+
+    run = claim.wait_for(terminal, 60, "scan did not reach a terminal state")
+    report["terminal"] = {key: run.get(key) for key in
+                          ("execution_id", "status", "attempt", "tenant_id", "triggered_by",
+                           "started_at", "completed_at", "scan_context")}
+    report["terminal"]["error_category"] = run.get("error_details", {}).get("category")
+    claim.require(run["execution_id"] == execution and run["status"] == "success" and run["attempt"] == 1
+                  and run["tenant_id"] == tenant and run["triggered_by"] == principal
+                  and run["scan_context"] == {"engine_id": engine_id, "scan_depth": "basic"}
+                  and run["completed_at"] >= run["started_at"], "Gateway terminal observation differs")
+    events = read_sql(f"""
+        SELECT JSON_OBJECT('id',id,'kind',kind,'attempt',attempt)
+        FROM common.execution_events WHERE execution_id='{execution}' AND tenant_id={tenant}
+          AND kind IN ('started','completed','failed','cancelled','timeout') ORDER BY id
+    """)
+    claim.require([(event["kind"], event["attempt"]) for event in events] == [("started", 1), ("completed", 1)]
+                  and events[0]["id"] == row["event_id"], "durable terminal event differs")
+    claim.require(read_sql(f"""SELECT JSON_OBJECT('total',COUNT(*)) FROM common.task_executions
+                               WHERE tenant_id={tenant} AND module='meta' AND task_type='scan'""") == [{"total": 1}],
+                  "expected exactly one persisted scan")
+    report.update(events=events, phase="readback")
+    items = read_sql(f"""
+        SELECT JSON_OBJECT('id',i.id,'full_name',i.full_name,'type',i.item_type,'fingerprint',i.fingerprint,
+                           'schema',n.name,'depth',i.scanned_depth,
+                           'fields',JSON_EXTRACT(i.attributes,'$.type_info.table.fields'))
+        FROM meta.meta_item i JOIN meta.meta_node n
+          ON n.id=i.node_id AND n.tenant_id=i.tenant_id AND n.engine_id=i.engine_id
+        WHERE i.tenant_id={tenant} AND i.engine_id={engine_id} AND i.deleted_at IS NULL
+          AND n.node_type='schema' AND n.deleted_at IS NULL
+    """)
+    name = "public.metric_people"
+    fingerprint = hashlib.sha256(f"{engine_id}:{name}".encode()).hexdigest()
+    item, = items
+    claim.require(item["id"] > 0 and item["full_name"] == name and item["type"] == "table"
+                  and item["fingerprint"] == fingerprint and item["schema"] == "public"
+                  and item["depth"] == "basic" and item["fields"] is None,
+                  "persisted table identity or basic-scan depth differs")
+    facts = system.call("read-scanned-item-facts", "GET",
+                        f"/engines/{engine_id}/data-items/{fingerprint}/authorization-facts", 200, token=token)
+    claim.require(facts["engine_id"] == str(engine_id) and facts["item_fingerprint"] == fingerprint
+                  and facts["full_name"] == name and facts["item_type"] == "table"
+                  and facts["basis_state"] == "complete", "Gateway did not read back the persisted Meta item")
+    report.update(item=item, gateway_readback=200, phase="complete", result="passed")
+
+
+if __name__ == "__main__":
+    private, evidence, gateway, observer, source, address, sha = sys.argv[1:]
+    evidence = Path(evidence)
+    report = {"result": "failed", "sha": sha}
+    try:
+        observe(Path(private), evidence, gateway, observer, source, address, sha, report)
+    finally:
+        (evidence / "meta-scan.json").write_text(json.dumps(report, indent=2) + "\n")

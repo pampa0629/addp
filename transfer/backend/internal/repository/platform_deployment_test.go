@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
+	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/infra/database"
 	"github.com/addp/transfer/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestInstalledTransferStorage(t *testing.T) {
@@ -39,6 +41,31 @@ func TestInstalledTransferStorage(t *testing.T) {
 	if err != nil || claim != nil {
 		t.Fatalf("empty continuous queue: %+v %v", claim, err)
 	}
+	t.Run("continuous claim skips the locked head", func(t *testing.T) {
+		first, firstExecution := seedInstalledPendingContinuous(t, db)
+		second, secondExecution := seedInstalledPendingContinuous(t, db)
+		held := db.Begin()
+		if held.Error != nil {
+			t.Fatal(held.Error)
+		}
+		defer held.Rollback()
+		if err := held.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("execution_id = ?", firstExecution.ExecutionID).First(&commonExecution.TaskExecution{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		claimer := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy())
+		claim, err := claimer.ClaimNext(t.Context(), "second-worker", time.Minute)
+		if err != nil || claim == nil || claim.Task.ID != second.ID || claim.Execution.ExecutionID != secondExecution.ExecutionID {
+			t.Fatalf("worker must skip the locked first execution: %+v, err=%v", claim, err)
+		}
+		if err := held.Rollback().Error; err != nil {
+			t.Fatal(err)
+		}
+		claim, err = claimer.ClaimNext(t.Context(), "first-worker", time.Minute)
+		if err != nil || claim == nil || claim.Task.ID != first.ID || claim.Execution.ExecutionID != firstExecution.ExecutionID {
+			t.Fatalf("worker must claim the original execution after release: %+v, err=%v", claim, err)
+		}
+	})
 	t.Run("CDC approval and scan origin share stored time", func(t *testing.T) {
 		now := time.Now().UTC()
 		_, parent, _ := seedPendingSchemaChangeRuntime(t, db, 7, now, now.Add(time.Minute))
@@ -52,6 +79,23 @@ func TestInstalledTransferStorage(t *testing.T) {
 		testInstalledContinuousCheckpoint(t, db)
 	})
 	t.Log("dead letter repeat and collision verified; bounded and continuous worker polling succeeded")
+}
+
+func seedInstalledPendingContinuous(t *testing.T, db *gorm.DB) (models.TransferTask, commonExecution.TaskExecution) {
+	t.Helper()
+	task := models.TransferTask{
+		TenantID: 999999, Name: "continuous-claim-" + uuid.NewString(), TaskType: commonExecution.TaskTypeSync,
+		Config: models.JSONMap{"runtime": map[string]interface{}{"boundary": "continuous", "record_failure": map[string]interface{}{"mode": "block"}}},
+		Status: models.TaskStatusIdle, DesiredState: models.TaskDesiredStateStopped, BatchSize: 100,
+	}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	execution := claimTestExecution(task, uuid.NewString())
+	if _, err := NewTaskRepository(db).StartContinuousExecution(t.Context(), task.ID, task.TenantID, &execution); err != nil {
+		t.Fatal(err)
+	}
+	return task, execution
 }
 
 func testInstalledContinuousCheckpoint(t *testing.T, db *gorm.DB) {

@@ -16,10 +16,10 @@ CREATE TABLE IF NOT EXISTS meta.lineage_item_relations (
     transformation VARCHAR(16) NOT NULL DEFAULT '',
     FOREIGN KEY (source_item_id) REFERENCES meta.meta_item(id) ON DELETE RESTRICT,
     FOREIGN KEY (target_item_id) REFERENCES meta.meta_item(id) ON DELETE RESTRICT,
-    source_field_name LONGTEXT NOT NULL DEFAULT (''),
-    target_field_name LONGTEXT NOT NULL DEFAULT (''),
-    source_schema_hash LONGTEXT NOT NULL DEFAULT (''),
-    target_schema_hash LONGTEXT NOT NULL DEFAULT (''),
+    source_field_name LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
+    target_field_name LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
+    source_schema_hash LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
+    target_schema_hash LONGTEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
     CONSTRAINT lineage_relation_endpoints CHECK (
         (granularity='item' AND source_item_id<>target_item_id AND source_field_name='' AND target_field_name=''
             AND source_schema_hash='' AND target_schema_hash='' AND transformation='')

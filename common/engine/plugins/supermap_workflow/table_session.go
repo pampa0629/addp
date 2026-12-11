@@ -19,6 +19,7 @@ const (
 	SuperMapTableBatchProtocol = "supermap.table-batch/v1"
 
 	operatorTableDelete       = "table.delete"
+	operatorTablePreviewOpen  = "table.preview_open"
 	operatorTableReadOpen     = "table.read_open"
 	operatorTableReadBatch    = "table.read_batch"
 	operatorTableReadClose    = "table.read_close"
@@ -30,10 +31,16 @@ const (
 )
 
 // ErrReadOnlyWorkspaceRequired indicates that the source login fails the SDK read preflight.
-var ErrReadOnlyWorkspaceRequired = errors.New("network requires a read-only workspace login")
+var ErrReadOnlyWorkspaceRequired = errors.New("SDX preview requires a read-only workspace login")
+
+var ErrPreviewDatasetUnsupported = errors.New("SDX dataset type does not support preview")
 
 func RequiredTableReadOperators() []string {
 	return []string{operatorTableReadOpen, operatorTableReadBatch, operatorTableReadClose}
+}
+
+func RequiredTablePreviewOperators() []string {
+	return []string{operatorTablePreviewOpen, operatorTableReadBatch, operatorTableReadClose}
 }
 
 func RequiredTableWriteOperators() []string {
@@ -353,22 +360,18 @@ func (p *SDXPostgreSQLTableProvider) PrepareTableWrite(ctx context.Context, conn
 	return err
 }
 
-// OpenNetworkPart accepts a logical root only. No physical member name or
-// arbitrary query is taken from the preview request. The SDK checks both
-// identities again and defers Query until the first batch.
-func (p *SDXPostgreSQLTableProvider) OpenNetworkPart(ctx context.Context, conn plugin.ConnectionInfo, path plugin.EngineCatalogPath, part string, offset int) (plugin.TableReadSession, *plugin.BatchData, error) {
-	if !IsSDXPostgreSQLTablePath(path) || len(path.Segments) != 3 || path.Segments[1].Name != "sdx" || (part != "edges" && part != "nodes") {
-		return nil, nil, fmt.Errorf("invalid network selection")
+// OpenPreview binds the SDK session to a registered dataset and leaves the
+// business cursor closed until the caller finishes its live access checks.
+func (p *SDXPostgreSQLTableProvider) OpenPreview(ctx context.Context, conn plugin.ConnectionInfo, path plugin.EngineCatalogPath, part string, offset int) (plugin.TableReadSession, *plugin.BatchData, error) {
+	if len(path.Segments) != 3 || path.Segments[1].Name != "sdx" || path.Segments[2].Term != plugin.EngineCatalogTermTable ||
+		offset < 0 || (part != "" && part != "edges" && part != "nodes") {
+		return nil, nil, fmt.Errorf("invalid SDX preview selection")
 	}
-	name := path.Segments[2].Name
-	networks, err := p.networkCatalog(ctx, conn, path.EngineID, name)
+	params, err := p.tableParams(conn, path)
 	if err != nil {
 		return nil, nil, err
 	}
-	m := networks[name]
-	if !m.main {
-		return nil, nil, fmt.Errorf("incomplete network")
-	}
+	name := path.Segments[2].Name
 	db, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{
 		ID: path.EngineID, Version: plugin.PoolEngineVersion(ctx, path.EngineID),
 		EngineType: p.postgresql.Type(), ConnectionInfo: conn,
@@ -376,41 +379,69 @@ func (p *SDXPostgreSQLTableProvider) OpenNetworkPart(ctx context.Context, conn p
 	if err != nil {
 		return nil, nil, err
 	}
-	// SDK opens its private catalog and may attempt DDL. Verify the actual
-	// login cannot mutate workspace objects before invoking the runtime.
-	var source struct {
-		Name     string
-		ReadOnly bool
+	// SDK may attempt workspace DDL on open. Check the effective login and
+	// bind the registration to the exact, readable physical table first.
+	var sources []struct {
+		ID, DatasetType, ParentID int
+		Name, TableName           string
+		Readable, ReadOnly        bool
 	}
-	err = db.WithContext(ctx).Raw(`SELECT smdatasetname AS name,
+	err = db.WithContext(ctx).Raw(`SELECT r.smdatasetid AS id, r.smdatasettype AS dataset_type,
+   COALESCE(r.smparentid,-1) AS parent_id, r.smdatasetname AS name, r.smtablename AS table_name,
+   COALESCE(t.relkind='r' AND has_table_privilege(t.oid,'SELECT')
+     AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=t.oid),false) AS readable,
    NOT has_schema_privilege('sdx','CREATE')
-   AND has_sequence_privilege('sdx.sm_seq_fieldinfo','SELECT')
+   AND COALESCE(has_sequence_privilege(to_regclass('sdx.sm_seq_fieldinfo'),'SELECT'),false)
    AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace='sdx'::regnamespace AND
     (pg_has_role(c.relowner,'USAGE') OR CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'USAGE,UPDATE')
      WHEN c.relkind IN ('r','p','v','f') THEN has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
        OR has_any_column_privilege(c.oid,'INSERT,UPDATE') ELSE false END))
-   AS read_only FROM sdx.smregister WHERE smdatasetid=? AND smtablename=?`, m.mainID, m.mainTable).Scan(&source).Error
+   AS read_only FROM sdx.smregister r
+   LEFT JOIN pg_class t ON t.relnamespace='sdx'::regnamespace AND t.relname=?
+   WHERE lower(r.smtablename COLLATE "C")=?`, name, name).Scan(&sources).Error
 	if err != nil {
 		return nil, nil, err
 	}
-	if source.Name == "" {
-		return nil, nil, fmt.Errorf("network registration no longer matches the resolved source")
+	if len(sources) == 0 && part == "" {
+		return nil, nil, ErrPreviewDatasetUnsupported
 	}
+	if len(sources) != 1 || sources[0].Name == "" || sources[0].ID <= 0 {
+		return nil, nil, fmt.Errorf("SDX dataset registration is incomplete or ambiguous")
+	}
+	source := sources[0]
 	if !source.ReadOnly {
 		return nil, nil, ErrReadOnlyWorkspaceRequired
 	}
-	params, err := p.tableParams(conn, path)
-	if err != nil {
-		return nil, nil, err
+	if !source.Readable {
+		return nil, nil, fmt.Errorf("SDX source is not an independent readable table")
 	}
 	params["protocol"] = SuperMapTableBatchProtocol
 	params["table"] = source.Name
-	params["network"] = map[string]any{
-		"part": part, "offset": offset,
-		"main_id": m.mainID, "child_id": m.childID,
-		"main_table": m.mainTable, "child_table": m.childTable,
+	if part == "" {
+		// The registration uses SDK DatasetType values: Point, Line, Region.
+		if source.ParentID != 0 || (source.DatasetType != 1 && source.DatasetType != 3 && source.DatasetType != 5) {
+			return nil, nil, ErrPreviewDatasetUnsupported
+		}
+		params["vector"] = map[string]any{
+			"dataset_id": source.ID, "dataset_type": source.DatasetType,
+			"table": source.TableName, "offset": offset,
+		}
+	} else {
+		networks, err := p.networkCatalog(ctx, conn, path.EngineID, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		m := networks[name]
+		if !m.main || m.mainID != source.ID || m.mainTable != source.TableName {
+			return nil, nil, fmt.Errorf("incomplete network")
+		}
+		params["network"] = map[string]any{
+			"part": part, "offset": offset,
+			"main_id": m.mainID, "child_id": m.childID,
+			"main_table": m.mainTable, "child_table": m.childTable,
+		}
 	}
-	result, err := p.invoke(ctx, operatorTableReadOpen, params)
+	result, err := p.invoke(ctx, operatorTablePreviewOpen, params)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -425,7 +456,7 @@ func (p *SDXPostgreSQLTableProvider) OpenNetworkPart(ctx context.Context, conn p
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = session.Close(release)
-		return nil, nil, fmt.Errorf("missing network field facts")
+		return nil, nil, fmt.Errorf("missing SDX preview field facts")
 	}
 	info.Spatial = &spatial
 	return session, info, nil

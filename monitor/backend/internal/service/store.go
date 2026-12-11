@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"strings"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/schema"
 	monitorModels "github.com/addp/monitor/internal/models"
 	"gorm.io/gorm"
@@ -30,7 +31,11 @@ func PrepareMonitorStore(db *gorm.DB) error {
 	}
 	if db.Dialector.Name() == "mysql" {
 		return schema.MigrateMySQL(db, "monitor", monitorMySQLVersion, func(conn *gorm.DB) error {
-			for _, statement := range strings.Split(mysqlSchema, ";") {
+			ddl, err := database.RenderMySQLDDL(conn, mysqlSchema)
+			if err != nil {
+				return err
+			}
+			for _, statement := range strings.Split(ddl, ";") {
 				if statement = strings.TrimSpace(statement); statement != "" {
 					if err := conn.Exec(statement).Error; err != nil {
 						return err
