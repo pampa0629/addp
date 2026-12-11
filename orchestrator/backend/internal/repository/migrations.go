@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/addp/common/infra/database"
 	orchestratorMigrations "github.com/addp/orchestrator/migrations"
 	"gorm.io/gorm"
 )
@@ -17,7 +18,11 @@ var mysqlOrchestrationsDDL string
 
 func ApplySQLMigrations(db *gorm.DB) error {
 	if db.Dialector.Name() == "mysql" {
-		return db.Exec(mysqlOrchestrationsDDL).Error
+		ddl, err := database.RenderMySQLDDL(db, mysqlOrchestrationsDDL)
+		if err != nil {
+			return err
+		}
+		return db.Exec(ddl).Error
 	}
 	return db.Transaction(func(tx *gorm.DB) error { return applySQLMigrations(tx) })
 }
