@@ -127,6 +127,10 @@ test('globe switches on the verified variable, restores a close depth layer and 
   let state = {}
   let lastPoint
   const selections = []
+  const shaderErrors = []
+  page.on('console', message => {
+    if (message.type() === 'error' && message.text().includes('THREE.WebGLProgram')) shaderErrors.push(message.text())
+  })
   await page.addInitScript(() => localStorage.setItem('addp-lang', 'en'))
   await page.route('**/plugins/manifest.json', route => route.fulfill({ json: { scripts: ['/plugins/grid-file-preview.js'] } }))
   await page.route('**/api/v1/**', route => {
@@ -149,10 +153,14 @@ test('globe switches on the verified variable, restores a close depth layer and 
       if (args) {
         const selection = JSON.parse(args)
         selections.push(selection)
-        const { width, height, strides } = selection
-        const value = selection.indices[0] ? '0.042215000838041306' : '0.04221000149846077'
-        if (!strides) lastPoint = selection
-        const values = Array.from({ length: height }, () => Array(width).fill(value))
+        const { curtain, strides } = selection
+        const width = curtain ? curtain.columns.length : selection.width
+        const height = curtain ? curtain.depth_indices.length : selection.height
+        const valueForLayer = layer => layer ? '0.042215000838041306' : '0.04221000149846077'
+        if (!strides && !curtain) lastPoint = selection
+        const values = Array.from({ length: height }, (_, row) => Array(width).fill(
+          valueForLayer(curtain ? curtain.depth_indices[row] : selection.indices[0])
+        ))
         const valid = Array.from({ length: height }, () => Array(width).fill(true))
         return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json: {
           selection, values, valid, value_mode: 'raw_storage', ...(strides ? { globe } : {})
@@ -219,6 +227,32 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await expect(page.getByLabel('Fixed-longitude section', { exact: true })).toBeVisible()
   await expect(page.getByLabel('Palette')).toHaveValue('violetOrange')
   await expect(ranges.last()).toHaveValue('140')
+  await page.getByRole('button', { name: 'Surface region', exact: true }).click()
+  const canvas = page.locator('.netcdf-globe .viewport canvas')
+  await canvas.scrollIntoViewIfNeeded()
+  const box = await canvas.boundingBox()
+  const at = ([x, y]) => ({ position: { x: box.width / 2 + x, y: box.height / 2 + y } })
+  for (const offset of [[-46, -35], [40, -36], [45, 37], [-40, 41]]) {
+    await canvas.click(at(offset))
+  }
+  await expect(page.locator('.region-controls output')).toHaveText('4 vertices')
+  await page.getByRole('button', { name: 'Undo last vertex' }).click()
+  await expect(page.locator('.region-controls output')).toHaveText('3 vertices')
+  await canvas.click(at([-40, 41]))
+  await page.getByRole('button', { name: 'Close region', exact: true }).click()
+  await expect.poll(() => selections.find(selection => selection.curtain)?.curtain.depth_indices).toEqual([0, 1])
+  await expect(page.locator('.netcdf-globe .surface .el-loading-mask')).toHaveCount(0)
+  await expect.poll(() => state.basic_preview?.grid?.globe?.region).toMatchObject({
+    active: true, top: 0, bottom: 1, keep: 'inside'
+  })
+  await page.getByRole('combobox', { name: 'Retained area', exact: true }).selectOption('outside')
+  await page.getByRole('combobox', { name: 'Visible faces', exact: true }).selectOption('bottomOnly')
+  await expect.poll(() => state.basic_preview?.grid?.globe?.region).toMatchObject({ keep: 'outside', faces: 'bottomOnly' })
+  expect(shaderErrors).toEqual([])
+  await page.reload()
+  await expect(page.getByRole('combobox', { name: 'Visible faces', exact: true })).toHaveValue('bottomOnly')
+  await expect(page.getByRole('combobox', { name: 'Retained area', exact: true })).toHaveValue('outside')
+  await expect(page.locator('.region-controls output')).toHaveText('4 vertices')
   await toolbar.getByRole('button', { name: 'Slice table' }).click()
   await expect(page.getByTestId('read-grid-slice')).toBeVisible()
   await page.locator('.grid-container-preview .el-select').first().click()

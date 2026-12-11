@@ -519,6 +519,20 @@ def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
     assert zonal['values'] == [['1.0', '13.0'], ['4.0', '16.0']]
     assert meridional['values'] == [['12.0', '14.0'], ['15.0', '17.0']]
     assert zonal['globe'] == meridional['globe'] == result['globe']
+    curtain = dict(variable='/anomaly', curtain={'depth_indices': [1, 0],
+                                                 'columns': [[1, 0], [2, 2], [0, 3], [1, 0]]})
+    wall = netcdf.read_slice(plan, version, curtain)
+    assert wall['selection'] == curtain
+    assert wall['values'] == [['4.0', '17.0', '21.0', '4.0'], ['1.0', '14.0', '18.0', '1.0']]
+    assert all(all(row) for row in wall['valid'])
+    assert 'globe' not in wall and wall['spatial'] is None
+    for change in [{'depth_indices': [0, 0]}, {'depth_indices': [0, 2]},
+                   {'columns': [[0, 0], [1, 4], [1, 2]]}, {'columns': [[0, 0], [1, 0]]}]:
+        with pytest.raises(netcdf.SliceSelectionError):
+            netcdf.read_slice(plan, version, {**curtain, 'curtain': {**curtain['curtain'], **change}})
+    with pytest.raises(netcdf.SliceSelectionError):
+        netcdf.read_slice(plan, version, {**curtain, 'variable': '/temperature'})
+
     for change in [{'variable': '/temperature'}, {'axes': ['/lon', '/lat']},
                    {'width': 3}, {'strides': [0, 1]}, {'strides': None}]:
         with pytest.raises(netcdf.SliceSelectionError):
