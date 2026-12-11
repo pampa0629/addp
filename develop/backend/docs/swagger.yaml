@@ -2740,7 +2740,8 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: 数据项无效或所选表在查询连接中不可见（table_not_found） | Invalid data item or
+            selected table not visible to the query connection (table_not_found)
           schema:
             additionalProperties: true
             type: object

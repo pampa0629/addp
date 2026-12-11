@@ -98,6 +98,7 @@ const (
 	MsgConnectionTestSuccess                  = "develop.query.connection_test_success"
 	MsgConnectionTestFailed                   = "develop.query.connection_test_failed"
 	MsgSampleQueryUnavailable                 = "develop.query.sample_query_unavailable"
+	MsgSampleQueryTableUnavailable            = "develop.query.sample_query_table_unavailable"
 	MsgSampleQueryResourceEmpty               = "develop.query.sample_query_resource_empty"
 	MsgQueryTemplateResourceInvalid           = "develop.query.template_resource_invalid"
 	MsgQueryParameterDefinitionsInvalid       = "develop.query.parameter_definitions_invalid"

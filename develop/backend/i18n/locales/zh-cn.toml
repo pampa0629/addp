@@ -64,6 +64,9 @@ other = "当前业务库中没有可生成样例的真实数据"
 [develop.query.sample_query_resource_empty]
 other = "所选数据项没有可用于生成查询模板的真实数据"
 
+[develop.query.sample_query_table_unavailable]
+other = "当前查询连接看不到所选表。请核对表名和来源连接账号的读取权限。"
+
 [develop.query.template_resource_invalid]
 other = "所选资源不是当前引擎的可查询数据项"
 
