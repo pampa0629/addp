@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS dev_tasks (
     `dev_type` varchar(50) NOT NULL,
     `content` json NOT NULL,
     `execution_config` json,
-    `editor_layout` json DEFAULT ('{}') NOT NULL,
+    `editor_layout` json{{if .NativeMySQL}} DEFAULT ('{}'){{end}} NOT NULL,
     `timeout` bigint DEFAULT 300,
     `description` longtext,
     `tags` json,

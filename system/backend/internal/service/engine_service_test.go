@@ -902,6 +902,53 @@ func TestConnectionInfoStorageRoundTrip(t *testing.T) {
 	}
 }
 
+func TestS3SessionClaimStaysPrivateOnEngineCreateAndRotation(t *testing.T) {
+	const tenantID = 7
+	repo := newEngineServiceTestRepository(t)
+	service := NewEngineService(repo, []byte("addp-dev-encryption-key-2025!!!!"), nil)
+	connection := models.ConnectionInfo{
+		"endpoint": "s3.eu-west-1.amazonaws.com", "bucket": "warehouse", "region": "eu-west-1",
+		"access_key": "fixture-access", "secret_key": "fixture-secret", "session_token": "fixture-session",
+	}
+	created, isNew, err := service.Create(&models.EngineCreateRequest{
+		Name: "Scoped S3", EngineType: "s3", EngineOrigin: "general", ConnectionInfo: connection,
+	}, 42, tenantID)
+	if err != nil || !isNew {
+		t.Fatalf("register S3 engine: %v", err)
+	}
+	if created.ConnectionInfo["session_token"] != "******" || created.ConnectionInfo["region"] != "eu-west-1" {
+		t.Fatal("registration must mask the token and return the region")
+	}
+	stored, err := repo.GetByID(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ConnectionInfo["session_token"] == connection["session_token"] {
+		t.Fatal("session token was stored in plaintext")
+	}
+	preserved := models.ConnectionInfo{"session_token": "******"}
+	probe, err := service.BuildConnectionTestEngine(created.ID, tenantID, &preserved)
+	if err != nil || probe.ConnectionInfo["session_token"] != connection["session_token"] {
+		t.Fatalf("saved token unavailable to the connection probe: %v", err)
+	}
+	rotation := models.ConnectionInfo{
+		"access_key": "rotated-access", "secret_key": "rotated-secret", "session_token": "rotated-session",
+	}
+	updated, err := service.Update(created.ID, tenantID, &models.EngineUpdateRequest{
+		Version: stored.Version, ConnectionInfo: &rotation,
+	})
+	if err != nil || updated.ID != created.ID || updated.ConnectionInfo["session_token"] != "******" {
+		t.Fatalf("rotate S3 session on the same engine: %v", err)
+	}
+	resolved, err := service.GetForConnection(created.ID, tenantID)
+	if err != nil || resolved.ConnectionInfo["session_token"] != rotation["session_token"] {
+		t.Fatalf("rotated token unavailable to the authorized connection: %v", err)
+	}
+	if _, err := service.GetForConnection(created.ID, tenantID+1); !errors.Is(err, ErrResourceForbidden) {
+		t.Fatalf("cross-tenant connection must be denied, got %v", err)
+	}
+}
+
 func TestKafkaSensitiveFieldsUsePluginDeclaration(t *testing.T) {
 	service := NewEngineService(&repository.EngineRepository{}, nil, nil)
 	masked := service.maskSensitiveFields("kafka", models.ConnectionInfo{

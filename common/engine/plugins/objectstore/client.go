@@ -16,18 +16,22 @@ import (
 )
 
 type ClientConfig struct {
-	Endpoint  string
-	AccessKey string
-	SecretKey string
-	UseSSL    bool
+	Endpoint     string
+	AccessKey    string
+	SecretKey    string
+	SessionToken string
+	Region       string
+	UseSSL       bool
 }
 
 func ParseClientConfig(connInfo plugin.ConnectionInfo, defaultSSL bool, normalizeEndpoint bool) (ClientConfig, error) {
 	cfg := ClientConfig{
-		Endpoint:  plugin.GetString(connInfo, "endpoint"),
-		AccessKey: plugin.GetString(connInfo, "access_key"),
-		SecretKey: plugin.GetString(connInfo, "secret_key"),
-		UseSSL:    defaultSSL,
+		Endpoint:     plugin.GetString(connInfo, "endpoint"),
+		AccessKey:    plugin.GetString(connInfo, "access_key"),
+		SecretKey:    plugin.GetString(connInfo, "secret_key"),
+		SessionToken: plugin.GetString(connInfo, "session_token"),
+		Region:       strings.TrimSpace(plugin.GetString(connInfo, "region")),
+		UseSSL:       defaultSSL,
 	}
 	cfg.Endpoint, cfg.UseSSL = ParseEndpoint(cfg.Endpoint, cfg.UseSSL)
 	if _, ok := connInfo["use_ssl"]; ok {
@@ -97,7 +101,8 @@ func NewClient(connInfo plugin.ConnectionInfo, defaultSSL bool, normalizeEndpoin
 		return nil, err
 	}
 	return miniogo.New(cfg.Endpoint, &miniogo.Options{
-		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, cfg.SessionToken),
+		Region: cfg.Region,
 		Secure: cfg.UseSSL,
 	})
 }
@@ -111,21 +116,24 @@ func TestConnection(ctx context.Context, connInfo plugin.ConnectionInfo, default
 	testCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	buckets, err := client.ListBuckets(testCtx)
-	if err != nil {
+	if bucket := plugin.GetString(connInfo, "bucket"); bucket != "" {
+		return probeBucket(testCtx, client, bucket)
+	}
+	if _, err := client.ListBuckets(testCtx); err != nil {
 		return fmt.Errorf("failed to list buckets: %w", err)
 	}
+	return nil
+}
 
-	bucket := plugin.GetString(connInfo, "bucket")
-	if bucket == "" {
-		return nil
+func probeBucket(ctx context.Context, client *miniogo.Client, bucket string) error {
+	exists, err := client.BucketExists(ctx, bucket)
+	if err != nil {
+		return fmt.Errorf("failed to check bucket %q: %w", bucket, err)
 	}
-	for _, b := range buckets {
-		if b.Name == bucket {
-			return nil
-		}
+	if !exists {
+		return fmt.Errorf("bucket %q not found", bucket)
 	}
-	return fmt.Errorf("bucket '%s' not found", bucket)
+	return nil
 }
 
 func InferContentType(objectKey string) string {

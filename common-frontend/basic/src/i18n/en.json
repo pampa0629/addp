@@ -1478,6 +1478,8 @@
     "endpointPlaceholder": "localhost:9002",
     "accessKey": "Access Key",
     "secretKey": "Secret Key",
+    "s3SessionToken": "STS session token",
+    "s3Region": "AWS region",
     "secretKeyHint": "Secret key is stored. Leave unchanged to keep current key.",
     "bucket": "Bucket",
     "bucketPlaceholder": "Bucket name (optional)",

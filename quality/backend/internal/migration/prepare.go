@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/addp/common/cleanup"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/schema"
 	"gorm.io/gorm"
 )
@@ -23,7 +24,11 @@ func PrepareDatabase(db *gorm.DB) error {
 	db = db.WithContext(ctx)
 	if db.Dialector.Name() == "mysql" {
 		return schema.MigrateMySQL(db, "quality", SchemaVersion, func(tx *gorm.DB) error {
-			for _, statement := range strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlTables), ";"), ";") {
+			ddl, err := database.RenderMySQLDDL(tx, mysqlTables)
+			if err != nil {
+				return err
+			}
+			for _, statement := range strings.Split(strings.TrimSuffix(strings.TrimSpace(ddl), ";"), ";") {
 				if err := tx.Exec(statement).Error; err != nil {
 					return err
 				}
