@@ -537,6 +537,38 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
                 self.assertTrue(selected(self.commit(path)))
 
+    def test_mysql_system_cases_and_redis_gates_track_execution_inputs(self) -> None:
+        selectors = {
+            "system_install": ("common-mysql-data-protection", "platform-system-install"),
+            "source_grant": ("common-mysql-data-protection", "platform-source-grant-boundary"),
+            "redis_keys": ("common-redis", None),
+            "redis_core": ("common-redis-core", None),
+        }
+        for gate in {gate for gate, _ in selectors.values()}:
+            runner = f"scripts/test/{gate}-gate.sh"
+            self.base = self.commit(runner, (SCRIPT.parents[2] / runner).read_text(encoding="utf-8"))["ADDP_CI_HEAD"]
+
+        def selected(event):
+            return {name for name, (gate, case) in selectors.items()
+                    if MODULE.select_module(self.repository, "common", event, t2_gate=gate,
+                                            t2_case=case, t2_execution_inputs=True)[0]}
+
+        for path, expected in (
+            ("develop/backend/internal/trino/coordinator.go", set()),
+            ("system/backend/cmd/online-test-fixture/main.go", set()),
+            ("scripts/test/mysql-source-grant-boundary.sh", {"source_grant"}),
+            ("scripts/test/mysql-system-startup.py", {"system_install"}),
+            ("scripts/test/redis-core-identity.patch", {"redis_core"}),
+            ("scripts/test/docker-compose.redis-t2.yml", {"redis_keys", "redis_core"}),
+            ("system/backend/internal/middleware/auth.go", set(selectors)),
+            ("common/format/plugins/netcdf/plugin.go", set(selectors)),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(expected, selected(self.commit(path)))
+                self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        for event in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "workflow_dispatch"}, {"ADDP_CI_FORCE": "true"}):
+            self.assertEqual(set(selectors), selected(event))
+
     def test_path_selector_rejects_a_failed_diff_without_recording_skip(self) -> None:
         environment = self.commit("docs/说明.md") | {"ADDP_CI_PR_BASE": "missing-base"}
         output = self.repository / "selection-output"

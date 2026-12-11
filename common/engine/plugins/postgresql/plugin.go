@@ -2,6 +2,7 @@ package postgresql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -42,6 +43,9 @@ type ProtocolIdentity struct {
 	// AdditionalSystemTables extends the catalog filter for protocol-compatible
 	// engines that expose reserved objects inside an otherwise business schema.
 	AdditionalSystemTables []string
+	// QueryCursor supplies driver-specific execution for FETCH without a cached
+	// statement description. Nil uses the protocol driver's default.
+	QueryCursor func(context.Context, *sql.Tx, string) (*sql.Rows, error)
 	// TableResult catalog expressions adapt native facts in the shared target
 	// guard. They are trusted Provider SQL, never request/connection options;
 	// aliases c, a and n are pg_class, pg_attribute and pg_namespace respectively.

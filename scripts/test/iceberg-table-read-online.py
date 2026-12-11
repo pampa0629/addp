@@ -284,12 +284,10 @@ def prepare():
     store = register(store_name, provider, storage["connection"])
     cluster = register("IcebergSpark", "spark", {"host": "127.0.0.1", "port": 7077, "web_ui_url": "http://127.0.0.1:18080"})
     reader = read("reader.json")
-    catalog_uri = (read("catalog-proxy.json")["uri"] if provider == "minio"
-                   else read("catalog-control.json")["uri"] + "/api/catalog")
     draft = {
         "store": store, "store_name": store_name, "storage_provider": provider,
         "cluster": cluster, "recipient": recipient, "tenant": str(tenant), "issuer": issuer,
-        "catalog": {"catalog_uri": catalog_uri, "client_id": reader["client_id"],
+        "catalog": {"catalog_uri": read("catalog-proxy.json")["uri"], "client_id": reader["client_id"],
                     "client_secret": reader["client_secret"], "oauth_scope": "PRINCIPAL_ROLE:table_reader",
                     "warehouse": BUCKET, "bucket": BUCKET, "prefix": "warehouse"},
     }
@@ -782,18 +780,20 @@ def main():
         evidence = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]) / "iceberg-browser.json"
         receipt = json.loads(evidence.read_text())
         receipt["spark"]["application_id"] = app["id"]
+        provider = os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]
+        if provider == "minio":
+            receipt["parquet_scan"] = read("parquet-scan.json")
+        evidence.write_text(json.dumps(receipt, indent=2))
+        print(json.dumps(receipt))
         check(receipt["warehouse_binding"]["conflict_http"] == 409 and
               receipt["warehouse_binding"]["edit_conflict"]["result"] == "passed",
               "Iceberg warehouse registration and edit conflict assertions failed")
-        if os.environ["ADDP_ONLINE_ICEBERG_STORAGE"] == "rustfs":
+        check(receipt.get("snapshot_lifecycle", {}).get("result") == "passed",
+              "Iceberg pinned read and table generation assertion failed")
+        if provider == "rustfs":
             check(receipt["warehouse_binding"]["storage_provider"] == "rustfs" and receipt["result"] == "passed",
                   "expected successful reads and revocation with the RustFS warehouse")
-            evidence.write_text(json.dumps(receipt, indent=2))
-            print(json.dumps(receipt))
             return
-        receipt["parquet_scan"] = read("parquet-scan.json")
-        evidence.write_text(json.dumps(receipt, indent=2))
-        print(json.dumps(receipt))
         check(receipt["geoparquet_ticket"]["result"] == "passed",
               "GeoParquet resource ticket withdrawal assertion failed; see sanitized browser receipt")
         check(receipt["geoparquet_ticket"]["storage_stream"]["result"] == "passed",
@@ -804,8 +804,6 @@ def main():
               "GeoParquet metadata-only assertion failed; see sanitized browser receipt")
         check(receipt["parquet_dataset"]["result"] == "passed",
               "Parquet dataset Grant and pagination assertion failed; see sanitized browser receipt")
-        check(receipt["snapshot_lifecycle"]["result"] == "passed",
-              "Iceberg pinned read and table generation assertion failed")
     else:
         raise ValueError("unknown Iceberg fixture operation")
 

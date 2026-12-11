@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/HuaweiCloudDeveloper/gaussdb-go"
 	_ "github.com/HuaweiCloudDeveloper/gaussdb-go/stdlib"
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/engine/plugin"
@@ -55,6 +56,9 @@ func (p *Plugin) protocol() *postgresql.PostgreSQLPlugin {
 		CatalogFacts:             p.Capabilities().Storage.Facts,
 		AdditionalSystemSchemas:  append([]string(nil), systemSchemas...),
 		TableReadCatalogCheckSQL: guardedTableCatalogSQL,
+		QueryCursor: func(ctx context.Context, tx *sql.Tx, query string) (*sql.Rows, error) {
+			return tx.QueryContext(ctx, query, gaussdbgo.QueryExecModeDescribeExec)
+		},
 	})
 }
 func (p *Plugin) ConnectionSpec() plugin.ConnectionSpec {
