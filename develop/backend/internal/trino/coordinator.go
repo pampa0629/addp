@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/addp/common/engine/plugin"
 )
 
 // ErrNoAvailableWorker indicates the coordinator observed zero active workers.
@@ -113,6 +115,9 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 				return "", errors.New("Trino statement did not complete")
 			}
 			if page.Error != nil {
+				if expected == nil && page.Error.ErrorName == "TABLE_NOT_FOUND" {
+					return "", plugin.NewQueryError(plugin.QueryErrorCodeTableNotFound, errors.New("Trino source table is unavailable"))
+				}
 				// Trino 484 ClusterSizeMonitor shares this error code with other
 				// resource failures. Only its zero-worker report identifies this case.
 				if page.Error.ErrorName == "GENERIC_INSUFFICIENT_RESOURCES" &&

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/addp/common/engine/plugin"
 )
 
 func TestRejectUnboundCoordinatorPage(t *testing.T) {
@@ -19,7 +21,7 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 		t.Error("continuation or credential reached a second endpoint")
 	}))
 	defer other.Close()
-	for _, test := range []string{"redirect", "next", "error", "no-worker", "some-workers", "resource-error", "wrong-code"} {
+	for _, test := range []string{"redirect", "next", "error", "table-not-found", "no-worker", "some-workers", "resource-error", "wrong-code"} {
 		t.Run(test, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				body, _ := io.ReadAll(req.Body)
@@ -33,6 +35,8 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 					io.WriteString(w, `{"id":"q","nextUri":"`+other.URL+`/v1/statement/q"}`)
 				case "error":
 					io.WriteString(w, `{"id":"q","error":{"message":"private database detail"}}`)
+				case "table-not-found":
+					io.WriteString(w, `{"id":"q","error":{"errorName":"TABLE_NOT_FOUND","message":"private database detail"}}`)
 				case "no-worker":
 					io.WriteString(w, `{"id":"q","error":{"errorName":"GENERIC_INSUFFICIENT_RESOURCES","message":"Insufficient active worker nodes. Waited 8.00s for at least 1 workers, but only 0 workers are active"}}`)
 				case "some-workers":
@@ -58,6 +62,9 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 			}
 			if errors.Is(err, ErrNoAvailableWorker) != (test == "no-worker") || strings.Contains(err.Error(), "Insufficient active worker nodes") {
 				t.Fatalf("unexpected worker availability error: %v", err)
+			}
+			if (plugin.QueryErrorCodeOf(err) == plugin.QueryErrorCodeTableNotFound) != (test == "table-not-found") {
+				t.Fatalf("unexpected table lookup error: %v", err)
 			}
 		})
 	}

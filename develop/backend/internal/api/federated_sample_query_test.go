@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +23,37 @@ import (
 	"github.com/addp/develop/backend/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+func TestFederatedSampleReportsTableUnavailableInRequestedLanguage(t *testing.T) {
+	router := gin.New()
+	router.Use(commoni18n.I18nMiddleware())
+	router.GET("/engines/:id/sample-query", func(c *gin.Context) {
+		err := plugin.NewQueryError(plugin.QueryErrorCodeTableNotFound, errors.New("private JDBC detail"))
+		(&QueryHandler{}).writeSQLExecutionError(c, err)
+	})
+	for _, test := range []struct {
+		language string
+		message  string
+	}{
+		{"zh-cn", "当前查询连接看不到所选表。请核对表名和来源连接账号的读取权限。"},
+		{"en", "The selected table is not visible to the current query connection. Check the table name and the source connection account's read permissions."},
+	} {
+		t.Run(test.language, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/engines/42/sample-query", nil)
+			request.Header.Set("Accept-Language", test.language)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			var body map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"error_code": "table_not_found", "error": test.message}
+			if response.Code != http.StatusBadRequest || !reflect.DeepEqual(body, want) {
+				t.Fatalf("status=%d body=%#v", response.Code, body)
+			}
+		})
+	}
+}
 
 type samplePreparedGate struct {
 	allowQueryProtectionGate
