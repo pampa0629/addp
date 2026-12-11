@@ -1,6 +1,26 @@
 {
   "manager": {
     "netcdfGlobe": {
+      "region": {
+        "open": "地表选区",
+        "leave": "返回经纬剖面",
+        "draw": "点击地球添加顶点。",
+        "undo": "撤销末点",
+        "close": "闭合选区",
+        "clear": "清空选区",
+        "vertices": "{count} 个顶点",
+        "top": "顶深",
+        "bottom": "底深",
+        "keep": "保留范围",
+        "inside": "选区内侧",
+        "outside": "选区外侧",
+        "faces": "可见面",
+        "all": "显示全部",
+        "openTop": "打开顶面",
+        "bottomOnly": "仅看底面",
+        "invalid": "请在同一半球绘制不交叉的多边形。",
+        "limit": "选区最多可添加 {count} 个顶点。"
+      },
       "blueRed": "蓝—白—红",
       "violetOrange": "紫—白—橙",
       "range": "色标范围",

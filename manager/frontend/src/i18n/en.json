@@ -1,6 +1,26 @@
 {
   "manager": {
     "netcdfGlobe": {
+      "region": {
+        "open": "Surface region",
+        "leave": "Back to coordinate sections",
+        "draw": "Click the globe to add vertices.",
+        "undo": "Undo last vertex",
+        "close": "Close region",
+        "clear": "Clear region",
+        "vertices": "{count} vertices",
+        "top": "Top depth",
+        "bottom": "Bottom depth",
+        "keep": "Retained area",
+        "inside": "Inside region",
+        "outside": "Outside region",
+        "faces": "Visible faces",
+        "all": "All faces",
+        "openTop": "Open top",
+        "bottomOnly": "Bottom only",
+        "invalid": "Draw a polygon without crossings within one hemisphere.",
+        "limit": "A region supports up to {count} vertices."
+      },
       "blueRed": "Blue–white–red",
       "violetOrange": "Violet–white–orange",
       "range": "Colour scale",

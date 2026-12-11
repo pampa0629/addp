@@ -1,3 +1,5 @@
+import { Vector3 } from "three"
+
 export function globeSliceSelection(variable, index, roles = ['latitude', 'longitude']) {
   const coordinates = roles.map(role => variable.dimensions[variable.preview.axis_roles.indexOf(role)])
   const strides = coordinates.map(axis => Math.ceil(Number(axis.size) / 64))
@@ -75,7 +77,7 @@ export function renderGlobeSlice({ globe, selection, values, valid }, roles, pal
   canvas.height = height
   const context = canvas.getContext('2d')
   const pixels = context.createImageData(width, height)
-  const [negative, centre, positive] = globePalettes[palette]
+  const paint = palettePixel(pixels.data, palette, limit)
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       let value = 0
@@ -85,15 +87,44 @@ export function renderGlobeSlice({ globe, selection, values, valid }, roles, pal
         }
       }
       if (!Number.isFinite(value)) continue
-      const mix = Math.min(1, Math.abs(value) / limit)
-      const endpoint = value < 0 ? negative : positive
-      const offset = 4 * (width * y + x)
-      for (let channel = 0; channel < 3; channel++) {
-        pixels.data[offset + channel] = centre[channel] + mix * (endpoint[channel] - centre[channel])
-      }
-      pixels.data[offset + 3] = 255
+      paint(4 * (width * y + x), value)
     }
   }
   context.putImageData(pixels, 0, 0)
   return { rowRange, columnRange }
+}
+
+function palettePixel(pixels, palette, limit) {
+  const [negative, centre, positive] = globePalettes[palette]
+  return (offset, value) => {
+    const mix = Math.min(1, Math.abs(value) / limit)
+    const endpoint = value < 0 ? negative : positive
+    for (let channel = 0; channel < 3; channel++) {
+      pixels[offset + channel] = centre[channel] + mix * (endpoint[channel] - centre[channel])
+    }
+    pixels[offset + 3] = 255
+  }
+}
+
+export function renderGlobeCurtain({ values, valid }, palette, limit, canvas) {
+  canvas.width = values[0].length
+  canvas.height = values.length
+  const context = canvas.getContext('2d')
+  const pixels = context.createImageData(canvas.width, canvas.height)
+  const paint = palettePixel(pixels.data, palette, limit)
+  values.forEach((row, y) => row.forEach((value, x) => {
+    if (valid[y][x]) paint(4 * (canvas.width * y + x), Number(value))
+  }))
+  context.putImageData(pixels, 0, 0)
+}
+
+const radians = Math.PI / 180
+export function globePosition(lon, lat, radius = 1) {
+  const cosLat = Math.cos(lat * radians)
+  return new Vector3(radius * cosLat * Math.cos(lon * radians), radius * Math.sin(lat * radians),
+    -radius * cosLat * Math.sin(lon * radians))
+}
+
+export function globeCoordinate(vector) {
+  return [Math.atan2(-vector.z, vector.x) / radians, Math.asin(Math.min(1, Math.max(-1, vector.y))) / radians]
 }

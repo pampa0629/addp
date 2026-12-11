@@ -171,3 +171,32 @@ func TestNetCDFStridedSectionsUseBoundDimensionSizes(t *testing.T) {
 		})
 	}
 }
+
+func TestNetCDFCurtainBindsSampleIndicesAndResultShape(t *testing.T) {
+	version := "sha256:" + strings.Repeat("a", 64)
+	selection := format.GridSliceSelection{Variable: "/v", Curtain: &format.GridSliceCurtain{
+		DepthIndices: []int64{44, 43}, Columns: [][]int64{{120, 359}, {120, 0}, {121, 1}},
+	}}
+	r := &runtimeStub{response: map[string]interface{}{
+		"schema_version": "gdal.netcdf.slice/v1", "format": "netcdf", "source_version": version,
+		"selection": selection, "variable": map[string]interface{}{"name": "/v"},
+		"values": [][]string{{"1", "-2", "3"}, {"-4", "5", "6"}},
+		"valid":  [][]bool{{true, false, true}, {true, true, true}}, "value_mode": "raw_storage",
+	}}
+	reader := boundFixture(t, r)
+	window, err := reader.ReadGridSlice(context.Background(), version, selection)
+	if err != nil || window.Values[1][0] != "-4" || window.Valid[0][1] {
+		t.Fatalf("curtain payload changed: %v, %v", window, err)
+	}
+	r.response["selection"] = format.GridSliceSelection{Variable: "/v", Curtain: &format.GridSliceCurtain{
+		DepthIndices: []int64{43, 44}, Columns: selection.Curtain.Columns,
+	}}
+	if _, err := reader.ReadGridSlice(context.Background(), version, selection); err == nil {
+		t.Fatal("accepted a different depth order")
+	}
+	r.response["selection"] = selection
+	r.response["values"] = [][]string{{"1", "2", "3"}, {"4", "5"}}
+	if _, err := reader.ReadGridSlice(context.Background(), version, selection); err == nil {
+		t.Fatal("accepted a shorter curtain row")
+	}
+}
