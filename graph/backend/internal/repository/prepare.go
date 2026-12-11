@@ -7,6 +7,7 @@ import (
 
 	"github.com/addp/common/cleanup"
 	"github.com/addp/common/dataprotection/projectionstore"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/schema"
 
 	"gorm.io/gorm"
@@ -42,7 +43,11 @@ func prepareMySQL(db *gorm.DB) error {
 	if err := cleanup.PrepareMySQLResultTable(db, "graph"); err != nil {
 		return err
 	}
-	for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlTables), ";"), ";") {
+	ddl, err := database.RenderMySQLDDL(db, mysqlTables)
+	if err != nil {
+		return err
+	}
+	for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(ddl), ";"), ";") {
 		if err := db.Exec(stmt).Error; err != nil {
 			return err
 		}

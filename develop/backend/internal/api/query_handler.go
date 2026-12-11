@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -146,15 +145,16 @@ type TestConnectionRequest struct {
 // GetSampleQuery 获取所选数据资源的可执行查询模板
 // @Summary 获取查询模板 | Get query template
 // @Tags Query
+// @Header all {string} Cache-Control "no-store；禁止缓存此响应 | no-store; do not cache this response"
 // @Produce json
 // @Param id path int true "引擎ID | Engine ID"
-// @Param locator query string false "所选数据项定位符；原生查询须属于当前引擎，联邦查询须属于受支持的来源引擎 | Selected data item locator; native queries require the selected engine, federated queries require a supported source engine"
+// @Param locator query string true "显式选中的数据项定位符；原生查询须属于当前引擎，联邦查询须属于受支持的来源引擎 | Selected data item locator; native queries require the selected engine, federated queries require a supported source engine"
 // @Success 200 {object} map[string]interface{}
 // @Failure 400 {object} map[string]interface{} "数据项无效或所选表在查询连接中不可见（table_not_found） | Invalid data item or selected table not visible to the query connection (table_not_found)"
 // @Failure 401 {object} map[string]interface{} "需要登录 | Authentication required"
 // @Failure 403 {object} map[string]interface{} "无执行或数据读取权限，或数据保护校验未通过 | Execution/data-read permission denied or data protection required"
 // @Failure 409 {object} map[string]interface{} "授权状态冲突或 trino_source_binding_stale | Authorization conflict or trino_source_binding_stale"
-// @Failure 422 {object} map[string]interface{} "所选数据项为空或当前业务库没有可用真实样例 | The selected data item is empty or no real sample data is available"
+// @Failure 422 {object} map[string]interface{} "所选数据项为空或无法生成可执行模板 | The selected data item is empty or has no executable template"
 // @Failure 500 {object} map[string]interface{}
 // @Failure 503 {object} map[string]interface{} "授权服务不可用 | Authorization service unavailable"
 // @Failure 504 {object} map[string]interface{} "查询运行时准备超时 | Query runtime preparation timed out"
@@ -163,22 +163,20 @@ type TestConnectionRequest struct {
 // @Router /engines/{id}/sample-query [get]
 // @Security BearerAuth
 func (h *QueryHandler) GetSampleQuery(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	idStr := c.Param("id")
 	engineID, err := strconv.ParseUint(idStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的引擎ID"})
 		return
 	}
-	var locator *resourcetree.ResourceLocator
-	if locatorValue := strings.TrimSpace(c.Query("locator")); locatorValue != "" {
-		locator, err = resourcetree.ParseURI(locatorValue)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":      commoni18n.T(c, developi18n.MsgQueryTemplateResourceInvalid),
-				"error_code": "query_template_resource_invalid",
-			})
-			return
-		}
+	locator, err := resourcetree.ParseURI(strings.TrimSpace(c.Query("locator")))
+	if err != nil || locator.ItemID == nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":      commoni18n.T(c, developi18n.MsgQueryTemplateResourceInvalid),
+			"error_code": "query_template_resource_invalid",
+		})
+		return
 	}
 
 	userAccessToken, err := requestUserAccessToken(c)
@@ -193,7 +191,7 @@ func (h *QueryHandler) GetSampleQuery(c *gin.Context) {
 		h.getFederatedSampleQuery(c, tenantID, uint(engineID), userAccessToken, locator)
 		return
 	}
-	if locator != nil && locator.EngineID != uint(engineID) {
+	if locator.EngineID != uint(engineID) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": commoni18n.T(c, developi18n.MsgQueryTemplateResourceInvalid), "error_code": "query_template_resource_invalid",
 		})
@@ -237,13 +235,7 @@ func (h *QueryHandler) GetSampleQuery(c *gin.Context) {
 }
 
 func (h *QueryHandler) getFederatedSampleQuery(c *gin.Context, tenantID, runtimeEngineID uint, userAccessToken string, locator *resourcetree.ResourceLocator) {
-	var sources []service.DataSource
-	var err error
-	if locator != nil {
-		sources, err = h.federated.GetSourceForItem(c.Request.Context(), tenantID, runtimeEngineID, locator)
-	} else {
-		sources, err = h.federated.GetSources(c.Request.Context(), tenantID, runtimeEngineID)
-	}
+	sources, err := h.federated.GetSourceForItem(c.Request.Context(), tenantID, runtimeEngineID, locator)
 	if err != nil {
 		if errors.Is(err, service.ErrSampleQueryResourceInvalid) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQueryTemplateResourceInvalid), "error_code": "query_template_resource_invalid"})
@@ -257,66 +249,38 @@ func (h *QueryHandler) getFederatedSampleQuery(c *gin.Context, tenantID, runtime
 		h.writeSQLExecutionError(c, err)
 		return
 	}
-	var firstFailure error
-	for _, candidate := range candidates {
-		binding, freezeErr := h.federated.FreezeBinding(c.Request.Context(), tenantID, runtimeEngineID, candidate.Query)
-		if freezeErr != nil {
-			if locator != nil {
-				h.writeSQLExecutionError(c, freezeErr)
-				return
-			}
-			if firstFailure == nil {
-				firstFailure = freezeErr
-			}
-			continue
-		}
-		executionID := uuid.New()
-		authorization, issueErr := h.sqlEngine.IssueFederatedReadExecutionAuthorization(
-			c.Request.Context(), tenantID, userAccessToken, executionID, binding, 30,
-		)
-		if issueErr != nil {
-			if h.writeExecutionAuthorizationError(c, issueErr) {
-				return
-			}
-			if locator != nil {
-				h.writeSQLExecutionError(c, issueErr)
-				return
-			}
-			if firstFailure == nil {
-				firstFailure = issueErr
-			}
-			continue
-		}
-		result, executeErr := h.federated.ExecuteQuery(
-			c.Request.Context(), tenantID, binding, executionID,
-			authorization.AuthorizationID, candidate.Query, 30, 1, userAccessToken,
-		)
-		if executeErr == nil && result != nil && result.RowCount > 0 {
-			c.JSON(http.StatusOK, gin.H{"query": candidate.Query, "language": "sql"})
-			return
-		}
-		if locator != nil {
-			if executeErr != nil {
-				h.writeSQLExecutionError(c, executeErr)
-			} else {
-				c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, developi18n.MsgSampleQueryResourceEmpty), "error_code": "sample_query_resource_empty"})
-			}
-			return
-		}
-		if firstFailure == nil {
-			if executeErr != nil {
-				firstFailure = executeErr
-			} else {
-				firstFailure = fmt.Errorf("样例查询没有返回数据")
-			}
-		}
+	// SourceForItem resolves exactly one selected data item.
+	candidate := candidates[0]
+	binding, err := h.federated.FreezeBinding(c.Request.Context(), tenantID, runtimeEngineID, candidate.Query)
+	if err != nil {
+		h.writeSQLExecutionError(c, err)
+		return
 	}
-	slog.WarnContext(c.Request.Context(), "联邦样例查询没有可执行候选",
-		"runtime_engine_id", runtimeEngineID, "source_count", len(sources),
-		"candidate_count", len(candidates), "first_failure", firstFailure)
-	c.JSON(http.StatusUnprocessableEntity, gin.H{
-		"error": commoni18n.T(c, developi18n.MsgSampleQueryUnavailable), "error_code": "sample_query_unavailable",
-	})
+	executionID := uuid.New()
+	authorization, err := h.sqlEngine.IssueFederatedReadExecutionAuthorization(
+		c.Request.Context(), tenantID, userAccessToken, executionID, binding, 30,
+	)
+	if err != nil {
+		if !h.writeExecutionAuthorizationError(c, err) {
+			h.writeSQLExecutionError(c, err)
+		}
+		return
+	}
+	result, err := h.federated.ExecuteQuery(
+		c.Request.Context(), tenantID, binding, executionID,
+		authorization.AuthorizationID, candidate.Query, 30, 1, userAccessToken,
+	)
+	if err != nil {
+		h.writeSQLExecutionError(c, err)
+		return
+	}
+	if result == nil || result.RowCount == 0 {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": commoni18n.T(c, developi18n.MsgSampleQueryResourceEmpty), "error_code": "sample_query_resource_empty",
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"query": candidate.Query, "language": "sql"})
 }
 
 // TestConnection 测试数据源连接

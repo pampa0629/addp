@@ -1478,6 +1478,8 @@
     "endpointPlaceholder": "localhost:9002",
     "accessKey": "Access Key",
     "secretKey": "Secret Key",
+    "s3SessionToken": "STS 会话令牌",
+    "s3Region": "AWS 区域",
     "secretKeyHint": "已存储密钥，如无需修改请保持占位符不变。",
     "bucket": "Bucket",
     "bucketPlaceholder": "存储桶名称（可选）",

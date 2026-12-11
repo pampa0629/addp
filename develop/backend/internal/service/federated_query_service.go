@@ -400,14 +400,6 @@ func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, ta
 	}, nil
 }
 
-func (s *FederatedQueryService) GetSources(ctx context.Context, tenantID, runtimeEngineID uint) ([]DataSource, error) {
-	selectSource, err := s.SourceSelector(ctx, tenantID, runtimeEngineID)
-	if err != nil {
-		return nil, err
-	}
-	return s.catalog.Sources(ctx, tenantID, runtimeEngineID, selectSource)
-}
-
 func (s *FederatedQueryService) GetSourceForItem(ctx context.Context, tenantID, targetID uint, locator *resourcetree.ResourceLocator) ([]DataSource, error) {
 	selectSource, err := s.SourceSelector(ctx, tenantID, targetID)
 	if err != nil {

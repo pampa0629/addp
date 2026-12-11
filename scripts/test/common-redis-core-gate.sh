@@ -11,6 +11,8 @@ case "${1:-}" in
 esac
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 export ADDP_REDIS_CORE_T2=1
+bash "$ROOT_DIR/scripts/test/redis-owned-fixture.sh" --prepare-core-images "$@"
+export ADDP_REDIS_CORE_IMAGES_READY=1
 bash "$ROOT_DIR/scripts/test/redis-owned-fixture.sh" --cutover bash "$ROOT_DIR/scripts/test/common-redis-core-contract.sh" --cutover
 if [[ "${1:-}" == --cutover-only ]]; then exit 0; fi
 bash "$ROOT_DIR/scripts/test/redis-owned-fixture.sh" --valkey bash "$ROOT_DIR/scripts/test/common-redis-core-contract.sh" --client-only
