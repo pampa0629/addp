@@ -426,6 +426,8 @@ UGC::UGDataset::DatasetType dataset_type_for_geometry(std::string geometry_type)
 
 std::string geometry_type_for_dataset(UGC::UGDataset::DatasetType type) {
   switch (type) {
+    case UGC::UGDataset::Network:
+      return "line";
     case UGC::UGDataset::Point:
       return "point";
     case UGC::UGDataset::Line:
@@ -592,7 +594,7 @@ std::string next_session_id(const char* prefix) {
 
 struct ReadSession {
   OpenedTable opened;
-  UGC::UGDatasetVectorPtr network;
+  UGC::UGDatasetVectorPtr network_owner;
   UGC::UGRecordsetPtr recordset;
   UGC::UGFieldInfos fields;
   Json exported_fields = Json::array();
@@ -629,6 +631,9 @@ class TableSessionRuntime::Impl final {
   Json invoke(const std::string& operator_id, const Json& params) {
     if (operator_id == "table.delete") {
       return delete_table(params);
+    }
+    if (operator_id == "table.describe") {
+      return describe_table(params);
     }
     if (operator_id == "table.read_open" || operator_id == "table.preview_open") {
       return read_open(params, operator_id == "table.preview_open");
@@ -692,6 +697,100 @@ class TableSessionRuntime::Impl final {
     }
   }
 
+  Json describe_table(const Json& params) {
+    require_protocol(params);
+    ReadSession session;
+    session.opened = open_table(parse_connection(params), true);
+    const auto& dataset = session.opened.dataset->dataset;
+    const auto parent = dataset->GetParentDataset();
+    if (parent && parent->GetType() == UGC::UGDataset::Network) {
+      throw std::invalid_argument("network nodes cannot be described as an independent table");
+    }
+    const bool network = dataset->GetType() == UGC::UGDataset::Network;
+    if (network) {
+      const auto child = dataset->GetChildDataset();
+      if (!child || child->GetType() != UGC::UGDataset::Point ||
+          !child->GetParentDataset() || child->GetParentDataset()->GetID() != dataset->GetID()) {
+        throw std::invalid_argument("network child mismatch");
+      }
+    }
+    populate_read_facts(session);
+    Json row_count = nullptr;
+    if (params.value("include_statistics", false)) {
+      const auto count = dataset->GetObjectCountDirectly();
+      if (count >= 0) {
+        row_count = count;
+      }
+    }
+    return {
+        {"fields", std::move(session.exported_fields)},
+        {"spatial", std::move(session.spatial)},
+        {"row_count", row_count},
+        {"network", network},
+    };
+  }
+
+  static void populate_read_facts(ReadSession& session) {
+    if (!session.opened.dataset->dataset->GetFieldInfos(session.fields)) {
+      throw std::runtime_error("failed to read SuperMap fields; " + last_error_detail());
+    }
+
+    session.geometry_field = "SmGeometry";
+    for (std::size_t index = 0; index < session.fields.GetSize(); ++index) {
+      OGDC::OgdcFieldInfo field = session.fields[index];
+      if (field.IsGeoField()) {
+        continue;
+      }
+      if (field.IsSystemField() || reserved_supermap_field(to_utf8(field.m_strName))) {
+        continue;
+      }
+      session.exported_fields.push_back({
+          {"name", to_utf8(field.m_strName)},
+          {"type", addp_field_type(field.m_nType)},
+          {"native_type", std::to_string(static_cast<int>(field.m_nType))},
+          {"nullable", !static_cast<bool>(field.m_bRequired)},
+          {"size", field.m_nSize},
+          {"precision", field.m_nPrecision},
+          {"scale", field.m_nScale},
+      });
+    }
+    session.exported_fields.push_back({
+        {"name", session.geometry_field},
+        {"type", "geometry"},
+        {"native_type", "SuperMap Geometry"},
+        {"nullable", true},
+    });
+
+    const UGC::UGPrjCoordSys& projection = session.opened.dataset->dataset->GetPrjCoordSys();
+    const int srid = projection.GetEPSGCode();
+    Json geometry_column = {
+        {"name", session.geometry_field},
+        {"geometry_type", geometry_type_for_dataset(session.opened.dataset->dataset->GetType())},
+        {"dimension", 2},
+        {"nullable", true},
+    };
+    if (srid > 0) {
+      geometry_column["srid"] = srid;
+    }
+    session.spatial = {
+        {"primary_geometry_column", session.geometry_field},
+        {"geometry_columns", Json::array({geometry_column})},
+        {"has_spatial_index", !session.opened.dataset->dataset->IsSpatialIndexDirty()},
+    };
+    if (srid > 0) {
+      session.spatial["srid"] = srid;
+    }
+    const Json projectionFacts = spatial_projection_facts(projection);
+    if (!projectionFacts.empty()) {
+      if (projectionFacts.contains("crs_ref")) {
+        session.spatial["crs_ref"] = projectionFacts["crs_ref"];
+      }
+      if (projectionFacts.contains("crs_definitions")) {
+        session.spatial["crs_definitions"] = projectionFacts["crs_definitions"];
+      }
+    }
+  }
+
   Json read_open(const Json& params, bool preview) {
     require_protocol(params);
     const TableConnection connection = parse_connection(params);
@@ -737,74 +836,19 @@ class TableSessionRuntime::Impl final {
         throw std::invalid_argument("network child mismatch");
       }
       session.offset = optional_int(expected, "offset");
-      session.network = main;
       if (part == "nodes") {
+        session.network_owner = main;
         session.opened.dataset->dataset = child;
       }
+    }
+    if (!preview && session.opened.dataset->dataset->GetType() == UGC::UGDataset::Network) {
+      throw std::invalid_argument("network datasets cannot be read as an independent table");
     }
     if (session.offset < 0) {
       throw std::invalid_argument("invalid SuperMap preview page offset");
     }
     session.deferred_query = preview;
-    if (!session.opened.dataset->dataset->GetFieldInfos(session.fields)) {
-      throw std::runtime_error("failed to read SuperMap fields; " + last_error_detail());
-    }
-
-    session.geometry_field = "SmGeometry";
-    for (std::size_t index = 0; index < session.fields.GetSize(); ++index) {
-      OGDC::OgdcFieldInfo field = session.fields[index];
-      if (field.IsGeoField()) {
-        continue;
-      }
-      if (field.IsSystemField() || reserved_supermap_field(to_utf8(field.m_strName))) {
-        continue;
-      }
-      session.exported_fields.push_back({
-          {"name", to_utf8(field.m_strName)},
-          {"type", addp_field_type(field.m_nType)},
-          {"native_type", std::to_string(static_cast<int>(field.m_nType))},
-          {"nullable", !static_cast<bool>(field.m_bRequired)},
-          {"size", field.m_nSize},
-          {"precision", field.m_nPrecision},
-          {"scale", field.m_nScale},
-      });
-    }
-    session.exported_fields.push_back({
-        {"name", session.geometry_field},
-        {"type", "geometry"},
-        {"native_type", "SuperMap Geometry"},
-        {"nullable", true},
-    });
-
-    const UGC::UGPrjCoordSys& projection = session.opened.dataset->dataset->GetPrjCoordSys();
-    const int srid = projection.GetEPSGCode();
-    Json geometry_column = {
-        {"name", session.geometry_field},
-        {"geometry_type", session.network && session.opened.dataset->dataset == session.network
-                              ? "line" : geometry_type_for_dataset(session.opened.dataset->dataset->GetType())},
-        {"dimension", 2},
-        {"nullable", true},
-    };
-    if (srid > 0) {
-      geometry_column["srid"] = srid;
-    }
-    session.spatial = {
-        {"primary_geometry_column", session.geometry_field},
-        {"geometry_columns", Json::array({geometry_column})},
-        {"has_spatial_index", !session.opened.dataset->dataset->IsSpatialIndexDirty()},
-    };
-    if (srid > 0) {
-      session.spatial["srid"] = srid;
-    }
-    const Json projectionFacts = spatial_projection_facts(projection);
-    if (!projectionFacts.empty()) {
-      if (projectionFacts.contains("crs_ref")) {
-        session.spatial["crs_ref"] = projectionFacts["crs_ref"];
-      }
-      if (projectionFacts.contains("crs_definitions")) {
-        session.spatial["crs_definitions"] = projectionFacts["crs_definitions"];
-      }
-    }
+    populate_read_facts(session);
 
     if (!session.deferred_query) {
       open_cursor(session, filter);
