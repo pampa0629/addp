@@ -71,7 +71,7 @@ func (p *objectVisibilityProvider) Preview(context.Context, *preview.PreviewRequ
 
 func TestObjectPreviewVisibilityAndFinalRecheck(t *testing.T) {
 	for _, fixture := range []struct{ kind, format string }{
-		{"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"rustfs", "tiff"}, {"minio", "parquet"},
+		{"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"},
 	} {
 		t.Run(fixture.kind+"/"+fixture.format, func(t *testing.T) {
 			exerciseObjectPreviewVisibilityAndFinalRecheck(t, fixture.kind, fixture.format)
@@ -135,8 +135,11 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 				itemType = "object"
 			}
 			fullName, name := "images/private.tif", "private.tif"
-			if format == "kml" || format == "kmz" {
+			if format == "kml" || format == "kmz" || format == "netcdf" {
 				name = "private." + format
+				if format == "netcdf" {
+					name = "private.nc"
+				}
 				fullName = "maps/" + name
 				attributes["item"] = map[string]interface{}{"data_type": "container", "format": format, "layout": "single"}
 				attributes["storage"] = map[string]interface{}{"physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
