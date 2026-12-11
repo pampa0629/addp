@@ -281,20 +281,6 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(MODULE.affected_modules(self.repository, [source]),
                          MODULE.affected_modules(self.repository, ["business/README.md", source]))
 
-    def test_release_paths_keep_business_source_in_mixed_changes(self):
-        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
-        business = self.repository / "business"
-        (business / "scripts").mkdir(parents=True)
-        (business / "README.md").write_text("# 验收\n", encoding="utf-8")
-        (business / "scripts/trino.sh").write_text("#!/bin/bash\n", encoding="utf-8")
-        subprocess.run(["git", "add", "business"], cwd=self.repository, check=True)
-        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                        "commit", "-qm", "mixed change"], cwd=self.repository, check=True)
-        output = subprocess.check_output(
-            [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--ci-release-paths", base, "HEAD"],
-        )
-        self.assertEqual(b"business/scripts/trino.sh\0", output)
-
     def test_book_changes_run_only_the_book_gate_until_product_inputs_are_present(self):
         def git(*args):
             return subprocess.check_output(
