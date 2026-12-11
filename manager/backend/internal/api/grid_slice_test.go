@@ -41,6 +41,32 @@ func TestGridSlicePublicQueryRequiresExactBoundedSelection(t *testing.T) {
 	}
 }
 
+func TestGridSliceCurtainRequiresExactBoundedCoordinates(t *testing.T) {
+	valid := `{"variable":"/v","curtain":{"depth_indices":[12,2],"columns":[[0,359],[0,0],[1,1]]}}`
+	tests := []struct {
+		raw string
+		ok  bool
+	}{
+		{valid, true},
+		{`{"variable":"/v","curtain":null}`, false},
+		{`{"variable":"/v","curtain":{"depth_indices":[2,null],"columns":[[0,0],[0,1],[1,1]]}}`, false},
+		{`{"variable":"/v","curtain":{"depth_indices":[2,2],"columns":[[0,0],[0,1],[1,1]]}}`, false},
+		{`{"variable":"/v","curtain":{"depth_indices":[2,3],"columns":[[0,0,3],[0,1],[1,1]]}}`, false},
+		{`{"variable":"/v","curtain":{"depth_indices":[2,3],"columns":[[0,0],[0,-1],[1,1]]}}`, false},
+		{`{"variable":"/v","curtain":{"depth_indices":[2,3],"columns":[[0,0],[0,null],[1,1]]}}`, false},
+		{`{"variable":"/v","curtain":{"depth_indices":[2,3],"columns":[[0,0],[0,1],[1,1]],"direction":"z"}}`, false},
+		{`{"variable":"/v","x":0,"curtain":{"depth_indices":[2,3],"columns":[[0,0],[0,1],[1,1]]}}`, false},
+	}
+	for _, tt := range tests {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("GET", "/preview?locator=x&grid_slice="+url.QueryEscape(tt.raw), nil)
+		result, err := gridSliceFromQuery(c)
+		if (err == nil && result != nil) != tt.ok {
+			t.Fatalf("%s: got selection %v, err %v", tt.raw, result, err)
+		}
+	}
+}
+
 func TestGridSliceCannotReadRawValuesWithPreviewPermissionOnly(t *testing.T) {
 	h := &ExplorerHandler{}
 	w := httptest.NewRecorder()
@@ -50,5 +76,12 @@ func TestGridSliceCannotReadRawValuesWithPreviewPermissionOnly(t *testing.T) {
 	h.Preview(c)
 	if w.Code != 403 {
 		t.Fatalf("raw read without content permission: %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("GET", "/preview?locator=x&grid_slice="+url.QueryEscape(`{"variable":"/v","curtain":{"depth_indices":[0,1],"columns":[[0,0],[1,0],[0,1]]}}`), nil)
+	h.Preview(c)
+	if w.Code != 403 {
+		t.Fatalf("curtain raw read without content permission: %d", w.Code)
 	}
 }

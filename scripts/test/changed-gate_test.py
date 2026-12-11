@@ -155,7 +155,7 @@ class ChangedGateTest(unittest.TestCase):
                             "-qm", "inputs", "--allow-empty"], cwd=self.repository, check=True)
             with tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp) / "output"
-                MODULE.select_python_runtime_jobs(self.repository, {
+                MODULE.select_runtime_jobs(self.repository, {
                     "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
                     "GITHUB_OUTPUT": str(output),
                     "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "",
@@ -183,10 +183,17 @@ class ChangedGateTest(unittest.TestCase):
                      "engines/docs/workflow-engine-api-v1.yaml"):
             with self.subTest(path=path):
                 self.assertEqual({"geopython_workflow"}, selected([path]))
-        all_jobs = {"geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow", "document_workflow", "jupyter"}
-        self.assertEqual(all_jobs, selected(["common-python/pyproject.toml"]))
-        self.assertEqual(all_jobs | {"raster_mosaic_runtime"}, selected([], "schedule"))
-        self.assertEqual(all_jobs | {"raster_mosaic_runtime"}, selected([], "workflow_dispatch"))
+        self.assertEqual({"spark_workflow"}, selected(["engines/spark-workflow/query_driver.py"]))
+        self.assertEqual({"supermap_workflow"}, selected(["engines/supermap-workflow/src/main/cpp/workflow_engine.cpp"]))
+        self.assertEqual({"supermap_workflow"}, selected(["scripts/test/supermap-sgm-probe.py"], "schedule", based_schedule=True))
+        self.assertEqual({"geopython_workflow"}, selected(["engines/geopython-workflow/operators/netcdf.py"]))
+        self.assertEqual(set(), selected(["common/format/plugins/netcdf/plugin.go"]))
+        python_jobs = {"geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
+                       "document_workflow", "jupyter", "spark_workflow"}
+        self.assertEqual(python_jobs, selected(["common-python/pyproject.toml"]))
+        all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}
+        self.assertEqual(all_jobs, selected([], "schedule"))
+        self.assertEqual(all_jobs, selected([], "workflow_dispatch"))
         with self.assertRaises(MODULE.MODULE_GATE.ModuleGateError):
             selected([], "pull_request")
 

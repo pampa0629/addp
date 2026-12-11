@@ -37,27 +37,20 @@ func gridSliceFromQuery(c *gin.Context) (*format.GridSliceSelection, error) {
 		return nil, format.ErrGridSliceSelection
 	}
 
-	expected := 6
-	for _, key := range []string{"axes", "strides"} {
-		if value, present := fields[key]; present {
-			if value == nil {
-				return nil, format.ErrGridSliceSelection
-			}
-			expected++
-		}
-	}
-	if _, ok := fields["variable"].(string); !ok || fields["indices"] == nil || len(fields) != expected {
+	if _, ok := fields["variable"].(string); !ok {
 		return nil, format.ErrGridSliceSelection
 	}
-	for _, key := range []string{"x", "y", "width", "height"} {
-		if _, ok := fields[key].(json.Number); !ok {
+	if curtain, exists := fields["curtain"]; exists {
+		if len(fields) != 2 || !validCurtainJSON(curtain) {
 			return nil, format.ErrGridSliceSelection
 		}
+	} else if !validRectangleJSON(fields) {
+		return nil, format.ErrGridSliceSelection
 	}
 	decoder := json.NewDecoder(strings.NewReader(values[0]))
 	decoder.DisallowUnknownFields()
 	var selection format.GridSliceSelection
-	if decoder.Decode(&selection) != nil || selection.Indices == nil || selection.Validate() != nil {
+	if decoder.Decode(&selection) != nil || selection.Validate() != nil {
 		return nil, format.ErrGridSliceSelection
 	}
 	if err := decoder.Decode(new(interface{})); err != io.EOF {
@@ -65,6 +58,59 @@ func gridSliceFromQuery(c *gin.Context) (*format.GridSliceSelection, error) {
 	}
 	return &selection, nil
 }
+func validRectangleJSON(fields map[string]interface{}) bool {
+	expected := 6
+	for _, key := range []string{"axes", "strides"} {
+		if value, present := fields[key]; present {
+			if value == nil {
+				return false
+			}
+			expected++
+		}
+	}
+	if fields["indices"] == nil || len(fields) != expected {
+		return false
+	}
+	for _, key := range []string{"x", "y", "width", "height"} {
+		if _, ok := fields[key].(json.Number); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validCurtainJSON(value interface{}) bool {
+	fields, ok := value.(map[string]interface{})
+	if !ok || len(fields) != 2 {
+		return false
+	}
+	depths, ok := fields["depth_indices"].([]interface{})
+	if !ok {
+		return false
+	}
+	for _, index := range depths {
+		if _, ok := index.(json.Number); !ok {
+			return false
+		}
+	}
+	columns, ok := fields["columns"].([]interface{})
+	if !ok {
+		return false
+	}
+	for _, column := range columns {
+		pair, ok := column.([]interface{})
+		if !ok || len(pair) != 2 {
+			return false
+		}
+		for _, index := range pair {
+			if _, ok := index.(json.Number); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func writeGridSliceError(c *gin.Context, err error) bool {
 	if !errors.Is(err, format.ErrGridSliceSelection) {
 		return false
