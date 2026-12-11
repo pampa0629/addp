@@ -150,7 +150,7 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 	gate := protection.NewGate(store)
 	svc.SetProtectionGate(gate)
 
-	const query = "SELECT p.id,p.amount,m.label FROM pg_source.public.orders p JOIN mysql_source.addp_test.customers m ON p.customer_id=m.id ORDER BY p.id"
+	const query = "SELECT p.id,p.amount,m.label FROM pg_source.public.orders p JOIN mysql_source.addp_test.customers m ON p.customer_id=m.id ORDER BY p.id;\n"
 	frozen, err := svc.FreezeBinding(t.Context(), tenant, targetID, query)
 	if err != nil {
 		t.Fatal(err)
