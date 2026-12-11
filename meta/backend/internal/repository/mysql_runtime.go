@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/cleanup"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/schema"
 	"gorm.io/gorm"
 )
@@ -42,6 +43,10 @@ func PrepareMySQL(db *gorm.DB) error {
 		if strings.HasPrefix(ddl, "CREATE TRIGGER ") {
 			triggers = append(triggers, ddl)
 		} else {
+			ddl, err := database.RenderMySQLDDL(db, ddl)
+			if err != nil {
+				return fmt.Errorf("render Meta runtime %s: %w", file.Name(), err)
+			}
 			tables = append(tables, ddl)
 		}
 	}

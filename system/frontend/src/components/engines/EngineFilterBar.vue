@@ -1,5 +1,14 @@
 <template>
   <div class="filter-bar" data-testid="engine-filters">
+    <el-input
+      class="filter-name"
+      :model-value="modelValue.name"
+      :aria-label="t('system.engine.filters.name')"
+      :placeholder="t('system.engine.filters.name')"
+      :prefix-icon="Search"
+      clearable
+      @update:model-value="update('name', $event)"
+    />
     <div class="filter-group" role="group" :aria-label="t('system.engine.filters.capabilities')">
       <span class="filter-label">{{ t('system.engine.filters.capabilities') }}</span>
       <el-checkbox-group :model-value="modelValue.capabilityGroups" @update:model-value="update('capabilityGroups', $event)">
@@ -36,6 +45,7 @@
 </template>
 
 <script setup>
+import { Search } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { ENGINE_CAPABILITY_GROUPS, ENGINE_ORIGINS, ENGINE_LIFECYCLE_STATES } from '../../utils/engineList'
 
@@ -61,6 +71,10 @@ const update = (key, value) => emit('update:modelValue', { ...props.modelValue, 
   flex-wrap: wrap;
   gap: 4px 12px;
   min-width: 0;
+}
+
+.filter-name {
+  width: min(100%, 240px);
 }
 
 .filter-label {

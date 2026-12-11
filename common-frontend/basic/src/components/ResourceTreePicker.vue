@@ -169,6 +169,10 @@ const props = defineProps({
     type: Object,
     default: null
   },
+  loadEngineOptions: {
+    type: Function,
+    default: null
+  },
   modelValue: {
     type: [Object, Array],
     default: null
@@ -398,10 +402,10 @@ const resourceTreeAdapter = computed(() => {
     return props.adapter
   }
   return {
-    listEngines: () => listResourceTreeEngines(props.apiBaseUrl, {
+    listEngines: props.loadEngineOptions ?? (() => listResourceTreeEngines(props.apiBaseUrl, {
       engineFamilies: props.engineFamilies,
       engineFilter: props.engineFilter
-    }),
+    })),
     getTreeRoot: (engineId, options = {}) => getResourceTree(props.apiBaseUrl, engineId, options),
     getNodeChildren: async (node) => {
       const parsed = parseLocatorSafe(node.locator)
@@ -427,7 +431,7 @@ const loadEngines = () => {
     .then(result => {
       if (requestSeq !== engineLoadRequestSeq) return
       let nextEngines = normalizeEngines(result)
-      if (props.adapter) {
+      if (props.adapter || props.loadEngineOptions) {
         nextEngines = filterEngines(nextEngines)
       }
       engines.value = nextEngines

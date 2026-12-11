@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS manager.task_definitions (
     last_execution_id varchar(36), last_execution_status varchar(50),
     binding_status varchar(16) NOT NULL DEFAULT 'active',
     binding_issue varchar(32) NOT NULL DEFAULT '',
-    semantic_key varchar(160), config json NOT NULL DEFAULT (JSON_OBJECT()),
+    semantic_key varchar(160), config json NOT NULL{{if .NativeMySQL}} DEFAULT (JSON_OBJECT()){{end}},
     created_by bigint unsigned, created_at datetime(6) NOT NULL,
     updated_at datetime(6) NOT NULL, deleted_at datetime(6),
     active_semantic_key varchar(160) GENERATED ALWAYS AS

@@ -1,6 +1,7 @@
 """Verify IAM through Gateway before and after the OceanBase log stream switches leaders."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from http.cookies import SimpleCookie
 import json
 import os
 from pathlib import Path
@@ -19,13 +20,20 @@ CLI = runpy.run_path(str(ROOT / "system/backend/cmd/iam-bootstrap/testdata/mysql
 
 
 class SystemAPI:
-    def __init__(self, container):
+    def __init__(self, container, module="system", *, browser_session=False):
         self.container = container
+        self.module = module
+        self.browser_session = browser_session
+        self.refresh_cookie = None
 
     def request(self, method, path, *, data=None, form=None, token=None, timeout=25):
-        url = f"http://127.0.0.1:8000/api/v1/system{path}"
+        url = f"http://127.0.0.1:8000/api/v1/{self.module}{path}"
         lines = [f"url = {json.dumps(url)}", f'request = "{method}"',
                  'write-out = "\\n%{http_code}"', f'max-time = {timeout}']
+        if self.browser_session:
+            lines.append('dump-header = "-"')
+            if self.refresh_cookie and path.startswith("/auth/mfa/"):
+                lines.append(f"cookie = {json.dumps(self.refresh_cookie)}")
         if token:
             lines.append(f'header = {json.dumps("Authorization: Bearer " + token)}')
         if form is not None:
@@ -39,6 +47,14 @@ class SystemAPI:
             input="\n".join(lines) + "\n", text=True, capture_output=True, check=True, timeout=timeout + 2,
         )
         body, status = response.stdout.rsplit("\n", 1)
+        if self.browser_session:
+            headers, body = body.split("\n\n", 1)
+            for line in headers.splitlines():
+                name, _, value = line.partition(":")
+                if name.lower() == "set-cookie":
+                    cookie = SimpleCookie(value.strip()).get("addp_refresh_token")
+                    if cookie:
+                        self.refresh_cookie = f"{cookie.key}={cookie.coded_value}"
         return int(status), body
 
     def call(self, stage, method, path, expected, *, data=None, form=None, token=None):
@@ -71,6 +87,17 @@ class SystemAPI:
             raise RuntimeError(f"unexpected login result for {username}")
         return login["session"]["access_token"]
 
+    def enroll_totp(self, token, password):
+        enrollment = self.call("begin-totp-enrollment", "POST", "/auth/mfa/totp-enrollments", 201,
+                               token=token, data={"current_password": password})
+        secret = enrollment["secret"]
+        key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+        counter = int(time.time()) // 30
+        session = self.call("complete-totp-enrollment", "POST", "/auth/mfa/totp-enrollment-verifications", 200,
+                            token=token, data={"enrollment_token": enrollment["enrollment_token"],
+                                               "code": CLI["totp"](key, counter)})
+        return session["access_token"], secret, (counter + 1) * 30
+
     def device_token(self, browser):
         device = self.call("device-code", "POST", "/oauth/device/code", 200,
                            form={"client_id": "addp-cli", "audience": "addp.api", "scope": "addp.api"})
@@ -83,26 +110,34 @@ class SystemAPI:
         })
 
 
-def verify_before_switch(work, system):
+def create_tenant(work, system, tenant_code, username):
     administrators = json.loads((work / "oauth-test-administrators.json").read_text())
     owner = system.login(*administrators["platform.system_administrator"])
     security = system.login(*administrators["platform.security_administrator"])
     member_password = secrets.token_urlsafe(24)
     member = system.call("create-ordinary-user", "POST", "/platform/users", 201, token=security, data={
-        "display_name": "OAuth Tenant Administrator",
-        "local_account": {"username": "oceanbase-tenant-admin", "password": member_password},
+        "display_name": "Disposable Tenant Administrator",
+        "local_account": {"username": username, "password": member_password},
     })
     tenant = system.call("create-and-initialize-tenant", "POST", "/platform/tenants", 201, token=owner, data={
-        "code": "oceanbase-iam", "name": "OceanBase IAM", "description": "Disposable acceptance",
+        "code": tenant_code, "name": tenant_code, "description": "Disposable acceptance",
         "initial_administrator_principal_id": member["id"],
     })
     if not tenant["initialized"] or tenant["status"] != "active":
         raise RuntimeError("successful creation did not initialize the tenant")
 
-    browser = system.login("oceanbase-tenant-admin", member_password)
+    browser = system.login(username, member_password)
     context = system.call("tenant-browser-context", "GET", "/auth/context", 200, token=browser)
     if context["principal"]["id"] != member["id"] or context["context"]["tenant_id"] != tenant["id"]:
         raise RuntimeError("browser selected a different tenant or principal")
+    return context, browser, member_password
+
+
+def verify_before_switch(work, system):
+    username = "oceanbase-tenant-admin"
+    context, browser, member_password = create_tenant(work, system, "oceanbase-iam", username)
+    member_id = context["principal"]["id"]
+    tenant_id = context["context"]["tenant_id"]
     membership_id = context["context"]["tenant_membership_id"]
     assignments = system.call("tenant-role-assignments", "GET", f"/tenant/role_assignments?membership_id={membership_id}", 200, token=browser)
     initial, = [a for a in assignments["data"] if a["role_key"] == "tenant.administrator"]
@@ -114,12 +149,12 @@ def verify_before_switch(work, system):
                               data={"membership_id": membership_id, "role_ids": [read_role["id"]],
                                     "reason": "Disposable revocation acceptance"})
     read_assignment, = assignments
-    browser = system.login("oceanbase-tenant-admin", member_password)
+    browser = system.login(username, member_password)
     issued_at = time.monotonic()
     issued = system.device_token(browser)
     oauth = issued["access_token"]
     context = system.call("issued-token-context", "GET", "/auth/context", 200, token=oauth)
-    if (context["principal"]["id"] != member["id"] or context["context"]["tenant_id"] != tenant["id"]
+    if (context["principal"]["id"] != member_id or context["context"]["tenant_id"] != tenant_id
             or context["context"]["tenant_membership_id"] != membership_id
             or context["token"]["type"] != "oauth_access_token" or context["client"]["client_id"] != "addp-cli"):
         raise RuntimeError("OAuth token belongs to an unexpected subject or client")
@@ -134,7 +169,7 @@ def verify_before_switch(work, system):
         raise RuntimeError("role revocation was not committed")
     system.call("gateway-old-oauth-engine-types", "GET", "/engine-types", 401, token=oauth)
     system.call("old-oauth-token-after-role-revoke", "GET", "/auth/context", 401, token=oauth)
-    browser = system.login("oceanbase-tenant-admin", member_password)
+    browser = system.login(username, member_password)
     with (work / "oauth-switchover.json").open("x") as state:
         json.dump({"oauth": oauth, "expires_at": issued_at + issued["expires_in"], "browser": browser,
                    "context": context, "administrator_id": initial["id"], "revoked_id": read_assignment["id"]}, state)
@@ -273,6 +308,7 @@ def main():
     if stage == "bootstrap":
         admins = CLI["main"](work, return_administrators=True)
         (work / "oauth-test-administrators.json").write_text(json.dumps(admins))
+        (work / "bootstrap-totp-next-window").write_text(str((int(time.time()) // 30 + 1) * 30))
         print(json.dumps({"stage": "offline-bootstrap", "result": "passed", "administrators": len(admins)}))
     elif stage == "before-switch":
         verify_before_switch(work, SystemAPI(sys.argv[3]))

@@ -46,7 +46,7 @@ for (const locale of ['zh-cn', 'en']) {
     [409, 'other_conflict', '数据预览失败', 'Data preview failed'],
     [503, 'preview_source_unavailable', '源文件版本暂时无法核验', 'Source version temporarily unverifiable'],
     [422, 'preview_sdx_dataset_unsupported', '当前不支持预览此 SDX 数据集', 'Preview is unavailable for this SDX dataset'],
-    [422, 'preview_sdx_read_only_required', 'SDX 网络预览需要只读源连接', 'SDX network preview requires a read-only source connection'],
+    [422, 'preview_sdx_read_only_required', 'SDX 预览需要只读源连接', 'SDX preview requires a read-only source connection'],
     [422, 'preview_text_encoding_invalid', '源数据文本编码无效', 'Invalid text encoding'],
     [500, '', '数据预览失败', 'Data preview failed']
   ]) {

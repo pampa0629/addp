@@ -50,7 +50,7 @@ type RasterCOG struct {
 	ExtentSRID *int           `gorm:"column:extent_srid" json:"extent_srid,omitempty"`
 
 	Status       string               `gorm:"size:32;not null;index:idx_raster_cog_status" json:"status"`
-	Metadata     commonModels.JSONMap `gorm:"type:jsonb;not null;default:'{}'" json:"metadata"`
+	Metadata     commonModels.JSONMap `gorm:"type:jsonb;not null" json:"metadata"`
 	ErrorMessage string               `gorm:"type:text" json:"error_message,omitempty"`
 	CreatedBy    *uint                `json:"created_by,omitempty"`
 

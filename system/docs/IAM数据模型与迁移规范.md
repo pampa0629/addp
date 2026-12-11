@@ -72,6 +72,10 @@ System 自身拥有引擎访问控制领域，`engine_access_grants` 是精确�
 
 可信同步 User 凭据组合复用 IAM 唯一 `ResolveUserAccessToken`：自有只读事务统一使用 Repeatable Read，凭据投影和精确规则查询共享已提交快照。Tenant／Principal／Membership／授权版本只由真实当前凭据派生，查询后另以数据库墙钟复核 Token 的自然到期；不保存或输出凭据、不复制 IAM 核验算法。底座本身保持私有，不取代 owner 功能／Client Scope、Execution 或 Security，不新增迁移或 Permission。
 
+凭据投影在源授权检查已经持有的只读快照内执行，复用同一事务，无需为嵌套读取创建保存点。外层负责提交或回滚。OceanBase 的只读事务不执行 `SAVEPOINT`，其隔离级别和凭据判定与原生 MySQL、PostgreSQL 一致。
+
+执行阶段的服务身份资格检查复用 IAM 主体锁与租户上下文读锁。在 OceanBase 上，持有主体读锁槽后读取该主体的租户成员记录。成员状态变更由受控过程取得对应主体的写锁，运行身份仍只有受保护成员表的读取权限。
+
 首个正式同步检查为 `POST /api/v1/system/engine-access/read-checks/manager-preview`，接收当前 Tenant 普通 User Bearer，或精确 `manager` audience、唯一 `data.preview` Scope 的真实委托凭据，与 1–200 个完整目标；固定消费 Manager 已声明的 `manager.data_item.read`。委托凭据由 IAM 核验来源 Token Family、当前用户／成员／授权版本及 Client、Run／Tool 绑定，不降格成普通 User，也不开放其它 System API。功能／Client 条件、真实凭据和全部源规则在同一只读快照中核验；任一目标无有效 Grant 或命中 Deny 时整体拒绝。成功只返回不可缓存的当次 `observed_at`，不返回完整 Allow、规则详情或执行凭据。领域检查不写授权审计或请求副本；通用 HTTP 元信息审计仍由现有中间件执行，不记录 Token 或正文。Manager 的完整 Provider ReadSet、同一 PreparedQuery 实际执行及 Security 尚须接入，不能把此接口完成当作真实内容访问闭环完成。
 
 ### PG 元数据查看动作与查询核验（实施中）

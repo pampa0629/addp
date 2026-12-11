@@ -69,8 +69,8 @@ func (s *Service) withSourceRuntime(ctx context.Context, actor Actor, clientID, 
 		if err != nil {
 			return err
 		}
-		var tenant iam.Tenant
-		if err := tx.db.WithContext(ctx).Clauses(clause.Locking{Strength: "SHARE"}).First(&tenant, actor.TenantID).Error; err != nil {
+		tenant, err := tx.identity().LockTenant(ctx, actor.TenantID)
+		if err != nil {
 			return err
 		}
 		var service struct{ Name, OwnerScope string }

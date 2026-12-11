@@ -472,12 +472,14 @@ class SelectModuleGateTest(unittest.TestCase):
         service_binding = "          ADDP_CI_RELEASE_WORKFLOW_JOB: service-postgres\n"
         self.base = self.commit(file, source.replace(service_binding, ""))["ADDP_CI_HEAD"]
 
-        def selected(event):
-            return MODULE.select_module(self.repository, "common", event, t2_gate=gate, t2_execution_inputs=True)[0]
+        def selected(event, case=None):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate,
+                                        t2_case=case, t2_execution_inputs=True)[0]
 
         event = self.commit(file, source)
         event = self.commit("scripts/test/changed-gate.py", (self.repository / "scripts/test/changed-gate.py").read_text() + "\n")
         self.assertFalse(selected(event))
+        self.assertFalse(selected(event, "platform-catalog"))
         self.assertFalse(selected({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": event["ADDP_CI_HEAD"],
                                    "ADDP_CI_SCHEDULE_BASE": self.base}))
         self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}))
@@ -485,14 +487,24 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(selected({"ADDP_CI_FORCE": "true"}))
         for path in ("common/engine/plugins/elasticsearch/plugin.go", "manager/backend/internal/preview/document.go",
                      "manager/backend/internal/service/elastic_delivery.go", "meta/backend/internal/scanruntime/reader.go",
-                     "catalog/backend/internal/service/search.go", "asset/backend/internal/search/index.go",
+                     "asset/backend/internal/search/index.go",
                      "engines/spark-workflow/spark_dependencies.py", "scripts/test/docker-compose.elasticsearch-t2.yml"):
             with self.subTest(path=path):
                 self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
                 self.assertTrue(selected(self.commit(path)))
 
         self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
-        for old, new in (("name: Elasticsearch 9.5.4 and distributed Spark contracts", "name: Elasticsearch changed"),
+        catalog = self.commit("catalog/backend/internal/repository/oceanbase/guard.sql")
+        self.assertFalse(selected(catalog))
+        self.assertTrue(selected(catalog, "platform-catalog"))
+        scheduled = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": catalog["ADDP_CI_HEAD"],
+                     "ADDP_CI_SCHEDULE_BASE": self.base}
+        self.assertFalse(selected(scheduled))
+        self.assertTrue(selected(scheduled, "platform-catalog"))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}, "platform-catalog"))
+
+        self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        for old, new in (("Elasticsearch 9.5.4 and distributed Spark contracts", "Elasticsearch changed"),
                          ("fetch-depth: 0", "fetch-depth: 1")):
             with self.subTest(config=old):
                 self.assertTrue(selected(self.commit(file, source.replace(old, new, 1))))
