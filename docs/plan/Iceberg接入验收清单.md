@@ -4,7 +4,7 @@
 
 | 现场情况 | 处理方式 | 验收证据 |
 | --- | --- | --- |
-| 现场还没有 Catalog | 可以部署仓库内的 Business 参考实例，再到 System 登记 REST 地址和 warehouse。已有兼容实例可直接登记 | 隔离 Apache Polaris、PostgreSQL 和 MinIO 已验证创建表、重启后再次读取 |
+| 现场还没有 Catalog | 可以部署仓库内的 Business 参考实例，再到 System 登记 REST 地址和 warehouse。已有兼容实例可直接登记 | 隔离 Apache Polaris、PostgreSQL 和 MinIO 已验证创建表、重启后再次读取。[本机 Business MinIO 实测](#本机-business-minio-部署与撤权)补充了 System 登记、Meta 扫描、精确授权和 Manager 撤权 |
 | 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | MinIO 和 RustFS 均通过逻辑表读取与撤权的完整部署联验。RustFS 另有[单表临时凭据隔离验证](#rustfs-单表临时凭据)。AWS S3 尚待[隔离环境准入](#aws-s3-准入核查)，NFS 直接作为 Iceberg warehouse 未接入 |
 | 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描。Hosted 实测两个独立文件和一个分区表共登记三个 DataItem |
 | warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
@@ -31,6 +31,21 @@
 - 核对底层存储是否已经向 Notebook、工作流或平台外用户发过整库凭据，以及这些凭据能否直接读取该前缀。DataItem Grant 冲突检查只覆盖 ADDP 已登记的授权。已经交付的长期存储凭据需要由存储管理员处理。
 
 已确认产品内容读取的服务间委托。由 System 在每次 Manager 分页或 Develop 执行时核实当前 Grant、表 UUID 和版本，将 Polaris 的临时凭据仅交给此次受信任的计算运行时。验收覆盖撤权后的下一页、同名新表、快照过期，以及浏览器和用户代码无法取得凭据。
+
+### 本机 Business MinIO 部署与撤权
+
+2026-12-11 在本机长期开发环境完成联验。使用 `bash business/scripts/start.sh -polaris` 启动 Apache Polaris 1.9.1，warehouse 指向现有 Business MinIO 的专用位置 `s3://addp-iceberg-local-bd01f5/warehouse`。System 登记 `Iceberg Local Polaris`（引擎 ID `45`），REST 地址为 `http://127.0.0.1:18181/api/catalog`，warehouse 为 `addp-iceberg-local-bd01f5`，底层选择 `Business MinIO`，连接状态正常。Iceberg v2 样表 `science.observations` 写入并读回 41 行，表 UUID 为 `c49115b7-9523-410a-b92a-405b4910d4c9`，快照为 `8540610258537798545`。只读 Catalog 身份取得限定到该表路径的临时凭据，有效期 3599 秒，实测同表元数据可读、相邻表元数据读取被拒绝。
+
+| 顺序 | 本机实测 |
+| --- | --- |
+| Meta 扫描 | 在「选择资源扫描」展开 `science` 并选择 `observations`，基础扫描执行 `505f497c-0f93-452f-bb37-13280a4fd4dd` 成功。后续步骤沿用登记的 DataItem `49595`。 |
+| System 授权 | 管理员从 Meta 已登记项中选择 `science / observations · 精确数据项`，向已有普通用户签发 `read`（读取数据，含元数据）。签发命令 `f04696c0-f435-4c35-b418-91c27d2c2f0c`。 |
+| Manager 预览 | 普通用户经 Console 和 Gateway 预览同一 DataItem。首屏于 22:15:03 返回 HTTP 200，显示 `station-001` 至 `station-020` 共 20 行，响应包含 `next_page_cursor`。请求 `6000326e-cb00-4da0-98e7-b97124959705` 在 System 的单表读取授权签发和运行时兑换也均返回 HTTP 200。 |
+| 撤权和原游标 | 管理员显式撤销上述授权，System 当前授权为零条，历史状态为「已撤销」。普通用户回到 Manager 时预览已清空，原「下一页」按钮已收起。使用同一浏览器会话中的 Manager API 客户端，将首屏原游标和原 DataItem 作为第二页请求经 Gateway 发送。22:18:27 返回 HTTP 403，正文仅为 `{"error":"无权访问该存储引擎"}`，没有数据行。请求 `446876e7-8dc3-4d11-b6cc-dc8a383a3e1a` 对应的 System 单表读取授权签发、Manager 和 Gateway 日志均记录 HTTP 403。 |
+
+**另一个扫描入口仍待修复。** 命名空间 `science` 行上的「扫描」快捷操作仅提交名称。首次执行 `a9874993-923f-4553-bc53-fbbbfa98fc86` 因 `a native table catalog requires typed locator targets` 失败。上表的成功证据来自「选择资源扫描」中选取原生表的入口。
+
+时间均为北京时间。此次使用本机在运行的开发服务，System、Meta、Manager 和 DuckDB 二进制记录的构建基线为 `e2763d6c2`，Gateway 为 `d75ab8400`，均标记 `vcs.modified=true`。证据范围为本机 Business MinIO，Hosted 与 AWS S3 沿用各自验收记录。保留 Polaris、专用 warehouse、样表和 System 登记供本机复查，普通用户的测试授权已撤销。
 
 ### AWS S3 准入核查
 
