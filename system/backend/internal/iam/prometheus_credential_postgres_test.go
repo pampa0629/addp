@@ -68,18 +68,28 @@ func TestPrometheusCredentialAgainstPostgres(t *testing.T) {
 		t.Fatalf("Prometheus permissions=%v", permissions)
 	}
 
-	var targetGrants, unexpectedGrants, invalidDefinitions int64
-	if err := db.Raw(`SELECT count(*) FROM system.role_permissions rp JOIN system.roles r ON r.id=rp.role_id JOIN system.permissions p ON p.id=rp.permission_id WHERE p.permission_key LIKE 'monitor.monitoring_target.%' AND r.role_key='platform.system_administrator' AND r.tenant_id IS NULL`).Scan(&targetGrants).Error; err != nil {
+	var grants struct {
+		Standard   int64
+		Simple     int64
+		Unexpected int64
+	}
+	if err := db.Raw(`
+		SELECT count(*) FILTER (WHERE r.tenant_id IS NULL AND r.role_key = 'platform.system_administrator') AS standard,
+		       count(*) FILTER (WHERE r.tenant_id IS NULL AND r.role_key = 'platform.simple_administrator') AS simple,
+		       count(*) FILTER (WHERE r.tenant_id IS NOT NULL OR r.role_key NOT IN ('platform.system_administrator', 'platform.simple_administrator')) AS unexpected
+		FROM system.role_permissions rp
+		JOIN system.roles r ON r.id = rp.role_id
+		JOIN system.permissions p ON p.id = rp.permission_id
+		WHERE p.permission_key LIKE 'monitor.monitoring_target.%'
+	`).Scan(&grants).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Raw(`SELECT count(*) FROM system.role_permissions rp JOIN system.roles r ON r.id=rp.role_id JOIN system.permissions p ON p.id=rp.permission_id WHERE p.permission_key LIKE 'monitor.monitoring_target.%' AND r.role_key<>'platform.system_administrator'`).Scan(&unexpectedGrants).Error; err != nil {
-		t.Fatal(err)
-	}
+	var invalidDefinitions int64
 	if err := db.Raw(`SELECT count(*) FROM system.permissions WHERE (permission_key LIKE 'monitor.monitoring_target.%' OR permission_key='monitor.metrics_discovery.read') AND (owner_module<>'monitor' OR allowed_scope_types<>ARRAY['platform']::text[] OR delegable OR tenant_customizable OR status<>'active')`).Scan(&invalidDefinitions).Error; err != nil {
 		t.Fatal(err)
 	}
-	if targetGrants != 4 || unexpectedGrants != 0 || invalidDefinitions != 0 {
-		t.Fatalf("target grants=%d unexpected=%d invalid=%d", targetGrants, unexpectedGrants, invalidDefinitions)
+	if grants.Standard != 4 || grants.Simple != 4 || grants.Unexpected != 0 || invalidDefinitions != 0 {
+		t.Fatalf("target grants: standard=%d simple=%d unexpected=%d invalid=%d", grants.Standard, grants.Simple, grants.Unexpected, invalidDefinitions)
 	}
 	var memberships int64
 	if err := db.Table("system.tenant_memberships").Where("principal_id=?", row.ServicePrincipalID).Count(&memberships).Error; err != nil || memberships != 0 {
