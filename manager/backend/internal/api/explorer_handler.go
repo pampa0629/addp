@@ -133,7 +133,7 @@ func bearerToken(c *gin.Context) string {
 // @Param trajectory_selection query string false "单文件轨迹范围 JSON：device_field,time_field,time_encoding,devices,start,end；page=1、page_size=2000；时间左闭右开；最多2000点、32MiB、250000行、15秒 | Single-file trajectory selection JSON; device_field,time_field,time_encoding,devices,start,end; page=1,page_size=2000; half-open time range; budgets 2000 points,32MiB,250000 rows,15 seconds"
 // @Description 范围成功返回 data.trajectory_scope 的 selection/complete/scanned_rows；只有完整扫描才返回结果，不返回部分路线。设备/时间字段受保护时拒绝筛选 | A successful range response includes data.trajectory_scope selection/complete/scanned_rows; partial scans publish no rows; protected device/time predicates are rejected
 // @Description ClickHouse 已声明的二进制列在保护后以 Base64 字符串返回，空字节为空串，SQL NULL 为 null，保护文本保持原样 | Declared ClickHouse binary cells use Base64 strings after protection, empty bytes use an empty string, SQL NULL remains null, and protected text is unchanged
-// @Failure 422 {object} map[string]interface{} "轨迹预算超限、源数据无效、ClickHouse 可见文本编码无效（preview_text_encoding_invalid）、SDX 数据集暂不支持（preview_sdx_dataset_unsupported）或 SDX 预览需要只读源连接（preview_sdx_read_only_required） | Trajectory budget exceeded, invalid source data, invalid visible ClickHouse text encoding (preview_text_encoding_invalid), unsupported SDX dataset (preview_sdx_dataset_unsupported), or SDX preview requires a read-only source connection (preview_sdx_read_only_required)"
+// @Failure 422 {object} map[string]interface{} "轨迹预算超限、源数据无效、ClickHouse 可见文本编码无效（preview_text_encoding_invalid）、SDX 数据集暂不支持（preview_sdx_dataset_unsupported） | Trajectory budget exceeded, invalid source data, invalid visible ClickHouse text encoding (preview_text_encoding_invalid), or unsupported SDX dataset (preview_sdx_dataset_unsupported)"
 // @Description MinIO 单文件 Parquet 按 Meta DataItem 核验当前读取授权；无可见授权返回 404，仅允许看元数据时返回 metadata_only，不返回数据行 | MinIO single-file Parquet checks current read access for the scanned DataItem; invisible items return 404 and metadata-only grants return metadata_only without rows
 // @Description MinIO 整表 Parquet 每页读取和交付前均核验同一 Meta DataItem 的精确 read Grant；撤权返回 403，不交付数据行 | A whole MinIO Parquet dataset checks the scanned DataItem's exact read Grant before each page is read and delivered; revoked reads return 403 without rows
 // @Description MinIO 整表 Parquet 的 total 为 null，has_more 按当前分片内容判断。 | For whole MinIO Parquet datasets, total is null and has_more reflects the current shards.
@@ -446,8 +446,6 @@ func writePreviewSourceError(c *gin.Context, err error) bool {
 		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, manageri18n.MsgPreviewSourceRefreshRequired), "error_code": "preview_source_refresh_required"})
 	case errors.Is(err, preview.ErrPreviewSDXDatasetUnsupported):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, manageri18n.MsgPreviewSDXDatasetUnsupported), "error_code": "preview_sdx_dataset_unsupported"})
-	case errors.Is(err, preview.ErrPreviewSDXReadOnlyRequired):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, manageri18n.MsgPreviewSDXReadOnlyRequired), "error_code": "preview_sdx_read_only_required"})
 	case errors.Is(err, preview.ErrPreviewSourceUnavailable):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, manageri18n.MsgPreviewSourceUnavailable), "error_code": "preview_source_unavailable"})
 	default:

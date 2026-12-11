@@ -332,7 +332,7 @@ OperatorRuntime::OperatorRuntime(addp::workflow::OperatorCatalog catalog)
   for (const std::string operator_id : {
            "table.delete",
            "table.describe",
-           "table.preview_open",
+           sdx_preview_open,
            "table.read_open",
            "table.read_batch",
            "table.read_close",
@@ -345,6 +345,9 @@ OperatorRuntime::OperatorRuntime(addp::workflow::OperatorCatalog catalog)
     direct_handlers_.emplace(
         operator_id,
         [this, operator_id](const Json& params) -> Json {
+          if (is_sdx_preview_call(operator_id, params)) {
+            return preview_worker_.invoke(operator_id, params);
+          }
           return table_sessions_.invoke(operator_id, params);
         });
   }

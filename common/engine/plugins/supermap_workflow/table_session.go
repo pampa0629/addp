@@ -20,7 +20,7 @@ const (
 
 	operatorTableDelete       = "table.delete"
 	operatorTableDescribe     = "table.describe"
-	operatorTablePreviewOpen  = "table.preview_open"
+	operatorTablePreviewOpen  = "table.preview_open_read_only"
 	operatorTableReadOpen     = "table.read_open"
 	operatorTableReadBatch    = "table.read_batch"
 	operatorTableReadClose    = "table.read_close"
@@ -30,9 +30,6 @@ const (
 	operatorTableWriteClose   = "table.write_close"
 	operatorTableWriteAbort   = "table.write_abort"
 )
-
-// ErrReadOnlyWorkspaceRequired indicates that the source login fails the SDK read preflight.
-var ErrReadOnlyWorkspaceRequired = errors.New("SDX preview requires a read-only workspace login")
 
 var ErrPreviewDatasetUnsupported = errors.New("SDX dataset type does not support preview")
 
@@ -371,24 +368,18 @@ func (p *SDXPostgreSQLTableProvider) OpenPreview(ctx context.Context, conn plugi
 	if err != nil {
 		return nil, nil, err
 	}
-	// SDK may attempt workspace DDL on open. Check the effective login and
-	// bind the registration to the exact, readable physical table first.
+	// Bind the registration to the exact readable table. The Runtime controls
+	// the SDK's database session independently of this catalog connection.
 	var sources []struct {
 		ID, DatasetType, ParentID int
 		Name, TableName           string
-		Readable, ReadOnly        bool
+		Readable                  bool
 	}
 	err = db.WithContext(ctx).Raw(`SELECT r.smdatasetid AS id, r.smdatasettype AS dataset_type,
    COALESCE(r.smparentid,-1) AS parent_id, r.smdatasetname AS name, r.smtablename AS table_name,
    COALESCE(t.relkind='r' AND has_table_privilege(t.oid,'SELECT')
-     AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=t.oid),false) AS readable,
-   NOT has_schema_privilege('sdx','CREATE')
-   AND COALESCE(has_sequence_privilege(to_regclass('sdx.sm_seq_fieldinfo'),'SELECT'),false)
-   AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace='sdx'::regnamespace AND
-    (pg_has_role(c.relowner,'USAGE') OR CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'USAGE,UPDATE')
-     WHEN c.relkind IN ('r','p','v','f') THEN has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
-       OR has_any_column_privilege(c.oid,'INSERT,UPDATE') ELSE false END))
-   AS read_only FROM sdx.smregister r
+     AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=t.oid),false) AS readable
+FROM sdx.smregister r
    LEFT JOIN pg_class t ON t.relnamespace='sdx'::regnamespace AND t.relname=?
    WHERE lower(r.smtablename COLLATE "C")=?`, name, name).Scan(&sources).Error
 	if err != nil {
@@ -401,9 +392,6 @@ func (p *SDXPostgreSQLTableProvider) OpenPreview(ctx context.Context, conn plugi
 		return nil, nil, fmt.Errorf("SDX dataset registration is incomplete or ambiguous")
 	}
 	source := sources[0]
-	if !source.ReadOnly {
-		return nil, nil, ErrReadOnlyWorkspaceRequired
-	}
 	if !source.Readable {
 		return nil, nil, fmt.Errorf("SDX source is not an independent readable table")
 	}

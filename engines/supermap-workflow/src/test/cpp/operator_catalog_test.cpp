@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
       "overlay.union",
       "table.delete",
       "table.describe",
-      "table.preview_open",
+      "table.preview_open_read_only",
       "table.read_batch",
       "table.read_close",
       "table.read_open",
@@ -78,7 +78,7 @@ int main(int argc, char** argv) {
   require(!catalog.supports_mode("table.read_open", "workflow"), "table sessions are direct-only");
   require(catalog.supports_mode("table.describe", "direct") &&
           !catalog.supports_mode("table.describe", "workflow"), "table description is direct-only");
-  require(catalog.supports_mode("table.preview_open", "direct") &&
-          !catalog.supports_mode("table.preview_open", "workflow"), "table preview preparation is direct-only");
+  require(catalog.supports_mode("table.preview_open_read_only", "direct") &&
+          !catalog.supports_mode("table.preview_open_read_only", "workflow"), "table preview preparation is direct-only");
   return 0;
 }

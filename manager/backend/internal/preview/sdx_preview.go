@@ -17,7 +17,6 @@ import (
 
 var (
 	ErrPreviewSDXDatasetUnsupported = errors.New("SDX dataset does not support preview")
-	ErrPreviewSDXReadOnlyRequired   = errors.New("SDX preview requires a read-only source connection")
 )
 
 func (q *PreviewResolverRequest) UsesSDXPreview() bool {
@@ -91,9 +90,6 @@ func (r *PreviewResolver) PreviewSDX(ctx context.Context, q *PreviewResolverRequ
 	}
 	ctx = plugin.WithPoolEngineVersion(ctx, q.Engine.ID, q.Engine.Version)
 	session, info, err := sdx.OpenPreview(ctx, plugin.ConnectionInfo(q.Engine.ConnectionInfo), root, part, (page-1)*size)
-	if errors.Is(err, supermap.ErrReadOnlyWorkspaceRequired) {
-		return nil, ErrPreviewSDXReadOnlyRequired
-	}
 	if errors.Is(err, supermap.ErrPreviewDatasetUnsupported) {
 		return nil, ErrPreviewSDXDatasetUnsupported
 	}
