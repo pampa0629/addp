@@ -66,6 +66,20 @@ WHERE r.role_key = 'tenant.administrator' AND r.tenant_id IS NULL`).Error; err !
 			return err
 		}
 	}
+	if from < 40 {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+VALUES ('service.map_access.update','service','update','high',JSON_ARRAY('tenant'),true,false,'active','permissions.service.map_access.update.name','permissions.service.map_access.update.description'),
+       ('system.service_map_access.execute','system','execute','low',JSON_ARRAY('tenant'),false,false,'active','permissions.system.service_map_access.execute.name','permissions.system.service_map_access.execute.description')`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type)
+SELECT r.id,p.id,'product' FROM roles r JOIN permissions p
+ON (r.role_key='tenant.service_publisher' AND p.permission_key='service.map_access.update')
+OR (r.role_key='tenant.service_runtime' AND p.permission_key='system.service_map_access.execute')
+WHERE r.tenant_id IS NULL`).Error; err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

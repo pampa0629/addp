@@ -309,18 +309,17 @@ func (s *MapService) publication(ctx context.Context, row *models.MapService, en
 		}}, nil
 }
 
-func (s *MapService) allowSources(ctx context.Context, row *models.MapService, credential string, publish bool) (func(), error) {
-	system := s.system.WithTenantID(row.TenantID)
-	check := system.CheckServiceMapPreviewRead
-	if publish {
-		check = system.CheckServiceMapPublishRead
-	}
-	if err := check(ctx, credential, row.Targets); err != nil {
+func (s *MapService) allowPublishSources(ctx context.Context, row *models.MapService, credential string) (func(), error) {
+	if err := s.system.WithTenantID(row.TenantID).CheckServiceMapPublishRead(ctx, credential, row.Targets); err != nil {
 		if errors.Is(err, client.ErrManagerPreviewReadDenied) || errors.Is(err, client.ErrManagerPreviewCredentialRejected) {
 			return nil, ErrMapDenied
 		}
 		return nil, ErrMapUnavailable
 	}
+	return s.protectMapSources(ctx, row)
+}
+
+func (s *MapService) protectMapSources(ctx context.Context, row *models.MapService) (func(), error) {
 	sourceType := "nfs"
 	if row.UpstreamStore != "" {
 		sourceType = "postgresql"
@@ -362,7 +361,7 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 			return nil, err
 		}
 	}
-	release, err := s.allowSources(ctx, &row, credential, true)
+	release, err := s.allowPublishSources(ctx, &row, credential)
 	if err != nil {
 		return nil, err
 	}
@@ -452,18 +451,25 @@ func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint) (*mode
 	return &row, nil
 }
 
-func (s *MapService) Access(ctx context.Context, tenant, actor uint, name, credential string) (*models.MapService, mapPublication, plugin.ConnectionInfo, func(), error) {
+func (s *MapService) Access(ctx context.Context, tenant, actor, membership uint, name string, canSelfCheck bool) (*models.MapService, mapPublication, plugin.ConnectionInfo, func(), error) {
 	var row models.MapService
 	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND name = ? AND published = ?", tenant, name, true).Take(&row).Error; err != nil {
 		return nil, nil, nil, nil, err
 	}
-	if row.PublisherID != actor {
-		return nil, nil, nil, nil, ErrMapDenied
+	if err := s.allowMapInvocation(ctx, &row, actor, membership, canSelfCheck); err != nil {
+		return nil, nil, nil, nil, err
 	}
 	if row.Offline {
 		return nil, nil, nil, nil, ErrMapOffline
 	}
-	release, err := s.allowSources(ctx, &row, credential, false)
+	check := client.ServiceMapRenderReadRequest{PublisherID: int64(row.PublisherID), Targets: row.Targets}
+	if err := s.system.WithTenantID(tenant).CheckServiceMapRenderRead(ctx, check); err != nil {
+		if errors.Is(err, client.ErrManagerPreviewReadDenied) {
+			return nil, nil, nil, nil, ErrMapDenied
+		}
+		return nil, nil, nil, nil, ErrMapUnavailable
+	}
+	release, err := s.protectMapSources(ctx, &row)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}

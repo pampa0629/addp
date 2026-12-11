@@ -24,7 +24,8 @@ type sourceReadCheckService interface {
 	CheckManagerPGRead(context.Context, int64, client.ManagerPGReadCheckRequest, bool) (*engineaccess.SourceReadCheck, error)
 	CheckManagerParquetRead(context.Context, int64, client.ManagerParquetReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapPublishRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
-	CheckServiceMapPreviewRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
+	CheckServiceMapRenderRead(context.Context, int64, client.ServiceMapRenderReadRequest) (*engineaccess.SourceReadCheck, error)
+	CheckServiceMapRecipient(context.Context, int64, int64) error
 	CheckDevelopWorkflowResultRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 }
 
@@ -99,11 +100,16 @@ func RegisterEngineAccessSourceReadCheckRoutes(api *gin.RouterGroup, runtime *IA
 	if err != nil {
 		return err
 	}
-	mapPreviewPermission, err := middleware.NewIAMPermissionGuard(engineaccess.ServiceMapPreviewReadPermission)
+	mapClient, err := middleware.NewIAMClientGuard("addp-service")
 	if err != nil {
 		return err
 	}
-	routes.POST("/service-map-preview", runtime.Authentication, firstParty, tenant, mapPreviewPermission, handler.CheckServiceMapPreview)
+	mapPermission, err := middleware.NewIAMPermissionGuard("system.service_map_access.execute")
+	if err != nil {
+		return err
+	}
+	routes.POST("/service-map-render", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.CheckServiceMapRender)
+	routes.GET("/service-map-recipient/:membership_id", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.CheckServiceMapRecipient)
 	mapPublishPermission, err := middleware.NewIAMPermissionGuard(engineaccess.ServiceMapPublishPermission)
 	if err != nil {
 		return err
@@ -262,21 +268,66 @@ func (h *EngineAccessSourceReadCheckHandler) OpenTransferFieldConnection(c *gin.
 	c.JSON(http.StatusOK, client.TransferFieldConnection{ConnectionInfo: conn})
 }
 
-// CheckServiceMapPreview godoc
-// @Summary 核验地图服务自测的来源读取权 | Check sources for map service preview
-// @Description 复核第一方租户用户当前的功能权限和所有绑定来源的读权。 | Check the first-party tenant user's current function permission and read access to all bound sources.
+// CheckServiceMapRender godoc
+// @Summary 核验已发布地图的来源读取权 | Check source reads for a published map
+// @Description 仅接受 addp-service 的租户服务身份。按发布记录复核原发布人对全部来源的当前权限。 | Only the addp-service tenant identity may check current source read grants using the stored publication.
 // @Tags 源数据读取检查 | Source Data Read Checks
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Param request body engineaccess.SourceReadCheckRequest true "SMWU 及其 UDB 目标，或一个 PostGIS 普通表 | An SMWU with its UDB targets, or one ordinary PostGIS table"
+// @Param request body client.ServiceMapRenderReadRequest true "已发布定义的原发布人和来源 | Publisher and sources from the published definition"
 // @Success 200 {object} engineaccess.SourceReadCheck
 // @Failure 400,401,403,409,500,503 {object} IAMErrorResponse
 // @x-addp-auth-mode "permission"
-// @x-addp-required-permissions ["service.data_read.execute"]
-// @Router /engine-access/read-checks/service-map-preview [post]
-func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapPreview(c *gin.Context) {
-	h.check(c, h.service.CheckServiceMapPreviewRead)
+// @x-addp-required-permissions ["system.service_map_access.execute"]
+// @Router /engine-access/read-checks/service-map-render [post]
+func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapRender(c *gin.Context) {
+	var request client.ServiceMapRenderReadRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	check, err := h.service.CheckServiceMapRenderRead(c.Request.Context(), int64(tenant), request)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, check)
+}
+
+// CheckServiceMapRecipient godoc
+// @Summary 核验地图调用授权接收方 | Check a map access grant recipient
+// @Description 仅接受 addp-service 的租户服务身份，核对指定成员是本租户有效用户。 | Only the addp-service tenant identity may check whether the membership represents an active user in its tenant.
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Security BearerAuth
+// @Param membership_id path string true "租户成员 ID | Tenant membership ID"
+// @Success 204
+// @Failure 400,401,403,500 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.service_map_access.execute"]
+// @Router /engine-access/read-checks/service-map-recipient/{membership_id} [get]
+func (h *EngineAccessSourceReadCheckHandler) CheckServiceMapRecipient(c *gin.Context) {
+	membership, err := commonapi.BindIDParam(c, "membership_id")
+	if err != nil {
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err == nil {
+		err = h.service.CheckServiceMapRecipient(c.Request.Context(), int64(tenant), int64(membership))
+	}
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Status(http.StatusNoContent)
 }
 
 // CheckServiceMapPublish godoc

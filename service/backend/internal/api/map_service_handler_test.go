@@ -29,6 +29,7 @@ import (
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/common/modulelifecycle"
 	"github.com/addp/service/internal/config"
+	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/postgis"
 	"github.com/addp/service/internal/protection"
 	"github.com/addp/service/internal/service"
@@ -91,6 +92,9 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	if err := db.Exec(`CREATE TABLE service.map_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
 		serving_engine_id INTEGER, source_item_id INTEGER, map_name TEXT, publisher_id INTEGER, remote_name TEXT DEFAULT '',
 		workspace_path TEXT DEFAULT '', targets JSON, published BOOLEAN DEFAULT FALSE, offline BOOLEAN NOT NULL DEFAULT FALSE, upstream_store TEXT NOT NULL DEFAULT '')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.MapAccessRule{}); err != nil {
 		t.Fatal(err)
 	}
 	store, err := projectionstore.Migrate(db, "service", "service", nil)
@@ -233,6 +237,31 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		unsupported = "EPSG:4326"
 	}
 	call("GET", endpoint+strings.Replace(query, "SRS="+srs, "SRS="+unsupported, 1), publisherToken, "", 400)
+	const accessRule = "/api/v1/service/maps/1/access-grants/4"
+	call("PUT", accessRule, "addp_at_viewer", "", 403)
+	call("PUT", accessRule, "addp_at_other_publisher", "", 403)
+	call("PUT", accessRule, publisherToken, "", 204)
+	var anotherMap models.MapService
+	if err := db.Take(&anotherMap, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	anotherMap.ID, anotherMap.Name = 0, "separate-map"
+	if err := db.Create(&anotherMap).Error; err != nil {
+		t.Fatal(err)
+	}
+	call("GET", "/wms/separate-map"+query, "addp_at_viewer", "", 403)
+	call("GET", endpoint+query, "addp_at_publisher_no_execute", "", 403)
+	shared := call("GET", endpoint+query, "addp_at_viewer", "", 200)
+	if shared.Header().Get("Content-Type") != "image/png" || !bytes.Equal(shared.Body.Bytes(), before) {
+		t.Fatal("granted viewer did not receive the same map output")
+	}
+	call("GET", endpoint+"?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities", "addp_at_viewer", "", 200)
+	grant.Store(false)
+	call("GET", endpoint+query, "addp_at_viewer", "", 403)
+	grant.Store(true)
+	call("DELETE", accessRule, "addp_at_other_publisher", "", 403)
+	call("DELETE", accessRule, publisherToken, "", 204)
+	call("GET", endpoint+query, "addp_at_viewer", "", 403)
 	call("POST", offlineEndpoint, "", "", 401)
 	call("POST", offlineEndpoint, "addp_at_viewer", "", 403)
 	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 403)
@@ -283,12 +312,17 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			permissions := []string{"service.definition.read", "service.definition.create", "service.data_read.execute"}
 			switch r.Header.Get("Authorization") {
 			case "Bearer addp_at_publisher":
-				permissions = append(permissions, "service.definition.publish", "service.definition.offline")
+				permissions = append(permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update")
+			case "Bearer addp_at_publisher_no_execute":
+				permissions = []string{"service.definition.publish", "service.map_access.update"}
 			case "Bearer addp_at_other_publisher":
 				facts.Principal.ID = "2"
-				permissions = append(permissions, "service.definition.publish", "service.definition.offline")
+				permissions = append(permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update")
 			case "Bearer addp_at_viewer":
 				facts.Principal.ID = "2"
+				membership := "4"
+				facts.Context.TenantMembershipID = &membership
+				permissions = []string{"service.definition.read"}
 			default:
 				w.WriteHeader(401)
 				return
@@ -327,10 +361,15 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 					}},
 				}}}},
 			}})
-		case "/api/v1/system/engine-access/read-checks/service-map-publish", "/api/v1/system/engine-access/read-checks/service-map-preview":
-			var input struct {
-				Targets []plugin.EngineCatalogPath `json:"targets"`
+		case "/api/v1/system/engine-access/read-checks/service-map-recipient/4":
+			if r.Header.Get("Authorization") != "Bearer addp_at_owner" {
+				t.Error("grant recipient verification used a user credential")
+				w.WriteHeader(403)
+				return
 			}
+			w.WriteHeader(204)
+		case "/api/v1/system/engine-access/read-checks/service-map-publish", "/api/v1/system/engine-access/read-checks/service-map-render":
+			var input client.ServiceMapRenderReadRequest
 			decodeErr := json.NewDecoder(r.Body).Decode(&input)
 			var validTargets bool
 			if spatialTable {
@@ -338,7 +377,12 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			} else {
 				validTargets = len(input.Targets) == 2 && input.Targets[0].StringPath() == "data/China.smwu" && input.Targets[1].StringPath() == "data/source.udb"
 			}
-			if decodeErr != nil || !validTargets || r.Header.Get("Authorization") != "Bearer addp_at_publisher" {
+			wantBearer := "Bearer addp_at_publisher"
+			if strings.HasSuffix(r.URL.Path, "service-map-render") {
+				wantBearer = "Bearer addp_at_owner"
+				validTargets = validTargets && input.PublisherID == 1
+			}
+			if decodeErr != nil || !validTargets || r.Header.Get("Authorization") != wantBearer {
 				t.Errorf("unexpected source read observation request: %s", r.URL.Path)
 				w.WriteHeader(403)
 				return

@@ -45,8 +45,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 566 {
-		t.Fatalf("descriptor count = %d, want 566", len(descriptors))
+	if len(descriptors) != 568 {
+		t.Fatalf("descriptor count = %d, want 568", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -565,6 +565,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		"service.external_registration.delete",
 		"service.external_registration.read",
 		"service.external_registration.update",
+		"service.map_access.update",
 		"system.engine_catalog.read",
 		"system.execution_authorization.create",
 	})
@@ -581,6 +582,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		"system.engine_descriptor.read",
 		"system.execution_authorization.execute",
 		"system.ontology_fact.execute",
+		"system.service_map_access.execute",
 	})
 	assertRepositoryRolePermissions(t, roles, "tenant.asset_consumer", []string{
 		"asset.application.create",

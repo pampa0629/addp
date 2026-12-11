@@ -1137,6 +1137,16 @@ definitions:
       status_code:
         type: integer
     type: object
+  github_com_addp_service_internal_models.MapAccessRule:
+    properties:
+      granted_at:
+        type: string
+      membership_id:
+        example: "0"
+        type: string
+      revoked_at:
+        type: string
+    type: object
   github_com_addp_service_internal_models.MapDefinition:
     properties:
       map_name:
@@ -2140,6 +2150,13 @@ definitions:
       properties:
         items:
           $ref: '#/definitions/datatype.FieldInfo'
+        type: array
+    type: object
+  internal_api.mapAccessGrantList:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/github_com_addp_service_internal_models.MapAccessRule'
         type: array
     type: object
   internal_api.mapServiceDTO:
@@ -3620,6 +3637,158 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - service.definition.create
+  /maps/{id}/access-grants:
+    get:
+      parameters:
+      - description: 地图服务 ID | Map service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.mapAccessGrantList'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 列出已授权的地图服务调用者 | List granted map service callers
+      tags:
+      - MapService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.map_access.update
+  /maps/{id}/access-grants/{membership_id}:
+    delete:
+      parameters:
+      - description: 地图服务 ID | Map service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 接收方租户成员 ID | Recipient tenant membership ID
+        in: path
+        name: membership_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 撤销同租户用户 WMS 调用权 | Revoke WMS invocation for a tenant user
+      tags:
+      - MapService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.map_access.update
+    put:
+      parameters:
+      - description: 地图服务 ID | Map service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 接收方租户成员 ID | Recipient tenant membership ID
+        in: path
+        name: membership_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 授予同租户用户 WMS 调用权 | Grant WMS invocation to a tenant user
+      tags:
+      - MapService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.map_access.update
   /maps/{id}/offline:
     post:
       parameters:
