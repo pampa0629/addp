@@ -66,7 +66,7 @@ func TestConsumerCatalogAgainstMySQL(t *testing.T) {
 	if err := db.Exec(`CREATE TABLE service.query_services (
 		id BIGINT PRIMARY KEY AUTO_INCREMENT, tenant_id BIGINT, service_name VARCHAR(255), title VARCHAR(255),
 		description TEXT, config_type VARCHAR(50), engine_id BIGINT, sql_query TEXT, status VARCHAR(50),
-		data_config JSON, protocols JSON, created_by BIGINT, created_at DATETIME, updated_at DATETIME
+		data_config JSON, protocols JSON, named_parameters JSON, created_by BIGINT, created_at DATETIME, updated_at DATETIME
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func checkConsumerCatalog(t *testing.T, tx *gorm.DB) {
 	fixtures[0].DataConfig = models.JSONB{"source_snapshot": map[string]any{"spatial": map[string]any{"primary_geometry_column": nil}}}
 	for index := range fixtures {
 		if err := tx.Select("TenantID", "ServiceName", "Title", "ConfigType", "EngineID", "SqlQuery", "Status", "CreatedBy",
-			"DataConfig", "Protocols", "CreatedAt", "UpdatedAt").Create(&fixtures[index]).Error; err != nil {
+			"DataConfig", "Protocols", "NamedParameters", "CreatedAt", "UpdatedAt").Create(&fixtures[index]).Error; err != nil {
 			t.Fatalf("create fixture %s: %v", fixtures[index].ServiceName, err)
 		}
 	}
@@ -162,6 +162,7 @@ func consumerCatalogService(
 	return models.QueryService{
 		TenantID: tenantID, ServiceName: serviceName, Title: title, ConfigType: "sql", EngineID: &engine,
 		SqlQuery: "SELECT 1", Status: status, CreatedBy: 1, MaxFeatures: 1000,
+		NamedParameters: []models.QueryServiceNamedParameter{},
 		DataConfig: models.JSONB{
 			models.QueryServiceSourceSnapshotKey: map[string]interface{}{"spatial": spatialPayload},
 		},
