@@ -53,10 +53,10 @@ class ModuleGateTest(unittest.TestCase):
         repository = SCRIPT.resolve().parents[2]
         workflow = (repository / '.github/workflows/platform-ci.yml').read_text()
         selection = workflow.split('  platform-build-scope:\n', 1)[1].split('\n  go-tests:', 1)[0]
-        self.assertIn('for owner in system develop transfer;', selection)
-        for path in ('"$owner/*"', "'common/*'", "'Makefile'", "'.node-version'",
-                     "'go.work*'", "'.github/*'", "'scripts/ci/*'", "'scripts/test/module-gate*'"):
-            self.assertIn(path, selection)
+        self.assertIn('python3 scripts/ci/select-module-gate.py --owner-go-runners', selection)
+        self.assertLess(selection.index('Find the last successful Platform schedule'),
+                        selection.index('Select affected jobs'))
+        self.assertIn('ADDP_CI_SCHEDULE_BASE=$base', selection)
         for owner in ('system', 'develop', 'transfer'):
             with self.subTest(owner=owner):
                 match = re.search(
