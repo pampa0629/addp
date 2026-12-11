@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -47,9 +48,10 @@ class DeploymentPackageTest(unittest.TestCase):
                 shutil.copy2(repository / name, target)
             env = {'PATH': os.environ['PATH']}
             (root / 'Makefile').write_text(
-                'build-iam-bootstrap:\n'
+                'build-iam-bootstrap build-iam-recovery:\n'
                 '\tmkdir -p dist/release-$(GOOS)-$(GOARCH)\n'
-                '\tprintf fixture > dist/release-$(GOOS)-$(GOARCH)/addp-iam-bootstrap\n')
+                '\tprintf "%s %s\\n" "$(@:build-%=addp-%)" "$(GOOS)/$(GOARCH)" '
+                '> dist/release-$(GOOS)-$(GOARCH)/$(@:build-%=addp-%)\n')
             subprocess.run(['git', 'init', '-q'], cwd=root, env=env, check=True)
             subprocess.run(['git', 'add', '-f', '.'], cwd=root, env=env, check=True)
             subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
@@ -86,7 +88,17 @@ class DeploymentPackageTest(unittest.TestCase):
                 self.assertFalse((output / name).exists(), name)
             for name, content in frozen_configuration.items():
                 self.assertEqual((output / name).read_bytes(), content, name)
-            self.assertEqual((output / 'tools/addp-iam-bootstrap').stat().st_mode & 0o777, 0o755)
+            expected_tools = {
+                f'tools/{name}': f'{name} {manifest["platform"]}\n'.encode()
+                for name in ('addp-iam-bootstrap', 'addp-iam-recovery')
+            }
+            tool_checksums = {
+                f'{hashlib.sha256(content).hexdigest()}  ./{path}' for path, content in expected_tools.items()
+            }
+            for path, content in expected_tools.items():
+                self.assertEqual((output / path).read_bytes(), content, path)
+                self.assertEqual((output / path).stat().st_mode & 0o777, 0o755, path)
+            self.assertEqual(tool_checksums.difference((output / 'SHA256SUMS').read_text().splitlines()), set())
             subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=output, env=env, check=True, stdout=subprocess.DEVNULL)
             self.assertEqual(json.loads((output / 'dist/compose-release/manifest.json').read_text()), manifest)
             readme = (output / 'README.md').read_text()
@@ -173,6 +185,13 @@ exit 1
                 self.assertEqual(archive.getmember(f'{images_output.name}/{broker_script}').mode, 0o644)
                 with archive.extractfile(f'{images_output.name}/nginx/nginx.conf') as nginx_config:
                     self.assertEqual(nginx_config.read(), frozen_configuration['nginx/nginx.conf'])
+                for path, content in expected_tools.items():
+                    member = archive.getmember(f'{images_output.name}/{path}')
+                    self.assertEqual(member.mode, 0o755, path)
+                    with archive.extractfile(member) as tool:
+                        self.assertEqual(tool.read(), content, path)
+                with archive.extractfile(f'{images_output.name}/SHA256SUMS') as sums:
+                    self.assertEqual(tool_checksums.difference(sums.read().decode().splitlines()), set())
             self.assertEqual((images_output / 'images/release.tar').read_text(), 'fixture')
             self.assertIn('save -o', boundary.read_text())
             self.assertIn('sha256:' + 'c' * 64, boundary.read_text())
