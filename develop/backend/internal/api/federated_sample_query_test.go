@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +21,7 @@ import (
 	"github.com/addp/develop/backend/internal/config"
 	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/service"
+	"github.com/addp/develop/backend/internal/trino"
 	"github.com/gin-gonic/gin"
 )
 
@@ -28,7 +29,7 @@ func TestFederatedSampleReportsTableUnavailableInRequestedLanguage(t *testing.T)
 	router := gin.New()
 	router.Use(commoni18n.I18nMiddleware())
 	router.GET("/engines/:id/sample-query", func(c *gin.Context) {
-		err := plugin.NewQueryError(plugin.QueryErrorCodeTableNotFound, errors.New("private JDBC detail"))
+		err := fmt.Errorf("private JDBC detail: %w", trino.ErrSourceTableUnavailable)
 		(&QueryHandler{}).writeSQLExecutionError(c, err)
 	})
 	for _, test := range []struct {

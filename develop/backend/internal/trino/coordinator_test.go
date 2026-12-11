@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/addp/common/engine/plugin"
 )
 
 func TestRejectUnboundCoordinatorPage(t *testing.T) {
@@ -63,7 +61,7 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 			if errors.Is(err, ErrNoAvailableWorker) != (test == "no-worker") || strings.Contains(err.Error(), "Insufficient active worker nodes") {
 				t.Fatalf("unexpected worker availability error: %v", err)
 			}
-			if (plugin.QueryErrorCodeOf(err) == plugin.QueryErrorCodeTableNotFound) != (test == "table-not-found") {
+			if errors.Is(err, ErrSourceTableUnavailable) != (test == "table-not-found") {
 				t.Fatalf("unexpected table lookup error: %v", err)
 			}
 		})

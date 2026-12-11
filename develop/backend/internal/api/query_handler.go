@@ -18,6 +18,7 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/service"
+	"github.com/addp/develop/backend/internal/trino"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -381,12 +382,13 @@ func (h *QueryHandler) writeSQLExecutionError(c *gin.Context, err error) {
 		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, developi18n.MsgTrinoSourceBindingStale), "error_code": commonClient.TrinoSourceBindingStaleCode})
 		return
 	}
+	if errors.Is(err, trino.ErrSourceTableUnavailable) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgSampleQueryTableUnavailable), "error_code": plugin.QueryErrorCodeTableNotFound})
+		return
+	}
 	switch plugin.QueryErrorCodeOf(err) {
 	case plugin.QueryErrorCodeSourceReferenceUnavailable:
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQuerySourceReferenceUnavailable), "error_code": plugin.QueryErrorCodeSourceReferenceUnavailable})
-		return
-	case plugin.QueryErrorCodeTableNotFound:
-		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgSampleQueryTableUnavailable), "error_code": plugin.QueryErrorCodeTableNotFound})
 		return
 	case plugin.QueryErrorCodePreparationTimeout:
 		c.JSON(http.StatusGatewayTimeout, gin.H{"error": commoni18n.T(c, developi18n.MsgQueryPreparationTimeout), "error_code": plugin.QueryErrorCodePreparationTimeout})

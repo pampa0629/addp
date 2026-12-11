@@ -13,12 +13,13 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/addp/common/engine/plugin"
 )
 
 // ErrNoAvailableWorker indicates the coordinator observed zero active workers.
 var ErrNoAvailableWorker = errors.New("no available Trino worker")
+
+// ErrSourceTableUnavailable indicates that native preparation could not resolve a table.
+var ErrSourceTableUnavailable = errors.New("Trino source table is unavailable")
 
 // Coordinator submits one phase credential only to the TLS endpoint of its registered cluster.
 type Coordinator struct {
@@ -116,7 +117,7 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 			}
 			if page.Error != nil {
 				if expected == nil && page.Error.ErrorName == "TABLE_NOT_FOUND" {
-					return "", plugin.NewQueryError(plugin.QueryErrorCodeTableNotFound, errors.New("Trino source table is unavailable"))
+					return "", ErrSourceTableUnavailable
 				}
 				// Trino 484 ClusterSizeMonitor shares this error code with other
 				// resource failures. Only its zero-worker report identifies this case.
