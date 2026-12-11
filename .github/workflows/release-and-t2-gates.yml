@@ -66,6 +66,10 @@ jobs:
       gaussdb_provider: ${{ steps.gaussdb_provider.outputs.run }}
       oceanbase_provider: ${{ steps.oceanbase_provider.outputs.run }}
       common: ${{ steps.common.outputs.run }}
+      redis_native_keys: ${{ steps.redis_native_keys.outputs.run }}
+      redis_core_cache: ${{ steps.redis_core_cache.outputs.run }}
+      mysql_system_install: ${{ steps.mysql_system_install.outputs.run }}
+      mysql_source_grant: ${{ steps.mysql_source_grant.outputs.run }}
       elasticsearch: ${{ steps.elasticsearch.outputs.run }}
       hdfs: ${{ steps.hdfs.outputs.run }}
       ftp: ${{ steps.ftp.outputs.run }}
@@ -245,6 +249,46 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common
+
+      - name: Select Redis native key inputs
+        id: redis_native_keys
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-redis --t2-execution-inputs
+
+      - name: Select Redis core cache inputs
+        id: redis_core_cache
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-redis-core --t2-execution-inputs
+
+      - name: Select MySQL System startup inputs
+        id: mysql_system_install
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-mysql-data-protection --t2-case platform-system-install --t2-execution-inputs
+
+      - name: Select MySQL Source Grant inputs
+        id: mysql_source_grant
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-mysql-data-protection --t2-case platform-source-grant-boundary --t2-execution-inputs
 
       - name: Select FTP protocol admission
         id: ftp
@@ -2046,7 +2090,7 @@ jobs:
   common-redis-core:
     name: System, Gateway and Meta core cache (Redis 7.2.13, Valkey 8.1.9)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.gateway == 'true' || needs.selection.outputs.meta == 'true'
+    if: needs.selection.outputs.redis_core_cache == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -2103,7 +2147,7 @@ jobs:
   common-redis:
     name: Common, System, Meta and Manager key contracts (Redis 7.2.13)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.meta == 'true'
+    if: needs.selection.outputs.redis_native_keys == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -2336,7 +2380,7 @@ jobs:
   common-mysql-data-protection:
     name: Common, Owner protection and Model metric contracts (MySQL 8)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.service == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.model == 'true' || needs.selection.outputs.gateway == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.inference == 'true' || needs.selection.outputs.security == 'true'
+    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.service == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.model == 'true' || needs.selection.outputs.gateway == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.inference == 'true' || needs.selection.outputs.security == 'true' || needs.selection.outputs.mysql_system_install == 'true' || needs.selection.outputs.mysql_source_grant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -2374,6 +2418,7 @@ jobs:
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-inference-install'
 
       - name: Verify MySQL System startup, Gateway access logging and tenant login
+        if: needs.selection.outputs.mysql_system_install == 'true'
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-system-install'
 
       - name: Run MySQL System IAM foundation and concurrent tenant administrator gate
@@ -2386,6 +2431,7 @@ jobs:
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-system-request'
 
       - name: Verify MySQL source Grant pairing, direct write denial and audit rollback
+        if: needs.selection.outputs.mysql_source_grant == 'true'
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-source-grant-boundary'
 
       - name: Run MySQL Meta claim and task summary gate
