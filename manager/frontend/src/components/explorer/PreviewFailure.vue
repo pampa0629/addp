@@ -17,6 +17,8 @@ const failureKind = computed(() => {
   const status = props.failure?.status
   if (status === 409 && props.failure.code === 'preview_source_refresh_required') return 'sourceRefresh'
   if (status === 503 && props.failure.code === 'preview_source_unavailable') return 'sourceUnavailable'
+  if (status === 422 && props.failure.code === 'preview_sdx_dataset_unsupported') return 'sdxDatasetUnsupported'
+  if (status === 422 && props.failure.code === 'preview_sdx_read_only_required') return 'sdxReadOnlyRequired'
   if (status === 422 && props.failure.code === 'preview_text_encoding_invalid') return 'textEncoding'
   if (status === 404) return 'inaccessible'
   if (status === 403) {

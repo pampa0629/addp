@@ -856,7 +856,7 @@ func TestBuildProviderRequestBlocksSDXDatasetWithoutBlockingOrdinaryTables(t *te
 		t.Fatalf("ordinary table did not keep its native Provider: %v, %v", ordinary, err)
 	}
 	locator.Path[0] = "sdx"
-	if dataset, err := resolver.buildProviderRequest(req); !errors.Is(err, ErrPreviewSourceUnavailable) || dataset != nil {
+	if dataset, err := resolver.buildProviderRequest(req); !errors.Is(err, ErrPreviewSDXDatasetUnsupported) || dataset != nil {
 		t.Fatalf("SDK dataset must be blocked before resolving a source reader: %v, %v", dataset, err)
 	}
 }

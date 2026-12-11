@@ -43,6 +43,12 @@ other = "获取数据库连接超时"
 [manager.error.preview_sql_execution_timeout]
 other = "数据库 SQL 执行超时"
 
+[manager.error.preview_sdx_dataset_unsupported]
+other = "当前不支持预览此 SDX 数据集"
+
+[manager.error.preview_sdx_read_only_required]
+other = "SDX 网络预览需要只读源连接"
+
 [manager.error.preview_source_unavailable]
 other = "暂时无法核验源文件版本，已暂停预览，请稍后重试"
 

@@ -431,6 +431,8 @@ ReadSet 先于 OutputLineage，均取同一 PreparedQuery。Develop、Service、
 | MySQL | 同一只读 repeatable-read 事务校验输出保护，使用单一流式结果集，每批执行计划的 finalizer，保留 decimal／bigint 精度、SQL NULL 和原始字节。取消、失败、提前关闭均回收结果集、事务及连接；无事务内来源证明时不声明会话证据。 |
 | MongoDB | 限 find／aggregate，允许 `$project/$unwind/$group/$unionWith` 整形，任一层 `$out/$merge` 拒绝。[字段血缘](#读取集合与输出血缘)独立判定。 |
 
+PostgreSQL 查询游标与 GaussDB 受控表分页的 `FETCH` 按当前游标获取结果描述。物理连接可跨会话复用，前一个游标的列数、类型和结果格式不参与当前读取。字段探测和分批读取遵守同一规则。
+
 **SQL 值。** 按实际结果列的 Provider 类型解码。bytes（含 BYTEA、别名或表达式）用独立 []byte，区分 NULL、空及非 UTF-8，JSON 用 Base64。文本、精确 numeric／JSON 保留原文本；达梦沿共享扫描器读取原生类型与精度。
 
 **空间值。** MySQL 用原生 SRID＋WKB，PostGIS 依已证扩展 OID 解码 EWKB。保留原坐标、维度与逐值 SRID，不猜类型或重放；快照复制字节。保护后 `QueryRowsForJSON` 投影 `{wkt: string, srid: integer}`，保留精度、EMPTY、SRID 0、null 和脱敏字符串；表预览用 RowsForJSON。

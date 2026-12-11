@@ -752,7 +752,7 @@ func (r *PreviewResolver) buildProviderRequest(req *PreviewResolverRequest) (*Pr
 	// Opening a dataset with the SDX SDK can perform source DDL. Keep
 	// private geometry out of the native PostgreSQL preview path as well.
 	if instanceprovider.IsSuperMapSDXPostgreSQLTable(req.Engine, schema, table) {
-		return nil, ErrPreviewSourceUnavailable
+		return nil, ErrPreviewSDXDatasetUnsupported
 	}
 	plug, err := plugin.Get(req.Engine.EngineType)
 	if err != nil {
