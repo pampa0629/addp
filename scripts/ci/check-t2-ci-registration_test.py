@@ -887,6 +887,8 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("system_backend", "--module system", "system-cleanup-postgres"),
             ("rustfs_inputs", "--module common --t2-gate common-rustfs", "common-rustfs"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
+            ("redis_native_keys", "--module common --t2-gate common-redis --t2-execution-inputs", "common-redis"),
+            ("redis_core_cache", "--module common --t2-gate common-redis-core --t2-execution-inputs", "common-redis-core"),
             ("monitor_redis_source", "--module monitor --t2-gate monitor-redis-source --t2-execution-inputs", "monitor-redis-source"),
             ("kafka", "--module common --t2-gate common-apache-kafka --t2-execution-inputs --runtime-engine-messages kafka", "common-apache-kafka"),
             ("oracle_decimal", "--module common --t2-gate common-oracle-decimal --t2-execution-inputs --runtime-engine-messages oracle", "common-oracle-decimal"),
@@ -925,10 +927,24 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         self.assertNotIn("needs.selection.outputs.transfer", jobs["common-apache-kafka"])
         self.assertIn("\n    if: needs.selection.outputs.gaussdb_provider == 'true'\n", jobs["common-gaussdb"])
         for output, job in (("elasticsearch", "common-elasticsearch"), ("hdfs", "common-hdfs"),
-                            ("monitor_redis_source", "monitor-redis-source")):
+                            ("monitor_redis_source", "monitor-redis-source"),
+                            ("redis_native_keys", "common-redis"), ("redis_core_cache", "common-redis-core")):
             self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[job])
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
+        mysql_job = jobs["common-mysql-data-protection"]
+        mysql_condition = next(line for line in mysql_job.splitlines() if line.startswith("    if: "))
+        for output, case in (("mysql_system_install", "platform-system-install"),
+                             ("mysql_source_grant", "platform-source-grant-boundary")):
+            with self.subTest(case=case):
+                step = next(step for step in steps if f"\n        id: {output}\n" in step)
+                self.assertIn(f"--t2-gate common-mysql-data-protection --t2-case {case} --t2-execution-inputs", step)
+                self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
+                self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
+                self.assertIn(f"|| needs.selection.outputs.{output} == 'true'", mysql_condition)
+                self.assertIn(f"\n        if: needs.selection.outputs.{output} == 'true'\n"
+                              f"        run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test {case}'\n",
+                              mysql_job)
 
 
 class CommonPostgresExecutionSelectionTest(unittest.TestCase):

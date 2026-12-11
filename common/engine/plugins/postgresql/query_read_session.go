@@ -10,6 +10,7 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	commonquery "github.com/addp/common/query"
+	"github.com/jackc/pgx/v5"
 )
 
 var _ plugin.QueryReadSessionProvider = (*PostgreSQLPlugin)(nil)
@@ -128,7 +129,7 @@ func (p *PostgreSQLPlugin) openQueryReadSession(ctx context.Context, prepared pl
 	if authorize == nil {
 		readSet = p.observeSessionReadSet(ctx, tx, request)
 	}
-	rows, err := tx.QueryContext(ctx, "FETCH FORWARD 0 FROM "+cursor)
+	rows, err := p.queryCursor(ctx, tx, "FETCH FORWARD 0 FROM "+cursor)
 	if err != nil {
 		_ = tx.Rollback()
 		_ = db.Close()
@@ -153,6 +154,18 @@ func (p *PostgreSQLPlugin) openQueryReadSession(ctx context.Context, prepared pl
 		return nil, err
 	}
 	return &postgresQueryReadSession{db: db, tx: tx, cursor: cursor, readSet: readSet, columns: columns, fields: fields, binding: binding, provider: p}, nil
+}
+
+// A FETCH statement gets its shape from the current cursor. Drivers that cache
+// statement descriptions must ask for the current result formats on every FETCH.
+func (p *PostgreSQLPlugin) queryCursor(ctx context.Context, tx *sql.Tx, query string) (*sql.Rows, error) {
+	if p.identity == nil {
+		return tx.QueryContext(ctx, query, pgx.QueryExecModeDescribeExec)
+	}
+	if queryCursor := p.identity.QueryCursor; queryCursor != nil {
+		return queryCursor(ctx, tx, query)
+	}
+	return tx.QueryContext(ctx, query)
 }
 
 // Called after the ordinary table proof locks the same relation used by the
@@ -215,7 +228,7 @@ func (s *postgresQueryReadSession) ReadBatch(ctx context.Context, limit int) (*p
 	if limit <= 0 {
 		return nil, fmt.Errorf("PostgreSQL query read batch limit must be positive")
 	}
-	rows, err := s.tx.QueryContext(ctx, fmt.Sprintf("FETCH FORWARD %d FROM %s", limit, s.cursor))
+	rows, err := s.provider.queryCursor(ctx, s.tx, fmt.Sprintf("FETCH FORWARD %d FROM %s", limit, s.cursor))
 	if err != nil {
 		_ = s.abort()
 		if ctx.Err() != nil {
