@@ -6,6 +6,23 @@ export ADDP_REDIS_T2_PROJECT="addp-redis-t2-${PPID}-$$"
 export BUSINESS_REDIS_ADMIN_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
 export BUSINESS_REDIS_READER_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
 compose() { docker compose --profile redis-core-source --profile redis-observation --profile redis-cutover --profile valkey-core -p "$ADDP_REDIS_T2_PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.redis-t2.yml" "$@"; }
+if [[ "${1:-}" == --prepare-core-images ]]; then
+    services=(redis-cutover valkey)
+    if [[ "${2:-}" != --cutover-only ]]; then
+        services+=(redis-infra redis-core-source)
+    fi
+    compose pull --policy missing "${services[@]}"
+    exit 0
+fi
+
+up() {
+    if [[ "${ADDP_REDIS_CORE_IMAGES_READY:-0}" == 1 ]]; then
+        compose up --pull never "$@"
+    else
+        compose up "$@"
+    fi
+}
+
 cleanup() {
     local status=$?
     trap - EXIT INT TERM
@@ -29,7 +46,7 @@ if [[ "${1:-}" == --valkey || "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
 fi
 if [[ "${1:-}" == --cutover ]]; then
   shift
-  compose up -d --wait --wait-timeout 120 redis-cutover valkey
+  up -d --wait --wait-timeout 120 redis-cutover valkey
   export ADDP_REDIS_CUTOVER_SOURCE_ID="$(compose ps -q redis-cutover)"
   export ADDP_REDIS_CUTOVER_TARGET_ID="$(compose ps -q valkey)"
   export ADDP_REDIS_CUTOVER_SOURCE_ENDPOINT="$(compose port redis-cutover 6379)"
@@ -37,12 +54,12 @@ if [[ "${1:-}" == --cutover ]]; then
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 elif [[ "${1:-}" == --valkey ]]; then
   shift
-  compose up -d --wait --wait-timeout 120 valkey
+  up -d --wait --wait-timeout 120 valkey
   compose exec -T valkey sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" valkey-cli --raw info server' | tr -d '\r' | grep -Fx 'valkey_version:8.1.9'
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port valkey 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 elif [[ "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
-  compose up -d --wait --wait-timeout 120 redis-infra
+  up -d --wait --wait-timeout 120 redis-infra
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port redis-infra 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 else
@@ -54,7 +71,7 @@ else
   export ADDP_REDIS_T2_ENDPOINT="$(compose port redis 6379)"
 fi
 if [[ "${ADDP_REDIS_CORE_SOURCE_T2:-0}" == 1 ]]; then
-  compose up -d redis-core-source
+  up -d redis-core-source
   ADDP_REDIS_CORE_SOURCE_ID=$(compose ps -q redis-core-source)
   export ADDP_REDIS_CORE_SOURCE_ID
   (cd "$ROOT_DIR" && python3 -m scripts.test.redis-core-http-online_test --real-source-pg)
