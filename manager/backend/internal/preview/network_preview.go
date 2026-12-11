@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
@@ -12,6 +13,11 @@ import (
 	supermap "github.com/addp/common/engine/plugins/supermap_workflow"
 	"github.com/addp/common/jsonmap"
 	"github.com/addp/manager/internal/models"
+)
+
+var (
+	ErrPreviewSDXDatasetUnsupported = errors.New("SDX dataset does not support preview")
+	ErrPreviewSDXReadOnlyRequired   = errors.New("SDX network preview requires a read-only source connection")
 )
 
 // The user selects a presentation, never a physical table. Only the
@@ -63,6 +69,9 @@ func (r *PreviewResolver) PreviewNetwork(ctx context.Context, q *PreviewResolver
 	}
 	ctx = plugin.WithPoolEngineVersion(ctx, q.Engine.ID, q.Engine.Version)
 	session, info, err := network.OpenNetworkPart(ctx, plugin.ConnectionInfo(q.Engine.ConnectionInfo), root, part, (page-1)*size)
+	if errors.Is(err, supermap.ErrReadOnlyWorkspaceRequired) {
+		return nil, ErrPreviewSDXReadOnlyRequired
+	}
 	if err != nil {
 		return nil, ErrPreviewSourceUnavailable
 	}

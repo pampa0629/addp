@@ -29,6 +29,9 @@ const (
 	operatorTableWriteAbort   = "table.write_abort"
 )
 
+// ErrReadOnlyWorkspaceRequired indicates that the source login fails the SDK read preflight.
+var ErrReadOnlyWorkspaceRequired = errors.New("network requires a read-only workspace login")
+
 func RequiredTableReadOperators() []string {
 	return []string{operatorTableReadOpen, operatorTableReadBatch, operatorTableReadClose}
 }
@@ -390,8 +393,11 @@ func (p *SDXPostgreSQLTableProvider) OpenNetworkPart(ctx context.Context, conn p
 	if err != nil {
 		return nil, nil, err
 	}
-	if !source.ReadOnly || source.Name == "" {
-		return nil, nil, fmt.Errorf("network requires a read-only workspace login")
+	if source.Name == "" {
+		return nil, nil, fmt.Errorf("network registration no longer matches the resolved source")
+	}
+	if !source.ReadOnly {
+		return nil, nil, ErrReadOnlyWorkspaceRequired
 	}
 	params, err := p.tableParams(conn, path)
 	if err != nil {

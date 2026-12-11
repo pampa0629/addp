@@ -345,6 +345,12 @@ other = "Timed out acquiring a database connection."
 [manager.error.preview_sql_execution_timeout]
 other = "The database SQL execution timed out."
 
+[manager.error.preview_sdx_dataset_unsupported]
+other = "Preview is unavailable for this SDX dataset"
+
+[manager.error.preview_sdx_read_only_required]
+other = "SDX network preview requires a read-only source connection"
+
 [manager.error.preview_source_unavailable]
 other = "The source version cannot be verified. Preview is paused; please retry later."
 
