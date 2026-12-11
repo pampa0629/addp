@@ -349,7 +349,7 @@ other = "The database SQL execution timed out."
 other = "Preview is unavailable for this SDX dataset"
 
 [manager.error.preview_sdx_read_only_required]
-other = "SDX network preview requires a read-only source connection"
+other = "SDX preview requires a read-only source connection"
 
 [manager.error.preview_source_unavailable]
 other = "The source version cannot be verified. Preview is paused; please retry later."

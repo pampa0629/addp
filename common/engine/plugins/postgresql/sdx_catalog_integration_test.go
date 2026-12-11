@@ -19,7 +19,7 @@ import (
 	supermap "github.com/addp/common/engine/plugins/supermap_workflow"
 )
 
-func TestIntegrationPostgresCatalogPreciseReadOnlySDXNetwork(t *testing.T) {
+func TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets(t *testing.T) {
 	db, pg, info := postgresql.OpenPostgresPrepareIntegration(t, false)
 	defer db.Close()
 	ctx := t.Context()
@@ -127,6 +127,15 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
  UPDATE sdx.smregister SET smdatasetname='NetworkItem' WHERE smdatasetid=1;
  CREATE SEQUENCE sdx.sm_seq_fieldinfo;
  GRANT SELECT ON SEQUENCE sdx.sm_seq_fieldinfo TO "` + role + `"`)
+	type vectorRegistration struct {
+		name, registration string
+		id, datasetType    int
+	}
+	vectors := []vectorRegistration{
+		{"farmland", "Farmland", 7, 5},
+		{"survey_points", "Survey_Points", 9, 1},
+		{"roads", "Roads", 10, 3},
+	}
 	var opens atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -134,15 +143,35 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 			fmt.Fprint(w, `{"status":"success"}`)
 			return
 		}
+		if r.URL.Path != "/api/operators/table.preview_open/invoke" {
+			t.Errorf("SDK preview used unexpected operation %s", r.URL.Path)
+		}
 		var req struct {
 			Params struct {
 				Table   string
 				Network map[string]any
+				Vector  map[string]any
 			}
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Params.Table != "NetworkItem" || req.Params.Network["child_table"] != "Vertices" || req.Params.Network["part"] != "nodes" ||
-			req.Params.Network["offset"] != float64(20) {
-			t.Error("missing live registration")
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		switch req.Params.Table {
+		case "NetworkItem":
+			if req.Params.Network["child_table"] != "Vertices" || req.Params.Network["part"] != "nodes" || req.Params.Network["offset"] != float64(20) || req.Params.Vector != nil {
+				t.Error("missing live network registration")
+			}
+		default:
+			i := slices.IndexFunc(vectors, func(v vectorRegistration) bool { return v.registration == req.Params.Table })
+			if i < 0 {
+				t.Error("unexpected SDK dataset")
+				break
+			}
+			v := vectors[i]
+			if req.Params.Vector["dataset_id"] != float64(v.id) || req.Params.Vector["dataset_type"] != float64(v.datasetType) ||
+				req.Params.Vector["table"] != v.registration || req.Params.Vector["offset"] != float64(10) || req.Params.Network != nil {
+				t.Errorf("missing live vector registration for %s", v.name)
+			}
 		}
 		opens.Add(1)
 		fmt.Fprint(w, `{"status":"success","session_id":"network-test","fields":[{"name":"shape","type":"geometry"}],"spatial":{"primary_geometry_column":"shape"}}`)
@@ -154,7 +183,7 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, _, err := reader.OpenNetworkPart(ctx, info, main, "nodes", 20)
+	session, _, err := reader.OpenPreview(ctx, info, main, "nodes", 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,12 +192,15 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 	}
 	refuse := func(target plugin.EngineCatalogPath, part string) {
 		t.Helper()
-		if _, _, err := reader.OpenNetworkPart(ctx, info, target, part, 0); err == nil || opens.Load() != 1 {
+		if _, _, err := reader.OpenPreview(ctx, info, target, part, 0); err == nil || opens.Load() != 1 {
 			t.Fatalf("unexpected SDK open for %s %s", target.StringPath(), part)
 		}
 	}
 	refuse(child, "nodes")
 	refuse(main, "vertices")
+	refuse(main, "")
+	refuse(child, "")
+	refuse(plugin.TabularItemPath(id, "schema", "sdx", "Vertices"), "")
 	change(`GRANT CREATE ON SCHEMA sdx TO "` + role + `"`)
 	refuse(main, "edges")
 	change(`REVOKE CREATE ON SCHEMA sdx FROM "` + role + `"; GRANT UPDATE ON sdx.vertices TO "` + role + `"`)
@@ -200,6 +232,31 @@ GRANT SELECT ON sdx.smregister,sdx.smfieldinfo,sdx.smdatasourceinfo,sdx.roadgrap
 	check(main, false, false)
 	change(`DELETE FROM sdx.smregister WHERE smdatasetid=6`)
 	check(main, true, true)
+	change(`CREATE TABLE sdx.farmland(id integer);
+		INSERT INTO sdx.smregister VALUES(7,0,5,'Farmland','Farmland');
+		GRANT SELECT ON sdx.farmland TO "` + role + `"`)
+	vector := plugin.TabularItemPath(id, "schema", "sdx", "farmland")
+	refuse(vector, "edges")
+	change(`INSERT INTO sdx.smregister VALUES(8,0,1,'FARMLAND','Ambiguous')`)
+	refuse(vector, "")
+	change(`DELETE FROM sdx.smregister WHERE smdatasetid=8`)
+	change(`CREATE TABLE sdx.farmland_child() INHERITS (sdx.farmland)`)
+	refuse(vector, "")
+	change(`DROP TABLE sdx.farmland_child`)
+	change(`CREATE TABLE sdx.survey_points(id integer);
+		CREATE TABLE sdx.roads(id integer);
+		INSERT INTO sdx.smregister VALUES(9,0,1,'Survey_Points','Survey_Points'),(10,0,3,'Roads','Roads');
+		GRANT SELECT ON sdx.survey_points,sdx.roads TO "` + role + `"`)
+	for i, v := range vectors {
+		path := plugin.TabularItemPath(id, "schema", "sdx", v.name)
+		session, facts, err := reader.OpenPreview(ctx, info, path, "", 10)
+		if err != nil || len(facts.Fields) != 1 || opens.Load() != int32(i+2) {
+			t.Fatalf("open registered independent SDX vector %s: %v", v.name, err)
+		}
+		if err := session.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := db.ExecContext(ctx, `REVOKE SELECT ON sdx.smregister FROM "`+role+`"`); err != nil {
 		t.Fatal(err)
 	}
