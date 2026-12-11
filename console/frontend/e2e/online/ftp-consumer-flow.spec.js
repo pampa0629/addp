@@ -388,7 +388,10 @@ test('FTP account root, scoped rescan, shared previews and byte-exact downloads 
     const submitted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/meta/scan/run/manual' && response.request().method() === 'POST')
     await dialog.getByRole('button', { name: /^(确认并开始扫描|Confirm and start scan)$/i }).click()
     const response = await submitted
-    expect(response.request().postDataJSON().catalog_paths).toEqual([scanScope])
+    const scanType = expected.source_engine_type === 'minio' ? 'bucket' : 'directory'
+    const scanPayload = response.request().postDataJSON()
+    expect(scanPayload.targets).toEqual([`addp://engine/${expected.engine_id}/path/${scanScope}?type=${scanType}`])
+    expect(scanPayload).not.toHaveProperty('catalog_paths')
     const scan = await json(response, 'FTP UI scan')
     await expect.poll(async () => {
       const execution = await json(await api.get(`/api/v1/meta/executions/${encodeURIComponent(scan.execution_id)}`), 'FTP UI execution')

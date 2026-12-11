@@ -33,7 +33,7 @@ test('HDFS 扫描、四个文件预览及正式 Spark 结果通过 Console 收�
     ])
     expect(scanResponse.request().postDataJSON()).toEqual({
       engine_id: expected.engine_id, scan_depth: 'basic', force: true,
-      trigger_type: 'manual', source: 'meta', catalog_paths: ['samples']
+      trigger_type: 'manual', source: 'meta', targets: [`addp://engine/${expected.engine_id}/path/samples?type=directory`]
     })
     const scan = await json(scanResponse, 'Meta UI scan')
     await expect.poll(async () => {
