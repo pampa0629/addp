@@ -64,6 +64,9 @@ other = "No real data is available in the current business database for a sample
 [develop.query.sample_query_resource_empty]
 other = "The selected data item contains no real data for a query template."
 
+[develop.query.sample_query_table_unavailable]
+other = "The selected table is not visible to the current query connection. Check the table name and the source connection account's read permissions."
+
 [develop.query.template_resource_invalid]
 other = "The selected resource is not a queryable data item for the current engine."
 
