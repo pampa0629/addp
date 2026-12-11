@@ -92,6 +92,44 @@ class SelectModuleGateTest(unittest.TestCase):
             MODULE.select_module(self.repository, "other", environment),
         )
 
+    def test_owner_go_runners_use_go_inputs_and_consumed_fixtures(self) -> None:
+        owners = ("system", "develop", "transfer")
+        for owner in owners:
+            self.commit(f"{owner}/backend/go.mod", f"module example.com/{owner}\n")
+        locale = "system/frontend/src/i18n/en.json"
+        messages = {"system": {"iam": {"roles": {"actions": {"read": "Read"}, "resources": {}}}}}
+        self.commit(locale, json.dumps(messages))
+
+        def selected(environment):
+            output = self.repository / "go-output"
+            output.write_text("")
+            MODULE.select_owner_go_runners(self.repository, environment | {"GITHUB_OUTPUT": str(output)})
+            return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+
+        cases = (
+            ("system/CLAUDE.md", "updated owner notes\n", set()),
+            ("develop/frontend/e2e/query-workbench.spec.mjs", "frontend only\n", set()),
+            ("system/frontend/src/components/engines/EngineFilterBar.vue", "<template/>\n", set()),
+            (locale, json.dumps(messages | {"engineFilter": "Filter by name"}), set()),
+            (locale, json.dumps({"system": {"iam": {"roles": {"actions": {}, "resources": {}}}}}), {"system"}),
+            (locale, "{", {"system"}),
+            ("system/backend/internal/iam/role.go", "package iam\n", {"system"}),
+            ("console/frontend/e2e/online/execution-navigation-local-support.mjs", "navigation\n", {"develop"}),
+            ("scripts/test/transfer-relational-sql-etl-online.py", "fixture\n", {"transfer"}),
+            ("common/authorization/registry.go", "package authorization\n", set(owners)),
+        )
+        for path, content, expected in cases:
+            with self.subTest(path=path):
+                self.base = subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+                event = self.commit(path, content)
+                self.assertEqual(expected, selected(event))
+                self.assertEqual(expected, selected(event | {
+                    "ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base,
+                }))
+        self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "schedule"}))
+        self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "workflow_dispatch"}))
+
     def test_release_schedule_base_uses_latest_successful_first_parent(self) -> None:
         covered = self.commit("sample/backend/checked.go")["ADDP_CI_HEAD"]
         failed = self.commit("sample/backend/failed.go")["ADDP_CI_HEAD"]
@@ -617,6 +655,9 @@ class SelectModuleGateTest(unittest.TestCase):
         shell = textwrap.dedent(step.split("        run: |\n", 1)[1])
         selector = SCRIPT.with_name("select-gate-by-paths.sh")
         self.commit("scripts/ci/select-gate-by-paths.sh", selector.read_text())
+        self.commit("scripts/ci/select-module-gate.py", SCRIPT.read_text())
+        for owner in ("system", "develop", "transfer"):
+            self.commit(f"{owner}/backend/go.mod", f"module example.com/{owner}\n")
         keys = {"system", "develop", "transfer", "connect"}
         go_jobs = keys - {"connect"}
         cases = (
@@ -630,8 +671,8 @@ class SelectModuleGateTest(unittest.TestCase):
             ("develop/backend/internal/service/workflow.go", {"develop"}),
             ("transfer/backend/internal/capture/postgres_resume_offset.go", {"transfer", "connect"}),
             ("common/client/system_cdc_source.go", keys),
-            ("transfer/connect/Dockerfile", {"transfer", "connect"}),
-            ("transfer/connect/control/io/addp/cdc/ConnectManagementAccess.java", {"transfer", "connect"}),
+            ("transfer/connect/Dockerfile", {"connect"}),
+            ("transfer/connect/control/io/addp/cdc/ConnectManagementAccess.java", {"connect"}),
             ("scripts/prod/connect-access.py", {"connect"}),
             ("scripts/test/transfer-connect-management-gate.sh", {"connect"}),
         )
@@ -656,7 +697,8 @@ class SelectModuleGateTest(unittest.TestCase):
 
             for relative_path, expected in cases:
                 event = self.push(relative_path)
-                event |= {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"]}
+                event |= {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
+                          "GITHUB_REF": "refs/pull/1/head"}
                 with self.subTest(path=relative_path):
                     result = select(event)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -695,7 +737,8 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
                              {key: "true" for key in keys})
 
-            result = select(release_change | {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": "missing-base"})
+            result = select(release_change | {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": "missing-base",
+                                             "GITHUB_REF": "refs/pull/1/head"})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing-base", result.stderr)
             self.assertFalse(output.exists())
