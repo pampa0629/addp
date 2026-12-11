@@ -487,6 +487,9 @@ func TestIntegrationPostgresSchemaChangeStopWinsWorkerFinishRace(t *testing.T) {
 		SourceIdentity: "source", SourceConnectionFingerprint: fmt.Sprintf("%064d", task.ID), SourceEngineID: 1,
 		SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders", SourceSpatialInfo: models.JSONMap{},
 		Status: models.CaptureStatusRunning, ResourceVersion: 1, SchemaRevision: 1,
+		SourceRecovery: models.JSONMap{}, SourceTransactions: models.JSONMap{},
+		PostgreSQLObservation: models.JSONMap{}, DelayObservation: models.JSONMap{},
+		BufferObservation: models.JSONMap{}, HealthObservation: models.JSONMap{},
 	}
 	if err := db.Create(&resource).Error; err != nil {
 		t.Fatal(err)
@@ -650,6 +653,9 @@ func seedPendingSchemaChangeRuntime(t *testing.T, db *gorm.DB, tenantID uint, no
 		SourceIdentity: "source", SourceConnectionFingerprint: fmt.Sprintf("%064d", task.ID), SourceEngineID: 1,
 		SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders", SourceSpatialInfo: models.JSONMap{},
 		Status: models.CaptureStatusRunning, ResourceVersion: 1, SchemaRevision: 1,
+		SourceRecovery: models.JSONMap{}, SourceTransactions: models.JSONMap{},
+		PostgreSQLObservation: models.JSONMap{}, DelayObservation: models.JSONMap{},
+		BufferObservation: models.JSONMap{}, HealthObservation: models.JSONMap{},
 	}
 	if err := db.Create(&resource).Error; err != nil {
 		t.Fatal(err)
