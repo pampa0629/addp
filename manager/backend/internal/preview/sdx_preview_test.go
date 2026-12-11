@@ -56,20 +56,41 @@ func TestNetworkPreviewRequiresMatchingWholeItemBeforeRuntime(t *testing.T) {
 		return client.ErrManagerPreviewReadDenied
 	}
 	fact.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: root}
-	if _, err := r.PreviewNetwork(t.Context(), req, nil, "nodes", deny); !errors.Is(err, ErrPreviewRequiresScannedMeta) || calls != 0 {
+	if _, err := r.PreviewSDX(t.Context(), req, nil, "nodes", deny); !errors.Is(err, ErrPreviewRequiresScannedMeta) || calls != 0 {
 		t.Fatalf("single grant used: %v", err)
 	}
 	fact.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "whole", Scope: &authorizationfacts.ScopeBoundary{Format: datatype.NativeDatasetScope, RuleVersion: 1, Root: root}}
-	if _, err := r.PreviewNetwork(t.Context(), req, nil, "roads_node", deny); err == nil || calls != 0 {
+	if _, err := r.PreviewSDX(t.Context(), req, nil, "roads_node", deny); err == nil || calls != 0 {
 		t.Fatal("physical child accepted")
 	}
 	for _, part := range []string{"", "edges", "nodes"} {
-		if _, err := r.PreviewNetwork(t.Context(), req, nil, part, deny); !errors.Is(err, client.ErrManagerPreviewReadDenied) {
+		if _, err := r.PreviewSDX(t.Context(), req, nil, part, deny); !errors.Is(err, client.ErrManagerPreviewReadDenied) {
 			t.Fatalf("denial must precede SDK resolution: %v", err)
 		}
 	}
 	if calls != 3 {
 		t.Fatalf("authorization calls %d", calls)
+	}
+
+	// A scanned single table requires its own precise binding. Neither the
+	// whole dataset fact nor a client-supplied network part may be used.
+	item.Attributes = map[string]any{"storage": map[string]any{"schema_name": "sdx"}}
+	if _, err := r.PreviewSDX(t.Context(), req, nil, "", deny); !errors.Is(err, ErrPreviewRequiresScannedMeta) || calls != 3 {
+		t.Fatalf("whole dataset grant used for independent preview: %v", err)
+	}
+	fact.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: root}
+	if _, err := r.PreviewSDX(t.Context(), req, nil, "nodes", deny); err == nil || calls != 3 {
+		t.Fatal("single table accepted network part")
+	}
+	denySingle := func(_ context.Context, b []authorizationfacts.Binding) error {
+		calls++
+		if len(b) != 1 || b[0].Scope != nil || b[0].NativeTarget.StringPath() != root.StringPath() || b[0].ItemFingerprint != item.Fingerprint {
+			t.Fatal("expected exact single-table binding")
+		}
+		return client.ErrManagerPreviewReadDenied
+	}
+	if _, err := r.PreviewSDX(t.Context(), req, nil, "", denySingle); !errors.Is(err, client.ErrManagerPreviewReadDenied) || calls != 4 {
+		t.Fatalf("single-table denial must precede SDK resolution: %v", err)
 	}
 }
 
@@ -99,7 +120,7 @@ func TestNetworkPreviewRechecksBeforeCursorAndReleases(t *testing.T) {
 				}
 				return nil
 			}
-			got, err := new(PreviewResolver).networkPage(t.Context(), q, "nodes", session, info)
+			got, err := new(PreviewResolver).sdxPage(t.Context(), q, "nodes", session, info)
 			if session.closed != 1 {
 				t.Fatal("session leaked")
 			}

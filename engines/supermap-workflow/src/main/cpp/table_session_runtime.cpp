@@ -599,6 +599,7 @@ struct ReadSession {
   Json spatial;
   std::string geometry_field;
   std::int64_t offset = 0;
+  bool deferred_query = false;
 };
 
 struct WriteSession {
@@ -629,8 +630,8 @@ class TableSessionRuntime::Impl final {
     if (operator_id == "table.delete") {
       return delete_table(params);
     }
-    if (operator_id == "table.read_open") {
-      return read_open(params);
+    if (operator_id == "table.read_open" || operator_id == "table.preview_open") {
+      return read_open(params, operator_id == "table.preview_open");
     }
     if (operator_id == "table.read_batch") {
       return read_batch(params);
@@ -691,9 +692,16 @@ class TableSessionRuntime::Impl final {
     }
   }
 
-  Json read_open(const Json& params) {
+  Json read_open(const Json& params, bool preview) {
     require_protocol(params);
     const TableConnection connection = parse_connection(params);
+    const bool vector_preview = params.contains("vector");
+    const bool network_preview = params.contains("network");
+    const auto filter = optional_string(params, "query");
+    if (preview != (vector_preview || network_preview) || (vector_preview && network_preview) ||
+        (preview && !filter.empty())) {
+      throw std::invalid_argument("invalid SuperMap preview query");
+    }
     ReadSession session;
     session.opened = open_table(connection, true);
     // A network's node dataset is itself a Point, even when opened by name.
@@ -701,11 +709,22 @@ class TableSessionRuntime::Impl final {
     if (parent && parent->GetType() == UGC::UGDataset::Network) {
       throw std::invalid_argument("network nodes cannot be read as an independent table");
     }
-    if (params.contains("network")) {
+    if (vector_preview) {
+      const auto& expected = required_object(params, "vector");
+      const auto& dataset = session.opened.dataset->dataset;
+      const auto type = dataset->GetType();
+      if (parent || (type != UGC::UGDataset::Point && type != UGC::UGDataset::Line && type != UGC::UGDataset::Region) ||
+          type != required_positive_int(expected, "dataset_type") || dataset->GetID() != required_positive_int(expected, "dataset_id") ||
+          to_utf8(dataset->GetTableName()) != required_string(expected, "table")) {
+        throw std::invalid_argument("independent vector dataset mismatch");
+      }
+      session.offset = optional_int(expected, "offset");
+    }
+    if (network_preview) {
       const auto& expected = required_object(params, "network");
       const auto part = required_string(expected, "part");
       const auto& main = session.opened.dataset->dataset;
-      if ((part != "edges" && part != "nodes") || !optional_string(params, "query").empty() ||
+      if ((part != "edges" && part != "nodes") ||
           main->GetType() != UGC::UGDataset::Network || main->GetID() != required_positive_int(expected, "main_id") ||
           to_utf8(main->GetTableName()) != required_string(expected, "main_table")) {
         throw std::invalid_argument("network dataset mismatch");
@@ -718,14 +737,15 @@ class TableSessionRuntime::Impl final {
         throw std::invalid_argument("network child mismatch");
       }
       session.offset = optional_int(expected, "offset");
-      if (session.offset < 0) {
-        throw std::invalid_argument("invalid network page offset");
-      }
       session.network = main;
       if (part == "nodes") {
         session.opened.dataset->dataset = child;
       }
     }
+    if (session.offset < 0) {
+      throw std::invalid_argument("invalid SuperMap preview page offset");
+    }
+    session.deferred_query = preview;
     if (!session.opened.dataset->dataset->GetFieldInfos(session.fields)) {
       throw std::runtime_error("failed to read SuperMap fields; " + last_error_detail());
     }
@@ -786,14 +806,14 @@ class TableSessionRuntime::Impl final {
       }
     }
 
-    if (!session.network) {
-      open_cursor(session, optional_string(params, "query"));
+    if (!session.deferred_query) {
+      open_cursor(session, filter);
     }
 
     const std::string session_id = next_session_id("read");
     const Json fields = session.exported_fields;
     const Json spatial = session.spatial;
-    const Json row_count = session.network ? Json(nullptr) : Json(session.recordset == nullptr ? 0 : session.recordset->GetRecordCount());
+    const Json row_count = session.deferred_query ? Json(nullptr) : Json(session.recordset == nullptr ? 0 : session.recordset->GetRecordCount());
     read_sessions_.emplace(session_id, std::move(session));
     return {
         {"session_id", session_id},
@@ -809,15 +829,14 @@ class TableSessionRuntime::Impl final {
     const std::string session_id = required_string(params, "session_id");
     const int limit = required_positive_int(params, "limit");
     ReadSession& session = require_read_session(session_id);
-    if (session.network && !session.recordset) {
+    if (session.deferred_query) {
       open_cursor(session, "");
+      session.deferred_query = false;
       if (session.recordset && session.offset > 0) {
         if (session.offset >= session.recordset->GetRecordCount()) {
-          return {{"batch", {{"fields", session.exported_fields}, {"spatial", session.spatial},
-                             {"rows", Json::array()}, {"offset", session.offset}}}};
-        }
-        if (!session.recordset->Move(static_cast<int>(session.offset))) {
-          throw std::runtime_error("failed to position network recordset");
+          session.recordset = nullptr;
+        } else if (!session.recordset->Move(static_cast<int>(session.offset))) {
+          throw std::runtime_error("failed to position SuperMap preview recordset");
         }
       }
     }

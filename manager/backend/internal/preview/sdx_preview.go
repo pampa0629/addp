@@ -17,27 +17,41 @@ import (
 
 var (
 	ErrPreviewSDXDatasetUnsupported = errors.New("SDX dataset does not support preview")
-	ErrPreviewSDXReadOnlyRequired   = errors.New("SDX network preview requires a read-only source connection")
+	ErrPreviewSDXReadOnlyRequired   = errors.New("SDX preview requires a read-only source connection")
 )
 
-// The user selects a presentation, never a physical table. Only the
-// tenant-bound primary item can supply the current read boundary.
-func (q *PreviewResolverRequest) IsNativeDataset() bool {
-	return q.MetaItem != nil && q.Engine != nil && q.Engine.EngineType == "postgresql" && q.ItemType == "table" &&
-		jsonmap.String(q.MetaItem.Attributes, "type_info.table.native", "scope_format") == datatype.NativeDatasetScope
+func (q *PreviewResolverRequest) UsesSDXPreview() bool {
+	return q.Engine != nil && q.Engine.EngineType == "postgresql" && q.ItemType == "table" &&
+		(q.isSDXNetwork() || (q.Locator != nil && len(q.Locator.Path) == 2 &&
+			instanceprovider.IsSuperMapSDXPostgreSQLTable(q.Engine, q.Locator.Path[0], q.Locator.Path[1])))
 }
 
-func (r *PreviewResolver) PreviewNetwork(ctx context.Context, q *PreviewResolverRequest, runtime instanceprovider.RuntimeDescriptorClient, part string, authorize func(context.Context, []authorizationfacts.Binding) error) (*PreviewResult, error) {
-	if !q.IsNativeDataset() || q.TenantID == nil || *q.TenantID == 0 || q.MetaItem.TenantID != *q.TenantID || q.MetaItem.EngineID != q.Engine.ID ||
-		q.Locator == nil || len(q.Locator.Path) != 2 || q.Locator.Path[1] != q.MetaItem.Name || q.Locator.Path[0] != jsonmap.String(q.MetaItem.Attributes, "storage", "schema_name") ||
-		!instanceprovider.IsSuperMapSDXPostgreSQLTable(q.Engine, q.Locator.Path[0], q.MetaItem.Name) || r.metaClient == nil || authorize == nil {
+func (q *PreviewResolverRequest) isSDXNetwork() bool {
+	return q.MetaItem != nil && jsonmap.String(q.MetaItem.Attributes, "type_info.table.native", "scope_format") == datatype.NativeDatasetScope
+}
+
+func (r *PreviewResolver) PreviewSDX(ctx context.Context, q *PreviewResolverRequest, runtime instanceprovider.RuntimeDescriptorClient, part string, authorize func(context.Context, []authorizationfacts.Binding) error) (*PreviewResult, error) {
+	if !q.UsesSDXPreview() || q.TenantID == nil || *q.TenantID == 0 || q.MetaItem == nil ||
+		q.MetaItem.TenantID != *q.TenantID || q.MetaItem.EngineID != q.Engine.ID ||
+		q.Locator == nil || len(q.Locator.Path) != 2 ||
+		q.Locator.Path[1] != q.MetaItem.Name || q.Locator.Path[0] != jsonmap.String(q.MetaItem.Attributes, "storage", "schema_name") ||
+		!instanceprovider.IsSuperMapSDXPostgreSQLTable(q.Engine, q.Locator.Path[0], q.Locator.Path[1]) ||
+		r.metaClient == nil || authorize == nil {
 		return nil, ErrPreviewRequiresScannedMeta
 	}
-	if part == "" {
+	// "part" is a presentation of a network DataItem, never a physical
+	// table identifier or a way to turn a single-table Grant into a scope.
+	network := q.isSDXNetwork()
+	if network && part == "" {
 		part = "edges"
 	}
-	if (part != "edges" && part != "nodes") || q.ChildName != "" || q.RefPath != "" || q.NestedChildPath != "" || q.GridSlice != nil || q.TrajectorySelection != nil || (q.TablePage != nil && q.TablePage.Cursor != "") {
+	if (network && part != "edges" && part != "nodes") || (!network && part != "") ||
+		q.ChildName != "" || q.RefPath != "" || q.NestedChildPath != "" || q.GridSlice != nil ||
+		q.TrajectorySelection != nil || (q.TablePage != nil && q.TablePage.Cursor != "") {
 		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, ErrPreviewRequiresScannedMeta)
+	}
+	if q.Pagination == nil {
+		return nil, ErrTablePageCursor
 	}
 	page, size := q.Pagination.Page, q.Pagination.PageSize
 	if size <= 0 || page < 1 || page-1 > math.MaxInt32/size {
@@ -51,34 +65,45 @@ func (r *PreviewResolver) PreviewNetwork(ctx context.Context, q *PreviewResolver
 	if facts == nil || len(facts.Data) != 1 || facts.Data[0].Facts == nil {
 		return nil, ErrPreviewRequiresScannedMeta
 	}
-	b, err := facts.Data[0].Facts.ProvePrimaryTarget(root)
-	if err != nil || b.ItemFingerprint != q.MetaItem.Fingerprint || b.Scope == nil || b.Scope.Format != datatype.NativeDatasetScope {
+	var b authorizationfacts.Binding
+	if network {
+		b, err = facts.Data[0].Facts.ProvePrimaryTarget(root)
+		if err == nil && (b.Scope == nil || b.Scope.Format != datatype.NativeDatasetScope) {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+	} else {
+		b, err = facts.Data[0].Facts.ProveNativeTarget(root)
+	}
+	if err != nil || b.ItemFingerprint != q.MetaItem.Fingerprint {
 		return nil, ErrPreviewRequiresScannedMeta
 	}
 	q.CheckDatasetRead = func(c context.Context) error { return authorize(c, []authorizationfacts.Binding{b}) }
 	if err = q.CheckDatasetRead(ctx); err != nil {
 		return nil, err
 	}
-	provider, err := instanceprovider.Resolve(ctx, runtime, q.Engine, supermap.RequiredTableReadOperators()...)
+	provider, err := instanceprovider.Resolve(ctx, runtime, q.Engine, supermap.RequiredTablePreviewOperators()...)
 	if err != nil {
 		return nil, ErrPreviewSourceUnavailable
 	}
-	network, ok := provider.(*supermap.SDXPostgreSQLTableProvider)
+	sdx, ok := provider.(*supermap.SDXPostgreSQLTableProvider)
 	if !ok {
 		return nil, ErrPreviewSourceUnavailable
 	}
 	ctx = plugin.WithPoolEngineVersion(ctx, q.Engine.ID, q.Engine.Version)
-	session, info, err := network.OpenNetworkPart(ctx, plugin.ConnectionInfo(q.Engine.ConnectionInfo), root, part, (page-1)*size)
+	session, info, err := sdx.OpenPreview(ctx, plugin.ConnectionInfo(q.Engine.ConnectionInfo), root, part, (page-1)*size)
 	if errors.Is(err, supermap.ErrReadOnlyWorkspaceRequired) {
 		return nil, ErrPreviewSDXReadOnlyRequired
+	}
+	if errors.Is(err, supermap.ErrPreviewDatasetUnsupported) {
+		return nil, ErrPreviewSDXDatasetUnsupported
 	}
 	if err != nil {
 		return nil, ErrPreviewSourceUnavailable
 	}
-	return r.networkPage(ctx, q, part, session, info)
+	return r.sdxPage(ctx, q, part, session, info)
 }
 
-func (r *PreviewResolver) networkPage(ctx context.Context, q *PreviewResolverRequest, part string, session plugin.TableReadSession, info *plugin.BatchData) (result *PreviewResult, err error) {
+func (r *PreviewResolver) sdxPage(ctx context.Context, q *PreviewResolverRequest, part string, session plugin.TableReadSession, info *plugin.BatchData) (result *PreviewResult, err error) {
 	defer func() {
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

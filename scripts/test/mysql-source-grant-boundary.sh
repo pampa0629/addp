@@ -26,7 +26,7 @@ test "$result" = 3
 admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
-# Reconstruct the revision 9 guard before removing its predecessor branches.
+# Native MySQL used the same whole-item guard in revisions 9 and 10.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_netcdf_item_target$/{emit=1}
     emit && /AND \(v_format<>.netcdf./ {next}
     emit {
@@ -60,10 +60,10 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/
     emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
-for revision in 4 5 6 7 8 9; do
+for revision in 4 5 6 7 8 9 10; do
     admin <<<"DROP TRIGGER source_grant_netcdf_item_target"
     old_guard=source_grant_item_target
-    if [ "$revision" = 9 ]; then
+    if [ "$revision" -ge 9 ]; then
         old_guard=source_grant_whole_item_target
         { echo 'DELIMITER $$'; cat "$work/whole-item-v9.sql"; } | admin
     elif [ "$revision" = 8 ]; then
@@ -108,7 +108,7 @@ for revision in 4 5 6 7 8 9; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 10
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 11
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done

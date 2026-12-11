@@ -1,6 +1,7 @@
-"""Verify current Gateway search authorization on an isolated MySQL platform."""
+"""Verify current Gateway search authorization on an isolated platform."""
 import base64
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,11 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 TABLES = ("hostedcursor_orders", "hostedcursor_shipments")
@@ -578,9 +580,6 @@ def verify_search_maintenance(work, search, documents, engine_id, revoke, record
 def run(work, artifacts):
     directory = Path(__file__).resolve().parent
     client = runpy.run_path(str(directory / "manager-hybrid-search-online.py"))["GatewayClient"]
-    registration = runpy.run_path(str(directory / "online-engine-registration.py"))
-    exact_target = registration["ExactRecordGrants"].target
-    authorization_facts = registration["read_exact_record_authorization_facts"]
     facts = json.loads((work / "tenant.json").read_text())
     search_provider = os.environ["ADDP_INFRA_SEARCH_PROVIDER"]
     search_index = os.environ["MANAGER_SEARCH_CONTENT_INDEX"]
@@ -595,6 +594,18 @@ def run(work, artifacts):
     }).payload
     assert login["next_action"] == "session_issued"
     operator = client(origin, login["session"]["access_token"], 15)
+    run_gateway_search(work, artifacts, reader, operator, facts, {
+        "host": "search-source", "port": 5432, "database": "search_fixture", "user": "search_reader",
+        "password": os.environ["SEARCH_SOURCE_READER_PASSWORD"], "sslmode": "disable",
+    }, search_provider, search_index, maintenance, cutover)
+
+
+def run_gateway_search(work, artifacts, reader, operator, facts, source, search_provider, search_index,
+                       maintenance=False, cutover=False, observations=None, inspect_index=None):
+    directory = Path(__file__).resolve().parent
+    registration = runpy.run_path(str(directory / "online-engine-registration.py"))
+    exact_target = registration["ExactRecordGrants"].target
+    authorization_facts = registration["read_exact_record_authorization_facts"]
     operator_id = None
 
     for actor, roles in ((reader, {"tenant.data_steward"}), (operator, OPERATOR_ROLES)):
@@ -612,7 +623,9 @@ def run(work, artifacts):
                 "tenant_id": facts["tenant_id"], "reader_principal_id": facts["principal_id"],
                 "operator_principal_id": operator_id,
                 "reader_roles": ["tenant.data_steward"], "operator_roles": sorted(OPERATOR_ROLES)}
-    if maintenance or cutover:
+    if observations:
+        evidence.update(observations)
+    if maintenance or cutover or inspect_index:
         evidence["result"] = "failed"
 
     def record(**observations):
@@ -623,9 +636,7 @@ def run(work, artifacts):
 
     engine = operator.request("POST", "/api/v1/system/engines", (201,), {
         "name": "Hosted cursor source", "engine_type": "postgresql", "engine_origin": "general",
-        "connection_info": {"host": "search-source", "port": 5432, "database": "search_fixture",
-                            "user": "search_reader", "password": os.environ["SEARCH_SOURCE_READER_PASSWORD"],
-                            "sslmode": "disable"},
+        "connection_info": source,
     }).payload
     engine_id = int(engine["id"])
     assert engine_id > 0 and engine["engine_type"] == "postgresql"
@@ -637,8 +648,15 @@ def run(work, artifacts):
         }).payload["execution_id"]
         deadline = time.monotonic() + 90
         while True:
-            status = operator.request("GET", f"/api/v1/meta/executions/{execution}", (200,)).payload["status"]
+            result = operator.request("GET", f"/api/v1/meta/executions/{execution}", (200,)).payload
+            status = result["status"]
             if status == "success":
+                if inspect_index:
+                    assert str(UUID(execution)) == execution and result["execution_id"] == execution
+                    assert result["attempt"] == 1 and result["tenant_id"] == facts["tenant_id"]
+                    assert result["triggered_by"] == operator_id
+                    assert result["scan_context"] == {"engine_id": engine_id, "scan_depth": "basic"}
+                    record(meta_scan_attempt=result["attempt"])
                 return execution
             if status not in {"pending", "running"} or time.monotonic() >= deadline:
                 raise RuntimeError(f"Meta source scan {execution} ended at {status}")
@@ -676,15 +694,31 @@ def run(work, artifacts):
         source_documents = {}
         for table in TABLES:
             target = exact_target(engine_id, "public", table, "table", namespace_term="schema")
-            source = authorization_facts(operator, target)
-            document = source["item_fingerprint"]
+            facts_for_item = authorization_facts(operator, target)
+            document = facts_for_item["item_fingerprint"]
             assert document not in documents, "distinct fixture tables resolved to the same document"
             documents[document] = table
+            source_documents[table] = {"document_id": document, "catalog_path": target,
+                                       "boundary_hash": facts_for_item["boundary_hash"]}
+        if inspect_index:
+            deadline = time.monotonic() + 30
+            initial = inspect_index(documents, engine_id)
+            while initial is None and time.monotonic() < deadline:
+                time.sleep(1)
+                initial = inspect_index(documents, engine_id)
+            assert initial is not None, "Meta scan did not populate both physical search documents"
+            page = search(4)
+            assert not page["results"] and page["exhausted"], "reader saw documents before exact grants"
+            record(before_grant_visible=0, physical_index_before_grant=initial)
+        for source_document in source_documents.values():
+            document = source_document["document_id"]
+            target = source_document["catalog_path"]
+            boundary_hash = source_document["boundary_hash"]
             grant_id = str(uuid4())
             grants[document] = (grant_id, False)
             payload = {
                 "request_id": grant_id, "catalog_path": target, "item_fingerprint": document,
-                "expected_boundary_hash": source["boundary_hash"], "recipient_type": "user",
+                "expected_boundary_hash": boundary_hash, "recipient_type": "user",
                 "recipient_id": str(facts["principal_id"]), "action": "read", "expiry_mode": "until_revoked",
                 "reason": "Hosted Manager exact search read",
             }
@@ -693,12 +727,9 @@ def run(work, artifacts):
             assert all(receipt[key] == payload[key] for key in (
                 "request_id", "catalog_path", "item_fingerprint", "recipient_type", "recipient_id", "action",
             )) and receipt["revocation"] is None and receipt["approval_mode"] == "independent"
-            assert receipt["boundary_hash"] == source["boundary_hash"] and int(receipt["operator_principal_id"]) == operator_id
-            source_documents[table] = {
-                "document_id": document, "catalog_path": target, "boundary_hash": source["boundary_hash"],
-                "grant_id": grant_id, "action": receipt["action"], "recipient_type": receipt["recipient_type"],
-                "approval_mode": receipt["approval_mode"],
-            }
+            assert receipt["boundary_hash"] == boundary_hash and int(receipt["operator_principal_id"]) == operator_id
+            source_document.update(grant_id=grant_id, action=receipt["action"],
+                                   recipient_type=receipt["recipient_type"], approval_mode=receipt["approval_mode"])
         record(grant_ids={documents[doc]: grant[0] for doc, grant in grants.items()}, source_documents=source_documents)
 
         deadline = time.monotonic() + 30
@@ -718,7 +749,12 @@ def run(work, artifacts):
             sys.path.insert(0, str(directory.parents[1]))
             verify_search_maintenance(work, search, documents, engine_id, revoke, record)
         else:
+            if inspect_index:
+                assert inspect_index(documents, engine_id) == initial, "grants changed the physical projection"
             verify_keyword_cursor(search, documents, engine_id, revoke, record)
+            if inspect_index:
+                assert inspect_index(documents, engine_id) == initial, "revocation changed the physical projection"
+                record(physical_index_preserved=True)
         if search_provider == "elasticsearch":
             record(elasticsearch_mapping=manager_elasticsearch_index(search_index))
     finally:
@@ -732,6 +768,8 @@ def run(work, artifacts):
         if (maintenance or cutover) and failed_cleanup:
             evidence["result"] = "failed"
         record(grant_cleanup="failed" if failed_cleanup else "passed")
+        if inspect_index and primary is None and not failed_cleanup:
+            record(result="passed")
         if failed_cleanup and primary is None:
             raise RuntimeError(f"failed to clean {len(failed_cleanup)} exact search grants")
     if cutover:
@@ -742,8 +780,69 @@ def run(work, artifacts):
         print("Manager keyword search: two documents, real next page, stale cursor 409, one visible document after revocation")
 
 
+def run_oceanbase(private, artifacts, gateway, source_address, sha):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    iam = import_module("scripts.test.platform-oceanbase-system-http")
+    preflight = import_module("scripts.test.online-preflight")
+    for module, name, port in (("system", "http-ready", 8180), ("gateway", "http-gateway-ready", 8000),
+                               ("meta", "meta-ready", 8082), ("manager", "manager-ready", 8081),
+                               ("security", "security-ready", 8194)):
+        ready = json.loads((artifacts / f"{name}.json").read_text())
+        preflight.validate_health(preflight.parse_service(f"{module}=http://127.0.0.1:{port}"), ready, sha, "ready")
+
+    class Gateway:
+        def __init__(self, username, password_file):
+            self.token = iam.SystemAPI(gateway).login(username, (private / password_file).read_text().strip())
+
+        def request(self, method, path, expected, data=None):
+            prefix, module, endpoint = path.split("/", 4)[2:]
+            assert prefix == "v1"
+            api = iam.SystemAPI(gateway, module)
+            if len(expected) == 1:
+                payload = api.call("manager-search-" + module, method, "/" + endpoint, expected[0],
+                                   data=data, token=self.token)
+                return SimpleNamespace(status=expected[0], payload=payload)
+            status, body = api.request(method, "/" + endpoint, data=data, token=self.token)
+            if status not in expected:
+                raise RuntimeError(f"Manager search cleanup returned HTTP {status}")
+            return SimpleNamespace(status=status, payload=json.loads(body))
+
+    reader = Gateway("scan-member", "manager-reader-password")
+    operator = Gateway("search-operator", "manager-operator-password")
+    facts = json.loads((private / "manager-facts.json").read_text())
+    settings = dict(line.split("=", 1) for line in (private / "manager-search.env").read_text().splitlines())
+    index = settings["MANAGER_SEARCH_CONTENT_INDEX"]
+
+    def inspect_index(documents, engine_id):
+        url = f"{settings['MEILISEARCH_URL']}/indexes/{index}/documents?limit=10"
+        args = f'url = {json.dumps(url)}\nheader = {json.dumps("Authorization: Bearer " + settings["MEILISEARCH_MASTER_KEY"])}\n'
+        response = subprocess.run(["docker", "exec", "-i", gateway, "curl", "-fsS", "-K", "-"],
+                                  input=args, text=True, capture_output=True, check=True, timeout=10)
+        page = json.loads(response.stdout)
+        rows = page["results"]
+        assert page["total"] == len(rows) <= len(documents)
+        entries = {}
+        for row in rows:
+            document = row["document_id"]
+            assert document in documents and document not in entries
+            assert row["tenant_id"] == facts["tenant_id"] and row["engine_id"] == engine_id
+            assert row["full_name"] == f"public.{documents[document]}" and row["data_item_type"] == "table"
+            assert type(row["search_ordinal"]) is int and row["search_ordinal"] > 0
+            entries[document] = {"table": row["full_name"], "ordinal": row["search_ordinal"]}
+        assert len({entry["ordinal"] for entry in entries.values()}) == len(rows)
+        return entries if len(entries) == len(documents) else None
+
+    source = {"host": source_address, "port": 5432, "database": "metric_fixture", "user": "meta_scan_reader",
+              "password": (private / "meta-source-password").read_text().strip(), "sslmode": "disable"}
+    run_gateway_search(private, artifacts, reader, operator, facts, source, "meilisearch", index,
+                       observations={"platform_database": "oceanbase", "via": "odp", "version": sha},
+                       inspect_index=inspect_index)
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--prepare-elasticsearch":
+    if sys.argv[1] == "--oceanbase":
+        run_oceanbase(Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])
+    elif sys.argv[1] == "--prepare-elasticsearch":
         prepare_elasticsearch(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     elif sys.argv[1] == "--verify-full-search-indexes":
         verify_full_search_indexes(Path(sys.argv[2]))
