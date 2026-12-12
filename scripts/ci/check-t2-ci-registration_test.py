@@ -884,7 +884,8 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         self.assertIn('ADDP_CI_RELEASE_SELECTION: "true"', selection)
         for output, arguments, consumer in (
             ("system", "--module system --t2-gate system-iam-postgres", "system-iam-postgres-verification"),
-            ("system_backend", "--module system", "system-cleanup-postgres"),
+            ("system_backend", "--module system", "system-audit-archive"),
+            ("system_cleanup", "--module system --t2-gate system-cleanup", "system-cleanup-postgres"),
             ("rustfs_inputs", "--module common --t2-gate common-rustfs", "common-rustfs"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
             ("redis_native_keys", "--module common --t2-gate common-redis --t2-execution-inputs", "common-redis"),

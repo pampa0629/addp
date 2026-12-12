@@ -563,6 +563,54 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "system", mixed)[0])
         self.assertTrue(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-broad")[0])
 
+    def test_release_cleanup_uses_its_registered_inputs_without_selecting_all_system_jobs(self) -> None:
+        self.commit("system/backend/go.mod", "module example.com/system\n")
+        runner = "scripts/test/system-cleanup-gate.sh"
+        source = (SCRIPT.parents[2] / runner).read_text()
+        self.base = self.commit(runner, source)["ADDP_CI_HEAD"]
+        observer = "scripts/test/transfer-continuous-events-online.py"
+        event = self.commit(observer)
+        self.assertTrue(MODULE.select_module(self.repository, "system", event)[0])
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_RELEASE_SELECTION": "true", "ADDP_CI_EVENT": kind,
+                           "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "system", env)[0])
+            self.assertTrue(MODULE.select_module(self.repository, "system", env, t2_gate="system-cleanup")[0])
+        self.base = event["ADDP_CI_HEAD"]
+        script = self.commit(runner, source + "\n") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertFalse(MODULE.select_module(self.repository, "system", script)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "system", script, t2_gate="system-cleanup")[0])
+        self.base = script["ADDP_CI_HEAD"]
+        migration = self.commit("system/backend/internal/migration/sql/cleanup.up.sql")
+        for gate in (None, "system-cleanup"):
+            self.assertTrue(MODULE.select_module(self.repository, "system",
+                            migration | {"ADDP_CI_RELEASE_SELECTION": "true"}, t2_gate=gate)[0])
+        shared = self.commit("scripts/test/system-other-gate.sh", f"# ADDP_T2_INPUT_FILES={observer}\n")
+        self.base = shared["ADDP_CI_HEAD"]
+        event = self.commit(observer, "shared") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "system", event)[0])
+
+    def test_release_keeps_direct_and_mixed_manager_and_business_inputs(self) -> None:
+        self.commit("manager/backend/go.mod", "module example.com/manager\n")
+        self.commit("business/redis/go.mod", "module example.com/business\n")
+        document = "manager/docs/数据预览与资源树实现规范.md"
+        runner = "scripts/test/manager-direct-gate.sh"
+        self.base = self.commit(runner, f"# ADDP_T2_INPUT_FILES={document}\n")["ADDP_CI_HEAD"]
+        self.commit("manager/frontend/src/Preview.vue")
+        event = self.commit(document) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "manager", event, t2_gate="manager-direct")[0])
+        self.assertTrue(MODULE.select_module(self.repository, "manager", event)[0])
+        self.base = self.commit(runner, "# ADDP_T2_INPUT_FILES=manager/backend/\n")["ADDP_CI_HEAD"]
+        self.commit("manager/frontend/e2e/netcdf-preview.spec.js")
+        self.commit(document, "new text")
+        mixed = self.commit("business/trino/MySqlPlugin.java") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for owner in ("manager", "business"):
+            self.assertFalse(MODULE.select_module(self.repository, owner, mixed)[0])
+        self.commit("manager/docs/docs.go")
+        mixed = self.commit("business/docker-compose.yml") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for owner in ("manager", "business"):
+            self.assertTrue(MODULE.select_module(self.repository, owner, mixed)[0])
+
     def test_elasticsearch_execution_inputs_exclude_sibling_and_selector_changes(self) -> None:
         gate = "common-elasticsearch"
         file = MODULE.RELEASE_WORKFLOW
