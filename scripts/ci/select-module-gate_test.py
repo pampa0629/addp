@@ -106,14 +106,16 @@ class SelectModuleGateTest(unittest.TestCase):
             env = event | {"GITHUB_OUTPUT": str(output)}
             MODULE.select_owner_go_runners(self.repository, env)
             changed.select_runtime_jobs(self.repository, env)
+            changed.select_go_workspace(self.repository, env)
             return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
 
         supermap = {"supermap_workflow"}
         all_jobs = selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base})
-        self.assertEqual(12, len(all_jobs))
+        self.assertEqual(14, len(all_jobs))
         frontend = workflow.replace("id: frontends\n        env:", "id: frontends\n        env:\n          ONLY_FRONTEND: yes")
         self.assertNotEqual(workflow, frontend)
         self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
+        self.commit("docs/spec/testing/CI与交付规范.md")
         self.commit("scripts/ci/check-frontend-ci-registration.py")
         self.commit("scripts/ci/check-frontend-ci-registration_test.py")
         self.commit("scripts/ci/select-module-gate_test.py")
@@ -124,6 +126,8 @@ class SelectModuleGateTest(unittest.TestCase):
                                                         "ADDP_CI_SCHEDULE_BASE": self.base}))
         for old, new, expected in (
             ("Run System Go T1", "Run updated System Go T1", {"system"}),
+            ("Run all tracked Go module tests", "Run updated Go tests", {"go", "cdc"}),
+            ("Run production owner registration gate", "Run owner check", {"go"}),
             ("name: Document Workflow tests", "name: Document native", {"document_workflow"}),
             ("name: Jupyter Runtime deterministic tests", "name: Jupyter runtime", {"jupyter"}),
             ("contents: read", "contents: write", all_jobs),
@@ -134,10 +138,12 @@ class SelectModuleGateTest(unittest.TestCase):
                 event = self.commit(MODULE.PLATFORM_WORKFLOW, frontend.replace(old, new))
                 self.assertEqual(supermap | expected, selected(event))
         self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
+        event = self.commit("sample/backend/main.go")
+        self.assertEqual(supermap | {"go"}, selected(event))
         event = self.commit("engines/math-workflow/api_server.py")
-        self.assertEqual(supermap | {"math_workflow"}, selected(event))
+        self.assertEqual(supermap | {"math_workflow", "go"}, selected(event))
         event = self.commit(MODULE.MODULE_SELECTOR, source.replace("go_roots = set()", "go_roots = set([])"))
-        self.assertEqual(supermap | {"math_workflow", "system", "develop", "transfer"}, selected(event))
+        self.assertEqual(supermap | {"math_workflow", "go", "system", "develop", "transfer"}, selected(event))
 
     def test_owner_go_runners_use_go_inputs_and_consumed_fixtures(self) -> None:
         owners = ("system", "develop", "transfer")

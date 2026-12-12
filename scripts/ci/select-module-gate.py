@@ -351,9 +351,9 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
     tree = ast.parse(source)
-    if consumer == "owner-go":
-        # --owner-go-runners returns before the PR evidence lookup. Keep its
-        # dispatch, shared helpers and any new references in the comparison.
+    if consumer == "without-pr-evidence":
+        # Owner Go and Execution online do not call the PR evidence lookup.
+        # Keep dispatch, shared helpers and any new references in the comparison.
         evidence = {"spark_pr_job", "same_tree_pr_jobs", "actions_api", "release_api"}
         tree.body = [node for node in tree.body
                      if not (isinstance(node, ast.FunctionDef) and node.name in evidence)
@@ -526,6 +526,16 @@ def system_iam_vocabulary_changed(repository: Path, base: str, head: str, path: 
     return scopes[0] != scopes[1]
 
 
+def frontend_and_evidence_paths(repository: Path, base: str, head: str, files: list[str]) -> set[str]:
+    paths = {"scripts/ci/check-frontend-ci-registration.py", "scripts/ci/check-frontend-ci-registration_test.py",
+             "scripts/ci/select-module-gate_test.py"}.intersection(files)
+    if MODULE_SELECTOR in files and scoped_selector_unchanged(
+        repository, base, head, MODULE_SELECTOR, consumer="without-pr-evidence",
+    ):
+        paths.add(MODULE_SELECTOR)
+    return paths
+
+
 def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> None:
     changed_gate = load_changed_gate(repository)
     event = required_environment(environment, "ADDP_CI_EVENT")
@@ -543,11 +553,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     shared = {path for path in files if path in {"Makefile", ".node-version", "go.work", "go.work.sum"}
               or path.startswith(("common/", ".github/", "scripts/ci/", "scripts/test/module-gate",
                                   "scripts/test/changed-gate.py"))}
-    shared.difference_update({"scripts/ci/check-frontend-ci-registration.py",
-                              "scripts/ci/check-frontend-ci-registration_test.py",
-                              "scripts/ci/select-module-gate_test.py"})
-    if MODULE_SELECTOR in shared and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, consumer="owner-go"):
-        shared.remove(MODULE_SELECTOR)
+    shared.difference_update(frontend_and_evidence_paths(repository, base, head, files))
     unchanged = unchanged_platform_jobs(repository, base, head) if PLATFORM_WORKFLOW in shared else set()
     iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
                   if system_iam_vocabulary_changed(repository, base, head, path)}
