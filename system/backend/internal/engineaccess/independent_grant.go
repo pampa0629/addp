@@ -106,11 +106,19 @@ func prepareIndependentGrant(input CreateIndependentGrantInput) (*sourceGrant, e
 	path, err := encodeIndependentGrantTarget(input.CatalogPath, input.NodeRecursive)
 	expires, expiryErr := shared.NormalizeSharingExpiry(input.ExpiryMode, input.ExpiresAt)
 	segments := input.CatalogPath.Segments
+	if input.Action == shared.SourceAccessCreate {
+		if input.NodeRecursive == nil || *input.NodeRecursive || len(segments) < 2 || segments[len(segments)-1].Kind != engineplugin.EngineCatalogKindDirectory ||
+			input.RecipientType != "user" || input.ExpiryMode != shared.SharingExpiryAtTime {
+			return nil, commonapi.ErrBadRequest
+		}
+	} else if !shared.ValidSourceAccessAction(input.Action) {
+		return nil, commonapi.ErrBadRequest
+	}
 	if err != nil || expiryErr != nil || input.RequestID == uuid.Nil ||
 		input.EngineID <= 0 || int64(input.CatalogPath.EngineID) != input.EngineID ||
 		(input.NodeRecursive == nil && input.Action != shared.SourceAccessMetadataRead && !authorizationfacts.ValidParquetScopeRoot(input.CatalogPath) &&
 			(len(segments) < 2 || !independentReadTargetSegment(segments[len(segments)-1]))) ||
-		input.RecipientID <= 0 || !oneOfRecipient(input.RecipientType) || !shared.ValidSourceAccessAction(input.Action) || !validReason(input.Reason) {
+		input.RecipientID <= 0 || !oneOfRecipient(input.RecipientType) || !validReason(input.Reason) {
 		return nil, commonapi.ErrBadRequest
 	}
 	reason := strings.TrimSpace(input.Reason)

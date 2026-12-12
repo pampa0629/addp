@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Called only by the gate that owns this disposable MySQL container.
 set -euo pipefail
+trap 'echo "System MySQL install contract failed at line $LINENO" >&2' ERR
 work=$1
 container=$2
 export ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$3" ADDP_INFRA_DATABASE_PROVIDER=mysql
@@ -106,18 +107,21 @@ printf 'MySQL IAM fresh install has %s disabled confidential clients, including 
 test "$(echo "SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-cli' AND status='active' AND client_type='public' AND service_principal_id IS NULL" | admin)" = 1
 test "$(echo "SELECT COUNT(*) FROM role_assignments WHERE scope_type='platform' AND source_type='bootstrap'" | admin)" = 53
 test "$(echo "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND definer='iam_installer@%'" | admin)" = "$expected"
-# Exercise the forward replacement from both deployed revisions.
+# Exercise the forward replacement from all deployed revisions.
 migration_dir="$(dirname "$0")/../../system/backend/internal/migration"
-for revision in 7 8; do
+for revision in 7 8 9; do
     if [ "$revision" = 7 ]; then
         legacy=develop_file_validate_raster_paths
         guard=mysql_develop_file_raster_paths.sql
-    else
+    elif [ "$revision" = 8 ]; then
         legacy=develop_file_validate_raster_scope
         guard=mysql_develop_file_raster_scope.sql
+    else
+        legacy=develop_file_validate_tiff_sources
+        guard=mysql_develop_file_tiff_sources.sql
     fi
     {
-        printf '%s\n' 'DROP TRIGGER develop_file_validate_tiff_sources;' 'DELIMITER $$'
+        printf '%s\n' 'DROP TRIGGER develop_file_validate_cog_targets;' 'DELIMITER $$'
         sed "1s/^CREATE TRIGGER/CREATE DEFINER='iam_installer'@'%' TRIGGER/" "$migration_dir/$guard"
         printf '%s\n' '$$' 'DELIMITER ;'
         printf '%s\n' "UPDATE startup_schema_revision SET version=$revision WHERE owner='system_execution_authorization';"
@@ -125,7 +129,7 @@ for revision in 7 8; do
     result=0
     "$work/system-server" prepare-database system > "$work/raster-install.sql" || result=$?
     test "$result" = 3
-    grep -q 'TRIGGER IF NOT EXISTS develop_file_validate_tiff_sources$' "$work/raster-install.sql"
+    grep -q 'TRIGGER IF NOT EXISTS develop_file_validate_cog_targets$' "$work/raster-install.sql"
     test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='$legacy'")" = 1
     admin < "$work/raster-install.sql"
     result=0
@@ -137,8 +141,8 @@ for revision in 7 8; do
     else
         test "$result" = 0
     fi
-    test "$(admin <<<"SELECT CONCAT(version, '/', pending_version) FROM startup_schema_revision WHERE owner='system_execution_authorization'")" = '9/0'
-    test "$(admin <<<"SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name IN ('develop_file_validate_raster_paths','develop_file_validate_raster_scope','develop_file_validate_tiff_sources')")" = 'develop_file_validate_tiff_sources'
+    test "$(admin <<<"SELECT CONCAT(version, '/', pending_version) FROM startup_schema_revision WHERE owner='system_execution_authorization'")" = '10/0'
+    test "$(admin <<<"SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name IN ('develop_file_validate_raster_paths','develop_file_validate_raster_scope','develop_file_validate_tiff_sources','develop_file_validate_cog_targets')")" = 'develop_file_validate_cog_targets'
 done
 admin <<'SQL'
 SQL

@@ -80,6 +80,8 @@ Platform consistency 在检出及空白检查后运行 `make test-platform-prefl
 
 `Frontend CI registration` 在同一 Runner 上按已有共享影响选择生成前端矩阵，并记录本轮选中及跳过的模块。矩阵仅为选中的模块申请 Runner。模块来自 Git 跟踪的前端包，浏览器需求来自已有 `test:e2e` 声明。空选择跳过矩阵，登记或选路失败、取消时保留上游终态，矩阵随依赖阻断。选中作业沿原 Make 入口、浏览器证据和时限执行。
 
+`main` 单次合并推送时，在路径选中后、展开矩阵前，仅 Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建可沿用同仓 PR 的成功结果。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。缺证据的模块照常执行，浏览器、PR、定时和手工验证沿用原规则。
+
 Platform 工作流差异按前端登记、矩阵作业及工作流公共设置比较。仅变更其他作业，或仅修改共享选择器中的独立 Runtime 入口时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
 
 共享资源树 `ResourceTreePicker.vue` 按组件、`ResourceTreeSelect` 与 `ExecutionParameterForm` 的直接和包装调用选择前端。基线和候选合树的消费者都参与，Console 保留真实 iframe 页面用例。发现其他共享层引用时使用共享前端范围。共享组件契约继续由 Platform 的 `make test-common-frontend` 验证；同一差异中的其他共享组件照常参与选路。组件说明单独修改时走文档检查。

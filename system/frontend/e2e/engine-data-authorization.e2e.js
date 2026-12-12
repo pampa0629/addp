@@ -103,14 +103,15 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
       reads.push(request.url())
       const fingerprint = path.split('/').at(-2)
       if (ftp) {
+        const format = ftp === 'nc' ? 'netcdf' : ftp
         const primary = modelPath(`model.${ftp}`), candidate = createHash('sha256').update(`2:Models/model.${ftp}`).digest('hex')
         if (fingerprint !== candidate) return reply({ error: 'Not a model DataItem', error_code: 'authorization_target_not_found' }, 404)
         return reply({ schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 2, item_fingerprint: fingerprint, item_type: modelKind,
           full_name: `Models/model.${ftp}`, basis_state: factsState, boundary_hash: factsState === 'complete' ? 'c'.repeat(64) : null,
-          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:'container',format:ftp,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: 'single', file_composition: { format: ftp, refs: [
+          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: 'single', file_composition: { format, refs: [
             ...(ftp === 'obj' ? [{ target: modelPath('model.mtl'), role: 'material_library', required: true, primary: false }] : []),
             ...(['3ds', 'dae', 'obj'].includes(ftp) ? [{ target: modelPath('TEST.PNG'), role: 'texture', required: true, primary: false }] : []),
-            { target: primary, role: { geojson: 'data', kml: 'container', kmz: 'container' }[ftp] || 'model', required: true, primary: true }
+            { target: primary, role: { geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container' }[format] || 'model', required: true, primary: true }
           ] } } : null })
       }
       const candidates = collection ? nativeItems : [tablePath, { ...tablePath, segments: [...schemaPath.segments, { term: 'table', kind: 'table', name: 'persons' }] }]
@@ -794,7 +795,7 @@ async function selectFTPModel(page, format) {
   await tree.getByRole('textbox').fill(`model.${format}`)
   await resourceOption(tree, `model.${format}`).click()
 }
-for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
+for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
   const { reads, writes } = await fixture(page, { allowed: [...grantPermissions, 'catalog.entry.read'], ftp: format, sourceType })
   const expectedPath = format === 'gdb' ? gdbPath : sourceType === 'minio' ? minioObjectPath : ftpFilePath
   await selectFTPModel(page, format)
@@ -804,7 +805,7 @@ for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'],
   const confirmation = page.locator('.el-message-box')
   await expect(confirmation).toContainText(format === 'gdb' ? '当前和以后新增的专属组成成员' : '完整文件组成')
   await expect(confirmation).toContainText(`Models / model.${format}`)
-  if (['stl', 'glb', 'fbx', 'kml', 'kmz'].includes(format)) {
+  if (['stl', 'glb', 'fbx', 'kml', 'kmz', 'nc'].includes(format)) {
     await expect(confirmation).not.toContainText('TEST.PNG')
     await expect(confirmation).not.toContainText('model.mtl')
   }
@@ -1559,9 +1560,9 @@ for(const [sourceType,term] of [['postgresql','schema'],['highgo','schema'],['my
 })
 
 
-for (const sourceType of ['nfs', 'minio']) test(`${sourceType} GeoPackage metadata authorization cannot select content read`, async ({page}) => {
- const {writes}=await fixture(page,{allowed:grantPermissions,sourceType,ftp:'gpkg',metadataOnly:true})
- await selectFTPModel(page,'gpkg')
+for (const [sourceType, extension, format] of [['nfs', 'gpkg', 'GeoPackage'], ['minio', 'gpkg', 'GeoPackage'], ['nfs', 'nc', 'NetCDF']]) test(`${sourceType} ${format} metadata authorization cannot select content read`, async ({page}) => {
+ const {writes}=await fixture(page,{allowed:grantPermissions,sourceType,ftp:extension,metadataOnly:true})
+ await selectFTPModel(page,extension)
  await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
  await page.getByTestId('source-grant-action').click()
  await expect(page.getByRole('option',{name:'读取数据（含元数据）',exact:true})).toHaveClass(/is-disabled/)
@@ -1570,7 +1571,7 @@ for (const sourceType of ['nfs', 'minio']) test(`${sourceType} GeoPackage metada
  await confirmGrant(page)
  expect(writes).toHaveLength(1)
  expect(writes[0].body.action).toBe('metadata_read')
- expect(writes[0].body.catalog_path.segments.at(-1).name).toBe('model.gpkg')
+ expect(writes[0].body.catalog_path.segments.at(-1).name).toBe(`model.${extension}`)
  expect(writes[0].body.metadata_target).toBeUndefined()
 })
 
@@ -1756,4 +1757,35 @@ test('RustFS metadata-only object cannot elevate to content read',async({page})=
  await page.getByTestId('source-grant-action').click()
  await expect(page.getByRole('option',{name:'读取数据（含元数据）',exact:true})).toHaveAttribute('aria-disabled','true')
  expect(writes).toEqual([])
+})
+
+test('NFS create issues only a time-bound personal direct directory Grant', async ({ page }) => {
+  const { writes } = await fixture(page, { allowed: grantPermissions, sourceType: 'nfs', ftp: 'gpkg' })
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  await resourceOption(page.getByTestId('approval-resource-tree'), 'Models').click()
+  const action = page.getByTestId('source-grant-action')
+  const create = page.getByRole('option', { name: '新建文件（仅直属目录，不含读取）', exact: true })
+  const recursive = page.getByTestId('authorization-node-recursive')
+  await recursive.check()
+  await action.click()
+  await expect(page.getByRole('option', { name: '仅查看元数据', exact: true })).toBeVisible()
+  await expect(create).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await recursive.uncheck()
+  await action.click()
+  await create.click()
+  await expect(page.getByTestId('source-grant-expiry')).toContainText('指定到期时间')
+  const form = page.getByTestId('source-grant-form')
+  await form.locator('.iam-member-select__member').click()
+  await page.getByRole('option').filter({ hasText: 'Outdoor reader' }).click()
+  const date = form.locator('.el-date-editor input')
+  await date.fill('2099-01-01 00:00:00')
+  await date.press('Enter')
+  await date.press('Tab')
+  await page.getByTestId('source-grant-reason').fill('Create new workflow results')
+  await confirmGrant(page)
+  expect(writes).toHaveLength(1)
+  expect(writes[0].body).toMatchObject({ action: 'create', recipient_type: 'user', expiry_mode: 'at_time',
+    catalog_path: ftpDirectoryPath, node_recursive: false, expires_at: expect.any(String) })
 })

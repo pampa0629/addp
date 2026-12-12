@@ -75,6 +75,13 @@ func (s *Service) PrepareDevelopFileRead(ctx context.Context, auth *iam.Executio
 	identity := *auth
 	identity.DevelopFileScope = scope.Clone()
 	request := sourceReadRequest{Action: "read", TenantID: auth.TenantID, Source: userProvenance{PrincipalID: auth.ActorPrincipalID, MembershipID: auth.TenantMembershipID, AuthorizationVersion: auth.IssuedAuthorizationVersion}, Targets: set.Paths, Bindings: bindings}
+	prepared := &iam.DevelopFileReadPreparation{Scope: *scope.Clone()}
+	if auth.DevelopFileScope != nil && len(scope.Targets) > 0 {
+		prepared.CreateGrants, err = s.prepareCreateGrants(ctx, auth.TenantID, request.Source, scope.Targets)
+		if err != nil {
+			return nil, err
+		}
+	}
 	verify := func(ctx context.Context, db *gorm.DB, current *iam.ExecutionAuthorization, selected *plugin.EngineCatalogPath) (*iam.DevelopFileReadObservation, error) {
 		if db == nil || current == nil || current.Audience != identity.Audience || current.SourceType != identity.SourceType || current.TenantID != identity.TenantID || current.ActorPrincipalID != identity.ActorPrincipalID || current.TenantMembershipID != identity.TenantMembershipID || current.IssuedAuthorizationVersion != identity.IssuedAuthorizationVersion || !reflect.DeepEqual(current.DevelopFileScope, identity.DevelopFileScope) {
 			return nil, commonapi.ErrForbidden
@@ -140,9 +147,14 @@ func (s *Service) PrepareDevelopFileRead(ctx context.Context, auth *iam.Executio
 			}
 			observation.Engine = decoded
 		}
+		currentIDs, err := NewRepository(db).currentCreateGrantIDs(ctx, identity.TenantID, request.Source, prepared.CreateGrants)
+		if err != nil {
+			return nil, err
+		}
+		observation.CurrentCreateGrants = currentIDs
 		return observation, nil
 	}
-	prepared := &iam.DevelopFileReadPreparation{Scope: *scope.Clone(), Verify: verify}
+	prepared.Verify = verify
 	prepared.TargetSnapshot = func(ctx context.Context, db *gorm.DB, target execution.DevelopBoundFileTarget) (*models.Engine, error) {
 		return s.DevelopFileTargetEngine(ctx, db, identity.TenantID, target)
 	}

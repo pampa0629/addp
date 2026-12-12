@@ -60,6 +60,7 @@
 | Microsoft Access Database | Microsoft Access 数据库 | Microsoft Jet / Access `.mdb` 承载的通用数据库容器格式；ADDP 使用 `format=access + layout=single + data_type=container` 表达。 | `.mdb` 后缀和 `application/x-msaccess` MIME 只证明 Access 容器候选，不能证明它是 ArcGIS Personal Geodatabase。 |
 | Personal Geodatabase | 个人地理数据库 | Microsoft Access `.mdb` 承载、且经 ArcGIS PGeo 驱动确定性识别的旧 ArcGIS 地理数据库容器格式；ADDP 使用 `format=pgeo + layout=single + data_type=container` 表达。 | Meta 深度扫描从 `access` 候选精化为 `pgeo`；内置开源数据面只允许作为只读 source，通过 GDAL PGeo + unixODBC / MDB Tools 抽取，不提供 `.mdb` 写回。 |
 | engine registration group | 引擎注册展示分组 | 引擎类型描述中用于注册界面导航的 `registration_group`，由插件声明，未单独声明时使用其主引擎族。 | 仅控制展示，不参与能力判断、目录模型、扫描或授权；Business Spark 使用 `compute` 分组；是否进入存储消费链路只取决于真实能力声明，不能由展示分组推断。 |
+| Engine Connection Version | 引擎连接版本 | System 记录本次连接配置生效时的引擎登记版本，字段为 `connection_version`。 | 连接地址、数据库、登录身份、凭据或其他连接参数变化及恢复登记时更新。名称、描述、能力和连接池策略变化保留原值。当前人员授权独立核验。 |
 | Engine Instance | 引擎实例 | System 中一条代表同一实际引擎、具有永久平台 ID 的登记事实。 | `engine_id` 单调分配、永久保留且不得复用；同一实际引擎搬迁时，有 `system.engine.update` 权限的用户可确认后更新连接地址并保留 ID 与已有引用。不同实际引擎必须创建新实例，不得借编辑改挂旧引用。连接地址键只用于当前非删除实例去重。 |
 | Engine Server Version | 引擎实例原生产品版本 | 插件在真实只读连接探测中返回的产品版本。 | System 将其与独立探测时间保存为只读 `server_version` / `server_version_checked_at`，不属于能力声明，不等同于聚合根 `version`。探测失败保留最后一次成功结果。 |
 | Workflow storage access | 工作流直接存储接入能力 | 计算引擎在 `compute.workflow.storage_access` 中声明自身直接连接的存储引擎类型与读写方向。 | 不是存储引擎自身能力，也不是算子名单；仅约束直接使用执行期 `connection_info` 的接入路径。受控 access-plan 路径按对应 Provider 能力校验。 |
@@ -368,7 +369,8 @@
 | deep scan | 深度扫描 | 在已识别 DataItem 上补充类型、格式、访问索引和横切能力的深度扫描。 | 写后增强按配置完成。仍须核采集范围、Security、读取器和成本；结构完整性检查和下游的真实内容授权分别成立。 |
 | centralized metadata collection | 租户集中元数据采集 | 租户按统一范围维护技术事实的后台采集活动。 | 目标规则为采集功能权限加引擎管理范围，不依赖操作者的 DataItem 读取 Grant，不再逐任务批准。basic／deep 不划分权限；定时任务归租户，创建人离职不自动停止，结果查看另行授权。首期落地 PG。 |
 | metadata viewing authorization | 元数据查看授权 | 允许接收方查看被有效 DataItem 或节点范围 Grant 覆盖的资源身份与允许展示的技术结构。 | 不包含样本、正文、业务值和内容统计；数据读取包含必要元数据查看，不隐式签发第二条 Grant。有效来源取并集，无来源默认拒绝；源数据授权不设显式 Deny。System 为唯一规则 owner，Catalog 复用既有业务批准流程。 |
-| node scope grant | 节点范围授权 | 对真实 Engine Catalog 节点签发的持续范围 Grant，覆盖范围内当前及以后新识别的 DataItem。 | 绑定租户、引擎、类型化节点路径及显式递归选项，支持元数据查看和数据读取；非递归只覆盖直属数据项，递归包括后代数据项。PG 根／schema、NFS 普通根／目录及 MinIO bucket／普通 prefix 共用同一 Grant；MinIO 服务根只导航，whole 容器仍按精确 DataItem 授权。不逐项复制 Grant，不授权范围外依赖。撤销仅收回该来源，其他有效来源继续生效。 |
+| directory create grant | 目录新建授权 | 允许指定个人在获权目录直属位置新建文件的限时节点 Grant，动作 `create`。 | 首期限同租户普通 User 和已登记的 NFS 普通目录。仅作逐文件新建的授权依据，不含列目录、查看元数据、读取、覆盖、修改、删除、创建子目录或递归。既有读取规则与成果初始使用权分别生效。[逐目标准入](../spec/addp授权上下文规范.md#逐目标新建授权与单次保存批准) |
+| node scope grant | 节点范围授权 | 对真实 Engine Catalog 节点签发的范围 Grant。读取类动作覆盖范围内当前及以后新识别的 DataItem。 | 绑定租户、引擎、类型化节点路径及显式递归选项，目录新建授权仅限直属。元数据查看和数据读取的非递归范围只覆盖直属数据项，递归包括后代数据项。PG 根／schema、NFS 普通根／目录及 MinIO bucket／普通 prefix 共用同一 Grant；MinIO 服务根只导航，whole 容器仍按精确 DataItem 授权。不逐项复制 Grant，不授权范围外依赖。撤销仅收回该来源，其他有效来源继续生效。 |
 | exact-target collection | 精确目标采集 | 仅覆盖明确指定数据项及其经核验合法组成边界的采集。 | 不包含兄弟项或未来新增的独立 DataItem；有限 refs、locator 和执行来源都是范围事实，不是许可。 |
 | full-scope collection | 完整范围采集 | 对明确 Engine、schema 或目录边界内的资源开展统一采集。 | 范围内未来新增项属于采集范围，不因此向人员授予查看或读取权；范围声明不是许可，仍须核验操作功能权限、引擎管理范围及真实执行计划。首期推进 PG 整引擎计划；basic／deep 共用权限，其他引擎与节点计划不据此宣称已实现。 |
 | initial engine management scope | 初始引擎管理范围 | 引擎注册时为真实注册人的当前租户成员关系建立的本引擎管理资格。 | 持续至成员关系或引擎结束，也可由有权管理员显式撤销；不因重新登录或重新加入恢复，不授予功能角色或数据读取 Grant。其他账号通过现有委托取得管理范围。 |

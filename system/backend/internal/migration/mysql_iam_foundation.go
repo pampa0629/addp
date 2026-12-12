@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 11
+const mysqlSourceGrantCatalogVersion = 12
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -119,14 +119,14 @@ func MigrateMySQLSourceGrantCatalog(db *gorm.DB) error {
 }
 
 const mysqlEngineCatalogOwner = "system_engine_catalog"
-const mysqlEngineCatalogVersion int64 = 5
+const mysqlEngineCatalogVersion int64 = 6
 
 func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 	return migrateSystemMySQL(db, mysqlEngineCatalogOwner, mysqlEngineCatalogVersion, "mysql_engine_catalog", nil)
 }
 
 const mysqlExecutionAuthorizationOwner = "system_execution_authorization"
-const mysqlExecutionAuthorizationVersion = 9
+const mysqlExecutionAuthorizationVersion = 10
 
 //go:embed mysql_execution_authorization_update_v1.sql
 var executionAuthorizationUpdateV1 string
@@ -145,6 +145,9 @@ var developFileRasterScope string
 
 //go:embed mysql_develop_file_tiff_sources.sql
 var developFileTIFFSources string
+
+//go:embed mysql_develop_file_cog_targets.sql
+var developFileCOGTargets string
 
 //go:embed mysql_develop_file_root_deadline.sql
 var developFileRootDeadline string
@@ -242,6 +245,22 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 		}
 		if owner == mysqlEngineCatalogOwner {
+			if !conn.Migrator().HasColumn("engines", "connection_version") {
+				if err := conn.Exec("ALTER TABLE engines ADD COLUMN connection_version BIGINT NULL").Error; err != nil {
+					return err
+				}
+			}
+			if !conn.Migrator().HasConstraint("engines", "ck_engine_connection_version") {
+				for _, statement := range []string{
+					"UPDATE engines SET connection_version = version WHERE connection_version IS NULL",
+					"ALTER TABLE engines MODIFY COLUMN connection_version BIGINT NOT NULL DEFAULT 1",
+					"ALTER TABLE engines ADD CONSTRAINT ck_engine_connection_version CHECK (connection_version BETWEEN 1 AND version)",
+				} {
+					if err := conn.Exec(statement).Error; err != nil {
+						return err
+					}
+				}
+			}
 			const poolColumn = "ALTER TABLE engines ADD COLUMN pool_only_since_version BIGINT NULL"
 			const poolCheck = "ADD CONSTRAINT ck_engine_pool_version CHECK (pool_only_since_version >= 1 AND pool_only_since_version < version)"
 			if database.IsOceanBase(conn) {
@@ -262,6 +281,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 		}
 		if owner == mysqlExecutionAuthorizationOwner {
+			if !conn.Migrator().HasColumn("develop_file_create_approvals", "create_grant_request_id") {
+				if err := conn.Exec("ALTER TABLE develop_file_create_approvals ADD COLUMN create_grant_request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin").Error; err != nil {
+					return err
+				}
+			}
 			if err := installExecutionAuthorizationScope(conn, triggers); err != nil {
 				return err
 			}
@@ -273,6 +297,9 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
                 (audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino'))`).Error
 		}
 		if owner == mysqlSourceGrantCatalogOwner {
+			if err := installCreateGrantAction(conn); err != nil {
+				return err
+			}
 			oldPosition := len(triggers)
 			identity, err := template.New("source item identity").Parse(mysqlSourceIdentitySQL)
 			if err != nil {
@@ -432,6 +459,7 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 	for _, previous := range []struct{ name, definition string }{
 		{"develop_file_validate_raster_paths", developFileRasterPaths},
 		{"develop_file_validate_raster_scope", developFileRasterScope},
+		{"develop_file_validate_tiff_sources", developFileTIFFSources},
 	} {
 		var exists bool
 		if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?)", previous.name).Row().Scan(&exists); err != nil {
@@ -442,7 +470,7 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 			oldRasterGuards = append(oldRasterGuards, previous.name)
 		}
 	}
-	triggers = append(triggers, developFileTIFFSources)
+	triggers = append(triggers, developFileCOGTargets)
 	var old bool
 	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='execution_authorization_validate_update')").Row().Scan(&old); err != nil {
 		return err
@@ -561,4 +589,30 @@ func retireExecutionTrigger(conn *gorm.DB, statement string) error {
 		return &schema.PendingMySQLTriggers{Statements: []string{statement}}
 	}
 	return err
+}
+
+// Replace the unnamed action check on the original Grant table. Retain the
+// operator version check and the existing node shape and identity guards.
+func installCreateGrantAction(conn *gorm.DB) error {
+	const name = "ck_source_grant_action"
+	var installed int
+	if err := conn.Raw("SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='engine_access_grants' AND constraint_name=? AND constraint_type='CHECK'", name).Row().Scan(&installed); err != nil || installed == 1 {
+		return err
+	}
+	var previous string
+	if err := conn.Raw(`SELECT c.constraint_name FROM information_schema.table_constraints t
+ JOIN information_schema.check_constraints c ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name
+ WHERE t.constraint_schema=DATABASE() AND t.table_name='engine_access_grants'
+ AND t.constraint_type='CHECK' AND c.check_clause LIKE '%operator_authorization_version%' AND c.check_clause LIKE '%metadata_read%'`).Row().Scan(&previous); err != nil {
+		return err
+	}
+	if previous == "" || strings.Contains(previous, "`") {
+		return errors.New("invalid source grant action constraint")
+	}
+	const add = `ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
+ (action IN ('read','metadata_read') OR
+ (action='create' AND approval_mode='independent' AND recipient_type='user'
+ AND expiry_mode='at_time' AND node_recursive=0
+ AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory'))) IS TRUE)`
+	return conn.Exec("ALTER TABLE engine_access_grants DROP CHECK `" + previous + "`, " + add).Error
 }

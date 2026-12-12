@@ -472,3 +472,23 @@ func TestDevelopFileClientSourceEngineMatchesSealedFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestDevelopPendingTargetProjection(t *testing.T) {
+	now := time.Now()
+	count := 1
+	o := DevelopFileAdmissionObservation{State: "awaiting_approval", ApprovedCount: &count, PendingTargetIndices: []int{0, 2}, ObservedAt: now, ExpiresAt: now.Add(time.Second), ApprovalDeadline: now.Add(time.Minute)}
+	if !o.ValidApprovals(3) {
+		t.Fatal("valid mixed waiting state rejected")
+	}
+	for _, pending := range [][]int{nil, {0}, {0, 0}, {2, 0}, {-1, 1}, {1, 3}} {
+		invalid := o
+		invalid.PendingTargetIndices = pending
+		if invalid.ValidApprovals(3) {
+			t.Fatal("bad pending indices", pending)
+		}
+	}
+	o.ApprovalDeadline = now
+	if o.ValidApprovals(3) {
+		t.Fatal("expired deadline accepted")
+	}
+}
