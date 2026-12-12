@@ -708,14 +708,29 @@ class IndependentFrontendJobsTest(unittest.TestCase):
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(
                     [job.replace(before, after) for job in self.jobs()]))
 
-    def test_common_frontend_contracts_run_once_in_full_platform_checks(self) -> None:
+    def test_common_frontend_contracts_run_once_in_full_or_frontend_scope(self) -> None:
         repository = SCRIPT.parents[2]
         makefile = (repository / 'Makefile').read_text()
         recipe = re.search(r'(?m)^test-platform-checks:[^\n]*\n((?:\t[^\n]*\n)+)', makefile)
         self.assertIsNotNone(recipe)
         self.assertEqual(1, recipe[1].splitlines().count('\t@$(MAKE) test-common-frontend'))
-        for job in MODULE.workflow_jobs(repository):
-            self.assertNotIn('run: make test-common-frontend\n', job)
+        jobs = [job for job in MODULE.workflow_jobs(repository) if 'make test-common-frontend' in job]
+        self.assertEqual(1, len(jobs))
+        job = jobs[0]
+        self.assertTrue(job.startswith('  platform-consistency:'))
+        self.assertEqual(1, job.count('make test-common-frontend'))
+        steps = [step for step in job.split('\n      - ')
+                 if "        if: steps.changed-whitespace.outputs.platform_checks == 'frontend'" in step.splitlines()]
+        self.assertEqual(2, len(steps))
+        self.assertIn('uses: actions/setup-node@', steps[0])
+        self.assertIn('node-version-file: .node-version', steps[0])
+        self.assertIn('id: frontend-gate', steps[1])
+        self.assertIn('          make test-common-frontend', steps[1].splitlines())
+        self.assertIn('steps.changed-whitespace.outputs.manager_labels', steps[1])
+        self.assertIn('scripts.test.manager-img-online_test.ManagerIMGTests.test_browser_locators_match_actual_chinese_and_english_labels', steps[1])
+        self.assertNotIn('continue-on-error:', ''.join(steps))
+        self.assertIn('FRONTEND: ${{ steps.frontend-gate.outcome }}', job)
+        self.assertIn('frontend) result=$FRONTEND ;;', job)
 
 
 if __name__ == "__main__":

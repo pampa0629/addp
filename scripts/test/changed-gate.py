@@ -54,6 +54,10 @@ REGISTRATION_ONLY_FILES = {
 }
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
 MODULE_README_GATES = {"business/README.md": "test-business-readme"}
+DOCUMENTATION_GATES = {
+    **MODULE_README_GATES,
+    "docs/guide/addp部署和开发步骤.md": "test-dev-environment",
+}
 MODULE_DOCUMENTATION = frozenset({
     *MODULE_README_GATES,
     "system/CLAUDE.md",
@@ -221,6 +225,8 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
 
 
 def documentation_only(files: list[str]) -> bool:
+    if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
+        return True
     return bool(files) and all(
         path == "AGENTS.md" or path in MODULE_DOCUMENTATION
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
@@ -282,7 +288,7 @@ def external_table_format_only(files: list[str]) -> bool:
     }
     return bool(code_inputs.intersection(files)) and all(
         path in code_inputs or path in documentation
-        or (path not in MODULE_README_GATES and documentation_only([path])) for path in files
+        or (path not in DOCUMENTATION_GATES and documentation_only([path])) for path in files
     )
 
 
@@ -572,6 +578,40 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             print(f"{key}={str(selected).lower()}", file=output)
 
 
+def frontend_platform_only(files: list[str]) -> bool:
+    # Local browser specs are distinct from Online scenarios, support modules
+    # and discovery fixtures read by test-online-runner.
+    preview_doc = "manager/docs/数据预览与资源树实现规范.md"
+    if preview_doc in files and not any(path.startswith("manager/frontend/") for path in files):
+        return False
+    for path in files:
+        if path in {
+            preview_doc,
+            "common-frontend/basic/src/index.js",
+            "common-frontend/basic/src/api/resourceTree.js",
+            "common-frontend/basic/src/components/ResourceTreePicker.vue",
+            "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
+            "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
+        }:
+            continue
+        owner, sep, relative = path.partition("/frontend/")
+        if not sep or owner not in {"console", "manager", "system", "develop"}:
+            return False
+        if relative.startswith(("src/components/", "src/views/")) and relative.endswith(".vue"):
+            continue
+        if relative.startswith(("src/api/", "src/utils/")) and relative.endswith((".js", ".mjs")):
+            continue
+        if owner in {"manager", "system"} and relative in {"src/i18n/en.json", "src/i18n/zh-cn.json"}:
+            continue
+        if re.fullmatch(r"e2e/[^/]+\.(?:spec|e2e)\.m?js", relative) and relative != "e2e/catalog-domain-overview.spec.js":
+            continue
+        if (relative.startswith("tests/") and relative.endswith((".test.js", ".test.mjs"))
+                and relative != "tests/previewGeometryWire.test.js"):
+            continue
+        return False
+    return bool(files)
+
+
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
@@ -590,10 +630,22 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
             if environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
                 platform_checks = "external-format"
+            elif files and all(
+                path.endswith("_test.go") and path.rpartition("/")[0] in {
+                    "common/client", "common/execution", "common/engine/plugin", "system/backend/internal/api",
+                } for path in files
+            ):
+                # Keep scope=full for Go workspace and the independent product selectors.
+                platform_checks = "preflight"
+            elif frontend_platform_only(files):
+                platform_checks = "frontend"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if platform_checks == "frontend":
+            manager_labels = any(path.startswith("manager/frontend/src/i18n/") for path in files)
+            output.write(f"manager_labels={str(manager_labels).lower()}\n")
     print(f"Platform consistency scope: {platform_checks}.")
 
 
@@ -622,6 +674,7 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
 
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
+    release_selection: bool = False,
 ) -> list[str]:
     files = [path for path in files if path not in MODULE_DOCUMENTATION]
     registered = MODULE_GATE.discover_modules(repository)
@@ -651,9 +704,15 @@ def affected_modules(
     ):
         return sorted(registered)
 
+    # Keep the original files for declared T2 consumers. These paths alone
+    # do not select the entire backend group through directory ownership.
+    owner_files = files
+    if release_selection:
+        owner_files = [path for path in files if not path.startswith("business/trino/")
+                       and not (path.startswith("manager/docs/") and path.endswith(".md"))]
     affected = {
         path.split("/", 1)[0]
-        for path in files
+        for path in owner_files
         if "/" in path and path.split("/", 1)[0] in registered
     }
     roots = {path.split("/", 1)[0] for path in files if "/" in path}
@@ -675,8 +734,11 @@ def affected_modules(
 
     # Owned disposable service definitions are gate inputs, regardless of their
     # filename. Resolve their owner from the gate declaration, not a DB list.
+    separate_gate = "scripts/test/system-cleanup-gate.sh" if release_selection else None
     if include_t2_inputs:
         for script in MODULE_GATE.repository_files(repository, "scripts/test/*-gate.sh"):
+            if script == separate_gate:
+                continue  # Its own Release output reads the same declaration.
             content = (repository / script).read_text(encoding="utf-8")
             compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
             if compose and compose.group(1) in files:
@@ -772,7 +834,7 @@ def affected_modules(
         evaluation_match = re.fullmatch(r"evals/([a-z][a-z0-9-]*)-scenarios(?:/.*)?", path)
         if evaluation_match:
             affected.add(evaluation_match.group(1))
-        if include_t2_inputs:
+        if include_t2_inputs and path != separate_gate:
             for module in registered:
                 if re.fullmatch(
                     rf"scripts/test/{re.escape(module)}-.+-gate\.sh",
@@ -869,8 +931,8 @@ def main() -> int:
             if not args.dry_run:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
             MODULE_GATE.run_steps(
-                [MODULE_GATE.Step(f"{path} T0", ("make", MODULE_README_GATES[path]), repository)
-                 for path in files if path in MODULE_README_GATES],
+                [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
+                 for path in files if path in DOCUMENTATION_GATES],
                 args.dry_run,
             )
             return 0
