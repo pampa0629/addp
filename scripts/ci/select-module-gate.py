@@ -305,6 +305,20 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
     return json.loads(decoded)
 
 
+def unchanged_platform_jobs(repository: Path, base: str, head: str) -> set[str]:
+    """Compare direct consumers, keeping the entire shared selection job in scope."""
+    before, after = workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW)
+    if not before or not after:
+        return set()
+    old = before.pop("jobs", {})
+    new = after.pop("jobs", {})
+    scope = "platform-build-scope"
+    if before != after or not old.get(scope) or old[scope] != new.get(scope) or old[scope].get("needs"):
+        return set()
+    return {name for name, job in old.items()
+            if job.get("needs") == scope and job == new.get(name)}
+
+
 def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, execution_inputs: bool = False) -> bool:
     snapshots = workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
     if gate in RELEASE_PATH_JOBS:
@@ -335,9 +349,24 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
     return scopes[0] == scopes[1]
 
 
-def scoped_selector_tree(source: str, path: str, frontend: bool) -> ast.Module | None:
+def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
     tree = ast.parse(source)
-    if frontend:
+    if consumer == "owner-go":
+        # --owner-go-runners returns before the PR evidence lookup. Keep its
+        # dispatch, shared helpers and any new references in the comparison.
+        evidence = {"spark_pr_job", "same_tree_pr_jobs", "actions_api", "release_api"}
+        tree.body = [node for node in tree.body
+                     if not (isinstance(node, ast.FunctionDef) and node.name in evidence)
+                     and not (isinstance(node, ast.ImportFrom) and node.module == "concurrent.futures"
+                              and ast.unparse(node) == "from concurrent.futures import ThreadPoolExecutor")]
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "main":
+                continue
+            if any(isinstance(ref, ast.Name) and ref.id in evidence | {"ThreadPoolExecutor"}
+                   for ref in ast.walk(node)):
+                return None
+        return tree
+    if consumer == "frontend":
         # The frontend command never passes a Release gate into this comparator.
         releases = {"independent_job_inputs", "release_job_unchanged"}
         other_nodes = [node for node in tree.body
@@ -387,14 +416,14 @@ def scoped_selector_tree(source: str, path: str, frontend: bool) -> ast.Module |
 
 
 @lru_cache(maxsize=16)
-def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str, *, frontend: bool = False) -> bool:
+def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str, *, consumer: str = "release") -> bool:
     ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
     scopes = []
     for revision in (ancestor, head):
         try:
             source = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository,
                                              text=True, stderr=subprocess.PIPE)
-            signature = scoped_selector_tree(source, path, frontend)
+            signature = scoped_selector_tree(source, path, consumer)
         except (SyntaxError, subprocess.CalledProcessError):
             return False
         if signature is None:
@@ -514,12 +543,20 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     shared = {path for path in files if path in {"Makefile", ".node-version", "go.work", "go.work.sum"}
               or path.startswith(("common/", ".github/", "scripts/ci/", "scripts/test/module-gate",
                                   "scripts/test/changed-gate.py"))}
+    shared.difference_update({"scripts/ci/check-frontend-ci-registration.py",
+                              "scripts/ci/check-frontend-ci-registration_test.py",
+                              "scripts/ci/select-module-gate_test.py"})
+    if MODULE_SELECTOR in shared and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, consumer="owner-go"):
+        shared.remove(MODULE_SELECTOR)
+    unchanged = unchanged_platform_jobs(repository, base, head) if PLATFORM_WORKFLOW in shared else set()
     iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
                   if system_iam_vocabulary_changed(repository, base, head, path)}
     with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
         for owner, fixtures in OWNER_GO_FIXTURES.items():
             roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
             matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}
+            if f"{owner}-go-ci-runner" in unchanged:
+                matches.discard(PLATFORM_WORKFLOW)
             if owner == "system":
                 matches.update(iam_inputs)
             selected = not base or bool(matches)
@@ -744,7 +781,7 @@ def select_module(
         files = [path for path in files if path not in excluded]
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES]
-        if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, frontend=True):
+        if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, consumer="frontend"):
             files.remove(MODULE_SELECTOR)
         if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)

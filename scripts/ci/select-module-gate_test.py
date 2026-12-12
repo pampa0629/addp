@@ -93,6 +93,52 @@ class SelectModuleGateTest(unittest.TestCase):
             MODULE.select_module(self.repository, "other", environment),
         )
 
+    def test_platform_jobs_follow_their_own_workflow_and_shared_selection(self) -> None:
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        source = SCRIPT.read_text()
+        self.commit(MODULE.MODULE_SELECTOR, source)
+        self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+
+        def selected(event):
+            output = self.repository / ".git" / "selection"
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            MODULE.select_owner_go_runners(self.repository, env)
+            changed.select_runtime_jobs(self.repository, env)
+            return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+
+        supermap = {"supermap_workflow"}
+        all_jobs = selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base})
+        self.assertEqual(12, len(all_jobs))
+        frontend = workflow.replace("id: frontends\n        env:", "id: frontends\n        env:\n          ONLY_FRONTEND: yes")
+        self.assertNotEqual(workflow, frontend)
+        self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
+        self.commit("scripts/ci/check-frontend-ci-registration.py")
+        self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        self.commit("scripts/ci/select-module-gate_test.py")
+        event = self.commit(MODULE.MODULE_SELECTOR, source.replace(
+            "    parents = subprocess.check_output(", "    evidence = True\n    parents = subprocess.check_output(", 1))
+        for kind in ("pull_request", "push", "schedule"):
+            self.assertEqual(supermap, selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                        "ADDP_CI_SCHEDULE_BASE": self.base}))
+        for old, new, expected in (
+            ("Run System Go T1", "Run updated System Go T1", {"system"}),
+            ("name: Document Workflow tests", "name: Document native", {"document_workflow"}),
+            ("name: Jupyter Runtime deterministic tests", "name: Jupyter runtime", {"jupyter"}),
+            ("contents: read", "contents: write", all_jobs),
+            ("name: Select affected jobs", "name: Select jobs", all_jobs),
+        ):
+            with self.subTest(change=old):
+                self.assertIn(old, frontend)
+                event = self.commit(MODULE.PLATFORM_WORKFLOW, frontend.replace(old, new))
+                self.assertEqual(supermap | expected, selected(event))
+        self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
+        event = self.commit("engines/math-workflow/api_server.py")
+        self.assertEqual(supermap | {"math_workflow"}, selected(event))
+        event = self.commit(MODULE.MODULE_SELECTOR, source.replace("go_roots = set()", "go_roots = set([])"))
+        self.assertEqual(supermap | {"math_workflow", "system", "develop", "transfer"}, selected(event))
+
     def test_owner_go_runners_use_go_inputs_and_consumed_fixtures(self) -> None:
         owners = ("system", "develop", "transfer")
         for owner in owners:
