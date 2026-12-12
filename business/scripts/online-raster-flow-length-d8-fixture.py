@@ -250,12 +250,12 @@ def artifact_expectation(name):
 
 
 def verify(root, names):
-    import numpy as np
-    from osgeo import gdal, osr
-    from osgeo_utils.samples.validate_cloud_optimized_geotiff import validate
     extra = {name for pair in PAIRS for name in pair}
     if len(set(names))!=len(names) or any(name not in TARGETS and name not in extra for name in names):
         raise FixtureError('invalid exact D8 downstream flow length target inventory')
+    import numpy as np
+    from osgeo import gdal, osr
+    from osgeo_utils.samples.validate_cloud_optimized_geotiff import validate
     # NFSExport.owned_root validates this lifecycle marker against the run ID
     # before invoking the worker. It is required inventory, never a sidecar.
     if sorted(p.name for p in root.iterdir())!=sorted([*SOURCES,'outputs','.addp-online-owner','.addp-publication']):
