@@ -311,7 +311,17 @@ class T2CIRegistrationTest(unittest.TestCase):
         )
         self.assertEqual([], MODULE.validate_registration(self.repository))
 
-    def test_repository_path_selected_workflows_preserve_every_run(self) -> None:
+    def test_frontend_groups_cannot_supersede_unrelated_runs(self) -> None:
+        platform = self.workflow.with_name("platform-ci.yml")
+        original = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        for before, after in (("matrix.module", "matrix.name"), ("github.ref || github.run_id", "github.ref"),
+                              ("github.run_attempt == 1", "true"), ("  frontend-ci-registration:", "  hosted:"),
+                              ("jobs:\n", "concurrency: all\njobs:\n")):
+            with self.subTest(before=before):
+                platform.write_text(original.replace(before, after))
+                self.assertTrue(MODULE.validate_path_selected_scheduling(self.repository))
+
+    def test_repository_path_selected_workflows_preserve_hosted_runs(self) -> None:
         self.assertEqual([], MODULE.validate_path_selected_scheduling(Path(__file__).parents[2]))
 
     def test_rejects_missing_required_gate_environment_in_workflow(self) -> None:

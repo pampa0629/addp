@@ -416,9 +416,12 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
         jobs = workflow.get("jobs", {}) if workflow else {}
         registration = jobs.get("frontend-ci-registration")
         matrix = jobs.get("frontend-deterministic", {})
-        if not registration or registration.get("needs") or matrix.get("needs") != "frontend-ci-registration":
+        scope = jobs.get("platform-build-scope")
+        if (not scope or not registration or registration.get("needs") != "platform-build-scope"
+                or matrix.get("needs") != "frontend-ci-registration"):
             return False
-        scopes.append({**workflow, "jobs": {"frontend-ci-registration": registration, "frontend-deterministic": matrix}})
+        scopes.append({**workflow, "jobs": {"platform-build-scope": scope, "frontend-ci-registration": registration,
+                                           "frontend-deterministic": matrix}})
     return scopes[0] == scopes[1]
 
 
@@ -605,6 +608,32 @@ SYSTEM_IAM_CATALOGS = frozenset(
 )
 
 
+@lru_cache(maxsize=256)
+def private_backend_go(repository: Path, base: str, head: str, path: str) -> bool:
+    if path.startswith("common/") and path.endswith(".go"):
+        return True
+    match = re.fullmatch(r"[a-z][a-z0-9-]*/backend/internal/(repository|service)/[^/]+\.go", path)
+    if not match:
+        return False
+    if path.endswith("_test.go"):
+        return True
+
+    # One service file can contain both queue workers and public response structs.
+    # Only accept existing function bodies and their imports, never a whole directory.
+    patch = subprocess.check_output([
+        "git", "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--unified=0",
+        f"{base}...{head}", "--", path,
+    ], cwd=repository, text=True)
+    sections = re.findall(r"(?m)^@@ .*? @@(.*)$", patch)
+    function = r" func (?:\([^)]*\) )?" + ("[a-z]" if match[1] == "service" else "[a-zA-Z]")
+    if not sections or any(section != " import (" and not re.match(function, section) for section in sections):
+        return False
+    return not re.search(
+        r"(?m)^[+-](?:\S|.*(?:json:|binding:|gin\.H\b|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess))",
+        "\n".join(line for line in patch.splitlines() if not line.startswith(("+++", "---"))),
+    )
+
+
 def system_iam_vocabulary_changed(repository: Path, base: str, head: str, path: str) -> bool:
     scopes = []
     for revision in (base, head):
@@ -653,6 +682,10 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
                   if system_iam_vocabulary_changed(repository, base, head, path)}
     with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
+        inputs = [path for path in files if not (path.startswith("docs/") and path.endswith(".md"))]
+        internal = bool(inputs) and all(private_backend_go(repository, base, head, path) for path in inputs)
+        print(f"frontend_scope={'backend-only' if internal else 'standard'}", file=output)
+        print(f"Frontend registration: {'skipped (backend implementation only)' if internal else 'selected'}")
         for owner, fixtures in OWNER_GO_FIXTURES.items():
             roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
             matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}
@@ -881,7 +914,8 @@ def select_module(
         excluded = changed_gate.backend_gate_exclusions(inputs)
         files = [path for path in files if path not in excluded]
     if frontend:
-        files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES]
+        files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES
+                 and not private_backend_go(repository, base, head, path)]
         if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, consumer="frontend"):
             files.remove(MODULE_SELECTOR)
         if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):

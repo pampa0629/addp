@@ -644,6 +644,8 @@ def affected_modules(
                 "scripts/ci/check-t2-ci-registration_test.py",
                 "model/backend/internal/service/platform_deployment_test.go",
             }
+            # A backend go.mod dependency does not make its frontend a Go source consumer.
+            and not (path.startswith("common/") and path.endswith(".go"))
             and not path.startswith((
                 "common/engine/plugins/", "common/middleware/i18n/locales/",
                 "transfer/backend/internal/capture/", *FRONTEND_PRIVATE_STORAGE_INPUTS,

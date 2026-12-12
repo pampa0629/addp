@@ -358,6 +358,19 @@ def validate_path_selected_scheduling(repository: Path) -> list[str]:
         workflow = path.read_text(encoding="utf-8")
         if not any(selector in workflow for selector in selectors):
             continue
+        # Exempt only the two reviewed job-level PR groups. Keep the workflow
+        # header, other jobs and any additional concurrency keys under audit.
+        if path.name == "platform-ci.yml":
+            automatic = "github.event_name == 'pull_request' && github.run_attempt == 1"
+            for job, group in (("frontend-ci-registration", "registration"),
+                               ("frontend-deterministic", "module-${{ matrix.module }}")):
+                block = next((item for item in yaml_blocks(workflow, r"(?m)^  [a-zA-Z0-9_-]+:\s*$")
+                              if item.startswith(f"  {job}:\n")), "")
+                allowed = ("    concurrency:\n      group: platform-frontend-" + group
+                           + "-${{ " + automatic + " && github.ref || github.run_id }}\n"
+                           + "      cancel-in-progress: ${{ " + automatic + " }}\n")
+                if allowed in block.partition("    steps:\n")[0]:
+                    workflow = workflow.replace(block, block.replace(allowed, "", 1), 1)
         # Even cancel-in-progress: false replaces a pending run by default.
         # These hosted gates own isolated resources and need no shared lock.
         if re.search(r"(?m)^\s*concurrency\s*:", workflow):
