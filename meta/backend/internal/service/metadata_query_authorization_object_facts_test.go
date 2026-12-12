@@ -98,7 +98,11 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 				}
 			}
 			initial := read(true)
-			item.Attributes["item"].(map[string]any)["refs"] = []map[string]any{{"path": full, "role": "main", "required": true, "primary": true, "extension": "." + format}}
+			role := "main"
+			if format == "geopackage" {
+				role = "container"
+			}
+			item.Attributes["item"].(map[string]any)["refs"] = []map[string]any{{"path": full, "role": role, "required": true, "primary": true, "extension": "." + format}}
 			if err := db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -116,6 +120,9 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 					a["item"].(map[string]any)["refs"] = []map[string]any{{"path": full, "role": "main", "primary": true, "required": true, "unknown": true}}
 				},
 				func(a models.JSONMap) { a["item"].(map[string]any)["refs"] = nil },
+				func(a models.JSONMap) {
+					a["item"].(map[string]any)["refs"].([]any)[0].(map[string]any)["role"] = "attachment"
+				},
 			} {
 				var attrs models.JSONMap
 				_ = json.Unmarshal(raw, &attrs)

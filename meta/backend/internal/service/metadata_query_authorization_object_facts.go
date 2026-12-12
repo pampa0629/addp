@@ -53,7 +53,11 @@ func projectSingleObjectAuthorizationFacts(lookup metadataNodeLookup, item model
 		var refs []fileAuthorizationRef
 		decoder := json.NewDecoder(bytes.NewReader(encoded))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&refs) != nil || len(refs) != 1 || refs[0].Path != item.FullName || refs[0].Role != "main" || !refs[0].Primary || refs[0].Required == nil || !*refs[0].Required {
+		primaryRole := "main"
+		if commonjson.String(item.Attributes, "item", "format") == "geopackage" {
+			primaryRole = (&authorizationfacts.FileCompositionBoundary{Format: "geopackage"}).PrimaryRole()
+		}
+		if decoder.Decode(&refs) != nil || len(refs) != 1 || refs[0].Path != item.FullName || refs[0].Role != primaryRole || !refs[0].Primary || refs[0].Required == nil || !*refs[0].Required {
 			return nil
 		}
 	}

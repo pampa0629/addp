@@ -903,6 +903,12 @@ func providerNamesForMeta(req *PreviewResolverRequest, providerReq *PreviewReque
 			return []string{"builtin:scope-table"}
 		}
 		if providerReq != nil && isFileTableFormat(formatType, attrs) && isContentFileItemType(itemType) {
+			// RustFS admits synchronous reads of the primary object only.
+			if req.Engine != nil && req.Engine.EngineType == "rustfs" && itemType == "object" {
+				if _, err := format.GetRuntimeTableProviderFactory(formatType); err == nil {
+					return []string{"builtin:object-catalog"}
+				}
+			}
 			return []string{"builtin:file-table"}
 		}
 		if providerReq != nil && itemType == "file" {

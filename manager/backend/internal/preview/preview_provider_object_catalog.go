@@ -371,6 +371,7 @@ func (p *objectCatalogPreviewProvider) Preview(ctx context.Context, req *Preview
 		contentReq := &objectcontent.ObjectContentRequest{
 			Locator:     req.Locator,
 			Bucket:      bucket,
+			EngineType:  resource.EngineType,
 			Path:        dir,  // 目录路径（以 / 结尾）
 			Name:        name, // 文件名
 			Format:      normalizeObjectContentRequestFormat(resourceutil.StringAttribute(combinedAttributes, "format")),
