@@ -139,6 +139,10 @@ class ChangedGateTest(unittest.TestCase):
 
         self.assertEqual(["go=false", "cdc=false"],
                          outputs("console/frontend/e2e/online/compose-public-origin.spec.js"))
+        self.assertEqual(["go=false", "cdc=false"], outputs("docs/spec/testing/CI与交付规范.md"))
+        for path in ("docs/spec/addp内置数据类型与文件格式规范.md", "docs/spec/builtin-formats/raster.md",
+                     "docs/concepts/addp数据类型和格式体系图.md"):
+            self.assertEqual(["go=true", "cdc=false"], outputs(path))
         self.assertEqual(["go=false", "cdc=true"], outputs("transfer/connect/test/SourceLeaseProbe.java"))
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/testdata/config.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/go.mod", remove=True))
