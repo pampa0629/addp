@@ -4913,6 +4913,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
         for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md",
+                         "common/CLAUDE.md", "common/README.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
                          "system/frontend/e2e/engine-data-authorization.e2e.js",
