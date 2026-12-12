@@ -320,7 +320,7 @@ def run_scenario(repository, env, client, physical_runner=physical):
         executions.append(identifier)
         return identifier
 
-    def terminal(identifier, dag, status, language='zh-cn'):
+    def terminal(identifier, dag, status, language='zh-cn', *, unstarted=False):
         execution = raster.wait_execution(client, 'develop', identifier, remaining(), expected=status)
         sampling.current(execution, identity, identifier, dag, runtime, language, status)
         monitor = obj(client.request('GET', '/api/v1/monitor/executions/by-execution-id/'+identifier,
@@ -329,8 +329,13 @@ def run_scenario(repository, env, client, physical_runner=physical):
         require(monitor.get('execution_id') == identifier and monitor.get('status') == status
                 and 'tenant_id' not in monitor, 'Monitor identity or status differs')
         if status == 'failed':
-            base.readonly.no_publication(execution)
-            base.readonly.no_publication(monitor)
+            for view in (execution, monitor):
+                # An admission rejection has no execution metadata to serialize.
+                if unstarted:
+                    require(not view.get('started_at') and not view.get('outputs'), 'rejected workflow started')
+                    if 'metadata' not in view:
+                        continue
+                base.readonly.no_publication(view)
             require(monitor.get('error_details') == execution.get('error_details'), 'Monitor failure differs')
         else:
             require(monitor['metadata']['lineage_facts'] == execution['metadata']['lineage_facts'],
@@ -459,7 +464,7 @@ def run_scenario(repository, env, client, physical_runner=physical):
                     time.sleep(delay)
                     require(not pub.candidates(), 'expired create still available')
 
-            terminal(identifier, dag, 'failed')
+            terminal(identifier, dag, 'failed', unstarted=not collision)
             decision = pub.decision(identifier, group, [key], 'failed', unstarted=not collision,
                                     create_state='active' if collision else label)
             code = 'develop.workflow.execution_failed' if collision else 'develop.workflow.file_admission_rejected'

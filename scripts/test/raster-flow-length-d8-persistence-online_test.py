@@ -63,6 +63,8 @@ class Client:
                     details['code']='develop.workflow.file_admission_rejected'
                 run.update(status='failed',outputs={'save':{}} if self.failure_publishes else {},
                            metadata={'result':{}},error_details=details)
+                if details['code']=='develop.workflow.file_admission_rejected':
+                    del run['metadata']
                 if self.failure_scans:self.scans.append('invalid-scan')
             else:
                 outputs, produced, refs = {}, [], []
