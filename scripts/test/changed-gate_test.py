@@ -289,6 +289,32 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(MODULE.affected_modules(self.repository, [source]),
                          MODULE.affected_modules(self.repository, ["system/CLAUDE.md", source]))
 
+    def test_deployment_guide_keeps_environment_contract_and_mixed_deployments_run_full(self):
+        guide = "docs/guide/addp部署和开发步骤.md"
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        output = self.repository / ".git/scope-output"
+        for path, expected in ((guide, "documentation"), ("scripts/infra/up.sh", "full")):
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# GeoServer\n", encoding="utf-8")
+            subprocess.run(["git", "add", path], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", path], cwd=self.repository, check=True)
+            for event in ("pull_request", "push"):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
+                    "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output),
+                })
+                self.assertEqual(f"scope={expected}\nbase={base}\nplatform_checks={expected}\n", output.read_text())
+            plan = subprocess.check_output([sys.executable, str(SCRIPT), "--repository", str(self.repository),
+                                            "--base-ref", base, "--dry-run"], text=True)
+            self.assertEqual(expected == "documentation", "make test-dev-environment" in plan)
+            self.assertEqual(expected == "full", "make test-platform" in plan)
+        self.assertFalse(MODULE.documentation_only([guide, "AGENTS.md"]))
+        self.assertFalse(MODULE.documentation_only(["docs/guide/addp IAM三员初始化操作指南.md"]))
+        self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", guide]))
+
     def test_book_changes_run_only_the_book_gate_until_product_inputs_are_present(self):
         def git(*args):
             return subprocess.check_output(
