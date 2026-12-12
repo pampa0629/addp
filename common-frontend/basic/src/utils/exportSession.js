@@ -53,7 +53,8 @@ export async function downloadAuthenticatedExport(client, session, options = {})
     throw new Error(options.failedMessage || 'Invalid export download URL')
   }
   let blob
-  try { blob = await client.get(url.href, { responseType: 'blob', signal: options.signal }) }
+  // A healthy file transfer can outlast the module's API timeout. Keep caller cancellation.
+  try { blob = await client.get(url.href, { responseType: 'blob', signal: options.signal, timeout: 0 }) }
   catch (error) {
     const body = error?.response?.data
     if (body instanceof Blob && body.size <= 65536 && body.type.includes('json')) {

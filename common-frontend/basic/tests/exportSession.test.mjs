@@ -46,14 +46,17 @@ test('role export download uses the authenticated client and refuses external or
   }
   try {
     let calls = 0
+    const controller = new AbortController()
     const client = { async get(url, options) {
       calls++
       assert.equal(url, 'https://addp.example/api/v1/develop/exports/7/file')
       assert.equal(options.responseType, 'blob')
+      assert.equal(options.timeout, 0)
+      assert.equal(options.signal, controller.signal)
       assert.equal('Authorization' in options, false)
       return new Blob(['protected csv'], { type: 'text/csv' })
     } }
-    await downloadAuthenticatedExport(client, { download_url: '/api/v1/develop/exports/7/file', file_name: 'protected.csv' })
+    await downloadAuthenticatedExport(client, { download_url: '/api/v1/develop/exports/7/file', file_name: 'protected.csv' }, { signal: controller.signal })
     assert.equal(calls, 1)
     assert.equal(clicked.length, 1)
     assert.match(clicked[0].href, /^blob:/)
