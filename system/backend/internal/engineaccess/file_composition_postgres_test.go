@@ -269,6 +269,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				if format == "geojson" || kind == "iceberg_rest" {
 					readerPermissions = append(readerPermissions, "develop.task.execute", "develop.data_read.execute")
 				}
+				if kind == "nfs" && format == "tiff" {
+					readerPermissions = append(readerPermissions, DevelopDirectoryWritePermission)
+				}
 				if kind == "rustfs" && format == "parquet" {
 					readerPermissions = append(readerPermissions, "transfer.task.execute", "develop.data_write.execute", "system.execution_authorization.create")
 				}
@@ -306,6 +309,37 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				}
 				if err != nil || session == nil {
 					t.Fatal("real User session missing", err)
+				}
+				if kind == "nfs" && format == "tiff" {
+					path := plugin.FileDirectoryPath(engine.ID, "models")
+					service.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, tenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
+						if q.Target.StringPath() != path.StringPath() {
+							t.Fatal("unrelated path queried")
+						}
+						return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
+					}))
+					direct := false
+					expiry := authenticatedAt.Add(5 * time.Minute)
+					grant, err := service.CreateIndependentGrant(ctx, CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: path, NodeRecursive: &direct, RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessCreate, ExpiryMode: shared.SharingExpiryAtTime, ExpiresAt: &expiry, Reason: "Create directly under models"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					dirs, err := service.MyCreateDirectories(ctx, session.AccessToken)
+					if err != nil || len(dirs) != 1 || dirs[0].EngineID != engine.ID || dirs[0].CatalogPath.StringPath() != path.StringPath() || !dirs[0].ExpiresAt.Equal(expiry) {
+						t.Fatal("own create directory", dirs, err)
+					}
+					request := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{primary}}
+					result, err := service.CheckManagerObjectPreview(ctx, session.AccessToken, request)
+					if err != nil || !result.Matches(request) || result.Targets[0].Visible || result.Targets[0].ContentReadable {
+						t.Fatalf("create exposed a DataItem: %+v %v", result, err)
+					}
+					if _, err = service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "Withdraw creation fixture"}); err != nil {
+						t.Fatal(err)
+					}
+					if dirs, err := service.MyCreateDirectories(ctx, session.AccessToken); err != nil || len(dirs) != 0 {
+						t.Fatal("revoked directory visible", dirs, err)
+					}
+					service.WithNodeIdentityReader(nil)
 				}
 				if kind == "iceberg_rest" {
 					command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: primary, ItemFingerprint: current.ItemFingerprint, ExpectedBoundaryHash: *current.BoundaryHash, RecipientType: "user", RecipientID: reader.PrincipalID, Action: "read", ExpiryMode: "until_revoked", Reason: "read this Iceberg table"}

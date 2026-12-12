@@ -2621,6 +2621,68 @@ const docTemplate = `{
                 ]
             }
         },
+        "/engine-access/my-create-directories": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅返回当前账号直接获权且经 Meta 确认的目录，不返回目录内容。候选不代替保存时逐目标核验 | Returns only confirmed directories granted directly to the caller, without contents. Each output still requires current authorization.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据授权 | Source Data Grants"
+                ],
+                "summary": "列出本人获权的新建目录 | List the caller's authorized creation directories",
+                "responses": {
+                    "200": {
+                        "description": "本人可选目录 | Eligible directories",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.CreateDirectoryCandidate"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.data_write.execute"
+                ]
+            }
+        },
         "/engine-access/read-checks/develop-workflow-result": {
             "post": {
                 "security": [
@@ -4360,7 +4422,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；PG、NFS、MinIO 的持续节点范围显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. PG, NFS and MinIO node scopes carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation\n同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy\n同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change\n可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点范围按 PG、NFS、MinIO 的已接入路径办理。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Persistent node scopes support admitted PG, NFS and MinIO paths. Explicit action is required and never upgraded\nMinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.",
+                "description": "当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；PG、NFS、MinIO 的持续节点范围显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. PG, NFS and MinIO node scopes carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation\n同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy\n同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change\ncreate 仅允许同租户个人在已登记 NFS 普通目录下限时直属新建，不含读取、递归或覆盖 | Create is limited to an individual in this tenant, a registered NFS directory and a fixed expiry. No read, recursion or overwrite\n可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点范围按 PG、NFS、MinIO 的已接入路径办理。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Persistent node scopes support admitted PG, NFS and MinIO paths. Explicit action is required and never upgraded\nMinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.",
                 "consumes": [
                     "application/json"
                 ],
@@ -23564,6 +23626,23 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_addp_system_internal_engineaccess.CreateDirectoryCandidate": {
+            "type": "object",
+            "properties": {
+                "catalog_path": {
+                    "$ref": "#/definitions/plugin.EngineCatalogPath"
+                },
+                "engine_id": {
+                    "type": "integer"
+                },
+                "engine_name": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_system_internal_engineaccess.GrantRevocation": {
             "type": "object",
             "properties": {
@@ -26735,7 +26814,8 @@ const docTemplate = `{
                     "type": "string",
                     "enum": [
                         "read",
-                        "metadata_read"
+                        "metadata_read",
+                        "create"
                     ]
                 },
                 "catalog_path": {

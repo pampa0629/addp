@@ -128,3 +128,6 @@ func TestEngineGrantRevocationHTTPContract(t *testing.T) {
 		}
 	}
 }
+func (grantServiceFunc) MyCreateDirectories(context.Context, string) ([]engineaccess.CreateDirectoryCandidate, error) {
+	panic("unexpected candidate query")
+}

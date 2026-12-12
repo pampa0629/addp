@@ -1198,6 +1198,7 @@
         "selectAction": "Select permission type",
         "action": "Access type",
         "actions": {
+          "create": "Create files directly in this directory (no read access)",
           "metadata_read": "Metadata only",
           "read": "Read data (including metadata)"
         },

@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 11
+const mysqlSourceGrantCatalogVersion = 12
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -273,6 +273,9 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
                 (audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino'))`).Error
 		}
 		if owner == mysqlSourceGrantCatalogOwner {
+			if err := installCreateGrantAction(conn); err != nil {
+				return err
+			}
 			oldPosition := len(triggers)
 			identity, err := template.New("source item identity").Parse(mysqlSourceIdentitySQL)
 			if err != nil {
@@ -561,4 +564,30 @@ func retireExecutionTrigger(conn *gorm.DB, statement string) error {
 		return &schema.PendingMySQLTriggers{Statements: []string{statement}}
 	}
 	return err
+}
+
+// Replace the unnamed action check on the original Grant table. Retain the
+// operator version check and the existing node shape and identity guards.
+func installCreateGrantAction(conn *gorm.DB) error {
+	const name = "ck_source_grant_action"
+	var installed int
+	if err := conn.Raw("SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='engine_access_grants' AND constraint_name=? AND constraint_type='CHECK'", name).Row().Scan(&installed); err != nil || installed == 1 {
+		return err
+	}
+	var previous string
+	if err := conn.Raw(`SELECT c.constraint_name FROM information_schema.table_constraints t
+ JOIN information_schema.check_constraints c ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name
+ WHERE t.constraint_schema=DATABASE() AND t.table_name='engine_access_grants'
+ AND t.constraint_type='CHECK' AND c.check_clause LIKE '%operator_authorization_version%' AND c.check_clause LIKE '%metadata_read%'`).Row().Scan(&previous); err != nil {
+		return err
+	}
+	if previous == "" || strings.Contains(previous, "`") {
+		return errors.New("invalid source grant action constraint")
+	}
+	const add = `ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
+ (action IN ('read','metadata_read') OR
+ (action='create' AND approval_mode='independent' AND recipient_type='user'
+ AND expiry_mode='at_time' AND node_recursive=0
+ AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory'))) IS TRUE)`
+	return conn.Exec("ALTER TABLE engine_access_grants DROP CHECK `" + previous + "`, " + add).Error
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/addp/system/internal/authorization"
+	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/middleware"
 	"github.com/gin-gonic/gin"
 )
@@ -28,6 +29,11 @@ func RegisterEngineAccessGrantRoutes(api *gin.RouterGroup, runtime *IAMRuntime, 
 	if err != nil {
 		return err
 	}
+	write, err := middleware.NewIAMPermissionGuard(engineaccess.DevelopDirectoryWritePermission)
+	if err != nil {
+		return err
+	}
+	api.GET("/engine-access/my-create-directories", runtime.Authentication, runtime.UserAccessCredential, tenant, write, handler.MyCreateDirectories)
 	routes := api.Group("/engines/:id/access_grants")
 	routes.Use(runtime.Authentication, runtime.UserAccessCredential, tenant)
 	routes.POST("", create, handler.Create)
