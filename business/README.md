@@ -46,6 +46,8 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 独立 `-trino` profile 由标准 Business 入口构建并启停。构建使用同一份固定摘要的双架构 Trino 镜像及其 JDK，替换 PostgreSQL 插件里的命名表读取方法。Java 文件基于上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java)，保留其许可证，源文件原始 SHA-256 为 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`。明细、聚合及联查统一使用 `FROM ONLY`，结果限 PostgreSQL 普通表自身的行。部署者须单独配置只读账号、静态 catalog、协调器 TLS 和 Develop 回调；当前验收范围见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。同一 Dockerfile 由双架构隔离验收构建并取证。 PostgreSQL 和 MySQL 共用的 JDBC 读取组件会在实际读取连接中核验普通表并保持源端事务。取消联查也会尝试取消该连接上正在等锁的语句。部署关闭聚合、连接及 Top N 下推，Trino 直接完成相应计算。
 
+空间查询直接使用字段名。PostgreSQL 的 PostGIS geometry 沿用原生映射，MySQL 的空间列由同一镜像中的 MySQL 连接器按 JDBC 类型映射为 Trino `Geometry`。读取时将 MySQL 的小端 SRID 和 WKB 组装为与 PostGIS 相同的 EWKB 输入，普通二进制列仍为 `varbinary`。例如同一投影坐标系内可使用 `ST_Intersects(r.geom, f.geometry)`。函数按平面坐标计算，联查前须确认坐标系与单位一致，连接器不重投影。原先手写的 MySQL 空间列 `substr` 和 WKB 解码应移除。
+
 在仓库外准备配置目录并将目录权限设为 `0700`，在 `business/.env` 设置绝对路径 `TRINO_CONFIG_DIR`。目录包含 `coordinator.json`、`sources.json`、`catalog/`、`config.properties`、`access-control.properties`、`readonly.properties`、`coordinator.p12` 和 `client-ca.crt`。容器以 Trino 用户读取这些只读挂载，目录内直接挂载的文件须可由该用户读取。协调器配置使用容器 HTTPS `8443`，证书库路径为 `/proof/coordinator.p12`。OPA 使用可从容器访问的 Develop HTTPS 回调基址 `/v1/trino/allow`，配置 `addp_phase` 凭据转发、同一证书库及 `/proof/client-ca.crt`。Linux 容器使用宿主端点时可使用部署方为回调配置的宿主网关地址，证书须覆盖该地址。
 
 `coordinator.json` 中 endpoint 填 `https://127.0.0.1:<端口>` 或 `https://localhost:<端口>`，证书须覆盖所填主机。此端口为唯一宿主映射，冲突时提示失败。配置路径和端口通过以下入口核对及使用：
