@@ -9,12 +9,27 @@ import (
 	"github.com/addp/meta/internal/models"
 )
 
-// These formats have no external constituents. Formats with their own
-// composition contract never enter this native single-object projection.
-func singleNativeObjectFormat(format string) bool {
+// This admission only describes the primary object. Physical path, layout
+// and complete references are checked before proving the read boundary.
+func singleNativeObjectFormat(attrs models.JSONMap) bool {
+	format := commonjson.String(attrs, "item", "format")
 	switch format {
 	case "csv", "json", "parquet", "text", "png":
 		return true
+	}
+	if commonjson.String(attrs, "storage", "engine_type") != "rustfs" {
+		return false
+	}
+	kind := commonjson.String(attrs, "item", "data_type")
+	switch format {
+	case "tsv", "feather", "orc":
+		return kind == "table"
+	case "excel", "geopackage", "netcdf":
+		return kind == "container"
+	case "pdf", "docx", "pptx":
+		return kind == "document"
+	case "glb":
+		return kind == "model_3d"
 	}
 	return false
 }

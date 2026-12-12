@@ -72,6 +72,8 @@ func (p *objectVisibilityProvider) Preview(context.Context, *preview.PreviewRequ
 func TestObjectPreviewVisibilityAndFinalRecheck(t *testing.T) {
 	for _, fixture := range []struct{ kind, format string }{
 		{"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"},
+		{"rustfs", "tsv"}, {"rustfs", "feather"}, {"rustfs", "orc"}, {"rustfs", "excel"}, {"rustfs", "geopackage"},
+		{"rustfs", "netcdf"}, {"rustfs", "pdf"}, {"rustfs", "docx"}, {"rustfs", "pptx"}, {"rustfs", "glb"},
 	} {
 		t.Run(fixture.kind+"/"+fixture.format, func(t *testing.T) {
 			exerciseObjectPreviewVisibilityAndFinalRecheck(t, fixture.kind, fixture.format)
