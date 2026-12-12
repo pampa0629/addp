@@ -95,6 +95,11 @@ def registered_t2_inputs(
     inputs = tuple(declaration[1].split()) if declaration else ()
     if not inputs:
         raise SelectionError(f"{gate}: registered inputs are required")
+    # Job-only dependencies must not make the whole Common owner consume
+    # each backend in the shared module matrix.
+    if case is None:
+        for extra in re.findall(r"(?m)^# ADDP_T2_EXECUTION_INPUT_FILES=(.+)$", content):
+            inputs += tuple(extra.split())
     compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
     if compose and case is None:
         inputs += (compose[1],)
@@ -223,8 +228,9 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
             r"always\(\) && \(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
             + output_condition + r"\)", expression,
         )
-    if not condition and gate == "common-elasticsearch":
-        condition = re.fullmatch(output_condition + r" \|\| " + output_condition, expression)
+    if not condition and gate in {"common-elasticsearch", "common-mysql-data-protection"}:
+        count = 4 if gate == "common-mysql-data-protection" else 2
+        condition = re.fullmatch(r" \|\| ".join([output_condition] * count), expression)
     if job.get("needs") != "selection" or selection.get("needs") or not condition:
         return None
     consumer_outputs = condition.groups()
@@ -753,7 +759,10 @@ def select_module(
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
-        if make_changes and not changed_gate.make_targets_read_changes(repository, (target,), make_changes):
+        targets = (target,)
+        if t2_gate == "common-mysql-data-protection" and not t2_case:
+            targets += ("test-model-mysql",)
+        if make_changes and not changed_gate.make_targets_read_changes(repository, targets, make_changes):
             files.remove("Makefile")
     frontend_owners = frozenset()
     route_owners = frozenset()

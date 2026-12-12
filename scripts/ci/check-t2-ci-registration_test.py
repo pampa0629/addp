@@ -877,15 +877,15 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 self.assertIn("ADDP_CI_GH_TOKEN: ${{ github.token }}", step)
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
-        self.assertIn("needs.selection.outputs.common == 'true'", jobs["common-rustfs"])
         rustfs_gate = path.parents[2] / "scripts/test/common-rustfs-gate.sh"
-        inputs = next(line for line in rustfs_gate.read_text().splitlines() if line.startswith("# ADDP_T2_INPUT_FILES="))
+        inputs = " ".join(line for line in rustfs_gate.read_text().splitlines() if line.startswith("# ADDP_T2_"))
         self.assertNotIn("common-frontend/", inputs)
         self.assertIn('ADDP_CI_RELEASE_SELECTION: "true"', selection)
         for output, arguments, consumer in (
             ("system", "--module system --t2-gate system-iam-postgres", "system-iam-postgres-verification"),
             ("system_backend", "--module system", "system-cleanup-postgres"),
-            ("rustfs_inputs", "--module common --t2-gate common-rustfs", "common-rustfs"),
+            ("rustfs_inputs", "--module common --t2-gate common-rustfs --t2-execution-inputs", "common-rustfs"),
+            ("mysql_inputs", "--module common --t2-gate common-mysql-data-protection --t2-execution-inputs", "common-mysql-data-protection"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
             ("redis_native_keys", "--module common --t2-gate common-redis --t2-execution-inputs", "common-redis"),
             ("redis_core_cache", "--module common --t2-gate common-redis-core --t2-execution-inputs", "common-redis-core"),
@@ -938,7 +938,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         for output in ("elasticsearch", "catalog_search"):
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
-        for output, job in (("hdfs", "common-hdfs"),
+        for output, job in (("rustfs_inputs", "common-rustfs"), ("hdfs", "common-hdfs"),
                             ("monitor_redis_source", "monitor-redis-source"),
                             ("redis_native_keys", "common-redis"), ("redis_core_cache", "common-redis-core")):
             self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[job])
@@ -946,7 +946,12 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
         mysql_job = jobs["common-mysql-data-protection"]
         mysql_condition = next(line for line in mysql_job.splitlines() if line.startswith("    if: "))
-        for output, case in (("mysql_system_install", "platform-system-install"),
+        self.assertEqual(mysql_condition, "    if: needs.selection.outputs.mysql_inputs == 'true' || "
+                         "needs.selection.outputs.mysql_manager_storage == 'true' || "
+                         "needs.selection.outputs.mysql_system_install == 'true' || "
+                         "needs.selection.outputs.mysql_source_grant == 'true'")
+        for output, case in (("mysql_manager_storage", "platform-manager-storage"),
+                             ("mysql_system_install", "platform-system-install"),
                              ("mysql_source_grant", "platform-source-grant-boundary")):
             with self.subTest(case=case):
                 step = next(step for step in steps if f"\n        id: {output}\n" in step)

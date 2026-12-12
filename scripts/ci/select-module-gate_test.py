@@ -687,6 +687,69 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
                 self.assertTrue(selected(self.commit(path)))
 
+    def test_mysql_and_rustfs_select_execution_inputs_without_module_fanout(self) -> None:
+        mysql = "common-mysql-data-protection"
+        rustfs = "common-rustfs"
+        for name in (mysql, rustfs):
+            script = f"scripts/test/{name}-gate.sh"
+            self.commit(script, (SCRIPT.parents[2] / script).read_text())
+        workflow = (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text()
+        self.base = self.commit(MODULE.RELEASE_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+
+        def selected(env):
+            env = env | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            cases = (None, "platform-manager-storage", "platform-system-install", "platform-source-grant-boundary")
+            return {gate for gate, groups in ((mysql, cases), (rustfs, (None,)))
+                    if any(MODULE.select_module(self.repository, "common", env, t2_gate=gate,
+                                                t2_case=case, t2_execution_inputs=True)[0] for case in groups)}
+
+        for path in ("scripts/test/transfer-continuous-events-online.py", "manager/docs/preview.md",
+                     "manager/frontend/src/Preview.vue", "business/trino/Dockerfile",
+                     "develop/backend/internal/trino/coordinator.go", "system/backend/cmd/online-test-fixture/main.go"):
+            event = self.commit(path)
+        self.assertEqual(set(), selected(event))
+        self.assertEqual(set(), selected(event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}))
+        self.assertEqual({mysql}, selected(self.commit("develop/backend/internal/protection/gate.go")))
+        self.assertEqual({mysql, rustfs}, selected(self.commit("manager/backend/internal/preview/rustfs_integration_test.go")))
+        for path, expected in (
+            ("system/backend/internal/api/cdc_source_replication_test.go", {mysql}),
+            ("manager/backend/internal/preview/worker.go", {mysql, rustfs}),
+            ("model/backend/internal/service/metric_plan_mysql_integration_test.go", {mysql}),
+            ("scripts/test/model-mysql-gate.sh", {mysql}),
+            ("scripts/test/mysql-meta-install-contract.sh", {mysql}),
+            ("security/backend/internal/repository/runtime.go", {mysql}),
+            ("service/backend/internal/protection/gate.go", {mysql}),
+            ("scripts/infra/rustfs-platform.yml", {rustfs}),
+            ("scripts/infra/ports.sh", {rustfs}),
+            ("business/.env.example", {rustfs}),
+            ("common-python/tests/notebook_storage_probe.py", {rustfs}),
+            ("standard/backend/internal/service/document_service.go", {rustfs}),
+            ("common/go.sum", {mysql, rustfs}),
+            ("system/backend/internal/migration/mysql_iam/schema.sql", {mysql, rustfs}),
+            ("meta/backend/internal/scanruntime/scan.go", {mysql, rustfs}),
+            ("transfer/backend/internal/planner/plan.go", {mysql, rustfs}),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(expected, selected(self.push(path)))
+        self.commit("Makefile", "test-model-mysql:\n\t@bash scripts/test/model-mysql-gate.sh\n")
+        model = self.push("Makefile", "test-model-mysql:\n\t@bash scripts/test/model-new-gate.sh\n")
+        self.assertEqual({mysql}, selected(model))
+        self.base = model["ADDP_CI_HEAD"]
+        for marker, expected in (
+            ("- name: Run RustFS gate", {rustfs}),
+            ("- name: Run Model MySQL metric gate", {mysql}),
+            ("- name: Select MySQL System startup inputs", {mysql}),
+            ("- name: Select Redis core cache inputs", set()),
+            ("  contents: read", {mysql, rustfs}),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, workflow)
+                replacement = "  contents: write" if marker == "  contents: read" else marker + " changed"
+                event = self.commit(MODULE.RELEASE_WORKFLOW, workflow.replace(marker, replacement, 1))
+                self.assertEqual(expected, selected(event))
+        for env in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "workflow_dispatch"}, {"ADDP_CI_FORCE": "true"}):
+            self.assertEqual({mysql, rustfs}, selected(env))
+
     def test_mysql_system_cases_and_redis_gates_track_execution_inputs(self) -> None:
         selectors = {
             "system_install": ("common-mysql-data-protection", "platform-system-install"),
