@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -285,4 +286,149 @@ func TestIntegrationNFSPublicationPreparationUnknownRetainsResidue(t *testing.T)
 			t.Fatal(e)
 		}
 	}
+}
+
+// A sibling dotfile is an ordinary business file, not the private namespace.
+// Probe only the disposable export, below IAM, with synthetic bytes. Exercise
+// raw protocol operations without accepting a public directory in Prepare.
+func TestIntegrationNFSPublicationSiblingVisibility(t *testing.T) {
+	info, root := nativePublicationFixture(t)
+	delete(info, publicationStagingKey)
+	protocol, closeProtocol := nativePublicationProtocol(t, info)
+	defer closeProtocol()
+	ctx := t.Context()
+	_, parent, err := protocol.LookupAt(protocol.Root(), "outputs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "part"
+	const suffix = "-complete"
+	req := publicationRequest(prefix + suffix)
+	stage := "." + req.OperationID + ".tmp"
+	final := req.OperationID + ".gpkg"
+	req.Target = plugin.FileItemPath(14, "outputs/"+final)
+	dir := filepath.Join(root, "outputs")
+	staged := filepath.Join(dir, stage)
+	target := filepath.Join(dir, final)
+	p := &NFSPlugin{}
+	if _, err = p.PrepareNewFile(ctx, info, req, strings.NewReader(prefix+suffix)); err == nil {
+		t.Fatal("missing private staging accepted")
+	}
+
+	fh, err := protocol.CreateGuarded(parent, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, e := protocol.WriteHandle(fh, 0, []byte(prefix)); e != nil || n != len(prefix) {
+		t.Fatal(n, e)
+	}
+	if _, e := os.Stat(target); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("premature final", e)
+	}
+	checkFile := func(name, want string) {
+		t.Helper()
+		data, e := os.ReadFile(name)
+		if e != nil || string(data) != want {
+			t.Fatalf("unexpected fixture bytes: %v", e)
+		}
+	}
+	// Same service identity on a separate catalog connection, not an end-user Grant.
+	checkObserver := func() {
+		t.Helper()
+		entries, e := p.ListChildren(ctx, info, plugin.FileDirectoryPath(14, "outputs"), plugin.ListOptions{})
+		if e != nil {
+			t.Fatal(e)
+		}
+		found := false
+		for _, entry := range entries {
+			if entry.Name == stage {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("ordinary dotfile missing from catalog")
+		}
+		r, e := p.OpenContent(ctx, info, plugin.FileItemPath(14, "outputs/"+stage), plugin.ReadOptions{})
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, e := io.ReadAll(r)
+		if closeErr := r.Close(); e != nil || closeErr != nil || string(b) != prefix {
+			t.Fatal("dotfile read", e, closeErr)
+		}
+	}
+	checkObserver()
+	// Observe server-side Unix permissions separately from the NFS client.
+	checkPeer := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "sudo", append([]string{"-n", "-u", "nobody", "--", "/usr/bin/test"}, args...)...)
+		if out, e := cmd.CombinedOutput(); e != nil {
+			t.Fatalf("fixture peer access check: %v %s", e, out)
+		}
+	}
+	checkPeer("-r", staged)
+	if a, err := protocol.Attr(fh); err != nil || a.FileMode&0777 != 0644 {
+		t.Fatal("unexpected creation mode", err)
+	}
+	t.Log("partial: final absent, provider listed and read, server peer can read")
+	if err = os.Chmod(staged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkPeer("-r", dir)
+	checkPeer("!", "-r", staged)
+	checkObserver()
+	t.Log("0600 control: server peer can list but cannot read, provider still listed and read")
+	if n, e := protocol.WriteHandle(fh, uint64(len(prefix)), []byte(suffix)); e != nil || n != len(suffix) {
+		t.Fatal(n, e)
+	}
+	if err = protocol.CommitHandle(fh); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(staged, prefix+suffix)
+	if err = protocol.LinkHandle(fh, parent, final); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(target, prefix+suffix)
+	checkPeer("!", "-r", target)
+	a, linked, err := protocol.LookupAt(parent, final)
+	if err != nil || !bytes.Equal(fh, linked) || a.FileMode&0777 != 0600 {
+		t.Fatal("link changed file or mode", err)
+	}
+	if err = protocol.RemoveAt(parent, stage); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := os.Stat(staged); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("stage remains", e)
+	}
+	checkFile(target, prefix+suffix)
+	// A second transfer to this name cannot overwrite the first. The loser
+	// cleans its own confirmed sibling only, on this single-writer export.
+	loser, e := protocol.CreateGuarded(parent, stage)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if n, e := protocol.WriteHandle(loser, 0, []byte("other")); e != nil || n != 5 {
+		t.Fatal(n, e)
+	}
+	if e := protocol.CommitHandle(loser); e != nil {
+		t.Fatal(e)
+	}
+	if e := protocol.LinkHandle(loser, parent, final); !errors.Is(e, os.ErrExist) {
+		t.Fatal("collision", e)
+	}
+	if _, current, e := protocol.LookupAt(parent, stage); e != nil || !bytes.Equal(current, loser) {
+		t.Fatal("lost cleanup identity", e)
+	}
+	if e := protocol.RemoveAt(parent, stage); e != nil {
+		t.Fatal(e)
+	}
+	checkFile(target, prefix+suffix)
+	if _, e := os.Stat(staged); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("loser remains", e)
+	}
+	t.Log("EEXIST: winner unchanged, confirmed loser removed")
+	if err = os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("LINK: complete final retained 0600, stage removed independently")
 }

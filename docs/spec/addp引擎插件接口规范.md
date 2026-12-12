@@ -212,6 +212,16 @@ Redis 以已扫描 keyspace 为目录身份；键、前缀和游标仅在授权�
 
 `StoreProvider.StoreSemantics()` 声明内容语义。接口按操作选择，完成与提交条件由各会话定义。见[Store 能力](addp引擎能力声明规范.md#34-storecapability)。
 
+**成果暂存与业务提交的职责。** 注册 Business 引擎、测试连接或获得新建权，都不授权平台在业务存储中自行建立常驻私有目录、桶、Schema 或管理表。按用途区分以下三段。
+
+| 阶段 | 归属与约束 |
+| --- | --- |
+| 计算中间数据 | Runtime 管理本次执行的私有工作空间及清理。中间文件不登记为业务成果。 |
+| 待交付成果 | 单次执行内可沿用 Owner 私有空间。跨服务需要保存副本时优先复用 Infra 暂存，限定租户、执行、有效期及清理责任。按原交付契约核验完整性与目标绑定。暂存不签发业务读取权。 |
+| 业务提交 | 优先使用原生事务、条件提交等能力。目标端确需短期资源时，须由对应写入契约明确其范围、可见性、归属证明和清理条件。不得从 `create` 推导额外的列举、读写其他项或删除权限。结果未知只核清原操作，不能按名称、前缀或年龄推断归属。 |
+
+平台暂存完成不能证明正式目标已提交。分别核验流式写入、完整单文件新建、多文件集合和表写入的保证；逐件成功不推导整组原子性。只有确认的业务成果才按原契约办理扫描、血缘和初始授权。现有 NFS 完整单文件发布仍要求管理员预先提供下述私有目录；普通目录内的点号文件及名称过滤均不能证明隔离。
+
 - `ContentReadableProvider.OpenContent()`／`ContentWritableProvider.CreateContent()` 处理完整流。成功 Close 后才由 `ContentWriteCommitter` 提供 ContentWriteEvidence，证明精确目标、created／replaced、字节数和 committed。NFS 新建用原子 GUARDED，撞名失败，覆盖或删后重建为 replaced。证据无账号或 Grant，句柄留在 Provider。
 - **完整单文件新建**使用 `NewFilePublicationProvider`，分四个动作：
   1. **PrepareNewFile。** Owner 先存 operation，Provider 同文件系统私有暂存、核长度及 SHA-256，Owner 持久化确认回执。GUARDED 回复、身份或清理未证，用带 CleanupPending 的 NewFilePreparationError 保留原句柄与请求；未确认不派发。
