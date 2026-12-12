@@ -182,10 +182,12 @@ test('globe switches on the verified variable, restores a close depth layer and 
   const variableBox = await variable.boundingBox()
   expect(buttonBox.x).toBeGreaterThan(variableBox.x + variableBox.width)
   expect(Math.abs(buttonBox.y - variableBox.y)).toBeLessThan(5)
+  const beforeFirstOpen = selections.length
   await toggle.click()
   const depth = page.getByRole('combobox', { name: 'Depth', exact: true })
   await expect(depth.locator('option')).toHaveText(['400.00 km', '400.01 km'])
   await expect(page.locator('.netcdf-globe .viewport canvas')).toBeVisible()
+  expect(selections.slice(beforeFirstOpen).filter(slice => slice.width === 1 && slice.height === 1)).toEqual([])
   await depth.selectOption('1')
   await expect.poll(() => state.basic_preview?.grid?.globe?.layer).toBe(1)
   await expect.poll(() => selections.at(-1)?.indices).toEqual([1])
@@ -221,10 +223,15 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await expect.poll(() => state.basic_preview?.grid?.globe).toMatchObject({
     layer: 1, latitude: 30, longitude: 180, palette: 'violetOrange', limit: 2, depth_scale: 140, sections: true
   })
+  const beforeRestore = selections.length
   await page.reload()
   await expect(depth).toHaveValue('1')
   await expect(page.locator('.netcdf-globe .viewport canvas')).toBeVisible()
   await expect(page.getByLabel('Fixed-longitude section', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('netcdf-globe-point')).toHaveText('0.042215000838041306 %')
+  expect(selections.slice(beforeRestore).filter(slice => slice.width === 1 && slice.height === 1)).toEqual([
+    { variable: '/vs', axes: ['/lat', '/lon'], indices: [1], x: 2, y: 2, width: 1, height: 1 }
+  ])
   await expect(page.getByLabel('Palette')).toHaveValue('violetOrange')
   await expect(ranges.last()).toHaveValue('140')
   await page.getByRole('button', { name: 'Surface region', exact: true }).click()
@@ -249,10 +256,13 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await page.getByRole('combobox', { name: 'Visible faces', exact: true }).selectOption('bottomOnly')
   await expect.poll(() => state.basic_preview?.grid?.globe?.region).toMatchObject({ keep: 'outside', faces: 'bottomOnly' })
   expect(shaderErrors).toEqual([])
+  const beforeRegionRestore = selections.length
   await page.reload()
   await expect(page.getByRole('combobox', { name: 'Visible faces', exact: true })).toHaveValue('bottomOnly')
   await expect(page.getByRole('combobox', { name: 'Retained area', exact: true })).toHaveValue('outside')
   await expect(page.locator('.region-controls output')).toHaveText('4 vertices')
+  await expect.poll(() => selections.slice(beforeRegionRestore).some(slice => slice.curtain)).toBe(true)
+  expect(selections.slice(beforeRegionRestore).filter(slice => slice.width === 1 && slice.height === 1)).toEqual([])
   await toolbar.getByRole('button', { name: 'Slice table' }).click()
   await expect(page.getByTestId('read-grid-slice')).toBeVisible()
   await page.locator('.grid-container-preview .el-select').first().click()
