@@ -25,6 +25,8 @@ async function fixture(page, status = 'up') {
   await page.getByRole('button', { name: '查看日志', exact: true }).first().click()
   const drawer = page.getByRole('dialog')
   await expect(drawer.getByTestId('runtime-log-output')).toContainText('<img src=x')
+  // The first response can render while the drawer is still sliding into view.
+  await expect(drawer).toBeInViewport({ ratio: 1 })
   return { drawer, queries, fail: (status = 502, text = '日志后端不可用') => { failure = true; failureStatus = status; failureText = text }, recover: () => { failure = false }, retention: () => { retention = true }, limit: () => { more = true }, empty: () => { empty = true }, hold: promise => { pending = promise } }
 }
 
