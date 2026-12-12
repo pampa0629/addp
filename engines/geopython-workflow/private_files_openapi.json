@@ -1019,7 +1019,7 @@
           },
           "outputs": {
             "type": "array",
-            "maxItems": 1,
+            "description": "按序绑定保存节点。纯 TIFF 输入限一至两份，可输出单个 GeoPackage 或一至多个 COG。 / Ordered save node IDs. One or two TIFF-only inputs require one GeoPackage or one or more COGs.",
             "uniqueItems": true,
             "items": {
               "type": "string",
@@ -1218,7 +1218,7 @@
           },
           "outputs": {
             "type": "array",
-            "maxItems": 1,
+            "description": "成功后按清单顺序逐件返回字节数和摘要。 / Per-file size and digest in manifest order on success.",
             "items": {
               "$ref": "#/components/schemas/OutputFile"
             }

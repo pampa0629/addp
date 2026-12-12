@@ -85,7 +85,7 @@
         @node-expand="handleNodeExpand"
         @node-dblclick="handleNodeDblclick"
       >
-        <template #node="{ data }">
+        <template #node="{ node, data }">
           <span
             class="picker-node"
             :class="{ 'is-disabled': interactionDisabled || (branchSelection ? !nodeResources(data).length : !isSelectableTreeNode(data)) }"
@@ -102,6 +102,7 @@
               @change="selected => branchSelection ? selectBranch(data, selected) : selectNode(data, engineForNode(data))"
             >{{ data.label }}</el-checkbox>
             <span v-else class="picker-node-label">{{ data.label }}</span>
+            <slot v-if="node.level === 1 && $slots['engine-suffix']" name="engine-suffix" :engine="engineForNode(data)" />
             <el-tag v-if="showDisabledLabel && disabledLabel && !isSelectableTreeNode(data)" size="small" type="info">
               {{ disabledLabel }}
             </el-tag>

@@ -3,6 +3,7 @@ package engineaccess
 import (
 	"errors"
 	"testing"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
@@ -52,5 +53,35 @@ func TestPersistentNodeGrantHasOneExplicitTargetVariant(t *testing.T) {
 	changed.NodeRecursive = &recursive
 	if sameIndependentGrant(grant, &changed) {
 		t.Fatal("recursive expansion treated as same command")
+	}
+}
+
+func TestCreateGrantOnlyForDirectPersonalTimeBoundDirectory(t *testing.T) {
+	direct, recursive := false, true
+	expiry := time.Now().Add(time.Hour)
+	base := CreateIndependentGrantInput{EngineID: 8, RequestID: uuid.New(), CatalogPath: plugin.FileDirectoryPath(8, "folder/nested"), NodeRecursive: &direct, RecipientType: "user", RecipientID: 7, Action: shared.SourceAccessCreate, ExpiryMode: shared.SharingExpiryAtTime, ExpiresAt: &expiry, Reason: "New workflow results"}
+	if grant, err := prepareIndependentGrant(base); err != nil || grant.Action != "create" || grant.NodeRecursive == nil || *grant.NodeRecursive {
+		t.Fatalf("valid create: %v", err)
+	}
+	for i, mutate := range []func(*CreateIndependentGrantInput){
+		func(v *CreateIndependentGrantInput) { v.NodeRecursive = &recursive },
+		func(v *CreateIndependentGrantInput) { v.NodeRecursive = nil },
+		func(v *CreateIndependentGrantInput) { v.CatalogPath = plugin.FileRootPath(8) },
+		func(v *CreateIndependentGrantInput) {
+			v.CatalogPath = plugin.TabularNamespacePath(8, "schema", "folder")
+		},
+		func(v *CreateIndependentGrantInput) { v.RecipientType = "department" },
+		func(v *CreateIndependentGrantInput) { v.RecipientType = "project_group" },
+		func(v *CreateIndependentGrantInput) {
+			v.ExpiryMode = shared.SharingExpiryUntilRevoked
+			v.ExpiresAt = nil
+		},
+		func(v *CreateIndependentGrantInput) { v.ExpiresAt = nil },
+	} {
+		input := base
+		mutate(&input)
+		if _, err := prepareIndependentGrant(input); !errors.Is(err, commonapi.ErrBadRequest) {
+			t.Fatalf("invalid case %d: %v", i, err)
+		}
 	}
 }

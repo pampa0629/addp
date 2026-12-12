@@ -28,14 +28,17 @@ type DevelopFileAdmissionRequest struct {
 }
 
 type DevelopFileAdmissionObservation struct {
-	AuthorizationID string    `json:"authorization_id"`
-	ExecutionID     string    `json:"execution_id"`
-	ExpectedAttempt int       `json:"expected_attempt"`
-	ScopeDigest     string    `json:"scope_digest"`
-	State           string    `json:"state"`
-	ApprovalIDs     []string  `json:"approval_ids,omitempty"`
-	ObservedAt      time.Time `json:"observed_at"`
-	ExpiresAt       time.Time `json:"expires_at"`
+	AuthorizationID      string    `json:"authorization_id"`
+	ExecutionID          string    `json:"execution_id"`
+	ExpectedAttempt      int       `json:"expected_attempt"`
+	ScopeDigest          string    `json:"scope_digest"`
+	State                string    `json:"state"`
+	ApprovalIDs          []string  `json:"approval_ids,omitempty"`
+	ApprovedCount        *int      `json:"approved_count,omitempty"`
+	PendingTargetIndices []int     `json:"pending_target_indices,omitempty"`
+	ApprovalDeadline     time.Time `json:"approval_deadline,omitzero"`
+	ObservedAt           time.Time `json:"observed_at"`
+	ExpiresAt            time.Time `json:"expires_at"`
 }
 
 type DevelopFileSourceAccessRequest struct {
@@ -158,7 +161,7 @@ func (c *SystemServiceClient) CheckDevelopFileAdmission(ctx context.Context, iss
 	default:
 		return nil, errors.New("unknown Develop file admission state")
 	}
-	if !result.ValidApprovals(len(issued.Scope.Targets)) {
+	if !result.ValidApprovals(len(issued.Scope.Targets)) || result.ApprovalDeadline.After(issued.Authorization.ExpiresAt) {
 		return nil, errors.New("invalid Develop file approval binding")
 	}
 	return &result, nil
@@ -166,8 +169,25 @@ func (c *SystemServiceClient) CheckDevelopFileAdmission(ctx context.Context, iss
 
 // ValidApprovals checks the ordered, complete approval set used by a ready execution.
 func (o DevelopFileAdmissionObservation) ValidApprovals(targetCount int) bool {
+	if o.State == "awaiting_approval" {
+		if len(o.ApprovalIDs) != 0 || o.ApprovedCount == nil || len(o.PendingTargetIndices) == 0 ||
+			*o.ApprovedCount != targetCount-len(o.PendingTargetIndices) || !o.ApprovalDeadline.After(o.ObservedAt) || o.ApprovalDeadline.Before(o.ExpiresAt) {
+			return false
+		}
+		previous := -1
+		for _, index := range o.PendingTargetIndices {
+			if index <= previous || index >= targetCount {
+				return false
+			}
+			previous = index
+		}
+		return true
+	}
+	if o.ApprovedCount != nil || len(o.PendingTargetIndices) != 0 || !o.ApprovalDeadline.IsZero() {
+		return false
+	}
 	if o.State != "ready" {
-		return len(o.ApprovalIDs) == 0 && (o.State != "awaiting_approval" || targetCount > 0)
+		return o.State == "rejected" && len(o.ApprovalIDs) == 0
 	}
 	if len(o.ApprovalIDs) != targetCount {
 		return false

@@ -3695,6 +3695,13 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 			t.Fatalf("migration %d: version=%d dirty=%v WMS permissions=%d err=%v", stage.version, version, dirty, wmsPermissions, err)
 		}
 	}
+	// Install a pre-connection-version registration at a non-default revision.
+	var sourceID int64
+	if err := db.QueryRow(`INSERT INTO system.engines(name, engine_type, connection_info, identity_key, version, created_at, updated_at)
+        VALUES ('connection migration fixture', 'postgresql', '{"host":"localhost","port":5432,"database":"test"}',
+                '{"host":"localhost","port":5432,"database":"test"}', 811, now(), now()) RETURNING id`).Scan(&sourceID); err != nil {
+		t.Fatal(err)
+	}
 	previous, _ := migrationFilesBeforeAndThrough(t, catalog.Names[len(catalog.Names)-1])
 	if err := (&Runner{DSN: dsn, FS: previous, Root: DefaultMigrationsRoot}).Run(ctx); err != nil {
 		t.Fatalf("install previous release: %v", err)
@@ -3704,6 +3711,15 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("upgrade previous release: %v", err)
 	}
+	t.Run("existing source needs exactly the active revision", func(t *testing.T) {
+		var registration, connection int64
+		if err := db.QueryRow("SELECT version,connection_version FROM system.engines WHERE id=$1", sourceID).Scan(&registration, &connection); err != nil || registration != 811 || connection != registration {
+			t.Fatalf("registration=%d connection=%d err=%v", registration, connection, err)
+		}
+		if _, err := db.Exec("UPDATE system.engines SET connection_version=version+1 WHERE id=$1", sourceID); err == nil {
+			t.Fatal("future connection version accepted")
+		}
+	})
 	t.Run("current release requires no writes", func(t *testing.T) {
 		t.Setenv("PGOPTIONS", "-c default_transaction_read_only=on")
 		if err := runner.Run(ctx); err != nil {
