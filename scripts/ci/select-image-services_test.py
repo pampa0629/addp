@@ -158,6 +158,13 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertIn("model3d-workflow-engine", self._select("engines/model3d-workflow/docker/converter/Dockerfile"))
         self.assertIn("geopython-workflow-engine", self._select("engines/geopython-workflow/native/netcdf_preflight.c"))
 
+    def test_common_guides_only_remove_their_own_image_inputs(self):
+        guides = {"common/CLAUDE.md", "common/README.md"}
+        self.assertEqual([], self._select(*guides))
+        self.assertEqual(["meta-backend", "meta-worker"], self._select(*guides, "meta/backend/main.go"))
+        for path in ("common/format/README.md", "common/logger/runtime_sql.go"):
+            self.assertIn("gateway", self._select(*guides, path))
+
     def test_shared_go_change_selects_go_product_images(self) -> None:
         selected = self._select("common/client/system.go")
         self.assertIn("system-backend", selected)

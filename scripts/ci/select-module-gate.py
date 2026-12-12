@@ -637,7 +637,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     head = required_environment(environment, "ADDP_CI_HEAD")
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule"
             else changed_gate.ci_change_base(repository, environment))
-    files = changed_gate.changed_files_between(repository, base, head) if base else []
+    files = changed_gate.runtime_paths_between(repository, base, head) if base else []
     go_roots = set()
     if files:
         base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()

@@ -229,6 +229,8 @@ class ChangedGateTest(unittest.TestCase):
             self.assertTrue(MODULE.documentation_only(files))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
         self.assertTrue(MODULE.documentation_only(["system/CLAUDE.md"]))
+        self.assertTrue(MODULE.documentation_only(["common/CLAUDE.md", "common/README.md"]))
+        self.assertFalse(MODULE.documentation_only(["common/format/README.md"]))
         self.assertTrue(MODULE.documentation_only(["common-frontend/docs/components/资源定位与树组件.md"]))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md", *samples[0]]))
         for path in (

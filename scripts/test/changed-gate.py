@@ -53,8 +53,10 @@ REGISTRATION_ONLY_FILES = {
     "common/authorization/cmd/manifest/production_owners_test.go",
 }
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
+COMMON_GUIDES = frozenset({"common/CLAUDE.md", "common/README.md"})
 MODULE_README_GATES = {"business/README.md": "test-business-readme"}
 MODULE_DOCUMENTATION = frozenset({
+    *COMMON_GUIDES,
     *MODULE_README_GATES,
     "system/CLAUDE.md",
     "common-frontend/docs/components/资源定位与树组件.md",
@@ -99,6 +101,10 @@ def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> lis
             )
         )
     )
+
+
+def runtime_paths_between(repository: Path, base_ref: str, head_ref: str) -> list[str]:
+    return [path for path in changed_files_between(repository, base_ref, head_ref) if path not in COMMON_GUIDES]
 
 
 def backend_gate_exclusions(declared_inputs: tuple[str, ...] = ()) -> frozenset[str]:
@@ -517,7 +523,7 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     event = environment["ADDP_CI_EVENT"]
     head = environment["ADDP_CI_HEAD"]
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
-    files = changed_files_between(repository, base, head) if base else []
+    files = runtime_paths_between(repository, base, head) if base else []
     unchanged = unchanged_platform_consumers(repository, base, head, files)
     modules = set()
     if files:
@@ -829,6 +835,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-ref")
     parser.add_argument("--dry-run", action="store_true")
     ci = parser.add_mutually_exclusive_group()
+    ci.add_argument("--runtime-paths", nargs=2, metavar=("BASE", "HEAD"))
     ci.add_argument("--runtime-jobs", action="store_true")
     ci.add_argument("--go-workspace", action="store_true")
     ci.add_argument("--platform-ci", action="store_true")
@@ -840,6 +847,10 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.runtime_paths:
+            for path in runtime_paths_between(repository, *args.runtime_paths):
+                print(path, end="\0")
+            return 0
         if args.runtime_jobs:
             select_runtime_jobs(repository, dict(os.environ))
             return 0

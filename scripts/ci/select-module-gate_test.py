@@ -82,6 +82,32 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
+        self.commit("common/CLAUDE.md")
+        self.commit("common/README.md")
+        event = self.commit("other/frontend/src/main.js")
+        changed = MODULE.load_changed_gate(self.repository)
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            with self.subTest(event=env["ADDP_CI_EVENT"]):
+                self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+                self.assertTrue(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+                self.assertFalse(MODULE.select_module(
+                    self.repository, "sample", env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                )[0])
+        self.assertEqual(["other/frontend/src/main.js"], MODULE.release_changed_paths(
+            changed, self.repository, self.base, event["ADDP_CI_HEAD"],
+        ))
+        output = self.repository / ".git" / "common-output"
+        for change, expected in ((event, "false"), (self.commit("common/logger/runtime_sql.go"), "true")):
+            output.write_text("")
+            subprocess.run(
+                ["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")), "Common", "common/*"],
+                cwd=self.repository, env=os.environ | change | {"GITHUB_OUTPUT": str(output)},
+                check=True, capture_output=True,
+            )
+            self.assertEqual(f"run={expected}\n", output.read_text())
+
     def test_selects_only_affected_module(self) -> None:
         environment = self.commit("sample/backend/main.go")
         self.assertEqual(
@@ -161,6 +187,8 @@ class SelectModuleGateTest(unittest.TestCase):
 
         cases = (
             ("system/CLAUDE.md", "updated owner notes\n", set()),
+            ("common/CLAUDE.md", "shared notes\n", set()),
+            ("common/format/README.md", "format contract\n", set(owners)),
             ("develop/frontend/e2e/query-workbench.spec.mjs", "frontend only\n", set()),
             ("system/frontend/src/components/engines/EngineFilterBar.vue", "<template/>\n", set()),
             (locale, json.dumps(messages | {"engineFilter": "Filter by name"}), set()),

@@ -49,7 +49,8 @@ if [[ "${ADDP_CI_RELEASE_SELECTION:-false}" == "true" ]]; then
   python3 "$(dirname "${BASH_SOURCE[0]}")/select-module-gate.py" \
     --release-paths "$diff_base" "$head_revision" > "$changed_paths"
 else
-  git diff --name-only --no-renames -z "$diff_base...$head_revision" -- > "$changed_paths"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/../test/changed-gate.py" \
+    --runtime-paths "$diff_base" "$head_revision" > "$changed_paths"
 fi
 while IFS= read -r -d '' changed_path; do
   for registered_pattern in "$@"; do
