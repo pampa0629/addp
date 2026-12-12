@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
@@ -26,7 +27,7 @@ SPARK_PR_STEPS = {
 }
 
 
-def release_api(endpoint: str, environment: dict[str, str]) -> str:
+def actions_api(endpoint: str, environment: dict[str, str]) -> str:
     env = {**os.environ}
     if token := environment.get("ADDP_CI_GH_TOKEN"):
         env["GH_TOKEN"] = token
@@ -34,40 +35,58 @@ def release_api(endpoint: str, environment: dict[str, str]) -> str:
                                    stderr=subprocess.DEVNULL, timeout=8)
 
 
-def spark_pr_job(repository: Path, environment: dict[str, str], gate: str) -> str | None:
+def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: str,
+                      job_id: str, gates: dict[str, tuple[str, str]], *, run_limit: int = 1):
+    """Match job title to (summary gate, test step) in one PR run, sharing the commit proof."""
+    if not gates:
+        return
     if environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
-        return None
+        return
     repository_name = environment.get("GITHUB_REPOSITORY", "")
     head = environment.get("ADDP_CI_HEAD", "")
     before = environment.get("ADDP_CI_BEFORE", "")
     if not repository_name or not head or not before:
-        return None
+        return
     parents = subprocess.check_output(["git", "show", "-s", "--format=%P", head], cwd=repository, text=True).split()
     if len(parents) != 2 or parents[0] != before:
-        return None
+        return
     tree = subprocess.check_output(["git", "rev-parse", f"{head}^{{tree}}"], cwd=repository, text=True).strip()
-    gate_name, step_name = SPARK_PR_STEPS[gate]
     root = f"repos/{repository_name}"
-    runs_url = f"{root}/actions/workflows/release-and-t2-gates.yml/runs?event=pull_request&head_sha={parents[1]}&per_page=3"
+    runs_url = f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={parents[1]}&per_page={run_limit}"
     try:
-        for run in json.loads(release_api(runs_url, environment))["workflow_runs"]:
+        for run in json.loads(actions_api(runs_url, environment))["workflow_runs"]:
             if (run["head_sha"] != parents[1] or run["event"] != "pull_request"
                     or (run.get("head_repository") or {}).get("full_name") != repository_name):
                 continue
             run_id, attempt = run["id"], run["run_attempt"]
             jobs_url = f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
-            for job in json.loads(release_api(jobs_url, environment))["jobs"]:
-                if (job["name"] != gate_name or job["status"] != "completed" or job["conclusion"] != "success"
-                        or (job.get("runner_id") or 0) <= 0
-                        or not any(step["name"] == step_name and step["conclusion"] == "success" for step in job.get("steps") or [])):
-                    continue
-                logs = release_api(f"{root}/actions/jobs/{job['id']}/logs", environment)
+            jobs = [job for job in json.loads(actions_api(jobs_url, environment))["jobs"]
+                    if job["name"] in gates and job["status"] == "completed" and job["conclusion"] == "success"
+                    and (job.get("runner_id") or 0) > 0
+                    and any(step["name"] == gates[job["name"]][1] and step["conclusion"] == "success"
+                            for step in job.get("steps") or [])]
+            if not jobs:
+                continue
+
+            def job_log(job):
+                try:
+                    return actions_api(f"{root}/actions/jobs/{job['id']}/logs", environment)
+                except (OSError, subprocess.SubprocessError):
+                    print(f"{job['name']}: PR log unavailable, running the gate.", file=sys.stderr)
+                    return ""
+
+            # Only the selected matrix entries need logs. Fetch them together before allocating runners.
+            with ThreadPoolExecutor(max_workers=min(5, len(jobs))) as pool:
+                logs_by_job = list(pool.map(job_log, jobs))
+            verified_sha = None
+            for job, logs in zip(jobs, logs_by_job):
+                gate_name, _ = gates[job["name"]]
                 records = re.findall(r"(?m)^\S+Z ADDP_CI_GATE_RESULT (\{[^\r\n]+\})\r?$", logs)
                 if len(records) != 1:
                     continue
                 record = json.loads(records[0])
                 expected = {"schema_version": 1, "event": "pull_request", "run_id": str(run_id),
-                            "run_attempt": str(attempt), "job": gate, "gate": gate_name,
+                            "run_attempt": str(attempt), "job": job_id, "gate": gate_name,
                             "job_status": "success"}
                 if record.get("selected") is not True or any(record.get(key) != value for key, value in expected.items()):
                     continue
@@ -75,12 +94,22 @@ def spark_pr_job(repository: Path, environment: dict[str, str], gate: str) -> st
                 checked_out = re.findall(r"(?m)^\S+Z \[command\][^\r\n]*\bgit log -1 --format=%H\r?\n\S+Z ([a-f0-9]{40})\r?$", logs)
                 if checked_out != [tested_sha]:
                     continue
-                tested = json.loads(release_api(f"{root}/git/commits/{tested_sha}", environment))
-                if tested["tree"]["sha"] == tree and [parent["sha"] for parent in tested["parents"]] == parents:
-                    return f"https://github.com/{repository_name}/actions/runs/{run_id}/job/{job['id']}"
-    except (AttributeError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
-        print(f"{gate}: previous PR evidence unavailable, running the gate.", file=sys.stderr)
-    return None
+                if verified_sha is None:
+                    tested = json.loads(actions_api(f"{root}/git/commits/{tested_sha}", environment))
+                    if tested["tree"]["sha"] != tree or [parent["sha"] for parent in tested["parents"]] != parents:
+                        break
+                    verified_sha = tested_sha
+                if tested_sha == verified_sha:
+                    url = f"https://github.com/{repository_name}/actions/runs/{run_id}/job/{job['id']}"
+                    yield job, record, logs, url
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        print(f"{job_id}: PR evidence unavailable, running unverified gates.", file=sys.stderr)
+
+
+def spark_pr_job(repository: Path, environment: dict[str, str], gate: str) -> str | None:
+    title, step = SPARK_PR_STEPS[gate]
+    jobs = same_tree_pr_jobs(repository, environment, "release-and-t2-gates.yml", gate, {title: (title, step)}, run_limit=3)
+    return next((url for _, _, _, url in jobs), None)
 
 
 def registered_t2_inputs(
@@ -305,6 +334,20 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
     return json.loads(decoded)
 
 
+def unchanged_platform_jobs(repository: Path, base: str, head: str) -> set[str]:
+    """Compare direct consumers, keeping the entire shared selection job in scope."""
+    before, after = workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW)
+    if not before or not after:
+        return set()
+    old = before.pop("jobs", {})
+    new = after.pop("jobs", {})
+    scope = "platform-build-scope"
+    if before != after or not old.get(scope) or old[scope] != new.get(scope) or old[scope].get("needs"):
+        return set()
+    return {name for name, job in old.items()
+            if job.get("needs") == scope and job == new.get(name)}
+
+
 def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, execution_inputs: bool = False) -> bool:
     snapshots = workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
     if gate in RELEASE_PATH_JOBS:
@@ -335,9 +378,24 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
     return scopes[0] == scopes[1]
 
 
-def scoped_selector_tree(source: str, path: str, frontend: bool) -> ast.Module | None:
+def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
     tree = ast.parse(source)
-    if frontend:
+    if consumer == "owner-go":
+        # --owner-go-runners returns before the PR evidence lookup. Keep its
+        # dispatch, shared helpers and any new references in the comparison.
+        evidence = {"spark_pr_job", "same_tree_pr_jobs", "actions_api", "release_api"}
+        tree.body = [node for node in tree.body
+                     if not (isinstance(node, ast.FunctionDef) and node.name in evidence)
+                     and not (isinstance(node, ast.ImportFrom) and node.module == "concurrent.futures"
+                              and ast.unparse(node) == "from concurrent.futures import ThreadPoolExecutor")]
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "main":
+                continue
+            if any(isinstance(ref, ast.Name) and ref.id in evidence | {"ThreadPoolExecutor"}
+                   for ref in ast.walk(node)):
+                return None
+        return tree
+    if consumer == "frontend":
         # The frontend command never passes a Release gate into this comparator.
         releases = {"independent_job_inputs", "release_job_unchanged"}
         other_nodes = [node for node in tree.body
@@ -387,14 +445,14 @@ def scoped_selector_tree(source: str, path: str, frontend: bool) -> ast.Module |
 
 
 @lru_cache(maxsize=16)
-def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str, *, frontend: bool = False) -> bool:
+def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str, *, consumer: str = "release") -> bool:
     ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
     scopes = []
     for revision in (ancestor, head):
         try:
             source = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository,
                                              text=True, stderr=subprocess.PIPE)
-            signature = scoped_selector_tree(source, path, frontend)
+            signature = scoped_selector_tree(source, path, consumer)
         except (SyntaxError, subprocess.CalledProcessError):
             return False
         if signature is None:
@@ -514,12 +572,20 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     shared = {path for path in files if path in {"Makefile", ".node-version", "go.work", "go.work.sum"}
               or path.startswith(("common/", ".github/", "scripts/ci/", "scripts/test/module-gate",
                                   "scripts/test/changed-gate.py"))}
+    shared.difference_update({"scripts/ci/check-frontend-ci-registration.py",
+                              "scripts/ci/check-frontend-ci-registration_test.py",
+                              "scripts/ci/select-module-gate_test.py"})
+    if MODULE_SELECTOR in shared and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, consumer="owner-go"):
+        shared.remove(MODULE_SELECTOR)
+    unchanged = unchanged_platform_jobs(repository, base, head) if PLATFORM_WORKFLOW in shared else set()
     iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
                   if system_iam_vocabulary_changed(repository, base, head, path)}
     with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
         for owner, fixtures in OWNER_GO_FIXTURES.items():
             roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
             matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}
+            if f"{owner}-go-ci-runner" in unchanged:
+                matches.discard(PLATFORM_WORKFLOW)
             if owner == "system":
                 matches.update(iam_inputs)
             selected = not base or bool(matches)
@@ -744,7 +810,7 @@ def select_module(
         files = [path for path in files if path not in excluded]
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES]
-        if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, frontend=True):
+        if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, consumer="frontend"):
             files.remove(MODULE_SELECTOR)
         if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)

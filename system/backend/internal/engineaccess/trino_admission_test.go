@@ -284,7 +284,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if err := db.WithContext(r.Context()).Table("system.engines").Where("id = ? AND tenant_id = ?", 11, tenant.ID).UpdateColumn("version", version).Error; err != nil {
+		if err := db.WithContext(r.Context()).Table("system.engines").Where("id = ? AND tenant_id = ?", 11, tenant.ID).UpdateColumns(map[string]any{"version": version + 10, "connection_version": version}).Error; err != nil {
 			t.Error(err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
