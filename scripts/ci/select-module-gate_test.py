@@ -963,7 +963,7 @@ class SelectModuleGateTest(unittest.TestCase):
             ("common/engine/plugins/geoserver/plugin.go", False, True, True, False),
             ("common/engine/plugins/builtin/general/init.go", False, True, True, False),
             ("common/engine/plugins/kafka/change_stream.go", False, True, True, True),
-            ("common/engine/plugin/stream.go", True, True, True, True),
+            ("common/engine/plugin/stream.go", False, True, True, True),
         )
         for path, frontend, backend, iam, kafka in samples:
             with self.subTest(path=path):

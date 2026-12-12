@@ -582,6 +582,26 @@ class FrontendCIRegistrationTest(unittest.TestCase):
 
 
 class FrontendJobBudgetTest(unittest.TestCase):
+    def test_only_automatic_pr_frontends_supersede_the_same_job(self) -> None:
+        repository = SCRIPT.parents[2]
+        workflow = (repository / ".github/workflows/platform-ci.yml").read_text()
+        self.assertNotRegex(workflow, r"(?m)^concurrency:")
+        groups = {
+            "frontend-ci-registration": "platform-frontend-registration",
+            "frontend-deterministic": "platform-frontend-module-${{ matrix.module }}",
+        }
+        automatic = "github.event_name == 'pull_request' && github.run_attempt == 1"
+        for job in MODULE.workflow_jobs(repository):
+            name = job.split(":", 1)[0].strip()
+            if name in groups:
+                self.assertIn("    concurrency:\n      group: " + groups.pop(name)
+                              + "-${{ " + automatic + " && github.ref || github.run_id }}\n"
+                              + "      cancel-in-progress: ${{ " + automatic + " }}\n", job)
+            else:
+                self.assertNotIn("platform-frontend-", job.split("    steps:", 1)[0])
+        self.assertFalse(groups)
+
+
     def test_preserves_per_frontend_budgets(self) -> None:
         entries = MODULE.frontend_matrix_entries(SCRIPT.parents[2])
         self.assertEqual({"monitor": 40, "console": 30, "model": 25, "quality": 25}, {
