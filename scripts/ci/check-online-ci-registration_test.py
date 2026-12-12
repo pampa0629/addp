@@ -4901,6 +4901,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "scripts/test/cleanup-native-effects-online.py", "business/scripts/online-continuous-fixture.sh",
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
+                         "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
+                         "system/backend/internal/api/cdc_source_replication_test.go",
                          "system/backend/cmd/online-test-fixture/main.go", "transfer/backend/internal/planner/online_write_failure_contract_test.go",
                          "common/httptrace/execution.go", "develop/backend/internal/repository/execution_trace.go",
                          "nginx/nginx.conf", "orchestrator/backend/internal/service/execution_trace.go"):
@@ -4916,6 +4918,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
         for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md",
+                         "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
+                         "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
+                         "system/frontend/e2e/engine-data-authorization.e2e.js",
                          "manager/frontend/e2e/netcdf-preview.spec.js",
                          "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
@@ -4927,6 +4932,23 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             docs_sha = git("rev-parse", "HEAD")
             cases.extend((("push", before, docs_sha, False), ("pull_request", before, docs_sha, False)))
         cases.append(("schedule", code_sha, docs_sha, False))
+        frontend = self.original.replace("id: frontends\n        env:", "id: frontends\n        env:\n          ONLY_FRONTEND: yes")
+        self.assertNotEqual(self.original, frontend)
+        self.workflow.write_text(frontend)
+        ci_dir = self.repository / "scripts/ci"
+        ci_dir.mkdir(parents=True, exist_ok=True)
+        (ci_dir / "check-frontend-ci-registration.py").write_text("# frontend only\n")
+        git("add", ".")
+        git("commit", "-qm", "independent frontend selection")
+        frontend_head = git("rev-parse", "HEAD")
+        cases.extend((event, code_sha, frontend_head, False) for event in ("pull_request", "push", "schedule"))
+        for old in ("name: Run execution online CI runner", "name: Select affected jobs", "contents: read"):
+            self.assertIn(old, frontend)
+            self.workflow.write_text(frontend.replace(old, old + " updated"))
+            git("add", ".")
+            git("commit", "-qm", "direct or shared configuration")
+            cases.append(("pull_request", code_sha, git("rev-parse", "HEAD"), True))
+        self.workflow.write_text(frontend)
         manager = self.repository / "manager/frontend/e2e/geometry-preview-support.js"
         manager.unlink()
         git("add", "-A")
