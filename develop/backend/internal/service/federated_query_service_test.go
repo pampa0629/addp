@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,11 +14,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dbbridge"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/develop/backend/internal/trino"
 )
 
@@ -65,6 +68,9 @@ func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.
 	systemClient := commonClient.NewSystemServiceClient(server.URL, staticServiceTokenSource("addp_at_service"), server.Client())
 	svc := NewFederatedQueryService(systemClient, nil)
 
+	if _, err := svc.SampleQuery(t.Context(), 7, 90, nil, &TrinoSampleJoin{}); !errors.Is(err, ErrSampleQueryResourceInvalid) {
+		t.Fatalf("non-Trino join error = %v", err)
+	}
 	ids, err := svc.ReferencedEngineIDs(
 		context.Background(), 7, 90,
 		"SELECT t.id FROM Business_PostgreSQL.public.cities AS t JOIN Business_MySQL.sales.orders AS o ON o.id = t.id",
@@ -137,6 +143,15 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	target.RuntimeEndpoint = &commonModels.EngineRuntimeEndpoint{Host: host, Port: portNumber, Protocol: "https"}
 	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/meta/items/7/ancestors", "/api/v1/meta/items/8/ancestors":
+			item, engine, kind, schema, name := uint(7), uint(11), "schema", "public", "railway"
+			if r.URL.Path == "/api/v1/meta/items/8/ancestors" {
+				item, engine, kind, schema, name = 8, 12, "database", "business", "farmland"
+			}
+			_ = json.NewEncoder(w).Encode(commonModels.MetaItemAncestors{
+				Item:      commonModels.MetaItem{ID: item, EngineID: engine, TenantID: 7, NodeID: 3, ItemType: "table", Name: name},
+				Ancestors: []commonModels.MetaNode{{ID: 3, EngineID: engine, TenantID: 7, NodeType: kind, Name: schema, FullName: schema}},
+			})
 		case "/api/v1/system/runtime/engine-descriptors/21":
 			_ = json.NewEncoder(w).Encode(target)
 		case "/api/v1/system/runtime/engine-descriptors/11":
@@ -149,7 +164,7 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 		}
 	}))
 	defer system.Close()
-	svc := NewFederatedQueryService(commonClient.NewSystemServiceClient(system.URL, staticServiceTokenSource("isolated"), system.Client()), nil)
+	svc := NewFederatedQueryService(commonClient.NewSystemServiceClient(system.URL, staticServiceTokenSource("isolated"), system.Client()), commonClient.NewMetaClient(system.URL, staticServiceTokenSource("isolated")))
 	if svc.IsApprovedQueryTarget(t.Context(), 7, &target) {
 		t.Fatal("Trino was discoverable without deployment configuration")
 	}
@@ -178,5 +193,36 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	}
 	if _, err := svc.SourceSelector(t.Context(), 8, target.ID); err == nil {
 		t.Fatal("another tenant could discover the approved sources")
+	}
+	left, _ := resourcetree.ParseURI("addp://engine/11/path/fake?type=table&item_id=7")
+	right, _ := resourcetree.ParseURI("addp://engine/12/path/fake?type=table&item_id=8")
+	join := &TrinoSampleJoin{Right: right, Kind: "intersects", LeftField: "geom", RightField: "geometry", LeftResult: "SmID", RightResult: "SmID"}
+	if sql, err := svc.SampleQuery(t.Context(), 7, target.ID, left, join); !errors.Is(err, ErrSampleQueryResourceInvalid) || sql != "" {
+		t.Fatalf("stale right binding: %q %v", sql, err)
+	}
+	mysql.ConnectionVersion = 3
+	sql, err := svc.SampleQuery(t.Context(), 7, target.ID, left, join)
+	const want = `SELECT a."SmID" AS left_value, b."SmID" AS right_value
+FROM "orders_pg"."public"."railway" AS a
+JOIN "customers_mysql"."business"."farmland" AS b
+  ON ST_Intersects(a."geom", b."geometry")
+LIMIT 100`
+	if err != nil || sql != want {
+		t.Fatalf("join = %q, error = %v", sql, err)
+	}
+}
+
+func TestTrinoSampleJoinQuotesFieldsAndPreservesDirection(t *testing.T) {
+	source := DataSource{CatalogName: "cat", Tables: []TableRef{{Schema: "s", Table: `a"b`}}}
+	for kind, condition := range map[string]string{
+		"equal":    `a."a""b" = b."index"`,
+		"contains": `ST_Contains(a."a""b", b."index")`,
+		"distance": `ST_Distance(a."a""b", b."index") <= 0.25`,
+	} {
+		j := TrinoSampleJoin{Kind: kind, LeftField: `a"b`, RightField: "index", LeftResult: `x" FROM y --`, RightResult: "id", Distance: 0.25}
+		sql := j.sql(source, source)
+		if !strings.HasPrefix(sql, `SELECT a."x"" FROM y --" AS left_value`) || !strings.Contains(sql, `"cat"."s"."a""b"`) || !strings.Contains(sql, "ON "+condition+"\n") {
+			t.Fatal(sql)
+		}
 	}
 }
