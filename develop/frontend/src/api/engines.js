@@ -8,8 +8,6 @@ export const listEngines = () => {
   return client.get('/develop/engines')
 }
 
-export const listSourceEngines = targetEngineId => client.get('/develop/source-engines', { params: { target_engine_id: targetEngineId } })
-
 /**
  * 获取工作流引擎列表
  * @returns {Promise}
