@@ -97,6 +97,22 @@ def registered_services(repository: Path) -> list[tuple[str, str]]:
     return registrations
 
 
+def test_only_path(repository: Path, path: str) -> bool:
+    if re.fullmatch(r"(?:[^/]+/frontend/(?:tests|e2e)|common-frontend/[^/]+/tests|common-python/tests)/.+", path):
+        return True
+    if not path.endswith("_test.go"):
+        return False
+    if path.startswith(("common/", "gateway/", "engines/duckdb/")):
+        return True
+    # Go services ship binaries, but Manager also copies the plugin directory verbatim.
+    module, _, relative = path.partition("/")
+    return (
+        relative.startswith("backend/")
+        and not path.startswith("manager/backend/plugins/")
+        and (repository / module / "backend/go.mod").is_file()
+    )
+
+
 def select_services(
     repository: Path,
     registrations: list[tuple[str, str]],
@@ -108,6 +124,7 @@ def select_services(
     if FULL_BUILD_INPUTS.intersection(changed_paths):
         return [name for name, _ in registrations if name in hosted]
 
+    changed_paths = {path for path in changed_paths if not test_only_path(repository, path)}
     if changed_paths & {"docker-compose.runtimes.yml", "scripts/test/jupyter-isolation.py",
                         "scripts/test/jupyter-isolation.sh", "scripts/test/docker-compose.jupyter-isolation.yml",
                         "scripts/dev/docker-compose.jupyter.yml"}:
