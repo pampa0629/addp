@@ -13,6 +13,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	commonauth "github.com/addp/common/authorization"
+	"github.com/addp/common/client"
 	auth "github.com/addp/common/middleware/auth"
 	i18n "github.com/addp/common/middleware/i18n"
 	serviceauthorization "github.com/addp/service/internal/authorization"
@@ -141,9 +142,10 @@ func (h mapServiceHandler) dto(c *gin.Context, item models.MapService) mapServic
 }
 
 // @Summary 调用私有地图 WMS 1.1.1 | Call a private map WMS 1.1.1
-// @Description 按该地图能力文档声明的 SRS 与 BoundingBox 请求地图，支持超图本地平面坐标。 | GetMap uses the SRS and BoundingBox advertised for the map, including the SuperMap local planar SRS.
+// @Description 使用第一方会话或具有该服务调用权的 X-API-Key。按该地图能力文档声明的 SRS 与 BoundingBox 请求地图，支持超图本地平面坐标。 | Use first-party Bearer or a granted X-API-Key. GetMap uses the SRS and BoundingBox advertised for the map, including the SuperMap local planar SRS.
 // @Tags MapService
 // @Param serviceName path string true "地图服务名 | Map service name"
+// @Param X-API-Key header string false "API 消费凭据，与 Bearer 互斥 | API consumer key, exclusive with Bearer"
 // @Param REQUEST query string true "WMS 操作 | WMS operation" Enums(GetCapabilities,GetMap)
 // @Success 200 {string} string "WMS XML 或 PNG | WMS XML or PNG"
 // @Failure 400,401,403,404,503 {object} map[string]string "停用的地图返回 HTTP 503 | An offline map returns HTTP 503"
@@ -151,20 +153,33 @@ func (h mapServiceHandler) dto(c *gin.Context, item models.MapService) mapServic
 // @Router /wms/{serviceName} [get]
 func (h mapServiceHandler) WMS(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
-	tenant, user, ok := firstPartyUser(c)
-	if !ok {
-		mapError(c, service.ErrMapDenied)
-		return
-	}
-	current, _ := auth.AuthContextFromGin(c)
-	if current.Context.TenantMembershipID == nil {
-		mapError(c, service.ErrMapDenied)
-		return
-	}
-	membership, err := strconv.ParseInt(*current.Context.TenantMembershipID, 10, 64)
-	if err != nil || membership <= 0 {
-		mapError(c, service.ErrMapDenied)
-		return
+	var tenant, user uint
+	var memberID uint
+	var consumer *client.APIConsumerCredentialValidationResponse
+	var canSelfCheck bool
+	if raw, exists := c.Get(apiConsumerContextKey); exists {
+		info := raw.(*client.APIConsumerCredentialValidationResponse)
+		tenant = info.TenantID
+		consumer = info
+	} else {
+		if strings.TrimSpace(c.GetHeader("Authorization")) == "" {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		var ok bool
+		tenant, user, ok = firstPartyUser(c)
+		current, _ := auth.AuthContextFromGin(c)
+		if !ok || current.Context.TenantMembershipID == nil {
+			mapError(c, service.ErrMapDenied)
+			return
+		}
+		membership, err := strconv.ParseInt(*current.Context.TenantMembershipID, 10, 64)
+		if err != nil || membership <= 0 {
+			mapError(c, service.ErrMapDenied)
+			return
+		}
+		memberID = uint(membership)
+		canSelfCheck = commonauth.HasContextPermissions(current, serviceauthorization.PermissionServiceDataReadExecute)
 	}
 	query, err := parseMapQuery(c.Request.URL.RawQuery)
 	if err != nil {
@@ -172,8 +187,7 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	canSelfCheck := commonauth.HasContextPermissions(current, serviceauthorization.PermissionServiceDataReadExecute)
-	row, publication, conn, release, err := h.maps.Access(ctx, tenant, user, uint(membership), c.Param("serviceName"), canSelfCheck)
+	row, publication, conn, release, err := h.maps.Access(ctx, tenant, user, memberID, consumer, c.Param("serviceName"), canSelfCheck)
 	if err != nil {
 		mapError(c, err)
 		return
