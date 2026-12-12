@@ -167,6 +167,13 @@ class SamplingFilePublication:
                                              target, on_evidence=record)
 
     def produced(self, identifier, full_name):
+        approved = self.evidence['approvals'][identifier][0]['context']
+        proof = self.observe_production(identifier, full_name, approved['target']['engine_version'], identifier)
+        self.unresolved.pop(identifier)
+        return proof
+
+    def observe_production(self, identifier, full_name, engine_version, evidence_key):
+        # Multi-target workflows have a separate scan and Grant per result.
         while True:
             self.remaining()
             grant = self.grants.production_grant(
@@ -198,17 +205,15 @@ class SamplingFilePublication:
             self.write()
         proof = obj(self.production_observer[0].request('GET', f'/api/v1/meta/runtime/productions/develop/{identifier}/{result_id}/basic-scan',
                                           (200,)).payload, 'formal production scan binding')
-        approved = self.evidence['approvals'][identifier][0]['context']
         binding = {key: grant[key] for key in ('item_fingerprint', 'boundary_hash', 'file_composition')}
         if (proof.get('reference') != reference or proof.get('tenant_id') != str(self.tenant)
-            or proof.get('engine_version') != approved['target']['engine_version']
+            or proof.get('engine_version') != engine_version
             or proof.get('status') != 'success' or proof.get('logical_item_state') != 'new'
             or proof.get('binding') != binding or not isinstance(proof.get('scan_execution_id'), str)
             or not proof['scan_execution_id']):
             raise SuiteError('approved target / production Scan / initial Grant binding differs')
-        self.evidence['productions'][identifier] = {'grant': grant, 'basic': proof}
+        self.evidence['productions'][evidence_key] = {'grant': grant, 'basic': proof}
         self.file_fingerprints[full_name] = binding['item_fingerprint']
-        self.unresolved.pop(identifier)
         self.write()
         return proof
 

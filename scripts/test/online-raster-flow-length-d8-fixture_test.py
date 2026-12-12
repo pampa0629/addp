@@ -1,10 +1,10 @@
 import importlib
 import subprocess
 from unittest.mock import patch
-base=importlib.import_module('scripts.test.online-raster-polygonize-fixture_test')
+base=importlib.import_module('scripts.test.online-raster-sample-points-fixture_test')
 
 
-class FlowLengthD8FixtureTest(base.PolygonizeFixtureTest):
+class FlowLengthD8FixtureTest(base.SamplePointsFixtureTest):
     fixture=importlib.import_module('business.scripts.online-raster-flow-length-d8-fixture')
 
     def test_worker_failure_preserves_actual_stderr_without_input_or_stdout(self):

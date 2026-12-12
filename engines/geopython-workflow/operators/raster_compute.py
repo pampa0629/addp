@@ -5425,7 +5425,7 @@ def _d8_acc_error(code):
     return ValueError(_D8_ACC_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
 
 
-def _d8_graph(directions, error):
+def _d8_graph(directions, error, *, target_errors=('target', 'target')):
     """Validate the supplied D8 graph once for all D8 consumers."""
     height, width = directions.shape
     valid = np.isfinite(directions)
@@ -5439,9 +5439,9 @@ def _d8_graph(directions, error):
         rows, cols = np.nonzero(directions == code)
         target_rows, target_cols = rows + dy, cols + dx
         if np.any((target_rows < 0) | (target_rows >= height) | (target_cols < 0) | (target_cols >= width)):
-            raise error('target')
+            raise error(target_errors[0])
         if np.any(~valid[target_rows, target_cols]):
-            raise error('target')
+            raise error(target_errors[1])
         targets = target_rows * width + target_cols
         downstream[rows * width + cols] = targets
         # Within one direction targets are unique; a cell has at most eight donors.
@@ -5654,7 +5654,11 @@ _D8_LENGTH_MESSAGES.update({
 
 
 def _d8_length_error(code):
-    return ValueError(_D8_LENGTH_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
+    key = 'target' if code in ('outside', 'invalid') else code
+    message = _D8_LENGTH_MESSAGES[key][_DISK_LANGUAGE.get() == 'en']
+    if code in ('code', 'terminal', 'outside', 'invalid', 'cycle', 'band', 'grid'):
+        return OperatorInputError('operator_raster_d8_length_' + code, message)
+    return ValueError(message)
 
 
 def _d8_length_steps(width_metres, height_metres, error):
@@ -5668,7 +5672,8 @@ def _d8_length_steps(width_metres, height_metres, error):
 def _d8_flow_length(directions, width_metres, height_metres):
     """Sum centre-to-centre edge lengths backwards on the unmodified D8 graph."""
     steps = _d8_length_steps(width_metres, height_metres, _d8_length_error)
-    valid, downstream, indegree = _d8_graph(directions, _d8_length_error)
+    valid, downstream, indegree = _d8_graph(
+        directions, _d8_length_error, target_errors=('outside', 'invalid'))
     order = _d8_topological_order(valid, downstream, indegree, _d8_length_error)
     values = np.full(directions.size, np.nan)
     codes = directions.ravel()

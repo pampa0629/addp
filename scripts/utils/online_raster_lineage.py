@@ -25,6 +25,7 @@ SUITES = {'raster-cut-fill-persistence': 'cut-fill-lineage', 'raster-tpi-persist
     'raster-statistics-percentile-workflow': 'statistics-percentile-workflow-lineage',
     'raster-statistics-percentiles-workflow': 'statistics-percentiles-workflow-lineage',
     'raster-viewshed-persistence': 'viewshed-lineage',
+    'raster-flow-length-d8-persistence': 'flow-length-d8-lineage',
     'raster-stream-shreve-d8-persistence': 'stream-shreve-d8-lineage',
     'raster-flow-accumulation-weighted-d8-persistence': 'flow-accumulation-weighted-d8-lineage',
     'raster-flow-accumulation-area-d8-persistence': 'flow-accumulation-area-d8-lineage',
@@ -54,6 +55,7 @@ SUITES = {'raster-cut-fill-persistence': 'cut-fill-lineage', 'raster-tpi-persist
 RECEIPT = 'raster-lineage-owner.json'
 FIELDS = {'schema_version', 'inputs', 'outputs', 'operations'}
 EXECUTION_INVENTORY_LIMITS = {
+    'raster-flow-length-d8-persistence': 25,
     'raster-line-of-sight-persistence': 52,
     'raster-proximity-rectangular-persistence': 58,
     'raster-proximity-orthogonal-persistence': 68,
@@ -165,7 +167,7 @@ def read_failed_execution(env, identifier, tenant, principal, workflow, *, expec
     require(env.get('ONLINE_SUITE') in EXECUTION_INVENTORY_LIMITS,
             'failed execution observation requires an approved Hosted suite')
     if expected_message is not None:
-        require(env.get('ONLINE_SUITE') in ('raster-sample-points-persistence',
+        require(env.get('ONLINE_SUITE') in ('raster-flow-length-d8-persistence', 'raster-sample-points-persistence',
                                          'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence', 'raster-elevation-profile-persistence',
                                          'vector-zonal-percentile-persistence',
                                          'vector-zonal-percentiles-persistence',
@@ -209,6 +211,47 @@ def _owned_execution_observer(env):
     require(user == owner['postgres_user'] and container['State']['StartedAt'] == owner['started_at'],
             'observer container restarted or changed')
     return owner
+
+
+def read_d8_admission(env, identifier, tenant, principal):
+    """Bind each original decision to this run's exact user, target and attempt."""
+    require(env.get('ONLINE_SUITE') == 'raster-flow-length-d8-persistence'
+            and type(tenant) is int and tenant > 1 and type(principal) is int and principal > 0
+            and isinstance(identifier, str) and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', identifier),
+            'D8 admission requires the original execution and User')
+    owner = _owned_execution_observer(env)
+    statement = """BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='3s';
+SELECT json_build_object('execution_id', e.execution_id, 'status', e.status,
+    'started', e.started_at IS NOT NULL, 'code', e.error_details->>'code',
+    'targets', a.develop_file_scope->'targets',
+    'publications', (SELECT count(*) FROM system.develop_file_create_approvals c
+        JOIN system.develop_file_publications p ON p.approval_id=c.id
+        WHERE c.authorization_id=a.id AND p.released_at IS NOT NULL),
+    'create_state', (SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM system.engine_access_grant_revocations r WHERE r.request_id=g.request_id)
+          THEN 'revoked'
+        WHEN g.expires_at<=CURRENT_TIMESTAMP THEN 'expired' ELSE 'active' END
+        FROM system.develop_file_create_approvals c JOIN system.engine_access_grants g
+          ON g.request_id=c.create_grant_request_id
+        WHERE c.authorization_id=a.id AND c.target_index=0 AND g.action='create'
+          AND g.tenant_id=a.tenant_id AND g.recipient_id=a.actor_principal_id),
+    'decisions', (SELECT coalesce(json_agg(json_build_object(
+        'index', c.target_index, 'approval_id', c.id, 'grant', c.create_grant_request_id,
+        'operator', c.approver_principal_id::text) ORDER BY c.target_index),'[]')
+        FROM system.develop_file_create_approvals c WHERE c.authorization_id=a.id))
+FROM common.task_executions e JOIN system.execution_authorizations a ON e.execution_authorization_id=a.id
+WHERE e.module='develop' AND e.task_type='workflow' AND e.execution_id=:'execution_id'
+  AND e.tenant_id=:'tenant_id'::integer AND e.actor_principal_id=:'principal_id'::bigint
+  AND e.created_at>=:'started_at'::timestamptz AND a.execution_id::text=e.execution_id
+  AND a.tenant_id=e.tenant_id AND a.actor_principal_id=e.actor_principal_id
+  AND a.develop_file_scope->>'expected_attempt'='1'
+  AND jsonb_array_length(a.develop_file_scope->'targets') BETWEEN 1 AND 2;
+COMMIT;
+"""
+    value = _query(owner, statement, dict(tenant_id=tenant, principal_id=principal, execution_id=identifier))
+    require(value.get('execution_id') == identifier, 'D8 execution admission identity differs')
+    return value
 
 
 def check_execution_inventory(env, tenant, expected):
