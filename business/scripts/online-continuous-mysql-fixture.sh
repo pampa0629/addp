@@ -7,6 +7,68 @@ mysql_query() {
   docker exec -i "$mysql_fixture" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --protocol=TCP -h127.0.0.1 -uroot -NB "$@"' sh "$@"
 }
 case "$action" in
+  *-mysql-inflight)
+    [[ "${ADDP_ONLINE_CDC_INFLIGHT:-}" == 1 ]] || fail 'dedicated transaction case required'
+    case "$action" in
+      install-mysql-inflight)
+        psql_owned -q <<'SQL'
+CREATE TABLE public.apply_gate (id int PRIMARY KEY, commits int NOT NULL);
+INSERT INTO public.apply_gate VALUES (1,0);
+CREATE FUNCTION public.hold_apply() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE public.apply_gate SET commits=commits+1 WHERE id=1;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER hold_apply AFTER UPDATE ON addp_transfer.apply_positions
+FOR EACH ROW WHEN (NEW.next_offset > OLD.next_offset) EXECUTE FUNCTION public.hold_apply();
+SQL
+        mysql_query "$mysql_db" <<'SQL'
+CREATE TABLE apply_gate (id int PRIMARY KEY, commits int NOT NULL) ENGINE=InnoDB;
+INSERT INTO apply_gate VALUES (1,0);
+DELIMITER //
+CREATE TRIGGER hold_apply AFTER UPDATE ON _addp_transfer_apply_positions FOR EACH ROW
+BEGIN
+  IF NEW.next_offset > OLD.next_offset THEN
+    UPDATE apply_gate SET commits=commits+1 WHERE id=1;
+  END IF;
+END//
+DELIMITER ;
+SQL
+        ;;
+      hold-mysql-inflight)
+        case "$2" in
+          postgresql) psql_owned -q ;;
+          mysql) mysql_query --unbuffered "$mysql_db" ;;
+          *) fail 'unknown target' ;;
+        esac ;;
+      waiting-mysql-inflight)
+        case "$2" in
+          postgresql) psql_owned -q -c "SELECT count(*) FROM pg_stat_activity
+            WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%UPDATE addp_transfer.apply_positions%'
+            AND cardinality(pg_blocking_pids(pid))>0" ;;
+          mysql) mysql_query "$mysql_db" -e "SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+            JOIN performance_schema.data_locks l ON l.engine_lock_id=w.requesting_engine_lock_id AND l.engine=w.engine
+            WHERE l.object_schema=DATABASE() AND l.object_name='apply_gate' AND l.lock_type='RECORD'" ;;
+          *) fail 'unknown target' ;;
+        esac ;;
+      state-mysql-inflight)
+        [[ "$3" =~ ^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$ ]] || fail 'exact apply identity required'
+        case "$2" in
+          postgresql) psql_owned -q -c "BEGIN; SET LOCAL lock_timeout='5s';
+            SELECT next_offset FROM addp_transfer.apply_positions WHERE apply_identity='$3' AND partition='0' FOR UPDATE;
+            SELECT commits FROM public.apply_gate WHERE id=1;
+            SELECT label FROM public.continuous_cdc_target ORDER BY id FOR UPDATE; ROLLBACK;" ;;
+          mysql) mysql_query "$mysql_db" -e "SET SESSION innodb_lock_wait_timeout=5; START TRANSACTION;
+            SELECT next_offset FROM _addp_transfer_apply_positions WHERE apply_identity='$3' AND partition_key='0' FOR UPDATE;
+            SELECT commits FROM apply_gate WHERE id=1;
+            SELECT label FROM continuous_cdc_target ORDER BY id FOR UPDATE; ROLLBACK;" ;;
+          *) fail 'unknown target' ;;
+        esac ;;
+      emit-mysql-inflight)
+        case "$2" in disable|expiry|revoke|held) ;; *) fail 'unknown event' ;; esac
+        psql_owned -q -c "UPDATE public.continuous_source SET label='business-value-sentinel-$2' WHERE id=1" ;;
+      *) fail 'unknown transaction action' ;;
+    esac ;;
   start-mysql)
     ! docker container inspect "$mysql_fixture" >/dev/null 2>&1 || fail 'refusing existing MySQL target fixture'
     export MYSQL_ROOT_PASSWORD

@@ -8,6 +8,12 @@ ROOT_DIR=$(cd "$SCRIPT_DIR/../.." && pwd -P)
 ONLINE_SUITE=transfer-continuous-events
 HOSTED_FIXTURE_CONTAINERS=(addp-continuous-pg-online-disposable addp-continuous-kafka-online-disposable)
 continuous_case=${ADDP_ONLINE_CONTINUOUS_CASE:-full}
+# Both target databases are disposable in the mysql-target deployment.
+export ADDP_ONLINE_CDC_INFLIGHT=0
+if [[ "$continuous_case" == cdc-target-inflight ]]; then
+  continuous_case=mysql-target
+  export ADDP_ONLINE_CONTINUOUS_CASE="$continuous_case" ADDP_ONLINE_CDC_INFLIGHT=1
+fi
 compose_case=0
 guarded_pg_case=0
 case "$continuous_case" in

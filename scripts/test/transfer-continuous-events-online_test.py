@@ -34,6 +34,42 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_inflight_requires_rollback_then_exactly_one_commit_in_the_original_stream(self):
+        def current(offset, execution, fence):
+            key = dict(partition='0', type='kafka_offset', version='v1')
+            return dict(**key, generation=1, source='source', topic='topic', group='group', connector='c', apply=UUID,
+                        active_execution=execution, updated_execution=execution, fencing=fence,
+                        position=dict(**key, values=dict(next_offset=str(offset))))
+        base = current(5, 'original', 1)
+        recovered = current(6, 'recovered', 2)
+        for advance, facts, marker in [(0, base, 'initial'), (1, recovered, 'disable')]:
+            rows = [str(5+advance), str(advance), 'business-value-sentinel-'+marker, 'business-value-sentinel-delete']
+            M.check_inflight_position(facts, base, rows, marker, advance, advance)
+            for column in range(4):
+                altered = rows.copy()
+                altered[column] = 'incorrect'
+                with self.assertRaises(M.SuiteError):
+                    M.check_inflight_position(facts, base, altered, marker, advance, advance)
+            for mismatch in [dict(generation=2), dict(source='other'), dict(group='changed'), dict(apply='wrong'),
+                             dict(position=current(7, 'wrong', 3)['position']), dict(updated_execution='unrelated')]:
+                with self.assertRaises(M.SuiteError):
+                    M.check_inflight_position(dict(facts, **mismatch), base, rows, marker, advance, advance)
+        for invalid in [dict(fencing=1), dict(active_execution='original', updated_execution='original')]:
+            with self.assertRaises(M.SuiteError):
+                M.check_inflight_position(dict(recovered, **invalid), base, rows, marker, 1, 1)
+
+    def test_inflight_releases_both_blockers_on_interrupted_observation(self):
+        with patch.object(M.subprocess, 'Popen') as start, patch.object(M.select, 'select', return_value=([1], [], [])):
+            clients = [Mock(), Mock()]
+            for client in clients:
+                client.stdout.readline.return_value = 'held'
+            start.return_value.__enter__.side_effect = clients
+            with self.assertRaisesRegex(M.SuiteError, 'interrupted'):
+                with M.hold_target_transactions(['fixture']):
+                    raise M.SuiteError('interrupted')
+            for client in clients:
+                client.stdin.close.assert_called_once()
+
     def test_worker_disable_requires_revocation_stop_and_same_position_recovery(self):
         new = 'bbbbbbbb-1111-4111-8111-111111111111'
         first = {'apply': UUID, 'generation': 1, 'topic': 'topic', 'owner': 'one', 'fencing': 1,
