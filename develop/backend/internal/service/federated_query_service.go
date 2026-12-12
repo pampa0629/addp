@@ -14,6 +14,7 @@ import (
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/federatedquery"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/common/query"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/addp/develop/backend/internal/trino"
@@ -353,6 +354,10 @@ func (s *FederatedQueryService) IsApprovedQueryTarget(ctx context.Context, tenan
 }
 
 func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, targetID uint) (federatedquery.SourceSelector, error) {
+	return s.sourceSelector(ctx, tenantID, targetID, false)
+}
+
+func (s *FederatedQueryService) sourceSelector(ctx context.Context, tenantID, targetID uint, trinoOnly bool) (federatedquery.SourceSelector, error) {
 	if s == nil || s.systemClient == nil {
 		return nil, plugin.ErrQueryReadSetUnresolved
 	}
@@ -360,6 +365,9 @@ func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, ta
 	target, err := system.GetEngineRuntimeDescriptor(ctx, targetID)
 	if err != nil || target.ID != targetID || !engineselection.IsAvailableForComputeEntrypoint(target.AsEngine(), "query") {
 		return nil, plugin.ErrQueryReadSetUnresolved
+	}
+	if trinoOnly && target.EngineType != commonExecution.AudienceTrino {
+		return nil, ErrSampleQueryResourceInvalid
 	}
 	caps, err := engineselection.ParseCapabilities(target.Capabilities)
 	if err != nil || caps == nil || caps.Compute == nil || caps.Compute.Query == nil ||
@@ -400,14 +408,63 @@ func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, ta
 	}, nil
 }
 
-func (s *FederatedQueryService) GetSourceForItem(ctx context.Context, tenantID, targetID uint, locator *resourcetree.ResourceLocator) ([]DataSource, error) {
-	selectSource, err := s.SourceSelector(ctx, tenantID, targetID)
+type TrinoSampleJoin struct {
+	Right                   *resourcetree.ResourceLocator
+	Kind                    string
+	LeftField, RightField   string
+	LeftResult, RightResult string
+	Distance                float64
+}
+
+func (s *FederatedQueryService) SampleQuery(ctx context.Context, tenantID, targetID uint, locator *resourcetree.ResourceLocator, join *TrinoSampleJoin) (string, error) {
+	selectSource, err := s.sourceSelector(ctx, tenantID, targetID, join != nil)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	sources, err := s.catalog.SourceForItem(ctx, tenantID, targetID, selectSource, locator)
-	if errors.Is(err, federatedquery.ErrSourceItemInvalid) {
-		return nil, ErrSampleQueryResourceInvalid
+	resolve := func(item *resourcetree.ResourceLocator) ([]DataSource, error) {
+		sources, err := s.catalog.SourceForItem(ctx, tenantID, targetID, selectSource, item)
+		if errors.Is(err, federatedquery.ErrSourceItemInvalid) {
+			return nil, ErrSampleQueryResourceInvalid
+		}
+		return sources, err
 	}
-	return sources, err
+	left, err := resolve(locator)
+	if err != nil {
+		return "", err
+	}
+	// SourceForItem resolves exactly one table using Meta facts and the approved catalog.
+	if join != nil {
+		right, err := resolve(join.Right)
+		if err != nil {
+			return "", err
+		}
+		return join.sql(left[0], right[0]), nil
+	}
+	candidates, err := s.CandidateQueries(ctx, tenantID, targetID, left)
+	if err != nil {
+		return "", err
+	}
+	return candidates[0].Query, nil
+}
+
+func (j TrinoSampleJoin) sql(left, right DataSource) string {
+	dialect := query.ForDialect(commonExecution.AudienceTrino)
+	quote := dialect.QuoteIdentifier
+	relation := func(source DataSource) string {
+		table := source.Tables[0]
+		return quote(source.CatalogName) + "." + dialect.QualifiedTable(table.Schema, table.Table)
+	}
+	a, b := "a."+quote(j.LeftField), "b."+quote(j.RightField)
+	var condition string
+	switch j.Kind {
+	case "equal":
+		condition = a + " = " + b
+	case "intersects":
+		condition = fmt.Sprintf("ST_Intersects(%s, %s)", a, b)
+	case "contains":
+		condition = fmt.Sprintf("ST_Contains(%s, %s)", a, b)
+	case "distance":
+		condition = fmt.Sprintf("ST_Distance(%s, %s) <= %g", a, b, j.Distance)
+	}
+	return fmt.Sprintf("SELECT a.%s AS left_value, b.%s AS right_value\nFROM %s AS a\nJOIN %s AS b\n  ON %s\nLIMIT 100", quote(j.LeftResult), quote(j.RightResult), relation(left), relation(right), condition)
 }

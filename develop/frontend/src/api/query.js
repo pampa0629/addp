@@ -9,11 +9,12 @@ import { toQueryDevTaskPayload } from '@/utils/queryTaskPayload.mjs'
  * 为所选数据资源获取查询模板
  * @param {number} engineId - 引擎ID
  * @param {string} locator - 所选数据项的标准资源定位符
+ * @param {object} [join] - Trino 联查的右表定位符、条件和字段
  * @returns {{ query: string, language: string }}
  */
-export const getSampleQuery = (engineId, locator) => {
+export const getSampleQuery = (engineId, locator, join) => {
   return client.get(`/develop/engines/${engineId}/sample-query`, {
-    params: { locator }
+    params: { ...join, locator }
   })
 }
 
