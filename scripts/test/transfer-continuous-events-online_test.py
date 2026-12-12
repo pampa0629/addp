@@ -34,6 +34,43 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_worker_disable_requires_revocation_stop_and_same_position_recovery(self):
+        new = 'bbbbbbbb-1111-4111-8111-111111111111'
+        first = {'apply': UUID, 'generation': 1, 'topic': 'topic', 'owner': 'one', 'fencing': 1,
+                 'source': 'source', 'connector': 'connector', 'group': 'group',
+                 'updated_execution': UUID, 'active_execution': UUID, 'type': 'kafka_offset',
+                 'partition': '0', 'version': 'v1'}
+        def position(n):
+            return {'partition': '0', 'type': 'kafka_offset', 'version': 'v1',
+                    'values': {'initial_snapshot_completed': 'true', 'next_offset': str(n)}}
+        for fault in ('', 'late', 'lease', 'issued', 'reason', 'advanced', 'reused', 'generation'):
+            stopped = {'denied': fault != 'reason', 'released': fault != 'lease', 'issued': fault == 'issued',
+                       'elapsed_ms': 30001 if fault == 'late' else 30000}
+            offline = dict(first, active_execution=None, position=position(7 if fault == 'advanced' else 6))
+            after = dict(first, updated_execution=new, active_execution=new, position=position(7),
+                         fencing=1 if fault == 'reused' else 2, generation=2 if fault == 'generation' else 1)
+            platform = Mock()
+            platform.sql.return_value = json.dumps(stopped)
+            with self.subTest(fault=fault), patch.dict(os.environ, {'ADDP_ONLINE_SCAN_POSTGRES_ID': 'db'}), \
+                    patch.object(M.subprocess, 'run') as run, patch.multiple(M,
+                    import_module=Mock(return_value=platform),
+                    platform_state=Mock(return_value=('one', {'StartedAt': 'original'})),
+                    cdc_capture_binding=Mock(return_value={'topic': 'topic'}),
+                    cdc_apply_facts=Mock(side_effect=[dict(first, position=position(6)), offline, after]),
+                    cdc_broker_partition=Mock(side_effect=[{'high_watermark': 6}, {'high_watermark': 7}]),
+                    read_cdc_transaction=Mock(return_value=[1])):
+                report, claimed = {'checks': []}, Mock(return_value=True)
+                args = (7, 9, 1, UUID, {'target': {'apply_identity': UUID}}, Mock(return_value=True),
+                        claimed, report, Mock())
+                if fault:
+                    with self.assertRaises(M.SuiteError):
+                        M.verify_worker_disable(*args)
+                    continue
+                self.assertEqual(M.verify_worker_disable(*args), new)
+                claimed.assert_called_once_with(new)
+                self.assertEqual([c.args[0][-1] for c in run.call_args_list], ['disable', 'restore'])
+                self.assertEqual(report['worker_disable']['next_offset'], 7)
+
     def test_rotation_requires_this_runs_containers_before_any_stop(self):
         worker = '1' * 64
         data = {'Id': worker, 'State': {'Running': True, 'Paused': False},
