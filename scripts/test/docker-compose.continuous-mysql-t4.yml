@@ -12,3 +12,16 @@ services:
       TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR: /run/cdc-approver
     volumes:
       - ${ADDP_ONLINE_SECRET_DIR:?required}/mysql-transfer:/run/cdc-approver:ro
+  transfer-continuous-worker:
+    environment:
+      SYSTEM_URL: http://worker-system-link:8180
+      TRANSFER_CONTINUOUS_LEASE_DURATION: 30s
+      TRANSFER_CONTINUOUS_HEARTBEAT_INTERVAL: 10s
+  worker-system-link:
+    image: nginx:1.28.0-alpine@sha256:30f1c0d78e0ad60901648be663a710bdadf19e4c10ac6782c235200619158284
+    entrypoint: [nginx, -g, "daemon off;"]
+    environment:
+      ADDP_ONLINE_TEST_RUN_ID: ${ADDP_ONLINE_TEST_RUN_ID:?required}
+    networks: [addp-network]
+    volumes:
+      - ${ADDP_ONLINE_SECRET_DIR:?required}/worker-link.conf:/etc/nginx/nginx.conf:ro

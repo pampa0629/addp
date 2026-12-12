@@ -183,16 +183,17 @@ docker() {
         compose_files = script[script.index('  platform_args=()'):script.index('  stop_online_application()')]
         services = next(line for line in script.splitlines() if line.startswith('  services=('))
         modules = ['system', 'security', 'gateway', 'meta', 'monitor', 'transfer']
-        for fail_publish in (False, True):
-            with self.subTest(fail_publish=fail_publish):
+        for case, fail_publish in [('pg-source-grant-expiry', False), ('mysql-target', False), ('mysql-target', True)]:
+            with self.subTest(case=case, fail_publish=fail_publish):
                 result = subprocess.run(['bash', '-euc', """
 ROOT_DIR=/repo SCRIPT_DIR=/repo/scripts/test
+compose_continuous() { [[ "$*" == "ps -q worker-system-link" ]] && echo fixture; }
 platform_files=(/repo/docker-compose.yml /repo/scripts/test/docker-compose.continuous-t4.yml /repo/scripts/prod/connect-platform.yml)
 run_logged() {
     printf '%s\n' "$*"
     if [[ "$1" = python3 && "$*" != *--provision* ]]; then return "$FAIL_PUBLISH"; fi
 }
-""" + services + '\n' + compose_files + startup], env={**os.environ, 'FAIL_PUBLISH': str(int(fail_publish))},
+""" + services + '\n' + compose_files + startup], env={**os.environ, 'continuous_case': case, 'FAIL_PUBLISH': str(int(fail_publish))},
                                         capture_output=True, text=True, timeout=10)
                 calls = result.stdout.splitlines()
                 self.assertEqual(result.returncode, int(fail_publish), result.stderr)
@@ -204,6 +205,10 @@ run_logged() {
                 self.assertEqual(calls[3:] == [], fail_publish)
                 if not fail_publish:
                     self.assertTrue(any(c.endswith(' transfer-continuous-worker') for c in calls[3:]))
+                    link = 'compose_continuous up -d --no-deps --wait worker-system-link'
+                    self.assertEqual(link in calls, case == 'mysql-target')
+                    if case == 'mysql-target':
+                        self.assertEqual(calls[3], link)
 
     def test_suite_failure_still_destroys_owned_application_business_and_infra(self):
         result = self.gate(ADDP_TEST_SUITE_FAIL='1')
