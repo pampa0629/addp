@@ -39,6 +39,8 @@ ROWS = [[-9007199254740993, "-200.987654321098765432", None],
         [9007199254740993, "100.123456789012345678", "中文  "]]
 ALLOWED = {
     ("pg_source", "public", "orders"): {"id", "amount", "customer_id"},
+    ("pg_source", "public", "stations"): {"site"},
+    ("mysql_source", "addp_test", "parcels"): {"id", "boundary", "marker", "payload"},
     ("pg_source", "public", "orders_view"): {"id"},
     ("mysql_source", "addp_test", "customers"): {"id", "label"},
     ("mysql_source", "addp_test", "slow_read"): {"held"},
@@ -181,6 +183,11 @@ class Probe:
                 CREATE USER reader WITH PASSWORD '{READER}';
                 GRANT SELECT ON orders TO reader;
             """)
+            self.sql(PG_SQL, """
+                CREATE TABLE stations (site point);
+                INSERT INTO stations VALUES (point(1,1));
+                GRANT SELECT ON stations TO reader;
+            """)
             self.sql(twin, "INSERT INTO orders VALUES (73,1,1,0)")
             assert self.sql(twin, "SET ROLE reader; SELECT id FROM public.orders") == "73"
         self.sql(MY_SQL, f"""
@@ -193,6 +200,12 @@ class Probe:
         """)
         if native_admission:
             self.sql(MY_SQL, """
+                CREATE TABLE parcels (id int PRIMARY KEY, boundary polygon, marker geometry, payload varbinary(32));
+                INSERT INTO parcels VALUES
+                    (1, ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))',32650), POINT(1,2), X'000000000101000000000000000000F03F0000000000000040'),
+                    (2, ST_GeomFromText('POLYGON((3 3,4 3,4 4,3 4,3 3))',32650), NULL, NULL),
+                    (3, NULL, NULL, NULL);
+                GRANT SELECT ON addp_test.parcels TO 'reader'@'%';
                 CREATE VIEW slow_read AS SELECT IF(SLEEP(45)=0, id, NULL) AS held FROM customers;
                 GRANT SELECT ON addp_test.slow_read TO 'reader'@'%';
             """)
@@ -387,6 +400,7 @@ class Probe:
         _, stock = self.query(statement)
         assert stock == [[-9007199254740993], [73], [9007199254740993]], stock
 
+        assert self.query("SELECT typeof(boundary) FROM mysql_source.addp_test.parcels LIMIT 1")[1] == [["varbinary"]]
         context = Path(__file__).resolve().parents[2] / "business" / "trino"
         image = self.project + ":business-trino-484"
         subprocess.run(["docker", "build", "-t", image, str(context)], check=True, timeout=300)
@@ -466,6 +480,24 @@ class Probe:
             "only_aggregate": aggregate, "source_statements": source_statements,
             "connector_source_sha256": hashlib.sha256((context / "CollationAwareQueryBuilder.java").read_bytes()).hexdigest(),
         })
+
+    def verify_spatial(self):
+        spatial_id, spatial = self.query("""
+            SELECT f.id, ST_GeometryType(f.boundary), ST_Intersects(s.site, f.boundary),
+                   ST_X(f.marker), ST_Y(f.marker), to_hex(f.payload)
+            FROM pg_source.public.stations s CROSS JOIN mysql_source.addp_test.parcels f
+            ORDER BY f.id
+        """)
+        assert spatial == [
+            [1, "ST_Polygon", True, 1, 2, "000000000101000000000000000000F03F0000000000000040"],
+            [2, "ST_Polygon", False, None, None, None],
+            [3, None, None, None, None, None],
+        ], spatial
+        spatial_checks = self.assert_reads(
+            spatial_id,
+            ("pg_source", "public", "stations", frozenset({"site"}), True),
+            ("mysql_source", "addp_test", "parcels", frozenset({"id", "boundary", "marker", "payload"}), True))
+        save_json(self.output / "spatial.json", {"query_id": spatial_id, "rows": spatial, "checks": spatial_checks})
 
     def verify_worker_ordinary_reads(self):
         # Pause the unchanged source check immediately after it takes the lock
@@ -1272,6 +1304,7 @@ def main():
             probe.seed()
             probe.run()
             probe.verify_pg_only()
+            probe.verify_spatial()
             probe.verify_worker_ordinary_reads()
             probe.verify_develop_callback()
         finally:
