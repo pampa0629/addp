@@ -14,7 +14,16 @@ import (
 
 func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	for i, format := range []string{"csv", "json", "parquet", "text", "png", "well_log_las"} {
+	rustfs := map[string]string{
+		"tsv": "table", "feather": "table", "orc": "table",
+		"excel": "container", "geopackage": "container", "netcdf": "container",
+		"pdf": "document", "docx": "document", "pptx": "document", "glb": "model_3d",
+	}
+	formats := []string{"csv", "json", "parquet", "text", "png", "well_log_las"}
+	for name := range rustfs {
+		formats = append(formats, name)
+	}
+	for i, format := range formats {
 		t.Run("native object "+format, func(t *testing.T) {
 			engine := uint(982039 + i)
 			root := models.MetaNode{TenantID: 7, EngineID: engine, NodeType: "service", FullName: ""}
@@ -68,8 +77,32 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 					t.Fatal("external reader changed item identity or inherited its metadata-only boundary")
 				}
 			}
+			if kind, ok := rustfs[format]; ok {
+				itemAttrs["data_type"] = kind
+				storage := item.Attributes["storage"].(map[string]any)
+				for _, engineType := range []string{"", "s3", "minio", "rustfs"} {
+					storage["engine_type"] = engineType
+					if engineType == "rustfs" {
+						itemAttrs["data_type"] = "unknown"
+					}
+					if err := db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
+						t.Fatal(err)
+					}
+					if singleNativeObjectFormat(item.Attributes) {
+						t.Fatalf("unexpected native admission for %q", engineType)
+					}
+				}
+				itemAttrs["data_type"] = kind
+				if err := db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			initial := read(true)
-			item.Attributes["item"].(map[string]any)["refs"] = []map[string]any{{"path": full, "role": "main", "required": true, "primary": true, "extension": "." + format}}
+			role := "main"
+			if format == "geopackage" {
+				role = "container"
+			}
+			item.Attributes["item"].(map[string]any)["refs"] = []map[string]any{{"path": full, "role": role, "required": true, "primary": true, "extension": "." + format}}
 			if err := db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -87,6 +120,9 @@ func exerciseSingleObjectAuthorizationFacts(t *testing.T, db *gorm.DB) {
 					a["item"].(map[string]any)["refs"] = []map[string]any{{"path": full, "role": "main", "primary": true, "required": true, "unknown": true}}
 				},
 				func(a models.JSONMap) { a["item"].(map[string]any)["refs"] = nil },
+				func(a models.JSONMap) {
+					a["item"].(map[string]any)["refs"].([]any)[0].(map[string]any)["role"] = "attachment"
+				},
 			} {
 				var attrs models.JSONMap
 				_ = json.Unmarshal(raw, &attrs)

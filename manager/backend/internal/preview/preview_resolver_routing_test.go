@@ -1057,3 +1057,20 @@ func withOwnerQueryPath(t *testing.T, req *PreviewResolverRequest) *PreviewResol
 	req.QueryCatalogPath = &path
 	return req
 }
+
+func TestRustFSRuntimeTablesOnlyExposePrimaryObject(t *testing.T) {
+	for _, name := range []string{"feather", "orc", "tsv"} {
+		attrs := map[string]any{"item": map[string]any{"data_type": "table", "format": name, "layout": "single"}}
+		req := &PreviewResolverRequest{Engine: &commonModels.Engine{}, ItemType: "object", Locator: &resourcetree.ResourceLocator{Type: resourcetree.TypeObject}, Metadata: &commonModels.MetaNode{Attributes: attrs}}
+		for _, kind := range []string{"minio", "rustfs"} {
+			req.Engine.EngineType = kind
+			want := "builtin:file-table"
+			if kind == "rustfs" && name != "tsv" {
+				want = "builtin:object-catalog"
+			}
+			if got := providerNamesForMeta(req, &PreviewRequest{Table: "sample." + name, Engine: req.Engine, Attributes: attrs}); !reflect.DeepEqual(got, []string{want}) {
+				t.Fatalf("%s %s got %v", kind, name, got)
+			}
+		}
+	}
+}

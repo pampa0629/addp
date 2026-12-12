@@ -20,7 +20,7 @@ func (f rustfsSourceReadFixture) ObserveCurrentSourceRead(ctx context.Context, c
 }
 
 func TestRustFSStreamChecksExactCurrentObjectBeforeStorageIO(t *testing.T) {
-	for _, format := range []string{"csv", "png", "tiff", "geojson"} {
+	for _, format := range []string{"csv", "png", "tiff", "geojson", "tsv", "feather", "orc", "excel", "geopackage", "netcdf", "pdf", "docx", "pptx", "glb"} {
 		for _, scenario := range []string{"allow", "no grant", "revoked before open", "ticket", "no checker", "sibling", "multi"} {
 			t.Run(format+"/"+scenario, func(t *testing.T) {
 				primary := "addp-demo/samples/source." + format

@@ -9,12 +9,27 @@ import (
 	"github.com/addp/meta/internal/models"
 )
 
-// These formats have no external constituents. Formats with their own
-// composition contract never enter this native single-object projection.
-func singleNativeObjectFormat(format string) bool {
+// This admission only describes the primary object. Physical path, layout
+// and complete references are checked before proving the read boundary.
+func singleNativeObjectFormat(attrs models.JSONMap) bool {
+	format := commonjson.String(attrs, "item", "format")
 	switch format {
 	case "csv", "json", "parquet", "text", "png":
 		return true
+	}
+	if commonjson.String(attrs, "storage", "engine_type") != "rustfs" {
+		return false
+	}
+	kind := commonjson.String(attrs, "item", "data_type")
+	switch format {
+	case "tsv", "feather", "orc":
+		return kind == "table"
+	case "excel", "geopackage", "netcdf":
+		return kind == "container"
+	case "pdf", "docx", "pptx":
+		return kind == "document"
+	case "glb":
+		return kind == "model_3d"
 	}
 	return false
 }
@@ -38,7 +53,11 @@ func projectSingleObjectAuthorizationFacts(lookup metadataNodeLookup, item model
 		var refs []fileAuthorizationRef
 		decoder := json.NewDecoder(bytes.NewReader(encoded))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&refs) != nil || len(refs) != 1 || refs[0].Path != item.FullName || refs[0].Role != "main" || !refs[0].Primary || refs[0].Required == nil || !*refs[0].Required {
+		primaryRole := "main"
+		if commonjson.String(item.Attributes, "item", "format") == "geopackage" {
+			primaryRole = (&authorizationfacts.FileCompositionBoundary{Format: "geopackage"}).PrimaryRole()
+		}
+		if decoder.Decode(&refs) != nil || len(refs) != 1 || refs[0].Path != item.FullName || refs[0].Role != primaryRole || !refs[0].Primary || refs[0].Required == nil || !*refs[0].Required {
 			return nil
 		}
 	}

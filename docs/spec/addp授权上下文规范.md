@@ -456,7 +456,7 @@ Manager 预览绑定已选 Meta DataItem 和该项根路径。每页在枚举分
 
 **精确原生对象。** basic 证明 `object + single`、完整 service／bucket／prefix／object 父链及一致的 `storage.physical_path`。CSV、JSON、Parquet、文本、PNG 使用 `native_target`；refs 可省略，显式 refs 只能是与全名一致的必需主 `main`。TIFF、GeoJSON、模型和带依赖的项沿对应组成规则，未知格式不准入。摘要绑定精确物理身份，不冻结内容版本；沿用 catalog_path／fingerprint／boundary_hash，不覆盖兄弟或未来对象。
 
-RustFS 首版只按上述精确原生对象和 GeoJSON／TIFF 的既有完整组成进行同步内容预览；存储流限定 single DataItem 的主对象，以当前普通 User 调用既有 current-source 读取观察，并在存储事实读取及内容打开前分别重核，不以资源票据读取源内容。有效的精确 Grant 或覆盖该对象的节点 Grant 均可满足读取判定；组成附件不单独开放。模型转换、COG 生成和其他后台执行用途另行核验。
+RustFS 对精确原生对象和 GeoJSON／TIFF 的既有完整组成进行同步内容预览。对象扫描将实际引擎类型写入 `storage.engine_type`。只有该值为 `rustfs`，TSV、Feather、ORC、Excel、GeoPackage、NetCDF、PDF、DOCX、PPTX、GLB 才可沿单对象规则证明原文件。核对格式与数据类型、物理路径、单对象布局和主文件引用，不接受附件、额外引用、混合布局或对象路径不一致。缺少扫描事实时需重新扫描。该证明只覆盖原对象，不为容器子项、外部引用或工作流签发独立读取能力。存储流限定 single DataItem 的主对象，以当前普通 User 调用既有 current-source 读取观察，并在存储事实读取及内容打开前分别重核，不以资源票据读取源内容。有效的精确 Grant 或覆盖该对象的节点 Grant 均可满足读取判定；组成附件不单独开放。模型转换、COG 生成和其他后台执行用途另行核验。
 
 精确原生对象的无组成 `native_target` 只允许 `independent` 签发；完整文件组成继续接受既有 `independent`、`upload_creation`、`task_production` 来源，各来源仍受自身办理及原子结果约束，不因原生对象接入而缩减或扩大。
 
