@@ -505,6 +505,27 @@ other = "IDW样本必须为有限非布尔实数，整数须能由Float64精确�
 [develop.workflow.operator_raster_idw_crs]
 other = "IDW点和模板必须具有相同的明确二维投影CRS及相同已知水平线性单位"
 
+[develop.workflow.operator_raster_d8_length_code]
+other = "D8 下游流长遇到非法方向码，只允许0、1、2、4、8、16、32、64、128"
+
+[develop.workflow.operator_raster_d8_length_terminal]
+other = "D8 下游流长的有效终点0必须位于图边或有效／无效覆盖边界"
+
+[develop.workflow.operator_raster_d8_length_outside]
+other = "D8 下游流长方向必须指向图内有效像元，不能指向图外或无效覆盖"
+
+[develop.workflow.operator_raster_d8_length_invalid]
+other = "D8 下游流长方向必须指向图内有效像元，不能指向图外或无效覆盖"
+
+[develop.workflow.operator_raster_d8_length_cycle]
+other = "D8 下游流长检测到方向循环，整个工作流失败"
+
+[develop.workflow.operator_raster_d8_length_band]
+other = "D8 下游流长必须显式选择有效的一基方向数据波段"
+
+[develop.workflow.operator_raster_d8_length_grid]
+other = "D8 下游流长需要已知线性单位的二维投影、北向无旋转网格，请先显式重投影"
+
 [develop.workflow.operator_raster_idw_grid]
 other = "IDW模板必须具有有限可逆的完整仿射网格"
 

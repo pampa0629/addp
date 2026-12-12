@@ -505,6 +505,27 @@ other = "IDW samples must be finite non-boolean real numbers with integers exact
 [develop.workflow.operator_raster_idw_crs]
 other = "IDW points and template must share an explicit two-dimensional projected CRS with equal known horizontal linear units"
 
+[develop.workflow.operator_raster_d8_length_code]
+other = "D8 downstream flow length found an invalid direction code; only 0, 1, 2, 4, 8, 16, 32, 64, 128 are allowed"
+
+[develop.workflow.operator_raster_d8_length_terminal]
+other = "D8 downstream flow length terminal 0 must be on the image edge or valid/invalid coverage boundary"
+
+[develop.workflow.operator_raster_d8_length_outside]
+other = "D8 downstream flow length direction must target an in-bounds valid pixel, not outside the grid or invalid coverage"
+
+[develop.workflow.operator_raster_d8_length_invalid]
+other = "D8 downstream flow length direction must target an in-bounds valid pixel, not outside the grid or invalid coverage"
+
+[develop.workflow.operator_raster_d8_length_cycle]
+other = "D8 downstream flow length detected a direction cycle; the entire workflow fails"
+
+[develop.workflow.operator_raster_d8_length_band]
+other = "D8 downstream flow length requires an explicit valid one-based direction band"
+
+[develop.workflow.operator_raster_d8_length_grid]
+other = "D8 downstream flow length requires a projected north-up grid with known linear units; reproject explicitly"
+
 [develop.workflow.operator_raster_idw_grid]
 other = "IDW template requires a complete finite invertible affine grid"
 

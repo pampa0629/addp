@@ -26,10 +26,31 @@ class RasterLineageTest(unittest.TestCase):
     def collect(self,raw=EXPECTED,public=PUBLIC,reader=None,name='tpi.cog.tif'):
         return m.collect(self.env,'raster-tpi-persistence',IDENTIFIER,name,EXPECTED,{'metadata':{'lineage_facts':copy.deepcopy(public)}},2,33,{'tasks':[]},reader or (lambda *args:copy.deepcopy(raw)))
 
+    def test_d8_admission_only_observes_the_owned_user_attempt_and_original_grant(self):
+        env = dict(self.env, ONLINE_SUITE='raster-flow-length-d8-persistence')
+        with patch.object(m, '_owned_execution_observer', return_value=self.owner), \
+             patch.object(m, '_query', return_value={'execution_id':IDENTIFIER}) as read:
+            for args in [(self.env,IDENTIFIER,2,33),(env,IDENTIFIER,1,33),(env,IDENTIFIER,2,0),(env,'bad',2,33)]:
+                with self.assertRaises(m.SuiteError):
+                    m.read_d8_admission(*args)
+            read.assert_not_called()
+            m.read_d8_admission(env, IDENTIFIER, 2, 33)
+            owner,sql,values = read.call_args.args
+            self.assertEqual(owner,self.owner)
+            self.assertEqual(values,dict(execution_id=IDENTIFIER,tenant_id=2,principal_id=33))
+            for guard in ('BEGIN READ ONLY', 'e.tenant_id=', 'e.actor_principal_id=', 'e.created_at>=',
+                          'e.execution_authorization_id=a.id', 'expected_attempt', 'c.create_grant_request_id',
+                          'g.recipient_id=a.actor_principal_id', 'engine_access_grant_revocations',
+                          'g.expires_at<=CURRENT_TIMESTAMP', 'p.released_at IS NOT NULL'):
+                self.assertIn(guard,sql)
+            read.return_value={'execution_id':'another'}
+            with self.assertRaises(m.SuiteError):
+                m.read_d8_admission(env, IDENTIFIER, 2, 33)
+
     def test_scoped_fixtures_check_the_localized_message_only_as_a_boolean(self):
         message = '点位栅格采样不能选择alpha作为数据波段'
         result = {**self.value, 'status': 'failed', 'facts': None}
-        for suite in ('raster-sample-points-persistence',
+        for suite in ('raster-flow-length-d8-persistence', 'raster-sample-points-persistence',
                       'raster-sample-points-bilinear-persistence', 'raster-sample-lines-persistence',
                       'vector-zonal-percentile-persistence',
                       'vector-zonal-percentiles-persistence',
