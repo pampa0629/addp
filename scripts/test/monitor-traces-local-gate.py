@@ -2214,7 +2214,9 @@ def verify_nginx_routes(life, image):
     entry=life.run_id+'-route-entry'
     root=life.checkout if life.checkout.exists() else ROOT
     configuration=life.work/'route-echo.conf'
-    configuration.write_text('events {}\nhttp { server { listen 80; listen 8000; return 200 "$request_uri"; } server { listen 8046; return 200 "published:$request_uri"; } }\n')
+    configuration.write_text('events {}\nhttp { server { listen 80; listen 8000; '
+        'location = /api/v1/route-contract.csv { default_type text/csv; return 200 "order_id,amount\\n1,120.50\\n"; } '
+        'location / { return 200 "$request_uri"; } } server { listen 8046; return 200 "published:$request_uri"; } }\n')
     life.docker('network','create','--internal','--label',LABEL+'='+life.run_id,network)
     aliases=('console','gateway','system-frontend','manager-frontend','meta-frontend',
              'transfer-frontend','orchestrator-frontend','develop-frontend','monitor-frontend')
@@ -2239,6 +2241,14 @@ def verify_nginx_routes(life, image):
         life.phase='nginx_route_contract_case_'+str(index)
         actual=life.docker('exec',entry,'wget','-qO-','http://127.0.0.1'+path,timeout=10)
         require(actual.strip()==expected,'nginx_proxy_uri_or_query_changed')
+    life.phase='nginx_csv_encoding'
+    for encoding in ('gzip','identity'):
+        response=life.docker('exec',entry,'curl','-fsS','--compressed','-D','-',
+            '-H','Accept-Encoding: '+encoding,'http://127.0.0.1/api/v1/route-contract.csv',timeout=10)
+        headers,_,body=response.replace('\r\n','\n').partition('\n\n')
+        require(('content-encoding: gzip' in headers.lower())==(encoding=='gzip') and
+                'content-type: text/csv' in headers.lower() and body.strip()=='order_id,amount\n1,120.50',
+                'nginx_csv_encoding_invalid')
     for path in ('/wms/demo?request=GetCapabilities','/wmts/demo?request=GetCapabilities','/tiles/demo/roads/0/0/0.mvt','/ogc/tiles/demo',
                  '/api/query/demo/query','/api/gquery/demo','/ogc/features/demo/collections',
                  '/api/service/registered/proxy/1/path?key=value'):

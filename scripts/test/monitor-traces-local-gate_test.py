@@ -1162,6 +1162,9 @@ class NginxRouteContractTests(unittest.TestCase):
             if args[0] in ('network','run','kill'):return 'owned'
             if args[0]=='wait':return '0\n0\n'
             if args[0]=='exec':
+                if args[2]=='curl':
+                    encoding='Content-Encoding: gzip\n' if 'Accept-Encoding: gzip' in args else ''
+                    return 'Content-Type: text/csv\n'+encoding+'\norder_id,amount\n1,120.50\n'
                 if args[2]=='sh':
                     if 'n=0;' in args[-1]:return '/route-ready'
                     if args[-2]=='_' or ':8046/api/v1/' in args[-1]:return 'HTTP/1.1 404 Not Found\n'
