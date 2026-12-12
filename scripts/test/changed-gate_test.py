@@ -213,7 +213,7 @@ class ChangedGateTest(unittest.TestCase):
                  "common/authorization/cmd/manifest/production_owners.go",
                  "common/authorization/cmd/manifest/production_owners_test.go"]
         self.assertEqual([], MODULE.affected_modules(self.repository, paths, frontend=True))
-        for source in ("sample/frontend/src/view.js", "common/authorization/runtime.go"):
+        for source in ("sample/frontend/src/view.js", "common-frontend/basic/index.js"):
             with self.subTest(source=source):
                 expected = MODULE.affected_modules(self.repository, [source], frontend=True)
                 self.assertTrue(expected)
@@ -229,6 +229,8 @@ class ChangedGateTest(unittest.TestCase):
             self.assertTrue(MODULE.documentation_only(files))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
         self.assertTrue(MODULE.documentation_only(["system/CLAUDE.md"]))
+        self.assertTrue(MODULE.documentation_only(["common/CLAUDE.md", "common/README.md"]))
+        self.assertFalse(MODULE.documentation_only(["common/format/README.md"]))
         self.assertTrue(MODULE.documentation_only(["common-frontend/docs/components/资源定位与树组件.md"]))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md", *samples[0]]))
         for path in (
@@ -811,6 +813,15 @@ class ChangedGateTest(unittest.TestCase):
             ["alias", "sample"],
             MODULE.affected_modules(self.repository, ["common-frontend/basic/index.js"]),
         )
+
+    def test_common_go_consumers_do_not_expand_the_frontend_matrix(self) -> None:
+        paths = ["common/execution/lease.go", "common/infra/database/queue.go", "common/execution/lease_test.go"]
+        self.assertEqual(["common", "sample"], MODULE.affected_modules(self.repository, paths))
+        self.assertEqual([], MODULE.affected_modules(self.repository, paths, frontend=True))
+        for extra, owners in (("other/frontend/src/view.js", ["other"]),
+                              ("common-frontend/basic/index.js", ["alias", "sample"])):
+            with self.subTest(extra=extra):
+                self.assertEqual(owners, MODULE.affected_modules(self.repository, paths + [extra], frontend=True))
 
     def test_frontend_uses_the_actual_backend_translation_consumer(self) -> None:
         inputs = ["common/middleware/i18n/locales/en.toml", "common/engine/plugins/geoserver/plugin.go"]

@@ -113,6 +113,10 @@ def select_services(
                         "scripts/dev/docker-compose.jupyter.yml"}:
         selected.add("jupyter-engine")
 
+    if any(path.startswith("common/") and path.endswith(".md") for path in changed_paths):
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+        changed_paths = changed_paths - selector["COMMON_GUIDES"]
+
     for changed_path in changed_paths:
         if changed_path.endswith("/module-declaration.json"):
             module = changed_path.split("/")[0]

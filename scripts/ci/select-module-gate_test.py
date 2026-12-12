@@ -83,6 +83,35 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
+        self.commit("common/CLAUDE.md")
+        guides = self.commit("common/README.md")
+        output = self.repository / ".git" / "owner-output"
+        MODULE.select_owner_go_runners(self.repository, guides | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("frontend_scope=backend-only", output.read_text().splitlines())
+        event = self.commit("other/frontend/src/main.js")
+        changed = MODULE.load_changed_gate(self.repository)
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            with self.subTest(event=env["ADDP_CI_EVENT"]):
+                self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+                self.assertTrue(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+                self.assertFalse(MODULE.select_module(
+                    self.repository, "sample", env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                )[0])
+        self.assertEqual(["other/frontend/src/main.js"], MODULE.release_changed_paths(
+            changed, self.repository, self.base, event["ADDP_CI_HEAD"],
+        ))
+        output = self.repository / ".git" / "common-output"
+        for change, expected in ((event, "false"), (self.commit("common/logger/runtime_sql.go"), "true")):
+            output.write_text("")
+            subprocess.run(
+                ["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")), "Common", "common/*"],
+                cwd=self.repository, env=os.environ | change | {"GITHUB_OUTPUT": str(output)},
+                check=True, capture_output=True,
+            )
+            self.assertEqual(f"run={expected}\n", output.read_text())
+
     def test_selects_only_affected_module(self) -> None:
         environment = self.commit("sample/backend/main.go")
         self.assertEqual(
@@ -93,6 +122,55 @@ class SelectModuleGateTest(unittest.TestCase):
             (False, "shared matrix did not select other from 1 changed files"),
             MODULE.select_module(self.repository, "other", environment),
         )
+
+    def test_private_backend_go_skips_registration_and_preserves_contracts(self) -> None:
+        service = "sample/backend/internal/service/worker.go"
+        repo = "sample/backend/internal/repository/queue.go"
+        worker = "package service\n\nfunc (w *Worker) claimOne() {\n\tw.lock()\n}\n"
+        queue = "package repository\n\nfunc Claim() {\n\tlock()\n}\n"
+        self.commit(service, worker)
+        logger = "meta/backend/internal/repository/gorm_logger.go"
+        self.commit(logger, "package repository\n")
+        self.base = self.commit(repo, queue)["ADDP_CI_HEAD"]
+        (self.repository / logger).unlink()
+        self.commit("common/CLAUDE.md")
+        self.commit(service, worker.replace("w.lock()", "w.next()"))
+        self.commit(repo, queue.replace("lock()", "next()"))
+        self.commit("sample/backend/internal/service/worker_test.go")
+        self.commit("common/infra/database/queue.go")
+        event = self.commit("docs/plan/queue.md")
+
+        def registration(env):
+            output = self.repository / ".git" / "owner-outputs"
+            output.write_text("")
+            MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())["frontend_scope"]
+
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertEqual("backend-only", registration(env))
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+            self.assertTrue(MODULE.select_module(self.repository, "sample", env)[0])
+        for kind in ("workflow_dispatch", "schedule"):
+            self.assertEqual("standard", registration(event | {"ADDP_CI_EVENT": kind}))
+
+        mixed = self.commit("other/frontend/src/view.js")
+        self.assertEqual("standard", registration(mixed))
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        for path, content in (
+            (service, worker.replace("w.lock()", "w.CheckPermission()")),
+            (service, worker + 'type Result struct { ID int `json:"id"` }\n'),
+            (service, worker.replace("claimOne", "ClaimOne")),
+            ("sample/backend/internal/api/queue_handler.go", "package api\n"),
+            ("sample/backend/internal/iam/permission.go", "package iam\n"),
+            ("sample/backend/internal/models/queue.go", "package models\n"),
+        ):
+            with self.subTest(path=path, content=content):
+                self.base = mixed["ADDP_CI_HEAD"]
+                mixed = self.commit(path, content)
+                self.assertEqual("standard", registration(mixed))
+                self.assertTrue(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
 
     def test_platform_jobs_follow_their_own_workflow_and_shared_selection(self) -> None:
         workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
@@ -162,6 +240,8 @@ class SelectModuleGateTest(unittest.TestCase):
 
         cases = (
             ("system/CLAUDE.md", "updated owner notes\n", set()),
+            ("common/CLAUDE.md", "shared notes\n", set()),
+            ("common/format/README.md", "format contract\n", set(owners)),
             ("develop/frontend/e2e/query-workbench.spec.mjs", "frontend only\n", set()),
             ("system/frontend/src/components/engines/EngineFilterBar.vue", "<template/>\n", set()),
             (locale, json.dumps(messages | {"engineFilter": "Filter by name"}), set()),
@@ -1086,6 +1166,11 @@ class SelectModuleGateTest(unittest.TestCase):
                     text=True, capture_output=True, timeout=10,
                 )
 
+            def selected_outputs(*, registration=True):
+                outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(outputs.pop("frontend_scope"), "standard" if registration else "backend-only")
+                return outputs
+
             for relative_path, expected in cases:
                 event = self.push(relative_path)
                 event |= {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
@@ -1093,7 +1178,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 with self.subTest(path=relative_path):
                     result = select(event)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs(registration=not relative_path.startswith("common/"))
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
 
             release_change = self.push("scripts/prod/release-images.py")
@@ -1105,27 +1190,27 @@ class SelectModuleGateTest(unittest.TestCase):
                     ref = "refs/pull/1/head" if event_name == "pull_request" else "refs/heads/main"
                     result = select(release_change | {"ADDP_CI_EVENT": event_name, "GITHUB_REF": ref})
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs()
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
 
             image_change = self.push("scripts/ci/select-image-services.py")
             result = select(image_change, image_only=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            outputs = selected_outputs()
             self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             for path in ("docs/books/数据治理100问/tools/validate.py", "business/README.md"):
                 with self.subTest(documentation_path=path):
                     result = select(self.push(path), documentation=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs()
                     self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             self.commit("common/execution/failure_diagnostic.go", "diagnostic update\n")
             mixed = self.commit("scripts/prod/connect-access.py", "credential update\n")
             result = select(mixed | {"ADDP_CI_PR_BASE": release_change["ADDP_CI_HEAD"]})
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+            self.assertEqual(selected_outputs(),
                              {key: "true" for key in keys})
 
             result = select(release_change | {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": "missing-base",
@@ -1208,7 +1293,7 @@ class SelectModuleGateTest(unittest.TestCase):
             ("common/engine/plugins/geoserver/plugin.go", False, True, True, False),
             ("common/engine/plugins/builtin/general/init.go", False, True, True, False),
             ("common/engine/plugins/kafka/change_stream.go", False, True, True, True),
-            ("common/engine/plugin/stream.go", True, True, True, True),
+            ("common/engine/plugin/stream.go", False, True, True, True),
         )
         for path, frontend, backend, iam, kafka in samples:
             with self.subTest(path=path):
