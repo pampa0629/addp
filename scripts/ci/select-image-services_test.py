@@ -330,6 +330,65 @@ class SelectImageServicesTest(unittest.TestCase):
             partial_job["steps"][0]["name"] = full_plan
             self.assertEqual((partial, []), MODULE.main_image_activity(self.repository, head, "addp/test", "0"))
 
+    def test_running_partial_only_defers_the_exact_unchanged_remainder(self) -> None:
+        self.init_history()
+        base = self.commit(MODULE.PLATFORM_WORKFLOW, (
+            "      - name: Verify selected product images\n"
+            "      - name: Product image plan ${{ needs.platform-build-scope.outputs.image_plan }}\n"
+        ))
+        first = self.commit("console/frontend/a.js", "first")
+        second = self.commit("meta/backend/Dockerfile", "FROM scratch")
+        docs = self.commit("business/README.md", "docs")
+        changed = self.commit("meta/backend/Dockerfile", "FROM busybox")
+        meta = ["meta-backend", "meta-worker"]
+        full = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(["console"], True)
+        partial = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(meta, False)
+        jobs = {
+            i: {"id": i, "name": "Product binary build", "status": "in_progress", "conclusion": None,
+                "steps": [{"name": marker, "conclusion": "success"}]}
+            for i, marker in enumerate([MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan([], True), full, partial])
+        }
+        jobs[0].update(status="completed", conclusion="success")
+        jobs[0]["steps"].append({"name": MODULE.PRODUCT_IMAGE_STEP, "conclusion": "success"})
+
+        def response(endpoint: str) -> dict:
+            if "/workflows/" in endpoint:
+                return {"workflow_runs": [
+                    {"id": i, "event": "push", "head_sha": sha, "run_attempt": 1}
+                    for i, sha in enumerate([base, first, second])
+                ]}
+            return {"jobs": [jobs[int(endpoint.split("/runs/")[1].split("/")[0])]]}
+
+        with patch.object(MODULE, "workflow_data", side_effect=response):
+            def remaining(anchor, head):
+                actual, active = MODULE.main_image_activity(self.repository, head, "addp/test", "3")
+                self.assertEqual(anchor, actual)
+                selected = MODULE.select_services(
+                    self.repository, self.registrations, MODULE.changed_image_paths(self.repository, anchor, head),
+                )
+                return MODULE.defer_active_images(self.repository, self.registrations, anchor, head, selected, active)
+
+            # Newer partial is discovered first. Match it only after accounting for the older full plan.
+            self.assertEqual([], remaining(base, docs))
+            self.assertEqual(meta, remaining(base, changed))
+            jobs[1].update(status="completed", conclusion="success")
+            jobs[1]["steps"].append({"name": MODULE.PRODUCT_IMAGE_STEP, "conclusion": "success"})
+            self.assertEqual([], remaining(first, docs))
+            for invalid in [partial[:-1], partial + "0", MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(meta[:1], False)]:
+                jobs[2]["steps"][0]["name"] = invalid
+                self.assertEqual(meta, remaining(first, docs))
+            jobs[2]["steps"][0]["name"] = partial
+            jobs[2]["steps"][0]["conclusion"] = None
+            self.assertEqual(meta, remaining(first, docs))
+            jobs[2]["steps"][0]["conclusion"] = "success"
+            for result in ("failure", "cancelled"):
+                jobs[2]["steps"].append({"name": MODULE.PRODUCT_IMAGE_STEP, "conclusion": result})
+                self.assertEqual(meta, remaining(first, docs))
+                jobs[2]["steps"].pop()
+            jobs[2].update(status="completed", conclusion="success")
+            jobs[2]["steps"].append({"name": MODULE.PRODUCT_IMAGE_STEP, "conclusion": "success"})
+            self.assertEqual(meta, remaining(first, docs))
+
     def test_running_complete_plan_only_covers_unchanged_inputs(self) -> None:
         base = self.init_history()
         active_sha = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
