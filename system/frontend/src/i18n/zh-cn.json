@@ -854,6 +854,8 @@
           "execution_authorization": "执行授权",
           "external_identity": "外部身份",
           "external_registration": "外部服务注册",
+          "application_access": "服务应用调用权",
+          "service_application_access": "服务应用授权维护",
           "map_access": "WMS 调用权",
           "service_map_access": "WMS 调用授权核验",
           "finding": "安全发现",
@@ -2009,14 +2011,12 @@
       "title": "API 消费方",
       "create": "创建消费方",
       "boundaryTitle": "仅用于调用已授权的数据服务 API",
-      "boundaryDescription": "API 消费凭据不能登录平台，也不能访问任何 /api/v1 控制面接口。首期仅支持已发布的查询服务。",
-      "noServices": "未授权服务",
+      "boundaryDescription": "在这里登记应用、管理凭据和限流。请在查询或地图服务详情中授予调用权。API Key 不能登录平台或访问管理接口。",
       "ratePerMin": "{rate} 次/分钟",
       "columns": {
         "id": "ID",
         "name": "消费方名称",
         "description": "描述",
-        "allowedServices": "授权服务",
         "rateLimit": "速率限制",
         "status": "状态",
         "createdAt": "创建时间",
@@ -2042,22 +2042,14 @@
         "namePlaceholder": "例如：外部报表系统",
         "description": "描述",
         "descPlaceholder": "说明调用系统及用途",
-        "allowedServices": "授权服务",
-        "allowedServicesPlaceholder": "至少选择一个已发布查询服务",
         "rateLimit": "速率限制",
         "rateLimitTip": "每分钟允许的最大请求次数",
         "status": "状态",
         "active": "激活",
         "suspended": "暂停"
       },
-      "services": {
-        "public": "公开",
-        "private": "租户内",
-        "fallback": "查询服务 #{id}"
-      },
       "rules": {
         "nameRequired": "请输入消费方名称",
-        "serviceRequired": "请至少选择一个授权服务",
         "rateLimitRequired": "请设置速率限制"
       },
       "credentials": {
@@ -2101,7 +2093,6 @@
       },
       "msg": {
         "loadFailed": "加载 API 消费方失败",
-        "servicesLoadFailed": "加载可授权服务失败",
         "createSuccess": "创建成功",
         "updateSuccess": "更新成功",
         "opFailed": "操作失败",

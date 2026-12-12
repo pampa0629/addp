@@ -1,5 +1,20 @@
 {
   "service": {
+    "access": {
+      "title": "Application access",
+      "consumer": "Select an API consumer",
+      "grant": "Grant access",
+      "empty": "No authorized applications",
+      "suspended": "Suspended",
+      "revoke": "Revoke",
+      "confirm": "Revoke access to this service for {name}?",
+      "managers": "Access managers",
+      "hint": "Members also need the application access permission. Removing a manager leaves existing grants in place.",
+      "member": "Tenant membership ID",
+      "assign": "Assign manager",
+      "remove": "Remove",
+      "failed": "Cannot load or change access. Check the service, membership and permissions."
+    },
     "map": {
       "delegation": "Automatic read-only access",
       "delegationReady": "Ready",

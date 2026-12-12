@@ -41,6 +41,22 @@ func TestConsumerCatalogAgainstPostgres(t *testing.T) {
 
 	t.Run("map publication binding", func(t *testing.T) { checkMapPublicationBinding(t, tx) })
 
+	t.Run("managers are scoped to one service", func(t *testing.T) {
+		query := models.ApplicationManager{TenantID: 7, ServiceType: "query", ServiceID: 53, MembershipID: 42}
+		layer := query
+		layer.ServiceType = "map"
+		if err := tx.Create(&[]models.ApplicationManager{query, layer}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if result := tx.Delete(&layer); result.Error != nil || result.RowsAffected != 1 {
+			t.Fatalf("remove map manager: rows=%d err=%v", result.RowsAffected, result.Error)
+		}
+		var remaining []models.ApplicationManager
+		if err := tx.Find(&remaining).Error; err != nil || len(remaining) != 1 || remaining[0] != query {
+			t.Fatalf("query manager after map removal: %v err=%v", remaining, err)
+		}
+	})
+
 	checkConsumerCatalog(t, tx)
 }
 
