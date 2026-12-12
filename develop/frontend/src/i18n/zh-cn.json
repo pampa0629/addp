@@ -433,6 +433,8 @@
       "loadTreeFailed": "加载文件树失败"
     },
     "operatorParams": {
+      "createDirectories": "我可新建文件的目录",
+      "createDirectoriesFailed": "无法加载可新建文件的目录",
       "writeMode": "写入方式",
       "writeModes": {
         "create": "新建",
@@ -639,6 +641,9 @@
       }
     },
     "executionDetail": {
+      "awaitingFileApproval": "等待文件新建批准",
+      "fileApprovalProgress": "已获准 {approved} 项，审批截止时间为 {deadline}。",
+      "fileApprovalTarget": "目标 {index} · {node}",
       "recentVisitTitle": "开发执行结果",
       "title": "执行结果",
       "back": "返回",

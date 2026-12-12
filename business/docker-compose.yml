@@ -291,6 +291,7 @@ services:
 
   polaris-db:
     profiles: [polaris]
+    restart: unless-stopped
     image: postgres:15.20-trixie@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd
     environment:
       POSTGRES_USER: polaris
@@ -308,6 +309,7 @@ services:
 
   polaris-bootstrap:
     profiles: [polaris]
+    restart: "no"
     image: apache/polaris-admin-tool:1.9.1@sha256:813fddcd6e335e31e754d50fd47c3a3fb3e7fbbd20f015556a45990152c57e56
     environment:
       <<: &polaris_db_connection
@@ -326,6 +328,7 @@ services:
 
   polaris:
     profiles: [polaris]
+    restart: unless-stopped
     image: apache/polaris:1.9.1@sha256:f2a9a03f4e6ef40045c629bbd0d83d404f638e5900759438f5f4b6711a93d61c
     environment:
       <<: *polaris_db_connection
@@ -600,6 +603,7 @@ services:
       context: ./trino
     container_name: business-trino
     profiles: [trino]
+    restart: "no"
     ports:
       - "127.0.0.1:${ADDP_TRINO_HTTPS_PORT:-8443}:8443"
     extra_hosts:
@@ -656,6 +660,7 @@ services:
     container_name: business-starrocks
     hostname: business-starrocks
     profiles: [starrocks]
+    restart: unless-stopped
     entrypoint: ["bash", "/addp/starrocks/entrypoint.sh"]
     environment:
       STARROCKS_USER: ${STARROCKS_USER:-business_reader}
@@ -685,6 +690,7 @@ services:
     image: addp/gaussdb:developer-10.0.0
     container_name: business-gaussdb
     profiles: [gaussdb]
+    restart: unless-stopped
     environment:
       GAUSSDB_PASSWORD: ${GAUSSDB_PASSWORD:-}
       GAUSSDB_APP_PASSWORD: ${GAUSSDB_APP_PASSWORD:-}

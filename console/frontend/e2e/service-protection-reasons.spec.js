@@ -5,6 +5,10 @@ import en from '../../../service/frontend/src/i18n/en.json' with { type: 'json' 
 
 test.use({ locale: 'en-US' })
 
+// The fixture publisher may check access but does not manage this query.
+const accessPath = '/api/v1/service/application-access/query/41'
+const accessView = { owner: false, can_manage: false }
+
 const definition = { id: 41, version: 1, title: 'Protected Service fixture', service_name: 'protected_reason_fixture', endpoints: {rest_api:'http://published.test/api/query/protected_reason_fixture/query'}, status: 'active', config_type: 'sql', engine_id: 1, sql_query: 'SELECT id, phone FROM public.persons', named_parameters: [], stable_key: ['id'], max_features: 100, protocols: {rest_api:{enabled:true}}, data_config: {protection_choices:[]}, output_contract: {table:{fields:[{name:'id',type:'bigint',nullable:false},{name:'phone',type:'string'}],primary_key:['id']}} }
 
 for (const language of ['zh-cn', 'en']) {
@@ -23,6 +27,7 @@ for (const language of ['zh-cn', 'en']) {
     page.on('pageerror', error => { throw error })
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
+      if (path === accessPath && route.request().method() === 'GET') return route.fulfill({ json: accessView })
       if(path === '/api/v1/service/query/41') return route.fulfill({json:definition})
       if(path === '/api/v1/system/engine-catalog/engines') return route.fulfill({json:[{id:1,name:'fixture-postgres',engine_type:'postgresql'}]})
       if(path === '/api/query/protected_reason_fixture/query') {
@@ -103,6 +108,7 @@ for (const language of ['zh-cn', 'en']) {
     await page.addInitScript(language => localStorage.setItem('addp-lang', language), language)
     await page.route(url => url.pathname.startsWith('/api/'), async route => {
       const path = new URL(route.request().url()).pathname
+      if (path === accessPath && route.request().method() === 'GET') return route.fulfill({ json: accessView })
       if (path === '/api/v1/service/query/41') return route.fulfill({ json: definition })
       if (path === '/api/v1/system/engine-catalog/engines') return route.fulfill({ json: [{ id: 1, name: 'fixture-postgres', engine_type: 'postgresql' }] })
       if (path === '/api/query/protected_reason_fixture/query') {

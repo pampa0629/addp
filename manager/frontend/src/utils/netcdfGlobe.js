@@ -14,6 +14,31 @@ export function globeSliceSelection(variable, index, roles = ['latitude', 'longi
   }
 }
 
+// Read a single source column in bounded windows, without globe display strides.
+export async function readDepthProfile({ variable, globe, x, y, version }, loadSlice, signal) {
+  const { axes } = globeSliceSelection(variable, y, ['depth', 'longitude'])
+  const samples = []
+  const windowSize = 128
+  for (let offset = 0; offset < globe.depth.length; offset += windowSize) {
+    signal.throwIfAborted()
+    const height = Math.min(windowSize, globe.depth.length - offset)
+    const slice = await loadSlice({ variable: variable.name, axes, indices: [y], x, y: offset, width: 1, height }, signal)
+    signal.throwIfAborted()
+    if (!version || slice.source_version !== version || slice.values.length !== height || slice.valid.length !== height) {
+      throw new Error('Incomplete NetCDF profile')
+    }
+    for (let row = 0; row < height; row++) {
+      const raw = slice.values[row][0]
+      const valid = slice.valid[row][0]
+      if (typeof valid !== 'boolean' || (valid && (typeof raw !== 'string' || !raw.trim() || !Number.isFinite(Number(raw))))) {
+        throw new Error('Invalid NetCDF profile sample')
+      }
+      samples.push({ depth: globe.depth[offset + row], value: valid ? raw : null })
+    }
+  }
+  return samples
+}
+
 export function nearestCoordinate(axis, value, circular = false) {
   let closest = 0
   let distance = Infinity
@@ -59,10 +84,15 @@ function coordinateLookup(coordinates, circular) {
   }
 }
 
-export function renderGlobeSlice({ globe, selection, values, valid }, roles, palette, limit, canvas, size) {
+export function renderGlobeSlice({ globe, selection, values, valid, lastRow }, roles, palette, limit, canvas, size) {
   const [rowRole, columnRole] = roles
   const [rowStride, colStride] = selection.strides
   const rows = values.map((_, i) => globe[rowRole][selection.y + i * rowStride])
+  if (lastRow) {
+    rows.push(globe[rowRole][lastRow.selection.y])
+    values = values.concat(lastRow.values)
+    valid = valid.concat(lastRow.valid)
+  }
   const columns = values[0].map((_, i) => globe[columnRole][selection.x + i * colStride])
   const geographic = columnRole === 'longitude'
   const columnRange = geographic ? [-180, 180] : [-90, 90]

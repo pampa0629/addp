@@ -22,7 +22,7 @@ def _crashed_worker(directory, workflow, language, deadline):
     os._exit(7)
 
 
-def _unsupervised_native_worker(directory, deadline):
+def _unsupervised_native_worker(directory, ready):
     import workflow_engine
 
     def blocked(*args, **kwargs):
@@ -31,7 +31,10 @@ def _unsupervised_native_worker(directory, deadline):
             time.sleep(1)
 
     workflow_engine.GeoPythonWorkflowRunner.execute = blocked
-    private_execution._run_private_dag(directory, {}, "en", deadline)
+    # Importing the native stack is test setup. Start the same four-second
+    # alarm window only once the blocking runner is installed in this child.
+    ready.set()
+    private_execution._run_private_dag(directory, {}, "en", time.time() + 4)
 
 
 def _wait_for_entry(directory, worker):
@@ -146,11 +149,22 @@ def test_private_workflow_process_deadline_stops_actual_child(tmp_path, monkeypa
     assert not (tmp_path / "result.json").exists()
 
 
+def test_private_workflow_process_expired_at_entry_does_not_start(tmp_path, monkeypatch):
+    def unexpected_alarm(*args):
+        pytest.fail("expired execution must stop before installing the worker alarm")
+
+    monkeypatch.setattr(private_execution.signal, "signal", unexpected_alarm)
+    private_execution._run_private_dag(str(tmp_path), {}, "en", time.time() - 1)
+    assert not list(tmp_path.iterdir())
+
+
 def test_private_workflow_process_child_deadline_without_supervisor(tmp_path):
-    process = multiprocessing.get_context("spawn").Process(
-        target=_unsupervised_native_worker, args=(str(tmp_path), time.time() + 4))
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    process = ctx.Process(target=_unsupervised_native_worker, args=(str(tmp_path), ready))
     process.start()
     try:
+        assert ready.wait(30), "native worker setup did not complete"
         process.join(8)
         assert not process.is_alive()
         assert process.exitcode == -signal.SIGALRM

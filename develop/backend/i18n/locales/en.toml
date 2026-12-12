@@ -708,3 +708,15 @@ other = "Invalid engine ID."
 
 [develop.query.trino_source_binding_stale]
 other = "A registered Trino source has changed"
+
+[develop.query.trino_source_read_denied]
+other = "The Trino source account lacks read access. Ask the administrator to check its read grants on the selected table and columns."
+
+[develop.query.trino_source_connection_failed]
+other = "Trino could not connect to the source database. Ask the administrator to check the source endpoint, network and credentials."
+
+[develop.query.trino_source_relation_unsupported]
+other = "Trino could not verify a supported base table. Check visibility and use an ordinary PostgreSQL table or a MySQL InnoDB table."
+
+[develop.query.type_mismatch]
+other = "Trino query type mismatch. Check the types of columns and expressions."

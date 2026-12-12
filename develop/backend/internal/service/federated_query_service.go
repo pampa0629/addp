@@ -388,7 +388,7 @@ func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, ta
 		if !ok || expected.EngineType != source.EngineType {
 			return "", false
 		}
-		if source.Version == 0 {
+		if source.ConnectionVersion == 0 {
 			current, err := system.GetEngineRuntimeDescriptor(ctx, source.ID)
 			if err != nil || current.ID != source.ID || current.EngineType != expected.EngineType ||
 				!engineselection.IsAvailableStorageEngine(current.AsEngine()) {
@@ -396,7 +396,7 @@ func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, ta
 			}
 			source = current
 		}
-		return expected.Catalog, source.Version == expected.Version
+		return expected.Catalog, source.ConnectionVersion == expected.Version
 	}, nil
 }
 

@@ -3674,11 +3674,13 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stage := range []struct {
-		name    string
-		version int
+		name           string
+		version        int
+		wmsPermissions int
 	}{
-		{"000338_netcdf_file_composition.up.sql", 338},
-		{"000339_platform_administrator_mode.up.sql", 339},
+		{"000338_netcdf_file_composition.up.sql", 338, 0},
+		{"000339_platform_administrator_mode.up.sql", 339, 0},
+		{"000340_service_map_access.up.sql", 340, 2},
 	} {
 		_, through := migrationFilesBeforeAndThrough(t, stage.name)
 		if err := (&Runner{DSN: dsn, FS: through, Root: DefaultMigrationsRoot, RequireCompleteHistory: true}).Run(ctx); err != nil {
@@ -3689,9 +3691,16 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 		if err := db.QueryRow(`SELECT version, dirty, (
 			SELECT count(*) FROM system.permissions
 			WHERE permission_key IN ('service.map_access.update', 'system.service_map_access.execute')
-		) FROM system.schema_migrations`).Scan(&version, &dirty, &wmsPermissions); err != nil || version != stage.version || dirty || wmsPermissions != 0 {
+		) FROM system.schema_migrations`).Scan(&version, &dirty, &wmsPermissions); err != nil || version != stage.version || dirty || wmsPermissions != stage.wmsPermissions {
 			t.Fatalf("migration %d: version=%d dirty=%v WMS permissions=%d err=%v", stage.version, version, dirty, wmsPermissions, err)
 		}
+	}
+	// Install a pre-connection-version registration at a non-default revision.
+	var sourceID int64
+	if err := db.QueryRow(`INSERT INTO system.engines(name, engine_type, connection_info, identity_key, version, created_at, updated_at)
+        VALUES ('connection migration fixture', 'postgresql', '{"host":"localhost","port":5432,"database":"test"}',
+                '{"host":"localhost","port":5432,"database":"test"}', 811, now(), now()) RETURNING id`).Scan(&sourceID); err != nil {
+		t.Fatal(err)
 	}
 	previous, _ := migrationFilesBeforeAndThrough(t, catalog.Names[len(catalog.Names)-1])
 	if err := (&Runner{DSN: dsn, FS: previous, Root: DefaultMigrationsRoot}).Run(ctx); err != nil {
@@ -3702,6 +3711,15 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("upgrade previous release: %v", err)
 	}
+	t.Run("existing source needs exactly the active revision", func(t *testing.T) {
+		var registration, connection int64
+		if err := db.QueryRow("SELECT version,connection_version FROM system.engines WHERE id=$1", sourceID).Scan(&registration, &connection); err != nil || registration != 811 || connection != registration {
+			t.Fatalf("registration=%d connection=%d err=%v", registration, connection, err)
+		}
+		if _, err := db.Exec("UPDATE system.engines SET connection_version=version+1 WHERE id=$1", sourceID); err == nil {
+			t.Fatal("future connection version accepted")
+		}
+	})
 	t.Run("current release requires no writes", func(t *testing.T) {
 		t.Setenv("PGOPTIONS", "-c default_transaction_read_only=on")
 		if err := runner.Run(ctx); err != nil {
@@ -4553,7 +4571,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 	if catalogTenantPermissions != "develop.catalog.read,iam.department.read,iam.project_group.read,iam.tenant_membership.read,meta.authorization_facts.read,meta.catalog.read,model.catalog.read,quality.catalog.read,service.catalog.read,standard.catalog.read,standard.domain.read,standard.element.read,standard.glossary.read,system.engine_access_fulfillment.execute,system.engine_descriptor.read,workbench.catalog.read" ||
 		managerTenantPermissions != "audit.tenant_event.create,inference.runtime.execute,meta.authorization_facts.read,meta.catalog.read,meta.scan_task.execute,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine_access_initial_grant.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.execution_authorization.execute,system.iceberg_read.create,system.manager_parquet_content.execute,system.manager_pg_read_check.execute,transfer.execution.create,transfer.execution.read,transfer.task.create,transfer.task.execute,transfer.task.read" ||
 		metaTenantPermissions != "audit.tenant_event.create,develop.production_receipt.read,manager.content_index.update,manager.upload_receipt.read,system.cleanup_authorization.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.meta_collection.execute,transfer.production_receipt.read" ||
-		serviceTenantPermissions != "audit.tenant_event.create,meta.catalog.read,meta.lineage.create,model.metric_implementation.read,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.execution_authorization.execute,system.ontology_fact.execute,system.service_map_access.execute" ||
+		serviceTenantPermissions != "audit.tenant_event.create,meta.catalog.read,meta.lineage.create,model.metric_implementation.read,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.execution_authorization.execute,system.ontology_fact.execute,system.service_application_access.execute,system.service_map_access.execute" ||
 		transferTenantPermissions != "audit.tenant_event.create,develop.export_provenance.read,manager.export_provenance.read,manager.import_provenance.read,meta.catalog.read,meta.inspect.execute,meta.scan_task.execute,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine_access_initial_grant.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.execution_authorization.execute,system.task_authorization.execute,system.transfer_cdc_target.execute,system.transfer_field_connection.read" ||
 		developTenantPermissions != "audit.tenant_event.create,meta.catalog.read,meta.lineage.create,meta.scan_task.execute,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.develop_query_read_check.execute,system.engine_access_initial_grant.execute,system.engine_descriptor.read,system.execution_authorization.execute,system.iceberg_read.create,system.notebook_session_authorization.execute,system.workflow_private_files.execute,transfer.execution.create,transfer.execution.read" ||
 		copilotTenantPermissions != "develop.task.read,inference.runtime.execute,system.engine_descriptor.read" ||

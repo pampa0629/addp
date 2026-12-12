@@ -202,7 +202,9 @@ Python 实现的 Workflow Runtime 应共享 `common-python` 中的协议执行�
 
 ### 受控文件输入与执行私有意图
 
-涉及受保护 GeoPackage 的栅矢混合 DAG 将自包含 NFS TIFF 一并冻结进原私有意图。只有一份或两份不同的自包含 NFS TIFF 外部来源、经 `save` 精确新建一个 NFS GeoPackage 的手工根 DAG 复用同一链路。冻结每个 TIFF 读取节点和实际 DataItem，在每次打开源前核验完整来源集合。缺一项有效授权时停止，关闭已打开的源及私有暂存，未提交成果不得发布。成果血缘按实际来源端口记录，内部派生的分区面保留算子依赖。Runtime 的 `raster_load` 从当次私有传输目录读取对应 TIFF，`raster_save` 用原 COG 编码器生成当次私有文件；正式写入由 Develop 在原精确批准及租约内完成。普通 User 的功能权限、源 read Grant、独立目标批准保持现行规则。仅支持 `raster_save` 的 `profile=cog/write_mode=create`，保留原业务诊断、产物摘要、扫描和本次执行血缘。
+涉及受保护 GeoPackage 的栅矢混合 DAG 将自包含 NFS TIFF 一并冻结进原私有意图。纯 TIFF 手工根 DAG 的全部外部来源限一份或两份不同、经 Meta 证明自包含的 NFS TIFF，输出限一个新建 NFS GeoPackage，或一至多个全为 COG 的新建 NFS 文件。纯 TIFF 无输出不进入私有保存，多 GeoPackage 或 GeoPackage 与 COG 混合不准入。原栅矢混合组合继续按原契约。冻结每个读取节点、实际 DataItem 和每个保存节点的有序精确叶子，每次打开源前均核验完整来源集合。已识别为受控保存的 DAG 缺证、效果或目标不合规时拒绝，不能改用通用连接。
+
+`raster_load` 只从当次私有目录读取绑定的 TIFF，`raster_save` 的 `profile=cog` 与 `write_mode=create` 投影为当前保存节点的私有输出。Develop 分别核验 Runtime 回执和已封存的新建目标，逐件沿同一授权、无覆盖提交、Basic 扫描、成果初始授权和实际来源端口血缘办理。D8 的中间数据沿 DAG 引用传递，每件持久成果须对应显式保存节点。已提交前件的事实独立保留，原操作未知时只核清原件。
 
 [授权上下文](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)统一定义当前 User 与固定 Develop Service 的签发入口、各自 Guard 和共享 Intent／Scope。
 
@@ -224,7 +226,11 @@ GeoJSON 保留原 8 MiB 上限、WGS84 FeatureCollection 内容约束及读取�
 
 Owner 唯一事实接口为 `GET /api/v1/develop/runtime/file-executions/{execution_id}`，只供持 `develop.file_execution.read` 的同 Tenant `addp-system` Service；该权限由前向迁移仅发布给既有 `tenant.system_runtime`，新租户复用原角色初始化，普通用户和其他服务不补权。旧机器凭据按授权版本及 Token Family 失效，System 重新取得当前服务凭据后消费同一接口。返回 Common `DevelopFileExecutionFacts`，含原配置和 Intent 及可缺的原 EA／Scope；不复制公共 execution 生命周期或 lease secret。System 自行读取 common 权威行核状态、真实 claim 和期限。未签发即明确拒绝允许 `admission_state=rejected` 且无 Scope，未知签发不能伪造明确拒绝。私有记录只对本 purpose 关联原 pending 做领取过滤。领取和待观察查询使用所选平台数据库的时钟，按期限字段的存储精度比较有效期。普通非受控工作流及查询不走此协议；上述手动或定时 Orchestrator 受控文件子执行使用同一协议。 pending 准入观察到期后只能用新的 System 观察刷新资格，不能据旧回包领取，刷新也不改变原 EA、预期 attempt 或开始运行后的固定业务预算。已知签发拒绝可原子关闭未开始的原执行；丢失回包、超时或依赖不可用不能被写成明确拒绝。
 
-System 提交每笔文件新建批准及审计后，经现有 Redis Pub/Sub 向 Develop 发送只含 Tenant ID 和原执行 UUID 的准入刷新提示。回滚不发送；发送失败仍返回已提交的批准回执。已注册的 Develop 实例仅对提示指向的原租户、已绑定且未启动的文件写入执行调用原 admission-check。批准未齐继续等待，成功应用 System 的有效 ready 观察后才唤醒正常领取。多个实例收到或重复收到提示仍由原执行领取事务分配唯一 lease。首次提交沿用本地唤醒，重启或丢失提示由现有周期恢复发现。
+NFS 保存目标参数沿现有 `mode=target` 资源绑定。Develop 在保存节点同一选择流程展示 System `my-create-directories` 返回的本人有效目录，凭类型化路径选择直属新文件的父目录。普通 Meta 资源浏览继续按原读取授权，创建候选本身只展示目录身份、名称及期限，不展开目录或返回子项。已有可见目标仍可按原入口选择并申请独立单次批准。前端提交原父 locator 和文件名，候选和界面不参与实际授权裁决。
+
+本人执行详情在原身份、租户成员关系与授权版本核验后，可以投影最近仍有效的 `awaiting_approval` 观察。`file_approval_pending` 含 `approved_count`、按冻结顺序标识的 `pending_targets`（`target_index` 与 `node_id`）及 `approval_deadline`。观察失效、执行已领取或不是原发起人时省略，不返回原凭据、处理人、连接或授权记录。页面继续使用原执行详情刷新。
+
+System 提交每笔文件新建批准及审计后，经现有 Redis Pub/Sub 向 Develop 发送只含 Tenant ID 和原执行 UUID 的准入刷新提示。回滚不发送；发送失败仍返回已提交的批准回执。已注册的 Develop 实例仅对提示指向的原租户、已绑定且未启动的文件写入执行调用原 admission-check。System 逐目标选择已有 `create` 或单次人工批准，允许混用。批准未齐继续等待，成功应用 System 的有效 ready 观察后才唤醒正常领取。多个实例收到或重复收到提示仍由原执行领取事务分配唯一 lease。首次提交沿用本地唤醒，重启或丢失提示由现有周期恢复发现。
 
 保存成功的 Develop 工作流必须包含完整、可直接执行的公开参数；执行输入只允许对本次 execution 覆盖保存值，不能用于补齐不完整任务。工作流任务的执行输入契约由 Develop 根据当前 `workflow_definition`、目标 Workflow Runtime 的 Public Operator Spec 和 Develop Adapter Spec 动态生成，不在任务内容中复制保存第二份 Schema 或默认值。
 

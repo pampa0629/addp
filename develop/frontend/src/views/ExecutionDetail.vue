@@ -18,7 +18,7 @@
           <el-icon v-if="execution?.status === 'running'" class="rotating">
             <Loading />
           </el-icon>
-          {{ getStatusLabel(execution?.status) }}
+          {{ execution?.file_approval_pending ? t('develop.executionDetail.awaitingFileApproval') : getStatusLabel(execution?.status) }}
         </el-tag>
       </div>
       <div class="toolbar-right">
@@ -47,6 +47,20 @@
       <strong>{{ execution?.source_task_name || execution?.dev_task?.name || '—' }}</strong>
       <span>{{ executionId }}</span>
     </p>
+
+    <div v-if="execution?.file_approval_pending" class="file-approval-pending">
+      <el-alert :title="t('develop.executionDetail.awaitingFileApproval')" type="info" :closable="false">
+        <p>{{ t('develop.executionDetail.fileApprovalProgress', {
+          approved: execution.file_approval_pending.approved_count,
+          deadline: formatTime(execution.file_approval_pending.approval_deadline)
+        }) }}</p>
+        <ul>
+          <li v-for="target in execution.file_approval_pending.pending_targets" :key="target.target_index">
+            {{ t('develop.executionDetail.fileApprovalTarget', { index: target.target_index + 1, node: target.node_id }) }}
+          </li>
+        </ul>
+      </el-alert>
+    </div>
 
     <!-- Tab 页签 -->
     <div class="content-area">

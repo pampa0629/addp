@@ -59,6 +59,11 @@ func TestPrivateFileAdmissionUsesOriginalScopeAndNeverReadsSources(t *testing.T)
 					switch scenario {
 					case "awaiting":
 						observation.State = "awaiting_approval"
+						fields, _ := json.Marshal(map[string]any{"approved_count": 0,
+							"pending_target_indices": []int{0}, "approval_deadline": observation.ExpiresAt.UTC().Add(time.Minute)})
+						if err := json.Unmarshal(fields, &observation); err != nil {
+							t.Error(err)
+						}
 						observation.ApprovalIDs = nil
 					case "missing-approval":
 						observation.ApprovalIDs = nil
@@ -277,6 +282,12 @@ func TestFileApprovalAfterFirstAdmissionCheck(t *testing.T) {
 					obs := &client.DevelopFileAdmissionObservation{ExecutionID: req.ExecutionID, AuthorizationID: issued.Authorization.ID, ExpectedAttempt: req.ExpectedAttempt, ScopeDigest: req.ScopeDigest, State: "awaiting_approval", ObservedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)}
 					if committed {
 						obs.State, obs.ApprovalIDs = "ready", []string{approval}
+					} else {
+						fields, _ := json.Marshal(map[string]any{"approved_count": 0,
+							"pending_target_indices": []int{0}, "approval_deadline": obs.ExpiresAt.UTC().Add(time.Minute)})
+						if err := json.Unmarshal(fields, obs); err != nil {
+							t.Fatal(err)
+						}
 					}
 					return obs, nil
 				})

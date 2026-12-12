@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import shlex
@@ -82,6 +83,35 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
+        self.commit("common/CLAUDE.md")
+        guides = self.commit("common/README.md")
+        output = self.repository / ".git" / "owner-output"
+        MODULE.select_owner_go_runners(self.repository, guides | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("frontend_scope=backend-only", output.read_text().splitlines())
+        event = self.commit("other/frontend/src/main.js")
+        changed = MODULE.load_changed_gate(self.repository)
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            with self.subTest(event=env["ADDP_CI_EVENT"]):
+                self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+                self.assertTrue(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+                self.assertFalse(MODULE.select_module(
+                    self.repository, "sample", env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                )[0])
+        self.assertEqual(["other/frontend/src/main.js"], MODULE.release_changed_paths(
+            changed, self.repository, self.base, event["ADDP_CI_HEAD"],
+        ))
+        output = self.repository / ".git" / "common-output"
+        for change, expected in ((event, "false"), (self.commit("common/logger/runtime_sql.go"), "true")):
+            output.write_text("")
+            subprocess.run(
+                ["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")), "Common", "common/*"],
+                cwd=self.repository, env=os.environ | change | {"GITHUB_OUTPUT": str(output)},
+                check=True, capture_output=True,
+            )
+            self.assertEqual(f"run={expected}\n", output.read_text())
+
     def test_selects_only_affected_module(self) -> None:
         environment = self.commit("sample/backend/main.go")
         self.assertEqual(
@@ -92,6 +122,107 @@ class SelectModuleGateTest(unittest.TestCase):
             (False, "shared matrix did not select other from 1 changed files"),
             MODULE.select_module(self.repository, "other", environment),
         )
+
+    def test_private_backend_go_skips_registration_and_preserves_contracts(self) -> None:
+        service = "sample/backend/internal/service/worker.go"
+        repo = "sample/backend/internal/repository/queue.go"
+        worker = "package service\n\nfunc (w *Worker) claimOne() {\n\tw.lock()\n}\n"
+        queue = "package repository\n\nfunc Claim() {\n\tlock()\n}\n"
+        self.commit(service, worker)
+        logger = "meta/backend/internal/repository/gorm_logger.go"
+        self.commit(logger, "package repository\n")
+        self.base = self.commit(repo, queue)["ADDP_CI_HEAD"]
+        (self.repository / logger).unlink()
+        self.commit("common/CLAUDE.md")
+        self.commit(service, worker.replace("w.lock()", "w.next()"))
+        self.commit(repo, queue.replace("lock()", "next()"))
+        self.commit("sample/backend/internal/service/worker_test.go")
+        self.commit("common/infra/database/queue.go")
+        event = self.commit("docs/plan/queue.md")
+
+        def registration(env):
+            output = self.repository / ".git" / "owner-outputs"
+            output.write_text("")
+            MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())["frontend_scope"]
+
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertEqual("backend-only", registration(env))
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+            self.assertTrue(MODULE.select_module(self.repository, "sample", env)[0])
+        for kind in ("workflow_dispatch", "schedule"):
+            self.assertEqual("standard", registration(event | {"ADDP_CI_EVENT": kind}))
+
+        mixed = self.commit("other/frontend/src/view.js")
+        self.assertEqual("standard", registration(mixed))
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        for path, content in (
+            (service, worker.replace("w.lock()", "w.CheckPermission()")),
+            (service, worker + 'type Result struct { ID int `json:"id"` }\n'),
+            (service, worker.replace("claimOne", "ClaimOne")),
+            ("sample/backend/internal/api/queue_handler.go", "package api\n"),
+            ("sample/backend/internal/iam/permission.go", "package iam\n"),
+            ("sample/backend/internal/models/queue.go", "package models\n"),
+        ):
+            with self.subTest(path=path, content=content):
+                self.base = mixed["ADDP_CI_HEAD"]
+                mixed = self.commit(path, content)
+                self.assertEqual("standard", registration(mixed))
+                self.assertTrue(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+
+    def test_platform_jobs_follow_their_own_workflow_and_shared_selection(self) -> None:
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        source = SCRIPT.read_text()
+        self.commit(MODULE.MODULE_SELECTOR, source)
+        self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+
+        def selected(event):
+            output = self.repository / ".git" / "selection"
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            MODULE.select_owner_go_runners(self.repository, env)
+            changed.select_runtime_jobs(self.repository, env)
+            changed.select_go_workspace(self.repository, env)
+            return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+
+        supermap = {"supermap_workflow"}
+        all_jobs = selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base})
+        self.assertEqual(14, len(all_jobs))
+        frontend = workflow.replace("id: frontends\n        env:", "id: frontends\n        env:\n          ONLY_FRONTEND: yes")
+        self.assertNotEqual(workflow, frontend)
+        self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
+        self.commit("docs/spec/testing/CI与交付规范.md")
+        self.commit("scripts/ci/check-frontend-ci-registration.py")
+        self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        self.commit("scripts/ci/select-module-gate_test.py")
+        event = self.commit(MODULE.MODULE_SELECTOR, source.replace(
+            "    parents = subprocess.check_output(", "    evidence = True\n    parents = subprocess.check_output(", 1))
+        for kind in ("pull_request", "push", "schedule"):
+            self.assertEqual(supermap, selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                        "ADDP_CI_SCHEDULE_BASE": self.base}))
+        for old, new, expected in (
+            ("Run System Go T1", "Run updated System Go T1", {"system"}),
+            ("Run all tracked Go module tests", "Run updated Go tests", {"go", "cdc"}),
+            ("Run production owner registration gate", "Run owner check", {"go"}),
+            ("name: Document Workflow tests", "name: Document native", {"document_workflow"}),
+            ("name: Jupyter Runtime deterministic tests", "name: Jupyter runtime", {"jupyter"}),
+            ("contents: read", "contents: write", all_jobs),
+            ("name: Select affected jobs", "name: Select jobs", all_jobs),
+        ):
+            with self.subTest(change=old):
+                self.assertIn(old, frontend)
+                event = self.commit(MODULE.PLATFORM_WORKFLOW, frontend.replace(old, new))
+                self.assertEqual(supermap | expected, selected(event))
+        self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
+        event = self.commit("sample/backend/main.go")
+        self.assertEqual(supermap | {"go"}, selected(event))
+        event = self.commit("engines/math-workflow/api_server.py")
+        self.assertEqual(supermap | {"math_workflow", "go"}, selected(event))
+        event = self.commit(MODULE.MODULE_SELECTOR, source.replace("go_roots = set()", "go_roots = set([])"))
+        self.assertEqual(supermap | {"math_workflow", "go", "system", "develop", "transfer"}, selected(event))
 
     def test_owner_go_runners_use_go_inputs_and_consumed_fixtures(self) -> None:
         owners = ("system", "develop", "transfer")
@@ -109,6 +240,8 @@ class SelectModuleGateTest(unittest.TestCase):
 
         cases = (
             ("system/CLAUDE.md", "updated owner notes\n", set()),
+            ("common/CLAUDE.md", "shared notes\n", set()),
+            ("common/format/README.md", "format contract\n", set(owners)),
             ("develop/frontend/e2e/query-workbench.spec.mjs", "frontend only\n", set()),
             ("system/frontend/src/components/engines/EngineFilterBar.vue", "<template/>\n", set()),
             (locale, json.dumps(messages | {"engineFilter": "Filter by name"}), set()),
@@ -161,6 +294,32 @@ class SelectModuleGateTest(unittest.TestCase):
             runs.clear()
             self.assertEqual("", MODULE.release_schedule_base(self.repository, environment))
 
+    def test_pr_log_download_keeps_credentials_and_redirects_private(self) -> None:
+        endpoint = "repos/addp/test/actions/jobs/900/logs"
+        env = {"ADDP_CI_GH_TOKEN": "test-credential"}
+        with patch.object(MODULE.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "test body", "200 1")
+            self.assertEqual("test body", MODULE.actions_api(endpoint, env))
+            args, kwargs = run.call_args
+            self.assertEqual("15", args[0][args[0].index("--max-time") + 1])
+            self.assertIn("--location", args[0])
+            self.assertNotIn("--location-trusted", args[0])
+            self.assertEqual("=https", args[0][args[0].index("--proto") + 1])
+            self.assertNotIn("test-credential", str(args))
+            self.assertEqual("Authorization: Bearer test-credential\n", kwargs["input"])
+            run.reset_mock()
+            with patch("sys.stderr", new_callable=io.StringIO) as errors:
+                self.assertEqual("", MODULE.actions_api(endpoint, {}))
+                run.assert_not_called()
+                for code, info, expected in (
+                    (0, "403 0", "api, HTTP 403"), (0, "404 1", "storage, HTTP 404"),
+                    (28, "200 1", "curl 28"), (0, "200 1 https://storage.invalid/?sig=test-credential", "unknown"),
+                ):
+                    run.return_value = subprocess.CompletedProcess([], code, "private response", info)
+                    self.assertEqual("", MODULE.actions_api(endpoint, env))
+                    self.assertIn(expected, errors.getvalue())
+                self.assertNotRegex(errors.getvalue(), "test-credential|storage.invalid|private response")
+
     def test_main_spark_reuse_requires_the_same_tested_tree_and_successful_job(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
@@ -187,7 +346,7 @@ class SelectModuleGateTest(unittest.TestCase):
                     f"{stamp} ADDP_CI_GATE_RESULT {json.dumps(record)}\r\n")
             tested = {"tree": {"sha": tested_tree}, "parents": [{"sha": self.base}, {"sha": branch}]}
             api = [json.dumps({"workflow_runs": [run]}), json.dumps({"jobs": [job]}), logs, json.dumps(tested)]
-            with patch.object(MODULE, "release_api", side_effect=api):
+            with patch.object(MODULE, "actions_api", side_effect=api):
                 return MODULE.spark_pr_job(self.repository, env, gate)
 
         for gate in MODULE.SPARK_PR_STEPS:
@@ -197,7 +356,7 @@ class SelectModuleGateTest(unittest.TestCase):
                         {"summary_attempt": "2"}, {"repository": "fork/test"}):
             with self.subTest(options=options):
                 self.assertIsNone(run_evidence(gate, **options))
-        with patch.object(MODULE, "release_api", side_effect=subprocess.TimeoutExpired("gh", 8)) as api:
+        with patch.object(MODULE, "actions_api", side_effect=subprocess.TimeoutExpired("gh", 8)) as api:
             self.assertIsNone(MODULE.spark_pr_job(self.repository, env | {"ADDP_CI_EVENT": "schedule"}, gate))
             self.assertIsNone(MODULE.spark_pr_job(self.repository, env | {"ADDP_CI_BEFORE": branch}, gate))
             api.assert_not_called()
@@ -265,6 +424,58 @@ class SelectModuleGateTest(unittest.TestCase):
         changed = MODULE.release_changed_paths(MODULE.load_changed_gate(self.repository), self.repository,
                                                self.base, event["ADDP_CI_HEAD"])
         self.assertIn(path, changed)
+
+    def test_release_ignores_only_platform_entrypoints(self) -> None:
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        for function in ("select_go_workspace", "select_runtime_jobs"):
+            marker = f"def {function}(repository: Path, environment: dict[str, str]) -> None:"
+            self.assertIn(marker, source)
+            source = source.replace(marker, marker + "\n    print('platform only')")
+        self.commit(path, source)
+        selector = SCRIPT.read_text().replace("    if frontend:\n        files =",
+                                              "    if frontend:\n        print('frontend')\n        files =")
+        self.assertNotEqual(selector, SCRIPT.read_text())
+        self.commit(MODULE.MODULE_SELECTOR, selector)
+        self.commit("scripts/ci/check-frontend-ci-registration.py")
+        self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        registration = "scripts/ci/check-t2-ci-registration_test.py"
+        event = self.commit(registration) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env)[0])
+        changed = MODULE.load_changed_gate(self.repository)
+        self.assertEqual([registration], MODULE.release_changed_paths(
+            changed, self.repository, self.base, event["ADDP_CI_HEAD"], (registration,)))
+        mixed = self.commit("sample/backend/migrate.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "agent", mixed)[0])
+        for change in (source + "\nshared = select_go_workspace\n", source + "\ninvalid !\n",
+                       source.replace("if args.go_workspace:", "if not args.go_workspace:")):
+            event = self.commit(path, change) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            self.assertIn(path, MODULE.release_changed_paths(changed, self.repository, self.base, event["ADDP_CI_HEAD"]))
+
+    def test_release_module_keeps_every_consumer_and_shared_settings(self) -> None:
+        path = MODULE.RELEASE_WORKFLOW
+        source = (SCRIPT.parents[2] / path).read_text()
+        self.commit("ontology/backend/go.mod", "module example.com/ontology\n")
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        for marker, expected in (
+            ("run: make test-agent-postgres", (True, False)),
+            ("run: make test-ontology-postgres", (False, True)),
+            ("run: make test-ontology-falkor", (False, True)),
+            ("- name: Check out repository", (True, True)),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+                event = self.commit(path, source.replace(marker, marker + " updated", 1))
+                event["ADDP_CI_RELEASE_SELECTION"] = "true"
+                self.assertEqual(expected, tuple(MODULE.select_module(self.repository, module, event)[0]
+                                                 for module in ("agent", "ontology")))
+        self.commit(path, source.replace("run: make test-agent-postgres", "run: make test-agent-postgres EXTRA=1"))
+        event = self.commit("ontology/backend/handler.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "ontology", event)[0])
 
     def test_release_path_selectors_ignore_only_unrelated_workflow_jobs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW
@@ -563,6 +774,54 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "system", mixed)[0])
         self.assertTrue(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-broad")[0])
 
+    def test_release_cleanup_uses_its_registered_inputs_without_selecting_all_system_jobs(self) -> None:
+        self.commit("system/backend/go.mod", "module example.com/system\n")
+        runner = "scripts/test/system-cleanup-gate.sh"
+        source = (SCRIPT.parents[2] / runner).read_text()
+        self.base = self.commit(runner, source)["ADDP_CI_HEAD"]
+        observer = "scripts/test/transfer-continuous-events-online.py"
+        event = self.commit(observer)
+        self.assertTrue(MODULE.select_module(self.repository, "system", event)[0])
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_RELEASE_SELECTION": "true", "ADDP_CI_EVENT": kind,
+                           "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "system", env)[0])
+            self.assertTrue(MODULE.select_module(self.repository, "system", env, t2_gate="system-cleanup")[0])
+        self.base = event["ADDP_CI_HEAD"]
+        script = self.commit(runner, source + "\n") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertFalse(MODULE.select_module(self.repository, "system", script)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "system", script, t2_gate="system-cleanup")[0])
+        self.base = script["ADDP_CI_HEAD"]
+        migration = self.commit("system/backend/internal/migration/sql/cleanup.up.sql")
+        for gate in (None, "system-cleanup"):
+            self.assertTrue(MODULE.select_module(self.repository, "system",
+                            migration | {"ADDP_CI_RELEASE_SELECTION": "true"}, t2_gate=gate)[0])
+        shared = self.commit("scripts/test/system-other-gate.sh", f"# ADDP_T2_INPUT_FILES={observer}\n")
+        self.base = shared["ADDP_CI_HEAD"]
+        event = self.commit(observer, "shared") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "system", event)[0])
+
+    def test_release_keeps_direct_and_mixed_manager_and_business_inputs(self) -> None:
+        self.commit("manager/backend/go.mod", "module example.com/manager\n")
+        self.commit("business/redis/go.mod", "module example.com/business\n")
+        document = "manager/docs/数据预览与资源树实现规范.md"
+        runner = "scripts/test/manager-direct-gate.sh"
+        self.base = self.commit(runner, f"# ADDP_T2_INPUT_FILES={document}\n")["ADDP_CI_HEAD"]
+        self.commit("manager/frontend/src/Preview.vue")
+        event = self.commit(document) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "manager", event, t2_gate="manager-direct")[0])
+        self.assertTrue(MODULE.select_module(self.repository, "manager", event)[0])
+        self.base = self.commit(runner, "# ADDP_T2_INPUT_FILES=manager/backend/\n")["ADDP_CI_HEAD"]
+        self.commit("manager/frontend/e2e/netcdf-preview.spec.js")
+        self.commit(document, "new text")
+        mixed = self.commit("business/trino/MySqlPlugin.java") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for owner in ("manager", "business"):
+            self.assertFalse(MODULE.select_module(self.repository, owner, mixed)[0])
+        self.commit("manager/docs/docs.go")
+        mixed = self.commit("business/docker-compose.yml") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for owner in ("manager", "business"):
+            self.assertTrue(MODULE.select_module(self.repository, owner, mixed)[0])
+
     def test_elasticsearch_execution_inputs_exclude_sibling_and_selector_changes(self) -> None:
         gate = "common-elasticsearch"
         file = MODULE.RELEASE_WORKFLOW
@@ -687,10 +946,122 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
                 self.assertTrue(selected(self.commit(path)))
 
-    def test_mysql_system_cases_and_redis_gates_track_execution_inputs(self) -> None:
+    def test_mysql_and_rustfs_select_execution_inputs_without_module_fanout(self) -> None:
+        mysql = "common-mysql-data-protection"
+        rustfs = "common-rustfs"
+        for name in (mysql, rustfs):
+            script = f"scripts/test/{name}-gate.sh"
+            self.commit(script, (SCRIPT.parents[2] / script).read_text())
+        workflow = (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text()
+        self.base = self.commit(MODULE.RELEASE_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+
+        def selected(env):
+            env = env | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            result = {mysql} if MODULE.select_mysql_cases(self.repository, env) else set()
+            if MODULE.select_module(self.repository, "common", env, t2_gate=rustfs, t2_execution_inputs=True)[0]:
+                result.add(rustfs)
+            return result
+
+        for path in ("scripts/test/transfer-continuous-events-online.py", "manager/docs/preview.md",
+                     "manager/frontend/src/Preview.vue", "business/trino/Dockerfile",
+                     "develop/backend/internal/trino/coordinator.go", "system/backend/cmd/online-test-fixture/main.go"):
+            event = self.commit(path)
+        self.assertEqual(set(), selected(event))
+        self.assertEqual(set(), selected(event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}))
+        self.assertEqual({mysql}, selected(self.commit("develop/backend/internal/protection/gate.go")))
+        self.assertEqual({mysql, rustfs}, selected(self.commit("manager/backend/internal/preview/rustfs_integration_test.go")))
+        for path, expected in (
+            ("system/backend/internal/api/cdc_source_replication_test.go", {mysql}),
+            ("manager/backend/internal/preview/rustfs_provider_test.go", {rustfs}),
+            ("common/engine/plugins/rustfs/client_test.go", {rustfs}),
+            ("common/infra/objectstore/bootstrap/area_test.go", {rustfs}),
+            ("common/engine/plugins/mysql/fixture_test.go", {mysql}),
+            ("common/exportartifact/session_test.go", {mysql, rustfs}),
+            ("common/engine/plugin/http_runtime_test.go", set()),
+            ("common/client/system_preview_read_test.go", set()),
+            ("common/authorization/cmd/manifest/main.go", set()),
+            ("common/cmd/runtime-log/observe.go", set()),
+            ("manager/backend/internal/preview/worker.go", {mysql, rustfs}),
+            ("model/backend/internal/service/metric_plan_mysql_integration_test.go", {mysql}),
+            ("scripts/test/model-mysql-gate.sh", {mysql}),
+            ("scripts/test/mysql-meta-install-contract.sh", {mysql}),
+            ("security/backend/internal/repository/runtime.go", {mysql}),
+            ("service/backend/internal/protection/gate.go", {mysql}),
+            ("scripts/infra/rustfs-platform.yml", {rustfs}),
+            ("scripts/infra/ports.sh", {rustfs}),
+            ("business/.env.example", {rustfs}),
+            ("common-python/tests/notebook_storage_probe.py", {rustfs}),
+            ("standard/backend/internal/service/document_service.go", {rustfs}),
+            ("common/go.sum", {mysql, rustfs}),
+            ("system/backend/internal/migration/mysql_iam/schema.sql", {mysql, rustfs}),
+            ("meta/backend/internal/scanruntime/scan.go", {mysql, rustfs}),
+            ("transfer/backend/internal/planner/plan.go", {mysql, rustfs}),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(expected, selected(self.push(path)))
+        self.commit("Makefile", "test-model-mysql:\n\t@bash scripts/test/model-mysql-gate.sh\n")
+        model = self.push("Makefile", "test-model-mysql:\n\t@bash scripts/test/model-new-gate.sh\n")
+        self.assertEqual({mysql}, selected(model))
+        self.assertEqual(["model-mysql"], MODULE.select_mysql_cases(self.repository, model))
+        self.base = model["ADDP_CI_HEAD"]
+        for marker, expected in (
+            ("- name: Run RustFS gate", {rustfs}),
+            ("- name: Run Model MySQL metric gate", {mysql}),
+            ("- name: Select MySQL protection and Model metric inputs", {mysql}),
+            ("- name: Select Redis core cache inputs", set()),
+            ("  contents: read", {mysql, rustfs}),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, workflow)
+                replacement = "  contents: write" if marker == "  contents: read" else marker + " changed"
+                event = self.commit(MODULE.RELEASE_WORKFLOW, workflow.replace(marker, replacement, 1))
+                self.assertEqual(expected, selected(event))
+        for env in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "workflow_dispatch"}, {"ADDP_CI_FORCE": "true"}):
+            self.assertEqual({mysql, rustfs}, selected(env))
+
+    def test_mysql_step_selection_and_full_events(self) -> None:
+        script = "scripts/test/common-mysql-data-protection-gate.sh"
+        self.base = self.commit(script, (SCRIPT.parents[2] / script).read_text())["ADDP_CI_HEAD"]
+        for path, expected in (
+            ("system/backend/internal/api/cdc_source_replication_test.go", {"platform-system-install"}),
+            ("common/execution/retention_test.go", {"platform-execution"}),
+            ("common/schema/schema_test.go", {"platform-execution", "platform-database"}),
+            ("system/backend/internal/engineaccess/grant_test.go",
+             {"platform-system-request", "platform-source-grant-boundary"}),
+            ("scripts/test/mysql-system-startup.py", {"platform-system-install"}),
+            ("scripts/test/mysql-source-grant-boundary.sh", {"platform-source-grant-boundary"}),
+            ("scripts/test/model-mysql-gate.sh", {"model-mysql"}),
+            ("meta/backend/internal/service/meta.go", {"platform-meta-scan"}),
+            ("common/domainreference/reference_test.go", {"platform-database"}),
+            ("common/dataprotection/projectionstore/store_test.go", {"platform-projection-store"}),
+            ("common/cleanup/result_mysql_test.go", {"platform-cleanup-results"}),
+            ("common/exportartifact/session_test.go", {"platform-export-store"}),
+            ("model/backend/internal/service/metric_test.go", {"model-mysql"}),
+            ("develop/backend/internal/protection/gate.go", {"data-protection"}),
+            ("scripts/test/mysql-manager-install-contract.sh", {"platform-execution"}),
+            ("inference/backend/internal/repository/db.go", {"platform-inference-install"}),
+            ("docker-compose.infra.yml", {"platform-manager-storage"}),
+            ("common/go.sum", set(MODULE.MYSQL_TEST_PACKAGES)),
+        ):
+            with self.subTest(path=path):
+                event = self.push(path)
+                self.assertEqual(expected, set(MODULE.select_mysql_cases(self.repository, event)))
+        self.base = event["ADDP_CI_HEAD"]
+        self.commit("common/client/reader_test.go")
+        self.commit("common/cleanup/cleanup_test.go")
+        event = self.commit("scripts/test/mysql-source-grant-boundary.sh", "updated")
+        for env in (event, event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            self.assertEqual({"platform-cleanup-results", "platform-source-grant-boundary"},
+                             set(MODULE.select_mysql_cases(self.repository, env)))
+        declared = [line.split("[", 1)[1].split("]", 1)[0] for line in (self.repository / script).read_text().splitlines()
+                    if line.startswith("# ADDP_T2_CASE_INPUT_FILES[")]
+        for env in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "workflow_dispatch"}, {"ADDP_CI_FORCE": "true"}):
+            self.assertCountEqual(declared, MODULE.select_mysql_cases(self.repository, env))
+        with self.assertRaises(MODULE.SelectionError):
+            MODULE.select_mysql_cases(self.repository, event | {"ADDP_CI_PR_BASE": ""})
+
+    def test_redis_gates_track_execution_inputs(self) -> None:
         selectors = {
-            "system_install": ("common-mysql-data-protection", "platform-system-install"),
-            "source_grant": ("common-mysql-data-protection", "platform-source-grant-boundary"),
             "redis_keys": ("common-redis", None),
             "redis_core": ("common-redis-core", None),
         }
@@ -706,8 +1077,6 @@ class SelectModuleGateTest(unittest.TestCase):
         for path, expected in (
             ("develop/backend/internal/trino/coordinator.go", set()),
             ("system/backend/cmd/online-test-fixture/main.go", set()),
-            ("scripts/test/mysql-source-grant-boundary.sh", {"source_grant"}),
-            ("scripts/test/mysql-system-startup.py", {"system_install"}),
             ("scripts/test/redis-core-identity.patch", {"redis_core"}),
             ("scripts/test/docker-compose.redis-t2.yml", {"redis_keys", "redis_core"}),
             ("system/backend/internal/middleware/auth.go", set(selectors)),
@@ -762,9 +1131,11 @@ class SelectModuleGateTest(unittest.TestCase):
         go_jobs = keys - {"connect"}
         cases = (
             ("common/engine/plugin/workflow_input_diagnostic.go", go_jobs),
-            ("common/engine/plugin/workflow_input_diagnostic_test.go", go_jobs),
+            ("common/engine/plugin/workflow_input_diagnostic_test.go", set()),
             ("common/execution/failure_diagnostic.go", go_jobs),
-            ("common/execution/failure_diagnostic_test.go", go_jobs),
+            ("common/execution/failure_diagnostic_test.go", set()),
+            ("common/cmd/runtime-log/main.go", {"connect"}),
+            ("common/client/system_preview_read_test.go", {"connect"}),
             ("common/execution/failure_diagnostic_neighbors.go", keys),
             ("system/backend/internal/api/cdc_source_replication_test.go", {"system", "connect"}),
             ("system/backend/internal/api/cdc_source_signer.go", {"system", "connect"}),
@@ -795,6 +1166,11 @@ class SelectModuleGateTest(unittest.TestCase):
                     text=True, capture_output=True, timeout=10,
                 )
 
+            def selected_outputs(*, registration=True):
+                outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(outputs.pop("frontend_scope"), "standard" if registration else "backend-only")
+                return outputs
+
             for relative_path, expected in cases:
                 event = self.push(relative_path)
                 event |= {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
@@ -802,7 +1178,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 with self.subTest(path=relative_path):
                     result = select(event)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs(registration=not relative_path.startswith("common/"))
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
 
             release_change = self.push("scripts/prod/release-images.py")
@@ -814,27 +1190,27 @@ class SelectModuleGateTest(unittest.TestCase):
                     ref = "refs/pull/1/head" if event_name == "pull_request" else "refs/heads/main"
                     result = select(release_change | {"ADDP_CI_EVENT": event_name, "GITHUB_REF": ref})
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs()
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
 
             image_change = self.push("scripts/ci/select-image-services.py")
             result = select(image_change, image_only=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            outputs = selected_outputs()
             self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             for path in ("docs/books/数据治理100问/tools/validate.py", "business/README.md"):
                 with self.subTest(documentation_path=path):
                     result = select(self.push(path), documentation=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs()
                     self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             self.commit("common/execution/failure_diagnostic.go", "diagnostic update\n")
             mixed = self.commit("scripts/prod/connect-access.py", "credential update\n")
             result = select(mixed | {"ADDP_CI_PR_BASE": release_change["ADDP_CI_HEAD"]})
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+            self.assertEqual(selected_outputs(),
                              {key: "true" for key in keys})
 
             result = select(release_change | {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": "missing-base",
@@ -917,7 +1293,7 @@ class SelectModuleGateTest(unittest.TestCase):
             ("common/engine/plugins/geoserver/plugin.go", False, True, True, False),
             ("common/engine/plugins/builtin/general/init.go", False, True, True, False),
             ("common/engine/plugins/kafka/change_stream.go", False, True, True, True),
-            ("common/engine/plugin/stream.go", True, True, True, True),
+            ("common/engine/plugin/stream.go", False, True, True, True),
         )
         for path, frontend, backend, iam, kafka in samples:
             with self.subTest(path=path):

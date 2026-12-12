@@ -140,7 +140,11 @@
           @node-expand="rememberCatalogNode"
           @select="rememberCatalogSelection"
           @node-dblclick="insertCatalogItemAtCursor"
-        />
+        >
+          <template v-if="selectedTarget?.engine?.engine_type === 'trino'" #engine-suffix="{ engine }">
+            <el-tag v-if="engine?.catalog_name" size="small" :title="engine.catalog_name" aria-hidden="true">{{ engine.catalog_name }}</el-tag>
+          </template>
+        </ResourceTreePicker>
         <el-empty v-else :description="catalogEmptyDescription" :image-size="64" />
       </aside>
 
@@ -455,7 +459,11 @@
         @node-expand="rememberCatalogNode"
         @select="rememberCatalogSelection"
         @node-dblclick="insertCatalogItemAtCursor"
-      />
+      >
+        <template v-if="selectedTarget?.engine?.engine_type === 'trino'" #engine-suffix="{ engine }">
+          <el-tag v-if="engine?.catalog_name" size="small" :title="engine.catalog_name" aria-hidden="true">{{ engine.catalog_name }}</el-tag>
+        </template>
+      </ResourceTreePicker>
       <el-empty v-else :description="catalogEmptyDescription" :image-size="64" />
     </el-drawer>
 
@@ -791,6 +799,7 @@ import {
   renderQueryReference,
   nativeCatalogSegmentText,
   getResourceTreeNode,
+  listSourceEngines,
   getResourceTreeAncestors,
   formatLocatorDisplayPath,
   engineSelectionState,
@@ -812,7 +821,7 @@ import QueryResult from '../components/QueryResult.vue'
 import SaveQueryDialog from '../components/SaveQueryDialog.vue'
 import { getSampleQuery, getQueryProtectionOptions, getExportProtectionOptions, preflightQuery, saveQueryTask, testConnection, updateQueryTask } from '../api/query.js'
 import { createExecution, createQueryExport, getQueryResult, getQueryExport } from '../api/execution.js'
-import { listEngines, listSourceEngines } from '../api/engines.js'
+import { listEngines } from '../api/engines.js'
 import { getDevTask } from '../api/devTask.js'
 import { generateQueryFromNL } from '../api/copilot.js'
 import {

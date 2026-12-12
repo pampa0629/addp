@@ -147,7 +147,7 @@ Develop 前端不提供模块级执行列表。任务行“最近执行”按批
 
 ### 查询工作台与预检
 
-查询引擎与联邦存储来源的消费列表必须按当前 User 的有效 metadata_read／read 来源过滤，不能将 Tenant Service 读取的 Runtime Descriptor 直接交付为全部可见来源。Develop 通过统一 System Client 调用固定 `develop-navigation`（既有 `develop.task.read`），复用当前个人／组织来源、Meta身份边界及事实返回后的最终规则重核。`GET /engines` 按查询能力返回有权存储引擎及原纯计算 Runtime；`GET /source-engines?target_engine_id=…` 按所选联邦查询目标返回当前可见存储来源及其 catalog 名。Trino 来源须匹配部署批准的登记 ID 和版本，catalog 名取自同一份部署清单。两者均不可缓存；依赖失败不回退全量。能力与数据可见性分开，DuckDB等纯计算Runtime不因此取得来源权限。撤权／到期在下一次列表读取和实际数据检查生效，不设置页面定时；刷新后无权绑定不可操作，资源树、补全与迟到响应失效，查询文本及原任务定义不被改写。
+查询引擎与联邦存储来源的消费列表必须按当前 User 的有效 metadata_read／read 来源过滤，不能将 Tenant Service 读取的 Runtime Descriptor 直接交付为全部可见来源。Develop 通过统一 System Client 调用固定 `develop-navigation`（既有 `develop.task.read`），复用当前个人／组织来源、Meta身份边界及事实返回后的最终规则重核。`GET /engines` 按查询能力返回有权存储引擎及原纯计算 Runtime；`GET /source-engines?target_engine_id=…` 按所选联邦查询目标返回当前可见存储来源及其 catalog 名。Trino 来源须匹配部署批准的登记 ID 和连接版本，catalog 名取自同一份部署清单。两者均不可缓存；依赖失败不回退全量。能力与数据可见性分开，DuckDB等纯计算Runtime不因此取得来源权限。撤权／到期在下一次列表读取和实际数据检查生效，不设置页面定时；刷新后无权绑定不可操作，资源树、补全与迟到响应失效，查询文本及原任务定义不被改写。
 
 查询工作台固定使用左侧 Meta 技术资源树、右侧编辑器与结果上下分栏。资源树直接消费 Meta resource-tree，不新增 Develop 私有 Engine Catalog API；native query engine 同时是 Runtime Engine 与 Source Engine，因此只展示当前 Engine 的原生路径；声明 `compute.query.federation.supported=true` 的共享 Runtime 不拥有可导航的 Engine Catalog，工作台必须按 `federation.source_engine_types` 过滤并展示当前 Tenant 的 Source Engine 资源树。查询语言、默认语言和结果类型从 `capabilities.compute.query` 读取。即时查询只调用 `POST /api/v1/develop/executions` 创建 `task_type=query`、`source_task_id=null` 的 execution，再按 execution ID 回查结果；不保留 `/develop/execute`。查询任务统一在 `/develop/tasks` 管理，不保留 `/develop/sql-tasks`。
 
@@ -199,6 +199,8 @@ Backend 与查询执行进程共用的数据库连接必须使用 `common/logger
 #### 受控失败与验证
 
 保护拒绝使用 `error_details.diagnostic` 与共享 `ExecutionFailure`，稳定码保持 `develop.query.protection_required`。Owner 保留原始类型化错误链，准备和结果阶段分别记录 `preparation`、`result`；细分事实与双语建议统一见[诊断规范](../docs/spec/tasks/执行监控.md#租户执行诊断)，无法可靠细分时才用 `data_protection_required`。不从自由文本或引擎类型猜原因，不向通用响应投影敏感正文。`permission_denied` 与 `authorization_invalid` 分别描述已证明的读写权限不足和执行授权失效，不混同保护拒绝；历史通用原因不反推、不补写，工作台、历史与 Monitor 共用同一组建议。
+
+Trino 模板与即时查询共用来源诊断。来源 JDBC 账号被拒绝、来源连接失败返回 502，来源关系未通过普通表检查或查询类型不匹配返回 422。仅识别受控 JDBC 标记和协调器明确的错误码。表不可见不能推断缺权，当前用户读取授权拒绝仍返回 403。执行后的错误使用同一组受控原因，不向用户返回 JDBC 原文。
 
 Trino 即时查询在创建执行前，若协调器明确报告等待结束时活跃 Worker 为零，则提交接口返回 HTTP 503 和 `trino_no_available_worker`。工作台在原结果面板显示本地化提示。协调器原始错误只在内部用于识别情况。
 

@@ -302,6 +302,16 @@ public final class JdbcPageSource
                 e.addSuppressed(closeException);
             }
         }
+        // Do not propagate database identifiers or driver text across the coordinator boundary.
+        if (e instanceof SQLException sql && sql.getSQLState() != null) {
+            String state = sql.getSQLState();
+            if (state.equals("42501") || (state.equals("42000") && (sql.getErrorCode() == 1142 || sql.getErrorCode() == 1143))) {
+                return new TrinoException(JDBC_ERROR, "ADDP_SOURCE_READ_DENIED");
+            }
+            if (state.startsWith("08") || state.startsWith("28")) {
+                return new TrinoException(JDBC_ERROR, "ADDP_SOURCE_CONNECTION_FAILED");
+            }
+        }
         return new TrinoException(JDBC_ERROR, e);
     }
 }

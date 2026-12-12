@@ -127,12 +127,20 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     event = environment["ADDP_CI_EVENT"]
     head = environment["ADDP_CI_HEAD"]
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else selection["ci_change_base"](repository, environment)
-    files = selection["changed_files_between"](repository, base, head) if base else []
+    files = selection["runtime_paths_between"](repository, base, head) if base else []
     make_changes = selection["scoped_make_changes"](repository, base, head) if "Makefile" in files else frozenset()
     if make_changes and not selection["make_targets_read_changes"](
         repository, ("check-node-runtime", "test-execution-online-ci-runner"), make_changes,
     ):
         files.remove("Makefile")
+    # Registration tests and isolated evidence helpers only matter here when
+    # the canonical Make entry actually consumes them.
+    registration = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
+    platform = registration["PLATFORM_WORKFLOW"]
+    if platform in files and "execution-online-ci-runner" in registration["unchanged_platform_jobs"](repository, base, head):
+        files.remove(platform)
+    focused_ci = registration["frontend_and_evidence_paths"](repository, base, head, files)
+    focused_ci.update(registration["ENGINE_APPROVAL_PATHS"])
     # Go package dependencies and dynamically provisioned services stay covered at their owners.
     shared = (
         ".github/", "scripts/", "business/", "console/", "engines/", "graph/",
@@ -140,12 +148,15 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         "nginx/", "monitor/", "orchestrator/",
     )
     focused = (
-        "scripts/test/", "console/frontend/e2e/online/", "business/trino/",
+        "scripts/test/", "console/frontend/e2e/online/", "manager/frontend/", "system/frontend/e2e/",
+        "business/trino/",
         "business/scripts/trino.sh", "business/README.md",
     )
     matches = [path for path in files if path in {"Makefile", ".node-version"} or
-               (path.startswith(shared) and not path.startswith(focused))]
+               (path.startswith(shared) and path not in focused_ci and not path.startswith(focused))]
     matches.extend(path for path in files if path.startswith(("scripts/test/fixtures/", "scripts/test/docker-compose.")))
+    # Manager guides still participate in the canonical input scan below.
+    matches = [path for path in matches if not (path.startswith("manager/docs/") and path.endswith(".md"))]
     if files and not matches and not selection["documentation_only"](files):
         inputs = execution_runner_ci_inputs(repository, tuple(files))
         matches = sorted(inputs.intersection(files))
