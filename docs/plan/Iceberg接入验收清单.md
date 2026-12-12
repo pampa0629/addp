@@ -55,6 +55,16 @@
 - `docker inspect` 确认数据目录 `/var/lib/postgresql/data` 挂载迁移后的 `business_polaris_arm64_20261211`。启动日志显示使用已有数据库目录并跳过初始化。Compose 提示旧卷标签仍存在，原回退卷 `business_polaris_data` 保留。
 - 通过本机 Polaris REST Catalog 加载原 warehouse，用夹具存储身份从 Business MinIO 读回原 `science.observations` 的 `station-001` 至 `station-041`。表 UUID 仍为 `c49115b7-9523-410a-b92a-405b4910d4c9`，快照仍为 `8540610258537798545`。该表与两个 `survey` 表的 UUID、快照及元数据位置与迁移后首次读取的回执一致。本次复验覆盖服务恢复和原表持久性，普通用户授权及 Manager 撤权沿用上方实测。
 
+#### Business 默认启动自动恢复 Polaris
+
+2026-12-12（北京时间），在本机 `business/.env` 设置 `POLARIS_AUTO_START=true`。共享工作区提供既有配置、容器和数据卷。在其 `business/scripts` 目录用 Bash 无参数执行本次候选 `start.sh` 全文（SHA-256 `e7259e8941d714bbd5117a97349340d5598aa279d3a77a028c983f26c8a94291`）。首次通过标准输入试跑在停用 PostgreSQL 采集来源后提前结束。改用 `bash -c` 完整执行，既有 Polaris 和数据库保持运行，PostgreSQL 与 MinIO 采集来源均重新应用成功。
+
+10:42:08 执行 `bash business/scripts/stop.sh -polaris` 后确认 Catalog 和专用数据库均已停止。再次执行无参数启动，日志先确认 MinIO 就绪，随后专用 PostgreSQL 于 10:42:18 启动，引导容器退出码为 0，Polaris 于 10:42:24 启动。两项健康检查均通过，启动命令返回 0。Business PostgreSQL 和 MinIO 的启动时间均保持在 09:38。
+
+专用 PostgreSQL 15.20 运行在 `aarch64`，挂载 `business_polaris_arm64_20261211`。通过 Polaris 和 Business MinIO 读回 `science.observations` 的 41 个预期站点。包含两张 `survey` 表在内的三表 UUID、快照、元数据位置及样表行数回执与迁移后回执逐字节一致。
+
+`make test-business-config` 的隔离脚本测试覆盖未配置、仅填凭据、显式关闭、单独选择其他引擎、显式 `-polaris`、MinIO 未就绪及 Catalog 启动失败。全量 `-all` 验证了开关非法值的拒绝路径，本机实际启动范围为默认服务与 Polaris。
+
 ### AWS S3 准入核查
 
 2026-12-11 核对仓库主线 `2ade36ea4` 和当前可用环境。本机未发现 AWS 凭据配置，可见的 GitHub 仓库及 Environment 配置未发现这次 AWS S3 联验的角色或 warehouse 登记。现有 Iceberg Hosted 入口只提供 MinIO 和 RustFS 两套夹具。AWS S3 的凭据签发、Meta 扫描、System 授权和 Manager 预览撤权均待实测。
