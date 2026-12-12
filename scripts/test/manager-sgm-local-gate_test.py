@@ -384,10 +384,13 @@ class LocalSGMContract(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = record.read_text().splitlines()
             self.assertTrue(all(str(compose) in line for line in lines if line.startswith("compose -f")))
+            self.assertTrue(any(" mc alias set local http://localhost:9000 " in line for line in lines))
             self.assertTrue(any('ilm rule add --prefix temp/ --expire-days 7' in line for line in lines))
 
     def test_objectstore_initializer_reports_alias_failure_without_client_output(self):
         cases = (
+            ("rustfs", "rc", "error: unexpected argument '-X' found\nUsage: rc alias set [OPTIONS]", "invalid_arguments"),
+            ("rustfs", "rc", "Invalid access key or secret key", "access_denied"),
             ("rustfs", "rc", "dial tcp [::1]:9000: connect: connection refused", "connection_refused"),
             ("rustfs", "rc", "service rustfs is not running", "compose_exec_unavailable"),
             ("minio", "mc", "The Access Key Id you provided does not exist: InvalidAccessKeyId", "access_denied"),
@@ -406,9 +409,14 @@ class LocalSGMContract(unittest.TestCase):
                 docker.write_text(
                     "#!/bin/bash\n"
                     "if [[ \"$*\" == *\" $FIXTURE_CLIENT alias set \"* ]]; then\n"
+                    "  if [[ $FIXTURE_CLIENT == rc ]]; then\n"
+                    "    shift 9  # compose -f FILE exec -T rustfs rc alias set\n"
+                    "    [[ $# == 5 && $1 == -- && $2 == local && $3 == http://localhost:9000 && "
+                    "$4 == \"$MINIO_ROOT_USER\" && $5 == \"$MINIO_ROOT_PASSWORD\" ]] || exit 92\n"
+                    "  fi\n"
                     "  printf 'stdout-raw %s\\n' \"$MINIO_ROOT_USER\"\n"
                     "  printf '%s stderr-raw %s\\n' \"$FIXTURE_ERROR\" \"$MINIO_ROOT_PASSWORD\" >&2\n"
-                    "  exit 23\n"
+                    "  exit \"$FIXTURE_STATUS\"\n"
                     "fi\n"
                     "if [[ \"$*\" == *\" exec \"* ]]; then touch \"$UNEXPECTED_EXEC\"; fi\n"
                 )
@@ -417,14 +425,15 @@ class LocalSGMContract(unittest.TestCase):
                 env = {**os.environ, "PATH": str(root) + ":" + os.environ["PATH"],
                        "ADDP_INFRA_RESOLVED": "1", "COMPOSE_DISABLE_ENV_FILE": "1",
                        "ADDP_INFRA_OBJECTSTORE_PROVIDER": provider, "ADDP_INFRA_OBJECTSTORE_BINDINGS": "",
-                       "MINIO_ROOT_USER": "fixture-access-key", "MINIO_ROOT_PASSWORD": "fixture-secret-key",
-                       "FIXTURE_CLIENT": client, "FIXTURE_ERROR": detail, "UNEXPECTED_EXEC": str(unexpected)}
+                       "MINIO_ROOT_USER": "-fixture-access-key", "MINIO_ROOT_PASSWORD": "-Xfixture-secret-key",
+                       "FIXTURE_CLIENT": client, "FIXTURE_ERROR": detail, "UNEXPECTED_EXEC": str(unexpected),
+                       "FIXTURE_STATUS": "2" if reason in ("invalid_arguments", "unclassified") else "23"}
                 result = subprocess.run(
                     ["bash", str(GATE.ROOT / "scripts/infra/init-minio.sh"), "--compose-file", str(compose)],
                     env=env, capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(f"provider={provider} client={client} exit=23 reason={reason}", result.stderr)
+                self.assertIn(f"provider={provider} client={client} exit={env['FIXTURE_STATUS']} reason={reason}", result.stderr)
                 for sensitive in ("fixture-access-key", "fixture-secret-key", "stdout-raw", "stderr-raw", detail):
                     self.assertNotIn(sensitive, result.stdout + result.stderr)
                 self.assertFalse(unexpected.exists())

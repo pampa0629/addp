@@ -46,7 +46,9 @@ WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-rustfs-t2.XXXXXX")
 chmod 700 "$WORK_DIR"
 export RUSTFS_T2_PROJECT="addp-rustfs-t2-${PPID}-$$"
 export RUSTFS_ACCESS_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(10))')"
-export RUSTFS_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+# Exercise rc positional argument handling on every run, keeping all 24 random bytes.
+RUSTFS_SECRET_KEY="$(python3 -c 'import secrets; print("-X" + secrets.token_urlsafe(24))')"
+export RUSTFS_SECRET_KEY
 export MINIO_ROOT_USER="$RUSTFS_ACCESS_KEY" MINIO_ROOT_PASSWORD="$RUSTFS_SECRET_KEY" INFRA_BIND_HOST=127.0.0.1
 compose() { docker compose --project-name "$RUSTFS_T2_PROJECT" --file "$WORK_DIR/compose.json" "$@"; }
 cleanup() {
