@@ -151,6 +151,20 @@ class ContinuousRunnerTest(unittest.TestCase):
                 with self.assertRaises(M.SuiteError):
                     M.cdc_connect_source_offset('owned-container', connector)
 
+    def test_mysql_rotation_reads_only_its_connect_partition_before_source_resume(self):
+        connector = 'addp-cdc-fixture-g1'
+        entry = {'partition': {'server': connector}, 'offset': {'lsn': 123}}
+        with patch.dict(os.environ, {'ADDP_ONLINE_CONTINUOUS_CASE': 'mysql-target'}), \
+                patch.object(M.subprocess, 'run') as run:
+            run.return_value.stdout = '{"offsets":[]}'
+            self.assertIsNone(M.cdc_connect_source_offset('fixture', connector))
+            run.return_value.stdout = json.dumps({'offsets': [entry]})
+            self.assertEqual(M.cdc_connect_source_offset('fixture', connector), entry)
+            self.assertEqual(run.call_args.args[0], ['docker', 'exec', 'fixture', 'curl', '-fsS', '--max-time', '8',
+                                                    f'http://127.0.0.1:8083/connectors/{connector}/offsets'])
+            with self.assertRaises(M.SuiteError):
+                M.cdc_connect_source_offset('fixture', 'different-connector')
+
     def test_source_grant_revocation_waits_for_persisted_offset_before_mutating(self):
         connector = 'addp-cdc-fixture-g1'
         persisted = {'partition': {'server': connector}, 'offset': {'lsn': 123}}

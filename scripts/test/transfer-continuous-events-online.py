@@ -542,11 +542,20 @@ COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTG
     require(verify('verify-mysql-bound', tenant, task, engine, version, approved['approval']['revision']),
             'rotated Worker changed the approved physical target')
     report['worker_rotation']['stage'] = 'passed'
+    binding = cdc_capture_binding(tenant, task, pg, 1)
+    connect = cdc_connect_container()
+    offsets = report['mysql_connect_offsets'] = {}
+    def source_offset():
+        return cdc_connect_source_offset(connect, binding['connector'])
+
+    offsets['after_worker_recovery'] = source_offset()
+    checkpoint()
+    offsets['before_pause'] = offsets['after_worker_recovery'] or until(
+        source_offset, timeout_message='resumable Connect source offset was not persisted before Grant revocation')
     checkpoint()
     path = f'{OWNER}/task-definitions/{task}'
     mutate(client, path + '/pause')
     wait_status(client, first, 'cancelled')
-    binding = cdc_capture_binding(tenant, task, pg, 1)
     state, original_session = cdc_source_session(binding)
     require(state == 'active', 'expected a live source replication session before revocation')
     check_lease = cdc_source_lease_probe(tenant, task)
@@ -575,6 +584,10 @@ COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTG
     grant_source()
     check_lease(200)
     report['checks'].append('cdc_source_lease_real_grant_renew_revoke_expire_restore')
+    current = offsets['before_resume'] = source_offset()
+    checkpoint()
+    require(current is not None and current['offset']['lsn'] >= offsets['before_pause']['offset']['lsn'],
+            'persisted CDC Connect source offset disappeared or regressed before resume')
     first = launch(task, 'resume')
     report['checks'].append('cdc_alternate_operator_denied_after_original_source_grant_revoked')
     require(physical('alter-cdc'), 'failed to change the owned source schema')
@@ -1825,11 +1838,16 @@ def cdc_connect_container():
 
 
 def cdc_connect_source_offset(container, connector):
-    endpoint = f'https://localhost:8083/connectors/{urllib.parse.quote(connector, safe="")}/offsets'
+    path = f'/connectors/{urllib.parse.quote(connector, safe="")}/offsets'
+    # The stock MySQL-target fixture uses Connect's container-local listener, like its readiness check.
+    if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'mysql-target':
+        request = ['http://127.0.0.1:8083' + path]
+    else:
+        request = ['--cacert', '/run/addp-connect/ca.pem', '--netrc-file', '/run/addp-connect/health.netrc',
+                   'https://localhost:8083' + path]
     try:
         result = subprocess.run(
-            ['docker', 'exec', container, 'curl', '-fsS', '--max-time', '8',
-             '--cacert', '/run/addp-connect/ca.pem', '--netrc-file', '/run/addp-connect/health.netrc', endpoint],
+            ['docker', 'exec', container, 'curl', '-fsS', '--max-time', '8', *request],
             check=True, capture_output=True, text=True, timeout=10)
         reply = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
