@@ -47,6 +47,14 @@
 
 时间均为北京时间。此次使用本机在运行的开发服务，System、Meta、Manager 和 DuckDB 二进制记录的构建基线为 `e2763d6c2`，Gateway 为 `d75ab8400`，均标记 `vcs.modified=true`。证据范围为本机 Business MinIO，Hosted 与 AWS S3 沿用各自验收记录。保留 Polaris、专用 warehouse、样表和 System 登记供本机复查，普通用户的测试授权已撤销。
 
+#### 共享主线重启后的 ARM64 复验
+
+2026-12-12 10:11（北京时间），本机 Polaris 与其 PostgreSQL 已随 Business 容器停机。在共享 `main` 的 `8da0c3ebbd91358c98db0b388f9cec94e7df34db` 上执行 `bash business/scripts/restart.sh -polaris` 恢复该组服务，入口成功退出，PostgreSQL 与 Polaris 均为 `healthy`。Business MinIO 沿用 09:38 启动的实例。
+
+- `docker image inspect` 报告 `linux/arm64`，PostgreSQL 容器内的 `uname -m` 返回 `aarch64`，`postgres --version` 返回 `15.20`。
+- `docker inspect` 确认数据目录 `/var/lib/postgresql/data` 挂载迁移后的 `business_polaris_arm64_20261211`。启动日志显示使用已有数据库目录并跳过初始化。Compose 提示旧卷标签仍存在，原回退卷 `business_polaris_data` 保留。
+- 通过本机 Polaris REST Catalog 加载原 warehouse，用夹具存储身份从 Business MinIO 读回原 `science.observations` 的 `station-001` 至 `station-041`。表 UUID 仍为 `c49115b7-9523-410a-b92a-405b4910d4c9`，快照仍为 `8540610258537798545`。该表与两个 `survey` 表的 UUID、快照及元数据位置与迁移后首次读取的回执一致。本次复验覆盖服务恢复和原表持久性，普通用户授权及 Manager 撤权沿用上方实测。
+
 ### AWS S3 准入核查
 
 2026-12-11 核对仓库主线 `2ade36ea4` 和当前可用环境。本机未发现 AWS 凭据配置，可见的 GitHub 仓库及 Environment 配置未发现这次 AWS S3 联验的角色或 warehouse 登记。现有 Iceberg Hosted 入口只提供 MinIO 和 RustFS 两套夹具。AWS S3 的凭据签发、Meta 扫描、System 授权和 Manager 预览撤权均待实测。
