@@ -443,15 +443,19 @@ def geopython_fixture_input(path: str) -> bool:
     }
 
 
+def unchanged_platform_consumers(repository: Path, base: str, head: str, files: list[str]) -> set[str]:
+    if ".github/workflows/platform-ci.yml" not in files:
+        return set()
+    selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    return selector["unchanged_platform_jobs"](repository, base, head)
+
+
 def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if environment["ADDP_CI_EVENT"] == "schedule"
             else ci_change_base(repository, environment))
     files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
     platform = ".github/workflows/platform-ci.yml"
-    unchanged = set()
-    if platform in files:
-        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
-        unchanged = selector["unchanged_platform_jobs"](repository, base, environment["ADDP_CI_HEAD"])
+    unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
     shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
@@ -514,6 +518,7 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     head = environment["ADDP_CI_HEAD"]
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
     files = changed_files_between(repository, base, head) if base else []
+    unchanged = unchanged_platform_consumers(repository, base, head, files)
     modules = set()
     if files:
         for revision in (base, head):
@@ -526,7 +531,9 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     )
     go_inputs = (
         # Go tests also read shared fixtures and configuration outside their module.
-        "scripts/test/fixtures/", "business/fixtures/", "scripts/dev/", "scripts/infra/", "nginx/", "docs/spec/",
+        "scripts/test/fixtures/", "business/fixtures/", "scripts/dev/", "scripts/infra/", "nginx/",
+        "docs/concepts/addp数据类型和格式体系图.md", "docs/spec/addp内置数据类型与文件格式规范.md",
+        "docs/spec/builtin-formats/",
     )
     cdc_inputs = (
         "transfer/connect/src/io/addp/cdc/", "transfer/connect/test/SourceLeaseProbe.java",
@@ -540,11 +547,14 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for key, (target, inputs) in choices.items():
             matches = [path for path in files if path.startswith((*controls, *inputs))]
+            # Only the Go manifest tests also read the production owner job.
+            if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
+                matches.remove(".github/workflows/platform-ci.yml")
             if key == "go" and not matches:
-                # Standard Go fixtures also reference repo scripts by name.
-                scripts = [path for path in files if path.startswith("scripts/test/")]
-                if scripts:
-                    args = [argument for path in scripts for argument in ("-e", Path(path).name)]
+                # Go tests also reference individual scripts and documents by name.
+                fixtures = [path for path in files if path.startswith(("scripts/test/", "docs/spec/"))]
+                if fixtures:
+                    args = [argument for path in fixtures for argument in ("-e", Path(path).name)]
                     reads = subprocess.run(
                         ["git", "grep", "-lF", *args, base, head, "--", "*_test.go"],
                         cwd=repository, capture_output=True, text=True,
@@ -552,7 +562,7 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
                     if reads.returncode not in {0, 1}:
                         raise subprocess.CalledProcessError(reads.returncode, reads.args, stderr=reads.stderr)
                     if reads.stdout:
-                        matches.extend(scripts)
+                        matches.extend(fixtures)
             if "Makefile" in files and (
                 not make_changes or make_targets_read_changes(repository, (target,), make_changes)
             ):
