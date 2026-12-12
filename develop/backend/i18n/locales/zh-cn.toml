@@ -708,3 +708,15 @@ other = "无效的引擎 ID。"
 
 [develop.query.trino_source_binding_stale]
 other = "Trino 来源登记已更新"
+
+[develop.query.trino_source_read_denied]
+other = "Trino 来源账号缺少读取权限。请联系管理员核对该账号对所选表和字段的读取权限。"
+
+[develop.query.trino_source_connection_failed]
+other = "Trino 无法连接来源数据库。请联系管理员核对来源地址、网络和登录凭据。"
+
+[develop.query.trino_source_relation_unsupported]
+other = "Trino 无法确认来源为受支持的普通表。请核对表类型和可见性，使用 PostgreSQL 普通表或 MySQL InnoDB 表。"
+
+[develop.query.type_mismatch]
+other = "Trino 查询中的数据类型不匹配。请核对字段和表达式的数据类型。"
