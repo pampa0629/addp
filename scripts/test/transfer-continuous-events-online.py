@@ -440,8 +440,18 @@ def verify_worker_disable(tenant, task, pg, original, approved, verify, claimed,
         evidence['stage'] = action
         checkpoint()
         require(processes() == started, 'CDC deployment restarted during Worker disable')
-        subprocess.run(['go', 'run', './cmd/online-test-fixture', '--suite', SUITE, '--cdc-worker-credential', action],
-                       cwd=ROOT / 'system/backend', check=True, capture_output=True, timeout=90)
+        try:
+            subprocess.run(['go', 'run', './cmd/online-test-fixture', '--suite', SUITE, '--cdc-worker-credential', action],
+                           cwd=ROOT / 'system/backend', check=True, capture_output=True, timeout=90)
+        except subprocess.CalledProcessError as exc:
+            # Expose only a fixed reason code. Fixture output can contain deployment details.
+            reasons = {b'CDC credential changes require': 'scope', b'unexpected worker fixture database': 'database',
+                       b'worker does not match': 'identity', b'other clients changed': 'other_clients',
+                       b'connect disposable PostgreSQL': 'connect'}
+            evidence['fixture_failure'] = next((code for key, code in reasons.items() if key in (exc.stderr or b'')),
+                                               'reconciliation')
+            checkpoint()
+            raise
 
     def facts():
         return cdc_apply_facts(tenant, task, pg)
