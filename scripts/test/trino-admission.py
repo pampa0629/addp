@@ -722,6 +722,35 @@ def configure_online_worker(directory, spec):
     }
 
 
+def wait_for_active_workers(probe, coordinator, expected):
+    # A stopped container can still be scheduled until Trino refreshes its node view.
+    # Read the coordinator JVM locally without a SQL query or a management port.
+    started = time.monotonic()
+
+    def observed():
+        output = subprocess.check_output(
+            ["docker", "exec", "-i", coordinator, "java", "-Xmx48m", "--source", "25", "/dev/stdin"],
+            text=True, timeout=10, input="""
+import com.sun.tools.attach.VirtualMachine;
+import javax.management.ObjectName;
+import javax.management.remote.*;
+void main() throws Exception {
+    var vm = VirtualMachine.attach("1");
+    var url = new JMXServiceURL(vm.startLocalManagementAgent());
+    vm.detach();
+    try (var connection = JMXConnectorFactory.connect(url)) {
+        var manager = new ObjectName("trino.node:name=CoordinatorNodeManager");
+        System.out.println(connection.getMBeanServerConnection().getAttribute(manager, "ActiveWorkerCount"));
+    }
+}
+""")
+        count = int(output)
+        if count == expected:
+            return {"count": count, "elapsed_ms": round((time.monotonic() - started) * 1000)}
+
+    return probe.wait(observed, f"coordinator to observe {expected} active Trino Workers", 30)
+
+
 def online_worker(probe, network):
     container = probe.compose("ps", "-q", "trino-worker", capture_output=True).stdout.strip()
     if not container:
@@ -1130,12 +1159,15 @@ def online(action):
             "fixture_grants_sha256": hashlib.sha256(grants_file.read_bytes()).hexdigest(),
         }
         if action == "stop-worker":
+            before = wait_for_active_workers(probe, coordinator, 1)
             probe.compose("stop", "trino-worker")
             running = subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}",
                                                previous_topology["worker_container"]], text=True, timeout=15).strip()
             if running != "false":
                 raise ValueError("Trino Worker was still running after stop")
+            stopped = wait_for_active_workers(probe, coordinator, 0)
             save_json(lifecycle, {"before_rejoin": state_before, "worker_stopped": True,
+                                  "active_workers_before_stop": before, "active_workers_after_stop": stopped,
                                   "previous_worker_address": expected["worker_address"]})
             return
         evidence = json.loads(lifecycle.read_text())
@@ -1145,6 +1177,7 @@ def online(action):
         worker, image, address = online_worker(probe, business_network)
         if worker != previous_topology["worker_container"] or image != previous_topology["image_id"]:
             raise ValueError("Trino rejoin did not restart the same fixture Worker")
+        evidence["active_workers_after_rejoin"] = wait_for_active_workers(probe, coordinator, 1)
         expected["worker_address"] = address
         save_json(expected_file, expected)
         evidence.update(worker_rejoined=True, worker_container=worker, rejoined_worker_address=address)
