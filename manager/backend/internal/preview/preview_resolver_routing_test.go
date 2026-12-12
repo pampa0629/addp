@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/addp/common/client"
@@ -1056,4 +1057,18 @@ func withOwnerQueryPath(t *testing.T, req *PreviewResolverRequest) *PreviewResol
 	}
 	req.QueryCatalogPath = &path
 	return req
+}
+
+func TestIcebergItemMetaOnlyExposesStructure(t *testing.T) {
+	const tableUUID = "c49115b7-9523-410a-b92a-405b4910d4c9"
+	req := &PreviewResolverRequest{Engine: &commonModels.Engine{EngineType: "iceberg_rest"}, ItemType: "table", Metadata: &commonModels.MetaNode{
+		Attributes: map[string]any{"item": map[string]any{"format": "iceberg", "layout": "single", "data_type": "table"},
+			"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": tableUUID, "metadata_location": "s3://hidden/path", "credential": "hidden"}}}},
+	}}
+	result := new(models.TablePreview)
+	new(PreviewResolver).attachItemMeta(result, req)
+	got := fmt.Sprint(result.ItemMeta.Attributes)
+	if strings.Contains(got, "hidden") || !strings.Contains(got, tableUUID) {
+		t.Fatal(got)
+	}
 }

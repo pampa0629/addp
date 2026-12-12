@@ -4,7 +4,8 @@ import test from 'node:test'
 import {
   isDirectLeafCatalog,
   selectLiveCatalogTopEntries,
-  selectScannedCatalogTopEntries
+  selectScannedCatalogTopEntries,
+  selectScannedIcebergTables
 } from '../src/utils/catalogScanView.js'
 
 const directResource = { catalog_top_term: 'topic', catalog_leaf_term: 'topic' }
@@ -50,4 +51,17 @@ test('scanned direct leaves are read from root items while branch engines use ch
   for (const key of ['item_count', 'node_type', 'total_size_bytes']) {
     assert.equal(Object.hasOwn(leaf, key), false)
   }
+})
+
+test('scanned Iceberg tables retain distinct item IDs for names shared across namespaces', () => {
+  const item = (id, path, uuid) => ({
+    id, item_type: 'table', name: 'daily', full_name: path,
+    attributes: { item: { format: 'iceberg' }, type_info: { table: { native: { table_uuid: uuid } } } }
+  })
+  const first = item(41, 'survey.v2/daily', '708ea94b-b58b-4d41-a413-7c54c24031d1')
+  const second = item(42, 'survey/v2/daily', '541e3762-2e34-430e-8ac2-bc68dfca5cbb')
+  assert.deepEqual(selectScannedIcebergTables([
+    first, { item_type: 'namespace' }, item(43, 'draft/daily'), second
+  ]), [first, second])
+  assert.deepEqual(selectScannedIcebergTables([]), [])
 })

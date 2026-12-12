@@ -161,6 +161,10 @@
           <div class="panel-header">
             <h3>{{ rightPanelTitle }}</h3>
             <div v-if="selectedResource" class="catalogEntry-actions-bar">
+              <el-button
+                v-if="selectedResource.resource_type === 'iceberg_rest' && authStore.hasPermission('meta.catalog.read')"
+                @click="showScannedTables = true"
+              >{{ t('meta.iceberg.tables') }}</el-button>
               <el-button v-if="canExecuteScan" type="primary" :disabled="scanning || unscannedScanning" @click="openManualScan()">
                 {{ t('meta.scan.manual.open') }}
               </el-button>
@@ -313,6 +317,13 @@
       </div>
     </el-card>
 
+    <ScannedIcebergTables
+      v-if="showScannedTables && selectedResource"
+      :key="selectedResource.id"
+      :engine="selectedResource"
+      @close="showScannedTables = false"
+    />
+
     <ManualScanDialog v-if="manualScanContext" :context="manualScanContext" :busy="scanning"
       @close="manualScanContext = null" @submit="submitManualScan" />
 
@@ -423,6 +434,7 @@ import { isDirectLeafCatalog } from '../utils/catalogScanView'
 import { navigateMetaRoute } from '../utils/moduleNavigation'
 import { resolveMetadataScanRouteState } from '../utils/routeState'
 import { scanRunFailureSamples, waitForScanRuns } from '../utils/scanRunBatch'
+import ScannedIcebergTables from '../components/ScannedIcebergTables.vue'
 import ManualScanDialog from '../components/ManualScanDialog.vue'
 
 const { t } = useI18n()
@@ -458,6 +470,8 @@ const catalogAvailability = ref({ status: 'idle', message: '' })
 const unscannedScanning = ref(false)
 const scanning = ref(false)
 const manualScanContext = ref(null)
+const showScannedTables = ref(false)
+watch(() => selectedResource.value?.id, () => { showScannedTables.value = false })
 const activeScan = ref({
   visible: false,
   title: '',

@@ -126,3 +126,15 @@ test('all interactive manual entry points open one dialog before the only submit
     }
   }
 })
+
+test('Iceberg table details use the scoped Meta item list without requesting content or a scan', () => {
+  const view = fs.readFileSync(new URL('../src/views/MetadataScan.vue', import.meta.url), 'utf8')
+  const dialog = fs.readFileSync(new URL('../src/components/ScannedIcebergTables.vue', import.meta.url), 'utf8')
+  const api = fs.readFileSync(new URL('../src/api/meta.js', import.meta.url), 'utf8')
+  assert.match(view, /selectedResource\.resource_type === 'iceberg_rest' && authStore\.hasPermission\('meta\.catalog\.read'\)/)
+  assert.match(view, /<ScannedIcebergTables\s[^>]*:key="selectedResource.id"/)
+  assert.match(api, /listScannedItems\(engineId\)\s*\{\s*return client.get\(`\/meta\/engines\/\$\{engineId\}\/items`\)/)
+  assert.deepEqual(dialog.match(/metaApi\.\w+/g), ['metaApi.listScannedItems'])
+  assert.match(dialog, /:value="item.id" :label="item.full_name"/)
+  assert.match(dialog, /<IcebergTableStructure :table="selected.attributes.type_info.table"/)
+})

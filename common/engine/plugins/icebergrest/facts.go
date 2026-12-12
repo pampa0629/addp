@@ -1,6 +1,7 @@
 package icebergrest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,6 +128,16 @@ type field struct {
 	Doc      string          `json:"doc"`
 }
 
+// Store JSON objects, not RawMessage byte slices: TableInfoPayload projects
+// slices as arrays. Keep integers exact when preserving native declarations.
+func declaration(raw json.RawMessage) (map[string]any, error) {
+	var value map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	err := decoder.Decode(&value)
+	return value, err
+}
+
 func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 	m := t.Metadata
 	native := map[string]any{"table_uuid": m.UUID.String(), "format_version": m.Version, "metadata_location": t.MetadataLocation, "schema_id": m.SchemaID, "spec_id": m.SpecID}
@@ -149,7 +160,11 @@ func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 		if s.Type != "struct" || s.Fields == nil {
 			return nil, errors.New("invalid current Iceberg schema")
 		}
-		native["schema"] = raw
+		schema, err := declaration(raw)
+		if err != nil {
+			return nil, err
+		}
+		native["schema"] = schema
 		for i, f := range s.Fields {
 			if f.Name == "" || f.ID <= 0 {
 				return nil, errors.New("invalid Iceberg field")
@@ -174,7 +189,11 @@ func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 			return nil, err
 		}
 		if spec.ID != nil && *spec.ID == m.SpecID {
-			native["partition_spec"] = raw
+			partition, err := declaration(raw)
+			if err != nil {
+				return nil, err
+			}
+			native["partition_spec"] = partition
 			break
 		}
 	}

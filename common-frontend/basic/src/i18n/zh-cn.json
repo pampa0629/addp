@@ -1,4 +1,22 @@
 {
+  "icebergStructure": {
+    "uuid": "表 UUID",
+    "snapshot": "扫描时快照 ID",
+    "noSnapshot": "尚无快照",
+    "schema": "模式 ID",
+    "spec": "分区规范 ID",
+    "partition": "分区变换",
+    "unknown": "未知变换",
+    "unpartitioned": "未分区",
+    "field": "字段名",
+    "fieldId": "字段 ID",
+    "type": "原生类型",
+    "required": "必填",
+    "yes": "是",
+    "no": "否",
+    "rescan": "重新深度扫描后可查看扫描时快照、分区和字段 ID。",
+    "basic": "基础扫描已登记表身份，深度扫描后可查看快照、分区和字段结构。"
+  },
   "fieldMaskingChoices": {
     "title": "脱敏方式",
     "hint": "未选择的字段沿用默认保护；选择将随查询保存，后续执行自动复用。",

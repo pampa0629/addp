@@ -1,4 +1,22 @@
 {
+  "icebergStructure": {
+    "uuid": "Table UUID",
+    "snapshot": "Snapshot ID at scan time",
+    "noSnapshot": "No snapshot yet",
+    "schema": "Schema ID",
+    "spec": "Partition spec ID",
+    "partition": "Partition transforms",
+    "unknown": "Unknown transform",
+    "unpartitioned": "Unpartitioned",
+    "field": "Field name",
+    "fieldId": "Field ID",
+    "type": "Native type",
+    "required": "Required",
+    "yes": "Yes",
+    "no": "No",
+    "rescan": "Run a deep scan again to see the snapshot, partitioning and field IDs.",
+    "basic": "Basic scans record the table identity. A deep scan adds snapshot, partition and field details."
+  },
   "fieldMaskingChoices": {
     "title": "Masking methods",
     "hint": "Unselected fields use default protection. Choices are saved with the query and reused on later executions.",
