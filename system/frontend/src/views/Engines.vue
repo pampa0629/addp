@@ -516,6 +516,9 @@
               <el-descriptions-item v-if="selectedEngine.deletion_error" :label="t('system.engine.dialog.basicInfo.deletionError')" :span="2">
                 {{ selectedEngine.deletion_error }}
               </el-descriptions-item>
+              <el-descriptions-item v-if="selectedEngine.connection_version" :label="t('system.engine.dialog.basicInfo.connectionVersion')">
+                {{ selectedEngine.connection_version }}
+              </el-descriptions-item>
               <el-descriptions-item v-if="selectedEngine.server_version" :label="t('system.engine.dialog.basicInfo.serverVersion')" :span="2">
                 {{ selectedEngine.server_version }}
               </el-descriptions-item>
@@ -532,6 +535,10 @@
                 <span class="engine-description">{{ selectedEngine.description || t('system.engine.dialog.basicInfo.none') }}</span>
               </el-descriptions-item>
             </el-descriptions>
+          </el-tab-pane>
+
+          <el-tab-pane v-if="canViewTrinoSources" name="sources" :label="t('system.engine.trinoSources.title')">
+            <TrinoSources v-if="detailTab === 'sources' && authorizationReady" :key="authorizationKey" :engine-id="selectedEngine.id" />
           </el-tab-pane>
 
           <el-tab-pane v-if="supportsEngineInstanceOverview(selectedEngine)" name="overview" :label="t('system.engine.instanceOverview.title')">
@@ -813,6 +820,7 @@ import { supportsEngineTableStructure } from '../utils/engineTableStructure'
 import { useEngineAuthorizationSession } from '../utils/engineAuthorizationSession'
 import { buildEngineConfigurationNote } from '../utils/engineConfigurationNote'
 import { supportsEngineInstanceOverview } from '../utils/engineInstanceOverview'
+import TrinoSources from '../components/engines/TrinoSources.vue'
 import EngineInstanceOverview from '../components/engines/EngineInstanceOverview.vue'
 
 const { t, te } = useI18n()
@@ -2130,9 +2138,11 @@ const renderedAuthorizationTabs = computed(() => {
   return applicableAuthorizationTabs(selectedEngine.value, authorizationPending.value ? settledAuthorizationTabs.value : availableAuthorizationTabs.value)
 })
 
+const canViewTrinoSources = computed(() => selectedEngine.value?.engine_type === 'trino' && authStore.hasPermission('develop.task.read'))
 const canViewTableStructure = computed(() => authStore.hasPermission('system.engine_catalog.read') && supportsEngineTableStructure(selectedEngine.value))
 const availableDetailTabs = computed(() => {
   const tabs = ['basic']
+  if (canViewTrinoSources.value) tabs.push('sources')
   if (supportsEngineInstanceOverview(selectedEngine.value)) tabs.push('overview')
   if (canViewTableStructure.value) tabs.push('structure')
   if (selectedEngine.value?.connection_info && Object.keys(selectedEngine.value.connection_info).length > 0) {

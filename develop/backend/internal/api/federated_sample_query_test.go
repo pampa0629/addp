@@ -234,3 +234,31 @@ func TestSelectedFederatedSamplePreservesSourceAndUsesAuthorizationProtectionAnd
 		})
 	}
 }
+
+func TestTrinoSourceFailureDoesNotExposeDriverDetail(t *testing.T) {
+	for reason, status := range map[trino.SourceError]int{
+		trino.SourceReadDenied: 502, trino.SourceConnectionFailed: 502, trino.SourceRelationUnsupported: 422, trino.TypeMismatch: 422,
+	} {
+		router := gin.New()
+		router.Use(commoni18n.I18nMiddleware())
+		router.GET("/", func(c *gin.Context) {
+			(&QueryHandler{}).writeSQLExecutionError(c, fmt.Errorf("private JDBC: %w", reason))
+		})
+		messages := map[string]bool{}
+		for _, lang := range []string{"en", "zh-cn"} {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.Header.Set("Accept-Language", lang)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			var body map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			msg := body["error"]
+			if w.Code != status || len(body) != 2 || body["error_code"] != string(reason) || msg == "" || messages[msg] || strings.Contains(msg, "private") || strings.HasPrefix(msg, "develop.") {
+				t.Fatalf("%s %s: %d %#v", reason, lang, w.Code, body)
+			}
+			messages[msg] = true
+		}
+	}
+}

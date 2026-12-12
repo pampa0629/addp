@@ -1432,6 +1432,15 @@
         "script": "Script",
         "none": "None"
       },
+      "trinoSources": {
+        "title": "Federated sources",
+        "scope": "Only visible sources matching the deployment approval are shown. Use catalog.schema.table in SQL. Table access is checked at query time.",
+        "failed": "Could not verify federated sources. Check Trino status, deployment approval and your permissions.",
+        "empty": "No visible sources match the deployment approval",
+        "catalog": "SQL catalog",
+        "binding": "Deployment approval",
+        "matched": "Matched"
+      },
       "instanceOverview": {
         "title": "Instance overview",
         "queriedAt": "Queried at",
@@ -1518,6 +1527,7 @@
           "scan": "Scan Config"
         },
         "basicInfo": {
+          "connectionVersion": "Connection version",
           "serverVersion": "Server version",
           "serverVersionCheckedAt": "Version observed at",
           "id": "ID",

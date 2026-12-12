@@ -899,6 +899,8 @@ type OperatorInvokeRequest struct {
 	EngineID      uint                   `json:"engine_id,omitempty"`
 	BinaryPayload *BinaryPayload         `json:"binary_payload,omitempty"`
 	Timeout       time.Duration          `json:"-"`
+	// UseNumber preserves numeric tokens for callers that decode typed result fields.
+	UseNumber bool `json:"-"`
 }
 
 type OperatorInvokeResult struct {
