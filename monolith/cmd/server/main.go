@@ -1,4 +1,4 @@
-// Command monolith runs the four-module prototype on an installed site.
+// Command monolith runs the modular monolith on an installed site.
 package main
 
 import (
@@ -9,11 +9,25 @@ import (
 	"os/signal"
 	"syscall"
 
+	asset "github.com/addp/asset/cmd/app"
+	catalog "github.com/addp/catalog/cmd/app"
 	"github.com/addp/common/config"
+	develop "github.com/addp/develop/backend/cmd/app"
 	gateway "github.com/addp/gateway/cmd/app"
+	graph "github.com/addp/graph/cmd/app"
 	manager "github.com/addp/manager/cmd/app"
 	meta "github.com/addp/meta/cmd/app"
+	model "github.com/addp/model/cmd/app"
+	monitor "github.com/addp/monitor/cmd/app"
+	ontology "github.com/addp/ontology/cmd/app"
+	orchestrator "github.com/addp/orchestrator/cmd/app"
+	portal "github.com/addp/portal/cmd/app"
+	quality "github.com/addp/quality/cmd/app"
+	service "github.com/addp/service/cmd/app"
+	standard "github.com/addp/standard/cmd/app"
 	system "github.com/addp/system/cmd/app"
+	transfer "github.com/addp/transfer/cmd/app"
+	workbench "github.com/addp/workbench/cmd/app"
 	"github.com/gin-gonic/gin"
 )
 
@@ -33,11 +47,31 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx, system.Run, map[string]func(context.Context) error{
-		"gateway": gateway.Run, "meta": meta.Run, "manager": manager.Run,
-	}); err != nil {
+	if err := serve(ctx, system.Run, modules()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+func modules() map[string]func(context.Context) error {
+	return map[string]func(context.Context) error{
+		"asset":        asset.Run,
+		"catalog":      catalog.Run,
+		"develop":      develop.Run,
+		"gateway":      gateway.Run,
+		"graph":        graph.Run,
+		"manager":      manager.Run,
+		"meta":         meta.Run,
+		"model":        model.Run,
+		"monitor":      monitor.Run,
+		"ontology":     ontology.Run,
+		"orchestrator": orchestrator.Run,
+		"portal":       portal.Run,
+		"quality":      quality.Run,
+		"service":      service.Run,
+		"standard":     standard.Run,
+		"transfer":     transfer.Run,
+		"workbench":    workbench.Run,
 	}
 }
 

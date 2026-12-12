@@ -3,12 +3,33 @@ module github.com/addp/monolith
 go 1.24.2
 
 require (
+	github.com/addp/asset v0.0.0
+	github.com/addp/catalog v0.0.0
 	github.com/addp/common v0.0.0
+	github.com/addp/develop/backend v0.0.0
 	github.com/addp/gateway v0.0.0
+	github.com/addp/graph v0.0.0
 	github.com/addp/manager v0.0.0
 	github.com/addp/meta v0.0.0
+	github.com/addp/model v0.0.0
+	github.com/addp/monitor v0.0.0
+	github.com/addp/ontology v0.0.0
+	github.com/addp/orchestrator v0.0.0
+	github.com/addp/portal v0.0.0
+	github.com/addp/quality v0.0.0
+	github.com/addp/service v0.0.0
+	github.com/addp/standard v0.0.0
 	github.com/addp/system v0.0.0
+	github.com/addp/transfer v0.0.0
+	github.com/addp/workbench v0.0.0
 	github.com/gin-gonic/gin v1.11.0
+)
+
+require (
+	cel.dev/cel-go v0.32.0 // indirect
+	cel.dev/expr v0.25.1 // indirect
+	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
+	github.com/wneessen/go-mail v0.7.2 // indirect
 )
 
 require (
@@ -191,14 +212,14 @@ require (
 	go.opentelemetry.io/contrib/propagators/b3 v1.32.0 // indirect
 	go.opentelemetry.io/contrib/propagators/jaeger v1.32.0 // indirect
 	go.opentelemetry.io/contrib/samplers/jaegerremote v0.26.0 // indirect
-	go.opentelemetry.io/otel v1.39.0 // indirect
+	go.opentelemetry.io/otel v1.40.0 // indirect
 	go.opentelemetry.io/otel/exporters/jaeger v1.17.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.39.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.39.0 // indirect
 	go.opentelemetry.io/otel/exporters/zipkin v1.32.0 // indirect
-	go.opentelemetry.io/otel/metric v1.39.0 // indirect
+	go.opentelemetry.io/otel/metric v1.40.0 // indirect
 	go.opentelemetry.io/otel/sdk v1.39.0 // indirect
-	go.opentelemetry.io/otel/trace v1.39.0 // indirect
+	go.opentelemetry.io/otel/trace v1.40.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.9.0 // indirect
 	go.uber.org/mock v0.6.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
@@ -240,3 +261,31 @@ replace github.com/addp/system => ../system/backend
 replace github.com/addp/gateway => ../gateway
 
 replace github.com/ory/fosite v0.50.0-addp.4 => github.com/pampa0629/fosite v0.50.0-addp.4
+
+replace github.com/addp/asset => ../asset/backend
+
+replace github.com/addp/catalog => ../catalog/backend
+
+replace github.com/addp/develop/backend => ../develop/backend
+
+replace github.com/addp/graph => ../graph/backend
+
+replace github.com/addp/model => ../model/backend
+
+replace github.com/addp/monitor => ../monitor/backend
+
+replace github.com/addp/ontology => ../ontology/backend
+
+replace github.com/addp/orchestrator => ../orchestrator/backend
+
+replace github.com/addp/portal => ../portal/backend
+
+replace github.com/addp/quality => ../quality/backend
+
+replace github.com/addp/service => ../service/backend
+
+replace github.com/addp/standard => ../standard/backend
+
+replace github.com/addp/transfer => ../transfer/backend
+
+replace github.com/addp/workbench => ../workbench/backend

@@ -37,7 +37,7 @@ FastAPI 生成与比较均使用所属模块唯一的 `backend/venv/bin/python`�
 
 根 `make test-swagger` 执行检查脚本回归和全模块覆盖比较，`make test-authorization` 调用同一入口，并验证授权契约。门禁范围按[测试与验收规范](addp测试与验收规范.md)选择，不能用 Swagger UI 可访问代替检查通过。
 
-System、Manager、Meta 参与同进程组合，生成器以模块名登记 Swagger 实例，Gin 路由按同一实例名读取。生成文件路径和 HTTP 地址保持统一。
+参与[同进程组合](../concepts/modules/Worker与启动恢复.md)的 Go 后端由生成器以模块名登记 Swagger 实例，Gin 路由按同一实例名读取。生成文件路径和 HTTP 地址保持统一。
 
 ## 开发期增量生成
 

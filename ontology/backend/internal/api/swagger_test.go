@@ -16,7 +16,7 @@ func TestSwaggerContainsConcreteNativeDefinition(t *testing.T) {
 			Properties map[string]json.RawMessage `json:"properties"`
 		} `json:"definitions"`
 	}
-	if err := json.Unmarshal([]byte(docs.SwaggerInfo.ReadDoc()), &document); err != nil {
+	if err := json.Unmarshal([]byte(docs.SwaggerInfoontology.ReadDoc()), &document); err != nil {
 		t.Fatal(err)
 	}
 	for suffix, fields := range map[string][]string{

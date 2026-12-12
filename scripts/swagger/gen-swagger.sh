@@ -204,7 +204,7 @@ def generate(module):
     else:
         command = [swag, "init", "-g", "cmd/server/main.go", "--parseDependency", "--parseInternal", "-q"]
         docs = directory / "docs"
-        if module in {"system", "manager", "meta"}:
+        if module not in {"security", "inference"}:
             # Never expose prefixed Go files to the compiler or the input digest.
             with tempfile.TemporaryDirectory(dir=state) as staging:
                 output = Path(staging) / "docs"

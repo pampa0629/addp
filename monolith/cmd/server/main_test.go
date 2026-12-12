@@ -6,17 +6,54 @@ import (
 	"testing"
 	"time"
 
+	asset "github.com/addp/asset/docs"
+	catalog "github.com/addp/catalog/docs"
+	develop "github.com/addp/develop/backend/docs"
+	graph "github.com/addp/graph/docs"
 	"github.com/addp/manager/docs"
 	meta "github.com/addp/meta/docs"
+	model "github.com/addp/model/docs"
+	monitor "github.com/addp/monitor/docs"
+	ontology "github.com/addp/ontology/docs"
+	orchestrator "github.com/addp/orchestrator/docs"
+	portal "github.com/addp/portal/docs"
+	quality "github.com/addp/quality/docs"
+	service "github.com/addp/service/docs"
+	standard "github.com/addp/standard/docs"
 	system "github.com/addp/system/docs"
+	transfer "github.com/addp/transfer/docs"
+	workbench "github.com/addp/workbench/docs"
 )
 
 func TestModuleDocuments(t *testing.T) {
-	for name, spec := range map[string]struct{ instance, path string }{
+	documents := map[string]struct{ instance, path string }{
+		"asset":        {asset.SwaggerInfoasset.InstanceName(), asset.SwaggerInfoasset.BasePath},
+		"catalog":      {catalog.SwaggerInfocatalog.InstanceName(), catalog.SwaggerInfocatalog.BasePath},
+		"develop":      {develop.SwaggerInfodevelop.InstanceName(), develop.SwaggerInfodevelop.BasePath},
+		"graph":        {graph.SwaggerInfograph.InstanceName(), graph.SwaggerInfograph.BasePath},
+		"model":        {model.SwaggerInfomodel.InstanceName(), model.SwaggerInfomodel.BasePath},
+		"monitor":      {monitor.SwaggerInfomonitor.InstanceName(), monitor.SwaggerInfomonitor.BasePath},
+		"ontology":     {ontology.SwaggerInfoontology.InstanceName(), ontology.SwaggerInfoontology.BasePath},
+		"orchestrator": {orchestrator.SwaggerInfoorchestrator.InstanceName(), orchestrator.SwaggerInfoorchestrator.BasePath},
+		"portal":       {portal.SwaggerInfoportal.InstanceName(), portal.SwaggerInfoportal.BasePath},
+		"quality":      {quality.SwaggerInfoquality.InstanceName(), quality.SwaggerInfoquality.BasePath},
+		"service":      {service.SwaggerInfoservice.InstanceName(), service.SwaggerInfoservice.BasePath},
+		"standard":     {standard.SwaggerInfostandard.InstanceName(), standard.SwaggerInfostandard.BasePath},
+		"transfer":     {transfer.SwaggerInfotransfer.InstanceName(), transfer.SwaggerInfotransfer.BasePath},
+		"workbench":    {workbench.SwaggerInfoworkbench.InstanceName(), workbench.SwaggerInfoworkbench.BasePath},
+
 		"manager": {docs.SwaggerInfomanager.InstanceName(), docs.SwaggerInfomanager.BasePath},
 		"meta":    {meta.SwaggerInfometa.InstanceName(), meta.SwaggerInfometa.BasePath},
 		"system":  {system.SwaggerInfosystem.InstanceName(), system.SwaggerInfosystem.BasePath},
-	} {
+	}
+	clients := modules()
+	if len(clients) != len(documents) || clients["gateway"] == nil {
+		t.Fatal("unexpected module set")
+	}
+	for name, spec := range documents {
+		if name != "system" && clients[name] == nil {
+			t.Errorf("missing module %s", name)
+		}
 		if spec.instance != name || spec.path != "/api/v1/"+name {
 			t.Fatalf("unexpected %s document: %+v", name, spec)
 		}

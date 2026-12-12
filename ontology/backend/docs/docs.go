@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplateontology = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -3072,20 +3072,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfoontology holds exported Swagger Info so clients can modify it
+var SwaggerInfoontology = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8195",
 	BasePath:         "/api/v1/ontology",
 	Schemes:          []string{},
 	Title:            "ADDP Ontology API",
 	Description:      "租户本体修订与投影管理 | Tenant ontology revision and projection management",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "ontology",
+	SwaggerTemplate:  docTemplateontology,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfoontology.InstanceName(), SwaggerInfoontology)
 }

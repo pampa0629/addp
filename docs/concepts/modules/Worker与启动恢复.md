@@ -8,9 +8,9 @@
 
 ## 单进程组合验证
 
-System、Gateway、Meta、Manager 的独立命令与组合入口调用相同的模块启动函数。进程负责信号、日志初始化和退出，模块负责各自的 HTTP 监听、客户端、业务初始化与租约。组合入口在已安装数据库和已发布模块声明的独占环境中先启动 System，随后启动其他模块。退出时先停止依赖方，再停止 System。进程内继续通过原 HTTP API 和服务凭据调用，每个模块使用独立路由和命名的 Swagger 文档。
+System、Gateway、Meta、Manager、Asset、Catalog、Develop、Graph、Model、Monitor、Ontology、Orchestrator、Portal、Quality、Service、Standard、Transfer、Workbench 的独立命令与组合入口调用相同的模块启动函数。进程负责信号、日志初始化和退出，模块负责各自的 HTTP 监听、客户端、业务初始化与租约。组合入口在已安装数据库和已发布模块声明的独占环境中先启动 System，随后启动其他模块。退出时先停止依赖方，再停止 System。进程内继续通过原 HTTP API 和服务凭据调用，每个模块使用独立路由和命名的 Swagger 文档。
 
-原型只用于隔离验证。单体进程不设置通用的 `DB_SCHEMA`，Meta 和 Manager 分别使用 `meta` 和 `manager`。`SERVICE_HOST` 指向该进程的可达地址，各模块按现有独立端口注册。一个进程启动身份对应不同模块定义下的运行记录。Meta Worker、Security 及其 Worker 独立运行。原型不启用进程级观测导出，日志按模块归属、指标和追踪隔离、完整安装升级与全模块验收是正式发布前提。微服务沿用独立命令与原发布清单。
+原型只用于隔离验证。单体进程不设置通用的 `DB_SCHEMA`，各模块沿用自己的 schema。`SERVICE_HOST` 指向该进程的可达地址，各模块按现有独立端口注册。一个进程启动身份对应不同模块定义下的运行记录。独立 Worker、Security、按需启用的 Inference 和计算引擎继续独立运行。原本内嵌在后端的执行监督器仍归所属模块。进程统一设置时区（部署时沿用 `TZ=Asia/Shanghai`）和日志，System 在其他模块退出后关闭共享数据源连接池。原型不启用进程级观测导出，日志按模块归属、指标和追踪隔离、完整安装升级与全模块验收是正式发布前提。微服务沿用独立命令与原发布清单。
 
 ## Worker 运行时
 
