@@ -196,7 +196,21 @@ func (*FTPPlugin) ListChildren(ctx context.Context, info plugin.ConnectionInfo, 
 	}
 	return result, nil
 }
-func (*FTPPlugin) ResolvePath(ctx context.Context, info plugin.ConnectionInfo, target plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+
+// MLST 550 cannot distinguish a missing directory from denied access.
+// Keep that response indeterminate and require a full inventory instead.
+func (p *FTPPlugin) HasDirectoryMarker(ctx context.Context, info plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	if err := plugin.ValidateDirectoryMarker(marker, false); err != nil {
+		return false, err
+	}
+	e, err := resolveFTPEntry(ctx, info, marker)
+	if err != nil {
+		return false, err
+	}
+	return e.Type == "dir", nil
+}
+
+func resolveFTPEntry(ctx context.Context, info plugin.ConnectionInfo, target plugin.EngineCatalogPath) (*ftpclient.Entry, error) {
 	if err := validateCatalog(target); err != nil {
 		return nil, err
 	}
@@ -209,7 +223,11 @@ func (*FTPPlugin) ResolvePath(ctx context.Context, info plugin.ConnectionInfo, t
 		return nil, err
 	}
 	defer s.Close()
-	e, err := s.Resolve(target.StringPath())
+	return s.Resolve(target.StringPath())
+}
+
+func (*FTPPlugin) ResolvePath(ctx context.Context, info plugin.ConnectionInfo, target plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+	e, err := resolveFTPEntry(ctx, info, target)
 	if err != nil {
 		return nil, err
 	}

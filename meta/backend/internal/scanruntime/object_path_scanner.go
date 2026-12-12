@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/models"
@@ -186,6 +187,48 @@ func scanObjectCatalogPaths(
 				reporter.Advance(rawPath, completed, total, map[string]interface{}{"objects": 0})
 			}
 			continue
+		}
+		lakeRoots, excludedParents := objectLakeRoots(objects)
+		for parent := range excludedParents {
+			whole, err := repo.IsWholeParquet(tenantID, engineID, parent)
+			if err != nil {
+				return result, err
+			}
+			if whole {
+				lakeRoots[parent] = true
+			}
+		}
+		objects = outsideLakeRoots(objects, lakeRoots)
+		scanState.excludedParents = excludedParents
+		for root := range lakeRoots {
+			if err := lakeConflict(ctx, repo, tenantID, engineID, root); err != nil {
+				failures.Add(root, err)
+				scanState.fail(root, err)
+			}
+		}
+		if !fullBucket {
+			check := false
+			for _, o := range objects {
+				if scanresource.ParquetPath(o.Path.StringPath()) {
+					check = true
+					break
+				}
+			}
+			ancestor := directory
+			if scopeNode != nil {
+				ancestor = scanresource.ParentDirectory(directory)
+				if !check && !lakeRoots[scopeNode.FullName] {
+					check, err = repo.HasItemsWithin(ctx, tenantID, engineID, scopeNode.FullName, true)
+				}
+			}
+			if err == nil && check {
+				err = scanresource.VerifyLakeAncestors(ctx, resource, catalogProvider, bucketName, ancestor)
+			}
+			if err != nil {
+				failures.Add(rawPath, err)
+				scanState.fail(rawPath, err)
+				continue
+			}
 		}
 		if scopeNode != nil {
 			enumeratedScopes[scopeNode.ID] = scopeNode

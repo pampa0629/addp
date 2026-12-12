@@ -9,8 +9,9 @@ import (
 // objectCatalogScanState 保存本次真正覆盖的节点与未截断的失败路径。
 // 执行报告的失败样本有数量和长度限制，不能作为目录状态的事实来源。
 type objectCatalogScanState struct {
-	nodes    map[uint]*models.MetaNode
-	failures map[string]error
+	nodes           map[uint]*models.MetaNode
+	failures        map[string]error
+	excludedParents map[string]bool
 }
 
 func newObjectCatalogScanState() *objectCatalogScanState {

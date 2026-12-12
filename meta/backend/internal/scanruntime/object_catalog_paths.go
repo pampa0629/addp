@@ -63,7 +63,7 @@ func listObjectCatalogLeaves(
 
 	objects := make([]plugin.EngineCatalogEntry, 0, len(nodes))
 	for _, node := range nodes {
-		if node.Role == plugin.EngineCatalogRoleLeaf && !resource.CatalogOwnsObject(bucketName, strings.TrimPrefix(node.Path.StringPath(), bucketName+"/")) {
+		if (node.Role == plugin.EngineCatalogRoleLeaf || plugin.IsLakeDirectoryMarker(node.Name)) && !resource.CatalogOwnsObject(bucketName, strings.TrimPrefix(node.Path.StringPath(), bucketName+"/")) {
 			objects = append(objects, node)
 		}
 	}

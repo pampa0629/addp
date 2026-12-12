@@ -12,6 +12,8 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
+	commoni18n "github.com/addp/common/middleware/i18n"
+	metai18n "github.com/addp/meta/i18n"
 	"github.com/addp/meta/internal/metaattr"
 	"github.com/addp/meta/internal/metaitem"
 )
@@ -247,10 +249,41 @@ func tableDatasetInfoWithoutSchema(files []metaitem.StorageFileRef, subdirs []me
 	}
 }
 
+// A previously registered Parquet whole may acquire a transaction-managed
+// child after registration. Inspect the same listing used for this description.
+type parquetInventory struct {
+	contentio.Reader
+	lister contentio.Lister
+}
+
+func (p parquetInventory) List(ctx context.Context, scope contentio.Ref) ([]contentio.Ref, error) {
+	refs, err := p.lister.List(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range refs {
+		if ref.Role == contentio.RoleScope && plugin.IsLakeDirectoryMarker(filepath.Base(ref.Path)) {
+			return nil, commoni18n.NewMessageError(metai18n.MsgLakeConflict)
+		}
+	}
+	return refs, nil
+}
+
 func describeTableFileScope(ctx context.Context, formatName string, reader contentio.Reader, dirPath string) (*format.TableDescribeResult, error) {
 	provider, err := format.GetScopeTableInfoProvider(format.NormalizeFormat(formatName))
 	if err != nil {
 		return nil, err
+	}
+	if lister, ok := reader.(contentio.Lister); ok && formatName == "parquet" {
+		inventory := parquetInventory{reader, lister}
+		if ranges, ok := reader.(contentio.RangeReader); ok {
+			reader = struct {
+				parquetInventory
+				contentio.RangeReader
+			}{inventory, ranges}
+		} else {
+			reader = inventory
+		}
 	}
 	return provider.DescribeTableScope(ctx, reader, contentio.NewRef(dirPath, contentio.RoleScope), nil)
 }
