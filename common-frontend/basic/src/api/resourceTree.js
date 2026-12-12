@@ -9,6 +9,14 @@ const http = createAPIClient(getBoundAuthStore, {
 
 const unwrap = (response) => response?.data?.data || response?.data
 
+// The selected target and current user jointly determine visible SQL catalog names.
+export async function listSourceEngines(targetEngineId, { signal } = {}) {
+  const response = await http.get('/api/v1/develop/source-engines', {
+    params: { target_engine_id: targetEngineId }, signal
+  })
+  return unwrap(response)
+}
+
 export async function listResourceTreeEngines(apiBaseUrl, options = {}) {
   const response = await http.get(`${apiBaseUrl}/engines`)
   let engines = unwrap(response) || []
