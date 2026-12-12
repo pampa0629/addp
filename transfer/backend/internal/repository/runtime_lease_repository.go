@@ -157,6 +157,7 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 		}
 		var proof string
 		if planner.IsDatabaseCDCTaskConfig(task.Config) {
+			lease.LeaseUntil = now.Add(min(duration, 30*time.Second))
 			proof = uuid.NewString()
 			hash := RuntimeClaimProofHash(proof)
 			lease.ClaimProofHash = &hash
@@ -497,6 +498,12 @@ func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner s
 		now, err := commonExecution.DatabaseNow(tx)
 		if err != nil {
 			return err
+		}
+		if limit, ok := ctx.Deadline(); ok && lease.ClaimProofHash != nil {
+			duration = min(duration, time.Until(limit))
+			if duration <= 0 {
+				return ErrRuntimeLeaseLost
+			}
 		}
 		leaseUntil := now.Add(duration)
 		query := tx.Model(&lease)
