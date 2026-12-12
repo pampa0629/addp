@@ -119,7 +119,7 @@ func MigrateMySQLSourceGrantCatalog(db *gorm.DB) error {
 }
 
 const mysqlEngineCatalogOwner = "system_engine_catalog"
-const mysqlEngineCatalogVersion int64 = 5
+const mysqlEngineCatalogVersion int64 = 6
 
 func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 	return migrateSystemMySQL(db, mysqlEngineCatalogOwner, mysqlEngineCatalogVersion, "mysql_engine_catalog", nil)
@@ -245,6 +245,22 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 		}
 		if owner == mysqlEngineCatalogOwner {
+			if !conn.Migrator().HasColumn("engines", "connection_version") {
+				if err := conn.Exec("ALTER TABLE engines ADD COLUMN connection_version BIGINT NULL").Error; err != nil {
+					return err
+				}
+			}
+			if !conn.Migrator().HasConstraint("engines", "ck_engine_connection_version") {
+				for _, statement := range []string{
+					"UPDATE engines SET connection_version = version WHERE connection_version IS NULL",
+					"ALTER TABLE engines MODIFY COLUMN connection_version BIGINT NOT NULL DEFAULT 1",
+					"ALTER TABLE engines ADD CONSTRAINT ck_engine_connection_version CHECK (connection_version BETWEEN 1 AND version)",
+				} {
+					if err := conn.Exec(statement).Error; err != nil {
+						return err
+					}
+				}
+			}
 			const poolColumn = "ALTER TABLE engines ADD COLUMN pool_only_since_version BIGINT NULL"
 			const poolCheck = "ADD CONSTRAINT ck_engine_pool_version CHECK (pool_only_since_version >= 1 AND pool_only_since_version < version)"
 			if database.IsOceanBase(conn) {

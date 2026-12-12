@@ -178,7 +178,7 @@ func TestDevelopControlledFileInputsForwardMigrationAgainstPostgres(t *testing.T
 		{"exact mixed TIFF and GeoPackage scope", "000319_develop_mixed_raster_file_scope.up.sql", 319, 0},
 		{"standalone TIFF scope forward upgrade", "000328_develop_single_tiff_geopackage_scope.up.sql", 328, 1},
 		{"dual TIFF scope forward upgrade", "000331_develop_dual_tiff_geopackage_scope.up.sql", 331, 2},
-		{"TIFF to COG forward upgrade", "000341_develop_tiff_cog_scope.up.sql", 341, 2},
+		{"TIFF to COG forward upgrade", "000342_develop_tiff_cog_scope.up.sql", 342, 2},
 	} {
 		t.Run(revision.name, func(t *testing.T) {
 			testAuthorizationFactsMigration(t, revision.file, revision.version, 0, func(db *sql.DB) func() {
@@ -205,12 +205,12 @@ func TestDevelopControlledFileInputsForwardMigrationAgainstPostgres(t *testing.T
 						{"mixed GeoPackage", []any{gpkg, tiff}, []string{"output/result.gpkg"}, true},
 						{"TIFF without protected vector source", []any{tiff}, nil, false},
 						{"single TIFF GeoPackage", []any{tiff}, []string{"output/result.gpkg"}, revision.tiffSources >= 1},
-						{"single TIFF to COG", []any{tiff}, []string{"output/result.tiff"}, revision.version >= 341},
+						{"single TIFF to COG", []any{tiff}, []string{"output/result.tiff"}, revision.version >= 342},
 						{"single TIFF to multiple outputs", []any{tiff}, []string{"output/result.gpkg", "output/second.gpkg"}, false},
 						{"two TIFF sources", []any{tiff, weights}, []string{"output/result.gpkg"}, revision.tiffSources == 2},
-						{"two TIFF sources to COG", []any{tiff, weights}, []string{"output/result.tiff"}, revision.version >= 341},
+						{"two TIFF sources to COG", []any{tiff, weights}, []string{"output/result.tiff"}, revision.version >= 342},
 						{"two TIFF sources to multiple outputs", []any{tiff, weights}, []string{"output/result.gpkg", "output/second.gpkg"}, false},
-						{"all COG", []any{tiff}, []string{"output/a.tif", "output/b.TIFF"}, revision.version >= 341},
+						{"all COG", []any{tiff}, []string{"output/a.tif", "output/b.TIFF"}, revision.version >= 342},
 						{"mixed outputs", []any{tiff, weights}, []string{"output/a.tif", "output/b.gpkg"}, false},
 						{"duplicate TIFF source", []any{tiff, tiff}, []string{"output/result.gpkg"}, false},
 						{"three TIFF sources", []any{tiff, weights, ref(path(11, "sources/third.tif"), "tiff")}, []string{"output/result.gpkg"}, false},

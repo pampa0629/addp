@@ -1433,6 +1433,15 @@
         "script": "脚本",
         "none": "无"
       },
+      "trinoSources": {
+        "title": "联邦数据源",
+        "scope": "仅列出当前账号可见且与部署批准匹配的来源。SQL 使用「目录名.模式名.表名」。具体表的读取权限在查询时核验。",
+        "failed": "无法核验联邦数据源，请检查 Trino 状态、部署批准和当前账号权限。",
+        "empty": "当前账号没有可见且匹配部署批准的来源",
+        "catalog": "SQL 目录名",
+        "binding": "部署批准",
+        "matched": "已匹配"
+      },
       "instanceOverview": {
         "title": "实例概况",
         "queriedAt": "查询时间",
@@ -1519,6 +1528,7 @@
           "scan": "扫描配置"
         },
         "basicInfo": {
+          "connectionVersion": "连接版本",
           "serverVersion": "实例版本",
           "serverVersionCheckedAt": "版本探测时间",
           "id": "ID",
