@@ -6126,7 +6126,7 @@ const docTemplate = `{
                 "tags": [
                     "执行授权 | Execution Authorization"
                 ],
-                "summary": "读取 GeoPackage 单次保存审批上下文 | Read GeoPackage creation approval context",
+                "summary": "读取 工作流文件 单次保存审批上下文 | Read workflow file creation approval context",
                 "parameters": [
                     {
                         "type": "string",
@@ -6409,7 +6409,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "固定 addp-develop Tenant Service；复核原 EA、Scope、pending、主体和当前源规则。保存范围须有当前有效的原批准。本观察不返回连接或发布放行。 | Fixed addp-develop Tenant Service. Checks original EA, scope, pending execution, actor and current source rules. A save scope requires the original approval to remain valid. This observation returns no connection or publication release.",
+                "description": "固定 addp-develop Tenant Service；复核原 EA、Scope、pending、主体和当前源规则。逐目标绑定目录新建权或原单次批准，待批返回已准数、待批下标和绝对截止。不返回连接或发布放行。 | Fixed addp-develop Tenant Service. Checks original EA, scope, pending execution, actor and current source rules. Binds each target to a directory create Grant or individual approval. Pending responses contain a count, pending indices and absolute deadline. This observation returns no connection or publication release.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6591,7 +6591,7 @@ const docTemplate = `{
                 "tags": [
                     "执行授权 | Execution Authorization"
                 ],
-                "summary": "批准本次执行新建 GeoPackage | Approve one GeoPackage creation for this execution",
+                "summary": "批准本次执行新建 工作流文件 | Approve one workflow file creation for this execution",
                 "parameters": [
                     {
                         "type": "string",
@@ -6677,7 +6677,7 @@ const docTemplate = `{
                 "tags": [
                     "执行授权 | Execution Authorization"
                 ],
-                "summary": "授权原 GeoPackage 操作的一个发布阶段 | Authorize one phase of the original GeoPackage operation",
+                "summary": "授权原 工作流文件 操作的一个发布阶段 | Authorize one phase of the original workflow file operation",
                 "parameters": [
                     {
                         "type": "string",
@@ -6760,7 +6760,7 @@ const docTemplate = `{
                 "tags": [
                     "执行授权 | Execution Authorization"
                 ],
-                "summary": "核清原 GeoPackage 操作历史 | Read original GeoPackage operation history",
+                "summary": "核清原 工作流文件 操作历史 | Read original workflow file operation history",
                 "parameters": [
                     {
                         "type": "string",
@@ -21743,11 +21743,17 @@ const docTemplate = `{
         "client.DevelopFileAdmissionObservation": {
             "type": "object",
             "properties": {
+                "approval_deadline": {
+                    "type": "string"
+                },
                 "approval_ids": {
                     "type": "array",
                     "items": {
                         "type": "string"
                     }
+                },
+                "approved_count": {
+                    "type": "integer"
                 },
                 "authorization_id": {
                     "type": "string"
@@ -21763,6 +21769,12 @@ const docTemplate = `{
                 },
                 "observed_at": {
                     "type": "string"
+                },
+                "pending_target_indices": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
                 },
                 "scope_digest": {
                     "type": "string"

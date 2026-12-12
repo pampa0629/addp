@@ -126,7 +126,7 @@ func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 }
 
 const mysqlExecutionAuthorizationOwner = "system_execution_authorization"
-const mysqlExecutionAuthorizationVersion = 9
+const mysqlExecutionAuthorizationVersion = 10
 
 //go:embed mysql_execution_authorization_update_v1.sql
 var executionAuthorizationUpdateV1 string
@@ -145,6 +145,9 @@ var developFileRasterScope string
 
 //go:embed mysql_develop_file_tiff_sources.sql
 var developFileTIFFSources string
+
+//go:embed mysql_develop_file_cog_targets.sql
+var developFileCOGTargets string
 
 //go:embed mysql_develop_file_root_deadline.sql
 var developFileRootDeadline string
@@ -262,6 +265,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 		}
 		if owner == mysqlExecutionAuthorizationOwner {
+			if !conn.Migrator().HasColumn("develop_file_create_approvals", "create_grant_request_id") {
+				if err := conn.Exec("ALTER TABLE develop_file_create_approvals ADD COLUMN create_grant_request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin").Error; err != nil {
+					return err
+				}
+			}
 			if err := installExecutionAuthorizationScope(conn, triggers); err != nil {
 				return err
 			}
@@ -435,6 +443,7 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 	for _, previous := range []struct{ name, definition string }{
 		{"develop_file_validate_raster_paths", developFileRasterPaths},
 		{"develop_file_validate_raster_scope", developFileRasterScope},
+		{"develop_file_validate_tiff_sources", developFileTIFFSources},
 	} {
 		var exists bool
 		if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?)", previous.name).Row().Scan(&exists); err != nil {
@@ -445,7 +454,7 @@ func installExecutionAuthorizationScope(conn *gorm.DB, triggers []string) error 
 			oldRasterGuards = append(oldRasterGuards, previous.name)
 		}
 	}
-	triggers = append(triggers, developFileTIFFSources)
+	triggers = append(triggers, developFileCOGTargets)
 	var old bool
 	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name='execution_authorization_validate_update')").Row().Scan(&old); err != nil {
 		return err

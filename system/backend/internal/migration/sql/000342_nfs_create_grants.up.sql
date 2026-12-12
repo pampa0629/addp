@@ -11,4 +11,7 @@ ALTER TABLE system.engine_access_grants
     AND catalog_path->'segments'->(-1)->>'kind'='directory')
  ) IS TRUE);
 
+ALTER TABLE system.develop_file_create_approvals
+ ADD COLUMN create_grant_request_id uuid;
+
 COMMIT;

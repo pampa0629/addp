@@ -905,10 +905,14 @@ definitions:
     type: object
   client.DevelopFileAdmissionObservation:
     properties:
+      approval_deadline:
+        type: string
       approval_ids:
         items:
           type: string
         type: array
+      approved_count:
+        type: integer
       authorization_id:
         type: string
       execution_id:
@@ -919,6 +923,10 @@ definitions:
         type: string
       observed_at:
         type: string
+      pending_target_indices:
+        items:
+          type: integer
+        type: array
       scope_digest:
         type: string
       state:
@@ -11769,10 +11777,12 @@ paths:
     post:
       consumes:
       - application/json
-      description: 固定 addp-develop Tenant Service；复核原 EA、Scope、pending、主体和当前源规则。保存范围须有当前有效的原批准。本观察不返回连接或发布放行。
+      description: 固定 addp-develop Tenant Service；复核原 EA、Scope、pending、主体和当前源规则。逐目标绑定目录新建权或原单次批准，待批返回已准数、待批下标和绝对截止。不返回连接或发布放行。
         | Fixed addp-develop Tenant Service. Checks original EA, scope, pending execution,
-        actor and current source rules. A save scope requires the original approval
-        to remain valid. This observation returns no connection or publication release.
+        actor and current source rules. Binds each target to a directory create Grant
+        or individual approval. Pending responses contain a count, pending indices
+        and absolute deadline. This observation returns no connection or publication
+        release.
       parameters:
       - description: 规范正整数 EA ID | Canonical positive EA ID
         in: path
@@ -11942,7 +11952,7 @@ paths:
             $ref: '#/definitions/internal_api.IAMErrorResponse'
       security:
       - BearerAuth: []
-      summary: 批准本次执行新建 GeoPackage | Approve one GeoPackage creation for this execution
+      summary: 批准本次执行新建 工作流文件 | Approve one workflow file creation for this execution
       tags:
       - 执行授权 | Execution Authorization
       x-addp-auth-mode: permission
@@ -12002,8 +12012,8 @@ paths:
             $ref: '#/definitions/internal_api.IAMErrorResponse'
       security:
       - BearerAuth: []
-      summary: 授权原 GeoPackage 操作的一个发布阶段 | Authorize one phase of the original GeoPackage
-        operation
+      summary: 授权原 工作流文件 操作的一个发布阶段 | Authorize one phase of the original workflow
+        file operation
       tags:
       - 执行授权 | Execution Authorization
       x-addp-auth-mode: permission
@@ -12051,7 +12061,7 @@ paths:
             $ref: '#/definitions/internal_api.IAMErrorResponse'
       security:
       - BearerAuth: []
-      summary: 核清原 GeoPackage 操作历史 | Read original GeoPackage operation history
+      summary: 核清原 工作流文件 操作历史 | Read original workflow file operation history
       tags:
       - 执行授权 | Execution Authorization
       x-addp-auth-mode: permission
@@ -12611,7 +12621,7 @@ paths:
             $ref: '#/definitions/internal_api.IAMErrorResponse'
       security:
       - BearerAuth: []
-      summary: 读取 GeoPackage 单次保存审批上下文 | Read GeoPackage creation approval context
+      summary: 读取 工作流文件 单次保存审批上下文 | Read workflow file creation approval context
       tags:
       - 执行授权 | Execution Authorization
       x-addp-auth-mode: permission

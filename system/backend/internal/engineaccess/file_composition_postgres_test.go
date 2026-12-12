@@ -320,13 +320,31 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					}))
 					direct := false
 					expiry := authenticatedAt.Add(5 * time.Minute)
-					grant, err := service.CreateIndependentGrant(ctx, CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: path, NodeRecursive: &direct, RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessCreate, ExpiryMode: shared.SharingExpiryAtTime, ExpiresAt: &expiry, Reason: "Create directly under models"})
+					command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: path, NodeRecursive: &direct, RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessCreate, ExpiryMode: shared.SharingExpiryAtTime, ExpiresAt: &expiry, Reason: "Create directly under models"}
+					grant, err := service.CreateIndependentGrant(ctx, command)
 					if err != nil {
 						t.Fatal(err)
 					}
 					dirs, err := service.MyCreateDirectories(ctx, session.AccessToken)
 					if err != nil || len(dirs) != 1 || dirs[0].EngineID != engine.ID || dirs[0].CatalogPath.StringPath() != path.StringPath() || !dirs[0].ExpiresAt.Equal(expiry) {
 						t.Fatal("own create directory", dirs, err)
+					}
+					currentReader, err := iam.NewRepository(db).GetPrincipal(ctx, reader.PrincipalID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					who := userProvenance{PrincipalID: reader.PrincipalID, MembershipID: reader.MembershipID, AuthorizationVersion: currentReader.AuthorizationVersion}
+					version := strconv.FormatInt(engine.Version, 10)
+					var destinations []execution.DevelopBoundFileTarget
+					for _, filename := range []string{"models/d8.tif", "models/sub/not-direct.tif", "models2/other.tif", "models/length.tif"} {
+						destinations = append(destinations, execution.DevelopBoundFileTarget{Target: plugin.FileItemPath(engine.ID, filename), Mode: "fail", EngineVersion: version})
+					}
+					matched, err := service.prepareCreateGrants(ctx, tenantID, who, destinations)
+					if err != nil || len(matched) != 2 || matched[0].RequestID != grant.RequestID || matched[3].RequestID != grant.RequestID {
+						t.Fatal("direct target matching", matched, err)
+					}
+					if ids, err := service.repository.currentCreateGrantIDs(ctx, tenantID, who, matched); err != nil || !ids[grant.RequestID] {
+						t.Fatal("live Grant missing", err)
 					}
 					request := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{primary}}
 					result, err := service.CheckManagerObjectPreview(ctx, session.AccessToken, request)
@@ -339,6 +357,34 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					if dirs, err := service.MyCreateDirectories(ctx, session.AccessToken); err != nil || len(dirs) != 0 {
 						t.Fatal("revoked directory visible", dirs, err)
 					}
+					if ids, err := service.repository.currentCreateGrantIDs(ctx, tenantID, who, matched); err != nil || len(ids) != 0 {
+						t.Fatal("revoked binding remained current", err)
+					}
+					if err := db.Raw("SELECT clock_timestamp()+interval '3 seconds'").Scan(&expiry).Error; err != nil {
+						t.Fatal(err)
+					}
+					command.RequestID = uuid.New()
+					replacement, err := service.CreateIndependentGrant(ctx, command)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ids, err := service.repository.currentCreateGrantIDs(ctx, tenantID, who, matched); err != nil || len(ids) != 0 {
+						t.Fatal("new Grant revived old credential", err)
+					}
+					currentTargets, err := service.prepareCreateGrants(ctx, tenantID, who, destinations)
+					if err != nil || currentTargets[0].RequestID != replacement.RequestID {
+						t.Fatal("new Grant not independently matched", err)
+					}
+					if err := db.Exec("SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz-clock_timestamp())))+0.03)", expiry).Error; err != nil {
+						t.Fatal(err)
+					}
+					if ids, err := service.repository.currentCreateGrantIDs(ctx, tenantID, who, currentTargets); err != nil || len(ids) != 0 {
+						t.Fatal("expired binding remained current", err)
+					}
+					if dirs, err := service.MyCreateDirectories(ctx, session.AccessToken); err != nil || len(dirs) != 0 {
+						t.Fatal("expired directory visible", err)
+					}
+					t.Log("NFS create only: direct children, no metadata or read, independent reissue, revocation and database-clock expiry passed")
 					service.WithNodeIdentityReader(nil)
 				}
 				if kind == "iceberg_rest" {
