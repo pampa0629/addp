@@ -77,6 +77,7 @@ func TestInstalledDevelopTask(t *testing.T) {
 		t.Log("expired admission returned for observation; refreshed admission permitted exactly one claim")
 	})
 	t.Run("dual target worker admission", func(t *testing.T) { checkDualTargetWorkerClaim(t, db) })
+	t.Run("file approval waiting", func(t *testing.T) { runFileApprovalWaiting(t, db) })
 	t.Logf("task %d: tags and query definition read in tenant; catalog upsert observed", task.ID)
 }
 

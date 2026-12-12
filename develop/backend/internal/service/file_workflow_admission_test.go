@@ -186,7 +186,7 @@ func TestPrivateFileAdmissionUsesOriginalScopeAndNeverReadsSources(t *testing.T)
 func TestPrivateFileAdmissionDoesNotObserveExpiredOrCancelledSave(t *testing.T) {
 	for _, scenario := range []string{"expired", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
-			db, repo, item, _, _, _ := privateFilePendingFixture(t, true)
+			db, repo, item, _, issued, _ := privateFilePendingFixture(t, true)
 			executor := NewDevExecutor(nil, execution.NewTaskExecutionRepository(db), nil, nil, nil, NewSQLEngineService(&config.Config{}, nil, nil), nil, nil)
 			service, err := NewExecutionService(executor, repository.NewExecutionRepository(db), repo, "fixture-instance")
 			if err != nil {
@@ -198,14 +198,44 @@ func TestPrivateFileAdmissionDoesNotObserveExpiredOrCancelledSave(t *testing.T) 
 					return nil, fmt.Errorf("must not be called")
 				})
 			}
+			want := execution.ExecutionStatusCancelled
 			switch scenario {
 			case "expired":
-				_ = db.Model(item).Update("authorization_expires_at", time.Now().UTC().Add(-time.Minute)).Error
+				// Historical pending saves may have no persisted admission observation.
+				want = execution.ExecutionStatusFailed
+				issued.Authorization.ExpiresAt = time.Now().UTC().Add(-time.Minute)
+				raw, err := json.Marshal(issued)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Model(&models.FileExecution{}).Where("execution_id = ?", item.ExecutionID).Update("issued_authorization_json", raw).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Model(item).Update("authorization_expires_at", issued.Authorization.ExpiresAt).Error; err != nil {
+					t.Fatal(err)
+				}
 			case "cancelled":
-				_ = db.Model(item).Update("status", "cancelled").Error
+				if err := db.Model(item).Update("status", want).Error; err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := service.RecoverPrivateFiles(t.Context()); err != nil {
 				t.Fatal(err)
+			}
+			var current execution.TaskExecution
+			if err := db.Where("execution_id = ?", item.ExecutionID).Take(&current).Error; err != nil {
+				t.Fatal(err)
+			}
+			if current.Status != want || current.Attempt != 0 || current.StartedAt != nil || current.LeaseToken != nil {
+				t.Fatalf("recovered status %q attempt %d, want %q without an attempt", current.Status, current.Attempt, want)
+			}
+			if scenario == "expired" {
+				details := execution.Observe(&current).ErrorDetails
+				diagnostic, ok := details["diagnostic"].(*execution.FailureDiagnostic)
+				if current.CompletedAt == nil || details["code"] != "develop.workflow.file_authorization_expired" ||
+					!ok || diagnostic.Stage != "authorization" || diagnostic.Reason != "authorization_invalid" {
+					t.Fatal("missing public authorization expiry outcome")
+				}
 			}
 		})
 	}

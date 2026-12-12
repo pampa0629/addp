@@ -226,6 +226,8 @@ GeoJSON 保留原 8 MiB 上限、WGS84 FeatureCollection 内容约束及读取�
 
 Owner 唯一事实接口为 `GET /api/v1/develop/runtime/file-executions/{execution_id}`，只供持 `develop.file_execution.read` 的同 Tenant `addp-system` Service；该权限由前向迁移仅发布给既有 `tenant.system_runtime`，新租户复用原角色初始化，普通用户和其他服务不补权。旧机器凭据按授权版本及 Token Family 失效，System 重新取得当前服务凭据后消费同一接口。返回 Common `DevelopFileExecutionFacts`，含原配置和 Intent 及可缺的原 EA／Scope；不复制公共 execution 生命周期或 lease secret。System 自行读取 common 权威行核状态、真实 claim 和期限。未签发即明确拒绝允许 `admission_state=rejected` 且无 Scope，未知签发不能伪造明确拒绝。私有记录只对本 purpose 关联原 pending 做领取过滤。领取和待观察查询使用所选平台数据库的时钟，按期限字段的存储精度比较有效期。普通非受控工作流及查询不走此协议；上述手动或定时 Orchestrator 受控文件子执行使用同一协议。 pending 准入观察到期后只能用新的 System 观察刷新资格，不能据旧回包领取，刷新也不改变原 EA、预期 attempt 或开始运行后的固定业务预算。已知签发拒绝可原子关闭未开始的原执行；丢失回包、超时或依赖不可用不能被写成明确拒绝。
 
+对已绑定执行授权、含保存目标的手动根文件工作流，Develop 在启动及周期恢复时，按平台数据库时钟检查原执行授权的整体期限。授权已到期且原执行仍为从未领取、无操作事实的 pending 时，在同一事务内将原执行记为 failed、私有准入记为 rejected，记录完成时间、错误码 `develop.workflow.file_authorization_expired` 和既有安全诊断 `authorization / authorization_invalid`。保留原授权、目标、已有准入观察和零次尝试，不补造观察、开始时间或耗时，不重新签发、审批或执行。是否保存过待批观察不影响此判断。仅短期观察过期或依赖暂不可用时，原授权仍有效的执行继续走原准入核验。已领取或终态执行沿原生命周期处理。
+
 NFS 保存目标参数沿现有 `mode=target` 资源绑定。Develop 在保存节点同一选择流程展示 System `my-create-directories` 返回的本人有效目录，凭类型化路径选择直属新文件的父目录。普通 Meta 资源浏览继续按原读取授权，创建候选本身只展示目录身份、名称及期限，不展开目录或返回子项。已有可见目标仍可按原入口选择并申请独立单次批准。前端提交原父 locator 和文件名，候选和界面不参与实际授权裁决。
 
 本人执行详情在原身份、租户成员关系与授权版本核验后，可以投影最近仍有效的 `awaiting_approval` 观察。`file_approval_pending` 含 `approved_count`、按冻结顺序标识的 `pending_targets`（`target_index` 与 `node_id`）及 `approval_deadline`。观察失效、执行已领取或不是原发起人时省略，不返回原凭据、处理人、连接或授权记录。页面继续使用原执行详情刷新。
