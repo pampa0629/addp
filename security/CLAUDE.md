@@ -146,7 +146,7 @@ v31 补查执行来源时，所属回归通过，完整 Runner 因既有栅格�
 
 固定源码 `2b752ee0ed69c4fcfe3a5875735ad3385ac0947b` 的 [Run 41796322974／Job 126461181063](https://github.com/pampa0629/addp/actions/runs/41796322974/job/126461181063) attempt 1 在消费用户请求 PostgreSQL 整引擎扫描时因 System 管理范围核验返回 403。资格撤销、自然到期和其余业务均未执行，缺领域、Online 和浏览器报告。生命周期清理通过、Infra 零残留，业务域清理未进入。
 
-v42 夹具将 basic 初识别交给独立准备用户，消费用户只刷新原七张表内的精确 `item_id`。修正后的冻结副本完整 Runner 和登记 CLI 通过，未在该轮重派 Hosted。资格撤销的旧会话 401／重登，与自然到期的同会话有效、仅资格消失，分别以 Service 专题的断言和后续实跑认定。[Service 首败和修正](../service/docs/testing/查询与要素协议.md#sql-角色资格生命周期隔离断言2026-11-04) · [v42 扫描准备](../scripts/docs/Online数据保护.md#v42扫描准备身份与业务精确刷新) · [后续 v46 实际范围](#v46v10-分组与角色保护-hosted-闭环2026-11-13) · [未覆盖项](../docs/sessions/数据脱敏与保护后续工作专题.md)
+v42 夹具将 basic 初识别交给独立准备用户，消费用户只刷新原七张表内的精确 `item_id`。修正后的冻结副本完整 Runner 和登记 CLI 通过，未在该轮重派 Hosted。资格撤销的旧会话 401／重登，与自然到期的同会话有效、仅资格消失，分别以 Service 专题的断言和后续实跑认定。[Service 首败和修正](../service/docs/testing/查询与要素协议.md#sql-角色资格生命周期隔离断言2026-11-04) · [v42 扫描准备](../scripts/docs/Online数据保护.md#v42扫描准备身份与业务精确刷新) · [后续 v46 实际范围](#v46v10-分组与角色保护-hosted-闭环2026-11-13) · [未覆盖项](../docs/plan/ADDP数据安全与隐私保护体系专题.md#保护能力待办与验收缺口)
 
 ### Graph 投影消费边界
 
@@ -319,77 +319,29 @@ MySQL 新目标首轮在建表时实际返回 1170／42000。源主键为 `varch
 
 按用户确认，默认与角色专用用户导出共同绑定 Transfer `export` 的实际来源和保护投影。Worker 在原生表／同一 PreparedQuery 的准备阶段，以 checkpoint 版本和当前 lease 将精确来源、投影身份／修订／checksum 与有效期写入现有 execution 私有 metadata；无选择的默认导出仍不增加角色或原值授权依赖。Transfer 在相关 upsert／release 的同一事务中不可逆标记旧记录失效，按 100 条分页处理；无关目标不影响文件，重复同修订同内容不误伤，恢复原规则不复活旧文件。Get/Open 每次读取当前模块自己创建的 Transfer execution result 的受控 `export_protection_current`，缺失、失效或自然到期均拒绝；执行成功审计保留，原文件仍沿既有暂存清理。旧执行没有记录时须重新导出，不设兼容放行。角色资格／选项原有精确原因继续优先保留，其他保护失效统一409/`export_protection_changed`及中英文重新导出提示，保留 `no-store`。Manager／Develop 的默认与角色下载统一使用已有认证 Blob 客户端，交付阶段拒绝显示错误，不保存成文件；不修改普通源文件、瓦片或栅格下载。
 
-真实 PostgreSQL 首次暴露既有同修订投影按字符串比较的问题：JSONB 规范化键顺序及空白导致内容相同被误报修订冲突。已复用 Common 严格 JSON 解码按完整对象内容比较，保留精确数字及未知字段，拒绝重复键／不同内容，未放宽修订裁决。首次失败日志 `/tmp/p145-export-version-transfer-postgres.log`；旧 cached-success 路径的反向回归确实失败，日志 `/tmp/p145-export-version-common-red.log`。首份 HTTP 对象夹具曾缺 Last-Modified，补齐协议后验证，不将夹具失败记作产品保护失效。
-
-实际验证：`make test-go`（JSONB修正后的全仓 Go T1）通过，后续 Transfer 内部及清理断言扩展由 `make test-module MODULE=transfer GO_ONLY=1` 再次通过；`make test-common-postgres COMMON_POSTGRES_TEST_ARGS="--test projection-store"` 的真实投影存储组及完整 `make test-transfer-postgres` 通过且无跳过，新增 TestIntegrationPostgresExportArtifactProtection 覆盖未纳管后纳管、无关表、同修订幂等、同事务回滚、规则更新／release 后不可复活、自然到期、重新加载、原生／PreparedQuery 两条真实准备钩子及101个文件跨批失效，回滚核对所有夹具 execution 与临时 schema 零残留。该组不是完整 Common PostgreSQL 引擎门禁，不记为实际用户 T4。
-
-`make test-common-frontend` 284项、`make test-develop-frontend` 110项受控浏览器及构建、`make test-manager-frontend` 387项组件／单元与281项受控浏览器及构建通过。新增 Develop 默认方式的中英文 status／file 409场景确认有明确提示且无文件下载。Swagger 用当前已提交基线加本会话源文件在临时副本走标准生成，隔离其他会话未提交字段变化；94／60／38条 Manager／Develop／Transfer 路由覆盖通过，顺带同步基线已有注解的生成差异，无对应产品行为变更。已有模块／前端标准入口和 Go CI 自动发现本次文件；Transfer PostgreSQL 标准入口同次登记新增用例，无新 workflow 或验收 suite。
-
-本轮不启停服务、不更改实际角色／原值／源授权，不派发、轮询或定时跟进CI。恢复 Docker 后完成上述 T2；新构建实际 HTTP CSV 与旧文件拒绝仍待用户重启全部模块后验收，隔离 Hosted 由专门CI会话跟进，均未计为通过。Excel 实际行155/B空（动态脱敏与静态加密执行总述）、156/B155（动态脱敏实时生效）父项仍为部分实现，由p0统一维护。日志：`/tmp/p145-export-version-go-jsonb-final.log`、`/tmp/p145-export-version-common-projection-postgres-green.log`、`/tmp/p145-export-version-transfer-postgres-final.log`、`/tmp/p145-export-version-transfer-delivery-final.log`、`/tmp/p145-export-version-common-frontend.log`、`/tmp/p145-export-version-develop-frontend.log`、`/tmp/p145-export-version-manager-frontend.log`。
-
-
-2026-10-27 补充收口：4c新增ExportSession私有保护记录触及Ontology已捕获的Transfer service整文件来源，但漏同步平台来源审查，专门CI会话报回漂移。已在本地用 `make test-platform-review` 强制非缓存复现，按平台定义规范逐项复核：CreateTask停止态创建语义/权限/效果不变，新增初始化仅在已验证模块来源的CreateAdHocExecution中，运行和再次交付继续未建模。平台修订34→35，只更新service真实提交4c及摘要/用途，保留所有来源、覆盖和绑定；定义其余字段逐项相同。非缓存来源门禁、Ontology/Transfer Go T1均通过，未扩展业务规则、IAM或发布内核；不将此前通过记录冒充该门禁已通过，不将本次本地结果记为CI恢复或新构建实际CSV通过。详见 ontology/CLAUDE.md 和 `/tmp/p145-export-platform-review-audit.json`；CI及待重启后的实际CSV边界保持。
-
-
-2026-10-28 修后 CI 回传归档：专门 CI 会话已核实真实 Job 终态，本会话仅复核其保存的 Job 元数据与原始日志，未联网查询、重跑或触发 CI。修复提交 `79fa05e7b9907b0ad978ce8716ac050b56314a80` 的 [Go workspace Job 122248960679](https://github.com/pampa0629/addp/actions/runs/40521342460/job/122248960679) 实际执行 `Run all tracked Go module tests` 并成功，原始日志含 `ontology/internal/platform 0.676s` 通过；包含该修复的后继 `7ebf98370ebc965e09cb5744983dbf8ee7fbbbce` 的 [Platform consistency Job 122257071998](https://github.com/pampa0629/addp/actions/runs/40523616999/job/122257071998) 实际执行 `Run platform consistency gate` 并成功，同包 `0.176s` 通过。独立核对两份日志 SHA-256 与专门会话审计一致、Job/run/head SHA/attempt 精确匹配、成功步骤实际完成非跳过，并验证修复提交是后继来源的祖先。因此本次4c引起的来源漂移已有修后实际 CI 恢复证据；旧失败记录保留，不推广为当前或未来 HEAD 的全部 CI 通过。
-
-证据：`/tmp/addp-ci-20261027-160029/Transfer_79fa_review_source_actual_CI_recovery_audit.json` 与对应 `job-122248960679.log`、`job-122257071998.log`；本会话独立复核 `/tmp/p145-export-source-ci-return-independent-audit.json`。此归档仅补来源审查门禁恢复，不能替代新构建的实际 CSV、旧文件拒绝与重新导出恢复验收，也不证明修订35已在运行环境激活。用户已确认重启且四个相关 Backend 曾核对包含4c；当前尚未收到已有 `/tmp/p145-run-export-protection-acceptance.sh --temporary-protection-cycle` 的运行报告，CSV验收保持未验证。本轮仅文档归档，复用已完成测试，不重复产品门禁，不新增任务、调度、配置或权限，不操作本地服务。
-
+PG 首次暴露 JSONB 同修订按字符串比较误判，新增私有记录又触发 Transfer 冻结来源漂移。核对停止态创建权限与效果未变后前向修订来源。`79fa05e7b9907b0ad978ce8716ac050b56314a80` 的 [Go workspace](https://github.com/pampa0629/addp/actions/runs/40521342460/job/122248960679) 与 Platform Job `122257071998` 实跑通过。[首次失败及复验](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L320-L338)
 
 ### 默认导出保护变更的本地实际 CSV 收口（2026-10-28）
 
-用户重启后，沿 Gateway 正式登录 outdoor-develop（User33、Tenant1）及 addp-owner（User31、Tenant1，完成现有 TOTP），对既有 MySQL `business.security_persons_acceptance_20261015` 完成默认 Manager 原生表全量导出与 Develop 同一直接字段 SQL（LIMIT5）导出的三阶段实际 HTTP 验收。四个相关 Backend 的 ready 响应均记录构建 `13b34fb5f22e28f932ae633d7780ebdd615f2b6d`，包含产品修复 `4c9e1e53ee1e895c398dd0e0aaa46de54d832422`；不据此推断 Worker 的独立构建 SHA 或本体修订35已激活。
+<a id="默认导出失效矩阵接入隔离套件2026-10-28"></a>
 
-42项请求与42个唯一 request ID逐项关联对应 Owner 的运行日志路由／状态，实际生成6份CSV：每阶段 Manager2188行、Develop5行，独立复核CSV字节摘要、列序、唯一行标识、非保护字段及保护结果。默认／恢复阶段Manager均为863个掩码值和1325个空单元格，Develop为1个掩码值和4个空单元格；临时全遮盖阶段Manager1121个非空值均只含星号、1067个为空，Develop仍1个全遮盖和4个空单元格。全遮盖与默认参数不同，不要求两阶段非空数量相同；恢复默认的两份CSV摘要与各自初始文件完全一致。
+隔离套件按会话、动作、语言和请求 UUID 区分 42 个边界，轮询逐次检查 `no-store`，恢复按记录值比较，不依赖物理行序。只变更本轮 Assessment 的 Transfer/export 绑定，不接管他人覆盖。写入结果不明时只回读，核准原因和版本后仅撤销本轮覆盖。响应头仅留 Content-Type、Content-Disposition 和 X-Request-ID，禁止采集 Cookie 或 Token。
 
-精确既有 Transfer/export 覆盖策略临时 active 后，两个初始会话的状态／文件在中英文下均409/`export_protection_changed`；覆盖恢复 revoked 后，初始与全遮盖四个旧会话仍全部拒绝，合计24次真实拒绝，响应保持 `no-store`、明确重新导出建议且无文件附件。重新导出两份默认CSV成功。独立只读核对6条真实Transfer执行均success、读取数等于写入数、精确DataItem与三阶段保护版本绑定；前四条私有记录不可逆invalidated，恢复后的两条有效。执行成功历史保持，未用下载拒绝改写原成功审计。Owner日志使用路由模板，精确会话对应由冻结的脚本循环、会话／execution绑定及私有保护记录共同核对，不声称日志展示了原始会话路径参数。
-
-策略由原revoked/version6经active/version7恢复revoked/version8，两条新修订均为User31的本次唯一验收原因；保留策略修订、执行与导出会话审计，文件沿既有暂存生命周期保留，不声称零残留或追回用户已下载副本。两份临时登录均正常logout204。未修改角色、源授权、原值授权或源表数据，未自行操作服务生命周期或跟进CI。
-
-前两次临时脚本失败均保留：首次遗漏管理员既有MFA步骤，在登录阶段退出；第二次Manager请求漏带已有Meta item_id，未取得字段快照而在保护准备阶段fail-closed，未写出CSV。已按现有认证契约补齐MFA／上下文响应解析，Manager来源与正常UI及既有成功脚本一致携带item_id44573，未放宽保护校验或改变产品代码。临时脚本11项回归及语法检查通过。独立审计初次因两批旧文件复用检查名称而拒绝，后按冻结顺序、42个唯一请求与实际Owner日志逐项校验，仍严格要求24拒绝／6物理CSV／6执行及恢复事实；未修改原始运行报告。
-
-证据：`/tmp/p145-export-protection-http-20261027/acceptance-report.json`、同目录`independent-runtime-audit.json`、`request-endpoint-evidence.json`及6份CSV；独立命令`python3 /tmp/p145-export-protection-independent-audit.py`退出0。失败材料及脚本修正证据为`/tmp/p145-export-protection-http-20261027-failed-login/`、`/tmp/p145-export-protection-http-20261027-failed-missing-source-snapshot/`、`/tmp/p145-export-protection-login-fix-audit.json`、`/tmp/p145-export-protection-source-fix-audit.json`。本轮新增的是限定默认出口的本地真实HTTP证据，不计为浏览器实际验收或隔离Hosted通过，也不替代角色专用文件、其他引擎／格式、自然到期、全量Service续页或在途并发撤销验证。相关投影在Owner同步生效前仍有既有窗口。清单实际行155/B空总述、156/B155动态脱敏实时生效继续部分实现；优先将本轮同一矩阵纳入既有隔离套件，CI由专门会话跟进，静态透明加密及通用SQL等既有缺口保留。
-
-
-### 默认导出失效矩阵接入隔离套件（2026-10-28）
-
-既有`security-mysql-owner-protection`领域契约升级v33，浏览器v9不变。复用合成银行卡五行表、现有普通治理账号、既有Meta Locator和Transfer/export覆盖策略，新增`default_export_protection`：Manager原生表与同一Develop直接查询快照各做默认／全遮盖／恢复默认三次真实导出；6份CSV在保护及相邻字段／Unicode／空值断言后保存于已有artifact目录，逐次复核实际Transfer UUID、trigger_by、五行读写和非任务定义来源。两个初始会话在规则更新后、全部四个旧会话在恢复默认后分别校验中英文status/file精确409/export_protection_changed、无结果／附件及重新导出建议，共24拒绝，最终42个边界使用会话／动作／语言和独立请求UUID作为身份；轮询另外逐次校验no-store。新文件恢复按记录值比较，不依赖原生表未声明的物理行序。
-
-临时策略只在自己的Assessment和Transfer/export绑定下用当前版本变更。已有活动覆盖或并发他人变更时不接管；中断及PUT／POST／DELETE结果不确定时只读回、核对本次唯一原因和版本后撤销本次覆盖，不重试写操作，不覆盖他人事实。身份、基线和原查询快照保持。保留6会话／执行、策略审计及CSV，沿既有隔离Infra最终销毁；不新增权限、账号、授权、部署、清理接口或T4入口，保留原有各出口及物理清理边界。公共测试HTTP客户端仅增加Content-Type、Content-Disposition和X-Request-ID的保存及两种验收语言，禁止收集Cookie／Token；产品API及Swagger不变。
-
-验证：`make test-security-online-runner`退出0，含38／58／31／293项Python回归、System合成身份Go门禁和CI登记检查；新增6个领域测试覆盖完整6CSV／24拒绝、全部42边界分别缺失／public／矛盾缓存头（126个反例）、错误原因／原值或默认值误替代／发起人或读写数错误／旧文件复活、缺Meta标识、现有活动策略拒绝、首次创建／未知写结果恢复、中断恢复及并发清理拒绝。HTTP客户端的成功JSON／CSV／错误响应验证安全头保留、Cookie不留存及未知语言在发请求前拒绝。定向反例通过不计作真实HTTP；日志`/tmp/p145-default-export-runner-targeted.log`与`/tmp/p145-default-export-runner-full.log`。现有Make入口与固定Hosted suite自动发现本次变更，CI注册及其删除反例同步为v33，无新增workflow。此前Persons的本地42项实际验收保持有效；新增v33真实隔离Hosted尚未运行，由专门CI会话跟进，不自行触发、轮询或设置定时。清单155/B空和156/B155仍部分实现。
+本机经 Gateway 验证 Manager 2188 行、Develop 5 行，默认、全遮盖、恢复各两份 CSV。恢复后摘要与初始一致。四个旧会话不可逆失效，24 次拒绝均为 409／`export_protection_changed`，无附件、`no-store`。策略恢复 revoked，注销两次，保留修订、执行审计与暂存文件。早期脚本受 MFA 及准备条件阻断，不能据此认定产品失败。[本机对照及套件接入](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L341-L361) · [独立 Hosted 结果](#v44-完整-hosted-验收与清理闭环2026-11-08)
 
 ### 保护算法摘要与已有资源定位（2026-10-28）
 
-针对 MongoDB Engine11 `Outdoor.Persons / userInfo.phone` 的界面疑问，只读核对当前未退出纳管记录、Assessment、Manager/preview 字段 Policy 与已安装投影：字段覆盖为 `addp.mask.sm3/v1`，Policy 修订3、Manager 投影修订7；默认基线仍是前3后4掩码。未读取源手机号，也未调整任何规则、原值授权或源授权。原界面只展示通用“脱敏”，且 Manager 强制携带 `action=enroll`，因此难以查到已有具体算法。
-
-本次先补充正式规范10.5，再修正唯一前端路径：配置摘要复用现有算法、参数和异常值说明；Finding 出口摘要消费后端已返回的规则算法，独立保留同步状态，缺少算法显示信息不可用，不在前端重算有效保护。Manager 的“查看/配置”沿标准 locator 打开现有 Security 页面。Security 用当前用户读取的 Meta item 指纹及既有 current/engine 分页精确定位未退出记录，刷新目标后复用已有详情会话；只有完整查找确认不存在且具备创建权限才打开既有纳管窗口。错误、重复身份、不完整分页、释放后变更和失效异步请求不解释为未纳管。入口采用既有 enrollment.read 与 Meta 目录读取约束，无需创建权限。没有新增 API、权限、保护决策或兼容 query；Swagger 无变更。
-
-T1/T3/构建验证：`make test-security-frontend` 退出0，260项单元、37项受控浏览器和构建通过，含默认参数／显式SM3／实际出口算法独立展示、中英文只读详情导航及无 Security 写请求；单元覆盖跨页目标、完整不存在、403／协议与身份异常、重复／释放记录、路由切换及销毁。`make test-manager-frontend` 退出0，391项单元、291项受控浏览器和构建通过；另通过既有标准脚本 `cd manager/frontend && node ../../scripts/test/frontend-browser-gate.mjs e2e/security-protection-navigation.spec.js` 验证新增3项 Manager 入口，覆盖只读可查看、仅创建／无读取权限不显示入口、精确 locator 且无 action、无 Security 写入。新用例由既有 testDir 自动发现，无需新增 Make／CI 登记。日志 `/tmp/p145-protection-clarity-security.log`、`/tmp/p145-protection-clarity-manager.log`、`/tmp/p145-protection-clarity-manager-navigation.log`；文档相对链接及限定路径 `git diff --check` 通过。
-
-本轮为前端修复，无需后端重启；未把受控浏览器计作个人环境的真实输出或 Hosted T4。未触发／跟踪 CI，仍由专门会话负责。后续待办记录于 `docs/sessions/数据脱敏与保护后续工作专题.md`，优先建议讨论 Service SQL 单表直接字段与别名的角色方式切片；不扩大源授权、栅格或静态加密范围。
-
+按当前用户可读的 Meta 指纹在已有资源中精确定位。只在完整查找确认不存在且具备创建权限时打开纳管窗口。重复身份、不完整结果或读取失败均不能推断不存在。配置参数、后端生效算法和同步状态分开展示，缺失标为不可用。[原问题及受控验证](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L364-L372)
 
 ### 字段保护方式分层展示（2026-11-02）
 
-针对默认掩码与 Manager 专用 SM3 被拼接成长句的问题，按正式规范10.5整理唯一展示路径：Finding 卡片首先显示后端返回的当前各出口算法及独立同步状态，再展示识别／治理依据；默认方式和每个出口的已配置字段专用方式分别成行，参数及异常值处理通过原生 details 展开。配置存在不等同于投影采用，前端不重算基线与Policy裁决；配置读取权限不足时明确提示，仍如实展示可读的出口事实。自动发现与人工指定字段共用 `EnrollmentProtectionConfiguration.vue`，删除两处旧长句渲染及只为该渲染保留的模型字段，保留策略编辑／恢复对话框所需的既有摘要。没有新增API、权限、算法或授权，Swagger不变，不需后端重启。
+默认及字段专用方式分行，参数可展开。无配置读取权仍按权限展示可读出口事实。自动与人工识别共用 `EnrollmentProtectionConfiguration.vue`，前端不重算保护裁决。
 
-验证：`make test-security-frontend`退出0，262项T1单元、37项T3受控浏览器及生产构建通过。新增／加强配置与实际出口算法不同、不可读取专用配置、基线缺失、人工评估不捏造出口事实、两个消费组件唯一复用及当前规则优先的断言。中英文、深／浅主题、四个出口（Manager SM3，其余前后掩码）、参数初始折叠／展开及480px窄窗口无横向溢出经浏览器验证，四张合成夹具截图已目视核对；无Security写请求。初始新增结构模型测试实际失败，旧三栏／长句架构断言按获批新布局修订后通过；截图检查发现旧合成Finding未带正式评估说明，补齐夹具事实后完整复验，不改变产品保护行为。标准Make入口与现有testDir自动发现覆盖，无新增CI编排。日志 `/tmp/p145-protection-layout-{red,green}.log`，截图 `/tmp/p145-protection-layout-visual/`。限定路径diff及文档链接检查通过。仅T1/T3及构建，不计个人环境实源或Hosted T4；CI仍由专门会话跟进。
+剖析写前与读后按完整源结构幂等移除敏感字段及父级容器统计，复核投影与源授权。拒绝预览时拒绝剖析，失败清旧进度，重试仅读取。Meta #44720 的 Chrome 实测重复读取同一次执行仅见三个非敏感字段，未新建执行。[受控页面与本机范围](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L375-L384)
 
-
-2026-11-02，修复 Manager 受保护剖析结果二次读取误拒绝。`ProtectProfile` 统一接收完整源字段快照，严格校验组件路径、类型和结构指纹后执行幂等统计移除，写前及读后共用该执行器；不要求已移除的敏感统计重新出现。保留当前投影及源授权检查，不恢复原值或旧采样路径。读取失败后不继续显示旧执行进度，重试只读取结果。Security 的 Manager 配置入口改称“数据预览与剖析”，说明预览脱敏／移除时隐藏敏感及父级容器统计，预览拒绝时拒绝剖析；不新增独立策略、算法或授权。
-
-本轮验证：`make test-manager-backend` 通过；`make test-manager-postgres` 33 项真实 PostgreSQL 检查通过，新增保护前处理→持久化→解码→重复保护及结构漂移拒绝检查；`make test-manager-frontend` 405 单元、321 独立浏览器及构建通过；`make test-security-frontend` 262 单元、37 独立浏览器及构建通过。首次回归先重现旧缺陷；接口签名遗漏调用和新浏览器夹具缺少表类型事实已修正并通过最终完整门禁，不把初次失败记为通过。标准入口与 CI 自动发现已覆盖新增测试，无新增登记路线。
-
-用户重启 Manager 后，Chrome 实际读取 PostgreSQL engine #2 / `outdoor.p145_native_default_20261024` / Meta #44720 的成功执行 `2043d7b3-167b-4956-ac1f-ddde49102e5a`：HTTP 200、字段数 3，仅 `_id`、`nick_name`、`gender`；样本 2,000、扫描 2,188，观察记录不指向 `phone`。切换预览／剖析后同一执行再次 HTTP 200，无新建执行响应。限定本地证据 `/tmp/p145-pg-profile-fixed-20261102/read-proof.json`、`repeat-proof.json`、`profile-result.jpg` 与日志 `/tmp/p145-profile-{backend-final,postgres-final,manager-frontend-final,security-frontend-final}.log`。原纳管记录 `03a9a977-7c55-4149-8573-b1023f92a3fa` 保持长期保护，本轮未更改任何源／原值授权或源数据。实际配置页刷新被浏览器文档响应暂停阻断，新配置说明只有独立浏览器证据，未声称个人 Chrome 配置页通过；未运行新增 Hosted，CI 继续由专门会话跟进。剩余优先项为未支持剖析来源的能力提示与具体错误分类。
 ### Transfer PostgreSQL 两表 JOIN 脱敏落盘（2026-11-06）
 
-在固定提交 `c5ce9c1fed61e70946a8d35d556f91fcde00f32a` 的隔离检出中，以 `make test-transfer-postgres` 在本地 `addp_test` 验证 Transfer 规划器、保护 Gate、原生 PostgreSQL 读写，20 个主测试和定向子测试通过，零跳过。两条记录按原值排序和分页选出，目标列分别落盘掩码与固定替换，两列保留各自字段来源。计算右侧受保护字段时，准备阶段拒绝，已有表的 OID 和记录保持，新目标未创建。专用 schema 已清理。报告位于 `/tmp/p145-transfer-join.zsGYYA/verification.json`。
-
-在固定提交 `df3efe83ec32bbc2c38eea96863b0704cf477cd5` 补验真实 Transfer HTTP 路由、bounded Worker 首次领取、执行详情与事件。正常执行读写各两行，两次敏感计算均返回 `preparation / protection_computed_output_unsupported`，读写均为零，物理结果与前轮一致。任务、执行和事件记录已回滚，专用 schema 已清理。使用 System 身份与引擎事实夹具，经同一 PostgreSQL 门禁的定向运行通过四个主测试，零跳过。此前全量门禁在 continuous 仓储检查失败，首次定向还遇到 PostgreSQL 恢复和测试夹具编译问题。最终报告保留各轮日志与三个执行 UUID，位于 `/tmp/p145-transfer-worker-join.RRZjuA/verification.json`。
-
-提交 `9c0d82b51448138578e7a1cdecb80580c1d45fcb` 将三种场景纳入既有 Security Hosted 领域报告 v43。最终领域 190 项、登记 149 项通过。聚合入口的指标夹具清理测试超过 20 秒，保留失败记录。真实 Hosted 待专门 CI 会话回传。独立审核脚本以一组模拟产物与八个反例检查 SHA、运行步骤、UUID、拒绝计数和清理，位于 `/tmp/p145-v43-transfer-join-audit.py`。[Hosted 验收约定](../scripts/docs/Online数据保护.md#transfer-postgresql-两表查询脱敏落盘)
-
+PG T2 `c5ce9c1fe` 验证按原值选行后分别落盘掩码与固定值。敏感计算拒绝时旧表不变、新表不存在。`df3efe83e` 补验 HTTP、Worker 领取和事件，正向读写各两行，反例均在准备期以 `protection_computed_output_unsupported` 零读写退出。记录回滚、专用 schema 已清。v43 登记通过，聚合门禁曾因指标清理超时失败。[固定版本和层级](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L387-L393)
 
 ### v44 完整 Hosted 验收与清理闭环（2026-11-08）
 
@@ -403,30 +355,15 @@ T1/T3/构建验证：`make test-security-frontend` 退出0，260项单元、37�
 <a id="hosted-三项精确读取权临时前提2026-11-07"></a>
 <a id="v44-六项许可实测与未就绪探针扫描前提2026-11-07"></a>
 
-**来源许可。** 独立准备账号为消费账号签发三目标各自的 `metadata_read` 与 `read`。精确目标、六个请求 UUID 及先撤 `read` 再撤 `metadata_read` 的验证顺序见[精确许可准备与清理](../scripts/docs/Online数据保护.md#hosted-精确许可准备与清理)。本轮字段检索使用临时 `read`。仅凭 `metadata_read` 检索字段名的修复 `20d03f724` 已有 Manager T1、PG＋Meilisearch T2 和 Linux CI 记录，真实跨服务及浏览器待验。
-
-**前置失败。** 三轮均 Infra 零残留。前两轮领域与页面未执行，第三轮无领域与页面报告。
-
-- `0af01095941be47c97d2d0383bcb69b23781fd68` · [Job 128248930706](https://github.com/pampa0629/addp/actions/runs/42322135716/job/128248930706)。MongoDB 已扫描入库，消费账号缺元数据许可，未取得唯一 `Outdoor.Persons`。生命周期清理通过。
-- `5bcac0793dd85d505c436f2d6e1aa4f95991da80` · [Job 128387317730](https://github.com/pampa0629/addp/actions/runs/42367089598/job/128387317730)。仅 `metadata_read` 时字段检索受阻，三项许可已撤销。
-- `b4779ba443c42e423240132c332ccb08cbb8fd23` · [Job 128422248189](https://github.com/pampa0629/addp/actions/runs/42378933245/job/128422248189)。未就绪探针在 deep 刷新前纳管，缺预期发现身份，六项许可已撤销。
-
 <a id="v44-develop-查询几何契约夹具修正2026-11-08"></a>
 <a id="v44-sql角色服务空参数数组修正2026-11-08"></a>
-<a id="v44-精确3afbae复验总超时2026-11-08预算方案待确认"></a>
-<a id="v44-预算与安全阶段诊断2026-11-08"></a>
 <a id="v44-业务报告与清理令牌到期2026-11-08"></a>
+<a id="v44-精确3afbae复验总超时2026-11-08预算方案待确认"></a>
 <a id="v44-重启构建身份与-swagger-工具版本2026-11-08"></a>
+<a id="v44-预算与安全阶段诊断2026-11-08"></a>
 
-**业务与清理失败。** 五轮均 Infra 零残留，除清理 401 外，均正式撤销六项许可。总预算由 20 分钟调整为 40 分钟，仅隔离夹具使用 4 小时会话，角色资格 90 秒到期仍单独核验。
+独立准备账号为三目标分别签发元数据和读取许可。早期无法定位目标，单有元数据权不能支持字段检索。后续又遇几何契约、空数组、超时、重启构建及清理令牌到期，清理 401 的尝试不能以 Infra 零残留认定业务清理完成。[前置与业务失败、各轮 Job](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L406-L429)
 
-- `82f9af3592bb994fc933810984fb736c3776a0c9` · [Job 128454804932](https://github.com/pampa0629/addp/actions/runs/42389802508/job/128454804932)。Develop 二维 Point 夹具不识别 `{wkt, srid}`，缺原始响应及最终领域／页面报告。
-- `3f34efd2da97ef172a6ded15037bae246c83c1df` · [Job 128525779027](https://github.com/pampa0629/addp/actions/runs/42413276305/job/128525779027)。无参 SQL 服务断言失败，修复与回归定位为 DTO 空参数序列化成 `null`，缺原管理响应。
-- `3afbae0ec2921e237ee711b62d3d909a417504fc` · [Job 128584861739](https://github.com/pampa0629/addp/actions/runs/42432701298/job/128584861739)。`online_scenario_timeout`，无领域报告及浏览器截图。
-- `8a7d36a28283401962f685da102e49734a04e2b4` · [Job 128603163154](https://github.com/pampa0629/addp/actions/runs/42438722028/job/128603163154)。领域与页面通过，清理因会话到期返回 401，缺正式撤销回执，整体失败。
-- `839a4d6c0178fbb02d7c2620ff06ec815b337a0c` · [Job 128628787628](https://github.com/pampa0629/addp/actions/runs/42447289580/job/128628787628)。旧 Swagger 生成器改变 Manager 构建输入，同构建重启断言失败，领域与页面未完成。
-
-[整理前的完整记录](https://github.com/pampa0629/addp/blob/f99ee03a999e6818fd9378beb7f5a6fd867adbb9/security/CLAUDE.md#L701)。
 
 ### Service 具体保护原因的解释接入（2026-11-08）
 
@@ -462,62 +399,29 @@ T1/T3/构建验证：`make test-security-frontend` 退出0，260项单元、37�
 <a id="v10-第三轮浏览器语言头失败2026-11-09"></a>
 <a id="v10-语言头修复后的-hosted-构建中断2026-11-10"></a>
 
-**前序 Hosted 失败。** 四轮均 Infra 零残留。
-
-| 固定源码及实际 Job | 首败、未执行范围与撤销结果 |
-| --- | --- |
-| `6efcd87d366b2e41b299ac4af14a94a84caae25d` · [128787376318](https://github.com/pampa0629/addp/actions/runs/42498980263/job/128787376318) | Manager 续查探针页大小 100 返回 400，领域及页面未执行。[检索续查修复](../service/docs/testing/查询与要素协议.md#v10-首轮准备失败与检索续查消费者修正2026-11-09) |
-| `f0792f6f1b8255b5b9457428495b9c7c525f970f` · [128808727268](https://github.com/pampa0629/addp/actions/runs/42506020215/job/128808727268) | 来源观察缺 nonce 和预期标记，返回 400，业务及页面未执行。三项 `metadata_read` 撤销后最终观察仍失败，六项闭环未证明。 |
-| `4e16bd556bc5c5b67076a56732d653cac013458b` · [128943253399](https://github.com/pampa0629/addp/actions/runs/42550010623/job/128943253399) | 英文请求实际为 `en-US`，预期 `en`。到期拒绝与恢复未执行，六项许可已撤销。 |
-| `d02a26ef51138ce698617d1cd254b9b96aff2f2d` · [129667620475](https://github.com/pampa0629/addp/actions/runs/42767590544/job/129667620475) | 前四阶段通过，第五阶段重启时，`temporal` 缺 Swagger 同步导致 Manager 构建身份变化。无最终报告，0／23 图，六项许可已撤销。 |
-
-**准备修复的 CI。** 续查修订 `0792d77993dd8015f4a3611416955768fd69846b` 的 [Platform 128796860668](https://github.com/pampa0629/addp/actions/runs/42502098196/job/128796860668) 与 [Console 128796860653](https://github.com/pampa0629/addp/actions/runs/42502098196/job/128796860653) 通过。来源观察修订 `7c92e7c84b28c581edd5dea3230e2da20adf5ea9` 的 [Platform 128815197630](https://github.com/pampa0629/addp/actions/runs/42508155900/job/128815197630) 通过。Console 为受控页面。
-
-[整理前的完整记录](https://github.com/pampa0629/addp/blob/f99ee03a999e6818fd9378beb7f5a6fd867adbb9/security/CLAUDE.md#L878)。
+前四轮分别受检索续查、源许可观察、浏览器语言头和构建中断阻断。Infra 均零残留，未进入的页面不算通过。[各轮固定版本、Job 和撤销结果](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L465-L477)
 
 ### PostgreSQL 单表分组输出重写（2026-11-11）
 
 按已确认的下一步扩展原生 PostgreSQL 同一 PreparedQuery 的输出重写。支持单表、直接列分组或分组序号、直接列／显式别名输出及显式别名 count(*)。改写前将分组序号固定为原字段，继续原有排序别名和序号解析，避免输出替换后重新分组或排序。两个源值脱敏后相同仍保留独立分组及各自计数。普通掩码、固定值替换和移除复用现有变换器和交付处理，ReadSet、函数可信性和输出血缘继续走既有路径。与源字段不同名的输出别名分组、HAVING、分组集合、JOIN、DISTINCT、窗口及其他聚合仍在原拒绝边界内。
 
-先补实现规范和红色回归，再修改现有重写器。新增 T1 覆盖三种分组引用与拒绝路径。真实 PostgreSQL T2 覆盖三种分组引用×三算法×三种排序×Execute／分批读取，共54次读取对照原查询再按共享规则保护的结果，核对计数、行序、分页、重复组、Unicode、短值及NULL。新用例名 TestIntegrationResolvePostgresQueryOutputRewriteGrouped 命中既有 Common PostgreSQL 门禁，无新标准入口或 workflow。
-
-验证已实际通过：make test-module MODULE=common GO_ONLY=1；make test-common-postgres 完整标准门禁。通过前两个完整尝试在 KML 连接校验失败，首轮缺 host，第二轮还缺明确 database／sslmode。最终显式使用经 infra/status.sh 核实的 localhost:25432、addp_test 及 disable 后全门禁退出0，无跳过。未修改 KML 或基础设施。最初测试准备将 Args 写成 Parameters 的编译错误及修正记录保留。无本地服务重启、实际出口HTTP／浏览器或新增 Hosted 证据。
-
-证据 /tmp/p145-grouping-{red,unit,common,module,pg-full,pg-final,pg-complete}.log，输入摘要 /tmp/p145-grouping-tested-inputs.json。其中pg-complete为最终全门禁，pg-full和pg-final为原失败。下一步加载Common新构建后，核对Develop实际分组查询、默认历史预览和导出，继而按具体出口补覆盖。静态加密与透明解密仍待前置讨论。
+[重写反例及模块门禁](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L482-L487)与下列本机结果、[v46 Hosted](#v46v10-分组与角色保护-hosted-闭环2026-11-13)分别认定。
 
 ### PostgreSQL 分组查询本地 Develop／导出验收（2026-11-11）
 
-用户重启后，通过 Gateway 的正式登录核对普通 outdoor开发者 #33／Tenant #1，使用已有 PostgreSQL engine #2、Meta #44720、outdoor.p145_native_default_20261024。三种 GROUP BY 写法 p.phone、phone、1 分别产生成功执行 6df22569-48c4-43e3-889d-1489cba5dc81、f0c3e098-ddcf-446d-90f6-c4a62cd0d494、f21eb225-70a1-47ad-aa1d-e3d2e59e3bb1。每条返回五组 contact／n，按源字段排序后取五组。实时结果与历史相同，重复读取历史不变，三种写法的行序及计数相同。
-
-Develop 导出会话 #19 经独立 Transfer 执行 94347359-7a39-4359-9b66-cf26b6bed48a 成功生成 CSV。保留的实际文件逐字节 SHA256 为 96a4d551238f13f41aa50fb0f96c6fc7a8c4ebd08cff2de38dc57cf707f64471。独立解析五行、两列，手机号保留前3／后4，中间按长度遮盖，长度依次10、11、11、11、11，计数均1；根据实际CSV重算的行摘要与三条执行报告全部一致。脚本实际断言创建／下载 no-store 和注销成功，保留报告的 logged_out=true、rejections=[]。原始HTTP响应未留存，不能把报告内的实时／历史及响应头断言称为独立原始报文审计。
-
-前两次本地失败保留。p5dviirx 报告停在额外 Manager 预览403，无查询或导出；此多余前置已移除，具体403原因未归档。mf68n8t8 的第一条执行成功，但临时脚本错误要求固定四个星号；开发者只读诊断核对精确Meta身份及已安装的保留前3／后4规则，第一行长度10、含三个星号，五行均符合实际规则。脚本修正为长度保留，变量长度红绿回归、原值／过量保留拒绝、正式Develop拒绝保留及注销检查通过。开发者存储诊断不代替当前用户HTTP验收。
-
-原件 /var/folders/r1/l7b49c757dz02zftf_l9vl9r0000gn/T/p145-grouping-local-cjagmlmn/，独立脚本及结果 /tmp/p145-grouping-independent/。本地表是此前脱敏Transfer的产物，因此本轮证明普通用户业务出口的分组可用及历史／导出一致性；原值分组、掩码碰撞及三算法的变换等价性仍取此前真实PostgreSQL T2。无个人浏览器或新增Hosted通过，无策略、角色或授权写入。下一步按原SQL范围核对Service查询服务的发布与实际输出，其他聚合和HAVING仍在已记录边界内。
+普通用户通过 Gateway 实测限定列名、裸列和序号三种分组及 Transfer 导出。保留额外预览 403 等[前两次失败及完成范围](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L490-L497)。
 
 ### PostgreSQL 分组 SQL 本地 Service 发布与分页验收（2026-11-11）
 
-普通 outdoor开发者 #33／Tenant #1 通过正式Gateway登录完成限定HTTP验收。沿用PG engine #2、outdoor.p145_native_default_20261024，以同一直接列分组及count(*)查询取得Develop执行 c86457e6-6bb0-4a79-be81-a2117612e190 的11行保护预览，作为两页各5行及继续分页的对照。正式Service输出契约检测后，新建私有临时SQL服务 #17、version1，稳定键为contact，无固定LIMIT、无角色专用选择。
-
-实际两页JSON与CSV均成功。保留结果中的contact为变长前3／后4掩码，n均1；两页合并10行与Develop对照的前10行逐项相等，11行中的最后一行为仍有后页提供对照。独立解析两份实际CSV的字段顺序、行序、计数、掩码和原始字节摘要，分别为96a4d551238f13f41aa50fb0f96c6fc7a8c4ebd08cff2de38dc57cf707f64471和96bf04ffc3f984d5f4e4edccb2635c4cad52c59d24b3a9993247e6c0cec1ffcc。原脚本实际断言JSON旧游标续读、JSON／CSV的no-store及分页头、消费版本一致，最终以version1删除精确服务并GET确认404，随后注销。保留报告service_deleted／logged_out均true，rejections为空。未归档原始HTTP响应，协议头、游标和清理结果按运行断言及保留报告记账。
-
-原件 /var/folders/r1/l7b49c757dz02zftf_l9vl9r0000gn/T/p145-service-grouping-local-n2bdx9x6/；独立审计 /tmp/p145-service-grouping-independent/independent-audit.json。本轮只补临时脚本和证据，无产品代码变更、策略／角色／授权变更或个人服务启停。本地源是此前已脱敏Transfer产物，原值变换等价性仍取前述真实PG T2。本轮不包含Service分组的角色选择生命周期、个人浏览器或新增Hosted。下一步优先补Transfer独立分组任务的实际目标写入，再按具体出口补其他已确认形态。
+本地两页 JSON 与 CSV 共十行与 Develop 对照一致，contact 保留前 3 后 4，计数均 1。[发布、续页与清理记录](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L500-L505)
 
 ### Transfer 分组任务本地准备期 Meta 可见性阻塞（2026-11-11）
 
-用户执行 /tmp/p145-transfer-grouping-local.py，普通#33／Tenant1登录成功，在GET /api/v1/meta/items/44720返回404后停止并注销。真实失败原件为 /var/folders/r1/l7b49c757dz02zftf_l9vl9r0000gn/T/p145-transfer-grouping-local-wfgt7k4w/acceptance-report.json，独立核对 /tmp/p145-transfer-grouping-independent/initial-failure-audit.json。无task_id、参考查询或Transfer执行，尚未创建任务或写入目标；task_deleted=false不表示遗留任务。受控脚本的00000000开头UUID只属于模拟检查，不计实际验收。
-
-开发者只读核对Meta #44720仍属Tenant1／PG engine2，身份及fingerprint与此前相同，未软删除。现行Meta单项接口会将不可见与不存在均返回404，故当前账号的元数据可见性需先核实，不能把本轮当成Transfer分组或脱敏执行失败。未变更元数据／内容读取授权，未借其他账号继续运行；具体权限调整仍需用户确认。既有Develop／Service限定本地HTTP与Provider T2证据保留，独立Transfer落盘未执行。用户已授权后续同类脚本由本会话直接执行，正式登录凭据仍由用户在认证步骤输入。
-
-同轮继续只读核对，已有验收任务 #16（p145原生表默认恢复验收20261024）仍保存PG outdoor的正式target.parent_locator。源Meta单项读取只是临时脚本为取得目标schema位置加入的额外前置，并非Transfer源读取或目标写入的正式授权替代。脚本已改为唯一读取路径GET /api/v1/transfer/task-definitions/16，在当前用户权限下核对精确任务身份及其PG目标parent_locator，再走同一正式创建／执行入口。保留原Meta404，不放行任何Transfer权限拒绝，不变更授权。成功／执行失败／启动拒绝三组受控脚本检查通过；修正版尚未实际运行。电脑控制工具明确拒绝操作Terminal，无法由该通道完成交互式认证；用户已授予的脚本执行授权继续有效。
+额外 Meta 定位前置阻断，未通过扩大授权绕过。[当时可见性与既有任务核对](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L508-L513)
 
 ### PostgreSQL 分组 Transfer 独立任务本地验收（2026-11-11）
 
-修正额外定位前置后，用户实际运行同一临时脚本，正式登录核对 outdoor开发者 #33／Tenant1，通过既有任务 #16 的只读配置取得 PG outdoor 目标位置，未修改该任务。参考 Develop 执行 a88cb013-2823-47c0-8dd1-b49f2752cd93 返回五组。新建独立、无调度、未启用的任务 #56，再手动执行 84ac72e0-2444-40d2-b8ce-26e6f547ed7d；实际状态 success，trigger_by=33，records_read=records_written=5，批量大小2。目标回读执行 bbf4b1d4-5754-4231-8074-e889e33697c1 成功，保存的 contact／n 五行与参考逐行、逐字节一致，计数均1，掩码长度保留。任务 #56 已删除并核对 GET404，登录已注销；结果表 outdoor.p145_group_transfer_6b7afc3d0152 按约定保留供查看，未将保留结果表称作零残留。
-
-原件 /var/folders/r1/l7b49c757dz02zftf_l9vl9r0000gn/T/p145-transfer-grouping-local-qch78ix7/，报告 SHA256 929e76b4441e8f4abc6e0bb6b382b2f0e416b7a89760c452ffbd138409eb8bf6；reference.json 与 target.json 的 SHA256 同为 ad5e87676c8cf0929da219818fb87bd74f7afb94d045629fd1aa05991874027b。独立脚本 /tmp/p145-transfer-grouping-independent/audit.py 实际退出0，结果 independent-audit.json；未导入验收生成脚本，核对三条非模拟UUID、精确任务和执行关系、五行两列、顺序、掩码及清理报告。身份、执行状态、读取／写入计数、删除／404和注销是正式HTTP脚本保存的断言，未归档原始HTTP响应，不称为独立原始报文复验。
-
-本轮仅本地普通用户HTTP验收及文档补证，无新产品代码；重算此前T1／T2的三个Provider输入摘要仍一致，复用有效门禁，不重复全量执行。初次Meta404失败与其审计原件保留。源表仍为历史脱敏传输产物，本轮证明独立任务能够消费限定分组查询并保持目标结果一致；原值变换等价性另由真实PostgreSQL T2证明，角色方式失效、本地浏览器和新增分组Hosted均未验。下一步建议将Develop／Service／Transfer分组场景接入现有隔离套件，使用原值样本补实际默认保护和角色方式失效拒绝，再由专门CI会话安排运行。
+任务 56 的独立执行 `84ac72e0-2444-40d2-b8ce-26e6f547ed7d` 读写各 5 行，回读 contact、n 与参考逐字节一致。任务删除后 404，账号注销，结果表按约定保留。[本机回执](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L516-L521)
 
 ### v46/v10 分组与角色保护 Hosted 闭环（2026-11-13）
 
@@ -550,60 +454,21 @@ Develop 导出会话 #19 经独立 Transfer 执行 94347359-7a39-4359-9b66-cf26b
 
 ### Owner 投影存储首次并发初始化的目录读取修正（2026-11-12，T2）
 
-自然Run43143870160／Job130939582473、源码5df18e46507ada2f00cd5acc43cabbc126377b45的TestProjectionStoreMigrationIsSerializedAgainstPostgres实际失败：CREATE SCHEMA IF NOT EXISTS projection_store_concurrent_it触发SQLSTATE23505／pg_namespace_nspname_index。原日志4962–4968和数据库日志5237–5238保留于/tmp/addp-ci-1200-1112.J8xJkB/logs/130939582473.log，不用后继偶发通过覆盖。原样本地projection-store标准组、32轮及256轮临时诊断曾通过，均只作排障观察，不算修复；临时探针仅在/tmp并经原标准入口的Go overlay运行，未改数据库清单或产品进程。
+<a id="owner-投影存储修正的-linux-完整-postgresql-自然门禁2026-11-12"></a>
 
-加强原并发用例为八个独立连接全部就绪、先各自观察schema缺失后同时迁移，并在失败时保留PID、锁及DDL时序。该条件在本地真实PostgreSQL复现同一23505；时序证实锁逐个放行，却不能直接依赖后续CREATE的缺失缓存检查。按既有事务／schema迁移锁契约先完善规范，再将schema存在性判断改为锁后独立SQL读取pg_catalog.pg_namespace，确认不存在才创建。迁移锁、版本和结构核验不变，无重试、吞错、Worker DDL或第二条迁移路径。
+源码 `5df18e465` 的 Run 43143870160／Job 130939582473 在并发建 schema 时触发 23505。八连接同步复现后，`7d51762d5054ea14d774cc68040d71adacf8f947` [Common PostgreSQL Job 130974521958](https://github.com/pampa0629/addp/actions/runs/43155459026/job/130974521958) 实跑通过。[并发条件与红绿对照](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L553-L568)，不扩大 Hosted 结论。
 
-最终同一测试输入的红绿校验走make test-common-postgres COMMON_POSTGRES_TEST_ARGS='--test projection-store'：用Go overlay仅还原5df原schema.go时退出2并重现23505；恢复修复源码退出0，投影存储完整子组无跳过，涵盖同构／历史／漂移、未来生效历史、四出口原因矩阵、首次并发初始化和版本提交锁竞争。不是完整Common PostgreSQL全门禁。make test-module MODULE=common GO_ONLY=1退出0；make test-projection-store-ownership退出0（9项／5504个Go或SQL文件），git diff --check通过。独立输入、红绿日志、原CI元信息和摘要/tmp/p145-projectionstore-fix-independent/{red-green.json,verification.json,red.log,green.log,first-ci-job.json}；Go及唯一归属日志/tmp/p145-projectionstore-{common-go,ownership}.log。既有自动发现和Common PostgreSQL CI已覆盖，无新增workflow。此修正尚无后继Linux自然CI或运行验收，不启动个人服务、不申请重启，也不消耗／重派Hosted授权。
+<a id="8a068-自然前端门禁闭环2026-11-13"></a>
+<a id="develop-导出切换与共享取消交付修正2026-11-12"></a>
+<a id="develop-查询切换的旧提交归属修正2026-11-12"></a>
+<a id="f924-manager-自然前端证据2026-11-13"></a>
+<a id="manager-全量导出归属修正2026-11-13"></a>
+<a id="manager-预览归属核对与-develop-原值截止修正2026-11-12"></a>
+<a id="service-保护拒绝后旧响应回流修正2026-11-12独立t1t3"></a>
+<a id="transfer-角色候选来源归属核查2026-11-13"></a>
 
+### 前端请求归属与交付
 
-### Owner 投影存储修正的 Linux 完整 PostgreSQL 自然门禁（2026-11-12）
+Service 新拒绝必须清旧行，迟到成功或失败不能覆盖提示。Manager 预览与全量导出按资源和子项隔离，Develop 切换任务或原值到期应清理旧内容，取消前端观测不证明后端终止。Transfer 角色候选按来源请求序号隔离。
 
-精确修复7d51762d5054ea14d774cc68040d71adacf8f947的push [Run43155459026／Common PostgreSQL Job130974521958](https://github.com/pampa0629/addp/actions/runs/43155459026/job/130974521958)，attempt1已实际success。独立读取原始Job API，确认head SHA、completed及Run Common PostgreSQL gate步骤success；原日志339行完整checkout SHA一致，491–492行实际执行make test-common-postgres，无子组选项，不以summary或容器清理替代。原并发初始化测试4988行实际PASS；投影存储八项顶层全部PASS，原始日志无SKIP及error annotation。这是修复后新的完整Common PostgreSQL T2门禁成功，原5df并发首失败及本地红绿证据保留。
-
-原件/tmp/addp-ci-security-2664-l_naer3d/common-130974521958.log，SHA256为3fe428ef81b21dbf240ebe08b927f6d6bdaf5c3fa879fc1e433fd65b27bf55df。独立脚本、Job元信息和结果/tmp/p145-common-natural-independent/{audit.py,job.json,audit.json}，脚本实际退出0。已核7d为2664dd82881a553f6634afbbb4a2c3389803d9f0祖先，common全目录、根Makefile、release工作流、Common PG入口、其容量脚本、Graph backend、go.work/sum及Infra端口核验输入均无差异，故该T2结果可适用于2664候选；只比较既有入口依赖，不调查栅格或其他suite。
-
-本轮只补证据，未重复运行测试或Hosted、未启停个人服务。精确2664的Platform自然门禁仍由专门CI会话跟进，本轮未认定其通过；v46/v10新的完整T4尚未获单次授权或派发，原403与0/23图保持。下一步由专门CI会话核对该Platform结果后统一提出具体单次方案，不重复确认或自动重试。
-
-
-### Service 保护拒绝后旧响应回流修正（2026-11-12，独立T1/T3）
-
-不等待本次v46 Hosted，按已有“保护拒绝清旧行且持续显示原因”契约，核查Service页面在途响应归属。标准隔离浏览器的中英文正式Vue页均重现：第二请求403到期后，第一个旧200重新显示phone行及游标；原始失败保留。仅前端loadPreviewData增加当前请求／定义归属，旧成功、失败、finally不覆盖新展示，定义改变或停用后不接受旧结果。三个单元红例转绿；make test-service-frontend的123项／构建及Console标准隔离浏览器4项实际通过，make test-frontend-ci-registration通过；未改后端／权限／接口／Hosted套件，不操作个人服务或Chrome，也不把受控403当真实自然到期T4。细节与证据统一见Service [迟到响应专题](../service/docs/testing/查询与要素协议.md#保护拒绝后的旧预览响应回流2026-11-12)。
-
-
-### Manager 预览归属核对与 Develop 原值截止修正（2026-11-12）
-
-按用户继续核查迟到响应的授权，不查询或调度CI。Manager主预览已有请求序号与资源／子项身份判断，clearPreview失效两条请求；新增5项反例核对同资源新保护403后的旧成功／失败、父／子清空后的在途结果，82文件／414项单元通过，Manager产品代码未改。不能从该局部核对推断所有Manager出口或浏览器T4通过。
-
-Develop现有原值复核在等待HTTP期间缺独立截止清空，且会展示携带已过截止的迟到原值；两个旧实现单元真实报红。仅修正queryPlaintextRefresh为截止与复核分别计时、拒绝已过期原值响应，并保持取消／退出失效与脱敏恢复。定向7项通过；正式Vue工作台的中英文2项隔离浏览器实际等待8秒截止，挂起5秒复核并核对清空、迟到200不回流及再次执行保护结果，通过。不修改系统或浏览器时钟，不改后端、权限、授权期限／历史规则；这是T1/T3，不是实际授权自然到期HTTP或T4。完整make test-develop-frontend实际退出0：test:workflow链、290项浏览器及构建通过，含两项截止测试；前端CI登记27项通过。用最终同一7项断言隔离回放旧控制器时3过4失败，未修改工作区源码，证据/tmp/p145-plaintext-deadline-independent/。细节与日志见Develop CLAUDE.md末节及/tmp/p145-develop-plaintext-deadline-{red,green,browser,frontend}.log。
-
-
-### Develop 查询切换的旧提交归属修正（2026-11-12）
-
-继续独立前端核查，正式 Vue 同组件切换任务后旧执行仍锁住新任务；最终同一 4 项单元断言隔离回放旧代码均失败，覆盖迟到预检／取结果失败、旧创建回执和失效确认。现沿既有执行序号失效旧观测，在路由切换时清除旧结果／原值复核与加载状态，防止旧响应覆盖新保护拒绝或过时确认继续提交。后台已提交执行、引擎切换限制和所有授权不变。定向 4 项及中英文三边界共 6 项受控浏览器通过，首次夹具混入自动诊断的失败保留。完整 make test-develop-frontend 实际退出 0，test:workflow 链、296 项浏览器及构建通过；前端登记 27 项／21 个模块通过。仅 T1／T3，不新增真实身份或 Hosted T4，不自行操作 CI 或个人服务。规范见实现规范 §10.2，产品与日志见 [Develop 记录](../develop/CLAUDE.md#查询任务切换后的旧提交失效2026-11-12)。
-
-
-### Develop 导出切换与共享取消交付修正（2026-11-12）
-
-查询清空／替换、任务切换及退出结束旧导出的前端观测，复用既有请求作用域和单一共享导出工具。迟到创建／轮询／文件不继续交付，旧失败或 finally 不污染新任务；共享工具在状态返回与 Blob 保存前复核取消。后台导出会话、授权和保护规则保持。最终 16 项同断言旧代码 10 过 6 失败，修后全部通过；中英文 8 项受控浏览器及共享 378 项通过。完整 Develop 标准前端门禁的工作流链、304 项浏览器及构建通过；Manager 消费方 414 项单元、358 项浏览器及构建通过；前端登记 27 项通过。无新增 Hosted 或真实账户 HTTP 验收，不自行跟进 CI、不启停个人服务。细节见[Develop 记录](../develop/CLAUDE.md#全量导出在途观测失效2026-11-12)。
-
-
-### 8a068 自然前端门禁闭环（2026-11-13）
-
-固定 `8a0682d92e9b46f53dbd6934965b4553d3cae226` 的 Run `43243077330` 成功，离线核对共享前端、Develop、Manager 与 Monitor 四个相关 Job 均通过。[自然CI原件与审计](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#8a068-导出观测修复的自然前端-ci2026-11-13) · [各 Job 与本地计数](../docs/sessions/数据脱敏与保护后续工作专题.md#三验收事项与本次闭环)。该轮覆盖 T0／T1／受控 T3 及构建，`45fe` 的限定 T4 独立认定。Manager 页面归属见[后续修正](#manager-全量导出归属修正2026-11-13)。
-
-
-### Manager 全量导出归属修正（2026-11-13）
-
-跨模块保护核查发现，旧导出创建回执、异常／finally 和 `resource-actions` 响应可能影响已切换的资源。取消规则、旧源码对照及原轮 T1／受控 T3 结果统一见[Manager 专题](../manager/docs/数据预览与资源树实现规范.md#全量导出观测与动作能力归属2026-11-13)。固定版本 Job、实际覆盖和原件见[后续 CI 证据](#f924-manager-自然前端证据2026-11-13)。
-
-
-### f924 Manager 自然前端证据（2026-11-13）
-
-f92420a13fd3a0e1c9e3cf8125f133c8b4362bec的Run43342310763／Manager Job131613299658已独立离线核对实际success、83文件426单元、366浏览器（含8新增中英文场景）及构建通过，12专项亦实际执行。只是本Job的自然T0/T1/T3，不推断整体Run、不处理无关CI、不新增Hosted。正式原件及命令见[证据正文](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#f924-manager-导出归属修复的自然-ci2026-11-13)，后续仍优先核查Transfer来源切换的角色候选归属。
-
-### Transfer 角色候选来源归属核查（2026-11-13）
-
-现有Step4序号保护通过9项实际Vue watcher行为检查和中英文6项受控页面回归：来源切换后旧候选／失败／finally不覆盖当前状态，折叠和不支持的来源／模式使旧观测失效；保留旧选择并提示不可用，主动移除后清除。没有重现需修的产品缺陷，仅补既有标准门禁中的测试；四组临时变异均被拒绝，不把变异失败称为原产品失败。完整`make test-transfer-frontend`139项单元／75项浏览器／构建通过，前端登记27项及21前端通过。未改角色、权限、API、执行契约或共享库，不启停个人服务、不新增Hosted、不自行跟进CI。证据及范围见[Transfer角色选择记录](../transfer/CLAUDE.md#角色专用导出选择)；下一步优先核查Service编辑页在表／SQL／参数变化时的角色候选归属。
-
-精确0d1da0e2f的自然Transfer Job131661059381（Run43356929114）现已离线独立核对success：139单元含9专项、75浏览器含6新增中英文场景及构建实际通过。整个Run并非成功，仅确认所属Job；未检查或处理其他CI。原日志哈希、步骤和审计命令见[自然CI证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#0d1-transfer-候选来源归属的自然-ci2026-11-13)。无新产品、运行验收或Hosted范围，后续优先级保持。
+[前端门禁与实际 Job](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#导出在途归属的前端门禁)覆盖 `8a0682d92`、`f92420a13` 和 `0d1da0e2f` 对应范围。Transfer Job 131661059381 通过，整体 Run 未成功。受控页面不补足真实在途撤权。[各模块反例与修复](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/security/CLAUDE.md#L569-L609)

@@ -223,6 +223,8 @@ bash scripts/dev/start.sh -system
 
 ## 文档维护
 
+同一规则只维护一份正文。规划收口后回写规范，证据保留结论、来源与缺口，迁移时核对引用和冻结来源。详见[长期文档维护](docs/spec/addp开发原则.md#长期文档维护)。
+
 - ADDP 整体文档放在 `docs/`，总入口为 `docs/README.md`。
 - 概念文档放在 `docs/concepts/`。
 - 规范文档放在 `docs/spec/`。

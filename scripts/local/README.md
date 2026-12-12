@@ -123,7 +123,7 @@ ADDP 本地部署采用**分层架构**:
 
 ### 平台层 (docker-compose.yml)
 
-Console、各模块 Frontend、Backend 和 Gateway 使用 Docker 网络内的服务名与固定容器端口。平台层只将 Nginx 的 `NGINX_PORT` 发布到宿主机，浏览器通过这个统一入口访问模块页面和 `/api/`。
+Console、各模块 Frontend、Backend 和 Gateway 使用 Docker 网络内的服务名与固定容器端口。Nginx 通过 `NGINX_PORT` 提供平台页面与管理 API，通过 `NGINX_PUBLISHED_PORT` 提供已发布服务。对外地址见[端口规范](../../docs/spec/addp端口分配.md#前端-docker-端口规则)。
 
 ### 内置 Runtime (docker-compose.runtimes.yml)
 
@@ -172,13 +172,14 @@ sudo systemctl start docker
 
 先运行 `bash scripts/infra/status.sh` 查询 Infra 实际映射。Infra 本地首次映射冲突由标准入口自动避让，已运行的本工作区容器复用原映射；不要把 Business PostgreSQL 的 5433 当成平台元数据库端口。
 
-平台容器只发布 Nginx 入口。通过以下命令查询其实际映射，再核对监听者与 Compose project、service、工作区归属：
+分别检查 Nginx 的平台与服务调用入口。通过以下命令查询其实际映射，再核对监听者与 Compose project、service、工作区归属：
 
 ```bash
 docker compose -f docker-compose.yml port nginx 80
+docker compose -f docker-compose.yml port nginx 8046
 ```
 
-Nginx 发布端口由部署配置指定，冲突时不自动漂移。核实占用者后，由其所属生命周期入口处理，或调整本部署的 `NGINX_PORT` 与对外 `ADDP_PUBLIC_ORIGIN`，再通过标准入口应用配置；不要按端口盲目终止进程。详见[端口规范](../../docs/spec/addp端口分配.md)。
+Nginx 发布端口由部署配置指定，冲突时不自动漂移。核实占用者后，由其所属生命周期入口处理，或调整冲突入口的端口并核对对应公开地址，再通过标准入口应用配置；不要按端口盲目终止进程。详见[端口规范](../../docs/spec/addp端口分配.md)。
 
 ### 4. 容器启动失败
 

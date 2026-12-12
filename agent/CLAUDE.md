@@ -20,13 +20,7 @@
 
 ### 本会话后续范围
 
-2026-11-08 自然Platform CI `42382581848`／Console Job `128433137639`在`3a3ced423`实际执行时发现两项旧源码契约失败，不能继续记为排队，也不能用后继提交中跳过的Run步骤替代复验。已同步Console对`session_id`／`message_id`及有界消息API的契约，并复用Agent现有history夹具修正Console导航测试的旧全量数组响应和缺失workspace响应。新增6项T1以真实Vue内存路由、ChatView及共享请求范围验证列表外深链、锚点恢复、取消、迟到成功／失败隔离和卸载；Console新增T3验证公开锚点刷新与返回最新时保留iframe及单历史。生产实现、API和冻结来源未变，无兼容路径。
-
-`make test-agent-frontend`通过（152项单测、45项受控浏览器及构建）。Console共享工作区单测243项通过；完整浏览器诊断执行299项通过、13项外模块失败，另一次测试服务器就绪超时保留，均不计完整Console门禁通过。以已提交`7c03aeefb`加本批4项文档／测试覆盖的隔离检出执行既有入口：Console240项单测、3项Agent iframe专项及构建通过，原件`/tmp/addp-agent-console-isolated-gate-20261108.log`、基线及覆盖清单`/tmp/addp-agent-console-isolation-20261108.json`。本次`make test-module MODULE=console`在公共T0的Transfer config文档来源漂移处停止，未扩修；既有公共MySQL夹具和SQL池Node前置缺口保持独立记录。修复提交`3f34efd2d`的唯一自然CI为[42412714310](https://github.com/pampa0629/addp/actions/runs/42412714310)（push／attempt1，actual SHA精确匹配）。[Console Job 128524101636](https://github.com/pampa0629/addp/actions/runs/42412714310/job/128524101636)实际执行240项单测、312项浏览器及构建全部通过；[Agent Job 128524101668](https://github.com/pampa0629/addp/actions/runs/42412714310/job/128524101668)实际执行152项单测、45项浏览器及构建全部通过，两项Run步骤均completed/success而非skipped。整条workflow的failure结论独立保留，不计整体通过，不接管其他Job。原始Job日志`/tmp/addp-console-agent-natural-console-direct-20261108.log`及`/tmp/addp-console-agent-natural-agent-direct-20261108.log`。该结果不证明共享工作区13项失败的根因已修复；真实会话复验仍待原重启回执。
-
 2026-11-07 用户确认将共享检索链路的后续性能排查交给“数据权限-性能优化”会话（`01a03925-3e49-7bd3-a80b-9dc8e71651e0`）。交接已发送，原件与限制列在 `/tmp/addp-agent-search-performance-handoff-20261107.md`，本文件保留历史验收。Agent 会话回到模块自身的上下文、交互、运行恢复及模型回归。
-
-下面是源码核对后的推进建议。第一项的稳定续读、全会话索引及本批 Ontology 来源交接已获用户确认，已实施并完成本地专项验证，待重启后的真实复验；其他涉及新行为的项目仍待方案确认。
 
 | 优先顺序 | 剩余工作 | 当前事实与验收重点 |
 | --- | --- | --- |
@@ -35,86 +29,18 @@
 | 3 | 普通身份的 Agent 端到端补验 | Manager 页面已验证结果可见性；Agent 的真实委托、候选确认和同 Run 恢复仍需具备既有工具读取权的普通身份。现有单引擎环境可先验证，真实多引擎验收等待对应环境。新增授权需另行确认。 |
 | 4 | 进程异常退出后的运行状态收敛 | 当前断连／取消有请求内收尾，取消信号保存在进程内；启动流程未发现处理中断运行的收敛入口。先以隔离只读场景复现硬退出后的状态，再讨论如何识别失效调用、展示部分正文和显式恢复。实施前须确认进程归属及重试边界。 |
 
-### 2026-11-07 长会话历史读取本地门禁
+<a id="2026-11-04-历史验收"></a>
+<a id="2026-11-06-单引擎验收与连接池-ci"></a>
+<a id="2026-11-06-普通账号集合可见性补验"></a>
+<a id="2026-11-07-长会话历史读取本地门禁"></a>
 
-按用户确认的稳定续读方案，消息接口已删除全量数组响应，改为默认20条、最多100条的消息窗口。签名游标绑定User/Tenant、会话、读取种类、消息上界、位置和方向，每次重验会话归属。新增的workspace和message-index均复用会话读取权限，投影既有目标、全会话待答及轻量引用；旧引用通过`message_id`路由定位附近正文，刷新后保留定位。成果和资源按原消息顺序优先定位较新来源，正文和流式输出按协议身份去重；查找和导出仍限已加载消息。Agent自有前向迁移4只新增消息顺序索引。
+### 会话与可见性证据
 
-`make test-agent-eval`、`make test-agent-frontend`（146项单测、45项受控浏览器及构建）、`make test-agent-postgres`和`bash scripts/swagger/check-route-coverage.sh agent`通过。PostgreSQL验证全新初始化和旧库升级，并覆盖上界续读、旧引用定位及真实索引。浏览器夹具覆盖超过首屏的成果和待答、局部加载失败保留正文、旧定位刷新、历史阅读期间增量及返回最新去重。该证据不等于真实身份、模型或部署验收。本轮未修改模型路由或执行业务任务。
+- **长会话**。消息续读与公开锚点须保留定位、取消和迟到响应隔离。`3a3ced423` 的 Console Job `128433137639` 暴露旧全量响应与导航契约问题。来源审查漂移和冻结预算修正后，完整模块仍在公共 T0 的三个 MySQL 夹具断言停止。独立 Agent 离线、146 项单测、45 项受控浏览器、构建、PG 和 Ontology 专项各自认定。
+- **普通账号**。Manager 对反例不可见、对已授权 GeoTIFF 可见。44 批串行裁决中主要时间花在 Meta 事实读取，客户端与服务端差值不能直接归因为网络。Manager、System IAM PG、Go 和平台作业通过，整体 CI 取消。账号缺 `ontology.semantic.read` 和 `system.engine.read`，没有发起新的 Agent Run。
+- **真实交互**。会话 62 的修改与刷新、会话 66 的单引擎限定只能按[状态表](#当前状态2026-11-08)中的场景认定。模型稳定性、普通账号端到端及进程异常恢复仍需单独验证。
 
-完整`make test-module MODULE=agent`首轮在平台来源审查发现本批10项来源及两项既有Transfer文档来源漂移后停止，后续阶段未执行，不计为通过。Ontology负责人已复核并前向冻结创建修订67／启动修订11，补入实际历史交互投影及其测试来源；平台来源审查、Ontology Go owner、PostgreSQL和独占FalkorDB顺序门禁通过。同批冻结首轮因定义格式膨胀和重复来源说明超出现有字节预算而停止，原始失败保留在`/tmp/addp-agent-history-freeze-gates.Sfnox1`；保留定义原格式并在原预算内精简重复说明后复验通过，未提高预算或删除验证。同期对已提交的两项Transfer文档做等价来源复核：区分任务占用与执行领取、明确CDC审批后的idle/paused及显式Resume；现有bounded/snapshot停止态能力未扩张，未修改Transfer文档。Falkor前置配置门禁的旧就绪URL字面量断言已改为执行生产统一就绪函数及Ontology注册分支，验证配置端口、失败传播和未选模块零请求；未修改启动脚本。完整Agent模块门禁首轮失败保留，不以专项通过替代完整通过。远端CI和用户重启后的真实页面复验仍须分别核对。交接为`/tmp/addp-agent-history-source-freeze-handoff-20261107.json`。
-
-来源收口后再次运行完整`make test-module MODULE=agent`，公共T0在`test-local-ci-runner`的3项MySQL夹具断言失败后停止，后续Agent阶段未执行；原件`/tmp/addp-agent-history-module-final.log`。这些断言所在文件不在本批改动内，本会话不扩修；此前独立执行的Agent离线、146项前端单测、45项受控浏览器、构建、PostgreSQL及Ontology来源／Go／PG／Falkor门禁通过仍按各自范围记录，不能记作完整模块通过。实现`4eef6be48`、冻结`c784f6d4c`及证据`3a3ced423`已同批推送；相关CI仍排队，用户重启后的真实复验待继续。
-
-### 2026-11-06 单引擎验收与连接池 CI
-
-会话 66 的 Run `403cc305-3422-41ba-aa0a-236d3b965777` 使用 Transfer 创建能力修订 64。请求仅给出 MongoDB 类型，Runtime 将唯一的 Business MongoDB（引擎 11）写入检查点，一次限定搜索返回 4 个集合候选。页面展示候选并等待选择。确认 `Outdoor.Persons` 后，同一 Run 恢复并完成，构建返回的完整参数与正式预检入参相等，字段映射为 `_id` 和 `groups`。浏览器刷新后仍显示源引擎、配置快照和 `unknown` 报告。创建或运行业务任务的调用数为 0。原件见 `/tmp/addp-agent-r64-single-engine-20261106/receipt.json`，同目录保存了等待与恢复后的正式 Run。 [会话 66](http://localhost:5170/agent/sessions/66)
-
-连接池修复提交 `34f05edc4` 的三个远端作业均完成并通过。PostgreSQL 15 作业日志确认 `make test-agent-postgres` 实际执行了连接池用例，已终止的空闲连接在下一次事务开始前成功替换。 [PostgreSQL 15 集成](https://github.com/pampa0629/addp/actions/runs/42149356330/job/127671192236) · [Agent 离线评测](https://github.com/pampa0629/addp/actions/runs/42149356441/job/127668517902) · [平台一致性](https://github.com/pampa0629/addp/actions/runs/42149356441/job/127668517557)
-
-### 2026-11-06 普通账号集合可见性补验
-
-在无痕 Chrome 个人中心确认 `outdoor-develop` 登录 ADDP 开发租户。Manager 数据检索返回 Business MongoDB（引擎 11）的 `Outdoor.Photos`，同账号访问该集合（数据项 104）的目录属性入口时，Meta `/resource-tree/11/ancestors` 返回 HTTP 404。两项结果分别来自检索页面和浏览器请求诊断。此前管理员的 Meta 单项查询与 Manager 搜索均命中该项，作为资源存在的对照。按[授权上下文规范](../docs/spec/addp授权上下文规范.md#5511-元数据查看与数据读取)，搜索结果须遵守数据项的当前元数据可见性。需要在 Manager 检索出口核对并收口这项过滤。
-
-[会话 67](http://localhost:5170/agent/sessions/67) 的只读候选查询 Run `206dcd74-02cb-454e-95a0-40b3fe74bf86` 仅记录 `platform.capabilities.list`，System 拒绝签发委托令牌（HTTP 403，`delegation_rejected`）。该工具要求 `ontology.semantic.read`。本次未到达 `data.search` 或候选确认，未读取样本、构建草稿、预检、创建或运行业务任务，未调整账号权限。Manager 页面结果与 Agent 的委托失败分别记录，尚无普通账号的 Agent 候选可见性证据。
-
-重启后以同一无痕 Chrome 普通账号复验 `0bf30113a`。原关键词 `Outdoor.Photos` 返回 HTTP 200、0 条，Manager 请求 `567aa8a1-8e3c-496f-84a7-80ae06f8f4cc` 耗时 7.23 秒。以该账号已有授权的 Business NFS GeoTIFF 作正例，关键词 `p312-focal7-verified-20261106-075711` 返回 2 条，目标路径可见。对应 Manager 请求 `4a6bae06-f9dd-47c9-bdfc-9da6f83c8625` 返回 HTTP 200，耗时 8.51 秒。按请求 ID 对照 System 日志，两个请求分别执行 44 批授权核验，System 累计分别用时 6.76 秒和 7.93 秒。这个样本用于定位全租户检索成本，尚无规模基准。
-
-继续按同一请求 ID 关联 Manager、System 和 Meta 的完成日志，纳入第三个实际请求 `b425f7bf-63dc-471f-99a0-80140620fc53`。三个样本各有 44 个 System 裁决、305 个 Meta 授权事实请求及 305 次嵌套身份核验。按日志区间去除包含关系后，Manager 在裁决之外耗时 0.47–0.59 秒，System 裁决在 Meta 请求之外耗时 2.48–3.00 秒，Meta 请求在嵌套身份核验之外耗时 1.62–1.71 秒，嵌套身份核验耗时 2.63–3.22 秒。区间残差仍包含各层未单独记录的工作，无法分辨数据库、JSON 编解码或传输成本。
-
-用隔离 PostgreSQL 门禁比较 Meta 单批 32、64、128 项，三档按顺序核对指纹、边界摘要及显式缺失。带指纹索引的常规夹具包含 1,536 个请求指纹，九轮中位总耗时依次为 348、314、216 毫秒，SQL SELECT 累计耗时为 180、134、64 毫秒，JSON 编码为 3.32、3.19、3.12 毫秒，严格事实解码为 112、113、113 毫秒，回环 HTTP 扣除处理时间后的残差为 7.60、4.47、2.74 毫秒。多文件夹具包含 256 个请求指纹及每个现存事实的 80 个附属文件，三轮中位总耗时依次为 1.77、1.75、1.82 秒，抽样堆峰值增量为 12.2、18.4、31.4 MiB。夹具复用 Meta PostgreSQL 查询及事实解码，HTTP 使用回环夹具，不包含生产 IAM 中间件或客户端额外的外层 JSON 检查。选择 64 项及 8 KiB 请求上限。System 的 200 项裁决在标准客户端测试中由七次 Meta HTTP 降为四次。按历史批次形状推算 305 次可降到 174 次，真实页面耗时待重启复验。
-
-`b0da68011` 重启后，运行中的 Meta Swagger 已显示 64 项及 8 KiB。无痕 Chrome 继续使用开发租户的 `outdoor-develop`，以相同关键词和第一页每页 10 条复跑。`Outdoor.Photos` 返回 HTTP 200 和 0 条，Manager 请求 `b481192c-4e17-4e39-8dfc-a8cedd73a879` 耗时从 7.232 秒降至 4.562 秒。已授权 GeoTIFF 正例返回 HTTP 200 和 2 条，目标路径仍可见。Manager 请求 `3d22669f-367e-4257-8780-688fcfddec9e` 耗时从 8.512 秒降至 4.695 秒。两个请求各保留 44 批 System 裁决，Meta 请求和其嵌套身份核验各从 305 降至 174，全部返回 200。System 扣除 Meta 请求的累计耗时为 2.161 秒和 2.114 秒。上述时间来自 Manager 完成日志，页面用于确认结果。每条关键词本轮测量一次，尚无并发或容量结论。
-
-2026-11-07 复查这两个请求的 System 日志，44 批裁决只有路由总耗时，缺少布局计数和内部计时。在 `bd721124e` 的隔离检出中，通过 `make test-system-iam-postgres` 的 engineaccess 门禁做分段测量。每批固定 200 个有效目标和 400 项规则检查，三组各测 28 次，逐项核对可见性和内容读取结论。使用真实 PostgreSQL、IAM 浏览器会话凭据和规则查询，Meta 事实由内存夹具提供，未经过 HTTP。
-
-| 每批整目录数据项数 | System 服务中位耗时 | 引擎查询次数与中位累计耗时 | 规则查询与扫描中位耗时 | 结果校验与 JSON 编码中位耗时 |
-| ---: | ---: | ---: | ---: | ---: |
-| 0 | 15.47 ms | 1 次，0.26 ms | 5.88 ms | 0.40 ms |
-| 20 | 22.54 ms | 22 次，5.76 ms | 6.08 ms | 0.45 ms |
-| 199 | 95.74 ms | 201 次，76.07 ms | 4.42 ms | 0.71 ms |
-
-三组的路由凭据解析、读取 Meta 前的凭据核验和规则事务内的凭据复核，中位耗时分别在 1.35–2.19、1.51–2.95 和 1.24–2.12 毫秒。服务耗时单独计量，路由凭据解析与响应编码在服务计时之外。整目录夹具的额外引擎查询来自同一批次逐项目读取 NFS 引擎类型，真实检索的候选布局分布仍未知。下一步应先采集两条原查询的布局数、引擎查询次数及分段耗时，确认实测热点后再选择优化项。
-
-`3c29742a7` 重启后，用无痕 Chrome 的 `outdoor-develop` 在原 Manager 页面各复跑一次。反例 `Outdoor.Photos` 为 0 条，Manager 请求 `bb1f34b9-8d7b-4b64-841e-3c8f85048a45`，耗时 3.977 秒。正例 `p312-focal7-verified-20261106-075711` 为 2 条，Business NFS 的目标 COG 路径仍可见，Manager 请求 `0f430b42-8c08-42f9-8440-c6ceabddd907`，耗时 4.012 秒。两次请求各有 44 批 System 裁决、174 次 Meta 事实请求和 8,698 个提交裁决的候选，已证明为整目录布局的候选均为 0。引擎查询各 46 次，累计 52／59 毫秒；规则查询各 15 次，累计 107／133 毫秒。
-
-两次请求的 System 裁决累计分别为 3.629／3.541 秒，Meta 事实读取及校验阶段分别为 2.537／2.219 秒，Meta 处理请求的完成日志累计为 1.993／1.643 秒。两者相差约 544／576 毫秒，包含 System 客户端处理、传输及未独立计时的工作，无法直接归因到其中一项。运行日志采集器脱敏了两项凭据计时字段，88 批均缺这两项数值。建议修正字段名并验证完整采集，再拆分 Meta 事实客户端阶段；逐项查询整目录引擎未在这两条请求中出现。
-
-`692d87f2f` 的字段修正已在 2026-11-07 无痕 Chrome 普通账号复验中确认加载。两条原查询各执行一次，页面继续分别为 0 条和 2 条，正例目标 COG 路径可见。对应 Manager 请求为 `ba66f1c2-9883-48ea-8882-ee38c247277e` 和 `cc51b26b-3eb3-48ce-a289-2c7b1652a610`，耗时 4.597／5.585 秒。每条请求的 44 批 System 裁决全部返回 200，并保留全部 16 项非负整数诊断字段；各有 174 次 Meta 事实请求、8,698 个提交候选、0 个已证明的整目录候选和 46 次引擎查询。累计计时如下，各阶段存在上述包含关系。
-
-| 当次累计耗时 | 反例 | GeoTIFF 正例 |
-| --- | ---: | ---: |
-| System 路由 | 4.173 s | 5.109 s |
-| 路由认证与守卫 | 270 ms | 288 ms |
-| Meta 前身份核验 | 259 ms | 294 ms |
-| Meta 事实读取及校验 | 2,444 ms | 3,079 ms |
-| Meta 服务端路由 | 1,871 ms | 2,459 ms |
-| 规则观察内身份复核 | 590 ms | 713 ms |
-| 规则查询 | 156 ms | 223 ms |
-| 引擎查询 | 56 ms | 74 ms |
-
-Meta 事实阶段减去 Meta 服务端路由后，残差约 573／620 毫秒。建议下一步分段测量 Common Meta 客户端的请求准备、HTTP 往返及读取、严格 JSON 检查、事实解码和边界校验，再选择热点优化。每条关键词仅测一次，运行负载未控制。原始字段汇总在 `/tmp/addp-manager-search-auth-live-20261107.json`。本轮真实操作仅为两条 Manager 查询。字段修正的 System Go runner 和 System IAM PostgreSQL CI 均通过；Platform CI 整体为失败，不计整套通过。 [System Go runner](https://github.com/pampa0629/addp/actions/runs/42317463598/job/128233508706) · [System IAM PostgreSQL](https://github.com/pampa0629/addp/actions/runs/42317463517/job/128248212969)
-
-本次只做 Manager 页面查询和权限配置的只读核对。`outdoor-develop` 仍缺 `ontology.semantic.read` 和 `system.engine.read`，开发租户当前无具备本场景工具权限的普通账号，因此未发起新的 Agent Run。修复提交的 Manager、System IAM PostgreSQL 集成作业以及 Go workspace 和平台一致性作业已通过，Platform CI 整体状态为取消。 [Manager 集成](https://github.com/pampa0629/addp/actions/runs/42206312117/job/127868138784) · [System IAM 集成](https://github.com/pampa0629/addp/actions/runs/42206312117/job/127868137640) · [Go workspace](https://github.com/pampa0629/addp/actions/runs/42206311898/job/127853722302) · [平台一致性](https://github.com/pampa0629/addp/actions/runs/42206311898/job/127853722389)
-
-### 2026-11-04 历史验收
-
-会话62证据：`/tmp/addp-r60-chat/acceptance-audit.json`、`/tmp/addp-r60-restore/acceptance-audit.json`；这两份机器记录生成时浏览器控制超时，页面可见性由随后用户截图独立补证，不能改写成工具自动刷新成功。历史说明切片见 `/tmp/addp-agent-history-live-acceptance-20261103.json`。所有验收仍区分模型受控事实、正式 API、页面观察与 CI。
-
-本轮 `make test-agent-eval` 通过18项场景契约、Agent后端全量与common-python全量测试，报告 `/tmp/addp-agent-context-offline-20261104-final.json`。真实模型报告 `/tmp/addp-agent-context-model-20261104-r2.json` 为33/33，运行前后274项Agent／共享客户端／Skill／本体输入摘要未变，工作区仍有其他任务改动，不能当作干净发布基线。首轮日志及 `/tmp/addp-agent-context-model-20261104-r1-incomplete.json` 保留：33样本中一次InferenceError、一次候选场景失败，且新增等待断言未符合严格v2报告校验，未生成有效模型报告；修复报告适配并补完整校验测试后才运行r2，不能覆盖首轮失败。结构化通过仍需独立人工语义复核，不宣称所有回复质量通过。
-
-Ontology已将本轮来源冻结为创建修订61（`f041e3ef9`）：3项更新、3项新增场景、47项不变，共53项；独立核对文件／提交SHA与锚点一致，能力定义仅修订号变化。来源门禁及Ontology Go T1通过。上述模型回归在来源元数据修订前完成，不宣称运行服务已激活修订61。
-
-完整 `make test-module MODULE=agent` 重跑已越过来源检查，但公共 `test-gdal-native-lifecycle` 的临时夹具缺少 `scripts/utils/metrics-project.py`，在T0失败；后续Agent阶段未执行，不能计整套通过。未改动该无关夹具。远程CI `41828173748` 的Agent离线Job `126568189212` 与前端Job `126568188871` 已实际执行标准门禁并成功，非选择跳过；原始Job日志核对18场景契约及两套后端检查通过，前端142项单测、37项受控浏览器及构建通过。Platform Job `126568188861` 最终失败于公共 `raster-workflow-capacity-online_test.py` 的PostgreSQL快照检查／清理，不属于本轮Agent来源变更，不在本会话修复或重跑；整套CI为failure，不能由两个Agent Job外推通过。现有Agent eval和CI自动发现新增后端测试与场景，真实模型仍显式运行 `make test-agent-model`；本轮只补证据与记录，未改运行实现或权限，不新增CI入口或要求重启。
-
-2026-11-04会话62的字段修改切片见 `/tmp/addp-agent-field-change-20261104/acceptance-audit.json`，28项API／持久化／回放断言通过。新构建Run `64549416-c3c1-4efe-9b2b-f7dbb58f9b47` 只保留 `_id` 与 `groups`，字段仅提交path/target，groups由Transfer默认生成JSON；源身份、完整目标及replace、一文档一行与bounded/snapshot保持原样，Owner构建结果与预检完整入参相等。新草稿另取名称并增加字段范围说明，不能声称全部顶层参数与旧稿相等；配置差异仅为字段映射和对应查询投影。新引用独立，旧16字段稿、旧消息、原报告和安全回放逐项不变。随后Run `bf94d441-7242-4ee4-b3a0-ad38b4be1ed1` 以“修改前16字段的旧草稿”精确选原引用，仅审计私有 `draft.inspect`；旧groups映射仍为field_9→JSON、可空，bounded与授权的固定说明正确，未重读Owner或预检。两轮无创建／运行／样本／扫描Tool，无创建确认或运行审批；正式预检仍unknown，不是通过。该切片完成时运行能力为修订60，不因后续重启改写成61证据。浏览器控制连接超时；用户随后截图只补齐旧16字段卡片、unknown与历史说明，不能外推新2字段卡片或自动刷新通过。截图观察独立存于 `/tmp/addp-agent-field-change-20261104/user-screenshot-observation.json`，原API审计与delivery摘要保持不变；顶部导航图标与账号文字重叠另属Console布局，未跨模块修改。
-
-用户在协调会话确认System／Transfer／Ontology／Agent已重启后，正式Tenant能力读取与 `/tmp/addp-ontology-r61-active-read.json` 逐项核对61／7／5的revision、digest；generation通过Ontology发布原件关联，不新增Agent Context字段。当前构建四项既有权限通过生产共享AuthContext解析器确认，未新增授权或Grant。首轮会话62仅新增一次Run `ec8f2165-a99e-45f6-8561-3748c8a40f97`：路由模型阶段返回InferenceError，持久为failed／runtime_exception，四个安全事件、零Tool／正文，无业务任务或审批。脱敏日志显示同窗口唯一Inference chat的上游stage=transport、HTTP状态0，随后Inference API返回503；Agent与Inference request ID不同，关联依据限于时间／路径／状态，不伪称完整trace。源码对应HTTP transport未取得上游响应的分支，不能据此归因DNS、TLS、代理或模型请求Schema。只读Provider元数据为active且已配凭据，未读取凭据、探测上游、改配置或重启。故障原件在 `/tmp/addp-agent-r61-live-20261104/{read-inspection.json,failed-case-audit.json,failure-diagnostic.json}`。首轮结论为Agent61路径未通过，后续有界第二场景单列，不覆盖该次失败；具体Inference传输故障仍由协调会话跟进。
-
-随后协调会话在独立IAB仅打开既有会话62、展开历史映射并刷新，未提交消息、Run或业务操作，补齐页面恢复证据：旧16字段稿可见，新2字段稿刷新前后均为field_0→_id/string/nullable true、field_1→groups/json/nullable true，unknown未改写。过程面板选择上述失败Run后，failed、runtime_exception、`inference_upstream_unavailable: 上游推理服务暂时不可用` 和“本轮没有工具步骤”均可见且刷新保留；该安全错误正文也保存在正式Run的error_message中，不能误称仅有异常类名。独立原件 `/tmp/addp-agent-r61-ui-independent-check-20261104.json`、`/tmp/addp-agent-r61-ui-histories-after-reload-20261104.txt`、`/tmp/addp-agent-r61-ui-final-20261104.{txt,png}` 已核对，当前新2字段历史卡片的页面缺口关闭；不改写用户先前截图的有限范围，不覆盖修订61模型失败，不重启或重试。
-
-协调会话在既有只读验收范围内安排一次有界同场景第二复验；启动前会话62全部4个Run均为终态，四项既有权限和能力61／digest未变，不修改模型、Provider、代理、SSL、凭据或权限。仅新增Run `8cb248bf-033e-4d07-88d6-1045f5d02971`：搜索返回10个可见候选后Runtime先暂停，既定Outdoor.Persons是唯一匹配原locator且不是首项，按正式选项确认后恢复同一Run，不默认选源。最终completed、12步骤，两次正式Context与checkpoint均等于修订61、digest `dff0a0b8c729869a1a7d5eb4fef1d6cf6e29923a4e69127db2ca7655598efeb2`；Owner构建arguments与正式预检input完整相等，`_id`／`groups`只提交path/target，groups默认JSON，报告和展示／回放同为unknown。目标表名含r60来自原指定名称，不代表运行能力版本。旧16稿／旧2字段Run／旧消息／回放及首轮失败Run、7份首轮交付原件SHA均不变；无业务任务保存／执行、审批、采样、扫描或数据写入。30项核对见 `/tmp/addp-agent-r61-second-attempt-20261104/acceptance-audit.json`。协调会话随后仅只读刷新并展开当前精确Run及新草稿 `outdoor_persons_to_ontology_r60_persons_check_62`，两行映射、unknown、12步骤及末尾构建／预检已结束均可见，原件 `/tmp/addp-agent-r61-second-ui-{check-20261104.json,rows-20261104.json,final-20261104.txt,final-20261104.png}` 已核对。独立控制面收尾 `/tmp/addp-agent-r61-live-readonly-control-final-20261104.json` 的业务及授权不变断言全部通过，23个Transfer任务、7份审批、107条执行记录、Task55配置与500批大小及当前用户既有Grant集合均保持原样。本轮只读切片收口，无第三次Run、产品变更、新冻结、重启或额外Provider探测；首轮503网络根因仍未证实修复。
-
-本次新结果首次可见后又执行一次独立刷新：精确8cb Run、completed、两行映射、unknown及构建／预检步骤均保留，映射刷新前后逐字相同。补充原件 `/tmp/addp-agent-r61-second-ui-refresh-check-20261104.json`、`/tmp/addp-agent-r61-second-ui-refreshed-final-20261104.txt` 与同名 `.png`，不覆盖先前页面或失败原件；最终交付索引为 `/tmp/addp-agent-r61-second-attempt-20261104/final-delivery.json`。
+[原始会话、首败与门禁](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/agent/CLAUDE.md#L38-L118)
 
 ## 当前实现边界
 

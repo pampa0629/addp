@@ -304,7 +304,7 @@ graph TB
 
 现有 public/private Tenant 校验及来源保护不能代替服务状态、协议开关或图层启用检查。当前 XYZ 按 layer_name 查找图层，没有按 enabled 过滤，`enabled=false` 不能视为已阻断读取；三者的统一执行资格沿[管理与消费状态](../../service/docs/architecture/瓦片发布与缓存.md#管理与消费状态)保留为待核对。按[访问验证](../../service/docs/testing/瓦片协议.md#空瓦片缓存与访问)分别记录已保存的配置、请求入口、元数据与实际瓦片结果，不用保存提示、路由存在或单次 HTTP 结果推导禁用已生效；未实现或未运行项不计为通过。
 
-以下是 Service 与 Gateway 已挂载的相对协议路径，不表示根 Nginx 统一入口已接通。根 Nginx 当前未转发这些路径；直连、公开 HTTPS、元数据生成链接与实际验收的区别统一见[Service 入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)，具体核对沿[公开入口验证](../../service/docs/testing/瓦片协议.md#元数据链接与公开入口核对)。
+以下相对协议路径经根 Nginx 的服务调用入口转至 Gateway。平台入口对这些协议返回 404；直连、公开 HTTPS、元数据生成链接与实际验收的区别统一见[Service 入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)，具体核对沿[公开入口验证](../../service/docs/testing/瓦片协议.md#元数据链接与公开入口核对)。
 
 | 协议 | 服务端入口概览 | 当前实现 |
 |------|------|------|

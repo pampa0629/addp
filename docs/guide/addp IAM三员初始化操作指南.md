@@ -112,7 +112,7 @@ make build-iam-bootstrap
 | `principals` | SELECT、INSERT |
 | `users`、`local_accounts`、`mfa_credentials`、`role_assignments`、`audit_logs` | INSERT |
 
-沿用下列 `prepare` 和 `apply` 步骤。CLI 退出后，由 DBA 核对第六节的完成事实，收回该账号，并确认新连接已被拒绝。数据库账号与三名管理员的平台登录身份分别管理。 OceanBase 的在线写入和运行账号边界见 [IAM 数据模型与迁移规范](../../system/docs/IAM数据模型与迁移规范.md#71-首批三员-bootstrap)。
+沿用下列 `prepare` 和 `apply` 步骤。CLI 退出后，由 DBA 核对第六节的完成事实，收回该账号，并确认新连接已被拒绝。数据库账号与三名管理员的平台登录身份分别管理。 OceanBase 的在线写入和运行账号边界见 [IAM 数据模型与迁移规范](../../system/docs/IAM数据模型与迁移规范.md#71-首批平台管理员-bootstrap)。
 
 ### 5.2 生成一次性 Bootstrap Secret
 

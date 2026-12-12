@@ -197,14 +197,7 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 - **语言。** 按提交冻结蚕食中文、邻近距离英文，公开详情核执行、语言、分类及反向查询不变。早期 Common 缺转发，`HTTPExecuteWorkflow` 现用 `DisplayLanguage` 设置 `Accept-Language`，英文头已做确定性验证。按执行 ID 从隔离 Develop 日志核原文和四项字节数，区分计算与编码节点。
 - **退出与验证。** 先停 Runtime，核挂载源／backing file，再卸载、分离 loop、清镜像／占位文件及所属目录。NFS、部署与 Infra 沿[共用清理](#成果与退出的共用核验)。`make test-raster-disk-pressure-online-runner` 纳入 `make test-raster-online-runner`，核八链、挂载归属、失败清理与登记。独立 GDAL oracle 及拒绝恢复用 `make test-geopython-workflow`，并发抢盘与不可读容量限 Native。
 
-**低盘分层证据。** `bee7f1578` 的[Linux 全量](https://github.com/pampa0629/addp/actions/runs/45930939022/job/140283147245)过 22,116 项，4 项失败于夹具调用旧诊断函数。下表四轮 Ubuntu 24.04／GDAL 3.8.4 全量均过 22,120 项、141 警告，零失败／跳过／筛除，NetCDF 另过 109 项。Runner 均过 160 项登记及 42 项共享准备，平台预检／一致性通过。
-
-| 固定版 | Runner 与已执行门禁 |
-| --- | --- |
-| `609807e28` | [Execution Runner](https://github.com/pampa0629/addp/actions/runs/45931754887/job/140285731810) · [Linux Native 1561.86 秒](https://github.com/pampa0629/addp/actions/runs/45931754887/job/140285732200) · [平台一致性](https://github.com/pampa0629/addp/actions/runs/45931754887/job/140285732081) |
-| `61424fe1f` | [Execution Runner](https://github.com/pampa0629/addp/actions/runs/45946620713/job/140332672402)过低盘 21 项及隔离身份 Go。[Linux Native 1611.78 秒](https://github.com/pampa0629/addp/actions/runs/45946620713/job/140332672316) · [平台一致性](https://github.com/pampa0629/addp/actions/runs/45946620713/job/140332672379)实际运行 `make test-platform-checks`。 |
-| `c2933c2a7` | [Execution Runner](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485449300)过低盘 21 项及隔离身份 Go。[Linux Native 1565.09 秒](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485450393) · [平台一致性](https://github.com/pampa0629/addp/actions/runs/45993045169/job/140485450283) |
-| `abe40005e` | [Execution Runner](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099145)过低盘 22 项及隔离身份 Go。[Linux Native 1564.85 秒](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099610) · [平台一致性](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099409) |
+**低盘分层证据。** `bee7f1578` 的四项夹具调用旧诊断函数失败。修后四版 Ubuntu 24.04／GDAL 3.8.4 全量各过 22,120 项，NetCDF 另过 109 项。`abe40005e` [Job 140553099145](https://github.com/pampa0629/addp/actions/runs/46013040969/job/140553099145) 过低盘 22 项及隔离身份 Go。[Runner、Native 与 Platform 作业](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/spec/testing/scenarios/Manager%E4%B8%8E%E7%A9%BA%E9%97%B4%E6%88%90%E6%9E%9C.md#L200-L208)不替代下列 Hosted 核验。
 
 **Hosted 首败。** `3ab9e7802` 首扫、身份分离与 ext4 启动过。首提交前逻辑长度＝4 GiB、分配≥4 GiB 的联合断言失败，缺原始两值，失配项未知。2.214 秒，0 执行／保存链／低盘拒绝。源授权到期前已撤且隐藏，待撤／失败为 0，场景及外层清理通过。[原始 Job](https://github.com/pampa0629/addp/actions/runs/45939590670/job/140310595714) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/45939590670/artifacts/15173245506)，SHA-256 `7ed61f1d8df64e8f55420d670ddbb2aa790b8c5c044102645a0517e0786b5ebf`。
 

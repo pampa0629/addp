@@ -942,6 +942,7 @@ System 唯一供应内置 addp-catalog Tenant Runtime Service Principal／OAuth 
 - 搜索索引可从 PostgreSQL 重建，索引不可用不改变权威事实；
 - Swagger 路由覆盖和授权覆盖报告通过；
 - 旧发现、旧索引和旧来源字段删除后不存在兼容路由、字段或 fallback query。
-真实 T4 `enterprise-catalog-publishing` 沿[发布、生命周期与共享受理](testing/scenarios/授权与共享.md#发布生命周期与共享受理)，核重扫幂等、双视图、覆盖率、精确来源、建档编目、弃用移交与撤销，以及 Asset 组合发布到 Portal。
 
-同一专用 User 走 Console 核覆盖率、详情和名称。正式 API 清临时 Asset 与资产目录并核零残留，回读永久夹具完整编目。只删 draft／offline Asset，published 先下架。
+真实 T4 `enterprise-catalog-publishing` 见[发布、生命周期与共享受理](testing/scenarios/授权与共享.md#发布生命周期与共享受理)。用同一专用 User 在 Console 核双视图、覆盖率、详情和名称，沿精确来源核重扫幂等、建档编目、弃用移交、撤销及 Asset 组合发布至 Portal。
+
+退出只通过正式 API 删除临时 draft／offline Asset 和临时资产目录，published 须先下架。核临时资源零残留并回读永久夹具完整编目。

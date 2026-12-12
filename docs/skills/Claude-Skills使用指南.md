@@ -1,5 +1,7 @@
 # Claude Code Skills 使用指南
 
+本页只涉及个人 Claude Code 环境。平台任务方法见 [ADDP Skill 规范](addp-Skill规范.md)及[运行时目录](../../skills/)。
+
 ## 概述
 
 本指南以 Antigravity Awesome Skills 为例说明 Claude Code 的安装位置、调用和排查。
@@ -215,10 +217,8 @@ cat ~/.claude/plugins/repos/antigravity-awesome-skills/skills/<skill-name>/SKILL
 
 ## 参考资源
 
-- **完整文档**: [~/.claude/plugins/repos/antigravity-awesome-skills/README.md](file://~/.claude/plugins/repos/antigravity-awesome-skills/README.md)
-- **Skills 目录**: [~/.claude/plugins/repos/antigravity-awesome-skills/CATALOG.md](file://~/.claude/plugins/repos/antigravity-awesome-skills/CATALOG.md)
-- **入门指南**: [~/.claude/plugins/repos/antigravity-awesome-skills/docs/GETTING_STARTED.md](file://~/.claude/plugins/repos/antigravity-awesome-skills/docs/GETTING_STARTED.md)
-- **Bundles 推荐**: [~/.claude/plugins/repos/antigravity-awesome-skills/docs/BUNDLES.md](file://~/.claude/plugins/repos/antigravity-awesome-skills/docs/BUNDLES.md)
+在本机安装目录 `~/.claude/plugins/repos/antigravity-awesome-skills/` 查阅 `README.md`、`CATALOG.md`、`docs/GETTING_STARTED.md` 和 `docs/BUNDLES.md`。实际路径取决于安装方式。
+
 - **官方仓库**: https://github.com/sickn33/antigravity-awesome-skills
 
 ## 贡献
