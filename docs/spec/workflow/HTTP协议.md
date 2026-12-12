@@ -169,9 +169,11 @@ GET /api/executions/uuid-1234-5678
 
 ## 工作流执行私有文件
 
-混合执行的输入格式包括 `tiff`，仅用于与受保护矢量源共同处理的自包含 TIFF。冻结节点 `load` 只绑定矢量文件，`raster_load` 只绑定 TIFF。冻结的 `save` 与 `raster_save` 分别编码私有 GeoPackage 与 COG，按原序号和格式回传完整字节。Runtime 复用既有栅格准入与计算，实际业务位置、访问计划和连接仅由受信任调用链绑定。私有临时路径和存储凭据留在执行内部。
+Develop 负责业务 I/O。按[精确读写契约](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)，System 在领取前逐目标核验目录 `create` 或独立单次批准。全部目标准入后，Develop 核权读取每份来源，保存实际读取会话、长度和 SHA-256，将本次私有输入传给 Runtime。Runtime 只在执行私有目录内计算和编码，不持有业务挂载、存储凭据或调用方指定的回调地址。私有文件传输不授予数据权限。
 
-用于已确认的 Develop / GeoPython 受控单文件输入（NFS GeoPackage、与其组合的自包含 NFS TIFF、只读 MinIO GeoJSON）及 GeoPackage／COG 精确保存。Develop 是业务 I/O owner：经正式授权读取源并保存实际来源会话、完整长度和 SHA-256；主动向 Runtime 传输本次私有输入，取回完整编码成果后消费 System 精确新建放行及完整文件发布 Provider。Runtime 不接收业务 NFS 挂载、业务存储连接或调用方指定的回调地址。上述存储授权与成果初始 Grant 沿[精确读写契约](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)，私有传输不授予任何业务数据权限。
+冻结节点 `load` 绑定矢量文件，`raster_load` 绑定自包含 TIFF。NFS GeoPackage 可与 NFS TIFF 一起读取，MinIO GeoJSON 仅用于只读执行。手动根工作流仅以一份或两份不同的自包含 NFS TIFF 为外部来源时，私有文件协议允许一个 `save` 生成 GeoPackage，或一个及以上 `raster_save` 各生成一份 COG。此时不接受空输出、多份 GeoPackage 或混合格式输出。已有栅矢混合输入的输出组合不变。
+
+每个保存节点按清单中的序号和格式交付完整私有文件。Develop 核对对应节点、字节数和摘要，经 System 逐件放行后由 Provider 无覆盖发布。运行时编码成功不代表业务文件已提交，后续扫描、初始读取授权与本次执行血缘按实际提交分别办理。
 
 Owner 声明、System 封存和私有事实投影分别使用 `develop.file-intent/v2`、`develop.file-bound-scope/v2` 与 `develop.file-execution/v2`，仅保留当前协议主路径；旧记录不转译、不重放。私有文件绑定同一 Tenant、原 owner execution、attempt、Execution Authorization、绝对截止、冻结 DAG 摘要以及明确的输入/输出节点。每个输入声明完整长度与 SHA-256；节点标识只用于绑定，不作为文件系统路径。输入结构在 HTTP 边界校验并转换为不可变内部类型；每次实际操作仍须核验当前机器身份、所属执行、状态和截止时间。机器调用沿 System 当前 Tenant Service AuthContext，限定原 Develop Service Principal；不得用用户 Token、服务凭据写进 JSON、租户请求头或自报授权摘要替代。文件、摘要、恢复私有状态不进入公共 `result/all_results`。
 
@@ -183,7 +185,7 @@ Runtime 只在全部输入完整核验后启动本次执行专用的可终止工
 
 ### 首期私有传输接口
 
-以下端点仅接受 System 当前 AuthContext 确认的 Tenant Service Principal、固定 client `addp-develop` 及 `system.workflow_private_files.execute`。该既有机器 Permission 由 System 正式发布，前向迁移仅绑定 `tenant.develop_runtime`，规范身份字段为 `principal.type=service_principal`、`token.type=service_access_token`，不接受历史别名或普通第一方 User Token。不向 User、其他服务或 Platform Scope 发布；它不替代源 read Grant、原 EA/Scope 或成果单次批准。逐次验证同一创建主体与 Tenant；用户 Token、委托 Token、其他服务及调用方自报身份不具备此用途。System 无法确认身份时拒绝，不缓存旧 Allow。`runtime_execution_id` 是 Owner 在发起传输前持久化的本次 Runtime UUID；它与原 Owner execution UUID 分别绑定，不从节点名或业务路径派生。
+以下端点仅接受 System 当前 AuthContext 确认的 Tenant Service Principal、固定 client `addp-develop` 及 `system.workflow_private_files.execute`。该既有机器 Permission 由 System 正式发布，前向迁移仅绑定 `tenant.develop_runtime`，规范身份字段为 `principal.type=service_principal`、`token.type=service_access_token`，不接受历史别名或普通第一方 User Token。不向 User、其他服务或 Platform Scope 发布；它不替代源 read Grant、原 EA/Scope 或逐目标新建凭据。逐次验证同一创建主体与 Tenant；用户 Token、委托 Token、其他服务及调用方自报身份不具备此用途。System 无法确认身份时拒绝，不缓存旧 Allow。`runtime_execution_id` 是 Owner 在发起传输前持久化的本次 Runtime UUID；它与原 Owner execution UUID 分别绑定，不从节点名或业务路径派生。
 
 | 方法与路径 | 请求与结果 |
 | --- | --- |
@@ -195,15 +197,15 @@ Runtime 只在全部输入完整核验后启动本次执行专用的可终止工
 
 Manifest 固定 `schema_version=addp.workflow.private-files/v2`，包含十进制字符串 `tenant_id`、`authorization_id`，原 Owner `execution_id` UUID、正整数 `attempt`、System 封存的 `scope_digest`、带时区的绝对 `deadline`，以及 `workflow_json`、`inputs` 和 `outputs`。`workflow_json` 为已冻结的私有 DAG 原始 JSON 文本；Develop 只移除并替换其实际业务 I/O 技术参数，不以此重新计算 System 的原配置/授权摘要。每个输入固定 `{node_id,format,size_bytes,sha256}`，`format` 为 System 封存的 `geopackage | geojson | tiff`，不从原文件名猜测；Runtime 只按序号和格式生成 `.gpkg`／`.geojson`／`.tif` 私有路径，长度用十进制字符串、摘要用小写 SHA-256。输出是冻结顺序的保存节点 ID 清单，每个节点只出现一次，与输入节点互异，Runtime 按相同序号交付私有文件和完整回执清单；零输出场景不声明虚拟目标、批准或成果。节点名不参与文件路径。DAG 的 load/save 不得含业务连接、路径、access plan，GeoPackage 保存固定 `mode=fail`，栅格保存固定 COG、无覆盖；其余节点只接受不具有外部存储参数的已登记只读内存算子，未声明的 I/O 拒绝。
 
-完成输入后仍通过唯一的 `POST /api/workflow` 派发，私有模式请求只包含 `runtime`：既有的 Tenant / EA 身份，加 `private_files: {execution_id: <runtime_execution_id>}`。此模式消费的源 EA 效果严格为 `read`。只有 manifest 已逐一绑定的 `load`／`raster_load` 和 `save`／`raster_save` 节点可解码输入或编码私有成果，二者不因此取得业务 `write`；其余节点必须为已登记只读内存计算，不允许把任意写入算子改称私有编码。原公开 save 元数据及业务效果不变，真实 create 继续只有 Develop 消费 System 单次发布批准后执行。该私有分界是前述通用 DAG 效果覆盖规则的明确前置条件，不可用于其他执行模式。
+完成输入后仍通过唯一的 `POST /api/workflow` 派发，私有模式请求只包含 `runtime`：既有的 Tenant / EA 身份，加 `private_files: {execution_id: <runtime_execution_id>}`。此模式消费的源 EA 效果严格为 `read`。只有 manifest 已逐一绑定的 `load`／`raster_load` 和 `save`／`raster_save` 节点可解码输入或编码私有成果，二者不因此取得业务 `write`；其余节点必须为已登记只读内存计算，不允许把任意写入算子改称私有编码。原公开 save 元数据及业务效果不变，只有 Develop 经 System 对每个目标核验凭据并放行后，才可实际新建业务文件。该私有分界是前述通用 DAG 效果覆盖规则的明确前置条件，不可用于其他执行模式。
 
-不同时提交另一份 `workflow_def` 或 `input_data`，实际计算只消费 manifest 冻结的 DAG。同一个 UUID 只派发一次；`GET /api/executions/{runtime_execution_id}` 返回既有公开执行投影，但仍须上述同主体资格，不混入文件长度/摘要、私有路径或恢复状态。原非私有 DAG 调用保持既有协议，首期精确 GPKG 路径由 Owner 接入后整体替换，不作为其兼容旁路。
+不同时提交另一份 `workflow_def` 或 `input_data`，实际计算只消费 manifest 冻结的 DAG。同一个 UUID 只派发一次；`GET /api/executions/{runtime_execution_id}` 返回既有公开执行投影，但仍须上述同主体资格，不混入文件长度/摘要、私有路径或恢复状态。其他不属于上述私有文件范围的 DAG 沿用原调用协议。
 
 私有模式的 `result/all_results` 只投影计算结果类型、DataFrame 行数及 COG 的有界 RasterArtifact，不再次编码全量行、坐标或业务属性。实际端口值仍由同一个 Runner 在内存中传给下游，完整编码文件是唯一成果字节来源；不得为状态预览把业务值改成 null、丢行或重新生成文件。由此，不能转成合法 JSON 的业务属性也不应在 load 的预览阶段提前阻断原本合法的文件计算。普通调用的既有预览投影保持不变；受控错误仍保留标准 code、v3 diagnostic 和实际任务顺序。
 
 无保存目标的私有工作流另通过 `GET /api/private-files/{runtime_execution_id}/result` 向原 Develop Service 交付最终表格，身份、执行绑定、截止及清理规则与其他私有交换相同，不把明细加入公开执行状态。响应绑定 `runtime_execution_id/execution_id/attempt/scope_digest`，含 `available` 与 `result`；不可交付时 `available=false,result=null`，不改变已经完成的计算终态。最终结果必须是无几何列的 DataFrame、列名非空且唯一，最多 1000 行及 64 KiB UTF-8 JSON；`result` 固定为 `schema_version=addp.workflow.table-result/v1`、`columns`、`rows`、`row_count`，只交付完整表格，不截断、不把非法 JSON 数值转为 null。几何、非 JSON 值及超限结果不交付；有保存目标仍只走完整文件成果。表格只存在本次 Runtime 私有目录，随原清理一并删除。
 
-所有私有接口失败沿工作流协议返回固定 `error_code` 和中英文安全文案，不回显 Token、字段值、存储路径或原生异常。错主体/未知序号为 `404`，请求结构、摘要或完整性错误为 `400`，重复操作、未完成输入、关闭或过期为 `409`，非二进制上传为 `415`；无法取得当前 AuthContext 为 `503`。首期只支持矢量内存计算，不接纳仅 direct 算子或栅格资源组，不能通过私有模式绕过既有栅格准入。当前 Runtime 私有状态属于进程生命周期，不是持久任务队列；服务进程丢失记录时 Owner 保留原操作未知及待清理事实，不能重发创建/执行或将 `404` 当作清理成功。进程自身也持有绝对计算截止，不能仅依赖 HTTP 父进程监控线程。接口的专用 [OpenAPI](../../../engines/geopython-workflow/private_files_openapi.json) 与 GeoPython 测试同次维护。
+所有私有接口失败沿工作流协议返回固定 `error_code` 和中英文安全文案，不回显 Token、字段值、存储路径或原生异常。错主体/未知序号为 `404`，请求结构、摘要或完整性错误为 `400`，重复操作、未完成输入、关闭或过期为 `409`，非二进制上传为 `415`；无法取得当前 AuthContext 为 `503`。仅支持 direct 模式的算子不得进入工作流。涉及栅格资源组时仍须通过既有栅格准入。当前 Runtime 私有状态属于进程生命周期，不是持久任务队列；服务进程丢失记录时 Owner 保留原操作未知及待清理事实，不能重发创建/执行或将 `404` 当作清理成功。进程自身也持有绝对计算截止，不能仅依赖 HTTP 父进程监控线程。接口的专用 [OpenAPI](../../../engines/geopython-workflow/private_files_openapi.json) 与 GeoPython 测试同次维护。
 
 ## 受控算子参数诊断
 
