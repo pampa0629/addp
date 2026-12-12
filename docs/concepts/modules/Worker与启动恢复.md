@@ -6,6 +6,12 @@
 
 阅读导航：[Worker 运行时](#worker-运行时)、[模块启动与恢复](#模块启动与恢复)。
 
+## 单进程组合验证
+
+System、Gateway、Meta、Manager 的独立命令与组合入口调用相同的模块启动函数。进程负责信号、日志初始化和退出，模块负责各自的 HTTP 监听、客户端、业务初始化与租约。组合入口在已安装数据库和已发布模块声明的独占环境中先启动 System，随后启动其他模块。退出时先停止依赖方，再停止 System。进程内继续通过原 HTTP API 和服务凭据调用，每个模块使用独立路由和命名的 Swagger 文档。
+
+原型只用于隔离验证。单体进程不设置通用的 `DB_SCHEMA`，Meta 和 Manager 分别使用 `meta` 和 `manager`。`SERVICE_HOST` 指向该进程的可达地址，各模块按现有独立端口注册。一个进程启动身份对应不同模块定义下的运行记录。Meta Worker、Security 及其 Worker 独立运行。原型不启用进程级观测导出，日志按模块归属、指标和追踪隔离、完整安装升级与全模块验收是正式发布前提。微服务沿用独立命令与原发布清单。
+
 ## Worker 运行时
 
 ADDP 的 execution worker 是执行 owner 的运行时角色。Quality、Meta、Security 和 Transfer bounded 使用各模块附属的独立 Worker 进程，Transfer continuous 使用专用长期运行时 Worker；Develop query/workflow/script、Manager bounded、Orchestrator orchestration 与 Model logical table materialization 使用各自 Backend 内嵌的有界执行监督器。Manager 当前的受管快显任务由 Manager Backend 持有领域 execution 并把重型计算委托给独立专业 Workflow Runtime；`pptx_pdf_generation` 唯一调用 Document Workflow `document_to_pdf`，LibreOffice 不进入 Manager 进程。PostgreSQL/PostGIS 原生 MVT、MySQL/Oracle 临时 FlatGeobuf 到 GeoPython PMTiles、文件或对象到 GeoPython PMTiles，以及矢量物化视图仍按各自既有唯一执行路线运行。Manager 受管当前结果任务不启动 owner scheduler；Embedding 的逐 item 调度器独立保留。后续若统一引入 Manager Worker，必须整体迁移对应任务类型的 execution owner，不保留 Backend 与 Worker 双轨。

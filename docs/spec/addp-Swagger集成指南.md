@@ -37,6 +37,8 @@ FastAPI 生成与比较均使用所属模块唯一的 `backend/venv/bin/python`�
 
 根 `make test-swagger` 执行检查脚本回归和全模块覆盖比较，`make test-authorization` 调用同一入口，并验证授权契约。门禁范围按[测试与验收规范](addp测试与验收规范.md)选择，不能用 Swagger UI 可访问代替检查通过。
 
+System、Manager、Meta 参与同进程组合，生成器以模块名登记 Swagger 实例，Gin 路由按同一实例名读取。生成文件路径和 HTTP 地址保持统一。
+
 ## 开发期增量生成
 
 `gen-swagger.sh` 对 Go 模块使用内容指纹复用已成功生成的文档，缓存保存在不提交的 `.dev-state/swagger/`。指纹覆盖整个当前 Go workspace 的本地模块及本地 replace 源码、模块依赖声明和锁文件、`.swaggo`、Go 环境、swag 可执行文件及生成脚本。共享输入只计算一次；任一本地 Go 源码变化会保守地使所选 Go 模块重新生成，不依赖文件时间戳或 Git 状态。第三方模块仍以 Go 版本及校验和锁定，不支持直接修改 Go 模块下载缓存。

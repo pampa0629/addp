@@ -202,7 +202,13 @@ def generate(module):
         command = [executable, "-c", 'import json; from pathlib import Path; from main import app; Path("openapi.json").write_text(json.dumps(app.openapi(), ensure_ascii=False, indent=2, sort_keys=True) + "\\n", encoding="utf-8")']
     else:
         command = [swag, "init", "-g", "cmd/server/main.go", "-o", "docs", "--parseDependency", "--parseInternal", "-q"]
+    named = module in {"system", "manager", "meta"}
+    if named:
+        command.extend(["--instanceName", module])
     subprocess.run(command, cwd=directory, check=True, pass_fds=(lock.fileno(),))
+    if named:
+        for filename in ("docs.go", "swagger.json", "swagger.yaml"):
+            (directory / "docs" / f"{module}_{filename}").replace(directory / "docs" / filename)
     if module not in fastapi and output_digest(module) is None:
         raise RuntimeError(f"{module}: 生成产物不完整")
     print(f"  ✅ [{module}] 完成", flush=True)

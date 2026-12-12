@@ -142,6 +142,8 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=false", "cdc=true"], outputs("transfer/connect/test/SourceLeaseProbe.java"))
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/testdata/config.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/go.mod", remove=True))
+        self.assertEqual(["go=true", "cdc=false"], outputs("monolith/go.mod"))
+        self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
     def test_python_runtime_inputs_and_full_events(self):
         def selected(paths, event="push", *, based_schedule=False):
@@ -170,7 +172,8 @@ class ChangedGateTest(unittest.TestCase):
             "business/fixtures/manager/addp_online_preview_fixture.pptx"]))
         self.assertEqual({"pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
                          selected(["scripts/dev/lifecycle-lock.sh"]))
-        for path in ("manager/raster-mosaic-runtime/runtime/auth.py", "manager/backend/internal/service/raster_mosaic_tile_service.go",
+        for path in ("manager/backend/cmd/app/main.go", "manager/backend/cmd/server/main.go",
+                     "manager/raster-mosaic-runtime/runtime/auth.py", "manager/backend/internal/service/raster_mosaic_tile_service.go",
                      "manager/backend/internal/api/raster_mosaic_tile_handler.go"):
             with self.subTest(raster_input=path):
                 self.assertEqual({"raster_mosaic_runtime"}, selected([path]))

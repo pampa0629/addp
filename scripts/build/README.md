@@ -27,6 +27,8 @@ make build BUILD_ARGS=--local
 make build BUILD_ARGS="--arch both --services system-backend,gateway"
 ```
 
+如需单独编译四模块原型，执行 `make build BUILD_ARGS="--services monolith"`。产物为 `dist/release-linux-<arch>/monolith`。它不参与默认编译、产品镜像构建和发布。System、Meta、Manager、Gateway 共用进程，沿用各自端口。部署前仍由独立命令准备数据库和发布模块声明，Worker 和计算引擎独立运行。详见[启动与退出边界](../../docs/concepts/modules/Worker与启动恢复.md)。
+
 ### 参数说明
 
 | 参数 | 值 | 说明 |

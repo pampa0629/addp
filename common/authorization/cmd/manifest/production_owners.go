@@ -86,7 +86,7 @@ func checkProductionOwnerCatalog(catalog authorization.AuthorizationCatalogRepor
 
 func checkProductionOwnerWiring(root string, manifests []authorization.PermissionManifestReference) error {
 	const factory = "common/client/production_registry.go"
-	required := map[string]bool{"system/backend/internal/api/router.go": false, "meta/backend/cmd/server/main.go": false, "meta/backend/cmd/worker/main.go": false}
+	required := map[string]bool{"system/backend/internal/api/router.go": false, "meta/backend/cmd/app/main.go": false, "meta/backend/cmd/worker/main.go": false}
 	directories := []string{"common/client"}
 	for _, manifest := range manifests {
 		directories = append(directories, manifest.OwnerModule+"/backend")

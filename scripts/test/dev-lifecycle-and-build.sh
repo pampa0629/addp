@@ -2394,7 +2394,8 @@ with (root / 'calls').open('a') as stream:
 time.sleep(float(os.environ.get('SWAG_DELAY', '0')))
 Path('docs').mkdir(exist_ok=True)
 for name in ('docs.go', 'swagger.json', 'swagger.yaml'):
-    Path('docs', name).write_text('generated ' + name)
+    prefix = sys.argv[sys.argv.index('--instanceName')+1] + '_' if '--instanceName' in sys.argv else ''
+    Path('docs', prefix + name).write_text('generated ' + name)
 if os.environ.get('SWAG_MUTATE'):
     Path('cmd/server/main.go').write_text('changed while generating')
 if os.environ.get('SWAG_FAIL'):
